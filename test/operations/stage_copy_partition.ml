@@ -940,34 +940,59 @@ let () =
   p_all ~min:1 "gh2552: qkv b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor axis"
     (slot0_unit_on_src_minor_reads ~source:x_qkv.Tensor.value post_16_qkv)
     ~f:Fn.id;
-  let all_scalar_w_minor_reads ~limits ~source opt =
+  let all_scalar_w_minor_reads_per_seed ~limits ~source opt =
     let seeds =
       Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
       @ Autotune.coalesced_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
       |> List.filter ~f:(fun (q : Autotune.sketch_params) ->
           q.sk_gpu && (not q.sk_mma) && not q.sk_epilogue)
     in
-    List.concat_map seeds ~f:(fun q ->
+    List.map seeds ~f:(fun q ->
         let post = Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q opt) opt in
         wg_unit_on_src_minor_reads ~source post)
   in
+  let non_empty_all_true reads = (not (List.is_empty reads)) && List.for_all reads ~f:Fn.id in
   p_all ~min:20
     "gh2552: every shipped rog outproj b256 scalar leaf places a WG axis at unit stride on w minor"
-    (all_scalar_w_minor_reads ~limits:rog_limits ~source:w_b256.Tensor.value opt_out_2552)
-    ~f:Fn.id;
+    (all_scalar_w_minor_reads_per_seed ~limits:rog_limits ~source:w_b256.Tensor.value opt_out_2552)
+    ~f:non_empty_all_true;
   p_all ~min:20
     "gh2552: every shipped tuf outproj b256 scalar leaf places a WG axis at unit stride on w minor"
-    (all_scalar_w_minor_reads ~limits:tuf_limits ~source:w_b256.Tensor.value opt_out_2552)
-    ~f:Fn.id;
+    (all_scalar_w_minor_reads_per_seed ~limits:tuf_limits ~source:w_b256.Tensor.value opt_out_2552)
+    ~f:non_empty_all_true;
   p_all ~min:10
     "gh2552: every shipped rog qkv b256 scalar leaf places a WG axis at unit stride on w minor"
-    (all_scalar_w_minor_reads ~limits:rog_limits ~source:w_qkv.Tensor.value opt_qkv_b256)
-    ~f:Fn.id;
+    (all_scalar_w_minor_reads_per_seed ~limits:rog_limits ~source:w_qkv.Tensor.value opt_qkv_b256)
+    ~f:non_empty_all_true;
   p_all ~min:10
     "gh2552: every shipped tuf qkv b256 scalar leaf places a WG axis at unit stride on w minor"
-    (all_scalar_w_minor_reads ~limits:tuf_limits ~source:w_qkv.Tensor.value opt_qkv_b256)
+    (all_scalar_w_minor_reads_per_seed ~limits:tuf_limits ~source:w_qkv.Tensor.value opt_qkv_b256)
+    ~f:non_empty_all_true;
+  (* Verify the smaller parity fixture [comp_par] realizes the exact same padded, guard-free,
+     slot-0-on-source-minor 16x16x8/4x4 bgrid copy layout before executing it on GPU. *)
+  let opt_par_16 =
+    let base = Ll_test.captured_lowering ~name:"scp_2552_par_cap" comp_par in
+    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_16_out base) base
+  in
+  let dims_par_16 = LL.launch_dims opt_par_16.LL.llc in
+  let guards_par_16 = ref [] in
+  Ll_test.walk opt_par_16.LL.llc ~on_if:(fun c -> guards_par_16 := c :: !guards_par_16);
+  let stores_par_16 =
+    Ll_test.tile_store_partitions ~tiles:opt_par_16.LL.workgroup_shared opt_par_16.LL.llc
+  in
+  p "gh2552: parity outproj fixture 16x16x8/4x4 bgrid launches (4, 4, 1) and allocates 1408 B"
+    (Array.equal Int.equal dims_par_16.LL.block [| 4; 4; 1 |]
+    && Sched.workgroup_memory_bytes ~capabilities:BI.no_codegen_capabilities opt_par_16 = 1408);
+  p_empty "gh2552: parity outproj fixture 16x16x8/4x4 bgrid has zero copy guards"
+    ~over:stores_par_16 !guards_par_16;
+  p_all ~min:1 "gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor"
+    (slot0_unit_on_src_minor_reads ~source:w_par.Tensor.value opt_par_16)
     ~f:Fn.id;
-  in_leg ~leg:gpu_leg "gh2552: executed 16x16x8/4x4 bgrid outproj matches serial reference"
+  p_all ~min:1 "gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor"
+    (slot0_unit_on_src_minor_reads ~source:x_par.Tensor.value opt_par_16)
+    ~f:Fn.id;
+  in_leg ~leg:gpu_leg
+    "gh2552: executed 16x16x8/4x4 bgrid parity outproj fixture matches serial reference"
     (fun label ->
       p_close label (run_sibling ~routine_name:"scp_2552_par_16x16" p_16_out) want ~tol:(fun _ ->
           1e-3))

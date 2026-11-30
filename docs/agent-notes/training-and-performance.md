@@ -559,8 +559,8 @@ files.
   measures 1.237 ms (`2x2/4x4 = 0.810`), `qkv_b256` 1.229 ms (`2x2/4x4 = 0.813`), and `wgrad_b8`
   0.156 ms (`2x2/4x4 = 0.783`); in the same window an ABBA control forcing `sk_no_bank_pad = true`
   (`wg = 1024 B`, non-dense `List.last -> j_t(4)`) still runs 1.964 vs 1.291 ms (1.521x slower,
-  `max_diff = 0`), while no shipped `Sketch_families` leaf on `outproj`/`qkv`/`wgrad` reaches that
-  non-dense tie (`stage_copy_partition` Section 6). The plain, under-filled pairs stay
+  `max_diff = 0`), while no shipped `Sketch_families` leaf on `outproj_b256`/`qkv_b256` reaches
+  that non-dense tie (`stage_copy_partition` Section 6). The plain, under-filled pairs stay
   gh-ocannl-1639's. The `noshl`/`nolane` arms of `gh1253_cells.sh` are the references.
 - **Compare a plan and its rivals in ONE kernel decomposition** (gh-ocannl-1477). The ranking score
   sums `max(compute, memory)` per kernel, so a memory-bound kernel run on its own (the seeded plan's

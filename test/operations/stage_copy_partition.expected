@@ -94,4 +94,8 @@ gh2552: every shipped rog outproj b256 scalar leaf places a WG axis at unit stri
 gh2552: every shipped tuf outproj b256 scalar leaf places a WG axis at unit stride on w minor: true
 gh2552: every shipped rog qkv b256 scalar leaf places a WG axis at unit stride on w minor: true
 gh2552: every shipped tuf qkv b256 scalar leaf places a WG axis at unit stride on w minor: true
-gh2552: executed 16x16x8/4x4 bgrid outproj matches serial reference: true
+gh2552: parity outproj fixture 16x16x8/4x4 bgrid launches (4, 4, 1) and allocates 1408 B: true
+gh2552: parity outproj fixture 16x16x8/4x4 bgrid has zero copy guards: true
+gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor: true
+gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor: true
+gh2552: executed 16x16x8/4x4 bgrid parity outproj fixture matches serial reference: true
