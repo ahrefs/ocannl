@@ -860,4 +860,114 @@ let () =
   in_leg ~leg:gpu_leg "residency: executed 64x64x32 nopad sibling matches serial reference"
     (fun label ->
       p_close label (run_sibling ~routine_name:"scp_res_par_nopad" nopad_p) want ~tol:(fun _ ->
+          1e-3));
+
+  (* Section 6 (gh-ocannl-2552): gh-ocannl-1842 resolved the 16x16x8/4x4 outproj/qkv b256
+     weight-tile copy gap via +16 B bank padding + dense_copy. Pin that shipped 16x16x8/4x4 bgrid
+     keeps sk_no_bank_pad=false (1408 B), zero copy guards, and slot 0 unit-stride on the source
+     minor axis for both w and x, that no shipped scalar GPU leaf of outproj_b256 or qkv_b256 under
+     rog or tuf limits places both workgroup axes on w's major axis N (every w read carries a
+     workgroup axis at unit stride on w's minor axis), and that 16x16x8/4x4 bgrid matches the serial
+     reference on GPU. *)
+  let wg_unit_on_src_minor_reads ~(source : Ir.Tnode.t) (post : LL.optimized) : bool list =
+    let wg_syms =
+      LL.hardware_axes post.LL.llc
+      |> List.filter_map ~f:(fun a ->
+          if Poly.equal a.LL.ha_kind `Workgroup then Some a.LL.ha_index else None)
+    in
+    LL.affine_accesses post.LL.llc
+    |> List.filter_map ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
+        if (not a.a_write) && (not a.a_whole) && Ir.Tnode.equal a.a_tn source then
+          let minor = a.a_map.(Array.length a.a_map - 1) in
+          Some (List.exists wg_syms ~f:(fun s -> unit_coeff_on s minor))
+        else None)
+  in
+  let w_b256 =
+    NTDSL.init ~l:"scp_2552_wout" ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell ()
+  in
+  let x_b256 =
+    NTDSL.init ~l:"scp_2552_xout" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 8; 32 ] ~f:cell ()
+  in
+  let%op d_b256 = w_b256 * x_b256 in
+  Train.set_materialized d_b256.Tensor.value;
+  let opt_out_2552 = Ll_test.captured_lowering ~name:"scp_2552_outproj" (Train.forward d_b256) in
+  let find_16x16x8_bgrid ~limits opt =
+    Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
+    |> List.filter ~f:(fun (q : Autotune.sketch_params) ->
+        q.sk_gpu && (not q.sk_mma) && (not q.sk_epilogue) && q.sk_bm = 16 && q.sk_bn = 16
+        && q.sk_bk = 8 && q.sk_tm = 4 && q.sk_tn = 4 && q.sk_batch_grid && not q.sk_batch_inner)
+  in
+  let out_rog_16 = find_16x16x8_bgrid ~limits:rog_limits opt_out_2552 in
+  let out_tuf_16 = find_16x16x8_bgrid ~limits:tuf_limits opt_out_2552 in
+  p "gh2552: rog outproj b256 16x16x8/4x4 bgrid emits only the padded leaf"
+    (List.equal Bool.equal (List.map out_rog_16 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  p "gh2552: tuf outproj b256 16x16x8/4x4 bgrid emits only the padded leaf"
+    (List.equal Bool.equal (List.map out_tuf_16 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  let p_16_out = List.hd_exn out_rog_16 in
+  let post_16_out =
+    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_16_out opt_out_2552) opt_out_2552
+  in
+  let dims_16_out = LL.launch_dims post_16_out.LL.llc in
+  p "gh2552: outproj b256 16x16x8/4x4 bgrid launches a (4, 4, 1) workgroup and allocates 1408 B"
+    (Array.equal Int.equal dims_16_out.LL.block [| 4; 4; 1 |]
+    && Sched.workgroup_memory_bytes ~capabilities:BI.no_codegen_capabilities post_16_out = 1408);
+  let guards_16 = ref [] in
+  Ll_test.walk post_16_out.LL.llc ~on_if:(fun c -> guards_16 := c :: !guards_16);
+  let stores_16 =
+    Ll_test.tile_store_partitions ~tiles:post_16_out.LL.workgroup_shared post_16_out.LL.llc
+  in
+  p_empty "gh2552: outproj b256 16x16x8/4x4 bgrid has zero copy guards" ~over:stores_16 !guards_16;
+  p_all ~min:2
+    "gh2552: outproj b256 16x16x8/4x4 bgrid partitions both tile stores across 2 WG loops" stores_16
+    ~f:(fun (n_wg, named_all) -> n_wg = 2 && named_all);
+  p_all ~min:1 "gh2552: outproj b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor axis"
+    (slot0_unit_on_src_minor_reads ~source:w_b256.Tensor.value post_16_out)
+    ~f:Fn.id;
+  p_all ~min:1 "gh2552: outproj b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor axis"
+    (slot0_unit_on_src_minor_reads ~source:x_b256.Tensor.value post_16_out)
+    ~f:Fn.id;
+  let qkv_rog_16 = find_16x16x8_bgrid ~limits:rog_limits opt_qkv_b256 in
+  p "gh2552: rog qkv b256 16x16x8/4x4 bgrid emits only the padded leaf"
+    (List.equal Bool.equal (List.map qkv_rog_16 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  let post_16_qkv =
+    Sched.apply
+      (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:(List.hd_exn qkv_rog_16) opt_qkv_b256)
+      opt_qkv_b256
+  in
+  p_all ~min:1 "gh2552: qkv b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor axis"
+    (slot0_unit_on_src_minor_reads ~source:w_qkv.Tensor.value post_16_qkv)
+    ~f:Fn.id;
+  p_all ~min:1 "gh2552: qkv b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor axis"
+    (slot0_unit_on_src_minor_reads ~source:x_qkv.Tensor.value post_16_qkv)
+    ~f:Fn.id;
+  let all_scalar_w_minor_reads ~limits ~source opt =
+    let seeds =
+      Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
+      @ Autotune.coalesced_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
+      |> List.filter ~f:(fun (q : Autotune.sketch_params) ->
+          q.sk_gpu && (not q.sk_mma) && not q.sk_epilogue)
+    in
+    List.concat_map seeds ~f:(fun q ->
+        let post = Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q opt) opt in
+        wg_unit_on_src_minor_reads ~source post)
+  in
+  p_all ~min:20
+    "gh2552: every shipped rog outproj b256 scalar leaf places a WG axis at unit stride on w minor"
+    (all_scalar_w_minor_reads ~limits:rog_limits ~source:w_b256.Tensor.value opt_out_2552)
+    ~f:Fn.id;
+  p_all ~min:20
+    "gh2552: every shipped tuf outproj b256 scalar leaf places a WG axis at unit stride on w minor"
+    (all_scalar_w_minor_reads ~limits:tuf_limits ~source:w_b256.Tensor.value opt_out_2552)
+    ~f:Fn.id;
+  p_all ~min:10
+    "gh2552: every shipped rog qkv b256 scalar leaf places a WG axis at unit stride on w minor"
+    (all_scalar_w_minor_reads ~limits:rog_limits ~source:w_qkv.Tensor.value opt_qkv_b256)
+    ~f:Fn.id;
+  p_all ~min:10
+    "gh2552: every shipped tuf qkv b256 scalar leaf places a WG axis at unit stride on w minor"
+    (all_scalar_w_minor_reads ~limits:tuf_limits ~source:w_qkv.Tensor.value opt_qkv_b256)
+    ~f:Fn.id;
+  in_leg ~leg:gpu_leg "gh2552: executed 16x16x8/4x4 bgrid outproj matches serial reference"
+    (fun label ->
+      p_close label (run_sibling ~routine_name:"scp_2552_par_16x16" p_16_out) want ~tol:(fun _ ->
           1e-3))
