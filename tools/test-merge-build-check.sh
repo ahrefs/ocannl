@@ -2795,7 +2795,7 @@ harness_leg_run 'scoped owed Linux shell leg on non-Linux hosts, Linux self-sati
 cross_sweep_leg() {
   local linux_bin=$TMP/linuxbin:$TMP/dunebin darwin_bin=$TMP/darwinbin:$TMP/dunebin
   local cs_repo cs_head cs_manifest cs_named cs_only_named cs_tier cs_cache cs_xdg cs_switch cs_bin
-  local cs_extra_aliases cs_many_named cs_ordinary_199 i sha
+  local cs_extra_aliases cs_many_named cs_ordinary_199 cs_no_dep_named i sha
   local SWEEP_P=ops/fixture_parity.sh
   local ALIAS_A=@test/operations/runtest-sweep_components
   local ALIAS_B=@test/operations/runtest-sweep_harness
@@ -3053,6 +3053,22 @@ shell --jobs 4" ] &&
      has 'harness tier: SELECTED -- whole -- no harness reaches tools/unmapped.sh, and no alias the tests tier runs names it as a dependency'; then
     report 0 'negative control: second unreached script with unscheduled non-sweep dep forces whole harness tier'
   else report 1 'negative control: second unreached script with unscheduled non-sweep dep forces whole harness tier' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  # 8. Planted under-reach negative control D: a sweep-driver reach line without a matching
+  #    `named as a dependency` line still builds the alias, yet cover_tier does not synthesize
+  #    dependency evidence and retains the whole-harness fallback.
+  cs_no_dep_named=$TMP/cs-no-dep-named
+  printf 'affected: %s: reached by sweep driver alias %s\n' "$SWEEP_P" "$ALIAS_A" >"$cs_no_dep_named"
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_no_dep_named run "$linux_bin"
+  if [ "$rc" = 0 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A
+shell --jobs 4" ] &&
+     has "harness tier: SELECTED -- whole -- no harness reaches $SWEEP_P, and no alias the tests tier runs names it as a dependency"; then
+    report 0 'negative control: sweep reach without literal-dependency line keeps whole-harness fallback'
+  else report 1 'negative control: sweep reach without literal-dependency line keeps whole-harness fallback' \
     "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   : >"$TMP/reach"
 }

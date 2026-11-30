@@ -594,7 +594,10 @@ ask_tests() {
   # When the ordinary list is owed, discard raw prepush output so $tests_dir/list holds only the
   # effective targets this build will run (e.g. verified sweep-driver aliases, below).
   if [ "$tests" = owed ]; then
-    : >"$tests_dir/list"
+    : >"$tests_dir/list" || {
+      tests=unread tests_why='could not reset the tests-tier alias list'
+      return
+    }
   fi
 }
 
@@ -760,31 +763,51 @@ EOF
         '') tests_owed="the list with reached sweep-driver aliases is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
       esac
       tests=owed
-      printf '%s\n' "${sweep_all[@]}" >"$tests_dir/list"
+      printf '%s\n' "${sweep_all[@]}" >"$tests_dir/list" || {
+        tests=unread tests_why='could not write sweep-driver aliases to the tests-tier list'
+        return
+      }
     elif [ ${#extra_sweep[@]} -gt 0 ]; then
-      printf '%s\n' "${extra_sweep[@]}" >>"$tests_dir/list"
+      printf '%s\n' "${extra_sweep[@]}" >>"$tests_dir/list" || {
+        tests=unread tests_why='could not append sweep-driver aliases to the tests-tier list'
+        return
+      }
     fi
   else
-    printf '%s\n' "${sweep_all[@]}" >"$tests_dir/list"
+    printf '%s\n' "${sweep_all[@]}" >"$tests_dir/list" || {
+      tests=unread tests_why='could not write sweep-driver aliases to the tests-tier list'
+      return
+    }
   fi
 }
 
-# record_sweep_deps appends exact companion literal-dependency lines to `$(list_ask)` for every
-# validated sweep-driver `(script, alias)` pair scheduled in `$tests_dir/list` (run after
-# `owed_needs` so prepush train parsing reads untouched stderr). Both `cover_tier` and the reach
-# cache then read a single dependency evidence file.
+# record_sweep_deps preserves exact literal-dependency lines emitted by the full or base-rename
+# `affected` queries into `$(list_ask)` for every validated sweep-driver `(script, alias)` pair
+# scheduled in `$tests_dir/list` (run after `owed_needs` so prepush train parsing reads untouched
+# stderr). Never synthesizes a missing dependency line: a sweep-driver line without a matching
+# `named as a dependency` line from the query keeps the whole-harness fallback.
 record_sweep_deps() {
-  local pair s a dep_file dep_line
+  local pair s a dep_file dep_line af found
   [ ${#sweep_pairs[@]} -gt 0 ] || return 0
   dep_file=$(list_ask)
   for pair in "${sweep_pairs[@]}"; do
     s=${pair%%$'\t'*}
     a=${pair#*$'\t'}
-    if [ -s "$tests_dir/list" ] && grep -qxF -- "$a" "$tests_dir/list"; then
-      dep_line="affected: $s: named as a dependency by the rule of $a"
-      if [ ! -f "$dep_file" ] || ! grep -qxF -- "$dep_line" "$dep_file"; then
-        printf '%s\n' "$dep_line" >>"$dep_file"
+    [ -s "$tests_dir/list" ] && grep -qxF -- "$a" "$tests_dir/list" || continue
+    dep_line="affected: $s: named as a dependency by the rule of $a"
+    found=0
+    for af in "$tests_dir/ask" "$tests_dir/sweep-rename-ask"; do
+      if [ -f "$af" ] && grep -qxF -- "$dep_line" "$af"; then
+        found=1
+        break
       fi
+    done
+    [ "$found" = 1 ] || continue
+    if [ ! -f "$dep_file" ] || ! grep -qxF -- "$dep_line" "$dep_file"; then
+      printf '%s\n' "$dep_line" >>"$dep_file" || {
+        tests=unread tests_why='could not preserve sweep-driver dependency evidence'
+        return
+      }
     fi
   done
 }
@@ -1579,6 +1602,10 @@ read_tests() {
     return 1
   fi
   record_sweep_deps
+  if [ "$tests" = unread ]; then
+    [ ! -s "$tests_dir/ask" ] || cat "$tests_dir/ask" >&2
+    return 1
+  fi
   linux_shell_needs
   if [ "$tests" = unread ]; then
     [ ! -s "$tests_dir/ask" ] || cat "$tests_dir/ask" >&2
