@@ -3390,21 +3390,37 @@ if [ "$FORCE" = 1 ] && [ -z "$TARGET" ]; then
 
   report=$LOGS/$stamp-skip-coverage.txt
   report_stage=$report.stage.$$
+  report_tsv=$LOGS/$stamp-skip-coverage.tsv
+  report_tsv_stage=$report_tsv.stage.$$
   scope='@runtest + @train'
   [ "$SLOW" = 1 ] && scope="$scope + @slow"
   {
     echo "skip coverage for $run_sha ($scope; forced execution)"
     [ ${#SKIP_RERUN_CLEARED[@]} -eq 0 ] ||
       echo "red units counted after a clean serial rerun: ${SKIP_RERUN_CLEARED[*]}"
-    "$AGGREGATE_SKIPS" "${aggregate_args[@]}"
+    "$AGGREGATE_SKIPS" --summary "$report_tsv_stage" "${aggregate_args[@]}"
   } >"$report_stage"
   aggregate_rc=$?
   case $aggregate_rc in
     0 | 1)
-      mv "$report_stage" "$report" || die_post_run "cannot publish $report"
+      if [ ! -f "$report_tsv_stage" ]; then
+        rm -f "$report_stage" "$report_tsv_stage"
+        die_post_run "skip aggregator did not write $report_tsv_stage"
+      fi
+      mv "$report_tsv_stage" "$report_tsv" || {
+        rm -f "$report_stage" "$report_tsv_stage"
+        die_post_run "cannot publish $report_tsv"
+      }
+      mv "$report_stage" "$report" || {
+        rm -f "$report_stage" "$report_tsv"
+        die_post_run "cannot publish $report"
+      }
       skip_report_written=1
       ;;
-    *) rm -f "$report_stage"; die_post_run "skip aggregation failed (exit $aggregate_rc)" ;;
+    *)
+      rm -f "$report_stage" "$report_tsv_stage"
+      die_post_run "skip aggregation failed (exit $aggregate_rc)"
+      ;;
   esac
   if [ "$aggregate_rc" -eq 1 ]; then
     echo "skip coverage: FAIL -- $report"
@@ -3448,16 +3464,29 @@ else
   done
   bypass_report=$LOGS/$stamp-bypass-rates.txt
   bypass_stage=$bypass_report.stage.$$
+  bypass_tsv=$LOGS/$stamp-bypass-rates.tsv
+  bypass_tsv_stage=$bypass_tsv.stage.$$
   {
     echo "bypass rates for $run_sha ($execution execution)"
-    "$AGGREGATE_BYPASSES" "${bypass_args[@]}"
+    "$AGGREGATE_BYPASSES" --summary "$bypass_tsv_stage" "${bypass_args[@]}"
   } >"$bypass_stage"
   bypass_rc=$?
   if [ "$bypass_rc" -ne 0 ]; then
-    rm -f "$bypass_stage"
+    rm -f "$bypass_stage" "$bypass_tsv_stage"
     die_post_run "bypass aggregation failed (exit $bypass_rc)"
   fi
-  mv "$bypass_stage" "$bypass_report" || die_post_run "cannot publish $bypass_report"
+  if [ ! -f "$bypass_tsv_stage" ]; then
+    rm -f "$bypass_stage" "$bypass_tsv_stage"
+    die_post_run "bypass aggregator did not write $bypass_tsv_stage"
+  fi
+  mv "$bypass_tsv_stage" "$bypass_tsv" || {
+    rm -f "$bypass_stage" "$bypass_tsv_stage"
+    die_post_run "cannot publish $bypass_tsv"
+  }
+  mv "$bypass_stage" "$bypass_report" || {
+    rm -f "$bypass_stage" "$bypass_tsv"
+    die_post_run "cannot publish $bypass_report"
+  }
   bypass_report_written=1
   bypass_result=$(grep '^result:' "$bypass_report" | head -1)
   echo "bypass rates: ${bypass_result#result: } -- $bypass_report"

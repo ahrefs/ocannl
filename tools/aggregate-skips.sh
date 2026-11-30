@@ -25,11 +25,21 @@
 #
 # Usage:
 #   tools/aggregate-skips.sh \
+#     [--summary /path/to/skip-coverage.tsv] \
 #     --known cc --known multidev_cc --known metal --known cuda --known hip \
 #     --known-box m4-max --known-box minix --known-box rog-nv \
 #     [--unswept-box m4-pro] \
 #     --run cc m4-max /path/to/cc.verdict-records \
 #     --run metal m4-max /path/to/metal.verdict-records
+#
+# `--summary PATH` writes a compact machine-readable TSV summary (schema 1)
+# beside the human-readable report on stdout for `tools/sweep-streaks.sh`:
+#   schema<TAB>1
+#   kind<TAB>skip-coverage
+#   dimension<TAB>backend|environment<TAB>status<TAB>result<TAB>completed<TAB>known<TAB>findings_count
+#   finding<TAB>backend|environment<TAB>FAIL|POTENTIAL<TAB>executable<TAB>claim
+# The summary is staged internally and written only after input validation and
+# stdout reporting succeed; failing to write it exits 2.
 #
 # `--unswept-box BOX` (repeatable) names a declared measurement box excluded from
 # the sweep's required matrix (for example, a Mac peer covered by the local macOS
@@ -59,6 +69,7 @@ unswept_boxes=()
 run_backends=()
 run_boxes=()
 run_records=()
+summary_path=
 
 die() {
   echo "aggregate-skips: $*" >&2
@@ -71,6 +82,13 @@ report_line() {
 
 while [ $# -gt 0 ]; do
   case $1 in
+    --summary)
+      [ $# -ge 2 ] || die "--summary needs a file path"
+      [ -z "$summary_path" ] || die "--summary given more than once"
+      [ -n "$2" ] || die "--summary needs a non-empty path"
+      summary_path=$2
+      shift 2
+      ;;
     --known)
       [ $# -ge 2 ] || die "--known needs a backend"
       known+=("$2")
@@ -174,6 +192,13 @@ if [ ${#run_backends[@]} -eq 0 ]; then
     report_line "environment status: insufficient (0 of ${#known_boxes[@]} $box_plural completed; need at least 2)"
   fi
   report_line "environment result: NOT AGGREGATED"
+  if [ -n "$summary_path" ]; then
+    env_status=insufficient
+    [ ${#known_boxes[@]} -eq 0 ] && env_status=unavailable
+    printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\tinsufficient\tNOT_AGGREGATED\t0\t%d\t0\ndimension\tenvironment\t%s\tNOT_AGGREGATED\t0\t%d\t0\n' \
+      "${#known[@]}" "$env_status" "${#known_boxes[@]}" >"$summary_path" ||
+      die "cannot write summary $summary_path"
+  fi
   exit 0
 fi
 
@@ -320,17 +345,31 @@ else
 fi
 
 failed=0
+b_sum_status=
+b_sum_result=
+b_sum_count=0
+e_sum_status=
+e_sum_result=
+e_sum_count=0
+e_sum_completed=0
+e_sum_known=0
 
 if [ ${#completed_backends[@]} -lt 2 ]; then
+  b_sum_status=insufficient
+  b_sum_result=NOT_AGGREGATED
   report_line "status: insufficient (${#completed_backends[@]} of ${#known[@]} known backends completed; need at least 2)"
   report_line "result: NOT AGGREGATED"
 else
   common_count=$(wc -l <"$tmp/common-backend" | tr -d ' ') || die "cannot count common skip records"
   if [ ${#missing[@]} -eq 0 ]; then
+    b_sum_status=complete
     report_line "status: complete (${#completed_backends[@]} of ${#known[@]} known backends completed)"
     if [ "$common_count" -eq 0 ]; then
+      b_sum_result=PASS
       report_line "result: PASS -- no claim was skipped on every known backend"
     else
+      b_sum_result=FAIL
+      b_sum_count=$common_count
       report_line "result: FAIL -- $common_count claim(s) skipped on every known backend"
       while IFS=$'\t' read -r test_id claim; do
         printf 'FAIL: skipped on every known backend: %s: %s\n' "$test_id" "$claim" ||
@@ -339,10 +378,14 @@ else
       failed=1
     fi
   else
+    b_sum_status=partial
     report_line "status: partial (${#completed_backends[@]} of ${#known[@]} known backends completed)"
     if [ "$common_count" -eq 0 ]; then
+      b_sum_result=CLEAR
       report_line "result: CLEAR across completed backends -- absent backends remain unknown"
     else
+      b_sum_result=POTENTIAL
+      b_sum_count=$common_count
       report_line "result: POTENTIAL -- $common_count claim(s) skipped on every completed backend; absent backends remain unknown"
       while IFS=$'\t' read -r test_id claim; do
         printf 'POTENTIAL: skipped on every completed backend: %s: %s\n' "$test_id" "$claim" ||
@@ -353,11 +396,15 @@ else
 fi
 
 if [ ${#known_boxes[@]} -eq 0 ]; then
+  e_sum_status=unavailable
+  e_sum_result=NOT_AGGREGATED
   report_line "completed boxes: <none>"
   report_line "missing boxes: <none declared>"
   report_line "environment status: unavailable (target declares no measurement-box matrix)"
   report_line "environment result: NOT AGGREGATED"
 else
+  e_sum_completed=${#completed_boxes[@]}
+  e_sum_known=${#known_boxes[@]}
   if [ ${#completed_boxes[@]} -eq 0 ]; then
     report_line "completed boxes: <none>"
   else
@@ -376,12 +423,16 @@ else
   fi
 
   if [ ${#missing_boxes[@]} -eq 0 ]; then
+    e_sum_status=complete
     environment_count=$(wc -l <"$tmp/common-environment" | tr -d ' ') ||
       die "cannot count common environment skip records"
     report_line "environment status: complete (${#completed_boxes[@]} of ${#known_boxes[@]} $box_plural completed)"
     if [ "$environment_count" -eq 0 ]; then
+      e_sum_result=PASS
       report_line "environment result: PASS -- no claim was skipped on $box_every"
     else
+      e_sum_result=FAIL
+      e_sum_count=$environment_count
       report_line "environment result: FAIL -- $environment_count claim(s) skipped on $box_every"
       while IFS=$'\t' read -r test_id claim; do
         printf 'FAIL: skipped on %s: %s: %s\n' "$box_every" "$test_id" "$claim" ||
@@ -390,15 +441,21 @@ else
       failed=1
     fi
   elif [ ${#completed_boxes[@]} -lt 2 ]; then
+    e_sum_status=insufficient
+    e_sum_result=NOT_AGGREGATED
     report_line "environment status: insufficient (${#completed_boxes[@]} of ${#known_boxes[@]} $box_plural completed; need at least 2 unless the matrix is complete)"
     report_line "environment result: NOT AGGREGATED"
   else
+    e_sum_status=partial
     environment_count=$(wc -l <"$tmp/common-environment" | tr -d ' ') ||
       die "cannot count common environment skip records"
     report_line "environment status: partial (${#completed_boxes[@]} of ${#known_boxes[@]} $box_plural completed)"
     if [ "$environment_count" -eq 0 ]; then
+      e_sum_result=CLEAR
       report_line "environment result: CLEAR across completed boxes -- absent boxes remain unknown"
     else
+      e_sum_result=POTENTIAL
+      e_sum_count=$environment_count
       report_line "environment result: POTENTIAL -- $environment_count claim(s) skipped on every completed box; absent boxes remain unknown"
       while IFS=$'\t' read -r test_id claim; do
         printf 'POTENTIAL: skipped on every completed box: %s: %s\n' "$test_id" "$claim" ||
@@ -426,5 +483,23 @@ while IFS=$'\t' read -r test_id claim owner; do
       "$test_id" "$claim"
   fi || die "cannot write report"
 done <"$tmp/outside"
+
+if [ -n "$summary_path" ]; then
+  {
+    printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\t%s\t%s\t%d\t%d\t%d\n' \
+      "$b_sum_status" "$b_sum_result" "${#completed_backends[@]}" "${#known[@]}" "$b_sum_count" &&
+      if [ "$b_sum_count" -gt 0 ]; then
+        awk -v v="$b_sum_result" 'BEGIN { FS = "\t" } { printf "finding\tbackend\t%s\t%s\t%s\n", v, $1, $2 }' \
+          "$tmp/common-backend"
+      fi &&
+      printf 'dimension\tenvironment\t%s\t%s\t%d\t%d\t%d\n' \
+        "$e_sum_status" "$e_sum_result" "$e_sum_completed" "$e_sum_known" "$e_sum_count" &&
+      if [ "$e_sum_count" -gt 0 ]; then
+        awk -v v="$e_sum_result" 'BEGIN { FS = "\t" } { printf "finding\tenvironment\t%s\t%s\t%s\n", v, $1, $2 }' \
+          "$tmp/common-environment"
+      fi
+  } >"$tmp/summary.tsv" || die "cannot stage summary"
+  cat "$tmp/summary.tsv" >"$summary_path" || die "cannot write summary $summary_path"
+fi
 
 exit "$failed"

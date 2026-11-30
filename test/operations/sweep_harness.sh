@@ -1974,11 +1974,272 @@ grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): autotune_ti
 
 # End-to-end sweep.sh integration in an isolated state directory:
 # 1) Nights 1 & 2 stay CLEAR under default N = 3; Night 3 alerts on both 100%-bypass
-#    unit and UNVERIFIED claim while sweep.sh still exits 0.
-# 2) Night 4 (--only cc checked) stays CLEAR: absent metal does not spuriously alert,
-#    and cc checking resets UNVERIFIED.
+#    unit and UNVERIFIED claim while sweep.sh still exits 0, and publishes .tsv
+#    summaries beside both .txt reports.
+# 2) Night 4 (--only cc with only sometimes-checked claim) stays CLEAR because
+#    always-bypassed claim is cached-unreached (trailing inconclusive) and metal
+#    is absent; Night 5 hitting always-bypassed claim again resumes its streak
+#    at 4 (proving cached-unreached did not clear it); Night 6 checking
+#    always-bypassed claim at 0% bypass clears the streak so Night 7 stays CLEAR
+#    under --min-streak 2.
 # 3) Scoped --target and cached-no-records sweeps report not checked; invalid
 #    OCANNL_TOOL_SWEEP_STREAK_MIN=1 refuses at startup with no run record.
+
+# Machine-readable TSV summaries (gh-ocannl-2553): both aggregators emit
+# schema-1 TSV sidecars via --summary (including 0%-bypass checked claims in
+# bypass-rates.tsv), sweep-streaks.sh prefers .tsv over .txt without falling
+# back on corrupted .tsv, and distinguishes cached-unreached claims from
+# 0%-bypass checked ones.
+mkdir -p "$tmp/streaks/tsv"
+set +e
+"$aggregate" --summary "$tmp/streaks/tsv/skip-fail-1.tsv" \
+  --known cc --known metal --known-box m4-max \
+  --run cc m4-max "$tmp/streaks/cc-skip.records" \
+  --run metal m4-max "$tmp/streaks/metal-skip.records" \
+  >"$tmp/streaks/tsv/skip-fail-1.txt"
+[ "$?" -eq 1 ]
+"$aggregate" --summary "$tmp/streaks/tsv/skip-fail-2.tsv" \
+  --known cc --known metal --known-box m4-max --unswept-box m4-pro \
+  --run cc m4-max "$tmp/streaks/cc-skip.records" \
+  --run metal m4-max "$tmp/streaks/metal-skip.records" \
+  >"$tmp/streaks/tsv/skip-fail-2.txt"
+[ "$?" -eq 1 ]
+"$aggregate" --summary "$tmp/streaks/tsv/skip-partial-pot.tsv" \
+  --known cc --known metal --known-box m4-max --known-box minix --known-box rog-nv \
+  --run cc m4-max "$tmp/streaks/cc-skip.records" \
+  --run metal minix "$tmp/streaks/metal-skip.records" \
+  >"$tmp/streaks/tsv/skip-partial-pot.txt"
+[ "$?" -eq 1 ]
+"$aggregate" --summary "$tmp/streaks/tsv/skip-partial-clear-box.tsv" \
+  --known cc --known metal --known-box m4-max --known-box minix --known-box rog-nv \
+  --run cc m4-max "$tmp/streaks/cc-pass.records" \
+  --run metal minix "$tmp/streaks/metal-skip.records" \
+  >"$tmp/streaks/tsv/skip-partial-clear-box.txt"
+[ "$?" -eq 1 ]
+set -e
+"$aggregate" --summary "$tmp/streaks/tsv/skip-pass-box.tsv" \
+  --known cc --known-box m4-max \
+  --run cc m4-max "$tmp/streaks/cc-pass.records" \
+  >"$tmp/streaks/tsv/skip-pass-box.txt"
+"$aggregate" --summary "$tmp/streaks/tsv/skip-zero.tsv" \
+  --known cc --known metal >"$tmp/streaks/tsv/skip-zero.txt"
+grep -qxF "$(printf 'schema\t1')" "$tmp/streaks/tsv/skip-fail-1.tsv"
+grep -qxF "$(printf 'kind\tskip-coverage')" "$tmp/streaks/tsv/skip-fail-1.tsv"
+grep -qxF "$(printf 'dimension\tbackend\tcomplete\tFAIL\t2\t2\t1')" "$tmp/streaks/tsv/skip-fail-1.tsv"
+grep -qxF "$(printf 'finding\tbackend\tFAIL\tverdict_skip_probe.exe\tcommon unevaluated claim')" "$tmp/streaks/tsv/skip-fail-1.tsv"
+grep -qxF "$(printf 'dimension\tenvironment\tcomplete\tFAIL\t1\t1\t1')" "$tmp/streaks/tsv/skip-fail-1.tsv"
+grep -qxF "$(printf 'finding\tenvironment\tFAIL\tverdict_skip_probe.exe\tcommon environment-gated claim')" "$tmp/streaks/tsv/skip-fail-1.tsv"
+grep -qxF "$(printf 'dimension\tbackend\tinsufficient\tNOT_AGGREGATED\t0\t2\t0')" "$tmp/streaks/tsv/skip-zero.tsv"
+grep -qxF "$(printf 'dimension\tenvironment\tunavailable\tNOT_AGGREGATED\t0\t0\t0')" "$tmp/streaks/tsv/skip-zero.tsv"
+
+hatch_paren_checked=$'OCANNL_TOOL_VERDICT_CHECKED\tqueued window contended\tfixture.exe\ttiming bound (median < 2x)'
+hatched_records "$tmp/streaks/b-cc-paren-checked.records" "$hatch_paren_checked"
+"$bypasses" --summary "$tmp/streaks/tsv/bypass-hit-1.tsv" \
+  --run m4-max/cc "$tmp/streaks/b-cc-half.records" \
+  --run m4-max/metal "$tmp/streaks/b-metal-full.records" \
+  >"$tmp/streaks/tsv/bypass-hit-1.txt"
+cp "$tmp/streaks/tsv/bypass-hit-1.tsv" "$tmp/streaks/tsv/bypass-hit-2.tsv"
+cp "$tmp/streaks/tsv/bypass-hit-1.txt" "$tmp/streaks/tsv/bypass-hit-2.txt"
+# UNVERIFIED-only bypass reports (both units at 50%, no unit at 100%) to isolate
+# the UNVERIFIED streak dimension for the cached-unreached vs 0%-bypass test.
+"$bypasses" --summary "$tmp/streaks/tsv/bypass-unver-1.tsv" \
+  --run m4-max/cc "$tmp/streaks/b-cc-half.records" \
+  --run m4-max/metal "$tmp/streaks/b-cc-half.records" \
+  >"$tmp/streaks/tsv/bypass-unver-1.txt"
+cp "$tmp/streaks/tsv/bypass-unver-1.tsv" "$tmp/streaks/tsv/bypass-unver-2.tsv"
+cp "$tmp/streaks/tsv/bypass-unver-1.txt" "$tmp/streaks/tsv/bypass-unver-2.txt"
+# Night 2a (cached-unreached): only sometimes-checked claim runs at 0% bypass;
+# timing bound (median < 2x) is absent (cached by Dune).
+"$bypasses" --summary "$tmp/streaks/tsv/bypass-unreached.tsv" \
+  --run m4-max/cc "$tmp/streaks/b-cc-clear.records" \
+  >"$tmp/streaks/tsv/bypass-unreached.txt"
+# Night 2b (0%-bypass checked): timing bound (median < 2x) runs with b=0, c=1
+# (omitted from .txt detail lines, recorded in .tsv claim rows).
+"$bypasses" --summary "$tmp/streaks/tsv/bypass-zero-checked.tsv" \
+  --run m4-max/cc "$tmp/streaks/b-cc-paren-checked.records" \
+  >"$tmp/streaks/tsv/bypass-zero-checked.txt"
+"$bypasses" --summary "$tmp/streaks/tsv/bypass-none.tsv" \
+  --run m4-max/cc "$tmp/streaks/b-none.records" \
+  >"$tmp/streaks/tsv/bypass-none.txt"
+"$bypasses" --summary "$tmp/streaks/tsv/bypass-zero.tsv" \
+  >"$tmp/streaks/tsv/bypass-zero.txt"
+grep -qxF "$(printf 'schema\t1')" "$tmp/streaks/tsv/bypass-zero-checked.tsv"
+grep -qxF "$(printf 'kind\tbypass-rates')" "$tmp/streaks/tsv/bypass-zero-checked.tsv"
+grep -qxF "$(printf 'result\tCLEAR_CHECKED\t1\t0')" "$tmp/streaks/tsv/bypass-zero-checked.tsv"
+grep -qxF "$(printf 'unit\tm4-max/cc\t0\t1')" "$tmp/streaks/tsv/bypass-zero-checked.tsv"
+grep -qxF "$(printf 'claim\tm4-max/cc\tverdict_skip_probe.exe\ttiming bound (median < 2x)\t0\t1')" \
+  "$tmp/streaks/tsv/bypass-zero-checked.tsv"
+absent '^  bypassed ' "$tmp/streaks/tsv/bypass-zero-checked.txt"
+grep -qxF "$(printf 'result\tNOT_AGGREGATED\t0\t0')" "$tmp/streaks/tsv/bypass-zero.tsv"
+grep -qxF "$(printf 'result\tCLEAR_NONE\t1\t0')" "$tmp/streaks/tsv/bypass-none.tsv"
+
+# Core gh-ocannl-2553 distinction:
+# 1) Cached-unreached night (only another claim checked at 0% bypass) is
+#    inconclusive for the unreached UNVERIFIED claim, so the streak ALERTs.
+set +e
+tsv_unreached_out=$("$streaks" --min-streak 2 \
+  --bypass-report "$tmp/streaks/tsv/bypass-unver-1.tsv" \
+  --bypass-report "$tmp/streaks/tsv/bypass-unreached.tsv" \
+  --bypass-report "$tmp/streaks/tsv/bypass-unver-2.tsv")
+tsv_unreached_rc=$?
+set -e
+[ "$tsv_unreached_rc" -eq 1 ]
+grep -qxF 'result: ALERT -- 1 streak(s) reached 2 consecutive sweeps' <<<"$tsv_unreached_out"
+grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): verdict_skip_probe.exe: timing bound (median < 2x) (m4-max/cc 1 of 1, m4-max/metal 1 of 1)' \
+  <<<"$tsv_unreached_out"
+# Negative control: the legacy .txt reports for the same 3 runs clear on
+# omission because .txt lacks per-claim 0%-bypass rows.
+"$streaks" --min-streak 2 \
+  --bypass-report "$tmp/streaks/tsv/bypass-unver-1.txt" \
+  --bypass-report "$tmp/streaks/tsv/bypass-unreached.txt" \
+  --bypass-report "$tmp/streaks/tsv/bypass-unver-2.txt" \
+  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+# 2) 0%-bypass checked night (b=0, c=1 for that claim) clears the streak.
+"$streaks" --min-streak 2 \
+  --bypass-report "$tmp/streaks/tsv/bypass-unver-1.tsv" \
+  --bypass-report "$tmp/streaks/tsv/bypass-zero-checked.tsv" \
+  --bypass-report "$tmp/streaks/tsv/bypass-unver-2.tsv" \
+  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+
+# All 4 streak dimensions and skip partial/reset rules via TSV summaries.
+set +e
+tsv_all4=$("$streaks" --min-streak 2 \
+  --skip-report "$tmp/streaks/tsv/skip-fail-1.tsv" \
+  --skip-report "$tmp/streaks/tsv/skip-partial-pot.tsv" \
+  --skip-report "$tmp/streaks/tsv/skip-fail-2.tsv" \
+  --bypass-report "$tmp/streaks/tsv/bypass-hit-1.tsv" \
+  --bypass-report "$tmp/streaks/tsv/bypass-none.tsv" \
+  --bypass-report "$tmp/streaks/tsv/bypass-hit-2.tsv")
+tsv_all4_rc=$?
+set -e
+[ "$tsv_all4_rc" -eq 1 ]
+grep -qxF 'result: ALERT -- 4 streak(s) reached 2 consecutive sweeps' <<<"$tsv_all4"
+grep -qxF 'STREAK: skipped on every box (2 consecutive sweeps): verdict_skip_probe.exe: common environment-gated claim' \
+  <<<"$tsv_all4"
+grep -qxF 'STREAK: skipped on every known backend (3 consecutive sweeps): verdict_skip_probe.exe: common unevaluated claim' \
+  <<<"$tsv_all4"
+set +e
+tsv_partial_clear_out=$("$streaks" --min-streak 2 \
+  --skip-report "$tmp/streaks/tsv/skip-fail-1.tsv" \
+  --skip-report "$tmp/streaks/tsv/skip-partial-clear-box.tsv" \
+  --skip-report "$tmp/streaks/tsv/skip-fail-2.tsv")
+tsv_partial_clear_rc=$?
+tsv_pass_box_out=$("$streaks" --min-streak 2 \
+  --skip-report "$tmp/streaks/tsv/skip-fail-1.tsv" \
+  --skip-report "$tmp/streaks/tsv/skip-pass-box.tsv" \
+  --skip-report "$tmp/streaks/tsv/skip-fail-2.tsv")
+tsv_pass_box_rc=$?
+set -e
+[ "$tsv_partial_clear_rc" -eq 1 ]
+absent 'skipped on every box' <<<"$tsv_partial_clear_out"
+[ "$tsv_pass_box_rc" -eq 1 ]
+grep -qxF 'STREAK: skipped on every known backend (2 consecutive sweeps): verdict_skip_probe.exe: common unevaluated claim' \
+  <<<"$tsv_pass_box_out"
+absent 'skipped on every box' <<<"$tsv_pass_box_out"
+
+# Directory discovery prefers .tsv over .txt per stamp and bridges legacy .txt
+# history into new .tsv summaries without splitting streaks or double-counting.
+mkdir -p "$tmp/streaks/mixed-dir"
+cp "$tmp/streaks/skip-fail-1.txt" "$tmp/streaks/mixed-dir/20261124T050000Z-skip-coverage.txt"
+cp "$tmp/streaks/tsv/skip-fail-2.txt" "$tmp/streaks/mixed-dir/20261125T050000Z-skip-coverage.txt"
+cp "$tmp/streaks/tsv/skip-fail-2.tsv" "$tmp/streaks/mixed-dir/20261125T050000Z-skip-coverage.tsv"
+cp "$tmp/streaks/bypass-hit-1.txt" "$tmp/streaks/mixed-dir/20261124T050000Z-bypass-rates.txt"
+# Night 2 has BOTH .txt (CLEAR_CHECKED) and .tsv (cached-unreached for timing bound):
+# only reading .tsv preserves the UNVERIFIED streak across Night 2 to Night 3!
+cp "$tmp/streaks/tsv/bypass-unreached.txt" "$tmp/streaks/mixed-dir/20261125T050000Z-bypass-rates.txt"
+cp "$tmp/streaks/tsv/bypass-unreached.tsv" "$tmp/streaks/mixed-dir/20261125T050000Z-bypass-rates.tsv"
+cp "$tmp/streaks/tsv/bypass-hit-2.txt" "$tmp/streaks/mixed-dir/20261126T050000Z-bypass-rates.txt"
+cp "$tmp/streaks/tsv/bypass-hit-2.tsv" "$tmp/streaks/mixed-dir/20261126T050000Z-bypass-rates.tsv"
+printf 'stage\n' >"$tmp/streaks/mixed-dir/20261126T050000Z-bypass-rates.tsv.stage.99"
+set +e
+mixed_out=$("$streaks" --min-streak 2 --logs-dir "$tmp/streaks/mixed-dir" --up-to 20261126T050000Z)
+mixed_rc=$?
+set -e
+[ "$mixed_rc" -eq 1 ]
+grep -qxF 'skip reports: 2' <<<"$mixed_out"
+grep -qxF 'bypass reports: 3' <<<"$mixed_out"
+grep -qxF 'result: ALERT -- 4 streak(s) reached 2 consecutive sweeps' <<<"$mixed_out"
+
+# No silent fallback from a corrupted .tsv to a sibling valid .txt:
+# historical corrupted .tsv exits 3; current-stamp corrupted .tsv exits 2.
+mkdir -p "$tmp/streaks/tsv-corrupt-dir"
+cp "$tmp/streaks/tsv/bypass-hit-1.txt" "$tmp/streaks/tsv-corrupt-dir/20261124T050000Z-bypass-rates.txt"
+printf 'schema\t99\n' >"$tmp/streaks/tsv-corrupt-dir/20261124T050000Z-bypass-rates.tsv"
+cp "$tmp/streaks/tsv/bypass-hit-2.txt" "$tmp/streaks/tsv-corrupt-dir/20261125T050000Z-bypass-rates.txt"
+cp "$tmp/streaks/tsv/bypass-hit-2.tsv" "$tmp/streaks/tsv-corrupt-dir/20261125T050000Z-bypass-rates.tsv"
+set +e
+tsv_hist_err=$("$streaks" --bypass-logs-dir "$tmp/streaks/tsv-corrupt-dir" --up-to 20261125T050000Z 2>&1 >/dev/null)
+tsv_hist_rc=$?
+set -e
+[ "$tsv_hist_rc" -eq 3 ]
+grep -q '^sweep-streaks: malformed historical bypass report .*20261124T050000Z-bypass-rates.tsv' <<<"$tsv_hist_err"
+printf 'schema\t99\n' >"$tmp/streaks/tsv-corrupt-dir/20261125T050000Z-bypass-rates.tsv"
+set +e
+tsv_cur_err=$("$streaks" --bypass-logs-dir "$tmp/streaks/tsv-corrupt-dir" --up-to 20261125T050000Z 2>&1 >/dev/null)
+tsv_cur_rc=$?
+set -e
+[ "$tsv_cur_rc" -eq 2 ]
+grep -q '^sweep-streaks: malformed bypass report .*20261125T050000Z-bypass-rates.tsv' <<<"$tsv_cur_err"
+
+# Fail-closed TSV summary refusals (exit 2) and aggregator --summary CLI/I/O refusals.
+printf '' >"$tmp/streaks/tsv/bad-empty.tsv"
+printf 'schema\t2\nkind\tskip-coverage\ndimension\tbackend\tcomplete\tPASS\t2\t2\t0\ndimension\tenvironment\tunavailable\tNOT_AGGREGATED\t0\t0\t0\n' \
+  >"$tmp/streaks/tsv/bad-skip-schema.tsv"
+grep -v '^finding	backend' "$tmp/streaks/tsv/skip-fail-1.tsv" >"$tmp/streaks/tsv/bad-skip-count.tsv"
+grep -v '^dimension	environment' "$tmp/streaks/tsv/skip-zero.tsv" >"$tmp/streaks/tsv/bad-skip-nodim.tsv"
+for bad_skip_tsv in bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bypass-hit-1; do
+  set +e
+  bad_err=$("$streaks" --skip-report "$tmp/streaks/tsv/$bad_skip_tsv.tsv" 2>&1 >/dev/null)
+  bad_rc=$?
+  set -e
+  [ "$bad_rc" -eq 2 ]
+  grep -q '^sweep-streaks: malformed skip report ' <<<"$bad_err"
+done
+printf 'schema\t2\nkind\tbypass-rates\nresult\tNOT_AGGREGATED\t0\t0\n' >"$tmp/streaks/tsv/bad-bypass-schema.tsv"
+sed 's/^unit	m4-max\/cc	1	1$/unit	m4-max\/cc	2	1/' "$tmp/streaks/tsv/bypass-hit-1.tsv" \
+  >"$tmp/streaks/tsv/bad-bypass-sum.tsv"
+sed 's/^result	UNVERIFIED	2	1$/result	UNVERIFIED	2	2/' "$tmp/streaks/tsv/bypass-hit-1.tsv" \
+  >"$tmp/streaks/tsv/bad-bypass-unver.tsv"
+printf '%s\nclaim\tm4-max/cc\tfoo.exe\tzero\t0\t0\n' "$(cat "$tmp/streaks/tsv/bypass-zero-checked.tsv")" \
+  >"$tmp/streaks/tsv/bad-bypass-zero-reach.tsv"
+printf '%s\nunit\tlate/cc\t0\t0\n' "$(cat "$tmp/streaks/tsv/bypass-zero-checked.tsv")" \
+  >"$tmp/streaks/tsv/bad-bypass-late-unit.tsv"
+for bad_bypass_tsv in bad-empty bad-bypass-schema bad-bypass-sum bad-bypass-unver bad-bypass-zero-reach bad-bypass-late-unit skip-fail-1; do
+  set +e
+  bad_err=$("$streaks" --bypass-report "$tmp/streaks/tsv/$bad_bypass_tsv.tsv" 2>&1 >/dev/null)
+  bad_rc=$?
+  set -e
+  [ "$bad_rc" -eq 2 ]
+  grep -q '^sweep-streaks: malformed bypass report ' <<<"$bad_err"
+done
+# Aggregator --summary CLI/I/O refusals and no-write on malformed records.
+set +e
+"$aggregate" --summary >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$aggregate" --summary '' --known cc >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$aggregate" --summary "$tmp/streaks/tsv/a.tsv" --summary "$tmp/streaks/tsv/b.tsv" --known cc >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$aggregate" --summary "$tmp/streaks/no-such-dir/out.tsv" --known cc >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$aggregate" --summary "$tmp/streaks/tsv/uncreated-skip.tsv" --known cc --run cc m4-max "$tmp/hatched-legacy.records" >/dev/null 2>&1
+[ "$?" -eq 2 ]
+[ ! -e "$tmp/streaks/tsv/uncreated-skip.tsv" ]
+"$bypasses" --summary >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$bypasses" --summary '' >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$bypasses" --summary "$tmp/streaks/tsv/a.tsv" --summary "$tmp/streaks/tsv/b.tsv" >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$bypasses" --summary "$tmp/streaks/no-such-dir/out.tsv" >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$bypasses" --run 'bad unit' "$tmp/hatched-bypass.records" >/dev/null 2>&1
+[ "$?" -eq 2 ]
+"$bypasses" --summary "$tmp/streaks/tsv/uncreated-bypass.tsv" --run a/cc "$tmp/hatched-legacy.records" >/dev/null 2>&1
+[ "$?" -eq 2 ]
+[ ! -e "$tmp/streaks/tsv/uncreated-bypass.tsv" ]
+set -e
+
 streak_state=$tmp/streak-state
 run_streak_sweep() {
   local saved_state=$state
@@ -1993,6 +2254,10 @@ streak_r1=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log$'\n'$hatch_bypass$'\n'$hatch_che
   run_streak_sweep --force --only cc --only metal)
 grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r1"
 absent '^  STREAK:' <<<"$streak_r1"
+streak_r1_skip=$(sed -n 's/^skip coverage: .* -- //p' <<<"$streak_r1" | tail -1)
+streak_r1_bypass=$(sed -n 's/^bypass rates: .* -- //p' <<<"$streak_r1" | tail -1)
+[ -f "${streak_r1_skip%.txt}.tsv" ]
+[ -f "${streak_r1_bypass%.txt}.tsv" ]
 streak_r2=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log$'\n'$hatch_bypass$'\n'$hatch_checked \
   SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log$'\n'$hatch_bypass$'\n'$hatch_bypassed_too \
   run_streak_sweep --force --only cc --only metal)
@@ -2013,6 +2278,21 @@ grep -qxF '  STREAK: UNVERIFIED bypassed claim (3 consecutive sweeps): fixture.e
 streak_r4=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep --only cc)
 grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r4"
 absent '^  STREAK:' <<<"$streak_r4"
+# Night 4 only ran sometimes-checked claim (always-bypassed claim was
+# cached-unreached), so hitting always-bypassed claim on Night 5 resumes its
+# streak at 4 instead of resetting.
+streak_r5=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc 2>&1)
+grep -qxF '  STREAK: UNVERIFIED bypassed claim (4 consecutive sweeps): fixture.exe: always-bypassed claim (m4-max/cc 1 of 1)' \
+  <<<"$streak_r5"
+# Night 6 explicitly checks always-bypassed claim at 0% bypass (b=0, c=1):
+# its .tsv claim row clears the streak, so hitting it again on Night 7 stays
+# CLEAR even at --min-streak 2.
+hatch_always_checked=$'OCANNL_TOOL_VERDICT_CHECKED\tqueued window contended\tfixture.exe\talways-bypassed claim'
+streak_r6=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep --only cc)
+grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r6"
+streak_r7=$(SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc)
+grep -q '^coverage streaks: CLEAR -- no streak reached 2 consecutive sweeps -- ' <<<"$streak_r7"
+absent '^  STREAK:' <<<"$streak_r7"
 grep -q '^coverage streaks: not checked (requires no --target)$' \
   <<<"$(run_streak_sweep --target streak-probe)"
 grep -q '^coverage streaks: not checked (no skip or bypass report written)$' \
