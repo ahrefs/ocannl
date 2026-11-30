@@ -5,8 +5,8 @@ clean built-in default cache keys match the pinned baseline on cc, cc-pool, meta
 explicit-default synthetic checks report one result per per-lookup and numerics Keyed key: true
 stating any per-lookup or numerics Keyed key at its built-in default preserves all six synthetic default cache keys: true
 stating all per-lookup and numerics Keyed keys together at their defaults preserves the keys: true
-synthetic off-default checks report one result per shared and CUDA/HIP Keyed key: true
-flipping each shared or CUDA/HIP Keyed gate off its default moves its classified component on in-scope synthetic profiles and leaves out-of-scope profiles unchanged: true
+synthetic off-default checks report one result per shared, CPU, and CUDA/HIP Keyed key: true
+flipping each shared, CPU, or CUDA/HIP Keyed gate off its default moves its classified component on in-scope synthetic profiles and leaves out-of-scope profiles unchanged: true
 production CPU and GPU default tag builders (CC, CUDA, HIP, Metal) stay at their continuity defaults: true
 the clean-default live child completed with every Keyed key other than backend unstated: true
 the running backend's default hardware_limits.codegen_tag preserves its continuity contract: true

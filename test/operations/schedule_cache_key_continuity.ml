@@ -158,78 +158,79 @@ let keyed_defaults : (string * keyed_entry) list =
     ( "cc_backend_optimization_level",
       {
         scope = Cpu;
-        mechanism = Live_only_per_lookup { default = "3"; off_defaults = [ "1"; "2" ]; under = [] };
+        mechanism = Synthetic_per_lookup { default = "3"; off_defaults = [ "1"; "2" ]; under = [] };
       } );
     ( "cc_backend_compiler_command",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = ""; off_defaults = [ "flipped-cc" ]; under = [] };
+          Synthetic_per_lookup { default = ""; off_defaults = [ "flipped-cc" ]; under = [] };
       } );
     ( "cc_backend_arch_flags",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = "auto"; off_defaults = [ "-mflipped-arch" ]; under = [] };
+          Synthetic_per_lookup { default = "auto"; off_defaults = [ "-mflipped-arch" ]; under = [] };
       } );
     ( "cc_backend_simd_flags",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = "auto"; off_defaults = [ "-mflipped-simd" ]; under = [] };
+          Synthetic_per_lookup { default = "auto"; off_defaults = [ "-mflipped-simd" ]; under = [] };
       } );
     ( "cc_backend_fp_contract",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = "auto"; off_defaults = [ "off"; "on" ]; under = [] };
+          Synthetic_per_lookup { default = "auto"; off_defaults = [ "off"; "on" ]; under = [] };
       } );
     ( "cc_backend_fast_math",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = "false"; off_defaults = [ "true" ]; under = [] };
+          Synthetic_per_lookup { default = "false"; off_defaults = [ "true" ]; under = [] };
       } );
     ( "cc_kernel_part_weight",
       {
         scope = Cpu;
-        mechanism = Live_only_per_lookup { default = "256"; off_defaults = [ "1" ]; under = [] };
+        mechanism = Synthetic_per_lookup { default = "256"; off_defaults = [ "1" ]; under = [] };
       } );
     ( "debug_check_lane_bounds",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = "false"; off_defaults = [ "true" ]; under = [] };
+          Synthetic_per_lookup { default = "false"; off_defaults = [ "true" ]; under = [] };
       } );
     ( "cc_vector_bytes",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = "-1"; off_defaults = [ "0"; "64" ]; under = [] };
+          Synthetic_per_lookup { default = "-1"; off_defaults = [ "0"; "64" ]; under = [] };
       } );
     ( "cc_vector_registers",
       {
         scope = Cpu;
-        mechanism = Live_only_per_lookup { default = "-1"; off_defaults = [ "7"; "8" ]; under = [] };
+        mechanism = Synthetic_per_lookup { default = "-1"; off_defaults = [ "7"; "8" ]; under = [] };
       } );
     ( "cc_fp16_arithmetic",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup
+          Synthetic_per_lookup
             { default = "auto"; off_defaults = [ "none"; "promoted" ]; under = [] };
       } );
     ( "cc_parallel_grid",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = "auto"; off_defaults = [ "none"; "openmp" ]; under = [] };
+          Synthetic_per_lookup
+            { default = "auto"; off_defaults = [ "dispatch"; "none"; "openmp" ]; under = [] };
       } );
     ( "cc_parallel_chunks",
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup { default = "0"; off_defaults = [ "3"; "5" ]; under = openmp_grid };
+          Synthetic_per_lookup { default = "0"; off_defaults = [ "3"; "5" ]; under = openmp_grid };
       } );
     ( "cc_grid_private_bytes_cap",
       {
@@ -242,7 +243,7 @@ let keyed_defaults : (string * keyed_entry) list =
       {
         scope = Cpu;
         mechanism =
-          Live_only_per_lookup
+          Synthetic_per_lookup
             { default = "16384"; off_defaults = [ "0"; "4096" ]; under = openmp_grid };
       } );
     ( "large_models",
@@ -399,14 +400,14 @@ type synthetic_profile = {
   limits : unit -> BI.hardware_limits;
 }
 
-(* Production CPU tag builder with fixed host/toolchain probes so the [cc] and [cc-pool] profiles
-   exercise the real [Cc_backend.codegen_tag] config reads deterministically on every host
-   (gh-ocannl-2522). *)
-let synthetic_cc_tag ?(fma_chain = "") ~parallel_grid ?parallel_chunks () =
-  Context.Cc_backend.codegen_tag_with ~compiler:"synthetic-cc" ~target_fp:"synthetic-target"
-    ~arch:"-march=synthetic" ~simd:"" ~fma_chain
-    ~vector_file:{ Ir.Vector_file.bytes = 16; registers = 16 }
-    ~fp16_support:`Promoted ~parallel_grid ?parallel_chunks
+(* Production CPU tag builder with fixed host/toolchain probe results injected inside each resolver
+   so the [cc] and [cc-pool] profiles execute the real [Cc_backend.codegen_tag] configuration
+   resolution deterministically on every host (gh-ocannl-2522). *)
+let synthetic_cc_tag ?(probed_fma_chain = "") ~probed_parallel_grid () =
+  Context.Cc_backend.codegen_tag_with ~probed_compiler:"synthetic-cc"
+    ~probed_target_fp:"synthetic-target" ~probed_arch:"-march=synthetic" ~probed_simd:""
+    ~probed_fma_chain ~probed_avx512:false ~probed_native_vector_file:(16, 16)
+    ~probed_fp16:`Promoted ~probed_parallel_grid ~probed_pool_width:2
     ~omp_env:(fun _ -> None)
     ()
 
@@ -424,7 +425,7 @@ let synthetic_profiles : synthetic_profile list =
         (fun () ->
           {
             BI.no_hardware_limits with
-            codegen_tag = Some (synthetic_cc_tag ~parallel_grid:`None ());
+            codegen_tag = Some (synthetic_cc_tag ~probed_parallel_grid:`None ());
           });
     };
     {
@@ -436,7 +437,7 @@ let synthetic_profiles : synthetic_profile list =
           {
             BI.no_hardware_limits with
             worker_pool_tag = Some "w4";
-            codegen_tag = Some (synthetic_cc_tag ~parallel_grid:`Openmp ~parallel_chunks:8 ());
+            codegen_tag = Some (synthetic_cc_tag ~probed_parallel_grid:`Openmp ());
           });
     };
     {
@@ -806,13 +807,12 @@ let run_child_synthetic () =
           if not ok then eprintf "child-synthetic off-default failed for %s\n" key;
           printf "synthetic-off-default\t%s\t%b\n" key ok
       | Live_only_per_lookup _ | Startup_alias _ | Startup_lazy _ | Parameter -> ());
-  (* Production GPU tag builders and pure helpers at clean built-in defaults. *)
   (* Production CPU and GPU tag builders and pure helpers at clean built-in defaults. *)
-  let cc_serial_tag = synthetic_cc_tag ~parallel_grid:`None () in
+  let cc_serial_tag = synthetic_cc_tag ~probed_parallel_grid:`None () in
   let cc_gcc_fma_tag =
-    synthetic_cc_tag ~fma_chain:"--param=avoid-fma-max-bits=0" ~parallel_grid:`None ()
+    synthetic_cc_tag ~probed_fma_chain:"--param=avoid-fma-max-bits=0" ~probed_parallel_grid:`None ()
   in
-  let cc_openmp_tag = synthetic_cc_tag ~parallel_grid:`Openmp ~parallel_chunks:8 () in
+  let cc_openmp_tag = synthetic_cc_tag ~probed_parallel_grid:`Openmp () in
   let cuda_tag = CLC.Cuda.codegen_tag () in
   let hip_plain_tag = CLC.Hip.codegen_tag ~target_archs:[] () in
   let hip_gfx1102_tag = CLC.Hip.codegen_tag ~target_archs:[ "gfx1102" ] () in
@@ -1167,13 +1167,13 @@ let () =
         | Live_only_per_lookup _ | Startup_alias _ | Startup_lazy _ | Parameter -> None)
   in
   let synthetic_off = keyed_rows synthetic_lines "synthetic-off-default" in
-  p "synthetic off-default checks report one result per shared and CUDA/HIP Keyed key"
+  p "synthetic off-default checks report one result per shared, CPU, and CUDA/HIP Keyed key"
     (dump_synthetic_on_fail
        (exact_key_set ~label:"synthetic-off-default" ~expected:expected_synthetic_off_keys
           ~observed:(List.map synthetic_off ~f:fst)));
-  p_all ~min:16
-    "flipping each shared or CUDA/HIP Keyed gate off its default moves its classified component on \
-     in-scope synthetic profiles and leaves out-of-scope profiles unchanged"
+  p_all ~min:30
+    "flipping each shared, CPU, or CUDA/HIP Keyed gate off its default moves its classified \
+     component on in-scope synthetic profiles and leaves out-of-scope profiles unchanged"
     synthetic_off ~f:(fun (_, ok) -> dump_synthetic_on_fail ok);
   p
     "production CPU and GPU default tag builders (CC, CUDA, HIP, Metal) stay at their continuity \
