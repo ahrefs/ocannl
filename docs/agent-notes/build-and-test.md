@@ -6250,7 +6250,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   merge whose tree is the base's, which changes nothing).
 - **After the merge,** `tools/owed-run.sh prune <head sha>` (or bare `prune`, every merged head)
   deletes the record refs of heads already on master; an open head's record stays.
-- **Scoped owed Linux shell leg (gh-ocannl-2414).** On non-Linux hosts (`uname -s` != `Linux`),
+- **Scoped owed Linux shell leg (gh-ocannl-2414, gh-ocannl-2541).** On non-Linux hosts (`uname -s` != `Linux`),
   `tools/merge-build-check.sh` owes a Linux shell leg when the head side's diff touches a `*.sh`
   source (including base-side renames) reached by the harness census
   (`tools/test-harnesses.sh --affected --list --files`) or by a sweep-driver Dune rule
@@ -6258,13 +6258,17 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   literal `.sh` dependencies of rules executing `test/operations/sweep_harness_driver.exe`, or
   `sweep-driver reach unavailable` when the Dune probe did not run, failing closed). Changes
   touching no such script (including non-shell files, `# harness: none` scripts, and unreached
-  non-sweep `*.sh` files) owe nothing new. A merge build running on Linux satisfies the harness
-  tier and any sweep-driver alias built in its tests tier by itself, owing a Linux record only for
-  reached sweep-driver aliases omitted from its tests tier (e.g. an OWED list or narrowed first
-  tier). Each reached harness member owes `linux:member:<MEMBER>` (collapsed to `linux:harnesses`
-  when the entire manifest is reached, a census ask fails on a `*.sh`, or a base-added member is
-  absent from the PR head), and each reached sweep-driver alias owes
-  `linux:@<DIR>/runtest-<NAME>`. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`
+  non-sweep `*.sh` files) owe nothing new. Validated reached sweep-driver aliases are merged into
+  the effective tests-tier list within `TESTS_MAX` even when the ordinary tests list is OWED
+  (taking priority over the ordinary list if their union exceeds `TESTS_MAX`, and failing closed
+  if sweep-driver aliases alone exceed `TESTS_MAX`), so the merged tree runs those Dune shell tests
+  and `cover_tier` scopes the remaining local harness tier to the harness census instead of running
+  all 42 harnesses. A merge build running on Linux satisfies the harness tier and those scheduled
+  sweep-driver aliases by itself, owing `linux:@ALIAS` only if a reached sweep-driver alias is
+  absent from the effective list; non-Linux hosts still owe `linux:member:<MEMBER>` (collapsed to
+  `linux:harnesses` when the entire manifest is reached, a census ask fails on a `*.sh`, or a
+  base-added member is absent from the PR head) and `linux:@<DIR>/runtest-<NAME>` for every reached
+  sweep-driver alias. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`
   print the exact `fleet-worker.sh execution leg ... --cpu --wait-window -- tools/linux-shell-leg.sh`
   command alongside `ship-pr-merge-plan:`. `tools/linux-shell-leg.sh` refuses non-Linux hosts,
   requires `dune` (and `ocamlc` for `--all-harnesses` or toolchain members), runs the requested

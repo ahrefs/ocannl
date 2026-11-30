@@ -32,6 +32,14 @@
 #              - a list of more than TESTS_MAX aliases (200, sized below): it does not run, and
 #                is OWED: such a build would not fit the bound. A cross-cutting change's first
 #                tier is held to the same length.
+#            Whenever the head side changed any `*.sh` path (including base-side renames) reached
+#            by a sweep-driver Dune rule (`affected: PATH: reached by sweep driver alias @ALIAS`),
+#            those validated aliases are merged into the effective tests-tier list within
+#            `TESTS_MAX` even when the ordinary list is OWED (gh-ocannl-2541): when the ordinary
+#            list plus missing sweep-driver aliases exceeds `TESTS_MAX`, the verified sweep-driver
+#            aliases take priority and the ordinary list becomes OWED; if the sweep-driver aliases
+#            alone exceed `TESTS_MAX`, the tier fails (`tests=unread`) rather than substituting the
+#            shell harness manifest for unrun Dune actions.
 #            The `train-` aliases the change reaches (prepush leaves them off its list) never
 #            run here: they serialize on the training lock, and a cross-cutting change reaches
 #            most of them, past the bound. They are OWED too, whatever the list's answer.
@@ -82,9 +90,11 @@
 #            successful single-path ask covers a script with empty harness reach. The checker in
 #            affected-tests.sh owns the marker grammar and conflicts. Any other changed script no
 #            member reaches leaves the tier PENDING until the tests tier's
-#            list is read (gh-ocannl-2304): it counts as covered when an alias of the list the tests
-#            tier runs here names it as a dependency, as an exact `affected: SCRIPT: named as a
-#            dependency by the rule of ALIAS` line of the ask that printed that list says
+#            list is read (gh-ocannl-2304, gh-ocannl-2541): it counts as covered when an alias of
+#            the effective list the tests tier runs here (including validated sweep-driver aliases
+#            scheduled on an OWED ordinary list) names it as a dependency, as an exact
+#            `affected: SCRIPT: named as a dependency by the rule of ALIAS` line of the ask that
+#            goes with that list says
 #            (tools/affected-tests.sh's "Literal dependencies": one rule of the alias names its
 #            path, and dune reads it as a File of that rule). Every such script covered, the tier
 #            narrows to what the paths reach, nothing when that is no member; any one not covered
@@ -94,13 +104,13 @@
 # The harness tier's scope is a fail-closed allowlist: it narrows only when HEAD is a two-parent
 # merge, its merge base and both sides' changes were read, git listed every changed path
 # unquoted, each changed path matching `*.sh` (SHELL_GLOB), asked alone, reaches a member, has a verified marker, or is
-# covered (above: named as a dependency by an alias in the list the tests tier runs here, read
-# whole-line from that ask), and the ask for all the paths answers. Anything else -- a one-parent
+# covered (above: named as a dependency by an alias in the effective list the tests tier runs here,
+# read whole-line from that ask), and the ask for all the paths answers. Anything else -- a one-parent
 # HEAD, a failed git read, a path git had to quote, an ask that fails (test-harnesses.sh refuses a
 # line of `affected --harnesses` it does not recognize, a path reading as an option, a failed
 # `affected`), an unmarked script no member reaches and no alias run here names (one an alias outside the
-# list names, a list OWED rather than run, a glob or source-tree read), or a scoped run refused
-# before any member started (exit 2) -- runs the whole tier, every group, never less. A script is
+# effective list names, a non-sweep alias on an OWED list, a glob or source-tree read), or a scoped
+# run refused before any member started (exit 2) -- runs the whole tier, every group, never less. A script is
 # asked alone because a reach the other paths make up for would hide one nothing maps. Coverage
 # is no claim that the alias drives every path through the script: it is the dune file's own
 # statement that the alias's rule depends on it, and the tests tier ran that alias green.
@@ -161,7 +171,7 @@
 # caching; a relative path resolves against the caller's initial working directory), otherwise
 # `$XDG_CACHE_HOME/ocannl/merge-build-reach` (when `XDG_CACHE_HOME` is absolute) or
 # `$HOME/.cache/ocannl/merge-build-reach` (when `HOME` is absolute); disabled if neither is set.
-# Cache-key allowlist (fail-closed): schema version (`merge-build-reach-v1`), `TESTS_MAX`, two-
+# Cache-key allowlist (fail-closed): schema version (`merge-build-reach-v2`), `TESTS_MAX`, two-
 # parent `HEAD` (`HEAD^1`, `HEAD^2`, no `HEAD^3`), `merge-base`, `HEAD^{tree}`, clean working tree
 # (`git status --porcelain -z --untracked-files=normal` empty and `git ls-files -v -z` showing only
 # `H ` entries so `assume-unchanged`/`skip-worktree` and dirty/untracked files bypass both read
@@ -385,18 +395,18 @@ narrowed() {
 }
 
 # cover_tier settles a PENDING tier from the tests tier's answer (read_tests): a script no member
-# reaches is covered by an alias of the list this build runs ($tests_dir/list, the tests tier
-# being `list`) whose rule names that script as a dependency, as one exact line
-# `affected: SCRIPT: named as a dependency by the rule of ALIAS` of the ask that printed the list
-# says (tools/affected-tests.sh, "Literal dependencies"). Every unreached script covered, the tier
-# narrows to what the paths reach; one not covered, or no list run here, leaves it whole.
-# `covered` holds SCRIPT<TAB>ALIAS lines for show_cover.
+# reaches is covered by an alias of the effective list this build runs ($tests_dir/list, including
+# validated sweep-driver aliases scheduled on an OWED ordinary list) whose rule names that script
+# as a dependency, as one exact line `affected: SCRIPT: named as a dependency by the rule of ALIAS`
+# of the ask that goes with the list says (tools/affected-tests.sh, "Literal dependencies"). Every
+# unreached script covered, the tier narrows to what the paths reach; one not covered, or no list
+# run here, leaves it whole. `covered` holds SCRIPT<TAB>ALIAS lines for show_cover.
 cover_tier() {
   local s a f found
   covered=
   [ "$pending" = 1 ] || return 0
   pending=0
-  if [ "$tests" != list ]; then
+  if [ "$tests" != list ] && [ ! -s "$tests_dir/list" ]; then
     why="whole -- no harness reaches ${unreached[0]}, and the tests tier runs no list here to cover it"
     return
   fi
@@ -581,6 +591,11 @@ ask_tests() {
     esac
     tests=owed
   fi
+  # When the ordinary list is owed, discard raw prepush output so $tests_dir/list holds only the
+  # effective targets this build will run (e.g. verified sweep-driver aliases, below).
+  if [ "$tests" = owed ]; then
+    : >"$tests_dir/list"
+  fi
 }
 
 # owed_needs sets `needs`, what tools/owed-run.sh must find recorded for the head (OWED RECORD in
@@ -664,24 +679,20 @@ owed_needs() {
   [ "$n" = 0 ] || train_why='the change reaches train- aliases, which this build does not run'
 }
 
-# linux_shell_needs appends scoped Linux shell-leg NEEDs (gh-ocannl-2414) to `needs` on non-Linux
-# hosts when the head side changed any `*.sh` path reached by the harness census or a sweep-driver
-# Dune rule, and on Linux when a reached sweep-driver alias will not be built locally by this
-# merge build's tests tier (e.g. an OWED list or cross-cutting first tier that drops it). A Linux
-# merge build always runs the harness tier locally and satisfies built sweep-driver aliases by
-# itself. Sets `linux_why` and `linux_leg_args` when any Linux need is added; fails closed
-# (`tests=unread`) when Linux shell reach cannot be read (quoted path, disabled Dune probe,
-# failed rename ask, or an invalid/absent sweep-driver alias).
-linux_shell_needs() {
-  local s line a dir last_dir= name m sorted_h sorted_d manifest_all af rrc=0
-  local ask_files=() sweep_aliases=() uniq_h=() uniq_d=() local_missing_d=()
-  linux_why= linux_leg_args=
-  if [ "$host_os" != Linux ] && [ -n "${linux_scope_err:-}" ]; then
-    tests=unread tests_why="$linux_scope_err"
-    return
-  fi
-  [ ${#scripts[@]} -gt 0 ] || [ "$linux_harness_all" = 1 ] || return 0
-  if [ ${#scripts[@]} -gt 0 ] && [ -f "$tests_dir/ask" ]; then
+# read_sweep_aliases extracts and validates sweep-driver Dune aliases reached by head-side `*.sh`
+# changes (including base-side renames), sets `sweep_all` (sorted unique validated aliases) and
+# `sweep_pairs` (`SCRIPT<TAB>ALIAS` for each validated reach), and merges missing aliases into the
+# effective `$tests_dir/list` within `TESTS_MAX` (gh-ocannl-2541). When the ordinary list plus
+# missing sweep-driver aliases exceeds `TESTS_MAX`, verified sweep-driver aliases take priority and
+# the ordinary list becomes OWED (before `owed_needs` runs, so `runtest` is owed). Fails closed
+# (`tests=unread`) on unavailable sweep reach, a failed rename ask, an invalid/absent alias, or a
+# sweep-driver set exceeding `TESTS_MAX` on its own.
+read_sweep_aliases() {
+  local s line a dir last_dir= name sorted_d af rrc=0 ordinary_n=0
+  local ask_files=() sweep_aliases=() extra_sweep=()
+  sweep_all=() sweep_pairs=()
+  [ ${#scripts[@]} -gt 0 ] || return 0
+  if [ -f "$tests_dir/ask" ]; then
     ask_files+=("$tests_dir/ask")
   fi
   if [ ${#renamed_scripts[@]} -gt 0 ]; then
@@ -702,36 +713,101 @@ linux_shell_needs() {
             return ;;
           "affected: $s: reached by sweep driver alias "*)
             a=${line#"affected: $s: reached by sweep driver alias "}
-            sweep_aliases+=("$a") ;;
+            sweep_aliases+=("$a")
+            sweep_pairs+=("$s"$'\t'"$a") ;;
         esac
       done <"$af"
     done
   done
-  if [ ${#sweep_aliases[@]} -gt 0 ]; then
-    sorted_d=$(printf '%s\n' "${sweep_aliases[@]}" | env LC_ALL=C sort -u)
-    while IFS= read -r a; do
-      [ -n "$a" ] || continue
-      if ! "${BASH:-bash}" "$root/tools/owed-run.sh" valid-target --alias "$a"; then
-        tests=unread tests_why="affected printed an invalid sweep-driver alias: $a"; return
+  [ ${#sweep_aliases[@]} -gt 0 ] || return 0
+  sorted_d=$(printf '%s\n' "${sweep_aliases[@]}" | env LC_ALL=C sort -u)
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    if ! "${BASH:-bash}" "$root/tools/owed-run.sh" valid-target --alias "$a"; then
+      tests=unread tests_why="affected printed an invalid sweep-driver alias: $a"; return
+    fi
+    dir=${a%/*} dir=${dir#@} name=${a##*/}
+    if [ "$dir" != "$last_dir" ]; then
+      if ! dune show aliases --root . "$dir" >"$tests_dir/sweep-aliases" 2>&1 </dev/null; then
+        tests=unread tests_why="Dune could not list sweep-driver aliases in $dir"; return
       fi
-      dir=${a%/*} dir=${dir#@} name=${a##*/}
-      if [ "$dir" != "$last_dir" ]; then
-        if ! dune show aliases --root . "$dir" >"$tests_dir/sweep-aliases" 2>&1 </dev/null; then
-          tests=unread tests_why="Dune could not list sweep-driver aliases in $dir"; return
-        fi
-        last_dir=$dir
-      fi
-      if ! grep -qxF "$name" "$tests_dir/sweep-aliases"; then
-        tests=unread tests_why="affected named a sweep-driver alias this tree does not have: $a"; return
-      fi
-      uniq_d+=("$a")
-    done <<EOF
+      last_dir=$dir
+    fi
+    if ! grep -qxF "$name" "$tests_dir/sweep-aliases"; then
+      tests=unread tests_why="affected named a sweep-driver alias this tree does not have: $a"; return
+    fi
+    sweep_all+=("$a")
+  done <<EOF
 $sorted_d
 EOF
+  [ ${#sweep_all[@]} -gt 0 ] || return 0
+  if [ ${#sweep_all[@]} -gt "$TESTS_MAX" ]; then
+    tests=unread tests_why="reached sweep-driver aliases (${#sweep_all[@]}) exceed the $TESTS_MAX-alias merge build limit"
+    return
   fi
+  if [ "$tests" = list ]; then
+    for a in "${sweep_all[@]}"; do
+      if [ -s "$tests_dir/list" ] && grep -qxF -- "$a" "$tests_dir/list"; then
+        continue
+      fi
+      extra_sweep+=("$a")
+    done
+    [ ! -s "$tests_dir/list" ] || ordinary_n=$(grep -c . "$tests_dir/list" || true)
+    if [ $((ordinary_n + ${#extra_sweep[@]})) -gt "$TESTS_MAX" ]; then
+      case $tests_owed in
+        *CROSS-CUTTING*) tests_owed="the change is CROSS-CUTTING and its first tier with reached sweep-driver aliases is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
+        *INCOMPLETE*) tests_owed="the list is INCOMPLETE and with reached sweep-driver aliases is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
+        '') tests_owed="the list with reached sweep-driver aliases is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
+      esac
+      tests=owed
+      printf '%s\n' "${sweep_all[@]}" >"$tests_dir/list"
+    elif [ ${#extra_sweep[@]} -gt 0 ]; then
+      printf '%s\n' "${extra_sweep[@]}" >>"$tests_dir/list"
+    fi
+  else
+    printf '%s\n' "${sweep_all[@]}" >"$tests_dir/list"
+  fi
+}
+
+# record_sweep_deps appends exact companion literal-dependency lines to `$(list_ask)` for every
+# validated sweep-driver `(script, alias)` pair scheduled in `$tests_dir/list` (run after
+# `owed_needs` so prepush train parsing reads untouched stderr). Both `cover_tier` and the reach
+# cache then read a single dependency evidence file.
+record_sweep_deps() {
+  local pair s a dep_file dep_line
+  [ ${#sweep_pairs[@]} -gt 0 ] || return 0
+  dep_file=$(list_ask)
+  for pair in "${sweep_pairs[@]}"; do
+    s=${pair%%$'\t'*}
+    a=${pair#*$'\t'}
+    if [ -s "$tests_dir/list" ] && grep -qxF -- "$a" "$tests_dir/list"; then
+      dep_line="affected: $s: named as a dependency by the rule of $a"
+      if [ ! -f "$dep_file" ] || ! grep -qxF -- "$dep_line" "$dep_file"; then
+        printf '%s\n' "$dep_line" >>"$dep_file"
+      fi
+    fi
+  done
+}
+
+# linux_shell_needs appends scoped Linux shell-leg NEEDs (gh-ocannl-2414) to `needs` on non-Linux
+# hosts when the head side changed any `*.sh` path reached by the harness census or a sweep-driver
+# Dune rule, and on Linux when a reached sweep-driver alias is absent from this merge build's
+# effective `$tests_dir/list`. A Linux merge build always runs the harness tier locally and
+# satisfies scheduled sweep-driver aliases by itself. Sets `linux_why` and `linux_leg_args` when
+# any Linux need is added; fails closed (`tests=unread`) when non-Linux shell scope could not be
+# read.
+linux_shell_needs() {
+  local a m sorted_h manifest_all
+  local uniq_h=() local_missing_d=()
+  linux_why= linux_leg_args=
+  if [ "$host_os" != Linux ] && [ -n "${linux_scope_err:-}" ]; then
+    tests=unread tests_why="$linux_scope_err"
+    return
+  fi
+  [ ${#scripts[@]} -gt 0 ] || [ "$linux_harness_all" = 1 ] || return 0
   if [ "$host_os" = Linux ]; then
-    for a in ${uniq_d[@]+"${uniq_d[@]}"}; do
-      if [ "$tests" = list ] && grep -qxF -- "$a" "$tests_dir/list"; then
+    for a in ${sweep_all[@]+"${sweep_all[@]}"}; do
+      if [ -s "$tests_dir/list" ] && grep -qxF -- "$a" "$tests_dir/list"; then
         continue
       fi
       local_missing_d+=("$a")
@@ -777,7 +853,7 @@ EOF
       fi
     fi
   fi
-  if [ "$linux_harness_all" = 0 ] && [ ${#uniq_h[@]} -eq 0 ] && [ ${#uniq_d[@]} -eq 0 ]; then
+  if [ "$linux_harness_all" = 0 ] && [ ${#uniq_h[@]} -eq 0 ] && [ ${#sweep_all[@]} -eq 0 ]; then
     return 0
   fi
   if [ "$linux_harness_all" = 1 ]; then
@@ -789,7 +865,7 @@ EOF
       linux_leg_args+="${linux_leg_args:+ }--harness $m"
     done
   fi
-  for a in ${uniq_d[@]+"${uniq_d[@]}"}; do
+  for a in ${sweep_all[@]+"${sweep_all[@]}"}; do
     needs+=("linux:$a")
     linux_leg_args+="${linux_leg_args:+ }--dune $a"
   done
@@ -994,7 +1070,7 @@ reach_cache_key() {
       return $fsha->hexdigest;
     }
 
-    feed("schema", "merge-build-reach-v1");
+    feed("schema", "merge-build-reach-v2");
     feed("tests_max", $tests_max);
     feed("base", $base);
     feed("head", $head);
@@ -1492,11 +1568,17 @@ read_tests() {
     [ ! -s "$tests_dir/ask" ] || cat "$tests_dir/ask" >&2
     return 1
   fi
+  read_sweep_aliases
+  if [ "$tests" = unread ]; then
+    [ ! -s "$tests_dir/ask" ] || cat "$tests_dir/ask" >&2
+    return 1
+  fi
   owed_needs
   if [ "$tests" = unread ]; then
     [ ! -s "$tests_dir/train-ask" ] || cat "$tests_dir/train-ask" >&2
     return 1
   fi
+  record_sweep_deps
   linux_shell_needs
   if [ "$tests" = unread ]; then
     [ ! -s "$tests_dir/ask" ] || cat "$tests_dir/ask" >&2
@@ -1686,7 +1768,7 @@ if [ ${#needs[@]} -gt 0 ]; then
     finish_tier tests "$started" "no owed-run record for ${head:0:8} admits the merged tree $(git -C "$root" rev-parse 'HEAD^{tree}'): record the run with tools/owed-run.sh record, or waive it with tools/owed-run.sh waive; tools/owed-run.sh exit $rc"
   fi
 fi
-if [ "$tests" = list ] && [ -s "$tests_dir/list" ]; then
+if [ -s "$tests_dir/list" ]; then
   targets=()
   while IFS= read -r line; do [ -z "$line" ] || targets+=("$line"); done <"$tests_dir/list"
   dune build --root . -j "$TEST_JOBS" "${targets[@]}" ||
