@@ -716,6 +716,10 @@ read_sweep_aliases() {
             return ;;
           "affected: $s: reached by sweep driver alias "*)
             a=${line#"affected: $s: reached by sweep driver alias "}
+            if [ -z "$a" ]; then
+              tests=unread tests_why="affected printed an empty sweep-driver alias for $s"
+              return
+            fi
             sweep_aliases+=("$a")
             sweep_pairs+=("$s"$'\t'"$a") ;;
         esac
@@ -723,7 +727,12 @@ read_sweep_aliases() {
     done
   done
   [ ${#sweep_aliases[@]} -gt 0 ] || return 0
-  sorted_d=$(printf '%s\n' "${sweep_aliases[@]}" | env LC_ALL=C sort -u)
+  if ! printf '%s\n' "${sweep_aliases[@]}" >"$tests_dir/sweep-raw" ||
+     ! sorted_d=$(env LC_ALL=C sort -u "$tests_dir/sweep-raw") ||
+     [ -z "$sorted_d" ]; then
+    tests=unread tests_why='could not sort reached sweep-driver aliases'
+    return
+  fi
   while IFS= read -r a; do
     [ -n "$a" ] || continue
     if ! "${BASH:-bash}" "$root/tools/owed-run.sh" valid-target --alias "$a"; then
@@ -743,7 +752,10 @@ read_sweep_aliases() {
   done <<EOF
 $sorted_d
 EOF
-  [ ${#sweep_all[@]} -gt 0 ] || return 0
+  if [ ${#sweep_all[@]} -eq 0 ]; then
+    tests=unread tests_why='reached sweep-driver aliases produced no valid target'
+    return
+  fi
   if [ ${#sweep_all[@]} -gt "$TESTS_MAX" ]; then
     tests=unread tests_why="reached sweep-driver aliases (${#sweep_all[@]}) exceed the $TESTS_MAX-alias merge build limit"
     return
@@ -844,17 +856,21 @@ linux_shell_needs() {
     return
   fi
   if [ "$linux_harness_all" = 0 ] && [ ${#linux_harness_members[@]} -gt 0 ]; then
-    sorted_h=$(printf '%s\n' "${linux_harness_members[@]}" | env LC_ALL=C sort -u)
-    while IFS= read -r m; do
-      [ -n "$m" ] || continue
-      if "${BASH:-bash}" "$root/tools/owed-run.sh" valid-target --member "$m"; then
-        uniq_h+=("$m")
-      else
-        linux_harness_all=1; uniq_h=(); break
-      fi
-    done <<EOF
+    if ! sorted_h=$(printf '%s\n' "${linux_harness_members[@]}" | env LC_ALL=C sort -u) || [ -z "$sorted_h" ]; then
+      linux_harness_all=1
+      uniq_h=()
+    else
+      while IFS= read -r m; do
+        [ -n "$m" ] || continue
+        if "${BASH:-bash}" "$root/tools/owed-run.sh" valid-target --member "$m"; then
+          uniq_h+=("$m")
+        else
+          linux_harness_all=1; uniq_h=(); break
+        fi
+      done <<EOF
 $sorted_h
 EOF
+    fi
     if [ "$linux_harness_all" = 0 ] && [ ${#uniq_h[@]} -gt 0 ]; then
       # If the base added a harness member that does not exist at $head, --harness MEMBER
       # would be unrunnable at $head; collapse to --all-harnesses (which covers every member).
