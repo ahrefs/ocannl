@@ -3316,7 +3316,20 @@ files.
   applies to an ordered stream of submissions at candidate entry. Routine dispatches within the
   call advance the phase normally, including any work submitted by debug instrumentation.
   If the IDs do not show one complete even/odd cycle, the backend reports that once per runner
-  and proceeds without padding. Mixed dispatch shapes can leave such a phase pattern.
+  and proceeds without padding. Mixed dispatch shapes can leave such a phase pattern. The pure
+  decoder lives in `Ir.Hip_timing_phase` (`padding`, `unread_sentinel`, plus domain-scoped
+  `with_observer`), pinned in the `cc` suite by `test/operations/hip_timing_phase` across all 32
+  rotations, unread sentinels at every index, uneven splits, and observed skewed patterns
+  (gh-ocannl-2533). In an exclusive discrete `gfx1102` (`tuf-amd-linux`, discrete memory) ranking
+  across six mixed-shape `bench_rank_site` sites (`wgrad`, `qkv`, `outproj` at `b8` and `b256`,
+  `BENCH_PHASE_TRACE=1`), 276 of 284 probes were recognized (275 aligned, 1 padded by 22 WGs) and
+  8 (2.8%, all on `b256` back-to-back cache-hit or `finals` candidates) were declined. Every
+  declined probe had `wave = 0` and strictly alternating `SE0`/`SE1` dispatches where each shader
+  engine individually held a clean 8-even/8-odd rotation, but dynamic SPI scheduling across large
+  grids left `SE0` and `SE1` skewed by 4–14 mod 16. Because a single idle-GPU padding launch
+  alternates SEs and changes `r_first - r_second` by at most 1, the single-rotation decoder
+  already accepts every phase state (`r_first = r_second` or `r_first = r_second + 1`) that one
+  padding launch can restore to `(0, 0)`, so cross-SE skew stays a documented decline.
   A probe compilation, mapping or allocation failure before submission leaves ordinary timing
   available. Launch and bounded-wait failures follow the existing launch and sync paths.
   The lazy probe takes its HIP compilation target and period from `device_attributes`, the
