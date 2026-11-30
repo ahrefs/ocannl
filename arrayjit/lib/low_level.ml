@@ -2923,8 +2923,8 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
      deferring a dangling [Get_local]/[Set_local] (matching [observable_replay_reads_local]).
      Unobservable templates referencing top-level locals stay eligible for same-routine inlining
      ([flip_twins]) and for a later routine declaring the same [scope_id]
-     ([footprint_materialization]), while [inherited_free_locals] in [inline_computation] refuses
-     any later routine where the local is not in scope. *)
+     ([footprint_materialization]), while [computation_free_locals] in [inline_computation] refuses
+     any later routine whose live inherited components reference a local not in scope. *)
   let escapes_local id =
     Set.mem enclosing_locals id || (Tn.is_observable top_tn && Set.mem routine_locals id)
   in
@@ -4548,7 +4548,7 @@ let instantiate_computations ?(active_components : Set.M(Int).t ref option)
   with Non_virtual i -> Error i
 
 let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inherited_unservable
-    ~call_range ~id ~inherited_merge_tainted ~inherited_free_locals ~in_scope_locals ~inherited_tns
+    ~call_range ~id ~inherited_merge_tainted ~in_scope_locals ~inherited_tns
     (optim_ctx : optimize_ctx) (traced : traced_array)
     (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
     (t * Set.M(Int).t) option =
@@ -4566,13 +4566,16 @@ let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inh
      routine's own walk; a post-hoc scan of the final code cannot. *)
   if Hash_set.mem inherited_merge_tainted traced.tn then
     raise @@ Utils.User_error (cross_routine_merge_splice_rejection traced.tn);
-  (* gh-ocannl-2551: refuse an inherited computation carrying a free [Get_local] / [Set_local] that
-     is not declared in scope at this read site (while allowing a consumer routine that declares the
-     same [scope_id] in scope, e.g. [footprint_materialization]'s [inherited-local] case). *)
+  (* gh-ocannl-2551: refuse an inherited computation whose live stored components carry a free
+     [Get_local] / [Set_local] not declared in scope at this read site (checking live [computations]
+     so supersession in this routine clears replaced requirements, while allowing a consumer routine
+     that declares the same [scope_id] in scope, e.g. [footprint_materialization]'s
+     [inherited-local] case). *)
   let has_unbound_inherited_local =
-    match Hashtbl.find inherited_free_locals traced.tn with
-    | None -> false
-    | Some free -> Set.exists free ~f:(fun id -> not (Set.mem in_scope_locals id))
+    Hash_set.mem inherited_tns traced.tn
+    && List.exists computations ~f:(fun (_, body) ->
+        Set.exists (computation_free_locals ~self:traced.tn body) ~f:(fun id ->
+            not (Set.mem in_scope_locals id)))
   in
   if has_unbound_inherited_local then (
     match on_inherited_unservable with
@@ -4754,19 +4757,12 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      update-an-inherited-virtual pattern) is tainted all the same: inlining would replay the
      inherited component. *)
   let inherited_tns = Hash_set.create (module Tnode) in
-  let inherited_free_locals = Hashtbl.create (module Tnode) in
   let inherited_merge_tainted =
     let tainted = Hash_set.create (module Tnode) in
     Hashtbl.iteri optim_ctx.computations ~f:(fun ~key ~data ->
         Hash_set.add inherited_tns key;
         if List.exists data ~f:(fun (_, body) -> computation_reads_merge ~self:key body) then
-          Hash_set.add tainted key;
-        let free =
-          List.fold data
-            ~init:(Set.empty (module Scope_id))
-            ~f:(fun acc (_, body) -> Set.union acc (computation_free_locals ~self:key body))
-        in
-        if not (Set.is_empty free) then Hashtbl.set inherited_free_locals ~key ~data:free);
+          Hash_set.add tainted key);
     tainted
   in
   (* gh-ocannl-1514, gh-ocannl-1551: a capture walk (phase 1 below) decides no [Where] with its
@@ -5071,8 +5067,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     in
     let call_range s = List.Assoc.find enclosing s ~equal:Indexing.equal_symbol in
     inline_computation ~fresh_symbol ?on_inherited_unservable ~call_range ~id
-      ~inherited_merge_tainted ~inherited_free_locals ~in_scope_locals ~inherited_tns optim_ctx
-      traced static_indices indices
+      ~inherited_merge_tainted ~in_scope_locals ~inherited_tns optim_ctx traced static_indices
+      indices
   in
   (* A [Local_scope] minted for [tn] after [tn]'s final write in this routine reads [tn]'s final
      value. If [materialize_observable_readers] commits [tn] to [On_device] at the end of the pass,

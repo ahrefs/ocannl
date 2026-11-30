@@ -773,6 +773,58 @@ let case_top_level_local_two_routines () =
   p
     (label ^ ": R2 reading unread unobservable y without tmp is refused with 19:declare-local")
     u2_rejected;
+  (* Superseding [yu] in Routine 2 with [Zero_out] + a fresh write drops the inherited [Get_local
+     tmp_u] requirement, so Routine 2 compiles and executes cleanly without declaring [tmp_u]. *)
+  let k2u = mk "tlruk2" and out_yu_sup = mk "tlruoutysup" in
+  List.iter [ k2u; out_yu_sup ] ~f:materialize;
+  let ju2 = sym () and su3 = sym () in
+  let llc_u_sup =
+    List.reduce_exn ~f:seq
+      [
+        zero yu;
+        loop_n ju2 dim (set yu [| iter ju2 |] (add (get k2u [| iter ju2 |]) (c 2.)));
+        loop_n su3 dim (set out_yu_sup [| iter su3 |] (get yu [| iter su3 |]));
+      ]
+  in
+  let ou_sup =
+    optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_sup" llc_u_sup
+  in
+  p
+    (label ^ ": R2 superseding unread unobservable y without tmp inlines cleanly")
+    (known_virtual ou_sup yu && count_get ou_sup yu = 0);
+  let k2_vals = Array.init dim ~f:(fun j -> 30. +. (5. *. Float.of_int j)) in
+  let got_sup =
+    List.hd_exn
+      (execute ~name:"cpse_tlru_sup" ou_sup
+         ~seed:[ (k2u, k2_vals); (out_yu_sup, blank dim) ]
+         ~read:[ out_yu_sup ])
+  in
+  let yu_m = mk "tlruym" and k2u_m = mk "tlruk2m" and out_yu_sup_m = mk "tlruoutysupm" in
+  List.iter [ yu_m; k2u_m; out_yu_sup_m ] ~f:materialize;
+  let ju2m = sym () and su3m = sym () in
+  let llc_u_sup_m =
+    List.reduce_exn ~f:seq
+      [
+        zero yu_m;
+        loop_n ju2m dim (set yu_m [| iter ju2m |] (add (get k2u_m [| iter ju2m |]) (c 2.)));
+        loop_n su3m dim (set out_yu_sup_m [| iter su3m |] (get yu_m [| iter su3m |]));
+      ]
+  in
+  let got_sup_m =
+    List.hd_exn
+      (execute ~name:"cpse_tlru_supm"
+         (optimize ~name:"cpse_tlru_supm" llc_u_sup_m)
+         ~seed:[ (k2u_m, k2_vals); (out_yu_sup_m, blank dim) ]
+         ~read:[ out_yu_sup_m ])
+  in
+  p_all2
+    (label ^ ": R2 superseded y executes to k2 + 2")
+    got_sup
+    (Array.map k2_vals ~f:(fun v -> v +. 2.))
+    ~f:Float.equal;
+  p_all2
+    (label ^ ": R2 superseded y agrees with materialized oracle")
+    got_sup got_sup_m ~f:Float.equal;
 
   (* Unobservable y read inside Routine 1 stays virtual for same-routine inlining (matching
      [flip_twins]), while a second routine in the same lineage that still attempts to read [y] is
