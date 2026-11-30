@@ -72,6 +72,7 @@ def wait_zombie(proc, timeout=None):
     """
     pid = proc.pid
     started = time.monotonic()
+    limit = load_tolerant_timeout(15.0) if timeout is None else timeout
     if hasattr(os, "pidfd_open"):
         try:
             pidfd = os.pidfd_open(pid)
@@ -83,9 +84,14 @@ def wait_zombie(proc, timeout=None):
                 poller = select.poll()
                 poller.register(pidfd, select.POLLIN)
                 while True:
-                    limit = load_tolerant_timeout(15.0) if timeout is None else timeout
+                    if poller.poll(0):
+                        break
+                    if timeout is None:
+                        limit = max(limit, load_tolerant_timeout(15.0))
                     remaining = limit - (time.monotonic() - started)
                     if remaining <= 0:
+                        if poller.poll(0):
+                            break
                         raise TimeoutError(f"child pid {pid} did not exit within {limit:.1f}s")
                     step = remaining if timeout is not None else min(1.0, remaining)
                     if poller.poll(step * 1000):
@@ -105,19 +111,23 @@ def wait_zombie(proc, timeout=None):
                     return
             except (OSError, IndexError):
                 pass
-        limit = load_tolerant_timeout(15.0) if timeout is None else timeout
+        if timeout is None:
+            limit = max(limit, load_tolerant_timeout(15.0))
         if time.monotonic() - started >= limit:
             raise TimeoutError(f"child pid {pid} did not become a zombie within {limit:.1f}s")
         time.sleep(0.02)
 
 
 def reap_or_kill(proc):
-    """Kill `proc` if it is still running, then reap it with a load-tolerant bound."""
+    """Kill `proc` if it is still running, then reap it within a load-tolerant bound."""
     if proc.poll() is None:
         with contextlib.suppress(OSError):
             proc.kill()
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=load_tolerant_timeout(10.0))
+    timeout = load_tolerant_timeout(10.0)
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"failed to reap child pid {proc.pid} within {timeout:.1f}s") from exc
 
 
 def publish_pid(path, pid):
@@ -431,6 +441,7 @@ class CellGroupTest(unittest.TestCase):
 
     def wait_file(self, path, timeout=None, *, proc=None):
         started = time.monotonic()
+        limit = load_tolerant_timeout(15.0) if timeout is None else timeout
         while not path.exists():
             if proc is not None and proc.poll() is not None:
                 if path.exists():
@@ -446,8 +457,11 @@ class CellGroupTest(unittest.TestCase):
                     f"child exited (returncode={proc.returncode}) before publishing {path}\n"
                     f"stdout:\n{out}\nstderr:\n{err}"
                 )
-            limit = load_tolerant_timeout(15.0) if timeout is None else timeout
+            if timeout is None:
+                limit = max(limit, load_tolerant_timeout(15.0))
             if time.monotonic() - started >= limit:
+                if path.exists():
+                    break
                 self.fail(f"child did not publish {path} within {limit:.1f}s")
             time.sleep(0.02)
 
@@ -472,6 +486,7 @@ class CellGroupTest(unittest.TestCase):
         if not self.alive(pid):
             return True
         started = time.monotonic()
+        limit = load_tolerant_timeout(10.0) if timeout is None else timeout
         if hasattr(os, "pidfd_open"):
             try:
                 pidfd = os.pidfd_open(pid)
@@ -485,7 +500,10 @@ class CellGroupTest(unittest.TestCase):
                     poller = select.poll()
                     poller.register(pidfd, select.POLLIN)
                     while True:
-                        limit = load_tolerant_timeout(10.0) if timeout is None else timeout
+                        if poller.poll(0):
+                            break
+                        if timeout is None:
+                            limit = max(limit, load_tolerant_timeout(10.0))
                         remaining = limit - (time.monotonic() - started)
                         if remaining <= 0:
                             break
@@ -497,11 +515,26 @@ class CellGroupTest(unittest.TestCase):
                 if not self.alive(pid):
                     return True
         while self.alive(pid):
-            limit = load_tolerant_timeout(10.0) if timeout is None else timeout
+            if timeout is None:
+                limit = max(limit, load_tolerant_timeout(10.0))
             if time.monotonic() - started >= limit:
                 break
             time.sleep(0.02)
         return not self.alive(pid)
+
+    def collect_driver_timeout_diagnostics(self, driver):
+        """Request a SIGUSR1 Python stack dump, then kill and reap `driver`, returning `(out, err)`."""
+        if driver.poll() is None and hasattr(signal, "SIGUSR1"):
+            with contextlib.suppress(ProcessLookupError, OSError):
+                driver.send_signal(signal.SIGUSR1)
+        try:
+            return driver.communicate(timeout=load_tolerant_timeout(1.0, cap_s=10.0))
+        except subprocess.TimeoutExpired:
+            driver.kill()
+            try:
+                return driver.communicate(timeout=load_tolerant_timeout(10.0))
+            except subprocess.TimeoutExpired as exc:
+                return exc.output, exc.stderr
 
     def communicate_with_load_cap(
         self, driver, pid, *, label, base_s=15.0, cap_s=120.0, timeout=None
@@ -512,28 +545,23 @@ class CellGroupTest(unittest.TestCase):
         the driver so genuine timeout or reap failures fail loudly with diagnostics.
         """
         started = time.monotonic()
+        limit = load_tolerant_timeout(base_s, cap_s=cap_s) if timeout is None else timeout
         while True:
-            limit = load_tolerant_timeout(base_s, cap_s=cap_s) if timeout is None else timeout
+            if timeout is None:
+                limit = max(limit, load_tolerant_timeout(base_s, cap_s=cap_s))
             remaining = limit - (time.monotonic() - started)
             if remaining <= 0:
-                break
+                try:
+                    return driver.communicate(timeout=0)
+                except subprocess.TimeoutExpired:
+                    break
             step = remaining if timeout is not None else min(1.0, remaining)
             try:
                 return driver.communicate(timeout=step)
             except subprocess.TimeoutExpired:
                 continue
         descendant_alive = self.alive(pid)
-        if driver.poll() is None and hasattr(signal, "SIGUSR1"):
-            with contextlib.suppress(ProcessLookupError, OSError):
-                driver.send_signal(signal.SIGUSR1)
-        try:
-            out, err = driver.communicate(timeout=load_tolerant_timeout(1.0, cap_s=10.0))
-        except subprocess.TimeoutExpired:
-            driver.kill()
-            try:
-                out, err = driver.communicate(timeout=load_tolerant_timeout(10.0))
-            except subprocess.TimeoutExpired as exc:
-                out, err = exc.output, exc.stderr
+        out, err = self.collect_driver_timeout_diagnostics(driver)
         self.fail(
             f"{label} exceeded {limit:.1f}s (load_ratio={_host_load_ratio():.2f}, "
             f"descendant_alive={descendant_alive}, driver_returncode={driver.returncode})\n"
@@ -860,11 +888,12 @@ class CellGroupTest(unittest.TestCase):
                         "    faulthandler.register(signal.SIGUSR1)\n"
                         "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
                         "cells.install_cancellation('test shared cells')\n"
+                        "cap = None if sys.argv[3] == 'none' else float(sys.argv[3])\n"
                         "with cap_counted_from(sys.argv[2]):\n"
                         "    print(cells.run_in_group([sys.executable, '-c', sys.argv[1], "
-                        "sys.argv[2]], '.', os.environ, float(sys.argv[3]), "
+                        "sys.argv[2]], '.', os.environ, cap, "
                         "subprocess.DEVNULL, subprocess.DEVNULL))\n",
-                        leader, pidfile, 60 if signum else 0.2,
+                        leader, pidfile, "none" if signum else "0.2",
                     ),
                     cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 ) as driver:
@@ -917,6 +946,64 @@ class CellGroupTest(unittest.TestCase):
         proc.stdin.close()
         wait_zombie(proc)
         os.kill(proc.pid, 0)  # still unreaped after lifecycle-event wait
+        # A ready exit event observed on the first check past the deadline must still succeed.
+        wait_zombie(proc, timeout=0)
+
+    def test_reap_or_kill_raises_loudly_on_failed_reap(self):
+        proc = unittest.mock.Mock(pid=4242)
+        proc.poll.return_value = None
+        proc.wait.side_effect = subprocess.TimeoutExpired("child", 10.0)
+        with self.assertRaisesRegex(TimeoutError, "4242"):
+            reap_or_kill(proc)
+        proc.kill.assert_called_once_with()
+
+    def test_post_deadline_ready_events_and_monotonic_limits(self):
+        # A completed driver observed past its deadline must return output instead of failing.
+        done = unittest.mock.Mock()
+        done.communicate.return_value = ("done\n", "")
+        self.assertEqual(
+            self.communicate_with_load_cap(done, 1, label="done control", timeout=0),
+            ("done\n", ""),
+        )
+        done.communicate.assert_called_once_with(timeout=0)
+
+        # Dropping host load mid-wait must never move an active deadline backward.
+        delayed = unittest.mock.Mock()
+        delayed.communicate.side_effect = [
+            subprocess.TimeoutExpired("driver", 1.0),
+            ("recovered\n", ""),
+        ]
+        # Initial load_ratio=5.0 -> limit=120s; later load_ratio=0.0 would shrink to 15s if
+        # recomputed non-monotonically, which at elapsed=20s would prematurely time out.
+        clock = iter([0.0, 0.0, 20.0, 20.0])
+        loads = iter([5.0, 5.0, 0.0, 0.0])
+        with (
+            unittest.mock.patch.object(time, "monotonic", side_effect=clock),
+            unittest.mock.patch.object(sys.modules[__name__], "_host_load_ratio", side_effect=loads),
+        ):
+            self.assertEqual(
+                self.communicate_with_load_cap(delayed, 1, label="monotonic control", base_s=15.0),
+                ("recovered\n", ""),
+            )
+
+        if hasattr(os, "pidfd_open"):
+            # A pidfd that becomes ready while the parent is descheduled past the deadline
+            # between poll slices must still succeed on the post-deadline poll(0) check.
+            poller = unittest.mock.Mock()
+            poller.poll.side_effect = [[], [], [(99, select.POLLIN)]]
+            zombie_proc = unittest.mock.Mock(pid=12345)
+            zclock = iter([0.0, 0.0, 20.0])
+            with (
+                unittest.mock.patch.object(os, "pidfd_open", return_value=99),
+                unittest.mock.patch.object(os, "close") as close_fd,
+                unittest.mock.patch.object(select, "poll", return_value=poller),
+                unittest.mock.patch.object(os, "waitid", create=True) as waitid,
+                unittest.mock.patch.object(time, "monotonic", side_effect=zclock),
+            ):
+                wait_zombie(zombie_proc, timeout=5.0)
+            close_fd.assert_called_once_with(99)
+            if hasattr(os, "WNOWAIT"):
+                waitid.assert_called_once_with(os.P_PID, 12345, os.WEXITED | os.WNOWAIT)
 
     @unittest.skipUnless(os.name == "posix", "SIGUSR1 stack diagnostics require POSIX")
     def test_lifecycle_waits_fail_loudly_on_surviving_or_exited_children(self):
@@ -1081,14 +1168,7 @@ class CellGroupTest(unittest.TestCase):
             marker_written = marker.exists()
             marker_text = marker.read_text() if marker_written else None
             cell_alive = self.alive(pid)
-            if driver.poll() is None:
-                with contextlib.suppress(ProcessLookupError):
-                    driver.send_signal(signal.SIGUSR1)
-            try:
-                out, err = driver.communicate(timeout=1)
-            except subprocess.TimeoutExpired:
-                driver.kill()
-                out, err = driver.communicate(timeout=10)
+            out, err = self.collect_driver_timeout_diagnostics(driver)
             self.fail(
                 f"gh1002 driver exceeded {timeout}s: marker_written={marker_written}, "
                 f"cell_alive={cell_alive}, marker={marker_text!r}, "
