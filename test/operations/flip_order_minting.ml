@@ -229,18 +229,44 @@ let () =
     ~f:(fun (_, o) ->
       List.equal String.equal o.mid_plan first.mid_plan
       && LL.equal_footprint o.mid_final first.mid_final);
+  (* Report a bounded snippet around the first mismatch rather than dumping both full normalized
+     sources (~26 KB each on CUDA): printing four full pairs exceeds Dune's ~100 KB buffered
+     action-stderr cap, causing Dune to excise middle offsets (such as mint 3 in gh-ocannl-1877's
+     first CUDA leg) with [...TRUNCATED BY DUNE...] (gh-ocannl-2527). *)
+  let first_diff_snippet ~mint a b =
+    let len_a = String.length a and len_b = String.length b in
+    let limit = Int.min len_a len_b in
+    let rec find i = if i >= limit || not (Char.equal a.[i] b.[i]) then i else find (i + 1) in
+    let pos = find 0 in
+    let lo = Int.max 0 (pos - 40) in
+    let slice s len =
+      let hi = Int.min len (pos + 120) in
+      let prefix = if lo > 0 then "..." else "" in
+      let suffix = if hi < len then "..." else "" in
+      prefix ^ String.sub s ~pos:lo ~len:(hi - lo) ^ suffix
+    in
+    Printf.sprintf "(first diff at byte %d, len %d vs %d):\n  mint 0: %s\n  mint %d: %s" pos len_a
+      len_b (slice a len_a) mint (slice b len_b)
+  in
   let same_shipped what (pick : outcome -> string * string list) =
     let text0, placements0 = pick first in
-    List.iter rest ~f:(fun (mint, o) ->
-        let text, placements = pick o in
-        if not (String.equal text text0) then
-          eprintf
-            "the %s compile's source after minting %d differs from minting 0's:\n%s\n----\n%s\n"
-            what mint text0 text;
-        List.iter2_exn placements0 placements ~f:(fun p0 p ->
-            if not (String.equal p0 p) then
-              eprintf "the %s compile's placement after minting %d: %s, minting 0's: %s\n" what mint
-                p p0));
+    let differing_mints =
+      List.filter_map rest ~f:(fun (mint, o) ->
+          let text, placements = pick o in
+          let differs = not (String.equal text text0) in
+          if differs then
+            eprintf "the %s compile's source after minting %d differs from minting 0's %s\n%!" what
+              mint
+              (first_diff_snippet ~mint text0 text);
+          List.iter2_exn placements0 placements ~f:(fun p0 p ->
+              if not (String.equal p0 p) then
+                eprintf "the %s compile's placement after minting %d: %s, minting 0's: %s\n%!" what
+                  mint p p0);
+          Option.some_if differs (Int.to_string mint))
+    in
+    if not (List.is_empty differing_mints) then
+      eprintf "the %s compile's source differs from minting 0's at mints: %s\n%!" what
+        (String.concat ~sep:", " differing_mints);
     p_all (Printf.sprintf "the %s compile emits the same source whatever was minted before" what)
       rest ~f:(fun (_, o) -> String.equal (fst (pick o)) text0);
     p_all
