@@ -297,6 +297,7 @@
  (name routine-logging)
  (deps
   (alias runtest-affine_lowering)
+  (alias runtest-autotune_seeded_singles)
   (alias runtest-cache_key_agreement)
   (alias runtest-cache_key_agreement-outranked)
   (alias runtest-cc_backend_trace_name)
