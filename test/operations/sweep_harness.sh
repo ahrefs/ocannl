@@ -22,6 +22,8 @@
 # command substitutions and subshells: without it a failing predicate inside a
 # helper such as `dest_refused` ends the harness without naming any line.
 set -Eeuo pipefail
+# Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462).
+[ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 . "$(dirname "$0")/../../scripts/harness-support.sh"
 . "$(dirname "$0")/../../scripts/process-group.sh"
 
@@ -2341,8 +2343,14 @@ grep -qxF 'bypass reports: 2' "$tmp/streaks/mixed-family.out"
 grep -qxF 'malformed historical reports: 1' "$tmp/streaks/mixed-family.out"
 grep -q '^STREAK: unit at 100% bypass (2 consecutive sweeps): ' "$tmp/streaks/mixed-family.out"
 grep -q '^WARNING: malformed history .*20261124T050000Z-skip-coverage.tsv (line 3: ' "$tmp/streaks/mixed-family.out"
-LC_ALL=C absent $'\r' "$tmp/streaks/mixed-family.out"
-LC_ALL=C absent $'\r' "$tmp/streaks/mixed-family.err"
+if env LC_ALL=C grep -q $'\r' "$tmp/streaks/mixed-family.out"; then
+  printf 'sweep_harness: unexpected CR in mixed-family.out\n' >&2
+  false
+fi
+if env LC_ALL=C grep -q $'\r' "$tmp/streaks/mixed-family.err"; then
+  printf 'sweep_harness: unexpected CR in mixed-family.err\n' >&2
+  false
+fi
 
 # Mixed-family current-stamp priority under --up-to STAMP:
 # A malformed older skip report (< STAMP) must never mask a malformed current
