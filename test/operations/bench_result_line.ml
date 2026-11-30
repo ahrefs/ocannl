@@ -176,17 +176,21 @@ let ceiling ?mma_ceiling ?(gpu = true) ?(tensorization = "not-requested") ?(narr
 
 let default_geometry = { Bench_json.grid = [| 16; 1; 1 |]; block = [| 32; 1; 1 |] }
 
-let kernel ?(flops = 1_000_000_000) ?(bytes = 1_000_000_000) ?(flops_exact = true)
-    ?(bytes_exact = true) ?(opaque = false) ?(tensorization = "not-requested") ?(seg_ms = 4.)
+let kernel ?(segment = 3) ?(segments = 12) ?(declined = 0) ?(writes = "w1.grad \"b1\"")
+    ?(written_tensors = [ "w1.grad"; "\"b1\""; "pool1.grad"; "aux.grad" ])
+    ?(written_tensor_ids = [ 10; 11; 12; 13 ]) ?(launch_geometry = default_geometry)
+    ?(flops = 1_000_000_000) ?(bytes = 1_000_000_000) ?(flops_exact = true) ?(bytes_exact = true)
+    ?(opaque = false) ?(tensorization = "not-requested") ?(seg_ms = 4.)
     ?(seg_ms_lo = 0.875 *. seg_ms) ?(seg_ms_hi = 1.25 *. seg_ms) ?(timing = "queued") () =
   {
-    Bench_json.segment = 3;
-    segments = 12;
-    declined = 0;
+    Bench_json.segment;
+    segments;
+    declined;
     (* A label with the characters that would invalidate the record, as a node name can carry. *)
-    writes = "w1.grad \"b1\"";
-    written_tensors = [ "w1.grad"; "\"b1\""; "pool1.grad"; "aux.grad" ];
-    launch_geometry = default_geometry;
+    writes;
+    written_tensors;
+    written_tensor_ids;
+    launch_geometry;
     seg_ms;
     seg_ms_lo;
     seg_ms_hi;
@@ -201,13 +205,14 @@ let kernel ?(flops = 1_000_000_000) ?(bytes = 1_000_000_000) ?(flops_exact = tru
   }
 
 (* gh-ocannl-2538: fabricated isolated kernel table rows covering retimed, refused screened and
-   declined stages, with untruncated written tensor lists (including scrubbed quotes), explicit
-   scratch/ambiguous annotations, admission verdict and launch geometry. *)
+   declined stages, with untruncated written tensor lists (including scrubbed quotes), per-run node
+   ids, explicit scratch/ambiguous annotations, admission verdict and launch geometry. *)
 let sample_isolated_kernels =
   [
     {
       Bench_json.segment = 0;
       written_tensors = [ "conv2_b.grad"; "pool1.grad"; "stage_buf" ];
+      written_tensor_ids = [ 100; 101; 102 ];
       scratch_tensors = [ "stage_buf" ];
       ambiguous_tensors = [];
       launch_geometry = { Bench_json.grid = [| 16; 1; 1 |]; block = [| 1; 1; 1 |] };
@@ -221,6 +226,7 @@ let sample_isolated_kernels =
     {
       Bench_json.segment = 1;
       written_tensors = [ "conv2_w.grad"; "\"b1\"" ];
+      written_tensor_ids = [ 103; 104 ];
       scratch_tensors = [];
       ambiguous_tensors = [ "\"b1\"" ];
       launch_geometry = { Bench_json.grid = [| 16; 6; 1 |]; block = [| 25; 1; 1 |] };
@@ -234,6 +240,7 @@ let sample_isolated_kernels =
     {
       Bench_json.segment = 2;
       written_tensors = [ "declined.grad" ];
+      written_tensor_ids = [ 105 ];
       scratch_tensors = [];
       ambiguous_tensors = [];
       launch_geometry = { Bench_json.grid = [| 1; 1; 1 |]; block = [| 1; 1; 1 |] };
@@ -248,9 +255,17 @@ let sample_isolated_kernels =
 
 let dominant_kernels =
   [
-    ( "exact",
+    ("exact", Bench_json.dominant_kernel_object ~ceiling:(ceiling ()) (Some (kernel ())));
+    ( "exact, census",
+      (* gh-ocannl-2538: a complete, internally consistent 3-kernel census matching [segment = 0]
+         and [segments = 3] with [sample_isolated_kernels]. *)
       Bench_json.dominant_kernel_object ~kernels:sample_isolated_kernels ~ceiling:(ceiling ())
-        (Some (kernel ())) );
+        (Some
+           (kernel ~segment:0 ~segments:3 ~declined:1 ~writes:"conv2_b.grad pool1.grad stage_buf"
+              ~written_tensors:[ "conv2_b.grad"; "pool1.grad"; "stage_buf" ]
+              ~written_tensor_ids:[ 100; 101; 102 ]
+              ~launch_geometry:{ Bench_json.grid = [| 16; 1; 1 |]; block = [| 1; 1; 1 |] }
+              ())) );
     ( "exact f16-native",
       (* 4e10 ops at twice 5e12 is 4 ms against 1 ms of bytes: compute binds, 8 ms is 50%. *)
       Bench_json.dominant_kernel_object
@@ -327,7 +342,7 @@ let ordinary =
       (* A fabricated counter name, deliberately not the harness's own spelling: what this test pins
          is that the wire format carries the pair, not what any one runner calls its counter. *)
     ~peak_memory:(Some (2097152, "fab-hw", "fabricated \"high-water\" counter (requested bytes)"))
-    ~dominant_kernel:(List.Assoc.find_exn dominant_kernels "exact" ~equal:String.equal)
+    ~dominant_kernel:(List.Assoc.find_exn dominant_kernels "exact, census" ~equal:String.equal)
     ~losses:[| 2.5; 1.75; 1.25 |] ()
 
 (* Everything a diverged, half-measured, tuned cell reports at once. *)
@@ -658,12 +673,16 @@ let () =
     (Yojson.Safe.equal
        (member "verdict" (member "dominant_kernel" (Yojson.Safe.from_string ordinary)))
        (`String "exact"));
-  (* gh-ocannl-2538: untruncated written tensors, launch geometry, and per-kernel isolated
+  (* gh-ocannl-2538: untruncated written tensors, node ids, launch geometry, and per-kernel isolated
      records. *)
-  p "the dominant kernel records its untruncated scrubbed written_tensors and launch_geometry"
+  p
+    "the dominant kernel records its untruncated scrubbed written_tensors, written_tensor_ids and \
+     launch_geometry"
     (let o = dk "exact" in
      Yojson.Safe.equal (member "written_tensors" o)
        (`List [ `String "w1.grad"; `String "'b1'"; `String "pool1.grad"; `String "aux.grad" ])
+     && Yojson.Safe.equal (member "written_tensor_ids" o)
+          (`List [ `Int 10; `Int 11; `Int 12; `Int 13 ])
      && Yojson.Safe.equal (member "launch_geometry" o)
           (`Assoc
              [
@@ -671,8 +690,8 @@ let () =
                ("block", `List [ `Int 32; `Int 1; `Int 1 ]);
              ]));
   p
-    "the no-kernel object carries null written_tensors, launch_geometry and kernels when no census \
-     is attached, distinct from an empty step's []"
+    "the no-kernel object carries null written_tensors, written_tensor_ids, launch_geometry and \
+     kernels when no census is attached, distinct from an empty step's []"
     (let o = dk "no-kernel" in
      let empty_step =
        Yojson.Safe.from_string
@@ -680,18 +699,21 @@ let () =
             ~ceiling:(Error "no kernel") None)
      in
      Yojson.Safe.equal (member "written_tensors" o) `Null
+     && Yojson.Safe.equal (member "written_tensor_ids" o) `Null
      && Yojson.Safe.equal (member "launch_geometry" o) `Null
      && Yojson.Safe.equal (member "kernels" o) `Null
      && Yojson.Safe.equal (member "kernels" empty_step) (`List []));
   p
-    "isolated kernel entries carry written_tensors, scratch_tensors, ambiguous_tensors, \
-     launch_geometry, timing, stage and admitted"
-    (let ks = Yojson.Safe.Util.to_list (member "kernels" (dk "exact")) in
+    "isolated kernel entries carry written_tensors, written_tensor_ids, scratch_tensors, \
+     ambiguous_tensors, launch_geometry, timing, stage and admitted"
+    (let ks = Yojson.Safe.Util.to_list (member "kernels" (dk "exact, census")) in
      match ks with
      | [ k0; k1; k2 ] ->
          Yojson.Safe.equal (member "segment" k0) (`Int 0)
          && Yojson.Safe.equal (member "written_tensors" k0)
               (`List [ `String "conv2_b.grad"; `String "pool1.grad"; `String "stage_buf" ])
+         && Yojson.Safe.equal (member "written_tensor_ids" k0)
+              (`List [ `Int 100; `Int 101; `Int 102 ])
          && Yojson.Safe.equal (member "scratch_tensors" k0) (`List [ `String "stage_buf" ])
          && Yojson.Safe.equal (member "ambiguous_tensors" k0) (`List [])
          && Yojson.Safe.equal (member "launch_geometry" k0)
@@ -705,9 +727,11 @@ let () =
          && Yojson.Safe.equal (member "admitted" k0) (`Bool true)
          && Yojson.Safe.equal (member "written_tensors" k1)
               (`List [ `String "conv2_w.grad"; `String "'b1'" ])
+         && Yojson.Safe.equal (member "written_tensor_ids" k1) (`List [ `Int 103; `Int 104 ])
          && Yojson.Safe.equal (member "ambiguous_tensors" k1) (`List [ `String "'b1'" ])
          && Yojson.Safe.equal (member "stage" k1) (`String "screened")
          && Yojson.Safe.equal (member "admitted" k1) (`Bool false)
+         && Yojson.Safe.equal (member "written_tensor_ids" k2) (`List [ `Int 105 ])
          && Yojson.Safe.equal (member "seg_ms" k2) `Null
          && Yojson.Safe.equal (member "timing" k2) `Null
          && Yojson.Safe.equal (member "stage" k2) (`String "declined")

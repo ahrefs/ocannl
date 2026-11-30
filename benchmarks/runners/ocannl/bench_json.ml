@@ -388,6 +388,8 @@ let ints arr = String.concat ~sep:"," (Array.to_list (Array.map arr ~f:Int.to_st
 let string_list xs =
   "[" ^ String.concat ~sep:"," (List.map xs ~f:(fun s -> Printf.sprintf {|"%s"|} (string s))) ^ "]"
 
+let int_list xs = "[" ^ String.concat ~sep:"," (List.map xs ~f:Int.to_string) ^ "]"
+
 let launch_geometry_object = function
   | None -> "null"
   | Some { grid; block } -> Printf.sprintf {|{"grid":[%s],"block":[%s]}|} (ints grid) (ints block)
@@ -396,8 +398,11 @@ type isolated_kernel = {
   segment : int;  (** Launch ordinal among the step's kernels ([0 .. segments - 1]). *)
   written_tensors : string list;
       (** Untruncated list of renderer-independent tensor identifiers this kernel writes
-          ({!Ir.Tnode.label_name} of {!Bench_harness.writes_of}), the identity comparisons join on
-          across arms instead of launch ordinal (gh-ocannl-2538). *)
+          ({!Ir.Tnode.label_name} of {!Bench_harness.writes_of}), one entry per distinct
+          {!Ir.Tnode.uid} so two same-labelled nodes written by one kernel are both preserved
+          (gh-ocannl-2538). *)
+  written_tensor_ids : int list;
+      (** Per-run {!Ir.Tnode.uid} identifiers parallel 1-to-1 with [written_tensors]. *)
   scratch_tensors : string list;
       (** Subset of [written_tensors] whose nodes are non-global on-chip scratch or staging buffers
           ([not (Ir.Cost_model.global_in seg tn)]), carried explicitly so comparisons do not have to
@@ -434,9 +439,9 @@ let isolated_kernel_object (k : isolated_kernel) =
     Option.value_map k.timing ~default:"null" ~f:(fun t -> Printf.sprintf {|"%s"|} (string t))
   in
   Printf.sprintf
-    {|{"segment":%d,"written_tensors":%s,"scratch_tensors":%s,"ambiguous_tensors":%s,"launch_geometry":%s,"seg_ms":%s,"seg_ms_lo":%s,"seg_ms_hi":%s,"timing":%s,"stage":"%s","admitted":%b}|}
-    k.segment (string_list k.written_tensors) (string_list k.scratch_tensors)
-    (string_list k.ambiguous_tensors)
+    {|{"segment":%d,"written_tensors":%s,"written_tensor_ids":%s,"scratch_tensors":%s,"ambiguous_tensors":%s,"launch_geometry":%s,"seg_ms":%s,"seg_ms_lo":%s,"seg_ms_hi":%s,"timing":%s,"stage":"%s","admitted":%b}|}
+    k.segment (string_list k.written_tensors) (int_list k.written_tensor_ids)
+    (string_list k.scratch_tensors) (string_list k.ambiguous_tensors)
     (launch_geometry_object (Some k.launch_geometry))
     (num k.seg_ms) (num k.seg_ms_lo) (num k.seg_ms_hi) timing_field (string k.stage) k.admitted
 
@@ -451,7 +456,10 @@ type kernel = {
           window's minimum only over-states the kernel (gh-ocannl-1818). *)
   writes : string;  (** The nodes it writes, the label a reader finds it by. *)
   written_tensors : string list;
-      (** Untruncated list of tensor identifiers this kernel writes (gh-ocannl-2538). *)
+      (** Untruncated list of tensor identifiers this kernel writes, one per distinct
+          {!Ir.Tnode.uid} (gh-ocannl-2538). *)
+  written_tensor_ids : int list;
+      (** Per-run {!Ir.Tnode.uid} identifiers parallel 1-to-1 with [written_tensors]. *)
   launch_geometry : launch_geometry;  (** Launch grid and block dimensions (gh-ocannl-2538). *)
   seg_ms : float;
       (** Its per-launch time on its own: the median of its timing calls under the configured
@@ -548,11 +556,12 @@ let dominant_kernel_object ?note ?kernels ~ceiling (kernel : kernel option) =
   let kernel_fields =
     match kernel with
     | None ->
-        {|"segment":null,"segments":null,"declined":null,"writes":null,"written_tensors":null,"launch_geometry":null,"seg_ms":null,"seg_ms_lo":null,"seg_ms_hi":null,"timing":null,"segments_ms":null,"tensorization":null,"flops":null,"bytes":null,"flops_exact":null,"bytes_exact":null,"opaque":null|}
+        {|"segment":null,"segments":null,"declined":null,"writes":null,"written_tensors":null,"written_tensor_ids":null,"launch_geometry":null,"seg_ms":null,"seg_ms_lo":null,"seg_ms_hi":null,"timing":null,"segments_ms":null,"tensorization":null,"flops":null,"bytes":null,"flops_exact":null,"bytes_exact":null,"opaque":null|}
     | Some k ->
         Printf.sprintf
-          {|"segment":%d,"segments":%d,"declined":%d,"writes":%s,"written_tensors":%s,"launch_geometry":%s,"seg_ms":%s,"seg_ms_lo":%s,"seg_ms_hi":%s,"timing":%s,"segments_ms":%s,"tensorization":%s,"flops":%d,"bytes":%d,"flops_exact":%b,"bytes_exact":%b,"opaque":%b|}
+          {|"segment":%d,"segments":%d,"declined":%d,"writes":%s,"written_tensors":%s,"written_tensor_ids":%s,"launch_geometry":%s,"seg_ms":%s,"seg_ms_lo":%s,"seg_ms_hi":%s,"timing":%s,"segments_ms":%s,"tensorization":%s,"flops":%d,"bytes":%d,"flops_exact":%b,"bytes_exact":%b,"opaque":%b|}
           k.segment k.segments k.declined (str k.writes) (string_list k.written_tensors)
+          (int_list k.written_tensor_ids)
           (launch_geometry_object (Some k.launch_geometry))
           (num k.seg_ms) (num k.seg_ms_lo) (num k.seg_ms_hi) (str k.timing) (num k.segments_ms)
           (str k.tensorization) k.flops k.bytes k.flops_exact k.bytes_exact k.opaque

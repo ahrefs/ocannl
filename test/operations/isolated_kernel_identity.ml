@@ -95,19 +95,26 @@ let arm_b_segments () =
 
 let ambiguous_segments () =
   let o0 = Ll_test.sym () and o1 = Ll_test.sym () in
+  (* Seg 0 writes BOTH same-labelled nodes [dup_a] and [dup_b] in one kernel; seg 1 writes [dup_b]
+     alone. Both writers must survive in seg 0's census with distinct [written_tensor_ids], while
+     ["iki_dup"] is flagged in [ambiguous_tensors]. *)
   let seg0 =
-    build_seg ~name:"iki_dup_0"
+    build_seg ~name:"iki_dup_both"
       (Ll_test.loop_n ~axis:LL.Grid o0 n_out
-         (Ll_test.set dup_a
-            [| it o0 |]
-            (Ll_test.add (Ll_test.get src [| it o0; fixed 0 |]) (Ll_test.c 5.))))
+         (Ll_test.seq
+            (Ll_test.set dup_a
+               [| it o0 |]
+               (Ll_test.add (Ll_test.get src [| it o0; fixed 0 |]) (Ll_test.c 5.)))
+            (Ll_test.set dup_b
+               [| it o0 |]
+               (Ll_test.add (Ll_test.get src [| it o0; fixed 0 |]) (Ll_test.c 6.)))))
   in
   let seg1 =
     build_seg ~name:"iki_dup_1"
       (Ll_test.loop_n ~axis:LL.Serial o1 n_out
          (Ll_test.set dup_b
             [| it o1 |]
-            (Ll_test.add (Ll_test.get src [| it o1; fixed 0 |]) (Ll_test.c 6.))))
+            (Ll_test.add (Ll_test.get src [| it o1; fixed 0 |]) (Ll_test.c 7.))))
   in
   [ seg0; seg1 ]
 
@@ -138,6 +145,7 @@ let compile_and_measure ~name segments =
   (values_ok, Yojson.Safe.from_string dk_str)
 
 let written_of entry = U.member "written_tensors" entry |> U.to_list |> List.map ~f:U.to_string
+let ids_of entry = U.member "written_tensor_ids" entry |> U.to_list |> List.map ~f:U.to_int
 let ambiguous_of entry = U.member "ambiguous_tensors" entry |> U.to_list |> List.map ~f:U.to_string
 
 let geometry_of entry =
@@ -216,10 +224,25 @@ let () =
     && (not (String.equal bias_name weight_name))
     && (not (String.equal bias_name pool_name))
     && not (String.equal weight_name pool_name));
-  p_all "unique-label arms report no ambiguous_tensors" (ks_a @ ks_b) ~f:(fun k ->
-      List.is_empty (ambiguous_of k));
-  p_all "distinct tensors sharing a label across segments are flagged in ambiguous_tensors" ks_amb
-    ~f:(fun k -> same_set (written_of k) [ "iki_dup" ] && same_set (ambiguous_of k) [ "iki_dup" ]);
+  p_all "unique-label arms report no ambiguous_tensors and carry distinct per-run node ids"
+    (ks_a @ ks_b) ~f:(fun k ->
+      let ids = ids_of k in
+      List.is_empty (ambiguous_of k)
+      && List.length ids = List.length (written_of k)
+      && List.length (List.dedup_and_sort ~compare:Int.compare ids) = List.length ids);
+  p
+    "one kernel writing two same-labelled nodes preserves both writers with distinct ids and flags \
+     the label ambiguous"
+    (match ks_amb with
+    | [ k0; k1 ] ->
+        let ids0 = ids_of k0 and ids1 = ids_of k1 in
+        List.equal String.equal (written_of k0) [ "iki_dup"; "iki_dup" ]
+        && (match ids0 with [ a; b ] -> a <> b | _ -> false)
+        && same_set (ambiguous_of k0) [ "iki_dup" ]
+        && List.equal String.equal (written_of k1) [ "iki_dup" ]
+        && List.length ids1 = 1
+        && same_set (ambiguous_of k1) [ "iki_dup" ]
+    | _ -> false);
   p "arm A records bias+pool in seg 0 and weight in seg 1"
     (same_set (written_of (List.nth_exn ks_a 0)) [ bias_name; pool_name ]
     && same_set (written_of (List.nth_exn ks_a 1)) [ weight_name ]);

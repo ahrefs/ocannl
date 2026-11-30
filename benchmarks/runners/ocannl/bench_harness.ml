@@ -1488,10 +1488,13 @@ let dedup_preserve_order xs =
         true))
 
 (** Renderer-independent tensor identifiers written by [seg] ({!Ir.Tnode.label_name},
-    gh-ocannl-2538): unlike {!Ir.Tnode.debug_name}, these never shift when a renderer mints
-    collision-avoiding [n<id>_] prefixes. *)
-let written_tensor_names seg =
-  dedup_preserve_order (List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.label_name)
+    gh-ocannl-2538), one entry per distinct {!Ir.Tnode.uid} (parallel to {!written_tensor_ids}) so a
+    kernel writing two distinct nodes with the same label keeps both writers in the census. *)
+let written_tensor_names seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.label_name
+
+(** Per-run {!Ir.Tnode.uid} identifiers written by [seg], parallel 1-to-1 with
+    {!written_tensor_names} (gh-ocannl-2538). *)
+let written_tensor_ids seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:(fun tn -> tn.Tn.uid)
 
 (** Non-global on-chip scratch or staging buffers written by [seg] (gh-ocannl-2538). *)
 let scratch_tensor_names seg =
@@ -1747,6 +1750,7 @@ let dominant_kernel_record ~segment ~segments ~declined ~seg_ms ?(seg_ms_lo = Fl
   let s = CM.analyze seg.Ir.Low_level.llc in
   let g = global_counts seg s in
   let written_tensors = written_tensor_names seg in
+  let written_tensor_ids = written_tensor_ids seg in
   let launch_geometry = segment_launch_geometry seg in
   let writes =
     let names = List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.debug_name in
@@ -1762,6 +1766,7 @@ let dominant_kernel_record ~segment ~segments ~declined ~seg_ms ?(seg_ms_lo = Fl
       declined;
       writes;
       written_tensors;
+      written_tensor_ids;
       launch_geometry;
       seg_ms;
       seg_ms_lo;
@@ -1980,37 +1985,58 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
   | Error exn -> no_kernel ("instrument failed: " ^ Exn.to_string exn)
   | Ok (rows, _, _, _) when List.length rows < n -> no_kernel (over_budget_note ())
   | Ok (rows, how, rescreened, retimed) -> (
-      (* Every kernel with a time: [(i, seg, spread, mma, how)], [how] [`Alone timing] with the
-         table on (each kernel re-timed in a session of its own), [`Candidate (timing, readings)]
-         for a candidate (its readings in the shared re-timing), [`Screen timing] for a kernel that
-         kept a screen reading: its second-stage one when the first stage kept it, else its
-         first-stage (isolated) one. [timing] is the mode the timing calls behind [spread] were made
-         under, as the call that made them returns it (gh-ocannl-1860). A candidate none of whose
-         re-timed readings was admitted has no time. *)
+      (* Resolve each shipped kernel's reading ONCE into [(i, seg, outcome)] so the dominant-kernel
+         summary and its JSON census row always report the exact same stage, timing mode, admission
+         and spread (gh-ocannl-1860, gh-ocannl-2538). With the table on every timed kernel was
+         re-timed in a session of its own ([`Alone timing]); otherwise re-timed candidates carry
+         [`Candidate (timing, readings)], and the rest keep their second-stage re-screen reading
+         when present else their first-stage isolated screen reading ([`Screen timing]). A candidate
+         none of whose re-timed readings was admitted has no time ([`Untimed]). *)
+      let resolved =
+        List.map rows ~f:(fun (i, seg, result) ->
+            let outcome =
+              match result with
+              | Error (Declined _) -> `Declined
+              | Error (Untimed _) -> `Untimed
+              | Ok (hermetic_timing, spread, routine) -> (
+                  let mma = routine.Context.mma in
+                  let timed_if_finite ~stage ~admitted ~timing ~deciding s =
+                    if Float.is_finite s.Bench_retime.ms then
+                      `Timed (s, mma, timing, stage, admitted, deciding)
+                    else `Untimed
+                  in
+                  match how with
+                  | `Retimed_all ->
+                      timed_if_finite ~stage:"retimed" ~admitted:true ~timing:hermetic_timing
+                        ~deciding:(`Alone hermetic_timing) spread
+                  | `Screened (_, _, _, rescreen_timing) -> (
+                      match List.Assoc.find retimed i ~equal:Int.equal with
+                      | Some (retimed_under, rs) ->
+                          let s = Bench_retime.spread_of rs in
+                          if s.Bench_retime.admitted = 0 then `Untimed
+                          else
+                            timed_if_finite ~stage:"retimed" ~admitted:true ~timing:retimed_under
+                              ~deciding:(`Candidate (retimed_under, rs))
+                              s
+                      | None -> (
+                          match List.Assoc.find rescreened i ~equal:Int.equal with
+                          | Some (_, (Some _ as queued)) ->
+                              timed_if_finite ~stage:"rescreened"
+                                ~admitted:(not (Hash_set.mem refused_rescreen_ids i))
+                                ~timing:rescreen_timing ~deciding:(`Screen rescreen_timing)
+                                (Bench_retime.spread_of [| queued |])
+                          | Some (_, None) | None ->
+                              timed_if_finite ~stage:"screened"
+                                ~admitted:(not (Hash_set.mem refused_screen_ids i))
+                                ~timing:hermetic_timing ~deciding:(`Screen hermetic_timing) spread))
+                  )
+            in
+            (i, seg, outcome))
+      in
       let timed =
-        List.filter_map rows ~f:(fun (i, seg, result) ->
-            Result.ok result
-            |> Option.bind ~f:(fun (hermetic_timing, spread, routine) ->
-                let mma = routine.Context.mma in
-                match how with
-                | `Retimed_all -> Some (i, seg, spread, mma, `Alone hermetic_timing)
-                | `Screened (_, _, _, rescreen_timing) -> (
-                    match List.Assoc.find retimed i ~equal:Int.equal with
-                    | None -> (
-                        match List.Assoc.find rescreened i ~equal:Int.equal with
-                        | Some (_, (Some _ as queued)) ->
-                            Some
-                              ( i,
-                                seg,
-                                Bench_retime.spread_of [| queued |],
-                                mma,
-                                `Screen rescreen_timing )
-                        | Some (_, None) | None ->
-                            Some (i, seg, spread, mma, `Screen hermetic_timing))
-                    | Some (retimed_under, rs) ->
-                        let s = Bench_retime.spread_of rs in
-                        if s.Bench_retime.admitted = 0 then None
-                        else Some (i, seg, s, mma, `Candidate (retimed_under, rs)))))
+        List.filter_map resolved ~f:(function
+          | i, seg, `Timed (s, mma, _, _, _, deciding) -> Some (i, seg, s, mma, deciding)
+          | _, _, (`Declined | `Untimed) -> None)
       in
       let median (_, _, s, _, _) = s.Bench_retime.ms in
       let by_median a b = Float.compare (median a) (median b) in
@@ -2068,15 +2094,19 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
             Bench_retime.screen_at_most calls retime_s isolated_rank runner_up);
       let step_ambiguous = ambiguous_tensor_names kernels in
       let isolated_kernels =
-        List.map rows ~f:(fun (i, seg, result) ->
+        List.map resolved ~f:(fun (i, seg, outcome) ->
             let written_tensors = written_tensor_names seg in
+            let written_tensor_ids = written_tensor_ids seg in
             let scratch_tensors = scratch_tensor_names seg in
-            let ambiguous_tensors = List.filter written_tensors ~f:(Hash_set.mem step_ambiguous) in
+            let ambiguous_tensors =
+              dedup_preserve_order (List.filter written_tensors ~f:(Hash_set.mem step_ambiguous))
+            in
             let launch_geometry = segment_launch_geometry seg in
             let untimed stage =
               {
                 Bench_json.segment = i;
                 written_tensors;
+                written_tensor_ids;
                 scratch_tensors;
                 ambiguous_tensors;
                 launch_geometry;
@@ -2088,11 +2118,14 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
                 admitted = false;
               }
             in
-            let timed_row ~stage ~admitted ~timing (s : Bench_retime.spread) =
-              if Float.is_finite s.Bench_retime.ms then
+            match outcome with
+            | `Declined -> untimed "declined"
+            | `Untimed -> untimed "untimed"
+            | `Timed (s, _, timing, stage, admitted, _) ->
                 {
                   Bench_json.segment = i;
                   written_tensors;
+                  written_tensor_ids;
                   scratch_tensors;
                   ambiguous_tensors;
                   launch_geometry;
@@ -2102,33 +2135,7 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
                   timing = Some (Autotune.timing_string timing);
                   stage;
                   admitted;
-                }
-              else untimed "untimed"
-            in
-            match result with
-            | Error (Declined _) -> untimed "declined"
-            | Error (Untimed _) -> untimed "untimed"
-            | Ok (hermetic_timing, spread, _routine) -> (
-                match how with
-                | `Retimed_all ->
-                    timed_row ~stage:"retimed" ~admitted:true ~timing:hermetic_timing spread
-                | `Screened (_, _, _, rescreen_timing) -> (
-                    match List.Assoc.find retimed i ~equal:Int.equal with
-                    | Some (retimed_under, rs) ->
-                        let s = Bench_retime.spread_of rs in
-                        if s.Bench_retime.admitted = 0 then untimed "untimed"
-                        else timed_row ~stage:"retimed" ~admitted:true ~timing:retimed_under s
-                    | None -> (
-                        match List.Assoc.find rescreened i ~equal:Int.equal with
-                        | Some (_, (Some _ as queued)) ->
-                            timed_row ~stage:"rescreened"
-                              ~admitted:(not (Hash_set.mem refused_rescreen_ids i))
-                              ~timing:rescreen_timing
-                              (Bench_retime.spread_of [| queued |])
-                        | Some (_, None) | None ->
-                            timed_row ~stage:"screened"
-                              ~admitted:(not (Hash_set.mem refused_screen_ids i))
-                              ~timing:hermetic_timing spread))))
+                })
       in
       match dominant with
       | None when n = 0 -> no_kernel ~kernels:[] "the step shipped no kernel segments"

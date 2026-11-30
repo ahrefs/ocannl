@@ -1,8 +1,8 @@
 both arms compute the exact discriminating host outputs: true
 both arms record both isolated kernels in launch order: true
 the three written tensor identifiers are distinct and name bias, weight and pool: true
-unique-label arms report no ambiguous_tensors: true
-distinct tensors sharing a label across segments are flagged in ambiguous_tensors: true
+unique-label arms report no ambiguous_tensors and carry distinct per-run node ids: true
+one kernel writing two same-labelled nodes preserves both writers with distinct ids and flags the label ambiguous: true
 arm A records bias+pool in seg 0 and weight in seg 1: true
 arm B records pool+weight in seg 0 and bias alone in seg 1: true
 ordinal matching pairs unrelated kernels across arms A and B: true

@@ -143,11 +143,12 @@ def dominant_kernel_timing(result):
 # Isolated per-kernel records inside `dominant_kernel.kernels` (gh-ocannl-2538).
 ISOLATED_KERNEL_STAGES = frozenset({"retimed", "rescreened", "screened", "declined", "untimed"})
 _TIMED_KERNEL_STAGES = frozenset({"retimed", "rescreened", "screened"})
-# Schedule- or rewrite-minted scratch/staging buffers (`Tnode.in_id_ident_namespace`: `<ns>__n<id>`
-# followed by `_`, `.` or end-of-name), whose ids shift across schedules; excluded from
-# written-tensor join keys alongside explicit `scratch_tensors` unless a kernel writes nothing else
-# (matching `kernel_attribution.MINTED` without catching user labels like `layer__n2out`).
-_MINTED_TENSOR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*__n\d+(?:[_.]|$)")
+# Allocation-order tensor identifiers: anonymous default-namespace nodes (`n42`, `n42.grad`,
+# `n42_tmp`) and schedule- or rewrite-minted namespaced buffers (`tile__n5_tile_q`, `tile__n5`:
+# `Tnode.in_id_ident_namespace`). Their numbers shift whenever an earlier allocation changes across
+# arms, so matching on them can pair unrelated launches (matching `kernel_attribution.ANONYMOUS_ID`,
+# without catching user labels like `layer__n2out`).
+_ANONYMOUS_TENSOR = re.compile(r"(?:^|__)n\d+(?=[_.]|$)")
 
 
 def _is_non_bool_int(value):
@@ -198,6 +199,14 @@ def _validate_isolated_kernel(entry, position):
     written = entry.get("written_tensors")
     if not isinstance(written, list) or not all(isinstance(w, str) and w for w in written):
         raise ValueError(f"{label} written_tensors must be a list of non-empty strings, got {written!r}")
+    written_ids = entry.get("written_tensor_ids")
+    if not isinstance(written_ids, list) or len(written_ids) != len(written) or not all(
+            _is_non_bool_int(uid) for uid in written_ids):
+        raise ValueError(
+            f"{label} written_tensor_ids must be a list of {len(written)} ints matching "
+            f"written_tensors, got {written_ids!r}")
+    if len(set(written_ids)) != len(written_ids):
+        raise ValueError(f"{label} written_tensor_ids contains duplicate node ids: {written_ids!r}")
     written_set = set(written)
     scratch = _validate_tensor_subset(entry, "scratch_tensors", written_set, label)
     ambiguous = _validate_tensor_subset(entry, "ambiguous_tensors", written_set, label)
@@ -227,6 +236,7 @@ def _validate_isolated_kernel(entry, position):
     return {
         "segment": int(segment),
         "written_tensors": list(written),
+        "written_tensor_ids": [int(uid) for uid in written_ids],
         "scratch_tensors": scratch,
         "ambiguous_tensors": ambiguous,
         "launch_geometry": geo,
@@ -243,8 +253,9 @@ def isolated_kernels(result):
     """The isolated per-kernel timing records of a result record (`dominant_kernel.kernels`,
     gh-ocannl-2538), validated in launch order, or None when the row ran no instrument
     (`dominant_kernel` null), its census was incomplete (over-budget or failed instrument: `kernels`
-    null), or it predates the field (`kernels` absent). ValueError for a malformed record or
-    duplicate segment ordinals."""
+    null), or it predates the field (`kernels` absent). ValueError for a malformed record,
+    non-positional segment ordinals, or a census length that disagrees with `dominant_kernel.segments`
+    or `dominant_kernel.segment`."""
     if not isinstance(result, dict):
         raise ValueError(f"expected a result object, got {result!r}")
     dk = result.get("dominant_kernel")
@@ -258,23 +269,42 @@ def isolated_kernels(result):
     if not isinstance(raw, list):
         raise ValueError(f"dominant_kernel.kernels must be a list or null, got {raw!r}")
     rows = [_validate_isolated_kernel(entry, pos) for pos, entry in enumerate(raw)]
-    seen = set()
-    for row in rows:
-        seg = row["segment"]
-        if seg in seen:
-            raise ValueError(f"duplicate isolated kernel segment ordinal: {seg}")
-        seen.add(seg)
+    for pos, row in enumerate(rows):
+        if row["segment"] != pos:
+            raise ValueError(
+                f"isolated kernel[{pos}] has segment ordinal {row['segment']}, expected {pos}")
+    declared_segments = dk.get("segments")
+    if declared_segments is not None:
+        if not _is_non_bool_int(declared_segments) or declared_segments < 0:
+            raise ValueError(
+                f"dominant_kernel.segments must be a non-negative int, got {declared_segments!r}")
+        if len(rows) != declared_segments:
+            raise ValueError(
+                f"incomplete isolated kernel census: dominant_kernel.segments={declared_segments} "
+                f"but kernels has {len(rows)} entries")
+    declared_segment = dk.get("segment")
+    if declared_segment is not None:
+        if not _is_non_bool_int(declared_segment) or declared_segment < 0:
+            raise ValueError(
+                f"dominant_kernel.segment must be a non-negative int, got {declared_segment!r}")
+        if declared_segment >= len(rows):
+            raise ValueError(
+                f"dominant_kernel.segment={declared_segment} out of range for {len(rows)} "
+                f"isolated kernels")
     return rows
 
 
 def _join_tensors(row):
-    """Written tensor identifiers a kernel joins on across arms: non-global scratch buffers
-    (`scratch_tensors`) and schedule-minted staging tiles (`tile__n...`, etc.) are ignored unless
-    the kernel writes nothing else."""
-    names = row["written_tensors"]
+    """Trusted cross-arm written tensor keys for a kernel: excludes non-global scratch buffers
+    (`scratch_tensors`), schedule-minted names (`<ns>__n<id>`), and anonymous allocation-ID names
+    (`n<id>`, `n<id>.grad`, ...). Returns [] when a kernel writes only scratch or anonymous nodes so
+    it stays in the census as unattributed rather than joining unrelated launches across allocation
+    shifts."""
     scratch = set(row.get("scratch_tensors", ()))
-    kept = [w for w in names if w not in scratch and not _MINTED_TENSOR.match(w)]
-    return kept if kept else list(names)
+    return [
+        w for w in row["written_tensors"]
+        if w not in scratch and not _ANONYMOUS_TENSOR.search(w)
+    ]
 
 
 def compare_isolated_kernels(base, head):
@@ -283,15 +313,18 @@ def compare_isolated_kernels(base, head):
 
     In an A/B where a companion tensor moves from one launch to another (or launch ordinals shift
     or swap), ordinal matching compares unrelated kernels and blames the wrong launch. Indexing
-    each arm's rows by the non-scratch/non-minted tensors they write joins every tensor's launches
-    across arms, exposes companion movement (`companions_removed`, `companions_added`, `status =
+    each arm's rows by the trusted named non-scratch tensors they write joins every tensor's
+    launches across arms, leaves scratch-only or anonymous-ID-only launches in
+    `unattributed_base`/`unattributed_head` rather than joining on unstable allocation numbers,
+    exposes companion movement (`companions_removed`, `companions_added`, `status =
     'companions_changed'`), flags launch-geometry changes (`geometry_changed`) independent of launch
-    order across multi-writer tensors, refuses to aggregate labels flagged in `ambiguous_tensors`
-    (`status = 'ambiguous'`), and computes `delta_ms` only when every launch writing that tensor in
-    both arms has an admitted reading under one `autotune_timing` mode.
+    order across multi-writer tensors, refuses to aggregate labels shared by distinct tensor node
+    ids (`ambiguous_tensors` or multiple `written_tensor_ids` for one label, `status = 'ambiguous'`),
+    and computes `delta_ms` only when every launch writing that tensor in both arms has an admitted
+    reading under one `autotune_timing` mode.
 
     Raises ValueError when either side carries no complete isolated kernel list (`kernels` absent or
-    null) or a malformed one.
+    null) or a malformed/incomplete one.
     """
     base_rows = isolated_kernels(base)
     head_rows = isolated_kernels(head)
@@ -302,14 +335,22 @@ def compare_isolated_kernels(base, head):
 
     def index_arm(rows):
         by_tensor, unattributed = {}, []
+        uids_by_label = {}
+        ambiguous = set()
         for row in rows:
+            ambiguous.update(row["ambiguous_tensors"])
+            for name, uid in zip(row["written_tensors"], row["written_tensor_ids"]):
+                uids_by_label.setdefault(name, set()).add(uid)
             tensors = _join_tensors(row)
             if not tensors:
                 unattributed.append(row)
                 continue
             for tensor in dict.fromkeys(tensors):
                 by_tensor.setdefault(tensor, []).append(row)
-        return by_tensor, unattributed
+        for name, uids in uids_by_label.items():
+            if len(uids) > 1:
+                ambiguous.add(name)
+        return by_tensor, unattributed, ambiguous
 
     def arm_timing(rows):
         if not rows:
@@ -322,13 +363,13 @@ def compare_isolated_kernels(base, head):
         return sum(r["seg_ms"] for r in rows), timings, False, False
 
     def writer_signatures(rows):
-        return Counter(tuple(sorted(set(_join_tensors(r)))) for r in rows)
+        return Counter(tuple(sorted(_join_tensors(r))) for r in rows)
 
     def writer_geometries(rows, by_signature):
         if by_signature:
             return Counter(
                 (
-                    tuple(sorted(set(_join_tensors(r)))),
+                    tuple(sorted(_join_tensors(r))),
                     tuple(r["launch_geometry"]["grid"]),
                     tuple(r["launch_geometry"]["block"]),
                 )
@@ -339,14 +380,14 @@ def compare_isolated_kernels(base, head):
             for r in rows
         )
 
-    base_by_tensor, unattributed_base = index_arm(base_rows)
-    head_by_tensor, unattributed_head = index_arm(head_rows)
+    base_by_tensor, unattributed_base, base_ambiguous = index_arm(base_rows)
+    head_by_tensor, unattributed_head, head_ambiguous = index_arm(head_rows)
+    ambiguous_labels = base_ambiguous | head_ambiguous
     by_tensor = []
     for tensor in sorted(set(base_by_tensor) | set(head_by_tensor)):
         b_rows = base_by_tensor.get(tensor, [])
         h_rows = head_by_tensor.get(tensor, [])
-        is_ambiguous = any(tensor in r["ambiguous_tensors"] for r in b_rows) or any(
-            tensor in r["ambiguous_tensors"] for r in h_rows)
+        is_ambiguous = tensor in ambiguous_labels
         b_comp = sorted({w for r in b_rows for w in _join_tensors(r) if w != tensor})
         h_comp = sorted({w for r in h_rows for w in _join_tensors(r) if w != tensor})
         removed = sorted(set(b_comp) - set(h_comp))

@@ -183,6 +183,8 @@ p_all("each JSON isolated kernel agrees with its stderr table row's geometry, wr
           pair[0]["launch_geometry"]["grid"] == [int(x) for x in pair[1]["grid"].split(";")]
           and pair[0]["launch_geometry"]["block"] == [int(x) for x in pair[1]["block"].split(";")]
           and bool(pair[0]["written_tensors"])
+          and len(pair[0]["written_tensor_ids"]) == len(pair[0]["written_tensors"])
+          and len(set(pair[0]["written_tensor_ids"])) == len(pair[0]["written_tensor_ids"])
           and (
               (pair[1]["failure"] is None
                and pair[0]["stage"] == "retimed"
