@@ -2411,6 +2411,222 @@ def substitution_gate(substituted):
     )
 
 
+# Arm outcome states that always indicate a fatal failure (bench_json.ml / Autotune.outcome_name).
+TERMINAL_FAILURE_STATES = ("search-died", "pre-search-failure")
+# Per-arm refused timing-window counters: total refusals, then the two disjoint non-contention causes.
+REFUSAL_COUNT_KEYS = ("timings_contended", "timings_unbatched", "timings_unreadable")
+
+
+def _positive_int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def search_pass_arm_health(pass1):
+    """Extract the pass-1 arm-health fields carried onto a two-pass tuned cell's pass-2 row.
+
+    Pass 2 replays from `autotune_cache`, so pass 1's per-arm `state`, `terminal_failure`,
+    `budget_cut`, and refused timing-window counts (`timings_contended`, `timings_unbatched`,
+    `timings_unreadable`) would otherwise vanish from `results.jsonl`, `report.md`, and the sweep
+    gates/notices (gh-ocannl-2514). Returns None when `pass1` carries no `tune.arms` list.
+    """
+    tune = pass1.get("tune") if isinstance(pass1, dict) else None
+    arms = tune.get("arms") if isinstance(tune, dict) else None
+    if not isinstance(arms, list):
+        return None
+    summary = []
+    for arm in arms:
+        if not isinstance(arm, dict):
+            continue
+        summary.append(
+            {
+                "arm": arm.get("arm"),
+                "state": arm.get("state"),
+                "budget_cut": arm.get("budget_cut") is True,
+                "timings_contended": _positive_int(arm.get("timings_contended")),
+                "timings_unbatched": _positive_int(arm.get("timings_unbatched")),
+                "timings_unreadable": _positive_int(arm.get("timings_unreadable")),
+                "terminal_failure": arm.get("terminal_failure"),
+            }
+        )
+    return summary
+
+
+def _arm_sources(result):
+    """Yield `(pass_name, arm_dict)` pairs from carried-over pass-1 arms and the row's own arms."""
+    search_arms = result.get("search_pass_arms")
+    if isinstance(search_arms, list):
+        for arm in search_arms:
+            if isinstance(arm, dict):
+                yield "search", arm
+    tune = result.get("tune")
+    timed_arms = tune.get("arms") if isinstance(tune, dict) else None
+    if isinstance(timed_arms, list):
+        for arm in timed_arms:
+            if isinstance(arm, dict):
+                yield "timed", arm
+
+
+def _arm_label(entry):
+    arm = display_value(str(entry["arm"])) if entry.get("arm") is not None else "?"
+    prefix = "search pass " if entry.get("pass") == "search" else ""
+    return f"{prefix}arm {arm}"
+
+
+def _terminal_failure_detail(entry):
+    tf = entry.get("terminal_failure")
+    if isinstance(tf, str) and tf:
+        return display_value(tf)
+    if tf is not None and not isinstance(tf, str):
+        return display_value(json.dumps(tf, sort_keys=True))
+    state = entry.get("state")
+    if isinstance(state, str) and state:
+        return display_value(state)
+    return "terminal failure"
+
+
+def _refusal_counts(arm):
+    return {k: _positive_int(arm.get(k)) for k in REFUSAL_COUNT_KEYS}
+
+
+def _refusal_detail(entry):
+    contended = _positive_int(entry.get("timings_contended"))
+    unbatched = _positive_int(entry.get("timings_unbatched"))
+    unreadable = _positive_int(entry.get("timings_unreadable"))
+    # timings_contended is the total of all refused windows; unbatched and unreadable are disjoint
+    # subsets of it, and what remains is host contention (bench_json.ml, gh834_session.py).
+    host_contended = max(0, contended - unbatched - unreadable)
+    parts = []
+    if host_contended:
+        parts.append(f"{host_contended} contended")
+    if unbatched:
+        parts.append(f"{unbatched} unbatched")
+    if unreadable:
+        parts.append(f"{unreadable} unreadable")
+    return ", ".join(parts)
+
+
+def row_arm_health_issues(result):
+    """Arm-level fatal failures and refused timing windows on one result row (pass 1 and pass 2).
+
+    A placement arm that died (`terminal_failure` or state `search-died`/`pre-search-failure`) or
+    had refused timing windows (`timings_contended` / `timings_unbatched` / `timings_unreadable`)
+    invalidates the search comparison even when pass 2 cleanly replays whatever made it into the
+    cache (gh-ocannl-2514, matching `gh728_protocol.py` and `gh834_session.py`).
+    """
+    issues = []
+    for pass_name, arm in _arm_sources(result):
+        has_tf = (
+            arm.get("terminal_failure") is not None
+            or arm.get("state") in TERMINAL_FAILURE_STATES
+        )
+        counts = _refusal_counts(arm)
+        has_refusals = any(counts.values())
+        if not has_tf and not has_refusals:
+            continue
+        entry = {
+            "pass": pass_name,
+            "arm": arm.get("arm"),
+            "state": arm.get("state"),
+        }
+        if has_tf:
+            entry["terminal_failure"] = arm.get("terminal_failure")
+        if has_refusals:
+            entry.update(counts)
+        issues.append(entry)
+    return issues
+
+
+def _arm_health_issue_text(entry):
+    parts = []
+    if "terminal_failure" in entry or entry.get("state") in TERMINAL_FAILURE_STATES:
+        parts.append(f"terminal_failure: {_terminal_failure_detail(entry)}")
+    refusals = _refusal_detail(entry)
+    if refusals:
+        parts.append(f"refused timing windows: {refusals}")
+    return f"{_arm_label(entry)}: {', '.join(parts)}"
+
+
+def arm_health_check(results):
+    """Annotate each tuned cell with any pass-1 or pass-2 arm health failures; return gated cells."""
+    unhealthy = []
+    for r in results:
+        issues = row_arm_health_issues(r)
+        if issues:
+            r["arm_health_issues"] = issues
+            unhealthy.append(r)
+    return unhealthy
+
+
+def arm_health_gate(unhealthy):
+    """Name the cells whose search or timed arms had a terminal failure or refused timing windows."""
+    labels = ", ".join(
+        f"{gate_label(r)} ({'; '.join(_arm_health_issue_text(i) for i in row_arm_health_issues(r))})"
+        for r in unhealthy
+    )
+    return (
+        f"SEARCH-HEALTH GATE: {len(unhealthy)} tuned cell(s) had a failed placement arm or "
+        f"refused timing windows: {labels}"
+    )
+
+
+def row_budget_cut_arms(result):
+    """Arms on one result row whose search hit its wall-clock budget (pass 1 and pass 2).
+
+    Includes both `budget_cut: true` and `state == "searched-budget-fallback"` (where the budget
+    cut the search before measuring the untuned floor). Deduplicates an arm whose pass-2 cache
+    replay merely echoes pass 1's cached `budget_cut: true` without adding a budget fallback.
+    """
+    flagged = []
+    seen_search = {}
+    for pass_name, arm in _arm_sources(result):
+        budget_cut = arm.get("budget_cut") is True
+        fallback = arm.get("state") == "searched-budget-fallback"
+        if not budget_cut and not fallback:
+            continue
+        name = arm.get("arm")
+        if pass_name == "timed" and name is not None and name in seen_search:
+            if not (fallback and not seen_search[name]["budget_fallback"]):
+                continue
+        entry = {
+            "pass": pass_name,
+            "arm": name,
+            "state": arm.get("state"),
+            "budget_cut": budget_cut,
+            "budget_fallback": fallback,
+        }
+        flagged.append(entry)
+        if pass_name == "search" and name is not None:
+            prev = seen_search.get(name)
+            if prev is None or (fallback and not prev["budget_fallback"]):
+                seen_search[name] = entry
+    return flagged
+
+
+def _budget_arm_text(entry):
+    kind = "searched-budget-fallback" if entry.get("budget_fallback") else "budget_cut"
+    return f"{_arm_label(entry)}: {kind}"
+
+
+def budget_cut_check(results):
+    """Annotate each tuned cell whose search hit a wall-clock budget; return those cells."""
+    flagged = []
+    for r in results:
+        arms = row_budget_cut_arms(r)
+        if arms:
+            r["budget_cut_arms"] = arms
+            flagged.append(r)
+    return flagged
+
+
+def budget_cut_notice(flagged):
+    """Name the cells whose search arms hit a wall-clock budget or budget fallback."""
+    labels = ", ".join(
+        f"{gate_label(r)} ({'; '.join(_budget_arm_text(a) for a in row_budget_cut_arms(r))})"
+        for r in flagged
+    )
+    return f"BUDGET NOTICE: {len(flagged)} tuned cell(s) hit a search wall-clock budget: {labels}"
+
+
 # How a two-pass cell's own verdict maps to the report's `pass` column: only a searching process
 # is a protocol violation, and only a genuine replay may call the carried-over compile cost cached.
 TWO_PASS_VERDICT = {
@@ -2969,17 +3185,38 @@ def report(
                 "The regime gate accepts that declared setting where the runner reports it "
                 "resolved, and nothing else.\n"
             )
-        if any(
-            arm.get("budget_cut")
-            for r in rows
-            for arm in ((r.get("tune") or {}).get("arms") or [])
-        ):
+        budget_rows = [(r, arms) for r in rows if (arms := row_budget_cut_arms(r))]
+        if budget_rows:
             lines.append(
-                "A tuned row whose search hit its wall-clock budget (`budget_cut: true` in "
-                "`results.jsonl`, marked `+tune_call_budget_seconds=...` or "
-                "`+autotune_budget_seconds=...` in `variant`) is **budget-bounded**: its "
-                "search stopped before exploring the full candidate list and is not directly "
-                "comparable with an uncapped tuned row of another regime (gh-ocannl-2430).\n"
+                "A tuned row whose search hit its wall-clock budget (`budget_cut: true` or "
+                "`state: \"searched-budget-fallback\"` in `results.jsonl`, marked "
+                "`+tune_call_budget_seconds=...` or `+autotune_budget_seconds=...` in `variant`) "
+                "is **budget-bounded**: its search stopped before exploring the full candidate "
+                "list and is not directly comparable with an uncapped tuned row of another regime "
+                "(gh-ocannl-2430, gh-ocannl-2514): "
+                + "; ".join(
+                    f"{r['framework']}/{r['backend']}/{rendered_variant(r)}/"
+                    f"{r.get('precision', 'f32')}{regime_label(regime_of(r))} "
+                    f"({', '.join(_budget_arm_text(a) for a in arms)})"
+                    for r, arms in budget_rows
+                )
+                + ".\n"
+            )
+        unhealthy_rows = [(r, issues) for r in rows if (issues := row_arm_health_issues(r))]
+        if unhealthy_rows:
+            lines.append(
+                "**`SEARCH-HEALTH FAILURE`:** one or more tuned placement arms died "
+                "(`terminal_failure`) or had refused timing windows (`timings_contended` / "
+                "`timings_unbatched` / `timings_unreadable`), so the search comparison was "
+                "incomplete even when pass 2 replayed cleanly (gh-ocannl-2514) — the sweep fails "
+                "on it, and the row is kept so the failure is visible where the numbers are read: "
+                + "; ".join(
+                    f"{r['framework']}/{r['backend']}/{rendered_variant(r)}/"
+                    f"{r.get('precision', 'f32')}{regime_label(regime_of(r))} "
+                    f"({'; '.join(_arm_health_issue_text(i) for i in issues)})"
+                    for r, issues in unhealthy_rows
+                )
+                + ".\n"
             )
         if any(r.get("precision_mismatch") for r in rows):
             lines.append(
@@ -3691,6 +3928,9 @@ def main():
                                     pass1_override["search_pass_substituted_from"] = pass1_tune.get(
                                         "substituted_from"
                                     )
+                                pass1_arms = search_pass_arm_health(pass1)
+                                if pass1_arms is not None:
+                                    pass1_override["search_pass_arms"] = pass1_arms
                                 collect(label, cmd, env=env, cwd=HERE, override=pass1_override)
                             else:
                                 collect(label, cmd, env=env, cwd=HERE, override=ident)
@@ -3767,6 +4007,8 @@ def main():
     provenance_violations = provenance_check(results)
     tensorization_mismatches = tensorization_check(results)
     substituted = substitution_check(results)
+    arm_health_failures = arm_health_check(results)
+    budget_cuts = budget_cut_check(results)
     grid_serial = grid_check(results)
     regime_mismatches = regime_check(results)
     shadowing_mismatched = shadowing_check(results)
@@ -3837,6 +4079,12 @@ def main():
         # announced because the timing is a serial loop's under a parallel placement
         # (gh-ocannl-1702), and the row's variant says nothing about it.
         print(log_line(grid_notice(grid_serial)), flush=True)
+    if budget_cuts:
+        # Not a gate: a wall-clock search budget (e.g. CELL_SEARCH_BUDGETS_S) is a stated
+        # budget-bounded fallback rather than a broken measurement (gh-ocannl-2430, gh-ocannl-2514).
+        # Announced so a budget cut or searched-budget-fallback on pass 1 stays visible even when
+        # pass 2 cleanly replays a cached arm.
+        print(log_line(budget_cut_notice(budget_cuts)), flush=True)
     if substituted:
         # Not a parity problem: the substitute computes the right thing, and the tuner substitutes
         # deliberately when its winner cannot ship as measured. It is a gate (gh-ocannl-1613), like
@@ -3845,6 +4093,13 @@ def main():
         # its row marked `SHIPPED UNTUNED`.
         ok = False
         print(log_line(substitution_gate(substituted)), flush=True)
+    if arm_health_failures:
+        # A placement arm that died (`terminal_failure`) or refused timing windows
+        # (`timings_contended` / `timings_unbatched` / `timings_unreadable`) invalidates the search
+        # comparison even when pass 2 cleanly replays whatever made it into the cache
+        # (gh-ocannl-2514, matching gh728_protocol.py and gh834_session.py).
+        ok = False
+        print(log_line(arm_health_gate(arm_health_failures)), flush=True)
     if regime_mismatches:
         # A row labelled with a regime its process did not run in is worse than a missing row:
         # its number would be quoted as the other regime's (gh-ocannl-719).
