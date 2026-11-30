@@ -59,36 +59,25 @@ run_units=()
 run_records=()
 summary_path=
 tmp=
-summary_stage=
-
-cleanup() {
-  [ -z "$tmp" ] || rm -rf "$tmp"
-  [ -z "$summary_stage" ] || rm -f "$summary_stage"
-}
-trap cleanup EXIT
 
 die() {
   echo "aggregate-bypasses: $*" >&2
   exit 2
 }
 
+TOOLS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || die "cannot locate tools directory"
+[ -r "$TOOLS_DIR/sweep-summary.sh" ] || die "cannot read $TOOLS_DIR/sweep-summary.sh"
+# shellcheck source=sweep-summary.sh
+. "$TOOLS_DIR/sweep-summary.sh"
+
+cleanup() {
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  summary_cleanup
+}
+trap cleanup EXIT
+
 report_line() {
   printf '%s\n' "$1" || die "cannot write report"
-}
-
-begin_summary_stage() {
-  local dir base
-  [ ! -d "$summary_path" ] || die "cannot write summary $summary_path: is a directory"
-  dir=$(dirname "$summary_path")
-  base=$(basename "$summary_path")
-  [ -d "$dir" ] || die "cannot stage summary $summary_path"
-  summary_stage=$(mktemp "$dir/.${base}.stage.XXXXXX") ||
-    die "cannot stage summary $summary_path"
-}
-
-commit_summary_stage() {
-  mv -f "$summary_stage" "$summary_path" || die "cannot write summary $summary_path"
-  summary_stage=
 }
 
 while [ $# -gt 0 ]; do

@@ -7423,13 +7423,17 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
 - **Coverage streaks across consecutive sweeps** (gh-ocannl-2424, gh-ocannl-2553): a single-night skip
   or bypass can come from a box outage or contended host, while the same coverage gap persisting across
   several sweeps is coverage that silently stopped. Both `tools/aggregate-skips.sh` and
-  `tools/aggregate-bypasses.sh` accept `--summary PATH` to emit a compact schema-1 TSV summary beside
-  each human-readable report (`logs/<stamp>-skip-coverage.tsv` and `logs/<stamp>-bypass-rates.tsv`);
-  `bypass-rates.tsv` records every reached hatched claim per unit including 0%-bypass checked claims
-  (`bypassed == 0`, `checked > 0`), which the human `.txt` report omits from its `  bypassed` detail
-  lines. `tools/sweep-streaks.sh` compares chronological saved reports (preferring `.tsv` per UTC stamp
-  without falling back on a corrupted `.tsv`, and keeping its legacy `.txt` readers only for older
-  reports that have no `.tsv` summary, including legacy pre-environment skip reports; exit 0
+  `tools/aggregate-bypasses.sh` accept `--summary PATH` (sharing `tools/sweep-summary.sh` for atomic
+  same-directory staging and publication) to emit a compact schema-1 TSV summary beside each
+  human-readable report (`logs/<stamp>-skip-coverage.tsv` and `logs/<stamp>-bypass-rates.tsv`);
+  `skip-coverage.tsv` records dimension verdicts, findings, and per-claim `EVALUATED` counts across
+  supplied runs, while `bypass-rates.tsv` records every reached hatched claim per unit including
+  0%-bypass checked claims (`bypassed == 0`, `checked > 0`), which the human `.txt` report omits from
+  its `  bypassed` detail lines. `tools/sweep-streaks.sh` compares chronological saved reports
+  (validating the `--up-to STAMP` report in both selected families before reading either family's
+  older history, preferring `.tsv` per UTC stamp without falling back on a corrupted `.tsv`, and
+  keeping its legacy `.txt` readers only for older reports that have no `.tsv` summary, including
+  legacy pre-environment skip reports; exit 0
   clear/not-checked, 1 alert, 2 CLI/I/O error or malformed current report, 3 malformed older historical
   report under `--up-to STAMP`) and flags trailing streaks of length `>= N` with default **`N = 3`
   consecutive judged reports** (`--min-streak N` / `OCANNL_TOOL_SWEEP_STREAK_MIN`, integer `>= 2`;

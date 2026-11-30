@@ -38,6 +38,10 @@
 #   kind<TAB>skip-coverage
 #   dimension<TAB>backend|environment<TAB>status<TAB>result<TAB>completed<TAB>known<TAB>findings_count
 #   finding<TAB>backend|environment<TAB>FAIL|POTENTIAL<TAB>executable<TAB>claim
+#   evaluated-total<TAB>distinct_claims<TAB>total_evaluations
+#   evaluated<TAB>executable<TAB>claim<TAB>count
+# `evaluated` rows record per-claim `OCANNL_TOOL_VERDICT_EVALUATED` counts across
+# all supplied per-action verdict record files (sorted by executable and claim).
 # The summary is staged in the target directory and published by atomic rename
 # only after input validation and stdout reporting succeed; failing to write it
 # exits 2.
@@ -72,36 +76,25 @@ run_boxes=()
 run_records=()
 summary_path=
 tmp=
-summary_stage=
-
-cleanup() {
-  [ -z "$tmp" ] || rm -rf "$tmp"
-  [ -z "$summary_stage" ] || rm -f "$summary_stage"
-}
-trap cleanup EXIT
 
 die() {
   echo "aggregate-skips: $*" >&2
   exit 2
 }
 
+TOOLS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || die "cannot locate tools directory"
+[ -r "$TOOLS_DIR/sweep-summary.sh" ] || die "cannot read $TOOLS_DIR/sweep-summary.sh"
+# shellcheck source=sweep-summary.sh
+. "$TOOLS_DIR/sweep-summary.sh"
+
+cleanup() {
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  summary_cleanup
+}
+trap cleanup EXIT
+
 report_line() {
   printf '%s\n' "$1" || die "cannot write report"
-}
-
-begin_summary_stage() {
-  local dir base
-  [ ! -d "$summary_path" ] || die "cannot write summary $summary_path: is a directory"
-  dir=$(dirname "$summary_path")
-  base=$(basename "$summary_path")
-  [ -d "$dir" ] || die "cannot stage summary $summary_path"
-  summary_stage=$(mktemp "$dir/.${base}.stage.XXXXXX") ||
-    die "cannot stage summary $summary_path"
-}
-
-commit_summary_stage() {
-  mv -f "$summary_stage" "$summary_path" || die "cannot write summary $summary_path"
-  summary_stage=
 }
 
 while [ $# -gt 0 ]; do
@@ -220,7 +213,7 @@ if [ ${#run_backends[@]} -eq 0 ]; then
     env_status=insufficient
     [ ${#known_boxes[@]} -eq 0 ] && env_status=unavailable
     begin_summary_stage
-    printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\tinsufficient\tNOT_AGGREGATED\t0\t%d\t0\ndimension\tenvironment\t%s\tNOT_AGGREGATED\t0\t%d\t0\n' \
+    printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\tinsufficient\tNOT_AGGREGATED\t0\t%d\t0\ndimension\tenvironment\t%s\tNOT_AGGREGATED\t0\t%d\t0\nevaluated-total\t0\t0\n' \
       "${#known[@]}" "$env_status" "${#known_boxes[@]}" >"$summary_stage" ||
       die "cannot write summary $summary_path"
     commit_summary_stage
@@ -512,6 +505,25 @@ while IFS=$'\t' read -r test_id claim owner; do
 done <"$tmp/outside"
 
 if [ -n "$summary_path" ]; then
+  # Collect per-claim evaluation counts across all supplied per-action records
+  # (already validated by extract_claims above).
+  awk '
+    BEGIN { FS = "\t" }
+    index($0, "OCANNL_TOOL_VERDICT_EVALUATED\t") == 1 {
+      count[$2 "\t" $3]++
+    }
+    END {
+      for (k in count) printf "%s\t%d\n", k, count[k]
+    }
+  ' "${run_records[@]}" | env LC_ALL=C sort >"$tmp/evaluated-counts" ||
+    die "cannot collect evaluated claim counts"
+  eval_distinct=0
+  eval_total=0
+  read -r eval_distinct eval_total < <(
+    awk 'BEGIN { FS = "\t"; d = 0; t = 0 } { d++; t += $3 } END { printf "%d %d\n", d, t }' \
+      "$tmp/evaluated-counts"
+  ) || die "cannot total evaluated claim counts"
+
   begin_summary_stage
   {
     printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\t%s\t%s\t%d\t%d\t%d\n' \
@@ -525,6 +537,11 @@ if [ -n "$summary_path" ]; then
       if [ "$e_sum_count" -gt 0 ]; then
         awk -v v="$e_sum_result" 'BEGIN { FS = "\t" } { printf "finding\tenvironment\t%s\t%s\t%s\n", v, $1, $2 }' \
           "$tmp/common-environment"
+      fi &&
+      printf 'evaluated-total\t%d\t%d\n' "$eval_distinct" "$eval_total" &&
+      if [ "$eval_distinct" -gt 0 ]; then
+        awk 'BEGIN { FS = "\t" } { printf "evaluated\t%s\t%s\t%s\n", $1, $2, $3 }' \
+          "$tmp/evaluated-counts"
       fi
   } >"$summary_stage" || die "cannot write summary $summary_path"
   commit_summary_stage

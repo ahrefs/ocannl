@@ -2033,6 +2033,38 @@ grep -qxF "$(printf 'dimension\tenvironment\tcomplete\tFAIL\t1\t1\t1')" "$tmp/st
 grep -qxF "$(printf 'finding\tenvironment\tFAIL\tverdict_skip_probe.exe\tcommon environment-gated claim')" "$tmp/streaks/tsv/skip-fail-1.tsv"
 grep -qxF "$(printf 'dimension\tbackend\tinsufficient\tNOT_AGGREGATED\t0\t2\t0')" "$tmp/streaks/tsv/skip-zero.tsv"
 grep -qxF "$(printf 'dimension\tenvironment\tunavailable\tNOT_AGGREGATED\t0\t0\t0')" "$tmp/streaks/tsv/skip-zero.tsv"
+grep -qxF "$(printf 'evaluated-total\t0\t0')" "$tmp/streaks/tsv/skip-zero.tsv"
+
+# Per-claim evaluation counts in skip-coverage.tsv (gh-ocannl-2553): when a
+# second action evaluates the same claim, the skip verdict stays PASS while the
+# recorded evaluation count changes from 1 to 2.
+printf 'OCANNL_TOOL_VERDICT_ACTION\tcheck.exe\t/tmp\tdefault\nOCANNL_TOOL_VERDICT_EVALUATED\tcheck.exe\tsame claim\n' \
+  >"$tmp/streaks/tsv/eval-cc-1.records"
+printf 'OCANNL_TOOL_VERDICT_ACTION\tcheck.exe\t/tmp\tmetal\n' \
+  >"$tmp/streaks/tsv/eval-metal-0.records"
+cat "$tmp/streaks/tsv/eval-cc-1.records" >"$tmp/streaks/tsv/eval-cc-2.records"
+printf 'OCANNL_TOOL_VERDICT_ACTION\tcheck.exe\t/tmp\tsecond-rule\nOCANNL_TOOL_VERDICT_EVALUATED\tcheck.exe\tsame claim\n' \
+  >>"$tmp/streaks/tsv/eval-cc-2.records"
+"$aggregate" --summary "$tmp/streaks/tsv/skip-eval-1.tsv" \
+  --known cc --known metal --known-box m4-max \
+  --run cc m4-max "$tmp/streaks/tsv/eval-cc-1.records" \
+  --run metal m4-max "$tmp/streaks/tsv/eval-metal-0.records" \
+  >"$tmp/streaks/tsv/skip-eval-1.txt"
+"$aggregate" --summary "$tmp/streaks/tsv/skip-eval-2.tsv" \
+  --known cc --known metal --known-box m4-max \
+  --run cc m4-max "$tmp/streaks/tsv/eval-cc-2.records" \
+  --run metal m4-max "$tmp/streaks/tsv/eval-metal-0.records" \
+  >"$tmp/streaks/tsv/skip-eval-2.txt"
+grep -qxF "$(printf 'dimension\tbackend\tcomplete\tPASS\t2\t2\t0')" "$tmp/streaks/tsv/skip-eval-1.tsv"
+grep -qxF "$(printf 'dimension\tbackend\tcomplete\tPASS\t2\t2\t0')" "$tmp/streaks/tsv/skip-eval-2.tsv"
+grep -qxF "$(printf 'evaluated-total\t1\t1')" "$tmp/streaks/tsv/skip-eval-1.tsv"
+grep -qxF "$(printf 'evaluated\tcheck.exe\tsame claim\t1')" "$tmp/streaks/tsv/skip-eval-1.tsv"
+grep -qxF "$(printf 'evaluated-total\t1\t2')" "$tmp/streaks/tsv/skip-eval-2.tsv"
+grep -qxF "$(printf 'evaluated\tcheck.exe\tsame claim\t2')" "$tmp/streaks/tsv/skip-eval-2.tsv"
+"$streaks" --min-streak 2 \
+  --skip-report "$tmp/streaks/tsv/skip-eval-1.tsv" \
+  --skip-report "$tmp/streaks/tsv/skip-eval-2.tsv" \
+  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
 
 hatch_paren_checked=$'OCANNL_TOOL_VERDICT_CHECKED\tqueued window contended\tfixture.exe\ttiming bound (median < 2x)'
 hatched_records "$tmp/streaks/b-cc-paren-checked.records" "$hatch_paren_checked"
@@ -2183,13 +2215,51 @@ set -e
 [ "$tsv_cur_rc" -eq 2 ]
 grep -q '^sweep-streaks: malformed bypass report .*20261125T050000Z-bypass-rates.tsv' <<<"$tsv_cur_err"
 
+# Mixed-family current-stamp priority under --up-to STAMP:
+# A malformed older skip report (< STAMP) must never mask a malformed current
+# bypass summary (== STAMP) with exit 3; current reports in BOTH families are
+# validated first (exit 2). Same symmetrically for old bypass + current skip.
+mkdir -p "$tmp/streaks/mixed-corrupt-dir"
+printf 'corrupted old skip report\n' >"$tmp/streaks/mixed-corrupt-dir/20261124T050000Z-skip-coverage.txt"
+cp "$tmp/streaks/tsv/skip-eval-1.tsv" "$tmp/streaks/mixed-corrupt-dir/20261125T050000Z-skip-coverage.tsv"
+cp "$tmp/streaks/tsv/bypass-hit-1.tsv" "$tmp/streaks/mixed-corrupt-dir/20261124T050000Z-bypass-rates.tsv"
+printf 'schema\t99\n' >"$tmp/streaks/mixed-corrupt-dir/20261125T050000Z-bypass-rates.tsv"
+set +e
+mixed_cur_bypass_err=$("$streaks" --logs-dir "$tmp/streaks/mixed-corrupt-dir" --up-to 20261125T050000Z 2>&1 >/dev/null)
+mixed_cur_bypass_rc=$?
+set -e
+[ "$mixed_cur_bypass_rc" -eq 2 ]
+grep -q '^sweep-streaks: malformed bypass report .*20261125T050000Z-bypass-rates.tsv' <<<"$mixed_cur_bypass_err"
+# Symmetric: valid current bypass, malformed older bypass, malformed current skip -> exit 2 on current skip.
+mkdir -p "$tmp/streaks/mixed-corrupt-dir-2"
+cp "$tmp/streaks/tsv/skip-eval-1.tsv" "$tmp/streaks/mixed-corrupt-dir-2/20261124T050000Z-skip-coverage.tsv"
+printf 'schema\t99\n' >"$tmp/streaks/mixed-corrupt-dir-2/20261125T050000Z-skip-coverage.tsv"
+printf 'corrupted old bypass report\n' >"$tmp/streaks/mixed-corrupt-dir-2/20261124T050000Z-bypass-rates.txt"
+cp "$tmp/streaks/tsv/bypass-hit-1.tsv" "$tmp/streaks/mixed-corrupt-dir-2/20261125T050000Z-bypass-rates.tsv"
+set +e
+mixed_cur_skip_err=$("$streaks" --logs-dir "$tmp/streaks/mixed-corrupt-dir-2" --up-to 20261125T050000Z 2>&1 >/dev/null)
+mixed_cur_skip_rc=$?
+set -e
+[ "$mixed_cur_skip_rc" -eq 2 ]
+grep -q '^sweep-streaks: malformed skip report .*20261125T050000Z-skip-coverage.tsv' <<<"$mixed_cur_skip_err"
+
 # Fail-closed TSV summary refusals (exit 2) and aggregator --summary CLI/I/O refusals.
 printf '' >"$tmp/streaks/tsv/bad-empty.tsv"
-printf 'schema\t2\nkind\tskip-coverage\ndimension\tbackend\tcomplete\tPASS\t2\t2\t0\ndimension\tenvironment\tunavailable\tNOT_AGGREGATED\t0\t0\t0\n' \
+printf 'schema\t2\nkind\tskip-coverage\ndimension\tbackend\tcomplete\tPASS\t2\t2\t0\ndimension\tenvironment\tunavailable\tNOT_AGGREGATED\t0\t0\t0\nevaluated-total\t0\t0\n' \
   >"$tmp/streaks/tsv/bad-skip-schema.tsv"
 grep -v '^finding	backend' "$tmp/streaks/tsv/skip-fail-1.tsv" >"$tmp/streaks/tsv/bad-skip-count.tsv"
 grep -v '^dimension	environment' "$tmp/streaks/tsv/skip-zero.tsv" >"$tmp/streaks/tsv/bad-skip-nodim.tsv"
-for bad_skip_tsv in bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bypass-hit-1; do
+grep -v '^evaluated-total	' "$tmp/streaks/tsv/skip-zero.tsv" >"$tmp/streaks/tsv/bad-skip-noeval-total.tsv"
+sed 's/^evaluated-total	1	2$/evaluated-total	1	3/' "$tmp/streaks/tsv/skip-eval-2.tsv" \
+  >"$tmp/streaks/tsv/bad-skip-eval-sum.tsv"
+sed 's/^evaluated	check.exe	same claim	1$/evaluated	check.exe	same claim	0/' "$tmp/streaks/tsv/skip-eval-1.tsv" \
+  >"$tmp/streaks/tsv/bad-skip-eval-zero.tsv"
+printf '%s\nevaluated\tcheck.exe\tsame claim\t1\n' "$(sed 's/^evaluated-total	1	1$/evaluated-total	2	2/' "$tmp/streaks/tsv/skip-eval-1.tsv")" \
+  >"$tmp/streaks/tsv/bad-skip-eval-dup.tsv"
+sed 's/^evaluated-total	.*/evaluated-total	1	1/' "$tmp/streaks/tsv/skip-fail-1.tsv" \
+  | awk 'BEGIN { FS = "\t" } $1 != "evaluated" { print } END { printf "evaluated\tverdict_skip_probe.exe\tcommon unevaluated claim\t1\n" }' \
+  >"$tmp/streaks/tsv/bad-skip-eval-contradict.tsv"
+for bad_skip_tsv in bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bad-skip-noeval-total bad-skip-eval-sum bad-skip-eval-zero bad-skip-eval-dup bad-skip-eval-contradict bypass-hit-1; do
   set +e
   bad_err=$("$streaks" --skip-report "$tmp/streaks/tsv/$bad_skip_tsv.tsv" 2>&1 >/dev/null)
   bad_rc=$?

@@ -12,8 +12,11 @@
 # - Machine-readable verdict summaries (schema 1, preferred for new runs):
 #   - `*-skip-coverage.tsv` produced by `tools/aggregate-skips.sh --summary`:
 #     `schema<TAB>1`, `kind<TAB>skip-coverage`, two `dimension` rows (`backend`
-#     and `environment`) with mutually consistent status/result/counts, and
-#     matching `finding` rows (`FAIL` or `POTENTIAL`).
+#     and `environment`) with mutually consistent status/result/counts,
+#     matching `finding` rows (`FAIL` or `POTENTIAL`), an `evaluated-total` row
+#     (`distinct_claims`, `total_evaluations`), and matching `evaluated` rows
+#     recording per-claim `OCANNL_TOOL_VERDICT_EVALUATED` counts across the
+#     supplied runs (disjoint from findings).
 #   - `*-bypass-rates.tsv` produced by `tools/aggregate-bypasses.sh --summary`:
 #     `schema<TAB>1`, `kind<TAB>bypass-rates`, one `result` row, one `unit` row
 #     per declared unit, and `claim` rows for every reached hatched claim per
@@ -266,7 +269,7 @@ sub detect_format {
 sub parse_skip_tsv {
   my ($path, $lines) = @_;
   @$lines > 0 or die_malformed("malformed skip report $path: empty file");
-  @$lines >= 4 or die_malformed("malformed skip report $path: truncated summary");
+  @$lines >= 5 or die_malformed("malformed skip report $path: truncated summary");
   $lines->[0] eq "schema\t1"
     or die_malformed("malformed skip report $path:1: expected schema 1 header");
   $lines->[1] eq "kind\tskip-coverage"
@@ -274,6 +277,9 @@ sub parse_skip_tsv {
 
   my (%dim_seen, %dim_status, %dim_result, %dim_expected, %dim_count);
   my (%b_fail, %b_pot, %e_fail, %e_pot);
+  my ($seen_eval_total, $eval_exp_distinct, $eval_exp_total) = (0, 0, 0);
+  my ($eval_distinct, $eval_total) = (0, 0);
+  my (%eval_seen, %eval_identity);
   my $cur_dim;
 
   for (my $idx = 2; $idx < @$lines; $idx++) {
@@ -282,6 +288,7 @@ sub parse_skip_tsv {
     my $tag = $f[0];
 
     if ($tag eq "dimension") {
+      die_malformed("malformed skip report $path:$lno: dimension row after evaluated section") if $seen_eval_total;
       @f == 7 or die_malformed("malformed skip report $path:$lno: dimension row must have 7 fields");
       my ($dim, $status, $result, $comp_s, $known_s, $cnt_s) = @f[1..6];
       ($dim eq "backend" || $dim eq "environment")
@@ -358,6 +365,7 @@ sub parse_skip_tsv {
     }
 
     if ($tag eq "finding") {
+      die_malformed("malformed skip report $path:$lno: finding row after evaluated section") if $seen_eval_total;
       @f == 5 or die_malformed("malformed skip report $path:$lno: finding row must have 5 fields");
       my ($dim, $verdict, $exe, $claim) = @f[1..4];
       defined $cur_dim && $dim eq $cur_dim
@@ -378,6 +386,50 @@ sub parse_skip_tsv {
       next;
     }
 
+    if ($tag eq "evaluated-total") {
+      die_malformed("malformed skip report $path:$lno: duplicate evaluated-total row") if $seen_eval_total;
+      @f == 3 or die_malformed("malformed skip report $path:$lno: evaluated-total row must have 3 fields");
+      for my $dim ("backend", "environment") {
+        $dim_seen{$dim}
+          or die_malformed("malformed skip report $path:$lno: evaluated-total before $dim dimension");
+        $dim_count{$dim} == $dim_expected{$dim}
+          or die_malformed("malformed skip report $path:$lno: $dim finding count mismatch (expected $dim_expected{$dim}, got $dim_count{$dim})");
+      }
+      my ($dist_s, $tot_s) = @f[1..2];
+      ($dist_s =~ /^[0-9]+$/ && $tot_s =~ /^[0-9]+$/)
+        or die_malformed("malformed skip report $path:$lno: non-integer count in evaluated-total row");
+      ($eval_exp_distinct, $eval_exp_total) = (int($dist_s), int($tot_s));
+      ($eval_exp_distinct == 0 && $eval_exp_total == 0) || ($eval_exp_distinct >= 1 && $eval_exp_total >= $eval_exp_distinct)
+        or die_malformed("malformed skip report $path:$lno: inconsistent evaluated-total counts ($eval_exp_distinct/$eval_exp_total)");
+      $seen_eval_total = 1;
+      $cur_dim = undef;
+      next;
+    }
+
+    if ($tag eq "evaluated") {
+      $seen_eval_total or die_malformed("malformed skip report $path:$lno: evaluated row before evaluated-total");
+      @f == 4 or die_malformed("malformed skip report $path:$lno: evaluated row must have 4 fields");
+      my ($exe, $claim, $cnt_s) = @f[1..3];
+      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f\x7f]/ && $claim !~ /[\x00-\x1f\x7f]/)
+        or die_malformed("malformed skip report $path:$lno: invalid executable or claim in evaluated row");
+      $cnt_s =~ /^[0-9]+$/ && int($cnt_s) >= 1
+        or die_malformed("malformed skip report $path:$lno: evaluated count must be >= 1");
+      my $cnt = int($cnt_s);
+      my $raw_id = "$exe\0$claim";
+      my $key = "$exe: $claim";
+      if (exists $eval_identity{$key} && $eval_identity{$key} ne $raw_id) {
+        die_malformed("malformed skip report $path:$lno: ambiguous evaluated claim display key '\''$key'\''");
+      }
+      $eval_identity{$key} = $raw_id;
+      die_malformed("malformed skip report $path:$lno: duplicate evaluated claim '\''$key'\''")
+        if $eval_seen{$raw_id}++;
+      die_malformed("malformed skip report $path:$lno: evaluated claim '\''$key'\'' contradicts skip finding")
+        if $b_fail{$key} || $b_pot{$key} || $e_fail{$key} || $e_pot{$key};
+      $eval_distinct++;
+      $eval_total += $cnt;
+      next;
+    }
+
     die_malformed("malformed skip report $path:$lno: unknown summary record '\''$tag'\''");
   }
 
@@ -387,6 +439,10 @@ sub parse_skip_tsv {
     $dim_count{$dim} == $dim_expected{$dim}
       or die_malformed("malformed skip report $path: $dim finding count mismatch (expected $dim_expected{$dim}, got $dim_count{$dim})");
   }
+  $seen_eval_total
+    or die_malformed("malformed skip report $path: missing evaluated-total row");
+  ($eval_distinct == $eval_exp_distinct && $eval_total == $eval_exp_total)
+    or die_malformed("malformed skip report $path: evaluated count mismatch (expected $eval_exp_distinct/$eval_exp_total, got $eval_distinct/$eval_total)");
 
   return {
     b_status => $dim_status{backend},
@@ -951,20 +1007,20 @@ sub parse_bypass_item {
   return $fmt eq "tsv" ? parse_bypass_tsv($path, $lines) : parse_bypass_txt($path, $lines);
 }
 
+sub validate_current_stamp {
+  my ($items_ref, $parser) = @_;
+  return unless defined $up_to;
+  for my $item (@$items_ref) {
+    next unless defined $item->{stamp} && $item->{stamp} eq $up_to;
+    local $MALFORMED_EXIT = 2;
+    local $MALFORMED_KIND = "";
+    $item->{parsed} = $parser->($item);
+  }
+}
+
 sub parse_family {
   my ($items_ref, $parser) = @_;
   my @parsed;
-  # When --up-to STAMP is set, validate the report matching STAMP first (exit 2
-  # if malformed) so a broken current-run report always fails fatally even when
-  # an older saved report is also malformed (exit 3).
-  if (defined $up_to) {
-    for my $item (@$items_ref) {
-      next unless defined $item->{stamp} && $item->{stamp} eq $up_to;
-      local $MALFORMED_EXIT = 2;
-      local $MALFORMED_KIND = "";
-      $item->{parsed} = $parser->($item);
-    }
-  }
   for my $item (@$items_ref) {
     if (exists $item->{parsed}) {
       push @parsed, $item->{parsed};
@@ -977,6 +1033,13 @@ sub parse_family {
   }
   return @parsed;
 }
+
+# When --up-to STAMP is set, validate the current-stamp report in BOTH selected
+# families before reading either family'\''s older history (exit 2 if malformed),
+# so a malformed older skip report can never mask a malformed current bypass
+# summary (or vice versa) with exit 3.
+validate_current_stamp(\@skip_items, \&parse_skip_item);
+validate_current_stamp(\@bypass_items, \&parse_bypass_item);
 
 my @parsed_skips  = parse_family(\@skip_items, \&parse_skip_item);
 my @parsed_bypass = parse_family(\@bypass_items, \&parse_bypass_item);
