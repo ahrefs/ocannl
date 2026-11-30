@@ -2937,7 +2937,21 @@ files.
   that coalescing stayed below 1.0x there.
   [gh-ocannl-1459 remeasurement](https://github.com/ahrefs/ocannl/issues/1459#issuecomment-6325478059).
   Depth 256 won only on CUDA's 16-row small-output site (1.43x), where the search's crown was
-  the split of the merged k (partials plus combine, 0.0096 ms) instead.
+  the split of the merged k (partials plus combine, 0.0096 ms) instead. On unified-memory HIP
+  gfx1151 (minix-amd-linux, exclusive windows at `b4b8b328`, fwd/rev): in f32 (200 repeats, 8
+  batches), `32x32x32/4x4 coal-k` stayed the best finalist at 4352/4350 GFLOP/s (1024 rows) and
+  4340/4367 GFLOP/s (b8 x 128), winning 1.668x/1.656x and 1.657x/1.667x over uncoalesced `32x32`
+  (and 1.446x/1.433x on 16 rows with `16x16x256/2x2 coal-k`); the new `64x64x32/4x4 coal-k`
+  reached 4058/4054 and 4074/4056 GFLOP/s in shortlist (~7% behind `32x32x32/4x4 coal-k` on 20
+  WGPs), and the search crowned `32x32x32/4x4 bgrid coal-k` at b8 x 128 and a 0.0308 ms refinement
+  at 1024 rows. In f16 (`--with-mma --prec=f16`, 200 repeats, 6 batches), the new `64x64x64/4x4`
+  became the best scalar coal-k finalist (5926/5923 and 5872/5877 GFLOP/s, 1.416x and 1.401x over
+  uncoalesced `64x64x8/4x4`), while the staged f16 tensorized `mma-coal-k` finalists
+  (`32x32x32/0x0` at 7779/7796 and `16x32x32/0x0 bgrid` at 7102/7194 GFLOP/s) beat f16 scalar
+  `coal-k` by 1.21-1.32x on the production sites but trailed unstaged uncoalesced
+  `mma-gpu 32x32x0/0x0` (10674/10763 and 10781/10748 GFLOP/s, 0.729x/0.724x and 0.659x/0.669x;
+  0.861x/0.848x on 16 rows), consistent with rocWMMA's whole-fragment loads avoiding LDS staging
+  overhead (not isolated from the tile-shape, K-depth, and layout differences).
 ## Timing objectives and calibration
 - CUDA value-select segment comparisons use byte-identical repeats for each rendering and a common
   device output (gh-ocannl-2385). Independent output allocations can split same-source readings

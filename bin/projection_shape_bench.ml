@@ -93,7 +93,7 @@
 
    Usage (bin/ cwd trap: pin the backend, and run from a directory holding an ocannl_config):
    OCANNL_BACKEND=hip <path to>/projection_shape_bench.exe \ [repeats] [batches] [group] [order]
-   [mode] [--with-mma] Defaults 50 repeats, 6 timing batches, group "all"
+   [mode] [--with-mma] [--prec=f32|f16] Defaults 50 repeats, 6 timing batches, group "all"
    (a/b/c/d/e/p/abd/abde/all/qkv/outproj), order fwd (or rev, which reverses every round's complete
    arm order), mode seeds (or tune, or both). The batch count must be EVEN -- the visiting order
    mirrors in adjacent pairs -- so the measurement this bench was written for reads, in full:
@@ -227,17 +227,26 @@ let flops s =
   *. Float.of_int (prod s.ns)
   *. Float.of_int (prod s.ks)
 
-let build s =
+(* Cycle parameters per precision: f32 keeps the historical moduli 11 and 13 (multiples of 1/8,
+   partial sums far below 2^24); f16 uses coprime moduli 3 and 5 with multiples of 1/2 so every
+   product is a multiple of 1/4 in [-0.5, 1.5] and every partial sum over up to 1024 reduction steps
+   stays strictly below 512, keeping f16 accumulation exact in any association order. *)
+let cycle_params prec =
+  if Ir.Ops.equal_prec prec Ir.Ops.half then (3, 0.0, 0.5, 5, -0.5, 0.5)
+  else (11, -5.5, 0.5, 13, 0.25, 0.25)
+
+let build ~prec s =
+  let w_mod, w_off, w_str, a_mod, a_off, a_str = cycle_params prec in
   let wdims = Array.of_list (s.ns @ s.ks) in
   let adims = Array.of_list (s.bs @ [ s.m ] @ s.ks) in
   let w =
-    NTDSL.init ~l:("w_" ^ s.tag) ~prec:Ir.Ops.single ~o:s.ns ~i:s.ks
-      ~f:(cycle ~dims:wdims ~modulus:11 ~offset:(-5.5) ~stride:0.5)
+    NTDSL.init ~l:("w_" ^ s.tag) ~prec ~o:s.ns ~i:s.ks
+      ~f:(cycle ~dims:wdims ~modulus:w_mod ~offset:w_off ~stride:w_str)
       ()
   in
   let a =
-    NTDSL.init ~l:("a_" ^ s.tag) ~prec:Ir.Ops.single ~b:(s.bs @ [ s.m ]) ~o:s.ks
-      ~f:(cycle ~dims:adims ~modulus:13 ~offset:0.25 ~stride:0.25)
+    NTDSL.init ~l:("a_" ^ s.tag) ~prec ~b:(s.bs @ [ s.m ]) ~o:s.ks
+      ~f:(cycle ~dims:adims ~modulus:a_mod ~offset:a_off ~stride:a_str)
       ()
   in
   let%op d = w * a in
@@ -247,13 +256,14 @@ let build s =
    formulas, in the same row-major layout the device writes. Every candidate is compared against it
    cell by cell, not through a scalar digest -- a checksum with a repeating coefficient cannot see a
    permutation of cells one period apart, and a reference taken from the default pipeline cannot see
-   a defect the default pipeline shares. Products are multiples of 1/8 and every partial sum stays
-   below 2^24, so the f64 accumulation here and the device's f32 accumulation agree exactly whatever
-   order either uses, and the comparison is [Float.equal]. *)
-let oracle s =
+   a defect the default pipeline shares. For both f32 and f16 the inputs keep every partial sum
+   exact in the storage precision whatever order the reduction uses, so the comparison is
+   [Float.equal]. *)
+let oracle ~prec s =
+  let w_mod, w_off, w_str, a_mod, a_off, a_str = cycle_params prec in
   let nn = prod s.ns and kk = prod s.ks and rows = prod s.bs * s.m in
-  let wv = Array.init (nn * kk) ~f:(fun i -> -5.5 +. (0.5 *. Float.of_int (i % 11)))
-  and av = Array.init (rows * kk) ~f:(fun i -> 0.25 +. (0.25 *. Float.of_int (i % 13))) in
+  let wv = Array.init (nn * kk) ~f:(fun i -> w_off +. (w_str *. Float.of_int (i % w_mod)))
+  and av = Array.init (rows * kk) ~f:(fun i -> a_off +. (a_str *. Float.of_int (i % a_mod))) in
   let d = Array.create ~len:(rows * nn) 0.0 in
   for r = 0 to rows - 1 do
     for j = 0 to nn - 1 do
@@ -292,6 +302,7 @@ type live = {
   lv_ctx : Context.t ref;
   lv_routine : Context.routine;
   lv_launch : string;
+  lv_smem : int;
   lv_mma : string;
       (** The compiled routine's own tensorization census ([Context.routine.mma]), so a line
           labelled as a tensorized seed says whether it measured tensor-core code or its scalar
@@ -346,6 +357,15 @@ let () =
      need [tf32_matmuls] (the [approximate] profile), HIP has no f32 tile shape -- so the phase-1
      line per site prints how many the menu offered, and a flag that yields none says so there. *)
   let with_mma = Bench_args.flag args ~name:"with-mma" in
+  let prec_name =
+    Option.value_map (Bench_args.flag_value args ~flag:"prec") ~default:"f32" ~f:String.lowercase
+  in
+  let prec =
+    match prec_name with
+    | "f32" -> Ir.Ops.single
+    | "f16" -> Ir.Ops.half
+    | other -> Bench_args.bad args "unknown --prec=%s (f32 or f16)" other
+  in
   (* The backend comes from the CONTEXT, not from the [backend] setting: unpinned, that setting
      reads "cc" while [Context.auto] picks the first available GPU, and the harness would then seed
      the CPU families against a GPU context's limits and print the wrong name over the numbers. *)
@@ -355,9 +375,10 @@ let () =
     List.exists [ "metal"; "cuda"; "hip" ] ~f:(fun s -> String.is_substring backend ~substring:s)
   in
   let limits = Context.hardware_limits probe_ctx in
+  let capabilities = Context.codegen_capabilities probe_ctx in
   Context.release probe_ctx;
-  p "backend %s, repeats %d, batches %d, group %s, order %s, mode %s%s\n" backend repeats nbatches
-    group order mode
+  p "backend %s, prec %s, repeats %d, batches %d, group %s, order %s, mode %s%s\n" backend prec_name
+    repeats nbatches group order mode
     (if with_mma then ", tensorized seeds included" else "");
   (* The numerics gate the tensorized f32 seeds hinge on, off the effective policy the seeding
      consults -- so a log says which regime its mma arms (or their absence) belong to. *)
@@ -490,7 +511,7 @@ let () =
            a second pair of host-initialized operands, and those enter the per-device constant
            buffer cache which [Context.release] cannot reach, so a discarded probe graph would
            retain its operands for the rest of the run. *)
-        let d = build s in
+        let d = build ~prec s in
         let fwd = named (s.tag ^ "_t") (Train.forward d) in
         let opt = capture fwd in
         (match Autotune.detect_matmul opt.LL.llc with
@@ -507,8 +528,9 @@ let () =
         (* The search's menu for the site: the family seeds and the coalesced layout's branch beside
            them (gh-ocannl-1165) -- on the split site, column tiles spanning several heads. *)
         let offered =
-          Autotune.sketch_seed_params ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits opt
-          @ Autotune.coalesced_seed_params ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits opt
+          Autotune.sketch_seed_params ~capabilities ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits opt
+          @ Autotune.coalesced_seed_params ~capabilities ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits
+              opt
           |> List.filter ~f:(fun (q : Autotune.sketch_params) -> not q.sk_epilogue)
         in
         let seeds =
@@ -525,7 +547,7 @@ let () =
         | Some l -> fail "%s: two seeds share the label %S -- their rows would merge" s.tag l
         | None -> ());
         (* The same comp is compiled for every candidate, which is what the sketch suites do too. *)
-        (s, fl, seeds, lazy (oracle s), d, fwd))
+        (s, fl, seeds, lazy (oracle ~prec s), d, fwd))
   in
   (* Compile one candidate and check its parity. The routine name carries a run-wide counter so that
      under [output_debug_files_in_build_directory] each candidate's .cd/.ll/backend source survives
@@ -608,6 +630,10 @@ let () =
                let dm = LL.launch_dims seg.LL.llc in
                Printf.sprintf "grid %s block %s" (pr dm.LL.grid) (pr dm.LL.block)))
       in
+      let smem =
+        List.fold routine.Context.segments ~init:0 ~f:(fun acc seg ->
+            Int.max acc (Sched.workgroup_memory_bytes ~capabilities seg))
+      in
       let mma = routine.Context.mma in
       if
         tensorized
@@ -621,6 +647,7 @@ let () =
         lv_ctx = ctx;
         lv_routine = routine;
         lv_launch = launch;
+        lv_smem = smem;
         lv_mma = Ir.C_syntax.mma_summary_string mma;
         lv_parity = parity;
         lv_times = ref [];
@@ -751,9 +778,10 @@ let () =
   (* Every measured arm's three throughput statistics, by site: what the finalists round and the
      gh-ocannl-728 gate read back. *)
   let measured : (string, (string * stats) list) Hashtbl.t = Hashtbl.create (module String) in
-  (* gh-ocannl-1279's table: per (site, arm label), the timing batches' p10/p50/p90 in seconds and
-     the shipped launches, read back by the closing contraction-coalescing table. *)
-  let distribution : (string, (float * float * float) * string) Hashtbl.t =
+  (* gh-ocannl-1279's table: per (site, arm label), the timing batches' p10/p50/p90 in seconds, the
+     shipped launches, and the maximum estimated workgroup bytes per kernel
+     ([Schedule.workgroup_memory_bytes]), read back by the closing contraction-coalescing table. *)
+  let distribution : (string, (float * float * float) * string * int) Hashtbl.t =
     Hashtbl.create (module String)
   in
   let dist_key tag label = tag ^ "\t" ^ label in
@@ -774,7 +802,7 @@ let () =
       sorted.(Int.max 0 (Int.min (n - 1) (Int.of_float (Float.round_up (f *. Float.of_int n)) - 1)))
     in
     Hashtbl.set distribution ~key:(dist_key lv.lv_tag lv.lv_label)
-      ~data:((q 0.1, median, q 0.9), lv.lv_launch);
+      ~data:((q 0.1, median, q 0.9), lv.lv_launch, lv.lv_smem);
     p
       "   %-22s %-26s %8.1f GFLOP/s med (min %7.1f)  tuner iso %8.1f q %8.1f  spread %4.1f%%  %s%s\n"
       lv.lv_tag lv.lv_label (g median) (g best) (g !(lv.lv_iso)) (g !(lv.lv_queued))
@@ -1279,17 +1307,17 @@ let () =
        == gh-ocannl-1279: the best contraction-coalesced seed against the best uncoalesced one ==\n";
     p
       "   finalists round only; each class's median-best FINAL arm; p10/p50/p90 over its timing \
-       batches; smem = the two staged f32 operand tiles\n";
+       batches; smem = maximum estimated workgroup bytes per kernel\n";
     p "gh1279: %-20s %-12s %-28s %4s %6s %8s %9s %9s %9s  %s\n" "site" "class" "seed" "bk" "smem"
       "GFLOP/s" "p10 ms" "p50 ms" "p90 ms" "kernels";
     List.iter coal_k_sites ~f:(fun (s, _, seeds, _, _, _) ->
-        let row cname in_class =
+        let row ~mma cname in_class =
           let finals =
             Option.value (Hashtbl.find measured s.tag) ~default:[]
             |> List.filter_map ~f:(fun (l, st) ->
                 Option.bind (String.chop_prefix l ~prefix:final_prefix) ~f:(fun g ->
                     List.find seeds ~f:(fun (q : Autotune.sketch_params) ->
-                        String.equal (geom_label q) g && (not q.sk_mma) && in_class q)
+                        String.equal (geom_label q) g && Bool.equal q.sk_mma mma && in_class q)
                     |> Option.map ~f:(fun q -> (l, q, st))))
           in
           match
@@ -1300,31 +1328,43 @@ let () =
               p "gh1279: %-20s %-12s (no finalist of this class)\n" s.tag cname;
               None
           | Some (l, (q : Autotune.sketch_params), st) ->
-              let (p10, p50, p90), launch =
+              let (p10, p50, p90), launch, smem =
                 Option.value
                   (Hashtbl.find distribution (dist_key s.tag l))
-                  ~default:((Float.nan, Float.nan, Float.nan), "")
+                  ~default:((Float.nan, Float.nan, Float.nan), "", 0)
               in
               p "gh1279: %-20s %-12s %-28s %4d %6d %8.1f %9.4f %9.4f %9.4f  %d (%s)\n" s.tag cname
                 (String.chop_prefix_if_exists l ~prefix:final_prefix)
-                q.sk_bk
-                (((q.sk_bm * q.sk_bk) + (q.sk_bk * q.sk_bn)) * 4)
-                st.st_med (ms p10) (ms p50) (ms p90) (kernels launch) launch;
+                q.sk_bk smem st.st_med (ms p10) (ms p50) (ms p90) (kernels launch) launch;
               Some st.st_med
         in
-        let base = row "uncoalesced" (fun q -> Option.is_none q.sk_coalesce) in
-        let merged = row "coal-k" coal_k in
+        let base = row ~mma:false "uncoalesced" (fun q -> Option.is_none q.sk_coalesce) in
+        let merged = row ~mma:false "coal-k" coal_k in
         (match (base, merged) with
         | Some b, Some m ->
             p "gh1279: %-20s coal-k / uncoalesced throughput at the median: %.3fx\n" s.tag (m /. b)
         | _ -> ());
+        if with_mma then begin
+          let mma_base = row ~mma:true "mma-uncoal" (fun q -> Option.is_none q.sk_coalesce) in
+          let mma_merged = row ~mma:true "mma-coal-k" coal_k in
+          (match (mma_base, mma_merged) with
+          | Some b, Some m ->
+              p "gh1279: %-20s mma coal-k / mma uncoalesced throughput at the median: %.3fx\n" s.tag
+                (m /. b)
+          | _ -> ());
+          match (merged, mma_merged) with
+          | Some sc, Some mm ->
+              p "gh1279: %-20s mma coal-k / scalar coal-k throughput at the median: %.3fx\n" s.tag
+                (mm /. sc)
+          | _ -> ()
+        end;
         match Hashtbl.find tuned s.tag with
         | None -> ()
         | Some crown ->
-            let (_, p50, _), launch =
+            let (_, p50, _), launch, _ =
               Option.value
                 (Hashtbl.find distribution (dist_key s.tag tuned_label))
-                ~default:((Float.nan, Float.nan, Float.nan), "")
+                ~default:((Float.nan, Float.nan, Float.nan), "", 0)
             in
             p "gh1279: %-20s tuned crown: %s  p50 %.4f ms  %d kernel(s) (%s)\n" s.tag crown (ms p50)
               (kernels launch) launch)

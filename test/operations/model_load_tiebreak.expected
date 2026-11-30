@@ -104,3 +104,5 @@ model_explain's labels are distinct: true
 every explained ranking score is at least its bound: true
 where the backend describes no mma arm, no candidate gets an operand-load count: true
 model_explain shows two candidates tied exactly on the ranking score with different operand loads: true
+f16->f32: every tensorized candidate in model_explain gets a positive Loads count: true
+f16->f32: no candidate in model_explain has an Undescribed load count: true
