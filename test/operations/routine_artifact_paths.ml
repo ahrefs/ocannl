@@ -175,6 +175,7 @@ let () =
          let seg0 = routine_name ^ "__seg0" and seg1 = routine_name ^ "__seg1" in
          let ctx, values1, c1 = compile_chain ctx ~routine_name ~bias:2. in
          Generated.arm batch;
+         List.iter split_exts ~f:(fun ext -> Generated.arm ~suffix:".part0" ~ext batch);
          let ctx, values2, c2 = compile_chain ctx ~routine_name ~bias:5. in
          case tag (fun () ->
              p

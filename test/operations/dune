@@ -9269,18 +9269,11 @@
 (executable
  (name generated_provenance)
  (modules generated_provenance)
- (libraries
-  base
-  stdio
-  unix
-  arrayjit.utils
-  arrayjit.verdict
-  test_utils
-  fresh_process))
+ (libraries base stdio unix arrayjit.verdict test_utils fresh_process))
 
 (rule
- ; ocannl-backend: none -- links arrayjit.utils, test_utils and unix, and writes its artifacts by
- ; hand rather than compiling any. Its `backend_name = "cc"` is the label a generated file's name
+ ; ocannl-backend: none -- links test_utils and unix, and writes its artifacts by hand rather than
+ ; compiling any. Its `backend_name = "cc"` is the label a generated file's name
  ; carries, not a backend it selects: what is under test is how Generated decides a file on disk
  ; belongs to this run.
  ; One alias, not two (gh-ocannl-726): this rule used to name `runtest` and
