@@ -25,6 +25,7 @@ shifted-index multi-cell Privatize matches materialized reference byte for byte:
 32-bit product overflow under Int64 guard Privatize mints a byte acc_touched flag tile: true
 left-associated partial-sum overflow guard Privatize mints a wide f32 accumulator tile: true
 left-associated partial-sum overflow guard Privatize mints a byte acc_touched flag tile: true
+hoisted transfer index that can overflow int32 outside dropped guard is refused typed (privatize_transfer_index_overflow): true
 Split + Swap + Privatize mints a wide f32 accumulator tile: true
 Split + Swap + Privatize mints a byte acc_touched flag tile: true
 Split + Swap + Privatize reference keeps untouched cells and updates cell 0: true

@@ -13675,6 +13675,8 @@
 (test
  (name privatize_guarded_fp8)
  (package neural_nets_lib)
+ (action
+  (run %{test} --ocannl_large_models=false))
  (deps
   ocannl_config
   (env_var OCANNL_BACKEND))

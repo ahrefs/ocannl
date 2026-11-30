@@ -310,7 +310,39 @@ let () =
         |> Sched.apply [ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_ovf2 ~over:ok1 ]
       in
       assert_wide_and_touched ~label:"left-associated partial-sum overflow guard Privatize"
-        ~target:out_ovf2 opt_ovf2.LL.llc)
+        ~target:out_ovf2 opt_ovf2.LL.llc;
+      (* Transfer bounds-check overflow control (confirm checkpoint blocking 1): with 32-bit
+         [Ops.index_prec ()] (pinned via [--ocannl_large_models=false]), [for i = 0..2 { for d =
+         0..1 { if i + d < 1 then out[1073741824 * i] += 1 } }] evaluates [1073741824 * i] only at
+         [i = 0] in the original program; hoisting a transfer bounds check outside [i + d < 1] would
+         overflow signed int32 at [i = 2]. [Privatize] must refuse typed before minting any tile. *)
+      let ti = sym () and td = sym () in
+      let out_tovf = node_factory ~prec:fp8 ~first_id:25483 ~dims:[| 4 |] () "pgf8_transfer_ovf" in
+      materialize out_tovf;
+      let tovf_guard =
+        cmp Ir.Ops.Cmplt (embed_idx (aff [ (1, ti); (1, td) ] 0)) (embed_idx (fixed 1))
+      in
+      let tovf_cell = aff [ (1073741824, ti) ] 0 in
+      let tovf_entry =
+        loop_n ti 3
+          (loop_n td 2
+             (if_ tovf_guard
+                (set_at out_tovf tovf_cell (add_own (get out_tovf [| tovf_cell |]) (c 1.0)))))
+      in
+      let tovf_refused =
+        match
+          optimize_scoped ~name:"pgf8_transfer_ovf" ~raw:tovf_entry tovf_entry
+          |> Sched.apply_classified
+               [ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_tovf ~over:td ]
+        with
+        | (_ : LL.optimized) -> false
+        | exception Outcome.Cause_at (_, Outcome.Illegal_schedule { check; _ }) ->
+            String.equal check "privatize_transfer_index_overflow"
+      in
+      p
+        "hoisted transfer index that can overflow int32 outside dropped guard is refused typed \
+         (privatize_transfer_index_overflow)"
+        tovf_refused)
 
 (* --- 2. Outer-loop reset + mixed Split-remainder & user guard: slot [i_i = 0] is updated in [i_o =
    0] (cell 0) and untouched in [i_o = 1] (cell 3 = 0x7d). --- *)

@@ -2854,15 +2854,17 @@ type loop_origin =
 type application = {
   entry : Low_level.t;
   entry_loops : Affine.Loop_ranges.t Lazy.t;
+  static_indices : Indexing.static_symbol list;
   wide_tiles : (Tn.t * Tn.t) list ref;
   privatized : (Tn.t * Tn.t) list ref;
   minted_origins : loop_origin Map.M(Indexing.Symbol).t ref;
 }
 
-let start_application entry =
+let start_application ?(static_indices = []) entry =
   {
     entry;
     entry_loops = lazy (Low_level.loop_ranges entry);
+    static_indices;
     wide_tiles = ref [];
     privatized = ref [];
     minted_origins = ref (Map.empty (module Indexing.Symbol));
@@ -2907,51 +2909,79 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
   let acc_prec = exact_widening ~what:"Schedule.Privatize: acc_prec" target acc_prec in
   let iprec = Ops.index_prec () in
   let node_dims = Lazy.force target.Tn.dims in
-  (* Every loop of the routine by index symbol, with its axis type. Guard classification below needs
-     the axis type of symbols bound OUTSIDE [over] too (a lane restriction is the whole point of the
-     rule), and the [rewrite_loop] callback only sees the subtree. *)
-  let loop_axes =
+  (* Every loop of the routine by index symbol, with its axis type, plus the enclosing loop ranges
+     active at [over]. Guard classification below needs the axis type of symbols bound OUTSIDE
+     [over] too (a lane restriction is the whole point of the rule), and transfer-bounds totality
+     needs the active ranges of outer loops enclosing [over], because the [rewrite_loop] callback
+     only sees the subtree. *)
+  let loop_axes, outer_loop_bounds =
     let tbl = ref (Map.empty (module Indexing.Symbol)) in
-    let rec go llc =
+    let outer_bounds = ref None in
+    let loop_iv ~from_ ~to_ =
+      if from_ <= to_ then Interval.of_int_range from_ to_ else Interval.of_int from_
+    in
+    let merge_outer stack =
+      outer_bounds :=
+        match !outer_bounds with
+        | None -> Some stack
+        | Some prev ->
+            Some (Map.merge_skewed prev stack ~combine:(fun ~key:_ a b -> Interval.join a b))
+    in
+    let rec go stack llc =
       match llc with
-      | For_loop { index; axis; body; _ } ->
+      | For_loop { index; from_; to_; axis; body } ->
           tbl := Map.set !tbl ~key:index ~data:axis;
-          go body
-      | Scan_loop { carried; body; _ } ->
-          List.iter carried ~f:(fun c -> go_scalar c.init);
-          go body
+          if Indexing.equal_symbol index over then merge_outer stack;
+          let stack' = Map.set stack ~key:index ~data:(loop_iv ~from_ ~to_) in
+          go stack' body
+      | Scan_loop { index; from_; to_; carried; body; _ } ->
+          List.iter carried ~f:(fun c -> go_scalar stack c.init);
+          let stack' = Map.set stack ~key:index ~data:(loop_iv ~from_ ~to_) in
+          go stack' body
       | Seq (a, b) ->
-          go a;
-          go b
+          go stack a;
+          go stack b
       | If { cond = c, _; body } ->
-          go_scalar c;
-          go body
-      | Set { llsc; _ } | Set_local (_, llsc) -> go_scalar llsc
+          go_scalar stack c;
+          go stack body
+      | Set { llsc; _ } | Set_local (_, llsc) -> go_scalar stack llsc
       | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          go_scalar v;
-          go_scalar llsc
-      | Set_from_vec { arg = a, _; _ } -> go_scalar a
-      | Tile_mma { fallback; _ } -> go fallback
+          go_scalar stack v;
+          go_scalar stack llsc
+      | Set_from_vec { arg = a, _; _ } -> go_scalar stack a
+      | Tile_mma { fallback; _ } -> go stack fallback
       | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
         ->
           ()
-    and go_scalar (llsc : scalar_t) =
+    and go_scalar stack (llsc : scalar_t) =
       match llsc with
-      | Local_scope { body; _ } -> go body
-      | Get_dynamic { dyn_value = v, _; _ } -> go_scalar v
+      | Local_scope { body; _ } -> go stack body
+      | Get_dynamic { dyn_value = v, _; _ } -> go_scalar stack v
       | Ternop (_, (a, _), (b, _), (c, _)) ->
-          go_scalar a;
-          go_scalar b;
-          go_scalar c
+          go_scalar stack a;
+          go_scalar stack b;
+          go_scalar stack c
       | Binop (_, (a, _), (b, _)) ->
-          go_scalar a;
-          go_scalar b
-      | Unop (_, (a, _)) -> go_scalar a
+          go_scalar stack a;
+          go_scalar stack b
+      | Unop (_, (a, _)) -> go_scalar stack a
       | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
           ()
     in
-    go opt.llc;
-    !tbl
+    go (Map.empty (module Indexing.Symbol)) opt.llc;
+    (!tbl, Option.value !outer_bounds ~default:(Map.empty (module Indexing.Symbol)))
+  in
+  let static_bounds =
+    List.fold app.static_indices
+      ~init:(Map.empty (module Indexing.Symbol))
+      ~f:(fun env { Indexing.static_symbol; static_range; used_as_extent; used_as_slice = _ } ->
+        let iv =
+          match static_range with
+          | Some range when range > 0 && used_as_extent -> Interval.of_int_range 0 range
+          | Some range when range > 0 -> Interval.of_int_range 0 (range - 1)
+          | _ -> Interval.top
+        in
+        Map.set env ~key:static_symbol ~data:iv)
   in
   (* The serial localizer's zero-forwarding proof also licenses a private tile's opening value. The
      entire target RMW must be in [over], including EVERY repeated-cell loop; otherwise resetting
@@ -3393,6 +3423,78 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                   ^ " cannot track per-cell writes inside a pure scope body; apply Privatize \
                      before materializing Unroll/Partition")
              | _ -> ()));
+      (* gh-ocannl-2546: when [dropped_conds] is non-empty, [transfer] hoists [0 <= src_idcs.(a) &&
+         src_idcs.(a) < tgt_dims.(a)] outside the dropped update guards. Require every hoisted
+         coordinate's affine arithmetic and bound to stay representable at [Ops.index_prec ()]
+         throughout the transfer's active domain (matching [Indexing.Doc_helpers.pp_axis_index]
+         order and [Low_level.index_comparisons_total]), so the bounds check itself cannot overflow
+         on an iteration the original guard skipped. *)
+      (if not (List.is_empty dropped_conds) then
+         let safe_at prec iv =
+           let dtype = Interval.dtype_range prec in
+           iv.Interval.exact
+           && Interval.equal (Interval.at_prec prec iv) iv
+           && (dtype.exact || Float.(iv.hi < dtype.hi))
+         in
+         let sym_interval s =
+           match inner_loop s with
+           | Some fl ->
+               if fl.from_ <= fl.to_ then Interval.of_int_range fl.from_ fl.to_
+               else Interval.of_int fl.from_
+           | None -> (
+               match Map.find outer_loop_bounds s with
+               | Some iv -> iv
+               | None -> (
+                   match Map.find static_bounds s with Some iv -> iv | None -> Interval.top))
+         in
+         let index_total = function
+           | Indexing.Sub_axis -> true
+           | Indexing.Fixed_idx i -> safe_at iprec (Interval.of_int i)
+           | Indexing.Iterator _ ->
+               (* Single index-typed variable: rendered with no arithmetic, total at [iprec]. *)
+               true
+           | Indexing.Affine { symbols = [ (1, _) ]; offset = 0 } ->
+               (* Rendered identically to [Iterator]: no arithmetic, total at [iprec]. *)
+               true
+           | Indexing.Affine { symbols; offset } ->
+               let term (coeff, s) =
+                 let c = Interval.of_int coeff and v = sym_interval s in
+                 if coeff = 1 then Option.some_if (safe_at iprec v) v
+                 else
+                   let product = Interval.mul c v in
+                   if safe_at iprec c && safe_at iprec v && safe_at iprec product then Some product
+                   else None
+               in
+               let sum =
+                 match symbols with
+                 | [] -> Some (Interval.of_int 0)
+                 | first :: rest ->
+                     List.fold rest ~init:(term first) ~f:(fun acc item ->
+                         match Option.both acc (term item) with
+                         | None -> None
+                         | Some (a, b) ->
+                             let sum = Interval.add a b in
+                             Option.some_if (safe_at iprec sum) sum)
+               in
+               let off = Interval.of_int offset in
+               let off_ok =
+                 safe_at iprec off && (offset >= 0 || safe_at iprec (Interval.neg off))
+               in
+               off_ok
+               && Option.value_map sum ~default:false ~f:(fun sum ->
+                   match symbols with [] -> true | _ -> safe_at iprec (Interval.add sum off))
+           | Indexing.Concat _ -> false
+         in
+         Array.iteri idcs0 ~f:(fun a idx ->
+             match idx with
+             | Indexing.Sub_axis -> ()
+             | _ ->
+                 if not (index_total idx && safe_at iprec (Interval.of_int tgt_dims.(a))) then
+                   refuse ~check:"privatize_transfer_index_overflow"
+                     ("Schedule.Privatize: target index on axis " ^ Int.to_string a ^ " of "
+                    ^ Tn.debug_name target
+                    ^ " cannot be proved overflow-free at index precision outside its dropped \
+                       update guards; cannot hoist guarded transfer")));
       (* gh-ocannl-2546: whether every in-bounds cell transferred by [transfer] is guaranteed to
          receive at least one update inside [over]. Only needed when [wide = true]: a storage-width
          tile ([wide = false]) transfers via plain same-precision [Get] copies (no
@@ -6321,7 +6423,7 @@ let apply_typed ?(static_indices = []) (sched : schedule) (opt : Low_level.optim
   if List.is_empty sched then opt
   else (
     check_entry_scope_purity ~caller:"Schedule.apply" opt.Low_level.llc;
-    let app = start_application opt.Low_level.llc in
+    let app = start_application ~static_indices opt.Low_level.llc in
     (* gh-ocannl-1739: transforms and the finalization below rewrite operands without keeping their
        precision annotations descriptive ([Privatize]'s widened tile evaluates at [acc_prec]; a
        re-run simplify collapses a scope of another precision into its reader). When the program the
