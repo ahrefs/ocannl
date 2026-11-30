@@ -883,6 +883,37 @@ let case_top_level_local_two_routines () =
     (label ^ ": R2 Local_scope supplying tmp_u executes to 5 + k[0]")
     (Float.equal got_sc (5. +. k_vals.(0)));
 
+  (* Consumer [Local_scope] whose body declares [tmp_u] via [Declare_local] also supplies [tmp_u] in
+     scope for inherited replay. *)
+  let res_sc_tn = mk ~dims:[| 1 |] "tlruressc" and out_yu_sc2 = mk ~dims:[| 1 |] "tlruoutysc2" in
+  materialize out_yu_sc2;
+  virtualize res_sc_tn;
+  let res_sc = LL.get_scope res_sc_tn in
+  let llc_u_sc2 =
+    set out_yu_sc2
+      [| fixed 0 |]
+      (scope_of
+         ~orig_indices:[| fixed 0 |]
+         res_sc
+         (List.reduce_exn ~f:seq
+            (define_local tmp_u (c 9.) @ [ LL.Set_local (res_sc, get yu [| fixed 0 |]) ])))
+  in
+  let ou_sc2 =
+    optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_sc2" llc_u_sc2
+  in
+  p
+    (label ^ ": R2 Local_scope declaring tmp_u in body inlines inherited y cleanly")
+    (known_virtual ou_sc2 yu && count_get ou_sc2 yu = 0);
+  let got_sc2 =
+    (List.hd_exn
+       (execute ~name:"cpse_tlru_sc2" ou_sc2
+          ~seed:[ (ku, k_vals); (out_yu_sc2, blank 1) ]
+          ~read:[ out_yu_sc2 ])).(0)
+  in
+  p
+    (label ^ ": R2 Local_scope declaring tmp_u in body executes to 9 + k[0]")
+    (Float.equal got_sc2 (9. +. k_vals.(0)));
+
   (* Fixed-index component omission: Routine 1 stores [yf[0] := tmp_f + k[0]] and [yf[1] := 7.], and
      Routine 2 reads only [yf[1]] without declaring [tmp_f]. Because the [yf[0]] component is
      omitted at instantiation, [yf[1]] inlines cleanly and executes to 7. *)

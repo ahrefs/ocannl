@@ -5447,7 +5447,10 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                     c.init;
               })
         in
-        let enclosing_locals' = seq_declared_locals enclosing_locals body in
+        let enclosing_locals' =
+          List.fold carried ~init:(seq_declared_locals enclosing_locals body) ~f:(fun acc c ->
+              Set.add (Set.add acc c.prev) c.next)
+        in
         Scan_loop
           {
             scan_config with
@@ -5808,13 +5811,13 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         Tn.Placements.update plc tn Never_virtual Surviving_read;
         Get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop ~prec v, prec) }
     | Local_scope opts ->
+        let enclosing_locals' = seq_declared_locals (Set.add enclosing_locals opts.id) opts.body in
         Local_scope
           {
             opts with
             body =
               loop_proc ~opaque ~process_for:(Set.add process_for opts.id.tn) ~owned
-                ~in_storage_pass ~guarded ~in_scan ~enclosing
-                ~enclosing_locals:(Set.add enclosing_locals opts.id)
+                ~in_storage_pass ~guarded ~in_scan ~enclosing ~enclosing_locals:enclosing_locals'
                 opts.body;
           }
     | Get_local _ -> llsc
