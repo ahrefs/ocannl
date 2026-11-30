@@ -736,15 +736,18 @@ let case_top_level_local_two_routines () =
   p_all2 (label ^ ": routine 2 out_y matches (x[0] + 5) + k") got_y expected_y ~f:Float.equal;
   p_all2 (label ^ ": routine 2 out_y agrees with materialized oracle") got_y got_ym ~f:Float.equal;
 
-  (* Unobservable and unread y in Routine 1 is also rejected with 19:declare-local rather than
-     deferring a template carrying a dangling Get_local. *)
+  (* Unobservable unread y in Routine 1 stays virtual (so a later routine declaring the same
+     [scope_id] can still inline it, as in [footprint_materialization]'s [inherited-local] case),
+     while a second routine that does not declare [tmp_u] is refused cleanly with [19:declare-local]
+     instead of emitting an unbound [Get_local]. *)
   let xu = mk ~dims:[| 1 |] "tlrux" and ku = mk "tlruk" in
   let wu = mk ~dims:[| 1 |] "tlruw" and yu = mk "tlruy" in
   let tmp_u_tn = mk ~dims:[| 1 |] "tlrutmp" and out_wu = mk ~dims:[| 1 |] "tlruoutw" in
-  List.iter [ xu; ku; out_wu ] ~f:materialize;
+  let out_yu = mk "tlruouty" in
+  List.iter [ xu; ku; out_wu; out_yu ] ~f:materialize;
   virtualize tmp_u_tn;
   let tmp_u = LL.get_scope tmp_u_tn in
-  let iu = sym () and ju = sym () in
+  let iu = sym () and ju = sym () and su2 = sym () in
   let llc_u =
     List.reduce_exn ~f:seq
       (define_local tmp_u (add (get xu [| fixed 0 |]) (c 5.))
@@ -757,10 +760,19 @@ let case_top_level_local_two_routines () =
           set out_wu [| fixed 0 |] (get wu [| fixed 0 |]);
         ])
   in
+  let llc_u2 = loop_n su2 dim (set out_yu [| iter su2 |] (get yu [| iter su2 |])) in
   let ou = optimize ~name:"cpse_tlru" llc_u in
+  p (label ^ ": unread unobservable y stays virtual in R1") (known_virtual ou yu);
+  let u2_rejected =
+    match optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_r2" llc_u2 with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"19:declare-local"
+        && String.is_substring msg ~substring:(Tn.debug_name yu)
+  in
   p
-    (label ^ ": unread unobservable y is also rejected with 19:declare-local")
-    (Option.equal Tn.equal_provenance (rejection_code ou yu) (Some (Tn.Site "19:declare-local")));
+    (label ^ ": R2 reading unread unobservable y without tmp is refused with 19:declare-local")
+    u2_rejected;
 
   (* Unobservable y read inside Routine 1 stays virtual for same-routine inlining (matching
      [flip_twins]), while a second routine in the same lineage that still attempts to read [y] is

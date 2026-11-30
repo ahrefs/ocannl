@@ -990,11 +990,13 @@ files.
   `is_deferred_read` predicate — retain `Get` for `close_replay` once Phase 2 captures the nested
   loop normally. Captures also reject `Get_local`/`Set_local` referencing block-scoped
   `Declare_local`s declared in an enclosing `For_loop`/`If`/`Scan_loop` (`enclosing_locals`), and
-  reject top-level `Declare_local`s (`routine_locals`) whenever the template can escape this
-  routine (`not traced.read_by_other || Tn.is_observable`), both with `19:declare-local` (same-routine
-  unobservable reads like `flip_twins` stay eligible, and `inherited_local_tainted` /
-  `computation_has_free_local` also refuses any later routine attempting to replay a template with a
-  free `Get_local`/`Set_local` via `inherited_uninlinable_rejection ~code:"19:declare-local"`). Pinned
+  reject top-level `Declare_local`s (`routine_locals`) whenever the candidate is observable
+  (`Tn.is_observable`), both with `19:declare-local` (unobservable templates stay eligible for
+  same-routine inlining like `flip_twins` and for a later routine declaring the same `scope_id`
+  like `footprint_materialization`'s `inherited-local`, while `inherited_free_locals` /
+  `computation_free_locals` refuses any later routine read where a template's free
+  `Get_local`/`Set_local` is not declared in scope via
+  `inherited_uninlinable_rejection ~code:"19:declare-local"`). Pinned
   by `capture_pass_side_effects.ml`'s
   `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing,
   bare-provisional, enclosing-local, provisional-before-nested-overwrite, transitive-chain,

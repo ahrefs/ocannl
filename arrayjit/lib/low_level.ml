@@ -2918,13 +2918,15 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
               raise @@ Non_virtual code)))
   in
   (* gh-ocannl-2551: block-scoped locals declared in an enclosing [For_loop]/[If]/[Scan_loop] are
-     never in scope outside that block; routine-level [Declare_local]s are visible within this
-     routine (e.g. [flip_twins]) but cannot outlive it, so any template that can escape this routine
-     (unread in this routine or observable) must materialize instead of storing a dangling
-     [Get_local]/[Set_local]. *)
-  let can_escape_routine = (not traced.read_by_other) || Tn.is_observable top_tn in
+     never in scope outside that block; routine-level [Declare_local]s cannot outlive this routine
+     for an observable output, so an observable template referencing one materializes instead of
+     deferring a dangling [Get_local]/[Set_local] (matching [observable_replay_reads_local]).
+     Unobservable templates referencing top-level locals stay eligible for same-routine inlining
+     ([flip_twins]) and for a later routine declaring the same [scope_id]
+     ([footprint_materialization]), while [inherited_free_locals] in [inline_computation] refuses
+     any later routine where the local is not in scope. *)
   let escapes_local id =
-    Set.mem enclosing_locals id || (can_escape_routine && Set.mem routine_locals id)
+    Set.mem enclosing_locals id || (Tn.is_observable top_tn && Set.mem routine_locals id)
   in
   (* gh-ocannl-1628, gh-ocannl-2536: the legality walk runs on {!Access_fold} with
      {!Access_fold.structural} (every operand, dead loops, scope bodies; pre-order hooks preserve
@@ -3437,46 +3439,50 @@ let computation_reads_merge ~self code =
       | Affine.Barrier | Affine.Staged | Affine.Mma ->
           false)
 
-(* gh-ocannl-2551: whether a stored computation of [self] references a scope local ([Get_local] /
-   [Set_local]) not bound inside the computation itself (e.g. a top-level [Declare_local] from an
+(* gh-ocannl-2551: scope locals ([Get_local] / [Set_local]) referenced by a stored computation of
+   [self] that are not bound inside the computation itself (e.g. a top-level [Declare_local] from an
    earlier routine of the lineage). Keeps the same statements as [collect_replay_facts] /
    [instantiate_computations]: sibling setters of a shared-loop body are dropped when replayed. *)
-let computation_has_free_local ~self code =
-  let rec scalar bound (sc : scalar_t) =
+let computation_free_locals ~self code =
+  let empty = Set.empty (module Scope_id) in
+  let rec scalar bound acc (sc : scalar_t) =
     match sc with
-    | Get_local id -> not (Set.mem bound id)
-    | Local_scope { id; body; _ } -> fst (stmt (Set.add bound id) body)
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar bound v
-    | Ternop (_, (a, _), (b, _), (c, _)) -> scalar bound a || scalar bound b || scalar bound c
-    | Binop (_, (a, _), (b, _)) -> scalar bound a || scalar bound b
-    | Unop (_, (a, _)) -> scalar bound a
-    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> false
-  and stmt bound (c : t) : bool * Set.M(Scope_id).t =
+    | Get_local id -> if Set.mem bound id then acc else Set.add acc id
+    | Local_scope { id; body; _ } -> fst (stmt (Set.add bound id) acc body)
+    | Get_dynamic { dyn_value = v, _; _ } -> scalar bound acc v
+    | Ternop (_, (a, _), (b, _), (c, _)) -> scalar bound (scalar bound (scalar bound acc a) b) c
+    | Binop (_, (a, _), (b, _)) -> scalar bound (scalar bound acc a) b
+    | Unop (_, (a, _)) -> scalar bound acc a
+    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
+  and stmt bound acc (c : t) : Set.M(Scope_id).t * Set.M(Scope_id).t =
     match c with
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Zero_out _ -> (false, bound)
-    | Declare_local { id; _ } -> (false, Set.add bound id)
+    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Zero_out _ -> (acc, bound)
+    | Declare_local { id; _ } -> (acc, Set.add bound id)
     | Seq (a, b) ->
-        let free_a, bound = stmt bound a in
-        if free_a then (true, bound) else stmt bound b
+        let acc, bound = stmt bound acc a in
+        stmt bound acc b
     | For_loop { from_; to_; body; _ } ->
-        if from_ > to_ then (false, bound) else (fst (stmt bound body), bound)
+        if from_ > to_ then (acc, bound) else (fst (stmt bound acc body), bound)
     | Scan_loop { from_; to_; carried; body; _ } ->
-        if from_ > to_ then (false, bound)
+        if from_ > to_ then (acc, bound)
         else
-          let init_free = List.exists carried ~f:(fun c -> scalar bound c.init) in
+          let acc = List.fold carried ~init:acc ~f:(fun acc c -> scalar bound acc c.init) in
           let inner_bound =
-            List.fold carried ~init:bound ~f:(fun acc c -> Set.add (Set.add acc c.prev) c.next)
+            List.fold carried ~init:bound ~f:(fun b c -> Set.add (Set.add b c.prev) c.next)
           in
-          (init_free || fst (stmt inner_bound body), bound)
-    | If { cond = c, _; body } -> (scalar bound c || fst (stmt bound body), bound)
-    | Set { tn; llsc; _ } -> (Tn.equal tn self && scalar bound llsc, bound)
+          (fst (stmt inner_bound acc body), bound)
+    | If { cond = c, _; body } -> (fst (stmt bound (scalar bound acc c) body), bound)
+    | Set { tn; llsc; _ } -> ((if Tn.equal tn self then scalar bound acc llsc else acc), bound)
     | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        (Tn.equal tn self && (scalar bound v || scalar bound llsc), bound)
-    | Set_from_vec { tn; arg = a, _; _ } -> (Tn.equal tn self && scalar bound a, bound)
-    | Set_local (id, llsc) -> ((not (Set.mem bound id)) || scalar bound llsc, bound)
-    | Tile_mma { fallback; _ } -> (fst (stmt bound fallback), bound)
+        ((if Tn.equal tn self then scalar bound (scalar bound acc v) llsc else acc), bound)
+    | Set_from_vec { tn; arg = a, _; _ } ->
+        ((if Tn.equal tn self then scalar bound acc a else acc), bound)
+    | Set_local (id, llsc) ->
+        let acc = if Set.mem bound id then acc else Set.add acc id in
+        (scalar bound acc llsc, bound)
+    | Tile_mma { fallback; _ } -> (fst (stmt bound acc fallback), bound)
   in
-  fst (stmt (Set.empty (module Scope_id)) code)
+  fst (stmt empty empty code)
 
 type replay_facts = {
   replay_reads : Set.M(Tn).t;
@@ -4542,7 +4548,7 @@ let instantiate_computations ?(active_components : Set.M(Int).t ref option)
   with Non_virtual i -> Error i
 
 let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inherited_unservable
-    ~call_range ~id ~inherited_merge_tainted ~inherited_local_tainted ~inherited_tns
+    ~call_range ~id ~inherited_merge_tainted ~inherited_free_locals ~in_scope_locals ~inherited_tns
     (optim_ctx : optimize_ctx) (traced : traced_array)
     (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
     (t * Set.M(Int).t) option =
@@ -4560,10 +4566,15 @@ let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inh
      routine's own walk; a post-hoc scan of the final code cannot. *)
   if Hash_set.mem inherited_merge_tainted traced.tn then
     raise @@ Utils.User_error (cross_routine_merge_splice_rejection traced.tn);
-  (* gh-ocannl-2551: likewise refuse an inherited computation carrying a free [Get_local] /
-     [Set_local] (for instance a same-routine unobservable template that referenced a top-level
-     [Declare_local] in an earlier routine). *)
-  if Hash_set.mem inherited_local_tainted traced.tn then (
+  (* gh-ocannl-2551: refuse an inherited computation carrying a free [Get_local] / [Set_local] that
+     is not declared in scope at this read site (while allowing a consumer routine that declares the
+     same [scope_id] in scope, e.g. [footprint_materialization]'s [inherited-local] case). *)
+  let has_unbound_inherited_local =
+    match Hashtbl.find inherited_free_locals traced.tn with
+    | None -> false
+    | Some free -> Set.exists free ~f:(fun id -> not (Set.mem in_scope_locals id))
+  in
+  if has_unbound_inherited_local then (
     match on_inherited_unservable with
     | None ->
         raise
@@ -4743,15 +4754,19 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      update-an-inherited-virtual pattern) is tainted all the same: inlining would replay the
      inherited component. *)
   let inherited_tns = Hash_set.create (module Tnode) in
-  let inherited_local_tainted = Hash_set.create (module Tnode) in
+  let inherited_free_locals = Hashtbl.create (module Tnode) in
   let inherited_merge_tainted =
     let tainted = Hash_set.create (module Tnode) in
     Hashtbl.iteri optim_ctx.computations ~f:(fun ~key ~data ->
         Hash_set.add inherited_tns key;
         if List.exists data ~f:(fun (_, body) -> computation_reads_merge ~self:key body) then
           Hash_set.add tainted key;
-        if List.exists data ~f:(fun (_, body) -> computation_has_free_local ~self:key body) then
-          Hash_set.add inherited_local_tainted key);
+        let free =
+          List.fold data
+            ~init:(Set.empty (module Scope_id))
+            ~f:(fun acc (_, body) -> Set.union acc (computation_free_locals ~self:key body))
+        in
+        if not (Set.is_empty free) then Hashtbl.set inherited_free_locals ~key ~data:free);
     tainted
   in
   (* gh-ocannl-1514, gh-ocannl-1551: a capture walk (phase 1 below) decides no [Where] with its
@@ -5048,15 +5063,16 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         true
     | Some None | None -> false
   in
-  let instantiate_read ~(traced : traced_array) indices ~enclosing ~id =
+  let top_declared_locals = ref (Set.empty (module Scope_id)) in
+  let instantiate_read ~(traced : traced_array) indices ~enclosing ~in_scope_locals ~id =
     let tn = traced.tn in
     let on_inherited_unservable =
       Option.map !capture ~f:(fun _ code -> record_hit (Capture_read_uninlinable (tn, code)))
     in
     let call_range s = List.Assoc.find enclosing s ~equal:Indexing.equal_symbol in
     inline_computation ~fresh_symbol ?on_inherited_unservable ~call_range ~id
-      ~inherited_merge_tainted ~inherited_local_tainted ~inherited_tns optim_ctx traced
-      static_indices indices
+      ~inherited_merge_tainted ~inherited_free_locals ~in_scope_locals ~inherited_tns optim_ctx
+      traced static_indices indices
   in
   (* A [Local_scope] minted for [tn] after [tn]'s final write in this routine reads [tn]'s final
      value. If [materialize_observable_readers] commits [tn] to [On_device] at the end of the pass,
@@ -5073,8 +5089,9 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     if can_retract_observable_scope id.tn then Hash_set.add retractable_observable_scopes id;
     Local_scope { id; body; orig_indices; mint = Inlined_computation }
   in
-  let rec close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing (code : t) : t =
-    let proc = close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing in
+  let rec close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing ~in_scope_locals
+      (code : t) : t =
+    let proc = close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing ~in_scope_locals in
     match code with
     | Seq (a, b) ->
         let a = proc a in
@@ -5084,22 +5101,24 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         let body =
           close_replay ~opaque ~outer_process_for ~replay_stack
             ~enclosing:((index, (from_, to_)) :: enclosing)
-            body
+            ~in_scope_locals body
         in
         For_loop { loop with body }
     | Set_local (id, value) ->
         Set_local
           ( id,
-            close_replay_scalar ~opaque ~outer_process_for ~replay_stack ~enclosing
+            close_replay_scalar ~opaque ~outer_process_for ~replay_stack ~enclosing ~in_scope_locals
               ~prec:(tn_prec id.tn) value )
     | Noop | Comment _ | Staged_compilation _ -> code
     | Scan_loop _ | Zero_out _ | Set _ | Set_dynamic _ | Set_from_vec _ | Declare_local _
     | Workgroup_barrier | Tile_mma _ | If _ ->
         (* Instantiation emits a scalar computation with local writes. *)
         assert false
-  and close_replay_scalar ~opaque ~outer_process_for ~replay_stack ~enclosing ~prec
+  and close_replay_scalar ~opaque ~outer_process_for ~replay_stack ~enclosing ~in_scope_locals ~prec
       (value : scalar_t) : scalar_t =
-    let loop = close_replay_scalar ~opaque ~outer_process_for ~replay_stack ~enclosing in
+    let loop =
+      close_replay_scalar ~opaque ~outer_process_for ~replay_stack ~enclosing ~in_scope_locals
+    in
     let arg (value, prec) = (loop ~prec value, prec) in
     match value with
     | Get (tn, indices) when not (Tn.Placements.known_non_virtual plc tn) -> (
@@ -5110,7 +5129,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         else
           let traced = get_node traced_store tn in
           let id = fresh_scope tn in
-          match instantiate_read ~traced indices ~enclosing ~id with
+          match instantiate_read ~traced indices ~enclosing ~in_scope_locals ~id with
           | None -> value
           | Some (body, active) ->
               let prev_active =
@@ -5127,11 +5146,17 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                 let replay_stack =
                   Map.set replay_stack ~key:tn ~data:(Set.union prev_active active)
                 in
-                let body = close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing body in
+                let body =
+                  close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing ~in_scope_locals
+                    body
+                in
                 if Hash_set.mem inherited_tns tn then record_spliced_reads body;
                 replay_scope id indices body)
     | Local_scope opts when not (scope_retracts_to_buffer plc opts.id.tn) ->
-        let body = close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing opts.body in
+        let body =
+          close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing
+            ~in_scope_locals:(Set.add in_scope_locals opts.id) opts.body
+        in
         Local_scope { opts with body }
     | Get_dynamic opts -> Get_dynamic { opts with dyn_value = arg opts.dyn_value }
     | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> loop ~prec a
@@ -5141,20 +5166,25 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     | Local_scope _ ->
         value
   in
-  let instantiate_at_read ~opaque ~process_for ~(traced : traced_array) indices ~enclosing ~id =
-    Option.map (instantiate_read ~traced indices ~enclosing ~id) ~f:(fun (body, active) ->
+  let instantiate_at_read ~opaque ~process_for ~(traced : traced_array) indices ~enclosing
+      ~in_scope_locals ~id =
+    Option.map (instantiate_read ~traced indices ~enclosing ~in_scope_locals ~id)
+      ~f:(fun (body, active) ->
         let replay_stack = Map.singleton (module Tnode) traced.tn active in
         let body =
-          close_replay ~opaque ~outer_process_for:process_for ~replay_stack ~enclosing body
+          close_replay ~opaque ~outer_process_for:process_for ~replay_stack ~enclosing
+            ~in_scope_locals body
         in
         if Hash_set.mem inherited_tns traced.tn then record_spliced_reads body;
         body)
   in
-  let inline_get ~opaque ~process_for (traced : traced_array) indices ~enclosing =
+  let inline_get ~opaque ~process_for (traced : traced_array) indices ~enclosing ~in_scope_locals =
     if refuse_mid_write traced.tn then Get (traced.tn, indices)
     else
       let id = fresh_scope traced.tn in
-      match instantiate_at_read ~opaque ~process_for ~traced indices ~enclosing ~id with
+      match
+        instantiate_at_read ~opaque ~process_for ~traced indices ~enclosing ~in_scope_locals ~id
+      with
       | Some body -> replay_scope id indices body
       | None -> Get (traced.tn, indices)
   in
@@ -5222,7 +5252,10 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         let call_args = Array.map indices ~f:substitute in
         let id = fresh_scope tn in
         let enclosing = List.rev_map fresh ~f:(fun (_, f, to_) -> (f, (0, to_))) in
-        match instantiate_at_read ~opaque ~process_for ~traced call_args ~enclosing ~id with
+        match
+          instantiate_at_read ~opaque ~process_for ~traced call_args ~enclosing
+            ~in_scope_locals:!top_declared_locals ~id
+        with
         | None -> `Rejected
         | Some body ->
             let dims =
@@ -5289,12 +5322,12 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      ([footprint_ok]), or at a site the prologue builder cannot shape, the decision retracts: to the
      cap's own materialization for a local producer (recorded so the decision surface does not offer
      the flip again), to plain inlining for an inherited node or an explicit preference. *)
-  let footprint_get ~opaque ~process_for ~footprint_ok (traced : traced_array) indices ~enclosing :
-      scalar_t =
+  let footprint_get ~opaque ~process_for ~footprint_ok (traced : traced_array) indices ~enclosing
+      ~in_scope_locals : scalar_t =
     let tn = traced.tn in
     let retract () =
       if retract_footprint_if_capped tn then Get (tn, indices)
-      else inline_get ~opaque ~process_for traced indices ~enclosing
+      else inline_get ~opaque ~process_for traced indices ~enclosing ~in_scope_locals
     in
     if not footprint_ok then retract ()
     else
@@ -5742,7 +5775,10 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         else if capture_reads_inherited_merge tn then llsc
         else if Hashtbl.mem footprint_scoped tn then
           footprint_get ~opaque ~process_for ~footprint_ok traced indices ~enclosing
-        else inline_get ~opaque ~process_for traced indices ~enclosing
+            ~in_scope_locals:(Set.union !top_declared_locals enclosing_locals)
+        else
+          inline_get ~opaque ~process_for traced indices ~enclosing
+            ~in_scope_locals:(Set.union !top_declared_locals enclosing_locals)
     | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
         (* Review round 12: a dynamically-indexed read cannot be served by recomputation (the gather
            index is only known at runtime), so a LOCAL table materializes — but an INHERITED table
@@ -5805,6 +5841,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         current_stmt := i;
         current_writers := statement_writers (Set.empty (module Tnode)) stmt;
         Hash_set.clear phase2_finished_top;
+        top_declared_locals := seq_declared_locals !top_declared_locals stmt;
         loop_proc
           ~opaque:(fun _ -> false)
           ~process_for:(Set.empty (module Tnode))

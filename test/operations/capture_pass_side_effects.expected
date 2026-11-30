@@ -60,7 +60,8 @@ top-level Declare_local across two routines: routine 1 settles y On_device (not 
 top-level Declare_local across two routines: routine 2 reads y from buffer: true
 top-level Declare_local across two routines: routine 2 out_y matches (x[0] + 5) + k: true
 top-level Declare_local across two routines: routine 2 out_y agrees with materialized oracle: true
-top-level Declare_local across two routines: unread unobservable y is also rejected with 19:declare-local: true
+top-level Declare_local across two routines: unread unobservable y stays virtual in R1: true
+top-level Declare_local across two routines: R2 reading unread unobservable y without tmp is refused with 19:declare-local: true
 top-level Declare_local across two routines: read-in-R1 unobservable y stays virtual in R1: true
 top-level Declare_local across two routines: R2 reading read-in-R1 unobservable y is refused with 19:declare-local: true
 reused inner symbol j (declared-virtual y): compiles and keeps w and y virtual: true
