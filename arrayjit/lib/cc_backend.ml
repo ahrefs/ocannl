@@ -246,7 +246,15 @@ let cached_probe ?(validate = fun _ -> true) ~name ~compute () =
            with _ -> ());
           value)
 
-let compiler_command_with =
+let resolve_compiler_command ~fallback () =
+  (* Resolve lazily rather than passing [Lazy.force resolved] as [~default]: that spawns [ocamlc
+     -config] even when the setting makes the answer irrelevant. An empty setting means unset --
+     which is how [ocannl_config.reference] spells it. *)
+  match Utils.get_global_arg ~default:"" ~arg_name:"cc_backend_compiler_command" with
+  | "" -> fallback ()
+  | command -> command
+
+let compiler_command =
   let resolved =
     (* TODO: there's a direct way to get the compiler command from the OCaml compiler. *)
     lazy
@@ -266,15 +274,13 @@ let compiler_command_with =
            compiler)
          ())
   in
-  fun ?probed_compiler () ->
-    (* Resolve lazily rather than passing [Lazy.force resolved] as [~default]: that spawns [ocamlc
-       -config] even when the setting makes the answer irrelevant. An empty setting means unset --
-       which is how [ocannl_config.reference] spells it. *)
-    match Utils.get_global_arg ~default:"" ~arg_name:"cc_backend_compiler_command" with
-    | "" -> Option.value_or_thunk probed_compiler ~default:(fun () -> Lazy.force resolved)
-    | command -> command
+  fun () -> resolve_compiler_command ~fallback:(fun () -> Lazy.force resolved) ()
 
-let compiler_command () = compiler_command_with ()
+let compiler_command_with ?probed_compiler () =
+  match probed_compiler with
+  | None -> compiler_command ()
+  | Some probed -> resolve_compiler_command ~fallback:(fun () -> probed) ()
+
 let () = compiler_command_ref := compiler_command
 
 (* gh-ocannl-164: explicit SIMD flags appended to the compiler invocation. The "auto" default
