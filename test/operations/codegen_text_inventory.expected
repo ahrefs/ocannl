@@ -927,6 +927,7 @@ test/operations/integer_host_relayout.ml [through Ll_test.link; run by @test/ope
 test/operations/integer_power_domain.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-integer_power_domain]
 test/operations/integer_promotion_folds.ml [through Ll_test.execute; run by @test/operations/runtest-integer_promotion_folds]
 test/operations/integer_scope_collapse.ml [through Ll_test.execute; run by @test/operations/runtest-integer_scope_collapse]
+test/operations/isolated_kernel_identity.ml [prelowered compile; through Bench_harness.dominant_kernel; run by @test/operations/runtest-isolated_kernel_identity]
 test/operations/lane_bounds_check.ml [through Ll_test.execute; run by @test/operations/runtest-lane_bounds_check]
 test/operations/lane_bounds_static.ml [prelowered compile; through Ll_test.execute; run by @test/operations/runtest-lane_bounds_static]
 test/operations/launch_predicate_parity.ml [through Ll_test.execute; through Ll_test.execute_with_census; run by @test/operations/runtest-launch_predicate_parity, @test/operations/runtest-launch_predicate_parity-tf32]
@@ -1092,6 +1093,7 @@ test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations
 @test/operations/runtest-integer_power_domain
 @test/operations/runtest-integer_promotion_folds
 @test/operations/runtest-integer_scope_collapse
+@test/operations/runtest-isolated_kernel_identity
 @test/operations/runtest-lane_bounds_check
 @test/operations/runtest-lane_bounds_static
 @test/operations/runtest-launch_predicate_parity

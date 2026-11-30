@@ -1479,6 +1479,12 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
   in
   (bind, compile)
 
+let written_tensor_names seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.debug_name
+
+let segment_launch_geometry seg =
+  let d = Ir.Low_level.launch_dims seg.Ir.Low_level.llc in
+  { Bench_json.grid = Array.copy d.grid; block = Array.copy d.block }
+
 let segment_geometry seg =
   let d = Ir.Low_level.launch_dims seg.Ir.Low_level.llc in
   let dims a = String.concat_array ~sep:";" (Array.map a ~f:Int.to_string) in
@@ -1706,12 +1712,14 @@ let dominant_kernel_record ~segment ~segments ~declined ~seg_ms ?(seg_ms_lo = Fl
   let module CM = Ir.Cost_model in
   let s = CM.analyze seg.Ir.Low_level.llc in
   let g = global_counts seg s in
+  let written_tensors = written_tensor_names seg in
+  let launch_geometry = segment_launch_geometry seg in
   let writes =
-    let names = List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.debug_name in
-    let shown = List.take names label_writes in
+    let shown = List.take written_tensors label_writes in
     String.concat ~sep:" " shown
     ^
-    if List.length names > label_writes then Printf.sprintf " +%d" (List.length names - label_writes)
+    if List.length written_tensors > label_writes then
+      Printf.sprintf " +%d" (List.length written_tensors - label_writes)
     else ""
   in
   ( {
@@ -1719,6 +1727,8 @@ let dominant_kernel_record ~segment ~segments ~declined ~seg_ms ?(seg_ms_lo = Fl
       segments;
       declined;
       writes;
+      written_tensors;
+      launch_geometry;
       seg_ms;
       seg_ms_lo;
       seg_ms_hi;
@@ -1802,9 +1812,9 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
   in
   let kernels = shipped_kernels routines in
   let n = List.length kernels in
-  let no_kernel note =
+  let no_kernel ?(kernels = []) note =
     Stdio.eprintf "bench: dominant kernel: %s\n%!" note;
-    Bench_json.dominant_kernel_object ~note ~ceiling:(Error note) None
+    Bench_json.dominant_kernel_object ~note ~kernels ~ceiling:(Error note) None
   in
   (* The screen's candidates: kernel index, its compiled context and routine, its screen reading.
      Held compiled until the re-timing, and released on every path out of the instrument. *)
@@ -2014,10 +2024,60 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
             (Autotune.timing_string rescreen_timing)
             rescreen_s !refused_rescreen (List.length retimed) Bench_retime.screen_ratio
             Bench_retime.screen_at_most calls retime_s isolated_rank runner_up);
+      let isolated_kernels =
+        List.map rows ~f:(fun (i, seg, result) ->
+            let written_tensors = written_tensor_names seg in
+            let launch_geometry = segment_launch_geometry seg in
+            let untimed stage =
+              {
+                Bench_json.segment = i;
+                written_tensors;
+                launch_geometry;
+                seg_ms = Float.nan;
+                seg_ms_lo = Float.nan;
+                seg_ms_hi = Float.nan;
+                timing = None;
+                stage;
+              }
+            in
+            let timed_row ~stage ~timing (s : Bench_retime.spread) =
+              if Float.is_finite s.Bench_retime.ms then
+                {
+                  Bench_json.segment = i;
+                  written_tensors;
+                  launch_geometry;
+                  seg_ms = s.Bench_retime.ms;
+                  seg_ms_lo = s.Bench_retime.lo_ms;
+                  seg_ms_hi = s.Bench_retime.hi_ms;
+                  timing = Some (Autotune.timing_string timing);
+                  stage;
+                }
+              else untimed "untimed"
+            in
+            match result with
+            | Error (Declined _) -> untimed "declined"
+            | Error (Untimed _) -> untimed "untimed"
+            | Ok (hermetic_timing, spread, _routine) -> (
+                match how with
+                | `Retimed_all -> timed_row ~stage:"retimed" ~timing:hermetic_timing spread
+                | `Screened (_, _, _, rescreen_timing) -> (
+                    match List.Assoc.find retimed i ~equal:Int.equal with
+                    | Some (retimed_under, rs) ->
+                        let s = Bench_retime.spread_of rs in
+                        if s.Bench_retime.admitted = 0 then untimed "untimed"
+                        else timed_row ~stage:"retimed" ~timing:retimed_under s
+                    | None -> (
+                        match List.Assoc.find rescreened i ~equal:Int.equal with
+                        | Some (_, (Some _ as queued)) ->
+                            timed_row ~stage:"rescreened" ~timing:rescreen_timing
+                              (Bench_retime.spread_of [| queued |])
+                        | Some (_, None) | None ->
+                            timed_row ~stage:"screened" ~timing:hermetic_timing spread))))
+      in
       match dominant with
       | None when n = 0 -> no_kernel "the step shipped no kernel segments"
       | None when not (List.is_empty timed) ->
-          no_kernel
+          no_kernel ~kernels:isolated_kernels
             (Printf.sprintf
                "none of the %d candidates re-timed had a timing call admitted, though %d of the %d \
                 kernels were screened"
@@ -2030,7 +2090,7 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
                 | Error (Declined _) -> false
                 | Ok _ -> List.Assoc.mem retimed i ~equal:Int.equal)
           in
-          no_kernel
+          no_kernel ~kernels:isolated_kernels
             (Printf.sprintf
                "none of the %d kernels was timed on its own: %d declined to compile alone, %d had \
                 no timing call admitted"
@@ -2054,7 +2114,7 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
             Bench_json.choose_ceiling ~mma_ceiling ~gpu ~tensorization
               ~narrow_native:(narrow_native ~limits s) ~peak_flops ~peak_memory_bandwidth
           in
-          Bench_json.dominant_kernel_object ~ceiling (Some kernel))
+          Bench_json.dominant_kernel_object ~kernels:isolated_kernels ~ceiling (Some kernel))
 
 (** The compiled routines of a step shape, for {!dominant_kernel}. *)
 let step_routines = function

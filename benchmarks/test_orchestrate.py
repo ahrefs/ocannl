@@ -38,6 +38,7 @@ from test.test_gpu_memory_census import GpuMemoryCensusTest  # same unittest dis
 from test.test_bench_line_scan import BenchLineReaderScanTest  # noqa: F401  (likewise)
 from test.test_modes import ModeReportTest, ModeRuleTest  # noqa: F401  (likewise)
 from test.test_fixture_compare import FixtureCompareTest, write_safetensors  # noqa: F401
+from test.test_isolated_kernels import IsolatedKernelsTest  # noqa: F401  (likewise)
 from test_cells import (  # noqa: F401  (likewise)
     AbDriverTest, CellCommandTest, ConfigRecordsExpectTest, ConsistencyCheckTest,
     Gh1051AbDriverTest, Gh1180DriverTest, Gh1253FlipDriverTest, Gh1279DriverTest,

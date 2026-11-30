@@ -174,6 +174,8 @@ let ceiling ?mma_ceiling ?(gpu = true) ?(tensorization = "not-requested") ?(narr
   Bench_json.choose_ceiling ~mma_ceiling ~gpu ~tensorization ~narrow_native ~peak_flops:(fst legs)
     ~peak_memory_bandwidth:(snd legs)
 
+let default_geometry = { Bench_json.grid = [| 16; 1; 1 |]; block = [| 32; 1; 1 |] }
+
 let kernel ?(flops = 1_000_000_000) ?(bytes = 1_000_000_000) ?(flops_exact = true)
     ?(bytes_exact = true) ?(opaque = false) ?(tensorization = "not-requested") ?(seg_ms = 4.)
     ?(seg_ms_lo = 0.875 *. seg_ms) ?(seg_ms_hi = 1.25 *. seg_ms) ?(timing = "queued") () =
@@ -183,6 +185,8 @@ let kernel ?(flops = 1_000_000_000) ?(bytes = 1_000_000_000) ?(flops_exact = tru
     declined = 0;
     (* A label with the characters that would invalidate the record, as a node name can carry. *)
     writes = "w1.grad \"b1\"";
+    written_tensors = [ "w1.grad"; "\"b1\""; "pool1.grad"; "aux.grad" ];
+    launch_geometry = default_geometry;
     seg_ms;
     seg_ms_lo;
     seg_ms_hi;
@@ -196,9 +200,48 @@ let kernel ?(flops = 1_000_000_000) ?(bytes = 1_000_000_000) ?(flops_exact = tru
     opaque;
   }
 
+(* gh-ocannl-2538: fabricated isolated kernel table rows covering timed, screened, declined and
+   untimed stages, with untruncated written tensor lists (including scrubbed quotes) and launch
+   geometry. *)
+let sample_isolated_kernels =
+  [
+    {
+      Bench_json.segment = 0;
+      written_tensors = [ "conv2_b.grad"; "pool1.grad" ];
+      launch_geometry = { Bench_json.grid = [| 16; 1; 1 |]; block = [| 1; 1; 1 |] };
+      seg_ms = 4.;
+      seg_ms_lo = 3.5;
+      seg_ms_hi = 5.;
+      timing = Some "queued";
+      stage = "retimed";
+    };
+    {
+      Bench_json.segment = 1;
+      written_tensors = [ "conv2_w.grad"; "\"b1\"" ];
+      launch_geometry = { Bench_json.grid = [| 16; 6; 1 |]; block = [| 25; 1; 1 |] };
+      seg_ms = 0.375;
+      seg_ms_lo = Float.nan;
+      seg_ms_hi = Float.nan;
+      timing = Some "isolated";
+      stage = "screened";
+    };
+    {
+      Bench_json.segment = 2;
+      written_tensors = [ "declined.grad" ];
+      launch_geometry = { Bench_json.grid = [| 1; 1; 1 |]; block = [| 1; 1; 1 |] };
+      seg_ms = Float.nan;
+      seg_ms_lo = Float.nan;
+      seg_ms_hi = Float.nan;
+      timing = None;
+      stage = "declined";
+    };
+  ]
+
 let dominant_kernels =
   [
-    ("exact", Bench_json.dominant_kernel_object ~ceiling:(ceiling ()) (Some (kernel ())));
+    ( "exact",
+      Bench_json.dominant_kernel_object ~kernels:sample_isolated_kernels ~ceiling:(ceiling ())
+        (Some (kernel ())) );
     ( "exact f16-native",
       (* 4e10 ops at twice 5e12 is 4 ms against 1 ms of bytes: compute binds, 8 ms is 50%. *)
       Bench_json.dominant_kernel_object
@@ -605,7 +648,48 @@ let () =
   p "a cell that ran it carries the object"
     (Yojson.Safe.equal
        (member "verdict" (member "dominant_kernel" (Yojson.Safe.from_string ordinary)))
-       (`String "exact"))
+       (`String "exact"));
+  (* gh-ocannl-2538: untruncated written tensors, launch geometry, and per-kernel isolated
+     records. *)
+  p "the dominant kernel records its untruncated scrubbed written_tensors and launch_geometry"
+    (let o = dk "exact" in
+     Yojson.Safe.equal (member "written_tensors" o)
+       (`List [ `String "w1.grad"; `String "'b1'"; `String "pool1.grad"; `String "aux.grad" ])
+     && Yojson.Safe.equal (member "launch_geometry" o)
+          (`Assoc
+             [
+               ("grid", `List [ `Int 16; `Int 1; `Int 1 ]);
+               ("block", `List [ `Int 32; `Int 1; `Int 1 ]);
+             ]));
+  p
+    "the no-kernel object carries null written_tensors and launch_geometry, and an empty kernels \
+     list"
+    (let o = dk "no-kernel" in
+     Yojson.Safe.equal (member "written_tensors" o) `Null
+     && Yojson.Safe.equal (member "launch_geometry" o) `Null
+     && Yojson.Safe.equal (member "kernels" o) (`List []));
+  p "isolated kernel entries carry written_tensors, launch_geometry, timing and stage"
+    (let ks = Yojson.Safe.Util.to_list (member "kernels" (dk "exact")) in
+     match ks with
+     | [ k0; k1; k2 ] ->
+         Yojson.Safe.equal (member "segment" k0) (`Int 0)
+         && Yojson.Safe.equal (member "written_tensors" k0)
+              (`List [ `String "conv2_b.grad"; `String "pool1.grad" ])
+         && Yojson.Safe.equal (member "launch_geometry" k0)
+              (`Assoc
+                 [
+                   ("grid", `List [ `Int 16; `Int 1; `Int 1 ]);
+                   ("block", `List [ `Int 1; `Int 1; `Int 1 ]);
+                 ])
+         && Yojson.Safe.equal (member "timing" k0) (`String "queued")
+         && Yojson.Safe.equal (member "stage" k0) (`String "retimed")
+         && Yojson.Safe.equal (member "written_tensors" k1)
+              (`List [ `String "conv2_w.grad"; `String "'b1'" ])
+         && Yojson.Safe.equal (member "stage" k1) (`String "screened")
+         && Yojson.Safe.equal (member "seg_ms" k2) `Null
+         && Yojson.Safe.equal (member "timing" k2) `Null
+         && Yojson.Safe.equal (member "stage" k2) (`String "declined")
+     | _ -> false)
 
 (* gh-ocannl-1209: the checkpoints a cell writes before its later stages, which is what a cell
    killed in one of those stages leaves behind. Printed with their prefix, as a runner writes them:

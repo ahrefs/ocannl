@@ -187,8 +187,12 @@ let () =
   (* Emitted to stderr rather than stdout: the line carries wall-clock digits, and the golden is
      diffed. It is echoed rather than dropped so a failing run is diagnosable from the log. *)
   let expected_mma = ref None in
+  let expected_kernels = ref [] in
   let inspect_step ctx bindings loss routines =
     let kernels = H.shipped_kernels routines in
+    expected_kernels :=
+      List.mapi kernels ~f:(fun i (_, seg) ->
+          (i, H.written_tensor_names seg, Ir.Low_level.launch_dims seg.Ir.Low_level.llc));
     let writes = List.concat_map kernels ~f:(fun (_, seg) -> H.writes_of seg.Ir.Low_level.llc) in
     let writes_node tn = List.mem writes tn ~equal:Ir.Tnode.equal in
     Verdict.p "training segment census includes the forward loss"
@@ -354,6 +358,45 @@ let () =
         | Some ("approximate" | "opaque" | "no-ceiling"), Some `Null -> true
         | Some "no-kernel", Some `Null -> all_untimed
         | _ -> false);
+      (* gh-ocannl-2538: each isolated kernel row carries its shipped written_tensors and
+         launch_geometry, matching the compiled step's segments in launch order. *)
+      let expected_geo (d : Ir.Low_level.launch_dims) =
+        let ints a = `List (Array.to_list (Array.map a ~f:(fun n -> `Int n))) in
+        `Assoc [ ("grid", ints d.grid); ("block", ints d.block) ]
+      in
+      let expected_names names =
+        `List (List.map names ~f:(fun s -> `String (Bench_json.string s)))
+      in
+      let emitted_kernels = match field dk "kernels" with Some (`List ks) -> ks | _ -> [] in
+      Verdict.p "dominant_kernel.kernels lists every shipped kernel in launch order"
+        (List.length emitted_kernels = List.length !expected_kernels
+        && not (List.is_empty emitted_kernels));
+      Verdict.p_all
+        "every isolated kernel entry matches its shipped segment's written_tensors and \
+         launch_geometry"
+        (match List.zip emitted_kernels !expected_kernels with
+        | List.Or_unequal_lengths.Ok pairs -> pairs
+        | Unequal_lengths -> [])
+        ~f:(fun (entry, (i, names, dims)) ->
+          Option.equal Yojson.Safe.equal (field entry "segment") (Some (`Int i))
+          && Option.equal Yojson.Safe.equal (field entry "written_tensors")
+               (Some (expected_names names))
+          && Option.equal Yojson.Safe.equal (field entry "launch_geometry")
+               (Some (expected_geo dims)));
+      Verdict.p
+        "dominant_kernel's own written_tensors and launch_geometry match its selected segment (or \
+         every reading was refused)"
+        (match field dk "segment" with
+        | Some (`Int seg_i) ->
+            Option.value_map
+              (List.find !expected_kernels ~f:(fun (i, _, _) -> i = seg_i))
+              ~default:false
+              ~f:(fun (_, names, dims) ->
+                Option.equal Yojson.Safe.equal (field dk "written_tensors")
+                  (Some (expected_names names))
+                && Option.equal Yojson.Safe.equal (field dk "launch_geometry")
+                     (Some (expected_geo dims)))
+        | _ -> all_untimed);
       Verdict.p "timed_steps is the count the protocol asked for"
         (match field j "timed_steps" with
         | Some (`Int n) -> n = protocol.H.timed_steps

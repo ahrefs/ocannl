@@ -378,6 +378,53 @@ let choose_ceiling ~mma_ceiling ~gpu ~tensorization ~narrow_native ~peak_flops
             }
         else Ok { tag = "f32"; ceiling_flops = flops; ceiling_bandwidth = bandwidth; source }
 
+type launch_geometry = { grid : int array; block : int array }
+(** Launch dimensions of one compiled segment: 3-element arrays for [.x], [.y], [.z]
+    ({!Ir.Low_level.launch_dims}; all-1s for serial/CPU launches). *)
+
+let ints arr = String.concat ~sep:"," (Array.to_list (Array.map arr ~f:Int.to_string))
+
+let string_list xs =
+  "[" ^ String.concat ~sep:"," (List.map xs ~f:(fun s -> Printf.sprintf {|"%s"|} (string s))) ^ "]"
+
+let launch_geometry_object = function
+  | None -> "null"
+  | Some { grid; block } -> Printf.sprintf {|{"grid":[%s],"block":[%s]}|} (ints grid) (ints block)
+
+type isolated_kernel = {
+  segment : int;  (** Launch ordinal among the step's kernels ([0 .. segments - 1]). *)
+  written_tensors : string list;
+      (** Untruncated list of tensor identifiers this kernel writes ({!Ir.Tnode.debug_name} of
+          {!Bench_harness.writes_of}), the identity comparisons join on across arms instead of
+          launch ordinal (gh-ocannl-2538). *)
+  launch_geometry : launch_geometry;  (** Launch grid and block dimensions for this kernel. *)
+  seg_ms : float;
+      (** Isolated per-launch time in ms (median of admitted readings, or screen reading);
+          [Float.nan] ([null]) for a declined or untimed kernel. *)
+  seg_ms_lo : float;
+      (** Least admitted reading in ms; [Float.nan] ([null]) below [Bench_retime.min_readings] or
+          when declined/untimed. *)
+  seg_ms_hi : float;  (** Greatest admitted reading in ms; likewise. *)
+  timing : string option;
+      (** The [autotune_timing] mode [seg_ms] was measured under (["queued"] or ["isolated"]), or
+          [None] ([null]) when no reading was recorded. *)
+  stage : string;
+      (** How this row's reading was obtained: ["retimed"], ["rescreened"], ["screened"],
+          ["declined"], or ["untimed"]. *)
+}
+(** One shipped kernel's isolated timing record, carrying the written tensor identifiers and launch
+    geometry needed to join rows across arms without relying on launch ordinal (gh-ocannl-2538). *)
+
+let isolated_kernel_object (k : isolated_kernel) =
+  let timing_field =
+    Option.value_map k.timing ~default:"null" ~f:(fun t -> Printf.sprintf {|"%s"|} (string t))
+  in
+  Printf.sprintf
+    {|{"segment":%d,"written_tensors":%s,"launch_geometry":%s,"seg_ms":%s,"seg_ms_lo":%s,"seg_ms_hi":%s,"timing":%s,"stage":"%s"}|}
+    k.segment (string_list k.written_tensors)
+    (launch_geometry_object (Some k.launch_geometry))
+    (num k.seg_ms) (num k.seg_ms_lo) (num k.seg_ms_hi) timing_field (string k.stage)
+
 type kernel = {
   segment : int;  (** Its position among the step's kernels, in launch order. *)
   segments : int;  (** How many kernels the step shipped. *)
@@ -388,6 +435,9 @@ type kernel = {
           ruled it out whether or not the admission gate admitted that window, since a refused
           window's minimum only over-states the kernel (gh-ocannl-1818). *)
   writes : string;  (** The nodes it writes, the label a reader finds it by. *)
+  written_tensors : string list;
+      (** Untruncated list of tensor identifiers this kernel writes (gh-ocannl-2538). *)
+  launch_geometry : launch_geometry;  (** Launch grid and block dimensions (gh-ocannl-2538). *)
   seg_ms : float;
       (** Its per-launch time on its own: the median of its timing calls under the configured
           [autotune_timing] (gh-ocannl-1694; a min-of-20 of synchronized launches before), taken in
@@ -436,8 +486,9 @@ type kernel = {
     - ["exact"]: [pct_of_peak] and [bound] are set.
 
     The counts ride on the line whatever the verdict, so a reader can redo the arithmetic under
-    another ceiling. *)
-let dominant_kernel_object ?note ~ceiling (kernel : kernel option) =
+    another ceiling. [kernels] carries each shipped kernel's isolated timing alongside its
+    untruncated [written_tensors] and [launch_geometry] (gh-ocannl-2538). *)
+let dominant_kernel_object ?note ?(kernels = []) ~ceiling (kernel : kernel option) =
   let str s = Printf.sprintf {|"%s"|} (string s) in
   let opt f = Option.value_map ~default:"null" ~f in
   let verdict, pct, bound, note =
@@ -479,18 +530,21 @@ let dominant_kernel_object ?note ~ceiling (kernel : kernel option) =
   let kernel_fields =
     match kernel with
     | None ->
-        {|"segment":null,"segments":null,"declined":null,"writes":null,"seg_ms":null,"seg_ms_lo":null,"seg_ms_hi":null,"timing":null,"segments_ms":null,"tensorization":null,"flops":null,"bytes":null,"flops_exact":null,"bytes_exact":null,"opaque":null|}
+        {|"segment":null,"segments":null,"declined":null,"writes":null,"written_tensors":null,"launch_geometry":null,"seg_ms":null,"seg_ms_lo":null,"seg_ms_hi":null,"timing":null,"segments_ms":null,"tensorization":null,"flops":null,"bytes":null,"flops_exact":null,"bytes_exact":null,"opaque":null|}
     | Some k ->
         Printf.sprintf
-          {|"segment":%d,"segments":%d,"declined":%d,"writes":%s,"seg_ms":%s,"seg_ms_lo":%s,"seg_ms_hi":%s,"timing":%s,"segments_ms":%s,"tensorization":%s,"flops":%d,"bytes":%d,"flops_exact":%b,"bytes_exact":%b,"opaque":%b|}
-          k.segment k.segments k.declined (str k.writes) (num k.seg_ms) (num k.seg_ms_lo)
-          (num k.seg_ms_hi) (str k.timing) (num k.segments_ms) (str k.tensorization) k.flops k.bytes
-          k.flops_exact k.bytes_exact k.opaque
+          {|"segment":%d,"segments":%d,"declined":%d,"writes":%s,"written_tensors":%s,"launch_geometry":%s,"seg_ms":%s,"seg_ms_lo":%s,"seg_ms_hi":%s,"timing":%s,"segments_ms":%s,"tensorization":%s,"flops":%d,"bytes":%d,"flops_exact":%b,"bytes_exact":%b,"opaque":%b|}
+          k.segment k.segments k.declined (str k.writes) (string_list k.written_tensors)
+          (launch_geometry_object (Some k.launch_geometry))
+          (num k.seg_ms) (num k.seg_ms_lo) (num k.seg_ms_hi) (str k.timing) (num k.segments_ms)
+          (str k.tensorization) k.flops k.bytes k.flops_exact k.bytes_exact k.opaque
   in
-  Printf.sprintf {|{%s,"verdict":"%s",%s,"bound":%s,"pct_of_peak":%s,"note":%s}|} kernel_fields
-    verdict ceiling_fields (opt str bound)
+  let kernels_field = String.concat ~sep:"," (List.map kernels ~f:isolated_kernel_object) in
+  Printf.sprintf {|{%s,"verdict":"%s",%s,"bound":%s,"pct_of_peak":%s,"note":%s,"kernels":[%s]}|}
+    kernel_fields verdict ceiling_fields (opt str bound)
     (opt (num ~prec:4) pct)
     (if String.is_empty note then "null" else str note)
+    kernels_field
 
 (** The [profile] value of a result or checkpoint line: the profile's name, or [null] for none. *)
 let profile_value = function Some p -> Printf.sprintf {|"%s"|} (string p) | None -> "null"

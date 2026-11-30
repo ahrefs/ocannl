@@ -10,7 +10,10 @@ and a change to the emitter has one place to land. The formats:
   -- `result_lines`, `result_record`, `only_result_record`. Its fields are the benchmarks README's
   result schema (`step_ms.p50`, `compile_s`, `searched`, `tune.*`, `losses`, ...); `field` walks a
   dotted path into it. The timing mode its dominant kernel's time was measured under
-  (`dominant_kernel.timing`, gh-ocannl-1860) -- `dominant_kernel_timing`.
+  (`dominant_kernel.timing`, gh-ocannl-1860) -- `dominant_kernel_timing`; each isolated kernel's
+  timing with its written tensor identifiers and launch geometry (`dominant_kernel.kernels`,
+  gh-ocannl-2538) -- `isolated_kernels`, and joining two arms by written tensor rather than launch
+  ordinal -- `compare_isolated_kernels`.
 - Checkpoints on stderr (`Bench_json.checkpoint_prefix`, gh-ocannl-1209): the parity losses a cell
   saw before a later stage, all that is left when it is killed there -- `last_checkpoint`.
 - Compile timing records on stderr under `BENCH_TIMING_TRACE=1` (`timing-trace: compile ...`) --
@@ -134,6 +137,216 @@ def dominant_kernel_timing(result):
     if not isinstance(timing, str) or not timing or timing == TIMING_NOT_RECORDED:
         raise ValueError(f"a timed dominant kernel states no usable timing mode: {timing!r}")
     return timing
+
+
+# Isolated per-kernel records inside `dominant_kernel.kernels` (gh-ocannl-2538).
+ISOLATED_KERNEL_STAGES = frozenset({"retimed", "rescreened", "screened", "declined", "untimed"})
+_TIMED_KERNEL_STAGES = frozenset({"retimed", "rescreened", "screened"})
+# Schedule- or rewrite-minted scratch/staging buffers (`Tnode.ident_prefix`: `<ns>__n<id>`), whose
+# ids shift across schedules; excluded from written-tensor join keys unless a kernel writes nothing
+# else (matching `kernel_attribution.MINTED`).
+_MINTED_TENSOR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*__n\d+")
+
+
+def _is_non_bool_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _opt_nonneg_finite(value, label):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+            or value < 0:
+        raise ValueError(f"invalid {label}: {value!r}")
+    return float(value)
+
+
+def _validate_launch_geometry(geo, label):
+    if not isinstance(geo, dict):
+        raise ValueError(f"{label} launch_geometry must be an object, got {geo!r}")
+    out = {}
+    for axis in ("grid", "block"):
+        dims = geo.get(axis)
+        if not isinstance(dims, (list, tuple)) or len(dims) != 3 or not all(
+                _is_non_bool_int(d) and d > 0 for d in dims):
+            raise ValueError(f"{label} launch_geometry.{axis} must be 3 positive ints, got {dims!r}")
+        out[axis] = [int(d) for d in dims]
+    return out
+
+
+def _validate_isolated_kernel(entry, position):
+    label = f"isolated kernel[{position}]"
+    if not isinstance(entry, dict):
+        raise ValueError(f"{label} must be an object, got {entry!r}")
+    segment = entry.get("segment")
+    if not _is_non_bool_int(segment) or segment < 0:
+        raise ValueError(f"{label} segment must be a non-negative int, got {segment!r}")
+    written = entry.get("written_tensors")
+    if not isinstance(written, list) or not all(isinstance(w, str) and w for w in written):
+        raise ValueError(f"{label} written_tensors must be a list of non-empty strings, got {written!r}")
+    geo = _validate_launch_geometry(entry.get("launch_geometry"), label)
+    stage = entry.get("stage")
+    if not isinstance(stage, str) or stage not in ISOLATED_KERNEL_STAGES:
+        raise ValueError(f"{label} stage must be one of {sorted(ISOLATED_KERNEL_STAGES)}, got {stage!r}")
+    seg_ms = _opt_nonneg_finite(entry.get("seg_ms"), f"{label} seg_ms")
+    seg_ms_lo = _opt_nonneg_finite(entry.get("seg_ms_lo"), f"{label} seg_ms_lo")
+    seg_ms_hi = _opt_nonneg_finite(entry.get("seg_ms_hi"), f"{label} seg_ms_hi")
+    timing = entry.get("timing")
+    if stage in _TIMED_KERNEL_STAGES:
+        if seg_ms is None:
+            raise ValueError(f"{label} stage {stage!r} requires a finite seg_ms")
+        if not isinstance(timing, str) or not timing or timing == TIMING_NOT_RECORDED:
+            raise ValueError(f"{label} stage {stage!r} states no usable timing mode: {timing!r}")
+    else:
+        if seg_ms is not None or seg_ms_lo is not None or seg_ms_hi is not None or timing is not None:
+            raise ValueError(f"{label} stage {stage!r} must carry null times and timing")
+    return {
+        "segment": int(segment),
+        "written_tensors": list(written),
+        "launch_geometry": geo,
+        "seg_ms": seg_ms,
+        "seg_ms_lo": seg_ms_lo,
+        "seg_ms_hi": seg_ms_hi,
+        "timing": timing,
+        "stage": stage,
+    }
+
+
+def isolated_kernels(result):
+    """The isolated per-kernel timing records of a result record (`dominant_kernel.kernels`,
+    gh-ocannl-2538), validated in launch order, or None when the row ran no instrument
+    (`dominant_kernel` null) or predates the field (`kernels` absent or null). ValueError for a
+    malformed record or duplicate segment ordinals."""
+    if not isinstance(result, dict):
+        raise ValueError(f"expected a result object, got {result!r}")
+    dk = result.get("dominant_kernel")
+    if dk is None:
+        return None
+    if not isinstance(dk, dict):
+        raise ValueError(f"dominant_kernel must be an object or null, got {dk!r}")
+    raw = dk.get("kernels")
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError(f"dominant_kernel.kernels must be a list or null, got {raw!r}")
+    rows = [_validate_isolated_kernel(entry, pos) for pos, entry in enumerate(raw)]
+    seen = set()
+    for row in rows:
+        seg = row["segment"]
+        if seg in seen:
+            raise ValueError(f"duplicate isolated kernel segment ordinal: {seg}")
+        seen.add(seg)
+    return rows
+
+
+def _join_tensors(row):
+    """Written tensor identifiers a kernel joins on across arms: schedule-minted staging tiles
+    (`tile__n...`, etc.) are ignored unless the kernel writes nothing else."""
+    names = row["written_tensors"]
+    kept = [w for w in names if not _MINTED_TENSOR.match(w)]
+    return kept if kept else list(names)
+
+
+def compare_isolated_kernels(base, head):
+    """Join two benchmark results' isolated kernel rows by written tensor identifier rather than
+    launch ordinal (gh-ocannl-2538).
+
+    In an A/B where a companion tensor moves from one launch to another (or launch ordinals shift
+    or swap), ordinal matching compares unrelated kernels and blames the wrong launch. Indexing
+    each arm's rows by the non-minted tensors they write joins every tensor's launches across arms,
+    exposes companion movement (`companions_removed`, `companions_added`, `status =
+    'companions_changed'`), flags launch-geometry changes (`geometry_changed`), and computes
+    `delta_ms` only when every launch writing that tensor in both arms was timed under one
+    `autotune_timing` mode.
+
+    Raises ValueError when either side carries no isolated kernel list or a malformed one.
+    """
+    base_rows = isolated_kernels(base)
+    head_rows = isolated_kernels(head)
+    if base_rows is None:
+        raise ValueError("base result carries no isolated kernel records (dominant_kernel.kernels)")
+    if head_rows is None:
+        raise ValueError("head result carries no isolated kernel records (dominant_kernel.kernels)")
+
+    def index_arm(rows):
+        by_tensor, unattributed = {}, []
+        for row in rows:
+            tensors = _join_tensors(row)
+            if not tensors:
+                unattributed.append(row)
+                continue
+            for tensor in dict.fromkeys(tensors):
+                by_tensor.setdefault(tensor, []).append(row)
+        return by_tensor, unattributed
+
+    def arm_timing(rows):
+        if not rows:
+            return None, set(), False
+        timings = {r["timing"] for r in rows if r["timing"] is not None}
+        has_untimed = any(r["seg_ms"] is None for r in rows)
+        if has_untimed or len(timings) > 1:
+            return None, timings, has_untimed
+        return sum(r["seg_ms"] for r in rows), timings, False
+
+    base_by_tensor, unattributed_base = index_arm(base_rows)
+    head_by_tensor, unattributed_head = index_arm(head_rows)
+    by_tensor = []
+    for tensor in sorted(set(base_by_tensor) | set(head_by_tensor)):
+        b_rows = base_by_tensor.get(tensor, [])
+        h_rows = head_by_tensor.get(tensor, [])
+        b_comp = sorted({w for r in b_rows for w in _join_tensors(r) if w != tensor})
+        h_comp = sorted({w for r in h_rows for w in _join_tensors(r) if w != tensor})
+        removed = sorted(set(b_comp) - set(h_comp))
+        added = sorted(set(h_comp) - set(b_comp))
+        b_sets = [sorted(set(_join_tensors(r))) for r in b_rows]
+        h_sets = [sorted(set(_join_tensors(r))) for r in h_rows]
+        if not b_rows:
+            status = "only_head"
+        elif not h_rows:
+            status = "only_base"
+        elif removed or added or b_sets != h_sets:
+            status = "companions_changed"
+        else:
+            status = "matched"
+        geometry_changed = (
+            None if (not b_rows or not h_rows)
+            else [r["launch_geometry"] for r in b_rows] != [r["launch_geometry"] for r in h_rows]
+        )
+        base_ms, b_timings, b_untimed = arm_timing(b_rows)
+        head_ms, h_timings, h_untimed = arm_timing(h_rows)
+        all_timings = b_timings | h_timings
+        if status == "only_base":
+            delta_ms, comparable, reason = None, False, "only in base"
+        elif status == "only_head":
+            delta_ms, comparable, reason = None, False, "only in head"
+        elif b_untimed or h_untimed:
+            delta_ms, comparable, reason = None, False, "declined or untimed kernel"
+        elif len(all_timings) > 1:
+            delta_ms, comparable = None, False
+            reason = f"different autotune_timing modes ({', '.join(sorted(all_timings))})"
+        else:
+            delta_ms, comparable, reason = head_ms - base_ms, True, None
+        by_tensor.append({
+            "tensor": tensor,
+            "status": status,
+            "base": b_rows,
+            "head": h_rows,
+            "base_segments": [r["segment"] for r in b_rows],
+            "head_segments": [r["segment"] for r in h_rows],
+            "companions_removed": removed,
+            "companions_added": added,
+            "geometry_changed": geometry_changed,
+            "base_ms": base_ms,
+            "head_ms": head_ms,
+            "delta_ms": delta_ms,
+            "comparable": comparable,
+            "incomparable_reason": reason,
+        })
+    return {
+        "by_tensor": by_tensor,
+        "unattributed_base": unattributed_base,
+        "unattributed_head": unattributed_head,
+    }
 
 
 def last_checkpoint(text):
