@@ -10034,6 +10034,18 @@
  (modules hip_half_masked_gradient)
  (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.context))
 
+; gh-ocannl-2532: HIP cost-model ranking rate selection across unified, discrete, mixed
+; integrated+discrete, and non-RDNA device sets, plus live-HIP agreement against static_properties.
+
+(test
+ (name hip_ranking_rates)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules hip_ranking_rates)
+ (libraries base stdio arrayjit.ir arrayjit.context arrayjit.verdict))
+
 ; gh-ocannl-533: the HIP scratch pre-validator. Gated behind `slow`: meaningful only on HIP, and it
 ; deliberately compiles a kernel with a ~128 KiB per-work-item stack frame. `no-infer` keeps the
 ; .actual out of the build targets so a plain `dune build` does not run it.
