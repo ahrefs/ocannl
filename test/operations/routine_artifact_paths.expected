@@ -8,7 +8,7 @@ both generated sources retain their own full routine symbol: true
 both routines have all their lowering artifacts: true
 both optional training dumps retain their full labels: true
 the near-limit batch label sits at the stem limit while .part0 crosses it: true
-separating .part0 from the routine name avoids hashing the suffix into the stem: true
+separating .part0 from the routine name preserves the unsuffixed stem: true
 near-limit: split routine compiles both segments first then only the missed segment: true
 near-limit: split routine computes expected values on both compiles: true
 near-limit: full batch source retains both segment symbols: true

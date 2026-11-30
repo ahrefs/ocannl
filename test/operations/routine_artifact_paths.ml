@@ -10,6 +10,22 @@ module CC = Ir.Compile_cost
 module Generated = Test_utils.Generated
 module Sched = Ir.Schedule
 
+(* Pin kernel-code-cache settings before the first Context/backend call forces each backend's
+   process-lifetime capacity lazy (build-and-test.md#process-lifetime-settings), so ambient
+   OCANNL_*_KERNEL_CACHE_MIB=0, OCANNL_OUTPUT_DLLS_IN_BUILD_DIRECTORY=true or OCANNL_LOG_LEVEL>1
+   cannot bypass kernel reuse and suppress the split (.part0) compile tested below. *)
+let () =
+  List.iter
+    [
+      ("cc_kernel_cache_mib", "256");
+      ("cuda_kernel_cache_mib", "64");
+      ("hip_kernel_cache_mib", "64");
+      ("metal_kernel_cache_mib", "64");
+      ("output_dlls_in_build_directory", "false");
+    ]
+    ~f:(fun (key, data) -> Utils.state_config ~key ~data);
+  Utils.settings.log_level <- 0
+
 let () =
   let ctx = Context.auto () in
   Generated.init ~backend_name:(Context.backend_name ctx);
@@ -90,17 +106,22 @@ let () =
     && String.equal
          (Stdlib.Filename.basename (Generated.path ~suffix:".part0" near_batch))
          (near_batch ^ ".part0" ^ Generated.extension ()));
-  p_all "separating .part0 from the routine name avoids hashing the suffix into the stem"
+  p_all "separating .part0 from the routine name preserves the unsuffixed stem"
     [ near_batch; over_batch ] ~f:(fun batch ->
+      let ext = Generated.extension () in
+      let whole_basename = Stdlib.Filename.basename (Generated.path batch) in
       let split_path = Generated.path ~suffix:".part0" batch in
+      let split_basename = Stdlib.Filename.basename split_path in
       let misordered_path = Generated.path (batch ^ ".part0") in
-      let expected_basename =
-        Utils.routine_artifact_name ~suffix:".part0" ~extension:(Generated.extension ()) batch
+      let expected_from_whole =
+        Option.map (String.chop_suffix whole_basename ~suffix:ext) ~f:(fun stem ->
+            stem ^ ".part0" ^ ext)
       in
-      String.equal (Stdlib.Filename.basename split_path) expected_basename
-      && String.length (Stdlib.Filename.basename split_path)
-         <= Utils.library_kernel_name_limit + String.length ".part0"
-            + String.length (Generated.extension ())
+      Option.equal String.equal expected_from_whole (Some split_basename)
+      && String.equal split_basename
+           (Utils.routine_artifact_name ~suffix:".part0" ~extension:ext batch)
+      && String.length split_basename
+         <= Utils.library_kernel_name_limit + String.length ".part0" + String.length ext
       && not (String.equal split_path misordered_path));
   let n = 4 in
   let av =
