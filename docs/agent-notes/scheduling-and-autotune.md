@@ -1274,17 +1274,23 @@ files.
   `outproj b8` pick `64x64x32 coal-k` 0.870x (`0.0464 -> 0.0404 ms`), `outproj b256` pick
   `64x64x32 coal-k` 1.031x (`0.988 -> 1.019 ms`, 64 KiB LDS residency 4 -> 3 WG/CU) while
   `64x64x64` is neutral (1.002x) and deep-K tiles (`32x32x128`, `16x16x64`, `16x16x256`) speed up
-  0.445–0.720x. Follow-up gh-ocannl-2518 adds physical per-MP `workgroup_residency` (`Key`-class,
-  including CUDA `reserved_shared_memory_per_block` and coherent HIP WGP/CU units; `None` on Metal
-  and mixed RDNA+CDNA) and emits a `No_bank_pad` (`" nopad"`) `Family_decision.Twin` sibling
-  alongside the padded leaf when +16 B padding drops a warp-rounded integer workgroups-per-MP tier
-  on a launch saturating padded residency (`grid_blocks > mp_count * res_padded`,
-  `Sketch_families.bank_pad_drops_residency_tier`): unconditionally skipping padding on a residency
-  drop would regress CUDA `64x64x64` (`model_default` pick, +13%) and HIP deep-K tiles (+41–89%),
-  whereas the sibling lets discrete HIP `outproj b256` pick and crown `64x64x32 nopad` (`0.970x`)
-  and CUDA recover deep-K `32x32x128` (`0.751x`) and `16x16x256` (`0.830x`) while leaving
-  unsaturated `outproj b8` and thread-bound shallow-K tiles padded (`stage_copy_partition` Section
-  5, `model_coalesced_admission`).
+  0.445–0.720x. Follow-up gh-ocannl-2518 adds per-device physical per-MP `workgroup_residency`
+  (`mp_residency_limits list`, `Key`-class, preserving each device's tuple intact so a lower-capacity
+  peer cannot hide a residency drop on a higher-capacity device; including CUDA
+  `reserved_shared_memory_per_block` and per-device `mp_warp_size`, classifying HIP LDS accounting
+  units independently of MMA support — RDNA3/4 wave32 WGP 128 KiB, CDNA wave64 CU, unknown/unverified
+  units such as `gfx10*` failing closed to `None` — and `[]` on Metal) and emits a `No_bank_pad`
+  (`" nopad"`) `Family_decision.Twin` sibling alongside the padded leaf when +16 B padding drops a
+  warp-rounded, block-capped integer workgroups-per-MP tier on a launch saturating padded residency
+  (`grid_blocks > mp_count * res_padded`, `Sketch_families.bank_pad_drops_residency_tier`) on any
+  eligible device: unconditionally skipping padding on a residency drop would regress CUDA `64x64x64`
+  (`model_default` pick, +13.7%) and discrete HIP deep-K tiles (+39.5–88.1%), whereas the sibling
+  lets discrete HIP `outproj b256` move its `model_default` pick (`0.973x` vs base) and `Autotune`
+  crown (`0.979x` vs base, `0.975x` vs padded) to `64x64x32 nopad` and CUDA recover deep-K
+  `32x32x128` (`0.755x`) and `16x16x256` (`0.830x`) while leaving unsaturated `outproj b8`
+  `64x64x32`/`64x64x64` (CUDA's saturated `outproj b8` deep-K `32x32x128`/`16x16x256` emit and win
+  with `nopad`, `0.841x`/`0.961x`) and thread-bound shallow-K tiles padded (`stage_copy_partition`
+  Section 5, `model_coalesced_admission`).
 ## Renderer failures and fault injection
 - A schedule can pass `Schedule.apply`'s validation and still be one the RENDERER cannot express:
   the pipelined-tile checks in `c_syntax.ml` (a read reached outside its rotor loop; a rotor loop no

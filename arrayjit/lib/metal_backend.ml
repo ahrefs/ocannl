@@ -688,7 +688,7 @@ module Impl = struct
                  Unsigned.ULong.to_int a.max_threadgroup_memory_length);
            (* Metal exposes neither per-core threadgroup memory capacity nor max resident threads
               per core. *)
-           workgroup_residency = None;
+           workgroup_residency = [];
            max_thread_private_bytes = None;
            (* Per-dimension threadgroup caps (gh-ocannl-679): [maxThreadsPerThreadgroup] is a 3-D
               [MTLSize] and only its [width] was being read (as the thread-product cap above). Apple

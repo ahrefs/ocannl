@@ -39,14 +39,16 @@ let minix_like =
     max_threads_per_workgroup = Some 1024;
     max_workgroup_memory_bytes = Some 65536;
     workgroup_residency =
-      Some
+      [
         {
           BI.mp_count = 20;
           mp_max_threads = 2048;
           mp_max_blocks = Some 32;
+          mp_warp_size = Some 32;
           mp_workgroup_memory_bytes = 131072;
           mp_workgroup_memory_reserve_bytes = 0;
         };
+      ];
     max_workgroup_dims = Some (1024, 1024, 1024);
     max_grid_yz = Some 65535;
     simdgroup_width = Some 32;
@@ -72,14 +74,16 @@ let rog_like =
     max_threads_per_workgroup = Some 1024;
     max_workgroup_memory_bytes = Some 49152;
     workgroup_residency =
-      Some
+      [
         {
           BI.mp_count = 46;
           mp_max_threads = 1536;
           mp_max_blocks = Some 24;
+          mp_warp_size = Some 32;
           mp_workgroup_memory_bytes = 102400;
           mp_workgroup_memory_reserve_bytes = 1024;
         };
+      ];
     max_workgroup_dims = Some (1024, 1024, 64);
     max_grid_yz = Some 65535;
     simdgroup_width = Some 32;
@@ -105,14 +109,16 @@ let tuf_like =
     max_threads_per_workgroup = Some 1024;
     max_workgroup_memory_bytes = Some 65536;
     workgroup_residency =
-      Some
+      [
         {
           BI.mp_count = 16;
           mp_max_threads = 2048;
           mp_max_blocks = Some 32;
+          mp_warp_size = Some 32;
           mp_workgroup_memory_bytes = 131072;
           mp_workgroup_memory_reserve_bytes = 0;
         };
+      ];
     max_workgroup_dims = Some (1024, 1024, 1024);
     max_grid_yz = Some 65535;
     simdgroup_width = Some 32;

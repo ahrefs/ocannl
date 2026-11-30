@@ -2126,21 +2126,22 @@ let bank_pad_drops_residency_tier ~(limits : Ir.Backend_intf.hardware_limits) ~g
   if padded_bytes <= unpadded_bytes || unpadded_bytes <= 0 || wg_threads <= 0 || grid_blocks <= 0
   then false
   else
-    match limits.Ir.Backend_intf.workgroup_residency with
-    | None -> false
-    | Some
-        {
-          mp_count;
-          mp_max_threads;
-          mp_max_blocks;
-          mp_workgroup_memory_bytes;
-          mp_workgroup_memory_reserve_bytes;
-        } ->
+    List.exists limits.Ir.Backend_intf.workgroup_residency
+      ~f:(fun
+          {
+            mp_count;
+            mp_max_threads;
+            mp_max_blocks;
+            mp_warp_size;
+            mp_workgroup_memory_bytes;
+            mp_workgroup_memory_reserve_bytes;
+          }
+        ->
         if mp_count <= 0 || mp_max_threads <= 0 || mp_workgroup_memory_bytes <= 0 then false
         else
           let reserve = Int.max 0 mp_workgroup_memory_reserve_bytes in
           let eff_threads =
-            match limits.Ir.Backend_intf.simdgroup_width with
+            match Option.first_some mp_warp_size limits.Ir.Backend_intf.simdgroup_width with
             | Some w when w > 1 -> (wg_threads + w - 1) / w * w
             | _ -> wg_threads
           in
@@ -2157,7 +2158,7 @@ let bank_pad_drops_residency_tier ~(limits : Ir.Backend_intf.hardware_limits) ~g
             let blocks_per_mp = grid_blocks / mp_count in
             res_padded > 0 && res_padded < res_unpadded
             && (blocks_per_mp > res_padded
-               || (blocks_per_mp = res_padded && grid_blocks % mp_count > 0))
+               || (blocks_per_mp = res_padded && grid_blocks % mp_count > 0)))
 
 (* gh-ocannl-1842: when a single-axis-contraction GPU scalar blocktile has [bk < bn/tn] dividing
    [bn/tn] (e.g. 64x64x8/4x4 on qkv / standard matmuls: wg_x=16, bk=8), split the column workgroup

@@ -2153,39 +2153,21 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
              min_over (fun (a : H.Device.attributes) -> a.max_threads_per_block);
            max_workgroup_memory_bytes =
              min_over (fun (a : H.Device.attributes) -> a.shared_mem_per_block);
-           (* On RDNA wave32 parts, [multiprocessor_count] and [max_threads_per_multiprocessor]
-              count WGPs (128 KiB LDS per WGP, matching [workgroup_bytes_per_multiprocessor]),
-              whereas [shared_mem_per_multiprocessor] reports the 64 KiB per-CU limit. On a mixed
-              RDNA + CDNA host those units do not align across devices, so disable the residency
-              heuristic ([None]) rather than pairing RDNA's per-CU LDS with its WGP count. *)
+           (* Classify each device's LDS residency unit independently of MMA support
+              (gh-ocannl-2518): RDNA3/4 wave32 uses 128 KiB per WGP, CDNA wave64 uses per-CU
+              [shared_mem_per_multiprocessor], and unknown units (including unverified gfx10) return
+              [None] per device rather than entering the CU branch. *)
            workgroup_residency =
-             (let all_non_rdna =
-                (not (Array.is_empty attrs))
-                && Array.for_all attrs ~f:(fun a -> not (tile_mma_eligible a))
-              in
-              let mp_smem =
-                if Lazy.force all_rdna_wave32 then Some 131072
-                else if all_non_rdna then
-                  min_over (fun (a : H.Device.attributes) -> a.shared_mem_per_multiprocessor)
-                else None
-              in
-              let mp_max_blocks = if Lazy.force all_rdna_wave32 then Some 32 else None in
-              match
-                ( min_over (fun (a : H.Device.attributes) -> a.multiprocessor_count),
-                  min_over (fun (a : H.Device.attributes) -> a.max_threads_per_multiprocessor),
-                  mp_smem )
-              with
-              | Some mp_count, Some mp_max_threads, Some mp_workgroup_memory_bytes
-                when mp_count > 0 && mp_max_threads > 0 && mp_workgroup_memory_bytes > 0 ->
-                  Some
-                    {
-                      Backend_intf.mp_count;
-                      mp_max_threads;
-                      mp_max_blocks;
-                      mp_workgroup_memory_bytes;
-                      mp_workgroup_memory_reserve_bytes = 0;
-                    }
-              | _ -> None);
+             Backend_intf.hip_workgroup_residency_of_devices
+               (Array.to_list attrs
+               |> List.map ~f:(fun (a : H.Device.attributes) ->
+                   {
+                     Backend_intf.hip_gcn_arch_name = a.gcn_arch_name;
+                     hip_warp_size = a.warp_size;
+                     hip_multiprocessor_count = a.multiprocessor_count;
+                     hip_max_threads_per_multiprocessor = a.max_threads_per_multiprocessor;
+                     hip_shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;
+                   }));
            max_thread_private_bytes = Some (compiler_frame_limit_bytes - frame_reserve_bytes);
            (* Per-dimension workgroup caps (gh-ocannl-679), from the same queried [max_threads_dim]
               the dump above surfaces. On the AMD parts seen so far it reads (1024, 1024, 1024) --
