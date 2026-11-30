@@ -1110,6 +1110,11 @@ def cell_env(base, fixture, variant, precision):
         BENCH_STATIC_SCALE="0",
         BENCH_GATE_INTERVAL="0",
     )
+    if precision_base(precision) != "f16":
+        # BENCH_LOSS_SCALE applies only to f16 loss scaling; clear an inherited override on
+        # non-f16 cells so f32-only runners (bench_conv) do not reject orchestrated sweeps
+        # launched with BENCH_LOSS_SCALE for another workload's f16 leg (gh-ocannl-2519).
+        env["BENCH_LOSS_SCALE"] = ""
     # Applied after, not as keywords: a gate leg's flags collide with the cleared defaults above
     # and dict() rejects duplicate keywords.
     env.update(precision_env(precision))

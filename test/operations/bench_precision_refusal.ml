@@ -107,6 +107,7 @@ let managed_env_vars =
     "BENCH_DOMINANT_KERNEL";
     "BENCH_CENSUS_ONLY";
     "OCANNL_BACKEND";
+    "OCANNL_DEFAULT_PREC";
   ]
 
 let run_child ~exe ~extra_env ~args =
@@ -231,7 +232,9 @@ let () =
   Exn.protect
     ~finally:(fun () -> try Unix.unlink fixture with Unix.Unix_error _ -> ())
     ~f:(fun () ->
-      let base_args = [ "--ocannl_backend=cc"; "--ocannl_no_config_file=true" ] in
+      let base_args =
+        [ "--ocannl_backend=cc"; "--ocannl_default_prec=single"; "--ocannl_no_config_file=true" ]
+      in
       let conv_refusals =
         [
           ([ ("BENCH_PRECISION", "bf16") ], "BENCH_PRECISION=bf16");
