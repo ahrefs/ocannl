@@ -244,7 +244,16 @@
      %{dep:inline_permuted_view.exe}
      "--ocannl_output_debug_files_in_build_directory=true"
      "--ocannl_build_files_prefix=inline_permuted_view")
-    (copy build_files/inline_permuted_view/c_fwd.ll %{target})))))
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=inline_permuted_view"
+     "--ocannl_clean_up_build_files_on_startup=false"
+     "--routine"
+     "c_fwd"
+     "--ext"
+     ".ll"
+     "--copy-to"
+     %{target})))))
 
 (rule
  (alias runtest-inline_permuted_view-c_fwd)
@@ -280,7 +289,16 @@
      %{dep:test_cse.exe}
      "--ocannl_output_debug_files_in_build_directory=true"
      "--ocannl_build_files_prefix=test_cse")
-    (copy build_files/test_cse/cse_d_fwd.ll %{target})))))
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=test_cse"
+     "--ocannl_clean_up_build_files_on_startup=false"
+     "--routine"
+     "cse_d_fwd"
+     "--ext"
+     ".ll"
+     "--copy-to"
+     %{target})))))
 
 (rule
  (alias runtest-test_cse-cse_d_fwd)

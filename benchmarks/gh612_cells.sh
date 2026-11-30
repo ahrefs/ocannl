@@ -264,7 +264,10 @@ cmd_snap() { (
   local snap="$out/armsnap"; rm -rf "$snap"; mkdir -p "$snap"
   cd "$tree/benchmarks" || exit 1
   rm -rf build_files
-  local f=build_files/bench_gpt/${ROUTINE}__seg.hip
+  local f
+  f=$(BENCH_PRINT_ARTIFACT_ROUTINE="${ROUTINE}__seg" BENCH_PRINT_ARTIFACT_EXT=".hip" \
+    "$EXE" --ocannl_clean_up_build_files_on_startup=false --ocannl_suppress_welcome_message=true "$@") || exit 1
+  [ -n "$f" ] || { echo "gh612_cells: failed to resolve artifact path from $EXE" >&2; exit 1; }
   ( while :; do
       if [ -f "$f" ]; then h=$(md5sum "$f" 2>/dev/null | cut -d' ' -f1)
         [ -n "$h" ] && [ ! -f "$snap/$h.hip" ] && cp "$f" "$snap/$h.hip"; fi
