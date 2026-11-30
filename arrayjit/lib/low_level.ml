@@ -2362,7 +2362,11 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
           traced.is_complex <- false;
           if is_scalar_dims tn then traced.is_scalar_constexpr <- true);
         traced.zeroed_out <- true
-    | Indexed_write (_, idcs) -> check_no_concat idcs
+    | Indexed_write (_, idcs) -> (
+        match stmt with
+        | Set _ | Set_from_vec _ -> check_no_concat idcs
+        | _ -> invalid_arg "Low_level.trace_node_facts: a write this pass does not trace reached it"
+        )
     | Dynamic_write _ ->
         (* gh-466: [rewrite_one_hot_reductions] constructs [Set_dynamic] after fact tracing. *)
         invalid_arg "Low_level.trace_node_facts: Set_dynamic reached fact tracing"
@@ -17282,44 +17286,17 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
     Map.exists proc.pipelined ~f:(fun { pt_rotor; _ } -> Indexing.equal_symbol pt_rotor sym)
   in
   let mentions_concat sym stmts =
-    let check_idx = function
-      | Indexing.Concat syms -> List.mem syms sym ~equal:Indexing.equal_symbol
-      | _ -> false
+    let found = ref false in
+    let check_idx idx =
+      (match idx with
+      | Indexing.Concat syms when List.mem syms sym ~equal:Indexing.equal_symbol -> found := true
+      | _ -> ());
+      idx
     in
-    let check_idcs = Array.exists ~f:check_idx in
-    let open Access_fold in
-    let shadowed ctx =
-      List.exists ctx.loops ~f:(fun (b : binder) -> Indexing.equal_symbol b.index sym)
-    in
-    let statement ctx found stmt =
-      if found || shadowed ctx then Prune found
-      else
-        let hit =
-          match stmt with
-          | Set { idcs; _ } | Set_dynamic { idcs; _ } | Set_from_vec { idcs; _ } -> check_idcs idcs
-          | Tile_mma { d = _, di; a = _, ai; b = _, bi; _ } ->
-              check_idcs di || check_idcs ai || check_idcs bi
-          | _ -> false
-        in
-        if hit then Prune true else Continue false
-    in
-    let scalar ctx found sc =
-      if found || shadowed ctx then Prune found
-      else
-        let hit =
-          match sc with
-          | Embed_index idx -> check_idx idx
-          | Get (_, idcs)
-          | Get_dynamic { idcs; _ }
-          | Get_merge_buffer (_, idcs)
-          | Local_scope { orig_indices = idcs; _ } ->
-              check_idcs idcs
-          | _ -> false
-        in
-        if hit then Prune true else Continue false
-    in
-    let hooks = { (hooks ()) with statement; scalar } in
-    List.exists stmts ~f:(fold ~policy:structural ~hooks ~init:false)
+    List.exists stmts ~f:(fun s ->
+        found := false;
+        ignore (subst_indices_bound ~sym ~idx:check_idx s : t);
+        !found)
   in
   let shift_symbol_by_one ~sym (c : t) : t =
     let shift_idx = function

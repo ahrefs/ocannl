@@ -767,6 +767,44 @@ let () =
    ([map_indices] / [map_scalar_indices]), and [serialize_workgroup_barriers]' loop-variant
    conditional-sync unrolling ([subst_symbol_const] with binder shadowing and [Embed_index] constant
    folding). *)
+type stmt_ctor =
+  | C_noop
+  | C_comment
+  | C_seq
+  | C_for_loop
+  | C_set_local
+  | C_declare_local
+  | C_if
+  | C_scan_loop
+  | C_workgroup_barrier
+  | C_staged_compilation
+  | C_zero_out
+  | C_set
+  | C_set_from_vec
+  | C_set_dynamic
+  | C_tile_mma
+
+(* Kept beside the exhaustive [ctor_of_t] / [sample_of_ctor] matches so adding a [LL.t] constructor
+   breaks compilation here until the fixture covers it too. *)
+let all_stmt_ctors =
+  [
+    C_noop;
+    C_comment;
+    C_seq;
+    C_for_loop;
+    C_set_local;
+    C_declare_local;
+    C_if;
+    C_scan_loop;
+    C_workgroup_barrier;
+    C_staged_compilation;
+    C_zero_out;
+    C_set;
+    C_set_from_vec;
+    C_set_dynamic;
+    C_tile_mma;
+  ]
+
 let () =
   let i = sym () and j = sym () and k = sym () and lane = sym () in
   let c_ = mk "cls_c" and d_ = mk "cls_d" in
@@ -783,41 +821,59 @@ let () =
     tile_mma ~m:8 ~n:8 ~k:8 ~ldd:8 ~lda:8 ~ldb:8 ~lane ~d:(d_, idcs_i) ~a:(a, idcs_i) ~b:(b, idcs_i)
       (set out idcs_i (at c_))
   in
-  let all_stmts =
-    [
-      ("Noop", LL.Noop);
-      ("Comment", LL.Comment "note");
-      ("Seq", seq LL.Noop LL.Noop);
-      ("For_loop", loop ~upto:1 i LL.Noop);
-      ("Set_local", LL.Set_local (scope_id, at a));
-      ("Declare_local", declare_local scope_id);
-      ("If", if_ (at a) LL.Noop);
-      ("Scan_loop", scan ~upto:1 i ~carried:[ cr ] (set_next cr (prev cr)));
-      ("Workgroup_barrier", LL.Workgroup_barrier);
-      ("Staged_compilation", LL.Staged_compilation (fun () -> assert false));
-      ("Zero_out", zero out);
-      ("Set", set out idcs_i (at a));
-      ("Set_from_vec", set_vec);
-      ("Set_dynamic", dyn_write);
-      ("Tile_mma", tile);
-    ]
+  let ctor_of_t : LL.t -> stmt_ctor = function
+    | LL.Noop -> C_noop
+    | LL.Comment _ -> C_comment
+    | LL.Seq _ -> C_seq
+    | LL.For_loop _ -> C_for_loop
+    | LL.Set_local _ -> C_set_local
+    | LL.Declare_local _ -> C_declare_local
+    | LL.If _ -> C_if
+    | LL.Scan_loop _ -> C_scan_loop
+    | LL.Workgroup_barrier -> C_workgroup_barrier
+    | LL.Staged_compilation _ -> C_staged_compilation
+    | LL.Zero_out _ -> C_zero_out
+    | LL.Set _ -> C_set
+    | LL.Set_from_vec _ -> C_set_from_vec
+    | LL.Set_dynamic _ -> C_set_dynamic
+    | LL.Tile_mma _ -> C_tile_mma
   in
-  p_all "classify_statement classifies all 15 Low_level.t constructors" all_stmts
-    ~f:(fun (name, stmt) ->
-      match (name, LL.classify_statement stmt) with
-      | ("Noop" | "Comment"), LL.Benign -> true
-      | ("Seq" | "For_loop"), LL.Structural -> true
-      | "Set_local", LL.Local_write -> true
-      | "Declare_local", LL.Local_decl -> true
-      | "If", LL.Guard -> true
-      | "Scan_loop", LL.Scan -> true
-      | "Workgroup_barrier", LL.Sync_effect -> true
-      | "Staged_compilation", LL.Opaque_effect -> true
-      | "Zero_out", LL.Zero_write tn -> Tn.equal tn out
-      | ("Set" | "Set_from_vec"), LL.Indexed_write (tn, idcs) ->
+  let sample_of_ctor = function
+    | C_noop -> LL.Noop
+    | C_comment -> LL.Comment "note"
+    | C_seq -> seq LL.Noop LL.Noop
+    | C_for_loop -> loop ~upto:1 i LL.Noop
+    | C_set_local -> LL.Set_local (scope_id, at a)
+    | C_declare_local -> declare_local scope_id
+    | C_if -> if_ (at a) LL.Noop
+    | C_scan_loop -> scan ~upto:1 i ~carried:[ cr ] (set_next cr (prev cr))
+    | C_workgroup_barrier -> LL.Workgroup_barrier
+    | C_staged_compilation -> LL.Staged_compilation (fun () -> assert false)
+    | C_zero_out -> zero out
+    | C_set -> set out idcs_i (at a)
+    | C_set_from_vec -> set_vec
+    | C_set_dynamic -> dyn_write
+    | C_tile_mma -> tile
+  in
+  let all_stmts = List.map all_stmt_ctors ~f:(fun ctor -> (ctor, sample_of_ctor ctor)) in
+  p_all "classify_statement classifies every Low_level.t constructor" all_stmts
+    ~f:(fun (ctor, stmt) ->
+      Poly.equal (ctor_of_t stmt) ctor
+      &&
+      match (ctor, LL.classify_statement stmt) with
+      | (C_noop | C_comment), LL.Benign -> true
+      | (C_seq | C_for_loop), LL.Structural -> true
+      | C_set_local, LL.Local_write -> true
+      | C_declare_local, LL.Local_decl -> true
+      | C_if, LL.Guard -> true
+      | C_scan_loop, LL.Scan -> true
+      | C_workgroup_barrier, LL.Sync_effect -> true
+      | C_staged_compilation, LL.Opaque_effect -> true
+      | C_zero_out, LL.Zero_write tn -> Tn.equal tn out
+      | (C_set | C_set_from_vec), LL.Indexed_write (tn, idcs) ->
           Tn.equal tn out && Array.equal Idx.equal_axis_index idcs idcs_i
-      | "Set_dynamic", LL.Dynamic_write tn -> Tn.equal tn out
-      | "Tile_mma", LL.Cooperative_write { d; a = a'; b = b' } ->
+      | C_set_dynamic, LL.Dynamic_write tn -> Tn.equal tn out
+      | C_tile_mma, LL.Cooperative_write { d; a = a'; b = b' } ->
           Tn.equal d d_ && Tn.equal a' a && Tn.equal b' b
       | _ -> false);
   p_all "direct_write agrees with classify_statement on every constructor" all_stmts
@@ -834,12 +890,13 @@ let () =
             None
       in
       Option.equal Tn.equal (LL.direct_write stmt) expected);
-  (* Shared index map: replaces [i] with [j] everywhere except [Tile_mma.lane] and loop binders. *)
-  let rename_i_to_j = function
-    | Idx.Iterator s when Idx.equal_symbol s i -> Idx.Iterator j
+  (* Shared index map: also maps [lane] to [j] in [fidx] so an accidental rewrite of [Tile_mma.lane]
+     would be detected rather than passing vacuously. *)
+  let rename_i_and_lane_to_j = function
+    | Idx.Iterator s when Idx.equal_symbol s i || Idx.equal_symbol s lane -> Idx.Iterator j
     | idx -> idx
   in
-  let mapped_tile = LL.map_indices ~fidx:rename_i_to_j tile in
+  let mapped_tile = LL.map_indices ~fidx:rename_i_and_lane_to_j tile in
   p "map_indices rewrites Tile_mma d/a/b indices and fallback while preserving lane"
     (match mapped_tile with
     | LL.Tile_mma
@@ -861,7 +918,7 @@ let () =
         (scope_of ~orig_indices:[| iter i |] scope_id (LL.Set_local (scope_id, embed i)), single) )
   in
   p "map_scalar_indices rewrites Get_merge_buffer, Local_scope orig_indices, body, and Embed_index"
-    (match LL.map_scalar_indices ~fidx:rename_i_to_j merge_and_scope with
+    (match LL.map_scalar_indices ~fidx:rename_i_and_lane_to_j merge_and_scope with
     | LL.Binop
         ( Ops.Add,
           (LL.Get_merge_buffer (_, [| Idx.Iterator sm |]), _),
@@ -926,13 +983,13 @@ let () =
     {
       (F.hooks ()) with
       statement =
-        (fun _ () stmt ->
+        (fun ctx () stmt ->
           (match stmt with
           | LL.Workgroup_barrier -> has_barrier := true
           | LL.Set { tn; idcs; llsc; _ } when Tn.equal tn out_cv ->
               out_writes := (idcs.(0), llsc) :: !out_writes
           | LL.Set { tn; idcs; llsc; _ } when Tn.equal tn shadow_cv ->
-              shadow_writes := (idcs.(0), llsc) :: !shadow_writes
+              shadow_writes := (ctx.F.loops, idcs.(0), llsc) :: !shadow_writes
           | _ -> ());
           F.Continue ());
     }
@@ -954,7 +1011,13 @@ let () =
      in
      Set.equal (Set.of_list (module Int) steps) (Set.of_list (module Int) [ 0; 1; 2 ]));
   p_all "subst_symbol_const preserves a shadowed inner loop re-binding k" shadow_writes
-    ~f:(fun (idx0, rhs) ->
+    ~f:(fun (loops, idx0, rhs) ->
+      let enclosed_by_k =
+        List.exists loops ~f:(fun (b : F.binder) ->
+            Idx.equal_symbol b.index k && b.from_ = 0 && b.to_ = 1)
+      in
+      enclosed_by_k
+      &&
       match (idx0, rhs) with
       | Idx.Iterator s1, LL.Embed_index (Idx.Iterator s2) ->
           Idx.equal_symbol s1 k && Idx.equal_symbol s2 k
