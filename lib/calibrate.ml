@@ -341,6 +341,12 @@ type issue_fit =
   | Issue_fit of { rate : float; latency_ms : float; max_residual : float; points : int }
   | Issue_unfittable of string
 
+let median_float xs =
+  let sorted = List.sort xs ~compare:Float.compare in
+  let n = List.length sorted in
+  if n % 2 = 1 then List.nth_exn sorted (n / 2)
+  else (List.nth_exn sorted ((n / 2) - 1) +. List.nth_exn sorted (n / 2)) /. 2.
+
 let fit_issue_rate ?fill (points : issue_point list) : issue_fit =
   let timed =
     List.filter points ~f:(fun p ->
@@ -355,25 +361,34 @@ let fit_issue_rate ?fill (points : issue_point list) : issue_fit =
         ops /. Ir.Cost_model.launch_fill fm p.ip_contexts
     | _ -> ops
   in
-  let xs = List.map timed ~f:work in
-  let ys = List.map timed ~f:(fun p -> p.ip_ms) in
-  let count = List.length timed in
-  let distinct = List.dedup_and_sort xs ~compare:Float.compare in
+  let pairs = List.map timed ~f:(fun p -> (work p, p.ip_ms)) in
+  let count = List.length pairs in
+  let distinct = List.dedup_and_sort (List.map pairs ~f:fst) ~compare:Float.compare in
   if count < 2 || List.length distinct < 2 then
     Issue_unfittable "fewer than two timed points with distinct operation counts"
   else
-    let nf = Float.of_int count in
-    let mean l = List.fold l ~init:0. ~f:( +. ) /. nf in
-    let mx = mean xs and my = mean ys in
-    let sxy = List.fold2_exn xs ys ~init:0. ~f:(fun acc x y -> acc +. ((x -. mx) *. (y -. my))) in
-    let sxx = List.fold xs ~init:0. ~f:(fun acc x -> acc +. ((x -. mx) *. (x -. mx))) in
-    let slope = sxy /. sxx in
+    (* gh-ocannl-1442 / #1537: Theil-Sen (median pairwise slope and median intercept). On a
+       power-of-two reduction sweep, OLS gives the largest k points overwhelming leverage, so a
+       high-k cache-spill or clock drop (k >= 16384 on rog) tilts the slope upward, drags the
+       intercept negative, and inflates small-k relative residuals; the median pairwise slope keeps
+       a 29% breakdown point at either end with no tuned cutoff while staying exact on a line. *)
+    let arr = Array.of_list pairs in
+    let slopes = ref [] in
+    for i = 0 to count - 2 do
+      let xi, yi = arr.(i) in
+      for j = i + 1 to count - 1 do
+        let xj, yj = arr.(j) in
+        if not (Float.equal xi xj) then slopes := ((yj -. yi) /. (xj -. xi)) :: !slopes
+      done
+    done;
+    let slope = median_float !slopes in
     (* ms per operation *)
-    if Float.(slope <= 0.) then Issue_unfittable "the time does not grow with the operation count"
+    if (not (Float.is_finite slope)) || Float.(slope <= 0.) then
+      Issue_unfittable "the time does not grow with the operation count"
     else
-      let latency_ms = my -. (slope *. mx) in
+      let latency_ms = median_float (List.map pairs ~f:(fun (x, y) -> y -. (slope *. x))) in
       let max_residual =
-        List.fold2_exn xs ys ~init:0. ~f:(fun acc x y ->
+        List.fold pairs ~init:0. ~f:(fun acc (x, y) ->
             Float.max acc (Float.abs (latency_ms +. (slope *. x) -. y) /. y))
       in
       Issue_fit { rate = 1e3 /. slope; latency_ms; max_residual; points = count }

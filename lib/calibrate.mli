@@ -149,10 +149,13 @@ type issue_fit =
   | Issue_unfittable of string  (** Why no line fits: too few points, or no growth. *)
 
 val fit_issue_rate : ?fill:Ir.Cost_model.fill_model -> issue_point list -> issue_fit
-(** The least-squares line [time = latency + ops / rate] over the timed points with operations;
-    under [fill] (gh-ocannl-1479), each point's operations divided by its kernel's scalar launch
-    fill ({!Ir.Cost_model.launch_fill} of [ip_contexts]): the fill-normalized rate, equal to the
-    plain one where the calibration kernel fills the device. *)
+(** The Theil-Sen line [time = latency + ops / rate] (median pairwise slope over distinct operation
+    counts, median residual intercept) over the timed points with operations. Using medians rather
+    than ordinary least squares keeps high-k cache-spill drops and low-k launch floors from tilting
+    the slope or dragging the intercept negative, while staying exact on an unperturbed line. Under
+    [fill] (gh-ocannl-1479), each point's operations divided by its kernel's scalar launch fill
+    ({!Ir.Cost_model.launch_fill} of [ip_contexts]): the fill-normalized rate, equal to the plain
+    one where the calibration kernel fills the device. *)
 
 (** {2 Launch-fill calibration (gh-ocannl-1479)}
 
