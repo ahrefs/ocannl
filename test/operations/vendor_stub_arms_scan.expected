@@ -78,6 +78,7 @@ Stand-in libraries, each copied module with the genuine stanza it is held to:
     hip_compile_failure_options_claims <- (test test_hip_compile_failure_options) of arrayjit/test/dune
     test_hip_compile_failure_options <- (test test_hip_compile_failure_options) of arrayjit/test/dune
   test_hip_driver_init_deadline_arm
+    hip_driver_init_deadline_claims <- (test test_hip_driver_init_deadline) of arrayjit/test/dune
     test_hip_driver_init_deadline <- (test test_hip_driver_init_deadline) of arrayjit/test/dune
   test_metal_alloc_arm
     test_metal_alloc <- (test test_metal_alloc) of arrayjit/test/dune

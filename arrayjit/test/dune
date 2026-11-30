@@ -221,13 +221,15 @@
     test_hip_compile_failure_options.real.ml)
    (-> test_hip_compile_failure_options.missing.ml))))
 
-; gh-ocannl-1446: HIP's driver initialization, forced by a direct Impl.hip_to_code call, is under the
-; device-init deadline. The test re-runs its own executable as the child it observes.
+; gh-ocannl-1446 / gh-ocannl-2561: HIP's driver initialization (forced by a direct
+; Impl.hip_to_code call) and concurrent cold metadata discovery (timing_identity vs
+; align_timing_queue) under the device-init deadline. The test re-runs its own executable as the
+; child it observes.
 
 (test
  (name test_hip_driver_init_deadline)
  (package arrayjit)
- (modules test_hip_driver_init_deadline)
+ (modules test_hip_driver_init_deadline hip_driver_init_deadline_claims)
  (deps
   ocannl_config
   ocannl_ambient
@@ -242,8 +244,11 @@
   (select
    test_hip_driver_init_deadline.ml
    from
-   (hipjit.hiprtc
+   (hipjit.hip
+    hipjit.hiprtc
     arrayjit.hip_backend
+    arrayjit.ir
+    arrayjit.context
     ->
     test_hip_driver_init_deadline.real.ml)
    (-> test_hip_driver_init_deadline.missing.ml))))

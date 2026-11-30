@@ -55,7 +55,10 @@
   hip_backend_stub_check
   arrayjit.ir))
 
-; arrayjit/test: test_hip_driver_init_deadline
+; arrayjit/test: test_hip_driver_init_deadline, with the claims module its executable carries.
+
+(copy_files#
+ (files ../../test/hip_driver_init_deadline_claims.ml))
 
 (rule
  (action
@@ -65,7 +68,7 @@
 
 (library
  (name test_hip_driver_init_deadline_arm)
- (modules test_hip_driver_init_deadline)
+ (modules test_hip_driver_init_deadline hip_driver_init_deadline_claims)
  (libraries
   base
   stdio
@@ -73,7 +76,9 @@
   arrayjit.utils
   arrayjit.verdict
   hipjit_stub
-  hip_backend_stub_check))
+  hip_backend_stub_check
+  arrayjit.ir
+  arrayjit.context))
 
 ; arrayjit/test: test_metal_storage_mode, test_metal_alloc
 
