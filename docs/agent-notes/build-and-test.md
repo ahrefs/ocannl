@@ -7240,8 +7240,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   armed (gh-ocannl-1446, the `fork-disarm` case). The disposition is read at arm time, so a handler
   installed mid-region is overridden only at the death (a recorded boundary). HIP's `hipInit` takes
   the deadline itself, inside `ensure_initialized`, because `Impl.hip_to_code` forces it ahead of its
-  guarded discovery; `Utils.driver_init_test_stall` stalls there
-  (`arrayjit/test/test_hip_driver_init_deadline`, a HIP leg only).
+  guarded discovery; `Utils.driver_init_test_stall` stalls there, and the same test's
+  two-domain fixture pins concurrent cold `timing_identity` and `align_timing_queue` discovery
+  under the watchdog with one `hip_get_device_properties` read
+  (`arrayjit/test/test_hip_driver_init_deadline`, a HIP leg only, gh-ocannl-2561).
 - **Revisit a per-action bound from the traces, through `tools/action-durations.sh`**: it reads a
   dune trace (`_build/trace.csexp` by default). A `tools/test-run.sh run` writes its
   batch's trace into the run directory. The reader
