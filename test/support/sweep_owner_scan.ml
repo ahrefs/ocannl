@@ -46,10 +46,14 @@
       [.github/workflows/<workflow>] holds exactly one job keyed [job] under top-level [jobs:]; that
       job runs on [os] (either literal [runs-on: <os>], or [runs-on: ${{ matrix.os }}] with [os]
       declared in [strategy.matrix.os] as a list item, quoted string, or flow-sequence element); and
-      at least one step of that job whose [if:] does not exclude [os] (via [runner.os] or
-      [matrix.os] equality/inequality checks) has an uncommented [run:] line spelling [dune build]
-      followed by either [@<target>] or a reference ([$VAR], [${VAR}], or [$env:VAR]) to a job-level
-      [env:] variable whose uncommented value contains [@<target>] at an alias boundary.
+      at least one step of that job whose [if:] does not exclude [os] (via case-insensitive
+      [runner.os] or [matrix.os] equality/inequality checks) has an uncommented [run:] line spelling
+      [dune build] followed by either an exact single-[@] [@<target>] (quoted on a PowerShell
+      Windows step, where bare [@word] splats) or a reference ([$VAR], [${VAR}], or [$env:VAR]) to a
+      job-level [env:] variable whose uncommented value for a suite reachable on that step
+      (evaluating simple [matrix.suite == '<S>' && '<then>' || '<else>'] expressions against
+      [strategy.matrix.suite] and any step [if:] [matrix.suite] guard) contains exact single-[@]
+      [@<target>] at an alias boundary.
     - {b A [Plain_run] owner}: none of the owning stanza's runs of the source passes the atom
       [forcing], and some stanza of the same [dune] file runs the source with it -- the forced run
       whose skips the owner answers for.
@@ -57,9 +61,10 @@
     {1 What it deliberately does not read}
 
     - Whether a workflow step or job runs at all: workflow triggers, job-level [if:], [Ci_step] step
-      [if:], Dune [(enabled_if …)], and full GitHub Actions matrix/conditional expressions are not
-      evaluated (for [Ci_job], only direct [runner.os]/[matrix.os] exclusions in a step's [if:] are
-      checked, and [test/operations/ci_matrix.sh] evaluates [ci.yml]'s schedule/dispatch matrix
+      [if:], Dune [(enabled_if …)], [strategy.matrix.include] combinations, and general GitHub
+      Actions conditional/matrix expressions beyond direct [runner.os]/[matrix.os]/[matrix.suite]
+      comparisons and single-ternary [matrix.suite] [env:] values are not evaluated
+      ([test/operations/ci_matrix.sh] evaluates [ci.yml]'s full schedule/dispatch matrix
       expressions). A [dune build @<alias>] or [dune build @<target>] inside an [echo] or a quoted
       string in a [run:] block reads as a build. For [Ci_step], the gate's VALUE is not read (that
       it opens the gate is the test's), nor a job- or workflow-level [env:], nor a variable set
@@ -434,23 +439,36 @@ let has_alias_token text alias =
   let pattern = "@" ^ alias in
   let n = String.length text and plen = String.length pattern in
   List.exists (String.substr_index_all text ~may_overlap:false ~pattern) ~f:(fun at ->
-      let before_ok = at = 0 || not (alias_char text.[at - 1]) in
+      let before_ok =
+        at = 0 || ((not (alias_char text.[at - 1])) && not (Char.equal text.[at - 1] '@'))
+      in
       let after = at + plen in
       let after_ok = after >= n || not (alias_char text.[after]) in
       before_ok && after_ok)
 
-(* Whether [line] builds [@alias]: the token, bounded by characters that cannot continue an alias,
-   is preceded on the same line by a [dune build] invocation. *)
-let builds_alias line alias =
+(* Whether [line] builds [@alias]: the exact single-[@] token, bounded by characters that cannot
+   continue an alias, is preceded on the same line by a [dune build] invocation. When
+   [require_quoted] is true (PowerShell on Windows, where bare [@word] splats), the token must be
+   wrapped in matching quotes. *)
+let builds_alias ?(require_quoted = false) line alias =
   let pattern = "@" ^ alias in
   let n = String.length line and plen = String.length pattern in
   match String.substr_index line ~pattern:"dune build" with
   | None -> false
   | Some build ->
       List.exists (String.substr_index_all line ~may_overlap:false ~pattern) ~f:(fun at ->
-          let before_ok = at = 0 || not (alias_char line.[at - 1]) in
+          let before_ok =
+            at = 0 || ((not (alias_char line.[at - 1])) && not (Char.equal line.[at - 1] '@'))
+          in
           let after = at + plen in
-          at > build && before_ok && (after >= n || not (alias_char line.[after])))
+          let after_ok = after >= n || not (alias_char line.[after]) in
+          let quote_ok =
+            (not require_quoted)
+            || at > 0 && after < n
+               && Char.equal line.[at - 1] line.[after]
+               && (Char.equal line.[at - 1] '"' || Char.equal line.[at - 1] '\'')
+          in
+          at > build && before_ok && after_ok && quote_ok)
 
 (* The variables an item's own [env:] block sets: the key lines indented past the item's [env:] key,
    which sits at the item's key column. *)
@@ -667,12 +685,13 @@ let os_comparisons ~expr text =
 
 let step_eligible_for_os ~os if_text =
   let excludes ~expected cmps =
-    List.exists cmps ~f:(fun (op, rhs) -> String.equal op "!=" && String.equal rhs expected)
+    List.exists cmps ~f:(fun (op, rhs) ->
+        String.equal op "!=" && String.Caseless.equal rhs expected)
     || List.exists cmps ~f:(fun (op, rhs) ->
-           String.equal op "==" && not (String.equal rhs expected))
+           String.equal op "==" && not (String.Caseless.equal rhs expected))
        && not
             (List.exists cmps ~f:(fun (op, rhs) ->
-                 String.equal op "==" && String.equal rhs expected))
+                 String.equal op "==" && String.Caseless.equal rhs expected))
   in
   let runner_excluded =
     match runner_os_of os with
@@ -681,6 +700,120 @@ let step_eligible_for_os ~os if_text =
   in
   let matrix_excluded = excludes ~expected:os (os_comparisons ~expr:"matrix.os" if_text) in
   not (runner_excluded || matrix_excluded)
+
+let suite_eligible ~suite cmps =
+  (not
+     (List.exists cmps ~f:(fun (op, rhs) -> String.equal op "!=" && String.Caseless.equal rhs suite)))
+  && ((not (List.exists cmps ~f:(fun (op, _) -> String.equal op "==")))
+     || List.exists cmps ~f:(fun (op, rhs) ->
+         String.equal op "==" && String.Caseless.equal rhs suite))
+
+(* Parse [strategy.matrix.suite] values when declared as a YAML list or flow sequence. *)
+let matrix_suite_values ~inline ~body =
+  let lines = uncommented inline :: List.map body ~f:(fun (_, l) -> uncommented l) in
+  List.concat_map lines ~f:(fun line ->
+      let stripped = String.strip line in
+      match String.chop_prefix stripped ~prefix:"- " with
+      | Some item -> [ unquote (String.strip item) ]
+      | None -> (
+          match
+            (String.substr_index stripped ~pattern:"[", String.substr_index stripped ~pattern:"]")
+          with
+          | Some open_i, Some close_i when close_i > open_i ->
+              String.sub stripped ~pos:(open_i + 1) ~len:(close_i - open_i - 1)
+              |> String.split ~on:','
+              |> List.map ~f:(fun item -> unquote (String.strip item))
+              |> List.filter ~f:(Fn.non String.is_empty)
+          | _ -> []))
+
+(* Parse a single-ternary [matrix.suite == '<S>' && '<then>' || '<else>'] expression in an [env:]
+   value. Returns [Some (suite_name, then_val, else_val)] when matched. *)
+let parse_suite_ternary text =
+  let n = String.length text in
+  let skip_spaces i =
+    let j = ref i in
+    while !j < n && Char.is_whitespace text.[!j] do
+      Int.incr j
+    done;
+    !j
+  in
+  let read_quoted i =
+    let i = skip_spaces i in
+    if i >= n then None
+    else
+      let q = text.[i] in
+      if not (Char.equal q '\'' || Char.equal q '"') then None
+      else
+        match String.index_from text (i + 1) q with
+        | None -> None
+        | Some end_q -> Some (String.sub text ~pos:(i + 1) ~len:(end_q - i - 1), end_q + 1)
+  in
+  let expect_token i tok =
+    let i = skip_spaces i in
+    let tlen = String.length tok in
+    if i + tlen <= n && String.equal (String.sub text ~pos:i ~len:tlen) tok then Some (i + tlen)
+    else None
+  in
+  match String.substr_index text ~pattern:"matrix.suite" with
+  | None -> None
+  | Some at -> (
+      match expect_token (at + String.length "matrix.suite") "==" with
+      | None -> None
+      | Some p1 -> (
+          match read_quoted p1 with
+          | None -> None
+          | Some (suite_name, p2) -> (
+              match expect_token p2 "&&" with
+              | None -> None
+              | Some p3 -> (
+                  match read_quoted p3 with
+                  | None -> None
+                  | Some (then_val, p4) -> (
+                      match expect_token p4 "||" with
+                      | None -> None
+                      | Some p5 -> (
+                          match read_quoted p5 with
+                          | None -> None
+                          | Some (else_val, _) -> Some (suite_name, then_val, else_val)))))))
+
+let env_var_carries_target ~target ~matrix_suites ~suite_cmps text =
+  match parse_suite_ternary text with
+  | None -> (
+      match matrix_suites with
+      | [] -> has_alias_token text target
+      | suites ->
+          List.exists suites ~f:(fun s -> suite_eligible ~suite:s suite_cmps)
+          && has_alias_token text target)
+  | Some (guarded_suite, then_val, else_val) -> (
+      let branch_for suite =
+        if String.Caseless.equal suite guarded_suite then then_val else else_val
+      in
+      match matrix_suites with
+      | [] ->
+          let then_ok = suite_eligible ~suite:guarded_suite suite_cmps in
+          let else_ok =
+            not
+              (List.exists suite_cmps ~f:(fun (op, rhs) ->
+                   String.equal op "==" && String.Caseless.equal rhs guarded_suite)
+              && not
+                   (List.exists suite_cmps ~f:(fun (op, rhs) ->
+                        String.equal op "==" && not (String.Caseless.equal rhs guarded_suite))))
+          in
+          (then_ok && has_alias_token then_val target)
+          || (else_ok && has_alias_token else_val target)
+      | suites ->
+          List.exists suites ~f:(fun suite ->
+              suite_eligible ~suite suite_cmps && has_alias_token (branch_for suite) target))
+
+let step_uses_powershell ~os sfields =
+  match runner_os_of os with
+  | Some "Windows" -> (
+      match find_entry sfields "shell" with
+      | None -> true
+      | Some (_, _, inline, _) ->
+          let sh = unquote (String.strip (uncommented inline)) in
+          String.Caseless.equal sh "pwsh" || String.Caseless.equal sh "powershell")
+  | _ -> false
 
 let has_env_var_ref line ~after_pos var =
   let n = String.length line in
@@ -697,11 +830,11 @@ let has_env_var_ref line ~after_pos var =
   in
   has_bounded ("$" ^ var) || has_bounded ("$env:" ^ var) || has_braced
 
-let line_builds_target ~target ~target_env_vars line =
+let line_builds_target ~require_quoted ~target ~target_env_vars line =
   match String.substr_index line ~pattern:"dune build" with
   | None -> false
   | Some build ->
-      builds_alias line target
+      builds_alias ~require_quoted line target
       || List.exists target_env_vars ~f:(fun var -> has_env_var_ref line ~after_pos:build var)
 
 let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
@@ -725,40 +858,47 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
             | _ :: _ :: _ -> Error (Printf.sprintf "%s has several jobs named %S" path job)
             | [ (job_line, _, _, job_body) ] ->
                 let fields = yaml_mapping job_body in
+                let matrix_fields =
+                  match find_entry fields "strategy" with
+                  | None -> []
+                  | Some (_, _, _, strategy_body) -> (
+                      match find_entry (yaml_mapping strategy_body) "matrix" with
+                      | None -> []
+                      | Some (_, _, _, matrix_body) -> yaml_mapping matrix_body)
+                in
                 let runs_on_os =
                   match find_entry fields "runs-on" with
                   | None -> false
                   | Some (_, _, inline, _) ->
                       let value = unquote (String.strip (uncommented inline)) in
-                      if String.equal value os then true
+                      if String.Caseless.equal value os then true
                       else if is_matrix_os_ref value then
-                        match find_entry fields "strategy" with
+                        match find_entry matrix_fields "os" with
                         | None -> false
-                        | Some (_, _, _, strategy_body) -> (
-                            match find_entry (yaml_mapping strategy_body) "matrix" with
-                            | None -> false
-                            | Some (_, _, _, matrix_body) -> (
-                                match find_entry (yaml_mapping matrix_body) "os" with
-                                | None -> false
-                                | Some (_, _, os_inline, os_body) ->
-                                    matrix_os_declares ~os ~inline:os_inline ~body:os_body))
+                        | Some (_, _, os_inline, os_body) ->
+                            matrix_os_declares ~os ~inline:os_inline ~body:os_body
                       else false
                 in
                 if not runs_on_os then
                   Error
                     (Printf.sprintf "job %S of %s (line %d) does not run on %S" job path job_line os)
                 else
-                  let target_env_vars =
+                  let matrix_suites =
+                    match find_entry matrix_fields "suite" with
+                    | None -> []
+                    | Some (_, _, inline, body) -> matrix_suite_values ~inline ~body
+                  in
+                  let job_env_entries =
                     match find_entry fields "env" with
                     | None -> []
                     | Some (_, _, _, env_body) ->
-                        List.filter_map (yaml_mapping env_body) ~f:(fun (_, var, inline, body) ->
-                            let texts =
-                              uncommented inline :: List.map body ~f:(fun (_, l) -> uncommented l)
+                        List.map (yaml_mapping env_body) ~f:(fun (_, var, inline, body) ->
+                            let text =
+                              String.concat ~sep:" "
+                                (uncommented inline
+                                :: List.map body ~f:(fun (_, l) -> uncommented l))
                             in
-                            Option.some_if
-                              (List.exists texts ~f:(fun text -> has_alias_token text target))
-                              var)
+                            (var, text))
                   in
                   let step_lines =
                     match find_entry fields "steps" with
@@ -785,13 +925,32 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
                         in
                         if not (step_eligible_for_os ~os if_text) then false
                         else
-                          match find_entry sfields "run" with
-                          | None -> false
-                          | Some (_, _, inline, body) ->
-                              let run_lines =
-                                uncommented inline :: List.map body ~f:(fun (_, l) -> uncommented l)
-                              in
-                              List.exists run_lines ~f:(line_builds_target ~target ~target_env_vars))
+                          let suite_cmps = os_comparisons ~expr:"matrix.suite" if_text in
+                          let suite_reachable =
+                            match matrix_suites with
+                            | [] -> true
+                            | suites ->
+                                List.exists suites ~f:(fun suite ->
+                                    suite_eligible ~suite suite_cmps)
+                          in
+                          if not suite_reachable then false
+                          else
+                            let target_env_vars =
+                              List.filter_map job_env_entries ~f:(fun (var, text) ->
+                                  Option.some_if
+                                    (env_var_carries_target ~target ~matrix_suites ~suite_cmps text)
+                                    var)
+                            in
+                            let require_quoted = step_uses_powershell ~os sfields in
+                            match find_entry sfields "run" with
+                            | None -> false
+                            | Some (_, _, inline, body) ->
+                                let run_lines =
+                                  uncommented inline
+                                  :: List.map body ~f:(fun (_, l) -> uncommented l)
+                                in
+                                List.exists run_lines
+                                  ~f:(line_builds_target ~require_quoted ~target ~target_env_vars))
                   in
                   if not has_build then
                     Error
