@@ -506,6 +506,115 @@ let case_dead_arm_splice () =
     (label ^ ": the reading agrees with the materialized one")
     (Array.concat got) (Array.concat got_m) ~f:Float.equal
 
+(* gh-ocannl-2551 (local Codex review P2 #1): a width-1 outer loop declares and sets a block-local
+   [Declare_local tmp] before a nested loop computes [y[j] := tmp + k[j]]. Replaying [y] outside the
+   outer loop would lose [tmp]'s binder, so [enclosing_locals] rejects [y] with [19:declare-local]
+   (instead of virtualizing an unbound [Get_local tmp] or spuriously hitting bare-statement
+   [9:sibling-escaping-read-index]), and the routine compiles and executes in parity with the
+   materialized oracle. *)
+let case_nested_enclosing_local () =
+  let label = "nested loop reading enclosing Declare_local" in
+  let k_vals = Array.init dim ~f:(fun j -> 6. +. (9. *. Float.of_int j)) in
+  let build ~tag ~materialize_w ~materialize_y =
+    let x = mk ~dims:[| 1 |] (tag ^ "x") and k = mk (tag ^ "k") in
+    let w = mk ~dims:[| 1 |] (tag ^ "w") and y = mk (tag ^ "y") in
+    let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
+    let out_y = mk (tag ^ "outy") and out_w = mk ~dims:[| 1 |] (tag ^ "outw") in
+    List.iter [ x; k; out_y; out_w ] ~f:materialize;
+    virtualize tmp_tn;
+    if materialize_w then materialize w;
+    if materialize_y then materialize y;
+    let tmp = LL.get_scope tmp_tn in
+    let i = sym () and j = sym () and s2 = sym () in
+    let llc =
+      List.reduce_exn ~f:seq
+        [
+          loop ~upto:0 i
+            (List.reduce_exn ~f:seq
+               ([ set w [| iter i |] (add (get x [| iter i |]) (c 1.)) ]
+               @ define_local tmp (add (get x [| iter i |]) (c 5.))
+               @ [ loop_n j dim (set y [| iter j |] (add (LL.Get_local tmp) (get k [| iter j |]))) ]
+               ));
+          loop_n s2 dim (set out_y [| iter s2 |] (get y [| iter s2 |]));
+          set out_w [| fixed 0 |] (get w [| fixed 0 |]);
+        ]
+    in
+    let seed = [ (x, [| 5. |]); (k, k_vals); (out_y, blank dim); (out_w, blank 1) ] in
+    (llc, y, seed, [ out_y; out_w ])
+  in
+  let expected_y = Array.map k_vals ~f:(fun v -> 10. +. v) in
+  let llc, y, seed, read = build ~tag:"nel" ~materialize_w:false ~materialize_y:false in
+  let o = optimize ~name:"cpse_nel" llc in
+  p
+    (label ^ ": y falls back to buffer with 19:declare-local")
+    (Option.equal Tn.equal_provenance (rejection_code o y) (Some (Tn.Site "19:declare-local")));
+  let got = execute ~name:"cpse_nel" o ~seed ~read in
+  let llc_w, y_w, seed_w, read_w = build ~tag:"nelw" ~materialize_w:true ~materialize_y:false in
+  let o_w = optimize ~name:"cpse_nelw" llc_w in
+  p
+    (label ^ ": with w materialized, y still falls back with 19:declare-local")
+    (Option.equal Tn.equal_provenance (rejection_code o_w y_w) (Some (Tn.Site "19:declare-local")));
+  let got_w = execute ~name:"cpse_nelw" o_w ~seed:seed_w ~read:read_w in
+  let llc_m, _, seed_m, read_m = build ~tag:"nelm" ~materialize_w:false ~materialize_y:true in
+  let got_m =
+    execute ~name:"cpse_nelm" (optimize ~name:"cpse_nelm" llc_m) ~seed:seed_m ~read:read_m
+  in
+  p_all2 (label ^ ": y executes to (x[0] + 5) + k") (List.hd_exn got) expected_y ~f:Float.equal;
+  p_all2
+    (label ^ ": every reading agrees with materialized oracle")
+    (Array.concat (got @ got_w))
+    (Array.concat (got_m @ got_m))
+    ~f:Float.equal
+
+(* gh-ocannl-2551 (local Codex review P2 #2): bare write [y[0] := 5.] followed by [r[i] := y[0] +
+   1.] BEFORE a nested overwrite [for j<4 { y[j] := k[j] }]. Deferral is tracked in program order at
+   the nested loop, so the earlier bare store still feeds [r]'s capture (producer-time 6.) while [y]
+   stays virtual at [j]. *)
+let case_provisional_before_nested_overwrite () =
+  let label = "provisional bare write before nested overwrite" in
+  let k_vals = Array.init dim ~f:(fun j -> 20. +. (5. *. Float.of_int j)) in
+  let build ~tag ~materialize_all =
+    let k = mk (tag ^ "k") and y = mk (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
+    let out_r = mk ~dims:[| 1 |] (tag ^ "outr") and out_y = mk (tag ^ "outy") in
+    List.iter [ k; out_r; out_y ] ~f:materialize;
+    if materialize_all then List.iter [ y; r ] ~f:materialize;
+    let i = sym () and j = sym () and s2 = sym () in
+    let llc =
+      List.reduce_exn ~f:seq
+        [
+          loop ~upto:0 i
+            (List.reduce_exn ~f:seq
+               [
+                 set y [| fixed 0 |] (c 5.);
+                 set r [| iter i |] (add (get y [| fixed 0 |]) (c 1.));
+                 loop_n j dim (set y [| iter j |] (get k [| iter j |]));
+               ]);
+          set out_r [| fixed 0 |] (get r [| fixed 0 |]);
+          loop_n s2 dim (set out_y [| iter s2 |] (get y [| iter s2 |]));
+        ]
+    in
+    let seed = [ (k, k_vals); (out_r, blank 1); (out_y, blank dim) ] in
+    (llc, y, r, seed, [ out_r; out_y ])
+  in
+  let llc, y, r, seed, read = build ~tag:"pbn" ~materialize_all:false in
+  let o = optimize ~name:"cpse_pbn" llc in
+  p
+    (label ^ ": both y and r stay virtual")
+    (known_virtual o y && known_virtual o r && count_get o y = 0 && count_get o r = 0);
+  let got = execute ~name:"cpse_pbn" o ~seed ~read in
+  let llc_m, _, _, seed_m, read_m = build ~tag:"pbnm" ~materialize_all:true in
+  let got_m =
+    execute ~name:"cpse_pbnm" (optimize ~name:"cpse_pbnm" llc_m) ~seed:seed_m ~read:read_m
+  in
+  let got_r, got_y = match got with [ a; b ] -> (a.(0), b) | _ -> assert false in
+  p
+    (label ^ ": post-loop r preserves producer-time 6. from earlier bare write")
+    (Float.equal got_r 6. && not (Float.equal got_r (k_vals.(0) +. 1.)));
+  p_all2 (label ^ ": y executes to k") got_y k_vals ~f:Float.equal;
+  p_all2
+    (label ^ ": agrees with materialized oracle")
+    (Array.concat got) (Array.concat got_m) ~f:Float.equal
+
 let () =
   case_duplicate ~label:"duplicate store, one candidate" ~tag:"d1" ~candidates:1 ~with_reader:false;
   case_duplicate ~label:"duplicate store, three candidates" ~tag:"d3" ~candidates:3
@@ -517,4 +626,6 @@ let () =
   case_nested_under_width1 ();
   case_nested_reader_and_declared_virtual ();
   case_nested_dependent_overwrite ();
-  case_bare_provisional_store ()
+  case_bare_provisional_store ();
+  case_nested_enclosing_local ();
+  case_provisional_before_nested_overwrite ()

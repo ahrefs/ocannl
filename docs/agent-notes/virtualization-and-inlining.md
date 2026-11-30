@@ -976,19 +976,23 @@ files.
   the emitted code never evaluates — committing an unservable local producer `Never_virtual` and
   marking an inherited template's operands spliced; a setter the walk will not store, not the
   candidate's, now decides `Where` with every loop's extent, as the emit walk does. **Nested-loop
-  candidates are deferred out of outer Phase 1** (gh-ocannl-2551, retiring gh-ocannl-1620's stated
-  boundary): `nested_loop_candidates` collects every candidate claimed by a nested live `For_loop`
-  inside the outer loop body (intersected with `statement_writers` of that nested body) and adds
-  them to outer Phase 1's `owned` and `store_pf` alone. Suppressing their bare per-statement
-  `store_statement` keeps outer Phase 1 from rejecting them without their inner binder
-  (`9:sibling-escaping-read-index` / `147`, or crashing declared-virtual inner candidates), while
-  keeping them in `store_pf` leaves outer-candidate reads of them as retained `Get`s expanded by
-  `close_replay` once Phase 2 captures them at their own loop (`capture_pass_side_effects.ml`'s
-  `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing, and
-  bare-provisional cases; `virtual_shared_loop_replay.ml`'s `dead-arm-mid-write-read` control for
-  `165:capture-mid-write-read`). Bare non-loop-owned statements directly inside an outer loop still
-  use `provisional` / `restore_provisional`. Shared loops are hand-built IR (`Ll_test`);
-  `Assignments` lowering gives each assignment its own nest.
+  candidates are deferred out of outer Phase 1 in program order** (gh-ocannl-2551, retiring
+  gh-ocannl-1620's stated boundary): when outer Phase 1 (`in_storage_pass = true`) enters a nested
+  live `For_loop`, it adds the candidates that loop claims (intersected with `statement_writers` of
+  its body) to `deferred_nested` (cleared with `provisional` when each candidate's Phase 1 ends).
+  Because deferral starts at the nested loop rather than across the whole outer body, an earlier
+  bare write before the nested loop still feeds intervening captures provisionally, while setters
+  inside/after the nested loop skip bare `store_statement` (preventing spurious
+  `9:sibling-escaping-read-index` / `147` rejections and declared-virtual crashes) and later outer
+  reads retain `Get` for `close_replay` once Phase 2 captures the nested loop normally. Nested
+  captures also reject references (`Get_local`/`Set_local`) to block-scoped `Declare_local`s
+  declared in an enclosing `For_loop`/`If`/`Scan_loop` (`enclosing_locals` -> `19:declare-local`,
+  leaving top-level `Declare_local`s intact). Pinned by `capture_pass_side_effects.ml`'s `nested
+  loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing, bare-provisional,
+  enclosing-local, and provisional-before-nested-overwrite cases, and
+  `virtual_shared_loop_replay.ml`'s `dead-arm-mid-write-read` control for
+  `165:capture-mid-write-read`. Shared loops are hand-built IR (`Ll_test`); `Assignments` lowering
+  gives each assignment its own nest.
 - Big-reduction producers are forced `Never_virtual` by `virtualize_max_inline_reduction`
   (default 16) — remember it when a structural expectation assumes inlining.
 - Wide-fanin producers are forced `Never_virtual 41` by `virtualize_max_inline_fanin` (default 8,

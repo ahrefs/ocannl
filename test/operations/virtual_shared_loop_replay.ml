@@ -830,11 +830,13 @@ let case_dead_arm_mid_write_read () =
     let i = L.sym () and j = L.sym () and k1 = L.sym () and k2 = L.sym () and k3 = L.sym () in
     let live_w = L.add (at x j) (L.add (L.c 10.) (L.mul (L.c 2.) (L.embed j))) in
     let w_rhs =
-      if read_a_arm then L.where_ (L.lt (L.embed j) (L.ic cond_bound)) live_w (at a i) else live_w
+      if read_a_arm then L.where_ (L.lt (L.embed j) (L.ic cond_bound)) live_w (at a i)
+      else L.add (at w j) live_w
     in
     let llc =
       LL.unflat_lines
-        [
+      @@ (if read_a_arm then [] else [ L.zero w ])
+      @ [
           L.loop_n i outer_n
             (LL.unflat_lines
                [
@@ -941,8 +943,9 @@ let case_dead_arm_mid_write_read () =
   in
   p "dead-arm mid-write read (declared-virtual w): raises named User_error" dv_refused;
 
-  (* 11d: without the mid-write read, a width-4 outer loop rejects w honestly as 147 (not
-     bare-statement 9), and a width-1 outer loop virtualizes w alongside a and b. *)
+  (* 11d: without the mid-write read, accumulating w[j] += 40 + 6*j detects lost repetitions: a
+     width-4 outer loop rejects w honestly as 147 (not bare-statement 9) and accumulates 4*(40 +
+     6*j), while a width-1 outer loop virtualizes w alongside a and b and accumulates once. *)
   let x4, a4, b4, w4, out_w4, out_a4, out_b4, llc4 =
     build ~tag:"dmw_w4" ~outer_n:n ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:true
       ~declare_w_virtual:false
@@ -955,8 +958,26 @@ let case_dead_arm_mid_write_read () =
   let got4 =
     L.execute ~name:"vslr_dmw_w4" o4 ~seed:[ (x4, x_vals) ] ~read:[ out_w4; out_a4; out_b4 ]
   in
-  p "nested inner loop (width-4 outer, no mid-write read): matches materialized oracle"
-    (Array.equal Float.equal (Array.concat got4) (Array.concat got_m));
+  let x4m, a4m, b4m, w4m, out_w4m, out_a4m, out_b4m, llc4m =
+    build ~tag:"dmw_w4m" ~outer_n:n ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:false
+      ~declare_w_virtual:false
+  in
+  let o4m =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~materialized:[ a4m; b4m; w4m ] ~name:"vslr_dmw_w4m" llc4m)
+  in
+  let got4m =
+    L.execute ~name:"vslr_dmw_w4m" o4m ~seed:[ (x4m, x_vals) ] ~read:[ out_w4m; out_a4m; out_b4m ]
+  in
+  let expected_w4 = Array.map expected_w_live ~f:(fun v -> Float.of_int n *. v) in
+  let g4w, g4a, g4b = match got4 with [ a; b; c ] -> (a, b, c) | _ -> assert false in
+  p
+    "nested inner loop (width-4 outer, no mid-write read): accumulates all repetitions and matches \
+     materialized oracle"
+    (exact g4w expected_w4
+    && exact g4a (expected_a n)
+    && exact g4b (expected_b n)
+    && Array.equal Float.equal (Array.concat got4) (Array.concat got4m));
 
   let x1, a1, b1, w1, out_w1, out_a1, out_b1, llc1 =
     build ~tag:"dmw_w1" ~outer_n:1 ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:true

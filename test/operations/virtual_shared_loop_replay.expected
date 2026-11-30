@@ -91,6 +91,6 @@ dead-arm mid-write read (live-arm control): raises named User_error: true
 dead-arm mid-write read (live-arm control): materialized oracle reads W1 at cell n - 1: true
 dead-arm mid-write read (declared-virtual w): raises named User_error: true
 nested inner loop (width-4 outer, no mid-write read): w is rejected with 147 (not 9): true
-nested inner loop (width-4 outer, no mid-write read): matches materialized oracle: true
+nested inner loop (width-4 outer, no mid-write read): accumulates all repetitions and matches materialized oracle: true
 nested inner loop (width-1 outer, no mid-write read): a, b, and w all stay virtual: true
 nested inner loop (width-1 outer, no mid-write read): matches closed forms and materialized: true

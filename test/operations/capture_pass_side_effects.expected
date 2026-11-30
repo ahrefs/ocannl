@@ -43,3 +43,11 @@ nested inner overwrite timing: post-loop out_after matches shared-loop replay-ti
 bare provisional store under width-1 shared loop: y and r stay virtual with one accumulating component: true
 bare provisional store under width-1 shared loop: y executes to k once and r to k + 1: true
 bare provisional store under width-1 shared loop: agrees with materialized oracle: true
+nested loop reading enclosing Declare_local: y falls back to buffer with 19:declare-local: true
+nested loop reading enclosing Declare_local: with w materialized, y still falls back with 19:declare-local: true
+nested loop reading enclosing Declare_local: y executes to (x[0] + 5) + k: true
+nested loop reading enclosing Declare_local: every reading agrees with materialized oracle: true
+provisional bare write before nested overwrite: both y and r stay virtual: true
+provisional bare write before nested overwrite: post-loop r preserves producer-time 6. from earlier bare write: true
+provisional bare write before nested overwrite: y executes to k: true
+provisional bare write before nested overwrite: agrees with materialized oracle: true

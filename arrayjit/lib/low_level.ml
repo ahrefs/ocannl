@@ -2834,7 +2834,7 @@ let supersede ~self ((at, body) as c) (current : (Indexing.axis_index array opti
 
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     ~(elide_stored : opaque:(Indexing.symbol -> bool) -> t -> t) ~(capture_hit : capture_hit option)
-    ~guarded ~in_scan ~enclosing traced static_indices top_llc =
+    ~guarded ~in_scan ~enclosing ~enclosing_locals traced static_indices top_llc =
   let exception Non_virtual of string in
   let static_indices =
     Set.of_list (module Indexing.Symbol)
@@ -2969,11 +2969,17 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
          emits interval guards for clamped-window pooling (gh-504) and extent guards for symbolic
          extents (gh-490), besides the launch-extent guards introduced at backend-compile time. *)
       | Guard -> raise @@ Non_virtual "142:guarded-computation"
-      | Benign | Structural | Local_write -> ());
+      | Local_write -> (
+          match stmt with
+          | Set_local (id, _) when Set.mem enclosing_locals id ->
+              raise @@ Non_virtual "19:declare-local"
+          | _ -> ())
+      | Benign | Structural -> ());
       Continue ()
     in
     let scalar ctx () llsc =
       (match llsc with
+      | Get_local id when Set.mem enclosing_locals id -> raise @@ Non_virtual "19:declare-local"
       | Get (tn, idcs) | Get_merge_buffer (tn, idcs) ->
           if Tn.equal tn top_tn then check_idcs (binder_widths ctx) idcs
           else check_sibling_escaping ~ctx ~code:"9:sibling-escaping-read-index" idcs
@@ -4841,11 +4847,17 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      registered spliced reads for reads that never execute. *)
   let capturing : Tn.t option ref = ref None in
   let provisional : (Tn.t * (Indexing.axis_index array option * t) list option) list ref = ref [] in
-  let store_statement ~capture_hit ~guarded ~in_scan ~enclosing traced llc =
+  (* gh-ocannl-2551: nested live [For_loop] candidates encountered during outer Phase 1
+     ([in_storage_pass = true]), tracked in program order so a bare write before a nested loop can
+     still store provisionally while writes inside/after the nested loop skip bare [store_statement]
+     and later reads retain [Get] for [close_replay]. Cleared with [provisional] when each Phase-1
+     walk finishes. *)
+  let deferred_nested = Hash_set.create (module Tnode) in
+  let store_statement ~capture_hit ~guarded ~in_scan ~enclosing ~enclosing_locals traced llc =
     if Option.is_some !capturing then
       provisional := (traced.tn, Hashtbl.find optim_ctx.computations traced.tn) :: !provisional;
-    check_and_store_virtual optim_ctx ~elide_stored ~capture_hit ~guarded ~in_scan ~enclosing traced
-      static_indices llc
+    check_and_store_virtual optim_ctx ~elide_stored ~capture_hit ~guarded ~in_scan ~enclosing
+      ~enclosing_locals traced static_indices llc
   in
   let restore_provisional () =
     (* Newest first, so a node stored twice ends at its entry from before the walk. *)
@@ -4853,7 +4865,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         match prior with
         | None -> Hashtbl.remove optim_ctx.computations tn
         | Some comps -> Hashtbl.set optim_ctx.computations ~key:tn ~data:comps);
-    provisional := []
+    provisional := [];
+    Hash_set.clear deferred_nested
   in
   let rhs_opaque ~opaque ~will_store tn =
     match !capturing with
@@ -5251,33 +5264,15 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
           && ((not fixed_index_capture) || fixed_capture_body tn body))
           tn)
   in
-  (* gh-ocannl-2551: candidates owned by nested live [For_loop]s inside an outer candidate's body.
-     During outer Phase 1 ([in_storage_pass = true]), nested [For_loop]s skip registration, so
-     without deferring these nodes their bare inner setters would hit per-statement
-     [store_statement] without their binding loop and fail with [9:sibling-escaping-read-index] (or
-     [147]), committing undecided nodes [Never_virtual] and crashing declared-virtual ones before
-     Phase 2 reaches their loop. Including them in [owned] and [store_pf] for Phase 1 alone
-     suppresses bare stores and retains reads of them for [close_replay], while Phase 2 enters their
-     owning loops with [in_storage_pass = false] and captures them normally. Intersecting with
-     [statement_writers] keeps an unrelated earlier sibling loop reusing the same symbol from
-     polluting [nested_cands]. *)
-  let rec nested_loop_candidates ~process_for ~owned acc (llc : t) =
+  (* Locals declared directly in a block's [Seq] spine; they go out of scope when the enclosing
+     [For_loop]/[If]/[Scan_loop] exits, so a nested candidate captured inside the block cannot
+     reference them when replayed outside it (gh-ocannl-2551). Top-level [Declare_local]s stay out
+     of [enclosing_locals] because they remain visible across top-level statements. *)
+  let rec seq_declared_locals acc (llc : t) =
     match llc with
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier | Set_local _
-    | Zero_out _ | Set _ | Set_from_vec _ | Set_dynamic _ | Tile_mma _ ->
-        acc
-    | Seq (a, b) ->
-        let acc = nested_loop_candidates ~process_for ~owned acc a in
-        nested_loop_candidates ~process_for ~owned acc b
-    | For_loop { from_; to_; _ } when to_ < from_ -> acc
-    | For_loop { index; body; _ } ->
-        let writers = statement_writers (Set.empty (module Tnode)) body in
-        let acc =
-          List.fold (loop_candidates ~process_for ~owned index body) ~init:acc ~f:(fun acc tn ->
-              if Set.mem writers tn then Set.add acc tn else acc)
-        in
-        nested_loop_candidates ~process_for ~owned acc body
-    | Scan_loop { body; _ } | If { body; _ } -> nested_loop_candidates ~process_for ~owned acc body
+    | Seq (a, b) -> seq_declared_locals (seq_declared_locals acc a) b
+    | Declare_local { id; _ } -> Set.add acc id
+    | _ -> acc
   in
   (* [process_for] holds tensors whose [Get]s must be left untouched (self/recursive references,
      replaced by [Get_local] during the tensor's own [inline_computation]). [owned] holds tensors
@@ -5287,9 +5282,10 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      virtualized provider. [in_storage_pass] is set within a per-candidate storage sub-pass so it
      does not recursively re-store nested-loop candidates. See #134. *)
   let rec loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-      (llc : t) : t =
+      ~enclosing_locals (llc : t) : t =
     let loop =
       loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
+        ~enclosing_locals
     in
     match llc with
     | Noop -> Noop
@@ -5315,9 +5311,11 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                 c with
                 init =
                   loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan
-                    ~enclosing ~footprint_ok:false ~prec:(tn_prec c.prev.tn) c.init;
+                    ~enclosing ~enclosing_locals ~footprint_ok:false ~prec:(tn_prec c.prev.tn)
+                    c.init;
               })
         in
+        let enclosing_locals' = seq_declared_locals enclosing_locals body in
         Scan_loop
           {
             scan_config with
@@ -5325,20 +5323,30 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
             body =
               loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan:true
                 ~enclosing:((index, (from_, to_)) :: enclosing)
-                body;
+                ~enclosing_locals:enclosing_locals' body;
           }
     | For_loop ({ index; body; from_; to_; _ } as for_config) -> (
         (* What an inner candidate's capture would be replaying: this loop is outside any subtree
            stored below it (gh-651 loop half). *)
         let enclosing' = (index, (from_, to_)) :: enclosing in
-        if in_storage_pass then
+        let enclosing_locals' = seq_declared_locals enclosing_locals body in
+        if in_storage_pass then (
+          (* gh-ocannl-2551: defer candidates claimed by this nested live [For_loop] out of outer
+             Phase 1 in program order so bare inner setters do not hit per-statement
+             [store_statement] without their binding loop, while later outer setters retain [Get]
+             for [close_replay] and earlier bare writes before this loop keep provisional capture.
+             Intersecting with [statement_writers] keeps an unrelated earlier sibling loop reusing
+             the same symbol from polluting [deferred_nested]. *)
+          let writers = statement_writers (Set.empty (module Tnode)) body in
+          List.iter (loop_candidates ~process_for ~owned index body) ~f:(fun tn ->
+              if Set.mem writers tn then Hash_set.add deferred_nested tn);
           For_loop
             {
               for_config with
               body =
                 loop_proc ~opaque ~process_for ~owned ~in_storage_pass:true ~guarded ~in_scan
-                  ~enclosing:enclosing' body;
-            }
+                  ~enclosing:enclosing' ~enclosing_locals:enclosing_locals' body;
+            })
         else
           let candidates = loop_candidates ~process_for ~owned index body in
           match candidates with
@@ -5348,33 +5356,27 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                   for_config with
                   body =
                     loop_proc ~opaque ~process_for ~owned ~in_storage_pass:false ~guarded ~in_scan
-                      ~enclosing:enclosing' body;
+                      ~enclosing:enclosing' ~enclosing_locals:enclosing_locals' body;
                 }
           | _ ->
               let owned' = List.fold candidates ~init:owned ~f:Set.add in
               let stored_candidates = List.filter candidates ~f:stores in
-              let nested_cands =
-                if List.is_empty stored_candidates then Set.empty (module Tnode)
-                else
-                  nested_loop_candidates ~process_for ~owned:owned' (Set.empty (module Tnode)) body
-              in
-              let phase1_owned = Set.union owned' nested_cands in
-              let phase1_pf_base = Set.union process_for nested_cands in
               let prior_comps =
                 List.map stored_candidates ~f:(fun tn ->
                     (tn, Hashtbl.find optim_ctx.computations tn))
               in
               (* Phase 1 -- store, sequentially in source order. For candidate [k], its stored loop
-                 is processed with [process_for] containing [k], every later (not-yet-stored)
-                 candidate, AND every nested-loop candidate ([nested_cands], gh-ocannl-2551).
-                 Keeping not-yet-stored and nested-loop candidates in [process_for] leaves their
-                 [Get]s intact, so a sibling setter does NOT trigger [inline_computation] before
-                 that candidate is stored (which would raise the stale optimize_ctx error or inline
-                 stale pre-loop components). Earlier candidates are already stored and are left OUT,
-                 so [k]'s own setter can inline them (forward provider chains). [phase1_owned]
-                 suppresses per-statement auto-store for both outer shared-loop candidates and
-                 nested-loop candidates (the latter are left out of Phase 2's [owned'] so Phase 2
-                 captures them at their own loops); [in_storage_pass] stops nested re-storage.
+                 is processed with [process_for] containing [k] AND every later (not-yet-stored)
+                 candidate. Keeping the not-yet-stored candidates in [process_for] leaves their
+                 [Get]s intact, so a sibling setter (e.g. an in-loop materialized consumer) that
+                 reads a later candidate does NOT trigger [inline_computation] before that candidate
+                 is stored (which would raise the stale optimize_ctx error). Earlier candidates are
+                 already stored and are left OUT, so [k]'s own setter can inline them (forward
+                 provider chains). [owned'] suppresses per-statement auto-store for outer
+                 shared-loop candidates; [deferred_nested] (populated in program order as Phase 1
+                 enters each nested live [For_loop], gh-ocannl-2551) does the same for nested-loop
+                 candidates and retains later reads of them for [close_replay], while Phase 2 enters
+                 their owning loops with [in_storage_pass = false] and captures them normally.
                  [check_and_store]/[inline_computation] filter the stored body to [k]'s own setters,
                  so the irrelevant sibling setters left un-rewritten here are dropped. A raw read of
                  a later or nested-loop candidate in [k]'s own setter is served at consumption time
@@ -5383,7 +5385,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                   if stores tn then (
                     let node : traced_array = get_node traced_store tn in
                     let store_pf =
-                      List.fold (List.drop candidates k) ~init:phase1_pf_base ~f:Set.add
+                      List.fold (List.drop candidates k) ~init:process_for ~f:Set.add
                     in
                     (* gh-ocannl-1514: the hits of this capture, [tn] owning the code outside every
                        setter (see [capture]). *)
@@ -5409,18 +5411,20 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                           {
                             for_config with
                             body =
-                              loop_proc ~opaque ~process_for:store_pf ~owned:phase1_owned
-                                ~in_storage_pass:true ~guarded ~in_scan ~enclosing:enclosing' body;
+                              loop_proc ~opaque ~process_for:store_pf ~owned:owned'
+                                ~in_storage_pass:true ~guarded ~in_scan ~enclosing:enclosing'
+                                ~enclosing_locals:enclosing_locals' body;
                           }
                     in
                     capture := None;
                     capturing := None;
                     restore_provisional ();
                     (* The stored subtree is rooted AT this loop, so [enclosing] (not [enclosing'])
-                       is what it fails to contain. *)
+                       and [enclosing_locals] (not [enclosing_locals']) are what it fails to
+                       contain. *)
                     check_and_store_virtual optim_ctx ~elide_stored
-                      ~capture_hit:(Hashtbl.find hits tn) ~guarded ~in_scan ~enclosing node
-                      static_indices stored));
+                      ~capture_hit:(Hashtbl.find hits tn) ~guarded ~in_scan ~enclosing
+                      ~enclosing_locals node static_indices stored));
               (* Phase 2 -- emit. Restore pre-loop computations for candidates still virtual and
                  make each candidate's new computation visible only once its writes in [body] finish
                  (gh-ocannl-2510), so a reader positioned before a sibling write cannot load inputs
@@ -5447,7 +5451,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                 Exn.protect
                   ~f:(fun () ->
                     loop_proc ~opaque ~process_for ~owned:owned' ~in_storage_pass:false ~guarded
-                      ~in_scan ~enclosing:enclosing' body)
+                      ~in_scan ~enclosing:enclosing' ~enclosing_locals:enclosing_locals' body)
                   ~finally:(fun () ->
                     List.iter after_comps ~f:(fun (tn, after) ->
                         Hashtbl.remove phase2_pending tn;
@@ -5459,9 +5463,12 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         if
           (not @@ Set.mem process_for tn)
           && (not @@ Set.mem owned tn)
+          && (not @@ Hash_set.mem deferred_nested tn)
           && (not @@ Tn.Placements.known_non_virtual plc traced.tn)
           && stores tn
-        then store_statement ~capture_hit:None ~guarded ~in_scan ~enclosing traced llc;
+        then
+          store_statement ~capture_hit:None ~guarded ~in_scan ~enclosing ~enclosing_locals traced
+            llc;
         finish_phase2_setter ~in_storage_pass tn;
         llc
     | Set { tn; idcs; llsc; debug } ->
@@ -5477,8 +5484,11 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
           known && (not in_storage_pass) && (not guarded) && (not in_scan)
           && Set.equal !current_writers (Set.singleton (module Tnode) tn)
         in
+        let deferred = Hash_set.mem deferred_nested tn in
         let will_store =
-          (not @@ Set.mem process_for tn) && (not @@ Set.mem owned tn) && (not known) && stores tn
+          (not @@ Set.mem process_for tn)
+          && (not @@ Set.mem owned tn)
+          && (not deferred) && (not known) && stores tn
         in
         let result =
           Set
@@ -5490,20 +5500,22 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                     loop_scalar
                       ~opaque:(rhs_opaque ~opaque ~will_store tn)
                       ~process_for:next ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-                      ~footprint_ok ~prec:(tn_prec tn) llsc);
+                      ~enclosing_locals ~footprint_ok ~prec:(tn_prec tn) llsc);
               debug;
             }
         in
         if
           (not @@ Set.mem process_for tn)
           && (not @@ Set.mem owned tn)
+          && (not deferred)
           && (not @@ Tn.Placements.known_non_virtual plc traced.tn)
           && stores tn
         then
           (* gh-ocannl-1514: a store made inside a capture walk stores [result], so a hit in this
              node's own code refuses it like the capture's; gh-ocannl-1620: so does a covered
              scratch read met outside one. *)
-          store_statement ~capture_hit:(statement_hit tn) ~guarded ~in_scan ~enclosing traced result;
+          store_statement ~capture_hit:(statement_hit tn) ~guarded ~in_scan ~enclosing
+            ~enclosing_locals traced result;
         finish_phase2_setter ~in_storage_pass tn;
         result
     | Set_from_vec { tn; idcs; length; vec_unop; arg = arg_scalar, arg_prec; debug } ->
@@ -5514,8 +5526,11 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
           known && (not in_storage_pass) && (not guarded) && (not in_scan)
           && Set.equal !current_writers (Set.singleton (module Tnode) tn)
         in
+        let deferred = Hash_set.mem deferred_nested tn in
         let will_store =
-          (not @@ Set.mem process_for tn) && (not @@ Set.mem owned tn) && (not known) && stores tn
+          (not @@ Set.mem process_for tn)
+          && (not @@ Set.mem owned tn)
+          && (not deferred) && (not known) && stores tn
         in
         let result =
           Set_from_vec
@@ -5529,7 +5544,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                       loop_scalar
                         ~opaque:(rhs_opaque ~opaque ~will_store tn)
                         ~process_for:next ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-                        ~footprint_ok ~prec:arg_prec arg_scalar),
+                        ~enclosing_locals ~footprint_ok ~prec:arg_prec arg_scalar),
                   arg_prec );
               debug;
             }
@@ -5537,6 +5552,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         if
           (not @@ Set.mem process_for tn)
           && (not @@ Set.mem owned tn)
+          && (not deferred)
           && (not @@ Tn.Placements.known_non_virtual plc traced.tn)
           && stores tn
         then
@@ -5549,14 +5565,14 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
               (match statement_hit tn with
               | Some (Capture_reads_local _ as hit) -> Some hit
               | _ -> None)
-            ~guarded ~in_scan ~enclosing traced llc;
+            ~guarded ~in_scan ~enclosing ~enclosing_locals traced llc;
         finish_phase2_setter ~in_storage_pass tn;
         result
     | Set_local (id, llsc) ->
         Set_local
           ( id,
             loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-              ~footprint_ok:false ~prec:(tn_prec id.tn) llsc )
+              ~enclosing_locals ~footprint_ok:false ~prec:(tn_prec id.tn) llsc )
     | Declare_local _ -> llc
     | Comment _ -> llc
     | Staged_compilation _ -> llc
@@ -5576,23 +5592,24 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         (* gh-ocannl-2052: the condition precedes the guarded body in program order. *)
         let c =
           loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-            ~footprint_ok:false ~prec c
+            ~enclosing_locals ~footprint_ok:false ~prec c
         in
+        let enclosing_locals' = seq_declared_locals enclosing_locals body in
         let body =
           loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded:true ~in_scan ~enclosing
-            body
+            ~enclosing_locals:enclosing_locals' body
         in
         If { cond = (c, prec); body }
   and loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-      ~footprint_ok ~prec (llsc : scalar_t) : scalar_t =
+      ~enclosing_locals ~footprint_ok ~prec (llsc : scalar_t) : scalar_t =
     let loop =
       loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-        ~footprint_ok
+        ~enclosing_locals ~footprint_ok
     in
     match llsc with
     | Constant _ -> llsc
     | Constant_bits _ -> llsc
-    | Get (tn, _) when Set.mem process_for tn ->
+    | Get (tn, _) when Set.mem process_for tn || Hash_set.mem deferred_nested tn ->
         (* [Get_local] will replace this [Get] during [inline_computation] if [tn] remains
            virtual. *)
         llsc
@@ -5662,7 +5679,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
             opts with
             body =
               loop_proc ~opaque ~process_for:(Set.add process_for opts.id.tn) ~owned
-                ~in_storage_pass ~guarded ~in_scan ~enclosing opts.body;
+                ~in_storage_pass ~guarded ~in_scan ~enclosing ~enclosing_locals opts.body;
           }
     | Get_local _ -> llsc
     | Get_merge_buffer (_, _) -> llsc
@@ -5689,7 +5706,9 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
           ~opaque:(fun _ -> false)
           ~process_for:(Set.empty (module Tnode))
           ~owned:(Set.empty (module Tnode))
-          ~in_storage_pass:false ~guarded:false ~in_scan:false ~enclosing:[] stmt)
+          ~in_storage_pass:false ~guarded:false ~in_scan:false ~enclosing:[]
+          ~enclosing_locals:(Set.empty (module Scope_id))
+          stmt)
   in
   let newly_materialized = materialize_observable_readers ~stores optim_ctx traced_store in
   let retractable_observable_scopes =
