@@ -425,10 +425,12 @@ files.
   `release_hooks`, and `Backends.finalize` runs the hooks once the pools are freed, outside the
   retryable cleanup: a failing hook neither keeps the pools rooted nor resets the `finalized` flag
   over freed pools. Hooks are idempotent and leave the routine able to recapture, since an upload
-  fork shares the list and can outlive the value released; `release_hooks.hooks_mutex` serializes
-  registration and the full drain/execute/restore retry cycle across concurrent releases and upload
-  forks (gh-ocannl-2547; guard `test/operations/release_hooks_concurrent_retry`), so hooks must not
-  re-enter `finalize` on the same release-hook group. Every cache still alive at exit
+  fork shares the list and can outlive the value released; `finalize_mutex` (per release unit) holds
+  concurrent first-time finalizers of the same context behind pool cleanup, and
+  `release_hooks.hooks_mutex` serializes registration and the full drain/execute/restore retry cycle
+  across concurrent releases and upload forks (gh-ocannl-2547; guard
+  `test/operations/release_hooks_concurrent_retry`), so hooks must not re-enter `finalize` on the
+  same release-hook group. Every cache still alive at exit
   is destroyed by the backend's `at_exit` teardown, on HIP before the stream. The caches are held
   through `Backend_impl.Weak_registry`, so a routine dropped without a release is still collected,
   its graphs by cudajit's and hipjit's own finalizers. `live_graph_execs` in the backend's global

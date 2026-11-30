@@ -2273,29 +2273,34 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
           upload_arena_violations ctx.upload_arenas)
     else []
   in
-  if Atomic.compare_and_set ctx.finalized false true then (
-    match cleanup () with
-    | () ->
-        Alloc_census.count_context_released ();
-        (* gh-ocannl-1654, gh-ocannl-1762: the constant pools (its root's and the device-wide
-           literals) this unit was the last live binder of. Past the committed flag, like the hooks:
-           the unit's own pools ARE freed, and the counts are already given back, so a failed free
-           leaks the pool rather than freeing it twice. *)
-        let unowned = reclaim_constants ctx.device ctx.held_constant_pools ~mode:`Release in
-        Set.iter unowned ~f:(fun pool_id -> on_retire (Pool pool_id));
-        Option.iter Backend.free_pool ~f:(fun free_pool ->
-            free_pools_continuing ctx.device ~free_pool (Set.to_list unowned));
-        let violations = arena_violations () in
-        run_release_hooks ();
-        if not (List.is_empty violations) then
-          failwith
-            ("Backends.finalize (debug_check_upload_arenas): upload-arena ownership invariant \
-              violated after a release: "
-            ^ String.concat ~sep:"; " violations)
-    | exception exn ->
-        Atomic.set ctx.finalized false;
-        raise exn)
-  else run_release_hooks ()
+  let cleanup_violations =
+    Stdlib.Mutex.protect ctx.finalize_mutex (fun () ->
+        if Atomic.compare_and_set ctx.finalized false true then (
+          match cleanup () with
+          | () ->
+              Alloc_census.count_context_released ();
+              (* gh-ocannl-1654, gh-ocannl-1762: the constant pools (its root's and the device-wide
+                 literals) this unit was the last live binder of. Past the committed flag, like the
+                 hooks: the unit's own pools ARE freed, and the counts are already given back, so a
+                 failed free leaks the pool rather than freeing it twice. *)
+              let unowned = reclaim_constants ctx.device ctx.held_constant_pools ~mode:`Release in
+              Set.iter unowned ~f:(fun pool_id -> on_retire (Pool pool_id));
+              Option.iter Backend.free_pool ~f:(fun free_pool ->
+                  free_pools_continuing ctx.device ~free_pool (Set.to_list unowned));
+              Some (arena_violations ())
+          | exception exn ->
+              Atomic.set ctx.finalized false;
+              raise exn)
+        else None)
+  in
+  run_release_hooks ();
+  match cleanup_violations with
+  | Some violations when not (List.is_empty violations) ->
+      failwith
+        ("Backends.finalize (debug_check_upload_arenas): upload-arena ownership invariant violated \
+          after a release: "
+        ^ String.concat ~sep:"; " violations)
+  | Some _ | None -> ()
 
 (* {2 The implemented backends, as singletons}
 

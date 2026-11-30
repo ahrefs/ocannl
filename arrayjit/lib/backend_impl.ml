@@ -286,6 +286,7 @@ struct
       parent = None;
       ctx_buffers;
       finalized = Atomic.make false;
+      finalize_mutex = Stdlib.Mutex.create ();
       released_pool_ids = Set.empty (module Int);
       upload_tip = ref ctx_buffers;
       upload_arenas = fresh_upload_arenas ();
@@ -306,6 +307,7 @@ struct
       parent = Some parent;
       ctx_buffers;
       finalized = Atomic.make false;
+      finalize_mutex = Stdlib.Mutex.create ();
       released_pool_ids = Set.empty (module Int);
       upload_tip = ref ctx_buffers;
       upload_arenas = fresh_upload_arenas ();

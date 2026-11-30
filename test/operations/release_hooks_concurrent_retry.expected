@@ -1,6 +1,6 @@
 test runs on multidev_cc: true
 scenario 1 (finalized retry): initial finalize commits flag and reports hook failure: true
-scenario 1 (finalized retry): failing domain preserves its hook exception: true
+scenario 1 (finalized retry): failing domain holds hooks_mutex and reports failure: true
 scenario 1 (finalized retry): concurrent domain waits, retries failed hook, succeeds: true
 scenario 1 (finalized retry): no concurrent overlap and third finalize is a no-op: true
 scenario 2 (upload forks): forks have distinct finalized flags and share hooks: true
@@ -13,5 +13,8 @@ scenario 4 (multi-hook): succeeding hook runs exactly once, never re-run on retr
 scenario 4 (multi-hook): both failing hooks retry in order with first failure reported: true
 control (uninjected concurrent): each hook runs exactly once with no overlap: true
 all test pools and contexts were cleanly released (zero live working-pool leak): true
-scenario 5 runs on cc: true
+scenarios 5 and 6 run on cc: true
 scenario 5 (cc unfinalized forks): concurrent first-time fork releases serialize and retry failed hook to success: true
+scenario 6 (cc cleanup race): concurrent first-time finalizer waits behind failing cleanup without running release hooks early: true
+scenario 6 (cc cleanup race): uninjected retry commits cleanup and runs release hook once: true
+cc scenarios cleanly released all pools and contexts: true

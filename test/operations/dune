@@ -14452,7 +14452,7 @@
  (libraries
   base
   stdio
-  unix
+  arrayjit.utils
   arrayjit.ir
   arrayjit.context
   arrayjit.verdict

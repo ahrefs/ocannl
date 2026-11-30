@@ -1883,6 +1883,12 @@ type ('dev, 'runner, 'event) context = {
       (** This map contains the deterministic buffer locations used in this context or an ancestor
           context. *)
   finalized : Utils.atomic_bool;
+  finalize_mutex : (Stdlib.Mutex.t[@sexp.opaque]);
+      (** Per-release-unit lock serializing initial pool cleanup in [Backends.finalize]
+          (gh-ocannl-2547): a second domain finalizing the same context waits for cleanup to commit
+          or fail before checking [release_hooks], rather than running hooks while pool cleanup is
+          still in progress or about to roll back [finalized]. Fresh in {!Device.make_context},
+          {!Device.make_child}, and {!evolve_with_buffer} forks. *)
   mutable released_pool_ids : Set.M(Int).t;
       (** Pools this context has already released. Retained across a failed-finalize retry so a
           cleanup that freed some pools before raising never calls the backend free twice. *)
@@ -2039,6 +2045,7 @@ let evolve_with_buffer ctx tn loc =
       held_constant_pools =
         hold_constants ctx.device (constant_pools_of ctx.device ~root:ctx.constant_root ctx_buffers);
       finalized = Atomic.make false;
+      finalize_mutex = Stdlib.Mutex.create ();
       released_pool_ids = Set.empty (module Int);
       upload_tip;
     })
