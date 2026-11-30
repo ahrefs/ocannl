@@ -2141,8 +2141,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
            back so the delta's discard ([free_delta]) can reclaim the pools nothing else holds. *)
         match
           (* gh-ocannl-1445: released with the context the routine's buffers live in. *)
-          Option.iter release_hook ~f:(fun hook ->
-              context.release_hooks := hook :: !(context.release_hooks));
+          Option.iter release_hook ~f:(fun hook -> add_release_hook context.release_hooks hook);
           let schedule =
             Task.prepend schedule ~work:(fun () ->
                 check_merge_buffer context.device ~code_node:code.expected_merge_node)
@@ -2178,14 +2177,16 @@ let debug_check_upload_arenas =
 let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner event)
     (module Backend : Backend with type dev = dev and type runner = runner and type event = event)
     (ctx : Backend.context) : unit =
-  (* The flag means "this context's pools have been freed", NOT "a free was attempted" — so cleanup
-     that RAISES resets it (gh-ocannl-550). [Backend.await] is the realistic raiser: a device still
-     reporting an asynchronous error, or a dead worker domain. Left set, every later release of this
-     context would be a silent no-op and its pools would stay rooted for the process — restoring
-     exactly the unbounded growth this exists to end, and on the failure paths where it matters
-     most, since the tuner catches a failed release and carries on with the next candidate or arm. A
-     retry skips the pool ids whose frees already returned successfully; backend frees are
-     idempotent too, but relying on that would still call a raw deallocator twice. *)
+  (* The flag means "this context's pools have been freed", NOT "a free was attempted"
+     (gh-ocannl-550, gh-ocannl-2547): [ctx.finalize_mutex] serializes initial pool cleanup, and
+     [ctx.finalized] is set to [true] only AFTER [cleanup ()] returns, so it never transitions to
+     [true] provisionally while [cleanup ()] is still running or about to raise ([Backend.await] is
+     the realistic raiser: a device still reporting an asynchronous error, or a dead worker domain).
+     A failed cleanup thus leaves [ctx.finalized = false] throughout, so neither a later retry nor a
+     concurrent caller can observe a provisional [true] and retire ledger bookkeeping or adopted
+     ancestors prematurely. A retry skips the pool ids whose frees already returned successfully;
+     backend frees are idempotent too, but relying on that would still call a raw deallocator
+     twice. *)
   let cleanup () =
     Option.iter Backend.free_pool ~f:(fun free_pool ->
         Resource_fault_injection.hit
@@ -2238,28 +2239,32 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
                       List.filter ctx.upload_arenas.arenas ~f:(fun a -> a.arena_pool_id <> pool_id));
                   ctx.released_pool_ids <- Set.add ctx.released_pool_ids pool_id))))
   in
-  (* gh-ocannl-1445, gh-ocannl-778: the routines' release hooks (cached graph execs), once the pools
-     are freed. Not part of [cleanup]: [ctx.finalized] stays committed when a hook fails, since the
-     pools ARE freed and a context that reads live again would run kernels over them. Every hook is
-     attempted; only hooks that raise stay queued in [ctx.release_hooks], so a retry
-     [Context.release] re-attempts them without re-freeing pools and succeeds as a no-op once every
-     hook has cleared. *)
+  (* gh-ocannl-1445, gh-ocannl-778, gh-ocannl-2547: the routines' release hooks (cached graph
+     execs), once the pools are freed. Not part of [cleanup]: [ctx.finalized] stays committed when a
+     hook fails, since the pools ARE freed and a context that reads live again would run kernels
+     over them. [hooks_mutex] serializes drain, execution, and failed-hook restoration across
+     concurrent releases and upload forks, so a racing domain neither drops a failed hook nor
+     returns before an in-flight hook finishes. Every hook is attempted; only hooks that raise stay
+     queued in [ctx.release_hooks], so a retry [Context.release] re-attempts them without re-freeing
+     pools and succeeds as a no-op once every hook has cleared. *)
   let run_release_hooks () =
-    let hooks = !(ctx.release_hooks) in
-    ctx.release_hooks := [];
-    let failed = ref [] in
-    let run_one hook () =
-      try hook ()
-      with exn ->
-        let bt = Stdlib.Printexc.get_raw_backtrace () in
-        failed := hook :: !failed;
-        Stdlib.Printexc.raise_with_backtrace exn bt
-    in
-    Exn.protect
-      ~f:(fun () -> Backend_impl.attempt_each (List.map hooks ~f:run_one))
-      ~finally:(fun () ->
-        if not (List.is_empty !failed) then
-          ctx.release_hooks := List.rev !failed @ !(ctx.release_hooks))
+    Stdlib.Mutex.protect ctx.release_hooks.hooks_mutex (fun () ->
+        let hooks = ctx.release_hooks.hooks in
+        if not (List.is_empty hooks) then (
+          ctx.release_hooks.hooks <- [];
+          let failed = ref [] in
+          let run_one hook () =
+            try hook ()
+            with exn ->
+              let bt = Stdlib.Printexc.get_raw_backtrace () in
+              failed := hook :: !failed;
+              Stdlib.Printexc.raise_with_backtrace exn bt
+          in
+          Exn.protect
+            ~f:(fun () -> Backend_impl.attempt_each (List.map hooks ~f:run_one))
+            ~finally:(fun () ->
+              if not (List.is_empty !failed) then
+                ctx.release_hooks.hooks <- List.rev !failed @ ctx.release_hooks.hooks)))
   in
   (* gh-ocannl-1462: the debug self-check of the lineage's arena ownership, after a successful
      cleanup -- a point of committed ownership -- and outside it: the pools ARE freed, so a failed
@@ -2270,29 +2275,38 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
           upload_arena_violations ctx.upload_arenas)
     else []
   in
-  if Atomic.compare_and_set ctx.finalized false true then (
-    match cleanup () with
-    | () ->
-        Alloc_census.count_context_released ();
-        (* gh-ocannl-1654, gh-ocannl-1762: the constant pools (its root's and the device-wide
-           literals) this unit was the last live binder of. Past the committed flag, like the hooks:
-           the unit's own pools ARE freed, and the counts are already given back, so a failed free
-           leaks the pool rather than freeing it twice. *)
-        let unowned = reclaim_constants ctx.device ctx.held_constant_pools ~mode:`Release in
-        Set.iter unowned ~f:(fun pool_id -> on_retire (Pool pool_id));
-        Option.iter Backend.free_pool ~f:(fun free_pool ->
-            free_pools_continuing ctx.device ~free_pool (Set.to_list unowned));
-        let violations = arena_violations () in
-        run_release_hooks ();
-        if not (List.is_empty violations) then
-          failwith
-            ("Backends.finalize (debug_check_upload_arenas): upload-arena ownership invariant \
-              violated after a release: "
-            ^ String.concat ~sep:"; " violations)
-    | exception exn ->
-        Atomic.set ctx.finalized false;
-        raise exn)
-  else if not (List.is_empty !(ctx.release_hooks)) then run_release_hooks ()
+  let cleanup_violations =
+    Stdlib.Mutex.protect ctx.finalize_mutex (fun () ->
+        if Atomic.get ctx.finalized then None
+        else (
+          Atomic.set ctx.finalizing true;
+          Exn.protect
+            ~finally:(fun () -> Atomic.set ctx.finalizing false)
+            ~f:(fun () ->
+              cleanup ();
+              (* Commit [finalized = true] before [~finally] clears [finalizing = false], so readers
+                 checking [finalizing || finalized] never observe a false flicker across the
+                 transition. *)
+              Atomic.set ctx.finalized true;
+              Alloc_census.count_context_released ();
+              (* gh-ocannl-1654, gh-ocannl-1762: the constant pools (its root's and the device-wide
+                 literals) this unit was the last live binder of. Past the committed flag, like the
+                 hooks: the unit's own pools ARE freed, and the counts are already given back, so a
+                 failed free leaks the pool rather than freeing it twice. *)
+              let unowned = reclaim_constants ctx.device ctx.held_constant_pools ~mode:`Release in
+              Set.iter unowned ~f:(fun pool_id -> on_retire (Pool pool_id));
+              Option.iter Backend.free_pool ~f:(fun free_pool ->
+                  free_pools_continuing ctx.device ~free_pool (Set.to_list unowned));
+              Some (arena_violations ()))))
+  in
+  run_release_hooks ();
+  match cleanup_violations with
+  | Some violations when not (List.is_empty violations) ->
+      failwith
+        ("Backends.finalize (debug_check_upload_arenas): upload-arena ownership invariant violated \
+          after a release: "
+        ^ String.concat ~sep:"; " violations)
+  | Some _ | None -> ()
 
 (* {2 The implemented backends, as singletons}
 

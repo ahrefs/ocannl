@@ -280,6 +280,7 @@
   (alias runtest-env_spelling_gate)
   (alias runtest-gpu_resource_fault_injection)
   (alias runtest-link_delta_parity)
+  (alias runtest-release_hooks_concurrent_retry)
   (alias runtest-resource_fault_injection)
   (alias runtest-resource_fault_injection_domains)
   (alias runtest-schedule_cache_device)
@@ -14485,6 +14486,24 @@
  (package neural_nets_lib)
  (action
   (diff refused_action_streams.expected refused_action_streams.actual)))
+
+; gh-ocannl-2547: concurrent two-domain Backends.finalize retries on ctx.release_hooks (multidev_cc).
+
+(test
+ ; ocannl-backend: cc,multidev_cc -- constructs Backends.Multidev_cc and Backends.Cc explicitly to test concurrent two-domain finalize retries.
+ ; ocannl-lifecycle: release_hooks_concurrent_retry -- checks concurrent release-hook retry serialization across domains
+ (name release_hooks_concurrent_retry)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules release_hooks_concurrent_retry)
+ (libraries
+  base
+  stdio
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.verdict
+  ll_test))
 
 ; gh-ocannl-1351: every render-time typed decline (a `Cause_at` at `Backend_codegen`) has an entry in
 ; the agent note's inventory, classified paired-with-the-oracle or render-only by how its site

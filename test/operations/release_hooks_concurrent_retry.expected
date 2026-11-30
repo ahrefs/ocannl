@@ -1,0 +1,31 @@
+test runs on multidev_cc: true
+scenario 1 (finalized retry): initial finalize commits flag and reports hook failure: true
+scenario 1 (finalized retry): failing domain holds hooks_mutex and reports failure: true
+scenario 1 (finalized retry): concurrent domain waits, retries failed hook, succeeds: true
+scenario 1 (finalized retry): no concurrent overlap and third finalize is a no-op: true
+scenario 2 (upload forks): forks have distinct finalized flags and share hooks: true
+scenario 2 (upload forks): failing fork reports error and sibling retries to success: true
+scenario 2 (upload forks): no overlap and post-success finalize is a no-op: true
+scenario 3 (stress): zero failed hooks dropped across concurrent fork releases: true
+scenario 3 (stress): neither failing domain silently returned ok: true
+scenario 3 (stress): all barriers met, zero overlaps, and exact retry count per trial: true
+scenario 4 (multi-hook): succeeding hook runs exactly once, never re-run on retry: true
+scenario 4 (multi-hook): both failing hooks retry in order with first failure reported: true
+control (uninjected concurrent): each hook runs exactly once with no overlap: true
+all test pools and contexts were cleanly released (zero live working-pool leak): true
+scenarios 5 and 6 run on cc: true
+scenario 5 (cc unfinalized forks): concurrent first-time fork releases serialize and retry failed hook to success: true
+scenario 6 (cc cleanup race): concurrent first-time finalizer waits behind failing cleanup without running release hooks early: true
+scenario 6 (cc cleanup race): uninjected retry commits cleanup and runs release hook once: true
+cc scenarios cleanly released all pools and contexts: true
+scenario 7 runs through Context on multidev_cc: true
+scenario 7a (Context.release): concurrent retry preserves hook failure, succeeds on retry, and third release is a no-op: true
+scenario 7a (Context.release): adopted ancestor stays live and readable until last holder releases it: true
+scenario 7b (Context.release stress): adopted ancestor never released early across 100 concurrent retries: true
+scenario 7 (Context.release): all working pools cleanly freed: true
+scenario 8a (Context.release cleanup retry): failing concurrent cleanups leave ancestor and ledger live until commit: true
+scenario 8b (Context.release cleanup stress): zero premature retirements across 50 concurrent failing retries: true
+scenario 9a (add_release_hook race): registration during in-flight final release waits and reports dead handle without stranding hook: true
+scenario 9b (add_release_hook stress): every racing registration either runs its hook or reports dead handle (zero stranded hooks): true
+scenario 10 (teardown check_live): buffer ops on handle and descendant are refused during Finalize_before_free before reaching backend: true
+scenario 10 (teardown check_live): failed cleanup clears finalizing for retry and committed release refuses later reads: true

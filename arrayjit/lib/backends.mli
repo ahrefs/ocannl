@@ -89,7 +89,10 @@ val finalize :
     pools, retry skips that prefix and frees only the remainder. [on_retire] is called once for
     every location given up, as it is given up (so a cleanup that raises part way has reported
     exactly what it freed): each freed pool, the root constant pools this release was the last
-    binder of, and each trimmed arena tenant.
+    binder of, and each trimmed arena tenant. Release hooks (e.g. cached graph-exec teardown) run
+    after pool cleanup succeeds, serialized by {!Ir.Backend_intf.field-release_hooks.hooks_mutex} so
+    concurrent releases or upload-fork retries neither drop a failed hook nor return while a hook is
+    in flight; only hooks that raise remain queued for subsequent retries.
 
     This is NOT optional if the memory matters (gh-ocannl-550, correcting the note that used to
     stand here). A pool's backend buffer is never garbage-collected, because the backend's private
