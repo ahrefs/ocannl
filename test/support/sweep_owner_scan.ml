@@ -48,14 +48,18 @@
       declared in [strategy.matrix.os] as a list item, quoted string, or flow-sequence element); and
       at least one step of that job whose [if:] does not exclude [os] (via case-insensitive
       [runner.os] or [matrix.os] equality/inequality checks), whose effective [working-directory:]
-      (step, falling back to block-mapping job or workflow [defaults.run.working-directory],
-      refusing opaque/inline [defaults:] blocks, defaulting to repository root) is repository root
-      or a path-segment ancestor/equal of the owning stanza's directory, and whose uncommented
-      [run:] line spells [dune build] followed by either an exact single-[@] [@<target>] (quoted on
-      a PowerShell Windows step, where bare [@word] splats) or a reference ([$VAR], [${VAR}], or
-      [$env:VAR]) to an effective [env:] variable (step [env:] shadowing job [env:],
-      case-insensitively on Windows) whose uncommented value is either a literal without [${{] or a
-      standalone [${{ matrix.suite == '<S>' && '<then>' || '<else>' }}] expression (other
+      (single-line step value, falling back to block-mapping job or workflow
+      [defaults.run.working-directory], refusing block scalars and opaque/flow [defaults:] blocks,
+      defaulting to repository root) is repository root or a path-segment ancestor/equal of the
+      owning stanza's directory, whose effective [shell:] (single-line step value, falling back to
+      block-mapping job or workflow [defaults.run.shell], defaulting to PowerShell on Windows and
+      POSIX shell otherwise) is one of [pwsh], [powershell], [bash], or [sh] (block scalars and
+      unrecognized shells are refused), and whose uncommented [run:] line spells [dune build]
+      followed by either an exact single-[@] [@<target>] (quoted on PowerShell, where bare [@word]
+      splats) or a reference ([$env:VAR] case-insensitively on PowerShell, or [$VAR]/[${VAR}]
+      case-sensitively on [bash]/[sh]) to an effective [env:] variable (step [env:] shadowing job
+      [env:], case-insensitively on Windows) whose uncommented value is either a literal without
+      [${{] or a standalone [${{ matrix.suite == '<S>' && '<then>' || '<else>' }}] expression (other
       [${{ ... }}] expressions are refused) yielding exact single-[@] [@<target>] at an alias
       boundary for a suite reachable on that step.
     - {b A [Plain_run] owner}: none of the owning stanza's runs of the source passes the atom
@@ -804,13 +808,16 @@ let env_var_carries_target ~target ~matrix_suites ~suite_cmps text =
           List.exists suites ~f:(fun suite ->
               suite_eligible ~suite suite_cmps && has_alias_token (branch_for suite) target))
 
-let shell_is_powershell ~os shell =
-  match runner_os_of os with
-  | Some "Windows" -> (
-      match shell with
-      | None -> true
-      | Some sh -> String.Caseless.equal sh "pwsh" || String.Caseless.equal sh "powershell")
-  | _ -> false
+(* Closed shell classification: PowerShell ([pwsh]/[powershell], or omitted on Windows) vs POSIX
+   shell ([bash]/[sh], or omitted on non-Windows). Any other shell value fails closed. *)
+let classify_shell ~os shell =
+  match shell with
+  | None -> ( match runner_os_of os with Some "Windows" -> Ok `Powershell | _ -> Ok `Posix_sh)
+  | Some sh -> (
+      match String.lowercase sh with
+      | "pwsh" | "powershell" -> Ok `Powershell
+      | "bash" | "sh" -> Ok `Posix_sh
+      | _ -> Error ())
 
 let has_env_var_ref ~is_powershell line ~after_pos var =
   if is_powershell then
@@ -869,9 +876,20 @@ let block_mapping_strict ~inline ~body =
         then Error ()
         else Ok entries
 
+let single_line_scalar ~inline ~body =
+  let raw = String.strip (uncommented inline) in
+  if
+    String.is_empty raw
+    || Option.is_some (first_content_line body)
+    || String.is_prefix raw ~prefix:"|" || String.is_prefix raw ~prefix:">"
+  then Error ()
+  else
+    let v = unquote raw in
+    if String.is_empty v then Error () else Ok (Some v)
+
 (* Read [defaults.run.<field>]. Inline/flow [defaults:] or [defaults.run:] blocks (whether on the
-   key line or on indented continuation lines), YAML merge/anchor keys, and empty/block-scalar field
-   values return [Error ()] (fail-closed) unless a step sets an explicit valid value. *)
+   key line or on indented continuation lines), YAML merge/anchor keys, and block-scalar or empty
+   field values return [Error ()] (fail-closed) unless a step sets an explicit valid value. *)
 let defaults_run_field entries field_name =
   match find_entry entries "defaults" with
   | None -> Ok None
@@ -887,9 +905,7 @@ let defaults_run_field entries field_name =
               | Ok run_entries -> (
                   match find_entry run_entries field_name with
                   | None -> Ok None
-                  | Some (_, _, inline, _) ->
-                      let v = unquote (String.strip (uncommented inline)) in
-                      if String.is_empty v then Error () else Ok (Some v)))))
+                  | Some (_, _, inline, body) -> single_line_scalar ~inline ~body))))
 
 let inherit_default ~base ~override =
   match override with Ok (Some v) -> Ok (Some v) | Ok None -> base | Error () -> Error ()
@@ -1063,9 +1079,7 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                         let sfields = step_mapping ~dash item in
                         let step_wd =
                           match find_entry sfields "working-directory" with
-                          | Some (_, _, inline, _) ->
-                              let v = unquote (String.strip (uncommented inline)) in
-                              if String.is_empty v then Error () else Ok (Some v)
+                          | Some (_, _, inline, body) -> single_line_scalar ~inline ~body
                           | None -> job_wd
                         in
                         let wd_ok =
@@ -1109,15 +1123,16 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                             in
                             let step_shell =
                               match find_entry sfields "shell" with
-                              | Some (_, _, inline, _) ->
-                                  let v = unquote (String.strip (uncommented inline)) in
-                                  if String.is_empty v then Error () else Ok (Some v)
+                              | Some (_, _, inline, body) -> single_line_scalar ~inline ~body
                               | None -> job_shell
                             in
-                            match (step_shell, find_entry sfields "run") with
+                            match
+                              ( Result.bind step_shell ~f:(classify_shell ~os),
+                                find_entry sfields "run" )
+                            with
                             | Error (), _ | _, None -> false
-                            | Ok shell, Some (_, _, inline, body) ->
-                                let is_powershell = shell_is_powershell ~os shell in
+                            | Ok shell_kind, Some (_, _, inline, body) ->
+                                let is_powershell = Poly.equal shell_kind `Powershell in
                                 let run_lines =
                                   uncommented inline
                                   :: List.map body ~f:(fun (_, l) -> uncommented l)

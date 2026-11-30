@@ -468,6 +468,22 @@ let () =
     ~fragment:"job \"run\" of .github/workflows/ci.yml runs on windows-latest and builds @runtest"
     (skip_source (ci_job_owner ()));
   refuses
+    "a folded block-scalar defaults.run.shell (>- pwsh) cannot bypass PowerShell alias quoting"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: >-
+          pwsh
+    steps:
+      - run: opam exec -- dune build "@check" @runtest
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses
     "a Windows step overriding SUITE_TARGETS with an unsupported matrix.os expression is refused"
     ~dune:diff_dune
     ~workflow:
