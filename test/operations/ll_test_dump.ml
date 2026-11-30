@@ -20,8 +20,10 @@ let with_gate on f =
       Utils.settings.output_debug_files_in_build_directory <- on;
       f ())
 
-let dumped ~ext name = Stdlib.Sys.file_exists (Generated.path ~ext name)
-let holds ~ext name text = String.is_substring (Generated.read ~ext name) ~substring:text
+let dumped ?suffix ~ext name = Stdlib.Sys.file_exists (Generated.path ?suffix ~ext name)
+
+let holds ?suffix ~ext name text =
+  String.is_substring (Generated.read ?suffix ~ext name) ~substring:text
 
 let () =
   Ll.materialize out;
@@ -32,12 +34,12 @@ let () =
       let name = "ltd_off" in
       with_gate false (fun () -> ignore (optimize ~name sum : Ir.Low_level.optimized));
       p "gate off: no .ll" (not (dumped ~ext:".ll" name));
-      p "gate off: no -unoptimized.ll" (not (dumped ~ext:"-unoptimized.ll" name)));
+      p "gate off: no -unoptimized.ll" (not (dumped ~suffix:"-unoptimized" ~ext:".ll" name)));
   case "on" (fun () ->
       let name = "ltd_on" in
       with_gate true (fun () -> ignore (optimize ~name sum : Ir.Low_level.optimized));
       p "gate on: -unoptimized.ll is the IR as handed in"
-        (holds ~ext:"-unoptimized.ll" name "out[0] := (2.0 + 3.0)");
+        (holds ~suffix:"-unoptimized" ~ext:".ll" name "out[0] := (2.0 + 3.0)");
       p "gate on: .ll is the IR the pipeline left" (holds ~ext:".ll" name "out[0] := 5.0"));
   case "scoped" (fun () ->
       let name = "ltd_scoped" in

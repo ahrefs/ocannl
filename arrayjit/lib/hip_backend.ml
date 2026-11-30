@@ -448,18 +448,20 @@ end = struct
     C_syntax.prepend_conditional_includes
       ~conditional_includes:Cuda_like_config.Hip.conditional_includes hip_src
 
-  let write_source_artifact ~name hip_src =
+  let write_source_artifact ?suffix ~name hip_src =
     if Utils.settings.output_debug_files_in_build_directory then (
       let build_file =
-        Utils.open_build_file ~base_name:name ~extension:Backend_intf.hip_facts.source_extension
+        Utils.open_build_file ?suffix ~extension:Backend_intf.hip_facts.source_extension name
       in
       Stdio.Out_channel.output_string build_file.oc hip_src;
       build_file.finalize ())
 
   (* One hiprtc program. [log_header] opens the [.hip_log] artifact: the kernel cache's account of
      which kernels this program compiled. *)
-  let%diagn2_sexp compile_program ~name ?(log_header = "") ~options hip_src =
-    let name_hip = name ^ ".hip" in
+  let%diagn2_sexp compile_program ?suffix ~name ?(log_header = "") ~options hip_src =
+    let name_hip =
+      Utils.routine_artifact_name ?suffix ~extension:Backend_intf.hip_facts.source_extension name
+    in
     [%log "compiling to a code object"];
     (* [with_debug] only asks hiprtc to keep the compilation log on a SUCCESSFUL compile (a failing
        one carries its log in the exception either way), and the only reader of that log is the
@@ -477,11 +479,16 @@ end = struct
         (fun () -> Hiprtc.compile_to_code ~hip_src ~name:name_hip ~options ~with_debug)
     in
     if Utils.settings.output_debug_files_in_build_directory then (
-      let oc = Stdio.Out_channel.create ~binary:true @@ Utils.build_file @@ name ^ ".hsaco" in
+      let oc =
+        Stdio.Out_channel.create ~binary:true
+        @@ Utils.routine_artifact_path ?suffix ~extension:".hsaco" name
+      in
       Stdio.Out_channel.output_string oc @@ Hiprtc.string_from_code code;
       Stdio.Out_channel.flush oc;
       Stdio.Out_channel.close oc;
-      let oc = Out_channel.open_text @@ Utils.build_file @@ name ^ ".hip_log" in
+      let oc =
+        Out_channel.open_text @@ Utils.routine_artifact_path ?suffix ~extension:".hip_log" name
+      in
       Stdio.Out_channel.output_string oc log_header;
       Stdio.Out_channel.output_string oc @@ Option.value ~default:"" (Hiprtc.compilation_log code);
       Stdio.Out_channel.flush oc;
@@ -489,7 +496,6 @@ end = struct
     code
 
   let hip_to_code ~name hip_src =
-    let name = Utils.routine_artifact_stem name in
     let options =
       Lazy.force ensure_initialized;
       hiprtc_options ~target_archs:(hiprtc_target_archs ())
@@ -1427,7 +1433,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list kernel_names))
       else kernel_names.(0)
     in
-    let name = Utils.routine_artifact_stem name in
     Lazy.force ensure_initialized;
     let target_archs = hiprtc_target_archs () in
     let extra_options = Cuda_like_config.hip_extra_compile_options () in
@@ -1444,10 +1449,12 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
        [log_header], writes the [.hip_log] an all-hit compile has no hiprtc call to write. *)
     let clear_artifacts ?log_header () =
       if Utils.settings.output_debug_files_in_build_directory then (
-        let dir = Stdlib.Filename.dirname (Utils.build_file (name ^ ".hsaco")) in
+        let dir = Stdlib.Filename.dirname (Utils.routine_artifact_path ~extension:".hsaco" name) in
+        let part_prefix = Utils.routine_artifact_name ~suffix:".part" ~extension:"" name in
         let ours file =
-          List.exists [ ".hsaco"; ".hip_log" ] ~f:(fun ext -> String.equal file (name ^ ext))
-          || String.is_prefix file ~prefix:(name ^ ".part")
+          List.exists [ ".hsaco"; ".hip_log" ] ~f:(fun extension ->
+              String.equal file (Utils.routine_artifact_name ~extension name))
+          || String.is_prefix file ~prefix:part_prefix
         in
         (try
            Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
@@ -1455,7 +1462,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                  try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
          with Sys_error _ -> ());
         Option.iter log_header ~f:(fun data ->
-            Stdio.Out_channel.write_all (Utils.build_file (name ^ ".hip_log")) ~data))
+            Stdio.Out_channel.write_all
+              (Utils.routine_artifact_path ~extension:".hip_log" name)
+              ~data))
     in
     let log_header n_compiled =
       Printf.sprintf "/* kernel code cache: compiled %d of %d kernels, reused %d */\n" n_compiled n
@@ -1467,15 +1476,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
        point at the text it compiled. [.part<k>] is a spelling no routine name takes. *)
     let compile_group ~log_header ~group ~n_groups options idxs =
       let whole = n_groups = 1 && List.equal Int.equal idxs all in
-      let artifact = if whole then name else name ^ ".part" ^ Int.to_string group in
+      let suffix = if whole then "" else ".part" ^ Int.to_string group in
       let source = with_conditional_includes (r.assemble idxs) in
-      if not whole then write_source_artifact ~name:artifact source;
+      if not whole then write_source_artifact ~suffix ~name source;
       (* Before the call: a program hiprtc refuses was still given these kernels. *)
       Compile_cost.record_kernels ~rendered:0 ~compiled:(List.length idxs);
       let code =
         try
           Compile_cost.time_device (fun () ->
-              compile_program ~name:artifact ~log_header ~options source)
+              compile_program ~suffix ~name ~log_header ~options source)
         with exn ->
           let backtrace = Stdlib.Printexc.get_raw_backtrace () in
           let exn =

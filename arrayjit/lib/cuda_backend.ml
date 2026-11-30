@@ -301,10 +301,10 @@ end = struct
       ~with_device_debug:(Utils.with_runtime_debug ())
       ~with_line_info:Utils.settings.output_debug_files_in_build_directory ()
 
-  let write_source_artifact ~name cu_src =
+  let write_source_artifact ?suffix ~name cu_src =
     if Utils.settings.output_debug_files_in_build_directory then (
       let build_file =
-        Utils.open_build_file ~base_name:name ~extension:Backend_intf.cuda_facts.source_extension
+        Utils.open_build_file ?suffix ~extension:Backend_intf.cuda_facts.source_extension name
       in
       Stdio.Out_channel.output_string build_file.oc cu_src;
       build_file.finalize ())
@@ -318,24 +318,31 @@ end = struct
      0] disjunct it used to carry made the log's retention hostage to a verbosity knob that nothing
      here consults (gh-ocannl-595). Kernel debug codegen is separate: it comes from
      [Utils.with_runtime_debug ()] via [--device-debug] in [nvrtc_options]. *)
-  let nvrtc_compile ~name ~options ~with_debug cu_src =
+  let nvrtc_compile ?suffix ~name ~options ~with_debug cu_src =
+    let program_name =
+      Utils.routine_artifact_name ?suffix ~extension:Backend_intf.cuda_facts.source_extension name
+    in
     C_syntax.with_compiler_options ~compiler:"nvrtc" ~options
       ~enrich:(fun exn ~suffix ->
         match exn with
         | Nvrtc.Nvrtc_error { status; message } ->
             Some (Nvrtc.Nvrtc_error { status; message = message ^ suffix })
         | _ -> None)
-      (fun () -> Nvrtc.compile_to_ptx ~cu_src ~name:(name ^ ".cu") ~options ~with_debug)
+      (fun () -> Nvrtc.compile_to_ptx ~cu_src ~name:program_name ~options ~with_debug)
 
   (* A compiled program's [.ptx] and [.cu_log] artifacts; [log_header] opens the [.cu_log]: the
      kernel cache's account of which kernels this program compiled. *)
-  let write_ptx_artifacts ~name ~log_header ptx =
+  let write_ptx_artifacts ?suffix ~name ~log_header ptx =
     if Utils.settings.output_debug_files_in_build_directory then (
-      let oc = Out_channel.open_text @@ Utils.build_file @@ name ^ ".ptx" in
+      let oc =
+        Out_channel.open_text @@ Utils.routine_artifact_path ?suffix ~extension:".ptx" name
+      in
       Stdio.Out_channel.output_string oc @@ Nvrtc.string_from_ptx ptx;
       Stdio.Out_channel.flush oc;
       Stdio.Out_channel.close oc;
-      let oc = Out_channel.open_text @@ Utils.build_file @@ name ^ ".cu_log" in
+      let oc =
+        Out_channel.open_text @@ Utils.routine_artifact_path ?suffix ~extension:".cu_log" name
+      in
       Stdio.Out_channel.output_string oc log_header;
       Stdio.Out_channel.output_string oc
       @@ Option.value_exn ~here:[%here] (Nvrtc.compilation_log ptx);
@@ -343,14 +350,14 @@ end = struct
       Stdio.Out_channel.close oc)
 
   (* One nvrtc program, [cu_src] with its conditional includes applied. *)
-  let%diagn2_sexp compile_program ~name ?(log_header = "") ~options cu_src =
+  let%diagn2_sexp compile_program ?suffix ~name ?(log_header = "") ~options cu_src =
     [%log "compiling to PTX"];
     [%log "nvrtc options", (options : string list)];
     let ptx =
-      nvrtc_compile ~name ~options ~with_debug:Utils.settings.output_debug_files_in_build_directory
-        cu_src
+      nvrtc_compile ?suffix ~name ~options
+        ~with_debug:Utils.settings.output_debug_files_in_build_directory cu_src
     in
-    write_ptx_artifacts ~name ~log_header ptx;
+    write_ptx_artifacts ?suffix ~name ~log_header ptx;
     ptx
 
   let run_options () =
@@ -1314,7 +1321,6 @@ end = struct
         String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list kernel_names))
       else kernel_names.(0)
     in
-    let name = Utils.routine_artifact_stem name in
     (* The routine's full source, as codegen emitted it, is its [.cu] artifact whatever was
        compiled: the debug view of what codegen emitted (and what tests read) does not depend on
        what the cache held. The renaming is the key's alone; nvrtc compiles the emitted text. *)
@@ -1329,10 +1335,12 @@ end = struct
        [log_header], writes the [.cu_log] an all-hit compile has no nvrtc call to write. *)
     let clear_artifacts ?log_header () =
       if Utils.settings.output_debug_files_in_build_directory then (
-        let dir = Stdlib.Filename.dirname (Utils.build_file (name ^ ".ptx")) in
+        let dir = Stdlib.Filename.dirname (Utils.routine_artifact_path ~extension:".ptx" name) in
+        let part_prefix = Utils.routine_artifact_name ~suffix:".part" ~extension:"" name in
         let ours file =
-          List.exists [ ".ptx"; ".cu_log" ] ~f:(fun ext -> String.equal file (name ^ ext))
-          || String.is_prefix file ~prefix:(name ^ ".part")
+          List.exists [ ".ptx"; ".cu_log" ] ~f:(fun extension ->
+              String.equal file (Utils.routine_artifact_name ~extension name))
+          || String.is_prefix file ~prefix:part_prefix
         in
         (try
            Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
@@ -1340,7 +1348,9 @@ end = struct
                  try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
          with Sys_error _ -> ());
         Option.iter log_header ~f:(fun data ->
-            Stdio.Out_channel.write_all (Utils.build_file (name ^ ".cu_log")) ~data))
+            Stdio.Out_channel.write_all
+              (Utils.routine_artifact_path ~extension:".cu_log" name)
+              ~data))
     in
     let log_header n_compiled =
       Printf.sprintf "/* kernel code cache: compiled %d of %d kernels, reused %d */\n" n_compiled n
@@ -1352,15 +1362,15 @@ end = struct
        compiled. [.part<k>] is a spelling no routine name takes. *)
     let compile_group ~log_header ~group ~n_groups options idxs =
       let whole = n_groups = 1 && List.equal Int.equal idxs all in
-      let artifact = if whole then name else name ^ ".part" ^ Int.to_string group in
+      let suffix = if whole then "" else ".part" ^ Int.to_string group in
       let source = with_conditional_includes (r.assemble idxs) in
-      if not whole then write_source_artifact ~name:artifact source;
+      if not whole then write_source_artifact ~suffix ~name source;
       (* Before the call: a program nvrtc refuses was still given these kernels. *)
       Compile_cost.record_kernels ~rendered:0 ~compiled:(List.length idxs);
       let ptx =
         try
           Compile_cost.time_device (fun () ->
-              compile_program ~name:artifact ~log_header ~options source)
+              compile_program ~suffix ~name ~log_header ~options source)
         with exn ->
           let backtrace = Stdlib.Printexc.get_raw_backtrace () in
           r.attribute idxs exn backtrace
@@ -1381,15 +1391,15 @@ end = struct
         split = compile_split ();
         prepare =
           (fun ~group ~n_groups:_ options idxs ->
-            let artifact = name ^ ".part" ^ Int.to_string group in
+            let suffix = ".part" ^ Int.to_string group in
             let source = with_conditional_includes (r.assemble idxs) in
-            write_source_artifact ~name:artifact source;
+            write_source_artifact ~suffix ~name source;
             Compile_cost.record_kernels ~rendered:0 ~compiled:(List.length idxs);
             let with_debug = Utils.settings.output_debug_files_in_build_directory in
-            fun () -> (artifact, nvrtc_compile ~name:artifact ~options ~with_debug source));
+            fun () -> (suffix, nvrtc_compile ~suffix ~name ~options ~with_debug source));
         finish =
-          (fun ~group:_ (artifact, ptx) ->
-            write_ptx_artifacts ~name:artifact ~log_header:!header ptx;
+          (fun ~group:_ (suffix, ptx) ->
+            write_ptx_artifacts ~suffix ~name ~log_header:!header ptx;
             (new_program ptx, String.length (Nvrtc.string_from_ptx ptx)));
         reraise = (fun ~group:_ idxs exn backtrace -> r.attribute idxs exn backtrace);
         phase = Compile_cost.time_device;

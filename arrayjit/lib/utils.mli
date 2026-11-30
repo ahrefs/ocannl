@@ -386,7 +386,7 @@ val build_files_dir : unit -> String.t
 
 val build_file : String.t -> String.t
 (** The path of an artifact in {!build_files_dir}; shields this process's artifacts from cleanups.
-*)
+    Routine artifacts go through {!routine_artifact_path} rather than calling this directly. *)
 
 val dynamic_library_extension : string
 (** The file extension of a dynamically loaded library on this platform. *)
@@ -408,8 +408,22 @@ val library_kernel_name : String.t -> String.t
 
 val routine_artifact_stem : string -> string
 (** The stem used for a routine's shared build artifacts. Long names and names containing the
-    reserved digest separator [~] carry a bounded readable prefix and a digest of the full name. Add
-    backend-specific suffixes and extensions after applying this function. *)
+    reserved digest separator [~] carry a bounded readable prefix and a digest of the full name.
+    Routine artifacts under [build_files/<exe>/] should use {!routine_artifact_name} or
+    {!routine_artifact_path} rather than assembling suffixes and extensions by hand. *)
+
+val routine_artifact_name : ?suffix:String.t -> extension:String.t -> String.t -> String.t
+(** [routine_artifact_name ?suffix ~extension name] is the cleaned basename of routine [name]'s
+    shared artifact in {!build_files_dir}: {!routine_artifact_stem}[ name] followed by [suffix]
+    (default [""]) and [extension]. Taking routine name, suffix (such as [".part0"], [".tu0"],
+    ["-unoptimized"], ["-debug"]) and extension (such as [".c"], [".cu"], [".ptx"], [".ll"])
+    separately keeps every writer and reader on the same stem mapping. *)
+
+val routine_artifact_path : ?suffix:String.t -> extension:String.t -> String.t -> String.t
+(** [routine_artifact_path ?suffix ~extension name] is {!build_file} of
+    {!routine_artifact_name}[ ?suffix ~extension name]. All writers and readers of routine artifacts
+    under [build_files/<exe>/] go through this constructor (directly, or via
+    {!output_to_build_file}, {!open_build_file}, or [Test_utils.Generated]). *)
 
 val kept_library_name : pid:int -> nonce:string -> run_id:int -> String.t -> string
 (** The owner- and run-recording file name of a library kept in the build directory. *)
@@ -624,9 +638,10 @@ type requirement =
   | Optional of { callback_if_missing : unit -> unit [@sexp.opaque] }
 [@@deriving sexp_of]
 
-val output_to_build_file : fname:String.t -> (PPrint.ToChannel.document -> unit) option
-(** When debug files are on, truncates the build file [fname] and returns a printer appending to it.
-*)
+val output_to_build_file :
+  ?suffix:String.t -> extension:String.t -> String.t -> (PPrint.ToChannel.document -> unit) option
+(** When debug files are on, truncates {!routine_artifact_path}[ ?suffix ~extension name] and
+    returns a printer appending to it. *)
 
 exception User_error of string
 (** An error the user's program or configuration caused, rather than a bug. *)
@@ -634,9 +649,9 @@ exception User_error of string
 type build_file_channel = { f_path : string; oc : Stdlib.out_channel; finalize : unit -> unit }
 (** An open file for generated code: its path, its channel, and the flush-and-close. *)
 
-val open_build_file : base_name:String.t -> extension:String.t -> build_file_channel
-(** Opens [base_name ^ extension] in the build directory when debug files are on, else a temp file.
-*)
+val open_build_file : ?suffix:String.t -> extension:String.t -> String.t -> build_file_channel
+(** Opens {!routine_artifact_path}[ ?suffix ~extension name] when debug files are on, else a temp
+    file with a bounded prefix and [extension]. *)
 
 val captured_log_prefix : string ref
 (** The prefix marking a routine log line on stdout for {!capture_stdout_logs} to collect. *)

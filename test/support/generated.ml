@@ -112,11 +112,13 @@ let extension () =
       uninitialized "Generated.extension";
       ".c"
 
-(** [path ?ext routine] is where the backend writes [routine]'s generated source. [?ext] overrides
-    the backend-derived extension and can include a suffix such as [.part0] before the extension. *)
-let path ?ext routine =
-  let ext = match ext with Some e -> e | None -> extension () in
-  Utils.build_file (Utils.routine_artifact_stem routine ^ ext)
+(** [path ?suffix ?ext routine] is where the backend writes [routine]'s generated source. [?suffix]
+    names a routine artifact suffix such as [".part0"], ["-unoptimized"] or ["-debug"] attached
+    after {!Utils.routine_artifact_stem}. [?ext] overrides the backend-derived extension, for a test
+    pinning one backend's artifact specifically. *)
+let path ?suffix ?ext routine =
+  let extension = match ext with Some e -> e | None -> extension () in
+  Utils.routine_artifact_path ?suffix ~extension routine
 
 (* Deletion IS the freshness guarantee here, so a delete that does not happen cannot be swallowed: a
    surviving file is one a later {!read} would accept as this run's, which is the whole failure this
@@ -227,28 +229,28 @@ let init ~backend_name =
              re-emitted identical kernel is indistinguishable from a stale one. Unset \
              build_files_prefix for tests that assert on generated code."
 
-(** [arm ?ext routine] deletes [routine]'s artifact, so that the next {!read} of it sees only what
-    the *next* compile emits. Use it in a loop that compiles several candidates under one routine
-    name: without it, the second read of a changed artifact is reported as an unattributed
+(** [arm ?suffix ?ext routine] deletes [routine]'s artifact, so that the next {!read} of it sees
+    only what the *next* compile emits. Use it in a loop that compiles several candidates under one
+    routine name: without it, the second read of a changed artifact is reported as an unattributed
     overwrite. *)
-let arm ?ext routine =
-  let p = path ?ext routine in
+let arm ?suffix ?ext routine =
+  let p = path ?suffix ?ext routine in
   Hashtbl.remove read_digests p;
   remove_or_fail ~context:("Generated.arm " ^ routine) p
 
-(** [read ?ext routine] is the generated source [routine]'s compile emitted during this run.
+(** [read ?suffix ?ext routine] is the generated source [routine]'s compile emitted during this run.
 
     Fails the run, and answers [""], when the artifact is missing: the kernel was not emitted, the
     routine is named something else now, or the test forgot
     [Utils.settings.output_debug_files_in_build_directory <- true]. Answering rather than raising
     keeps the run's remaining checks reporting; the failure is already recorded, so the exit status
     holds whatever the caller concludes from the empty source. *)
-let read ?ext routine =
+let read ?suffix ?ext routine =
   if Option.is_none !backend then (
     uninitialized ("Generated.read " ^ routine);
     "")
   else
-    let p = path ?ext routine in
+    let p = path ?suffix ?ext routine in
     if not (Stdlib.Sys.file_exists p) then (
       Verdict.fail
         (Printf.sprintf
@@ -328,14 +330,14 @@ let plant_kept_library ?(run_id = 1) ~pid routine =
 (** [assert_emits ~routine ~contains claim] records [claim] as holding exactly when [routine]'s
     generated source contains [contains] -- the common case, as an assertion rather than a [match]
     whose [None] arm has to be remembered. *)
-let assert_emits ?ext ~routine ~contains claim =
-  Verdict.p claim (String.is_substring (read ?ext routine) ~substring:contains)
+let assert_emits ?suffix ?ext ~routine ~contains claim =
+  Verdict.p claim (String.is_substring (read ?suffix ?ext routine) ~substring:contains)
 
 (** [assert_omits ~routine ~contains claim] is {!assert_emits} for a substring that must NOT appear.
     Note that it still requires the artifact to exist: "the kernel does not contain [x]" is not a
     fact a missing kernel establishes. *)
-let assert_omits ?ext ~routine ~contains claim =
-  Verdict.p claim (not (String.is_substring (read ?ext routine) ~substring:contains))
+let assert_omits ?suffix ?ext ~routine ~contains claim =
+  Verdict.p claim (not (String.is_substring (read ?suffix ?ext routine) ~substring:contains))
 
 (** [node_ident ~facts label] is the identifier a tensor node whose code name is [label] takes in
     this run's emitted kernels: [label] behind the backend dialect's node-identifier prefix, as the

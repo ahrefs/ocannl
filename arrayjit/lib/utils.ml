@@ -2526,6 +2526,12 @@ let routine_artifact_stem name =
     name
   else shortened_kernel_name ~separator ~digest_length:16 ~original:name (clean_filename name)
 
+let routine_artifact_name ?(suffix = "") ~extension name =
+  clean_filename (routine_artifact_stem name ^ suffix ^ extension)
+
+let routine_artifact_path ?suffix ~extension name =
+  build_file (routine_artifact_name ?suffix ~extension name)
+
 (** [owned_artifact_name ~pid ~nonce ~run_id ~extension base_name] is the file name of an artifact
     of the kernel [base_name]'s compile [run_id] that the process [pid] (with {!process_nonce}
     [nonce]) keeps in {!build_files_dir}. The pid and the nonce keep apart the processes that share
@@ -3513,9 +3519,9 @@ type requirement =
    dropped without a close, so a channel kept open across calls leaked one descriptor per artifact
    per compile -- three per lowered routine -- until a long test ran out of them
    (gh-ocannl-1784). *)
-let output_to_build_file ~fname =
+let output_to_build_file ?suffix ~extension name =
   if settings.output_debug_files_in_build_directory then (
-    let path = build_file fname in
+    let path = routine_artifact_path ?suffix ~extension name in
     Stdio.Out_channel.with_file path ~f:(fun _ -> ());
     let print doc =
       Stdio.Out_channel.with_file ~append:true path ~f:(fun f ->
@@ -3591,14 +3597,15 @@ module Host_load = Host_load
 
 type build_file_channel = { f_path : string; oc : Stdlib.out_channel; finalize : unit -> unit }
 
-let open_build_file ~base_name ~extension : build_file_channel =
+let open_build_file ?(suffix = "") ~extension name : build_file_channel =
   let f_path =
-    if settings.output_debug_files_in_build_directory then build_file @@ base_name ^ extension
+    if settings.output_debug_files_in_build_directory then
+      routine_artifact_path ~suffix ~extension name
     else
       (* The kernel name cut as an owned artifact's is: a routine's name has no length limit, and a
          compiler names its own temporaries after the source, so an uncut name fails the compile
          with "File name too long" (gh-ocannl-1335). *)
-      Stdlib.Filename.temp_file (library_kernel_name base_name ^ "_") extension
+      Stdlib.Filename.temp_file (library_kernel_name (name ^ suffix) ^ "_") extension
   in
   (* (try Stdlib.Sys.remove f_path with _ -> ()); *)
   let oc = Out_channel.open_text f_path in
