@@ -275,7 +275,7 @@ sub parse_skip_tsv {
   $lines->[1] eq "kind\tskip-coverage"
     or die_malformed("malformed skip report $path:2: expected kind skip-coverage");
 
-  my (%dim_seen, %dim_status, %dim_result, %dim_expected, %dim_count);
+  my (%dim_seen, %dim_status, %dim_result, %dim_comp, %dim_expected, %dim_count);
   my (%b_fail, %b_pot, %e_fail, %e_pot);
   my ($seen_eval_total, $eval_exp_distinct, $eval_exp_total) = (0, 0, 0);
   my ($eval_distinct, $eval_total) = (0, 0);
@@ -358,6 +358,7 @@ sub parse_skip_tsv {
 
       $dim_status{$dim} = $status;
       $dim_result{$dim} = $result;
+      $dim_comp{$dim} = $comp;
       $dim_expected{$dim} = $cnt;
       $dim_count{$dim} = 0;
       $cur_dim = $dim;
@@ -401,6 +402,12 @@ sub parse_skip_tsv {
       ($eval_exp_distinct, $eval_exp_total) = (int($dist_s), int($tot_s));
       ($eval_exp_distinct == 0 && $eval_exp_total == 0) || ($eval_exp_distinct >= 1 && $eval_exp_total >= $eval_exp_distinct)
         or die_malformed("malformed skip report $path:$lno: inconsistent evaluated-total counts ($eval_exp_distinct/$eval_exp_total)");
+      if ($dim_comp{backend} == 0) {
+        $dim_comp{environment} == 0
+          or die_malformed("malformed skip report $path:$lno: zero completed backends cannot have completed boxes");
+        ($eval_exp_distinct == 0 && $eval_exp_total == 0)
+          or die_malformed("malformed skip report $path:$lno: zero completed backends cannot have evaluated claims");
+      }
       $seen_eval_total = 1;
       $cur_dim = undef;
       next;

@@ -2259,7 +2259,18 @@ printf '%s\nevaluated\tcheck.exe\tsame claim\t1\n' "$(sed 's/^evaluated-total	1	
 sed 's/^evaluated-total	.*/evaluated-total	1	1/' "$tmp/streaks/tsv/skip-fail-1.tsv" \
   | awk 'BEGIN { FS = "\t" } $1 != "evaluated" { print } END { printf "evaluated\tverdict_skip_probe.exe\tcommon unevaluated claim\t1\n" }' \
   >"$tmp/streaks/tsv/bad-skip-eval-contradict.tsv"
-for bad_skip_tsv in bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bad-skip-noeval-total bad-skip-eval-sum bad-skip-eval-zero bad-skip-eval-dup bad-skip-eval-contradict bypass-hit-1; do
+# A one-backend insufficient summary with no declared boxes and one evaluation
+# is valid, while changing only completed backends from 1 to 0 must fail closed
+# (exit 2) because zero runs cannot carry evaluations.
+"$aggregate" --summary "$tmp/streaks/tsv/skip-one-backend-eval.tsv" \
+  --known cc --known metal \
+  --run cc m4-max "$tmp/streaks/tsv/eval-cc-1.records" \
+  >"$tmp/streaks/tsv/skip-one-backend-eval.txt"
+"$streaks" --skip-report "$tmp/streaks/tsv/skip-one-backend-eval.tsv" \
+  | grep -qxF 'result: CLEAR -- no streak reached 3 consecutive sweeps'
+sed 's/^dimension	backend	insufficient	NOT_AGGREGATED	1	2	0$/dimension	backend	insufficient	NOT_AGGREGATED	0	2	0/' \
+  "$tmp/streaks/tsv/skip-one-backend-eval.tsv" >"$tmp/streaks/tsv/bad-skip-zero-run-eval.tsv"
+for bad_skip_tsv in bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bad-skip-noeval-total bad-skip-eval-sum bad-skip-eval-zero bad-skip-eval-dup bad-skip-eval-contradict bad-skip-zero-run-eval bypass-hit-1; do
   set +e
   bad_err=$("$streaks" --skip-report "$tmp/streaks/tsv/$bad_skip_tsv.tsv" 2>&1 >/dev/null)
   bad_rc=$?
