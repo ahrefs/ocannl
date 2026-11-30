@@ -76,7 +76,7 @@ def wait_zombie(proc, timeout=None):
         try:
             pidfd = os.pidfd_open(pid)
         except OSError as exc:
-            if exc.errno != errno.ENOSYS:
+            if exc.errno not in (errno.ENOSYS, errno.EPERM, errno.EACCES):
                 raise
         else:
             try:
@@ -109,6 +109,15 @@ def wait_zombie(proc, timeout=None):
         if time.monotonic() - started >= limit:
             raise TimeoutError(f"child pid {pid} did not become a zombie within {limit:.1f}s")
         time.sleep(0.02)
+
+
+def reap_or_kill(proc):
+    """Kill `proc` if it is still running, then reap it with a load-tolerant bound."""
+    if proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=load_tolerant_timeout(10.0))
 
 
 def publish_pid(path, pid):
@@ -518,11 +527,11 @@ class CellGroupTest(unittest.TestCase):
             with contextlib.suppress(ProcessLookupError, OSError):
                 driver.send_signal(signal.SIGUSR1)
         try:
-            out, err = driver.communicate(timeout=1)
+            out, err = driver.communicate(timeout=load_tolerant_timeout(1.0, cap_s=10.0))
         except subprocess.TimeoutExpired:
             driver.kill()
             try:
-                out, err = driver.communicate(timeout=10)
+                out, err = driver.communicate(timeout=load_tolerant_timeout(10.0))
             except subprocess.TimeoutExpired as exc:
                 out, err = exc.output, exc.stderr
         self.fail(
@@ -660,7 +669,7 @@ class CellGroupTest(unittest.TestCase):
     @unittest.skipUnless(Path("/proc/self/stat").exists(), "zombie census needs procfs")
     def test_a_zombie_only_group_is_observed_gone(self):
         child = cell_group.spawn(self.python("pass"), stdout=subprocess.DEVNULL)
-        self.addCleanup(child.wait)
+        self.addCleanup(reap_or_kill, child)
         # Synchronize on the child reaching zombie state (unreaped) before probing the census,
         # so startup latency under load cannot masquerade as a misread of the zombie group.
         wait_zombie(child)
@@ -900,9 +909,7 @@ class CellGroupTest(unittest.TestCase):
             if proc.stdin is not None:
                 with contextlib.suppress(OSError):
                     proc.stdin.close()
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
+            reap_or_kill(proc)
 
         self.addCleanup(cleanup)
         with self.assertRaises(TimeoutError):
@@ -917,32 +924,30 @@ class CellGroupTest(unittest.TestCase):
             self.python("raise SystemExit(7)"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        self.addCleanup(exited.wait)
-        t0 = time.monotonic()
-        with self.assertRaises(AssertionError) as early:
-            self.wait_file(self.dir / "never-published.pid", timeout=60, proc=exited)
-        self.assertLess(time.monotonic() - t0, 10.0)
+        self.addCleanup(reap_or_kill, exited)
+        exited.wait(timeout=load_tolerant_timeout(15.0))
+        with unittest.mock.patch.object(time, "sleep") as sleep:
+            with self.assertRaises(AssertionError) as early:
+                self.wait_file(self.dir / "never-published.pid", timeout=60, proc=exited)
+        sleep.assert_not_called()
         self.assertIn("returncode=7", str(early.exception))
 
+        ready = self.dir / "stuck.ready"
         stuck = subprocess.Popen(
             self.python(
-                "import faulthandler, signal, sys\n"
+                "import faulthandler, os, pathlib, signal, sys\n"
                 "faulthandler.register(signal.SIGUSR1)\n"
                 "def wait_forever():\n"
-                "    sys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+                "    pathlib.Path(sys.argv[1] + '.pending').write_text('ready')\n"
+                "    os.replace(sys.argv[1] + '.pending', sys.argv[1])\n"
                 "    while True: signal.pause()\n"
-                "wait_forever()\n"
+                "wait_forever()\n",
+                ready,
             ),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-
-        def cleanup_stuck():
-            if stuck.poll() is None:
-                stuck.kill()
-            stuck.wait()
-
-        self.addCleanup(cleanup_stuck)
-        self.assertEqual(stuck.stdout.readline(), "ready\n")
+        self.addCleanup(reap_or_kill, stuck)
+        self.wait_file(ready, proc=stuck)
         self.assertFalse(self.wait_gone(stuck.pid, timeout=0.1))
         with self.assertRaises(AssertionError) as hung:
             self.communicate_with_load_cap(stuck, stuck.pid, label="stuck control", timeout=0.1)

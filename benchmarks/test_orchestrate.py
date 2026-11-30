@@ -44,7 +44,8 @@ from test_cells import (  # noqa: F401  (likewise)
     Gh1557DriverTest, Gh740DriverTest, ProgressCommandTest, ProseTraceScanTest,
     ShellDriverDeclarationTest, shell_driver_path)
 from test.test_cell_group import (
-    cap_counted_from, interrupt_once_published, kill_the_group_on_cleanup, publish_pid, wait_zombie)
+    cap_counted_from, interrupt_once_published, kill_the_group_on_cleanup, publish_pid,
+    reap_or_kill, wait_zombie)
 
 HERE = Path(__file__).resolve().parent
 
@@ -5942,7 +5943,7 @@ class CellTimeoutTest(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, "-c", "pass"], stdout=subprocess.DEVNULL, start_new_session=True
         )
-        self.addCleanup(proc.wait)
+        self.addCleanup(reap_or_kill, proc)
         # Synchronize on the child exiting into zombie state (unreaped) via the kernel exit event
         # with a load-tolerant cap, rather than racing startup against a fixed 10 s poll loop
         # (gh-ocannl-2529). Deliberately unreaped throughout -- signal 0 still finds it, and a
