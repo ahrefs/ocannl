@@ -57,10 +57,8 @@ type precision_leg = {
     overrides [BENCH_PRECISION]. [runner] prefixes error messages; [training] is {!is_training} of
     the fixture — the gate legs measure the cost of the loss-scaling gate, which only a training
     step has, so on a forward-only fixture they are refused rather than silently ignored. *)
-let precision_leg ~runner ~training ?st ?base () =
-  let requested =
-    match base with Some _ -> base | None -> Stdlib.Sys.getenv_opt "BENCH_PRECISION"
-  in
+let precision_leg ?(getenv = Stdlib.Sys.getenv_opt) ~runner ~training ?st ?base () =
+  let requested = match base with Some _ -> base | None -> getenv "BENCH_PRECISION" in
   let base, prec =
     match requested with
     | None | Some "" | Some "0" | Some "f32" -> ("f32", None)
@@ -68,9 +66,9 @@ let precision_leg ~runner ~training ?st ?base () =
     | Some "f16" -> ("f16", Some Ir.Ops.half)
     | Some other -> failwith (runner ^ ": unknown BENCH_PRECISION: " ^ other)
   in
-  let static_scale = env_flag "BENCH_STATIC_SCALE" in
+  let static_scale = match getenv "BENCH_STATIC_SCALE" with Some "1" -> true | _ -> false in
   let gate_interval =
-    match Stdlib.Sys.getenv_opt "BENCH_GATE_INTERVAL" with
+    match getenv "BENCH_GATE_INTERVAL" with
     | None | Some "" | Some "0" -> None
     | Some n -> Some (Int.of_string n)
   in
@@ -91,7 +89,7 @@ let precision_leg ~runner ~training ?st ?base () =
     else match gate_interval with Some n -> Printf.sprintf "%s-gated%d" base n | None -> base
   in
   let init_scale =
-    match Stdlib.Sys.getenv_opt "BENCH_LOSS_SCALE" with
+    match getenv "BENCH_LOSS_SCALE" with
     | Some s when not (String.is_empty s) -> Float.of_string s
     | _ -> (
         match st with
@@ -100,6 +98,34 @@ let precision_leg ~runner ~training ?st ?base () =
   in
   if Float.(init_scale <= 0.) then failwith (runner ^ ": loss scale must be positive");
   { label; base; prec; static_scale; gate_interval; init_scale }
+
+(** Fail-closed startup guard for runners that do not implement [BENCH_PRECISION] ([bench_conv],
+    [bench_conv_diag]; gh-ocannl-2519). Accepts the same cleared/default spellings as
+    {!precision_leg} (unset, [""], ["0"], and ["f32"] for [BENCH_PRECISION]; unset, [""], and ["0"]
+    for [BENCH_STATIC_SCALE] and [BENCH_GATE_INTERVAL]; unset and [""] for [BENCH_LOSS_SCALE]) so
+    [orchestrate.py]'s [cell_env] and shell drivers that clear those variables continue to pass, and
+    rejects every other value with a message pointing to [--ocannl_default_prec=...] or the
+    [BENCH_PRECISION]-aware runners ([bench_mlp], [bench_gpt]). *)
+let require_f32_precision ?(getenv = Stdlib.Sys.getenv_opt) ~runner () =
+  let refuse var requested =
+    failwith
+      (Printf.sprintf
+         "%s: %s=%s is not supported (%s only implements f32; pass --ocannl_default_prec=<prec> \
+          for uniform precision or use a BENCH_PRECISION-aware runner: bench_mlp, bench_gpt)"
+         runner var requested runner)
+  in
+  (match getenv "BENCH_PRECISION" with
+  | None | Some "" | Some "0" | Some "f32" -> ()
+  | Some requested -> refuse "BENCH_PRECISION" requested);
+  (match getenv "BENCH_STATIC_SCALE" with
+  | None | Some "" | Some "0" -> ()
+  | Some requested -> refuse "BENCH_STATIC_SCALE" requested);
+  (match getenv "BENCH_GATE_INTERVAL" with
+  | None | Some "" | Some "0" -> ()
+  | Some requested -> refuse "BENCH_GATE_INTERVAL" requested);
+  match getenv "BENCH_LOSS_SCALE" with
+  | None | Some "" -> ()
+  | Some requested -> refuse "BENCH_LOSS_SCALE" requested
 
 (** The report's label of a storage precision: [f32], [bf16], [f16], [f64], else
     {!Ir.Ops.prec_string}. *)

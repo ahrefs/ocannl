@@ -310,8 +310,8 @@ reused. The runner exits before tuning, compiling the benchmark step, or timing 
 
   | leg | conv | gpt (`mode: infer`) | mlp / gpt (`mode: train`) |
   |---|---|---|---|
-  | `BENCH_PRECISION=bf16\|f16` | — | load-time weight conversion | master weights + cast twins |
-  | `BENCH_STATIC_SCALE=1`, `BENCH_GATE_INTERVAL=N` | — | — (refused: no optimizer) | yes |
+  | `BENCH_PRECISION=bf16\|f16` | — (refused: f32 only) | load-time weight conversion | master weights + cast twins |
+  | `BENCH_STATIC_SCALE=1`, `BENCH_GATE_INTERVAL=N` | — (refused: f32 only) | — (refused: no optimizer) | yes |
 
   Under a training fixture `BENCH_PRECISION` is the mixed-precision recipe: f32 master weights
   with reduced-precision cast twins, storage policy over the model body with the loss head (and,

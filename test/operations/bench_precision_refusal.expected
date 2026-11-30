@@ -1,0 +1,9 @@
+Bench_harness.require_f32_precision accepts unset, empty, 0, and f32 spellings (including cleared loss-scaling env vars): true
+Bench_harness.require_f32_precision refuses non-f32 BENCH_PRECISION and active loss-scaling env vars, naming the offending setting and alternatives: true
+Bench_harness.precision_leg resolves every supported precision and f16 gate leg: true
+Bench_harness.precision_leg rejects unknown precisions and inapplicable gate legs: true
+bench_conv.exe fails closed on unsupported BENCH_PRECISION and loss-scaling env vars without emitting a result line: true
+bench_conv_diag.exe fails closed on unsupported BENCH_PRECISION and loss-scaling env vars and names the alternatives: true
+bench_conv.exe succeeds on BENCH_PRECISION=f32 with cleared loss-scaling env vars and emits precision=f32, storage_precision=f32: true
+bench_conv.exe accepts unset, empty, and 0 BENCH_PRECISION: true
+bench_conv_diag.exe succeeds on BENCH_PRECISION=f32: true

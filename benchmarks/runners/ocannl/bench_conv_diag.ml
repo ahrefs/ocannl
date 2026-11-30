@@ -30,6 +30,7 @@ module H = Bench_harness
 let cross_entropy_loss = Nn_blocks.cross_entropy_loss
 
 let () =
+  H.require_f32_precision ~runner:"bench_conv_diag" ();
   let fixture = Stdlib.Sys.getenv "BENCH_FIXTURE" in
   let materialize = H.env_flag "BENCH_MATERIALIZE" in
   let st = St.read fixture in
