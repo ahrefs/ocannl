@@ -7,12 +7,13 @@
    environment says):
 
    - the plain tensorized f32 schedule, on every backend: the C backends' register tiling, Metal's
-   simdgroup intrinsics, CUDA's wmma; - on a GPU, the staged f32 schedule, whose split-k accumulator
-   the backend's fragment hook holds in registers across the whole reduction (a persistent-fragment
-   scope) where uniform f32/tf32 is advertised (Metal, CUDA with tf32_matmuls=true); - on a GPU, the
-   staged f16->f32 schedule (gh-ocannl-2402): every MMA-capable GPU (HIP RDNA3+ with rocWMMA, CUDA
-   sm_70+, Metal Apple7+) advertises (Mma_f16, Mma_f16, Mma_f32) in Mma_fragment_scope regardless of
-   the numerics policy, so HIP exercises the persistent-fragment forced-decline hook rather than
+   simdgroup intrinsics, CUDA's wmma; - the staged f32 schedule, executed on every backend (serially
+   via barrier fission on cc), whose split-k accumulator the backend's fragment hook holds in
+   registers across the whole reduction (a persistent-fragment scope) where uniform f32/tf32 is
+   advertised (Metal, CUDA with tf32_matmuls=true); - the staged f16->f32 schedule (gh-ocannl-2402),
+   also executed on every backend: every MMA-capable GPU (HIP RDNA3+ with rocWMMA, CUDA sm_70+,
+   Metal Apple7+) advertises (Mma_f16, Mma_f16, Mma_f32) in Mma_fragment_scope regardless of the
+   numerics policy, so HIP exercises the persistent-fragment forced-decline hook rather than
    skipping it. This is the leg the hook exists for: forcing the decline only per statement, inside
    a scope the hook already rendered, emits scalar code over an intrinsic fragment with no local
    array -- a kernel Metal and hiprtc refuse.
@@ -233,26 +234,23 @@ let () =
       p label
         (Ll_test.all_tensorized ~what:"fd_staged unforced" (Ll_test.renderings mma)
         && mma.Ir.C_syntax.fragment_scopes > 0));
-  in_leg ~leg:gpu "forced, the staged schedule compiles and runs" (fun label ->
-      p label (Option.is_some (Lazy.force staged_forced)));
-  in_leg ~leg:gpu
+  p "forced, the staged schedule compiles and runs" (Option.is_some (Lazy.force staged_forced));
+  p
     "forced, the staged schedule declines at the fragment scope: every Tile_mma falls back, no \
-     scope renders" (fun label ->
-      p label
-        (match Lazy.force staged_forced with
-        | None -> false
-        | Some (_, mma) ->
-            census "fd_staged forced" mma;
-            Ll_test.all_declined ~what:"fd_staged forced" (Ll_test.renderings mma)
-            && mma.Ir.C_syntax.fragment_scopes = 0));
-  in_leg ~leg:gpu "both staged tensorized matmuls match the serial twin bitwise" (fun label ->
-      let got_unforced, _ = Lazy.force staged_unforced in
-      p label
-        (Array.equal Float.equal got_unforced want
-        &&
-        match Lazy.force staged_forced with
-        | None -> false
-        | Some (got_forced, _) -> Array.equal Float.equal got_forced want));
+     scope renders"
+    (match Lazy.force staged_forced with
+    | None -> false
+    | Some (_, mma) ->
+        census "fd_staged forced" mma;
+        Ll_test.all_declined ~what:"fd_staged forced" (Ll_test.renderings mma)
+        && mma.Ir.C_syntax.fragment_scopes = 0);
+  (let got_unforced, _ = Lazy.force staged_unforced in
+   p "both staged tensorized matmuls match the serial twin bitwise"
+     (Array.equal Float.equal got_unforced want
+     &&
+     match Lazy.force staged_forced with
+     | None -> false
+     | Some (got_forced, _) -> Array.equal Float.equal got_forced want));
   (* gh-ocannl-2402: f16 -> f32 staged leg. Every MMA-capable GPU (HIP RDNA3+ with rocWMMA, CUDA
      sm_70+, Metal Apple7+) advertises (Mma_f16, Mma_f16, Mma_f32) in Mma_fragment_scope regardless
      of the numerics policy, so gating on [limits.mma] keeps the descriptor claim non-vacuous and
@@ -316,28 +314,28 @@ let () =
          else
            Ll_test.all_declined ~what:"fd_f16_staged unforced" (Ll_test.renderings mma)
            && mma.Ir.C_syntax.fragment_scopes = 0));
-  in_leg ~leg:gpu "forced, the f16->f32 staged schedule compiles and runs" (fun label ->
-      p label (Option.is_some (Lazy.force f16_staged_forced)));
-  in_leg ~leg:gpu
+  p "forced, the f16->f32 staged schedule compiles and runs"
+    (Option.is_some (Lazy.force f16_staged_forced));
+  p
     "forced, the f16->f32 staged schedule declines at the fragment scope: every Tile_mma falls \
-     back, no scope renders" (fun label ->
-      p label
-        (match Lazy.force f16_staged_forced with
-        | None -> false
-        | Some (_, mma) ->
-            census "fd_f16_staged forced" mma;
-            Ll_test.all_declined ~what:"fd_f16_staged forced" (Ll_test.renderings mma)
-            && mma.Ir.C_syntax.fragment_scopes = 0));
-  in_leg ~leg:gpu "unforced, the f16->f32 staged tensorized matmul matches the serial twin bitwise"
-    (fun label ->
-      let got_unforced, _ = Lazy.force f16_staged_unforced in
-      p_all2 label got_unforced want_f16 ~f:Float.equal);
-  in_leg ~leg:gpu
-    "forced, the f16->f32 staged tensorized matmul's fallback matches the serial twin bitwise"
-    (fun label ->
-      match Lazy.force f16_staged_forced with
-      | None -> p label false
-      | Some (got_forced, _) -> p_all2 label got_forced want_f16 ~f:Float.equal);
+     back, no scope renders"
+    (match Lazy.force f16_staged_forced with
+    | None -> false
+    | Some (_, mma) ->
+        census "fd_f16_staged forced" mma;
+        Ll_test.all_declined ~what:"fd_f16_staged forced" (Ll_test.renderings mma)
+        && mma.Ir.C_syntax.fragment_scopes = 0);
+  (let got_unforced, _ = Lazy.force f16_staged_unforced in
+   p_all2 "unforced, the f16->f32 staged tensorized matmul matches the serial twin bitwise"
+     got_unforced want_f16 ~f:Float.equal);
+  (match Lazy.force f16_staged_forced with
+  | None ->
+      p "forced, the f16->f32 staged tensorized matmul's fallback matches the serial twin bitwise"
+        false
+  | Some (got_forced, _) ->
+      p_all2
+        "forced, the f16->f32 staged tensorized matmul's fallback matches the serial twin bitwise"
+        got_forced want_f16 ~f:Float.equal);
   (* The schedule cache's codegen identity: the forced regime has its own, so neither regime's
      crowns replay into the other. *)
   let ctx = Context.auto () in

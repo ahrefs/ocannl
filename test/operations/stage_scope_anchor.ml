@@ -125,14 +125,7 @@ let claim_holder_oracle =
    as it was"
 
 let claim_holder_exec =
-  "that Stage executes to the unscheduled program's value, on both copy counts (a backend with \
-   workgroup-shared memory)"
-
-let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
-
-(* The C backends emit no workgroup-shared storage ([C_syntax.compile_proc] refuses a shared tile),
-   so a shared stage executes only on a GPU backend. *)
-let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
+  "that Stage executes to the unscheduled program's value, on both copy counts"
 
 let refusal ~name sched o =
   match Sched.apply_classified sched o with
@@ -244,7 +237,6 @@ let holder_legs () =
             && loads_precede_holder ~r staged.LL.llc,
             Some staged )
     in
-    (* Evaluated only where the gate below is open. *)
     let executed () =
       let serial =
         let o, acc, x, _ = build_ut (name ^ "_serial") ~s_extent in
@@ -272,8 +264,7 @@ let holder_legs () =
   let s2, p2, e2 = leg ~s_extent:2 in
   p claim_holder (s1 && s2);
   p claim_holder_oracle (p1 && p2);
-  if on_gpu then p claim_holder_exec (e1 () && e2 ())
-  else skipped ~backend:backend_name claim_holder_exec
+  p claim_holder_exec (e1 () && e2 ())
 
 let () =
   refused_legs ();

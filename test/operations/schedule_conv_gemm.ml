@@ -785,54 +785,51 @@ let () =
   in
   (* --- The GPU staged pipeline, hand-built: Grid outer loops, cooperative shared staging at the
      kernel-window anchor, Tensorize at the backend lane width (the accumulator fragment stays
-     resident across the whole kernel window, gh-ocannl-480/501). Tolerance tier: the reorder and
-     the fragment arithmetic reassociate each element's reduction. --- *)
+     resident across the whole kernel window, gh-ocannl-480/501). Parity runs on every backend
+     (serially via barrier fission on cc); the tensorized census stays gated on uniform-f32 MMA.
+     Tolerance tier: the reorder and the fragment arithmetic reassociate each element's reduction.
+     --- *)
   let uniform_f32_leg = Verdict.leg ~when_:has_uniform_f32_mma ~on:backend_name () in
-  (let cvu =
-     lazy
-       (let x, kern, y = make_conv8 "cvu_g" in
-        let conv_sched (site : Autotune.conv_site) _seg =
-          let w =
-            match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
-            | Some m -> m.Ir.Backend_intf.mma_simd_width
-            | None -> 32
-          in
-          let stage source tile_loops =
-            Sched.Stage
-              {
-                source;
-                tile_loops;
-                shared = true;
-                cooperative = Some w;
-                hoisted = false;
-                swizzle = None;
-                pad_stride = None;
-                pipeline_depth = 1;
-                tile_prec = None;
-              }
-          in
-          let tz, _lane =
-            Sched.tensorize ~i:site.Autotune.c_row ~j:site.Autotune.c_oc ~k:site.Autotune.c_red
-              ~simd_width:w ()
-          in
-          List.map site.Autotune.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
-          @ reorder_swaps ~current:site.Autotune.c_loops ~target:(conv_target site)
-          @ [
-              stage x.Tensor.value [ site.Autotune.c_row; site.Autotune.c_red ];
-              stage kern.Tensor.value [ site.Autotune.c_red; site.Autotune.c_oc ];
-              tz;
-            ]
-        in
-        run_fiss_sched "cvu_gpu" y ~conv_sched)
+  (let got, census =
+     let x, kern, y = make_conv8 "cvu_g" in
+     let conv_sched (site : Autotune.conv_site) _seg =
+       let w =
+         match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
+         | Some m -> m.Ir.Backend_intf.mma_simd_width
+         | None -> 32
+       in
+       let stage source tile_loops =
+         Sched.Stage
+           {
+             source;
+             tile_loops;
+             shared = true;
+             cooperative = Some w;
+             hoisted = false;
+             swizzle = None;
+             pad_stride = None;
+             pipeline_depth = 1;
+             tile_prec = None;
+           }
+       in
+       let tz, _lane =
+         Sched.tensorize ~i:site.Autotune.c_row ~j:site.Autotune.c_oc ~k:site.Autotune.c_red
+           ~simd_width:w ()
+       in
+       List.map site.Autotune.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
+       @ reorder_swaps ~current:site.Autotune.c_loops ~target:(conv_target site)
+       @ [
+           stage x.Tensor.value [ site.Autotune.c_row; site.Autotune.c_red ];
+           stage kern.Tensor.value [ site.Autotune.c_red; site.Autotune.c_oc ];
+           tz;
+         ]
+     in
+     run_fiss_sched "cvu_gpu" y ~conv_sched
    in
-   in_leg ~leg:uniform_f32_leg
-     "cvu: GPU staged conv pipeline matches the natural form within tolerance" (fun label ->
-       let got, _ = Lazy.force cvu in
-       p_close label got want8 ~tol:(fun _ -> 1e-3));
+   p_close "cvu: GPU staged conv pipeline matches the natural form within tolerance" got want8
+     ~tol:(fun _ -> 1e-3);
    in_leg ~leg:uniform_f32_leg "cvu: the GPU staged conv pipeline's routine is labeled tensorized"
-     (fun label ->
-       let _, census = Lazy.force cvu in
-       claim_tensorized label (rendered_tensorized census)));
+     (fun label -> claim_tensorized label (rendered_tensorized census)));
   (* --- The whole-routine zeroed GPU site (gh-ocannl-503): unfissioned, the conv output's
      whole-node [Zero_out] shares the annotated kernel, so the pipeline expands it into a per-cell
      nest with the site's own geometry (Grid outer loops, the row-block split, the column over the
@@ -1176,54 +1173,49 @@ let () =
     run_plain "cvu2_ref" y
   in
   let f32_input_leg = Verdict.leg ~when_:has_f32_input_mma ~on:backend_name () in
-  (let cvu2 =
-     lazy
-       (let x, kern, y = make_conv8_s2 "cvu2_g" in
-        let kernel_extents = ref None in
-        let conv_sched (site : Autotune.conv_site) _seg =
-          kernel_extents := Some (site.Autotune.c_nrow, site.Autotune.c_noc, site.Autotune.c_nred);
-          let w =
-            match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
-            | Some m -> m.Ir.Backend_intf.mma_simd_width
-            | None -> 32
-          in
-          let stage source tile_loops =
-            Sched.Stage
-              {
-                source;
-                tile_loops;
-                shared = true;
-                cooperative = Some w;
-                hoisted = false;
-                swizzle = None;
-                pad_stride = None;
-                pipeline_depth = 1;
-                tile_prec = None;
-              }
-          in
-          let tz, _lane =
-            Sched.tensorize ~i:site.Autotune.c_row ~j:site.Autotune.c_oc ~k:site.Autotune.c_red
-              ~simd_width:w ()
-          in
-          List.map site.Autotune.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
-          @ reorder_swaps ~current:site.Autotune.c_loops ~target:(conv_target site)
-          @ [
-              stage x.Tensor.value [ site.Autotune.c_row; site.Autotune.c_red ];
-              stage kern.Tensor.value [ site.Autotune.c_red; site.Autotune.c_oc ];
-              tz;
-            ]
-        in
-        let got, census = run_fiss_sched "cvu2_gpu" y ~conv_sched in
-        (got, census, !kernel_extents))
+  (let got, census, kernel_extents =
+     let x, kern, y = make_conv8_s2 "cvu2_g" in
+     let kernel_extents = ref None in
+     let conv_sched (site : Autotune.conv_site) _seg =
+       kernel_extents := Some (site.Autotune.c_nrow, site.Autotune.c_noc, site.Autotune.c_nred);
+       let w =
+         match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
+         | Some m -> m.Ir.Backend_intf.mma_simd_width
+         | None -> 32
+       in
+       let stage source tile_loops =
+         Sched.Stage
+           {
+             source;
+             tile_loops;
+             shared = true;
+             cooperative = Some w;
+             hoisted = false;
+             swizzle = None;
+             pad_stride = None;
+             pipeline_depth = 1;
+             tile_prec = None;
+           }
+       in
+       let tz, _lane =
+         Sched.tensorize ~i:site.Autotune.c_row ~j:site.Autotune.c_oc ~k:site.Autotune.c_red
+           ~simd_width:w ()
+       in
+       List.map site.Autotune.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
+       @ reorder_swaps ~current:site.Autotune.c_loops ~target:(conv_target site)
+       @ [
+           stage x.Tensor.value [ site.Autotune.c_row; site.Autotune.c_red ];
+           stage kern.Tensor.value [ site.Autotune.c_red; site.Autotune.c_oc ];
+           tz;
+         ]
+     in
+     let got, census = run_fiss_sched "cvu2_gpu" y ~conv_sched in
+     (got, census, !kernel_extents)
    in
-   in_leg ~leg:f32_input_leg
-     "cvu2: GPU staged stride-2 conv (compacted) matches the natural form within tolerance"
-     (fun label ->
-       let got, _, _ = Lazy.force cvu2 in
-       p_close label got want8s2 ~tol:(fun _ -> 1e-3));
+   p_close "cvu2: GPU staged stride-2 conv (compacted) matches the natural form within tolerance"
+     got want8s2 ~tol:(fun _ -> 1e-3);
    in_leg ~leg:f32_input_leg
      "cvu2: the GPU staged stride-2 conv pipeline's routine is labeled tensorized" (fun label ->
-       let _, census, kernel_extents = Lazy.force cvu2 in
        match kernel_extents with
        | Some (m, n, k) when not (advertised_tile_divides ~m ~n ~k) ->
            Stdio.eprintf

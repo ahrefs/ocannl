@@ -178,103 +178,97 @@ let () =
        emitted float constant now does (gh-ocannl-623): [(int)(33.0)], same value. *)
     (has "!= 0.0 ? " && has "(float)(0.0)" && has (Printf.sprintf "< (int)(%d.0))) {" m_ext))
 
-(* === GPU leg: padded shared cooperative composition (mirrors autotune's [gpu_mma_sketch_schedule],
-   plus the pads — including the unsplit column panel, which the intrinsic n-extent needs). The
-   masked contraction places the fragment in threadgroup memory and brackets the reduction loop with
-   barriers; the store-back writes only the valid 33 x 65 region. === *)
+(* === Shared cooperative leg: padded shared cooperative composition (mirrors autotune's
+   [gpu_mma_sketch_schedule], plus the pads — including the unsplit column panel, which the
+   intrinsic n-extent needs). The masked contraction places the fragment in workgroup-shared memory
+   and brackets the reduction loop with barriers; the store-back writes only the valid 33 x 65
+   region. Runs on every backend (serially via barrier fission on cc); the GPU intrinsic census
+   claim stays gated on GPU. === *)
 let () =
   let pad_prefill = Array.init (m_ext * n_ext) ~f:(fun c -> Float.of_int (10_000 + c)) in
-  let run =
-    lazy
-      (let ma = TDSL.ndarray mav ~label:[ "gma" ] ~input_dims:[ k_ext ] ~output_dims:[ m_ext ] () in
-       let mb = TDSL.ndarray mbv ~label:[ "gmb" ] ~input_dims:[ n_ext ] ~output_dims:[ k_ext ] () in
-       let%op gc0 = ma * mb in
-       let want = run_serial ~name:"pad_gpu_serial" gc0 in
-       let%op gc1 = ma * mb in
-       let staged_schedule (opt : LL.optimized) : Sched.schedule =
-         let i, j, k =
-           match triple (Ll_test.nest_paths opt.LL.llc) with
-           | [ i; j; k ] -> (i, j, k)
-           | _ -> assert false
-         in
-         let ez, zsyms = Sched.expand_zero ~tn:gc1.Tensor.value in
-         let zi, zj = match zsyms with [ zi; zj ] -> (zi, zj) | _ -> assert false in
-         (* Zeroing: Grid rows aligned with the accumulation's grid blocks (ceil(33/16) = 3 on both
-            sides); the column loop splits into Serial x Workgroup(32) to satisfy barrier-strength
-            extent uniformity with the lane loops. *)
-         let sp_zi, _, _ = Sched.split ~axis:zi ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
-         let sp_zj, _, _ =
-           Sched.split ~axis:zj ~factor:simd_width ~outer:LL.Serial ~inner:LL.Workgroup
-         in
-         let sp_i, _, i_i = Sched.split ~axis:i ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
-         let sp_k, k_o, k_i = Sched.split ~axis:k ~factor:bk ~outer:LL.Serial ~inner:LL.Serial in
-         let tz, _lane = Sched.tensorize ~i:i_i ~j ~k:k_i ~simd_width () in
-         [
-           Sched.Pad { axis = i; to_multiple_of = bm };
-           Sched.Pad { axis = j; to_multiple_of = 8 };
-           Sched.Pad { axis = k; to_multiple_of = bk };
-           ez;
-           sp_zi;
-           sp_zj;
-           sp_i;
-           sp_k;
-           Sched.Swap { outer = j; inner = k_o };
-           Sched.Swap { outer = i_i; inner = k_o };
-           Sched.Stage
-             {
-               source = ma.Tensor.value;
-               tile_loops = [ i_i; k_i ];
-               shared = true;
-               cooperative = Some simd_width;
-               hoisted = false;
-               swizzle = None;
-               pad_stride = None;
-               pipeline_depth = 1;
-               tile_prec = None;
-             };
-           Sched.Stage
-             {
-               source = mb.Tensor.value;
-               tile_loops = [ k_i; j ];
-               shared = true;
-               cooperative = Some simd_width;
-               hoisted = false;
-               swizzle = None;
-               pad_stride = None;
-               pipeline_depth = 1;
-               tile_prec = None;
-             };
-           tz;
-         ]
-       in
-       let transform opt = Sched.apply (staged_schedule opt) opt in
-       let ctx, routine =
-         Context.compile
-           ~lowered_transform:(fun o -> [ transform o ])
-           (Context.auto ())
-           (named "pad_gpu_mma" (Train.forward gc1))
-           Ir.Indexing.Empty
-       in
-       (* The schedule expands [gc1]'s zero; fresh buffers are zero and would hide a dropped or
-          short expansion (gh-ocannl-1625), so [gc1] starts off its every result (sums stay under
-          1680). *)
-       let ctx = Context.set_values ctx gc1.Tensor.value pad_prefill in
-       let ctx = Context.run ctx routine in
-       let got = Context.get_values ctx gc1.Tensor.value in
-       (got, want, routine))
+  let got, want, routine =
+    let ma = TDSL.ndarray mav ~label:[ "gma" ] ~input_dims:[ k_ext ] ~output_dims:[ m_ext ] () in
+    let mb = TDSL.ndarray mbv ~label:[ "gmb" ] ~input_dims:[ n_ext ] ~output_dims:[ k_ext ] () in
+    let%op gc0 = ma * mb in
+    let want = run_serial ~name:"pad_gpu_serial" gc0 in
+    let%op gc1 = ma * mb in
+    let staged_schedule (opt : LL.optimized) : Sched.schedule =
+      let i, j, k =
+        match triple (Ll_test.nest_paths opt.LL.llc) with
+        | [ i; j; k ] -> (i, j, k)
+        | _ -> assert false
+      in
+      let ez, zsyms = Sched.expand_zero ~tn:gc1.Tensor.value in
+      let zi, zj = match zsyms with [ zi; zj ] -> (zi, zj) | _ -> assert false in
+      (* Zeroing: Grid rows aligned with the accumulation's grid blocks (ceil(33/16) = 3 on both
+         sides); the column loop splits into Serial x Workgroup(32) to satisfy barrier-strength
+         extent uniformity with the lane loops. *)
+      let sp_zi, _, _ = Sched.split ~axis:zi ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
+      let sp_zj, _, _ =
+        Sched.split ~axis:zj ~factor:simd_width ~outer:LL.Serial ~inner:LL.Workgroup
+      in
+      let sp_i, _, i_i = Sched.split ~axis:i ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
+      let sp_k, k_o, k_i = Sched.split ~axis:k ~factor:bk ~outer:LL.Serial ~inner:LL.Serial in
+      let tz, _lane = Sched.tensorize ~i:i_i ~j ~k:k_i ~simd_width () in
+      [
+        Sched.Pad { axis = i; to_multiple_of = bm };
+        Sched.Pad { axis = j; to_multiple_of = 8 };
+        Sched.Pad { axis = k; to_multiple_of = bk };
+        ez;
+        sp_zi;
+        sp_zj;
+        sp_i;
+        sp_k;
+        Sched.Swap { outer = j; inner = k_o };
+        Sched.Swap { outer = i_i; inner = k_o };
+        Sched.Stage
+          {
+            source = ma.Tensor.value;
+            tile_loops = [ i_i; k_i ];
+            shared = true;
+            cooperative = Some simd_width;
+            hoisted = false;
+            swizzle = None;
+            pad_stride = None;
+            pipeline_depth = 1;
+            tile_prec = None;
+          };
+        Sched.Stage
+          {
+            source = mb.Tensor.value;
+            tile_loops = [ k_i; j ];
+            shared = true;
+            cooperative = Some simd_width;
+            hoisted = false;
+            swizzle = None;
+            pad_stride = None;
+            pipeline_depth = 1;
+            tile_prec = None;
+          };
+        tz;
+      ]
+    in
+    let transform opt = Sched.apply (staged_schedule opt) opt in
+    let ctx, routine =
+      Context.compile
+        ~lowered_transform:(fun o -> [ transform o ])
+        (Context.auto ())
+        (named "pad_gpu_mma" (Train.forward gc1))
+        Ir.Indexing.Empty
+    in
+    (* The schedule expands [gc1]'s zero; fresh buffers are zero and would hide a dropped or short
+       expansion (gh-ocannl-1625), so [gc1] starts off its every result (sums stay under 1680). *)
+    let ctx = Context.set_values ctx gc1.Tensor.value pad_prefill in
+    let ctx = Context.run ctx routine in
+    let got = Context.get_values ctx gc1.Tensor.value in
+    (got, want, routine)
   in
-  in_leg ~leg:gpu_leg "padded staged+tensorized matmul parity (GPU)" (fun label ->
-      let got, want, _ = Lazy.force run in
-      p_close label got want ~tol:approx_tol);
-  in_leg ~leg:gpu_leg
-    "the prefill of the padded target differs from the serial twin's result in every cell"
-    (fun label ->
-      let _, want, _ = Lazy.force run in
-      p_all2 label pad_prefill want ~f:(fun a b -> Float.(a <> b)));
+  p_close "padded staged+tensorized matmul parity" got want ~tol:approx_tol;
+  p_all2 "the prefill of the padded target differs from the serial twin's result in every cell"
+    pad_prefill want ~f:(fun a b -> Float.(a <> b));
   (* The schedule's tensorization pass pads n to 8 (72 here). Whether that shape reaches a real
      intrinsic is a tile-capability question; the routine census is the authoritative outcome. *)
   in_leg ~leg:gpu_leg "padded GPU intrinsics follow the advertised tile divisibility" (fun label ->
-      let _, _, routine = Lazy.force run in
       p label
         (Ir.C_syntax.equal_tensorization routine.mma.Ir.C_syntax.tensorization
            (if padded_gpu_shape_accepts_mma then Ir.C_syntax.Tensorized
