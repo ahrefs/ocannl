@@ -2183,6 +2183,9 @@ class SearchPassArmHealthTest(unittest.TestCase):
         self.assertIn("search pass arm A: budget_cut", stdout)
         self.assertIn("**budget-bounded**", report_text)
         self.assertIn("search pass arm A: budget_cut", report_text)
+        # No per-cell budget flag on the row -> report does not falsely claim a +... variant mark.
+        self.assertNotIn("+tune_call_budget_seconds=", report_text)
+        self.assertNotIn("+autotune_budget_seconds=", report_text)
         self.assertTrue(tuned_row["search_pass_arms"][0]["budget_cut"])
         self.assertEqual(len(tuned_row["budget_cut_arms"]), 1)
         self.assertFalse(tuned_row["budget_cut_arms"][0]["budget_fallback"])
@@ -2215,6 +2218,42 @@ class SearchPassArmHealthTest(unittest.TestCase):
         ]
         self.assertEqual(notice_line.count("arm B: budget_cut"), 1, notice_line)
         self.assertEqual(report_dup.count("arm B: budget_cut"), 1, report_dup)
+
+        # A fresh pass-2 search hitting budget_cut under the same arm name as a pass-1 fallback is
+        # NOT a cache replay and must not be deduplicated away.
+        fresh_row = {
+            "workload": "healthtest",
+            "framework": "ocannl",
+            "backend": "cc",
+            "variant": "tuned",
+            "searched": True,
+            "search_pass_arms": [
+                {
+                    "arm": "A",
+                    "state": "searched-budget-fallback",
+                    "budget_cut": True,
+                    "timings_contended": 0,
+                    "timings_unbatched": 0,
+                    "timings_unreadable": 0,
+                    "terminal_failure": None,
+                }
+            ],
+            "tune": {
+                "shipped": "A",
+                "searches": 1,
+                "replays": 0,
+                "no_searches": 0,
+                "arms": [self.arm("A", state="searched", budget_cut=True)],
+            },
+        }
+        self.assertEqual(orchestrate.budget_cut_check([fresh_row]), [fresh_row])
+        self.assertEqual(
+            [(a["pass"], a["arm"], a["budget_fallback"]) for a in fresh_row["budget_cut_arms"]],
+            [("search", "A", True), ("timed", "A", False)],
+        )
+        fresh_notice = orchestrate.budget_cut_notice([fresh_row])
+        self.assertIn("search pass arm A: searched-budget-fallback", fresh_notice)
+        self.assertIn("; arm A: budget_cut)", fresh_notice)
 
     def test_the_runners_own_spelling_is_what_is_read(self):
         # On the real OCaml emitter's diverged line (test/operations/bench_result_line.expected):

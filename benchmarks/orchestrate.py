@@ -2569,12 +2569,23 @@ def arm_health_gate(unhealthy):
     )
 
 
+def _is_replayed_arm(arm, result):
+    """Whether a timed-pass arm is a confirmed cache replay rather than a fresh pass-2 search."""
+    state = arm.get("state")
+    if state is not None:
+        return state == "cache-replay"
+    if arm.get("cache_hit") is not None:
+        return arm.get("cache_hit") is True
+    return arm.get("searched") is not True and search_provenance(result) == "REPLAY"
+
+
 def row_budget_cut_arms(result):
     """Arms on one result row whose search hit its wall-clock budget (pass 1 and pass 2).
 
     Includes both `budget_cut: true` and `state == "searched-budget-fallback"` (where the budget
-    cut the search before measuring the untuned floor). Deduplicates an arm whose pass-2 cache
-    replay merely echoes pass 1's cached `budget_cut: true` without adding a budget fallback.
+    cut the search before measuring the untuned floor). Deduplicates only a confirmed pass-2 cache
+    replay echoing pass 1's cached `budget_cut: true`; a fresh pass-2 search that hits the budget
+    is kept alongside pass 1's record.
     """
     flagged = []
     seen_search = {}
@@ -2584,9 +2595,14 @@ def row_budget_cut_arms(result):
         if not budget_cut and not fallback:
             continue
         name = arm.get("arm")
-        if pass_name == "timed" and name is not None and name in seen_search:
-            if not (fallback and not seen_search[name]["budget_fallback"]):
-                continue
+        if (
+            pass_name == "timed"
+            and name is not None
+            and name in seen_search
+            and _is_replayed_arm(arm, result)
+            and not (fallback and not seen_search[name]["budget_fallback"])
+        ):
+            continue
         entry = {
             "pass": pass_name,
             "arm": name,
@@ -3187,10 +3203,22 @@ def report(
             )
         budget_rows = [(r, arms) for r in rows if (arms := row_budget_cut_arms(r))]
         if budget_rows:
+            has_budget_flag = any(
+                flag.startswith(
+                    ("--ocannl_tune_call_budget_seconds=", "--ocannl_autotune_budget_seconds=")
+                )
+                for r, _ in budget_rows
+                for flag in (r.get("ocannl_flags") or [])
+            )
+            flag_note = (
+                ", marked `+tune_call_budget_seconds=...` or `+autotune_budget_seconds=...` in "
+                "`variant` when set via per-cell flag"
+                if has_budget_flag
+                else ""
+            )
             lines.append(
                 "A tuned row whose search hit its wall-clock budget (`budget_cut: true` or "
-                "`state: \"searched-budget-fallback\"` in `results.jsonl`, marked "
-                "`+tune_call_budget_seconds=...` or `+autotune_budget_seconds=...` in `variant`) "
+                f"`state: \"searched-budget-fallback\"` in `results.jsonl`{flag_note}) "
                 "is **budget-bounded**: its search stopped before exploring the full candidate "
                 "list and is not directly comparable with an uncapped tuned row of another regime "
                 "(gh-ocannl-2430, gh-ocannl-2514): "
