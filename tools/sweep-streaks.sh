@@ -364,7 +364,7 @@ sub parse_skip_tsv {
         or die_malformed("malformed skip report $path:$lno: finding for '\''$dim'\'' outside its dimension");
       ($verdict eq "FAIL" || $verdict eq "POTENTIAL") && $verdict eq $dim_result{$dim}
         or die_malformed("malformed skip report $path:$lno: finding verdict '\''$verdict'\'' mismatches dimension result '\''$dim_result{$dim}'\''");
-      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f]/ && $claim !~ /[\x00-\x1f]/)
+      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f\x7f]/ && $claim !~ /[\x00-\x1f\x7f]/)
         or die_malformed("malformed skip report $path:$lno: invalid executable or claim in finding");
       my $key = "$exe: $claim";
       if ($dim eq "backend") {
@@ -659,7 +659,7 @@ sub parse_bypass_tsv {
       die_malformed("malformed bypass report $path:$lno: unit row after claim row") if $seen_claim;
       @f == 4 or die_malformed("malformed bypass report $path:$lno: unit row must have 4 fields");
       my ($u, $b_s, $c_s) = @f[1..3];
-      ($u ne "" && $u !~ /[ \t:,\x00-\x1f]/)
+      ($u ne "" && $u !~ /[ \t:,\x00-\x1f\x7f]/)
         or die_malformed("malformed bypass report $path:$lno: invalid unit '\''$u'\''");
       die_malformed("malformed bypass report $path:$lno: duplicate unit '\''$u'\''")
         if exists $unit_decl{$u};
@@ -685,7 +685,7 @@ sub parse_bypass_tsv {
       my ($u, $exe, $claim, $b_s, $c_s) = @f[1..5];
       exists $unit_decl{$u}
         or die_malformed("malformed bypass report $path:$lno: claim names undeclared unit '\''$u'\''");
-      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f]/ && $claim !~ /[\x00-\x1f]/)
+      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f\x7f]/ && $claim !~ /[\x00-\x1f\x7f]/)
         or die_malformed("malformed bypass report $path:$lno: invalid executable or claim");
       ($b_s =~ /^[0-9]+$/ && $c_s =~ /^[0-9]+$/)
         or die_malformed("malformed bypass report $path:$lno: non-integer claim counts");

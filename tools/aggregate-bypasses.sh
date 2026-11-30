@@ -46,8 +46,9 @@
 #   result<TAB>NOT_AGGREGATED|CLEAR_NONE|CLEAR_CHECKED|UNVERIFIED<TAB>unit_count<TAB>unverified_count
 #   unit<TAB>unit<TAB>bypassed<TAB>checked
 #   claim<TAB>unit<TAB>executable<TAB>claim<TAB>bypassed<TAB>checked
-# The summary is staged internally and written only after input validation and
-# stdout reporting succeed; failing to write it exits 2.
+# The summary is staged in the target directory and published by atomic rename
+# only after input validation and stdout reporting succeed; failing to write it
+# exits 2.
 #
 # Exit 0 with the report on stdout; 2 on malformed input or a report/summary
 # that cannot be written.
@@ -57,6 +58,14 @@ set -uo pipefail
 run_units=()
 run_records=()
 summary_path=
+tmp=
+summary_stage=
+
+cleanup() {
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  [ -z "$summary_stage" ] || rm -f "$summary_stage"
+}
+trap cleanup EXIT
 
 die() {
   echo "aggregate-bypasses: $*" >&2
@@ -65,6 +74,21 @@ die() {
 
 report_line() {
   printf '%s\n' "$1" || die "cannot write report"
+}
+
+begin_summary_stage() {
+  local dir base
+  [ ! -d "$summary_path" ] || die "cannot write summary $summary_path: is a directory"
+  dir=$(dirname "$summary_path")
+  base=$(basename "$summary_path")
+  [ -d "$dir" ] || die "cannot stage summary $summary_path"
+  summary_stage=$(mktemp "$dir/.${base}.stage.XXXXXX") ||
+    die "cannot stage summary $summary_path"
+}
+
+commit_summary_stage() {
+  mv -f "$summary_stage" "$summary_path" || die "cannot write summary $summary_path"
+  summary_stage=
 }
 
 while [ $# -gt 0 ]; do
@@ -95,8 +119,10 @@ if [ ${#run_units[@]} -eq 0 ]; then
   report_line "units: <none>"
   report_line "result: NOT AGGREGATED -- no unit's verdict records were supplied"
   if [ -n "$summary_path" ]; then
-    printf 'schema\t1\nkind\tbypass-rates\nresult\tNOT_AGGREGATED\t0\t0\n' >"$summary_path" ||
+    begin_summary_stage
+    printf 'schema\t1\nkind\tbypass-rates\nresult\tNOT_AGGREGATED\t0\t0\n' >"$summary_stage" ||
       die "cannot write summary $summary_path"
+    commit_summary_stage
   fi
   exit 0
 fi
@@ -110,8 +136,6 @@ done
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ocannl-bypass-rates.XXXXXX") ||
   die "cannot create temporary directory"
-cleanup() { rm -rf "$tmp"; }
-trap cleanup EXIT
 
 # One unit's hatched claims as rows: executable, claim, bypassed reaches,
 # checked reaches, and the hatches its bypasses took. Exit 3 is malformed input.
@@ -125,7 +149,8 @@ unit_rows() {
       next
     }
     index($0, "OCANNL_TOOL_VERDICT_BYPASS\t") == 1 || index($0, "OCANNL_TOOL_VERDICT_CHECKED\t") == 1 {
-      if (!actions || NF != 4 || $2 == "" || $3 == "" || $4 == "") { malformed = 1; next }
+      if (!actions || NF != 4 || $2 == "" || $3 == "" || $4 == "" ||
+          $2 ~ /[[:cntrl:]]/ || $3 ~ /[[:cntrl:]]/ || $4 ~ /[[:cntrl:]]/) { malformed = 1; next }
       key = $3 "\t" $4
       if (!(key in seen)) { seen[key] = 1; order[++n] = key }
       if (index($0, "OCANNL_TOOL_VERDICT_BYPASS\t") == 1) {
@@ -228,12 +253,13 @@ else
 fi
 
 if [ -n "$summary_path" ]; then
+  begin_summary_stage
   {
     printf 'schema\t1\nkind\tbypass-rates\nresult\t%s\t%d\t%d\n' \
       "$res_kind" "${#run_units[@]}" "$unverified" &&
       cat "$tmp/unit-summary" &&
       awk 'BEGIN { FS = "\t" } { printf "claim\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5 }' "$tmp/all-rows"
-  } >"$tmp/summary.tsv" || die "cannot stage summary"
-  cat "$tmp/summary.tsv" >"$summary_path" || die "cannot write summary $summary_path"
+  } >"$summary_stage" || die "cannot write summary $summary_path"
+  commit_summary_stage
 fi
 exit 0

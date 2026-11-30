@@ -1991,32 +1991,34 @@ grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): autotune_ti
 # back on corrupted .tsv, and distinguishes cached-unreached claims from
 # 0%-bypass checked ones.
 mkdir -p "$tmp/streaks/tsv"
-set +e
+rc=0
 "$aggregate" --summary "$tmp/streaks/tsv/skip-fail-1.tsv" \
   --known cc --known metal --known-box m4-max \
   --run cc m4-max "$tmp/streaks/cc-skip.records" \
   --run metal m4-max "$tmp/streaks/metal-skip.records" \
-  >"$tmp/streaks/tsv/skip-fail-1.txt"
-[ "$?" -eq 1 ]
+  >"$tmp/streaks/tsv/skip-fail-1.txt" || rc=$?
+[ "$rc" -eq 1 ]
+rc=0
 "$aggregate" --summary "$tmp/streaks/tsv/skip-fail-2.tsv" \
   --known cc --known metal --known-box m4-max --unswept-box m4-pro \
   --run cc m4-max "$tmp/streaks/cc-skip.records" \
   --run metal m4-max "$tmp/streaks/metal-skip.records" \
-  >"$tmp/streaks/tsv/skip-fail-2.txt"
-[ "$?" -eq 1 ]
+  >"$tmp/streaks/tsv/skip-fail-2.txt" || rc=$?
+[ "$rc" -eq 1 ]
+rc=0
 "$aggregate" --summary "$tmp/streaks/tsv/skip-partial-pot.tsv" \
   --known cc --known metal --known-box m4-max --known-box minix --known-box rog-nv \
   --run cc m4-max "$tmp/streaks/cc-skip.records" \
   --run metal minix "$tmp/streaks/metal-skip.records" \
-  >"$tmp/streaks/tsv/skip-partial-pot.txt"
-[ "$?" -eq 1 ]
+  >"$tmp/streaks/tsv/skip-partial-pot.txt" || rc=$?
+[ "$rc" -eq 1 ]
+rc=0
 "$aggregate" --summary "$tmp/streaks/tsv/skip-partial-clear-box.tsv" \
   --known cc --known metal --known-box m4-max --known-box minix --known-box rog-nv \
   --run cc m4-max "$tmp/streaks/cc-pass.records" \
   --run metal minix "$tmp/streaks/metal-skip.records" \
-  >"$tmp/streaks/tsv/skip-partial-clear-box.txt"
-[ "$?" -eq 1 ]
-set -e
+  >"$tmp/streaks/tsv/skip-partial-clear-box.txt" || rc=$?
+[ "$rc" -eq 1 ]
 "$aggregate" --summary "$tmp/streaks/tsv/skip-pass-box.tsv" \
   --known cc --known-box m4-max \
   --run cc m4-max "$tmp/streaks/cc-pass.records" \
@@ -2212,33 +2214,45 @@ for bad_bypass_tsv in bad-empty bad-bypass-schema bad-bypass-sum bad-bypass-unve
   [ "$bad_rc" -eq 2 ]
   grep -q '^sweep-streaks: malformed bypass report ' <<<"$bad_err"
 done
-# Aggregator --summary CLI/I/O refusals and no-write on malformed records.
-set +e
-"$aggregate" --summary >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$aggregate" --summary '' --known cc >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$aggregate" --summary "$tmp/streaks/tsv/a.tsv" --summary "$tmp/streaks/tsv/b.tsv" --known cc >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$aggregate" --summary "$tmp/streaks/no-such-dir/out.tsv" --known cc >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$aggregate" --summary "$tmp/streaks/tsv/uncreated-skip.tsv" --known cc --run cc m4-max "$tmp/hatched-legacy.records" >/dev/null 2>&1
-[ "$?" -eq 2 ]
+# Aggregator --summary CLI/I/O refusals, control-char record refusals, atomic
+# overwrite without stage residue, and no-write on malformed records.
+expect_rc() { # expected_rc cmd...
+  local want=$1 got=0
+  shift
+  "$@" >/dev/null 2>&1 || got=$?
+  [ "$got" -eq "$want" ]
+}
+expect_rc 2 "$aggregate" --summary
+expect_rc 2 "$aggregate" --summary '' --known cc
+expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv/a.tsv" --summary "$tmp/streaks/tsv/b.tsv" --known cc
+expect_rc 2 "$aggregate" --summary "$tmp/streaks/no-such-dir/out.tsv" --known cc
+expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv" --known cc
+expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv/uncreated-skip.tsv" --known cc --run cc m4-max "$tmp/hatched-legacy.records"
 [ ! -e "$tmp/streaks/tsv/uncreated-skip.tsv" ]
-"$bypasses" --summary >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$bypasses" --summary '' >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$bypasses" --summary "$tmp/streaks/tsv/a.tsv" --summary "$tmp/streaks/tsv/b.tsv" >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$bypasses" --summary "$tmp/streaks/no-such-dir/out.tsv" >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$bypasses" --run 'bad unit' "$tmp/hatched-bypass.records" >/dev/null 2>&1
-[ "$?" -eq 2 ]
-"$bypasses" --summary "$tmp/streaks/tsv/uncreated-bypass.tsv" --run a/cc "$tmp/hatched-legacy.records" >/dev/null 2>&1
-[ "$?" -eq 2 ]
+expect_rc 2 "$bypasses" --summary
+expect_rc 2 "$bypasses" --summary ''
+expect_rc 2 "$bypasses" --summary "$tmp/streaks/tsv/a.tsv" --summary "$tmp/streaks/tsv/b.tsv"
+expect_rc 2 "$bypasses" --summary "$tmp/streaks/no-such-dir/out.tsv"
+expect_rc 2 "$bypasses" --summary "$tmp/streaks/tsv"
+expect_rc 2 "$bypasses" --run 'bad unit' "$tmp/hatched-bypass.records"
+expect_rc 2 "$bypasses" --summary "$tmp/streaks/tsv/uncreated-bypass.tsv" --run a/cc "$tmp/hatched-legacy.records"
 [ ! -e "$tmp/streaks/tsv/uncreated-bypass.tsv" ]
-set -e
+# Records containing control characters (such as a literal CR) must be refused
+# during aggregation rather than written into a summary the streak checker rejects.
+printf 'OCANNL_TOOL_VERDICT_ACTION\tfoo.exe\t/tmp\t\nOCANNL_TOOL_VERDICT_SKIP\tbackend\tfoo.exe\tclaim\r\n' \
+  >"$tmp/streaks/tsv/cr-skip.records"
+printf 'OCANNL_TOOL_VERDICT_ACTION\tfoo.exe\t/tmp\t\nOCANNL_TOOL_VERDICT_CHECKED\thatch\tfoo.exe\tclaim\r\n' \
+  >"$tmp/streaks/tsv/cr-bypass.records"
+expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv/cr-skip.tsv" --known cc --run cc m4-max "$tmp/streaks/tsv/cr-skip.records"
+[ ! -e "$tmp/streaks/tsv/cr-skip.tsv" ]
+expect_rc 2 "$bypasses" --summary "$tmp/streaks/tsv/cr-bypass.tsv" --run m4-max/cc "$tmp/streaks/tsv/cr-bypass.records"
+[ ! -e "$tmp/streaks/tsv/cr-bypass.tsv" ]
+# Atomic standalone overwrite leaves no staging residue in the target directory.
+mkdir -p "$tmp/streaks/tsv/atomic"
+printf 'stale\n' >"$tmp/streaks/tsv/atomic/out.tsv"
+"$bypasses" --summary "$tmp/streaks/tsv/atomic/out.tsv" >/dev/null
+grep -qxF "$(printf 'result\tNOT_AGGREGATED\t0\t0')" "$tmp/streaks/tsv/atomic/out.tsv"
+[ "$(ls -A "$tmp/streaks/tsv/atomic")" = "out.tsv" ]
 
 streak_state=$tmp/streak-state
 run_streak_sweep() {

@@ -38,8 +38,9 @@
 #   kind<TAB>skip-coverage
 #   dimension<TAB>backend|environment<TAB>status<TAB>result<TAB>completed<TAB>known<TAB>findings_count
 #   finding<TAB>backend|environment<TAB>FAIL|POTENTIAL<TAB>executable<TAB>claim
-# The summary is staged internally and written only after input validation and
-# stdout reporting succeed; failing to write it exits 2.
+# The summary is staged in the target directory and published by atomic rename
+# only after input validation and stdout reporting succeed; failing to write it
+# exits 2.
 #
 # `--unswept-box BOX` (repeatable) names a declared measurement box excluded from
 # the sweep's required matrix (for example, a Mac peer covered by the local macOS
@@ -70,6 +71,14 @@ run_backends=()
 run_boxes=()
 run_records=()
 summary_path=
+tmp=
+summary_stage=
+
+cleanup() {
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  [ -z "$summary_stage" ] || rm -f "$summary_stage"
+}
+trap cleanup EXIT
 
 die() {
   echo "aggregate-skips: $*" >&2
@@ -78,6 +87,21 @@ die() {
 
 report_line() {
   printf '%s\n' "$1" || die "cannot write report"
+}
+
+begin_summary_stage() {
+  local dir base
+  [ ! -d "$summary_path" ] || die "cannot write summary $summary_path: is a directory"
+  dir=$(dirname "$summary_path")
+  base=$(basename "$summary_path")
+  [ -d "$dir" ] || die "cannot stage summary $summary_path"
+  summary_stage=$(mktemp "$dir/.${base}.stage.XXXXXX") ||
+    die "cannot stage summary $summary_path"
+}
+
+commit_summary_stage() {
+  mv -f "$summary_stage" "$summary_path" || die "cannot write summary $summary_path"
+  summary_stage=
 }
 
 while [ $# -gt 0 ]; do
@@ -195,9 +219,11 @@ if [ ${#run_backends[@]} -eq 0 ]; then
   if [ -n "$summary_path" ]; then
     env_status=insufficient
     [ ${#known_boxes[@]} -eq 0 ] && env_status=unavailable
+    begin_summary_stage
     printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\tinsufficient\tNOT_AGGREGATED\t0\t%d\t0\ndimension\tenvironment\t%s\tNOT_AGGREGATED\t0\t%d\t0\n' \
-      "${#known[@]}" "$env_status" "${#known_boxes[@]}" >"$summary_path" ||
+      "${#known[@]}" "$env_status" "${#known_boxes[@]}" >"$summary_stage" ||
       die "cannot write summary $summary_path"
+    commit_summary_stage
   fi
   exit 0
 fi
@@ -248,8 +274,6 @@ fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ocannl-skip-coverage.XXXXXX") ||
   die "cannot create temporary directory"
-cleanup() { rm -rf "$tmp"; }
-trap cleanup EXIT
 
 # A run's skipped claims of one scope: those a SKIP record names and no
 # EVALUATED record of the same run does. The run is every action of the unit
@@ -273,6 +297,7 @@ extract_claims() {
       # -- reported as such, as records predating EVALUATED judge as before.
       if (part[1] == "outside-sweep") {
         if (fields < 3 || fields > 4 || part[2] == "" || part[3] == "" ||
+            part[2] ~ /[[:cntrl:]]/ || part[3] ~ /[[:cntrl:]]/ ||
             (fields == 4 && (part[4] !~ /^(ci-step:[^:]+:[^:]+:.+|plain-run:[^:]+:.+)$/ ||
                              part[4] ~ /[[:cntrl:]]/)))
           malformed = 1
@@ -281,7 +306,8 @@ extract_claims() {
           owner[part[2] "\t" part[3]] = (fields == 4 ? part[4] : "")
         }
       }
-      else if (fields != 3 || part[2] == "" || part[3] == "") malformed = 1
+      else if (fields != 3 || part[2] == "" || part[3] == "" ||
+               part[2] ~ /[[:cntrl:]]/ || part[3] ~ /[[:cntrl:]]/) malformed = 1
       else if (part[1] == scope || (scope == "sweep" &&
                (part[1] == "backend" || part[1] == "environment")))
         skipped[part[2] "\t" part[3]] = 1
@@ -292,7 +318,8 @@ extract_claims() {
       if (!actions) malformed = 1
       record = substr($0, length("OCANNL_TOOL_VERDICT_EVALUATED\t") + 1)
       fields = split(record, part, "\t")
-      if (fields != 2 || part[1] == "" || part[2] == "") malformed = 1
+      if (fields != 2 || part[1] == "" || part[2] == "" ||
+          part[1] ~ /[[:cntrl:]]/ || part[2] ~ /[[:cntrl:]]/) malformed = 1
       else evaluated[part[1] "\t" part[2]] = 1
       next
     }
@@ -485,6 +512,7 @@ while IFS=$'\t' read -r test_id claim owner; do
 done <"$tmp/outside"
 
 if [ -n "$summary_path" ]; then
+  begin_summary_stage
   {
     printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\t%s\t%s\t%d\t%d\t%d\n' \
       "$b_sum_status" "$b_sum_result" "${#completed_backends[@]}" "${#known[@]}" "$b_sum_count" &&
@@ -498,8 +526,8 @@ if [ -n "$summary_path" ]; then
         awk -v v="$e_sum_result" 'BEGIN { FS = "\t" } { printf "finding\tenvironment\t%s\t%s\t%s\n", v, $1, $2 }' \
           "$tmp/common-environment"
       fi
-  } >"$tmp/summary.tsv" || die "cannot stage summary"
-  cat "$tmp/summary.tsv" >"$summary_path" || die "cannot write summary $summary_path"
+  } >"$summary_stage" || die "cannot write summary $summary_path"
+  commit_summary_stage
 fi
 
 exit "$failed"
