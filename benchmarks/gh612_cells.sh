@@ -264,10 +264,16 @@ cmd_snap() { (
   local snap="$out/armsnap"; rm -rf "$snap"; mkdir -p "$snap"
   cd "$tree/benchmarks" || exit 1
   rm -rf build_files
-  local f
-  f=$(BENCH_PRINT_ARTIFACT_ROUTINE="${ROUTINE}__seg" BENCH_PRINT_ARTIFACT_EXT=".hip" \
-    "$EXE" --ocannl_clean_up_build_files_on_startup=false --ocannl_suppress_welcome_message=true "$@") || exit 1
-  [ -n "$f" ] || { echo "gh612_cells: failed to resolve artifact path from $EXE" >&2; exit 1; }
+  local f=""
+  if f=$(BENCH_PRINT_ARTIFACT_ROUTINE="${ROUTINE}__seg" BENCH_PRINT_ARTIFACT_EXT=".hip" \
+    "$EXE" --ocannl_clean_up_build_files_on_startup=false --ocannl_suppress_welcome_message=true "$@" 2>/dev/null) \
+    && [ -n "$f" ]; then
+    :
+  else
+    # Historical pinned trees (gh612v_session.sh) predate routine_artifact_stem and
+    # BENCH_PRINT_ARTIFACT_ROUTINE; they write the raw path verbatim.
+    f="build_files/bench_gpt/${ROUTINE}__seg.hip"
+  fi
   ( while :; do
       if [ -f "$f" ]; then h=$(md5sum "$f" 2>/dev/null | cut -d' ' -f1)
         [ -n "$h" ] && [ ! -f "$snap/$h.hip" ] && cp "$f" "$snap/$h.hip"; fi
