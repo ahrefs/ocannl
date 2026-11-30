@@ -3440,31 +3440,63 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                   then check_range ~lo ~hi (Int64.of_float x)
                   else None
                 in
-                let eval_index ~lo ~hi ~env = function
-                  | Indexing.Fixed_idx n -> check_range ~lo ~hi (Int64.of_int n)
-                  | Indexing.Iterator s ->
-                      Option.bind
-                        (List.Assoc.find env ~equal:Indexing.equal_symbol s)
-                        ~f:(check_range ~lo ~hi)
-                  | Indexing.Affine { symbols; offset } ->
-                      Option.bind
-                        (check_range ~lo ~hi (Int64.of_int offset))
-                        ~f:(fun init ->
-                          List.fold_until symbols ~init
-                            ~f:(fun acc (c, s) ->
-                              match
-                                Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
-                                  ~f:(fun v ->
-                                    Option.bind
-                                      (check_range ~lo ~hi (Int64.of_int c))
-                                      ~f:(fun c ->
-                                        Option.bind (check_range ~lo ~hi v) ~f:(fun v ->
-                                            Option.bind (mul64 ~lo ~hi c v) ~f:(add64 ~lo ~hi acc))))
-                              with
-                              | Some next -> Continue next
-                              | None -> Stop None)
-                            ~finish:Option.some)
-                  | Indexing.Sub_axis | Indexing.Concat _ -> None
+                let ip_bounds = signed_bounds iprec in
+                let eval_index ~lo ~hi ~env idx =
+                  Option.bind ip_bounds ~f:(fun (ip_lo, ip_hi) ->
+                      let at_ip =
+                        match idx with
+                        | Indexing.Fixed_idx n -> check_range ~lo:ip_lo ~hi:ip_hi (Int64.of_int n)
+                        | Indexing.Iterator s ->
+                            Option.bind
+                              (List.Assoc.find env ~equal:Indexing.equal_symbol s)
+                              ~f:(check_range ~lo:ip_lo ~hi:ip_hi)
+                        | Indexing.Affine { symbols; offset } ->
+                            (* Match [Indexing.Doc_helpers.pp_axis_index] width and order (mirroring
+                               [Low_level.index_comparisons_total]): each [coeff * sym] product and
+                               left-associated partial sum runs at [Ops.index_prec ()], then [+
+                               offset] is added last at [Ops.index_prec ()], and only the final
+                               index converts to the condition's precision. *)
+                            let term (c, s) =
+                              Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
+                                ~f:(fun v ->
+                                  Option.bind (check_range ~lo:ip_lo ~hi:ip_hi v) ~f:(fun v ->
+                                      if c = 1 then Some v
+                                      else
+                                        Option.bind
+                                          (check_range ~lo:ip_lo ~hi:ip_hi (Int64.of_int c))
+                                          ~f:(fun c -> mul64 ~lo:ip_lo ~hi:ip_hi c v)))
+                            in
+                            let sum =
+                              match symbols with
+                              | [] -> Some 0L
+                              | first :: rest ->
+                                  List.fold_until rest ~init:(term first)
+                                    ~f:(fun acc item ->
+                                      match Option.both acc (term item) with
+                                      | None -> Stop None
+                                      | Some (a, b) -> (
+                                          match add64 ~lo:ip_lo ~hi:ip_hi a b with
+                                          | Some s -> Continue (Some s)
+                                          | None -> Stop None))
+                                    ~finish:Fn.id
+                            in
+                            Option.bind sum ~f:(fun sum ->
+                                if offset = 0 then Some sum
+                                else
+                                  let off64 = Int64.of_int offset in
+                                  let off_ok =
+                                    if offset > 0 then check_range ~lo:ip_lo ~hi:ip_hi off64
+                                    else
+                                      Option.bind (neg64 ~lo:ip_lo ~hi:ip_hi off64) ~f:(fun _ ->
+                                          check_range ~lo:ip_lo ~hi:ip_hi off64)
+                                  in
+                                  Option.bind off_ok ~f:(fun off ->
+                                      match symbols with
+                                      | [] -> Some off
+                                      | _ -> add64 ~lo:ip_lo ~hi:ip_hi sum off))
+                        | Indexing.Sub_axis | Indexing.Concat _ -> None
+                      in
+                      Option.bind at_ip ~f:(check_range ~lo ~hi))
                 in
                 let rec eval_const_int ~lo ~hi ~env (llsc : scalar_t) =
                   match llsc with
@@ -3632,16 +3664,37 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
             | None -> store
             | Some flag -> If { cond = (Get (flag, t_idcs), Ops.byte); body = store }
         in
-        (* Per-axis edge guards (construct-then-fold; they survive only for non-dividing tiles). *)
+        (* Per-axis bounds guards (construct-then-fold; [simplify_llc] folds statically in-bounds
+           ones away). Tile axes always carry the upper bound [< tgt_dims.(a)] for non-dividing
+           tiles. Whenever [dropped_conds] is non-empty, a dropped inner guard may have been what
+           kept a shifted or non-tile coordinate in bounds (e.g. [if d < i then out[i - 1] += ...],
+           gh-ocannl-2546), so guard every non-flattened axis with [0 <= src_idcs.(a) <
+           tgt_dims.(a)] on both init-load and store-back — keeping loads valid for
+           [Low_level.validate_guarded_reads] and keeping store-back's outer bounds identical to
+           init-load's so [acc_touched] is never read uninitialized. *)
         let stmt =
-          Array.fold tile_axes ~init:stmt ~f:(fun stmt (a, _) ->
-              let cond =
-                Binop
-                  ( Ops.Cmplt,
-                    (Embed_index src_idcs.(a), iprec),
-                    (Constant (Float.of_int tgt_dims.(a)), iprec) )
-              in
-              If { cond = (cond, iprec); body = stmt })
+          if List.is_empty dropped_conds then
+            Array.fold tile_axes ~init:stmt ~f:(fun stmt (a, _) ->
+                let cond =
+                  Binop
+                    ( Ops.Cmplt,
+                      (Embed_index src_idcs.(a), iprec),
+                      (Constant (Float.of_int tgt_dims.(a)), iprec) )
+                in
+                If { cond = (cond, iprec); body = stmt })
+          else
+            Array.foldi src_idcs ~init:stmt ~f:(fun a stmt idx ->
+                match idx with
+                | Indexing.Sub_axis -> stmt
+                | _ ->
+                    let upper =
+                      Binop
+                        ( Ops.Cmplt,
+                          (Embed_index idx, iprec),
+                          (Constant (Float.of_int tgt_dims.(a)), iprec) )
+                    in
+                    let lower = Binop (Ops.Cmple, (Constant 0., iprec), (Embed_index idx, iprec)) in
+                    If { cond = (lower, iprec); body = If { cond = (upper, iprec); body = stmt } })
         in
         let nest =
           Map.fold fresh_syms ~init:stmt ~f:(fun ~key:s ~data:s' body ->

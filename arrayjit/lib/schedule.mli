@@ -327,10 +327,16 @@ type optop =
           the transfers already carry that same edge guard). Any other varying condition — data
           dependent, or mixing a hardware symbol into a comparison that is not [target]'s index — is
           rejected, since it could restrict which threads accumulate while the transfers write back
-          an accumulator that never received the update. Whenever a widened tile ([wide = true]) is
-          not statically guaranteed to update every in-bounds transferred cell at exact signed
-          integer guard precision (e.g., under non-invariant inner guards referencing outer/tile
-          loops, non-integer-precision guards, strict sub-bound output masks [< n] with
+          an accumulator that never received the update. Whenever non-invariant inner guards are
+          omitted from the transfers, both init-load and store-back carry construct-then-fold bounds
+          guards [0 <= src_idcs.(a) < tgt_dims.(a)] on every non-flattened axis so shifted or
+          non-tile coordinates that the omitted guard kept in bounds never read or write out of
+          bounds (statically in-bounds guards fold away in {!apply}'s trailing simplify). Whenever a
+          widened tile ([wide = true]) is not statically guaranteed to update every in-bounds
+          transferred cell at exact signed integer precision (evaluating embedded affine indices at
+          [Ops.index_prec ()] in renderer order before converting to the guard's precision — e.g.,
+          under non-invariant inner guards referencing outer/tile loops, non-integer-precision
+          guards, overflowing index arithmetic, strict sub-bound output masks [< n] with
           [n < tgt_dims.(a)], or dead loops), [Privatize] mints a companion per-cell [Ops.byte]
           [Local] flag ([acc_touched]), initializes it to [0] on each init-load, sets it to [1]
           alongside each remapped write, and guards store-back with it so untouched cells are never

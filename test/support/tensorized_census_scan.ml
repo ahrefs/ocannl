@@ -36,11 +36,11 @@
       and [qkv_mma:] are words and [comma] or [gemma] are not.
     - {b A label asserts parity} by a word starting [match], [bitwise], [parity] or [reference], or
       the phrases [within tolerance] or [same values].
-    - {b An item executes} when it references one of: [Ll_test.execute], [execute_with_census],
-      [run], [run_linked], [run_routine], [optimize_and_execute]; [Context.run]; [Train.run],
-      [run_once], [forward_once], [update_once]. The [Ll_test] ones are pinned to the harness: the
-      ratchet derives the top-level bindings of [test/support/ll_test.ml] that reach [Context.run]
-      ({!executors_of_harness}) and fails when the two sets differ.
+    - {b An item executes} when it references one of: [Ll_test.execute], [execute_fp8],
+      [execute_with_census], [run], [run_linked], [run_routine], [optimize_and_execute];
+      [Context.run]; [Train.run], [run_once], [forward_once], [update_once]. The [Ll_test] ones are
+      pinned to the harness: the ratchet derives the top-level bindings of [test/support/ll_test.ml]
+      that reach [Context.run] ({!executors_of_harness}) and fails when the two sets differ.
     - {b An item judges the census} when it references one of the census PREDICATES --
       [Ll_test.rendered_tensorized], [all_tensorized], [all_declined], [all_rendered],
       [none_emitted], [census_all], [census_agrees_with_capability]; [C_syntax.equal_tensorization],
@@ -102,6 +102,7 @@ let forms =
     ( "Ll_test",
       [
         ("execute", Execution);
+        ("execute_fp8", Execution);
         ("execute_with_census", Execution);
         ("run", Execution);
         ("run_linked", Execution);

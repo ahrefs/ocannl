@@ -10,11 +10,11 @@ module LL = Ir.Low_level
 module Tn = Ir.Tnode
 module Sched = Ir.Schedule
 module Outcome = Ir.Schedule_outcome
-module Nd = Ir.Ndarray
 open Verdict.Claims
 
 let fp8 = Ir.Ops.fp8
 let single = Ir.Ops.single
+let run_fp8 = Ll_test.execute_fp8
 
 let fmt_bytes bs =
   Array.to_list bs |> List.map ~f:(Printf.sprintf "0x%02x") |> String.concat ~sep:" "
@@ -43,27 +43,6 @@ let assert_wide_without_touched ~label ~target llc =
   p_all (label ^ " mints a wide f32 accumulator tile") acc_tiles ~f:(fun tn ->
       Ir.Ops.equal_prec (Lazy.force tn.Tn.storage_prec) single);
   p_empty (label ^ " emits no acc_touched flag tile") ~over:acc_tiles touched_tiles
-
-let run_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
-  let seed =
-    Bigarray.Array1.of_array Bigarray.Char Bigarray.C_layout (Array.map initial ~f:Char.of_int_exn)
-    |> Bigarray.genarray_of_array1
-  in
-  let opt = Ll_test.optimize_scoped ~name ~raw code in
-  let opt = if List.is_empty sched then opt else Sched.apply sched opt in
-  let ctx, routine = Ll_test.link ~name opt in
-  let ctx = Context.from_host ctx out (Nd.Fp8_nd seed) in
-  let ctx = Context.run ctx routine in
-  let result = Context.to_host ctx out in
-  Context.release ctx;
-  let bytes =
-    match result with
-    | Nd.Fp8_nd arr ->
-        let arr = Bigarray.array1_of_genarray arr in
-        Array.init (Array.length initial) ~f:(fun j -> Char.to_int arr.{j})
-    | _ -> failwith "expected FP8 storage"
-  in
-  (opt, bytes)
 
 (* --- 1. Four-cell discriminating E5M2 fixture: untouched +inf (0x7c), NaN payload (0x7d), partial
    update (1.0 + 0.5 -> 1.5 = 0x3e), and wide single-rounding (8.0 + 0.625 + 0.75 = 9.375 -> 10.0 =
@@ -235,7 +214,103 @@ let () =
         opt_f32g.LL.llc;
       p_all2
         "f32-precision reduction guard Privatize preserves untouched bytes when guard rounds false"
-        got_f32g f32_initial ~f:Int.equal)
+        got_f32g f32_initial ~f:Int.equal;
+      (* Shifted-index guarded-load regression (checkpoint blocking 1): [for i in 0..3, for d in
+         0..1, if (d + 1 < i) out[i - 1] += 0.5] accesses only [out[1], out[2]] (in bounds); at [i =
+         0] [out[-1]] is out of bounds and at [i = 1] [out[0] = 0x7d] is in bounds yet untouched.
+         Both scalar [Privatize] and multi-cell [Swap; Privatize] must keep the init-load protected
+         ([unguarded_read_violation = None]) and match the materialized reference. *)
+      let build_shifted ~first_id ~label =
+        let si = sym () and sd = sym () in
+        let out_sh = node_factory ~prec:fp8 ~first_id ~dims:[| 4 |] () ("pgf8_shifted_" ^ label) in
+        materialize out_sh;
+        let sh_cell = aff [ (1, si) ] (-1) in
+        let sh_guard = cmp Ir.Ops.Cmplt (embed_idx (aff [ (1, sd) ] 1)) (embed si) in
+        let sh_entry =
+          loop_n si 4
+            (loop_n sd 2
+               (if_ sh_guard (set_at out_sh sh_cell (add_own (get out_sh [| sh_cell |]) (c 0.5)))))
+        in
+        (out_sh, si, sd, sh_entry)
+      in
+      let sh_initial = [| 0x7d; 0x3c; 0x48; 0x7c |] in
+      let out_sh_ref, _, _, sh_entry_ref = build_shifted ~first_id:25478 ~label:"ref" in
+      let _, sh_ref =
+        run_fp8 ~name:"pgf8_shifted_ref" ~raw:sh_entry_ref ~out:out_sh_ref ~initial:sh_initial
+          sh_entry_ref
+      in
+      let out_sh_s, _si_s, sd_s, sh_entry_s = build_shifted ~first_id:25479 ~label:"scalar" in
+      let opt_sh_s, got_sh_s =
+        run_fp8 ~name:"pgf8_shifted_scalar" ~raw:sh_entry_s ~out:out_sh_s ~initial:sh_initial
+          ~sched:[ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_sh_s ~over:sd_s ]
+          sh_entry_s
+      in
+      p "shifted-index scalar Privatize keeps its init-load guarded (no unguarded_read_violation)"
+        (Option.is_none (LL.unguarded_read_violation opt_sh_s.LL.llc));
+      p_all2 "shifted-index scalar Privatize matches materialized reference byte for byte" got_sh_s
+        sh_ref ~f:Int.equal;
+      let out_sh_m, si_m, sd_m, sh_entry_m = build_shifted ~first_id:25480 ~label:"multicell" in
+      let opt_sh_m, got_sh_m =
+        run_fp8 ~name:"pgf8_shifted_multicell" ~raw:sh_entry_m ~out:out_sh_m ~initial:sh_initial
+          ~sched:
+            [
+              Sched.Swap { outer = si_m; inner = sd_m };
+              Sched.privatize ~accum_prec:backend_accum_prec ~target:out_sh_m ~over:sd_m;
+            ]
+          sh_entry_m
+      in
+      p
+        "shifted-index multi-cell Privatize keeps its init-load guarded (no \
+         unguarded_read_violation)"
+        (Option.is_none (LL.unguarded_read_violation opt_sh_m.LL.llc));
+      p_all2 "shifted-index multi-cell Privatize matches materialized reference byte for byte"
+        got_sh_m sh_ref ~f:Int.equal;
+      (* Renderer-order index-precision overflow controls (checkpoint blocking 2): with default
+         32-bit [Ops.index_prec ()], an [Int64] guard [0 < 1073741824 * k] at [k = 2] overflows
+         signed 32-bit before widening to [Int64], and an [Int32] guard [0 < 1073741824 * k1 +
+         1073741824 * k2 - 1] at [(1, 1)] overflows signed 32-bit on the left-associated partial sum
+         before subtracting [1]. Both must retain [acc_touched]. *)
+      let oi = sym () and ok = sym () in
+      let out_ovf1 = node_factory ~prec:fp8 ~first_id:25481 ~dims:[| 2 |] () "pgf8_ovf_i64" in
+      materialize out_ovf1;
+      let ovf1_guard =
+        cmp_at Ir.Ops.int64 Ir.Ops.Cmplt
+          (embed_idx (fixed 0))
+          (embed_idx (aff [ (1073741824, ok) ] 0))
+      in
+      let ovf1_entry =
+        loop_n oi 2
+          (loop ~from_:2 ~upto:3 ok
+             (if_at Ir.Ops.int64 ovf1_guard
+                (set_at out_ovf1 (iter oi) (add_own (get out_ovf1 [| iter oi |]) (c 1.0)))))
+      in
+      let opt_ovf1 =
+        optimize_scoped ~name:"pgf8_ovf_i64" ~raw:ovf1_entry ovf1_entry
+        |> Sched.apply [ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_ovf1 ~over:ok ]
+      in
+      assert_wide_and_touched ~label:"32-bit product overflow under Int64 guard Privatize"
+        ~target:out_ovf1 opt_ovf1.LL.llc;
+      let oi2 = sym () and ok1 = sym () and ok2 = sym () in
+      let out_ovf2 = node_factory ~prec:fp8 ~first_id:25482 ~dims:[| 2 |] () "pgf8_ovf_psum" in
+      materialize out_ovf2;
+      let ovf2_guard =
+        cmp Ir.Ops.Cmplt
+          (embed_idx (fixed 0))
+          (embed_idx (aff [ (1073741824, ok1); (1073741824, ok2) ] (-1)))
+      in
+      let ovf2_entry =
+        loop_n oi2 2
+          (loop ~from_:1 ~upto:1 ok1
+             (loop ~from_:1 ~upto:1 ok2
+                (if_ ovf2_guard
+                   (set_at out_ovf2 (iter oi2) (add_own (get out_ovf2 [| iter oi2 |]) (c 1.0))))))
+      in
+      let opt_ovf2 =
+        optimize_scoped ~name:"pgf8_ovf_psum" ~raw:ovf2_entry ovf2_entry
+        |> Sched.apply [ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_ovf2 ~over:ok1 ]
+      in
+      assert_wide_and_touched ~label:"left-associated partial-sum overflow guard Privatize"
+        ~target:out_ovf2 opt_ovf2.LL.llc)
 
 (* --- 2. Outer-loop reset + mixed Split-remainder & user guard: slot [i_i = 0] is updated in [i_o =
    0] (cell 0) and untouched in [i_o = 1] (cell 3 = 0x7d). --- *)

@@ -13679,14 +13679,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules privatize_guarded_fp8)
- (libraries
-  base
-  stdio
-  arrayjit.verdict
-  ll_test
-  test_utils
-  arrayjit.context
-  arrayjit.ir))
+ (libraries base stdio arrayjit.verdict ll_test test_utils arrayjit.ir))
 
 (test
  (name privatize_recheck)
