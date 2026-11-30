@@ -771,34 +771,47 @@ let pool_core_class_of_string = function
   | "efficiency" -> Some `Efficiency
   | _ -> None
 
+type probed_pool_topology = {
+  classes : Utils.Cpu_topology.core_class list;
+  hypervisor : [ `Yes | `No | `Unknown ];
+  effective : int;
+  affinity_mask : int64 option;
+}
+
+let pool_decision_with ?probed_parallel_grid ?probed_pool_topology () =
+  let open Utils.Cpu_topology in
+  let setting_str =
+    String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_pool_core_class")
+  in
+  let setting =
+    match pool_core_class_of_string setting_str with
+    | Some s -> s
+    | None ->
+        invalid_arg
+          ("cc_pool_core_class: expected auto | all | performance | efficiency, got " ^ setting_str)
+  in
+  let openmp =
+    match parallel_grid_syntax_setting_with ?probed_parallel_grid () with
+    | `Openmp -> true
+    | `Dispatch | `None -> false
+  in
+  let effective, affinity_mask, classes, hypervisor =
+    match probed_pool_topology with
+    | Some topo ->
+        (topo.effective, topo.affinity_mask, (fun () -> topo.classes), fun () -> topo.hypervisor)
+    | None -> (effective_cpu_count (), current_affinity_mask (), core_classes, hypervisor_present)
+  in
+  (* The class and hypervisor probes only matter where a restriction is possible at all; skip their
+     syscalls when the outcome is structurally "keep". *)
+  if (not openmp) || Poly.equal setting `All then unrestricted_decision ~effective ~affinity_mask
+  else
+    decide_pool_restriction ~openmp ~setting ~classes:(classes ()) ~hypervisor:(hypervisor ())
+      ~effective ~affinity_mask
+
 let pool_restriction =
   lazy
     (let open Utils.Cpu_topology in
-     let setting_str =
-       String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_pool_core_class")
-     in
-     let setting =
-       match pool_core_class_of_string setting_str with
-       | Some s -> s
-       | None ->
-           invalid_arg
-             ("cc_pool_core_class: expected auto | all | performance | efficiency, got "
-            ^ setting_str)
-     in
-     let openmp =
-       match parallel_grid_syntax_setting () with `Openmp -> true | `Dispatch | `None -> false
-     in
-     let effective = effective_cpu_count () in
-     let affinity_mask = current_affinity_mask () in
-     let decision =
-       (* The class and hypervisor probes only matter where a restriction is possible at all; skip
-          their syscalls when the outcome is structurally "keep". *)
-       if (not openmp) || Poly.equal setting `All then
-         unrestricted_decision ~effective ~affinity_mask
-       else
-         decide_pool_restriction ~openmp ~setting ~classes:(core_classes ())
-           ~hypervisor:(hypervisor_present ()) ~effective ~affinity_mask
-     in
+     let decision = pool_decision_with () in
      match decision.pool_restrict with
      | None -> decision
      | Some cls -> (
@@ -813,7 +826,7 @@ let pool_restriction =
 let effective_pool_width () = (Lazy.force pool_restriction).Utils.Cpu_topology.pool_width
 let pool_tag () = (Lazy.force pool_restriction).Utils.Cpu_topology.pool_tag
 
-let parallel_grid_chunks_setting_with ?probed_pool_width () =
+let parallel_grid_chunks_setting_with ?probed_parallel_grid ?probed_pool_topology () =
   match Int.of_string @@ Utils.get_global_arg ~default:"0" ~arg_name:"cc_parallel_chunks" with
   | n when n > 0 -> n
   (* Auto: a small multiple of the worker-pool width -- enough chunks that uneven per-chunk cost
@@ -821,7 +834,13 @@ let parallel_grid_chunks_setting_with ?probed_pool_width () =
      pool-policy result (gh-ocannl-530), which is affinity-respecting -- unlike
      [Domain.recommended_domain_count], which on Windows reports the full machine under any pinning,
      silently mis-sizing the grid decomposition of a pinned run. *)
-  | _ -> 4 * Option.value_or_thunk probed_pool_width ~default:effective_pool_width
+  | _ ->
+      let width =
+        match probed_pool_topology with
+        | None -> effective_pool_width ()
+        | Some _ -> (pool_decision_with ?probed_parallel_grid ?probed_pool_topology ()).pool_width
+      in
+      4 * width
 
 let parallel_grid_chunks_setting () = parallel_grid_chunks_setting_with ()
 
@@ -1005,8 +1024,8 @@ end
 let translation_units_compiled () = Stdlib.Atomic.get Translation_units.count
 
 let codegen_tag_with ?probed_compiler ?probed_target_fp ?probed_arch ?probed_simd ?probed_fma_chain
-    ?probed_avx512 ?probed_native_vector_file ?probed_fp16 ?probed_parallel_grid ?probed_pool_width
-    ?omp_env () =
+    ?probed_avx512 ?probed_native_vector_file ?probed_fp16 ?probed_parallel_grid
+    ?probed_pool_topology ?omp_env () =
   let compiler = compiler_command_with ?probed_compiler () in
   let target_fp =
     Option.value_or_thunk probed_target_fp ~default:(fun () -> Lazy.force target_fingerprint)
@@ -1047,7 +1066,9 @@ let codegen_tag_with ?probed_compiler ?probed_target_fp ?probed_arch ?probed_sim
     match parallel_grid with
     | `None -> [ "grid-none" ]
     | (`Dispatch | `Openmp) as mode ->
-        let parallel_chunks = parallel_grid_chunks_setting_with ?probed_pool_width () in
+        let parallel_chunks =
+          parallel_grid_chunks_setting_with ?probed_parallel_grid ?probed_pool_topology ()
+        in
         let runtime_controls =
           match mode with
           | `Dispatch -> []

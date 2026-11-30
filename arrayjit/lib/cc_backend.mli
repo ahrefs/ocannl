@@ -65,6 +65,24 @@ val timing_identity : unit -> Ir.Backend_intf.timing_identity option
     Executable provenance retains the probe cache's path/size/mtime contract; opaque wrappers and
     separately updated runtime libraries are not completely fingerprinted. *)
 
+type probed_pool_topology = {
+  classes : Utils.Cpu_topology.core_class list;
+  hypervisor : [ `Yes | `No | `Unknown ];
+  effective : int;
+  affinity_mask : int64 option;
+}
+(** Raw host CPU topology facts fed into {!pool_decision_with} and {!codegen_tag_with} so continuity
+    tests exercise [cc_pool_core_class] and {!Utils.Cpu_topology.decide_pool_restriction}
+    deterministically across hosts (gh-ocannl-2522). *)
+
+val pool_decision_with :
+  ?probed_parallel_grid:[ `None | `Dispatch | `Openmp ] ->
+  ?probed_pool_topology:probed_pool_topology ->
+  unit ->
+  Utils.Cpu_topology.pool_decision
+(** The production pool-uniformity decision (reading [cc_pool_core_class] and [cc_parallel_grid])
+    without applying OS process-affinity restrictions, using optional fixed topology facts. *)
+
 val codegen_tag_with :
   ?probed_compiler:string ->
   ?probed_target_fp:string ->
@@ -75,7 +93,7 @@ val codegen_tag_with :
   ?probed_native_vector_file:int * int ->
   ?probed_fp16:[ `None | `Promoted | `Native ] ->
   ?probed_parallel_grid:[ `None | `Dispatch | `Openmp ] ->
-  ?probed_pool_width:int ->
+  ?probed_pool_topology:probed_pool_topology ->
   ?omp_env:(string -> string option) ->
   unit ->
   string
