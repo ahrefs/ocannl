@@ -380,6 +380,7 @@
   (alias runtest-scope_collapse_rounding)
   (alias runtest-sketch_family_tree)
   (alias runtest-stored_template_elision)
+  (alias runtest-sub_reduction_localization)
   (alias runtest-tf32_fissioned_epilogue)
   (alias runtest-tile_mma_forced_decline)
   (alias runtest-tile_mma_narrow)
@@ -17179,6 +17180,33 @@
   (env_var OCANNL_BACKEND))
  (modules stretch_resolution)
  (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2542: float subtractive reduction canonicalization ([acc -= b] -> [acc += -b]) so
+; [peel_accum_nest], [elide_covered_zeros], wide bf16 residency and Metal localization cover
+; [Operation.sub] backward ([mean.grad], [log.grad]) and [%cd] [=-] reductions while keeping
+; sibling-observer hazards, right-hand [x - acc], integer [Sub], pointwise [Sub] and dynamic
+; [Set_dynamic] scatters intact. Backend-uniform; Metal volatility leg skips elsewhere.
+
+(test
+ (name sub_reduction_localization)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules sub_reduction_localization)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  test_utils
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context
+  arrayjit.autotune)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

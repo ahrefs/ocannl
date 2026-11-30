@@ -2292,6 +2292,15 @@ val without_node_bounds : (unit -> 'a) -> 'a
     autotuner's replay of a saved schedule must rebuild the very code it was saved against. Less
     folding is always sound: a guard left in place is only checked at run time. *)
 
+val canonicalize_sub_accumulations : t -> t
+(** gh-ocannl-2542: rewrite float subtractive self-accumulations [tn[idcs] := tn[idcs] - b] inside a
+    live enclosing [For_loop] whose index does not appear in [idcs] (and with [b] free of [tn]) to
+    [tn[idcs] := tn[idcs] + (-b)], so reduction analysis, localization, zero elision, sinking,
+    split-reduce and accumulator residency treat them uniformly with [Ops.Add]. Excludes integer
+    precisions, pointwise/non-reduction [Sub], right-hand [b - tn[idcs]], pre-existing [Local_scope]
+    [Set_local]s and [Set_dynamic] scatters. Run by [optimize_proc] immediately after the entry
+    validation gates and before [cached_analyze_proc]; exposed for direct testing. *)
+
 val sink_narrow_reduction_loops : t -> t
 (** In a perfect serial nest updating a narrow-float node read only at the written cell, put cell
     loops outside reductions so code generation can hold the whole reduction at [accum_prec]

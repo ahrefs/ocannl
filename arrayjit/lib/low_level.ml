@@ -15847,6 +15847,62 @@ let slice_alias_violation (root : t) : string option =
 let validate_no_slice_aliases ?(site = "Low_level.validate_no_slice_aliases") (llc : t) : unit =
   Option.iter (slice_alias_violation llc) ~f:(fun msg -> invalid_arg (site ^ ": " ^ msg))
 
+(* gh-ocannl-2542: canonicalize float subtractive self-accumulations inside reduction loops so the
+   rest of the compiler sees a standard associative-commutative [Add] reduction.
+
+   Closed allowlist: rewrites ONLY a static [Set] of the form [Set { tn; idcs; llsc = Binop
+   (Ops.Sub, (Get (tn', idcs'), p_acc), (b, p_b)); _ }] where: - [Ops.is_float (Lazy.force
+   tn.Tn.storage_prec)] (IEEE-754 negation is an exact sign-bit flip, so [a + (-b)] is bit-for-bit
+   identical to [a - b] across all finite values, signed zeros, infinities and NaNs, while excluding
+   signed-integer [-INT_MIN] UB and unsigned promotions); - [Tn.equal tn tn'] and [Array.equal
+   Indexing.equal_axis_index idcs idcs'] (left-operand self-accumulation [acc = acc - b];
+   right-operand [b - acc] is an alternating recurrence and is left alone); - [not
+   (scalar_touches_tn tn b)] ([b] does not read [tn]); - at least one enclosing live [For_loop]
+   ([to_ >= from_]) binds a symbol not mentioned in [idcs] (so pointwise updates such as SGD [p =-
+   lr * delta] and 0-D scalar updates stay [Sub]).
+
+   Deliberately excluded: integer precisions, non-reduction/pointwise [Sub], right-hand [b - acc],
+   self-referencing [b], [Set_local] inside pre-existing [Local_scope] (preserving
+   [accum_width.ml]'s non-reduction recurrence boundary), [Set_dynamic] scatters, and raw
+   [analyze_proc] / [specialize_proc] probes.
+
+   The new [Unop (Ops.Neg, (b, p_b))] carries annotation [p_tn = Lazy.force tn.Tn.storage_prec],
+   matching the homogeneous [Add] slot's evaluation precision so [validate_operand_precisions]
+   accepts it at both gates and [b] keeps its original evaluation precision inside [Neg]. Running
+   ahead of [cached_analyze_proc] ensures both virtualized and materialized placements receive the
+   same [Ops.Add] reduction classification (accumulator residency and Metal's localized
+   [volatile_serial_accumulation] protection). *)
+let canonicalize_sub_accumulations (llc : t) : t =
+  let rec go ~enclosing_for (c : t) : t =
+    match c with
+    | For_loop ({ index; from_; to_; body; _ } as r) ->
+        let enclosing_for = if to_ >= from_ then index :: enclosing_for else enclosing_for in
+        For_loop { r with body = go ~enclosing_for body }
+    | Scan_loop ({ body; _ } as r) -> Scan_loop { r with body = go ~enclosing_for body }
+    | If ({ body; _ } as r) -> If { r with body = go ~enclosing_for body }
+    | Seq (a, b) -> Seq (go ~enclosing_for a, go ~enclosing_for b)
+    | Tile_mma ({ fallback; _ } as r) -> Tile_mma { r with fallback = go ~enclosing_for fallback }
+    | Set ({ tn; idcs; llsc = Binop (Ops.Sub, (Get (tn', idcs'), p_acc), (b, p_b)); _ } as r) ->
+        let p_tn = Lazy.force tn.Tn.storage_prec in
+        if
+          Ops.is_float p_tn && Tn.equal tn tn'
+          && Array.equal Indexing.equal_axis_index idcs idcs'
+          && (not (scalar_touches_tn tn b))
+          && List.exists enclosing_for ~f:(fun s ->
+              not (Array.exists idcs ~f:(axis_index_mentions_symbol s)))
+        then
+          Set
+            {
+              r with
+              llsc = Binop (Ops.Add, (Get (tn', idcs'), p_acc), (Unop (Ops.Neg, (b, p_b)), p_tn));
+            }
+        else c
+    | ( Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_local _ | Set_dynamic _
+      | Set_from_vec _ | Declare_local _ | Workgroup_barrier ) as leaf ->
+        leaf
+  in
+  go ~enclosing_for:[] llc
+
 let optimize_proc ~blends_value_selects ~accum_prec (input_ctx : optimize_ctx) static_indices llc =
   (* gh-ocannl-584: the pipeline's entry gate for scope purity, ahead of the analysis cache so a
      digest hit cannot skip it. Codegen's gate alone would not do: [hoist_cross_statement_cse] lifts
@@ -15869,6 +15925,7 @@ let optimize_proc ~blends_value_selects ~accum_prec (input_ctx : optimize_ctx) s
   (* gh-ocannl-1709: an operand annotation a homogeneous operator would ignore is a request, not a
      description, refused while it is still the builder's shape. *)
   validate_operand_precisions ~site:"Low_level.optimize_proc" llc;
+  let llc = canonicalize_sub_accumulations llc in
   specialize_proc ~blends_value_selects ~accum_prec input_ctx
     (cached_analyze_proc static_indices llc)
 
