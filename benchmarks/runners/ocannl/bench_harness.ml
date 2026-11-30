@@ -1479,7 +1479,41 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
   in
   (bind, compile)
 
-let written_tensor_names seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.debug_name
+let dedup_preserve_order xs =
+  let seen = Hash_set.create (module String) in
+  List.filter xs ~f:(fun x ->
+      if Hash_set.mem seen x then false
+      else (
+        Hash_set.add seen x;
+        true))
+
+(** Renderer-independent tensor identifiers written by [seg] ({!Ir.Tnode.label_name},
+    gh-ocannl-2538): unlike {!Ir.Tnode.debug_name}, these never shift when a renderer mints
+    collision-avoiding [n<id>_] prefixes. *)
+let written_tensor_names seg =
+  dedup_preserve_order (List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.label_name)
+
+(** Non-global on-chip scratch or staging buffers written by [seg] (gh-ocannl-2538). *)
+let scratch_tensor_names seg =
+  dedup_preserve_order
+    (List.filter_map (writes_of seg.Ir.Low_level.llc) ~f:(fun tn ->
+         if Ir.Cost_model.global_in seg tn then None else Some (Tn.label_name tn)))
+
+(** Label names shared by two or more distinct tensor nodes ([Tnode.uid]) across [kernels]
+    (gh-ocannl-2538). *)
+let ambiguous_tensor_names kernels =
+  let uids_by_name = Hashtbl.create (module String) in
+  List.iter kernels ~f:(fun (_, seg) ->
+      List.iter (writes_of seg.Ir.Low_level.llc) ~f:(fun tn ->
+          let name = Tn.label_name tn in
+          let uids =
+            Hashtbl.find_or_add uids_by_name name ~default:(fun () -> Hash_set.create (module Int))
+          in
+          Hash_set.add uids tn.Tn.uid));
+  let ambiguous = Hash_set.create (module String) in
+  Hashtbl.iteri uids_by_name ~f:(fun ~key ~data ->
+      if Hash_set.length data > 1 then Hash_set.add ambiguous key);
+  ambiguous
 
 let segment_launch_geometry seg =
   let d = Ir.Low_level.launch_dims seg.Ir.Low_level.llc in
@@ -1715,11 +1749,11 @@ let dominant_kernel_record ~segment ~segments ~declined ~seg_ms ?(seg_ms_lo = Fl
   let written_tensors = written_tensor_names seg in
   let launch_geometry = segment_launch_geometry seg in
   let writes =
-    let shown = List.take written_tensors label_writes in
+    let names = List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.debug_name in
+    let shown = List.take names label_writes in
     String.concat ~sep:" " shown
     ^
-    if List.length written_tensors > label_writes then
-      Printf.sprintf " +%d" (List.length written_tensors - label_writes)
+    if List.length names > label_writes then Printf.sprintf " +%d" (List.length names - label_writes)
     else ""
   in
   ( {
@@ -1812,16 +1846,20 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
   in
   let kernels = shipped_kernels routines in
   let n = List.length kernels in
-  let no_kernel ?(kernels = []) note =
+  let no_kernel ?kernels note =
     Stdio.eprintf "bench: dominant kernel: %s\n%!" note;
-    Bench_json.dominant_kernel_object ~note ~kernels ~ceiling:(Error note) None
+    Bench_json.dominant_kernel_object ~note ?kernels ~ceiling:(Error note) None
   in
   (* The screen's candidates: kernel index, its compiled context and routine, its screen reading.
      Held compiled until the re-timing, and released on every path out of the instrument. *)
   let held = ref [] in
   (* Screen readings the admission gate refused, per stage: ranked by their minimum all the same
-     ({!Bench_retime.screen_reading}), and counted for the closing line. *)
+     ({!Bench_retime.screen_reading}), counted for the closing line, and tracked by segment ordinal
+     so refused screening minimums are flagged [admitted: false] and excluded from timing deltas
+     (gh-ocannl-2538). *)
   let refused_screen = ref 0 and refused_rescreen = ref 0 in
+  let refused_screen_ids = Hash_set.create (module Int)
+  and refused_rescreen_ids = Hash_set.create (module Int) in
   let retiming = ref None in
   let over_budget_note () =
     Printf.sprintf
@@ -1855,7 +1893,9 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
         let reading, refused =
           Bench_retime.read_screen ~timing:Bench_retime.screen_timing (kctx, routine)
         in
-        if refused then Int.incr refused_screen;
+        if refused then (
+          Int.incr refused_screen;
+          Hash_set.add refused_screen_ids i);
         held :=
           List.map !held ~f:(fun ((k, c, r, _) as e) -> if k = i then (k, c, r, reading) else e);
         let _kept, dropped =
@@ -1897,10 +1937,12 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
       retiming := Some (`Rescreen (List.length wide));
       let timing = Bench_retime.configured_timing () in
       let kept, dropped =
-        Bench_retime.rescreen wide ~read:(fun (_, kctx, r, _) ->
+        Bench_retime.rescreen wide ~read:(fun (i, kctx, r, _) ->
             if over_budget () then raise Instrument_over_budget;
             let ((_, refused) as reading) = Bench_retime.read_screen ~timing (kctx, r) in
-            if refused then Int.incr refused_rescreen;
+            if refused then (
+              Int.incr refused_rescreen;
+              Hash_set.add refused_rescreen_ids i);
             reading)
       in
       List.iter dropped ~f:(fun ((j, kctx, _, _), _) ->
@@ -2024,33 +2066,42 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
             (Autotune.timing_string rescreen_timing)
             rescreen_s !refused_rescreen (List.length retimed) Bench_retime.screen_ratio
             Bench_retime.screen_at_most calls retime_s isolated_rank runner_up);
+      let step_ambiguous = ambiguous_tensor_names kernels in
       let isolated_kernels =
         List.map rows ~f:(fun (i, seg, result) ->
             let written_tensors = written_tensor_names seg in
+            let scratch_tensors = scratch_tensor_names seg in
+            let ambiguous_tensors = List.filter written_tensors ~f:(Hash_set.mem step_ambiguous) in
             let launch_geometry = segment_launch_geometry seg in
             let untimed stage =
               {
                 Bench_json.segment = i;
                 written_tensors;
+                scratch_tensors;
+                ambiguous_tensors;
                 launch_geometry;
                 seg_ms = Float.nan;
                 seg_ms_lo = Float.nan;
                 seg_ms_hi = Float.nan;
                 timing = None;
                 stage;
+                admitted = false;
               }
             in
-            let timed_row ~stage ~timing (s : Bench_retime.spread) =
+            let timed_row ~stage ~admitted ~timing (s : Bench_retime.spread) =
               if Float.is_finite s.Bench_retime.ms then
                 {
                   Bench_json.segment = i;
                   written_tensors;
+                  scratch_tensors;
+                  ambiguous_tensors;
                   launch_geometry;
                   seg_ms = s.Bench_retime.ms;
                   seg_ms_lo = s.Bench_retime.lo_ms;
                   seg_ms_hi = s.Bench_retime.hi_ms;
                   timing = Some (Autotune.timing_string timing);
                   stage;
+                  admitted;
                 }
               else untimed "untimed"
             in
@@ -2059,23 +2110,28 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
             | Error (Untimed _) -> untimed "untimed"
             | Ok (hermetic_timing, spread, _routine) -> (
                 match how with
-                | `Retimed_all -> timed_row ~stage:"retimed" ~timing:hermetic_timing spread
+                | `Retimed_all ->
+                    timed_row ~stage:"retimed" ~admitted:true ~timing:hermetic_timing spread
                 | `Screened (_, _, _, rescreen_timing) -> (
                     match List.Assoc.find retimed i ~equal:Int.equal with
                     | Some (retimed_under, rs) ->
                         let s = Bench_retime.spread_of rs in
                         if s.Bench_retime.admitted = 0 then untimed "untimed"
-                        else timed_row ~stage:"retimed" ~timing:retimed_under s
+                        else timed_row ~stage:"retimed" ~admitted:true ~timing:retimed_under s
                     | None -> (
                         match List.Assoc.find rescreened i ~equal:Int.equal with
                         | Some (_, (Some _ as queued)) ->
-                            timed_row ~stage:"rescreened" ~timing:rescreen_timing
+                            timed_row ~stage:"rescreened"
+                              ~admitted:(not (Hash_set.mem refused_rescreen_ids i))
+                              ~timing:rescreen_timing
                               (Bench_retime.spread_of [| queued |])
                         | Some (_, None) | None ->
-                            timed_row ~stage:"screened" ~timing:hermetic_timing spread))))
+                            timed_row ~stage:"screened"
+                              ~admitted:(not (Hash_set.mem refused_screen_ids i))
+                              ~timing:hermetic_timing spread))))
       in
       match dominant with
-      | None when n = 0 -> no_kernel "the step shipped no kernel segments"
+      | None when n = 0 -> no_kernel ~kernels:[] "the step shipped no kernel segments"
       | None when not (List.is_empty timed) ->
           no_kernel ~kernels:isolated_kernels
             (Printf.sprintf

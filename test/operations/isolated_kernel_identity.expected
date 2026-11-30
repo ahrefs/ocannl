@@ -1,6 +1,8 @@
 both arms compute the exact discriminating host outputs: true
 both arms record both isolated kernels in launch order: true
 the three written tensor identifiers are distinct and name bias, weight and pool: true
+unique-label arms report no ambiguous_tensors: true
+distinct tensors sharing a label across segments are flagged in ambiguous_tensors: true
 arm A records bias+pool in seg 0 and weight in seg 1: true
 arm B records pool+weight in seg 0 and bias alone in seg 1: true
 ordinal matching pairs unrelated kernels across arms A and B: true
@@ -8,4 +10,4 @@ joining by bias_grad pairs arm A seg 0 with arm B seg 1 and shows pool_grad left
 joining by weight_grad pairs arm A seg 1 with arm B seg 0 and shows pool_grad arrived: true
 joining by pool_grad tracks the companion moving from bias_grad to weight_grad: true
 on GPU, each isolated kernel records its real launch grid/block, including bias serialization: true
-on CPU, each isolated kernel records unit launch geometry: true
+on CPU, each isolated kernel records its IR Grid loop extents and [1;1;1] for serialized loops: true

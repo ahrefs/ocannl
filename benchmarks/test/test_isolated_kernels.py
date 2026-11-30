@@ -14,16 +14,22 @@ GOLDEN = HERE.parent / "test/operations/bench_result_line.expected"
 
 
 def _kernel(segment, written_tensors, grid, block, seg_ms, timing="queued", stage="retimed",
-            seg_ms_lo=None, seg_ms_hi=None):
+            seg_ms_lo=None, seg_ms_hi=None, scratch_tensors=(), ambiguous_tensors=(),
+            admitted=None):
+    if admitted is None:
+        admitted = stage in ("retimed", "rescreened", "screened")
     return {
         "segment": segment,
         "written_tensors": list(written_tensors),
+        "scratch_tensors": list(scratch_tensors),
+        "ambiguous_tensors": list(ambiguous_tensors),
         "launch_geometry": {"grid": list(grid), "block": list(block)},
         "seg_ms": seg_ms,
         "seg_ms_lo": seg_ms_lo,
         "seg_ms_hi": seg_ms_hi,
         "timing": timing,
         "stage": stage,
+        "admitted": admitted,
     }
 
 
@@ -46,24 +52,33 @@ class IsolatedKernelsTest(unittest.TestCase):
         rows = bench_output.isolated_kernels(exact)
         self.assertEqual(len(rows), 3)
         self.assertEqual([r["segment"] for r in rows], [0, 1, 2])
-        self.assertEqual(rows[0]["written_tensors"], ["conv2_b.grad", "pool1.grad"])
+        self.assertEqual(rows[0]["written_tensors"], ["conv2_b.grad", "pool1.grad", "stage_buf"])
+        self.assertEqual(rows[0]["scratch_tensors"], ["stage_buf"])
+        self.assertEqual(rows[0]["ambiguous_tensors"], [])
         self.assertEqual(rows[0]["launch_geometry"], {"grid": [16, 1, 1], "block": [1, 1, 1]})
         self.assertEqual(rows[0]["stage"], "retimed")
+        self.assertTrue(rows[0]["admitted"])
         self.assertEqual(rows[1]["written_tensors"], ["conv2_w.grad", "'b1'"])
+        self.assertEqual(rows[1]["ambiguous_tensors"], ["'b1'"])
         self.assertEqual(rows[1]["stage"], "screened")
+        self.assertFalse(rows[1]["admitted"])
         self.assertEqual(rows[2]["stage"], "declined")
+        self.assertFalse(rows[2]["admitted"])
         self.assertIsNone(rows[2]["seg_ms"])
         self.assertIsNone(rows[2]["timing"])
 
         no_kernel = {"dominant_kernel": emitted["no-kernel"]}
-        self.assertEqual(bench_output.isolated_kernels(no_kernel), [])
+        self.assertIsNone(bench_output.isolated_kernels(no_kernel))
         self.assertIsNone(emitted["no-kernel"]["written_tensors"])
         self.assertIsNone(emitted["no-kernel"]["launch_geometry"])
+        self.assertIsNone(emitted["no-kernel"]["kernels"])
 
     def test_absent_or_legacy_fields_return_none(self):
         self.assertIsNone(bench_output.isolated_kernels({"dominant_kernel": None}))
         self.assertIsNone(bench_output.isolated_kernels({}))
         self.assertIsNone(bench_output.isolated_kernels({"dominant_kernel": {"verdict": "exact"}}))
+        self.assertIsNone(bench_output.isolated_kernels({"dominant_kernel": {"verdict": "no-kernel", "kernels": None}}))
+        self.assertEqual(bench_output.isolated_kernels({"dominant_kernel": {"verdict": "no-kernel", "kernels": []}}), [])
 
     def test_malformed_isolated_kernel_entries_are_refused(self):
         valid = _kernel(0, ["w.grad"], [16, 1, 1], [32, 1, 1], 1.25)
@@ -74,16 +89,24 @@ class IsolatedKernelsTest(unittest.TestCase):
             ("duplicate segment", [valid, dict(valid)]),
             ("string written_tensors", [dict(valid, written_tensors="w.grad")]),
             ("empty tensor name", [dict(valid, written_tensors=[""])]),
+            ("scratch not subset of written", [dict(valid, scratch_tensors=["other"])]),
+            ("ambiguous not subset of written", [dict(valid, ambiguous_tensors=["other"])]),
+            ("non-list scratch_tensors", [dict(valid, scratch_tensors=None)]),
             ("zero grid dim", [dict(valid, launch_geometry={"grid": [0, 1, 1], "block": [1, 1, 1]})]),
             ("2d block", [dict(valid, launch_geometry={"grid": [1, 1, 1], "block": [32, 1]})]),
             ("unknown stage", [dict(valid, stage="mystery")]),
+            ("missing admitted", [{k: v for k, v in valid.items() if k != "admitted"}]),
+            ("non-bool admitted", [dict(valid, admitted=1)]),
+            ("retimed not admitted", [dict(valid, stage="retimed", admitted=False)]),
             ("timed stage with null ms", [dict(valid, seg_ms=None)]),
             ("timed stage with missing timing", [dict(valid, timing=None)]),
             ("timed stage with sentinel timing", [dict(valid, timing=bench_output.TIMING_NOT_RECORDED)]),
             ("declined stage with non-null ms",
-             [dict(valid, stage="declined", seg_ms=1.0, timing=None)]),
+             [dict(valid, stage="declined", seg_ms=1.0, timing=None, admitted=False)]),
+            ("declined stage admitted",
+             [dict(valid, stage="declined", seg_ms=None, timing=None, admitted=True)]),
             ("untimed stage with non-null timing",
-             [dict(valid, stage="untimed", seg_ms=None, timing="queued")]),
+             [dict(valid, stage="untimed", seg_ms=None, timing="queued", admitted=False)]),
         ]
         for label, kernels in bad_cases:
             with self.subTest(case=label):
@@ -207,12 +230,103 @@ class IsolatedKernelsTest(unittest.TestCase):
         self.assertEqual(by["only_b"]["status"], "only_head")
         self.assertFalse(by["only_b"]["comparable"])
 
-    def test_compare_refuses_missing_isolated_kernel_lists(self):
+    def test_compare_refuses_missing_or_incomplete_isolated_kernel_lists(self):
         ok = _result([_kernel(0, ["w.grad"], [1, 1, 1], [1, 1, 1], 1.0)])
         with self.assertRaises(ValueError):
             bench_output.compare_isolated_kernels({"dominant_kernel": None}, ok)
         with self.assertRaises(ValueError):
             bench_output.compare_isolated_kernels(ok, {"dominant_kernel": {"verdict": "exact"}})
+        with self.assertRaises(ValueError):
+            bench_output.compare_isolated_kernels(
+                {"dominant_kernel": {"verdict": "no-kernel", "kernels": None}}, ok)
+        empty = {"dominant_kernel": {"verdict": "no-kernel", "kernels": []}}
+        diff = bench_output.compare_isolated_kernels(empty, empty)
+        self.assertEqual(diff["by_tensor"], [])
+
+    def test_refused_screening_reading_is_excluded_from_delta(self):
+        base = _result([
+            _kernel(0, ["w.grad"], [16, 1, 1], [32, 1, 1], 2.5,
+                    timing="queued", stage="rescreened", admitted=False),
+        ])
+        head = _result([
+            _kernel(0, ["w.grad"], [16, 1, 1], [32, 1, 1], 1.0,
+                    timing="queued", stage="retimed", admitted=True),
+        ])
+        by = {r["tensor"]: r for r in bench_output.compare_isolated_kernels(base, head)["by_tensor"]}
+        w = by["w.grad"]
+        self.assertEqual(w["status"], "matched")
+        self.assertFalse(w["comparable"])
+        self.assertIsNone(w["base_ms"])
+        self.assertAlmostEqual(w["head_ms"], 1.0)
+        self.assertIsNone(w["delta_ms"])
+        self.assertIn("not admitted", w["incomparable_reason"])
+
+    def test_ambiguous_tensor_label_refuses_aggregation_without_tainting_companions(self):
+        base = _result([
+            _kernel(0, ["mean", "w.grad"], [8, 1, 1], [32, 1, 1], 1.0,
+                    ambiguous_tensors=["mean"]),
+            _kernel(1, ["mean"], [4, 1, 1], [32, 1, 1], 0.4,
+                    ambiguous_tensors=["mean"]),
+        ])
+        head = _result([
+            _kernel(0, ["mean", "w.grad"], [8, 1, 1], [32, 1, 1], 0.8),
+        ])
+        by = {r["tensor"]: r for r in bench_output.compare_isolated_kernels(base, head)["by_tensor"]}
+        self.assertEqual(by["mean"]["status"], "ambiguous")
+        self.assertFalse(by["mean"]["comparable"])
+        self.assertIsNone(by["mean"]["base_ms"])
+        self.assertIsNone(by["mean"]["head_ms"])
+        self.assertIsNone(by["mean"]["delta_ms"])
+        self.assertIsNone(by["mean"]["geometry_changed"])
+        self.assertIn("ambiguous", by["mean"]["incomparable_reason"])
+
+        self.assertEqual(by["w.grad"]["status"], "matched")
+        self.assertTrue(by["w.grad"]["comparable"])
+        self.assertAlmostEqual(by["w.grad"]["delta_ms"], -0.2)
+
+    def test_swapped_multi_writer_order_does_not_flag_companion_or_geometry_change(self):
+        base = _result([
+            _kernel(0, ["w.grad"], [4, 1, 1], [32, 1, 1], 0.2),
+            _kernel(1, ["w.grad", "c.grad"], [16, 1, 1], [32, 1, 1], 1.0),
+        ])
+        head = _result([
+            _kernel(0, ["w.grad", "c.grad"], [16, 1, 1], [32, 1, 1], 0.9),
+            _kernel(1, ["w.grad"], [4, 1, 1], [32, 1, 1], 0.25),
+        ])
+        by = {r["tensor"]: r for r in bench_output.compare_isolated_kernels(base, head)["by_tensor"]}
+        w = by["w.grad"]
+        self.assertEqual(w["status"], "matched")
+        self.assertFalse(w["geometry_changed"])
+        self.assertEqual(w["base_segments"], [0, 1])
+        self.assertEqual(w["head_segments"], [0, 1])
+        self.assertTrue(w["comparable"])
+        self.assertAlmostEqual(w["delta_ms"], 1.15 - 1.2)
+
+        # Swapping geometries across distinct companion-sets still flags geometry_changed.
+        swapped_geo = _result([
+            _kernel(0, ["w.grad", "c.grad"], [4, 1, 1], [32, 1, 1], 0.9),
+            _kernel(1, ["w.grad"], [16, 1, 1], [32, 1, 1], 0.25),
+        ])
+        by_geo = {
+            r["tensor"]: r
+            for r in bench_output.compare_isolated_kernels(base, swapped_geo)["by_tensor"]
+        }
+        self.assertTrue(by_geo["w.grad"]["geometry_changed"])
+
+    def test_explicit_scratch_excluded_while_legitimate_double_underscore_label_kept(self):
+        base = _result([
+            _kernel(0, ["layer__n2out", "local_stage"], [8, 1, 1], [32, 1, 1], 1.0,
+                    scratch_tensors=["local_stage"]),
+        ])
+        head = _result([
+            _kernel(0, ["layer__n2out", "other_stage"], [8, 1, 1], [32, 1, 1], 0.75,
+                    scratch_tensors=["other_stage"]),
+        ])
+        by = {r["tensor"]: r for r in bench_output.compare_isolated_kernels(base, head)["by_tensor"]}
+        self.assertEqual(list(by), ["layer__n2out"])
+        self.assertEqual(by["layer__n2out"]["status"], "matched")
+        self.assertFalse(by["layer__n2out"]["geometry_changed"])
+        self.assertAlmostEqual(by["layer__n2out"]["delta_ms"], -0.25)
 
     def test_results_jsonl_preserves_isolated_kernels_for_comparison(self):
         emitted = self._golden_dominant_kernels()["exact"]

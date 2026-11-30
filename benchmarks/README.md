@@ -1554,10 +1554,13 @@ both `cifar_resnet` and `cifar_resnet_b1` absent from the store (gh-ocannl-1825)
   and takes the slowest by median; the result line carries that kernel's range beside it
   (`seg_ms_lo`, `seg_ms_hi`; `null` below four admitted readings), `timing`, the
   `autotune_timing` mode those times were measured under as the re-timing reports it (gh-ocannl-1860;
-  `null` with no kernel), its untruncated `written_tensors` and `launch_geometry` (`grid`/`block`),
-  and `kernels`, the full launch-ordered list of isolated kernel timings with each kernel's
-  `written_tensors`, `launch_geometry`, `timing`, and `stage` so comparisons join by written tensor
-  rather than launch ordinal (`bench_output.compare_isolated_kernels`, gh-ocannl-2538). The
+  `null` with no kernel), its untruncated renderer-independent `written_tensors` and IR
+  `launch_geometry` (`grid`/`block` from `Ir.Low_level.launch_dims`: hardware launch dimensions on
+  GPU, annotated `Grid`/`Workgroup` loop extents on CPU), and `kernels`, the full launch-ordered
+  list of isolated kernel timings with each kernel's `written_tensors`, `scratch_tensors`,
+  `ambiguous_tensors`, `launch_geometry`, `timing`, `stage`, and `admitted` verdict (`null` when the
+  instrument ran over budget or failed, `[]` only for a zero-kernel step) so comparisons join by
+  written tensor rather than launch ordinal (`bench_output.compare_isolated_kernels`, gh-ocannl-2538). The
   cell reads `41.3% f32 memory · k3/12 0.412 ms (queued) w1.grad`: the attainment, its ceiling, the
   roofline leg that binds, then the kernel's launch position, its own median time, its mode and the
   nodes it writes. `orchestrate.py` refuses to put rows whose modes differ in one column (an

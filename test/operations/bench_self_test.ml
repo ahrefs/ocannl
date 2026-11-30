@@ -190,9 +190,13 @@ let () =
   let expected_kernels = ref [] in
   let inspect_step ctx bindings loss routines =
     let kernels = H.shipped_kernels routines in
+    let step_ambiguous = H.ambiguous_tensor_names kernels in
     expected_kernels :=
       List.mapi kernels ~f:(fun i (_, seg) ->
-          (i, H.written_tensor_names seg, Ir.Low_level.launch_dims seg.Ir.Low_level.llc));
+          let names = H.written_tensor_names seg in
+          let scratch = H.scratch_tensor_names seg in
+          let ambiguous = List.filter names ~f:(Hash_set.mem step_ambiguous) in
+          (i, names, scratch, ambiguous, Ir.Low_level.launch_dims seg.Ir.Low_level.llc));
     let writes = List.concat_map kernels ~f:(fun (_, seg) -> H.writes_of seg.Ir.Low_level.llc) in
     let writes_node tn = List.mem writes tn ~equal:Ir.Tnode.equal in
     Verdict.p "training segment census includes the forward loss"
@@ -372,26 +376,38 @@ let () =
         (List.length emitted_kernels = List.length !expected_kernels
         && not (List.is_empty emitted_kernels));
       Verdict.p_all
-        "every isolated kernel entry matches its shipped segment's written_tensors and \
-         launch_geometry"
+        "every isolated kernel entry matches its shipped segment's written_tensors, \
+         scratch_tensors, ambiguous_tensors, launch_geometry and admission"
         (match List.zip emitted_kernels !expected_kernels with
         | List.Or_unequal_lengths.Ok pairs -> pairs
         | Unequal_lengths -> [])
-        ~f:(fun (entry, (i, names, dims)) ->
+        ~f:(fun (entry, (i, names, scratch, ambiguous, dims)) ->
+          let admitted_ok =
+            match (string_field entry "stage", field entry "admitted") with
+            | Some "retimed", Some (`Bool true) -> true
+            | Some ("screened" | "rescreened"), Some (`Bool _) -> true
+            | Some ("declined" | "untimed"), Some (`Bool false) -> true
+            | _ -> false
+          in
           Option.equal Yojson.Safe.equal (field entry "segment") (Some (`Int i))
           && Option.equal Yojson.Safe.equal (field entry "written_tensors")
                (Some (expected_names names))
+          && Option.equal Yojson.Safe.equal (field entry "scratch_tensors")
+               (Some (expected_names scratch))
+          && Option.equal Yojson.Safe.equal (field entry "ambiguous_tensors")
+               (Some (expected_names ambiguous))
           && Option.equal Yojson.Safe.equal (field entry "launch_geometry")
-               (Some (expected_geo dims)));
+               (Some (expected_geo dims))
+          && admitted_ok);
       Verdict.p
         "dominant_kernel's own written_tensors and launch_geometry match its selected segment (or \
          every reading was refused)"
         (match field dk "segment" with
         | Some (`Int seg_i) ->
             Option.value_map
-              (List.find !expected_kernels ~f:(fun (i, _, _) -> i = seg_i))
+              (List.find !expected_kernels ~f:(fun (i, _, _, _, _) -> i = seg_i))
               ~default:false
-              ~f:(fun (_, names, dims) ->
+              ~f:(fun (_, names, _, _, dims) ->
                 Option.equal Yojson.Safe.equal (field dk "written_tensors")
                   (Some (expected_names names))
                 && Option.equal Yojson.Safe.equal (field dk "launch_geometry")
@@ -483,6 +499,10 @@ let () =
         && Option.value_map (string_field dk "note") ~default:false ~f:(fun note ->
             String.is_substring note ~substring:"instrument over budget"
             && String.is_substring note ~substring:"BENCH_DOMINANT_KERNEL_BUDGET_S")));
+  Verdict.in_leg ~leg "an over-budget instrument emits null kernels rather than an empty list"
+    (fun label ->
+      let _, dk, _ = Lazy.force stalled in
+      Verdict.p label (Option.equal Yojson.Safe.equal (field dk "kernels") (Some `Null)));
   Verdict.in_leg ~leg "the over-budget cell still emits its result line with its timings"
     (fun label ->
       let j, _, _ = Lazy.force stalled in

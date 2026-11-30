@@ -200,40 +200,49 @@ let kernel ?(flops = 1_000_000_000) ?(bytes = 1_000_000_000) ?(flops_exact = tru
     opaque;
   }
 
-(* gh-ocannl-2538: fabricated isolated kernel table rows covering timed, screened, declined and
-   untimed stages, with untruncated written tensor lists (including scrubbed quotes) and launch
-   geometry. *)
+(* gh-ocannl-2538: fabricated isolated kernel table rows covering retimed, refused screened and
+   declined stages, with untruncated written tensor lists (including scrubbed quotes), explicit
+   scratch/ambiguous annotations, admission verdict and launch geometry. *)
 let sample_isolated_kernels =
   [
     {
       Bench_json.segment = 0;
-      written_tensors = [ "conv2_b.grad"; "pool1.grad" ];
+      written_tensors = [ "conv2_b.grad"; "pool1.grad"; "stage_buf" ];
+      scratch_tensors = [ "stage_buf" ];
+      ambiguous_tensors = [];
       launch_geometry = { Bench_json.grid = [| 16; 1; 1 |]; block = [| 1; 1; 1 |] };
       seg_ms = 4.;
       seg_ms_lo = 3.5;
       seg_ms_hi = 5.;
       timing = Some "queued";
       stage = "retimed";
+      admitted = true;
     };
     {
       Bench_json.segment = 1;
       written_tensors = [ "conv2_w.grad"; "\"b1\"" ];
+      scratch_tensors = [];
+      ambiguous_tensors = [ "\"b1\"" ];
       launch_geometry = { Bench_json.grid = [| 16; 6; 1 |]; block = [| 25; 1; 1 |] };
       seg_ms = 0.375;
       seg_ms_lo = Float.nan;
       seg_ms_hi = Float.nan;
       timing = Some "isolated";
       stage = "screened";
+      admitted = false;
     };
     {
       Bench_json.segment = 2;
       written_tensors = [ "declined.grad" ];
+      scratch_tensors = [];
+      ambiguous_tensors = [];
       launch_geometry = { Bench_json.grid = [| 1; 1; 1 |]; block = [| 1; 1; 1 |] };
       seg_ms = Float.nan;
       seg_ms_lo = Float.nan;
       seg_ms_hi = Float.nan;
       timing = None;
       stage = "declined";
+      admitted = false;
     };
   ]
 
@@ -662,19 +671,29 @@ let () =
                ("block", `List [ `Int 32; `Int 1; `Int 1 ]);
              ]));
   p
-    "the no-kernel object carries null written_tensors and launch_geometry, and an empty kernels \
-     list"
+    "the no-kernel object carries null written_tensors, launch_geometry and kernels when no census \
+     is attached, distinct from an empty step's []"
     (let o = dk "no-kernel" in
+     let empty_step =
+       Yojson.Safe.from_string
+         (Bench_json.dominant_kernel_object ~note:"the step shipped no kernel segments" ~kernels:[]
+            ~ceiling:(Error "no kernel") None)
+     in
      Yojson.Safe.equal (member "written_tensors" o) `Null
      && Yojson.Safe.equal (member "launch_geometry" o) `Null
-     && Yojson.Safe.equal (member "kernels" o) (`List []));
-  p "isolated kernel entries carry written_tensors, launch_geometry, timing and stage"
+     && Yojson.Safe.equal (member "kernels" o) `Null
+     && Yojson.Safe.equal (member "kernels" empty_step) (`List []));
+  p
+    "isolated kernel entries carry written_tensors, scratch_tensors, ambiguous_tensors, \
+     launch_geometry, timing, stage and admitted"
     (let ks = Yojson.Safe.Util.to_list (member "kernels" (dk "exact")) in
      match ks with
      | [ k0; k1; k2 ] ->
          Yojson.Safe.equal (member "segment" k0) (`Int 0)
          && Yojson.Safe.equal (member "written_tensors" k0)
-              (`List [ `String "conv2_b.grad"; `String "pool1.grad" ])
+              (`List [ `String "conv2_b.grad"; `String "pool1.grad"; `String "stage_buf" ])
+         && Yojson.Safe.equal (member "scratch_tensors" k0) (`List [ `String "stage_buf" ])
+         && Yojson.Safe.equal (member "ambiguous_tensors" k0) (`List [])
          && Yojson.Safe.equal (member "launch_geometry" k0)
               (`Assoc
                  [
@@ -683,12 +702,16 @@ let () =
                  ])
          && Yojson.Safe.equal (member "timing" k0) (`String "queued")
          && Yojson.Safe.equal (member "stage" k0) (`String "retimed")
+         && Yojson.Safe.equal (member "admitted" k0) (`Bool true)
          && Yojson.Safe.equal (member "written_tensors" k1)
               (`List [ `String "conv2_w.grad"; `String "'b1'" ])
+         && Yojson.Safe.equal (member "ambiguous_tensors" k1) (`List [ `String "'b1'" ])
          && Yojson.Safe.equal (member "stage" k1) (`String "screened")
+         && Yojson.Safe.equal (member "admitted" k1) (`Bool false)
          && Yojson.Safe.equal (member "seg_ms" k2) `Null
          && Yojson.Safe.equal (member "timing" k2) `Null
          && Yojson.Safe.equal (member "stage" k2) (`String "declined")
+         && Yojson.Safe.equal (member "admitted" k2) (`Bool false)
      | _ -> false)
 
 (* gh-ocannl-1209: the checkpoints a cell writes before its later stages, which is what a cell

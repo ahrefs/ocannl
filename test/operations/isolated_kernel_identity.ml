@@ -28,7 +28,9 @@ let src = node ~dims:[| n_out; n_ch |] "iki_src"
 let bias_grad = node ~dims:[| n_out |] "iki_bias_grad"
 let weight_grad = node ~dims:[| n_out; n_ch |] "iki_weight_grad"
 let pool_grad = node ~dims:[| n_out |] "iki_pool_grad"
-let () = List.iter [ src; bias_grad; weight_grad; pool_grad ] ~f:Ll_test.materialize
+let dup_a = node ~dims:[| n_out |] "iki_dup"
+let dup_b = node ~dims:[| n_out |] "iki_dup"
+let () = List.iter [ src; bias_grad; weight_grad; pool_grad; dup_a; dup_b ] ~f:Ll_test.materialize
 let it = Ll_test.iter
 let fixed = Ll_test.fixed
 
@@ -43,12 +45,11 @@ let expected_weight = Array.init (n_out * n_ch) ~f:(fun idx -> src_values.(idx) 
 let build_seg ~name llc = Ll_test.optimize ~name llc
 
 let arm_a_segments ~is_gpu =
-  let grid = if is_gpu then LL.Grid else LL.Serial in
   let wg = if is_gpu then LL.Workgroup else LL.Serial in
   let o0 = Ll_test.sym () in
   let seg0 =
     build_seg ~name:"iki_a_bias_pool"
-      (Ll_test.loop_n ~axis:grid o0 n_out
+      (Ll_test.loop_n ~axis:LL.Grid o0 n_out
          (Ll_test.seq
             (Ll_test.set bias_grad
                [| it o0 |]
@@ -60,7 +61,7 @@ let arm_a_segments ~is_gpu =
   let o1 = Ll_test.sym () and c1 = Ll_test.sym () in
   let seg1 =
     build_seg ~name:"iki_a_weight"
-      (Ll_test.loop_n ~axis:grid o1 n_out
+      (Ll_test.loop_n ~axis:LL.Grid o1 n_out
          (Ll_test.loop_n ~axis:wg c1 n_ch
             (Ll_test.set weight_grad
                [| it o1; it c1 |]
@@ -68,12 +69,11 @@ let arm_a_segments ~is_gpu =
   in
   [ seg0; seg1 ]
 
-let arm_b_segments ~is_gpu =
-  let grid = if is_gpu then LL.Grid else LL.Serial in
+let arm_b_segments () =
   let o0 = Ll_test.sym () and c0 = Ll_test.sym () in
   let seg0 =
     build_seg ~name:"iki_b_weight_pool"
-      (Ll_test.loop_n ~axis:grid o0 n_out
+      (Ll_test.loop_n ~axis:LL.Grid o0 n_out
          (Ll_test.seq
             (Ll_test.loop_n ~axis:LL.Serial c0 n_ch
                (Ll_test.set weight_grad
@@ -90,6 +90,24 @@ let arm_b_segments ~is_gpu =
          (Ll_test.set bias_grad
             [| it o1 |]
             (Ll_test.add (Ll_test.get src [| it o1; fixed 0 |]) (Ll_test.c 1.))))
+  in
+  [ seg0; seg1 ]
+
+let ambiguous_segments () =
+  let o0 = Ll_test.sym () and o1 = Ll_test.sym () in
+  let seg0 =
+    build_seg ~name:"iki_dup_0"
+      (Ll_test.loop_n ~axis:LL.Grid o0 n_out
+         (Ll_test.set dup_a
+            [| it o0 |]
+            (Ll_test.add (Ll_test.get src [| it o0; fixed 0 |]) (Ll_test.c 5.))))
+  in
+  let seg1 =
+    build_seg ~name:"iki_dup_1"
+      (Ll_test.loop_n ~axis:LL.Serial o1 n_out
+         (Ll_test.set dup_b
+            [| it o1 |]
+            (Ll_test.add (Ll_test.get src [| it o1; fixed 0 |]) (Ll_test.c 6.))))
   in
   [ seg0; seg1 ]
 
@@ -120,6 +138,7 @@ let compile_and_measure ~name segments =
   (values_ok, Yojson.Safe.from_string dk_str)
 
 let written_of entry = U.member "written_tensors" entry |> U.to_list |> List.map ~f:U.to_string
+let ambiguous_of entry = U.member "ambiguous_tensors" entry |> U.to_list |> List.map ~f:U.to_string
 
 let geometry_of entry =
   let geo = U.member "launch_geometry" entry in
@@ -134,6 +153,23 @@ let find_by_tensor kernels tensor =
 let companions_of entry tensor =
   List.filter (written_of entry) ~f:(fun w -> not (String.equal w tensor))
 
+let measure_ambiguous segments =
+  let ctx = Context.auto () in
+  let first = List.hd_exn segments in
+  let ctx, routine =
+    Context.compile ~name:"iki_ambiguous" ~prelowered:first
+      ~lowered_transform:(fun _ -> segments)
+      ctx Ir.Assignments.empty_comp Ir.Indexing.Empty
+  in
+  let ctx = Context.set_values ctx src src_values in
+  let ctx = Context.set_values ctx dup_a (Array.create ~len:n_out (-99.)) in
+  let ctx = Context.set_values ctx dup_b (Array.create ~len:n_out (-99.)) in
+  Train.run ctx routine;
+  Context.sync ctx;
+  let dk_str = H.dominant_kernel ~calls:2 ~ctx ~bindings:Ir.Indexing.Empty [ routine ] in
+  Context.release ctx;
+  Yojson.Safe.from_string dk_str
+
 let () =
   let probe = Context.auto () in
   let backend = Context.backend_name probe in
@@ -142,16 +178,20 @@ let () =
   Stdio.eprintf "isolated_kernel_identity: backend=%s is_gpu=%b (not part of the golden)\n%!"
     backend is_gpu;
   let segs_a = arm_a_segments ~is_gpu in
-  let segs_b = arm_b_segments ~is_gpu in
+  let segs_b = arm_b_segments () in
   let ok_a, dk_a = compile_and_measure ~name:"iki_arm_a" segs_a in
   let ok_b, dk_b = compile_and_measure ~name:"iki_arm_b" segs_b in
+  let dk_amb = measure_ambiguous (ambiguous_segments ()) in
   Stdio.eprintf "isolated_kernel_identity arm A (not part of the golden): %s\n%!"
     (Yojson.Safe.to_string dk_a);
   Stdio.eprintf "isolated_kernel_identity arm B (not part of the golden): %s\n%!"
     (Yojson.Safe.to_string dk_b);
+  Stdio.eprintf "isolated_kernel_identity ambiguous (not part of the golden): %s\n%!"
+    (Yojson.Safe.to_string dk_amb);
   p "both arms compute the exact discriminating host outputs" (ok_a && ok_b);
   let ks_a = U.member "kernels" dk_a |> U.to_list in
   let ks_b = U.member "kernels" dk_b |> U.to_list in
+  let ks_amb = U.member "kernels" dk_amb |> U.to_list in
   p "both arms record both isolated kernels in launch order"
     (List.equal Int.equal (List.map ks_a ~f:segment_of) [ 0; 1 ]
     && List.equal Int.equal (List.map ks_b ~f:segment_of) [ 0; 1 ]);
@@ -176,6 +216,10 @@ let () =
     && (not (String.equal bias_name weight_name))
     && (not (String.equal bias_name pool_name))
     && not (String.equal weight_name pool_name));
+  p_all "unique-label arms report no ambiguous_tensors" (ks_a @ ks_b) ~f:(fun k ->
+      List.is_empty (ambiguous_of k));
+  p_all "distinct tensors sharing a label across segments are flagged in ambiguous_tensors" ks_amb
+    ~f:(fun k -> same_set (written_of k) [ "iki_dup" ] && same_set (ambiguous_of k) [ "iki_dup" ]);
   p "arm A records bias+pool in seg 0 and weight in seg 1"
     (same_set (written_of (List.nth_exn ks_a 0)) [ bias_name; pool_name ]
     && same_set (written_of (List.nth_exn ks_a 1)) [ weight_name ]);
@@ -227,6 +271,11 @@ let () =
         && eq_geo (geometry_of (List.nth_exn ks_a 1)) ([ n_out; 1; 1 ], [ n_ch; 1; 1 ])
         && eq_geo (geometry_of (List.nth_exn ks_b 0)) ([ n_out; 1; 1 ], [ 1; 1; 1 ])
         && eq_geo (geometry_of (List.nth_exn ks_b 1)) ([ 1; 1; 1 ], [ 1; 1; 1 ])));
-  Verdict.in_leg ~leg:cpu_leg "on CPU, each isolated kernel records unit launch geometry"
+  Verdict.in_leg ~leg:cpu_leg
+    "on CPU, each isolated kernel records its IR Grid loop extents and [1;1;1] for serialized loops"
     (fun label ->
-      p_all label (ks_a @ ks_b) ~f:(fun k -> eq_geo (geometry_of k) ([ 1; 1; 1 ], [ 1; 1; 1 ])))
+      p label
+        (eq_geo (geometry_of (List.nth_exn ks_a 0)) ([ n_out; 1; 1 ], [ 1; 1; 1 ])
+        && eq_geo (geometry_of (List.nth_exn ks_a 1)) ([ n_out; 1; 1 ], [ 1; 1; 1 ])
+        && eq_geo (geometry_of (List.nth_exn ks_b 0)) ([ n_out; 1; 1 ], [ 1; 1; 1 ])
+        && eq_geo (geometry_of (List.nth_exn ks_b 1)) ([ 1; 1; 1 ], [ 1; 1; 1 ])))

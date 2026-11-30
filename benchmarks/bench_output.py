@@ -48,6 +48,7 @@ Every JSON read is `strict_json`'s: a non-finite number is refused (`strict_json
 ValueError), never read as a float, since a runner writes `null` there (gh-ocannl-676).
 """
 
+from collections import Counter
 import math
 import os
 import re
@@ -142,10 +143,11 @@ def dominant_kernel_timing(result):
 # Isolated per-kernel records inside `dominant_kernel.kernels` (gh-ocannl-2538).
 ISOLATED_KERNEL_STAGES = frozenset({"retimed", "rescreened", "screened", "declined", "untimed"})
 _TIMED_KERNEL_STAGES = frozenset({"retimed", "rescreened", "screened"})
-# Schedule- or rewrite-minted scratch/staging buffers (`Tnode.ident_prefix`: `<ns>__n<id>`), whose
-# ids shift across schedules; excluded from written-tensor join keys unless a kernel writes nothing
-# else (matching `kernel_attribution.MINTED`).
-_MINTED_TENSOR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*__n\d+")
+# Schedule- or rewrite-minted scratch/staging buffers (`Tnode.in_id_ident_namespace`: `<ns>__n<id>`
+# followed by `_`, `.` or end-of-name), whose ids shift across schedules; excluded from
+# written-tensor join keys alongside explicit `scratch_tensors` unless a kernel writes nothing else
+# (matching `kernel_attribution.MINTED` without catching user labels like `layer__n2out`).
+_MINTED_TENSOR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*__n\d+(?:[_.]|$)")
 
 
 def _is_non_bool_int(value):
@@ -174,6 +176,18 @@ def _validate_launch_geometry(geo, label):
     return out
 
 
+def _validate_tensor_subset(entry, key, written_set, label):
+    if key not in entry:
+        return []
+    raw = entry[key]
+    if not isinstance(raw, list) or not all(isinstance(w, str) and w for w in raw):
+        raise ValueError(f"{label} {key} must be a list of non-empty strings, got {raw!r}")
+    extra = [w for w in raw if w not in written_set]
+    if extra:
+        raise ValueError(f"{label} {key} names tensors not in written_tensors: {extra!r}")
+    return list(raw)
+
+
 def _validate_isolated_kernel(entry, position):
     label = f"isolated kernel[{position}]"
     if not isinstance(entry, dict):
@@ -184,10 +198,16 @@ def _validate_isolated_kernel(entry, position):
     written = entry.get("written_tensors")
     if not isinstance(written, list) or not all(isinstance(w, str) and w for w in written):
         raise ValueError(f"{label} written_tensors must be a list of non-empty strings, got {written!r}")
+    written_set = set(written)
+    scratch = _validate_tensor_subset(entry, "scratch_tensors", written_set, label)
+    ambiguous = _validate_tensor_subset(entry, "ambiguous_tensors", written_set, label)
     geo = _validate_launch_geometry(entry.get("launch_geometry"), label)
     stage = entry.get("stage")
     if not isinstance(stage, str) or stage not in ISOLATED_KERNEL_STAGES:
         raise ValueError(f"{label} stage must be one of {sorted(ISOLATED_KERNEL_STAGES)}, got {stage!r}")
+    admitted = entry.get("admitted")
+    if not isinstance(admitted, bool):
+        raise ValueError(f"{label} admitted must be a bool, got {admitted!r}")
     seg_ms = _opt_nonneg_finite(entry.get("seg_ms"), f"{label} seg_ms")
     seg_ms_lo = _opt_nonneg_finite(entry.get("seg_ms_lo"), f"{label} seg_ms_lo")
     seg_ms_hi = _opt_nonneg_finite(entry.get("seg_ms_hi"), f"{label} seg_ms_hi")
@@ -197,26 +217,34 @@ def _validate_isolated_kernel(entry, position):
             raise ValueError(f"{label} stage {stage!r} requires a finite seg_ms")
         if not isinstance(timing, str) or not timing or timing == TIMING_NOT_RECORDED:
             raise ValueError(f"{label} stage {stage!r} states no usable timing mode: {timing!r}")
+        if stage == "retimed" and not admitted:
+            raise ValueError(f"{label} stage 'retimed' must be admitted")
     else:
         if seg_ms is not None or seg_ms_lo is not None or seg_ms_hi is not None or timing is not None:
             raise ValueError(f"{label} stage {stage!r} must carry null times and timing")
+        if admitted:
+            raise ValueError(f"{label} stage {stage!r} cannot be admitted")
     return {
         "segment": int(segment),
         "written_tensors": list(written),
+        "scratch_tensors": scratch,
+        "ambiguous_tensors": ambiguous,
         "launch_geometry": geo,
         "seg_ms": seg_ms,
         "seg_ms_lo": seg_ms_lo,
         "seg_ms_hi": seg_ms_hi,
         "timing": timing,
         "stage": stage,
+        "admitted": admitted,
     }
 
 
 def isolated_kernels(result):
     """The isolated per-kernel timing records of a result record (`dominant_kernel.kernels`,
     gh-ocannl-2538), validated in launch order, or None when the row ran no instrument
-    (`dominant_kernel` null) or predates the field (`kernels` absent or null). ValueError for a
-    malformed record or duplicate segment ordinals."""
+    (`dominant_kernel` null), its census was incomplete (over-budget or failed instrument: `kernels`
+    null), or it predates the field (`kernels` absent). ValueError for a malformed record or
+    duplicate segment ordinals."""
     if not isinstance(result, dict):
         raise ValueError(f"expected a result object, got {result!r}")
     dk = result.get("dominant_kernel")
@@ -240,10 +268,12 @@ def isolated_kernels(result):
 
 
 def _join_tensors(row):
-    """Written tensor identifiers a kernel joins on across arms: schedule-minted staging tiles
-    (`tile__n...`, etc.) are ignored unless the kernel writes nothing else."""
+    """Written tensor identifiers a kernel joins on across arms: non-global scratch buffers
+    (`scratch_tensors`) and schedule-minted staging tiles (`tile__n...`, etc.) are ignored unless
+    the kernel writes nothing else."""
     names = row["written_tensors"]
-    kept = [w for w in names if not _MINTED_TENSOR.match(w)]
+    scratch = set(row.get("scratch_tensors", ()))
+    kept = [w for w in names if w not in scratch and not _MINTED_TENSOR.match(w)]
     return kept if kept else list(names)
 
 
@@ -253,13 +283,15 @@ def compare_isolated_kernels(base, head):
 
     In an A/B where a companion tensor moves from one launch to another (or launch ordinals shift
     or swap), ordinal matching compares unrelated kernels and blames the wrong launch. Indexing
-    each arm's rows by the non-minted tensors they write joins every tensor's launches across arms,
-    exposes companion movement (`companions_removed`, `companions_added`, `status =
-    'companions_changed'`), flags launch-geometry changes (`geometry_changed`), and computes
-    `delta_ms` only when every launch writing that tensor in both arms was timed under one
-    `autotune_timing` mode.
+    each arm's rows by the non-scratch/non-minted tensors they write joins every tensor's launches
+    across arms, exposes companion movement (`companions_removed`, `companions_added`, `status =
+    'companions_changed'`), flags launch-geometry changes (`geometry_changed`) independent of launch
+    order across multi-writer tensors, refuses to aggregate labels flagged in `ambiguous_tensors`
+    (`status = 'ambiguous'`), and computes `delta_ms` only when every launch writing that tensor in
+    both arms has an admitted reading under one `autotune_timing` mode.
 
-    Raises ValueError when either side carries no isolated kernel list or a malformed one.
+    Raises ValueError when either side carries no complete isolated kernel list (`kernels` absent or
+    null) or a malformed one.
     """
     base_rows = isolated_kernels(base)
     head_rows = isolated_kernels(head)
@@ -281,12 +313,31 @@ def compare_isolated_kernels(base, head):
 
     def arm_timing(rows):
         if not rows:
-            return None, set(), False
+            return None, set(), False, False
         timings = {r["timing"] for r in rows if r["timing"] is not None}
         has_untimed = any(r["seg_ms"] is None for r in rows)
-        if has_untimed or len(timings) > 1:
-            return None, timings, has_untimed
-        return sum(r["seg_ms"] for r in rows), timings, False
+        has_refused = any(r["seg_ms"] is not None and not r["admitted"] for r in rows)
+        if has_untimed or has_refused or len(timings) > 1:
+            return None, timings, has_untimed, has_refused
+        return sum(r["seg_ms"] for r in rows), timings, False, False
+
+    def writer_signatures(rows):
+        return Counter(tuple(sorted(set(_join_tensors(r)))) for r in rows)
+
+    def writer_geometries(rows, by_signature):
+        if by_signature:
+            return Counter(
+                (
+                    tuple(sorted(set(_join_tensors(r)))),
+                    tuple(r["launch_geometry"]["grid"]),
+                    tuple(r["launch_geometry"]["block"]),
+                )
+                for r in rows
+            )
+        return Counter(
+            (tuple(r["launch_geometry"]["grid"]), tuple(r["launch_geometry"]["block"]))
+            for r in rows
+        )
 
     base_by_tensor, unattributed_base = index_arm(base_rows)
     head_by_tensor, unattributed_head = index_arm(head_rows)
@@ -294,38 +345,47 @@ def compare_isolated_kernels(base, head):
     for tensor in sorted(set(base_by_tensor) | set(head_by_tensor)):
         b_rows = base_by_tensor.get(tensor, [])
         h_rows = head_by_tensor.get(tensor, [])
+        is_ambiguous = any(tensor in r["ambiguous_tensors"] for r in b_rows) or any(
+            tensor in r["ambiguous_tensors"] for r in h_rows)
         b_comp = sorted({w for r in b_rows for w in _join_tensors(r) if w != tensor})
         h_comp = sorted({w for r in h_rows for w in _join_tensors(r) if w != tensor})
         removed = sorted(set(b_comp) - set(h_comp))
         added = sorted(set(h_comp) - set(b_comp))
-        b_sets = [sorted(set(_join_tensors(r))) for r in b_rows]
-        h_sets = [sorted(set(_join_tensors(r))) for r in h_rows]
-        if not b_rows:
-            status = "only_head"
-        elif not h_rows:
-            status = "only_base"
-        elif removed or added or b_sets != h_sets:
-            status = "companions_changed"
+        if is_ambiguous:
+            status = "ambiguous"
+            geometry_changed = None
+            base_ms, head_ms, delta_ms, comparable = None, None, None, False
+            reason = "ambiguous tensor label shared by distinct tensors in step"
         else:
-            status = "matched"
-        geometry_changed = (
-            None if (not b_rows or not h_rows)
-            else [r["launch_geometry"] for r in b_rows] != [r["launch_geometry"] for r in h_rows]
-        )
-        base_ms, b_timings, b_untimed = arm_timing(b_rows)
-        head_ms, h_timings, h_untimed = arm_timing(h_rows)
-        all_timings = b_timings | h_timings
-        if status == "only_base":
-            delta_ms, comparable, reason = None, False, "only in base"
-        elif status == "only_head":
-            delta_ms, comparable, reason = None, False, "only in head"
-        elif b_untimed or h_untimed:
-            delta_ms, comparable, reason = None, False, "declined or untimed kernel"
-        elif len(all_timings) > 1:
-            delta_ms, comparable = None, False
-            reason = f"different autotune_timing modes ({', '.join(sorted(all_timings))})"
-        else:
-            delta_ms, comparable, reason = head_ms - base_ms, True, None
+            if not b_rows:
+                status = "only_head"
+            elif not h_rows:
+                status = "only_base"
+            elif removed or added or writer_signatures(b_rows) != writer_signatures(h_rows):
+                status = "companions_changed"
+            else:
+                status = "matched"
+            by_sig = status == "matched"
+            geometry_changed = (
+                None if (not b_rows or not h_rows)
+                else writer_geometries(b_rows, by_sig) != writer_geometries(h_rows, by_sig)
+            )
+            base_ms, b_timings, b_untimed, b_refused = arm_timing(b_rows)
+            head_ms, h_timings, h_untimed, h_refused = arm_timing(h_rows)
+            all_timings = b_timings | h_timings
+            if status == "only_base":
+                delta_ms, comparable, reason = None, False, "only in base"
+            elif status == "only_head":
+                delta_ms, comparable, reason = None, False, "only in head"
+            elif b_untimed or h_untimed:
+                delta_ms, comparable, reason = None, False, "declined or untimed kernel"
+            elif b_refused or h_refused:
+                delta_ms, comparable, reason = None, False, "refused screening reading (not admitted)"
+            elif len(all_timings) > 1:
+                delta_ms, comparable = None, False
+                reason = f"different autotune_timing modes ({', '.join(sorted(all_timings))})"
+            else:
+                delta_ms, comparable, reason = head_ms - base_ms, True, None
         by_tensor.append({
             "tensor": tensor,
             "status": status,

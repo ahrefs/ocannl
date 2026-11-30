@@ -186,13 +186,14 @@ p_all("each JSON isolated kernel agrees with its stderr table row's geometry, wr
           and (
               (pair[1]["failure"] is None
                and pair[0]["stage"] == "retimed"
+               and pair[0]["admitted"] is True
                and pair[0]["timing"] == "isolated"
                and pair[0]["written_tensors"] == pair[1]["writes"]
                and abs(pair[0]["seg_ms"] - pair[1]["ms"]) <= 5e-4 + 1e-6)
               or (pair[1]["failure"] == "DECLINED" and pair[0]["stage"] == "declined"
-                  and pair[0]["seg_ms"] is None)
+                  and pair[0]["admitted"] is False and pair[0]["seg_ms"] is None)
               or (pair[1]["failure"] == "UNTIMED" and pair[0]["stage"] == "untimed"
-                  and pair[0]["seg_ms"] is None)
+                  and pair[0]["admitted"] is False and pair[0]["seg_ms"] is None)
           )),
       describe=lambda pair: (pair[0]["segment"], pair[0]["stage"], pair[1]["failure"]))
 
