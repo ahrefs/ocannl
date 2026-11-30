@@ -24,3 +24,12 @@ an owner with a computed field is refused: true
 an exempted file's computed owner is read as a use and is not a finding: true
 an exemption whose file constructs no owner is stale: true
 a pattern or a type spelling the tag is not a use; the one expression beside them is: true
+a CI job on windows-latest building @runtest via SUITE_TARGETS owns a golden-diff test in runtest: true
+a CI job with literal runs-on and direct dune build @runtest owns a (test) stanza: true
+a CI job whose name does not exist in the workflow is refused: true
+a CI job whose matrix.os drops windows-latest is refused: true
+a CI job whose Windows build step is removed (leaving only runner.os != 'Windows') is refused: true
+a CI job whose SUITE_TARGETS drops @runtest is refused: true
+a CI job whose suite target no longer aggregates the test alias is refused: true
+a golden-diff rule whose target producer no longer runs the executable is refused: true
+a CI job target carrying a leading '@' is refused: true

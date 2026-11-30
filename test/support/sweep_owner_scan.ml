@@ -12,12 +12,12 @@
 
     - {b The corpus}: every [.ml] file of the source tree whose text spells [Outside_sweep], parsed
       with ppxlib. A use is an EXPRESSION [`Outside_sweep <arg>] (a pattern or a type is not a use).
-      Its argument must be a literal owner: a constructor whose last path component is [Ci_step] or
-      [Plain_run] (the type checker has already made it {!Verdict.sweep_owner}'s) applied to a
-      record of string constants, every field of the constructor present. Anything else -- a
-      variable, a function call, a computed string, the tag with no argument -- is refused. A file
-      in {!exemptions} spells fixture owners, not the tree's: its uses are neither required to be
-      literal nor resolved, and an exemption whose file has no use is refused as stale.
+      Its argument must be a literal owner: a constructor whose last path component is [Ci_step],
+      [Ci_job] or [Plain_run] (the type checker has already made it {!Verdict.sweep_owner}'s)
+      applied to a record of string constants, every field of the constructor present. Anything else
+      -- a variable, a function call, a computed string, the tag with no argument -- is refused. A
+      file in {!exemptions} spells fixture owners, not the tree's: its uses are neither required to
+      be literal nor resolved, and an exemption whose file has no use is refused as stale.
     - {b An owner's alias} must lie in the use's own directory (only a stanza there can compile the
       source) and be defined by exactly one stanza of that directory's [dune] file: a
       [(test)]/[(tests)] stanza through its per-test alias [runtest-<name>], or a [(rule)] through
@@ -26,28 +26,46 @@
       test stanza compiling it (its [(modules …)] list the file's module, or a [(select …)] names
       the file as an arm) runs itself, through its default action or its own [(run %{test} …)]; any
       stanza's [(run %{dep:X.exe} …)] or [(run %{exe:X.exe} …)] runs [X] when [X] is an executable
-      or test stanza of the file compiling it. A module a rule of the file copies the source into
-      ([(copy# F X.ml)], [(copy F X.ml)]) is the same source. A stanza that only names an executable
-      -- copies it, depends on it -- runs nothing.
+      or test stanza of the file compiling it. A golden-diff rule whose action contains [(diff A B)]
+      / [(diff? A B)] / [(cmp A B)] (outside [chdir]) is followed to any [(rule)] stanza of the same
+      [dune] file whose [(target …)]/[(targets …)] produces [A] or [B]. A module a rule of the file
+      copies the source into ([(copy# F X.ml)], [(copy F X.ml)]) is the same source. A stanza that
+      only names an executable -- copies it, depends on it -- runs nothing.
     - {b A [Ci_step] owner}: [.github/workflows/<workflow>] holds exactly one list item whose
       [name:] (on the item's dash line or at the item's own key indentation, quotes stripped) is the
       step, and one of that item's lines, a trailing YAML or shell comment cut off, spells
       [dune build] and after it [@<alias>] followed by a character that cannot continue an alias;
       and the item's own [env:] block sets one of the [(env_var …)] dependencies the owning stanza
-      declares -- the gate that makes the step's run differ from the sweep's. A stanza declaring
-      none is refused: nothing the scan reads would tell the two runs apart.
+      (or a followed golden-diff target rule) declares -- the gate that makes the step's run differ
+      from the sweep's. A stanza declaring none is refused: nothing the scan reads would tell the
+      two runs apart.
+    - {b A [Ci_job] owner}: [target] is a bare directory-recursive alias name (no [/] or leading
+      [@]) that reaches the owning stanza in its [dune] file (through
+      [Dune_stanza_scan.aliases_reached_from], covering both [(test)]'s implicit [runtest] and
+      explicit [(alias (name <target>) (deps (alias …)))] aggregation);
+      [.github/workflows/<workflow>] holds exactly one job keyed [job] under top-level [jobs:]; that
+      job runs on [os] (either literal [runs-on: <os>], or [runs-on: ${{ matrix.os }}] with [os]
+      declared in [strategy.matrix.os] as a list item, quoted string, or flow-sequence element); and
+      at least one step of that job whose [if:] does not exclude [os] (via [runner.os] or
+      [matrix.os] equality/inequality checks) has an uncommented [run:] line spelling [dune build]
+      followed by either [@<target>] or a reference ([$VAR], [${VAR}], or [$env:VAR]) to a job-level
+      [env:] variable whose uncommented value contains [@<target>] at an alias boundary.
     - {b A [Plain_run] owner}: none of the owning stanza's runs of the source passes the atom
       [forcing], and some stanza of the same [dune] file runs the source with it -- the forced run
       whose skips the owner answers for.
 
     {1 What it deliberately does not read}
 
-    - Whether a workflow step runs at all: its [if:], its job's matrix and triggers are not
-      evaluated, and a [dune build @<alias>] inside an [echo] or a quoted string reads as a build.
-      The gate's VALUE is not read (that it opens the gate is the test's), nor a job- or
-      workflow-level [env:], nor a variable set inside the [run:] script: a gate set those ways is
-      refused, the loud direction. A build spelled any other way -- through [tools/test-run.sh], or
-      with the alias on a continuation line -- is refused, the loud direction.
+    - Whether a workflow step or job runs at all: workflow triggers, job-level [if:], [Ci_step] step
+      [if:], Dune [(enabled_if …)], and full GitHub Actions matrix/conditional expressions are not
+      evaluated (for [Ci_job], only direct [runner.os]/[matrix.os] exclusions in a step's [if:] are
+      checked, and [test/operations/ci_matrix.sh] evaluates [ci.yml]'s schedule/dispatch matrix
+      expressions). A [dune build @<alias>] or [dune build @<target>] inside an [echo] or a quoted
+      string in a [run:] block reads as a build. For [Ci_step], the gate's VALUE is not read (that
+      it opens the gate is the test's), nor a job- or workflow-level [env:], nor a variable set
+      inside the [run:] script: a gate set those ways is refused, the loud direction. A build
+      spelled any other way -- through [tools/test-run.sh], or with the alias on a continuation line
+      -- is refused, the loud direction.
     - Whether the owning run evaluates the same CLAIMS: the claim identity differs between the two
       runs anyway (a forced copy has its own executable name), and labels are the test's to keep
       equal. The scan pins that the owner exists and compiles the same source, not what it prints.
@@ -109,12 +127,28 @@ let literal_owner (arg : expression option) : (Verdict.sweep_owner, string) Resu
           match (get fields "workflow", get fields "step", get fields "alias") with
           | Ok workflow, Ok step, Ok alias -> Ok (Verdict.Ci_step { workflow; step; alias })
           | Error e, _, _ | _, Error e, _ | _, _, Error e -> Error ("its Ci_step " ^ e))
+      | Some "Ci_job", Some fields -> (
+          match
+            ( get fields "workflow",
+              get fields "job",
+              get fields "os",
+              get fields "target",
+              get fields "alias" )
+          with
+          | Ok workflow, Ok job, Ok os, Ok target, Ok alias ->
+              Ok (Verdict.Ci_job { workflow; job; os; target; alias })
+          | Error e, _, _, _, _
+          | _, Error e, _, _, _
+          | _, _, Error e, _, _
+          | _, _, _, Error e, _
+          | _, _, _, _, Error e ->
+              Error ("its Ci_job " ^ e))
       | Some "Plain_run", Some fields -> (
           match (get fields "alias", get fields "forcing") with
           | Ok alias, Ok forcing -> Ok (Verdict.Plain_run { alias; forcing })
           | Error e, _ | _, Error e -> Error ("its Plain_run " ^ e))
-      | _ -> Error "carries an owner that is not a literal Ci_step or Plain_run record")
-  | Some _ -> Error "carries an owner that is not a literal Ci_step or Plain_run record"
+      | _ -> Error "carries an owner that is not a literal Ci_step, Ci_job or Plain_run record")
+  | Some _ -> Error "carries an owner that is not a literal Ci_step, Ci_job or Plain_run record"
 
 (** Every expression [`Outside_sweep …] of one source. Raises on a source that does not parse. *)
 let uses ~file source =
@@ -187,12 +221,70 @@ let command_executable cmd =
       | _ -> None)
   | _ -> None
 
+let targets_of stanza =
+  match stanza_kind stanza with
+  | Some "rule" -> (
+      (match Stanza.field stanza "target" with Some [ Sexp.Atom t ] -> [ t ] | _ -> [])
+      @
+      match Stanza.field stanza "targets" with
+      | Some args ->
+          List.filter_map args ~f:(function Sexp.Atom t -> Some t | Sexp.List _ -> None)
+      | None -> [])
+  | _ -> []
+
+(* Files named by [(diff A B)] / [(diff? A B)] / [(cmp A B)] inside action combinators (outside
+   [chdir], where a filename belongs to another directory). *)
+let rec diff_files_in = function
+  | Sexp.List [ Sexp.Atom ("diff" | "diff?" | "cmp"); Sexp.Atom a; Sexp.Atom b ] -> [ a; b ]
+  | Sexp.List (Sexp.Atom ("progn" | "concurrent" | "or" | "and" | "not") :: rest) ->
+      List.concat_map rest ~f:diff_files_in
+  | Sexp.List (Sexp.Atom ("no-infer" | "ignore-stdout" | "ignore-stderr" | "ignore-outputs") :: rest)
+    ->
+      List.concat_map rest ~f:diff_files_in
+  | Sexp.List
+      (Sexp.Atom
+         ( "with-stdout-to" | "with-stderr-to" | "with-outputs-to" | "with-stdin-from"
+         | "with-accepted-exit-codes" )
+      :: _ :: rest) ->
+      List.concat_map rest ~f:diff_files_in
+  | Sexp.List (Sexp.Atom "setenv" :: _ :: _ :: rest) -> List.concat_map rest ~f:diff_files_in
+  | Sexp.List (Sexp.Atom ("pipe-stdout" | "pipe-stderr" | "pipe-outputs") :: rest) ->
+      List.concat_map rest ~f:diff_files_in
+  | Sexp.Atom _ | Sexp.List _ -> []
+
+(* [stanza] and any [(rule (target …))] stanzas of [stanzas] that produce files diffed by it
+   (transitively, cycle-safe). *)
+let diff_produced_stanzas stanzas stanza =
+  let rec visit visited acc = function
+    | [] -> List.rev acc
+    | current :: queue ->
+        let files =
+          Option.value (Stanza.field current "action") ~default:[]
+          |> List.concat_map ~f:diff_files_in
+        in
+        let visited, next =
+          List.fold files ~init:(visited, []) ~f:(fun (visited, next) file ->
+              if Set.mem visited file then (visited, next)
+              else
+                let visited = Set.add visited file in
+                let producers =
+                  List.filter stanzas ~f:(fun other ->
+                      List.mem (targets_of other) file ~equal:String.equal)
+                in
+                (visited, producers @ next))
+        in
+        visit visited (current :: acc) (queue @ next)
+  in
+  visit (Set.empty (module String)) [] [ stanza ]
+
 (* The argument lists with which [stanza] RUNS an executable compiling one of [sources]: a test
    stanza compiling them runs itself, through its default action (no arguments) or each [(run
    %{test} …)] of its own; any stanza's [(run %{dep:X.exe} …)] or [(run %{exe:X.exe} …)] in command
-   position runs [X] when [X] is an executable or test stanza of [stanzas] compiling them. A rule
-   that only names the executable -- copies it, depends on it -- runs nothing. *)
-let runs_of stanzas stanza ~sources =
+   position runs [X] when [X] is an executable or test stanza of [stanzas] compiling them. A
+   golden-diff rule's [(diff … <actual>)] follows through to the [(rule (target <actual>) …)]
+   producing it. A rule that only names the executable -- copies it, depends on it -- runs
+   nothing. *)
+let direct_runs_of stanzas stanza ~sources =
   let action = Stanza.field stanza "action" in
   let programs =
     List.concat_map (Option.value action ~default:[]) ~f:(fun sexp -> Stanza.commands_in sexp)
@@ -218,6 +310,9 @@ let runs_of stanzas stanza ~sources =
         | Some exe when compiled_executable exe -> Some args
         | _ -> None)
 
+let runs_of stanzas stanza ~sources =
+  List.concat_map (diff_produced_stanzas stanzas stanza) ~f:(direct_runs_of stanzas ~sources)
+
 let defines_alias stanza alias =
   match stanza_kind stanza with
   | Some ("test" | "tests") ->
@@ -227,6 +322,7 @@ let defines_alias stanza alias =
 
 type owning = {
   stanzas : Sexp.t list;  (** the use's directory's dune file *)
+  stanza : Sexp.t;  (** the stanza defining the owner's alias *)
   sources : string list;  (** the skipping source and the copies made of it *)
   runs : string list list;  (** the argument lists the owning stanza runs the source with *)
   env_vars : string list;  (** the [(env_var …)] dependencies the owning stanza declares *)
@@ -264,13 +360,19 @@ let owning_stanza ~read ~file alias_path =
               (Printf.sprintf "%d stanzas of %s define @%s; the owner names one run"
                  (List.length several) dune alias_path)
         | [ stanza ] -> (
-            match runs_of stanzas stanza ~sources with
+            let followed = diff_produced_stanzas stanzas stanza in
+            match List.concat_map followed ~f:(direct_runs_of stanzas ~sources) with
             | [] ->
                 Error
                   (Printf.sprintf
                      "the stanza of %s defining @%s does not run an executable compiling %s" dune
                      alias_path base)
-            | runs -> Ok { stanzas; sources; runs; env_vars = env_vars_of stanza }))
+            | runs ->
+                let env_vars =
+                  List.concat_map followed ~f:env_vars_of
+                  |> List.dedup_and_sort ~compare:String.compare
+                in
+                Ok { stanzas; stanza; sources; runs; env_vars }))
 
 (* ---- Resolution against the workflow ---- *)
 
@@ -328,16 +430,27 @@ let item_name ~dash item =
 
 let alias_char c = Char.is_alphanum c || List.mem [ '_'; '-'; '.'; '/' ] c ~equal:Char.equal
 
-(* Whether [line] builds [@alias]: the token, ended by a character that cannot continue an alias, is
-   preceded on the same line by a [dune build] invocation. *)
+let has_alias_token text alias =
+  let pattern = "@" ^ alias in
+  let n = String.length text and plen = String.length pattern in
+  List.exists (String.substr_index_all text ~may_overlap:false ~pattern) ~f:(fun at ->
+      let before_ok = at = 0 || not (alias_char text.[at - 1]) in
+      let after = at + plen in
+      let after_ok = after >= n || not (alias_char text.[after]) in
+      before_ok && after_ok)
+
+(* Whether [line] builds [@alias]: the token, bounded by characters that cannot continue an alias,
+   is preceded on the same line by a [dune build] invocation. *)
 let builds_alias line alias =
   let pattern = "@" ^ alias in
+  let n = String.length line and plen = String.length pattern in
   match String.substr_index line ~pattern:"dune build" with
   | None -> false
   | Some build ->
       List.exists (String.substr_index_all line ~may_overlap:false ~pattern) ~f:(fun at ->
-          let after = at + String.length pattern in
-          at > build && (after >= String.length line || not (alias_char line.[after])))
+          let before_ok = at = 0 || not (alias_char line.[at - 1]) in
+          let after = at + plen in
+          at > build && before_ok && (after >= n || not (alias_char line.[after])))
 
 (* The variables an item's own [env:] block sets: the key lines indented past the item's [env:] key,
    which sits at the item's key column. *)
@@ -402,6 +515,293 @@ let ci_step_builds ~read ~workflow ~step ~alias ~env_vars =
                     (Printf.sprintf "step %S of %s builds @%s with %s set" step path alias
                        (String.concat ~sep:", " gates))))
 
+let is_blank_or_comment line = String.is_empty (String.strip line) || is_comment line
+
+let is_yaml_list_line line =
+  let stripped = String.lstrip line in
+  String.is_prefix stripped ~prefix:"- " || String.equal (String.strip stripped) "-"
+
+(* Split a YAML mapping block (lines paired with 1-based line numbers) into entries [(line_no, key,
+   inline_value, body_lines)]. A sequence item at [key_col] stays attached to the preceding key,
+   matching YAML's sequence-under-mapping indentation. *)
+let yaml_mapping numbered_lines =
+  let rec drop_leading = function
+    | (_, line) :: rest when is_blank_or_comment line -> drop_leading rest
+    | rest -> rest
+  in
+  match drop_leading numbered_lines with
+  | [] -> []
+  | (_, first) :: _ as lines ->
+      if is_yaml_list_line first then []
+      else
+        let key_col = indentation first in
+        let finish acc current =
+          match current with
+          | None -> acc
+          | Some (lno, key, inline, body) -> (lno, key, inline, List.rev body) :: acc
+        in
+        let rec go acc current = function
+          | [] -> List.rev (finish acc current)
+          | (lno, line) :: rest ->
+              if is_blank_or_comment line then
+                let current =
+                  Option.map current ~f:(fun (kl, k, iv, body) -> (kl, k, iv, (lno, line) :: body))
+                in
+                go acc current rest
+              else
+                let col = indentation line in
+                if col < key_col then List.rev (finish acc current)
+                else if col = key_col && not (is_yaml_list_line line) then
+                  let text = uncommented (String.lstrip line) in
+                  match String.lsplit2 text ~on:':' with
+                  | Some (raw_key, inline) ->
+                      let key = unquote (String.strip raw_key) in
+                      let acc = finish acc current in
+                      go acc (Some (lno, key, String.strip inline, [])) rest
+                  | None ->
+                      let acc = finish acc current in
+                      go acc None rest
+                else
+                  let current =
+                    Option.map current ~f:(fun (kl, k, iv, body) ->
+                        (kl, k, iv, (lno, line) :: body))
+                  in
+                  go acc current rest
+        in
+        go [] None lines
+
+let step_mapping ~dash item =
+  match item with
+  | [] -> []
+  | first :: rest ->
+      let key_col = dash + 2 in
+      let first_line = String.make key_col ' ' ^ String.drop_prefix first key_col in
+      let numbered = List.mapi (first_line :: rest) ~f:(fun idx line -> (idx + 1, line)) in
+      yaml_mapping numbered
+
+let find_entry entries key = List.find entries ~f:(fun (_, k, _, _) -> String.equal k key)
+
+let is_matrix_os_ref value =
+  let stripped = String.strip value in
+  match String.chop_prefix stripped ~prefix:"${{" with
+  | None -> false
+  | Some rest -> (
+      match String.chop_suffix rest ~suffix:"}}" with
+      | None -> false
+      | Some inner -> String.equal (String.strip inner) "matrix.os")
+
+(* Whether a YAML flow sequence (e.g. [[ubuntu-latest, windows-latest]]) contains [os] as an
+   item. *)
+let flow_sequence_has ~os line =
+  let rec search pos =
+    match String.substr_index ~pos line ~pattern:"[" with
+    | None -> false
+    | Some open_i -> (
+        match String.substr_index ~pos:(open_i + 1) line ~pattern:"]" with
+        | None -> false
+        | Some close_i ->
+            let items =
+              String.sub line ~pos:(open_i + 1) ~len:(close_i - open_i - 1)
+              |> String.split ~on:','
+              |> List.map ~f:(fun item -> unquote (String.strip item))
+            in
+            List.mem items os ~equal:String.equal || search (close_i + 1))
+  in
+  search 0
+
+let matrix_os_declares ~os ~inline ~body =
+  let lines = uncommented inline :: List.map body ~f:(fun (_, l) -> uncommented l) in
+  let dq = Printf.sprintf "\"%s\"" os and sq = Printf.sprintf "'%s'" os in
+  List.exists lines ~f:(fun line ->
+      let stripped = String.strip line in
+      (match String.chop_prefix stripped ~prefix:"- " with
+        | Some item -> String.equal (unquote (String.strip item)) os
+        | None -> false)
+      || String.is_substring line ~substring:dq
+      || String.is_substring line ~substring:sq
+      || flow_sequence_has ~os line)
+
+let runner_os_of os =
+  if String.is_prefix os ~prefix:"windows" then Some "Windows"
+  else if String.is_prefix os ~prefix:"macos" then Some "macOS"
+  else if String.is_prefix os ~prefix:"ubuntu" then Some "Linux"
+  else None
+
+let ident_char c = Char.is_alphanum c || Char.equal c '_'
+
+(* Parse direct comparisons [<expr> == 'val'] / [<expr> != 'val'] (single or double quotes) from an
+   [if:] expression. *)
+let os_comparisons ~expr text =
+  let n = String.length text and elen = String.length expr in
+  let skip_spaces i =
+    let j = ref i in
+    while !j < n && Char.is_whitespace text.[!j] do
+      Int.incr j
+    done;
+    !j
+  in
+  List.filter_map (String.substr_index_all text ~may_overlap:false ~pattern:expr) ~f:(fun at ->
+      let before_ok = at = 0 || not (ident_char text.[at - 1] || Char.equal text.[at - 1] '.') in
+      if not before_ok then None
+      else
+        let op_pos = skip_spaces (at + elen) in
+        let op =
+          if op_pos + 2 <= n then
+            match String.sub text ~pos:op_pos ~len:2 with
+            | ("==" | "!=") as op -> Some op
+            | _ -> None
+          else None
+        in
+        match op with
+        | None -> None
+        | Some op -> (
+            let qpos = skip_spaces (op_pos + 2) in
+            if qpos >= n then None
+            else
+              let q = text.[qpos] in
+              if not (Char.equal q '\'' || Char.equal q '"') then None
+              else
+                match String.index_from text (qpos + 1) q with
+                | None -> None
+                | Some end_q -> Some (op, String.sub text ~pos:(qpos + 1) ~len:(end_q - qpos - 1))))
+
+let step_eligible_for_os ~os if_text =
+  let excludes ~expected cmps =
+    List.exists cmps ~f:(fun (op, rhs) -> String.equal op "!=" && String.equal rhs expected)
+    || List.exists cmps ~f:(fun (op, rhs) ->
+           String.equal op "==" && not (String.equal rhs expected))
+       && not
+            (List.exists cmps ~f:(fun (op, rhs) ->
+                 String.equal op "==" && String.equal rhs expected))
+  in
+  let runner_excluded =
+    match runner_os_of os with
+    | None -> false
+    | Some runner_os -> excludes ~expected:runner_os (os_comparisons ~expr:"runner.os" if_text)
+  in
+  let matrix_excluded = excludes ~expected:os (os_comparisons ~expr:"matrix.os" if_text) in
+  not (runner_excluded || matrix_excluded)
+
+let has_env_var_ref line ~after_pos var =
+  let n = String.length line in
+  let has_bounded prefix =
+    let plen = String.length prefix in
+    List.exists (String.substr_index_all line ~may_overlap:false ~pattern:prefix) ~f:(fun at ->
+        let after = at + plen in
+        at > after_pos && (after >= n || not (ident_char line.[after])))
+  in
+  let has_braced =
+    let pattern = "${" ^ var ^ "}" in
+    List.exists (String.substr_index_all line ~may_overlap:false ~pattern) ~f:(fun at ->
+        at > after_pos)
+  in
+  has_bounded ("$" ^ var) || has_bounded ("$env:" ^ var) || has_braced
+
+let line_builds_target ~target ~target_env_vars line =
+  match String.substr_index line ~pattern:"dune build" with
+  | None -> false
+  | Some build ->
+      builds_alias line target
+      || List.exists target_env_vars ~f:(fun var -> has_env_var_ref line ~after_pos:build var)
+
+let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
+  let path = ".github/workflows/" ^ workflow in
+  if String.mem workflow '/' then
+    Error (Printf.sprintf "workflow %S is not a file directly under .github/workflows" workflow)
+  else
+    match read path with
+    | None -> Error (Printf.sprintf "%s is not among the files read" path)
+    | Some content -> (
+        let numbered = List.mapi (String.split_lines content) ~f:(fun i line -> (i + 1, line)) in
+        let top_level = yaml_mapping numbered in
+        match find_entry top_level "jobs" with
+        | None -> Error (Printf.sprintf "%s has no top-level jobs: block" path)
+        | Some (_, _, _, jobs_body) -> (
+            let jobs =
+              List.filter (yaml_mapping jobs_body) ~f:(fun (_, name, _, _) -> String.equal name job)
+            in
+            match jobs with
+            | [] -> Error (Printf.sprintf "%s has no job named %S" path job)
+            | _ :: _ :: _ -> Error (Printf.sprintf "%s has several jobs named %S" path job)
+            | [ (job_line, _, _, job_body) ] ->
+                let fields = yaml_mapping job_body in
+                let runs_on_os =
+                  match find_entry fields "runs-on" with
+                  | None -> false
+                  | Some (_, _, inline, _) ->
+                      let value = unquote (String.strip (uncommented inline)) in
+                      if String.equal value os then true
+                      else if is_matrix_os_ref value then
+                        match find_entry fields "strategy" with
+                        | None -> false
+                        | Some (_, _, _, strategy_body) -> (
+                            match find_entry (yaml_mapping strategy_body) "matrix" with
+                            | None -> false
+                            | Some (_, _, _, matrix_body) -> (
+                                match find_entry (yaml_mapping matrix_body) "os" with
+                                | None -> false
+                                | Some (_, _, os_inline, os_body) ->
+                                    matrix_os_declares ~os ~inline:os_inline ~body:os_body))
+                      else false
+                in
+                if not runs_on_os then
+                  Error
+                    (Printf.sprintf "job %S of %s (line %d) does not run on %S" job path job_line os)
+                else
+                  let target_env_vars =
+                    match find_entry fields "env" with
+                    | None -> []
+                    | Some (_, _, _, env_body) ->
+                        List.filter_map (yaml_mapping env_body) ~f:(fun (_, var, inline, body) ->
+                            let texts =
+                              uncommented inline :: List.map body ~f:(fun (_, l) -> uncommented l)
+                            in
+                            Option.some_if
+                              (List.exists texts ~f:(fun text -> has_alias_token text target))
+                              var)
+                  in
+                  let step_lines =
+                    match find_entry fields "steps" with
+                    | None -> []
+                    | Some (_, _, _, steps_body) -> List.map steps_body ~f:snd
+                  in
+                  let all_items = list_items step_lines in
+                  let step_dash = List.find_map all_items ~f:(fun (_, dash, _) -> Some dash) in
+                  let steps =
+                    match step_dash with
+                    | None -> []
+                    | Some d -> List.filter all_items ~f:(fun (_, dash, _) -> dash = d)
+                  in
+                  let has_build =
+                    List.exists steps ~f:(fun (_, dash, item) ->
+                        let sfields = step_mapping ~dash item in
+                        let if_text =
+                          match find_entry sfields "if" with
+                          | None -> ""
+                          | Some (_, _, inline, body) ->
+                              String.concat ~sep:" "
+                                (uncommented inline
+                                :: List.map body ~f:(fun (_, l) -> uncommented l))
+                        in
+                        if not (step_eligible_for_os ~os if_text) then false
+                        else
+                          match find_entry sfields "run" with
+                          | None -> false
+                          | Some (_, _, inline, body) ->
+                              let run_lines =
+                                uncommented inline :: List.map body ~f:(fun (_, l) -> uncommented l)
+                              in
+                              List.exists run_lines ~f:(line_builds_target ~target ~target_env_vars))
+                  in
+                  if not has_build then
+                    Error
+                      (Printf.sprintf "job %S of %s (line %d) has no %s-eligible step building @%s"
+                         job path job_line os target)
+                  else
+                    Ok
+                      (Printf.sprintf "job %S of %s runs on %s and builds @%s, which reaches @%s"
+                         job path os target alias)))
+
 (** The resolution of one literal owner of a use at [file]. *)
 let resolve ~read ~file (owner : Verdict.sweep_owner) =
   match Verdict.sweep_owner_problem owner with
@@ -411,6 +811,24 @@ let resolve ~read ~file (owner : Verdict.sweep_owner) =
       | Verdict.Ci_step { workflow; step; alias } ->
           Result.bind (owning_stanza ~read ~file alias) ~f:(fun { env_vars; _ } ->
               ci_step_builds ~read ~workflow ~step ~alias ~env_vars)
+      | Verdict.Ci_job { workflow; job; os; target; alias } ->
+          if String.is_prefix target ~prefix:"@" || String.mem target '/' then
+            Error
+              (Printf.sprintf
+                 "target %S must be a directory-recursive alias name without a leading '@' or '/'"
+                 target)
+          else
+            Result.bind (owning_stanza ~read ~file alias) ~f:(fun { stanzas; stanza; _ } ->
+                let dir = Stdlib.Filename.dirname file in
+                let alias_name = Stdlib.Filename.basename alias in
+                let reached = Stanza.aliases_reached_from stanzas target in
+                let reaches =
+                  Set.mem reached alias_name
+                  || List.exists (Stanza.aliases_of stanza) ~f:(Set.mem reached)
+                in
+                if not reaches then
+                  Error (Printf.sprintf "@%s in %s/dune does not reach @%s" target dir alias)
+                else ci_job_builds ~read ~workflow ~job ~os ~target ~alias)
       | Verdict.Plain_run { alias; forcing } ->
           Result.bind (owning_stanza ~read ~file alias) ~f:(fun { stanzas; sources; runs; _ } ->
               let forced args = List.mem args forcing ~equal:String.equal in

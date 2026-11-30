@@ -7376,30 +7376,39 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   A claim another checked run owns uses ``Verdict.skipped ~aggregation:(`Outside_sweep owner)``:
   the announcement and machine-record validation remain, but neither sweep intersection claims
   ownership, so the owner is the claim's only coverage and is named, never left to a comment
-  (gh-ocannl-926). Write it as a literal `Verdict.sweep_owner` at the call site, one of two kinds.
+  (gh-ocannl-926). Write it as a literal `Verdict.sweep_owner` at the call site, one of three kinds.
   `Ci_step { workflow; step; alias }` is a step of `.github/workflows/<workflow>`, by its `name:`,
   that builds `@<alias>`, the per-test alias of the stanza compiling the skipping source, and whose
   own `env:` sets one of the `(env_var …)` dependencies that stanza declares -- the gate that makes
   the step's run differ from the sweep's, so declare it there:
   `cc_backend_trace_name`'s level-3 claim, which the Ubuntu compiler-trace step executes while the
-  sweep's default configuration cannot (gh-ocannl-885). `Plain_run { alias; forcing }` is for a
+  sweep's default configuration cannot (gh-ocannl-885). `Ci_job { workflow; job; os; target; alias }`
+  is a whole workflow job (`jobs.<job>` of `.github/workflows/<workflow>`) running on runner `os`
+  and building the directory-recursive suite alias `@<target>` (directly or via a job-level `env:`
+  variable in an OS-eligible step) where `@<target>` aggregates `@<alias>` in the skipping source's
+  directory: `cc_temp_library_sweep`'s Windows-only claims (`Sys.win32`), which the POSIX fleet
+  sweep has no Windows box to evaluate and daily scheduled Windows CI (`ci.yml` `run`,
+  `windows-latest`, `@runtest`) owns (gh-ocannl-2525). `Plain_run { alias; forcing }` is for a
   skip that only a forcing command-line atom produces: `@<alias>` compiles the same source and
   passes no `forcing`, and runs the claim on the sweep itself (`cache_key_agreement`'s
   `outranked` rule; `cuda_wmma_floor`'s `--forced` missing-toolkit alias, owned by the real
   witness's select arm). The alias is spelled from the repository root, as `dune build @…` takes
   it, and lies in the skipping source's directory. The record carries the owner as a fourth field
-  (`ci-step:<workflow>:<alias>:<step>`, `plain-run:<alias>:<forcing>`; Verdict fails the run
+  (`ci-step:<workflow>:<alias>:<step>`, `ci-job:<workflow>:<job>:<os>:<target>:<alias>`,
+  `plain-run:<alias>:<forcing>`; Verdict fails the run
   rather than write one its grammar cannot carry). `tools/aggregate-skips.sh` refuses an
   ungrammatical owner and an owner on any other scope, and its report lists each outside-sweep
   claim on an `outside the sweep: … -- owned by …` line; a record with no owner field can only
   come from a swept commit predating owners and is listed as `owner not recorded`, as records
   predating `EVALUATED` judge as before.
   `test/operations/sweep_owner_scan` (in `@scans`) resolves every owner the tree spells -- the
-  step still builds the alias and still sets its gate, the alias's stanza still exists and runs
+  step still builds the alias and still sets its gate, the job still runs on `os` and builds
+  `@<target>` reaching the alias, the alias's stanza (following golden-diff `(diff … <actual>)`
+  to its target rule) still exists and runs
   the source, the forced run still exists beside a plain one -- and refuses a computed owner
   outside its named exemptions (the harness's replay probe, `verdict_quantified`'s refusal
   children), so deleting or renaming the owning matrix is a red rather than a
-  claim silently dropped from both dimensions. A new owner kind (a whole workflow job, an alias in
+  claim silently dropped from both dimensions. A new owner kind (an alias in
   another directory) is a new constructor and a new resolution arm in
   `test/support/sweep_owner_scan.ml`, not a looser match.
 

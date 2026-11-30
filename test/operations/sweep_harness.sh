@@ -1359,8 +1359,9 @@ cc_only=$'SKIPPED on fixture (vacuous): cc-only unevaluated claim\nOCANNL_TOOL_V
 metal_only=$'SKIPPED on fixture (vacuous): metal-only unevaluated claim\nOCANNL_TOOL_VERDICT_SKIP\tbackend\tfixture.exe\tmetal-only unevaluated claim'
 environment=$'SKIPPED on fixture gate (vacuous): environment-gated claim\nOCANNL_TOOL_VERDICT_SKIP\tenvironment\tfixture.exe\tenvironment-gated claim'
 outside=$'SKIPPED on external matrix (vacuous): independently-covered claim\nOCANNL_TOOL_VERDICT_SKIP\toutside-sweep\tfixture.exe\tindependently-covered claim\tci-step:ci.yml:test/operations/runtest-fixture:Trace leg'
-cc_unit_log=$common$'\n'$cc_only$'\n'$environment$'\n'$outside
-metal_unit_log=$common$'\n'$metal_only$'\n'$environment$'\n'$outside
+outside_job=$'SKIPPED on POSIX (vacuous): windows-only claim\nOCANNL_TOOL_VERDICT_SKIP\toutside-sweep\tfixture.exe\twindows-only claim\tci-job:ci.yml:run:windows-latest:runtest:test/operations/runtest-fixture'
+cc_unit_log=$common$'\n'$cc_only$'\n'$environment$'\n'$outside$'\n'$outside_job
+metal_unit_log=$common$'\n'$metal_only$'\n'$environment$'\n'$outside$'\n'$outside_job
 coverage=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log \
   SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log \
   run_sweep_args --force --only cc --only metal)
@@ -1378,6 +1379,10 @@ absent 'environment-gated claim' "$coverage_report"
 absent 'skipped on every completed backend: fixture.exe: independently-covered claim' "$coverage_report"
 [ "$(grep -c 'independently-covered claim' "$coverage_report")" -eq 1 ]
 grep -qxF 'outside the sweep: fixture.exe: independently-covered claim -- owned by ci-step:ci.yml:test/operations/runtest-fixture:Trace leg' \
+  "$coverage_report"
+absent 'skipped on every completed backend: fixture.exe: windows-only claim' "$coverage_report"
+[ "$(grep -c 'windows-only claim' "$coverage_report")" -eq 1 ]
+grep -qxF 'outside the sweep: fixture.exe: windows-only claim -- owned by ci-job:ci.yml:run:windows-latest:runtest:test/operations/runtest-fixture' \
   "$coverage_report"
 grep -q '^completed boxes: m4-max$' "$coverage_report"
 grep -q '^missing boxes: minix, rog-nv$' "$coverage_report"
@@ -2360,12 +2365,17 @@ grep -q '^aggregate-skips: cannot extract compatible skip records from ' <<<"$ex
 # An outside-sweep record names its owner and no other scope carries one
 # (gh-ocannl-926): an owner outside the grammar, one holding a control
 # character, and a backend record carrying one are each malformed, not evidence.
-for legacy in empty log orphan bad-owner control-owner owned-backend; do
+for legacy in empty log orphan bad-owner bad-ci-job control-owner owned-backend; do
   case $legacy in
     empty) : >"$tmp/legacy-cc.records" ;;
     bad-owner)
       cat "$tmp/identity-cc.log" >"$tmp/legacy-cc.records"
       printf 'OCANNL_TOOL_VERDICT_SKIP\toutside-sweep\tfixture.exe\tbadly owned claim\tthe trace job\n' \
+        >>"$tmp/legacy-cc.records"
+      ;;
+    bad-ci-job)
+      cat "$tmp/identity-cc.log" >"$tmp/legacy-cc.records"
+      printf 'OCANNL_TOOL_VERDICT_SKIP\toutside-sweep\tfixture.exe\tshort ci-job claim\tci-job:ci.yml:run:windows-latest:runtest\n' \
         >>"$tmp/legacy-cc.records"
       ;;
     control-owner)

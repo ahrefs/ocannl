@@ -713,6 +713,10 @@ let () =
     - [Ci_step { workflow; step; alias }]: the step named [step] of [.github/workflows/<workflow>]
       builds [@<alias>], and [<alias>] is the per-test alias of the stanza that compiles the
       skipping source -- the compiler-trace CI leg owning [cc_backend_trace_name]'s level-3 claim.
+    - [Ci_job { workflow; job; os; target; alias }]: job [job] of [.github/workflows/<workflow>]
+      runs on runner [os] and builds [@<target>], which aggregates [<alias>] in the skipping
+      source's directory -- the scheduled Windows CI job owning [cc_temp_library_sweep]'s
+      Windows-only claims that the POSIX fleet sweep cannot evaluate.
     - [Plain_run { alias; forcing }]: the skip occurs only when the command line carries the atom
       [forcing], and [@<alias>] -- a stanza compiling the same source and passing no [forcing] --
       runs the claim on the sweep itself: [cache_key_agreement]'s [-outranked] rule, owned by the
@@ -724,12 +728,16 @@ let () =
     {!sweep_owner_of_field} invert each other. *)
 type sweep_owner =
   | Ci_step of { workflow : string; step : string; alias : string }
+  | Ci_job of { workflow : string; job : string; os : string; target : string; alias : string }
   | Plain_run of { alias : string; forcing : string }
 
-(** The owner as the skip record's fourth field: [ci-step:<workflow>:<alias>:<step>] or
-    [plain-run:<alias>:<forcing>]. [tools/aggregate-skips.sh] holds the record to this grammar. *)
+(** The owner as the skip record's fourth field: [ci-step:<workflow>:<alias>:<step>],
+    [ci-job:<workflow>:<job>:<os>:<target>:<alias>], or [plain-run:<alias>:<forcing>].
+    [tools/aggregate-skips.sh] holds the record to this grammar. *)
 let sweep_owner_field = function
   | Ci_step { workflow; step; alias } -> String.concat ~sep:":" [ "ci-step"; workflow; alias; step ]
+  | Ci_job { workflow; job; os; target; alias } ->
+      String.concat ~sep:":" [ "ci-job"; workflow; job; os; target; alias ]
   | Plain_run { alias; forcing } -> String.concat ~sep:":" [ "plain-run"; alias; forcing ]
 
 (* Why [owner] cannot be written as a record field that reads back as itself, if it cannot. *)
@@ -739,6 +747,14 @@ let sweep_owner_problem owner =
     match owner with
     | Ci_step { workflow; step; alias } ->
         [ ("workflow", workflow, false); ("alias", alias, false); ("step", step, true) ]
+    | Ci_job { workflow; job; os; target; alias } ->
+        [
+          ("workflow", workflow, false);
+          ("job", job, false);
+          ("os", os, false);
+          ("target", target, false);
+          ("alias", alias, true);
+        ]
     | Plain_run { alias; forcing } -> [ ("alias", alias, false); ("forcing", forcing, true) ]
   in
   List.find_map components ~f:(fun (what, value, last) ->
@@ -758,6 +774,19 @@ let sweep_owner_of_field field =
         | Some (workflow, rest) -> (
             match String.lsplit2 rest ~on:':' with
             | Some (alias, step) -> Some (Ci_step { workflow; step; alias })
+            | None -> None)
+        | None -> None)
+    | Some ("ci-job", rest) -> (
+        match String.lsplit2 rest ~on:':' with
+        | Some (workflow, rest) -> (
+            match String.lsplit2 rest ~on:':' with
+            | Some (job, rest) -> (
+                match String.lsplit2 rest ~on:':' with
+                | Some (os, rest) -> (
+                    match String.lsplit2 rest ~on:':' with
+                    | Some (target, alias) -> Some (Ci_job { workflow; job; os; target; alias })
+                    | None -> None)
+                | None -> None)
             | None -> None)
         | None -> None)
     | Some ("plain-run", rest) -> (

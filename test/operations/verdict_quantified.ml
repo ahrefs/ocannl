@@ -242,6 +242,19 @@ let () =
           (`Outside_sweep
              (Verdict.Ci_step { workflow = "c:i.yml"; step = "Trace leg"; alias = "t/runtest-x" }))
         ~backend:"a fixture backend" "the owned claim"
+  | "owner_colon_os" ->
+      Verdict.skipped
+        ~aggregation:
+          (`Outside_sweep
+             (Verdict.Ci_job
+                {
+                  workflow = "ci.yml";
+                  job = "run";
+                  os = "win:latest";
+                  target = "runtest";
+                  alias = "t/runtest-x";
+                }))
+        ~backend:"a fixture backend" "the owned claim"
   | "gated_false" ->
       gated ~when_:true ~on:"a fixture backend"
         ~detail:(fun () -> "measured 3 vs bound 2")
@@ -506,6 +519,7 @@ let () =
         [
           ("owner_empty_alias", "its alias is empty");
           ("owner_colon_workflow", "its workflow \"c:i.yml\" holds a colon");
+          ("owner_colon_os", "its os \"win:latest\" holds a colon");
         ]
         ~f:(fun (mode, why) ->
           let ((_, _, stderr) as child) = run_child mode in
@@ -520,6 +534,20 @@ let () =
             "an outside-sweep owner the record cannot carry (%s) fails the run and writes no skip \
              record (%s)"
             why mode ok);
+      let ci_job_owner =
+        Verdict.Ci_job
+          {
+            workflow = "ci.yml";
+            job = "run";
+            os = "windows-latest";
+            target = "runtest";
+            alias = "test/operations/runtest-cc_temp_library_sweep";
+          }
+      in
+      Verdict.p "Verdict.sweep_owner_field and sweep_owner_of_field round-trip a Ci_job owner"
+        (Poly.equal
+           (Verdict.sweep_owner_of_field (Verdict.sweep_owner_field ci_job_owner))
+           (Some ci_job_owner));
       (* The quantified gated forms keep both properties, and an open gate keeps the floor. *)
       List.iter [ "gated_all"; "gated_alli"; "gated_exists" ] ~f:(fun form ->
           let open_status, opened, _ = run_child (form ^ "_open") in

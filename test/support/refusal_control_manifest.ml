@@ -219,6 +219,7 @@ let raw_entries =
         "[scanner-refusal:69de7c57450df323441e9dc5d85110a3] outside-sweep owner reader";
         "[scanner-refusal:d041f52ef5edce112db1ae82bf45699f] tree matches nothing";
         "[scanner-refusal:13a68f9fac09b107d35175bdfad613d4] cc_backend_trace_name";
+        "[scanner-refusal:b21f3d3c938e6d7a30b09d738c7be301] cc_temp_library_sweep";
         "[scanner-refusal:9fd940ff3d9f45509ae4d01b3bc7efdb] resolves a plain-run";
       ] );
     ( "debug_name_scan.ml",
