@@ -657,41 +657,48 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
             None)
 
   let align_timing_queue (device : device) ~await =
-    Stdlib.Mutex.protect device.dev.timing_phase_lock (fun () ->
-        match Lazy.force device.dev.timing_phase_probe with
-        | None -> false
-        | Some ({ workgroups; kernel; host_ids; device_address; _ } as probe) ->
-            set_ctx device.dev.primary_context;
-            let launch count address =
-              H.Stream.launch_kernel kernel ~grid_dim_x:count ~block_dim_x:64 ~shared_mem_bytes:0
-                device.runner [ H.Stream.Size_t address ];
-              await ()
-            in
-            let ids = Ctypes.CArray.from_ptr host_ids workgroups in
-            for i = 0 to workgroups - 1 do
-              Ctypes.CArray.set ids i Hip_timing_phase.unread_sentinel
-            done;
-            launch workgroups device_address;
-            (* One full cycle leaves the phase where it found it. The odd-to-even transition is the
-               distance to the first WGP of the clean phase, with every pair starting even. Pair
-               membership uses the low bit of the SIMD id and ignores its order within a pair. *)
-            let ids = Array.init workgroups ~f:(Ctypes.CArray.get ids) in
-            let padding = Hip_timing_phase.padding ids in
-            Hip_timing_phase.notify ~ids ~padding;
-            (match padding with
-            | Some pad when pad > 0 -> launch pad Unsigned.Size_t.zero
-            | Some _ -> ()
-            | None ->
-                (* Other dispatch shapes can leave a distribution that the measured rotation does
-                   not explain. Keep the candidate runnable without guessing a pad. *)
-                if not probe.reported_unrecognized_phase then (
-                  probe.reported_unrecognized_phase <- true;
-                  Stdio.eprintf
-                    "hip: %s timing probe saw an unrecognized SIMD-pair phase; some timings may \
-                     retain queue-phase bias\n\
-                     %!"
-                    (get_name device)));
-            true)
+    let observed =
+      Stdlib.Mutex.protect device.dev.timing_phase_lock (fun () ->
+          match Lazy.force device.dev.timing_phase_probe with
+          | None -> None
+          | Some ({ workgroups; kernel; host_ids; device_address; _ } as probe) ->
+              set_ctx device.dev.primary_context;
+              let launch count address =
+                H.Stream.launch_kernel kernel ~grid_dim_x:count ~block_dim_x:64 ~shared_mem_bytes:0
+                  device.runner [ H.Stream.Size_t address ];
+                await ()
+              in
+              let ids = Ctypes.CArray.from_ptr host_ids workgroups in
+              for i = 0 to workgroups - 1 do
+                Ctypes.CArray.set ids i Hip_timing_phase.unread_sentinel
+              done;
+              launch workgroups device_address;
+              (* One full cycle leaves the phase where it found it. The odd-to-even transition is
+                 the distance to the first WGP of the clean phase, with every pair starting even.
+                 Pair membership uses the low bit of the SIMD id and ignores its order within a
+                 pair. *)
+              let ids = Array.init workgroups ~f:(Ctypes.CArray.get ids) in
+              let padding = Hip_timing_phase.padding ids in
+              (match padding with
+              | Some pad when pad > 0 -> launch pad Unsigned.Size_t.zero
+              | Some _ -> ()
+              | None ->
+                  (* Other dispatch shapes can leave a distribution that the measured rotation does
+                     not explain. Keep the candidate runnable without guessing a pad. *)
+                  if not probe.reported_unrecognized_phase then (
+                    probe.reported_unrecognized_phase <- true;
+                    Stdio.eprintf
+                      "hip: %s timing probe saw an unrecognized SIMD-pair phase; some timings may \
+                       retain queue-phase bias\n\
+                       %!"
+                      (get_name device)));
+              Some (ids, padding))
+    in
+    match observed with
+    | None -> false
+    | Some (ids, padding) ->
+        Hip_timing_phase.notify ~ids ~padding;
+        true
 
   (* No runtime linking needed since Threefry is included directly in each kernel *)
   let set_builtins_for_device ~primary_context:_ _kernel_module = assert !initialized

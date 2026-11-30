@@ -10,3 +10,4 @@ cross-SE skewed and alternating multi-transition patterns are declined: true
 parity_string distinguishes even, odd, and unread sentinel entries: true
 ids_hex formats raw uint32 readings as comma-separated 8-digit hex: true
 with_observer delivers copied probe events and restores prior observer on exception: true
+notify contains a raising observer, drops it, and still restores the outer observer: true

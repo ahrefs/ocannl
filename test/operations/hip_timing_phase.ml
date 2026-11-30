@@ -232,4 +232,19 @@ let () =
     | _ -> false
   in
   p "with_observer delivers copied probe events and restores prior observer on exception"
-    observer_ok
+    observer_ok;
+
+  let raising_calls = ref 0 and outer_after_raise = ref 0 in
+  HTP.with_observer
+    (fun _ -> Int.incr outer_after_raise)
+    (fun () ->
+      HTP.with_observer
+        (fun _ ->
+          Int.incr raising_calls;
+          failwith "observer boom")
+        (fun () ->
+          HTP.notify ~ids:sample ~padding:(Some 0);
+          HTP.notify ~ids:sample ~padding:(Some 0));
+      HTP.notify ~ids:sample ~padding:(Some 0));
+  p "notify contains a raising observer, drops it, and still restores the outer observer"
+    (!raising_calls = 1 && !outer_after_raise = 1)

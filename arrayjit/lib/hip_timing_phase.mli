@@ -32,7 +32,9 @@ type probe_event = { ids : Unsigned.uint32 array; padding : int option }
     workgroups, [None] = unrecognized decline). *)
 
 val notify : ids:Unsigned.uint32 array -> padding:int option -> unit
-(** Invoked by [Hip_backend.align_timing_queue] after decoding each hardware probe. *)
+(** Invoked by [Hip_backend.align_timing_queue] after the hardware probe and any padding launch have
+    completed and the timing-phase lock has been released. Exceptions raised by the active observer
+    are reported on stderr and drop that observer so tracing cannot fail candidate timing. *)
 
 val with_observer : (probe_event -> unit) -> (unit -> 'a) -> 'a
 (** Runs [thunk] with a domain-scoped observer for {!notify} events, restoring the previous observer

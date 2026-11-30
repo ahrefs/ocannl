@@ -40,7 +40,12 @@ let observer : (probe_event -> unit) option Stdlib.Domain.DLS.key =
 let notify ~ids ~padding =
   match Stdlib.Domain.DLS.get observer with
   | None -> ()
-  | Some f -> f { ids = Array.copy ids; padding }
+  | Some f -> (
+      try f { ids = Array.copy ids; padding }
+      with exn -> (
+        Stdlib.Domain.DLS.set observer None;
+        try Stdio.eprintf "hip-phase: observer raised and was dropped: %s\n%!" (Exn.to_string exn)
+        with _ -> ()))
 
 let with_observer f thunk =
   let prev = Stdlib.Domain.DLS.get observer in
