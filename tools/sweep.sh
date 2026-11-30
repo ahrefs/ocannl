@@ -3525,18 +3525,18 @@ else
         rm -f "$streak_stage" "$streak_err"
         die_post_run "cannot publish $streak_report"
       fi
-      streak_result=$(grep '^result:' "$streak_report" | head -1)
+      streak_result=$(grep -a '^result:' "$streak_report" | head -1)
       echo "coverage streaks: ${streak_result#result: } -- $streak_report"
       if [ "$streak_rc" -eq 1 ]; then
         echo "sweep: coverage streaks ALERT -- $streak_report" >&2
       fi
-      if [ "$streak_rc" -eq 3 ] || grep -q '^WARNING: ' "$streak_report"; then
+      if [ "$streak_rc" -eq 3 ] || grep -aq '^WARNING: ' "$streak_report"; then
         echo "sweep: coverage streaks WARNING -- $streak_report" >&2
         [ -s "$streak_err" ] && cat "$streak_err" >&2
       fi
       rm -f "$streak_err"
-      grep -E '^STREAK: ' "$streak_report" | sed 's/^/  /'
-      grep -E '^WARNING: ' "$streak_report" | sed 's/^/  /'
+      grep -aE '^STREAK: ' "$streak_report" | sed 's/^/  /'
+      grep -aE '^WARNING: ' "$streak_report" | sed 's/^/  /'
       ;;
     *)
       [ -s "$streak_err" ] && cat "$streak_err" >&2

@@ -2325,10 +2325,11 @@ absent '^STREAK:' "$tmp/streaks/mixed-trailing.out"
 grep -q '^WARNING: malformed history .*20261126T050000Z-bypass-rates.tsv (' "$tmp/streaks/mixed-trailing.out"
 
 # 5) Cross-family isolation: a malformed-only skip family does not blind a valid
-#    bypass streak in the same --logs-dir, and control chars in malformed tokens
-#    are sanitized out of WARNING / stderr diagnostics.
+#    bypass streak in the same --logs-dir, and control / invalid-UTF-8 bytes
+#    (CR, 0xff) in malformed tokens are escaped as \xHH in WARNING / stderr
+#    diagnostics so GNU grep in UTF-8 locales never classifies the report as binary.
 mkdir -p "$tmp/streaks/mixed-family-dir"
-printf 'schema\t1\nkind\tskip-coverage\nbad\rtag\nline4\nline5\n' \
+printf 'schema\t1\nkind\tskip-coverage\nbad\r\377tag\nline4\nline5\n' \
   >"$tmp/streaks/mixed-family-dir/20261124T050000Z-skip-coverage.tsv"
 cp "$tmp/streaks/tsv/bypass-hit-1.tsv" "$tmp/streaks/mixed-family-dir/20261125T050000Z-bypass-rates.tsv"
 cp "$tmp/streaks/tsv/bypass-hit-2.tsv" "$tmp/streaks/mixed-family-dir/20261126T050000Z-bypass-rates.tsv"
@@ -2342,15 +2343,12 @@ grep -qxF 'skip reports: 0' "$tmp/streaks/mixed-family.out"
 grep -qxF 'bypass reports: 2' "$tmp/streaks/mixed-family.out"
 grep -qxF 'malformed historical reports: 1' "$tmp/streaks/mixed-family.out"
 grep -q '^STREAK: unit at 100% bypass (2 consecutive sweeps): ' "$tmp/streaks/mixed-family.out"
-grep -q '^WARNING: malformed history .*20261124T050000Z-skip-coverage.tsv (line 3: ' "$tmp/streaks/mixed-family.out"
-if env LC_ALL=C grep -q $'\r' "$tmp/streaks/mixed-family.out"; then
-  printf 'sweep_harness: unexpected CR in mixed-family.out\n' >&2
-  false
-fi
-if env LC_ALL=C grep -q $'\r' "$tmp/streaks/mixed-family.err"; then
-  printf 'sweep_harness: unexpected CR in mixed-family.err\n' >&2
-  false
-fi
+grep -qxF "WARNING: malformed history $tmp/streaks/mixed-family-dir/20261124T050000Z-skip-coverage.tsv (line 3: unknown summary record 'bad\\x0d\\xfftag')" \
+  "$tmp/streaks/mixed-family.out"
+grep -qxF "sweep-streaks: malformed historical skip report $tmp/streaks/mixed-family-dir/20261124T050000Z-skip-coverage.tsv:3: unknown summary record 'bad\\x0d\\xfftag'" \
+  "$tmp/streaks/mixed-family.err"
+perl -ne 'die "non-ASCII or control byte in output\n" if /[^\x20-\x7e\n]/' \
+  "$tmp/streaks/mixed-family.out" "$tmp/streaks/mixed-family.err"
 
 # Mixed-family current-stamp priority under --up-to STAMP:
 # A malformed older skip report (< STAMP) must never mask a malformed current
@@ -2535,49 +2533,66 @@ bad_streak_min_rc=$?
 set -e
 [ "$bad_streak_min_rc" -eq 2 ]
 grep -q "OCANNL_TOOL_SWEEP_STREAK_MIN must be an integer >= 2" <<<"$bad_streak_min"
-# A malformed OLDER historical report in $LOGS is treated as inconclusive
-# (gh-ocannl-2554): sweep.sh still publishes $stamp-streaks.txt, keeps the run
-# record complete, surfaces WARNING: malformed history on stdout/stderr, and
-# continues detecting streaks across valid reports (both CLEAR WITH WARNINGS
+# A malformed OLDER historical report in $LOGS (including invalid UTF-8 byte
+# 0xff in an unknown TSV record tag) is treated as inconclusive (gh-ocannl-2554):
+# sweep.sh still publishes $stamp-streaks.txt, keeps the run record complete,
+# surfaces escaped WARNING: malformed history on stdout (verified separately
+# from stderr so GNU grep in UTF-8 locales cannot hide it as a binary notice),
+# and continues detecting streaks across valid reports (both CLEAR WITH WARNINGS
 # and ALERT + WARNING).
-printf 'corrupted report\n' >"$streak_state/logs/20200101T000000Z-bypass-rates.txt"
-streak_malformed=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep --only cc 2>&1)
-streak_malformed_report=$(sed -n 's/^coverage streaks: .* -- //p' <<<"$streak_malformed" | tail -1)
+malformed_hist_tsv=$streak_state/logs/20200101T000000Z-bypass-rates.tsv
+printf 'schema\t1\nkind\tbypass-rates\nresult\tNOT_AGGREGATED\t0\t0\nbad\377tag\n' \
+  >"$malformed_hist_tsv"
+SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep --only cc \
+  >"$tmp/streaks/sweep-malformed.out" 2>"$tmp/streaks/sweep-malformed.err"
+streak_malformed_report=$(sed -n 's/^coverage streaks: .* -- //p' "$tmp/streaks/sweep-malformed.out" | tail -1)
 [ -f "$streak_malformed_report" ]
 grep -qxF "coverage streaks: CLEAR WITH WARNINGS -- no streak reached 3 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- $streak_malformed_report" \
-  <<<"$streak_malformed"
-grep -qxF "sweep: coverage streaks WARNING -- $streak_malformed_report" <<<"$streak_malformed"
-grep -q '^sweep-streaks: malformed historical bypass report .*20200101T000000Z-bypass-rates.txt' \
-  <<<"$streak_malformed"
-grep -q '^  WARNING: malformed history .*20200101T000000Z-bypass-rates.txt (line 1: unexpected line before units)$' \
-  <<<"$streak_malformed"
-grep -q '^WARNING: malformed history .*20200101T000000Z-bypass-rates.txt (line 1: unexpected line before units)$' \
+  "$tmp/streaks/sweep-malformed.out"
+grep -qxF "  WARNING: malformed history $malformed_hist_tsv (line 4: unknown summary record 'bad\\xfftag')" \
+  "$tmp/streaks/sweep-malformed.out"
+grep -qxF "WARNING: malformed history $malformed_hist_tsv (line 4: unknown summary record 'bad\\xfftag')" \
   "$streak_malformed_report"
-streak_malformed_record=$(sed -n 's/^run:  *//p' <<<"$streak_malformed")
+grep -qxF "sweep: coverage streaks WARNING -- $streak_malformed_report" \
+  "$tmp/streaks/sweep-malformed.err"
+grep -qxF "sweep-streaks: malformed historical bypass report $malformed_hist_tsv:4: unknown summary record 'bad\\xfftag'" \
+  "$tmp/streaks/sweep-malformed.err"
+perl -ne 'die "non-ASCII or control byte in streaks output\n" if /[^\x20-\x7e\n]/' \
+  "$streak_malformed_report" "$tmp/streaks/sweep-malformed.out" "$tmp/streaks/sweep-malformed.err"
+streak_malformed_record=$(sed -n 's/^run:  *//p' "$tmp/streaks/sweep-malformed.out")
 [ "$(awk -F '\t' '$1 == "run" { print $8 }' "$streak_malformed_record")" = complete ]
 # With the malformed older report STILL in $LOGS, two consecutive bypass sweeps
-# at min-streak=2 still fire ALERT + STREAK alongside WARNING: malformed history.
-streak_malformed_hit1=$(SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc 2>&1)
+# at min-streak=2 still fire ALERT + STREAK alongside WARNING: malformed history
+# on sweep stdout (captured separately from stderr).
+SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc \
+  >"$tmp/streaks/sweep-malformed-hit1.out" 2>"$tmp/streaks/sweep-malformed-hit1.err"
 grep -q '^coverage streaks: CLEAR WITH WARNINGS -- no streak reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- ' \
-  <<<"$streak_malformed_hit1"
-streak_malformed_hit2=$(SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc 2>&1)
-streak_malformed_alert_report=$(sed -n 's/^coverage streaks: .* -- //p' <<<"$streak_malformed_hit2" | tail -1)
+  "$tmp/streaks/sweep-malformed-hit1.out"
+SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc \
+  >"$tmp/streaks/sweep-malformed-hit2.out" 2>"$tmp/streaks/sweep-malformed-hit2.err"
+streak_malformed_alert_report=$(sed -n 's/^coverage streaks: .* -- //p' "$tmp/streaks/sweep-malformed-hit2.out" | tail -1)
 [ -f "$streak_malformed_alert_report" ]
 grep -qxF "coverage streaks: ALERT -- 2 streak(s) reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- $streak_malformed_alert_report" \
-  <<<"$streak_malformed_hit2"
-grep -qxF "sweep: coverage streaks ALERT -- $streak_malformed_alert_report" <<<"$streak_malformed_hit2"
-grep -qxF "sweep: coverage streaks WARNING -- $streak_malformed_alert_report" <<<"$streak_malformed_hit2"
+  "$tmp/streaks/sweep-malformed-hit2.out"
 grep -qxF '  STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/cc (1 of 1 bypassed, 0 checked)' \
-  <<<"$streak_malformed_hit2"
+  "$tmp/streaks/sweep-malformed-hit2.out"
 grep -qxF '  STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): fixture.exe: always-bypassed claim (m4-max/cc 1 of 1)' \
-  <<<"$streak_malformed_hit2"
-grep -q '^  WARNING: malformed history .*20200101T000000Z-bypass-rates.txt (line 1: unexpected line before units)$' \
-  <<<"$streak_malformed_hit2"
-grep -q '^WARNING: malformed history .*20200101T000000Z-bypass-rates.txt (line 1: unexpected line before units)$' \
+  "$tmp/streaks/sweep-malformed-hit2.out"
+grep -qxF "  WARNING: malformed history $malformed_hist_tsv (line 4: unknown summary record 'bad\\xfftag')" \
+  "$tmp/streaks/sweep-malformed-hit2.out"
+grep -qxF "WARNING: malformed history $malformed_hist_tsv (line 4: unknown summary record 'bad\\xfftag')" \
   "$streak_malformed_alert_report"
-streak_malformed_alert_record=$(sed -n 's/^run:  *//p' <<<"$streak_malformed_hit2")
+grep -qxF "sweep: coverage streaks ALERT -- $streak_malformed_alert_report" \
+  "$tmp/streaks/sweep-malformed-hit2.err"
+grep -qxF "sweep: coverage streaks WARNING -- $streak_malformed_alert_report" \
+  "$tmp/streaks/sweep-malformed-hit2.err"
+grep -qxF "sweep-streaks: malformed historical bypass report $malformed_hist_tsv:4: unknown summary record 'bad\\xfftag'" \
+  "$tmp/streaks/sweep-malformed-hit2.err"
+perl -ne 'die "non-ASCII or control byte in streaks alert output\n" if /[^\x20-\x7e\n]/' \
+  "$streak_malformed_alert_report" "$tmp/streaks/sweep-malformed-hit2.out" "$tmp/streaks/sweep-malformed-hit2.err"
+streak_malformed_alert_record=$(sed -n 's/^run:  *//p' "$tmp/streaks/sweep-malformed-hit2.out")
 [ "$(awk -F '\t' '$1 == "run" { print $8 }' "$streak_malformed_alert_record")" = complete ]
-rm -f "$streak_state/logs/20200101T000000Z-bypass-rates.txt"
+rm -f "$malformed_hist_tsv"
 
 # By contrast, a missing/broken streak checker (exit 2) still aborts post-run
 # and rewrites the run record to post-run-failed.

@@ -48,10 +48,10 @@
 # falls back to a sibling `.txt`), that older report is treated as inconclusive
 # (neither advancing nor clearing any streak, and if trailing not activating an
 # earlier streak), emits `WARNING: malformed history <file> (<reason>)` in the
-# report (with control characters sanitized) plus a stderr diagnostic, and
-# lets streak detection continue across all remaining valid reports so one
-# stale or corrupted file never blinds the detector (gh-ocannl-2554). I/O and
-# CLI errors always exit 2.
+# report (with control and non-ASCII bytes escaped as `\xHH`) plus a stderr
+# diagnostic, and lets streak detection continue across all remaining valid
+# reports so one stale or corrupted file never blinds the detector
+# (gh-ocannl-2554). I/O and CLI errors always exit 2.
 #
 # Streak rules (default min-streak N = 3; minimum permitted N = 2):
 # Note on cadence: N counts consecutive judged REPORTS in each family, not
@@ -137,7 +137,9 @@ our $CATCH_MALFORMED = 0;
 
 sub sanitize_text {
   my ($s) = @_;
-  $s =~ s/[\x00-\x1f\x7f]/?/g;
+  # Escape control and non-ASCII bytes so GNU grep in UTF-8 locales never
+  # treats $stamp-streaks.txt as binary and hides WARNING/STREAK lines.
+  $s =~ s/([^\x20-\x7e])/sprintf("\\x%02x", ord($1))/ge;
   return $s;
 }
 
