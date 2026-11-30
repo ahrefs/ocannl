@@ -3013,7 +3013,15 @@ files.
   10 ms. The rescue's measured minimum must fit the full target. `autotune_timing_modes` pins
   both the recovered window and refusal when every batched depth exceeds the target. If a fit
   projected to depth 1 despite an earlier in-target batch, a missed rescue keeps the deepest such
-  batch. A candidate without a supported batch is refused as `unbatched` and counted in
+  batch. Production calibration traces do not justify skipping that rescue probe (gh-ocannl-2548):
+  `cc` and `metal` (`Queued_legacy`, cap 200) take `Single_estimate` with zero batch probes (77/77
+  calls on `minix-amd-linux`); on `cuda` and `hip` (`Queued_deep`, cap 2048), unresolved outcomes
+  already bypass rescue via `wall_bounded_fallback_depth` whenever an earlier batch fit the target,
+  and across 51 real searches (1,778 timing calls, 475 multi-probe GPU calls: 1,010 / 315 on
+  `rog-nv-linux` CUDA and 691 / 160 on `minix-amd-linux` HIP unified memory), 0 of 13 rescues (3
+  after a depth-one `shallower_crossing` fit, 10 after unresolved fallbacks) had a prior in-target
+  batch, so probe ordering stays unchanged. A candidate without a supported batch is refused as
+  `unbatched` and counted in
   `report.timings_unbatched` (a subset of `timings_contended`, like `timings_unreadable`, so every
   cache and completeness
   gate is unchanged), because its depth-1 reading would be the isolated objective. `unbatched`
