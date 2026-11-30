@@ -33,21 +33,48 @@
 # status: a bound's hatch is valid, and a loaded night is no regression.
 #
 # Usage:
-#   tools/aggregate-bypasses.sh --run m4-max/cc /path/to/cc.verdict-records \
+#   tools/aggregate-bypasses.sh [--summary /path/to/bypass-rates.tsv] \
+#     --run m4-max/cc /path/to/cc.verdict-records \
 #     --run m4-max/metal /path/to/metal.verdict-records
 #
-# Exit 0 with the report on stdout; 2 on malformed input or a report that
-# cannot be written.
+# `--summary PATH` writes a compact machine-readable TSV summary (schema 1)
+# beside the human-readable report on stdout for `tools/sweep-streaks.sh`,
+# recording every reached hatched claim per unit including 0%-bypass checked
+# claims (`bypassed == 0`, `checked > 0`):
+#   schema<TAB>1
+#   kind<TAB>bypass-rates
+#   result<TAB>NOT_AGGREGATED|CLEAR_NONE|CLEAR_CHECKED|UNVERIFIED<TAB>unit_count<TAB>unverified_count
+#   unit<TAB>unit<TAB>bypassed<TAB>checked
+#   claim<TAB>unit<TAB>executable<TAB>claim<TAB>bypassed<TAB>checked
+# The summary is staged in the target directory and published by atomic rename
+# only after input validation and stdout reporting succeed; failing to write it
+# exits 2.
+#
+# Exit 0 with the report on stdout; 2 on malformed input or a report/summary
+# that cannot be written.
 
 set -uo pipefail
 
 run_units=()
 run_records=()
+summary_path=
+tmp=
 
 die() {
   echo "aggregate-bypasses: $*" >&2
   exit 2
 }
+
+TOOLS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || die "cannot locate tools directory"
+[ -r "$TOOLS_DIR/sweep-summary.sh" ] || die "cannot read $TOOLS_DIR/sweep-summary.sh"
+# shellcheck source=sweep-summary.sh
+. "$TOOLS_DIR/sweep-summary.sh"
+
+cleanup() {
+  [ -z "$tmp" ] || rm -rf "$tmp"
+  summary_cleanup
+}
+trap cleanup EXIT
 
 report_line() {
   printf '%s\n' "$1" || die "cannot write report"
@@ -55,9 +82,19 @@ report_line() {
 
 while [ $# -gt 0 ]; do
   case $1 in
+    --summary)
+      [ $# -ge 2 ] || die "--summary needs a file path"
+      [ -z "$summary_path" ] || die "--summary given more than once"
+      [ -n "$2" ] || die "--summary needs a non-empty path"
+      summary_path=$2
+      shift 2
+      ;;
     --run)
       [ $# -ge 3 ] || die "--run needs a unit and a records file"
       [ -n "$2" ] || die "--run needs a non-empty unit"
+      case $2 in
+        *[[:space:]:,[:cntrl:]]*) die "invalid unit '$2'" ;;
+      esac
       run_units+=("$2")
       run_records+=("$3")
       shift 3
@@ -70,6 +107,12 @@ done
 if [ ${#run_units[@]} -eq 0 ]; then
   report_line "units: <none>"
   report_line "result: NOT AGGREGATED -- no unit's verdict records were supplied"
+  if [ -n "$summary_path" ]; then
+    begin_summary_stage
+    printf 'schema\t1\nkind\tbypass-rates\nresult\tNOT_AGGREGATED\t0\t0\n' >"$summary_stage" ||
+      die "cannot write summary $summary_path"
+    commit_summary_stage
+  fi
   exit 0
 fi
 
@@ -82,8 +125,6 @@ done
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ocannl-bypass-rates.XXXXXX") ||
   die "cannot create temporary directory"
-cleanup() { rm -rf "$tmp"; }
-trap cleanup EXIT
 
 # One unit's hatched claims as rows: executable, claim, bypassed reaches,
 # checked reaches, and the hatches its bypasses took. Exit 3 is malformed input.
@@ -97,7 +138,8 @@ unit_rows() {
       next
     }
     index($0, "OCANNL_TOOL_VERDICT_BYPASS\t") == 1 || index($0, "OCANNL_TOOL_VERDICT_CHECKED\t") == 1 {
-      if (!actions || NF != 4 || $2 == "" || $3 == "" || $4 == "") { malformed = 1; next }
+      if (!actions || NF != 4 || $2 == "" || $3 == "" || $4 == "" ||
+          $2 ~ /[[:cntrl:]]/ || $3 ~ /[[:cntrl:]]/ || $4 ~ /[[:cntrl:]]/) { malformed = 1; next }
       key = $3 "\t" $4
       if (!(key in seen)) { seen[key] = 1; order[++n] = key }
       if (index($0, "OCANNL_TOOL_VERDICT_BYPASS\t") == 1) {
@@ -136,6 +178,7 @@ report_line "units: $(
 )"
 
 : >"$tmp/all-rows"
+: >"$tmp/unit-summary"
 for ((i = 0; i < ${#run_units[@]}; i++)); do
   unit=${run_units[$i]}
   unit_rows "${run_records[$i]}" >"$tmp/rows" ||
@@ -146,11 +189,14 @@ for ((i = 0; i < ${#run_units[@]}; i++)); do
     reaches=$((reaches + b + c))
     bypassed=$((bypassed + b))
   done <"$tmp/rows"
+  checked=$((reaches - bypassed))
+  printf 'unit\t%s\t%d\t%d\n' "$unit" "$bypassed" "$checked" >>"$tmp/unit-summary" ||
+    die "cannot stage the unit summary"
   if [ "$reaches" -eq 0 ]; then
     report_line "$unit: no hatched claim reached"
     continue
   fi
-  report_line "$unit: $bypassed of $reaches hatched claim reach(es) bypassed ($(percent "$bypassed" "$reaches")), $((reaches - bypassed)) checked"
+  report_line "$unit: $bypassed of $reaches hatched claim reach(es) bypassed ($(percent "$bypassed" "$reaches")), $checked checked"
   while IFS=$'\t' read -r exe claim b c hatches; do
     printf '%s\t%s\t%s\t%s\t%s\n' "$unit" "$exe" "$claim" "$b" "$c" >>"$tmp/all-rows" ||
       die "cannot stage the unit's rows"
@@ -182,13 +228,27 @@ awk '
 
 unverified=$(wc -l <"$tmp/unverified" | tr -d ' ') || die "cannot count unverified claims"
 if ! [ -s "$tmp/all-rows" ]; then
+  res_kind=CLEAR_NONE
   report_line "result: CLEAR -- no hatched claim was reached"
 elif [ "$unverified" -eq 0 ]; then
+  res_kind=CLEAR_CHECKED
   report_line "result: CLEAR -- every hatched claim reached was checked on some unit"
 else
+  res_kind=UNVERIFIED
   report_line "result: UNVERIFIED -- $unverified hatched claim(s) bypassed on every unit that reached them"
   while IFS=$'\t' read -r exe claim units; do
     report_line "UNVERIFIED: bypassed on every unit that reached it: $exe: $claim ($units)"
   done <"$tmp/unverified"
+fi
+
+if [ -n "$summary_path" ]; then
+  begin_summary_stage
+  {
+    printf 'schema\t1\nkind\tbypass-rates\nresult\t%s\t%d\t%d\n' \
+      "$res_kind" "${#run_units[@]}" "$unverified" &&
+      cat "$tmp/unit-summary" &&
+      awk 'BEGIN { FS = "\t" } { printf "claim\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5 }' "$tmp/all-rows"
+  } >"$summary_stage" || die "cannot write summary $summary_path"
+  commit_summary_stage
 fi
 exit 0

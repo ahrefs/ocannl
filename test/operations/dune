@@ -17205,6 +17205,8 @@
   ../../tools/aggregate-bypasses.sh
   ; the cross-sweep streak checker sweep.sh resolves beside itself (gh-ocannl-2424)
   ../../tools/sweep-streaks.sh
+  ; the shared atomic summary staging helper sourced by aggregate-skips/bypasses (gh-ocannl-2553)
+  ../../tools/sweep-summary.sh
   ../../tools/sweep.sh
   ../../tools/lab-map.sh
   ../../tools/fleet-registry.sh

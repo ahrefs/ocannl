@@ -688,10 +688,15 @@ for name, target, old, new, oracle in controls:
     for helper in [sweep.name] + helpers:
         shutil.copy2(sweep.parent / helper, dest / 'tools' / helper)
     shutil.copy2(aggregate, dest / 'tools' / aggregate.name)
-    # And every other tool the sweep resolves beside itself (the bypass-rate reader, gh-ocannl-996).
+    # And every other tool the sweep resolves beside itself (the bypass-rate reader, gh-ocannl-996),
+    # plus any sibling helper those tools source via $TOOLS_DIR (e.g. sweep-summary.sh, gh-ocannl-2553).
     for resolved in re.findall(r'^[A-Z_]+=\$SWEEP_TOOLS/([^\s"]+)$', sweep.read_text(), re.M):
         if resolved != aggregate.name:
             shutil.copy2(sweep.parent / resolved, dest / 'tools' / resolved)
+        for sub_helper in re.findall(r'^\. "\$TOOLS_DIR/([^"\n]+)"$', (sweep.parent / resolved).read_text(), re.M):
+            sub_dest = dest / 'tools' / sub_helper
+            if not sub_dest.exists():
+                shutil.copy2(sweep.parent / sub_helper, sub_dest)
     shutil.copy2(sweep.parent.parent / 'benchmarks/check-box.sh', dest / 'benchmarks/check-box.sh')
     shutil.copy2(sweep.parent.parent / 'benchmarks/fixture_digest.py', dest / 'benchmarks/fixture_digest.py')
     shutil.copy2(harness.parent.parent.parent / 'bin/dune', dest / 'bin/dune')

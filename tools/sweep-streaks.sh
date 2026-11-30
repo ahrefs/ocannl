@@ -9,27 +9,35 @@
 # chronological order and flags any trailing streak of length >= N.
 #
 # What it reads, as a fail-closed allowlist:
-# - Saved skip-coverage reports (`*-skip-coverage.txt`), produced by
-#   `tools/aggregate-skips.sh` (optionally prefixed with `tools/sweep.sh`'s
-#   `skip coverage for <sha> (<scope>; forced execution)` and
-#   `red units counted after a clean serial rerun: ...` lines). Every line must
-#   match the aggregator's output grammar; required status/result lines must be
-#   present and mutually consistent; declared FAIL/POTENTIAL counts must match
-#   the listed finding lines. Legacy pre-environment reports (predating the
-#   `completed boxes:` / `environment status:` / `environment result:` block)
-#   are accepted with the environment dimension unjudged.
-# - Saved bypass-rate reports (`*-bypass-rates.txt`), produced by
-#   `tools/aggregate-bypasses.sh` (optionally prefixed with `tools/sweep.sh`'s
-#   `bypass rates for <sha> (<forced|incremental> execution)` line). Every line
-#   must match the aggregator's output grammar; every declared unit must appear
-#   once; bypassed + checked must equal reaches with consistent rounded percent
-#   and indented per-claim bypass totals; declared UNVERIFIED counts must match
-#   the listed UNVERIFIED lines.
+# - Machine-readable verdict summaries (schema 1, preferred for new runs):
+#   - `*-skip-coverage.tsv` produced by `tools/aggregate-skips.sh --summary`:
+#     `schema<TAB>1`, `kind<TAB>skip-coverage`, two `dimension` rows (`backend`
+#     and `environment`) with mutually consistent status/result/counts,
+#     matching `finding` rows (`FAIL` or `POTENTIAL`), an `evaluated-total` row
+#     (`distinct_claims`, `total_evaluations`), and matching `evaluated` rows
+#     recording per-claim `OCANNL_TOOL_VERDICT_EVALUATED` counts across the
+#     supplied runs (disjoint from findings).
+#   - `*-bypass-rates.tsv` produced by `tools/aggregate-bypasses.sh --summary`:
+#     `schema<TAB>1`, `kind<TAB>bypass-rates`, one `result` row, one `unit` row
+#     per declared unit, and `claim` rows for every reached hatched claim per
+#     unit (including 0%-bypass checked claims where `bypassed == 0` and
+#     `checked > 0`). Declared unit totals and unverified counts must exactly
+#     match the `claim` rows.
+# - Legacy saved text reports (kept for older runs that have no `.tsv` summary):
+#   - `*-skip-coverage.txt` produced by `tools/aggregate-skips.sh` (optionally
+#     prefixed with `tools/sweep.sh`'s header lines; legacy pre-environment
+#     reports are accepted with the environment dimension unjudged).
+#   - `*-bypass-rates.txt` produced by `tools/aggregate-bypasses.sh` (optionally
+#     prefixed with `tools/sweep.sh`'s header line).
 # - When reading directories (`--logs-dir`, `--skip-logs-dir`,
 #   `--bypass-logs-dir`), only regular files matching
-#   `YYYYMMDDTHHMMSSZ-skip-coverage.txt` and `YYYYMMDDTHHMMSSZ-bypass-rates.txt`
-#   (up to `--up-to STAMP` if given) are read, in bytewise UTC stamp order;
-#   other files (staging files, logs, run records) are ignored.
+#   `YYYYMMDDTHHMMSSZ-skip-coverage.(tsv|txt)` and
+#   `YYYYMMDDTHHMMSSZ-bypass-rates.(tsv|txt)` (up to `--up-to STAMP` if given)
+#   are read, in bytewise UTC stamp order; when both `.tsv` and `.txt` exist
+#   for a stamp, `.tsv` is selected and a malformed `.tsv` never falls back to
+#   `.txt`. Other files (staging files, logs, run records) are ignored.
+# - Explicit `--skip-report FILE` and `--bypass-report FILE` accept either a
+#   `.tsv` summary or a legacy `.txt` report, reading the named file itself.
 # Any unrecognized or truncated line, missing required section, duplicate unit
 # or claim within one report, count mismatch, unreadable file or directory, or
 # invalid option refuses the run: exit 2 normally (and always for the report
@@ -63,17 +71,23 @@
 #    - `C > 0`: clears (0).
 #    - `<unit>: no hatched claim reached`, unit absent, or `NOT AGGREGATED`:
 #      inconclusive for that unit.
-# 4. `UNVERIFIED bypassed claim`: `UNVERIFIED: bypassed on every unit that
-#    reached it: <exe>: <claim> (<units>)`, keyed by `<exe>: <claim>`.
-#    - Listed under `UNVERIFIED:`: advances (+1).
-#    - `result: CLEAR -- no hatched claim was reached` or `NOT AGGREGATED`:
-#      inconclusive for all claims.
-#    - `result: CLEAR -- every hatched claim reached was checked on some unit`,
-#      or `result: UNVERIFIED` not naming the claim: clears (0). Because
-#      `tools/aggregate-bypasses.sh` omits `  bypassed` detail lines when a
-#      claim has 0 bypasses (`b == 0`), a claim that ran and was 100% checked
-#      appears nowhere in the detail lines either; treating absence from detail
-#      lines as inconclusive would fail to clear streaks across 0%-bypass nights.
+# 4. `UNVERIFIED bypassed claim`: a hatched claim bypassed on every unit that
+#    reached it (`checked == 0` across all reaching units), keyed by
+#    `<exe>: <claim>`.
+#    - From `.tsv` summaries (which record every reached claim, including
+#      0%-bypass checked claims):
+#      - Reached with `checked == 0` (`UNVERIFIED`): advances (+1).
+#      - Reached with `checked > 0` (including 0%-bypass): clears (0).
+#      - Unreached (absent from the summary, e.g. cached in an incremental
+#        sweep) or `CLEAR_NONE`/`NOT_AGGREGATED`: inconclusive (neither
+#        advances nor clears).
+#    - From legacy `.txt` reports without `.tsv`:
+#      - Listed under `UNVERIFIED:`: advances (+1).
+#      - `result: CLEAR -- no hatched claim was reached` or `NOT AGGREGATED`:
+#        inconclusive for all claims.
+#      - `result: CLEAR -- every hatched claim reached was checked on some unit`,
+#        or `result: UNVERIFIED` not naming the claim: clears (0), since the
+#        text report omits `  bypassed` detail lines when `b == 0`.
 # Activation: a streak is flagged only when the LATEST report in that family is
 # itself a hit for the item and its trailing judged streak is >= N. Intervening
 # inconclusive reports neither advance nor reset a streak, and a run that did
@@ -200,32 +214,34 @@ die_input("--up-to requires --logs-dir, --skip-logs-dir, or --bypass-logs-dir")
   if defined $up_to && !defined $skip_logs_dir && !defined $bypass_logs_dir;
 
 sub discover_reports {
-  my ($dir, $suffix, $limit) = @_;
+  my ($dir, $base, $limit) = @_;
   opendir(my $dh, $dir) or die_input("cannot open logs directory $dir: $!");
-  my @matches;
+  my %by_stamp;
   while (defined(my $entry = readdir($dh))) {
-    next unless $entry =~ /^([0-9]{8}T[0-9]{6}Z)\Q$suffix\E$/;
-    my $stamp = $1;
+    next unless $entry =~ /^([0-9]{8}T[0-9]{6}Z)\Q$base\E\.(tsv|txt)$/;
+    my ($stamp, $ext) = ($1, $2);
     next if defined $limit && $stamp gt $limit;
     my $full = "$dir/$entry";
     next unless -f $full;
-    push @matches, [$stamp, $full];
+    if ($ext eq "tsv" || !exists $by_stamp{$stamp}) {
+      $by_stamp{$stamp} = { path => $full, stamp => $stamp, format => $ext };
+    }
   }
   closedir($dh);
-  return map { { path => $_->[1], stamp => $_->[0] } } sort { $a->[0] cmp $b->[0] } @matches;
+  return map { $by_stamp{$_} } sort keys %by_stamp;
 }
 
 my @skip_items;
 my @bypass_items;
 if (defined $skip_logs_dir) {
-  @skip_items = discover_reports($skip_logs_dir, "-skip-coverage.txt", $up_to);
+  @skip_items = discover_reports($skip_logs_dir, "-skip-coverage", $up_to);
 } else {
-  @skip_items = map { { path => $_, stamp => undef } } @skip_reports;
+  @skip_items = map { { path => $_, stamp => undef, format => undef } } @skip_reports;
 }
 if (defined $bypass_logs_dir) {
-  @bypass_items = discover_reports($bypass_logs_dir, "-bypass-rates.txt", $up_to);
+  @bypass_items = discover_reports($bypass_logs_dir, "-bypass-rates", $up_to);
 } else {
-  @bypass_items = map { { path => $_, stamp => undef } } @bypass_reports;
+  @bypass_items = map { { path => $_, stamp => undef, format => undef } } @bypass_reports;
 }
 @skip_reports   = map { $_->{path} } @skip_items;
 @bypass_reports = map { $_->{path} } @bypass_items;
@@ -242,9 +258,211 @@ sub read_lines {
   return \@lines;
 }
 
-sub parse_skip_report {
-  my ($path) = @_;
-  my $lines = read_lines($path);
+sub detect_format {
+  my ($path, $lines) = @_;
+  return "tsv" if $path =~ /\.tsv$/;
+  return "txt" if $path =~ /\.txt$/;
+  return "tsv" if @$lines > 0 && $lines->[0] =~ /^schema\t/;
+  return "txt";
+}
+
+sub parse_skip_tsv {
+  my ($path, $lines) = @_;
+  @$lines > 0 or die_malformed("malformed skip report $path: empty file");
+  @$lines >= 5 or die_malformed("malformed skip report $path: truncated summary");
+  $lines->[0] eq "schema\t1"
+    or die_malformed("malformed skip report $path:1: expected schema 1 header");
+  $lines->[1] eq "kind\tskip-coverage"
+    or die_malformed("malformed skip report $path:2: expected kind skip-coverage");
+
+  my (%dim_seen, %dim_status, %dim_result, %dim_comp, %dim_expected, %dim_count);
+  my (%b_fail, %b_pot, %e_fail, %e_pot);
+  my ($seen_eval_total, $eval_exp_distinct, $eval_exp_total) = (0, 0, 0);
+  my ($eval_distinct, $eval_total) = (0, 0);
+  my (%eval_seen, %eval_identity);
+  my $cur_dim;
+
+  for (my $idx = 2; $idx < @$lines; $idx++) {
+    my $lno = $idx + 1;
+    my @f = split(/\t/, $lines->[$idx], -1);
+    my $tag = $f[0];
+
+    if ($tag eq "dimension") {
+      die_malformed("malformed skip report $path:$lno: dimension row after evaluated section") if $seen_eval_total;
+      @f == 7 or die_malformed("malformed skip report $path:$lno: dimension row must have 7 fields");
+      my ($dim, $status, $result, $comp_s, $known_s, $cnt_s) = @f[1..6];
+      ($dim eq "backend" || $dim eq "environment")
+        or die_malformed("malformed skip report $path:$lno: unknown dimension '\''$dim'\''");
+      die_malformed("malformed skip report $path:$lno: duplicate dimension '\''$dim'\''")
+        if $dim_seen{$dim}++;
+      if (defined $cur_dim) {
+        die_malformed("malformed skip report $path:$lno: $cur_dim finding count mismatch (expected $dim_expected{$cur_dim}, got $dim_count{$cur_dim})")
+          unless $dim_count{$cur_dim} == $dim_expected{$cur_dim};
+      }
+      ($comp_s =~ /^[0-9]+$/ && $known_s =~ /^[0-9]+$/ && $cnt_s =~ /^[0-9]+$/)
+        or die_malformed("malformed skip report $path:$lno: non-integer count in dimension row");
+      my ($comp, $known, $cnt) = (int($comp_s), int($known_s), int($cnt_s));
+      $comp <= $known
+        or die_malformed("malformed skip report $path:$lno: completed ($comp) exceeds known ($known)");
+
+      if ($dim eq "backend") {
+        if ($status eq "complete") {
+          $known >= 2 && $comp == $known
+            or die_malformed("malformed skip report $path:$lno: inconsistent complete backend counts");
+          ($result eq "PASS" || $result eq "FAIL")
+            or die_malformed("malformed skip report $path:$lno: invalid complete backend result '\''$result'\''");
+        } elsif ($status eq "partial") {
+          $comp >= 2 && $comp < $known
+            or die_malformed("malformed skip report $path:$lno: inconsistent partial backend counts");
+          ($result eq "CLEAR" || $result eq "POTENTIAL")
+            or die_malformed("malformed skip report $path:$lno: invalid partial backend result '\''$result'\''");
+        } elsif ($status eq "insufficient") {
+          $known >= 1 && $comp < 2
+            or die_malformed("malformed skip report $path:$lno: inconsistent insufficient backend counts");
+          $result eq "NOT_AGGREGATED"
+            or die_malformed("malformed skip report $path:$lno: invalid insufficient backend result '\''$result'\''");
+        } else {
+          die_malformed("malformed skip report $path:$lno: invalid backend status '\''$status'\''");
+        }
+      } else {
+        if ($status eq "unavailable") {
+          $comp == 0 && $known == 0
+            or die_malformed("malformed skip report $path:$lno: inconsistent unavailable environment counts");
+          $result eq "NOT_AGGREGATED"
+            or die_malformed("malformed skip report $path:$lno: invalid unavailable environment result '\''$result'\''");
+        } elsif ($status eq "complete") {
+          $known >= 1 && $comp == $known
+            or die_malformed("malformed skip report $path:$lno: inconsistent complete environment counts");
+          ($result eq "PASS" || $result eq "FAIL")
+            or die_malformed("malformed skip report $path:$lno: invalid complete environment result '\''$result'\''");
+        } elsif ($status eq "partial") {
+          $comp >= 2 && $comp < $known
+            or die_malformed("malformed skip report $path:$lno: inconsistent partial environment counts");
+          ($result eq "CLEAR" || $result eq "POTENTIAL")
+            or die_malformed("malformed skip report $path:$lno: invalid partial environment result '\''$result'\''");
+        } elsif ($status eq "insufficient") {
+          $comp < 2 && $comp < $known
+            or die_malformed("malformed skip report $path:$lno: inconsistent insufficient environment counts");
+          $result eq "NOT_AGGREGATED"
+            or die_malformed("malformed skip report $path:$lno: invalid insufficient environment result '\''$result'\''");
+        } else {
+          die_malformed("malformed skip report $path:$lno: invalid environment status '\''$status'\''");
+        }
+      }
+
+      if ($result eq "FAIL" || $result eq "POTENTIAL") {
+        $cnt >= 1 or die_malformed("malformed skip report $path:$lno: $result count must be >= 1");
+      } else {
+        $cnt == 0 or die_malformed("malformed skip report $path:$lno: $result count must be 0");
+      }
+
+      $dim_status{$dim} = $status;
+      $dim_result{$dim} = $result;
+      $dim_comp{$dim} = $comp;
+      $dim_expected{$dim} = $cnt;
+      $dim_count{$dim} = 0;
+      $cur_dim = $dim;
+      next;
+    }
+
+    if ($tag eq "finding") {
+      die_malformed("malformed skip report $path:$lno: finding row after evaluated section") if $seen_eval_total;
+      @f == 5 or die_malformed("malformed skip report $path:$lno: finding row must have 5 fields");
+      my ($dim, $verdict, $exe, $claim) = @f[1..4];
+      defined $cur_dim && $dim eq $cur_dim
+        or die_malformed("malformed skip report $path:$lno: finding for '\''$dim'\'' outside its dimension");
+      ($verdict eq "FAIL" || $verdict eq "POTENTIAL") && $verdict eq $dim_result{$dim}
+        or die_malformed("malformed skip report $path:$lno: finding verdict '\''$verdict'\'' mismatches dimension result '\''$dim_result{$dim}'\''");
+      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f\x7f]/ && $claim !~ /[\x00-\x1f\x7f]/)
+        or die_malformed("malformed skip report $path:$lno: invalid executable or claim in finding");
+      my $key = "$exe: $claim";
+      if ($dim eq "backend") {
+        my $target = $verdict eq "FAIL" ? \%b_fail : \%b_pot;
+        die_malformed("malformed skip report $path:$lno: duplicate backend $verdict claim") if $target->{$key}++;
+      } else {
+        my $target = $verdict eq "FAIL" ? \%e_fail : \%e_pot;
+        die_malformed("malformed skip report $path:$lno: duplicate environment $verdict claim") if $target->{$key}++;
+      }
+      $dim_count{$dim}++;
+      next;
+    }
+
+    if ($tag eq "evaluated-total") {
+      die_malformed("malformed skip report $path:$lno: duplicate evaluated-total row") if $seen_eval_total;
+      @f == 3 or die_malformed("malformed skip report $path:$lno: evaluated-total row must have 3 fields");
+      for my $dim ("backend", "environment") {
+        $dim_seen{$dim}
+          or die_malformed("malformed skip report $path:$lno: evaluated-total before $dim dimension");
+        $dim_count{$dim} == $dim_expected{$dim}
+          or die_malformed("malformed skip report $path:$lno: $dim finding count mismatch (expected $dim_expected{$dim}, got $dim_count{$dim})");
+      }
+      my ($dist_s, $tot_s) = @f[1..2];
+      ($dist_s =~ /^[0-9]+$/ && $tot_s =~ /^[0-9]+$/)
+        or die_malformed("malformed skip report $path:$lno: non-integer count in evaluated-total row");
+      ($eval_exp_distinct, $eval_exp_total) = (int($dist_s), int($tot_s));
+      ($eval_exp_distinct == 0 && $eval_exp_total == 0) || ($eval_exp_distinct >= 1 && $eval_exp_total >= $eval_exp_distinct)
+        or die_malformed("malformed skip report $path:$lno: inconsistent evaluated-total counts ($eval_exp_distinct/$eval_exp_total)");
+      if ($dim_comp{backend} == 0) {
+        $dim_comp{environment} == 0
+          or die_malformed("malformed skip report $path:$lno: zero completed backends cannot have completed boxes");
+        ($eval_exp_distinct == 0 && $eval_exp_total == 0)
+          or die_malformed("malformed skip report $path:$lno: zero completed backends cannot have evaluated claims");
+      }
+      $seen_eval_total = 1;
+      $cur_dim = undef;
+      next;
+    }
+
+    if ($tag eq "evaluated") {
+      $seen_eval_total or die_malformed("malformed skip report $path:$lno: evaluated row before evaluated-total");
+      @f == 4 or die_malformed("malformed skip report $path:$lno: evaluated row must have 4 fields");
+      my ($exe, $claim, $cnt_s) = @f[1..3];
+      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f\x7f]/ && $claim !~ /[\x00-\x1f\x7f]/)
+        or die_malformed("malformed skip report $path:$lno: invalid executable or claim in evaluated row");
+      $cnt_s =~ /^[0-9]+$/ && int($cnt_s) >= 1
+        or die_malformed("malformed skip report $path:$lno: evaluated count must be >= 1");
+      my $cnt = int($cnt_s);
+      my $raw_id = "$exe\0$claim";
+      my $key = "$exe: $claim";
+      if (exists $eval_identity{$key} && $eval_identity{$key} ne $raw_id) {
+        die_malformed("malformed skip report $path:$lno: ambiguous evaluated claim display key '\''$key'\''");
+      }
+      $eval_identity{$key} = $raw_id;
+      die_malformed("malformed skip report $path:$lno: duplicate evaluated claim '\''$key'\''")
+        if $eval_seen{$raw_id}++;
+      die_malformed("malformed skip report $path:$lno: evaluated claim '\''$key'\'' contradicts skip finding")
+        if $b_fail{$key} || $b_pot{$key} || $e_fail{$key} || $e_pot{$key};
+      $eval_distinct++;
+      $eval_total += $cnt;
+      next;
+    }
+
+    die_malformed("malformed skip report $path:$lno: unknown summary record '\''$tag'\''");
+  }
+
+  for my $dim ("backend", "environment") {
+    $dim_seen{$dim}
+      or die_malformed("malformed skip report $path: missing $dim dimension");
+    $dim_count{$dim} == $dim_expected{$dim}
+      or die_malformed("malformed skip report $path: $dim finding count mismatch (expected $dim_expected{$dim}, got $dim_count{$dim})");
+  }
+  $seen_eval_total
+    or die_malformed("malformed skip report $path: missing evaluated-total row");
+  ($eval_distinct == $eval_exp_distinct && $eval_total == $eval_exp_total)
+    or die_malformed("malformed skip report $path: evaluated count mismatch (expected $eval_exp_distinct/$eval_exp_total, got $eval_distinct/$eval_total)");
+
+  return {
+    b_status => $dim_status{backend},
+    b_fail   => \%b_fail,
+    b_pot    => \%b_pot,
+    e_status => $dim_status{environment},
+    e_fail   => \%e_fail,
+    e_pot    => \%e_pot,
+  };
+}
+
+sub parse_skip_txt {
+  my ($path, $lines) = @_;
   @$lines > 0 or die_malformed("malformed skip report $path: empty file");
 
   my $phase = "header";
@@ -461,9 +679,142 @@ sub parse_skip_report {
   };
 }
 
-sub parse_bypass_report {
-  my ($path) = @_;
-  my $lines = read_lines($path);
+sub parse_bypass_tsv {
+  my ($path, $lines) = @_;
+  @$lines > 0 or die_malformed("malformed bypass report $path: empty file");
+  @$lines >= 3 or die_malformed("malformed bypass report $path: truncated summary");
+  $lines->[0] eq "schema\t1"
+    or die_malformed("malformed bypass report $path:1: expected schema 1 header");
+  $lines->[1] eq "kind\tbypass-rates"
+    or die_malformed("malformed bypass report $path:2: expected kind bypass-rates");
+
+  my @rf = split(/\t/, $lines->[2], -1);
+  @rf == 4 && $rf[0] eq "result"
+    or die_malformed("malformed bypass report $path:3: expected result row with 4 fields");
+  my ($res_kind, $unit_exp_s, $unver_exp_s) = @rf[1..3];
+  ($unit_exp_s =~ /^[0-9]+$/ && $unver_exp_s =~ /^[0-9]+$/)
+    or die_malformed("malformed bypass report $path:3: non-integer count in result row");
+  my ($unit_exp, $unver_exp) = (int($unit_exp_s), int($unver_exp_s));
+
+  if ($res_kind eq "NOT_AGGREGATED") {
+    $unit_exp == 0 && $unver_exp == 0
+      or die_malformed("malformed bypass report $path:3: inconsistent NOT_AGGREGATED counts");
+  } elsif ($res_kind eq "CLEAR_NONE" || $res_kind eq "CLEAR_CHECKED") {
+    $unit_exp >= 1 && $unver_exp == 0
+      or die_malformed("malformed bypass report $path:3: inconsistent $res_kind counts");
+  } elsif ($res_kind eq "UNVERIFIED") {
+    $unit_exp >= 1 && $unver_exp >= 1
+      or die_malformed("malformed bypass report $path:3: inconsistent UNVERIFIED counts");
+  } else {
+    die_malformed("malformed bypass report $path:3: invalid result kind '\''$res_kind'\''");
+  }
+
+  my (@unit_order, %unit_decl, %unit_state, %unit_sum_b, %unit_sum_c);
+  my (%seen_unit_claim, %claim_identity, %claim_checked, %claim_unit_reach);
+  my $seen_claim = 0;
+
+  for (my $idx = 3; $idx < @$lines; $idx++) {
+    my $lno = $idx + 1;
+    my @f = split(/\t/, $lines->[$idx], -1);
+    my $tag = $f[0];
+
+    if ($tag eq "unit") {
+      die_malformed("malformed bypass report $path:$lno: unit row after claim row") if $seen_claim;
+      @f == 4 or die_malformed("malformed bypass report $path:$lno: unit row must have 4 fields");
+      my ($u, $b_s, $c_s) = @f[1..3];
+      ($u ne "" && $u !~ /[ \t:,\x00-\x1f\x7f]/)
+        or die_malformed("malformed bypass report $path:$lno: invalid unit '\''$u'\''");
+      die_malformed("malformed bypass report $path:$lno: duplicate unit '\''$u'\''")
+        if exists $unit_decl{$u};
+      ($b_s =~ /^[0-9]+$/ && $c_s =~ /^[0-9]+$/)
+        or die_malformed("malformed bypass report $path:$lno: non-integer unit counts");
+      my ($b, $c) = (int($b_s), int($c_s));
+      my $r = $b + $c;
+      push @unit_order, $u;
+      $unit_decl{$u} = [$b, $c];
+      if ($r == 0) {
+        $unit_state{$u} = { kind => "inconclusive" };
+      } elsif ($c == 0) {
+        $unit_state{$u} = { kind => "hit", detail => "$b of $r bypassed, 0 checked" };
+      } else {
+        $unit_state{$u} = { kind => "cleared" };
+      }
+      next;
+    }
+
+    if ($tag eq "claim") {
+      $seen_claim = 1;
+      @f == 6 or die_malformed("malformed bypass report $path:$lno: claim row must have 6 fields");
+      my ($u, $exe, $claim, $b_s, $c_s) = @f[1..5];
+      exists $unit_decl{$u}
+        or die_malformed("malformed bypass report $path:$lno: claim names undeclared unit '\''$u'\''");
+      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f\x7f]/ && $claim !~ /[\x00-\x1f\x7f]/)
+        or die_malformed("malformed bypass report $path:$lno: invalid executable or claim");
+      ($b_s =~ /^[0-9]+$/ && $c_s =~ /^[0-9]+$/)
+        or die_malformed("malformed bypass report $path:$lno: non-integer claim counts");
+      my ($b, $c) = (int($b_s), int($c_s));
+      my $r = $b + $c;
+      $r >= 1 or die_malformed("malformed bypass report $path:$lno: claim row must have at least 1 reach");
+      my $raw_id = "$exe\0$claim";
+      my $key = "$exe: $claim";
+      if (exists $claim_identity{$key} && $claim_identity{$key} ne $raw_id) {
+        die_malformed("malformed bypass report $path:$lno: ambiguous claim display key '\''$key'\''");
+      }
+      $claim_identity{$key} = $raw_id;
+      die_malformed("malformed bypass report $path:$lno: duplicate claim for unit '\''$u'\''")
+        if $seen_unit_claim{"$u\0$raw_id"}++;
+      $unit_sum_b{$u} += $b;
+      $unit_sum_c{$u} += $c;
+      $claim_checked{$key} += $c;
+      $claim_unit_reach{$key}{$u} = "$u $b of $r";
+      next;
+    }
+
+    die_malformed("malformed bypass report $path:$lno: unknown summary record '\''$tag'\''");
+  }
+
+  scalar(@unit_order) == $unit_exp
+    or die_malformed("malformed bypass report $path: unit count mismatch (expected $unit_exp, got " . scalar(@unit_order) . ")");
+
+  for my $u (@unit_order) {
+    my ($db, $dc) = @{$unit_decl{$u}};
+    my $sb = $unit_sum_b{$u} // 0;
+    my $sc = $unit_sum_c{$u} // 0;
+    ($sb == $db && $sc == $dc)
+      or die_malformed("malformed bypass report $path: unit '\''$u'\'' claim totals ($sb/$sc) mismatch declared ($db/$dc)");
+  }
+
+  my $any_reached = scalar(keys %claim_checked) > 0;
+  if ($res_kind eq "NOT_AGGREGATED" || $res_kind eq "CLEAR_NONE") {
+    die_malformed("malformed bypass report $path: $res_kind contradicts reached claims") if $any_reached;
+  } else {
+    die_malformed("malformed bypass report $path: $res_kind contradicts zero reached claims") unless $any_reached;
+  }
+
+  my (%unverified, %checked_claims);
+  for my $key (keys %claim_checked) {
+    if ($claim_checked{$key} == 0) {
+      my @reaches = map { $claim_unit_reach{$key}{$_} } grep { exists $claim_unit_reach{$key}{$_} } @unit_order;
+      $unverified{$key} = join(", ", @reaches);
+    } else {
+      $checked_claims{$key} = 1;
+    }
+  }
+
+  scalar(keys %unverified) == $unver_exp
+    or die_malformed("malformed bypass report $path: UNVERIFIED count mismatch (expected $unver_exp, got " . scalar(keys %unverified) . ")");
+
+  return {
+    res_kind           => $res_kind,
+    units              => \%unit_state,
+    unverified         => \%unverified,
+    checked_claims     => \%checked_claims,
+    has_claim_coverage => 1,
+  };
+}
+
+sub parse_bypass_txt {
+  my ($path, $lines) = @_;
   @$lines > 0 or die_malformed("malformed bypass report $path: empty file");
 
   my $phase = "header";
@@ -639,26 +990,44 @@ sub parse_bypass_report {
   }
 
   return {
-    res_kind   => $res_kind,
-    units      => \%unit_state,
-    unverified => \%unverified,
+    res_kind           => $res_kind,
+    units              => \%unit_state,
+    unverified         => \%unverified,
+    checked_claims     => {},
+    has_claim_coverage => 0,
   };
+}
+
+sub parse_skip_item {
+  my ($item) = @_;
+  my $path = $item->{path};
+  my $lines = read_lines($path);
+  my $fmt = $item->{format} // detect_format($path, $lines);
+  return $fmt eq "tsv" ? parse_skip_tsv($path, $lines) : parse_skip_txt($path, $lines);
+}
+
+sub parse_bypass_item {
+  my ($item) = @_;
+  my $path = $item->{path};
+  my $lines = read_lines($path);
+  my $fmt = $item->{format} // detect_format($path, $lines);
+  return $fmt eq "tsv" ? parse_bypass_tsv($path, $lines) : parse_bypass_txt($path, $lines);
+}
+
+sub validate_current_stamp {
+  my ($items_ref, $parser) = @_;
+  return unless defined $up_to;
+  for my $item (@$items_ref) {
+    next unless defined $item->{stamp} && $item->{stamp} eq $up_to;
+    local $MALFORMED_EXIT = 2;
+    local $MALFORMED_KIND = "";
+    $item->{parsed} = $parser->($item);
+  }
 }
 
 sub parse_family {
   my ($items_ref, $parser) = @_;
   my @parsed;
-  # When --up-to STAMP is set, validate the report matching STAMP first (exit 2
-  # if malformed) so a broken current-run report always fails fatally even when
-  # an older saved report is also malformed (exit 3).
-  if (defined $up_to) {
-    for my $item (@$items_ref) {
-      next unless defined $item->{stamp} && $item->{stamp} eq $up_to;
-      local $MALFORMED_EXIT = 2;
-      local $MALFORMED_KIND = "";
-      $item->{parsed} = $parser->($item->{path});
-    }
-  }
   for my $item (@$items_ref) {
     if (exists $item->{parsed}) {
       push @parsed, $item->{parsed};
@@ -666,14 +1035,21 @@ sub parse_family {
       my $is_old = defined $up_to && defined $item->{stamp} && $item->{stamp} lt $up_to;
       local $MALFORMED_EXIT = $is_old ? 3 : 2;
       local $MALFORMED_KIND = $is_old ? "historical" : "";
-      push @parsed, $parser->($item->{path});
+      push @parsed, $parser->($item);
     }
   }
   return @parsed;
 }
 
-my @parsed_skips  = parse_family(\@skip_items, \&parse_skip_report);
-my @parsed_bypass = parse_family(\@bypass_items, \&parse_bypass_report);
+# When --up-to STAMP is set, validate the current-stamp report in BOTH selected
+# families before reading either family'\''s older history (exit 2 if malformed),
+# so a malformed older skip report can never mask a malformed current bypass
+# summary (or vice versa) with exit 3.
+validate_current_stamp(\@skip_items, \&parse_skip_item);
+validate_current_stamp(\@bypass_items, \&parse_bypass_item);
+
+my @parsed_skips  = parse_family(\@skip_items, \&parse_skip_item);
+my @parsed_bypass = parse_family(\@bypass_items, \&parse_bypass_item);
 
 # Compute trailing streaks for skip-coverage dimensions.
 my (%box_streak, %box_latest, %backend_streak, %backend_latest);
@@ -731,15 +1107,29 @@ for my $idx (0 .. $#parsed_bypass) {
   }
 
   # Cross-unit UNVERIFIED claim dimension.
-  if ($r->{res_kind} eq "UNVERIFIED") {
-    my %next_streak;
+  if ($r->{has_claim_coverage}) {
+    # TSV summary records every reached claim (including 0%-bypass checked):
+    # UNVERIFIED advances, checked > 0 clears, unreached/absent is inconclusive.
     for my $c (keys %{$r->{unverified}}) {
-      $next_streak{$c} = ($unver_streak{$c} // 0) + 1;
+      $unver_streak{$c} = ($unver_streak{$c} // 0) + 1;
       $unver_latest_units{$c} = $r->{unverified}{$c} if $is_last;
     }
-    %unver_streak = %next_streak;
-  } elsif ($r->{res_kind} eq "CLEAR_CHECKED") {
-    %unver_streak = ();
+    for my $c (keys %{$r->{checked_claims}}) {
+      delete $unver_streak{$c};
+    }
+  } else {
+    # Legacy .txt report without per-claim 0%-bypass rows: CLEAR_CHECKED and
+    # UNVERIFIED clear claims not listed as UNVERIFIED.
+    if ($r->{res_kind} eq "UNVERIFIED") {
+      my %next_streak;
+      for my $c (keys %{$r->{unverified}}) {
+        $next_streak{$c} = ($unver_streak{$c} // 0) + 1;
+        $unver_latest_units{$c} = $r->{unverified}{$c} if $is_last;
+      }
+      %unver_streak = %next_streak;
+    } elsif ($r->{res_kind} eq "CLEAR_CHECKED") {
+      %unver_streak = ();
+    }
   }
 }
 
