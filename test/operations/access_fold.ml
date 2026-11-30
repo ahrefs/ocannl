@@ -783,27 +783,7 @@ type stmt_ctor =
   | C_set_from_vec
   | C_set_dynamic
   | C_tile_mma
-
-(* Kept beside the exhaustive [ctor_of_t] / [sample_of_ctor] matches so adding a [LL.t] constructor
-   breaks compilation here until the fixture covers it too. *)
-let all_stmt_ctors =
-  [
-    C_noop;
-    C_comment;
-    C_seq;
-    C_for_loop;
-    C_set_local;
-    C_declare_local;
-    C_if;
-    C_scan_loop;
-    C_workgroup_barrier;
-    C_staged_compilation;
-    C_zero_out;
-    C_set;
-    C_set_from_vec;
-    C_set_dynamic;
-    C_tile_mma;
-  ]
+[@@deriving enumerate]
 
 let () =
   let i = sym () and j = sym () and k = sym () and lane = sym () in
@@ -855,7 +835,7 @@ let () =
     | C_set_dynamic -> dyn_write
     | C_tile_mma -> tile
   in
-  let all_stmts = List.map all_stmt_ctors ~f:(fun ctor -> (ctor, sample_of_ctor ctor)) in
+  let all_stmts = List.map all_of_stmt_ctor ~f:(fun ctor -> (ctor, sample_of_ctor ctor)) in
   p_all "classify_statement classifies every Low_level.t constructor" all_stmts
     ~f:(fun (ctor, stmt) ->
       Poly.equal (ctor_of_t stmt) ctor

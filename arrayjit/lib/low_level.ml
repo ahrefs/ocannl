@@ -17285,20 +17285,8 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
   let is_rotor sym =
     Map.exists proc.pipelined ~f:(fun { pt_rotor; _ } -> Indexing.equal_symbol pt_rotor sym)
   in
-  let mentions_concat sym stmts =
-    let found = ref false in
-    let check_idx idx =
-      (match idx with
-      | Indexing.Concat syms when List.mem syms sym ~equal:Indexing.equal_symbol -> found := true
-      | _ -> ());
-      idx
-    in
-    List.exists stmts ~f:(fun s ->
-        found := false;
-        ignore (subst_indices_bound ~sym ~idx:check_idx s : t);
-        !found)
-  in
-  let shift_symbol_by_one ~sym (c : t) : t =
+  let try_shift_symbol_by_one ~sym (stmts : t list) : t list option =
+    let exception Unshiftable_concat in
     let shift_idx = function
       | Indexing.Iterator s when Indexing.equal_symbol s sym ->
           Indexing.affine ~symbols:[ (1, sym) ] ~offset:1
@@ -17308,9 +17296,12 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
                 if Indexing.equal_symbol s sym then acc + coeff else acc)
           in
           if delta = 0 then idx else Indexing.affine ~symbols ~offset:(offset + delta)
+      | Indexing.Concat syms when List.mem syms sym ~equal:Indexing.equal_symbol ->
+          raise Unshiftable_concat
       | idx -> idx
     in
-    subst_indices_bound ~sym ~idx:shift_idx c
+    try Some (List.map stmts ~f:(subst_indices_bound ~sym ~idx:shift_idx))
+    with Unshiftable_concat -> None
   in
   let rec strip_barriers = function
     | Workgroup_barrier -> Noop
@@ -17438,7 +17429,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
                   middle = bind_single ~index from_ middle;
                   tail = bind_single ~index from_ tail;
                 }
-          | Has_barrier { head; middle; tail } ->
+          | Has_barrier { head; middle; tail } -> (
               if is_empty_stmts tail then
                 let head' = bind_single ~index from_ head in
                 let iter_body =
@@ -17484,43 +17475,46 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
                   [ For_loop { index; from_; to_; body = unflat_lines iter_body; axis = Serial } ]
                 in
                 Has_barrier { head = []; middle = middle'; tail = bind_single ~index to_ tail }
-              else if is_rotor index || mentions_concat index head then
-                (* Unroll when [index] cannot be shifted by +1 (pipelined rotor or Concat). *)
-                List.init
-                  (to_ - from_ + 1)
-                  ~f:(fun step ->
-                    let k = from_ + step in
-                    Has_barrier
-                      {
-                        head = bind_single ~index k head;
-                        middle = bind_single ~index k middle;
-                        tail = bind_single ~index k tail;
-                      })
-                |> List.fold ~init:(No_barrier []) ~f:concat
               else
-                let head' = bind_single ~index from_ head in
-                let back_edge =
-                  wrap_wg (tail @ List.map head ~f:(shift_symbol_by_one ~sym:index))
-                in
-                let iter_body =
-                  middle
-                  @ [
-                      If
-                        {
-                          cond =
-                            ( Binop
-                                ( Ops.Cmplt,
-                                  (Embed_index (Indexing.Iterator index), iprec),
-                                  (Constant (Float.of_int to_), iprec) ),
-                              iprec );
-                          body = unflat_lines back_edge;
-                        };
-                    ]
-                in
-                let middle' =
-                  [ For_loop { index; from_; to_; body = unflat_lines iter_body; axis = Serial } ]
-                in
-                Has_barrier { head = head'; middle = middle'; tail = bind_single ~index to_ tail })
+                match if is_rotor index then None else try_shift_symbol_by_one ~sym:index head with
+                | None ->
+                    (* Unroll when [index] cannot be shifted by +1 (pipelined rotor or Concat). *)
+                    List.init
+                      (to_ - from_ + 1)
+                      ~f:(fun step ->
+                        let k = from_ + step in
+                        Has_barrier
+                          {
+                            head = bind_single ~index k head;
+                            middle = bind_single ~index k middle;
+                            tail = bind_single ~index k tail;
+                          })
+                    |> List.fold ~init:(No_barrier []) ~f:concat
+                | Some shifted_head ->
+                    let head' = bind_single ~index from_ head in
+                    let back_edge = wrap_wg (tail @ shifted_head) in
+                    let iter_body =
+                      middle
+                      @ [
+                          If
+                            {
+                              cond =
+                                ( Binop
+                                    ( Ops.Cmplt,
+                                      (Embed_index (Indexing.Iterator index), iprec),
+                                      (Constant (Float.of_int to_), iprec) ),
+                                  iprec );
+                              body = unflat_lines back_edge;
+                            };
+                        ]
+                    in
+                    let middle' =
+                      [
+                        For_loop { index; from_; to_; body = unflat_lines iter_body; axis = Serial };
+                      ]
+                    in
+                    Has_barrier
+                      { head = head'; middle = middle'; tail = bind_single ~index to_ tail }))
     | Scan_loop { body; _ } ->
         if not (has_sync body) then No_barrier [ c ]
         else invalid_arg "Low_level.serialize_workgroup_barriers: unlowered sync-bearing Scan_loop"

@@ -616,7 +616,9 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules access_fold)
- (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict))
+ (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict)
+ (preprocess
+  (pps ppx_enumerate)))
 
 ; gh-ocannl-878: real-graph maximum-one reachability and executed index-zero-write probe.
 
