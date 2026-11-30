@@ -15,6 +15,15 @@ a re-derived plan decides every segment code the plan decides as the plan does: 
 a memo shared with the plan's derivation changes no derivation of the plan: true
 ... nor of a split single: true
 a seeded split single's label names the plan, and reads as no plan or segment single: true
+the scatter fixture lowers a dynamic scatter: true
+unpacketized fission keeps the dynamic scatter: true
+packetized fission rewrites every dynamic scatter: true
+packetizing the scatter fixture changes its segmentation: true
+the scatter plan derived for cuda has a segmentation of its own: true
+with min_serial=0, the scatter plan carries no split prelude: true
+the derived scatter plan uses the packetized fission unit count: true
+enabling routine logging between derivation and rederivation disables live scatter packets: true
+re-deriving the scatter plan with its own split after enabling routine logging reproduces it: true
 the search seeds seeded singles, and no single over its own segmentation: true
 no window is a single over the search's own segmentation: true
 the report counts every seeded single's window: true

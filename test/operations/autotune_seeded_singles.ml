@@ -38,7 +38,12 @@
    gh-ocannl-1995 adds a clock that reads every batch over the target, what a device shared under
    load reads for a kernel near it: no calibration settles a depth, so every physical window is
    [unbatched] and refused, while a scripted search under the same clock still refuses nothing, so
-   its claims owe the host nothing. *)
+   its claims owe the host nothing.
+
+   gh-ocannl-2560 extends the structural same-split check with a packet-eligible f32 embedding
+   scatter and a routine-logging change between plan derivation and {!Autotune.seeded_resplit}:
+   rederivation reuses the scatter-packetization decision captured at derivation rather than
+   rereading {!Ir.Schedule.scatter_packets_enabled} under the new logging setting. *)
 
 open Base
 open Ocannl
@@ -277,6 +282,144 @@ let () =
           && not (String.is_prefix label ~prefix:"F_swap["))
   | Some { sp_segments = None; _ } | None ->
       p "a plan derived for cuda has a segmentation of its own" false
+
+(* gh-ocannl-2560: a packet-eligible f32 embedding scatter alongside a seeded matmul. Toggling
+   routine logging between [seeded_plan] and [seeded_resplit] flips the live
+   [Ir.Schedule.scatter_packets_enabled] value, so rereading it at rederivation would drop
+   packetization and change the plan's segmentation. *)
+let with_routine_logging enabled f =
+  let saved_log = Utils.settings.debug_log_from_routines in
+  let saved_lvl = Utils.settings.log_level in
+  Exn.protect
+    ~finally:(fun () ->
+      Utils.settings.debug_log_from_routines <- saved_log;
+      Utils.settings.log_level <- saved_lvl)
+    ~f:(fun () ->
+      Utils.settings.debug_log_from_routines <- enabled;
+      Utils.settings.log_level <- (if enabled then Int.max 2 saved_lvl else saved_lvl);
+      f ())
+
+let scatter_lowering () =
+  let batch = 2 and seq = 64 and vocab = 64 and d_model = 32 in
+  let ids =
+    let open Stdlib.Bigarray in
+    let g = Genarray.create Int32 c_layout [| batch; seq |] in
+    for b = 0 to batch - 1 do
+      for s = 0 to seq - 1 do
+        Genarray.set g [| b; s |] (Int32.of_int_trunc (((b * seq) + s) % vocab))
+      done
+    done;
+    TDSL.wrap ~l:"sp_ids" ~b:[ batch; seq ] ~o:[] (Ir.Ndarray.as_array Ir.Ops.Uint32 g) ()
+  in
+  let onehot = Nn_blocks.one_hot_of_ids ~num_classes:vocab ids in
+  let wte =
+    Operation.init ~l:"sp_wte" ~prec:Ir.Ops.single ~i:[ vocab ] ~o:[ d_model ]
+      ~f:(fun _ -> 0.)
+      ~grad_spec:Tensor.Require_grad ()
+  in
+  let coeff =
+    NTDSL.ndarray
+      (values ~n:(batch * seq * d_model) ~stride:389)
+      ~label:[ "sp_coeff" ] ~batch_dims:[ batch; seq ] ~output_dims:[ d_model ] ()
+  in
+  let sp_w =
+    Operation.init ~l:"sp_w" ~prec:Ir.Ops.single ~i:[ d_model ] ~o:[ d_model ]
+      ~f:(fun idx ->
+        Ll_test.weighted ~weights:[| 31; 17 |] ~modulus:1013 ~offset:(-506.5) ~stride:(1. /. 1013.)
+          idx)
+      ~grad_spec:Tensor.Require_grad ()
+  in
+  let sp_x =
+    NTDSL.ndarray
+      (values ~n:(batch * seq * d_model) ~stride:577)
+      ~label:[ "sp_x" ] ~batch_dims:[ batch; seq ] ~output_dims:[ d_model ] ()
+  in
+  let sp_dy =
+    NTDSL.ndarray
+      (values ~n:(batch * seq * d_model) ~stride:271)
+      ~label:[ "sp_dy" ] ~batch_dims:[ batch; seq ] ~output_dims:[ d_model ] ()
+  in
+  let%op sp_emb = wte * onehot in
+  let%op sp_y = sp_w * sp_x in
+  let%op sp_loss =
+    (sp_emb *. coeff) ++ "...|... => |->0" + ((sp_y *. sp_dy) ++ "...|... => |->0")
+  in
+  Train.set_materialized (grad_of wte);
+  Train.set_materialized (grad_of sp_w);
+  let sp_comp = Train.grad_update sp_loss in
+  let captured = ref None in
+  let _ctx, _routine =
+    Context.compile ~name:"sw_scatter_lowering"
+      ~lowered_transform:(fun opt ->
+        captured := Some (scratch opt);
+        [ opt ])
+      (Context.auto ()) sp_comp Ir.Indexing.Empty
+  in
+  Option.value_exn ~here:[%here] !captured
+
+let has_scatter (llc : LL.t) =
+  let found = ref false in
+  Ll_test.walk llc ~on_stmt:(function LL.Set_dynamic _ -> found := true | _ -> ());
+  !found
+
+let () =
+  Utils.with_stated_config
+    [ ("gpu_schedule_min_parallel", "64") ]
+    (fun () ->
+      let opt = scatter_lowering () in
+      let seg_of ~scatter_packets =
+        Ir.Schedule.fission_segmented ~scatter_packets ~promote_locals:true
+          ?keep_mapping:(Ir.Schedule.fission_keep_mapping ~is_gpu:true ~limits)
+          ~preset:(Ir.Schedule.default_gpu ~limits)
+          ~zero_sched:(Ir.Schedule.zero_expansion ~limits)
+          ~static_indices (scratch opt)
+      in
+      let packed_seg, packed_tuples = seg_of ~scatter_packets:true in
+      let unpacked_seg, unpacked_tuples = seg_of ~scatter_packets:false in
+      let seg_sexp s = Sexp.to_string_mach (Ir.Schedule.sexp_of_segmentation s) in
+      let total_units s = List.sum (module Int) s ~f:snd in
+      p "the scatter fixture lowers a dynamic scatter" (has_scatter opt.LL.llc);
+      p_exists "unpacketized fission keeps the dynamic scatter" unpacked_tuples
+        ~f:(fun (_, pre, _, _) -> has_scatter pre.LL.llc);
+      p_none "packetized fission rewrites every dynamic scatter" packed_tuples
+        ~f:(fun (_, pre, _, _) -> has_scatter pre.LL.llc);
+      p "packetizing the scatter fixture changes its segmentation"
+        (not (String.equal (seg_sexp packed_seg) (seg_sexp unpacked_seg)));
+      let plan =
+        with_routine_logging false (fun () ->
+            Autotune.seeded_plan ~min_reduction:1 ~min_serial:0 ~facts:Ir.Backend_intf.cuda_facts
+              ~limits ~accum_prec:Fn.id ~static_indices opt)
+      in
+      match plan with
+      | Some ({ Autotune.sp_segments = Some (segmentation, _); _ } as plan) ->
+          p "the scatter plan derived for cuda has a segmentation of its own" true;
+          p_empty "with min_serial=0, the scatter plan carries no split prelude" ~over:segmentation
+            plan.sp_split;
+          p "the derived scatter plan uses the packetized fission unit count"
+            (total_units segmentation = total_units packed_seg
+            && total_units segmentation <> total_units unpacked_seg);
+          let plan_digest = Autotune.seeded_plan_digest plan in
+          let live_disabled, rederived =
+            with_routine_logging true (fun () ->
+                ( Utils.debug_log_from_routines ()
+                  && not (Ir.Schedule.scatter_packets_enabled ~facts:Ir.Backend_intf.cuda_facts),
+                  Autotune.seeded_resplit plan plan.sp_split (scratch opt) ))
+          in
+          p
+            "enabling routine logging between derivation and rederivation disables live scatter \
+             packets"
+            live_disabled;
+          p
+            "re-deriving the scatter plan with its own split after enabling routine logging \
+             reproduces it"
+            (Option.exists rederived ~f:(fun r ->
+                 String.equal (Autotune.seeded_plan_digest r) plan_digest
+                 &&
+                 match r.Autotune.sp_segments with
+                 | Some (seg, _) -> String.equal (seg_sexp seg) (seg_sexp segmentation)
+                 | None -> false))
+      | Some { sp_segments = None; _ } | None ->
+          p "the scatter plan derived for cuda has a segmentation of its own" false)
 
 (* === The search part: a scripted search where the untuned compile seeds. === *)
 
