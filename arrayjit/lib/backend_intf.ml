@@ -294,6 +294,15 @@ type timing_identity = { device_signature : string; toolchain_signature : string
     physical identity, not just an ordinal. Toolchain metadata is intentionally partial: its absence
     does not disable caching or claim that all driver/runtime/compiler inputs are represented. *)
 
+type mp_residency_limits = { mp_count : int; mp_max_threads : int; mp_workgroup_memory_bytes : int }
+[@@deriving sexp_of]
+(** Physical per-multiprocessor (SM / WGP / CU) workgroup-residency geometry (gh-ocannl-2518): the
+    multiprocessor count, resident thread slots per multiprocessor, and shared-memory capacity per
+    multiprocessor in bytes, all in the same hardware unit (SM on CUDA, WGP on RDNA wave32 HIP, CU
+    on CDNA HIP). Distinct from the [Untimed] cost-model advisories ([multiprocessors],
+    [max_resident_threads], [workgroup_bytes_per_multiprocessor]), which may be unset or overridden
+    for ranking calibration without altering the seed space. *)
+
 type hardware_limits = {
   max_bound_pools : int option;
       (** Maximum number of distinct device-memory pools one routine may bind. [None] when the
@@ -306,6 +315,12 @@ type hardware_limits = {
   max_workgroup_memory_bytes : int option;
       (** Capacity in bytes of the workgroup-shared memory (CUDA [__shared__] / Metal
           [threadgroup]); [None] when the backend imposes no limit. *)
+  workgroup_residency : mp_residency_limits option; [@sexp.option]
+      (** Physical per-multiprocessor workgroup residency geometry (gh-ocannl-2518), consulted by
+          [Sketch_families] to detect when +16 B bank padding crosses an integer workgroups-per-MP
+          residency tier on a saturated launch and emit a [" nopad"] sibling candidate. [Key]-class
+          because it shapes both [Autotune.tune]'s and [Autotune.model_default]'s candidate menus;
+          omitted from the sexp when [None] (Metal, CPU, synthetic limits). *)
   max_thread_private_bytes : int option; [@sexp.option]
       (** The per-work-item budget for one kernel's declared scratch arrays: the largest private
           (stack) frame the backend's compiler accepts, less a reserve for what else lands on the
@@ -1086,6 +1101,7 @@ let no_hardware_limits =
     max_bound_pools = None;
     max_threads_per_workgroup = None;
     max_workgroup_memory_bytes = None;
+    workgroup_residency = None;
     max_thread_private_bytes = None;
     max_workgroup_dims = None;
     max_grid_yz = None;
@@ -1400,6 +1416,7 @@ module Limits_key = struct
     max_bound_pools : int option;
     max_threads_per_workgroup : int option;
     max_workgroup_memory_bytes : int option;
+    workgroup_residency : mp_residency_limits option; [@sexp.option]
     max_thread_private_bytes : int option; [@sexp.option]
     max_workgroup_dims : (int * int * int) option;
     max_grid_yz : int option;
@@ -1428,6 +1445,7 @@ let limits_key
        max_bound_pools;
        max_threads_per_workgroup;
        max_workgroup_memory_bytes;
+       workgroup_residency;
        max_thread_private_bytes;
        max_workgroup_dims;
        max_grid_yz;
@@ -1469,6 +1487,7 @@ let limits_key
     Limits_key.max_bound_pools;
     max_threads_per_workgroup;
     max_workgroup_memory_bytes;
+    workgroup_residency;
     max_thread_private_bytes;
     max_workgroup_dims;
     max_grid_yz;

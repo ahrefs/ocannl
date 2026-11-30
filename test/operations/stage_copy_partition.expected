@@ -38,3 +38,22 @@ fallback: 32 KiB unpadded transposed W declines source-minor remapping: true
 fallback: 48 KiB padded transposed W maps slot 0 with unit stride on K: true
 divfirst: fallback slot 0 divides outer 32-trip loop with zero idle-lane guards: true
 divfirst: tile store is partitioned across both Workgroup loops: true
+residency: tuf 64x64x32 unsaturated at b8 (64 blocks <= 112): true
+residency: tuf 64x64x32 exact boundary (112 blocks = 16 * 7) does not trigger: true
+residency: tuf 64x64x32 triggers past boundary (113 blocks > 16 * 7): true
+residency: tuf 64x64x32 triggers at b256 (2048 blocks): true
+residency: rog 32x32x128 exact boundary (92 blocks = 46 * 2) does not trigger: true
+residency: rog 32x32x128 triggers past boundary (93 blocks > 46 * 2): true
+residency: rog thread-bound 64x64x8 (4096 -> 5248 B, wg=256) never triggers: true
+residency: rog warp-rounded 16x16x8/4x4 (1024 -> 1408 B, wg=16) never triggers: true
+residency: missing workgroup_residency (Metal-like) never triggers: true
+residency: equal unpadded and padded bytes never trigger: true
+residency: tuf outproj b8 64x64x32 emits only the padded leaf: true
+residency: tuf outproj b256 64x64x32 emits padded then nopad sibling: true
+residency: rog outproj b256 32x32x128 emits padded then nopad sibling: true
+residency: rog outproj b256 16x16x256 emits padded then nopad sibling: true
+residency: rog qkv b256 64x64x8 emits only the padded leaf: true
+residency: 64x64x32 padded sibling uses 17920 B and nopad sibling uses 16384 B: true
+residency: parity reference has a nonzero cell: true
+residency: executed 64x64x32 padded matches serial reference: true
+residency: executed 64x64x32 nopad sibling matches serial reference: true

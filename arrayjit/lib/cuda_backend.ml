@@ -2339,6 +2339,17 @@ end = struct
              min_over (fun (a : Cu.Device.attributes) -> a.max_threads_per_block);
            max_workgroup_memory_bytes =
              min_over (fun (a : Cu.Device.attributes) -> a.max_shared_memory_per_block);
+           workgroup_residency =
+             (match
+                ( min_over (fun (a : Cu.Device.attributes) -> a.multiprocessor_count),
+                  min_over (fun (a : Cu.Device.attributes) -> a.max_threads_per_multiprocessor),
+                  min_over (fun (a : Cu.Device.attributes) ->
+                      a.max_shared_memory_per_multiprocessor) )
+              with
+             | Some mp_count, Some mp_max_threads, Some mp_workgroup_memory_bytes
+               when mp_count > 0 && mp_max_threads > 0 && mp_workgroup_memory_bytes > 0 ->
+                 Some { Backend_intf.mp_count; mp_max_threads; mp_workgroup_memory_bytes }
+             | _ -> None);
            (* Unmeasured (gh-ocannl-1313): CUDA documents a 512 KiB local-memory ceiling per thread,
               but none of our kernels has been checked against it, so the gate stays off rather than
               encode an untested figure. *)
