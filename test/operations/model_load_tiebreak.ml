@@ -769,9 +769,12 @@ let () =
     | (label, ex) :: _ ->
         List.mem [ "default"; "seeded" ] label ~equal:String.equal && ex.Autotune.ex_admitted
     | [] -> false);
-  (* Without envelope constants (the C backends carry none) [model_default] ranks nothing, and
-     [model_explain] lists only the default pipeline. *)
-  let ranks = match Autotune.envelope_legs ~limits with None, None -> false | _ -> true in
+  (* Without envelope constants (the C backends carry none) or with automatic scheduling off,
+     [model_default] ranks nothing and [model_explain] lists only the default pipeline. *)
+  let ranks =
+    (match Autotune.envelope_legs ~limits with None, None -> false | _ -> true)
+    && Ir.Schedule.automatic_schedule_active ~facts:(Context.backend_facts ctx)
+  in
   if ranks then
     p_pairwise_distinct "model_explain's labels are distinct" (List.map explained ~f:fst)
       ~equal:String.equal ~to_string:Fn.id
@@ -836,14 +839,21 @@ let () =
 let () =
   let ctx = Context.auto () in
   let limits = Context.hardware_limits ctx in
-  let ranks = match Autotune.envelope_legs ~limits with None, None -> false | _ -> true in
+  let facts = Context.backend_facts ctx in
+  let is_gpu = BI.binds_hardware_grid facts in
   let f16_f32 = (BI.Mma_f16, BI.Mma_f16, BI.Mma_f32) in
   let has_f16_mma =
     match limits.BI.mma with
     | Some mma -> List.Assoc.mem mma.BI.mma_format_tiles f16_f32 ~equal:BI.equal_mma_format_triple
     | None -> false
   in
-  let evaluated = ranks && has_f16_mma in
+  let auto_sched =
+    (not (Utils.debug_log_from_routines ()))
+    && Utils.registered_flag ~arg_name:"automatic_gpu_schedule"
+  in
+  let aggregation = if is_gpu && has_f16_mma && not auto_sched then `Environment else `Backend in
+  let evaluated = is_gpu && has_f16_mma && auto_sched in
+  let f16_leg = Verdict.leg ~aggregation ~when_:evaluated ~on:backend_name () in
   let f16_n = 128 in
   let fa =
     NTDSL.init ~l:"mlt_f16_a" ~prec:Ir.Ops.half ~i:[ f16_n ] ~o:[ f16_n ] ~f:(fun _ -> 1.) ()
@@ -867,12 +877,14 @@ let () =
   List.iter tensorized ~f:(fun (label, ex) ->
       Stdio.eprintf "f16 explain %s: loads %s (not part of the golden)\n" label
         (Sexp.to_string (CM.sexp_of_load_count ex.Autotune.ex_operand_loads)));
-  gated_all ~min:1 ~when_:evaluated ~on:backend_name
-    "f16->f32: every tensorized candidate in model_explain gets a positive Loads count" tensorized
-    ~f:(fun (_, ex) ->
-      match ex.Autotune.ex_operand_loads with
-      | CM.Loads n -> n > 0
-      | CM.No_tile_mma | CM.Undescribed -> false);
-  gated_all ~min:1 ~when_:evaluated ~on:backend_name
-    "f16->f32: no candidate in model_explain has an Undescribed load count" leaves
-    ~f:(fun (_, ex) -> not (CM.equal_load_count ex.Autotune.ex_operand_loads CM.Undescribed))
+  in_leg ~leg:f16_leg
+    "f16->f32: every tensorized candidate in model_explain gets a positive Loads count"
+    (fun label ->
+      p_all ~min:1 label tensorized ~f:(fun (_, ex) ->
+          match ex.Autotune.ex_operand_loads with
+          | CM.Loads n -> n > 0
+          | CM.No_tile_mma | CM.Undescribed -> false));
+  in_leg ~leg:f16_leg "f16->f32: no candidate in model_explain has an Undescribed load count"
+    (fun label ->
+      p_all ~min:1 label leaves ~f:(fun (_, ex) ->
+          not (CM.equal_load_count ex.Autotune.ex_operand_loads CM.Undescribed)))

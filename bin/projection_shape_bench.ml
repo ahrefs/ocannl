@@ -779,8 +779,8 @@ let () =
      gh-ocannl-728 gate read back. *)
   let measured : (string, (string * stats) list) Hashtbl.t = Hashtbl.create (module String) in
   (* gh-ocannl-1279's table: per (site, arm label), the timing batches' p10/p50/p90 in seconds, the
-     shipped launches, and the compiled kernel's static workgroup memory bytes, read back by the
-     closing contraction-coalescing table. *)
+     shipped launches, and the maximum estimated workgroup bytes per kernel
+     ([Schedule.workgroup_memory_bytes]), read back by the closing contraction-coalescing table. *)
   let distribution : (string, (float * float * float) * string * int) Hashtbl.t =
     Hashtbl.create (module String)
   in
@@ -1307,7 +1307,7 @@ let () =
        == gh-ocannl-1279: the best contraction-coalesced seed against the best uncoalesced one ==\n";
     p
       "   finalists round only; each class's median-best FINAL arm; p10/p50/p90 over its timing \
-       batches; smem = static workgroup memory bytes of the compiled kernel\n";
+       batches; smem = maximum estimated workgroup bytes per kernel\n";
     p "gh1279: %-20s %-12s %-28s %4s %6s %8s %9s %9s %9s  %s\n" "site" "class" "seed" "bk" "smem"
       "GFLOP/s" "p10 ms" "p50 ms" "p90 ms" "kernels";
     List.iter coal_k_sites ~f:(fun (s, _, seeds, _, _, _) ->

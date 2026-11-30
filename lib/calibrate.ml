@@ -170,6 +170,12 @@ let working_set ?(m = 256) ?(n = 1024)
             wp_bound_ms = Option.map scores ~f:snd;
           }))
 
+let median_float xs =
+  let sorted = List.sort xs ~compare:Float.compare in
+  let n = List.length sorted in
+  if n % 2 = 1 then List.nth_exn sorted (n / 2)
+  else (List.nth_exn sorted ((n / 2) - 1) +. List.nth_exn sorted (n / 2)) /. 2.
+
 type capacity_fit =
   | Transition of {
       cached_ws : int;
@@ -211,12 +217,7 @@ let fit_capacity ?dram_rate (points : ws_point list) : capacity_fit =
     | Some threshold -> (
         let cached, spilled = List.partition_tf timed ~f:(fun p -> Float.(rate p >= threshold)) in
         let ws p = p.wp_working_set in
-        let median l =
-          let sorted = List.sort (List.map l ~f:rate) ~compare:Float.compare in
-          let n = List.length sorted in
-          if n % 2 = 1 then List.nth_exn sorted (n / 2)
-          else (List.nth_exn sorted ((n / 2) - 1) +. List.nth_exn sorted (n / 2)) /. 2.
-        in
+        let median l = median_float (List.map l ~f:rate) in
         let max_ws l = List.fold l ~init:0 ~f:(fun acc p -> max acc (ws p)) in
         let min_ws l = List.fold l ~init:Int.max_value ~f:(fun acc p -> min acc (ws p)) in
         match (cached, spilled) with
@@ -340,12 +341,6 @@ let issue_sweep ?(m = 512) ?(n = 512) ?(ks = [ 256; 512; 1024; 2048; 4096; 8192;
 type issue_fit =
   | Issue_fit of { rate : float; latency_ms : float; max_residual : float; points : int }
   | Issue_unfittable of string
-
-let median_float xs =
-  let sorted = List.sort xs ~compare:Float.compare in
-  let n = List.length sorted in
-  if n % 2 = 1 then List.nth_exn sorted (n / 2)
-  else (List.nth_exn sorted ((n / 2) - 1) +. List.nth_exn sorted (n / 2)) /. 2.
 
 let fit_issue_rate ?fill (points : issue_point list) : issue_fit =
   let timed =

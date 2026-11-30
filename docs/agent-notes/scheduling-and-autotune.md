@@ -2934,7 +2934,8 @@ files.
   (`32x32x32/0x0` at 7779/7796 and `16x32x32/0x0 bgrid` at 7102/7194 GFLOP/s) beat f16 scalar
   `coal-k` by 1.21-1.32x on the production sites but trailed unstaged uncoalesced
   `mma-gpu 32x32x0/0x0` (10674/10763 and 10781/10748 GFLOP/s, 0.729x/0.724x and 0.659x/0.669x;
-  0.861x/0.848x on 16 rows), because rocWMMA's whole-fragment loads avoid LDS staging overhead.
+  0.861x/0.848x on 16 rows), consistent with rocWMMA's whole-fragment loads avoiding LDS staging
+  overhead (not isolated from the tile-shape, K-depth, and layout differences).
 ## Timing objectives and calibration
 - CUDA value-select segment comparisons use byte-identical repeats for each rendering and a common
   device output (gh-ocannl-2385). Independent output allocations can split same-source readings
