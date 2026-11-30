@@ -1,7 +1,6 @@
-(** Pure HIP timing-queue SIMD-pair phase decoder and probe observer, extracted from [Hip_backend]
-    so that rotations, unread-sentinel rejection, and uneven-split declines are pinned in the
-    regular [cc] test suite without [hipjit] or GPU hardware ([test/operations/hip_timing_phase],
-    gh-ocannl-2533). *)
+(** Pure HIP timing-queue SIMD-pair phase decoder, extracted from [Hip_backend] so that rotations,
+    unread-sentinel rejection, and uneven-split declines are pinned in the regular [cc] test suite
+    without [hipjit] or GPU hardware ([test/operations/hip_timing_phase], gh-ocannl-2533). *)
 
 val unread_sentinel : Unsigned.uint32
 (** Value pre-filled into the mapped host buffer before launching the phase probe ([0xFFFFFFFF]).
@@ -29,13 +28,5 @@ val ids_hex : Unsigned.uint32 array -> string
 type probe_event = { ids : Unsigned.uint32 array; padding : int option }
 (** One decoded hardware phase probe: the raw [HW_ID1] cycle read from mapped host memory and the
     decoder's padding decision ([Some 0] = already aligned, [Some pad] with [pad > 0] = pad by [pad]
-    workgroups, [None] = unrecognized decline). *)
-
-val notify : ids:Unsigned.uint32 array -> padding:int option -> unit
-(** Invoked by [Hip_backend.align_timing_queue] after the hardware probe and any padding launch have
-    completed and the timing-phase lock has been released. Exceptions raised by the active observer
-    are reported on stderr and drop that observer so tracing cannot fail candidate timing. *)
-
-val with_observer : (probe_event -> unit) -> (unit -> 'a) -> 'a
-(** Runs [thunk] with a domain-scoped observer for {!notify} events, restoring the previous observer
-    on exit. *)
+    workgroups, [None] = unrecognized decline). Returned by [Backend_intf.Device.align_timing_queue]
+    and published with {!Autotune.timing_call} / {!Autotune.timing_call_raised} at call exit. *)

@@ -2314,13 +2314,17 @@ let () =
   let ctx = Context.set_values ctx counter_node [| 0. |] in
   let events = ref [] in
   let record event = events := event :: !events in
+  let sample_probe =
+    let ids = [||] in
+    { Ir.Hip_timing_phase.ids; padding = Some 16 }
+  in
   let module Driver = struct
     include Autotune.Context_driver
 
     let align_timing_queue _ctx ~await =
       record `Align;
       await ();
-      true
+      Some sample_probe
 
     let run ?timing ctx routine =
       record `Run;
@@ -2332,12 +2336,108 @@ let () =
   end in
   let module Timing = Autotune.Make (Driver) in
   let clock ~depth ~ordinal:_ _ = Float.of_int depth in
+  let observed_call_phase = ref None in
   Autotune.Seam.with_value Autotune.on_batch_wall clock (fun () ->
-      ignore
-        (Timing.time_routine ~repeats:1 ~timing:Autotune.Isolated ctx routine
-          : Autotune.timing_result));
+      Autotune.with_timing_call_observer
+        (fun (c : Autotune.timing_call) ->
+          record `Observe;
+          observed_call_phase := c.timing_phase)
+        (fun () ->
+          ignore
+            (Timing.time_routine ~repeats:1 ~timing:Autotune.Isolated ctx routine
+              : Autotune.timing_result)));
   let trace = List.rev !events in
   p "time_routine aligns the timing queue once and drains it before warmup"
     (Poly.equal (List.take trace 3) [ `Align; `Await; `Run ]
     && List.count trace ~f:(Poly.equal `Align) = 1);
+  p "time_routine publishes timing_phase at call return after warmup and timed batches"
+    (Option.equal
+       (fun a b -> Option.equal Int.equal a.Ir.Hip_timing_phase.padding b.padding)
+       !observed_call_phase (Some sample_probe)
+    && Poly.equal (List.last trace) (Some `Observe));
+
+  (* When a tagged call raises after alignment completes, timing_call_raised carries the probe. *)
+  let observed_raised_phase = ref None in
+  let align_done = ref false in
+  let module Stop_driver = struct
+    include Driver
+
+    let align_timing_queue ctx ~await =
+      let res = Driver.align_timing_queue ctx ~await in
+      align_done := true;
+      res
+  end in
+  let module Stop_timing = Autotune.Make (Stop_driver) in
+  let stopped = ref false in
+  (try
+     Autotune.with_timing_call_raised_observer
+       (fun (r : Autotune.timing_call_raised) -> observed_raised_phase := r.raised_timing_phase)
+       (fun () ->
+         ignore
+           (Stop_timing.time_routine ~tag_failures:true ~label:"gh2533_stopped"
+              ~stop:(fun () -> !align_done)
+              ~repeats:1 ~timing:Autotune.Isolated ctx routine
+             : Autotune.timing_result))
+   with Autotune.Timing_stopped -> stopped := true);
+  p "time_routine carries completed timing_phase on timing_call_raised when a tagged call raises"
+    (!stopped
+    && Option.equal
+         (fun a b -> Option.equal Int.equal a.Ir.Hip_timing_phase.padding b.padding)
+         !observed_raised_phase (Some sample_probe));
+
+  (* Both timing-call and raised-call observers contain ordinary failures and preserve Sys.Break. *)
+  let call_fail_contained =
+    let completed = ref false in
+    Autotune.Seam.with_value Autotune.on_batch_wall clock (fun () ->
+        Autotune.with_timing_call_observer
+          (fun _ -> failwith "ordinary timing observer failure")
+          (fun () ->
+            ignore
+              (Timing.time_routine ~repeats:1 ~timing:Autotune.Isolated ctx routine
+                : Autotune.timing_result);
+            completed := true));
+    !completed
+  in
+  let call_break_escaped =
+    try
+      Autotune.Seam.with_value Autotune.on_batch_wall clock (fun () ->
+          Autotune.with_timing_call_observer
+            (fun _ -> raise Stdlib.Sys.Break)
+            (fun () ->
+              ignore
+                (Timing.time_routine ~repeats:1 ~timing:Autotune.Isolated ctx routine
+                  : Autotune.timing_result)));
+      false
+    with Stdlib.Sys.Break -> true
+  in
+  let raised_fail_contained =
+    align_done := false;
+    try
+      Autotune.with_timing_call_raised_observer
+        (fun _ -> failwith "ordinary raised observer failure")
+        (fun () ->
+          ignore
+            (Stop_timing.time_routine ~tag_failures:true ~label:"gh2533_fail_contained"
+               ~stop:(fun () -> !align_done)
+               ~repeats:1 ~timing:Autotune.Isolated ctx routine
+              : Autotune.timing_result));
+      false
+    with Autotune.Timing_stopped -> true
+  in
+  let raised_break_escaped =
+    align_done := false;
+    try
+      Autotune.with_timing_call_raised_observer
+        (fun _ -> raise Stdlib.Sys.Break)
+        (fun () ->
+          ignore
+            (Stop_timing.time_routine ~tag_failures:true ~label:"gh2533_break_escaped"
+               ~stop:(fun () -> !align_done)
+               ~repeats:1 ~timing:Autotune.Isolated ctx routine
+              : Autotune.timing_result));
+      false
+    with Stdlib.Sys.Break -> true
+  in
+  p "timing-call and raised-call observers contain ordinary failures and let Sys.Break escape"
+    (call_fail_contained && call_break_escaped && raised_fail_contained && raised_break_escaped);
   Context.release ctx

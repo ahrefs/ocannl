@@ -1718,6 +1718,7 @@ type timing_call = {
   window : timed_window;
   setup_ms : float;
   timed_ms : float;
+  timing_phase : Ir.Hip_timing_phase.probe_event option;
 }
 
 (* Trace-only observation of every timing call, per domain (gh-ocannl-1263) -- the treatment
@@ -1757,6 +1758,7 @@ type timing_call_raised = {
   raised_label : string;
   raised_phase : Outcome.phase option;
   raised_exn : exn;
+  raised_timing_phase : Ir.Hip_timing_phase.probe_event option;
 }
 
 let timing_call_raised_observer : (timing_call_raised -> unit) Stdlib.Domain.DLS.key =
@@ -1765,7 +1767,7 @@ let timing_call_raised_observer : (timing_call_raised -> unit) Stdlib.Domain.DLS
 (* Contained per observer like the timing-call observers: one that raises is reported and dropped,
    the observers after it still see the call, and the call's own exception is the one that
    propagates. *)
-let install_timing_call_raised_observer f =
+let chain_timing_call_raised_observer f =
   let enclosing = Stdlib.Domain.DLS.get timing_call_raised_observer in
   let contained raised =
     try f raised
@@ -1775,11 +1777,20 @@ let install_timing_call_raised_observer f =
   in
   Stdlib.Domain.DLS.set timing_call_raised_observer (fun raised ->
       enclosing raised;
-      contained raised)
+      contained raised);
+  enclosing
+
+let install_timing_call_raised_observer f =
+  ignore (chain_timing_call_raised_observer f : timing_call_raised -> unit)
+
+let with_timing_call_raised_observer f body =
+  let enclosing = chain_timing_call_raised_observer f in
+  Exn.protect ~f:body ~finally:(fun () ->
+      Stdlib.Domain.DLS.set timing_call_raised_observer enclosing)
 
 (* Reports [exn] as it leaves a tagged call, unwrapping the phase tag [Outcome.tag] put on it; the
    caller re-raises it, with its backtrace, to the boundary that classifies it. *)
-let report_timing_call_raised ~label exn =
+let report_timing_call_raised ~label ~timing_phase exn =
   let raised_phase, raised_exn =
     match exn with
     | Outcome.Raised_at (phase, inner, _) -> (Some phase, inner)
@@ -1787,7 +1798,7 @@ let report_timing_call_raised ~label exn =
     | _ -> (None, exn)
   in
   Stdlib.Domain.DLS.get timing_call_raised_observer
-    { raised_label = label; raised_phase; raised_exn }
+    { raised_label = label; raised_phase; raised_exn; raised_timing_phase = timing_phase }
 
 (* gh-ocannl-1314: what one compile of a [tune] call cost, by phase. See the interface. *)
 type compile_record = {
@@ -1822,8 +1833,8 @@ let install_compile_observer f =
    policy -- which depth a call settles on, which window it times, how many launches each costs --
    on an injected clock, with no device and no machine-dependent routine (gh-ocannl-1074). *)
 let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:ratio ~prior_depth
-    ~started ~tagged ~on_retry ~on_call ~phase ~retry_contended ~dispersion ~timing ~repeats
-    ~queue_depth_cap ~batch =
+    ~started ~tagged ~timing_phase ~on_retry ~on_call ~phase ~retry_contended ~dispersion ~timing
+    ~repeats ~queue_depth_cap ~batch =
   (* gh-ocannl-1527: the cut of a hopeless window, against the reading the caller ranks it by, at
      the caller's ratio (gh-ocannl-1697). *)
   let hopeless ?at_least_ms () =
@@ -2454,6 +2465,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       window;
       setup_ms;
       timed_ms = Mtime.Span.to_float_ns (Mtime_clock.count decided) /. 1e6;
+      timing_phase;
     }
   in
   on_call call;
@@ -2465,8 +2477,8 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
 let calibrate_and_time_with_retry_observer ~hopeless_against ~prior_depth ~on_retry ~on_call ~phase
     ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
   calibrate_and_time_from ~window_bound_ms:None ~hopeless_against ~hopeless_ratio ~prior_depth
-    ~started:(Mtime_clock.counter ()) ~tagged:false ~on_retry ~on_call ~phase ~retry_contended
-    ~dispersion ~timing ~repeats ~queue_depth_cap ~batch
+    ~started:(Mtime_clock.counter ()) ~tagged:false ~timing_phase:None ~on_retry ~on_call ~phase
+    ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch
 
 (* Preserve the original all-labelled helper's source interface: an optional observer would not
    erase without adding a positional argument. *)
@@ -6885,7 +6897,7 @@ module type Driver = sig
   val run : ?timing:bool -> ctx -> routine -> ctx
   val sync : ctx -> unit
   val await_within : ctx -> seconds:float -> bool
-  val align_timing_queue : ctx -> await:(unit -> unit) -> bool
+  val align_timing_queue : ctx -> await:(unit -> unit) -> Ir.Hip_timing_phase.probe_event option
   val release : ctx -> unit
   val adopt_ancestor : ctx -> ancestor:ctx -> unit
   val check_lineage_runnable : ctx -> routine -> unit
@@ -6995,6 +7007,7 @@ module Make (D : Driver) = struct
        {!install_timing_call_raised_observer} observers: exactly the tagged calls that began their
        validation and return no {!timing_call} record. *)
     let preflighted = ref false in
+    let timing_phase = ref None in
     let observe_raise body =
       match body () with
       | result -> result
@@ -7002,7 +7015,7 @@ module Make (D : Driver) = struct
           let backtrace = Stdlib.Printexc.get_raw_backtrace () in
           report_timing_call_raised
             ~label:(Option.value label ~default:(D.routine_name routine))
-            exn;
+            ~timing_phase:!timing_phase exn;
           Stdlib.Printexc.raise_with_backtrace exn backtrace
     in
     Exn.protect
@@ -7027,8 +7040,13 @@ module Make (D : Driver) = struct
         (* Warmup run: absorbs lazy initialization and fills caches like a steady-state
            iteration. *)
         check_stop ();
-        if launch (fun () -> D.align_timing_queue cctx ~await:(fun () -> sync ~depth:1 cctx)) then
-          check_stop ();
+        (match
+           launch (fun () -> D.align_timing_queue cctx ~await:(fun () -> sync ~depth:1 cctx))
+         with
+        | None -> ()
+        | Some _ as probe ->
+            timing_phase := probe;
+            check_stop ());
         let warmup = Mtime_clock.counter () in
         let ctx = ref (run cctx) in
         sync ~depth:1 !ctx;
@@ -7052,7 +7070,8 @@ module Make (D : Driver) = struct
            [on_call] record [calibrate_and_time_from] hands out stays physical. *)
         scoped_window_contention
           (calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio ~prior_depth
-             ~started ~tagged:tag_failures ~on_retry ~on_call ~phase ~timing ~repeats
+             ~started ~tagged:tag_failures ~timing_phase:!timing_phase ~on_retry ~on_call ~phase
+             ~timing ~repeats
              ~retry_contended:(retry_contended_window_for_backend (D.backend_facts cctx))
              ~dispersion:(dispersion_policy_for_backend (D.backend_facts cctx))
              ~queue_depth_cap:(queue_depth_cap_for_backend (D.backend_facts cctx))

@@ -163,3 +163,6 @@ cc and Metal queued keys retain their unchanged timing generation: true
 an omitted objective keys as the configured one: true
 the key's objective spelling round-trips through the mode: true
 time_routine aligns the timing queue once and drains it before warmup: true
+time_routine publishes timing_phase at call return after warmup and timed batches: true
+time_routine carries completed timing_phase on timing_call_raised when a tagged call raises: true
+timing-call and raised-call observers contain ordinary failures and let Sys.Break escape: true

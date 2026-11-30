@@ -4,7 +4,7 @@
    mixed simd0/simd2 vs simd1/simd3 pairs with realistic gfx1102 HW_ID1 upper bits), wrapped
    transitions, smaller even periods, invalid lengths, unread-sentinel rejection at every index
    (even and odd halves), uniform parity, uneven splits, multi-transition and observed discrete
-   gfx1102 cross-SE-skewed patterns, plus formatting helpers and domain-scoped observer nesting. *)
+   gfx1102 cross-SE-skewed patterns, plus diagnostic formatters. *)
 
 open Base
 open Verdict.Claims
@@ -109,59 +109,55 @@ let () =
       in
       Option.is_none (HTP.padding ids));
 
-  (* Multi-transition / cross-SE-skewed patterns observed on discrete gfx1102 during mixed-shape
-     searches: each SE individually forms a clean 8/8 rotation, but SE0 and SE1 are skewed past what
-     a single idle-GPU padding launch can realign. *)
+  (* Multi-transition / cross-SE-skewed patterns captured on discrete gfx1102 (tuf-amd-linux,
+     discrete memory) in exclusive measurement window wave-20261130-ocannl-t2533-tuf-amd-linux-1
+     (rev 95413d7db, runs/run-1): each SE individually forms a clean 8/8 rotation with wave = 0 and
+     strictly alternating SE0/SE1 dispatches, but SE0 and SE1 are skewed past what a single idle-GPU
+     padding launch can realign. *)
   let ids_of_hex xs = Array.of_list_map xs ~f:Unsigned.UInt32.of_int in
-  (* wgrad:8,128,256,1024 probe 19: SE1 at slot 5 vs SE0 at slot 4 (1-WGP skew, SE1 first) *)
-  let skew_1wgp =
+  (* outproj:256,128,256,8,32 probe 71 (runs/run-1): SE1 at slot 7 vs SE0 at slot 5 (skew 14 mod
+     16) *)
+  let skew_outproj_b256_p71 =
     ids_of_hex
       [
-        0x20050400;
-        0x20010000;
-        0x20050800;
-        0x20010400;
         0x20050c00;
-        0x20010800;
+        0x20010400;
         0x20040100;
-        0x20010c00;
+        0x20010800;
         0x20040500;
-        0x20000100;
+        0x20010c00;
         0x20040900;
-        0x20000500;
+        0x20000100;
         0x20040d00;
-        0x20000900;
+        0x20000500;
         0x20050100;
-        0x20000d00;
+        0x20000900;
         0x20050500;
-        0x20010100;
+        0x20000d00;
         0x20050900;
-        0x20010500;
+        0x20010100;
         0x20050d00;
-        0x20010900;
+        0x20010500;
         0x20040000;
-        0x20010d00;
+        0x20010900;
         0x20040400;
-        0x20000000;
+        0x20010d00;
         0x20040800;
-        0x20000400;
+        0x20000000;
         0x20040c00;
-        0x20000800;
+        0x20000400;
         0x20050000;
+        0x20000800;
+        0x20050400;
         0x20000c00;
+        0x20050800;
+        0x20010000;
       ]
   in
-  (* wgrad:256,128,256,1024 probe 17: SE0 at slot 2 vs SE1 at slot 10 (8-WGP opposite-phase skew) *)
-  let skew_opposite =
+  (* wgrad:256,128,256,1024 probe 7 (runs/run-1): SE1 at slot 13 vs SE0 at slot 6 (skew 4 mod 16) *)
+  let skew_wgrad_b256_p7 =
     ids_of_hex
       [
-        0x20000800;
-        0x20040900;
-        0x20000c00;
-        0x20040d00;
-        0x20010000;
-        0x20050100;
-        0x20010400;
         0x20050500;
         0x20010800;
         0x20050900;
@@ -187,13 +183,21 @@ let () =
         0x20040100;
         0x20000400;
         0x20040500;
+        0x20000800;
+        0x20040900;
+        0x20000c00;
+        0x20040d00;
+        0x20010000;
+        0x20050100;
+        0x20010400;
       ]
   in
   let alternating = Array.init 32 ~f:(fun i -> hw_id1 ~se:(i % 2) ~sa:0 ~wgp:0 ~simd:(i % 2)) in
   p_all ~min:3 "cross-SE skewed and alternating multi-transition patterns are declined"
-    [ skew_1wgp; skew_opposite; alternating ] ~f:(fun ids -> Option.is_none (HTP.padding ids));
+    [ skew_outproj_b256_p71; skew_wgrad_b256_p7; alternating ] ~f:(fun ids ->
+      Option.is_none (HTP.padding ids));
 
-  (* Diagnostic formatters and domain-scoped observer restoration. *)
+  (* Diagnostic formatters. *)
   let sample =
     [|
       hw_id1 ~se:0 ~sa:0 ~wgp:0 ~simd:0;
@@ -205,46 +209,4 @@ let () =
   p "parity_string distinguishes even, odd, and unread sentinel entries"
     (String.equal (HTP.parity_string sample) "010?");
   p "ids_hex formats raw uint32 readings as comma-separated 8-digit hex"
-    (String.equal (HTP.ids_hex sample) "0x20000000,0x20040100,0x20000600,0xffffffff");
-
-  let outer_seen = ref [] and inner_seen = ref [] in
-  let mut_ids = make_rotation ~workgroups:4 ~mix_pair_members:false 2 in
-  HTP.with_observer
-    (fun ev -> outer_seen := ev :: !outer_seen)
-    (fun () ->
-      HTP.notify ~ids:mut_ids ~padding:(HTP.padding mut_ids);
-      mut_ids.(0) <- HTP.unread_sentinel;
-      (try
-         HTP.with_observer
-           (fun ev -> inner_seen := ev :: !inner_seen)
-           (fun () ->
-             HTP.notify ~ids:sample ~padding:None;
-             failwith "restore")
-       with Failure _ -> ());
-      HTP.notify ~ids:sample ~padding:(Some 0));
-  let observer_ok =
-    match (List.rev !outer_seen, !inner_seen) with
-    | [ first; third ], [ second ] ->
-        Option.equal Int.equal first.padding (Some 2)
-        && (not (Unsigned.UInt32.equal first.ids.(0) HTP.unread_sentinel))
-        && Option.is_none second.padding
-        && Option.equal Int.equal third.padding (Some 0)
-    | _ -> false
-  in
-  p "with_observer delivers copied probe events and restores prior observer on exception"
-    observer_ok;
-
-  let raising_calls = ref 0 and outer_after_raise = ref 0 in
-  HTP.with_observer
-    (fun _ -> Int.incr outer_after_raise)
-    (fun () ->
-      HTP.with_observer
-        (fun _ ->
-          Int.incr raising_calls;
-          failwith "observer boom")
-        (fun () ->
-          HTP.notify ~ids:sample ~padding:(Some 0);
-          HTP.notify ~ids:sample ~padding:(Some 0));
-      HTP.notify ~ids:sample ~padding:(Some 0));
-  p "notify contains a raising observer, drops it, and still restores the outer observer"
-    (!raising_calls = 1 && !outer_after_raise = 1)
+    (String.equal (HTP.ids_hex sample) "0x20000000,0x20040100,0x20000600,0xffffffff")

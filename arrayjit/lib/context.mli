@@ -512,9 +512,10 @@ val await_within : t -> seconds:float -> bool
     Boundary: on [cc] a routine runs on the calling thread inside {!run}, so the device is idle here
     and nothing bounds {!run} itself. *)
 
-val align_timing_queue : t -> await:(unit -> unit) -> bool
+val align_timing_queue : t -> await:(unit -> unit) -> Ir.Hip_timing_phase.probe_event option
 (** Backend preparation on the selected runner, for [Autotune.time_routine]. [await] must drain the
-    runner or raise. Returns whether preparation submitted work. *)
+    runner or raise. Returns [Some probe] when preparation submitted work and decoded a phase probe,
+    or [None] when no phase probe is active on this runner. *)
 
 val failure_classifier :
   t -> Ir.Schedule_outcome.phase -> exn -> Ir.Schedule_outcome.classified_cause option

@@ -33,21 +33,3 @@ let ids_hex ids =
   |> String.concat ~sep:","
 
 type probe_event = { ids : Unsigned.uint32 array; padding : int option }
-
-let observer : (probe_event -> unit) option Stdlib.Domain.DLS.key =
-  Stdlib.Domain.DLS.new_key (fun () -> None)
-
-let notify ~ids ~padding =
-  match Stdlib.Domain.DLS.get observer with
-  | None -> ()
-  | Some f -> (
-      try f { ids = Array.copy ids; padding }
-      with exn -> (
-        Stdlib.Domain.DLS.set observer None;
-        try Stdio.eprintf "hip-phase: observer raised and was dropped: %s\n%!" (Exn.to_string exn)
-        with _ -> ()))
-
-let with_observer f thunk =
-  let prev = Stdlib.Domain.DLS.get observer in
-  Stdlib.Domain.DLS.set observer (Some f);
-  Exn.protect ~f:thunk ~finally:(fun () -> Stdlib.Domain.DLS.set observer prev)

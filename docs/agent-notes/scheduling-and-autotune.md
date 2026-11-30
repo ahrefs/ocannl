@@ -3317,8 +3317,9 @@ files.
   call advance the phase normally, including any work submitted by debug instrumentation.
   If the IDs do not show one complete even/odd cycle, the backend reports that once per runner
   and proceeds without padding. Mixed dispatch shapes can leave such a phase pattern. The pure
-  decoder lives in `Ir.Hip_timing_phase` (`padding`, `unread_sentinel`, plus domain-scoped
-  `with_observer`), pinned in the `cc` suite by `test/operations/hip_timing_phase` across all 32
+  decoder lives in `Ir.Hip_timing_phase` (`padding`, `unread_sentinel`), returned from
+  `align_timing_queue` and published with `Autotune.timing_call` / `Autotune.timing_call_raised`
+  at call return, and pinned in the `cc` suite by `test/operations/hip_timing_phase` across all 32
   rotations, unread sentinels at every index, uneven splits, and observed skewed patterns
   (gh-ocannl-2533). In an exclusive discrete `gfx1102` (`tuf-amd-linux`, discrete memory) ranking
   across six mixed-shape `bench_rank_site` sites (`wgrad`, `qkv`, `outproj` at `b8` and `b256`,

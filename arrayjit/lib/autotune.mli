@@ -3712,6 +3712,10 @@ type timing_call = {
   timed_ms : float;
       (** Wall from the depth decision to the record: the timed loop, a discarded window included.
       *)
+  timing_phase : Ir.Hip_timing_phase.probe_event option;
+      (** The HIP queue-phase probe decoded before warmup when alignment ran on this runner
+          (gh-ocannl-2533); [None] when no phase probe is active. Published at call return so
+          observers stay outside [setup_ms] and the aligned queue window. *)
 }
 (** Everything one timing call did, reported once as it returns (gh-ocannl-1263): replaces the
     separate seams that fired at the depth decision, at each probe, at a retry and at the window,
@@ -3770,6 +3774,9 @@ type timing_call_raised = {
       (** The exception, unwrapped from {!Ir.Schedule_outcome.Raised_at}: what the search's failure
           boundary goes on to classify (or, for {!Timing_stopped} and {!Timing_hopeless}, to read as
           an unranked window). *)
+  raised_timing_phase : Ir.Hip_timing_phase.probe_event option;
+      (** The HIP queue-phase probe decoded before warmup when alignment completed before the call
+          raised (gh-ocannl-2533); [None] when no probe ran or alignment itself failed. *)
 }
 (** A tagged {!time_routine} call that raised after its pre-dispatch validation began
     (gh-ocannl-2246): exactly the calls whose validation fired {!on_candidate_preflight} and that
@@ -3785,6 +3792,11 @@ val install_timing_call_raised_observer : (timing_call_raised -> unit) -> unit
     the observers after it still see the call and the call's own exception propagates unchanged,
     with its backtrace. How the benchmarks' [BENCH_TIMING_TRACE] names each raised call's candidate
     and exception. No configuration selects it. *)
+
+val with_timing_call_raised_observer : (timing_call_raised -> unit) -> (unit -> 'a) -> 'a
+(** [with_timing_call_raised_observer f body] runs [body] with [f] added as by
+    {!install_timing_call_raised_observer}, restoring the domain's observers on return or exception,
+    so scopes nest. *)
 
 exception Timing_stopped
 (** Raised by {!time_routine} when its [stop] answers [true] (gh-ocannl-1556). *)
@@ -4222,7 +4234,7 @@ module type Driver = sig
   val run : ?timing:bool -> ctx -> routine -> ctx
   val sync : ctx -> unit
   val await_within : ctx -> seconds:float -> bool
-  val align_timing_queue : ctx -> await:(unit -> unit) -> bool
+  val align_timing_queue : ctx -> await:(unit -> unit) -> Ir.Hip_timing_phase.probe_event option
   val release : ctx -> unit
   val adopt_ancestor : ctx -> ancestor:ctx -> unit
   val check_lineage_runnable : ctx -> routine -> unit

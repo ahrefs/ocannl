@@ -213,24 +213,38 @@ let () =
         let padded = ref 0 in
         let declined = ref 0 in
         let pad_hist : (int, int) Hashtbl.t = Hashtbl.create (module Int) in
-        let on_probe ({ Ir.Hip_timing_phase.ids; padding } : Ir.Hip_timing_phase.probe_event) =
+        let on_probe ?label ({ Ir.Hip_timing_phase.ids; padding } : Ir.Hip_timing_phase.probe_event)
+            =
           Int.incr probes;
+          let label_field =
+            Option.value_map label ~default:"" ~f:(fun l -> Printf.sprintf " raised_label=%S" l)
+          in
           match padding with
           | Some 0 ->
               Int.incr aligned;
-              Stdio.eprintf "hip-phase: probe=%d site=%s status=aligned pad=0\n%!" !probes site
+              Stdio.eprintf "hip-phase: probe=%d site=%s status=aligned pad=0%s\n%!" !probes site
+                label_field
           | Some pad ->
               Int.incr padded;
               Hashtbl.incr pad_hist pad;
-              Stdio.eprintf "hip-phase: probe=%d site=%s status=padded pad=%d\n%!" !probes site pad
+              Stdio.eprintf "hip-phase: probe=%d site=%s status=padded pad=%d%s\n%!" !probes site
+                pad label_field
           | None ->
               Int.incr declined;
-              Stdio.eprintf "hip-phase: probe=%d site=%s status=declined parity=%s ids=%s\n%!"
-                !probes site
+              Stdio.eprintf "hip-phase: probe=%d site=%s status=declined%s parity=%s ids=%s\n%!"
+                !probes site label_field
                 (Ir.Hip_timing_phase.parity_string ids)
                 (Ir.Hip_timing_phase.ids_hex ids)
         in
-        let res = Ir.Hip_timing_phase.with_observer on_probe run_tune in
+        let res =
+          Autotune.with_timing_call_observer
+            (fun (c : Autotune.timing_call) -> Option.iter c.timing_phase ~f:(on_probe ?label:None))
+            (fun () ->
+              Autotune.with_timing_call_raised_observer
+                (fun (r : Autotune.timing_call_raised) ->
+                  Option.iter r.raised_timing_phase ~f:(on_probe ~label:r.raised_label))
+                run_tune)
+        in
         let pad_hist_str =
           Hashtbl.to_alist pad_hist
           |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
