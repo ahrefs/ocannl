@@ -383,9 +383,9 @@ let fma_chain_param =
    before gh-ocannl-559 did. Every mode but "off" also turns gcc's FMA-chain avoidance off
    ({!fma_chain_param}), so that what the compiler may contract does not depend on whether an
    accumulation is loop-carried; under "off" nothing is contracted and the parameter is moot. *)
-let fp_contract_flag () =
+let fp_contract_flag ?fma_chain () =
   let with_chains base =
-    match (base, fma_chain_param ()) with
+    match (base, Option.value_or_thunk fma_chain ~default:fma_chain_param) with
     | None, "" -> None
     | None, param -> Some param
     | Some flag, "" -> Some flag
@@ -403,11 +403,13 @@ let fp_contract_flag () =
 (* gh-ocannl-1457: whether the kernel compile pins contraction off, read off the floating-point
    flags in the order [kernel_compiler_flag_settings] passes them (the other settings name no
    contraction switch, and computing them would run the target probes). *)
-let contraction_off () =
+let contraction_off_with ?fma_chain () =
   Compiler_options.clang_contraction_off
     (List.concat_map
-       (List.filter_opt [ fast_math_flag (); fp_contract_flag () ])
+       (List.filter_opt [ fast_math_flag (); fp_contract_flag ?fma_chain () ])
        ~f:(String.split ~on:' '))
+
+let contraction_off () = contraction_off_with ()
 
 let simd_flags =
   let probed =
@@ -975,8 +977,8 @@ end
 
 let translation_units_compiled () = Stdlib.Atomic.get Translation_units.count
 
-let codegen_tag_with ?compiler ?target_fp ?arch ?simd ?vector_file ?fp16_support ?parallel_grid
-    ?parallel_chunks ?omp_env () =
+let codegen_tag_with ?compiler ?target_fp ?arch ?simd ?fma_chain ?vector_file ?fp16_support
+    ?parallel_grid ?parallel_chunks ?omp_env () =
   let compiler = Option.value_or_thunk compiler ~default:compiler_command in
   let target_fp =
     Option.value_or_thunk target_fp ~default:(fun () -> Lazy.force target_fingerprint)
@@ -993,7 +995,7 @@ let codegen_tag_with ?compiler ?target_fp ?arch ?simd ?vector_file ?fp16_support
       target_fp;
       Int.to_string (optimization_level ());
       Option.value (fast_math_flag ()) ~default:"fast-math-off";
-      Option.value (fp_contract_flag ()) ~default:"fp-contract-default";
+      Option.value (fp_contract_flag ?fma_chain ()) ~default:"fp-contract-default";
       arch;
       simd;
       Int.to_string vector_file.bytes;
@@ -1070,7 +1072,9 @@ let codegen_tag_with ?compiler ?target_fp ?arch ?simd ?vector_file ?fp16_support
   (* gh-ocannl-1457: a contraction-off compile renders a plain-add [Tile_mma] fallback, and its
      register tile, unfused, so a crown timed with the fused tile is not evidence for it. Only that
      regime adds a component, so every other key stays valid. *)
-  let parts = if contraction_off () then parts @ [ "mma-fallback-unfused" ] else parts in
+  let parts =
+    if contraction_off_with ?fma_chain () then parts @ [ "mma-fallback-unfused" ] else parts
+  in
   String.prefix (Stdlib.Digest.to_hex (Stdlib.Digest.string (String.concat ~sep:"\000" parts))) 8
 
 let codegen_tag () = codegen_tag_with ()

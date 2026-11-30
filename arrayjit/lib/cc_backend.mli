@@ -70,6 +70,7 @@ val codegen_tag_with :
   ?target_fp:string ->
   ?arch:string ->
   ?simd:string ->
+  ?fma_chain:string ->
   ?vector_file:Ir.Vector_file.t ->
   ?fp16_support:[ `None | `Promoted | `Native ] ->
   ?parallel_grid:[ `None | `Dispatch | `Openmp ] ->

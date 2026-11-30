@@ -402,9 +402,9 @@ type synthetic_profile = {
 (* Production CPU tag builder with fixed host/toolchain probes so the [cc] and [cc-pool] profiles
    exercise the real [Cc_backend.codegen_tag] config reads deterministically on every host
    (gh-ocannl-2522). *)
-let synthetic_cc_tag ~parallel_grid ?parallel_chunks () =
+let synthetic_cc_tag ?(fma_chain = "") ~parallel_grid ?parallel_chunks () =
   Context.Cc_backend.codegen_tag_with ~compiler:"synthetic-cc" ~target_fp:"synthetic-target"
-    ~arch:"-march=synthetic" ~simd:""
+    ~arch:"-march=synthetic" ~simd:"" ~fma_chain
     ~vector_file:{ Ir.Vector_file.bytes = 16; registers = 16 }
     ~fp16_support:`Promoted ~parallel_grid ?parallel_chunks
     ~omp_env:(fun _ -> None)
@@ -809,12 +809,16 @@ let run_child_synthetic () =
   (* Production GPU tag builders and pure helpers at clean built-in defaults. *)
   (* Production CPU and GPU tag builders and pure helpers at clean built-in defaults. *)
   let cc_serial_tag = synthetic_cc_tag ~parallel_grid:`None () in
+  let cc_gcc_fma_tag =
+    synthetic_cc_tag ~fma_chain:"--param=avoid-fma-max-bits=0" ~parallel_grid:`None ()
+  in
   let cc_openmp_tag = synthetic_cc_tag ~parallel_grid:`Openmp ~parallel_chunks:8 () in
   let cuda_tag = CLC.Cuda.codegen_tag () in
   let hip_plain_tag = CLC.Hip.codegen_tag ~target_archs:[] () in
   let hip_gfx1102_tag = CLC.Hip.codegen_tag ~target_archs:[ "gfx1102" ] () in
   let pure_backend_defaults_ok =
     String.equal cc_serial_tag "26ff7357"
+    && String.equal cc_gcc_fma_tag "9e391ebe"
     && String.equal cc_openmp_tag "840b553a"
     && String.equal cuda_tag expected_cuda_default_tag
     && String.equal hip_plain_tag (expected_hip_default_tag ~target_archs:[])
