@@ -47,13 +47,16 @@
       job runs on [os] (either literal [runs-on: <os>], or [runs-on: ${{ matrix.os }}] with [os]
       declared in [strategy.matrix.os] as a list item, quoted string, or flow-sequence element); and
       at least one step of that job whose [if:] does not exclude [os] (via case-insensitive
-      [runner.os] or [matrix.os] equality/inequality checks) has an uncommented [run:] line spelling
-      [dune build] followed by either an exact single-[@] [@<target>] (quoted on a PowerShell
-      Windows step, where bare [@word] splats) or a reference ([$VAR], [${VAR}], or [$env:VAR]) to a
-      job-level [env:] variable whose uncommented value for a suite reachable on that step
-      (evaluating simple [matrix.suite == '<S>' && '<then>' || '<else>'] expressions against
-      [strategy.matrix.suite] and any step [if:] [matrix.suite] guard) contains exact single-[@]
-      [@<target>] at an alias boundary.
+      [runner.os] or [matrix.os] equality/inequality checks), whose effective [working-directory:]
+      (step, falling back to job or workflow [defaults.run.working-directory], defaulting to
+      repository root) is repository root or a path-segment ancestor/equal of the owning stanza's
+      directory, and whose uncommented [run:] line spells [dune build] followed by either an exact
+      single-[@] [@<target>] (quoted on a PowerShell Windows step, where bare [@word] splats) or a
+      reference ([$VAR], [${VAR}], or [$env:VAR]) to an effective [env:] variable (step [env:]
+      shadowing job [env:], case-insensitively on Windows) whose uncommented value for a suite
+      reachable on that step (evaluating simple [matrix.suite == '<S>' && '<then>' || '<else>']
+      expressions against [strategy.matrix.suite] and any step [if:] [matrix.suite] guard) contains
+      exact single-[@] [@<target>] at an alias boundary.
     - {b A [Plain_run] owner}: none of the owning stanza's runs of the source passes the atom
       [forcing], and some stanza of the same [dune] file runs the source with it -- the forced run
       whose skips the owner answers for.
@@ -837,7 +840,92 @@ let line_builds_target ~require_quoted ~target ~target_env_vars line =
       builds_alias ~require_quoted line target
       || List.exists target_env_vars ~f:(fun var -> has_env_var_ref line ~after_pos:build var)
 
-let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
+let defaults_working_dir entries =
+  match find_entry entries "defaults" with
+  | None -> None
+  | Some (_, _, _, defaults_body) -> (
+      match find_entry (yaml_mapping defaults_body) "run" with
+      | None -> None
+      | Some (_, _, _, run_body) -> (
+          match find_entry (yaml_mapping run_body) "working-directory" with
+          | None -> None
+          | Some (_, _, inline, _) -> Some (unquote (String.strip (uncommented inline)))))
+
+(* Whether a step's effective [working-directory] (empty for repository root) contains [dir] so that
+   a recursive [@target] built from there reaches [dir]. Refuses expressions, parent hops, and
+   absolute paths. *)
+let working_dir_contains ~dir wd =
+  let raw = String.strip wd in
+  if String.is_empty raw then true
+  else if
+    String.is_substring raw ~substring:"${{"
+    || String.is_prefix raw ~prefix:"/" || String.is_prefix raw ~prefix:"\\" || String.mem raw ':'
+  then false
+  else
+    let segments =
+      String.split_on_chars raw ~on:[ '/'; '\\' ]
+      |> List.filter ~f:(fun s -> (not (String.is_empty s)) && not (String.equal s "."))
+    in
+    if List.exists segments ~f:(String.equal "..") then false
+    else
+      match segments with
+      | [] -> true
+      | _ ->
+          let norm = String.concat ~sep:"/" segments in
+          String.equal norm dir || String.is_prefix dir ~prefix:(norm ^ "/")
+
+(* Split a YAML flow mapping [{ k1: v1, k2: v2 }] on top-level commas, respecting quotes. *)
+let split_flow_entries inner =
+  let n = String.length inner in
+  let rec go acc start quote i =
+    if i >= n then List.rev (String.sub inner ~pos:start ~len:(n - start) :: acc)
+    else
+      let c = inner.[i] in
+      match quote with
+      | Some q -> if Char.equal c q then go acc start None (i + 1) else go acc start quote (i + 1)
+      | None ->
+          if Char.equal c '\'' || Char.equal c '"' then go acc start (Some c) (i + 1)
+          else if Char.equal c ',' then
+            go (String.sub inner ~pos:start ~len:(i - start) :: acc) (i + 1) None (i + 1)
+          else go acc start None (i + 1)
+  in
+  if String.is_empty (String.strip inner) then [] else go [] 0 None 0
+
+let read_env_entries entries =
+  match find_entry entries "env" with
+  | None -> Ok []
+  | Some (_, _, inline, env_body) -> (
+      let inline = String.strip (uncommented inline) in
+      if String.is_empty inline then
+        Ok
+          (List.map (yaml_mapping env_body) ~f:(fun (_, var, val_inline, body) ->
+               let text =
+                 String.concat ~sep:" "
+                   (uncommented val_inline :: List.map body ~f:(fun (_, l) -> uncommented l))
+               in
+               (var, text)))
+      else
+        match (String.chop_prefix inline ~prefix:"{", String.chop_suffix inline ~suffix:"}") with
+        | Some rest, Some _ ->
+            let inner = String.sub rest ~pos:0 ~len:(String.length rest - 1) in
+            let parsed =
+              List.map (split_flow_entries inner) ~f:(fun part ->
+                  match String.lsplit2 part ~on:':' with
+                  | Some (k, v) -> Some (unquote (String.strip k), String.strip v)
+                  | None -> None)
+            in
+            if List.exists parsed ~f:Option.is_none then Error () else Ok (List.filter_opt parsed)
+        | _ -> Error ())
+
+let merge_env_entries ~case_insensitive ~base ~override =
+  let same = if case_insensitive then String.Caseless.equal else String.equal in
+  let kept =
+    List.filter base ~f:(fun (var, _) ->
+        not (List.exists override ~f:(fun (ovar, _) -> same var ovar)))
+  in
+  kept @ override
+
+let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
   let path = ".github/workflows/" ^ workflow in
   if String.mem workflow '/' then
     Error (Printf.sprintf "workflow %S is not a file directly under .github/workflows" workflow)
@@ -847,6 +935,7 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
     | Some content -> (
         let numbered = List.mapi (String.split_lines content) ~f:(fun i line -> (i + 1, line)) in
         let top_level = yaml_mapping numbered in
+        let workflow_wd = defaults_working_dir top_level in
         match find_entry top_level "jobs" with
         | None -> Error (Printf.sprintf "%s has no top-level jobs: block" path)
         | Some (_, _, _, jobs_body) -> (
@@ -889,16 +978,11 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
                     | Some (_, _, inline, body) -> matrix_suite_values ~inline ~body
                   in
                   let job_env_entries =
-                    match find_entry fields "env" with
-                    | None -> []
-                    | Some (_, _, _, env_body) ->
-                        List.map (yaml_mapping env_body) ~f:(fun (_, var, inline, body) ->
-                            let text =
-                              String.concat ~sep:" "
-                                (uncommented inline
-                                :: List.map body ~f:(fun (_, l) -> uncommented l))
-                            in
-                            (var, text))
+                    Result.ok (read_env_entries fields) |> Option.value ~default:[]
+                  in
+                  let job_wd = Option.first_some (defaults_working_dir fields) workflow_wd in
+                  let env_case_insensitive =
+                    Option.equal String.equal (runner_os_of os) (Some "Windows")
                   in
                   let step_lines =
                     match find_entry fields "steps" with
@@ -915,6 +999,13 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
                   let has_build =
                     List.exists steps ~f:(fun (_, dash, item) ->
                         let sfields = step_mapping ~dash item in
+                        let step_wd =
+                          match find_entry sfields "working-directory" with
+                          | Some (_, _, inline, _) ->
+                              Some (unquote (String.strip (uncommented inline)))
+                          | None -> job_wd
+                        in
+                        let wd_ok = working_dir_contains ~dir (Option.value step_wd ~default:"") in
                         let if_text =
                           match find_entry sfields "if" with
                           | None -> ""
@@ -923,7 +1014,7 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
                                 (uncommented inline
                                 :: List.map body ~f:(fun (_, l) -> uncommented l))
                         in
-                        if not (step_eligible_for_os ~os if_text) then false
+                        if (not wd_ok) || not (step_eligible_for_os ~os if_text) then false
                         else
                           let suite_cmps = os_comparisons ~expr:"matrix.suite" if_text in
                           let suite_reachable =
@@ -936,10 +1027,18 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~alias =
                           if not suite_reachable then false
                           else
                             let target_env_vars =
-                              List.filter_map job_env_entries ~f:(fun (var, text) ->
-                                  Option.some_if
-                                    (env_var_carries_target ~target ~matrix_suites ~suite_cmps text)
-                                    var)
+                              match read_env_entries sfields with
+                              | Error () -> []
+                              | Ok step_env ->
+                                  let effective_env =
+                                    merge_env_entries ~case_insensitive:env_case_insensitive
+                                      ~base:job_env_entries ~override:step_env
+                                  in
+                                  List.filter_map effective_env ~f:(fun (var, text) ->
+                                      Option.some_if
+                                        (env_var_carries_target ~target ~matrix_suites ~suite_cmps
+                                           text)
+                                        var)
                             in
                             let require_quoted = step_uses_powershell ~os sfields in
                             match find_entry sfields "run" with
@@ -987,7 +1086,7 @@ let resolve ~read ~file (owner : Verdict.sweep_owner) =
                 in
                 if not reaches then
                   Error (Printf.sprintf "@%s in %s/dune does not reach @%s" target dir alias)
-                else ci_job_builds ~read ~workflow ~job ~os ~target ~alias)
+                else ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias)
       | Verdict.Plain_run { alias; forcing } ->
           Result.bind (owning_stanza ~read ~file alias) ~f:(fun { stanzas; sources; runs; _ } ->
               let forced args = List.mem args forcing ~equal:String.equal in

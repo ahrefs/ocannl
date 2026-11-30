@@ -30,6 +30,12 @@ a Windows PowerShell step with unquoted @runtest (splats to empty) is refused: t
 a CI job passing non-recursive @@runtest instead of @runtest is refused: true
 a Windows step guarded to matrix.suite == 'train' cannot own @runtest via SUITE_TARGETS: true
 a step guard excluding runner.os case-insensitively ('windows') is refused: true
+a Windows step shadowing job SUITE_TARGETS with '@check' is refused: true
+a Windows step shadowing job SUITE_TARGETS with inline flow env: { SUITE_TARGETS: '@check' } is refused: true
+a Windows step shadowing job SUITE_TARGETS case-insensitively is refused: true
+a Windows step whose working-directory is a sibling directory is refused: true
+a job whose defaults.run.working-directory is a sibling directory is refused: true
+a Windows step whose working-directory is the owning stanza's directory resolves: true
 a CI job whose name does not exist in the workflow is refused: true
 a CI job whose matrix.os drops windows-latest is refused: true
 a CI job whose Windows build step is removed (leaving only runner.os != 'Windows') is refused: true

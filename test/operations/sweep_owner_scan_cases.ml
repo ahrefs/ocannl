@@ -375,6 +375,76 @@ let () =
 |}
     ~fragment:"has no windows-latest-eligible step building @runtest"
     (skip_source (ci_job_owner ()));
+  refuses "a Windows step shadowing job SUITE_TARGETS with '@check' is refused" ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        SUITE_TARGETS: '@check'\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses
+    "a Windows step shadowing job SUITE_TARGETS with inline flow env: { SUITE_TARGETS: '@check' } \
+     is refused"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env: { SUITE_TARGETS: '@check' }\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a Windows step shadowing job SUITE_TARGETS case-insensitively is refused" ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        suite_targets: '@check'\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a Windows step whose working-directory is a sibling directory is refused" ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      working-directory: test/training\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a job whose defaults.run.working-directory is a sibling directory is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: other
+    steps:
+      - run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  resolves "a Windows step whose working-directory is the owning stanza's directory resolves"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      working-directory: t\n\
+           \      run: |")
+    ~fragment:"job \"run\" of .github/workflows/ci.yml runs on windows-latest and builds @runtest"
+    (skip_source (ci_job_owner ()));
   refuses "a CI job whose name does not exist in the workflow is refused" ~dune:diff_dune
     ~workflow:job_workflow ~fragment:".github/workflows/ci.yml has no job named \"gone\""
     (skip_source (ci_job_owner ~job:"gone" ()));
