@@ -2152,6 +2152,21 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
              min_over (fun (a : H.Device.attributes) -> a.max_threads_per_block);
            max_workgroup_memory_bytes =
              min_over (fun (a : H.Device.attributes) -> a.shared_mem_per_block);
+           (* Classify each device's LDS residency unit independently of MMA support
+              (gh-ocannl-2518): RDNA3/4 wave32 uses 128 KiB per WGP, CDNA wave64 uses per-CU
+              [shared_mem_per_multiprocessor], and unknown units (including unverified gfx10) return
+              [None] per device rather than entering the CU branch. *)
+           workgroup_residency =
+             Backend_intf.hip_workgroup_residency_of_devices
+               (Array.to_list attrs
+               |> List.map ~f:(fun (a : H.Device.attributes) ->
+                   {
+                     Backend_intf.hip_gcn_arch_name = a.gcn_arch_name;
+                     hip_warp_size = a.warp_size;
+                     hip_multiprocessor_count = a.multiprocessor_count;
+                     hip_max_threads_per_multiprocessor = a.max_threads_per_multiprocessor;
+                     hip_shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;
+                   }));
            max_thread_private_bytes = Some (compiler_frame_limit_bytes - frame_reserve_bytes);
            (* Per-dimension workgroup caps (gh-ocannl-679), from the same queried [max_threads_dim]
               the dump above surfaces. On the AMD parts seen so far it reads (1024, 1024, 1024) --

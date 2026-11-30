@@ -56,6 +56,17 @@ let full =
     BI.max_bound_pools = Some 31;
     max_threads_per_workgroup = Some 1024;
     max_workgroup_memory_bytes = Some 49152;
+    workgroup_residency =
+      [
+        {
+          BI.mp_count = 64;
+          mp_max_threads = 1536;
+          mp_max_blocks = Some 24;
+          mp_warp_size = Some 32;
+          mp_workgroup_memory_bytes = 102400;
+          mp_workgroup_memory_reserve_bytes = 1024;
+        };
+      ];
     max_thread_private_bytes = Some 4096;
     max_workgroup_dims = Some (1024, 1024, 64);
     max_grid_yz = Some 65535;
@@ -124,6 +135,22 @@ let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
     ("max_bound_pools", fun l -> { l with max_bound_pools = Some 7 });
     ("max_threads_per_workgroup", fun l -> { l with max_threads_per_workgroup = Some 512 });
     ("max_workgroup_memory_bytes", fun l -> { l with max_workgroup_memory_bytes = Some 1 });
+    ( "workgroup_residency",
+      fun l ->
+        {
+          l with
+          workgroup_residency =
+            [
+              {
+                BI.mp_count = 16;
+                mp_max_threads = 2048;
+                mp_max_blocks = Some 32;
+                mp_warp_size = Some 32;
+                mp_workgroup_memory_bytes = 131072;
+                mp_workgroup_memory_reserve_bytes = 0;
+              };
+            ];
+        } );
     ("max_thread_private_bytes", fun l -> { l with max_thread_private_bytes = Some 1 });
     ("max_workgroup_dims", fun l -> { l with max_workgroup_dims = Some (1, 1, 1) });
     ("max_grid_yz", fun l -> { l with max_grid_yz = Some 1 });
@@ -290,6 +317,17 @@ let presets =
         BI.no_hardware_limits with
         max_threads_per_workgroup = Some 1024;
         max_workgroup_memory_bytes = Some 49152;
+        workgroup_residency =
+          [
+            {
+              BI.mp_count = 70;
+              mp_max_threads = 1536;
+              mp_max_blocks = Some 24;
+              mp_warp_size = Some 32;
+              mp_workgroup_memory_bytes = 102400;
+              mp_workgroup_memory_reserve_bytes = 1024;
+            };
+          ];
         max_workgroup_dims = Some (1024, 1024, 64);
         max_grid_yz = Some 65535;
         mma = Some BI.minimal_mma_capability;

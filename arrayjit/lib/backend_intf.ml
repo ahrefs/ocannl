@@ -294,6 +294,80 @@ type timing_identity = { device_signature : string; toolchain_signature : string
     physical identity, not just an ordinal. Toolchain metadata is intentionally partial: its absence
     does not disable caching or claim that all driver/runtime/compiler inputs are represented. *)
 
+type mp_residency_limits = {
+  mp_count : int;
+  mp_max_threads : int;
+  mp_max_blocks : int option; [@sexp.option]
+  mp_warp_size : int option; [@sexp.option]
+  mp_workgroup_memory_bytes : int;
+  mp_workgroup_memory_reserve_bytes : int;
+}
+[@@deriving compare, sexp_of]
+(** Physical per-multiprocessor (SM / WGP / CU) workgroup-residency geometry (gh-ocannl-2518): the
+    multiprocessor count, resident thread slots per multiprocessor, optional hardware
+    blocks-per-multiprocessor cap, optional physical warp/wavefront width (falling back to
+    [simdgroup_width] when omitted), shared-memory capacity per multiprocessor in bytes, and
+    per-block driver/hardware shared-memory reservation in bytes (CUDA
+    [reserved_shared_memory_per_block], 0 on HIP), all in the same hardware unit (SM on CUDA, WGP on
+    RDNA3/4 wave32 HIP, CU on CDNA wave64 HIP). Distinct from the [Untimed] cost-model advisories
+    ([multiprocessors], [max_resident_threads], [workgroup_bytes_per_multiprocessor]), which may be
+    unset or overridden for ranking calibration without altering the seed space. *)
+
+type hip_device_residency_query = {
+  hip_gcn_arch_name : string;
+  hip_warp_size : int;
+  hip_multiprocessor_count : int;
+  hip_max_threads_per_multiprocessor : int;
+  hip_shared_mem_per_multiprocessor : int;
+}
+(** Raw HIP device attributes needed to classify one device's physical LDS accounting unit
+    independently of MMA support (gh-ocannl-2518). *)
+
+let hip_device_workgroup_residency (q : hip_device_residency_query) : mp_residency_limits option =
+  if
+    q.hip_multiprocessor_count <= 0
+    || q.hip_max_threads_per_multiprocessor <= 0
+    || q.hip_shared_mem_per_multiprocessor <= 0
+  then None
+  else if
+    (String.is_prefix q.hip_gcn_arch_name ~prefix:"gfx11"
+    || String.is_prefix q.hip_gcn_arch_name ~prefix:"gfx12")
+    && q.hip_warp_size = 32
+  then
+    (* RDNA3/4 wave32: HIP reports WGPs in [multiprocessor_count] and
+       [max_threads_per_multiprocessor], with 128 KiB LDS and 32 workgroups per WGP, while
+       [shared_mem_per_multiprocessor] reports only the 64 KiB per-CU slice. *)
+    Some
+      {
+        mp_count = q.hip_multiprocessor_count;
+        mp_max_threads = q.hip_max_threads_per_multiprocessor;
+        mp_max_blocks = Some 32;
+        mp_warp_size = Some 32;
+        mp_workgroup_memory_bytes = 131072;
+        mp_workgroup_memory_reserve_bytes = 0;
+      }
+  else if String.is_prefix q.hip_gcn_arch_name ~prefix:"gfx9" && q.hip_warp_size = 64 then
+    (* CDNA / GCN wave64: HIP reports CUs consistently across count, resident threads and
+       [shared_mem_per_multiprocessor]. *)
+    Some
+      {
+        mp_count = q.hip_multiprocessor_count;
+        mp_max_threads = q.hip_max_threads_per_multiprocessor;
+        mp_max_blocks = None;
+        mp_warp_size = Some 64;
+        mp_workgroup_memory_bytes = q.hip_shared_mem_per_multiprocessor;
+        mp_workgroup_memory_reserve_bytes = 0;
+      }
+  else
+    (* Unverified or unknown LDS accounting unit (including RDNA1/2 [gfx10*], whose WGP vs CU
+       attribute reporting is unmeasured here): fail closed to [None] rather than assuming CU. *)
+    None
+
+let hip_workgroup_residency_of_devices (devices : hip_device_residency_query list) :
+    mp_residency_limits list =
+  List.filter_map devices ~f:hip_device_workgroup_residency
+  |> List.dedup_and_sort ~compare:compare_mp_residency_limits
+
 type hardware_limits = {
   max_bound_pools : int option;
       (** Maximum number of distinct device-memory pools one routine may bind. [None] when the
@@ -306,6 +380,14 @@ type hardware_limits = {
   max_workgroup_memory_bytes : int option;
       (** Capacity in bytes of the workgroup-shared memory (CUDA [__shared__] / Metal
           [threadgroup]); [None] when the backend imposes no limit. *)
+  workgroup_residency : mp_residency_limits list; [@sexp.list]
+      (** Per-device physical multiprocessor workgroup-residency geometry (gh-ocannl-2518),
+          consulted by [Sketch_families] to detect when +16 B bank padding crosses an integer
+          workgroups-per-MP residency tier on a saturated launch for any visible device and emit a
+          [" nopad"] sibling candidate. Keeping each device's tuple intact prevents cross-device
+          minima from hiding a residency drop on a heterogeneous host. [Key]-class because it shapes
+          both [Autotune.tune]'s and [Autotune.model_default]'s candidate menus; omitted from the
+          sexp when [[]] (Metal, CPU, unknown HIP unit, synthetic limits). *)
   max_thread_private_bytes : int option; [@sexp.option]
       (** The per-work-item budget for one kernel's declared scratch arrays: the largest private
           (stack) frame the backend's compiler accepts, less a reserve for what else lands on the
@@ -1086,6 +1168,7 @@ let no_hardware_limits =
     max_bound_pools = None;
     max_threads_per_workgroup = None;
     max_workgroup_memory_bytes = None;
+    workgroup_residency = [];
     max_thread_private_bytes = None;
     max_workgroup_dims = None;
     max_grid_yz = None;
@@ -1400,6 +1483,7 @@ module Limits_key = struct
     max_bound_pools : int option;
     max_threads_per_workgroup : int option;
     max_workgroup_memory_bytes : int option;
+    workgroup_residency : mp_residency_limits list; [@sexp.list]
     max_thread_private_bytes : int option; [@sexp.option]
     max_workgroup_dims : (int * int * int) option;
     max_grid_yz : int option;
@@ -1428,6 +1512,7 @@ let limits_key
        max_bound_pools;
        max_threads_per_workgroup;
        max_workgroup_memory_bytes;
+       workgroup_residency;
        max_thread_private_bytes;
        max_workgroup_dims;
        max_grid_yz;
@@ -1469,6 +1554,7 @@ let limits_key
     Limits_key.max_bound_pools;
     max_threads_per_workgroup;
     max_workgroup_memory_bytes;
+    workgroup_residency;
     max_thread_private_bytes;
     max_workgroup_dims;
     max_grid_yz;

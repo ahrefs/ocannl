@@ -190,12 +190,14 @@ type sketch_params = {
           {!Ir.Register_tile.alternatives} of its micro-kernel extents (the "register-tile" level),
           so the width the tuner ships is measured rather than modelled. *)
   sk_no_bank_pad : bool;
-      (** GPU scalar blocktile pipeline only (gh-ocannl-1842): suppress the 16-byte shared-tile
-          stride padding ([Stage.pad_stride]) when the padded tiles would exceed the device's
-          [max_workgroup_memory_bytes] while the unpadded tiles fit (e.g. Metal's 32 KiB on 64x64x64
-          f32, HIP's 64 KiB on 64x64x128 f32). Recorded in the params for the same reason as
-          [sk_pack_prec]: schedule construction has no [hardware_limits] and must reproduce the
-          seed-time decision. [false] on every other pipeline and whenever the padded tiles fit. *)
+      (** GPU scalar blocktile pipeline only (gh-ocannl-1842, gh-ocannl-2518): suppress the 16-byte
+          shared-tile stride padding ([Stage.pad_stride]) either when the padded tiles would exceed
+          the device's [max_workgroup_memory_bytes] while the unpadded tiles fit (e.g. Metal's 32
+          KiB on 64x64x64 f32, HIP's 64 KiB on 64x64x128 f32), or on the [" nopad"] sibling leaf
+          emitted when bank padding lowers an integer workgroups-per-MP residency tier on a
+          saturated launch. Recorded in the params for the same reason as [sk_pack_prec]: schedule
+          construction has no [hardware_limits] and must reproduce the seed-time decision. [false]
+          on every other pipeline and on standard padded leaves. *)
 }
 [@@deriving sexp]
 
@@ -359,7 +361,7 @@ module Family_decision : sig
     | Packing of [ `In_kernel | `Hoisted ]
     | Geometry of geometry_choice
     | Lattice_box of { lb_axis : [ `Bm | `Bk ]; lb_lo : int; lb_hi : int }
-    | Twin of [ `Plain | `Swizzled | `Depth of int ]
+    | Twin of [ `Plain | `Swizzled | `Depth of int | `No_bank_pad ]
     | Tensorized_form of [ `Whole_triple | `Packed ]
     | Row_block of int
     | Packing_shape of
@@ -569,6 +571,17 @@ val coalesce_prefix :
     no such pair, or when the op declines (a per-head operand, a padded inner axis, a weight storing
     the pair apart, any access not reading the pair as adjacent plain iterators) — probed on a
     hermetic copy. Mints fresh symbols, which the returned ops carry. *)
+
+val bank_pad_drops_residency_tier :
+  limits:Ir.Backend_intf.hardware_limits ->
+  grid_blocks:int ->
+  wg_threads:int ->
+  unpadded_bytes:int ->
+  padded_bytes:int ->
+  bool
+(** Whether +16 B bank padding drops an integer workgroups-per-MP residency tier on a launch whose
+    [grid_blocks] exceeds the padded residency across the device's multiprocessors (gh-ocannl-2518).
+    Exposed for unit tests. *)
 
 val coalesced_seed_params :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->

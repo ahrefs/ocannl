@@ -38,6 +38,17 @@ let minix_like =
     BI.no_hardware_limits with
     max_threads_per_workgroup = Some 1024;
     max_workgroup_memory_bytes = Some 65536;
+    workgroup_residency =
+      [
+        {
+          BI.mp_count = 20;
+          mp_max_threads = 2048;
+          mp_max_blocks = Some 32;
+          mp_warp_size = Some 32;
+          mp_workgroup_memory_bytes = 131072;
+          mp_workgroup_memory_reserve_bytes = 0;
+        };
+      ];
     max_workgroup_dims = Some (1024, 1024, 1024);
     max_grid_yz = Some 65535;
     simdgroup_width = Some 32;
@@ -62,6 +73,17 @@ let rog_like =
     BI.no_hardware_limits with
     max_threads_per_workgroup = Some 1024;
     max_workgroup_memory_bytes = Some 49152;
+    workgroup_residency =
+      [
+        {
+          BI.mp_count = 46;
+          mp_max_threads = 1536;
+          mp_max_blocks = Some 24;
+          mp_warp_size = Some 32;
+          mp_workgroup_memory_bytes = 102400;
+          mp_workgroup_memory_reserve_bytes = 1024;
+        };
+      ];
     max_workgroup_dims = Some (1024, 1024, 64);
     max_grid_yz = Some 65535;
     simdgroup_width = Some 32;
@@ -86,6 +108,17 @@ let tuf_like =
     BI.no_hardware_limits with
     max_threads_per_workgroup = Some 1024;
     max_workgroup_memory_bytes = Some 65536;
+    workgroup_residency =
+      [
+        {
+          BI.mp_count = 16;
+          mp_max_threads = 2048;
+          mp_max_blocks = Some 32;
+          mp_warp_size = Some 32;
+          mp_workgroup_memory_bytes = 131072;
+          mp_workgroup_memory_reserve_bytes = 0;
+        };
+      ];
     max_workgroup_dims = Some (1024, 1024, 1024);
     max_grid_yz = Some 65535;
     simdgroup_width = Some 32;
@@ -264,14 +297,17 @@ let () =
     | Some (p0, r0), Some (_, r1) -> Option.is_none p0.Autotune.sk_coalesce && Float.(r1 >= r0)
     | _ -> false);
   let pick_label res = Option.map res ~f:(fun (p, _) -> Autotune.sketch_params_label p) in
+  let rog_coal = search ~limits:rog_like ~coalesced:true in
+  p "on rog_like at outproj b256, the coalesced walk keeps padded 64x64x64/4x4 bgrid coal-k"
+    (Option.equal String.equal (pick_label rog_coal) (Some "gpu 64x64x64/4x4 bgrid coal-k"));
   let tuf_plain = search ~limits:tuf_like ~coalesced:false in
   let tuf_coal = search ~limits:tuf_like ~coalesced:true in
   let tuf_noidl = search ~limits:{ tuf_like with staged_idle_rate = None } ~coalesced:false in
   let tuf_noocc =
     search ~limits:{ tuf_like with workgroup_bytes_per_multiprocessor = None } ~coalesced:true
   in
-  p "on tuf_like at outproj b256, the coalesced walk picks 64x64x32/4x4 bgrid coal-k"
-    (Option.equal String.equal (pick_label tuf_coal) (Some "gpu 64x64x32/4x4 bgrid coal-k"));
+  p "on tuf_like at outproj b256, the coalesced walk picks 64x64x32/4x4 bgrid coal-k nopad"
+    (Option.equal String.equal (pick_label tuf_coal) (Some "gpu 64x64x32/4x4 bgrid coal-k nopad"));
   p "on tuf_like at outproj b256, the uncoalesced walk picks 32x32x8/4x4 bgrid"
     (Option.equal String.equal (pick_label tuf_plain) (Some "gpu 32x32x8/4x4 bgrid"));
   p "dropping staged_idle_rate on tuf_like flips the uncoalesced b256 pick to 64x64x8/4x4 bgrid"

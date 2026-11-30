@@ -18,7 +18,8 @@ dropping staged_idle_rate on tuf_like flips the uncoalesced b8 pick to 64x64x8/4
 dropping workgroup capacity on tuf_like flips the coalesced b8 pick to 64x64x128/4x4 bgrid coal-k: true
 under the staged-copy rate, a coal-k leaf strictly beats the uncoalesced walk's pick at b256: true
 without it, both walks return a pick, the uncoalesced one uncoalesced, and the coalesced menu's ranks no lower: true
-on tuf_like at outproj b256, the coalesced walk picks 64x64x32/4x4 bgrid coal-k: true
+on rog_like at outproj b256, the coalesced walk keeps padded 64x64x64/4x4 bgrid coal-k: true
+on tuf_like at outproj b256, the coalesced walk picks 64x64x32/4x4 bgrid coal-k nopad: true
 on tuf_like at outproj b256, the uncoalesced walk picks 32x32x8/4x4 bgrid: true
 dropping staged_idle_rate on tuf_like flips the uncoalesced b256 pick to 64x64x8/4x4 bgrid: true
 dropping workgroup capacity on tuf_like flips the coalesced b256 pick to 64x64x128/4x4 bgrid coal-k: true
