@@ -35,6 +35,7 @@ let ranking_rates ~wave devices =
     (not (Array.is_empty devices)) && Array.for_all devices ~f:(fun d -> not d.integrated)
   in
   let rdna_wave32 = all_rdna_wave32 devices in
+  let discrete_rdna_wave32 = all_discrete && rdna_wave32 in
   {
     (* gh-ocannl-1253: the ranking score's two tiers and residency, read only by the untimed
        choosers (Untimed, outside the schedule-cache key). The capacity and the cache bandwidth are
@@ -95,8 +96,8 @@ let ranking_rates ~wave devices =
        (minix) and mixed integrated+discrete hosts keep both unset so an integrated GPU is never
        moved by discrete staging rates. Overridable by model_staged_copy_rate and
        model_staged_idle_rate. *)
-    copy_rate = (if all_discrete && rdna_wave32 then Some 5.0e11 else None);
-    idle_rate = (if all_discrete && rdna_wave32 then Some 3.0e11 else None);
+    copy_rate = (if discrete_rdna_wave32 then Some 5.0e11 else None);
+    idle_rate = (if discrete_rdna_wave32 then Some 3.0e11 else None);
     (* gh-ocannl-2262 / gh-ocannl-2532: the register-reuse rate and the fill in wavefronts, fitted
        together on the discrete RX 7700S (tuf, gh-ocannl-1600's M3 rows at ecb13bb8, re-scored by
        EXPLAIN_ONLY listings; benchmarks/gh1600_txn_fit.py --shared-rate). Measured, 2x2 register
@@ -106,10 +107,10 @@ let ranking_rates ~wave devices =
        to 32x32x8/4x4 bgrid (1.35x/1.54x), agreement rising at every cell (mean 41% -> 82%) across
        5e11-5e12 loads/s. Within that plateau the rate is where the saturated pairs' ratios fit best
        (mean |log error| 0.10 at 6.3e11, the minimum; 0.32 at its log-midpoint 1.6e12). Gated on
-       [all_discrete && rdna_wave32] matching [staged_copy_rate] and [staged_idle_rate]: the unified
-       class (minix) and mixed integrated+discrete hosts keep both unset so an integrated GPU is
-       never moved by discrete register-reuse or lane-width rates. Overridable by
+       [discrete_rdna_wave32] ([all_discrete && rdna_wave32]) alongside [copy_rate] and [idle_rate]:
+       the unified class (minix) and mixed integrated+discrete hosts keep both unset so an
+       integrated GPU is never moved by discrete register-reuse or lane-width rates. Overridable by
        model_shared_load_rate and model_fill_lane_width. *)
-    shared_rate = (if all_discrete && rdna_wave32 then Some 6.3e11 else None);
-    lane_width = (if all_discrete && rdna_wave32 then Some wave else None);
+    shared_rate = (if discrete_rdna_wave32 then Some 6.3e11 else None);
+    lane_width = (if discrete_rdna_wave32 then Some wave else None);
   }
