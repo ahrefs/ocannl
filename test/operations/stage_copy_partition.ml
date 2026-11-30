@@ -141,18 +141,21 @@ let unit_coeff_on sym = function
       List.exists symbols ~f:(fun (c, s) -> c = 1 && Ir.Indexing.equal_symbol sym s)
   | Ir.Indexing.Fixed_idx _ | Ir.Indexing.Sub_axis | Ir.Indexing.Concat _ -> false
 
-let slot0_unit_on_src_minor_reads ~(source : Ir.Tnode.t) (post : LL.optimized) : bool list =
-  let slot0_syms =
+let wg_unit_on_src_minor_reads ?slot ~(source : Ir.Tnode.t) (post : LL.optimized) : bool list =
+  let wg_syms =
     LL.hardware_axes post.LL.llc
     |> List.filter_map ~f:(fun a ->
-        if Poly.equal a.LL.ha_kind `Workgroup && a.LL.ha_slot = 0 then Some a.LL.ha_index else None)
+        let slot_ok = match slot with None -> true | Some s -> Int.equal a.LL.ha_slot s in
+        if Poly.equal a.LL.ha_kind `Workgroup && slot_ok then Some a.LL.ha_index else None)
   in
   LL.affine_accesses post.LL.llc
   |> List.filter_map ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
       if (not a.a_write) && (not a.a_whole) && Ir.Tnode.equal a.a_tn source then
         let minor = a.a_map.(Array.length a.a_map - 1) in
-        Some (List.exists slot0_syms ~f:(fun s -> unit_coeff_on s minor))
+        Some (List.exists wg_syms ~f:(fun s -> unit_coeff_on s minor))
       else None)
+
+let slot0_unit_on_src_minor_reads = wg_unit_on_src_minor_reads ~slot:0
 
 let transposed_matmul_ref ~m ~n ~k mav mwv =
   Array.init (m * n) ~f:(fun c ->
@@ -865,23 +868,9 @@ let () =
   (* Section 6 (gh-ocannl-2552): gh-ocannl-1842 resolved the 16x16x8/4x4 outproj/qkv b256
      weight-tile copy gap via +16 B bank padding + dense_copy. Pin that shipped 16x16x8/4x4 bgrid
      keeps sk_no_bank_pad=false (1408 B), zero copy guards, and slot 0 unit-stride on the source
-     minor axis for both w and x, that no shipped scalar GPU leaf of outproj_b256 or qkv_b256 under
-     rog or tuf limits places both workgroup axes on w's major axis N (every w read carries a
-     workgroup axis at unit stride on w's minor axis), and that 16x16x8/4x4 bgrid matches the serial
-     reference on GPU. *)
-  let wg_unit_on_src_minor_reads ~(source : Ir.Tnode.t) (post : LL.optimized) : bool list =
-    let wg_syms =
-      LL.hardware_axes post.LL.llc
-      |> List.filter_map ~f:(fun a ->
-          if Poly.equal a.LL.ha_kind `Workgroup then Some a.LL.ha_index else None)
-    in
-    LL.affine_accesses post.LL.llc
-    |> List.filter_map ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
-        if (not a.a_write) && (not a.a_whole) && Ir.Tnode.equal a.a_tn source then
-          let minor = a.a_map.(Array.length a.a_map - 1) in
-          Some (List.exists wg_syms ~f:(fun s -> unit_coeff_on s minor))
-        else None)
-  in
+     minor axis for both w and x, that every unfused non-MMA whole-routine outproj_b256/qkv_b256
+     seed under rog or tuf limits carries a workgroup axis with coefficient 1 on w's minor
+     dimension, and that 16x16x8/4x4 bgrid matches the serial reference on GPU. *)
   let w_b256 =
     NTDSL.init ~l:"scp_2552_wout" ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell ()
   in

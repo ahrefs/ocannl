@@ -553,15 +553,17 @@ files.
   moving `2x2/4x4` to 0.781) while making `x[K, N]` contiguous on `wgrad_b8` (0.859);
   `memory_transactions` reports 0 excess sectors because contiguous serial-run folding collapses
   each thread's 8 serial `K` reads into one 32-byte sector span, matching the compact baseline and
-  hiding the per-instruction coalescing cost. gh-ocannl-1842 resolved the shipped `16x16x8/4x4`
-  gap via `+16 B` bank padding and `dense_copy` (gh-ocannl-2552, exclusive rog RTX 5070 Ti sm_120
-  re-measurement): `outproj_b256` `16x16x8/4x4 bgrid` (`wg = 1408 B`, slot 0 unit-stride on `e`)
-  measures 1.237 ms (`2x2/4x4 = 0.810`), `qkv_b256` 1.229 ms (`2x2/4x4 = 0.813`), and `wgrad_b8`
-  0.156 ms (`2x2/4x4 = 0.783`); in the same window an ABBA control forcing `sk_no_bank_pad = true`
-  (`wg = 1024 B`, non-dense `List.last -> j_t(4)`) still runs 1.964 vs 1.291 ms (1.521x slower,
-  `max_diff = 0`), while no shipped `Sketch_families` leaf on `outproj_b256`/`qkv_b256` reaches
-  that non-dense tie (`stage_copy_partition` Section 6). The plain, under-filled pairs stay
-  gh-ocannl-1639's. The `noshl`/`nolane` arms of `gh1253_cells.sh` are the references.
+  hiding the per-instruction coalescing cost. gh-ocannl-1842 resolved the `16x16x8/4x4` gap via
+  `+16 B` bank padding and `dense_copy` (gh-ocannl-2552, exclusive rog RTX 5070 Ti sm_120
+  re-measurement at `2b22592a` and repeated on the PR head): `outproj_b256` `16x16x8/4x4 bgrid`
+  (`wg = 1408 B`, slot 0 unit-stride on `e`) measures 1.237 ms (`2x2/4x4 = 0.810`), `qkv_b256`
+  1.229 ms (`2x2/4x4 = 0.813`), and `wgrad_b8` 0.156 ms (`2x2/4x4 = 0.783`); in the same window an
+  ABBA control forcing `sk_no_bank_pad = true` (`wg = 1024 B`, non-dense `List.last -> j_t(4)`)
+  still runs 1.964 vs 1.291 ms (1.521x slower, `max_diff = 0`), and every weight read across
+  unfused, non-MMA whole-routine `outproj_b256`/`qkv_b256` seeds under `rog` and `tuf` limits
+  carries a workgroup axis with coefficient 1 on `w`'s minor dimension (`stage_copy_partition`
+  Section 6). The plain, under-filled pairs stay gh-ocannl-1639's. The `noshl`/`nolane` arms of
+  `gh1253_cells.sh` are the references.
 - **Compare a plan and its rivals in ONE kernel decomposition** (gh-ocannl-1477). The ranking score
   sums `max(compute, memory)` per kernel, so a memory-bound kernel run on its own (the seeded plan's
   zero-fill, the default segmentation having no zero fold) is charged in full, while the same writes
