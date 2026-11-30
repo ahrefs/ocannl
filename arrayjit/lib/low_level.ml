@@ -2834,7 +2834,7 @@ let supersede ~self ((at, body) as c) (current : (Indexing.axis_index array opti
 
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     ~(elide_stored : opaque:(Indexing.symbol -> bool) -> t -> t) ~(capture_hit : capture_hit option)
-    ~guarded ~in_scan ~enclosing ~enclosing_locals traced static_indices top_llc =
+    ~guarded ~in_scan ~enclosing ~enclosing_locals ~routine_locals traced static_indices top_llc =
   let exception Non_virtual of string in
   let static_indices =
     Set.of_list (module Indexing.Symbol)
@@ -2917,6 +2917,15 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
                 (top_llc : t)];
               raise @@ Non_virtual code)))
   in
+  (* gh-ocannl-2551: block-scoped locals declared in an enclosing [For_loop]/[If]/[Scan_loop] are
+     never in scope outside that block; routine-level [Declare_local]s are visible within this
+     routine (e.g. [flip_twins]) but cannot outlive it, so any template that can escape this routine
+     (unread in this routine or observable) must materialize instead of storing a dangling
+     [Get_local]/[Set_local]. *)
+  let can_escape_routine = (not traced.read_by_other) || Tn.is_observable top_tn in
+  let escapes_local id =
+    Set.mem enclosing_locals id || (can_escape_routine && Set.mem routine_locals id)
+  in
   (* gh-ocannl-1628, gh-ocannl-2536: the legality walk runs on {!Access_fold} with
      {!Access_fold.structural} (every operand, dead loops, scope bodies; pre-order hooks preserve
      first-refusal provenance order), matching exhaustively on {!classify_statement} with no
@@ -2971,15 +2980,14 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
       | Guard -> raise @@ Non_virtual "142:guarded-computation"
       | Local_write -> (
           match stmt with
-          | Set_local (id, _) when Set.mem enclosing_locals id ->
-              raise @@ Non_virtual "19:declare-local"
+          | Set_local (id, _) when escapes_local id -> raise @@ Non_virtual "19:declare-local"
           | _ -> ())
       | Benign | Structural -> ());
       Continue ()
     in
     let scalar ctx () llsc =
       (match llsc with
-      | Get_local id when Set.mem enclosing_locals id -> raise @@ Non_virtual "19:declare-local"
+      | Get_local id when escapes_local id -> raise @@ Non_virtual "19:declare-local"
       | Get (tn, idcs) | Get_merge_buffer (tn, idcs) ->
           if Tn.equal tn top_tn then check_idcs (binder_widths ctx) idcs
           else check_sibling_escaping ~ctx ~code:"9:sibling-escaping-read-index" idcs
@@ -3428,6 +3436,47 @@ let computation_reads_merge ~self code =
       | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare | Affine.Scope_body
       | Affine.Barrier | Affine.Staged | Affine.Mma ->
           false)
+
+(* gh-ocannl-2551: whether a stored computation of [self] references a scope local ([Get_local] /
+   [Set_local]) not bound inside the computation itself (e.g. a top-level [Declare_local] from an
+   earlier routine of the lineage). Keeps the same statements as [collect_replay_facts] /
+   [instantiate_computations]: sibling setters of a shared-loop body are dropped when replayed. *)
+let computation_has_free_local ~self code =
+  let rec scalar bound (sc : scalar_t) =
+    match sc with
+    | Get_local id -> not (Set.mem bound id)
+    | Local_scope { id; body; _ } -> fst (stmt (Set.add bound id) body)
+    | Get_dynamic { dyn_value = v, _; _ } -> scalar bound v
+    | Ternop (_, (a, _), (b, _), (c, _)) -> scalar bound a || scalar bound b || scalar bound c
+    | Binop (_, (a, _), (b, _)) -> scalar bound a || scalar bound b
+    | Unop (_, (a, _)) -> scalar bound a
+    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> false
+  and stmt bound (c : t) : bool * Set.M(Scope_id).t =
+    match c with
+    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Zero_out _ -> (false, bound)
+    | Declare_local { id; _ } -> (false, Set.add bound id)
+    | Seq (a, b) ->
+        let free_a, bound = stmt bound a in
+        if free_a then (true, bound) else stmt bound b
+    | For_loop { from_; to_; body; _ } ->
+        if from_ > to_ then (false, bound) else (fst (stmt bound body), bound)
+    | Scan_loop { from_; to_; carried; body; _ } ->
+        if from_ > to_ then (false, bound)
+        else
+          let init_free = List.exists carried ~f:(fun c -> scalar bound c.init) in
+          let inner_bound =
+            List.fold carried ~init:bound ~f:(fun acc c -> Set.add (Set.add acc c.prev) c.next)
+          in
+          (init_free || fst (stmt inner_bound body), bound)
+    | If { cond = c, _; body } -> (scalar bound c || fst (stmt bound body), bound)
+    | Set { tn; llsc; _ } -> (Tn.equal tn self && scalar bound llsc, bound)
+    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
+        (Tn.equal tn self && (scalar bound v || scalar bound llsc), bound)
+    | Set_from_vec { tn; arg = a, _; _ } -> (Tn.equal tn self && scalar bound a, bound)
+    | Set_local (id, llsc) -> ((not (Set.mem bound id)) || scalar bound llsc, bound)
+    | Tile_mma { fallback; _ } -> (fst (stmt bound fallback), bound)
+  in
+  fst (stmt (Set.empty (module Scope_id)) code)
 
 type replay_facts = {
   replay_reads : Set.M(Tn).t;
@@ -4493,9 +4542,10 @@ let instantiate_computations ?(active_components : Set.M(Int).t ref option)
   with Non_virtual i -> Error i
 
 let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inherited_unservable
-    ~call_range ~id ~inherited_merge_tainted ~inherited_tns (optim_ctx : optimize_ctx)
-    (traced : traced_array) (static_indices : Indexing.static_symbol list)
-    (call_args : Indexing.axis_index array) : (t * Set.M(Int).t) option =
+    ~call_range ~id ~inherited_merge_tainted ~inherited_local_tainted ~inherited_tns
+    (optim_ctx : optimize_ctx) (traced : traced_array)
+    (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
+    (t * Set.M(Int).t) option =
   let computations =
     Hashtbl.find optim_ctx.computations traced.tn
     |> Option.value_or_thunk ~default:(fun () ->
@@ -4510,40 +4560,52 @@ let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inh
      routine's own walk; a post-hoc scan of the final code cannot. *)
   if Hash_set.mem inherited_merge_tainted traced.tn then
     raise @@ Utils.User_error (cross_routine_merge_splice_rejection traced.tn);
-  (* gh-ocannl-1897: a node already committed virtual when the routine started -- declared, or by an
-     earlier routine of the lineage -- skipped [decide_placements]' coverage rule, so the inliner
-     must prove its guards' fallback itself. During the walk nothing else is [Virtual]: this
-     routine's own commitments come at cleanup, and sibling compiles fork the lineage. An inherited
-     node is one of these or was judged by that rule here (no local write covers its reads, so it
-     owns a buffer and no read of it is inlined), so [inherited_tns] adds nothing. *)
-  let coverage_exempt = Tn.Placements.known_virtual optim_ctx.placements traced.tn in
-  let active_components = ref (Set.empty (module Int)) in
-  match
-    instantiate_computations ~active_components ~fresh_symbol ~placements:optim_ctx.placements
-      ~call_range ~coverage_exempt ~id traced.tn computations static_indices call_args
-  with
-  | Ok body -> Some (body, !active_components)
-  | Error i ->
-      (* Review round 11: an INHERITED computation has no materialization fallback — the deferring
-         routine already dropped the setters from its schedule, so committing [Never_virtual] here
-         would either conflict with the lineage's [Virtual] commitment (a cryptic
-         provenance-collision error) or commit the consumer to a buffer no routine writes. Fail
-         actionably instead. gh-ocannl-1551: a capture walk, which cannot tell whether the read
-         executes, passes [on_inherited_unservable] to record the refusal instead; the read then
-         stays a buffer read and nothing is committed. *)
-      if Hash_set.mem inherited_tns traced.tn then (
-        match on_inherited_unservable with
-        | None -> raise (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:i))
-        | Some record ->
-            record i;
-            None)
-      else if Tn.Placements.known_virtual optim_ctx.placements traced.tn then
-        (* Declared virtual: no materialization to decline to either ([Never_virtual] over [Virtual]
-           is the placement table's "already virtual" collision). *)
-        raise (Utils.User_error (declared_uninlinable_rejection traced.tn ~code:i))
-      else (
-        Tn.Placements.update optim_ctx.placements traced.tn Never_virtual (Site i);
+  (* gh-ocannl-2551: likewise refuse an inherited computation carrying a free [Get_local] /
+     [Set_local] (for instance a same-routine unobservable template that referenced a top-level
+     [Declare_local] in an earlier routine). *)
+  if Hash_set.mem inherited_local_tainted traced.tn then (
+    match on_inherited_unservable with
+    | None ->
+        raise
+          (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:"19:declare-local"))
+    | Some record ->
+        record "19:declare-local";
         None)
+  else
+    (* gh-ocannl-1897: a node already committed virtual when the routine started -- declared, or by
+       an earlier routine of the lineage -- skipped [decide_placements]' coverage rule, so the
+       inliner must prove its guards' fallback itself. During the walk nothing else is [Virtual]:
+       this routine's own commitments come at cleanup, and sibling compiles fork the lineage. An
+       inherited node is one of these or was judged by that rule here (no local write covers its
+       reads, so it owns a buffer and no read of it is inlined), so [inherited_tns] adds nothing. *)
+    let coverage_exempt = Tn.Placements.known_virtual optim_ctx.placements traced.tn in
+    let active_components = ref (Set.empty (module Int)) in
+    match
+      instantiate_computations ~active_components ~fresh_symbol ~placements:optim_ctx.placements
+        ~call_range ~coverage_exempt ~id traced.tn computations static_indices call_args
+    with
+    | Ok body -> Some (body, !active_components)
+    | Error i ->
+        (* Review round 11: an INHERITED computation has no materialization fallback — the deferring
+           routine already dropped the setters from its schedule, so committing [Never_virtual] here
+           would either conflict with the lineage's [Virtual] commitment (a cryptic
+           provenance-collision error) or commit the consumer to a buffer no routine writes. Fail
+           actionably instead. gh-ocannl-1551: a capture walk, which cannot tell whether the read
+           executes, passes [on_inherited_unservable] to record the refusal instead; the read then
+           stays a buffer read and nothing is committed. *)
+        if Hash_set.mem inherited_tns traced.tn then (
+          match on_inherited_unservable with
+          | None -> raise (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:i))
+          | Some record ->
+              record i;
+              None)
+        else if Tn.Placements.known_virtual optim_ctx.placements traced.tn then
+          (* Declared virtual: no materialization to decline to either ([Never_virtual] over
+             [Virtual] is the placement table's "already virtual" collision). *)
+          raise (Utils.User_error (declared_uninlinable_rejection traced.tn ~code:i))
+        else (
+          Tn.Placements.update optim_ctx.placements traced.tn Never_virtual (Site i);
+          None)
 
 let optimize_integer_pow = ref true
 
@@ -4681,12 +4743,15 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      update-an-inherited-virtual pattern) is tainted all the same: inlining would replay the
      inherited component. *)
   let inherited_tns = Hash_set.create (module Tnode) in
+  let inherited_local_tainted = Hash_set.create (module Tnode) in
   let inherited_merge_tainted =
     let tainted = Hash_set.create (module Tnode) in
     Hashtbl.iteri optim_ctx.computations ~f:(fun ~key ~data ->
         Hash_set.add inherited_tns key;
         if List.exists data ~f:(fun (_, body) -> computation_reads_merge ~self:key body) then
-          Hash_set.add tainted key);
+          Hash_set.add tainted key;
+        if List.exists data ~f:(fun (_, body) -> computation_has_free_local ~self:key body) then
+          Hash_set.add inherited_local_tainted key);
     tainted
   in
   (* gh-ocannl-1514, gh-ocannl-1551: a capture walk (phase 1 below) decides no [Where] with its
@@ -4831,7 +4896,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      A statement of another node stored on its own inside the walk (the per-statement store of the
      [Set]/[Zero_out]/[Set_from_vec] arms: a bare non-loop-owned node, which the walk reaches only
      when every loop its index omits has width 1 -- a wider one refuses it as [147]; nested-loop
-     candidates are instead deferred out of outer Phase 1 via [nested_loop_candidates] so their own
+     candidates are instead deferred out of outer Phase 1 via [deferred_nested] so their own
      loop captures them in Phase 2) is PROVISIONAL: it exists so that a later setter of the same
      walk can inline the node, and it is restored away when the walk ends ([provisional] holds each
      such node with its prior entry). The emit walk below stores the node again, with every
@@ -4845,19 +4910,33 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      does ([decision_loops]). Holding the candidate's write-index loops opaque there walked arms the
      emitted code never evaluates, and inlining in them committed producers [Never_virtual] and
      registered spliced reads for reads that never execute. *)
+  (* Locals declared directly in a block's [Seq] spine; they go out of scope when the enclosing
+     [For_loop]/[If]/[Scan_loop] exits (or when the routine exits, for top-level declarations), so
+     [check_and_store_virtual] rejects templates whose replay would lose their binder
+     (gh-ocannl-2551). *)
+  let rec seq_declared_locals acc (llc : t) =
+    match llc with
+    | Seq (a, b) -> seq_declared_locals (seq_declared_locals acc a) b
+    | Declare_local { id; _ } -> Set.add acc id
+    | _ -> acc
+  in
+  let routine_locals = seq_declared_locals (Set.empty (module Scope_id)) llc in
   let capturing : Tn.t option ref = ref None in
   let provisional : (Tn.t * (Indexing.axis_index array option * t) list option) list ref = ref [] in
   (* gh-ocannl-2551: nested live [For_loop] candidates encountered during outer Phase 1
      ([in_storage_pass = true]), tracked in program order so a bare write before a nested loop can
      still store provisionally while writes inside/after the nested loop skip bare [store_statement]
-     and later reads retain [Get] for [close_replay]. Cleared with [provisional] when each Phase-1
-     walk finishes. *)
+     and later reads (both direct and transitive via [close_replay_scalar]) retain [Get] for
+     [close_replay]. Cleared with [provisional] when each Phase-1 walk finishes. *)
   let deferred_nested = Hash_set.create (module Tnode) in
+  let is_deferred_read ~process_for tn =
+    Set.mem process_for tn || Hash_set.mem deferred_nested tn
+  in
   let store_statement ~capture_hit ~guarded ~in_scan ~enclosing ~enclosing_locals traced llc =
     if Option.is_some !capturing then
       provisional := (traced.tn, Hashtbl.find optim_ctx.computations traced.tn) :: !provisional;
     check_and_store_virtual optim_ctx ~elide_stored ~capture_hit ~guarded ~in_scan ~enclosing
-      ~enclosing_locals traced static_indices llc
+      ~enclosing_locals ~routine_locals traced static_indices llc
   in
   let restore_provisional () =
     (* Newest first, so a node stored twice ends at its entry from before the walk. *)
@@ -4976,7 +5055,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     in
     let call_range s = List.Assoc.find enclosing s ~equal:Indexing.equal_symbol in
     inline_computation ~fresh_symbol ?on_inherited_unservable ~call_range ~id
-      ~inherited_merge_tainted ~inherited_tns optim_ctx traced static_indices indices
+      ~inherited_merge_tainted ~inherited_local_tainted ~inherited_tns optim_ctx traced
+      static_indices indices
   in
   (* A [Local_scope] minted for [tn] after [tn]'s final write in this routine reads [tn]'s final
      value. If [materialize_observable_readers] commits [tn] to [On_device] at the end of the pass,
@@ -5023,7 +5103,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     let arg (value, prec) = (loop ~prec value, prec) in
     match value with
     | Get (tn, indices) when not (Tn.Placements.known_non_virtual plc tn) -> (
-        if Set.mem outer_process_for tn then value
+        if is_deferred_read ~process_for:outer_process_for tn then value
         else if
           capture_reads_inherited_merge tn || retract_footprint_if_capped tn || refuse_mid_write tn
         then value
@@ -5249,30 +5329,54 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     | Tile_mma _ | Set_dynamic _ ->
         false
   in
-  let loop_candidates ~process_for ~owned index body =
-    let tns = Hashtbl.find reverse_node_map index |> Option.value ~default:[] in
-    (* First-seen (trace) order is preserved by [track_symbol], so a forward provider is stored
-       before its consumer below. *)
-    List.filter_map tns ~f:(fun { candidate_tn = tn; fixed_index_capture } ->
-        (* Only the new fixed-index registration requires an exclusive assignment nest. Keep the
-           existing indexed capture rule, including for raw analysis probes whose nested scope
-           writes [write_index_mentions] deliberately does not inspect. *)
-        Option.some_if
-          ((not @@ Set.mem process_for tn)
-          && (not @@ Set.mem owned tn)
-          && (not @@ Tn.Placements.known_non_virtual plc tn)
-          && ((not fixed_index_capture) || fixed_capture_body tn body))
-          tn)
+  (* Nodes written anywhere in [llc] (including inside [Local_scope] bodies, matching
+     [trace_node_facts]'s [local_scopes = Visit] so raw analysis probes like [prelowered_seam] phase
+     6 keep their registration while sibling loops reusing a symbol do not claim each other's
+     candidates, gh-ocannl-2551). *)
+  let body_writers (llc : t) =
+    let open Access_fold in
+    let policy =
+      {
+        discarded_operands = Skip;
+        gated_operands = Visit;
+        dead_loops = Skip;
+        local_scopes = Visit;
+        guards = Ignore;
+        scan_implicit = Skip;
+      }
+    in
+    let statement _ acc stmt =
+      let acc =
+        match stmt with
+        | Zero_out tn | Set { tn; _ } | Set_from_vec { tn; _ } | Set_dynamic { tn; _ } ->
+            Set.add acc tn
+        | Tile_mma { d = tn, _; _ } -> Set.add acc tn
+        | Noop | Seq _ | For_loop _ | Scan_loop _ | If _ | Set_local _ | Declare_local _ | Comment _
+        | Staged_compilation _ | Workgroup_barrier ->
+            acc
+      in
+      Continue acc
+    in
+    fold ~policy ~hooks:{ (hooks ()) with statement } ~init:(Set.empty (module Tnode)) llc
   in
-  (* Locals declared directly in a block's [Seq] spine; they go out of scope when the enclosing
-     [For_loop]/[If]/[Scan_loop] exits, so a nested candidate captured inside the block cannot
-     reference them when replayed outside it (gh-ocannl-2551). Top-level [Declare_local]s stay out
-     of [enclosing_locals] because they remain visible across top-level statements. *)
-  let rec seq_declared_locals acc (llc : t) =
-    match llc with
-    | Seq (a, b) -> seq_declared_locals (seq_declared_locals acc a) b
-    | Declare_local { id; _ } -> Set.add acc id
-    | _ -> acc
+  let loop_candidates ~process_for ~owned index body =
+    match Hashtbl.find reverse_node_map index with
+    | None | Some [] -> []
+    | Some tns ->
+        let writers = body_writers body in
+        (* First-seen (trace) order is preserved by [track_symbol], so a forward provider is stored
+           before its consumer below. *)
+        List.filter_map tns ~f:(fun { candidate_tn = tn; fixed_index_capture } ->
+            (* Only the new fixed-index registration requires an exclusive assignment nest. Keep the
+               existing indexed capture rule, including for raw analysis probes whose nested scope
+               writes [write_index_mentions] deliberately does not inspect. *)
+            Option.some_if
+              (Set.mem writers tn
+              && (not @@ Set.mem process_for tn)
+              && (not @@ Set.mem owned tn)
+              && (not @@ Tn.Placements.known_non_virtual plc tn)
+              && ((not fixed_index_capture) || fixed_capture_body tn body))
+              tn)
   in
   (* [process_for] holds tensors whose [Get]s must be left untouched (self/recursive references,
      replaced by [Get_local] during the tensor's own [inline_computation]). [owned] holds tensors
@@ -5333,13 +5437,12 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         if in_storage_pass then (
           (* gh-ocannl-2551: defer candidates claimed by this nested live [For_loop] out of outer
              Phase 1 in program order so bare inner setters do not hit per-statement
-             [store_statement] without their binding loop, while later outer setters retain [Get]
-             for [close_replay] and earlier bare writes before this loop keep provisional capture.
-             Intersecting with [statement_writers] keeps an unrelated earlier sibling loop reusing
-             the same symbol from polluting [deferred_nested]. *)
-          let writers = statement_writers (Set.empty (module Tnode)) body in
-          List.iter (loop_candidates ~process_for ~owned index body) ~f:(fun tn ->
-              if Set.mem writers tn then Hash_set.add deferred_nested tn);
+             [store_statement] without their binding loop, while later outer setters (direct or
+             transitive via [close_replay_scalar]) retain [Get] for [close_replay] and earlier bare
+             writes before this loop keep provisional capture. *)
+          List.iter
+            (loop_candidates ~process_for ~owned index body)
+            ~f:(Hash_set.add deferred_nested);
           For_loop
             {
               for_config with
@@ -5424,7 +5527,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                        contain. *)
                     check_and_store_virtual optim_ctx ~elide_stored
                       ~capture_hit:(Hashtbl.find hits tn) ~guarded ~in_scan ~enclosing
-                      ~enclosing_locals node static_indices stored));
+                      ~enclosing_locals ~routine_locals node static_indices stored));
               (* Phase 2 -- emit. Restore pre-loop computations for candidates still virtual and
                  make each candidate's new computation visible only once its writes in [body] finish
                  (gh-ocannl-2510), so a reader positioned before a sibling write cannot load inputs
@@ -5609,7 +5712,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     match llsc with
     | Constant _ -> llsc
     | Constant_bits _ -> llsc
-    | Get (tn, _) when Set.mem process_for tn || Hash_set.mem deferred_nested tn ->
+    | Get (tn, _) when is_deferred_read ~process_for tn ->
         (* [Get_local] will replace this [Get] during [inline_computation] if [tn] remains
            virtual. *)
         llsc

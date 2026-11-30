@@ -977,22 +977,30 @@ files.
   marking an inherited template's operands spliced; a setter the walk will not store, not the
   candidate's, now decides `Where` with every loop's extent, as the emit walk does. **Nested-loop
   candidates are deferred out of outer Phase 1 in program order** (gh-ocannl-2551, retiring
-  gh-ocannl-1620's stated boundary): when outer Phase 1 (`in_storage_pass = true`) enters a nested
-  live `For_loop`, it adds the candidates that loop claims (intersected with `statement_writers` of
-  its body) to `deferred_nested` (cleared with `provisional` when each candidate's Phase 1 ends).
-  Because deferral starts at the nested loop rather than across the whole outer body, an earlier
-  bare write before the nested loop still feeds intervening captures provisionally, while setters
-  inside/after the nested loop skip bare `store_statement` (preventing spurious
+  gh-ocannl-1620's stated boundary): `loop_candidates` filters `reverse_node_map` by `body_writers`
+  (descending into `Local_scope` bodies to match `trace_node_facts`, so sibling loops reusing a
+  symbol never claim each other's candidates in either phase). When outer Phase 1
+  (`in_storage_pass = true`) enters a nested live `For_loop`, it adds those candidates to
+  `deferred_nested` (cleared with `provisional` when each candidate's Phase 1 ends). Because
+  deferral starts at the nested loop rather than across the whole outer body, an earlier bare write
+  before the nested loop still feeds intervening captures provisionally, while setters inside/after
+  the nested loop skip bare `store_statement` (preventing spurious
   `9:sibling-escaping-read-index` / `147` rejections and declared-virtual crashes) and later outer
-  reads retain `Get` for `close_replay` once Phase 2 captures the nested loop normally. Nested
-  captures also reject references (`Get_local`/`Set_local`) to block-scoped `Declare_local`s
-  declared in an enclosing `For_loop`/`If`/`Scan_loop` (`enclosing_locals` -> `19:declare-local`,
-  leaving top-level `Declare_local`s intact). Pinned by `capture_pass_side_effects.ml`'s `nested
-  loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing, bare-provisional,
-  enclosing-local, and provisional-before-nested-overwrite cases, and
-  `virtual_shared_loop_replay.ml`'s `dead-arm-mid-write-read` control for
-  `165:capture-mid-write-read`. Shared loops are hand-built IR (`Ll_test`); `Assignments` lowering
-  gives each assignment its own nest.
+  reads — both direct in `loop_scalar` and transitive in `close_replay_scalar` via the shared
+  `is_deferred_read` predicate — retain `Get` for `close_replay` once Phase 2 captures the nested
+  loop normally. Captures also reject `Get_local`/`Set_local` referencing block-scoped
+  `Declare_local`s declared in an enclosing `For_loop`/`If`/`Scan_loop` (`enclosing_locals`), and
+  reject top-level `Declare_local`s (`routine_locals`) whenever the template can escape this
+  routine (`not traced.read_by_other || Tn.is_observable`), both with `19:declare-local` (same-routine
+  unobservable reads like `flip_twins` stay eligible, and `inherited_local_tainted` /
+  `computation_has_free_local` also refuses any later routine attempting to replay a template with a
+  free `Get_local`/`Set_local` via `inherited_uninlinable_rejection ~code:"19:declare-local"`). Pinned
+  by `capture_pass_side_effects.ml`'s
+  `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing,
+  bare-provisional, enclosing-local, provisional-before-nested-overwrite, transitive-chain,
+  two-routine top-level-local, and reused-inner-symbol cases, and `virtual_shared_loop_replay.ml`'s
+  `dead-arm-mid-write-read` control for `165:capture-mid-write-read`. Shared loops are hand-built
+  IR (`Ll_test`); `Assignments` lowering gives each assignment its own nest.
 - Big-reduction producers are forced `Never_virtual` by `virtualize_max_inline_reduction`
   (default 16) — remember it when a structural expectation assumes inlining.
 - Wide-fanin producers are forced `Never_virtual 41` by `virtualize_max_inline_fanin` (default 8,
