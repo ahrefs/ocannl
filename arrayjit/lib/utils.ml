@@ -2532,6 +2532,51 @@ let routine_artifact_name ?(suffix = "") ~extension name =
 let routine_artifact_path ?suffix ~extension name =
   build_file (routine_artifact_name ?suffix ~extension name)
 
+(* Read-only routine-artifact lookup (tools/routine_artifact.exe, or any OCANNL binary invoked with
+   [--print-routine-artifact]): intrinsically preserve both [build_files/] and [log_files/] at
+   startup regardless of [clean_up_*_on_startup] settings (gh-ocannl-2549). *)
+let is_read_only_artifact_lookup =
+  let exe =
+    Stdlib.Filename.remove_extension (Stdlib.Filename.basename Stdlib.Sys.executable_name)
+  in
+  String.equal exe "routine_artifact"
+  || Array.exists Stdlib.Sys.argv ~f:(String.equal "--print-routine-artifact")
+
+let maybe_print_routine_artifact () =
+  if Array.exists Stdlib.Sys.argv ~f:(String.equal "--print-routine-artifact") then (
+    let suffix = ref "" in
+    let ext = ref None in
+    let routine = ref None in
+    let rec parse = function
+      | [] -> ()
+      | "--print-routine-artifact" :: rest -> parse rest
+      | "--routine" :: v :: rest ->
+          routine := Some v;
+          parse rest
+      | "--suffix" :: v :: rest ->
+          suffix := v;
+          parse rest
+      | "--ext" :: v :: rest ->
+          ext := Some v;
+          parse rest
+      | arg :: rest when String.is_prefix arg ~prefix:"--ocannl_" -> parse rest
+      | arg :: _ ->
+          invalid_arg
+            (Printf.sprintf
+               "Utils.maybe_print_routine_artifact: unknown argument %S (expected --routine <name> \
+                [--suffix <s>] --ext <ext>)"
+               arg)
+    in
+    parse (List.tl_exn (Array.to_list Stdlib.Sys.argv));
+    let routine =
+      Option.value_exn ~message:"Utils.maybe_print_routine_artifact: missing --routine" !routine
+    in
+    let extension =
+      Option.value_exn ~message:"Utils.maybe_print_routine_artifact: missing --ext" !ext
+    in
+    Stdio.print_endline (routine_artifact_path ~suffix:!suffix ~extension routine);
+    Stdlib.exit 0)
+
 (** [owned_artifact_name ~pid ~nonce ~run_id ~extension base_name] is the file name of an artifact
     of the kernel [base_name]'s compile [run_id] that the process [pid] (with {!process_nonce}
     [nonce]) keeps in {!build_files_dir}. The pid and the nonce keep apart the processes that share
@@ -2798,11 +2843,13 @@ let () =
   let clean_up_log_files_on_startup =
     get_global_flag ~default:true ~arg_name:"clean_up_log_files_on_startup"
   in
-  if clean_up_log_files_on_startup then remove_scoped_dir "log_files";
+  if (not is_read_only_artifact_lookup) && clean_up_log_files_on_startup then
+    remove_scoped_dir "log_files";
   let clean_up_build_files_on_startup =
     get_global_flag ~default:true ~arg_name:"clean_up_build_files_on_startup"
   in
-  if clean_up_build_files_on_startup then remove_scoped_dir "build_files";
+  if (not is_read_only_artifact_lookup) && clean_up_build_files_on_startup then
+    remove_scoped_dir "build_files";
   (* Temporary libraries of processes that are gone (gh-ocannl-1268). A cc compile removes its
      temporary library once it is loaded, but Windows refuses to delete a loaded DLL, so the library
      of a routine alive at exit stays behind (POSIX has already removed it, so this finds none

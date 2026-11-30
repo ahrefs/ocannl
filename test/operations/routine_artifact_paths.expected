@@ -21,3 +21,5 @@ over-limit: full batch source retains both segment symbols: true
 over-limit: split .part0 artifact retains only the missed segment symbol: true
 over-limit: no artifact was written at the misordered pre-attached .part0 path: true
 over-limit: every backend .part0 artifact is readable through the shared constructor: true
+routine_artifact.exe copies the source while preserving source and sibling log under startup cleanup: true
+--print-routine-artifact prints the constructed path while preserving source and sibling log under startup cleanup: true

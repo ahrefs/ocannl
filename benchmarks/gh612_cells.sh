@@ -265,13 +265,13 @@ cmd_snap() { (
   cd "$tree/benchmarks" || exit 1
   rm -rf build_files
   local f=""
-  if f=$(BENCH_PRINT_ARTIFACT_ROUTINE="${ROUTINE}__seg" BENCH_PRINT_ARTIFACT_EXT=".hip" \
-    "$EXE" --ocannl_clean_up_build_files_on_startup=false --ocannl_suppress_welcome_message=true "$@" 2>/dev/null) \
+  if f=$("$EXE" --print-routine-artifact --routine "${ROUTINE}__seg" --ext ".hip" \
+    --ocannl_suppress_welcome_message=true "$@" 2>/dev/null) \
     && [ -n "$f" ]; then
     :
   else
     # Historical pinned trees (gh612v_session.sh) predate routine_artifact_stem and
-    # BENCH_PRINT_ARTIFACT_ROUTINE; they write the raw path verbatim.
+    # --print-routine-artifact; they write the raw path verbatim.
     f="build_files/bench_gpt/${ROUTINE}__seg.hip"
   fi
   ( while :; do

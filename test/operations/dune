@@ -11106,7 +11106,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=log_index_width_narrow"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "d_fwd"
      "--ext"
@@ -11144,7 +11143,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=log_index_width_wide"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "d_fwd"
      "--ext"
@@ -12184,7 +12182,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=threefry4x32_demo"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "n3_fwd"
      "--suffix"
@@ -14847,13 +14844,17 @@
  (package neural_nets_lib)
  (deps
   ocannl_config
+  ../../tools/routine_artifact.exe
   (env_var OCANNL_BACKEND))
  (modules routine_artifact_paths)
  (libraries
   base
   ocannl
+  stdio
+  unix
   test_utils
   ll_test
+  fresh_process
   arrayjit.verdict
   arrayjit.utils
   arrayjit.context)
@@ -17918,7 +17919,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=test_log_stmt_format"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "c_fwd"
      "--ext"
@@ -18393,7 +18393,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=test_where_precision"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "where_fwd"
      "--suffix"
@@ -18405,7 +18404,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=test_where_precision"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "where_fwd"
      "--ext"
@@ -18811,7 +18809,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=top_down_prec"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "d_fwd"
      "--suffix"
@@ -18823,7 +18820,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=top_down_prec"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "d_fwd"
      "--ext"
@@ -20411,7 +20407,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=zero_out_local_decl"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "out_fwd"
      "--suffix"
@@ -20423,7 +20418,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=zero_out_local_decl"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "out_fwd"
      "--ext"

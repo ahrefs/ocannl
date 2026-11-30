@@ -425,6 +425,13 @@ val routine_artifact_path : ?suffix:String.t -> extension:String.t -> String.t -
     under [build_files/<exe>/] go through this constructor (directly, or via
     {!output_to_build_file}, {!open_build_file}, or [Test_utils.Generated]). *)
 
+val maybe_print_routine_artifact : unit -> unit
+(** If [--print-routine-artifact] is present on [Sys.argv], prints
+    {!routine_artifact_path}[ ?suffix ~extension routine] parsed from [--routine <name>], optional
+    [--suffix <s>], and [--ext <ext>] and exits [0]. [Utils] initialization detects this flag (and
+    the [routine_artifact] tool executable) before running startup cleanup, so read-only artifact
+    lookups intrinsically preserve both [build_files/] and [log_files/]. *)
+
 val kept_library_name : pid:int -> nonce:string -> run_id:int -> String.t -> string
 (** The owner- and run-recording file name of a library kept in the build directory. *)
 

@@ -247,7 +247,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=inline_permuted_view"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "c_fwd"
      "--ext"
@@ -292,7 +291,6 @@
     (run
      %{dep:../../tools/routine_artifact.exe}
      "--ocannl_build_files_prefix=test_cse"
-     "--ocannl_clean_up_build_files_on_startup=false"
      "--routine"
      "cse_d_fwd"
      "--ext"

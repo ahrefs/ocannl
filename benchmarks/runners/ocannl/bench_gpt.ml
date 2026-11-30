@@ -50,15 +50,7 @@ let report_footprints ctx loss step_shape bindings =
         (show_limit snd score.fp_total))
 
 let () =
-  (match Stdlib.Sys.getenv_opt "BENCH_PRINT_ARTIFACT_ROUTINE" with
-  | Some routine when not (String.is_empty routine) ->
-      let suffix = Option.value (Stdlib.Sys.getenv_opt "BENCH_PRINT_ARTIFACT_SUFFIX") ~default:"" in
-      let extension =
-        Option.value (Stdlib.Sys.getenv_opt "BENCH_PRINT_ARTIFACT_EXT") ~default:".hip"
-      in
-      Stdio.print_endline (Utils.routine_artifact_path ~suffix ~extension routine);
-      Stdlib.exit 0
-  | Some _ | None -> ());
+  Utils.maybe_print_routine_artifact ();
   let footprint_only = H.env_flag "BENCH_FOOTPRINT_ONLY" in
   let tune = (not footprint_only) && H.env_flag "BENCH_TUNE" in
   (* The splice-segments A/B (gh-ocannl-1277): this arm's cache, written from the control's and the

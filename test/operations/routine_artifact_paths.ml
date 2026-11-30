@@ -15,6 +15,7 @@ module Sched = Ir.Schedule
    OCANNL_*_KERNEL_CACHE_MIB=0, OCANNL_OUTPUT_DLLS_IN_BUILD_DIRECTORY=true or OCANNL_LOG_LEVEL>1
    cannot bypass kernel reuse and suppress the split (.part0) compile tested below. *)
 let () =
+  Utils.maybe_print_routine_artifact ();
   List.iter
     [
       ("cc_kernel_cache_mib", "256");
@@ -209,4 +210,99 @@ let () =
                (tag ^ ": every backend .part0 artifact is readable through the shared constructor")
                split_exts ~f:(fun ext ->
                  not (String.is_empty (Generated.read ~suffix:".part0" ~ext batch))));
-         ctx))
+         ctx));
+  (* gh-ocannl-2549: read-only lookup tools (tools/routine_artifact.exe and any producer invoked
+     with --print-routine-artifact) must intrinsically preserve both build_files/ and log_files/ at
+     startup even when clean_up_build_files_on_startup and clean_up_log_files_on_startup are both
+     enabled and no producer holds the directory lock. *)
+  let scratch_root =
+    let base = Stdlib.Filename.temp_file "ocannl_gh2549_lookup_" "" in
+    Stdlib.Sys.remove base;
+    Unix.mkdir base 0o755;
+    base
+  in
+  let rec rm_rf path =
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
+        Array.iter (Stdlib.Sys.readdir path) ~f:(fun e -> rm_rf (Stdlib.Filename.concat path e));
+        Unix.rmdir path
+    | _ -> Unix.unlink path
+    | exception Unix.Unix_error _ -> ()
+  in
+  Exn.protect
+    ~finally:(fun () -> rm_rf scratch_root)
+    ~f:(fun () ->
+      let prefix = "gh2549_lookup_prefix" in
+      let bf_root = Stdlib.Filename.concat scratch_root "build_files" in
+      let lf_root = Stdlib.Filename.concat scratch_root "log_files" in
+      let bf_dir = Stdlib.Filename.concat bf_root prefix in
+      let lf_dir = Stdlib.Filename.concat lf_root prefix in
+      List.iter [ bf_root; lf_root; bf_dir; lf_dir ] ~f:(fun d -> Unix.mkdir d 0o755);
+      let expected_name =
+        Utils.routine_artifact_name ~suffix:".part0" ~extension:".cu" near_batch
+      in
+      let src_path = Stdlib.Filename.concat bf_dir expected_name in
+      let log_path = Stdlib.Filename.concat lf_dir "sibling.log" in
+      let copied_path = Stdlib.Filename.concat scratch_root "copied.cu" in
+      let src_body = "/* gh2549 read-only copy body */\n" in
+      let log_body = "sibling log survives startup\n" in
+      Stdio.Out_channel.write_all src_path ~data:src_body;
+      Stdio.Out_channel.write_all log_path ~data:log_body;
+      let copy_res =
+        Fresh_process.run ~exe:"../../tools/routine_artifact.exe" ~cwd:scratch_root
+          [
+            "--ocannl_build_files_prefix=" ^ prefix;
+            "--ocannl_clean_up_build_files_on_startup=true";
+            "--ocannl_clean_up_log_files_on_startup=true";
+            "--routine";
+            near_batch;
+            "--suffix";
+            ".part0";
+            "--ext";
+            ".cu";
+            "--copy-to";
+            copied_path;
+          ]
+      in
+      let copy_ok = Fresh_process.matches ~exit:0 ~contains:[] copy_res in
+      if not copy_ok then Fresh_process.report ~label:"routine_artifact copy" copy_res;
+      p
+        "routine_artifact.exe copies the source while preserving source and sibling log under \
+         startup cleanup"
+        (copy_ok
+        && Stdlib.Sys.file_exists copied_path
+        && String.equal (Stdio.In_channel.read_all copied_path) src_body
+        && Stdlib.Sys.file_exists src_path
+        && String.equal (Stdio.In_channel.read_all src_path) src_body
+        && Stdlib.Sys.file_exists log_path
+        && String.equal (Stdio.In_channel.read_all log_path) log_body);
+      let print_res =
+        Fresh_process.run ~cwd:scratch_root
+          [
+            "--print-routine-artifact";
+            "--ocannl_build_files_prefix=" ^ prefix;
+            "--ocannl_clean_up_build_files_on_startup=true";
+            "--ocannl_clean_up_log_files_on_startup=true";
+            "--ocannl_suppress_welcome_message=true";
+            "--routine";
+            near_batch;
+            "--suffix";
+            ".part0";
+            "--ext";
+            ".cu";
+          ]
+      in
+      let expected_rel = Printf.sprintf "build_files/%s/%s" prefix expected_name in
+      let print_ok =
+        match print_res with
+        | Unix.WEXITED 0, stdout, _ -> String.equal (String.strip stdout) expected_rel
+        | _ -> false
+      in
+      if not print_ok then Fresh_process.report ~label:"print-routine-artifact" print_res;
+      p
+        "--print-routine-artifact prints the constructed path while preserving source and sibling \
+         log under startup cleanup"
+        (print_ok && Stdlib.Sys.file_exists src_path
+        && String.equal (Stdio.In_channel.read_all src_path) src_body
+        && Stdlib.Sys.file_exists log_path
+        && String.equal (Stdio.In_channel.read_all log_path) log_body))
