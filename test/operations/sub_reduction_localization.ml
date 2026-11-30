@@ -349,7 +349,8 @@ let () =
         (r_mat.Context.volatility.volatile_rmw_reads = 0
         && r_virt.Context.volatility.volatile_rmw_reads = 0));
   (* Narrow bf16 policy: matches backend's resolved accum_prec (512.0 where storage-resident, 508.0
-     where backend still widens e.g. CUDA) and STILL localizes with 0 volatile RMW reads. *)
+     where backend still widens e.g. CUDA) across both materialized and virtualized placements, and
+     STILL localizes with 0 volatile RMW reads. *)
   Test_utils.with_policy
     (fun pol ->
       { pol with Ir.Numerics.bf16_arithmetic = Ir.Numerics.Bf16_narrow; narrow_compute_f32 = false })
@@ -358,14 +359,205 @@ let () =
       let expected =
         if Ir.Ops.equal_prec cap_prec Ir.Ops.bfloat16 then per_step_ref else whole_nest_ref
       in
-      let v_narrow, r_narrow, _, _ =
+      let v_narrow_mat, r_narrow_mat, _, _ =
         run_bf16_sub ~name:"srl_bf16_narrow_mat" ~virtualize_acc:false ()
       in
-      p "bf16 Sub reduction under Bf16_narrow matches backend accum_prec residency"
-        (Float.equal v_narrow expected);
-      p "bf16 Sub reduction under Bf16_narrow still localizes with 0 volatile RMW reads"
-        (count_peel_localized r_narrow.Context.peel >= 1
-        && r_narrow.Context.volatility.volatile_rmw_reads = 0))
+      let v_narrow_virt, r_narrow_virt, opt_narrow_virt, acc_narrow_virt =
+        run_bf16_sub ~name:"srl_bf16_narrow_virt" ~virtualize_acc:true ()
+      in
+      p
+        "bf16 Sub reduction under Bf16_narrow (virtualized) resolves acc as Virtual with an \
+         inlined accum scope"
+        (Tn.Placements.known_virtual opt_narrow_virt.LL.optimize_ctx.placements acc_narrow_virt
+        && (not (Set.mem r_narrow_virt.Context.outputs acc_narrow_virt))
+        && List.exists r_narrow_virt.Context.segments ~f:(fun seg ->
+            Ll_test.count_scopes seg.LL.llc >= 1)
+        && r_narrow_virt.Context.volatility.volatile_accumulations
+           + r_narrow_virt.Context.volatility.plain_accumulations
+           >= 1);
+      p
+        "bf16 Sub reduction under Bf16_narrow matches backend accum_prec residency (materialized \
+         and virtualized)"
+        (Float.equal v_narrow_mat expected && Float.equal v_narrow_virt expected);
+      p
+        "bf16 Sub reduction under Bf16_narrow still localizes with 0 volatile RMW reads \
+         (materialized and virtualized)"
+        (count_peel_localized r_narrow_mat.Context.peel >= 1
+        && r_narrow_mat.Context.volatility.volatile_rmw_reads = 0
+        && r_narrow_virt.Context.volatility.volatile_rmw_reads = 0));
+  (* Mixed-precision bf16 accumulator + f32 contributions: because Add and Neg are homogeneous,
+     full-expression widening under Bf16_wide reads f32 257.0 without rounding to bf16 256.0 (256.0
+     - 257.0 - 0.0 = -1.0), whereas storage-resident Bf16_narrow rounds 257.0 to 256.0 on load
+     (256.0 - 256.0 - 0.0 = 0.0). Both materialized and virtualized placements agree. *)
+  let run_mixed_bf16_f32_sub ~name ~virtualize_acc () =
+    let bf16 = Ir.Ops.bfloat16 and f32 = Ir.Ops.single in
+    let node_bf16 = Ll_test.node_factory ~prec:bf16 ~first_id:254350 ~dims:[| 1 |] () in
+    let node_f32 = Ll_test.node_factory ~prec:f32 ~first_id:254360 ~dims:[| 2 |] () in
+    let src = node_f32 (name ^ "_src") in
+    let acc = node_bf16 (name ^ "_acc") in
+    let out = node_bf16 (name ^ "_out") in
+    Ll_test.materialize src;
+    Ll_test.materialize out;
+    if not virtualize_acc then Ll_test.materialize acc;
+    let r = Ll_test.sym () and fx = Ll_test.fixed and it = Ll_test.iter in
+    let body =
+      Ll_test.loop_n r 2
+        (Ll_test.set acc
+           [| fx 0 |]
+           (LL.Binop
+              (Ir.Ops.Sub, (Ll_test.get acc [| fx 0 |], bf16), (Ll_test.get src [| it r |], f32))))
+    in
+    let llc =
+      if virtualize_acc then
+        Ll_test.seq
+          (Ll_test.set acc [| fx 0 |] (LL.Constant 256.0))
+          (Ll_test.seq body (Ll_test.set out [| fx 0 |] (Ll_test.get acc [| fx 0 |])))
+      else Ll_test.seq body (Ll_test.set out [| fx 0 |] (Ll_test.get acc [| fx 0 |]))
+    in
+    let opt =
+      Ll_test.optimize
+        ~materialized:(if virtualize_acc then [ src; out ] else [ src; acc; out ])
+        ~name llc
+    in
+    let ctx, routine =
+      Context.compile ~name ~prelowered:opt
+        ~lowered_transform:(fun o -> [ o ])
+        (Context.auto ()) Ir.Assignments.empty_comp Idx.Empty
+    in
+    let ctx = Context.set_values ctx src [| 257.0; 0.0 |] in
+    let ctx = if virtualize_acc then ctx else Context.set_values ctx acc [| 256.0 |] in
+    let ctx = Context.run ctx routine in
+    Context.sync ctx;
+    ((Context.get_values ctx out).(0), routine, opt, acc)
+  in
+  Test_utils.with_policy
+    (fun pol -> { pol with Ir.Numerics.bf16_arithmetic = Ir.Numerics.Bf16_wide })
+    (fun () ->
+      let v_mat, r_mat, _, _ =
+        run_mixed_bf16_f32_sub ~name:"srl_mixed_wide_mat" ~virtualize_acc:false ()
+      in
+      let v_virt, r_virt, opt_virt, acc_virt =
+        run_mixed_bf16_f32_sub ~name:"srl_mixed_wide_virt" ~virtualize_acc:true ()
+      in
+      p
+        "mixed bf16-acc / f32-src Sub under Bf16_wide evaluates full expression in f32 (-1.0) \
+         across materialized and virtualized placements"
+        (Float.equal v_mat (-1.0) && Float.equal v_virt (-1.0)
+        && Tn.Placements.known_virtual opt_virt.LL.optimize_ctx.placements acc_virt
+        && r_mat.Context.volatility.volatile_rmw_reads = 0
+        && r_virt.Context.volatility.volatile_rmw_reads = 0));
+  Test_utils.with_policy
+    (fun pol ->
+      { pol with Ir.Numerics.bf16_arithmetic = Ir.Numerics.Bf16_narrow; narrow_compute_f32 = false })
+    (fun () ->
+      let cap_prec = (Context.codegen_capabilities (Context.auto ())).accum_prec Ir.Ops.bfloat16 in
+      let expected = if Ir.Ops.equal_prec cap_prec Ir.Ops.bfloat16 then 0.0 else -1.0 in
+      let v_mat, r_mat, _, _ =
+        run_mixed_bf16_f32_sub ~name:"srl_mixed_narrow_mat" ~virtualize_acc:false ()
+      in
+      let v_virt, r_virt, opt_virt, acc_virt =
+        run_mixed_bf16_f32_sub ~name:"srl_mixed_narrow_virt" ~virtualize_acc:true ()
+      in
+      p
+        "mixed bf16-acc / f32-src Sub under Bf16_narrow matches backend accum_prec residency \
+         across materialized and virtualized placements"
+        (Float.equal v_mat expected && Float.equal v_virt expected
+        && Tn.Placements.known_virtual opt_virt.LL.optimize_ctx.placements acc_virt
+        && r_mat.Context.volatility.volatile_rmw_reads = 0
+        && r_virt.Context.volatility.volatile_rmw_reads = 0));
+  (* Zero-initialized bf16 Operation.sub backward (outer parallel batch axis [ze_rows], inner
+     reduction output axis [ze_cols] — matching LayerNorm [mean.grad] loop order) through the
+     shipped GPU elision path (gpu_elide_covered_zeros ON vs OFF), prefilled before the first run
+     and run twice per routine so the second run starts from the nonzero first-run buffer. *)
+  let ze_rows = 64 and ze_cols = 8 in
+  let ze_dy_vals =
+    Array.init (ze_rows * ze_cols) ~f:(fun c ->
+        Ll_test.weighted ~weights:[| 3; 5 |] ~modulus:7 ~offset:1.0 ~stride:0.25
+          (Ll_test.unflat ~dims:[| ze_rows; ze_cols |] c))
+  in
+  let ze_expected =
+    Array.init ze_rows ~f:(fun r ->
+        let sum = ref 0.0 in
+        for k = 0 to ze_cols - 1 do
+          sum := !sum +. ze_dy_vals.((r * ze_cols) + k)
+        done;
+        -. !sum)
+  in
+  let run_bf16_zero_elide ~elide_on ~tag =
+    let prev = Sys.getenv "OCANNL_GPU_ELIDE_COVERED_ZEROS" in
+    Unix.putenv "OCANNL_GPU_ELIDE_COVERED_ZEROS" (if elide_on then "true" else "false");
+    Exn.protect
+      ~finally:(fun () ->
+        Unix.putenv "OCANNL_GPU_ELIDE_COVERED_ZEROS" (Option.value prev ~default:"true"))
+      ~f:(fun () ->
+        let x =
+          NTDSL.init ~l:(tag ^ "_x") ~prec:Ir.Ops.bfloat16 ~b:[ ze_rows ] ~o:[ ze_cols ]
+            ~f:(Ll_test.weighted ~weights:[| 2; 3 |] ~modulus:5 ~offset:0.0 ~stride:0.25)
+            ()
+        in
+        let b =
+          Operation.init ~l:(tag ^ "_b") ~prec:Ir.Ops.bfloat16 ~b:[ ze_rows ] ~o:[]
+            ~f:(Ll_test.weighted ~weights:[| 1 |] ~modulus:4 ~offset:0.0 ~stride:0.25)
+            ~grad_spec:Tensor.Require_grad ()
+        in
+        let dy =
+          NTDSL.init ~l:(tag ^ "_dy") ~prec:Ir.Ops.bfloat16 ~b:[ ze_rows ] ~o:[ ze_cols ]
+            ~f:(function [| r; k |] -> ze_dy_vals.((r * ze_cols) + k) | _ -> assert false)
+            ()
+        in
+        let%op y = x - b in
+        let%op loss = (y *. dy) ++ "... => 0" in
+        let b_grad = (Option.value_exn ~here:[%here] b.Tensor.diff).Tensor.grad in
+        Train.set_materialized b_grad;
+        let comp = Train.grad_update loss in
+        let ctx, routine = Context.compile ~name:tag (Context.auto ()) comp Idx.Empty in
+        let ctx = Context.run (prefill ctx b_grad 100.0) routine in
+        Context.sync ctx;
+        let first = Context.get_values ctx b_grad in
+        let ctx = Context.run ctx routine in
+        Context.sync ctx;
+        let second = Context.get_values ctx b_grad in
+        let zeros =
+          List.count
+            (LL.flat_lines (List.map routine.Context.segments ~f:(fun seg -> seg.LL.llc)))
+            ~f:(fun stmt -> Option.exists (LL.zero_fill_target stmt) ~f:(Tn.equal b_grad))
+        in
+        (first, second, zeros, routine))
+  in
+  let ze_off_1, ze_off_2, ze_off_zeros, ze_off_r =
+    run_bf16_zero_elide ~elide_on:false ~tag:"srl_bf16_ze_off"
+  in
+  let ze_on_1, ze_on_2, ze_on_zeros, ze_on_r =
+    run_bf16_zero_elide ~elide_on:true ~tag:"srl_bf16_ze_on"
+  in
+  p "bf16 zero-initialized Sub keeps its covering zero when gpu_elide_covered_zeros=false"
+    (ze_off_zeros >= 1);
+  p_all2
+    "bf16 zero-initialized Sub (elision OFF) matches exact host reference on both first and second \
+     runs"
+    ze_off_1 ze_expected ~f:bitwise;
+  p_all2 "bf16 zero-initialized Sub (elision OFF) is bitwise identical across repeated runs"
+    ze_off_1 ze_off_2 ~f:bitwise;
+  p_all2
+    "bf16 zero-initialized Sub (elision ON) matches elision OFF bitwise on first run from \
+     prefilled buffer"
+    ze_on_1 ze_off_1 ~f:bitwise;
+  p_all2
+    "bf16 zero-initialized Sub (elision ON) is bitwise identical on second run from live nonzero \
+     buffer"
+    ze_on_2 ze_off_1 ~f:bitwise;
+  p "bf16 zero-initialized Sub emits 0 volatile RMW reads under both elision settings"
+    (ze_off_r.Context.volatility.volatile_rmw_reads = 0
+    && ze_on_r.Context.volatility.volatile_rmw_reads = 0);
+  let on_gpu =
+    not (Ir.Backend_intf.renders_on_host_pool (Context.backend_facts_of_name backend_name))
+  in
+  let gpu_leg = Verdict.leg ~when_:on_gpu ~on:backend_name () in
+  in_leg ~leg:gpu_leg "bf16 zero-initialized Sub actually elides its covering zero segment on GPU"
+    (fun label ->
+      p label
+        (ze_on_zeros = 0
+        && List.length ze_on_r.Context.segments < List.length ze_off_r.Context.segments))
 
 (* {2 Leg 4: End-to-end LayerNorm [mean.grad] (bf16) and [cross_entropy_loss] [log.grad] (f32)} *)
 
@@ -374,19 +566,8 @@ let () =
   let vals ~dims ~weights =
     let n = Array.fold dims ~init:1 ~f:( * ) in
     Array.init n ~f:(fun c ->
-        let idx =
-          let rem = ref c in
-          Array.init (Array.length dims) ~f:(fun k ->
-              let stride =
-                Array.fold
-                  (Array.sub dims ~pos:(k + 1) ~len:(Array.length dims - k - 1))
-                  ~init:1 ~f:( * )
-              in
-              let v = !rem / stride in
-              rem := !rem % stride;
-              v)
-        in
-        Ll_test.weighted ~weights ~modulus:1009 ~offset:(-504.5) ~stride:(1. /. 1009.) idx)
+        Ll_test.weighted ~weights ~modulus:1009 ~offset:(-504.5) ~stride:(1. /. 1009.)
+          (Ll_test.unflat ~dims c))
   in
   let x_vals = vals ~dims:[| nb; ns; nd |] ~weights:[| 389; 73; 19 |] in
   let dy_vals = vals ~dims:[| nb; ns; nd |] ~weights:[| 577; 41; 11 |] in

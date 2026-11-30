@@ -15852,14 +15852,14 @@ let validate_no_slice_aliases ?(site = "Low_level.validate_no_slice_aliases") (l
 
    Closed allowlist: rewrites ONLY a static [Set] of the form [Set { tn; idcs; llsc = Binop
    (Ops.Sub, (Get (tn', idcs'), p_acc), (b, p_b)); _ }] where: - [Ops.is_float (Lazy.force
-   tn.Tn.storage_prec)] (IEEE-754 negation is an exact sign-bit flip, so [a + (-b)] is bit-for-bit
-   identical to [a - b] across all finite values, signed zeros, infinities and NaNs, while excluding
-   signed-integer [-INT_MIN] UB and unsigned promotions); - [Tn.equal tn tn'] and [Array.equal
-   Indexing.equal_axis_index idcs idcs'] (left-operand self-accumulation [acc = acc - b];
-   right-operand [b - acc] is an alternating recurrence and is left alone); - [not
-   (scalar_touches_tn tn b)] ([b] does not read [tn]); - at least one enclosing live [For_loop]
-   ([to_ >= from_]) binds a symbol not mentioned in [idcs] (so pointwise updates such as SGD [p =-
-   lr * delta] and 0-D scalar updates stay [Sub]).
+   tn.Tn.storage_prec)] (IEEE-754 negation is an exact sign-bit flip, so [a + (-b)] equals [a - b]
+   across all finite values, signed zeros, and infinities, and preserves NaN-ness — IEEE arithmetic
+   does not prescribe NaN sign/payload bits — while excluding signed-integer [-INT_MIN] UB and
+   unsigned promotions); - [Tn.equal tn tn'] and [Array.equal Indexing.equal_axis_index idcs idcs']
+   (left-operand self-accumulation [acc = acc - b]; right-operand [b - acc] is an alternating
+   recurrence and is left alone); - [not (scalar_touches_tn tn b)] ([b] does not read [tn]); - at
+   least one enclosing live [For_loop] ([to_ >= from_]) binds a symbol not mentioned in [idcs] (so
+   pointwise updates such as SGD [p =- lr * delta] and 0-D scalar updates stay [Sub]).
 
    Deliberately excluded: integer precisions, non-reduction/pointwise [Sub], right-hand [b - acc],
    self-referencing [b], [Set_local] inside pre-existing [Local_scope] (preserving
@@ -15867,11 +15867,15 @@ let validate_no_slice_aliases ?(site = "Low_level.validate_no_slice_aliases") (l
    [analyze_proc] / [specialize_proc] probes.
 
    The new [Unop (Ops.Neg, (b, p_b))] carries annotation [p_tn = Lazy.force tn.Tn.storage_prec],
-   matching the homogeneous [Add] slot's evaluation precision so [validate_operand_precisions]
-   accepts it at both gates and [b] keeps its original evaluation precision inside [Neg]. Running
-   ahead of [cached_analyze_proc] ensures both virtualized and materialized placements receive the
-   same [Ops.Add] reduction classification (accumulator residency and Metal's localized
-   [volatile_serial_accumulation] protection). *)
+   matching the homogeneous [Add] slot's storage precision so [validate_operand_precisions] accepts
+   it at both gates. Because [Add] and [Neg] are homogeneous operators
+   (docs/agent-notes/backend-precision-and-simd.md, "Storage and compute precision"), a localized
+   widened accumulator under [Bf16_wide] evaluates the full update expression — including [b] and
+   [Neg] — at the accumulator's widened precision (matching the intended [Bf16_wide] contract for
+   additive reductions), whereas under [Bf16_narrow] on storage-resident backends it evaluates at
+   storage precision. Running ahead of [cached_analyze_proc] ensures both virtualized and
+   materialized placements receive the same [Ops.Add] reduction classification (accumulator
+   residency and Metal's localized [volatile_serial_accumulation] protection). *)
 let canonicalize_sub_accumulations (llc : t) : t =
   let rec go ~enclosing_for (c : t) : t =
     match c with

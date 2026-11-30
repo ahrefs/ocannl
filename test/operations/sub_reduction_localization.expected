@@ -15,8 +15,18 @@ bf16 Sub reduction virtual leg resolves acc as Virtual and compiles an inlined a
 bf16 Sub reduction under Bf16_wide (materialized) accumulates in f32 (508.0, not 512.0): true
 bf16 Sub reduction under Bf16_wide (virtualized) matches materialized f32 residency (508.0): true
 bf16 Sub reduction under Bf16_wide emits 0 volatile RMW reads (materialized and virtualized): true
-bf16 Sub reduction under Bf16_narrow matches backend accum_prec residency: true
-bf16 Sub reduction under Bf16_narrow still localizes with 0 volatile RMW reads: true
+bf16 Sub reduction under Bf16_narrow (virtualized) resolves acc as Virtual with an inlined accum scope: true
+bf16 Sub reduction under Bf16_narrow matches backend accum_prec residency (materialized and virtualized): true
+bf16 Sub reduction under Bf16_narrow still localizes with 0 volatile RMW reads (materialized and virtualized): true
+mixed bf16-acc / f32-src Sub under Bf16_wide evaluates full expression in f32 (-1.0) across materialized and virtualized placements: true
+mixed bf16-acc / f32-src Sub under Bf16_narrow matches backend accum_prec residency across materialized and virtualized placements: true
+bf16 zero-initialized Sub keeps its covering zero when gpu_elide_covered_zeros=false: true
+bf16 zero-initialized Sub (elision OFF) matches exact host reference on both first and second runs: true
+bf16 zero-initialized Sub (elision OFF) is bitwise identical across repeated runs: true
+bf16 zero-initialized Sub (elision ON) matches elision OFF bitwise on first run from prefilled buffer: true
+bf16 zero-initialized Sub (elision ON) is bitwise identical on second run from live nonzero buffer: true
+bf16 zero-initialized Sub emits 0 volatile RMW reads under both elision settings: true
+bf16 zero-initialized Sub actually elides its covering zero segment on GPU: true
 end-to-end bf16 LayerNorm backward (incl. mean.grad) emits 0 volatile RMW reads: true
 end-to-end bf16 LayerNorm x.grad matches f64 host reference within bf16 tolerance (<= 0.05): true
 end-to-end f32 cross_entropy_loss backward (incl. log.grad) emits 0 volatile RMW reads: true

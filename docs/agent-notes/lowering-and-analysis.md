@@ -480,9 +480,12 @@ files.
   falling back to per-step guarded RMWs in `elide_covered_zeros`, narrowing bf16 `mean.grad` on
   every iteration, and leaving 10 of 11 remaining Metal volatile RMW reads in `gpt2_mini_train` bf16
   (the 11th, `scatter_acc_grad_cast`, is a dynamic `Set_dynamic` scatter and genuinely keeps its
-  Metal volatile RMW read). Integer precisions, pointwise `Sub`, right-hand `b - acc`, pre-existing
-  `Local_scope` `Set_local`s (`accum_width.ml`'s `aw_recurrence`), and `Set_dynamic` scatters stay
-  untouched. Pinned by `test/operations/sub_reduction_localization.ml`.
+  Metal volatile RMW read). Because `Add` and `Neg` are homogeneous operators, a localized widened
+  accumulator (`Bf16_wide`) evaluates the full update expression — accumulator and contribution
+  alike — at `accum_prec`, matching additive reductions. Integer precisions, pointwise `Sub`,
+  right-hand `b - acc`, pre-existing `Local_scope` `Set_local`s (`accum_width.ml`'s
+  `aw_recurrence`), and `Set_dynamic` scatters stay untouched. Pinned by
+  `test/operations/sub_reduction_localization.ml`.
 - **Which codegen arm rendered each loop level and memory store is carried beside the peel census**
   (gh-ocannl-724): `C_syntax.with_render_census` (bracketed in `Context.compile` into
   `Context.routine.render`) records every `For_loop`'s `C_syntax.loop_rendering` arm (in pre-order,
