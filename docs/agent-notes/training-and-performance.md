@@ -534,7 +534,9 @@ files.
   [Paired CUDA measurements](https://github.com/ahrefs/ocannl/issues/2349#issuecomment-6989388436);
   (b) the `kernels` line's `shl=` lists the excess whether or not a rate priced it, so one listing
   re-scores at any rate, but the lane width moves the fill and needs a listing per width
-  (`FILL_LANE_WIDTH=W`); (c) the unified HIP class and Metal are unmeasured, `None`.
+  (`FILL_LANE_WIDTH=W`); (c) the unified HIP class, mixed integrated+discrete HIP hosts
+  (gh-ocannl-2532, gated on `all_discrete` in `Hip_limits.ranking_rates`), and Metal are unmeasured,
+  `None`.
   Residuals: rog's 16-thread blocks measure 0.49-0.52 against 0.59 on `outproj`/`qkv`, and
   0.86 on `wgrad_b8`. The per-multiprocessor resident-block cap is NOT the cause (gh-ocannl-2350,
   exclusive rog RTX 5070 Ti sm_120 window, `max_blocks_per_mp = 24`, `max_threads_per_mp = 1536`):

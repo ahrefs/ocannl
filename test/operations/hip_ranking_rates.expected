@@ -1,0 +1,7 @@
+unified RDNA3 wave32 (minix-like) selects unified base rates, transaction_rate, LDS capacity, and leaves discrete staging and register-reuse rates unset: true
+discrete RDNA3 wave32 (tuf-like) selects discrete base rates, transaction_rate, LDS capacity, staged_copy_rate, staged_idle_rate, shared_load_rate, and fill_lane_width: true
+mixed integrated+discrete RDNA3 wave32 leaves shared_load_rate and fill_lane_width unset alongside transaction_rate, staged_copy_rate, and staged_idle_rate: true
+mixed integrated+discrete RDNA3 wave32 matches the expected mixed rate table in both device orders: true
+discrete gfx12 wave32 receives the discrete RDNA wave32 ranking rates: true
+CDNA wave64, mixed RDNA+CDNA, RDNA wave64, and empty device sets leave every RDNA wave32 rate unset: true
+on HIP, static_properties enumerates devices and hardware_limits agrees with Hip_limits.ranking_rates: true
