@@ -422,6 +422,18 @@ let () =
            \      run: |")
     ~fragment:"has no windows-latest-eligible step building @runtest"
     (skip_source (ci_job_owner ()));
+  resolves "a Windows step overriding SUITE_TARGETS case-insensitively with '@runtest' resolves"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        suite_targets: '@runtest'\n\
+           \      run: |")
+    ~fragment:"job \"run\" of .github/workflows/ci.yml runs on windows-latest and builds @runtest"
+    (skip_source (ci_job_owner ()));
   refuses
     "a Windows step overriding SUITE_TARGETS with an unsupported matrix.os expression is refused"
     ~dune:diff_dune
