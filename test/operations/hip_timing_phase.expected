@@ -1,0 +1,12 @@
+all 32 cyclic rotations (simd0/simd1) decode to their exact start pad: true
+all 32 cyclic rotations mixing simd0/simd2 and simd1/simd3 decode to start: true
+boundary rotations (0, 1, 15, 16, 17, 31) handle aligned and wrapped edges: true
+smaller even workgroup periods (2, 4, 8) decode every rotation: true
+empty and odd-length arrays are declined: true
+unread sentinel at any index (even or odd half) is rejected: true
+uniform all-even and all-odd parity cycles are declined: true
+every uneven even/odd split across rotations is declined: true
+cross-SE skewed and alternating multi-transition patterns are declined: true
+parity_string distinguishes even, odd, and unread sentinel entries: true
+ids_hex formats raw uint32 readings as comma-separated 8-digit hex: true
+with_observer delivers copied probe events and restores prior observer on exception: true

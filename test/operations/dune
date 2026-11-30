@@ -10123,6 +10123,18 @@
  (modules hip_sdk_header_symlinks)
  (libraries base stdio unix arrayjit.verdict vendor_idents_headers))
 
+; gh-ocannl-2533: pure HIP timing-queue SIMD-pair phase decoder (all rotations, unread sentinel,
+; uneven splits, observed discrete gfx1102 cross-SE skew declines) and probe observer; GPU-free.
+
+(test
+ ; ocannl-backend: none -- links arrayjit.ir alone and exercises pure Ir.Hip_timing_phase
+ ; decoding without opening a device.
+ (name hip_timing_phase)
+ (package arrayjit)
+ (deps ocannl_config)
+ (modules hip_timing_phase)
+ (libraries base integers arrayjit.ir arrayjit.verdict))
+
 (test
  (name host_capability_fingerprint)
  (package arrayjit)

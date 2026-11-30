@@ -669,23 +669,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
             in
             let ids = Ctypes.CArray.from_ptr host_ids workgroups in
             for i = 0 to workgroups - 1 do
-              Ctypes.CArray.set ids i Unsigned.UInt32.max_int
+              Ctypes.CArray.set ids i Hip_timing_phase.unread_sentinel
             done;
             launch workgroups device_address;
             (* One full cycle leaves the phase where it found it. The odd-to-even transition is the
                distance to the first WGP of the clean phase, with every pair starting even. Pair
                membership uses the low bit of the SIMD id and ignores its order within a pair. *)
             let ids = Array.init workgroups ~f:(Ctypes.CArray.get ids) in
-            let odd id = Unsigned.UInt32.to_int id land 0x100 <> 0 in
-            let padding =
-              Array.find_mapi ids ~f:(fun i id ->
-                  Option.some_if ((not (odd id)) && odd ids.((i + workgroups - 1) % workgroups)) i)
-              |> Option.filter ~f:(fun start ->
-                  Array.for_alli ids ~f:(fun i id ->
-                      (not (Unsigned.UInt32.equal id Unsigned.UInt32.max_int))
-                      && Bool.equal (odd id)
-                           ((i + workgroups - start) % workgroups >= workgroups / 2)))
-            in
+            let padding = Hip_timing_phase.padding ids in
+            Hip_timing_phase.notify ~ids ~padding;
             (match padding with
             | Some pad when pad > 0 -> launch pad Unsigned.Size_t.zero
             | Some _ -> ()
