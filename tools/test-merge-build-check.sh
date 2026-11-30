@@ -8,7 +8,10 @@
 # change's reach, of any group; none when it reaches no member; the whole tier on a failed ask,
 # an unrecognized line or an unmapped script), what covers a script no member reaches (#cover:
 # an alias of the list the tests tier runs that affected's exact line says names it, never one
-# outside that list, an OWED list or a near-miss line), the toolchain fallback through opam env, the exit
+# outside that list, a non-sweep alias on an OWED list or a near-miss line; #cross-sweep: on a
+# cross-cutting/owed candidate, validated sweep-driver aliases run in the tests tier within
+# TESTS_MAX and cover their scripts so the shell tier scopes to the harness census, with planted
+# under-reach, failure-injection, bound-priority, cache-parity and base-alone controls), the toolchain fallback through opam env, the exit
 # statuses, elapsed seconds on successful and standalone runs, stable logs across failed
 # ship-pr runs of different durations, that the build of the base alone
 # narrows as the merge does, that this repository's mapping gives shared support the whole tier
@@ -138,6 +141,7 @@ if [ "$1 $2" = 'show aliases' ]; then
       exit 0 ;;
     'show aliases --root . test/operations')
       printf '%s\n' runtest-sweep_harness runtest-sweep_components runtest-sweep_leg_scripts runtest-prepush_scan_membership
+      [ -z "${FAKE_EXTRA_OP_ALIASES:-}" ] || cat "$FAKE_EXTRA_OP_ALIASES"
       exit 0 ;;
     *) exit 2 ;;
   esac
@@ -2679,15 +2683,25 @@ owed-run: v2 linux-shell head=$head_sha writer=record exit=0 clean=yes os=Linux 
     report 0 '--all on Darwin still refuses without the owed Linux shell record'
   else report 1 '--all on Darwin still refuses without the owed Linux shell record' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
-  # 9. Linux build whose tests tier omits a reached sweep-driver alias (e.g. OWED list) still owes it.
+  # 9. On Linux, a cross-cutting merge schedules reached sweep-driver aliases locally (gh-ocannl-2541)
+  #    and satisfies them without owing linux:@ALIAS (owing only runtest); Darwin still owes both.
   : >"$TMP/reach"
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting \
     FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting FAKE_NAMED=$TMP/ls-sweep-named run "$linux_bin" --plan-merge
   if [ "$rc" = 0 ] &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     ! has 'linux:@test/operations/runtest-sweep_harness' &&
+     ! has 'linux-shell leg:' &&
+     has 'harness tier: tools/sub/a.sh is named as a dependency by @test/operations/runtest-sweep_harness, which the tests tier runs'; then
+    report 0 'Linux --plan-merge satisfies a cross-cutting sweep-driver alias locally and owes only runtest'
+  else report 1 'Linux --plan-merge satisfies a cross-cutting sweep-driver alias locally and owes only runtest' "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting \
+    FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting FAKE_NAMED=$TMP/ls-sweep-named run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
      grep -qxF 'ship-pr-merge-plan: unadmitted runtest linux:@test/operations/runtest-sweep_harness' "$TMP/out" &&
      has '-- tools/linux-shell-leg.sh --dune @test/operations/runtest-sweep_harness'; then
-    report 0 'Linux --plan-merge still owes a reached sweep-driver alias omitted from its tests tier'
-  else report 1 'Linux --plan-merge still owes a reached sweep-driver alias omitted from its tests tier' "exit $rc; $(cat "$TMP/out")"; fi
+    report 0 'Darwin --plan-merge still owes linux:@ALIAS on the same cross-cutting sweep-driver merge'
+  else report 1 'Darwin --plan-merge still owes linux:@ALIAS on the same cross-cutting sweep-driver merge' "exit $rc; $(cat "$TMP/out")"; fi
 
   # 10. Sweep-driver reach unavailable (disabled Dune probe) fails closed with no plan verdict.
   printf '%s\n' 'affected: tools/sub/a.sh: sweep-driver reach unavailable (dune probe did not run)' >"$TMP/ls-unavail"
@@ -2709,17 +2723,30 @@ owed-run: v2 linux-shell head=$head_sha writer=record exit=0 clean=yes os=Linux 
     report 0 'a base-added harness member absent from the PR head collapses to linux:harnesses and --all-harnesses'
   else report 1 'a base-added harness member absent from the PR head collapses to linux:harnesses and --all-harnesses' "exit $rc; $(cat "$TMP/out")"; fi
 
-  # 12. Base-side rename to *.sh queries sweep-driver reach for the renamed path.
+  # 12. Base-side rename to *.sh queries sweep-driver reach for the renamed path and preserves
+  #     literal-dependency evidence emitted solely by that rename query to cover the script.
   fixture linux-shell-rename
   git -C "$R" checkout -q base && git -C "$R" mv r.txt tools/sub/renamed.sh && commit_on base
   git -C "$R" checkout -q side && last r.txt && commit_on side && merge_side
   : >"$TMP/reach"
-  printf '%s\n' 'affected: tools/sub/renamed.sh: reached by sweep driver alias @test/operations/runtest-sweep_harness' >"$TMP/ls-ren-named"
+  printf '%s\n%s\n' \
+    'affected: tools/sub/renamed.sh: named as a dependency by the rule of @test/operations/runtest-sweep_harness' \
+    'affected: tools/sub/renamed.sh: reached by sweep driver alias @test/operations/runtest-sweep_harness' >"$TMP/ls-ren-named"
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$darwin_bin" --plan-merge
   if [ "$rc" = 0 ] &&
      grep -qxF 'ship-pr-merge-plan: unadmitted linux:@test/operations/runtest-sweep_harness' "$TMP/out"; then
     report 0 'a base-side rename to *.sh queries sweep-driver reach for the renamed path'
   else report 1 'a base-side rename to *.sh queries sweep-driver reach for the renamed path' "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$linux_bin"
+  if [ "$rc" = 0 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 @test/operations/runtest-sweep_harness" ] &&
+     has 'harness tier: tools/sub/renamed.sh is named as a dependency by @test/operations/runtest-sweep_harness, which the tests tier runs' &&
+     has 'harness tier: skipped -- the 1 path(s) the head side changed reach no harness beyond the aliases the tests tier runs' &&
+     has 'merge-build-check: passed'; then
+    report 0 'rename-only literal-dependency evidence lets the scheduled sweep alias cover the renamed script and skip harnesses'
+  else report 1 'rename-only literal-dependency evidence lets the scheduled sweep alias cover the renamed script and skip harnesses' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
   # 13. Quoted paths on Darwin: decoded via git diff -z so non-shell edits owe nothing, clean shell
   #     edits keep exact scoped reach, and quoted shell paths stay fail-closed yet satisfiable.
@@ -2772,6 +2799,325 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
   : >"$TMP/reach"
 }
 harness_leg_run 'scoped owed Linux shell leg on non-Linux hosts, Linux self-satisfaction and leg publication #linux-shell' linux_shell_leg
+
+# Cross-cutting / owed sweep-driver scoping (gh-ocannl-2541): reproduces PR #2438's shape
+# (cross-cutting candidate with wide first tier touching a sweep-driver-only script and a
+# directly-reached census script), plus sweep-only, first-tier deduplication, TESTS_MAX priority
+# and overflow refusal, planted under-reach negative controls, base-alone parity/divergence, and
+# reach-cache parity. Uses fixture-private paths so this harness never widens its own census reach.
+cross_sweep_leg() {
+  local linux_bin=$TMP/linuxbin:$TMP/dunebin darwin_bin=$TMP/darwinbin:$TMP/dunebin
+  local cs_repo cs_head cs_manifest cs_named cs_only_named cs_tier cs_cache cs_xdg cs_switch cs_bin
+  local cs_extra_aliases cs_many_named cs_ordinary_199 cs_no_dep_named cs_empty_alias cs_badsort_bin cs_real_sort i sha
+  local SWEEP_P=ops/fixture_parity.sh
+  local ALIAS_A=@test/operations/runtest-sweep_components
+  local ALIAS_B=@test/operations/runtest-sweep_harness
+
+  cs_manifest=$TMP/cs-manifest
+  printf '%s\n' tools/test-one.sh tools/test-two.sh >"$cs_manifest"
+
+  # 1. PR #2438 shape: cross-cutting with no narrow first tier; head changes ops/fixture_parity.sh
+  #    (unreached by harnesses, reached by two sweep-driver aliases) + tools/sub/a.sh (directly
+  #    reached by tools/test-one.sh with a --only selector).
+  fixture cross-sweep-2438
+  mkdir -p "$R/ops"
+  printf '1\n2\n3\n4\n5\n6\n' >"$R/$SWEEP_P"
+  printf '1\n2\n3\n4\n5\n6\n' >"$R/tools/unmapped.sh"
+  git -C "$R" add -A && git -C "$R" commit -q -m 'seed fixture scripts' && git -C "$R" branch -f side
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last "$SWEEP_P" && last tools/sub/a.sh && commit_on side && merge_side
+  cs_head=$(git -C "$R" rev-parse 'HEAD^2')
+  cs_repo=$TMP/owed-cross-sweep.git
+  git init -q --bare "$cs_repo"
+  plant "$cs_repo" "$cs_head" "$cs_head^{tree}" "$cs_head" "owed-run record
+
+$(run_line "$cs_head" 'runtest -j 4')
+owed-run: v2 linux-shell head=$cs_head writer=leg:rog-nv-linux exit=0 clean=yes os=Linux source=rog-nv-linux:/r/cs1 targets=$ALIAS_A,$ALIAS_B,member:tools/test-one.sh"
+
+  cs_named=$TMP/cs-named
+  printf '%s\n%s\n%s\n%s\n' \
+    "affected: $SWEEP_P: named as a dependency by the rule of $ALIAS_A" \
+    "affected: $SWEEP_P: reached by sweep driver alias $ALIAS_A" \
+    "affected: $SWEEP_P: named as a dependency by the rule of $ALIAS_B" \
+    "affected: $SWEEP_P: reached by sweep driver alias $ALIAS_B" >"$cs_named"
+  printf "%s\ttools/test-one.sh --only '^1:'\n" tools/sub/a.sh >"$TMP/reach"
+
+  # Darwin --plan-merge previews narrowed census reach (preserving --only) and still owes linux:*.
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_named run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
+     has "harness tier: $SWEEP_P is named as a dependency by $ALIAS_A, which the tests tier runs" &&
+     has 'harness tier: SELECTED -- scoped to what the 2 path(s) the head side changed reach beyond the aliases the tests tier runs:' &&
+     has "merge-build-check:   tools/test-one.sh --only '^1:'" &&
+     grep -qxF "ship-pr-merge-plan: admitted runtest linux:member:tools/test-one.sh linux:$ALIAS_A linux:$ALIAS_B" "$TMP/out"; then
+    report 0 '#2438 shape: Darwin --plan-merge scopes harness tier with --only selector and retains linux:* needs'
+  else report 1 '#2438 shape: Darwin --plan-merge scopes harness tier with --only selector and retains linux:* needs' \
+    "exit $rc; $(cat "$TMP/out")"; fi
+
+  # Full merge build on Darwin runs both sweep-driver aliases and only the scoped harness tier.
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_named run "$darwin_bin"
+  if [ "$rc" = 0 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A $ALIAS_B
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ] &&
+     has 'merge-build-check: passed'; then
+    report 0 '#2438 shape: full merge build runs reached sweep-driver aliases and scopes harnesses to census'
+  else report 1 '#2438 shape: full merge build runs reached sweep-driver aliases and scopes harnesses to census' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  sed '/^merge-build-check: passed$/q' "$TMP/out" >"$TMP/cs-merge-out"
+
+  # Base-alone comparison: same sweep reach produces identical logs; missing sweep reach on base diverges.
+  sha=$(git -C "$R" commit-tree 'HEAD^1^{tree}' -p 'HEAD^1' -p 'HEAD^2' -m 'the base alone') &&
+    git -C "$R" checkout -q --detach "$sha"
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_named run "$darwin_bin"
+  if [ "$rc" = 0 ] && cmp -s <(sed '/^merge-build-check: passed$/q' "$TMP/out") "$TMP/cs-merge-out"; then
+    report 0 '#2438 shape: base-alone with same sweep reach emits identical live output'
+  else report 1 '#2438 shape: base-alone with same sweep reach emits identical live output' \
+    "exit $rc; $(diff "$TMP/cs-merge-out" <(sed '/^merge-build-check: passed$/q' "$TMP/out"))"; fi
+  # Candidate-only sweep rule (base lacks the sweep reach): base falls back to whole, diverging from merge.
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    run "$darwin_bin"
+  if [ "$rc" = 0 ] && [ "$(grep '^shell ' "$TMP/record")" = 'shell --jobs 4' ] &&
+     ! cmp -s <(sed '/^merge-build-check: passed$/q' "$TMP/out") "$TMP/cs-merge-out"; then
+    report 0 '#2438 shape: base-alone lacking a candidate-added sweep rule diverges from merge output'
+  else report 1 '#2438 shape: base-alone lacking a candidate-added sweep rule diverges from merge output' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  git -C "$R" checkout -q base
+
+  # Planted under-reach negative control A: failing supplemental sweep-driver Dune build stops gate before harnesses.
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_named FAKE_TESTS_RC=5 run "$linux_bin"
+  if [ "$rc" = 1 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A $ALIAS_B" ] &&
+     has 'tests tier FAILED (dune exit 5)' && ! grep -q '^shell ' "$TMP/record" && ! has 'merge-build-check: passed'; then
+    report 0 'negative control: failing sweep-driver Dune build fails tests tier with no harness run'
+  else report 1 'negative control: failing sweep-driver Dune build fails tests tier with no harness run' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # Planted under-reach negative control B: failing directly-reached census harness fails narrowed tier.
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_named FAKE_SCOPED_RC=1 run "$linux_bin"
+  if [ "$rc" = 1 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A $ALIAS_B
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ] &&
+     has 'harness tier FAILED (tools/test-harnesses.sh exit 1)' && ! has 'merge-build-check: passed'; then
+    report 0 'negative control: failing directly-reached census harness fails narrowed tier without whole fallback'
+  else report 1 'negative control: failing directly-reached census harness fails narrowed tier without whole fallback' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 2. Narrow first tier already containing ALIAS_A deduplicates and appends only ALIAS_B.
+  cs_tier=$TMP/cs-tier-dup
+  printf '%s\n%s\n' '@a/runtest-first' "$ALIAS_A" >"$cs_tier"
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$cs_tier \
+    FAKE_NAMED=$cs_named run "$linux_bin"
+  if [ "$rc" = 0 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 @a/runtest-first $ALIAS_A $ALIAS_B
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
+    report 0 'narrow first tier containing one sweep alias deduplicates and appends only the missing one'
+  else report 1 'narrow first tier containing one sweep alias deduplicates and appends only the missing one' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 3. Combined TESTS_MAX priority: 199 ordinary aliases + 2 missing sweep aliases (> 200) drops
+  #    the ordinary list (making runtest owed) and runs only the 2 verified sweep-driver aliases.
+  cs_ordinary_199=$TMP/cs-ordinary-199
+  : >"$cs_ordinary_199"
+  i=0
+  while [ "$i" -lt 199 ]; do i=$((i + 1)); printf '@a/runtest-o%s\n' "$i" >>"$cs_ordinary_199"; done
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$cs_manifest \
+    FAKE_LIST=$cs_ordinary_199 FAKE_NAMED=$cs_named run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     has 'tests plan: narrow, over the 200-alias merge build limit'; then
+    report 0 'combined TESTS_MAX overflow marks the ordinary list owed on --plan-merge'
+  else report 1 'combined TESTS_MAX overflow marks the ordinary list owed on --plan-merge' \
+    "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_LIST=$cs_ordinary_199 FAKE_NAMED=$cs_named run "$linux_bin"
+  if [ "$rc" = 0 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A $ALIAS_B
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
+    report 0 'combined TESTS_MAX overflow gives verified sweep-driver aliases priority over ordinary list'
+  else report 1 'combined TESTS_MAX overflow gives verified sweep-driver aliases priority over ordinary list' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 4. Sweep-driver aliases alone exceeding TESTS_MAX (201) fail closed (tests=unread, no verdict).
+  cs_extra_aliases=$TMP/cs-extra-op-aliases
+  cs_many_named=$TMP/cs-many-named
+  : >"$cs_extra_aliases"
+  : >"$cs_many_named"
+  i=0
+  while [ "$i" -lt 201 ]; do
+    i=$((i + 1))
+    printf 'runtest-sweep_over_%s\n' "$i" >>"$cs_extra_aliases"
+    printf 'affected: %s: reached by sweep driver alias @test/operations/runtest-sweep_over_%s\n' "$SWEEP_P" "$i" >>"$cs_many_named"
+  done
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest FAKE_EXTRA_OP_ALIASES=$cs_extra_aliases \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_many_named run "$linux_bin" --plan-merge
+  if [ "$rc" = 1 ] && [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
+     has 'reached sweep-driver aliases (201) exceed the 200-alias merge build limit'; then
+    report 0 'sweep-driver aliases alone exceeding TESTS_MAX fail closed with an explicit diagnostic'
+  else report 1 'sweep-driver aliases alone exceeding TESTS_MAX fail closed with an explicit diagnostic' \
+    "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 5. Reach-cache parity: cold --plan-merge -> warm full build reuses cached effective targets,
+  #    builds both sweep aliases, scopes harnesses identically, and checks owed records afresh.
+  cs_cache=$TMP/cs-reach-cache
+  cs_xdg=$TMP/cs-reach-xdg
+  cs_switch=$TMP/cs-reach-switch
+  cs_bin=$cs_switch/bin
+  mkdir -p "$cs_xdg/dune" "$cs_switch/.opam-switch" "$cs_switch/lib" "$cs_bin"
+  printf '(lang dune 3.20)\n' >"$cs_xdg/dune/config"
+  printf 'installed: ["dune.3.24.2"]\n' >"$cs_switch/.opam-switch/switch-state"
+  cp "$TMP/dunebin/dune" "$cs_bin/dune" && chmod +x "$cs_bin/dune"
+  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$cs_cache XDG_CONFIG_HOME=$cs_xdg OPAM_SWITCH_PREFIX=$cs_switch \
+    OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_named run "$TMP/darwinbin:$cs_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -q '^prepush ' "$TMP/record.tiers" && ! has 'reused cached reach'; then
+    OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$cs_cache XDG_CONFIG_HOME=$cs_xdg OPAM_SWITCH_PREFIX=$cs_switch \
+      OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+      FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+      FAKE_NAMED=$cs_named run "$TMP/darwinbin:$cs_bin"
+    if [ "$rc" = 0 ] && ! grep -q '^prepush ' "$TMP/record.tiers" &&
+       has 'tests reach: reused cached result' &&
+       [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A $ALIAS_B
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
+      report 0 '#2438 shape: cached full merge build runs the same sweep aliases and narrows identically'
+    else report 1 '#2438 shape: cached full merge build runs the same sweep aliases and narrows identically' \
+      "exit $rc; tiers=$(tiers); record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+    # Same cache hit against an empty owed-run repo still refuses (records checked afresh).
+    OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$cs_cache XDG_CONFIG_HOME=$cs_xdg OPAM_SWITCH_PREFIX=$cs_switch \
+      OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$cs_manifest \
+      FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+      FAKE_NAMED=$cs_named run "$TMP/darwinbin:$cs_bin" --plan-merge
+    if [ "$rc" = 0 ] && ! grep -q '^prepush ' "$TMP/record.tiers" &&
+       has 'reused cached reach' &&
+       grep -qxF "ship-pr-merge-plan: unadmitted runtest linux:member:tools/test-one.sh linux:$ALIAS_A linux:$ALIAS_B" "$TMP/out"; then
+      report 0 '#2438 shape: cached --plan-merge still checks owed records afresh'
+    else report 1 '#2438 shape: cached --plan-merge still checks owed records afresh' \
+      "exit $rc; tiers=$(tiers); $(cat "$TMP/out")"; fi
+  else report 1 '#2438 shape: cold --plan-merge populated reach cache' \
+    "exit $rc; tiers=$(tiers); $(cat "$TMP/out")"; fi
+
+  # 6. Sweep-driver-only cross-cutting candidate (no census harness reached) skips harness tier.
+  fixture cross-sweep-only
+  mkdir -p "$R/ops"
+  printf '1\n2\n3\n4\n5\n6\n' >"$R/$SWEEP_P"
+  git -C "$R" add -A && git -C "$R" commit -q -m 'seed sweep-only script' && git -C "$R" branch -f side
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last "$SWEEP_P" && commit_on side && merge_side
+  cs_head=$(git -C "$R" rev-parse 'HEAD^2')
+  plant "$cs_repo" "$cs_head" "$cs_head^{tree}" "$cs_head" "owed-run record
+
+$(run_line "$cs_head" 'runtest -j 4')"
+  : >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_named run "$linux_bin"
+  if [ "$rc" = 0 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A $ALIAS_B" ] &&
+     has 'harness tier: skipped -- the 1 path(s) the head side changed reach no harness beyond the aliases the tests tier runs' &&
+     has 'merge-build-check: passed'; then
+    report 0 'sweep-driver-only cross-cutting candidate builds sweep aliases and skips harness tier'
+  else report 1 'sweep-driver-only cross-cutting candidate builds sweep aliases and skips harness tier' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 7. Planted under-reach negative control C: a second unreached script whose only dependency is
+  #    an unscheduled non-sweep alias forces the whole harness tier even while sweep aliases run.
+  fixture cross-sweep-underreach
+  mkdir -p "$R/ops"
+  printf '1\n2\n3\n4\n5\n6\n' >"$R/$SWEEP_P"
+  printf '1\n2\n3\n4\n5\n6\n' >"$R/tools/unmapped.sh"
+  git -C "$R" add -A && git -C "$R" commit -q -m 'seed underreach scripts' && git -C "$R" branch -f side
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last "$SWEEP_P" && last tools/unmapped.sh && commit_on side && merge_side
+  cs_head=$(git -C "$R" rev-parse 'HEAD^2')
+  plant "$cs_repo" "$cs_head" "$cs_head^{tree}" "$cs_head" "owed-run record
+
+$(run_line "$cs_head" 'runtest -j 4')"
+  cs_only_named=$TMP/cs-underreach-named
+  {
+    cat "$cs_named"
+    printf 'affected: tools/unmapped.sh: named as a dependency by the rule of @ops/runtest-nonsweep\n'
+  } >"$cs_only_named"
+  : >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_only_named run "$linux_bin"
+  if [ "$rc" = 0 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A $ALIAS_B
+shell --jobs 4" ] &&
+     has 'harness tier: SELECTED -- whole -- no harness reaches tools/unmapped.sh, and no alias the tests tier runs names it as a dependency'; then
+    report 0 'negative control: second unreached script with unscheduled non-sweep dep forces whole harness tier'
+  else report 1 'negative control: second unreached script with unscheduled non-sweep dep forces whole harness tier' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  # 8. Planted under-reach negative control D: a sweep-driver reach line without a matching
+  #    `named as a dependency` line still builds the alias, yet cover_tier does not synthesize
+  #    dependency evidence and retains the whole-harness fallback.
+  cs_no_dep_named=$TMP/cs-no-dep-named
+  printf 'affected: %s: reached by sweep driver alias %s\n' "$SWEEP_P" "$ALIAS_A" >"$cs_no_dep_named"
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_no_dep_named run "$linux_bin"
+  if [ "$rc" = 0 ] &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 $ALIAS_A
+shell --jobs 4" ] &&
+     has "harness tier: SELECTED -- whole -- no harness reaches $SWEEP_P, and no alias the tests tier runs names it as a dependency"; then
+    report 0 'negative control: sweep reach without literal-dependency line keeps whole-harness fallback'
+  else report 1 'negative control: sweep reach without literal-dependency line keeps whole-harness fallback' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  # 9. Fail-closed sweep parsing/deduplication: an empty alias operand or a failing `sort`
+  #    fails planning (exit 1, no ship-pr-merge-plan verdict) instead of admitting an incomplete plan.
+  cs_empty_alias=$TMP/cs-empty-alias
+  printf 'affected: %s: reached by sweep driver alias \n' "$SWEEP_P" >"$cs_empty_alias"
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_empty_alias run "$linux_bin" --plan-merge
+  if [ "$rc" = 1 ] && [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
+     has "affected printed an empty sweep-driver alias for $SWEEP_P"; then
+    report 0 'negative control: empty sweep-driver alias operand fails closed with no plan verdict'
+  else report 1 'negative control: empty sweep-driver alias operand fails closed with no plan verdict' \
+    "exit $rc; $(cat "$TMP/out")"; fi
+
+  cs_badsort_bin=$TMP/cs-badsort-bin
+  cs_real_sort=$(type -P sort)
+  mkdir -p "$cs_badsort_bin"
+  cat >"$cs_badsort_bin/sort" <<BADSORT
+#!/bin/sh
+for a do
+  case \$a in */sweep-raw) exit 2 ;; esac
+done
+exec "$cs_real_sort" "\$@"
+BADSORT
+  chmod +x "$cs_badsort_bin/sort"
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_named run "$cs_badsort_bin:$linux_bin" --plan-merge
+  if [ "$rc" = 1 ] && [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
+     has 'could not sort reached sweep-driver aliases'; then
+    report 0 'negative control: failing sort during sweep-driver deduplication fails closed with no plan verdict'
+  else report 1 'negative control: failing sort during sweep-driver deduplication fails closed with no plan verdict' \
+    "exit $rc; $(cat "$TMP/out")"; fi
+  : >"$TMP/reach"
+}
+harness_leg_run 'cross-cutting sweep-driver aliases run in tests tier and scope shell tier to harness census #cross-sweep' cross_sweep_leg
 
 # The real tools/test-harnesses.sh on the real path of an ask, its `affected --harnesses` a
 # stand-in printing FAKE_COMMANDS: the allowlist and the group are that script's, read here as the
