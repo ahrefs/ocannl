@@ -327,19 +327,23 @@ type optop =
           the transfers already carry that same edge guard). Any other varying condition — data
           dependent, or mixing a hardware symbol into a comparison that is not [target]'s index — is
           rejected, since it could restrict which threads accumulate while the transfers write back
-          an accumulator that never received the update. Whenever every in-bounds transferred cell
-          is not statically guaranteed to receive an update (e.g., under non-invariant inner guards
-          referencing outer/tile loops, strict sub-bound output masks [< n] with [n < tgt_dims.(a)],
-          or dead loops), [Privatize] mints a companion per-cell [Ops.byte] [Local] flag
-          ([acc_touched]), initializes it to [0] on each init-load, sets it to [1] alongside each
-          remapped write, and guards store-back with it so untouched cells are never round-tripped
-          or overwritten (gh-ocannl-2546). A pre-existing guarded [Schedule_minted] [Local_scope]
-          write (from materializing [Unroll]/[Partition] before [Privatize]) is refused typed: apply
-          [Privatize] before materializing [Unroll]/[Partition]. A [Zero_out] of [target] elsewhere
-          is left in place unless the shared zero-seed proof licenses forwarding it directly into
-          the tile: unconditional whole-node coverage and every repeated-cell loop inside [over].
-          Compose as: [Split]s → [Stage]s → [Privatize] → materializing [Unroll]s (the unrolls then
-          turn the tile accesses into constant-indexed, register-allocatable form).
+          an accumulator that never received the update. Whenever a widened tile ([wide = true]) is
+          not statically guaranteed to update every in-bounds transferred cell at exact signed
+          integer guard precision (e.g., under non-invariant inner guards referencing outer/tile
+          loops, non-integer-precision guards, strict sub-bound output masks [< n] with
+          [n < tgt_dims.(a)], or dead loops), [Privatize] mints a companion per-cell [Ops.byte]
+          [Local] flag ([acc_touched]), initializes it to [0] on each init-load, sets it to [1]
+          alongside each remapped write, and guards store-back with it so untouched cells are never
+          round-tripped through the wider precision (gh-ocannl-2546). A storage-precision tile
+          transfers via same-precision copies without adding a flag, preserving single-statement
+          accumulator localization on scalar tiles. A pre-existing guarded [Schedule_minted]
+          [Local_scope] write on a widened tile (from materializing [Unroll]/[Partition] before
+          [Privatize]) is refused typed: apply [Privatize] before materializing
+          [Unroll]/[Partition]. A [Zero_out] of [target] elsewhere is left in place unless the
+          shared zero-seed proof licenses forwarding it directly into the tile: unconditional
+          whole-node coverage and every repeated-cell loop inside [over]. Compose as: [Split]s →
+          [Stage]s → [Privatize] → materializing [Unroll]s (the unrolls then turn the tile accesses
+          into constant-indexed, register-allocatable form).
 
           The tile is minted at [acc_prec], which must be [target]'s storage precision or an exact
           widening of it (a narrow float to [single]/[double]), else the op is rejected. It is the

@@ -156,7 +156,86 @@ let () =
           entry_st
       in
       p_all2 "storage-width guarded FP8 Privatize preserves untouched bytes and rounds per step"
-        got_st expected_per_step ~f:Int.equal)
+        got_st expected_per_step ~f:Int.equal;
+      (* Scalar storage-width control (local Codex P1): when a guarded scalar [Privatize] keeps its
+         tile at storage precision ([wide = false]), adding a touched flag would turn the loop body
+         into a [Seq] and defeat codegen's [peel_accum_nest]. Skipping [d = 0] via [0 < d] then
+         adding [0.5] three times to [8.0 (0x48)] must still localize at f32 and round once to [10.0
+         (0x49)] (vs per-step [8.0 = 0x48]); when a guard never fires ([3 < d]), untouched
+         [0x7c]/[0x7d] stay intact via codegen's [C_syntax.guarded_accum_scope] and raw byte
+         copies. *)
+      let si = sym () and sd = sym () in
+      let out_ss = node_factory ~prec:fp8 ~first_id:25475 ~dims:[| 1 |] () "pgf8_scalar_storage" in
+      materialize out_ss;
+      let ss_cell = iter si in
+      let ss_guard = cmp Ir.Ops.Cmplt (embed_idx (fixed 0)) (embed sd) in
+      let ss_entry =
+        loop_n si 1
+          (loop_n sd 4
+             (if_ ss_guard (set_at out_ss ss_cell (add_own (get out_ss [| ss_cell |]) (c 0.5)))))
+      in
+      let opt_ss, got_ss =
+        run_fp8 ~name:"pgf8_scalar_storage" ~raw:ss_entry ~out:out_ss ~initial:[| 0x48 |]
+          ~sched:[ Sched.Privatize { target = out_ss; over = sd; acc_prec = fp8 } ]
+          ss_entry
+      in
+      let ss_acc_tiles = tile_nodes_with_prefix ~prefix:"acc" ~target:out_ss opt_ss.LL.llc in
+      let ss_touched_tiles =
+        tile_nodes_with_prefix ~prefix:"acc_touched" ~target:out_ss opt_ss.LL.llc
+      in
+      p_all "scalar storage-width guarded Privatize keeps a storage-precision fp8 tile" ss_acc_tiles
+        ~f:(fun tn -> Ir.Ops.equal_prec (Lazy.force tn.Tn.storage_prec) fp8);
+      p_empty "scalar storage-width guarded Privatize emits no acc_touched tile" ~over:ss_acc_tiles
+        ss_touched_tiles;
+      p_all2 "scalar storage-width guarded Privatize preserves single-rounding localization (0x49)"
+        got_ss [| 0x49 |] ~f:Int.equal;
+      let su_i = sym () and su_d = sym () in
+      let out_su =
+        node_factory ~prec:fp8 ~first_id:25477 ~dims:[| 2 |] () "pgf8_scalar_untouched"
+      in
+      materialize out_su;
+      let su_guard = cmp Ir.Ops.Cmplt (embed_idx (fixed 3)) (embed su_d) in
+      let su_entry =
+        loop_n su_i 2
+          (loop_n su_d 2
+             (if_ su_guard
+                (set_at out_su (iter su_i) (add_own (get out_su [| iter su_i |]) (c 0.5)))))
+      in
+      let _, got_su =
+        run_fp8 ~name:"pgf8_scalar_untouched" ~raw:su_entry ~out:out_su ~initial:[| 0x7c; 0x7d |]
+          ~sched:[ Sched.Privatize { target = out_su; over = su_d; acc_prec = fp8 } ]
+          su_entry
+      in
+      p_all2
+        "scalar storage-width guarded Privatize preserves untouched bytes when guard never fires"
+        got_su [| 0x7c; 0x7d |] ~f:Int.equal;
+      (* Precision-aware guard elision control (local Codex P2): an f32 guard [k + 16777216 <
+         16777217] is true in exact integers at [k = 0], but both sides round to [16777216.0f] in
+         f32 so no iteration fires. The proof must fail closed on non-integer guard precisions and
+         still mint [acc_touched] so untouched [0x7d] is preserved. *)
+      let fi = sym () and fk = sym () in
+      let out_f32g = node_factory ~prec:fp8 ~first_id:25476 ~dims:[| 2 |] () "pgf8_f32_guard" in
+      materialize out_f32g;
+      let f32_guard =
+        cmp_at single Ir.Ops.Cmplt (embed_idx (aff [ (1, fk) ] 16777216)) (c 16777217.)
+      in
+      let f32_entry =
+        loop_n fi 2
+          (loop_n fk 2
+             (if_at single f32_guard
+                (set_at out_f32g (iter fi) (add_own (get out_f32g [| iter fi |]) (c 1.0)))))
+      in
+      let f32_initial = [| 0x7c; 0x7d |] in
+      let opt_f32g, got_f32g =
+        run_fp8 ~name:"pgf8_f32_guard" ~raw:f32_entry ~out:out_f32g ~initial:f32_initial
+          ~sched:[ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_f32g ~over:fk ]
+          f32_entry
+      in
+      assert_wide_and_touched ~label:"f32-precision reduction guard Privatize" ~target:out_f32g
+        opt_f32g.LL.llc;
+      p_all2
+        "f32-precision reduction guard Privatize preserves untouched bytes when guard rounds false"
+        got_f32g f32_initial ~f:Int.equal)
 
 (* --- 2. Outer-loop reset + mixed Split-remainder & user guard: slot [i_i = 0] is updated in [i_o =
    0] (cell 0) and untouched in [i_o = 1] (cell 3 = 0x7d). --- *)

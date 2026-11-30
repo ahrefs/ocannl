@@ -10,6 +10,13 @@ mixed Pad + user-guard Privatize mints a wide f32 accumulator tile: true
 mixed Pad + user-guard Privatize mints a byte acc_touched flag tile: true
 mixed Pad + user-guard FP8 Privatize matches materialized reference byte for byte: true
 storage-width guarded FP8 Privatize preserves untouched bytes and rounds per step: true
+scalar storage-width guarded Privatize keeps a storage-precision fp8 tile: true
+scalar storage-width guarded Privatize emits no acc_touched tile: true
+scalar storage-width guarded Privatize preserves single-rounding localization (0x49): true
+scalar storage-width guarded Privatize preserves untouched bytes when guard never fires: true
+f32-precision reduction guard Privatize mints a wide f32 accumulator tile: true
+f32-precision reduction guard Privatize mints a byte acc_touched flag tile: true
+f32-precision reduction guard Privatize preserves untouched bytes when guard rounds false: true
 Split + Swap + Privatize mints a wide f32 accumulator tile: true
 Split + Swap + Privatize mints a byte acc_touched flag tile: true
 Split + Swap + Privatize reference keeps untouched cells and updates cell 0: true
