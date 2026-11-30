@@ -1,0 +1,16 @@
+keyed_defaults covers exactly the Keyed class of Utils.config_key_classification: true
+the clean-default synthetic child completed with every Keyed key unstated: true
+Schedule_cache.cache_regime_version matches the pinned continuity baseline regime: true
+clean built-in default cache keys match the pinned regime baseline on cc, cc-pool, metal, cuda, and hip: true
+stating any per-lookup or numerics Keyed key at its built-in default preserves all five synthetic default cache keys: true
+stating all per-lookup and numerics Keyed keys together at their defaults preserves the keys: true
+flipping each shared Keyed gate off its default moves its classified component on in-scope profiles and leaves out-of-scope profiles unchanged: true
+pure backend-default helpers (Metal, CUDA, HIP) stay at their continuity defaults: true
+the clean-default live child completed with every Keyed key other than backend unstated: true
+the running backend's default hardware_limits.codegen_tag preserves its continuity contract: true
+on the running backend, stating every in-scope per-lookup or numerics Keyed key at its built-in default preserves the live default cache key and backend tag: true
+on the running backend, flipping every in-scope non-lazy Keyed key off its default moves its classified component: true
+stating every startup and lazy Keyed key at its built-in default preserves all five synthetic baseline keys: true
+stating every startup and lazy Keyed key at its built-in default preserves the live backend key: true
+stating the startup alias big_models=true moves only the codegen component away from baseline: true
+negative controls: a gate perturbing default codegen, backend tag, CUDA/HIP seeding gate, numerics, or timing is rejected on the exact affected profiles and components: true
