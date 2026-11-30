@@ -235,9 +235,7 @@ let () =
      first CUDA leg) with [...TRUNCATED BY DUNE...] (gh-ocannl-2527). *)
   let first_diff_snippet ~mint a b =
     let len_a = String.length a and len_b = String.length b in
-    let limit = Int.min len_a len_b in
-    let rec find i = if i >= limit || not (Char.equal a.[i] b.[i]) then i else find (i + 1) in
-    let pos = find 0 in
+    let pos = String.common_prefix2_length a b in
     let lo = Int.max 0 (pos - 40) in
     let slice s len =
       let hi = Int.min len (pos + 120) in
