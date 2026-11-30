@@ -2559,7 +2559,7 @@ let maybe_print_routine_artifact () =
       | "--ext" :: v :: rest ->
           ext := Some v;
           parse rest
-      | arg :: rest when String.is_prefix arg ~prefix:"--ocannl_" -> parse rest
+      | arg :: rest when cmdline_arg_is_config_key arg -> parse rest
       | arg :: _ ->
           invalid_arg
             (Printf.sprintf

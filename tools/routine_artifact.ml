@@ -46,7 +46,7 @@ let () =
     | "--normalize-eol-only" :: rest ->
         normalize_eol_only := true;
         parse rest
-    | arg :: rest when String.is_prefix arg ~prefix:"--ocannl_" -> parse rest
+    | arg :: rest when Utils.cmdline_arg_is_config_key arg -> parse rest
     | arg :: _ -> failwith (Printf.sprintf "routine_artifact: unknown argument %S\n%s" arg usage)
   in
   parse args;

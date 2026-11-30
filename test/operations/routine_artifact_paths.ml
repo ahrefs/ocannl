@@ -251,9 +251,9 @@ let () =
       let copy_res =
         Fresh_process.run ~exe:"../../tools/routine_artifact.exe" ~cwd:scratch_root
           [
-            "--ocannl_build_files_prefix=" ^ prefix;
+            "--ocannl-build-files-prefix=" ^ prefix;
             "--ocannl_clean_up_build_files_on_startup=true";
-            "--ocannl_clean_up_log_files_on_startup=true";
+            "--ocannl-clean-up-log-files-on-startup=true";
             "--routine";
             near_batch;
             "--suffix";
@@ -280,9 +280,9 @@ let () =
         Fresh_process.run ~cwd:scratch_root
           [
             "--print-routine-artifact";
-            "--ocannl_build_files_prefix=" ^ prefix;
+            "--ocannl-build-files-prefix=" ^ prefix;
             "--ocannl_clean_up_build_files_on_startup=true";
-            "--ocannl_clean_up_log_files_on_startup=true";
+            "--ocannl-clean-up-log-files-on-startup=true";
             "--ocannl_suppress_welcome_message=true";
             "--routine";
             near_batch;
