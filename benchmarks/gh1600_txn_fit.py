@@ -81,8 +81,9 @@ or legs the kernel lines do not carry, fail here rather than fit noise (exit 2).
 Times are per-label MEDIANS over every replicate row, not the fastest-of: the acceptance compares
 medians against a spread fixed before fitting -- the fastest admitted+coalesced candidate's p90/p10
 over its own replicates (1.0 with fewer than 3). A cell where fewer than two candidates join or no
-admitted candidates join (an empty `admitted+coalesced` pick set, including after `--no-coalesced`)
-is refused (exit 2, no stdout) rather than evaluated vacuously. Per cell and rate: the agreement
+admitted candidates join (an empty `admitted+coalesced` pick set, including after `--no-coalesced`
+or in a `--staged-rate` `nostg` reference) is refused (exit 2, no stdout) rather than evaluated
+vacuously. Per cell and rate: the agreement
 (decided pairs, measured more than the band apart, ordered as measured; a score tie orders none),
 and per pick set -- `admitted` (the explain line's admitted=true, labels without `coal-`) and
 `admitted+coalesced` -- the score's argmin (ties to the listing order, model_default's rule) and
@@ -509,6 +510,11 @@ def main():
             if ref_bad:
                 print(f"gh1600_txn_fit: {name}: the nostg listing does not rebuild from its kernel"
                       " legs", file=sys.stderr)
+                return 2
+            if not any(c["admitted"] for c in ref_cands.values()):
+                # An all-unadmitted nostg reference has no pick to anchor base_adm_slow.
+                print(f"gh1600_txn_fit: {name}: nostg listing has no admitted candidates",
+                      file=sys.stderr)
                 return 2
             base = evaluate(ref_cands, None, args.sector, args.band)
         summaries.append(

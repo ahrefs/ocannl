@@ -981,6 +981,37 @@ if harness_leg '8: gh1600_txn_fit and gh1821_geometry_fit guard <2 candidates an
     grep -qF "${site}: no admitted candidates join" "$geo_base/nocoal-empty.err"
   check 'gh1600_txn_fit --no-coalesced refusal emits no stdout' test ! -s "$geo_base/nocoal-empty.out"
 
+  # --staged-rate nostg reference: admitted reference passes, all-unadmitted reference (directly
+  # or after --no-coalesced) is refused with exit 2 and empty stdout.
+  got=0
+  python3 "$txn_fit" --staged-rate 1e12 --listed-staged-rate 1e12 \
+    "${site}=$adm_dir/$site.tsv,$adm_dir/${site}_shipped.out,$adm_dir/${site}_shipped.out" \
+    >"$geo_base/staged-adm-ref.out" 2>"$geo_base/staged-adm-ref.err" || got=$?
+  check 'gh1600_txn_fit --staged-rate passes with an admitted nostg reference' test "$got" = 0
+  check 'gh1600_txn_fit --staged-rate admitted nostg reports passing=1/1' \
+    grep -qF 'passing=1/1' "$geo_base/staged-adm-ref.out"
+  check 'gh1600_txn_fit --staged-rate admitted nostg emits no stderr' test ! -s "$geo_base/staged-adm-ref.err"
+
+  got=0
+  python3 "$txn_fit" --staged-rate 1e12 --listed-staged-rate 1e12 \
+    "${site}=$adm_dir/$site.tsv,$adm_dir/${site}_shipped.out,$unadm_dir/${site}_shipped.out" \
+    >"$geo_base/staged-unadm-ref.out" 2>"$geo_base/staged-unadm-ref.err" || got=$?
+  check 'gh1600_txn_fit --staged-rate refuses an all-unadmitted nostg reference with exit 2' test "$got" = 2
+  check 'gh1600_txn_fit --staged-rate refusal names cell and nostg reference' \
+    grep -qF "${site}: nostg listing has no admitted candidates" "$geo_base/staged-unadm-ref.err"
+  check 'gh1600_txn_fit --staged-rate all-unadmitted nostg refusal emits no stdout' \
+    test ! -s "$geo_base/staged-unadm-ref.out"
+
+  got=0
+  python3 "$txn_fit" --no-coalesced --staged-rate 1e12 --listed-staged-rate 1e12 \
+    "${site}=$nocoal_dir/$site.tsv,$adm_dir/${site}_shipped.out,$nocoal_dir/${site}_shipped.out" \
+    >"$geo_base/staged-nocoal-ref.out" 2>"$geo_base/staged-nocoal-ref.err" || got=$?
+  check 'gh1600_txn_fit --no-coalesced --staged-rate refuses when nostg only had coalesced admitted' test "$got" = 2
+  check 'gh1600_txn_fit --no-coalesced --staged-rate refusal names cell and nostg reference' \
+    grep -qF "${site}: nostg listing has no admitted candidates" "$geo_base/staged-nocoal-ref.err"
+  check 'gh1600_txn_fit --no-coalesced --staged-rate refusal emits no stdout' \
+    test ! -s "$geo_base/staged-nocoal-ref.out"
+
   check 'gh1821_geometry_fit.evaluate omits empty pick sets and report never marks them pass=true' \
     python3 - "$tree/benchmarks" "$coal_dir" <<'PY'
 import contextlib, io, sys
