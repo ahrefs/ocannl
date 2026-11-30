@@ -84,3 +84,13 @@ observable retraction (computations): routine 2 (with loc covered) replays w fro
 observable retraction (computations): routine 2 (with loc covered) agrees with materialized producer-time w: true
 observable retraction (computations): routine 2 (direct) replays w from v_reader buffer: true
 observable retraction (computations): routine 2 (direct) agrees with materialized producer-time w: true
+dead-arm mid-write read: undecided inner w falls back to 165 and compiles: true
+dead-arm mid-write read: outer candidates a and b stay virtual: true
+dead-arm mid-write read: executed w, a, b match closed forms and materialized oracle: true
+dead-arm mid-write read (live-arm control): raises named User_error: true
+dead-arm mid-write read (live-arm control): materialized oracle reads W1 at cell n - 1: true
+dead-arm mid-write read (declared-virtual w): raises named User_error: true
+nested inner loop (width-4 outer, no mid-write read): w is rejected with 147 (not 9): true
+nested inner loop (width-4 outer, no mid-write read): matches materialized oracle: true
+nested inner loop (width-1 outer, no mid-write read): a, b, and w all stay virtual: true
+nested inner loop (width-1 outer, no mid-write read): matches closed forms and materialized: true

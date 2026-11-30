@@ -15,7 +15,10 @@
    virtual node [w] written after an observable [v_reader]'s final write retracts its stored
    [Local_scope(v_reader)] to [Get(v_reader)], verified structurally and by executing follow-on
    routines (both covering [loc] and direct) and [Context.get_values] against materialized
-   producer-time and post-W2 references. *)
+   producer-time and post-W2 references.
+
+   4. Dead-arm mid-write read control [165:capture-mid-write-read] and nested inner-loop candidates
+   under an outer shared loop (gh-ocannl-2551), verified against materialized oracles. *)
 
 open Base
 open Stdio
@@ -805,6 +808,185 @@ let case_observable_retraction_in_computations () =
          producer-time w"
         (exact (Context.get_values ctx2_direct out_r2_direct) mat_w))
 
+(* === Part 11: gh-ocannl-2551 -- dead-arm mid-write read (165:capture-mid-write-read) and inner
+   loop candidates nested inside an outer shared loop === *)
+let case_dead_arm_mid_write_read () =
+  let x_vals = Array.init n ~f:(fun i -> Float.of_int (30 + (4 * i))) in
+  let build ~tag ~outer_n ~cond_bound ~read_a_arm ~declare_a_virtual ~declare_w_virtual =
+    let x = node (tag ^ "_x") in
+    let a = node ~dims:[| outer_n |] (tag ^ "_a") in
+    let b = node ~dims:[| outer_n |] (tag ^ "_b") in
+    let w = node (tag ^ "_w") in
+    let out_w = node (tag ^ "_out_w") in
+    let out_a = node ~dims:[| outer_n |] (tag ^ "_out_a") in
+    let out_b = node ~dims:[| outer_n |] (tag ^ "_out_b") in
+    L.materialize x;
+    L.materialize out_w;
+    L.materialize out_a;
+    L.materialize out_b;
+    if declare_a_virtual then L.virtualize a;
+    if declare_w_virtual then L.virtualize w;
+    let at tn s = L.get tn [| L.iter s |] in
+    let i = L.sym () and j = L.sym () and k1 = L.sym () and k2 = L.sym () and k3 = L.sym () in
+    let live_w = L.add (at x j) (L.add (L.c 10.) (L.mul (L.c 2.) (L.embed j))) in
+    let w_rhs =
+      if read_a_arm then L.where_ (L.lt (L.embed j) (L.ic cond_bound)) live_w (at a i) else live_w
+    in
+    let llc =
+      LL.unflat_lines
+        [
+          L.loop_n i outer_n
+            (LL.unflat_lines
+               [
+                 L.set_at a (L.iter i) (L.add (at x i) (L.tick i));
+                 L.set_at b (L.iter i) (L.add (at x i) (L.add (L.c 7.) (L.embed i)));
+                 L.loop_n j n (L.set_at w (L.iter j) w_rhs);
+                 L.set_at a (L.iter i)
+                   (L.add (at x i) (L.add (L.c 50.) (L.mul (L.c 3.) (L.embed i))));
+               ]);
+          L.loop_n k1 n (L.set_at out_w (L.iter k1) (at w k1));
+          L.loop_n k2 outer_n (L.set_at out_a (L.iter k2) (at a k2));
+          L.loop_n k3 outer_n (L.set_at out_b (L.iter k3) (at b k3));
+        ]
+    in
+    (x, a, b, w, out_w, out_a, out_b, llc)
+  in
+  (* Expected values: x[i] = 30 + 4*i; W1: a[i] = 31 + 5*i; b[i] = 37 + 5*i; live w[j] = 40 + 6*j;
+     W2: a[i] = 80 + 7*i. *)
+  let expected_w_live = Array.init n ~f:(fun j -> Float.of_int (40 + (6 * j))) in
+  let expected_a outer_n = Array.init outer_n ~f:(fun i -> Float.of_int (80 + (7 * i))) in
+  let expected_b outer_n = Array.init outer_n ~f:(fun i -> Float.of_int (37 + (5 * i))) in
+
+  (* 11a: dead arm (j < n), declared-virtual a, undecided w -> 165:capture-mid-write-read, compiles,
+     and executes in parity with materialized oracle. *)
+  let x, a, b, w, out_w, out_a, out_b, llc =
+    build ~tag:"dmw_dead" ~outer_n:n ~cond_bound:n ~read_a_arm:true ~declare_a_virtual:true
+      ~declare_w_virtual:false
+  in
+  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_dead" llc) in
+  p "dead-arm mid-write read: undecided inner w falls back to 165 and compiles"
+    (Option.equal Tn.equal_provenance (L.rejection_code o w)
+       (Some (Tn.Site "165:capture-mid-write-read")));
+  p "dead-arm mid-write read: outer candidates a and b stay virtual"
+    (L.known_virtual o a && L.known_virtual o b);
+  let got = L.execute ~name:"vslr_dmw_dead" o ~seed:[ (x, x_vals) ] ~read:[ out_w; out_a; out_b ] in
+  let xm, am, bm, wm, out_wm, out_am, out_bm, llc_m =
+    build ~tag:"dmw_dead_m" ~outer_n:n ~cond_bound:n ~read_a_arm:true ~declare_a_virtual:false
+      ~declare_w_virtual:false
+  in
+  let o_m =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~materialized:[ am; bm; wm ] ~name:"vslr_dmw_dead_m" llc_m)
+  in
+  let got_m =
+    L.execute ~name:"vslr_dmw_dead_m" o_m ~seed:[ (xm, x_vals) ] ~read:[ out_wm; out_am; out_bm ]
+  in
+  let gw, ga, gb = match got with [ a; b; c ] -> (a, b, c) | _ -> assert false in
+  let mw, ma, mb = match got_m with [ a; b; c ] -> (a, b, c) | _ -> assert false in
+  p "dead-arm mid-write read: executed w, a, b match closed forms and materialized oracle"
+    (exact gw expected_w_live
+    && exact ga (expected_a n)
+    && exact gb (expected_b n)
+    && exact gw mw && exact ga ma && exact gb mb);
+
+  (* 11b: live-arm control (j < n - 1), declared-virtual a, undecided w -> raises named shared-loop
+     mid-write error; materialized oracle executes and discriminates W1 from both the live arm and
+     W2 at cell n - 1. *)
+  let _, al, _, _, _, _, _, llc_l =
+    build ~tag:"dmw_live" ~outer_n:n ~cond_bound:(n - 1) ~read_a_arm:true ~declare_a_virtual:true
+      ~declare_w_virtual:false
+  in
+  let live_refused =
+    match with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_live" llc_l) with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"shared-loop mid-write read"
+        && String.is_substring msg ~substring:(Tn.debug_name al)
+  in
+  p "dead-arm mid-write read (live-arm control): raises named User_error" live_refused;
+  let xlm, alm, blm, wlm, out_wlm, out_alm, out_blm, llc_lm =
+    build ~tag:"dmw_live_m" ~outer_n:n ~cond_bound:(n - 1) ~read_a_arm:true ~declare_a_virtual:false
+      ~declare_w_virtual:false
+  in
+  let o_lm =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~materialized:[ alm; blm; wlm ] ~name:"vslr_dmw_live_m" llc_lm)
+  in
+  let got_lm =
+    L.execute ~name:"vslr_dmw_live_m" o_lm
+      ~seed:[ (xlm, x_vals) ]
+      ~read:[ out_wlm; out_alm; out_blm ]
+  in
+  let mlw = List.hd_exn got_lm in
+  let expected_w_live_arm =
+    Array.init n ~f:(fun j ->
+        if j < n - 1 then expected_w_live.(j) else Float.of_int (31 + (5 * (n - 1))))
+  in
+  p "dead-arm mid-write read (live-arm control): materialized oracle reads W1 at cell n - 1"
+    (exact mlw expected_w_live_arm
+    && (not (Float.equal mlw.(n - 1) expected_w_live.(n - 1)))
+    && not (Float.equal mlw.(n - 1) (expected_a n).(n - 1)));
+
+  (* 11c: dead arm with declared-virtual w -> raises named mid-write User_error. *)
+  let _, av, _, _, _, _, _, llc_v =
+    build ~tag:"dmw_dv" ~outer_n:n ~cond_bound:n ~read_a_arm:true ~declare_a_virtual:true
+      ~declare_w_virtual:true
+  in
+  let dv_refused =
+    match with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_dv" llc_v) with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"shared-loop mid-write read"
+        && String.is_substring msg ~substring:(Tn.debug_name av)
+  in
+  p "dead-arm mid-write read (declared-virtual w): raises named User_error" dv_refused;
+
+  (* 11d: without the mid-write read, a width-4 outer loop rejects w honestly as 147 (not
+     bare-statement 9), and a width-1 outer loop virtualizes w alongside a and b. *)
+  let x4, a4, b4, w4, out_w4, out_a4, out_b4, llc4 =
+    build ~tag:"dmw_w4" ~outer_n:n ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:true
+      ~declare_w_virtual:false
+  in
+  let o4 = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_w4" llc4) in
+  p "nested inner loop (width-4 outer, no mid-write read): w is rejected with 147 (not 9)"
+    (Option.equal Tn.equal_provenance (L.rejection_code o4 w4)
+       (Some (Tn.Site "147:enclosing-repetition-loop"))
+    && L.known_virtual o4 a4 && L.known_virtual o4 b4);
+  let got4 =
+    L.execute ~name:"vslr_dmw_w4" o4 ~seed:[ (x4, x_vals) ] ~read:[ out_w4; out_a4; out_b4 ]
+  in
+  p "nested inner loop (width-4 outer, no mid-write read): matches materialized oracle"
+    (Array.equal Float.equal (Array.concat got4) (Array.concat got_m));
+
+  let x1, a1, b1, w1, out_w1, out_a1, out_b1, llc1 =
+    build ~tag:"dmw_w1" ~outer_n:1 ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:true
+      ~declare_w_virtual:false
+  in
+  let o1 = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_w1" llc1) in
+  p "nested inner loop (width-1 outer, no mid-write read): a, b, and w all stay virtual"
+    (L.known_virtual o1 a1 && L.known_virtual o1 b1 && L.known_virtual o1 w1
+    && L.count_get o1 w1 = 0);
+  let got1 =
+    L.execute ~name:"vslr_dmw_w1" o1 ~seed:[ (x1, x_vals) ] ~read:[ out_w1; out_a1; out_b1 ]
+  in
+  let x1m, a1m, b1m, w1m, out_w1m, out_a1m, out_b1m, llc1m =
+    build ~tag:"dmw_w1m" ~outer_n:1 ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:false
+      ~declare_w_virtual:false
+  in
+  let o1m =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~materialized:[ a1m; b1m; w1m ] ~name:"vslr_dmw_w1m" llc1m)
+  in
+  let got1m =
+    L.execute ~name:"vslr_dmw_w1m" o1m ~seed:[ (x1m, x_vals) ] ~read:[ out_w1m; out_a1m; out_b1m ]
+  in
+  let g1w, g1a, g1b = match got1 with [ a; b; c ] -> (a, b, c) | _ -> assert false in
+  p "nested inner loop (width-1 outer, no mid-write read): matches closed forms and materialized"
+    (exact g1w expected_w_live
+    && exact g1a (expected_a 1)
+    && exact g1b (expected_b 1)
+    && Array.equal Float.equal (Array.concat got1) (Array.concat got1m))
+
 let () =
   case "local-shared-loop-downstream" (fun () ->
       case_local_shared_loop ~label:"local shared loop (downstream out)" ~tag:"lsd"
@@ -824,4 +1006,5 @@ let () =
   case "dead-arm-local-cycle" case_dead_arm_local_cycle;
   case "disjoint-cell-replay" case_disjoint_cell_replay;
   case "observable-retraction-in-computations" case_observable_retraction_in_computations;
+  case "dead-arm-mid-write-read" case_dead_arm_mid_write_read;
   printf "%!"

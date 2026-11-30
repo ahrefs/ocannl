@@ -4818,17 +4818,20 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     rhs_owner := outer_owner;
     result
   in
-  (* gh-ocannl-1551, the capture walk's side effects on code its template drops. [capturing] is the
-     candidate whose template the current walk produces ([None] outside phase 1 below).
+  (* gh-ocannl-1551, gh-ocannl-2551: the capture walk's side effects on code its template drops.
+     [capturing] is the candidate whose template the current walk produces ([None] outside phase 1
+     below).
 
      A statement of another node stored on its own inside the walk (the per-statement store of the
-     [Set]/[Zero_out]/[Set_from_vec] arms: a node no enclosing captured loop owns, which the walk
-     reaches only when every loop its index omits has width 1 -- a wider one refuses it as [147]) is
-     PROVISIONAL: it exists so that a later setter of the same walk can inline the node, and it is
-     restored away when the walk ends ([provisional] holds each such node with its prior entry). The
-     emit walk below stores the node again, with every candidate of the loop stored, and that store
-     is the one kept; before, both stayed, and [check_and_store_virtual] prepends, so a
-     non-idempotent component (an accumulation) replayed once per walk.
+     [Set]/[Zero_out]/[Set_from_vec] arms: a bare non-loop-owned node, which the walk reaches only
+     when every loop its index omits has width 1 -- a wider one refuses it as [147]; nested-loop
+     candidates are instead deferred out of outer Phase 1 via [nested_loop_candidates] so their own
+     loop captures them in Phase 2) is PROVISIONAL: it exists so that a later setter of the same
+     walk can inline the node, and it is restored away when the walk ends ([provisional] holds each
+     such node with its prior entry). The emit walk below stores the node again, with every
+     candidate of the loop stored, and that store is the one kept; before, both stayed, and
+     [check_and_store_virtual] prepends, so a non-idempotent component (an accumulation) replayed
+     once per walk.
 
      A setter the walk will not store and that is not the candidate's -- a sibling of the shared
      loop, which [instantiate_computations] drops from the template -- never replays at a read site,
@@ -5233,6 +5236,49 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     | Tile_mma _ | Set_dynamic _ ->
         false
   in
+  let loop_candidates ~process_for ~owned index body =
+    let tns = Hashtbl.find reverse_node_map index |> Option.value ~default:[] in
+    (* First-seen (trace) order is preserved by [track_symbol], so a forward provider is stored
+       before its consumer below. *)
+    List.filter_map tns ~f:(fun { candidate_tn = tn; fixed_index_capture } ->
+        (* Only the new fixed-index registration requires an exclusive assignment nest. Keep the
+           existing indexed capture rule, including for raw analysis probes whose nested scope
+           writes [write_index_mentions] deliberately does not inspect. *)
+        Option.some_if
+          ((not @@ Set.mem process_for tn)
+          && (not @@ Set.mem owned tn)
+          && (not @@ Tn.Placements.known_non_virtual plc tn)
+          && ((not fixed_index_capture) || fixed_capture_body tn body))
+          tn)
+  in
+  (* gh-ocannl-2551: candidates owned by nested live [For_loop]s inside an outer candidate's body.
+     During outer Phase 1 ([in_storage_pass = true]), nested [For_loop]s skip registration, so
+     without deferring these nodes their bare inner setters would hit per-statement
+     [store_statement] without their binding loop and fail with [9:sibling-escaping-read-index] (or
+     [147]), committing undecided nodes [Never_virtual] and crashing declared-virtual ones before
+     Phase 2 reaches their loop. Including them in [owned] and [store_pf] for Phase 1 alone
+     suppresses bare stores and retains reads of them for [close_replay], while Phase 2 enters their
+     owning loops with [in_storage_pass = false] and captures them normally. Intersecting with
+     [statement_writers] keeps an unrelated earlier sibling loop reusing the same symbol from
+     polluting [nested_cands]. *)
+  let rec nested_loop_candidates ~process_for ~owned acc (llc : t) =
+    match llc with
+    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier | Set_local _
+    | Zero_out _ | Set _ | Set_from_vec _ | Set_dynamic _ | Tile_mma _ ->
+        acc
+    | Seq (a, b) ->
+        let acc = nested_loop_candidates ~process_for ~owned acc a in
+        nested_loop_candidates ~process_for ~owned acc b
+    | For_loop { from_; to_; _ } when to_ < from_ -> acc
+    | For_loop { index; body; _ } ->
+        let writers = statement_writers (Set.empty (module Tnode)) body in
+        let acc =
+          List.fold (loop_candidates ~process_for ~owned index body) ~init:acc ~f:(fun acc tn ->
+              if Set.mem writers tn then Set.add acc tn else acc)
+        in
+        nested_loop_candidates ~process_for ~owned acc body
+    | Scan_loop { body; _ } | If { body; _ } -> nested_loop_candidates ~process_for ~owned acc body
+  in
   (* [process_for] holds tensors whose [Get]s must be left untouched (self/recursive references,
      replaced by [Get_local] during the tensor's own [inline_computation]). [owned] holds tensors
      whose whole-loop computation is captured at an enclosing [For_loop]: their per-statement
@@ -5294,21 +5340,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                   ~enclosing:enclosing' body;
             }
         else
-          let tns = Hashtbl.find reverse_node_map index |> Option.value ~default:[] in
-          let candidates =
-            (* First-seen (trace) order is preserved by [track_symbol], so a forward provider is
-               stored before its consumer below. *)
-            List.filter_map tns ~f:(fun { candidate_tn = tn; fixed_index_capture } ->
-                (* Only the new fixed-index registration requires an exclusive assignment nest. Keep
-                   the existing indexed capture rule, including for raw analysis probes whose nested
-                   scope writes [write_index_mentions] deliberately does not inspect. *)
-                Option.some_if
-                  ((not @@ Set.mem process_for tn)
-                  && (not @@ Set.mem owned tn)
-                  && (not @@ Tn.Placements.known_non_virtual plc tn)
-                  && ((not fixed_index_capture) || fixed_capture_body tn body))
-                  tn)
-          in
+          let candidates = loop_candidates ~process_for ~owned index body in
           match candidates with
           | [] ->
               For_loop
@@ -5321,27 +5353,37 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
           | _ ->
               let owned' = List.fold candidates ~init:owned ~f:Set.add in
               let stored_candidates = List.filter candidates ~f:stores in
+              let nested_cands =
+                if List.is_empty stored_candidates then Set.empty (module Tnode)
+                else
+                  nested_loop_candidates ~process_for ~owned:owned' (Set.empty (module Tnode)) body
+              in
+              let phase1_owned = Set.union owned' nested_cands in
+              let phase1_pf_base = Set.union process_for nested_cands in
               let prior_comps =
                 List.map stored_candidates ~f:(fun tn ->
                     (tn, Hashtbl.find optim_ctx.computations tn))
               in
               (* Phase 1 -- store, sequentially in source order. For candidate [k], its stored loop
-                 is processed with [process_for] containing [k] AND every later (not-yet-stored)
-                 candidate. Keeping the not-yet-stored candidates in [process_for] leaves their
-                 [Get]s intact, so a sibling setter (e.g. an in-loop materialized consumer) that
-                 reads a later candidate does NOT trigger [inline_computation] before that candidate
-                 is stored (which would raise the stale optimize_ctx error). Earlier candidates are
-                 already stored and are left OUT, so [k]'s own setter can inline them (forward
-                 provider chains). [owned'] suppresses per-statement auto-store for every
-                 shared-loop candidate; [in_storage_pass] stops nested re-storage.
+                 is processed with [process_for] containing [k], every later (not-yet-stored)
+                 candidate, AND every nested-loop candidate ([nested_cands], gh-ocannl-2551).
+                 Keeping not-yet-stored and nested-loop candidates in [process_for] leaves their
+                 [Get]s intact, so a sibling setter does NOT trigger [inline_computation] before
+                 that candidate is stored (which would raise the stale optimize_ctx error or inline
+                 stale pre-loop components). Earlier candidates are already stored and are left OUT,
+                 so [k]'s own setter can inline them (forward provider chains). [phase1_owned]
+                 suppresses per-statement auto-store for both outer shared-loop candidates and
+                 nested-loop candidates (the latter are left out of Phase 2's [owned'] so Phase 2
+                 captures them at their own loops); [in_storage_pass] stops nested re-storage.
                  [check_and_store]/[inline_computation] filter the stored body to [k]'s own setters,
                  so the irrelevant sibling setters left un-rewritten here are dropped. A raw read of
-                 a later candidate in [k]'s own setter is served at consumption time. *)
+                 a later or nested-loop candidate in [k]'s own setter is served at consumption time
+                 by [close_replay]. *)
               List.iteri candidates ~f:(fun k tn ->
                   if stores tn then (
                     let node : traced_array = get_node traced_store tn in
                     let store_pf =
-                      List.fold (List.drop candidates k) ~init:process_for ~f:Set.add
+                      List.fold (List.drop candidates k) ~init:phase1_pf_base ~f:Set.add
                     in
                     (* gh-ocannl-1514: the hits of this capture, [tn] owning the code outside every
                        setter (see [capture]). *)
@@ -5367,7 +5409,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                           {
                             for_config with
                             body =
-                              loop_proc ~opaque ~process_for:store_pf ~owned:owned'
+                              loop_proc ~opaque ~process_for:store_pf ~owned:phase1_owned
                                 ~in_storage_pass:true ~guarded ~in_scan ~enclosing:enclosing' body;
                           }
                     in

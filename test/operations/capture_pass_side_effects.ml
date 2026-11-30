@@ -86,23 +86,24 @@ let case_duplicate ~label ~tag ~candidates ~with_reader =
       @ List.map outs ~f:(fun o -> (o, blank 1))
     in
     let read = (out_y :: outs) @ if with_reader then [ out_r ] else [] in
-    (llc, y, seed, read)
+    (llc, y, r, seed, read)
   in
   let ctx = LL.empty_optimize_ctx () in
-  let llc, y, seed, read = build ~materialize_y:false in
+  let llc, y, r, seed, read = build ~materialize_y:false in
   match
     try Ok (optimize_in ctx ~name:("cpse_" ^ tag) llc) with Utils.User_error msg -> Error msg
   with
   | Error msg -> p (label ^ ": the routine compiles (refused: " ^ msg ^ ")") false
   | Ok o ->
       p (label ^ ": y is deferred") (known_virtual o y);
+      if with_reader then p (label ^ ": later reader r is deferred") (known_virtual o r);
       p (label ^ ": y holds exactly one accumulating component") (stored_sets ctx y = 1);
       let got = execute ~name:("cpse_" ^ tag) o ~seed ~read in
       p_all
         (label ^ ": y executes to k, accumulated once")
         (Array.to_list (List.hd_exn got))
         ~f:(Float.equal k_val);
-      let llc_m, _, seed_m, read_m = build ~materialize_y:true in
+      let llc_m, _, _, seed_m, read_m = build ~materialize_y:true in
       let got_m =
         execute
           ~name:("cpse_" ^ tag ^ "_m")
@@ -113,14 +114,12 @@ let case_duplicate ~label ~tag ~candidates ~with_reader =
         (label ^ ": the deferred reading agrees with the materialized one")
         (Array.concat got) (Array.concat got_m) ~f:Float.equal
 
-(* gh-ocannl-1620, item 3, a stated boundary: [zero y; for i<1 { w[i] := x[i] + 1; for j<4 { y[j] +=
-   k[j] } }], the accumulation of [case_duplicate] with a LOOP-VARYING operand. Phase 1 of [w]'s
-   capture walks with nested captures suppressed ([in_storage_pass]), so [y] gets the walk's
-   per-statement store, which does not contain [y]'s own loop [j] and refuses the read [k[j]]
-   ([9:sibling-escaping-read-index]). The refusal is a placement, which restoring the walk's
-   provisional computations does not retract: [y] materializes, where the emit walk alone would have
-   captured it at [j] -- as it does with [w] materialized, when nothing is captured at [i]. A lost
-   virtualization, with correct values either way. *)
+(* gh-ocannl-2551 (replacing gh-ocannl-1620's stated boundary): [zero y; for i<1 { w[i] := x[i] + 1;
+   for j<4 { y[j] += k[j] } }], the accumulation of [case_duplicate] with a LOOP-VARYING operand.
+   Outer Phase 1 defers nested-loop candidates ([nested_loop_candidates]) out of per-statement
+   [store_statement] and retains reads of them in [store_pf], so Phase 2 captures [y] at its own
+   loop [j] instead of rejecting the bare inner setter with [9:sibling-escaping-read-index]. Both
+   [w] and [y] stay virtual, matching the [materialize_w] control and the materialized oracle. *)
 let case_nested_under_width1 () =
   let label = "nested loop under a width-1 capture" and tag = "nw" in
   let k_vals = Array.init dim ~f:(fun j -> 3. +. (10. *. Float.of_int j)) in
@@ -148,25 +147,229 @@ let case_nested_under_width1 () =
     (llc, w, y, seed, [ out_y; out_w ])
   in
   let run ~sfx ~materialize_w ~materialize_y =
+    let ctx = LL.empty_optimize_ctx () in
     let llc, w, y, seed, read = build ~sfx ~materialize_w ~materialize_y in
-    let o = optimize ~name:("cpse_" ^ tag ^ sfx) llc in
-    (o, w, y, execute ~name:("cpse_" ^ tag ^ sfx) o ~seed ~read)
+    let o = optimize_in ctx ~name:("cpse_" ^ tag ^ sfx) llc in
+    (ctx, o, w, y, execute ~name:("cpse_" ^ tag ^ sfx) o ~seed ~read)
   in
-  let o, w, y, got = run ~sfx:"" ~materialize_w:false ~materialize_y:false in
+  let ctx, o, w, y, got = run ~sfx:"" ~materialize_w:false ~materialize_y:false in
   p (label ^ ": w is deferred") (known_virtual o w);
+  p (label ^ ": y is deferred at its own loop (not rejected by outer Phase 1)") (known_virtual o y);
   p
-    (label ^ ": y is refused by the walk's per-statement store and materializes (the boundary)")
-    (Option.equal Tn.equal_provenance (rejection_code o y)
-       (Some (Tn.Site "9:sibling-escaping-read-index")));
+    (label ^ ": y holds exactly one accumulating component and no buffer read survives")
+    (stored_sets ctx y = 1 && count_get o y = 0);
   p_all2 (label ^ ": y executes to k") (List.hd_exn got) k_vals ~f:Float.equal;
-  let o_w, _, y_w, got_w = run ~sfx:"w" ~materialize_w:true ~materialize_y:false in
+  let _, o_w, _, y_w, got_w = run ~sfx:"w" ~materialize_w:true ~materialize_y:false in
   p (label ^ ": with w materialized, y is captured at its own loop") (known_virtual o_w y_w);
-  let _, _, _, got_m = run ~sfx:"m" ~materialize_w:false ~materialize_y:true in
+  let _, _, _, _, got_m = run ~sfx:"m" ~materialize_w:false ~materialize_y:true in
   p_all2
     (label ^ ": every reading agrees with the materialized one")
     (Array.concat (got @ got_w))
     (Array.concat (got_m @ got_m))
     ~f:Float.equal
+
+(* gh-ocannl-2551: loop-varying inner candidate [y[j] += k[j]] read by a later outer candidate [r[i]
+   := y[i] + 1], plus a declared-virtual inner candidate (which crashed with [User_error] on base
+   when outer Phase 1 ran bare-statement [store_statement]). *)
+let case_nested_reader_and_declared_virtual () =
+  let k_vals = Array.init dim ~f:(fun j -> 4. +. (11. *. Float.of_int j)) in
+  let build_reader ~tag ~materialize_y =
+    let x = mk ~dims:[| 1 |] (tag ^ "x") and k = mk (tag ^ "k") in
+    let w = mk ~dims:[| 1 |] (tag ^ "w") and y = mk (tag ^ "y") in
+    let r = mk ~dims:[| 1 |] (tag ^ "r") in
+    let out_y = mk (tag ^ "outy") and out_w = mk ~dims:[| 1 |] (tag ^ "outw") in
+    let out_r = mk ~dims:[| 1 |] (tag ^ "outr") in
+    List.iter [ x; k; out_y; out_w; out_r ] ~f:materialize;
+    if materialize_y then materialize y;
+    let i = sym () and j = sym () and s2 = sym () in
+    let llc =
+      List.reduce_exn ~f:seq
+        [
+          zero y;
+          loop ~upto:0 i
+            (List.reduce_exn ~f:seq
+               [
+                 set w [| iter i |] (add (get x [| iter i |]) (c 1.));
+                 loop_n j dim (set y [| iter j |] (add (get y [| iter j |]) (get k [| iter j |])));
+                 set r [| iter i |] (add (get y [| iter i |]) (c 1.));
+               ]);
+          loop_n s2 dim (set out_y [| iter s2 |] (get y [| iter s2 |]));
+          set out_w [| fixed 0 |] (get w [| fixed 0 |]);
+          set out_r [| fixed 0 |] (get r [| fixed 0 |]);
+        ]
+    in
+    let seed =
+      [ (x, [| 5. |]); (k, k_vals); (out_y, blank dim); (out_w, blank 1); (out_r, blank 1) ]
+    in
+    (llc, w, y, r, seed, [ out_y; out_w; out_r ])
+  in
+  let label = "nested loop-varying inner candidate with later reader" in
+  let ctx = LL.empty_optimize_ctx () in
+  let llc, w, y, r, seed, read = build_reader ~tag:"nlr" ~materialize_y:false in
+  let o = optimize_in ctx ~name:"cpse_nlr" llc in
+  p
+    (label ^ ": w, y, and r all stay virtual")
+    (known_virtual o w && known_virtual o y && known_virtual o r);
+  p
+    (label ^ ": y holds one accumulating component and no buffer reads of y or r survive")
+    (stored_sets ctx y = 1 && count_get o y = 0 && count_get o r = 0);
+  let got = execute ~name:"cpse_nlr" o ~seed ~read in
+  let llc_m, _, _, _, seed_m, read_m = build_reader ~tag:"nlrm" ~materialize_y:true in
+  let got_m =
+    execute ~name:"cpse_nlrm" (optimize ~name:"cpse_nlrm" llc_m) ~seed:seed_m ~read:read_m
+  in
+  p_all2 (label ^ ": y executes to k") (List.hd_exn got) k_vals ~f:Float.equal;
+  p (label ^ ": r executes to k[0] + 1") (Float.equal (List.nth_exn got 2).(0) (k_vals.(0) +. 1.));
+  p_all2
+    (label ^ ": deferred reading agrees with materialized oracle")
+    (Array.concat got) (Array.concat got_m) ~f:Float.equal;
+
+  let dv_label = "declared-virtual inner candidate under outer capture" in
+  let build_dv ~tag ~materialize_y =
+    let x = mk ~dims:[| 1 |] (tag ^ "x") and k = mk (tag ^ "k") in
+    let w = mk ~dims:[| 1 |] (tag ^ "w") and y = mk (tag ^ "y") in
+    let out_y = mk (tag ^ "outy") and out_w = mk ~dims:[| 1 |] (tag ^ "outw") in
+    List.iter [ x; k; out_y; out_w ] ~f:materialize;
+    if materialize_y then materialize y else virtualize y;
+    let i = sym () and j = sym () and s2 = sym () in
+    let llc =
+      List.reduce_exn ~f:seq
+        [
+          loop ~upto:0 i
+            (seq
+               (set w [| iter i |] (add (get x [| iter i |]) (c 1.)))
+               (loop_n j dim (set y [| iter j |] (add (get k [| iter j |]) (c 2.)))));
+          loop_n s2 dim (set out_y [| iter s2 |] (get y [| iter s2 |]));
+          set out_w [| fixed 0 |] (get w [| fixed 0 |]);
+        ]
+    in
+    let seed = [ (x, [| 5. |]); (k, k_vals); (out_y, blank dim); (out_w, blank 1) ] in
+    (llc, w, y, seed, [ out_y; out_w ])
+  in
+  let llc_dv, w_dv, y_dv, seed_dv, read_dv = build_dv ~tag:"ndv" ~materialize_y:false in
+  let o_dv = optimize ~name:"cpse_ndv" llc_dv in
+  p
+    (dv_label ^ ": compiles and keeps both w and declared-virtual y virtual")
+    (known_virtual o_dv w_dv && known_virtual o_dv y_dv && count_get o_dv y_dv = 0);
+  let got_dv = execute ~name:"cpse_ndv" o_dv ~seed:seed_dv ~read:read_dv in
+  let llc_dvm, _, _, seed_dvm, read_dvm = build_dv ~tag:"ndvm" ~materialize_y:true in
+  let got_dvm =
+    execute ~name:"cpse_ndvm" (optimize ~name:"cpse_ndvm" llc_dvm) ~seed:seed_dvm ~read:read_dvm
+  in
+  p_all2
+    (dv_label ^ ": executes in parity with materialized oracle")
+    (Array.concat got_dv) (Array.concat got_dvm) ~f:Float.equal
+
+(* gh-ocannl-2551: retained-read timing when a later inner loop overwrites [y] inside the same
+   width-1 outer loop: [out_mid] (in-loop, before [j2]) observes producer-time [k1[0] + 1], while
+   post-loop [out_after] observes shared-loop replay-time [k2[0] + 1]. *)
+let case_nested_dependent_overwrite () =
+  let label = "nested inner overwrite timing" in
+  let k1_vals = Array.init dim ~f:(fun j -> 10. +. (3. *. Float.of_int j)) in
+  let k2_vals = Array.init dim ~f:(fun j -> 100. +. (7. *. Float.of_int j)) in
+  let build ~tag ~materialize_all =
+    let k1 = mk (tag ^ "k1") and k2 = mk (tag ^ "k2") in
+    let y = mk (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
+    let out_mid = mk ~dims:[| 1 |] (tag ^ "mid") and out_after = mk ~dims:[| 1 |] (tag ^ "after") in
+    List.iter [ k1; k2; out_mid; out_after ] ~f:materialize;
+    if materialize_all then List.iter [ y; r ] ~f:materialize;
+    let i = sym () and j1 = sym () and j2 = sym () in
+    let llc =
+      List.reduce_exn ~f:seq
+        [
+          loop ~upto:0 i
+            (List.reduce_exn ~f:seq
+               [
+                 loop_n j1 dim (set y [| iter j1 |] (get k1 [| iter j1 |]));
+                 set r [| iter i |] (add (get y [| iter i |]) (c 1.));
+                 set out_mid [| iter i |] (get r [| iter i |]);
+                 loop_n j2 dim (set y [| iter j2 |] (get k2 [| iter j2 |]));
+               ]);
+          set out_after [| fixed 0 |] (get r [| fixed 0 |]);
+        ]
+    in
+    let seed = [ (k1, k1_vals); (k2, k2_vals); (out_mid, blank 1); (out_after, blank 1) ] in
+    (llc, y, r, seed, [ out_mid; out_after ])
+  in
+  let llc, y, r, seed, read = build ~tag:"now" ~materialize_all:false in
+  let o = optimize ~name:"cpse_now" llc in
+  p
+    (label ^ ": both y and r stay virtual")
+    (known_virtual o y && known_virtual o r && count_get o y = 0 && count_get o r = 0);
+  let got = execute ~name:"cpse_now" o ~seed ~read in
+  let got_mid, got_after = match got with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
+  let llc_m, _, _, seed_m, read_m = build ~tag:"nowm" ~materialize_all:true in
+  let got_m =
+    execute ~name:"cpse_nowm" (optimize ~name:"cpse_nowm" llc_m) ~seed:seed_m ~read:read_m
+  in
+  let mat_mid = (List.hd_exn got_m).(0) in
+  p
+    (label ^ ": in-loop out_mid matches producer-time materialized reference (k1[0] + 1)")
+    (Float.equal got_mid mat_mid && Float.equal got_mid (k1_vals.(0) +. 1.));
+  p
+    (label ^ ": post-loop out_after matches shared-loop replay-time value (k2[0] + 1)")
+    (Float.equal got_after (k2_vals.(0) +. 1.))
+
+(* gh-ocannl-1551: keep [provisional]/[restore_provisional] directly pinned on a bare non-loop-owned
+   statement ([y[0] += k[0]] directly inside a width-1 shared loop, with no inner [For_loop]). *)
+let case_bare_provisional_store () =
+  let label = "bare provisional store under width-1 shared loop" in
+  let build ~tag ~materialize_y =
+    let x = mk ~dims:[| 1 |] (tag ^ "x") and k0 = mk ~dims:[| 1 |] (tag ^ "k") in
+    let w0 = mk ~dims:[| 1 |] (tag ^ "w0") and w1 = mk ~dims:[| 1 |] (tag ^ "w1") in
+    let y = mk ~dims:[| 1 |] (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
+    let out_y = mk ~dims:[| 1 |] (tag ^ "outy") and out_r = mk ~dims:[| 1 |] (tag ^ "outr") in
+    let out_w0 = mk ~dims:[| 1 |] (tag ^ "outw0") and out_w1 = mk ~dims:[| 1 |] (tag ^ "outw1") in
+    List.iter [ x; k0; out_y; out_r; out_w0; out_w1 ] ~f:materialize;
+    if materialize_y then materialize y;
+    let i = sym () in
+    let llc =
+      List.reduce_exn ~f:seq
+        [
+          zero y;
+          loop ~upto:0 i
+            (List.reduce_exn ~f:seq
+               [
+                 set w0 [| iter i |] (add (get x [| iter i |]) (c 1.));
+                 set w1 [| iter i |] (add (get x [| iter i |]) (c 2.));
+                 set y [| fixed 0 |] (add (get y [| fixed 0 |]) (get k0 [| fixed 0 |]));
+                 set r [| iter i |] (add (get y [| fixed 0 |]) (c 1.));
+               ]);
+          set out_y [| fixed 0 |] (get y [| fixed 0 |]);
+          set out_r [| fixed 0 |] (get r [| fixed 0 |]);
+          set out_w0 [| fixed 0 |] (get w0 [| fixed 0 |]);
+          set out_w1 [| fixed 0 |] (get w1 [| fixed 0 |]);
+        ]
+    in
+    let seed =
+      [
+        (x, [| 5. |]);
+        (k0, [| k_val |]);
+        (out_y, blank 1);
+        (out_r, blank 1);
+        (out_w0, blank 1);
+        (out_w1, blank 1);
+      ]
+    in
+    (llc, y, r, seed, [ out_y; out_r; out_w0; out_w1 ])
+  in
+  let ctx = LL.empty_optimize_ctx () in
+  let llc, y, r, seed, read = build ~tag:"bp" ~materialize_y:false in
+  let o = optimize_in ctx ~name:"cpse_bp" llc in
+  p
+    (label ^ ": y and r stay virtual with one accumulating component")
+    (known_virtual o y && known_virtual o r && stored_sets ctx y = 1);
+  let got = execute ~name:"cpse_bp" o ~seed ~read in
+  let llc_m, _, _, seed_m, read_m = build ~tag:"bpm" ~materialize_y:true in
+  let got_m =
+    execute ~name:"cpse_bpm" (optimize ~name:"cpse_bpm" llc_m) ~seed:seed_m ~read:read_m
+  in
+  p
+    (label ^ ": y executes to k once and r to k + 1")
+    (Float.equal (List.hd_exn got).(0) k_val && Float.equal (List.nth_exn got 1).(0) (k_val +. 1.));
+  p_all2
+    (label ^ ": agrees with materialized oracle")
+    (Array.concat got) (Array.concat got_m) ~f:Float.equal
 
 (* A local producer written cell by cell, [r[0] := ell[0] + 100; r[1] := ell[1] + 100] -- covered,
    so the raw analysis demands nothing of it -- read only in the sibling's dead arm. With
@@ -311,4 +514,7 @@ let () =
   case_dead_arm_placement ~extra_cell:false;
   case_dead_arm_placement ~extra_cell:true;
   case_dead_arm_splice ();
-  case_nested_under_width1 ()
+  case_nested_under_width1 ();
+  case_nested_reader_and_declared_virtual ();
+  case_nested_dependent_overwrite ();
+  case_bare_provisional_store ()

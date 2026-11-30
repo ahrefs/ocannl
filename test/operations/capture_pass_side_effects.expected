@@ -7,6 +7,7 @@ duplicate store, three candidates: y holds exactly one accumulating component: t
 duplicate store, three candidates: y executes to k, accumulated once: true
 duplicate store, three candidates: the deferred reading agrees with the materialized one: true
 duplicate store, later reader: y is deferred: true
+duplicate store, later reader: later reader r is deferred: true
 duplicate store, later reader: y holds exactly one accumulating component: true
 duplicate store, later reader: y executes to k, accumulated once: true
 duplicate store, later reader: the deferred reading agrees with the materialized one: true
@@ -24,7 +25,21 @@ dead sibling arm, inherited template: extra keeps its raw guards-taken verdict (
 dead sibling arm, inherited template: the sibling executes to its live arm: true
 dead sibling arm, inherited template: the reading agrees with the materialized one: true
 nested loop under a width-1 capture: w is deferred: true
-nested loop under a width-1 capture: y is refused by the walk's per-statement store and materializes (the boundary): true
+nested loop under a width-1 capture: y is deferred at its own loop (not rejected by outer Phase 1): true
+nested loop under a width-1 capture: y holds exactly one accumulating component and no buffer read survives: true
 nested loop under a width-1 capture: y executes to k: true
 nested loop under a width-1 capture: with w materialized, y is captured at its own loop: true
 nested loop under a width-1 capture: every reading agrees with the materialized one: true
+nested loop-varying inner candidate with later reader: w, y, and r all stay virtual: true
+nested loop-varying inner candidate with later reader: y holds one accumulating component and no buffer reads of y or r survive: true
+nested loop-varying inner candidate with later reader: y executes to k: true
+nested loop-varying inner candidate with later reader: r executes to k[0] + 1: true
+nested loop-varying inner candidate with later reader: deferred reading agrees with materialized oracle: true
+declared-virtual inner candidate under outer capture: compiles and keeps both w and declared-virtual y virtual: true
+declared-virtual inner candidate under outer capture: executes in parity with materialized oracle: true
+nested inner overwrite timing: both y and r stay virtual: true
+nested inner overwrite timing: in-loop out_mid matches producer-time materialized reference (k1[0] + 1): true
+nested inner overwrite timing: post-loop out_after matches shared-loop replay-time value (k2[0] + 1): true
+bare provisional store under width-1 shared loop: y and r stay virtual with one accumulating component: true
+bare provisional store under width-1 shared loop: y executes to k once and r to k + 1: true
+bare provisional store under width-1 shared loop: agrees with materialized oracle: true

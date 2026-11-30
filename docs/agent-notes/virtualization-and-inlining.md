@@ -975,17 +975,20 @@ files.
   setter's right-hand side was walked with the CANDIDATE's write-index loops opaque, entering arms
   the emitted code never evaluates — committing an unservable local producer `Never_virtual` and
   marking an inherited template's operands spliced; a setter the walk will not store, not the
-  candidate's, now decides `Where` with every loop's extent, as the emit walk does. **Stated
-  boundary** (gh-ocannl-1620): a node whose own loop nests inside a width-1 capture gets the walk's
-  per-statement store (`in_storage_pass` suppresses the nested capture), which lacks its inner
-  binder and refuses a loop-varying operand (`9:sibling-escaping-read-index`); that refusal is a
-  placement, which restoring the provisional computations does not retract, so the node
-  materializes where the emit walk alone would have captured it at its loop. A lost
-  virtualization, values correct; `capture_pass_side_effects.ml`'s `nested loop under a width-1
-  capture` pins it (`zero y; for i<1 { w[i] := x[i] + 1; for j<4 { y[j] += k[j] } }`). Retracting
-  the placement alone is unsound: phase 1's template already holds a raw read of the node, which
-  would then read a virtual node with no buffer — a fix needs transactional nested captures. Shared
-  loops are hand-built IR (`Ll_test`); `Assignments` lowering gives each assignment its own nest.
+  candidate's, now decides `Where` with every loop's extent, as the emit walk does. **Nested-loop
+  candidates are deferred out of outer Phase 1** (gh-ocannl-2551, retiring gh-ocannl-1620's stated
+  boundary): `nested_loop_candidates` collects every candidate claimed by a nested live `For_loop`
+  inside the outer loop body (intersected with `statement_writers` of that nested body) and adds
+  them to outer Phase 1's `owned` and `store_pf` alone. Suppressing their bare per-statement
+  `store_statement` keeps outer Phase 1 from rejecting them without their inner binder
+  (`9:sibling-escaping-read-index` / `147`, or crashing declared-virtual inner candidates), while
+  keeping them in `store_pf` leaves outer-candidate reads of them as retained `Get`s expanded by
+  `close_replay` once Phase 2 captures them at their own loop (`capture_pass_side_effects.ml`'s
+  `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing, and
+  bare-provisional cases; `virtual_shared_loop_replay.ml`'s `dead-arm-mid-write-read` control for
+  `165:capture-mid-write-read`). Bare non-loop-owned statements directly inside an outer loop still
+  use `provisional` / `restore_provisional`. Shared loops are hand-built IR (`Ll_test`);
+  `Assignments` lowering gives each assignment its own nest.
 - Big-reduction producers are forced `Never_virtual` by `virtualize_max_inline_reduction`
   (default 16) — remember it when a structural expectation assumes inlining.
 - Wide-fanin producers are forced `Never_virtual 41` by `virtualize_max_inline_fanin` (default 8,
@@ -1266,8 +1269,8 @@ files.
   `optim_ctx.computations` for a downstream virtual reader (gh-ocannl-2562), the shared-versus-split
   comparison against producer-time
   and replay-time references, phase-2 read visibility before later sibling writes, mid-write reads,
-  multi-hop retained chains, cyclic and disjoint-cell retained reads, dead-arm cycle capture, and
-  cross-routine dependency updates.
+  multi-hop retained chains, cyclic and disjoint-cell retained reads, dead-arm cycle (`164`) and
+  mid-write (`165`) capture controls, and cross-routine dependency updates.
   A materialized node with a buffer ends the walk (it shields a `Local` dependency behind
   it). Lineage placement takes precedence over an uploaded buffer for a `Virtual` node
   (gh-ocannl-2475), including at a dependency the walk reaches. Host readback follows its stored
