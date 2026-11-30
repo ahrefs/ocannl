@@ -1,0 +1,9 @@
+the prefill differs from the unscheduled reference in every cell: true
+64x64x8/4x4 staged contraction matches the unscheduled reference: true
+disables_barrier_loop_unroll holds on HIP and not on other backends: true
+emitted #pragma nounroll count matches the backend's disables_barrier_loop_unroll fact: true
+HIP emits #pragma nounroll before both multi-iteration barrier loops and not the inner barrier-free loop: true
+CUDA emits no #pragma nounroll on the same nested barrier loops: true
+HIP omits #pragma nounroll on a single-iteration barrier loop: true
+HIP emits #pragma nounroll on a multi-iteration barrier-carrying Scan_loop and CUDA does not: true
+on HIP, the compiled 64x64x8/4x4 HSACO keeps 2 s_barrier instructions and 0 scratch spills: true

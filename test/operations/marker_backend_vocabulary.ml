@@ -94,6 +94,7 @@ let () =
       { BI.cc_facts with retries_contended_window = true };
       { BI.cc_facts with node_ident_prefix = "t_" };
       { BI.metal_facts with node_ident_prefix = "" };
+      { BI.cc_facts with disables_barrier_loop_unroll = true };
     ]
   in
   Verdict.p_none "and a record breaking any one relation is reported" breaks ~f:(fun facts ->

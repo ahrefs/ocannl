@@ -129,7 +129,27 @@ let () =
       ( { f with BI.renders_lane_bounds_check = true },
         { f with BI.renders_lane_bounds_check = false } ))
     ~decide:(fun facts ->
-      Context.Backends.unchecked_lane_bounds_notice ~facts ~requested:true ~backend:"probe")
+      Context.Backends.unchecked_lane_bounds_notice ~facts ~requested:true ~backend:"probe");
+  (* gh-ocannl-2535: read by Cuda_like_config to gate barrier-carrying loop no-unroll pragmas. *)
+  moves "disables_barrier_loop_unroll alone moves the CUDA-like barrier-loop no-unroll pragma"
+    ~vary:(fun f ->
+      ( { f with BI.disables_barrier_loop_unroll = true },
+        { f with BI.disables_barrier_loop_unroll = false } ))
+    ~decide:(fun facts ->
+      let module Cfg =
+        Ir.Cuda_like_config.Make
+          (struct
+            include Ir.Cuda_like_config.Hip
+
+            let backend_facts = facts
+            let builtins = []
+            let extra_blacklist = []
+          end)
+          (struct
+            let procs = [||]
+          end)
+      in
+      Cfg.barrier_loop_nounroll_pragma)
 
 (* gh-ocannl-1775: the inline fan-in guard charges a value select as the backend renders it, read at
    the lowering seam every compile and the autotune decision surface go through

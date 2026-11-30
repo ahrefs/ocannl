@@ -32,3 +32,4 @@ every name of the HIP table is mangled by the HIP config: true
 ordinary CUDA and HIP routine names stay unmangled: true
 CUDA f32 Satur01_gate keeps the default PTX target: true
 CUDA f16 Satur01_gate selects the half arithmetic target: true
+HIP sets barrier_loop_nounroll_pragma to #pragma nounroll; CUDA and Pure_C leave it None: true

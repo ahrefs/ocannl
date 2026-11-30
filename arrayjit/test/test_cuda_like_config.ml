@@ -346,3 +346,15 @@ let () =
     (arch_options single);
   p "CUDA f16 Satur01_gate selects the half arithmetic target"
     (List.equal String.equal (arch_options (source Ops.half)) [ "--gpu-architecture=compute_70" ])
+
+(* gh-ocannl-2535: HIP disables unrolling on multi-iteration barrier-carrying serial and scan loops
+   behind [backend_facts.disables_barrier_loop_unroll]; CUDA and Pure_C leave the pragma unset. *)
+let () =
+  let module Pure = Cs.Pure_C_config (struct
+    let procs = [||]
+    let full_printf_support = true
+  end) in
+  p "HIP sets barrier_loop_nounroll_pragma to #pragma nounroll; CUDA and Pure_C leave it None"
+    (Option.equal String.equal Hip.barrier_loop_nounroll_pragma (Some "#pragma nounroll")
+    && Option.is_none Cuda.barrier_loop_nounroll_pragma
+    && Option.is_none Pure.barrier_loop_nounroll_pragma)

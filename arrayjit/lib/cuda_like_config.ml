@@ -510,6 +510,13 @@ struct
      loops. Local arrays live in registers/local memory; no alignment attribute needed (packed
      accesses require device-resident nodes). *)
   let vectorize_pragma = []
+
+  (* gh-ocannl-2535: prevent hiprtc from unrolling multi-iteration barrier-carrying outer loops
+     across [__syncthreads()], gated behind the backend's capability fact. *)
+  let barrier_loop_nounroll_pragma =
+    if Dialect.backend_facts.Backend_intf.disables_barrier_loop_unroll then Some "#pragma nounroll"
+    else None
+
   let aligned_local_attr = None
 
   (* 16-byte packs that only move data: no vector arithmetic, so no register tile and no count. *)

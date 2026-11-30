@@ -1311,6 +1311,12 @@ type backend_facts = {
           past the block. A GPU kernel has no abort to raise, so the GPU dialects render none, and a
           compile on them under the key says so, once per process, on stderr
           ([Backends.warn_unchecked_lane_bounds], gh-ocannl-1990). *)
+  disables_barrier_loop_unroll : bool;
+      (** Whether the dialect prefixes multi-iteration barrier-carrying serial loops with a
+          no-unroll pragma ({!C_syntax.C_syntax_config.barrier_loop_nounroll_pragma},
+          gh-ocannl-2535). On HIP/RDNA3, hiprtc otherwise unrolls short outer reduction loops across
+          [__syncthreads()] and spills VGPRs. [true] on HIP; [false] on CUDA, Metal and CPU
+          backends. *)
 }
 [@@deriving equal]
 
@@ -1401,6 +1407,8 @@ let facts_inconsistencies facts =
         "retries_contended_window without a hardware grid" );
       ( Bool.( <> ) (not (String.is_empty facts.node_ident_prefix)) grid,
         "node_ident_prefix non-empty exactly when not on a hardware grid" );
+      ( facts.disables_barrier_loop_unroll && not grid,
+        "disables_barrier_loop_unroll without a hardware grid" );
     ]
     ~f:(fun (violated, what) -> Option.some_if violated what)
 
@@ -1419,6 +1427,7 @@ let cc_facts =
     source_extension = ".c";
     select_blend_policy = Blend_speculable;
     renders_lane_bounds_check = true;
+    disables_barrier_loop_unroll = false;
   }
 
 let cuda_facts =
@@ -1435,6 +1444,7 @@ let cuda_facts =
     source_extension = ".cu";
     select_blend_policy = No_blend;
     renders_lane_bounds_check = false;
+    disables_barrier_loop_unroll = false;
   }
 
 let hip_facts =
@@ -1451,6 +1461,7 @@ let hip_facts =
     source_extension = ".hip";
     select_blend_policy = Blend_load_free;
     renders_lane_bounds_check = false;
+    disables_barrier_loop_unroll = true;
   }
 
 let metal_facts =
@@ -1467,6 +1478,7 @@ let metal_facts =
     source_extension = ".metal";
     select_blend_policy = Blend_serial_loop;
     renders_lane_bounds_check = false;
+    disables_barrier_loop_unroll = false;
   }
 
 (** {2 Cache identity of the device description (gh-ocannl-1253)}
