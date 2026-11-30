@@ -590,17 +590,106 @@ module Access_fold = struct
     (snd (traversal ~policy ~hooks)) initial init sc
 end
 
+type statement_class =
+  | Zero_write of Tn.t
+  | Indexed_write of Tn.t * Indexing.axis_index array
+  | Dynamic_write of Tn.t
+  | Cooperative_write of { d : Tn.t; a : Tn.t; b : Tn.t }
+  | Benign
+  | Structural
+  | Local_write
+  | Local_decl
+  | Guard
+  | Scan
+  | Sync_effect
+  | Opaque_effect
+
+(** Closed semantic classification of a statement's immediate effect (gh-ocannl-2536). Exhaustive on
+    purpose: together with {!Access_fold.fold}'s descent it is the sole {!t} match site for the
+    shared analysis walks, so every client matches exhaustively on {!statement_class} with no
+    fail-open wildcard. *)
+let classify_statement : t -> statement_class = function
+  | Zero_out tn -> Zero_write tn
+  | Set { tn; idcs; _ } | Set_from_vec { tn; idcs; _ } -> Indexed_write (tn, idcs)
+  | Set_dynamic { tn; _ } -> Dynamic_write tn
+  | Tile_mma { d = d, _; a = a, _; b = b, _; _ } -> Cooperative_write { d; a; b }
+  | Noop | Comment _ -> Benign
+  | Seq _ | For_loop _ -> Structural
+  | Set_local _ -> Local_write
+  | Declare_local _ -> Local_decl
+  | If _ -> Guard
+  | Scan_loop _ -> Scan
+  | Workgroup_barrier -> Sync_effect
+  | Staged_compilation _ -> Opaque_effect
+
 (** The tensor node a statement writes ITSELF -- not through a sub-statement -- or [None]
-    (gh-ocannl-1451). Exhaustive on purpose: together with {!Access_fold.fold}'s descent it is where
-    a new statement constructor has to be classified, and the write-sensitive walks built on it
-    ({!write_demand}, [trace_node_facts]' refusal of writes it does not know) follow. A [Tile_mma]
-    writes its accumulator [d] (its [fallback] is the same write, spelled scalar). *)
-let direct_write : t -> Tn.t option = function
-  | Set { tn; _ } | Set_dynamic { tn; _ } | Set_from_vec { tn; _ } | Zero_out tn -> Some tn
-  | Tile_mma { d = tn, _; _ } -> Some tn
-  | Noop | Comment _ | Staged_compilation _ | Seq _ | For_loop _ | Scan_loop _ | Set_local _
-  | Declare_local _ | Workgroup_barrier | If _ ->
+    (gh-ocannl-1451, gh-ocannl-2536). Projected directly from {!classify_statement} so write
+    classification has one owner. A [Tile_mma] writes its accumulator [d] (its [fallback] is the
+    same write, spelled scalar). *)
+let direct_write (stmt : t) : Tn.t option =
+  match classify_statement stmt with
+  | Zero_write tn | Indexed_write (tn, _) | Dynamic_write tn | Cooperative_write { d = tn; _ } ->
+      Some tn
+  | Benign | Structural | Local_write | Local_decl | Guard | Scan | Sync_effect | Opaque_effect ->
       None
+
+(** One-layer structural child map over {!t} and {!scalar_t} (gh-ocannl-2536). Exhaustive on {!t}
+    and {!scalar_t}: adding a constructor breaks compilation here rather than requiring every
+    rewriting pass to duplicate AST reconstruction. Callers intercept the constructors they
+    customize (binder shadowing, hardware-loop elimination, replica remapping, [Tile_mma.lane]
+    renaming, [Embed_index] folding) and delegate all other constructors here. *)
+let map_stmt_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (c : t) : t =
+  let map_idcs i = match idx with None -> i | Some f -> Array.map i ~f in
+  match c with
+  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier -> c
+  | Seq (a, b) -> Seq (stmt a, stmt b)
+  | For_loop fc -> For_loop { fc with body = stmt fc.body }
+  | Scan_loop sc ->
+      Scan_loop
+        {
+          sc with
+          carried = List.map sc.carried ~f:(fun c -> { c with init = scalar c.init });
+          body = stmt sc.body;
+        }
+  | If { cond = c, cp; body } -> If { cond = (scalar c, cp); body = stmt body }
+  | Set ({ idcs; llsc; _ } as s) -> Set { s with idcs = map_idcs idcs; llsc = scalar llsc }
+  | Set_dynamic ({ idcs; dyn_value = v, vp; llsc; _ } as sd) ->
+      Set_dynamic { sd with idcs = map_idcs idcs; dyn_value = (scalar v, vp); llsc = scalar llsc }
+  | Set_from_vec ({ idcs; arg = v, vp; _ } as sv) ->
+      Set_from_vec { sv with idcs = map_idcs idcs; arg = (scalar v, vp) }
+  | Set_local (id, llsc) -> Set_local (id, scalar llsc)
+  | Tile_mma ({ d = dt, di; a = at, ai; b = bt, bi; fallback; _ } as tm) ->
+      Tile_mma
+        {
+          tm with
+          d = (dt, map_idcs di);
+          a = (at, map_idcs ai);
+          b = (bt, map_idcs bi);
+          fallback = stmt fallback;
+        }
+
+let map_scalar_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (sc : scalar_t) :
+    scalar_t =
+  let map_idcs i = match idx with None -> i | Some f -> Array.map i ~f in
+  match sc with
+  | Constant _ | Constant_bits _ | Get_local _ -> sc
+  | Embed_index i -> ( match idx with None -> sc | Some f -> Embed_index (f i))
+  | Get (tn, idcs) -> Get (tn, map_idcs idcs)
+  | Get_dynamic ({ idcs; dyn_value = v, vp; _ } as gd) ->
+      Get_dynamic { gd with idcs = map_idcs idcs; dyn_value = (scalar v, vp) }
+  | Get_merge_buffer (tn, idcs) -> Get_merge_buffer (tn, map_idcs idcs)
+  | Local_scope ({ body; orig_indices; _ } as ls) ->
+      Local_scope { ls with body = stmt body; orig_indices = map_idcs orig_indices }
+  | Unop (op, (v, vp)) -> Unop (op, (scalar v, vp))
+  | Binop (op, (v1, p1), (v2, p2)) -> Binop (op, (scalar v1, p1), (scalar v2, p2))
+  | Ternop (op, (v1, p1), (v2, p2), (v3, p3)) ->
+      Ternop (op, (scalar v1, p1), (scalar v2, p2), (scalar v3, p3))
+
+let rec map_indices ~fidx (c : t) : t =
+  map_stmt_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx c
+
+and map_scalar_indices ~fidx (sc : scalar_t) : scalar_t =
+  map_scalar_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx sc
 
 (* gh-ocannl-1451: the one statement-position walk -- loops, scans, guards and sequences, in source
    order; never a scalar (so never a [Local_scope] body or a scan's synthetic local assignments),
@@ -1768,12 +1857,12 @@ let select_arm_is_load_free scalar =
           | Binop _ | Unop _ ->
               if load_free then Continue true else Prune false);
       statement =
-        (fun _ load_free -> function
-          | Staged_compilation _ | Workgroup_barrier | Tile_mma _ | Zero_out _ | Set _
-          | Set_dynamic _ | Set_from_vec _ ->
+        (fun _ load_free stmt ->
+          match classify_statement stmt with
+          | Zero_write _ | Indexed_write _ | Dynamic_write _ | Cooperative_write _ | Sync_effect
+          | Opaque_effect ->
               Prune false
-          | Noop | Comment _ | Seq _ | For_loop _ | Scan_loop _ | If _ | Declare_local _
-          | Set_local _ ->
+          | Benign | Structural | Local_write | Local_decl | Guard | Scan ->
               if load_free then Continue true else Prune false);
     }
   in
@@ -2264,8 +2353,8 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
     }
   in
   let statement _ () (stmt : t) =
-    (match stmt with
-    | Zero_out tn ->
+    (match classify_statement stmt with
+    | Zero_write tn ->
         let traced : traced_array = get_node traced_store tn in
         if (not traced.has_assignment) && not (Hash_set.mem read_seen tn) then (
           traced.zero_initialized_by_code <- true;
@@ -2273,17 +2362,16 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
           traced.is_complex <- false;
           if is_scalar_dims tn then traced.is_scalar_constexpr <- true);
         traced.zeroed_out <- true
-    | Set { idcs; _ } | Set_from_vec { idcs; _ } -> check_no_concat idcs
-    | Set_dynamic _ ->
+    | Indexed_write (_, idcs) -> check_no_concat idcs
+    | Dynamic_write _ ->
         (* gh-466: [rewrite_one_hot_reductions] constructs [Set_dynamic] after fact tracing. *)
         invalid_arg "Low_level.trace_node_facts: Set_dynamic reached fact tracing"
-    | Tile_mma _ ->
+    | Cooperative_write _ ->
         (* Schedule transforms construct [Tile_mma] after the optimization pipeline ran; it never
            reaches fact tracing. *)
         invalid_arg "Low_level.trace_node_facts: Tile_mma reached the optimization pipeline"
-    | stmt when Option.is_some (direct_write stmt) ->
-        invalid_arg "Low_level.trace_node_facts: a write this pass does not trace reached it"
-    | _ -> ());
+    | Benign | Structural | Local_write | Local_decl | Guard | Scan | Sync_effect | Opaque_effect ->
+        ());
     lhs :=
       (match stmt with
       | Set { tn; idcs; _ } | Set_from_vec { tn; idcs; _ } -> Some (tn, idcs)
@@ -2825,14 +2913,15 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
                 (top_llc : t)];
               raise @@ Non_virtual code)))
   in
-  (* gh-ocannl-1628: the legality walk runs on {!Access_fold} with {!Access_fold.structural} (every
-     operand, dead loops, scope bodies; pre-order hooks preserve first-refusal provenance order).
-     Unknown writes are caught via {!direct_write}, mirroring {!trace_node_facts}. *)
+  (* gh-ocannl-1628, gh-ocannl-2536: the legality walk runs on {!Access_fold} with
+     {!Access_fold.structural} (every operand, dead loops, scope bodies; pre-order hooks preserve
+     first-refusal provenance order), matching exhaustively on {!classify_statement} with no
+     fail-open wildcard. *)
   let check_legality llc =
     let open Access_fold in
     let statement ctx () stmt =
-      (match stmt with
-      | Scan_loop _ ->
+      (match classify_statement stmt with
+      | Scan ->
           (* gh-ocannl-696: a scan anywhere in the captured computation refuses the candidate.
              Writing the candidate inside it is the obvious case -- cell [i]'s value depends on the
              whole prefix through state the index does not parameterize, so replaying instance [i]
@@ -2841,8 +2930,8 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
              which cannot keep it without re-minting its carried locals per replay. One verdict for
              the three, decided where the computation is captured. *)
           raise @@ Non_virtual "148:scan-recurrence"
-      | Zero_out tn -> if Tn.equal tn top_tn then has_setter := true
-      | Set { tn; idcs; _ } | Set_from_vec { tn; idcs; _ } ->
+      | Zero_write tn -> if Tn.equal tn top_tn then has_setter := true
+      | Indexed_write (tn, idcs) ->
           if Tn.equal tn top_tn then (
             check_idcs (binder_widths ctx) idcs;
             has_setter := true)
@@ -2859,30 +2948,24 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
          captured nest does it ([row_hoisted_local] in
          test/operations/virtual_rejection_boundary.ml). It also still guards a hoisted program
          re-entering virtualization. *)
-      | Declare_local _ -> raise @@ Non_virtual "19:declare-local"
-      | Staged_compilation _ -> raise @@ Non_virtual "8:staged-compilation"
+      | Local_decl -> raise @@ Non_virtual "19:declare-local"
+      | Opaque_effect -> raise @@ Non_virtual "8:staged-compilation"
       (* A barrier is an opaque effect: a computation containing one cannot be inlined/recomputed.
          Defensive: schedule transforms run after virtualization, so this should be unreachable. *)
-      | Workgroup_barrier -> raise @@ Non_virtual "141:workgroup-barrier"
+      | Sync_effect -> raise @@ Non_virtual "141:workgroup-barrier"
       (* Cooperative statements are barrier-strength opaque effects; defensive like the barrier. *)
-      | Tile_mma _ -> raise @@ Non_virtual "143:tile-mma"
+      | Cooperative_write _ -> raise @@ Non_virtual "143:tile-mma"
       (* gh-466: a dynamically-indexed write is never a definite write of a virtual candidate.
          Defensive: [rewrite_one_hot_reductions] runs after virtualization. *)
-      | Set_dynamic _ -> raise @@ Non_virtual "144:dynamic-write"
+      | Dynamic_write _ -> raise @@ Non_virtual "144:dynamic-write"
       (* Conservative in v1: a guarded computation is not inlined (a conditional write is not a
          definite write, so recomputing it at the read site could read an unset scope). This arm
          sees guards INTERIOR to the captured subtree; a guard ENCLOSING it is reported by the
          caller via [~guarded] (gh-651). Reachable pre-virtualization: [Assignments.to_low_level]
          emits interval guards for clamped-window pooling (gh-504) and extent guards for symbolic
          extents (gh-490), besides the launch-extent guards introduced at backend-compile time. *)
-      | If _ -> raise @@ Non_virtual "142:guarded-computation"
-      | stmt when Option.is_some (direct_write stmt) ->
-          invalid_arg
-            "Low_level.check_and_store_virtual: a write this pass does not handle reached it"
-      (* Deliberately fail-open on unrecognised non-write statements (gh-ocannl-1628) so a new
-         constructor flags only [Access_fold] and [direct_write]; [direct_write] catches unknown
-         writes only, so a new non-write effect constructor must add a refusal arm here. *)
-      | _ -> ());
+      | Guard -> raise @@ Non_virtual "142:guarded-computation"
+      | Benign | Structural | Local_write -> ());
       Continue ()
     in
     let scalar ctx () llsc =
@@ -9719,15 +9802,16 @@ let loop_ranges (llc : t) : Affine.Loop_ranges.t =
 let iter_buffer_accesses ~(touch : Tn.t -> unit) ~(on_opaque : unit -> unit) (c : t) : unit =
   let open Access_fold in
   let statement _ () stmt =
-    Option.iter (direct_write stmt) ~f:touch;
-    (match stmt with
-    | Staged_compilation _ -> on_opaque ()
-    | Tile_mma { a = a, _; b = b, _; _ } ->
-        (* [d] was touched by [direct_write stmt] above; [Access_fold] descends into [fallback]
+    (match classify_statement stmt with
+    | Zero_write tn | Indexed_write (tn, _) | Dynamic_write tn -> touch tn
+    | Cooperative_write { d; a; b } ->
+        (* Touch header operands in write-then-read order; [Access_fold] descends into [fallback]
            next. *)
+        touch d;
         touch a;
         touch b
-    | _ -> ());
+    | Opaque_effect -> on_opaque ()
+    | Benign | Structural | Local_write | Local_decl | Guard | Scan | Sync_effect -> ());
     Continue ()
   in
   let scalar _ () sc =
@@ -9790,7 +9874,13 @@ let sink_zero_outs (llc : t) : t =
         (!s, !opaque))
   in
   let barrier i =
-    snd accesses.(i) || match lines.(i) with Workgroup_barrier -> true | _ -> false
+    snd accesses.(i)
+    ||
+    match classify_statement lines.(i) with
+    | Sync_effect | Opaque_effect -> true
+    | Zero_write _ | Indexed_write _ | Dynamic_write _ | Cooperative_write _ | Benign | Structural
+    | Local_write | Local_decl | Guard | Scan ->
+        false
   in
   (* [inserts.(j)]: sunk [Zero_out] lines re-emitted just before line [j], in original order. *)
   let inserts = Array.create ~len:(n + 1) [] in
@@ -11906,9 +11996,11 @@ let elide_covered_zeros (segments : t list) : t option list =
     let rec go j =
       if j >= n then None
       else
-        match snd lines.(j) with
-        | Workgroup_barrier -> None
-        | line ->
+        let line = snd lines.(j) in
+        match classify_statement line with
+        | Sync_effect | Opaque_effect -> None
+        | Zero_write _ | Indexed_write _ | Dynamic_write _ | Cooperative_write _ | Benign
+        | Structural | Local_write | Local_decl | Guard | Scan ->
             let touched = ref false and opaque = ref false in
             iter_buffer_accesses line
               ~touch:(fun tn' -> if Tn.equal tn tn' then touched := true)
@@ -13691,9 +13783,7 @@ let hosted_constant_inits_to_link_time (plc : Tn.Placements.t) (traced_store : t
           match stmt with
           | Zero_out tn -> note_write tn true
           | Set { tn; llsc; _ } -> note_write tn (match llsc with Constant _ -> true | _ -> false)
-          | Set_dynamic { tn; _ } | Set_from_vec { tn; _ } | Tile_mma { d = tn, _; _ } ->
-              note_write tn false
-          | _ -> ());
+          | stmt -> Option.iter (direct_write stmt) ~f:(fun tn -> note_write tn false));
     }
   in
   fold ~policy ~hooks ~init:() llc;
@@ -16636,6 +16726,19 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
   let cell_reduce_loops : Indexing.symbol Hashtbl.M(Indexing.Symbol).t =
     Hashtbl.create (module Indexing.Symbol)
   in
+  let subst_indices_bound ~sym ?on_embed ~idx (c : t) : t =
+    let rec go_stmt = function
+      | For_loop fc when Indexing.equal_symbol fc.index sym -> For_loop fc
+      | Scan_loop sc when Indexing.equal_symbol sc.index sym ->
+          Scan_loop
+            { sc with carried = List.map sc.carried ~f:(fun c -> { c with init = go_sc c.init }) }
+      | other -> map_stmt_children ~stmt:go_stmt ~scalar:go_sc ~idx other
+    and go_sc = function
+      | Embed_index i -> ( match on_embed with Some f -> f i | None -> Embed_index (idx i))
+      | other -> map_scalar_children ~stmt:go_stmt ~scalar:go_sc ~idx other
+    in
+    go_stmt c
+  in
   (* Step 3: eliminate all [Grid], [Workgroup], and ordinary [Workgroup_reduce] loops by
      substituting their index symbols with the canonical slot coordinates (plus extent guards where
      an axis is narrower than its slot maximum). *)
@@ -16649,71 +16752,12 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
     | Indexing.Concat syms -> Indexing.Concat (List.map syms ~f:(rename_sym sym_map))
     | (Indexing.Fixed_idx _ | Indexing.Sub_axis) as idx -> idx
   in
-  let rename_idcs sym_map idcs = Array.map idcs ~f:(rename_idx sym_map) in
   let rec elim_hw sym_map (c : t) : t =
     match c with
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
-        c
-    | Seq (a, b) -> Seq (elim_hw sym_map a, elim_hw sym_map b)
-    | Set { tn; idcs; llsc; debug } ->
-        Set { tn; idcs = rename_idcs sym_map idcs; llsc = elim_hw_scalar sym_map llsc; debug }
-    | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp; llsc; debug } ->
-        Set_dynamic
-          {
-            tn;
-            idcs = rename_idcs sym_map idcs;
-            dyn_axis;
-            dyn_value = (elim_hw_scalar sym_map v, vp);
-            llsc = elim_hw_scalar sym_map llsc;
-            debug;
-          }
-    | Set_from_vec { tn; idcs; length; vec_unop; arg = v, vp; debug } ->
-        Set_from_vec
-          {
-            tn;
-            idcs = rename_idcs sym_map idcs;
-            length;
-            vec_unop;
-            arg = (elim_hw_scalar sym_map v, vp);
-            debug;
-          }
-    | Set_local (id, llsc) -> Set_local (id, elim_hw_scalar sym_map llsc)
-    | If { cond = cond, cp; body } ->
-        If { cond = (elim_hw_scalar sym_map cond, cp); body = elim_hw sym_map body }
-    | Tile_mma
-        {
-          d = d_tn, d_i;
-          a = a_tn, a_i;
-          b = b_tn, b_i;
-          lane;
-          fallback;
-          ta;
-          tb;
-          m;
-          n;
-          k;
-          ldd;
-          lda;
-          ldb;
-          tile;
-        } ->
-        Tile_mma
-          {
-            d = (d_tn, rename_idcs sym_map d_i);
-            a = (a_tn, rename_idcs sym_map a_i);
-            b = (b_tn, rename_idcs sym_map b_i);
-            lane = rename_sym sym_map lane;
-            fallback = elim_hw sym_map fallback;
-            ta;
-            tb;
-            m;
-            n;
-            k;
-            ldd;
-            lda;
-            ldb;
-            tile;
-          }
+    | Tile_mma tm ->
+        map_stmt_children ~stmt:(elim_hw sym_map) ~scalar:(elim_hw_scalar sym_map)
+          ~idx:(rename_idx sym_map)
+          (Tile_mma { tm with lane = rename_sym sym_map tm.lane })
     | Scan_loop ({ index; carried; body; _ } as sc) ->
         let carried =
           List.map carried ~f:(fun c -> { c with init = elim_hw_scalar sym_map c.init })
@@ -16786,31 +16830,12 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
               | None ->
                   For_loop
                     { index; from_; to_; axis; body = elim_hw (Map.remove sym_map index) body }))
+    | other ->
+        map_stmt_children ~stmt:(elim_hw sym_map) ~scalar:(elim_hw_scalar sym_map)
+          ~idx:(rename_idx sym_map) other
   and elim_hw_scalar sym_map (s : scalar_t) : scalar_t =
-    match s with
-    | Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _ -> s
-    | Embed_index idx -> Embed_index (rename_idx sym_map idx)
-    | Get (tn, idcs) -> Get (tn, rename_idcs sym_map idcs)
-    | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp } ->
-        Get_dynamic
-          {
-            tn;
-            idcs = rename_idcs sym_map idcs;
-            dyn_axis;
-            dyn_value = (elim_hw_scalar sym_map v, vp);
-          }
-    | Local_scope { id; body; orig_indices; mint } ->
-        Local_scope
-          { id; body = elim_hw sym_map body; orig_indices = rename_idcs sym_map orig_indices; mint }
-    | Unop (op, (v, vp)) -> Unop (op, (elim_hw_scalar sym_map v, vp))
-    | Binop (op, (v1, p1), (v2, p2)) ->
-        Binop (op, (elim_hw_scalar sym_map v1, p1), (elim_hw_scalar sym_map v2, p2))
-    | Ternop (op, (v1, p1), (v2, p2), (v3, p3)) ->
-        Ternop
-          ( op,
-            (elim_hw_scalar sym_map v1, p1),
-            (elim_hw_scalar sym_map v2, p2),
-            (elim_hw_scalar sym_map v3, p3) )
+    map_scalar_children ~stmt:(elim_hw sym_map) ~scalar:(elim_hw_scalar sym_map)
+      ~idx:(rename_idx sym_map) s
   in
   let wg_body = elim_hw (Map.empty (module Indexing.Symbol)) llc in
   let rec has_sync = function
@@ -16843,52 +16868,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
           Hash_set.add seen_private tn.Tn.uid;
           touched_private := tn :: !touched_private)
       in
-      let rec collect_tns_stmt = function
-        | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> ()
-        | Zero_out tn -> note_tn tn
-        | Set { tn; llsc; _ } ->
-            note_tn tn;
-            collect_tns_scalar llsc
-        | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-            note_tn tn;
-            collect_tns_scalar v;
-            collect_tns_scalar llsc
-        | Set_from_vec { tn; arg = v, _; _ } ->
-            note_tn tn;
-            collect_tns_scalar v
-        | Set_local (_, llsc) -> collect_tns_scalar llsc
-        | Seq (a, b) ->
-            collect_tns_stmt a;
-            collect_tns_stmt b
-        | For_loop { body; _ } -> collect_tns_stmt body
-        | If { cond = c, _; body } ->
-            collect_tns_scalar c;
-            collect_tns_stmt body
-        | Scan_loop { carried; body; _ } ->
-            List.iter carried ~f:(fun c -> collect_tns_scalar c.init);
-            collect_tns_stmt body
-        | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; fallback; _ } ->
-            note_tn d_tn;
-            note_tn a_tn;
-            note_tn b_tn;
-            collect_tns_stmt fallback
-      and collect_tns_scalar = function
-        | Constant _ | Constant_bits _ | Embed_index _ | Get_local _ | Get_merge_buffer _ -> ()
-        | Get (tn, _) -> note_tn tn
-        | Get_dynamic { tn; dyn_value = v, _; _ } ->
-            note_tn tn;
-            collect_tns_scalar v
-        | Local_scope { body; _ } -> collect_tns_stmt body
-        | Unop (_, (v, _)) -> collect_tns_scalar v
-        | Binop (_, (v1, _), (v2, _)) ->
-            collect_tns_scalar v1;
-            collect_tns_scalar v2
-        | Ternop (_, (v1, _), (v2, _), (v3, _)) ->
-            collect_tns_scalar v1;
-            collect_tns_scalar v2;
-            collect_tns_scalar v3
-      in
-      collect_tns_stmt wg_body;
+      iter_buffer_accesses ~touch:note_tn ~on_opaque:(fun () -> ()) wg_body;
       let tn_replicas : Tn.t Hashtbl.M(Int).t = Hashtbl.create (module Int) in
       List.iter (List.rev !touched_private) ~f:(fun tn ->
           if Map.mem proc.swizzled tn || Map.mem proc.pipelined tn then
@@ -17013,90 +16993,42 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
                 "Low_level.serialize_workgroup_barriers: backward Scan_loop index in Concat"
           | idx -> idx
         in
-        let subst_idcs = Array.map ~f:subst_idx in
-        let rec go_stmt = function
-          | ( Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _
-            | Workgroup_barrier ) as s ->
-              s
-          | Seq (a, b) -> Seq (go_stmt a, go_stmt b)
-          | For_loop fc when Indexing.equal_symbol fc.index sym -> For_loop fc
-          | For_loop fc -> For_loop { fc with body = go_stmt fc.body }
-          | Scan_loop sc ->
-              let carried = List.map sc.carried ~f:(fun c -> { c with init = go_sc c.init }) in
-              let body = if Indexing.equal_symbol sc.index sym then sc.body else go_stmt sc.body in
-              Scan_loop { sc with carried; body }
-          | If { cond = c, cp; body } -> If { cond = (go_sc c, cp); body = go_stmt body }
-          | Set { tn; idcs; llsc; debug } ->
-              Set { tn; idcs = subst_idcs idcs; llsc = go_sc llsc; debug }
-          | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp; llsc; debug } ->
-              Set_dynamic
-                {
-                  tn;
-                  idcs = subst_idcs idcs;
-                  dyn_axis;
-                  dyn_value = (go_sc v, vp);
-                  llsc = go_sc llsc;
-                  debug;
-                }
-          | Set_from_vec { tn; idcs; length; vec_unop; arg = v, vp; debug } ->
-              Set_from_vec
-                { tn; idcs = subst_idcs idcs; length; vec_unop; arg = (go_sc v, vp); debug }
-          | Set_local (id, llsc) -> Set_local (id, go_sc llsc)
-          | Tile_mma ({ d = dt, di; a = at, ai; b = bt, bi; fallback; _ } as tm) ->
-              Tile_mma
-                {
-                  tm with
-                  d = (dt, subst_idcs di);
-                  a = (at, subst_idcs ai);
-                  b = (bt, subst_idcs bi);
-                  fallback = go_stmt fallback;
-                }
-        and go_sc = function
-          | (Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _) as s -> s
-          | Embed_index idx -> Embed_index (subst_idx idx)
-          | Get (tn, idcs) -> Get (tn, subst_idcs idcs)
-          | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp } ->
-              Get_dynamic { tn; idcs = subst_idcs idcs; dyn_axis; dyn_value = (go_sc v, vp) }
-          | Local_scope { id; body; orig_indices; mint } ->
-              Local_scope { id; body = go_stmt body; orig_indices = subst_idcs orig_indices; mint }
-          | Unop (op, (v, vp)) -> Unop (op, (go_sc v, vp))
-          | Binop (op, (v1, p1), (v2, p2)) -> Binop (op, (go_sc v1, p1), (go_sc v2, p2))
-          | Ternop (op, (v1, p1), (v2, p2), (v3, p3)) ->
-              Ternop (op, (go_sc v1, p1), (go_sc v2, p2), (go_sc v3, p3))
-        in
-        go_stmt c
+        subst_indices_bound ~sym ~idx:subst_idx c
       in
-      let rec rewrite_stmt ~cur_wg_idcs ?cell_target = function
-        | (Noop | Comment _ | Staged_compilation _ | Workgroup_barrier) as s -> s
-        | Seq (a, b) ->
-            Seq (rewrite_stmt ~cur_wg_idcs ?cell_target a, rewrite_stmt ~cur_wg_idcs ?cell_target b)
-        | For_loop fc -> (
-            match Hashtbl.find cell_reduce_loops fc.index with
-            | Some coord_sym ->
-                let lane_wg_idcs =
-                  Array.map cur_wg_idcs ~f:(function
-                    | Indexing.Iterator s when Indexing.equal_symbol s coord_sym ->
-                        Indexing.Iterator fc.index
-                    | idx -> idx)
-                in
-                (* Inside a cell-target collective reduction loop, the accumulator target (and its
-                   self-read) stays at lane 0 ([cur_wg_idcs]), while any other per-lane private
-                   array or promoted local reads lane [fc.index] ([lane_wg_idcs]). *)
-                For_loop
-                  {
-                    fc with
-                    body = rewrite_stmt ~cur_wg_idcs:lane_wg_idcs ~cell_target:cur_wg_idcs fc.body;
-                  }
-            | None -> For_loop { fc with body = rewrite_stmt ~cur_wg_idcs ?cell_target fc.body })
-        | If { cond = c, cp; body } ->
-            If
-              {
-                cond = (rewrite_scalar ~cur_wg_idcs ~target_read:None c, cp);
-                body = rewrite_stmt ~cur_wg_idcs ?cell_target body;
-              }
-        | Zero_out tn -> (
+      let rec rewrite_stmt ~cur_wg_idcs ?cell_target (stmt : t) : t =
+        let descend () =
+          map_stmt_children
+            ~stmt:(rewrite_stmt ~cur_wg_idcs ?cell_target)
+            ~scalar:(rewrite_scalar ~cur_wg_idcs ~target_read:None)
+            stmt
+        in
+        match classify_statement stmt with
+        | Benign | Sync_effect | Opaque_effect | Guard -> descend ()
+        | Structural -> (
+            match stmt with
+            | For_loop fc -> (
+                match Hashtbl.find cell_reduce_loops fc.index with
+                | Some coord_sym ->
+                    let lane_wg_idcs =
+                      Array.map cur_wg_idcs ~f:(function
+                        | Indexing.Iterator s when Indexing.equal_symbol s coord_sym ->
+                            Indexing.Iterator fc.index
+                        | idx -> idx)
+                    in
+                    (* Inside a cell-target collective reduction loop, the accumulator target (and
+                       its self-read) stays at lane 0 ([cur_wg_idcs]), while any other per-lane
+                       private array or promoted local reads lane [fc.index] ([lane_wg_idcs]). *)
+                    For_loop
+                      {
+                        fc with
+                        body =
+                          rewrite_stmt ~cur_wg_idcs:lane_wg_idcs ~cell_target:cur_wg_idcs fc.body;
+                      }
+                | None -> descend ())
+            | _ -> descend ())
+        | Zero_write tn -> (
             match Hashtbl.find tn_replicas tn.Tn.uid with
-            | None -> Zero_out tn
+            | None -> stmt
             | Some rep ->
                 loop_over_dims (Lazy.force tn.Tn.dims) ~body:(fun idcs ->
                     Set
@@ -17106,121 +17038,148 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
                         llsc = Constant 0.0;
                         debug = "";
                       }))
-        | Set { tn; idcs; llsc; debug } ->
-            let target_wg = Option.value cell_target ~default:cur_wg_idcs in
-            let tn', idcs' = remap_tn_idcs ~cur_wg_idcs:target_wg tn idcs in
-            let target_read = Option.map cell_target ~f:(fun t_wg -> (tn, idcs, t_wg)) in
-            Set
-              {
-                tn = tn';
-                idcs = idcs';
-                llsc = rewrite_scalar ~cur_wg_idcs ~target_read llsc;
-                debug;
-              }
-        | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp; llsc; debug } ->
-            let tn, idcs, dyn_axis =
-              match Hashtbl.find tn_replicas tn.Tn.uid with
-              | None -> (tn, idcs, dyn_axis)
-              | Some rep -> (rep, Array.append cur_wg_idcs idcs, dyn_axis + Array.length cur_wg_idcs)
-            in
-            Set_dynamic
-              {
-                tn;
-                idcs;
-                dyn_axis;
-                dyn_value = (rewrite_scalar ~cur_wg_idcs ~target_read:None v, vp);
-                llsc = rewrite_scalar ~cur_wg_idcs ~target_read:None llsc;
-                debug;
-              }
-        | Set_from_vec { tn; idcs; length; vec_unop; arg = v, vp; debug } ->
-            let tn, idcs = remap_tn_idcs ~cur_wg_idcs tn idcs in
-            Set_from_vec
-              {
-                tn;
-                idcs;
-                length;
-                vec_unop;
-                arg = (rewrite_scalar ~cur_wg_idcs ~target_read:None v, vp);
-                debug;
-              }
-        | Declare_local { id; needs_init } -> (
-            match Hashtbl.find promoted_locals id with
-            | None -> Declare_local { id; needs_init }
-            | Some tn ->
-                if needs_init then Set { tn; idcs = cur_wg_idcs; llsc = Constant 0.0; debug = "" }
-                else Noop)
-        | Set_local (id, orig_llsc) -> (
-            let rewritten_llsc = rewrite_scalar ~cur_wg_idcs ~target_read:None orig_llsc in
-            match Hashtbl.find promoted_locals id with
-            | None -> Set_local (id, rewritten_llsc)
-            | Some tn -> emit_promoted_assign ~cur_wg_idcs ~id ~tn ~orig_llsc ~rewritten_llsc)
-        | Tile_mma ({ d = dt, di; a = at, ai; b = bt, bi; fallback; _ } as tm) ->
-            Tile_mma
-              {
-                tm with
-                d = remap_tn_idcs ~cur_wg_idcs dt di;
-                a = remap_tn_idcs ~cur_wg_idcs at ai;
-                b = remap_tn_idcs ~cur_wg_idcs bt bi;
-                fallback = rewrite_stmt ~cur_wg_idcs fallback;
-              }
-        | Scan_loop ({ index; from_; to_; direction; carried; body } as sc) ->
-            if not (has_sync body) then
-              Scan_loop
-                {
-                  sc with
-                  carried =
+        | Indexed_write _ -> (
+            match stmt with
+            | Set { tn; idcs; llsc; debug } ->
+                let target_wg = Option.value cell_target ~default:cur_wg_idcs in
+                let tn', idcs' = remap_tn_idcs ~cur_wg_idcs:target_wg tn idcs in
+                let target_read = Option.map cell_target ~f:(fun t_wg -> (tn, idcs, t_wg)) in
+                Set
+                  {
+                    tn = tn';
+                    idcs = idcs';
+                    llsc = rewrite_scalar ~cur_wg_idcs ~target_read llsc;
+                    debug;
+                  }
+            | Set_from_vec { tn; idcs; length; vec_unop; arg = v, vp; debug } ->
+                let tn, idcs = remap_tn_idcs ~cur_wg_idcs tn idcs in
+                Set_from_vec
+                  {
+                    tn;
+                    idcs;
+                    length;
+                    vec_unop;
+                    arg = (rewrite_scalar ~cur_wg_idcs ~target_read:None v, vp);
+                    debug;
+                  }
+            | _ ->
+                invalid_arg
+                  "Low_level.serialize_workgroup_barriers: unhandled indexed write in rewrite_stmt")
+        | Dynamic_write _ -> (
+            match stmt with
+            | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp; llsc; debug } ->
+                let tn, idcs, dyn_axis =
+                  match Hashtbl.find tn_replicas tn.Tn.uid with
+                  | None -> (tn, idcs, dyn_axis)
+                  | Some rep ->
+                      (rep, Array.append cur_wg_idcs idcs, dyn_axis + Array.length cur_wg_idcs)
+                in
+                Set_dynamic
+                  {
+                    tn;
+                    idcs;
+                    dyn_axis;
+                    dyn_value = (rewrite_scalar ~cur_wg_idcs ~target_read:None v, vp);
+                    llsc = rewrite_scalar ~cur_wg_idcs ~target_read:None llsc;
+                    debug;
+                  }
+            | _ ->
+                invalid_arg
+                  "Low_level.serialize_workgroup_barriers: unhandled dynamic write in rewrite_stmt")
+        | Local_decl -> (
+            match stmt with
+            | Declare_local { id; needs_init } -> (
+                match Hashtbl.find promoted_locals id with
+                | None -> stmt
+                | Some tn ->
+                    if needs_init then
+                      Set { tn; idcs = cur_wg_idcs; llsc = Constant 0.0; debug = "" }
+                    else Noop)
+            | _ ->
+                invalid_arg
+                  "Low_level.serialize_workgroup_barriers: unhandled local decl in rewrite_stmt")
+        | Local_write -> (
+            match stmt with
+            | Set_local (id, orig_llsc) -> (
+                let rewritten_llsc = rewrite_scalar ~cur_wg_idcs ~target_read:None orig_llsc in
+                match Hashtbl.find promoted_locals id with
+                | None -> Set_local (id, rewritten_llsc)
+                | Some tn -> emit_promoted_assign ~cur_wg_idcs ~id ~tn ~orig_llsc ~rewritten_llsc)
+            | _ ->
+                invalid_arg
+                  "Low_level.serialize_workgroup_barriers: unhandled local write in rewrite_stmt")
+        | Cooperative_write _ -> (
+            match stmt with
+            | Tile_mma ({ d = dt, di; a = at, ai; b = bt, bi; fallback; _ } as tm) ->
+                Tile_mma
+                  {
+                    tm with
+                    d = remap_tn_idcs ~cur_wg_idcs dt di;
+                    a = remap_tn_idcs ~cur_wg_idcs at ai;
+                    b = remap_tn_idcs ~cur_wg_idcs bt bi;
+                    fallback = rewrite_stmt ~cur_wg_idcs fallback;
+                  }
+            | _ ->
+                invalid_arg
+                  "Low_level.serialize_workgroup_barriers: unhandled cooperative write in \
+                   rewrite_stmt")
+        | Scan -> (
+            match stmt with
+            | Scan_loop { index; from_; to_; direction; carried; body } ->
+                if not (has_sync body) then
+                  map_stmt_children ~stmt:(rewrite_stmt ~cur_wg_idcs)
+                    ~scalar:(rewrite_scalar ~cur_wg_idcs ~target_read:None)
+                    stmt
+                else
+                  let inits =
                     List.map carried ~f:(fun c ->
-                        { c with init = rewrite_scalar ~cur_wg_idcs ~target_read:None c.init });
-                  body = rewrite_stmt ~cur_wg_idcs body;
-                }
-            else
-              let inits =
-                List.map carried ~f:(fun c ->
-                    let tn = Hashtbl.find_exn promoted_locals c.prev in
-                    let rewritten_llsc = rewrite_scalar ~cur_wg_idcs ~target_read:None c.init in
-                    emit_promoted_assign ~cur_wg_idcs ~id:c.prev ~tn ~orig_llsc:c.init
-                      ~rewritten_llsc)
-              in
-              let rotations =
-                List.map carried ~f:(fun c ->
-                    let prev_tn = Hashtbl.find_exn promoted_locals c.prev in
-                    let next_tn = Hashtbl.find_exn promoted_locals c.next in
-                    Set
-                      {
-                        tn = prev_tn;
-                        idcs = cur_wg_idcs;
-                        llsc = Get (next_tn, cur_wg_idcs);
-                        debug = "";
-                      })
-              in
-              let loop =
-                match direction with
-                | Forward ->
-                    For_loop
-                      {
-                        index;
-                        from_;
-                        to_;
-                        axis = Serial;
-                        body = unflat_lines (rewrite_stmt ~cur_wg_idcs body :: rotations);
-                      }
-                | Backward ->
-                    let k = Indexing.get_symbol () in
-                    let body_rev =
-                      subst_backward_index ~sym:index ~k ~to_ (rewrite_stmt ~cur_wg_idcs body)
-                    in
-                    For_loop
-                      {
-                        index = k;
-                        from_ = 0;
-                        to_ = to_ - from_;
-                        axis = Serial;
-                        body = unflat_lines (body_rev :: rotations);
-                      }
-              in
-              unflat_lines (inits @ [ loop ])
+                        let tn = Hashtbl.find_exn promoted_locals c.prev in
+                        let rewritten_llsc = rewrite_scalar ~cur_wg_idcs ~target_read:None c.init in
+                        emit_promoted_assign ~cur_wg_idcs ~id:c.prev ~tn ~orig_llsc:c.init
+                          ~rewritten_llsc)
+                  in
+                  let rotations =
+                    List.map carried ~f:(fun c ->
+                        let prev_tn = Hashtbl.find_exn promoted_locals c.prev in
+                        let next_tn = Hashtbl.find_exn promoted_locals c.next in
+                        Set
+                          {
+                            tn = prev_tn;
+                            idcs = cur_wg_idcs;
+                            llsc = Get (next_tn, cur_wg_idcs);
+                            debug = "";
+                          })
+                  in
+                  let loop =
+                    match direction with
+                    | Forward ->
+                        For_loop
+                          {
+                            index;
+                            from_;
+                            to_;
+                            axis = Serial;
+                            body = unflat_lines (rewrite_stmt ~cur_wg_idcs body :: rotations);
+                          }
+                    | Backward ->
+                        let k = Indexing.get_symbol () in
+                        let body_rev =
+                          subst_backward_index ~sym:index ~k ~to_ (rewrite_stmt ~cur_wg_idcs body)
+                        in
+                        For_loop
+                          {
+                            index = k;
+                            from_ = 0;
+                            to_ = to_ - from_;
+                            axis = Serial;
+                            body = unflat_lines (body_rev :: rotations);
+                          }
+                  in
+                  unflat_lines (inits @ [ loop ])
+            | _ ->
+                invalid_arg "Low_level.serialize_workgroup_barriers: unhandled scan in rewrite_stmt"
+            )
       and rewrite_scalar ~cur_wg_idcs ~target_read = function
-        | (Constant _ | Constant_bits _ | Embed_index _ | Get_merge_buffer _) as s -> s
         | Get (tn, idcs) ->
             let wg =
               match target_read with
@@ -17250,18 +17209,13 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
             | Some tn -> Get (tn, cur_wg_idcs))
         | Local_scope { id; body; orig_indices; mint } ->
             Local_scope { id; body = rewrite_stmt ~cur_wg_idcs body; orig_indices; mint }
-        | Unop (op, (v, vp)) -> Unop (op, (rewrite_scalar ~cur_wg_idcs ~target_read v, vp))
-        | Binop (op, (v1, p1), (v2, p2)) ->
-            Binop
-              ( op,
-                (rewrite_scalar ~cur_wg_idcs ~target_read v1, p1),
-                (rewrite_scalar ~cur_wg_idcs ~target_read v2, p2) )
-        | Ternop (op, (v1, p1), (v2, p2), (v3, p3)) ->
-            Ternop
-              ( op,
-                (rewrite_scalar ~cur_wg_idcs ~target_read v1, p1),
-                (rewrite_scalar ~cur_wg_idcs ~target_read v2, p2),
-                (rewrite_scalar ~cur_wg_idcs ~target_read v3, p3) )
+        | other ->
+            if Option.is_some (direct_read other) then
+              invalid_arg
+                "Low_level.serialize_workgroup_barriers: unhandled buffer read in rewrite_scalar";
+            map_scalar_children ~stmt:(rewrite_stmt ~cur_wg_idcs)
+              ~scalar:(rewrite_scalar ~cur_wg_idcs ~target_read)
+              other
       in
       rewrite_stmt ~cur_wg_idcs:wg_idcs wg_body
   in
@@ -17333,34 +17287,39 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
       | _ -> false
     in
     let check_idcs = Array.exists ~f:check_idx in
-    let rec check_stmt = function
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          false
-      | Seq (a, b) -> check_stmt a || check_stmt b
-      | For_loop { index; body; _ } -> (not (Indexing.equal_symbol index sym)) && check_stmt body
-      | Scan_loop { index; carried; body; _ } ->
-          List.exists carried ~f:(fun c -> check_sc c.init)
-          || ((not (Indexing.equal_symbol index sym)) && check_stmt body)
-      | If { cond = c, _; body } -> check_sc c || check_stmt body
-      | Set { idcs; llsc; _ } -> check_idcs idcs || check_sc llsc
-      | Set_dynamic { idcs; dyn_value = v, _; llsc; _ } ->
-          check_idcs idcs || check_sc v || check_sc llsc
-      | Set_from_vec { idcs; arg = v, _; _ } -> check_idcs idcs || check_sc v
-      | Set_local (_, llsc) -> check_sc llsc
-      | Tile_mma { d = _, di; a = _, ai; b = _, bi; fallback; _ } ->
-          check_idcs di || check_idcs ai || check_idcs bi || check_stmt fallback
-    and check_sc = function
-      | Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _ -> false
-      | Embed_index idx -> check_idx idx
-      | Get (_, idcs) -> check_idcs idcs
-      | Get_dynamic { idcs; dyn_value = v, _; _ } -> check_idcs idcs || check_sc v
-      | Local_scope { body; orig_indices; _ } -> check_stmt body || check_idcs orig_indices
-      | Unop (_, (v, _)) -> check_sc v
-      | Binop (_, (v1, _), (v2, _)) -> check_sc v1 || check_sc v2
-      | Ternop (_, (v1, _), (v2, _), (v3, _)) -> check_sc v1 || check_sc v2 || check_sc v3
+    let open Access_fold in
+    let shadowed ctx =
+      List.exists ctx.loops ~f:(fun (b : binder) -> Indexing.equal_symbol b.index sym)
     in
-    List.exists stmts ~f:check_stmt
+    let statement ctx found stmt =
+      if found || shadowed ctx then Prune found
+      else
+        let hit =
+          match stmt with
+          | Set { idcs; _ } | Set_dynamic { idcs; _ } | Set_from_vec { idcs; _ } -> check_idcs idcs
+          | Tile_mma { d = _, di; a = _, ai; b = _, bi; _ } ->
+              check_idcs di || check_idcs ai || check_idcs bi
+          | _ -> false
+        in
+        if hit then Prune true else Continue false
+    in
+    let scalar ctx found sc =
+      if found || shadowed ctx then Prune found
+      else
+        let hit =
+          match sc with
+          | Embed_index idx -> check_idx idx
+          | Get (_, idcs)
+          | Get_dynamic { idcs; _ }
+          | Get_merge_buffer (_, idcs)
+          | Local_scope { orig_indices = idcs; _ } ->
+              check_idcs idcs
+          | _ -> false
+        in
+        if hit then Prune true else Continue false
+    in
+    let hooks = { (hooks ()) with statement; scalar } in
+    List.exists stmts ~f:(fold ~policy:structural ~hooks ~init:false)
   in
   let shift_symbol_by_one ~sym (c : t) : t =
     let shift_idx = function
@@ -17374,65 +17333,11 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
           if delta = 0 then idx else Indexing.affine ~symbols ~offset:(offset + delta)
       | idx -> idx
     in
-    let shift_idcs = Array.map ~f:shift_idx in
-    let rec go_stmt = function
-      | (Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier)
-        as s ->
-          s
-      | Seq (a, b) -> Seq (go_stmt a, go_stmt b)
-      | For_loop fc when Indexing.equal_symbol fc.index sym -> For_loop fc
-      | For_loop fc -> For_loop { fc with body = go_stmt fc.body }
-      | Scan_loop sc ->
-          let carried = List.map sc.carried ~f:(fun c -> { c with init = go_sc c.init }) in
-          let body = if Indexing.equal_symbol sc.index sym then sc.body else go_stmt sc.body in
-          Scan_loop { sc with carried; body }
-      | If { cond = c, cp; body } -> If { cond = (go_sc c, cp); body = go_stmt body }
-      | Set { tn; idcs; llsc; debug } ->
-          Set { tn; idcs = shift_idcs idcs; llsc = go_sc llsc; debug }
-      | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp; llsc; debug } ->
-          Set_dynamic
-            {
-              tn;
-              idcs = shift_idcs idcs;
-              dyn_axis;
-              dyn_value = (go_sc v, vp);
-              llsc = go_sc llsc;
-              debug;
-            }
-      | Set_from_vec { tn; idcs; length; vec_unop; arg = v, vp; debug } ->
-          Set_from_vec { tn; idcs = shift_idcs idcs; length; vec_unop; arg = (go_sc v, vp); debug }
-      | Set_local (id, llsc) -> Set_local (id, go_sc llsc)
-      | Tile_mma ({ d = dt, di; a = at, ai; b = bt, bi; fallback; _ } as tm) ->
-          Tile_mma
-            {
-              tm with
-              d = (dt, shift_idcs di);
-              a = (at, shift_idcs ai);
-              b = (bt, shift_idcs bi);
-              fallback = go_stmt fallback;
-            }
-    and go_sc = function
-      | (Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _) as s -> s
-      | Embed_index idx -> Embed_index (shift_idx idx)
-      | Get (tn, idcs) -> Get (tn, shift_idcs idcs)
-      | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp } ->
-          Get_dynamic { tn; idcs = shift_idcs idcs; dyn_axis; dyn_value = (go_sc v, vp) }
-      | Local_scope { id; body; orig_indices; mint } ->
-          Local_scope { id; body = go_stmt body; orig_indices = shift_idcs orig_indices; mint }
-      | Unop (op, (v, vp)) -> Unop (op, (go_sc v, vp))
-      | Binop (op, (v1, p1), (v2, p2)) -> Binop (op, (go_sc v1, p1), (go_sc v2, p2))
-      | Ternop (op, (v1, p1), (v2, p2), (v3, p3)) ->
-          Ternop (op, (go_sc v1, p1), (go_sc v2, p2), (go_sc v3, p3))
-    in
-    go_stmt c
+    subst_indices_bound ~sym ~idx:shift_idx c
   in
   let rec strip_barriers = function
     | Workgroup_barrier -> Noop
-    | Seq (a, b) -> Seq (strip_barriers a, strip_barriers b)
-    | For_loop fc -> For_loop { fc with body = strip_barriers fc.body }
-    | If i -> If { i with body = strip_barriers i.body }
-    | Scan_loop sc -> Scan_loop { sc with body = strip_barriers sc.body }
-    | other -> other
+    | other -> map_stmt_children ~stmt:strip_barriers ~scalar:Fn.id other
   in
   let rec has_conditional_sync = function
     | If { body; _ } -> has_sync body
@@ -17467,60 +17372,12 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
              index"
       | idx -> idx
     in
-    let subst_idcs = Array.map ~f:subst_idx in
-    let rec go_stmt = function
-      | (Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier)
-        as s ->
-          s
-      | Seq (a, b) -> Seq (go_stmt a, go_stmt b)
-      | For_loop fc when Indexing.equal_symbol fc.index sym -> For_loop fc
-      | For_loop fc -> For_loop { fc with body = go_stmt fc.body }
-      | Scan_loop sc ->
-          let carried = List.map sc.carried ~f:(fun c -> { c with init = go_sc c.init }) in
-          let body = if Indexing.equal_symbol sc.index sym then sc.body else go_stmt sc.body in
-          Scan_loop { sc with carried; body }
-      | If { cond = c, cp; body } -> If { cond = (go_sc c, cp); body = go_stmt body }
-      | Set { tn; idcs; llsc; debug } ->
-          Set { tn; idcs = subst_idcs idcs; llsc = go_sc llsc; debug }
-      | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp; llsc; debug } ->
-          Set_dynamic
-            {
-              tn;
-              idcs = subst_idcs idcs;
-              dyn_axis;
-              dyn_value = (go_sc v, vp);
-              llsc = go_sc llsc;
-              debug;
-            }
-      | Set_from_vec { tn; idcs; length; vec_unop; arg = v, vp; debug } ->
-          Set_from_vec { tn; idcs = subst_idcs idcs; length; vec_unop; arg = (go_sc v, vp); debug }
-      | Set_local (id, llsc) -> Set_local (id, go_sc llsc)
-      | Tile_mma ({ d = dt, di; a = at, ai; b = bt, bi; fallback; _ } as tm) ->
-          Tile_mma
-            {
-              tm with
-              d = (dt, subst_idcs di);
-              a = (at, subst_idcs ai);
-              b = (bt, subst_idcs bi);
-              fallback = go_stmt fallback;
-            }
-    and go_sc = function
-      | (Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _) as s -> s
-      | Embed_index idx -> (
-          match subst_idx idx with
-          | Indexing.Fixed_idx v -> Constant (Float.of_int v)
-          | other -> Embed_index other)
-      | Get (tn, idcs) -> Get (tn, subst_idcs idcs)
-      | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp } ->
-          Get_dynamic { tn; idcs = subst_idcs idcs; dyn_axis; dyn_value = (go_sc v, vp) }
-      | Local_scope { id; body; orig_indices; mint } ->
-          Local_scope { id; body = go_stmt body; orig_indices = subst_idcs orig_indices; mint }
-      | Unop (op, (v, vp)) -> Unop (op, (go_sc v, vp))
-      | Binop (op, (v1, p1), (v2, p2)) -> Binop (op, (go_sc v1, p1), (go_sc v2, p2))
-      | Ternop (op, (v1, p1), (v2, p2), (v3, p3)) ->
-          Ternop (op, (go_sc v1, p1), (go_sc v2, p2), (go_sc v3, p3))
+    let on_embed idx =
+      match subst_idx idx with
+      | Indexing.Fixed_idx v -> Constant (Float.of_int v)
+      | other -> Embed_index other
     in
-    go_stmt c
+    subst_indices_bound ~sym ~on_embed ~idx:subst_idx c
   in
   (* Rewrite a statement tree so no [For_loop] encloses a conditional sync: hoist loop-invariant
      sync-bearing [If]s outside the loop (splitting into true/false loops) and unroll loop-variant

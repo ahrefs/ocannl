@@ -405,11 +405,53 @@ module Access_fold : sig
   (** [fold] entered at an expression, in the top-level context. Not under [Emitted]. *)
 end
 
+(** Closed semantic classification of a {!t} statement's immediate effect (gh-ocannl-2536).
+
+    Together with {!Access_fold.fold}'s descent, {!classify_statement} is the sole exhaustive match
+    site on {!t} for shared analysis walks: clients match exhaustively on {!statement_class} with no
+    fail-open wildcard. *)
+type statement_class =
+  | Zero_write of Tnode.t  (** Whole-node zeroing ([Zero_out]). *)
+  | Indexed_write of Tnode.t * Indexing.axis_index array
+      (** Statically-indexed buffer write ([Set], [Set_from_vec]). *)
+  | Dynamic_write of Tnode.t  (** Dynamically-indexed scatter ([Set_dynamic]). *)
+  | Cooperative_write of { d : Tnode.t; a : Tnode.t; b : Tnode.t }
+      (** Cooperative tile multiply-accumulate ([Tile_mma]), writing [d] and reading [a] and [b]
+          directly in its header alongside its scalar [fallback]. *)
+  | Benign  (** Inert statement with no runtime effect or children ([Noop], [Comment]). *)
+  | Structural
+      (** Unconditional structural composition or counted loop whose children {!Access_fold} visits
+          ([Seq], [For_loop]). *)
+  | Local_write  (** Assignment to a scope local ([Set_local]); owns no context buffer. *)
+  | Local_decl
+      (** Statement-level local declaration ([Declare_local]); owns no context buffer but blocks
+          virtualization capture. *)
+  | Guard  (** Conditional statement guard ([If]). *)
+  | Scan  (** Loop with loop-carried state ([Scan_loop]). *)
+  | Sync_effect
+      (** Synchronization barrier/fence with no direct buffer access ([Workgroup_barrier]); blocks
+          virtualization, speculation, and zero motion. *)
+  | Opaque_effect
+      (** Opaque effect whose buffer accesses cannot be enumerated ([Staged_compilation]); blocks
+          virtualization, speculation, buffer-liveness aliasing, and zero motion. *)
+
+val classify_statement : t -> statement_class
+(** Classify the immediate effect of a statement (not recursively over sub-statements). *)
+
 val direct_write : t -> Tnode.t option
 (** The tensor node a statement writes itself (not through a sub-statement): [Set], [Set_dynamic],
-    [Set_from_vec], [Zero_out], and a [Tile_mma]'s accumulator. An exhaustive match: with
-    {!Access_fold.fold}'s descent, the one place a new statement constructor must be classified for
-    the write-sensitive walks (gh-ocannl-1451). *)
+    [Set_from_vec], [Zero_out], and a [Tile_mma]'s accumulator. Derived directly from
+    {!classify_statement} (gh-ocannl-1451, gh-ocannl-2536). *)
+
+val map_indices : fidx:(Indexing.axis_index -> Indexing.axis_index) -> t -> t
+(** Recursively apply [fidx] to every {!Indexing.axis_index} occurrence in a statement tree
+    ([Set]/[Set_dynamic]/[Set_from_vec] write indices, [Tile_mma] [d]/[a]/[b] base indices and
+    [fallback], [Get]/[Get_dynamic]/[Get_merge_buffer] read indices, [Local_scope.orig_indices],
+    [Scan_loop.carried] initializers, and [Embed_index]). Leaves [Tile_mma.lane] and loop binders
+    unchanged (gh-ocannl-2536). *)
+
+val map_scalar_indices : fidx:(Indexing.axis_index -> Indexing.axis_index) -> scalar_t -> scalar_t
+(** Scalar entry point of {!map_indices}. *)
 
 type write_demand = {
   written : Tnode.t list;  (** {!direct_write} of every statement reached, program order. *)

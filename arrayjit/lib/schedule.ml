@@ -188,73 +188,10 @@ let subst_axis_index ~sym ~(by : affine_subst) (idx : Indexing.axis_index) : Ind
       else idx
   | Indexing.Concat _ -> idx (* Eliminated during lowering; scheduled loops never carry these. *)
 
-let rec map_code ~fidx (llc : Low_level.t) : Low_level.t =
-  let open Low_level in
-  match llc with
-  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
-      llc
-  | Seq (a, b) -> Seq (map_code ~fidx a, map_code ~fidx b)
-  | For_loop fc -> For_loop { fc with body = map_code ~fidx fc.body }
-  | Scan_loop sc ->
-      Scan_loop
-        {
-          sc with
-          carried = List.map sc.carried ~f:(fun c -> { c with init = map_scalar ~fidx c.init });
-          body = map_code ~fidx sc.body;
-        }
-  | Set { tn; idcs; llsc; debug } ->
-      Set { tn; idcs = Array.map idcs ~f:fidx; llsc = map_scalar ~fidx llsc; debug }
-  | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, p; llsc; debug } ->
-      Set_dynamic
-        {
-          tn;
-          idcs = Array.map idcs ~f:fidx;
-          dyn_axis;
-          dyn_value = (map_scalar ~fidx v, p);
-          llsc = map_scalar ~fidx llsc;
-          debug;
-        }
-  | Set_from_vec { tn; idcs; length; vec_unop; arg = a, p; debug } ->
-      Set_from_vec
-        {
-          tn;
-          idcs = Array.map idcs ~f:fidx;
-          length;
-          vec_unop;
-          arg = (map_scalar ~fidx a, p);
-          debug;
-        }
-  | Set_local (id, llsc) -> Set_local (id, map_scalar ~fidx llsc)
-  | Tile_mma ({ d = d_tn, d_idcs; a = a_tn, a_idcs; b = b_tn, b_idcs; fallback; _ } as tm) ->
-      Tile_mma
-        {
-          tm with
-          d = (d_tn, Array.map d_idcs ~f:fidx);
-          a = (a_tn, Array.map a_idcs ~f:fidx);
-          b = (b_tn, Array.map b_idcs ~f:fidx);
-          (* The fallback's loop symbols are fresh and bound inside it; only free (outer) symbols
-             are substituted, exactly like the base indices. *)
-          fallback = map_code ~fidx fallback;
-        }
-  | If { cond = c, p; body } -> If { cond = (map_scalar ~fidx c, p); body = map_code ~fidx body }
+let map_code ~fidx (llc : Low_level.t) : Low_level.t = Low_level.map_indices ~fidx llc
 
-and map_scalar ~fidx (llsc : Low_level.scalar_t) : Low_level.scalar_t =
-  let open Low_level in
-  match llsc with
-  | Local_scope { id; body; orig_indices; mint } ->
-      Local_scope
-        { id; body = map_code ~fidx body; orig_indices = Array.map orig_indices ~f:fidx; mint }
-  | Get_local _ | Constant _ | Constant_bits _ -> llsc
-  | Get (tn, idcs) -> Get (tn, Array.map idcs ~f:fidx)
-  | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, p } ->
-      Get_dynamic
-        { tn; idcs = Array.map idcs ~f:fidx; dyn_axis; dyn_value = (map_scalar ~fidx v, p) }
-  | Get_merge_buffer (tn, idcs) -> Get_merge_buffer (tn, Array.map idcs ~f:fidx)
-  | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-      Ternop (op, (map_scalar ~fidx a, pa), (map_scalar ~fidx b, pb), (map_scalar ~fidx c, pc))
-  | Binop (op, (a, pa), (b, pb)) -> Binop (op, (map_scalar ~fidx a, pa), (map_scalar ~fidx b, pb))
-  | Unop (op, (a, pa)) -> Unop (op, (map_scalar ~fidx a, pa))
-  | Embed_index idx -> Embed_index (fidx idx)
+let map_scalar ~fidx (llsc : Low_level.scalar_t) : Low_level.scalar_t =
+  Low_level.map_scalar_indices ~fidx llsc
 
 (** {2 The transforms} *)
 
