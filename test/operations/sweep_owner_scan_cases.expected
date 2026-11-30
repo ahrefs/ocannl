@@ -38,6 +38,7 @@ a Windows step overriding SUITE_TARGETS case-insensitively with '@runtest' resol
 a Windows bash step referencing lowercase $suite_targets for uppercase SUITE_TARGETS is refused: true
 a Windows step inheriting defaults.run.shell: bash and referencing $SUITE_TARGETS resolves: true
 a folded block-scalar defaults.run.shell (>- pwsh) cannot bypass PowerShell alias quoting: true
+an Ubuntu pwsh step referencing lowercase $env:suite_targets for uppercase SUITE_TARGETS is refused: true
 a Windows step overriding SUITE_TARGETS with an unsupported matrix.os expression is refused: true
 a Windows step whose working-directory is a sibling directory is refused: true
 a job whose defaults.run.working-directory is a sibling directory is refused: true

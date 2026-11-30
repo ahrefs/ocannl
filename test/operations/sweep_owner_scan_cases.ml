@@ -484,6 +484,22 @@ let () =
     ~fragment:"has no windows-latest-eligible step building @runtest"
     (skip_source (ci_job_owner ()));
   refuses
+    "an Ubuntu pwsh step referencing lowercase $env:suite_targets for uppercase SUITE_TARGETS is \
+     refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      SUITE_TARGETS: '@runtest'
+    steps:
+      - shell: pwsh
+        run: opam exec -- dune build ($env:suite_targets ?? '@check')
+|}
+    ~fragment:"has no ubuntu-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ~os:"ubuntu-latest" ()));
+  refuses
     "a Windows step overriding SUITE_TARGETS with an unsupported matrix.os expression is refused"
     ~dune:diff_dune
     ~workflow:

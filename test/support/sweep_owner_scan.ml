@@ -56,12 +56,13 @@
       POSIX shell otherwise) is one of [pwsh], [powershell], [bash], or [sh] (block scalars and
       unrecognized shells are refused), and whose uncommented [run:] line spells [dune build]
       followed by either an exact single-[@] [@<target>] (quoted on PowerShell, where bare [@word]
-      splats) or a reference ([$env:VAR] case-insensitively on PowerShell, or [$VAR]/[${VAR}]
-      case-sensitively on [bash]/[sh]) to an effective [env:] variable (step [env:] shadowing job
-      [env:], case-insensitively on Windows) whose uncommented value is either a literal without
-      [${{] or a standalone [${{ matrix.suite == '<S>' && '<then>' || '<else>' }}] expression (other
-      [${{ ... }}] expressions are refused) yielding exact single-[@] [@<target>] at an alias
-      boundary for a suite reachable on that step.
+      splats) or a reference ([$env:VAR] on PowerShell, with [VAR] case-insensitive on Windows and
+      case-sensitive on Linux/macOS, or [$VAR]/[${VAR}] case-sensitively on [bash]/[sh]) to an
+      effective [env:] variable (step [env:] shadowing job [env:], case-insensitively on Windows)
+      whose uncommented value is either a literal without [${{] or a standalone
+      [${{ matrix.suite == '<S>' && '<then>' || '<else>' }}] expression (other [${{ ... }}]
+      expressions are refused) yielding exact single-[@] [@<target>] at an alias boundary for a
+      suite reachable on that step.
     - {b A [Plain_run] owner}: none of the owning stanza's runs of the source passes the atom
       [forcing], and some stanza of the same [dune] file runs the source with it -- the forced run
       whose skips the owner answers for.
@@ -819,16 +820,20 @@ let classify_shell ~os shell =
       | "bash" | "sh" -> Ok `Posix_sh
       | _ -> Error ())
 
-let has_env_var_ref ~is_powershell line ~after_pos var =
+let has_env_var_ref ~is_powershell ~env_case_insensitive line ~after_pos var =
+  let n = String.length line in
   if is_powershell then
-    let hay = String.lowercase line in
-    let prefix = "$env:" ^ String.lowercase var in
-    let n = String.length hay and plen = String.length prefix in
-    List.exists (String.substr_index_all hay ~may_overlap:false ~pattern:prefix) ~f:(fun at ->
-        let after = at + plen in
-        at > after_pos && (after >= n || not (ident_char hay.[after])))
+    let lower_line = String.lowercase line in
+    let vlen = String.length var in
+    let same = if env_case_insensitive then String.Caseless.equal else String.equal in
+    List.exists (String.substr_index_all lower_line ~may_overlap:false ~pattern:"$env:")
+      ~f:(fun at ->
+        let vstart = at + 5 in
+        let after = vstart + vlen in
+        at > after_pos && after <= n
+        && same (String.sub line ~pos:vstart ~len:vlen) var
+        && (after >= n || not (ident_char line.[after])))
   else
-    let n = String.length line in
     let has_bounded prefix =
       let plen = String.length prefix in
       List.exists (String.substr_index_all line ~may_overlap:false ~pattern:prefix) ~f:(fun at ->
@@ -842,13 +847,13 @@ let has_env_var_ref ~is_powershell line ~after_pos var =
     in
     has_bounded ("$" ^ var) || has_braced
 
-let line_builds_target ~is_powershell ~target ~target_env_vars line =
+let line_builds_target ~is_powershell ~env_case_insensitive ~target ~target_env_vars line =
   match String.substr_index line ~pattern:"dune build" with
   | None -> false
   | Some build ->
       builds_alias ~require_quoted:is_powershell line target
       || List.exists target_env_vars ~f:(fun var ->
-          has_env_var_ref ~is_powershell line ~after_pos:build var)
+          has_env_var_ref ~is_powershell ~env_case_insensitive line ~after_pos:build var)
 
 let first_content_line body =
   List.find_map body ~f:(fun (_, line) ->
@@ -1138,7 +1143,9 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                                   :: List.map body ~f:(fun (_, l) -> uncommented l)
                                 in
                                 List.exists run_lines
-                                  ~f:(line_builds_target ~is_powershell ~target ~target_env_vars))
+                                  ~f:
+                                    (line_builds_target ~is_powershell ~env_case_insensitive ~target
+                                       ~target_env_vars))
                   in
                   if not has_build then
                     Error
