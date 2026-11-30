@@ -2415,10 +2415,19 @@ def substitution_gate(substituted):
 TERMINAL_FAILURE_STATES = ("search-died", "pre-search-failure")
 # Per-arm refused timing-window counters: total refusals, then the two disjoint non-contention causes.
 REFUSAL_COUNT_KEYS = ("timings_contended", "timings_unbatched", "timings_unreadable")
+# Arm fields preserved from pass 1 onto pass 2; only keys the runner supplied are carried so older
+# runners (BENCH_OCANNL_TREE, gh-ocannl-2008) never gain fabricated zeros or defaults.
+SEARCH_PASS_ARM_KEYS = (
+    "arm",
+    "state",
+    "budget_cut",
+    *REFUSAL_COUNT_KEYS,
+    "terminal_failure",
+)
 
 
-def _positive_int(value):
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+def _nonneg_int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def search_pass_arm_health(pass1):
@@ -2427,7 +2436,10 @@ def search_pass_arm_health(pass1):
     Pass 2 replays from `autotune_cache`, so pass 1's per-arm `state`, `terminal_failure`,
     `budget_cut`, and refused timing-window counts (`timings_contended`, `timings_unbatched`,
     `timings_unreadable`) would otherwise vanish from `results.jsonl`, `report.md`, and the sweep
-    gates/notices (gh-ocannl-2514). Returns None when `pass1` carries no `tune.arms` list.
+    gates/notices (gh-ocannl-2514). Only fields the runner actually supplied are carried, so an
+    older runner (`BENCH_OCANNL_TREE`, gh-ocannl-2008) that omitted `timings_unreadable` or
+    `timings_unbatched` keeps that field absent rather than gaining a fabricated zero. Returns
+    None when `pass1` carries no `tune.arms` list.
     """
     tune = pass1.get("tune") if isinstance(pass1, dict) else None
     arms = tune.get("arms") if isinstance(tune, dict) else None
@@ -2437,17 +2449,20 @@ def search_pass_arm_health(pass1):
     for arm in arms:
         if not isinstance(arm, dict):
             continue
-        summary.append(
-            {
-                "arm": arm.get("arm"),
-                "state": arm.get("state"),
-                "budget_cut": arm.get("budget_cut") is True,
-                "timings_contended": _positive_int(arm.get("timings_contended")),
-                "timings_unbatched": _positive_int(arm.get("timings_unbatched")),
-                "timings_unreadable": _positive_int(arm.get("timings_unreadable")),
-                "terminal_failure": arm.get("terminal_failure"),
-            }
-        )
+        entry = {}
+        for key in SEARCH_PASS_ARM_KEYS:
+            if key not in arm:
+                continue
+            if key == "budget_cut":
+                if isinstance(arm[key], bool):
+                    entry[key] = arm[key]
+            elif key in REFUSAL_COUNT_KEYS:
+                count = _nonneg_int(arm[key])
+                if count is not None:
+                    entry[key] = count
+            else:
+                entry[key] = arm[key]
+        summary.append(entry)
     return summary
 
 
@@ -2485,23 +2500,36 @@ def _terminal_failure_detail(entry):
 
 
 def _refusal_counts(arm):
-    return {k: _positive_int(arm.get(k)) for k in REFUSAL_COUNT_KEYS}
+    counts = {}
+    for key in REFUSAL_COUNT_KEYS:
+        count = _nonneg_int(arm.get(key))
+        if count is not None:
+            counts[key] = count
+    return counts
 
 
 def _refusal_detail(entry):
-    contended = _positive_int(entry.get("timings_contended"))
-    unbatched = _positive_int(entry.get("timings_unbatched"))
-    unreadable = _positive_int(entry.get("timings_unreadable"))
+    contended = _nonneg_int(entry.get("timings_contended"))
+    unbatched = _nonneg_int(entry.get("timings_unbatched"))
+    unreadable = _nonneg_int(entry.get("timings_unreadable"))
     # timings_contended is the total of all refused windows; unbatched and unreadable are disjoint
-    # subsets of it, and what remains is host contention (bench_json.ml, gh834_session.py).
-    host_contended = max(0, contended - unbatched - unreadable)
+    # subsets of it, and what remains is host contention only when the runner reported both
+    # subsets (bench_json.ml, gh834_session.py). An older runner (BENCH_OCANNL_TREE, gh-ocannl-2008)
+    # that omitted timings_unreadable or timings_unbatched leaves the remainder's cause unknown.
+    known_unbatched = unbatched or 0
+    known_unreadable = unreadable or 0
+    remainder = max(0, (contended or 0) - known_unbatched - known_unreadable)
+    breakdown_complete = unbatched is not None and unreadable is not None
     parts = []
-    if host_contended:
-        parts.append(f"{host_contended} contended")
-    if unbatched:
-        parts.append(f"{unbatched} unbatched")
-    if unreadable:
-        parts.append(f"{unreadable} unreadable")
+    if remainder:
+        if breakdown_complete:
+            parts.append(f"{remainder} contended")
+        else:
+            parts.append(f"{remainder} cause unknown (breakdown incomplete)")
+    if known_unbatched:
+        parts.append(f"{known_unbatched} unbatched")
+    if known_unreadable:
+        parts.append(f"{known_unreadable} unreadable")
     return ", ".join(parts)
 
 
@@ -2520,7 +2548,7 @@ def row_arm_health_issues(result):
             or arm.get("state") in TERMINAL_FAILURE_STATES
         )
         counts = _refusal_counts(arm)
-        has_refusals = any(counts.values())
+        has_refusals = any(v > 0 for v in counts.values())
         if not has_tf and not has_refusals:
             continue
         entry = {

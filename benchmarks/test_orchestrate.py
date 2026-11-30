@@ -1720,6 +1720,65 @@ class TensorizationTest(unittest.TestCase):
         self.assertIn("tensorized", table)
 
 
+def _run_two_pass_ocannl_sweep(fake_cell, *, workload="subtest"):
+    """Run an isolated cc default+tuned two-pass sweep in a TemporaryDirectory."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        fixtures = tmp / "fixtures"
+        fixtures.mkdir()
+        (fixtures / fixture_digest.DIGEST_FILE).write_bytes(
+            (HERE / "fixtures" / fixture_digest.DIGEST_FILE).read_bytes()
+        )
+        header = json.dumps({"__metadata__": {"model": "mlp", "mode": "train"}}).encode()
+        (fixtures / f"{workload}.safetensors").write_bytes(
+            len(header).to_bytes(8, "little") + header
+        )
+        out = io.StringIO()
+        environ = {k: v for k, v in os.environ.items() if not k.startswith("OCANNL_")}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(unittest.mock.patch.dict(os.environ, environ, clear=True))
+            stack.enter_context(unittest.mock.patch.object(orchestrate, "HERE", tmp))
+            stack.enter_context(
+                unittest.mock.patch.object(orchestrate, "RESULTS_DIR", tmp / "results")
+            )
+            stack.enter_context(unittest.mock.patch.object(orchestrate, "run_cell", fake_cell))
+            stack.enter_context(
+                unittest.mock.patch.object(
+                    orchestrate, "install_termination_handler", lambda: None
+                )
+            )
+            stack.enter_context(
+                unittest.mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "orchestrate.py",
+                        "--only",
+                        "ocannl",
+                        "--gpu",
+                        "none",
+                        "--tuned",
+                        "--skip-build",
+                        "--no-fixture-digest-check",
+                        "--skip-box-check",
+                    ],
+                )
+            )
+            stack.enter_context(contextlib.redirect_stdout(out))
+            rc = 0
+            try:
+                orchestrate.main()
+            except SystemExit as failed:
+                rc = failed.code
+        rows = [
+            strict_loads(line)
+            for line in (tmp / "results" / "results.jsonl").read_text().splitlines()
+        ]
+        [tuned_row] = [r for r in rows if r["variant"] == "tuned"]
+        report_text = (tmp / "results" / "report.md").read_text()
+        return rc, out.getvalue(), tuned_row, report_text
+
+
 class SubstitutionTest(unittest.TestCase):
     """gh-ocannl-1559: a tuned cell whose timed process shipped the untuned default is flagged.
 
@@ -1757,17 +1816,6 @@ class SubstitutionTest(unittest.TestCase):
         # gh-ocannl-1613: a substituted ship is a sweep gate (exit 1 with SUBSTITUTION GATE), while
         # report.md still renders the row marked SHIPPED UNTUNED; an unsubstituted ship passes.
         def run_sweep(ship_substituted, substituted_from=None):
-            tmp = Path(tempfile.mkdtemp())
-            fixtures = tmp / "fixtures"
-            fixtures.mkdir()
-            (fixtures / fixture_digest.DIGEST_FILE).write_bytes(
-                (HERE / "fixtures" / fixture_digest.DIGEST_FILE).read_bytes()
-            )
-            header = json.dumps({"__metadata__": {"model": "mlp", "mode": "train"}}).encode()
-            (fixtures / "subtest.safetensors").write_bytes(
-                len(header).to_bytes(8, "little") + header
-            )
-
             def fake_cell(label, cmd, env=None, **_):
                 if "tuned" not in label:
                     row = cell("ocannl", "cc", "default", [2.3026, 2.3010, 2.3000])
@@ -1792,38 +1840,8 @@ class SubstitutionTest(unittest.TestCase):
                 )
                 return row, None
 
-            out = io.StringIO()
-            environ = {k: v for k, v in os.environ.items() if not k.startswith("OCANNL_")}
-            with contextlib.ExitStack() as stack:
-                stack.enter_context(unittest.mock.patch.dict(os.environ, environ, clear=True))
-                stack.enter_context(unittest.mock.patch.object(orchestrate, "HERE", tmp))
-                stack.enter_context(
-                    unittest.mock.patch.object(orchestrate, "RESULTS_DIR", tmp / "results")
-                )
-                stack.enter_context(unittest.mock.patch.object(orchestrate, "run_cell", fake_cell))
-                stack.enter_context(
-                    unittest.mock.patch.object(
-                        orchestrate, "install_termination_handler", lambda: None
-                    )
-                )
-                stack.enter_context(
-                    unittest.mock.patch.object(
-                        sys,
-                        "argv",
-                        [
-                            "orchestrate.py", "--only", "ocannl", "--gpu", "none",
-                            "--tuned", "--skip-build", "--no-fixture-digest-check",
-                            "--skip-box-check",
-                        ],
-                    )
-                )
-                stack.enter_context(contextlib.redirect_stdout(out))
-                rc = 0
-                try:
-                    orchestrate.main()
-                except SystemExit as failed:
-                    rc = failed.code
-            return rc, out.getvalue(), (tmp / "results" / "report.md").read_text()
+            rc, stdout, _, report_text = _run_two_pass_ocannl_sweep(fake_cell, workload="subtest")
+            return rc, stdout, report_text
 
         rc, stdout, report_text = run_sweep(True, "grid 128")
         self.assertEqual(rc, 1, stdout)
@@ -1840,17 +1858,6 @@ class SubstitutionTest(unittest.TestCase):
         # A two-pass cell whose first (search) pass substituted while its fresh replay pass shipped
         # measured still fails the sweep (with a pass-specific diagnostic) because pass 1's
         # compile_s is published, while the replay row is not marked SHIPPED UNTUNED.
-        tmp = Path(tempfile.mkdtemp())
-        fixtures = tmp / "fixtures"
-        fixtures.mkdir()
-        (fixtures / fixture_digest.DIGEST_FILE).write_bytes(
-            (HERE / "fixtures" / fixture_digest.DIGEST_FILE).read_bytes()
-        )
-        header = json.dumps({"__metadata__": {"model": "mlp", "mode": "train"}}).encode()
-        (fixtures / "subtest.safetensors").write_bytes(
-            len(header).to_bytes(8, "little") + header
-        )
-
         def fake_cell(label, cmd, env=None, **_):
             if "tuned" not in label:
                 row = cell("ocannl", "cc", "default", [2.3026, 2.3010, 2.3000])
@@ -1875,44 +1882,13 @@ class SubstitutionTest(unittest.TestCase):
             )
             return row, None
 
-        out = io.StringIO()
-        environ = {k: v for k, v in os.environ.items() if not k.startswith("OCANNL_")}
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(unittest.mock.patch.dict(os.environ, environ, clear=True))
-            stack.enter_context(unittest.mock.patch.object(orchestrate, "HERE", tmp))
-            stack.enter_context(
-                unittest.mock.patch.object(orchestrate, "RESULTS_DIR", tmp / "results")
-            )
-            stack.enter_context(unittest.mock.patch.object(orchestrate, "run_cell", fake_cell))
-            stack.enter_context(
-                unittest.mock.patch.object(
-                    orchestrate, "install_termination_handler", lambda: None
-                )
-            )
-            stack.enter_context(
-                unittest.mock.patch.object(
-                    sys,
-                    "argv",
-                    [
-                        "orchestrate.py", "--only", "ocannl", "--gpu", "none",
-                        "--tuned", "--skip-build", "--no-fixture-digest-check",
-                        "--skip-box-check",
-                    ],
-                )
-            )
-            stack.enter_context(contextlib.redirect_stdout(out))
-            with self.assertRaises(SystemExit) as failed:
-                orchestrate.main()
-        self.assertEqual(failed.exception.code, 1, out.getvalue())
-        self.assertIn("SUBSTITUTION GATE: 1 tuned cell(s)", out.getvalue())
-        self.assertIn("(search pass discarded grid 128)", out.getvalue())
-        report_text = (tmp / "results" / "report.md").read_text()
+        rc, stdout, tuned_row, report_text = _run_two_pass_ocannl_sweep(
+            fake_cell, workload="subtest"
+        )
+        self.assertEqual(rc, 1, stdout)
+        self.assertIn("SUBSTITUTION GATE: 1 tuned cell(s)", stdout)
+        self.assertIn("(search pass discarded grid 128)", stdout)
         self.assertNotIn(orchestrate.SUBSTITUTED_MARK, report_text)
-        rows = [
-            json.loads(line)
-            for line in (tmp / "results" / "results.jsonl").read_text().splitlines()
-        ]
-        [tuned_row] = [r for r in rows if r["variant"] == "tuned"]
         self.assertIs(tuned_row["search_pass_ship_substituted"], True)
         self.assertEqual(tuned_row["search_pass_substituted_from"], "grid 128")
         self.assertNotIn("ship_substituted", tuned_row)
@@ -1975,16 +1951,6 @@ class SearchPassArmHealthTest(unittest.TestCase):
         return a
 
     def run_two_pass_sweep(self, pass1_arms, pass2_arms=None):
-        tmp = Path(tempfile.mkdtemp())
-        fixtures = tmp / "fixtures"
-        fixtures.mkdir()
-        (fixtures / fixture_digest.DIGEST_FILE).write_bytes(
-            (HERE / "fixtures" / fixture_digest.DIGEST_FILE).read_bytes()
-        )
-        header = json.dumps({"__metadata__": {"model": "mlp", "mode": "train"}}).encode()
-        (fixtures / "healthtest.safetensors").write_bytes(
-            len(header).to_bytes(8, "little") + header
-        )
         replay_arms = (
             pass2_arms
             if pass2_arms is not None
@@ -2015,50 +1981,7 @@ class SearchPassArmHealthTest(unittest.TestCase):
             )
             return row, None
 
-        out = io.StringIO()
-        environ = {k: v for k, v in os.environ.items() if not k.startswith("OCANNL_")}
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(unittest.mock.patch.dict(os.environ, environ, clear=True))
-            stack.enter_context(unittest.mock.patch.object(orchestrate, "HERE", tmp))
-            stack.enter_context(
-                unittest.mock.patch.object(orchestrate, "RESULTS_DIR", tmp / "results")
-            )
-            stack.enter_context(unittest.mock.patch.object(orchestrate, "run_cell", fake_cell))
-            stack.enter_context(
-                unittest.mock.patch.object(
-                    orchestrate, "install_termination_handler", lambda: None
-                )
-            )
-            stack.enter_context(
-                unittest.mock.patch.object(
-                    sys,
-                    "argv",
-                    [
-                        "orchestrate.py",
-                        "--only",
-                        "ocannl",
-                        "--gpu",
-                        "none",
-                        "--tuned",
-                        "--skip-build",
-                        "--no-fixture-digest-check",
-                        "--skip-box-check",
-                    ],
-                )
-            )
-            stack.enter_context(contextlib.redirect_stdout(out))
-            rc = 0
-            try:
-                orchestrate.main()
-            except SystemExit as failed:
-                rc = failed.code
-        rows = [
-            strict_loads(line)
-            for line in (tmp / "results" / "results.jsonl").read_text().splitlines()
-        ]
-        [tuned_row] = [r for r in rows if r["variant"] == "tuned"]
-        report_text = (tmp / "results" / "report.md").read_text()
-        return rc, out.getvalue(), tuned_row, report_text
+        return _run_two_pass_ocannl_sweep(fake_cell, workload="healthtest")
 
     def test_clean_two_pass_replay_passes_and_preserves_search_pass_arms(self):
         rc, stdout, tuned_row, report_text = self.run_two_pass_sweep(
@@ -2171,6 +2094,77 @@ class SearchPassArmHealthTest(unittest.TestCase):
                         if line.startswith("SEARCH-HEALTH GATE:")
                     ]
                     self.assertNotIn("contended", gate_line)
+
+    def test_legacy_runner_omitting_refusal_breakdown_preserves_unknown_cause(self):
+        # BENCH_OCANNL_TREE (gh-ocannl-2008): an older runner (e.g. a88da3a2c^) counted unreadable
+        # windows inside timings_contended while omitting timings_unreadable from JSON. Carry only
+        # the keys the runner supplied and label an incomplete breakdown's remainder as unknown
+        # rather than fabricating timings_unreadable=0 and misreporting host contention.
+        def legacy_arm(name, *, omit, **kwargs):
+            a = self.arm(name, **kwargs)
+            for key in omit:
+                a.pop(key, None)
+            return a
+
+        cases = [
+            (
+                "omits timings_unreadable, 1 refused total",
+                ("timings_unreadable",),
+                dict(timings_contended=1, timings_unbatched=0),
+                "refused timing windows: 1 cause unknown (breakdown incomplete)",
+            ),
+            (
+                "omits timings_unreadable, 1 unbatched + 1 unknown",
+                ("timings_unreadable",),
+                dict(timings_contended=2, timings_unbatched=1),
+                "refused timing windows: 1 cause unknown (breakdown incomplete), 1 unbatched",
+            ),
+            (
+                "omits timings_unreadable, total accounted for by unbatched",
+                ("timings_unreadable",),
+                dict(timings_contended=1, timings_unbatched=1),
+                "refused timing windows: 1 unbatched",
+            ),
+            (
+                "omits both subset counters",
+                ("timings_unbatched", "timings_unreadable"),
+                dict(timings_contended=2),
+                "refused timing windows: 2 cause unknown (breakdown incomplete)",
+            ),
+        ]
+        for label, omitted, counts, expected in cases:
+            with self.subTest(label):
+                rc, stdout, tuned_row, report_text = self.run_two_pass_sweep(
+                    [
+                        legacy_arm("A", omit=omitted),
+                        legacy_arm("B", omit=omitted, **counts),
+                    ],
+                    pass2_arms=[legacy_arm("B", omit=omitted, state="cache-replay")],
+                )
+                self.assertEqual(rc, 1, stdout)
+                [gate_line] = [
+                    line for line in stdout.splitlines() if line.startswith("SEARCH-HEALTH GATE:")
+                ]
+                self.assertIn(f"search pass arm B: {expected}", gate_line)
+                self.assertNotIn("contended", gate_line)
+                self.assertIn(f"search pass arm B: {expected}", report_text)
+                for key in omitted:
+                    self.assertNotIn(key, tuned_row["search_pass_arms"][0])
+                    self.assertNotIn(key, tuned_row["search_pass_arms"][1])
+                    self.assertNotIn(key, tuned_row["arm_health_issues"][0])
+
+        # Clean legacy pass 1 still omits unreported keys instead of fabricating zeros.
+        rc_ok, stdout_ok, row_ok, _ = self.run_two_pass_sweep(
+            [
+                legacy_arm("A", omit=("timings_unreadable",)),
+                legacy_arm("B", omit=("timings_unreadable",)),
+            ],
+            pass2_arms=[legacy_arm("B", omit=("timings_unreadable",), state="cache-replay")],
+        )
+        self.assertEqual(rc_ok, 0, stdout_ok)
+        self.assertNotIn("timings_unreadable", row_ok["search_pass_arms"][0])
+        self.assertNotIn("timings_unreadable", row_ok["search_pass_arms"][1])
+        self.assertNotIn("arm_health_issues", row_ok)
 
     def test_budget_cut_and_budget_fallback_on_pass1_record_notice_without_failing_sweep(self):
         # Pass-1 losing arm A hit budget_cut; pass 2 replays uncapped winning arm B.
