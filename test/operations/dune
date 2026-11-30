@@ -2939,6 +2939,32 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2519: f32-only benchmark runners (bench_conv, bench_conv_diag) must fail closed on
+; unsupported BENCH_PRECISION and loss-scaling env vars, while still accepting f32 and cleared
+; defaults.
+
+(test
+ ; ocannl-backend: cc -- spawns bench_conv.exe and bench_conv_diag.exe pinned to --ocannl_backend=cc.
+ (name bench_precision_refusal)
+ (package neural_nets_lib)
+ (locks /ocannl_training_test)
+ (deps ocannl_config)
+ (modules bench_precision_refusal)
+ (libraries
+  base
+  stdio
+  unix
+  yojson
+  fresh_process
+  bench_harness
+  arrayjit.ir
+  arrayjit.verdict)
+ (action
+  (run
+   %{test}
+   %{dep:../../benchmarks/runners/ocannl/bench_conv.exe}
+   %{dep:../../benchmarks/runners/ocannl/bench_conv_diag.exe})))
+
 (test
  ; ocannl-backend: none -- links no backend: it formats and re-parses JSON strings.
  (name bench_result_line)
