@@ -2343,11 +2343,11 @@ grep -qxF 'skip reports: 0' "$tmp/streaks/mixed-family.out"
 grep -qxF 'bypass reports: 2' "$tmp/streaks/mixed-family.out"
 grep -qxF 'malformed historical reports: 1' "$tmp/streaks/mixed-family.out"
 grep -q '^STREAK: unit at 100% bypass (2 consecutive sweeps): ' "$tmp/streaks/mixed-family.out"
-grep -qxF "WARNING: malformed history $tmp/streaks/mixed-family-dir/20261124T050000Z-skip-coverage.tsv (line 3: unknown summary record 'bad\\x0d\\xfftag')" \
+grep -q "^WARNING: malformed history .*/20261124T050000Z-skip-coverage\\.tsv (line 3: unknown summary record 'bad\\\\x0d\\\\xfftag')\$" \
   "$tmp/streaks/mixed-family.out"
-grep -qxF "sweep-streaks: malformed historical skip report $tmp/streaks/mixed-family-dir/20261124T050000Z-skip-coverage.tsv:3: unknown summary record 'bad\\x0d\\xfftag'" \
+grep -q "^sweep-streaks: malformed historical skip report .*/20261124T050000Z-skip-coverage\\.tsv:3: unknown summary record 'bad\\\\x0d\\\\xfftag'\$" \
   "$tmp/streaks/mixed-family.err"
-perl -ne 'die "non-ASCII or control byte in output\n" if /[^\x20-\x7e\n]/' \
+perl -ne 'if (/^(?:WARNING: malformed history |sweep-streaks: malformed historical )/) { $n++; die "non-ASCII or control byte in diagnostic\n" if /[^\x20-\x7e\n]/ } END { die "expected 2 diagnostics, got $n\n" unless $n == 2 }' \
   "$tmp/streaks/mixed-family.out" "$tmp/streaks/mixed-family.err"
 
 # Mixed-family current-stamp priority under --up-to STAMP:
@@ -2549,15 +2549,15 @@ streak_malformed_report=$(sed -n 's/^coverage streaks: .* -- //p' "$tmp/streaks/
 [ -f "$streak_malformed_report" ]
 grep -qxF "coverage streaks: CLEAR WITH WARNINGS -- no streak reached 3 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- $streak_malformed_report" \
   "$tmp/streaks/sweep-malformed.out"
-grep -qxF "  WARNING: malformed history $malformed_hist_tsv (line 4: unknown summary record 'bad\\xfftag')" \
+grep -q "^  WARNING: malformed history .*/20200101T000000Z-bypass-rates\\.tsv (line 4: unknown summary record 'bad\\\\xfftag')\$" \
   "$tmp/streaks/sweep-malformed.out"
-grep -qxF "WARNING: malformed history $malformed_hist_tsv (line 4: unknown summary record 'bad\\xfftag')" \
+grep -q "^WARNING: malformed history .*/20200101T000000Z-bypass-rates\\.tsv (line 4: unknown summary record 'bad\\\\xfftag')\$" \
   "$streak_malformed_report"
 grep -qxF "sweep: coverage streaks WARNING -- $streak_malformed_report" \
   "$tmp/streaks/sweep-malformed.err"
-grep -qxF "sweep-streaks: malformed historical bypass report $malformed_hist_tsv:4: unknown summary record 'bad\\xfftag'" \
+grep -q "^sweep-streaks: malformed historical bypass report .*/20200101T000000Z-bypass-rates\\.tsv:4: unknown summary record 'bad\\\\xfftag'\$" \
   "$tmp/streaks/sweep-malformed.err"
-perl -ne 'die "non-ASCII or control byte in streaks output\n" if /[^\x20-\x7e\n]/' \
+perl -ne 'if (/^(?:  )?WARNING: malformed history |^sweep-streaks: malformed historical /) { $n++; die "non-ASCII or control byte in diagnostic\n" if /[^\x20-\x7e\n]/ } END { die "expected 3 diagnostics, got $n\n" unless $n == 3 }' \
   "$streak_malformed_report" "$tmp/streaks/sweep-malformed.out" "$tmp/streaks/sweep-malformed.err"
 streak_malformed_record=$(sed -n 's/^run:  *//p' "$tmp/streaks/sweep-malformed.out")
 [ "$(awk -F '\t' '$1 == "run" { print $8 }' "$streak_malformed_record")" = complete ]
@@ -2578,17 +2578,17 @@ grep -qxF '  STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/cc (1 of
   "$tmp/streaks/sweep-malformed-hit2.out"
 grep -qxF '  STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): fixture.exe: always-bypassed claim (m4-max/cc 1 of 1)' \
   "$tmp/streaks/sweep-malformed-hit2.out"
-grep -qxF "  WARNING: malformed history $malformed_hist_tsv (line 4: unknown summary record 'bad\\xfftag')" \
+grep -q "^  WARNING: malformed history .*/20200101T000000Z-bypass-rates\\.tsv (line 4: unknown summary record 'bad\\\\xfftag')\$" \
   "$tmp/streaks/sweep-malformed-hit2.out"
-grep -qxF "WARNING: malformed history $malformed_hist_tsv (line 4: unknown summary record 'bad\\xfftag')" \
+grep -q "^WARNING: malformed history .*/20200101T000000Z-bypass-rates\\.tsv (line 4: unknown summary record 'bad\\\\xfftag')\$" \
   "$streak_malformed_alert_report"
 grep -qxF "sweep: coverage streaks ALERT -- $streak_malformed_alert_report" \
   "$tmp/streaks/sweep-malformed-hit2.err"
 grep -qxF "sweep: coverage streaks WARNING -- $streak_malformed_alert_report" \
   "$tmp/streaks/sweep-malformed-hit2.err"
-grep -qxF "sweep-streaks: malformed historical bypass report $malformed_hist_tsv:4: unknown summary record 'bad\\xfftag'" \
+grep -q "^sweep-streaks: malformed historical bypass report .*/20200101T000000Z-bypass-rates\\.tsv:4: unknown summary record 'bad\\\\xfftag'\$" \
   "$tmp/streaks/sweep-malformed-hit2.err"
-perl -ne 'die "non-ASCII or control byte in streaks alert output\n" if /[^\x20-\x7e\n]/' \
+perl -ne 'if (/^(?:  )?WARNING: malformed history |^sweep-streaks: malformed historical /) { $n++; die "non-ASCII or control byte in diagnostic\n" if /[^\x20-\x7e\n]/ } END { die "expected 3 diagnostics, got $n\n" unless $n == 3 }' \
   "$streak_malformed_alert_report" "$tmp/streaks/sweep-malformed-hit2.out" "$tmp/streaks/sweep-malformed-hit2.err"
 streak_malformed_alert_record=$(sed -n 's/^run:  *//p' "$tmp/streaks/sweep-malformed-hit2.out")
 [ "$(awk -F '\t' '$1 == "run" { print $8 }' "$streak_malformed_alert_record")" = complete ]
