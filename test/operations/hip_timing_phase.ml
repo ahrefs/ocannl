@@ -115,8 +115,8 @@ let () =
      strictly alternating SE0/SE1 dispatches, but SE0 and SE1 are skewed past what a single idle-GPU
      padding launch can realign. *)
   let ids_of_hex xs = Array.of_list_map xs ~f:Unsigned.UInt32.of_int in
-  (* outproj:256,128,256,8,32 probe 71 (runs/run-1): SE1 at slot 7 vs SE0 at slot 5 (skew 14 mod
-     16) *)
+  (* outproj:256,128,256,8,32 probe 71 (runs/run-1): first SE = 1, SE0 r0 = 11, SE1 r1 = 9, (r1 -
+     r0) mod 16 = 14 *)
   let skew_outproj_b256_p71 =
     ids_of_hex
       [
@@ -154,7 +154,8 @@ let () =
         0x20010000;
       ]
   in
-  (* wgrad:256,128,256,1024 probe 7 (runs/run-1): SE1 at slot 13 vs SE0 at slot 6 (skew 4 mod 16) *)
+  (* wgrad:256,128,256,1024 probe 7 (runs/run-1): first SE = 1, SE0 r0 = 10, SE1 r1 = 3, (r1 - r0)
+     mod 16 = 9 *)
   let skew_wgrad_b256_p7 =
     ids_of_hex
       [
@@ -196,6 +197,21 @@ let () =
   p_all ~min:3 "cross-SE skewed and alternating multi-transition patterns are declined"
     [ skew_outproj_b256_p71; skew_wgrad_b256_p7; alternating ] ~f:(fun ids ->
       Option.is_none (HTP.padding ids));
+  let split_by_se ids =
+    let se_of id = (Unsigned.UInt32.to_int id lsr 18) land 0x7 in
+    let se0 = Array.filter ids ~f:(fun id -> se_of id = 0) in
+    let se1 = Array.filter ids ~f:(fun id -> se_of id = 1) in
+    (se0, se1)
+  in
+  p_all ~min:2 "recorded cross-SE skew fixtures decode cleanly per SE at their measured rotations"
+    [ (skew_outproj_b256_p71, 11, 9, 14); (skew_wgrad_b256_p7, 10, 3, 9) ]
+    ~f:(fun (ids, exp_r0, exp_r1, exp_skew) ->
+      let se0, se1 = split_by_se ids in
+      Array.length se0 = 16
+      && Array.length se1 = 16
+      && Option.equal Int.equal (HTP.padding se0) (Some exp_r0)
+      && Option.equal Int.equal (HTP.padding se1) (Some exp_r1)
+      && (exp_r1 - exp_r0) % 16 = exp_skew);
 
   (* Diagnostic formatters. *)
   let sample =

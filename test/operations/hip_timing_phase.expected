@@ -7,5 +7,6 @@ unread sentinel at any index (even or odd half) is rejected: true
 uniform all-even and all-odd parity cycles are declined: true
 every uneven even/odd split across rotations is declined: true
 cross-SE skewed and alternating multi-transition patterns are declined: true
+recorded cross-SE skew fixtures decode cleanly per SE at their measured rotations: true
 parity_string distinguishes even, odd, and unread sentinel entries: true
 ids_hex formats raw uint32 readings as comma-separated 8-digit hex: true
