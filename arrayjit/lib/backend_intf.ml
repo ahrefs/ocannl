@@ -67,6 +67,23 @@ type upload_arenas = {
 let fresh_upload_arenas () =
   { arenas = []; owners_mutex = Stdlib.Mutex.create (); pool_owners = Hashtbl.create (module Int) }
 
+type release_hooks = {
+  hooks_mutex : (Stdlib.Mutex.t[@sexp.opaque]);
+  mutable hooks : (unit -> unit) list; [@sexp.opaque]
+}
+[@@deriving sexp_of]
+(** Serialized release-hook queue shared by an upload lineage (a linear upload chain and its upload
+    forks; fresh in {!Device.make_child}). [hooks_mutex] guards both registration and the full
+    drain/execute/restore retry cycle in [Backends.finalize] (gh-ocannl-2547), so concurrent
+    releases from different domains serialize rather than racing on failed-hook retries or returning
+    while a hook is still in flight. Release hooks must not re-enter [Backends.finalize] on the same
+    release-hook group. *)
+
+let fresh_release_hooks () = { hooks_mutex = Stdlib.Mutex.create (); hooks = [] }
+
+let add_release_hook rh hook =
+  Stdlib.Mutex.protect rh.hooks_mutex (fun () -> rh.hooks <- hook :: rh.hooks)
+
 (** gh-ocannl-1462: the ownership invariant of a lineage's upload arenas, as violations (empty when
     it holds). Every tenant a retained arena still lists must be held, at its own location
     ({!holds_tenant}), by a registered owner of the arena's pool; a retained arena with no tenant,
@@ -1875,13 +1892,15 @@ type ('dev, 'runner, 'event) context = {
       *)
   upload_arenas : upload_arenas;
       (** This upload lineage's arenas and pool reference counts, fresh in {!Device.make_child}. *)
-  release_hooks : (unit -> unit) list ref; [@sexp.opaque]
+  release_hooks : release_hooks;
       (** What a release does besides freeing pools: drop device resources a routine linked into
           this context retains across runs (the CUDA/HIP graph execs of a graph-captured segment
-          batch, gh-ocannl-1445). Run by every finalize of a value that shares the list -- a linear
-          upload chain and its upload forks -- so each hook must be idempotent and must leave its
-          routine runnable (rebuilding what it dropped), since a fork can outlive the value it came
-          from. Fresh in {!Device.make_child}. *)
+          batch, gh-ocannl-1445). Shared by a linear upload chain and its upload forks; serialized
+          by {!field-release_hooks.hooks_mutex} across concurrent releases and retries
+          (gh-ocannl-2547). Each hook must be idempotent, must leave its routine runnable
+          (rebuilding what it dropped) since a fork can outlive the value it came from, and must not
+          re-enter [Backends.finalize] on the same release-hook group. Fresh in
+          {!Device.make_child}. *)
   optimize_ctx : Low_level.optimize_ctx;
       (** The optimization context threaded through compilation: all OCANNL backends compile through
           the {!Low_level} IR, so this is concretely {!Low_level.optimize_ctx} (the abstraction for

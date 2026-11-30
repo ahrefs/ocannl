@@ -2141,8 +2141,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
            back so the delta's discard ([free_delta]) can reclaim the pools nothing else holds. *)
         match
           (* gh-ocannl-1445: released with the context the routine's buffers live in. *)
-          Option.iter release_hook ~f:(fun hook ->
-              context.release_hooks := hook :: !(context.release_hooks));
+          Option.iter release_hook ~f:(fun hook -> add_release_hook context.release_hooks hook);
           let schedule =
             Task.prepend schedule ~work:(fun () ->
                 check_merge_buffer context.device ~code_node:code.expected_merge_node)
@@ -2238,28 +2237,32 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
                       List.filter ctx.upload_arenas.arenas ~f:(fun a -> a.arena_pool_id <> pool_id));
                   ctx.released_pool_ids <- Set.add ctx.released_pool_ids pool_id))))
   in
-  (* gh-ocannl-1445, gh-ocannl-778: the routines' release hooks (cached graph execs), once the pools
-     are freed. Not part of [cleanup]: [ctx.finalized] stays committed when a hook fails, since the
-     pools ARE freed and a context that reads live again would run kernels over them. Every hook is
-     attempted; only hooks that raise stay queued in [ctx.release_hooks], so a retry
-     [Context.release] re-attempts them without re-freeing pools and succeeds as a no-op once every
-     hook has cleared. *)
+  (* gh-ocannl-1445, gh-ocannl-778, gh-ocannl-2547: the routines' release hooks (cached graph
+     execs), once the pools are freed. Not part of [cleanup]: [ctx.finalized] stays committed when a
+     hook fails, since the pools ARE freed and a context that reads live again would run kernels
+     over them. [hooks_mutex] serializes drain, execution, and failed-hook restoration across
+     concurrent releases and upload forks, so a racing domain neither drops a failed hook nor
+     returns before an in-flight hook finishes. Every hook is attempted; only hooks that raise stay
+     queued in [ctx.release_hooks], so a retry [Context.release] re-attempts them without re-freeing
+     pools and succeeds as a no-op once every hook has cleared. *)
   let run_release_hooks () =
-    let hooks = !(ctx.release_hooks) in
-    ctx.release_hooks := [];
-    let failed = ref [] in
-    let run_one hook () =
-      try hook ()
-      with exn ->
-        let bt = Stdlib.Printexc.get_raw_backtrace () in
-        failed := hook :: !failed;
-        Stdlib.Printexc.raise_with_backtrace exn bt
-    in
-    Exn.protect
-      ~f:(fun () -> Backend_impl.attempt_each (List.map hooks ~f:run_one))
-      ~finally:(fun () ->
-        if not (List.is_empty !failed) then
-          ctx.release_hooks := List.rev !failed @ !(ctx.release_hooks))
+    Stdlib.Mutex.protect ctx.release_hooks.hooks_mutex (fun () ->
+        let hooks = ctx.release_hooks.hooks in
+        if not (List.is_empty hooks) then (
+          ctx.release_hooks.hooks <- [];
+          let failed = ref [] in
+          let run_one hook () =
+            try hook ()
+            with exn ->
+              let bt = Stdlib.Printexc.get_raw_backtrace () in
+              failed := hook :: !failed;
+              Stdlib.Printexc.raise_with_backtrace exn bt
+          in
+          Exn.protect
+            ~f:(fun () -> Backend_impl.attempt_each (List.map hooks ~f:run_one))
+            ~finally:(fun () ->
+              if not (List.is_empty !failed) then
+                ctx.release_hooks.hooks <- List.rev !failed @ ctx.release_hooks.hooks)))
   in
   (* gh-ocannl-1462: the debug self-check of the lineage's arena ownership, after a successful
      cleanup -- a point of committed ownership -- and outside it: the pools ARE freed, so a failed
@@ -2292,7 +2295,7 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
     | exception exn ->
         Atomic.set ctx.finalized false;
         raise exn)
-  else if not (List.is_empty !(ctx.release_hooks)) then run_release_hooks ()
+  else run_release_hooks ()
 
 (* {2 The implemented backends, as singletons}
 

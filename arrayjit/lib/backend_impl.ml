@@ -289,7 +289,7 @@ struct
       released_pool_ids = Set.empty (module Int);
       upload_tip = ref ctx_buffers;
       upload_arenas = fresh_upload_arenas ();
-      release_hooks = ref [];
+      release_hooks = fresh_release_hooks ();
       optimize_ctx;
       held_constant_pools = Set.empty (module Int);
       constant_root = Atomic.fetch_and_add next_constant_root 1;
@@ -309,7 +309,7 @@ struct
       released_pool_ids = Set.empty (module Int);
       upload_tip = ref ctx_buffers;
       upload_arenas = fresh_upload_arenas ();
-      release_hooks = ref [];
+      release_hooks = fresh_release_hooks ();
       optimize_ctx;
       held_constant_pools =
         hold_constants parent.device
