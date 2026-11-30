@@ -4566,60 +4566,59 @@ let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inh
      routine's own walk; a post-hoc scan of the final code cannot. *)
   if Hash_set.mem inherited_merge_tainted traced.tn then
     raise @@ Utils.User_error (cross_routine_merge_splice_rejection traced.tn);
-  (* gh-ocannl-2551: refuse an inherited computation whose live stored components carry a free
-     [Get_local] / [Set_local] not declared in scope at this read site (checking live [computations]
-     so supersession in this routine clears replaced requirements, while allowing a consumer routine
-     that declares the same [scope_id] in scope, e.g. [footprint_materialization]'s
-     [inherited-local] case). *)
-  let has_unbound_inherited_local =
-    Hash_set.mem inherited_tns traced.tn
-    && List.exists computations ~f:(fun (_, body) ->
-        Set.exists (computation_free_locals ~self:traced.tn body) ~f:(fun id ->
-            not (Set.mem in_scope_locals id)))
-  in
-  if has_unbound_inherited_local then (
-    match on_inherited_unservable with
-    | None ->
-        raise
-          (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:"19:declare-local"))
-    | Some record ->
-        record "19:declare-local";
+  (* gh-ocannl-1897: a node already committed virtual when the routine started -- declared, or by an
+     earlier routine of the lineage -- skipped [decide_placements]' coverage rule, so the inliner
+     must prove its guards' fallback itself. During the walk nothing else is [Virtual]: this
+     routine's own commitments come at cleanup, and sibling compiles fork the lineage. An inherited
+     node is one of these or was judged by that rule here (no local write covers its reads, so it
+     owns a buffer and no read of it is inlined), so [inherited_tns] adds nothing. *)
+  let coverage_exempt = Tn.Placements.known_virtual optim_ctx.placements traced.tn in
+  let active_components = ref (Set.empty (module Int)) in
+  match
+    instantiate_computations ~active_components ~fresh_symbol ~placements:optim_ctx.placements
+      ~call_range ~coverage_exempt ~id traced.tn computations static_indices call_args
+  with
+  | Ok body ->
+      (* gh-ocannl-2551: check the instantiated body (after fixed-index component omission and
+         supersession) for any free [Get_local]/[Set_local] not bound by [id] or in scope at the
+         read site (allowing consumers that declare the same [scope_id] in scope, e.g.
+         [footprint_materialization]'s [inherited-local] case). *)
+      let bound_at_site = Set.add in_scope_locals id in
+      let has_unbound_inherited_local =
+        Hash_set.mem inherited_tns traced.tn
+        && Set.exists (computation_free_locals ~self:traced.tn body) ~f:(fun lid ->
+            not (Set.mem bound_at_site lid))
+      in
+      if has_unbound_inherited_local then (
+        match on_inherited_unservable with
+        | None ->
+            raise
+              (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:"19:declare-local"))
+        | Some record ->
+            record "19:declare-local";
+            None)
+      else Some (body, !active_components)
+  | Error i ->
+      (* Review round 11: an INHERITED computation has no materialization fallback — the deferring
+         routine already dropped the setters from its schedule, so committing [Never_virtual] here
+         would either conflict with the lineage's [Virtual] commitment (a cryptic
+         provenance-collision error) or commit the consumer to a buffer no routine writes. Fail
+         actionably instead. gh-ocannl-1551: a capture walk, which cannot tell whether the read
+         executes, passes [on_inherited_unservable] to record the refusal instead; the read then
+         stays a buffer read and nothing is committed. *)
+      if Hash_set.mem inherited_tns traced.tn then (
+        match on_inherited_unservable with
+        | None -> raise (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:i))
+        | Some record ->
+            record i;
+            None)
+      else if Tn.Placements.known_virtual optim_ctx.placements traced.tn then
+        (* Declared virtual: no materialization to decline to either ([Never_virtual] over [Virtual]
+           is the placement table's "already virtual" collision). *)
+        raise (Utils.User_error (declared_uninlinable_rejection traced.tn ~code:i))
+      else (
+        Tn.Placements.update optim_ctx.placements traced.tn Never_virtual (Site i);
         None)
-  else
-    (* gh-ocannl-1897: a node already committed virtual when the routine started -- declared, or by
-       an earlier routine of the lineage -- skipped [decide_placements]' coverage rule, so the
-       inliner must prove its guards' fallback itself. During the walk nothing else is [Virtual]:
-       this routine's own commitments come at cleanup, and sibling compiles fork the lineage. An
-       inherited node is one of these or was judged by that rule here (no local write covers its
-       reads, so it owns a buffer and no read of it is inlined), so [inherited_tns] adds nothing. *)
-    let coverage_exempt = Tn.Placements.known_virtual optim_ctx.placements traced.tn in
-    let active_components = ref (Set.empty (module Int)) in
-    match
-      instantiate_computations ~active_components ~fresh_symbol ~placements:optim_ctx.placements
-        ~call_range ~coverage_exempt ~id traced.tn computations static_indices call_args
-    with
-    | Ok body -> Some (body, !active_components)
-    | Error i ->
-        (* Review round 11: an INHERITED computation has no materialization fallback — the deferring
-           routine already dropped the setters from its schedule, so committing [Never_virtual] here
-           would either conflict with the lineage's [Virtual] commitment (a cryptic
-           provenance-collision error) or commit the consumer to a buffer no routine writes. Fail
-           actionably instead. gh-ocannl-1551: a capture walk, which cannot tell whether the read
-           executes, passes [on_inherited_unservable] to record the refusal instead; the read then
-           stays a buffer read and nothing is committed. *)
-        if Hash_set.mem inherited_tns traced.tn then (
-          match on_inherited_unservable with
-          | None -> raise (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:i))
-          | Some record ->
-              record i;
-              None)
-        else if Tn.Placements.known_virtual optim_ctx.placements traced.tn then
-          (* Declared virtual: no materialization to decline to either ([Never_virtual] over
-             [Virtual] is the placement table's "already virtual" collision). *)
-          raise (Utils.User_error (declared_uninlinable_rejection traced.tn ~code:i))
-        else (
-          Tn.Placements.update optim_ctx.placements traced.tn Never_virtual (Site i);
-          None)
 
 let optimize_integer_pow = ref true
 
@@ -5814,7 +5813,9 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
             opts with
             body =
               loop_proc ~opaque ~process_for:(Set.add process_for opts.id.tn) ~owned
-                ~in_storage_pass ~guarded ~in_scan ~enclosing ~enclosing_locals opts.body;
+                ~in_storage_pass ~guarded ~in_scan ~enclosing
+                ~enclosing_locals:(Set.add enclosing_locals opts.id)
+                opts.body;
           }
     | Get_local _ -> llsc
     | Get_merge_buffer (_, _) -> llsc

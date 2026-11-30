@@ -303,12 +303,43 @@ let case_nested_dependent_overwrite () =
     execute ~name:"cpse_nowm" (optimize ~name:"cpse_nowm" llc_m) ~seed:seed_m ~read:read_m
   in
   let mat_mid = (List.hd_exn got_m).(0) in
+  (* Materialized replay-time reference for [out_after]: re-evaluates [r] from [y] after [j2]
+     overwrites [y], matching shared-loop recompute-at-read semantics (as in
+     [virtual_shared_loop_replay.ml]). *)
+  let mat_after =
+    let k1 = mk "nowrk1" and k2 = mk "nowrk2" in
+    let y = mk "nowry"
+    and r = mk ~dims:[| 1 |] "nowrr"
+    and out_after = mk ~dims:[| 1 |] "nowrafter" in
+    List.iter [ k1; k2; y; r; out_after ] ~f:materialize;
+    let i = sym () and j1 = sym () and j2 = sym () in
+    let llc_r =
+      List.reduce_exn ~f:seq
+        [
+          loop ~upto:0 i
+            (List.reduce_exn ~f:seq
+               [
+                 loop_n j1 dim (set y [| iter j1 |] (get k1 [| iter j1 |]));
+                 loop_n j2 dim (set y [| iter j2 |] (get k2 [| iter j2 |]));
+                 set r [| iter i |] (add (get y [| iter i |]) (c 1.));
+               ]);
+          set out_after [| fixed 0 |] (get r [| fixed 0 |]);
+        ]
+    in
+    let got_r =
+      execute ~name:"cpse_nowr"
+        (optimize ~name:"cpse_nowr" llc_r)
+        ~seed:[ (k1, k1_vals); (k2, k2_vals); (out_after, blank 1) ]
+        ~read:[ out_after ]
+    in
+    (List.hd_exn got_r).(0)
+  in
   p
     (label ^ ": in-loop out_mid matches producer-time materialized reference (k1[0] + 1)")
     (Float.equal got_mid mat_mid && Float.equal got_mid (k1_vals.(0) +. 1.));
   p
-    (label ^ ": post-loop out_after matches shared-loop replay-time value (k2[0] + 1)")
-    (Float.equal got_after (k2_vals.(0) +. 1.))
+    (label ^ ": post-loop out_after matches replay-time materialized reference (k2[0] + 1)")
+    (Float.equal got_after mat_after && Float.equal got_after (k2_vals.(0) +. 1.))
 
 (* gh-ocannl-1551: keep [provisional]/[restore_provisional] directly pinned on a bare non-loop-owned
    statement ([y[0] += k[0]] directly inside a width-1 shared loop, with no inner [For_loop]). *)
@@ -825,6 +856,59 @@ let case_top_level_local_two_routines () =
   p_all2
     (label ^ ": R2 superseded y agrees with materialized oracle")
     got_sup got_sup_m ~f:Float.equal;
+
+  (* Consumer [Local_scope] supplying [tmp_u] keeps [yu] in scope for inherited replay without a
+     top-level [Declare_local tmp_u] in Routine 2. *)
+  let out_yu_sc = mk ~dims:[| 1 |] "tlruoutysc" in
+  materialize out_yu_sc;
+  let llc_u_sc =
+    set out_yu_sc
+      [| fixed 0 |]
+      (scope_of
+         ~orig_indices:[| fixed 0 |]
+         tmp_u
+         (seq (LL.Set_local (tmp_u, c 5.)) (LL.Set_local (tmp_u, get yu [| fixed 0 |]))))
+  in
+  let ou_sc = optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_sc" llc_u_sc in
+  p
+    (label ^ ": R2 Local_scope supplying tmp_u inlines inherited y cleanly")
+    (known_virtual ou_sc yu && count_get ou_sc yu = 0);
+  let got_sc =
+    (List.hd_exn
+       (execute ~name:"cpse_tlru_sc" ou_sc
+          ~seed:[ (ku, k_vals); (out_yu_sc, blank 1) ]
+          ~read:[ out_yu_sc ])).(0)
+  in
+  p
+    (label ^ ": R2 Local_scope supplying tmp_u executes to 5 + k[0]")
+    (Float.equal got_sc (5. +. k_vals.(0)));
+
+  (* Fixed-index component omission: Routine 1 stores [yf[0] := tmp_f + k[0]] and [yf[1] := 7.], and
+     Routine 2 reads only [yf[1]] without declaring [tmp_f]. Because the [yf[0]] component is
+     omitted at instantiation, [yf[1]] inlines cleanly and executes to 7. *)
+  let kf = mk "tlrfk" and yf = mk "tlrfy" and tmp_f_tn = mk ~dims:[| 1 |] "tlrftmp" in
+  let out_yf = mk ~dims:[| 1 |] "tlrfouty" in
+  List.iter [ kf; out_yf ] ~f:materialize;
+  virtualize tmp_f_tn;
+  let tmp_f = LL.get_scope tmp_f_tn in
+  let llc_f1 =
+    List.reduce_exn ~f:seq
+      (define_local tmp_f (c 11.)
+      @ [
+          set yf [| fixed 0 |] (add (LL.Get_local tmp_f) (get kf [| fixed 0 |]));
+          set yf [| fixed 1 |] (c 7.);
+        ])
+  in
+  let of1 = optimize ~name:"cpse_tlrf_r1" llc_f1 in
+  let llc_f2 = set out_yf [| fixed 0 |] (get yf [| fixed 1 |]) in
+  let of2 = optimize_in (LL.copy_optimize_ctx of1.LL.optimize_ctx) ~name:"cpse_tlrf_r2" llc_f2 in
+  p
+    (label ^ ": R2 reading only fixed cell y[1] without tmp omits y[0] and inlines cleanly")
+    (known_virtual of2 yf && count_get of2 yf = 0);
+  let got_f2 =
+    (List.hd_exn (execute ~name:"cpse_tlrf_r2" of2 ~seed:[ (out_yf, blank 1) ] ~read:[ out_yf ])).(0)
+  in
+  p (label ^ ": R2 reading omitted-local cell y[1] executes to 7.") (Float.equal got_f2 7.);
 
   (* Unobservable y read inside Routine 1 stays virtual for same-routine inlining (matching
      [flip_twins]), while a second routine in the same lineage that still attempts to read [y] is

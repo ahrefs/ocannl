@@ -39,7 +39,7 @@ declared-virtual inner candidate under outer capture: compiles and keeps both w 
 declared-virtual inner candidate under outer capture: executes in parity with materialized oracle: true
 nested inner overwrite timing: both y and r stay virtual: true
 nested inner overwrite timing: in-loop out_mid matches producer-time materialized reference (k1[0] + 1): true
-nested inner overwrite timing: post-loop out_after matches shared-loop replay-time value (k2[0] + 1): true
+nested inner overwrite timing: post-loop out_after matches replay-time materialized reference (k2[0] + 1): true
 bare provisional store under width-1 shared loop: y and r stay virtual with one accumulating component: true
 bare provisional store under width-1 shared loop: y executes to k once and r to k + 1: true
 bare provisional store under width-1 shared loop: agrees with materialized oracle: true
@@ -65,6 +65,10 @@ top-level Declare_local across two routines: R2 reading unread unobservable y wi
 top-level Declare_local across two routines: R2 superseding unread unobservable y without tmp inlines cleanly: true
 top-level Declare_local across two routines: R2 superseded y executes to k2 + 2: true
 top-level Declare_local across two routines: R2 superseded y agrees with materialized oracle: true
+top-level Declare_local across two routines: R2 Local_scope supplying tmp_u inlines inherited y cleanly: true
+top-level Declare_local across two routines: R2 Local_scope supplying tmp_u executes to 5 + k[0]: true
+top-level Declare_local across two routines: R2 reading only fixed cell y[1] without tmp omits y[0] and inlines cleanly: true
+top-level Declare_local across two routines: R2 reading omitted-local cell y[1] executes to 7.: true
 top-level Declare_local across two routines: read-in-R1 unobservable y stays virtual in R1: true
 top-level Declare_local across two routines: R2 reading read-in-R1 unobservable y is refused with 19:declare-local: true
 reused inner symbol j (declared-virtual y): compiles and keeps w and y virtual: true

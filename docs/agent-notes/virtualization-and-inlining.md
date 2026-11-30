@@ -994,10 +994,10 @@ files.
   (`Tn.is_observable`), both with `19:declare-local` (unobservable templates stay eligible for
   same-routine inlining like `flip_twins` and for a later routine declaring the same `scope_id`
   like `footprint_materialization`'s `inherited-local`, while `computation_free_locals` in
-  `inline_computation` checks the live stored components and refuses any later routine read where a
-  free `Get_local`/`Set_local` is not declared in scope via
-  `inherited_uninlinable_rejection ~code:"19:declare-local"`, clearing automatically when a later
-  routine supersedes the template). Pinned
+  `inline_computation` checks the instantiated body (after fixed-index component omission and
+  supersession) and refuses any later routine read where a free `Get_local`/`Set_local` is not
+  declared in scope — including consumer `Local_scope` binders — via
+  `inherited_uninlinable_rejection ~code:"19:declare-local"`). Pinned
   by `capture_pass_side_effects.ml`'s
   `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing,
   bare-provisional, enclosing-local, provisional-before-nested-overwrite, transitive-chain,
