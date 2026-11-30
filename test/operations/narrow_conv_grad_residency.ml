@@ -396,7 +396,6 @@ let () =
 
 let () =
   let open Ll_test in
-  let module Nd = Ir.Ndarray in
   let same_index = List.equal Ir.Indexing.equal_symbol in
   let check_guarded_fp8 ~label ~first_id ~dims ~initial ~untouched ~updated ~expected_sunk_paths
       ~build () =
@@ -404,26 +403,14 @@ let () =
     materialize out;
     let source = build out in
     let sunk = LL.sink_narrow_reduction_loops source in
-    let seed =
-      Bigarray.Array1.of_array Bigarray.Char Bigarray.C_layout
-        (Array.map initial ~f:Char.of_int_exn)
-      |> Bigarray.genarray_of_array1
+    let _, reference =
+      execute_fp8
+        ~name:("ncgr_guarded_fp8_" ^ label ^ "_reference")
+        ~raw:source ~out ~initial source
     in
-    let run ~name code =
-      let opt = optimize_scoped ~name ~raw:source code in
-      let ctx, routine = link ~name opt in
-      let ctx = Context.from_host ctx out (Nd.Fp8_nd seed) in
-      let ctx = Context.run ctx routine in
-      let result = Context.to_host ctx out in
-      Context.release ctx;
-      match result with
-      | Nd.Fp8_nd bytes ->
-          let bytes = Bigarray.array1_of_genarray bytes in
-          Array.init dims.(0) ~f:(fun j -> Char.to_int bytes.{j})
-      | _ -> failwith "expected FP8 storage"
+    let _, actual =
+      execute_fp8 ~name:("ncgr_guarded_fp8_" ^ label ^ "_sunk") ~raw:source ~out ~initial sunk
     in
-    let reference = run ~name:("ncgr_guarded_fp8_" ^ label ^ "_reference") source in
-    let actual = run ~name:("ncgr_guarded_fp8_" ^ label ^ "_sunk") sunk in
     let fmt_bytes bs =
       Array.to_list bs |> List.map ~f:(Printf.sprintf "0x%02x") |> String.concat ~sep:" "
     in
@@ -504,24 +491,8 @@ let () =
          per-step E5M2 rounding (8.5 rounds to 8.0) and under per-segment rounding across two 2-step
          segments (8.0 + 1.0 = 9.0 ties to even 8.0), while single-rounding across all 4 steps
          produces [10.0 (0x49)], and untouched [0x7c]/[0x7d] stay intact. *)
-      let run_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
-        let seed =
-          Bigarray.Array1.of_array Bigarray.Char Bigarray.C_layout
-            (Array.map initial ~f:Char.of_int_exn)
-          |> Bigarray.genarray_of_array1
-        in
-        let opt = optimize_scoped ~name ~raw code in
-        let opt = if List.is_empty sched then opt else Sched.apply sched opt in
-        let ctx, routine = link ~name opt in
-        let ctx = Context.from_host ctx out (Nd.Fp8_nd seed) in
-        let ctx = Context.run ctx routine in
-        let result = Context.to_host ctx out in
-        Context.release ctx;
-        match result with
-        | Nd.Fp8_nd bytes ->
-            let bytes = Bigarray.array1_of_genarray bytes in
-            Array.init (Array.length initial) ~f:(fun j -> Char.to_int bytes.{j})
-        | _ -> failwith "expected FP8 storage"
+      let run_fp8 ~name ~raw ~out ~initial ?sched code =
+        snd (execute_fp8 ~name ~raw ~out ~initial ?sched code)
       in
       let d = sym () and i = sym () in
       let out = node_factory ~prec:Ir.Ops.fp8 ~first_id:24795 ~dims:[| 3 |] () "ncgr_fp8_wide" in

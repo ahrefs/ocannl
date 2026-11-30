@@ -924,6 +924,31 @@ let optimize_and_execute ?ctx ?bindings ?launch ?fresh_zero ?materialized ~name 
   let o = optimize ?materialized ~name llc in
   (o, execute ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed ~read)
 
+(** [execute_fp8 ~name ~raw ~out ~initial ?sched code] optimizes [code] against [raw]'s traced
+    store, optionally applies [sched], links and runs on the selected backend with raw E5M2 bytes
+    seeded into [out] through [Ir.Ndarray.Fp8_nd] (bypassing host-codec canonicalization), and
+    returns [(opt, bytes)]. *)
+let execute_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
+  let seed =
+    Bigarray.Array1.of_array Bigarray.Char Bigarray.C_layout (Array.map initial ~f:Char.of_int_exn)
+    |> Bigarray.genarray_of_array1
+  in
+  let opt = optimize_scoped ~name ~raw code in
+  let opt = if List.is_empty sched then opt else Ir.Schedule.apply sched opt in
+  let ctx, routine = link ~name opt in
+  let ctx = Context.from_host ctx out (Ir.Ndarray.Fp8_nd seed) in
+  let ctx = Context.run ctx routine in
+  let result = Context.to_host ctx out in
+  Context.release ctx;
+  let bytes =
+    match result with
+    | Ir.Ndarray.Fp8_nd arr ->
+        let arr = Bigarray.array1_of_genarray arr in
+        Array.init (Array.length initial) ~f:(fun j -> Char.to_int arr.{j})
+    | _ -> failwith "Ll_test.execute_fp8: expected FP8 storage"
+  in
+  (opt, bytes)
+
 (** The value seeded into cells no writer is supposed to cover: distinct from every producer value
     the builders above generate, and from the zero-init. *)
 let sentinel = -1.

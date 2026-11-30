@@ -1,0 +1,45 @@
+entry reduction widens at the inner reduction loop: true
+materialized reference preserves untouched bytes and rounds updated cell once: true
+scalar guarded Privatize mints a wide f32 accumulator tile: true
+scalar guarded Privatize mints a byte acc_touched flag tile: true
+scalar guarded FP8 Privatize matches materialized reference byte for byte: true
+multi-cell guarded Privatize mints a wide f32 accumulator tile: true
+multi-cell guarded Privatize mints a byte acc_touched flag tile: true
+multi-cell guarded FP8 Privatize matches materialized reference byte for byte: true
+mixed Pad + user-guard Privatize mints a wide f32 accumulator tile: true
+mixed Pad + user-guard Privatize mints a byte acc_touched flag tile: true
+mixed Pad + user-guard FP8 Privatize matches materialized reference byte for byte: true
+storage-width guarded FP8 Privatize preserves untouched bytes and rounds per step: true
+scalar storage-width guarded Privatize keeps a storage-precision fp8 tile: true
+scalar storage-width guarded Privatize emits no acc_touched tile: true
+scalar storage-width guarded Privatize preserves single-rounding localization (0x49): true
+scalar storage-width guarded Privatize preserves untouched bytes when guard never fires: true
+f32-precision reduction guard Privatize mints a wide f32 accumulator tile: true
+f32-precision reduction guard Privatize mints a byte acc_touched flag tile: true
+f32-precision reduction guard Privatize preserves untouched bytes when guard rounds false: true
+shifted-index scalar Privatize keeps its init-load guarded (no unguarded_read_violation): true
+shifted-index scalar Privatize matches materialized reference byte for byte: true
+shifted-index multi-cell Privatize keeps its init-load guarded (no unguarded_read_violation): true
+shifted-index multi-cell Privatize matches materialized reference byte for byte: true
+32-bit product overflow under Int64 guard Privatize mints a wide f32 accumulator tile: true
+32-bit product overflow under Int64 guard Privatize mints a byte acc_touched flag tile: true
+left-associated partial-sum overflow guard Privatize mints a wide f32 accumulator tile: true
+left-associated partial-sum overflow guard Privatize mints a byte acc_touched flag tile: true
+hoisted transfer index that can overflow int32 outside dropped guard is refused typed (privatize_transfer_index_overflow): true
+Split + Swap + Privatize mints a wide f32 accumulator tile: true
+Split + Swap + Privatize mints a byte acc_touched flag tile: true
+Split + Swap + Privatize reference keeps untouched cells and updates cell 0: true
+Split + Swap + Privatize matches materialized reference byte for byte: true
+strict sub-bound output mask mints a wide f32 accumulator tile: true
+strict sub-bound output mask mints a byte acc_touched flag tile: true
+strict sub-bound output mask preserves untouched bytes [2, 3]: true
+guarded Privatize -> Unroll ~materialize:true keeps single rounding and untouched bytes: true
+guarded Privatize -> Partition keeps single rounding and untouched bytes: true
+pre-existing guarded Schedule_minted Local_scope before Privatize is refused typed: true
+unguarded wide FP8 Privatize mints a wide f32 accumulator tile: true
+unguarded wide FP8 Privatize emits no acc_touched flag tile: true
+unguarded wide FP8 Privatize matches materialized reference byte for byte: true
+padded matmul-style Privatize mints a wide f32 accumulator tile: true
+padded matmul-style Privatize emits no acc_touched flag tile: true
+padded matmul-style Privatize still admits Fuse_epilogue: true
+conditionally-stored-back Privatize refuses Fuse_epilogue: true
