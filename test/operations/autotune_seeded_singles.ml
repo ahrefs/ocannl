@@ -346,16 +346,7 @@ let scatter_lowering () =
   in
   Train.set_materialized (grad_of wte);
   Train.set_materialized (grad_of sp_w);
-  let sp_comp = Train.grad_update sp_loss in
-  let captured = ref None in
-  let _ctx, _routine =
-    Context.compile ~name:"sw_scatter_lowering"
-      ~lowered_transform:(fun opt ->
-        captured := Some (scratch opt);
-        [ opt ])
-      (Context.auto ()) sp_comp Ir.Indexing.Empty
-  in
-  Option.value_exn ~here:[%here] !captured
+  Ll_test.captured_lowering ~name:"sw_scatter_lowering" (Train.grad_update sp_loss)
 
 let has_scatter (llc : LL.t) =
   let found = ref false in
