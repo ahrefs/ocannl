@@ -302,6 +302,7 @@ type live = {
   lv_ctx : Context.t ref;
   lv_routine : Context.routine;
   lv_launch : string;
+  lv_smem : int;
   lv_mma : string;
       (** The compiled routine's own tensorization census ([Context.routine.mma]), so a line
           labelled as a tensorized seed says whether it measured tensor-core code or its scalar
@@ -374,6 +375,7 @@ let () =
     List.exists [ "metal"; "cuda"; "hip" ] ~f:(fun s -> String.is_substring backend ~substring:s)
   in
   let limits = Context.hardware_limits probe_ctx in
+  let capabilities = Context.codegen_capabilities probe_ctx in
   Context.release probe_ctx;
   p "backend %s, prec %s, repeats %d, batches %d, group %s, order %s, mode %s%s\n" backend prec_name
     repeats nbatches group order mode
@@ -526,8 +528,9 @@ let () =
         (* The search's menu for the site: the family seeds and the coalesced layout's branch beside
            them (gh-ocannl-1165) -- on the split site, column tiles spanning several heads. *)
         let offered =
-          Autotune.sketch_seed_params ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits opt
-          @ Autotune.coalesced_seed_params ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits opt
+          Autotune.sketch_seed_params ~capabilities ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits opt
+          @ Autotune.coalesced_seed_params ~capabilities ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits
+              opt
           |> List.filter ~f:(fun (q : Autotune.sketch_params) -> not q.sk_epilogue)
         in
         let seeds =
@@ -627,6 +630,10 @@ let () =
                let dm = LL.launch_dims seg.LL.llc in
                Printf.sprintf "grid %s block %s" (pr dm.LL.grid) (pr dm.LL.block)))
       in
+      let smem =
+        List.fold routine.Context.segments ~init:0 ~f:(fun acc seg ->
+            Int.max acc (Sched.workgroup_memory_bytes ~capabilities seg))
+      in
       let mma = routine.Context.mma in
       if
         tensorized
@@ -640,6 +647,7 @@ let () =
         lv_ctx = ctx;
         lv_routine = routine;
         lv_launch = launch;
+        lv_smem = smem;
         lv_mma = Ir.C_syntax.mma_summary_string mma;
         lv_parity = parity;
         lv_times = ref [];
@@ -770,9 +778,10 @@ let () =
   (* Every measured arm's three throughput statistics, by site: what the finalists round and the
      gh-ocannl-728 gate read back. *)
   let measured : (string, (string * stats) list) Hashtbl.t = Hashtbl.create (module String) in
-  (* gh-ocannl-1279's table: per (site, arm label), the timing batches' p10/p50/p90 in seconds and
-     the shipped launches, read back by the closing contraction-coalescing table. *)
-  let distribution : (string, (float * float * float) * string) Hashtbl.t =
+  (* gh-ocannl-1279's table: per (site, arm label), the timing batches' p10/p50/p90 in seconds, the
+     shipped launches, and the compiled kernel's static workgroup memory bytes, read back by the
+     closing contraction-coalescing table. *)
+  let distribution : (string, (float * float * float) * string * int) Hashtbl.t =
     Hashtbl.create (module String)
   in
   let dist_key tag label = tag ^ "\t" ^ label in
@@ -793,7 +802,7 @@ let () =
       sorted.(Int.max 0 (Int.min (n - 1) (Int.of_float (Float.round_up (f *. Float.of_int n)) - 1)))
     in
     Hashtbl.set distribution ~key:(dist_key lv.lv_tag lv.lv_label)
-      ~data:((q 0.1, median, q 0.9), lv.lv_launch);
+      ~data:((q 0.1, median, q 0.9), lv.lv_launch, lv.lv_smem);
     p
       "   %-22s %-26s %8.1f GFLOP/s med (min %7.1f)  tuner iso %8.1f q %8.1f  spread %4.1f%%  %s%s\n"
       lv.lv_tag lv.lv_label (g median) (g best) (g !(lv.lv_iso)) (g !(lv.lv_queued))
@@ -1293,14 +1302,12 @@ let () =
       1 + List.length (String.substr_index_all launch ~may_overlap:false ~pattern:" + ")
     in
     let ms x = x *. 1e3 in
-    let elem_bytes = Ir.Ops.prec_in_bytes prec in
     p
       "\n\n\
        == gh-ocannl-1279: the best contraction-coalesced seed against the best uncoalesced one ==\n";
     p
       "   finalists round only; each class's median-best FINAL arm; p10/p50/p90 over its timing \
-       batches; smem = the two staged %s operand tiles\n"
-      prec_name;
+       batches; smem = static workgroup memory bytes of the compiled kernel\n";
     p "gh1279: %-20s %-12s %-28s %4s %6s %8s %9s %9s %9s  %s\n" "site" "class" "seed" "bk" "smem"
       "GFLOP/s" "p10 ms" "p50 ms" "p90 ms" "kernels";
     List.iter coal_k_sites ~f:(fun (s, _, seeds, _, _, _) ->
@@ -1321,16 +1328,14 @@ let () =
               p "gh1279: %-20s %-12s (no finalist of this class)\n" s.tag cname;
               None
           | Some (l, (q : Autotune.sketch_params), st) ->
-              let (p10, p50, p90), launch =
+              let (p10, p50, p90), launch, smem =
                 Option.value
                   (Hashtbl.find distribution (dist_key s.tag l))
-                  ~default:((Float.nan, Float.nan, Float.nan), "")
+                  ~default:((Float.nan, Float.nan, Float.nan), "", 0)
               in
               p "gh1279: %-20s %-12s %-28s %4d %6d %8.1f %9.4f %9.4f %9.4f  %d (%s)\n" s.tag cname
                 (String.chop_prefix_if_exists l ~prefix:final_prefix)
-                q.sk_bk
-                (((q.sk_bm * q.sk_bk) + (q.sk_bk * q.sk_bn)) * elem_bytes)
-                st.st_med (ms p10) (ms p50) (ms p90) (kernels launch) launch;
+                q.sk_bk smem st.st_med (ms p10) (ms p50) (ms p90) (kernels launch) launch;
               Some st.st_med
         in
         let base = row ~mma:false "uncoalesced" (fun q -> Option.is_none q.sk_coalesce) in
@@ -1356,10 +1361,10 @@ let () =
         match Hashtbl.find tuned s.tag with
         | None -> ()
         | Some crown ->
-            let (_, p50, _), launch =
+            let (_, p50, _), launch, _ =
               Option.value
                 (Hashtbl.find distribution (dist_key s.tag tuned_label))
-                ~default:((Float.nan, Float.nan, Float.nan), "")
+                ~default:((Float.nan, Float.nan, Float.nan), "", 0)
             in
             p "gh1279: %-20s tuned crown: %s  p50 %.4f ms  %d kernel(s) (%s)\n" s.tag crown (ms p50)
               (kernels launch) launch)
