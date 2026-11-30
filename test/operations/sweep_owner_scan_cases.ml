@@ -435,6 +435,22 @@ let () =
     ~fragment:"job \"run\" of .github/workflows/ci.yml runs on windows-latest and builds @runtest"
     (skip_source (ci_job_owner ()));
   refuses
+    "a Windows bash step referencing lowercase $suite_targets for uppercase SUITE_TARGETS is \
+     refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    env:
+      SUITE_TARGETS: '@default @runtest @bin-smoke'
+    steps:
+      - shell: bash
+        run: opam exec -- dune build @check $suite_targets
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses
     "a Windows step overriding SUITE_TARGETS with an unsupported matrix.os expression is refused"
     ~dune:diff_dune
     ~workflow:

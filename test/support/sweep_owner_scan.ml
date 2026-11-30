@@ -814,30 +814,36 @@ let step_uses_powershell ~os sfields =
           String.Caseless.equal sh "pwsh" || String.Caseless.equal sh "powershell")
   | _ -> false
 
-let has_env_var_ref ~case_insensitive line ~after_pos var =
-  let hay = if case_insensitive then String.lowercase line else line in
-  let needle_var = if case_insensitive then String.lowercase var else var in
-  let n = String.length hay in
-  let has_bounded prefix =
-    let plen = String.length prefix in
+let has_env_var_ref ~is_powershell line ~after_pos var =
+  if is_powershell then
+    let hay = String.lowercase line in
+    let prefix = "$env:" ^ String.lowercase var in
+    let n = String.length hay and plen = String.length prefix in
     List.exists (String.substr_index_all hay ~may_overlap:false ~pattern:prefix) ~f:(fun at ->
         let after = at + plen in
         at > after_pos && (after >= n || not (ident_char hay.[after])))
-  in
-  let has_braced =
-    let pattern = "${" ^ needle_var ^ "}" in
-    List.exists (String.substr_index_all hay ~may_overlap:false ~pattern) ~f:(fun at ->
-        at > after_pos)
-  in
-  has_bounded ("$" ^ needle_var) || has_bounded ("$env:" ^ needle_var) || has_braced
+  else
+    let n = String.length line in
+    let has_bounded prefix =
+      let plen = String.length prefix in
+      List.exists (String.substr_index_all line ~may_overlap:false ~pattern:prefix) ~f:(fun at ->
+          let after = at + plen in
+          at > after_pos && (after >= n || not (ident_char line.[after])))
+    in
+    let has_braced =
+      let pattern = "${" ^ var ^ "}" in
+      List.exists (String.substr_index_all line ~may_overlap:false ~pattern) ~f:(fun at ->
+          at > after_pos)
+    in
+    has_bounded ("$" ^ var) || has_braced
 
-let line_builds_target ~case_insensitive ~require_quoted ~target ~target_env_vars line =
+let line_builds_target ~is_powershell ~target ~target_env_vars line =
   match String.substr_index line ~pattern:"dune build" with
   | None -> false
   | Some build ->
-      builds_alias ~require_quoted line target
+      builds_alias ~require_quoted:is_powershell line target
       || List.exists target_env_vars ~f:(fun var ->
-          has_env_var_ref ~case_insensitive line ~after_pos:build var)
+          has_env_var_ref ~is_powershell line ~after_pos:build var)
 
 let first_content_line body =
   List.find_map body ~f:(fun (_, line) ->
@@ -1098,7 +1104,7 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                                            text)
                                         var)
                             in
-                            let require_quoted = step_uses_powershell ~os sfields in
+                            let is_powershell = step_uses_powershell ~os sfields in
                             match find_entry sfields "run" with
                             | None -> false
                             | Some (_, _, inline, body) ->
@@ -1107,9 +1113,7 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                                   :: List.map body ~f:(fun (_, l) -> uncommented l)
                                 in
                                 List.exists run_lines
-                                  ~f:
-                                    (line_builds_target ~case_insensitive:env_case_insensitive
-                                       ~require_quoted ~target ~target_env_vars))
+                                  ~f:(line_builds_target ~is_powershell ~target ~target_env_vars))
                   in
                   if not has_build then
                     Error
