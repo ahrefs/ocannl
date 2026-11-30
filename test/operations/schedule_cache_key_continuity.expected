@@ -7,7 +7,7 @@ stating any per-lookup or numerics Keyed key at its built-in default preserves a
 stating all per-lookup and numerics Keyed keys together at their defaults preserves the keys: true
 synthetic off-default checks report one result per shared and CUDA/HIP Keyed key: true
 flipping each shared or CUDA/HIP Keyed gate off its default moves its classified component on in-scope synthetic profiles and leaves out-of-scope profiles unchanged: true
-production GPU default tag builders (CUDA, HIP, Metal) stay at their continuity defaults: true
+production CPU and GPU default tag builders (CC, CUDA, HIP, Metal) stay at their continuity defaults: true
 the clean-default live child completed with every Keyed key other than backend unstated: true
 the running backend's default hardware_limits.codegen_tag preserves its continuity contract: true
 live explicit-default checks report one result per in-scope per-lookup and numerics Keyed key: true

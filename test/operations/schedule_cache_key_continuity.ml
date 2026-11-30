@@ -17,15 +17,15 @@
 
    2. Independent baseline pin across six synthetic backend fact profiles ([cc], [cc-pool], [metal],
    [cuda], [hip], [hip-gfx1102]) on fixed synthetic [(canonical, timing_identity, limits,
-   capabilities)], invoking the production [Cuda_like_config.Cuda.codegen_tag],
-   [Cuda_like_config.Hip.codegen_tag], and [Compiler_options.metal_regime_tag] builders. Any gate
-   added to [Schedule_cache.codegen_tag], [numerics_tag], [objective_tag],
-   [Cuda_like_config.Cuda.codegen_tag], [Cuda_like_config.Hip.codegen_tag],
-   [Backend_intf.Limits_key], or [Numerics.t] that perturbs a default key on any backend fails here
-   on every host (including CPU-only CI), with exit 1 so [dune promote] cannot accept it. Update the
-   pinned baseline only for intentional, reviewed regime or versioned-component changes (such as a
-   [Schedule_cache.cache_regime_version] or targeted [queued_objective_version] bump), never to
-   bless a new gate hashing its built-in default.
+   capabilities)], invoking the production [Cc_backend.codegen_tag_with],
+   [Cuda_like_config.Cuda.codegen_tag], [Cuda_like_config.Hip.codegen_tag], and
+   [Compiler_options.metal_regime_tag] builders. Any gate added to [Schedule_cache.codegen_tag],
+   [numerics_tag], [objective_tag], [Cc_backend.codegen_tag], [Cuda_like_config.Cuda.codegen_tag],
+   [Cuda_like_config.Hip.codegen_tag], [Backend_intf.Limits_key], or [Numerics.t] that perturbs a
+   default key on any backend fails here on every host (including CPU-only CI), with exit 1 so [dune
+   promote] cannot accept it. Update the pinned baseline only for intentional, reviewed regime or
+   versioned-component changes (such as a [Schedule_cache.cache_regime_version] or targeted
+   [queued_objective_version] bump), never to bless a new gate hashing its built-in default.
 
    3. Explicit-default invariance and non-default discrimination: stating every [Keyed] key at its
    built-in default -- individually (both plain and behind its parent gate), all together, and per
@@ -74,19 +74,21 @@ type mechanism =
       default : string;
       off_defaults : string list;
       under : setup list;
-      startup_gates : string list list;
+      extra_gates : string list list;
       flip : string -> (unit -> unit) option;
     }
       (** Resolved at startup into [Utils.settings] and read by [Schedule_cache.codegen_tag] or the
-          production CUDA/HIP tag builders. *)
+          production CUDA/HIP tag builders. The plain unset-gate probe always runs unconditionally;
+          [extra_gates] lists additional parent-gate probes. *)
   | Live_only_per_lookup of { default : string; off_defaults : string list; under : setup list }
       (** Read per lookup only by the live backend's own [hardware_limits.codegen_tag] ([Cc_backend]
           or [Metal_backend]). *)
   | Startup_alias of { default : string; off_default : string }
       (** Startup compatibility alias ([big_models]). *)
-  | Startup_lazy of { default : string; startup_gates : string list list }
+  | Startup_lazy of { default : string; extra_gates : string list list }
       (** Resolved once lazily on startup/first use ([cc_pool_core_class],
-          [cc_grid_private_bytes_cap]). *)
+          [cc_grid_private_bytes_cap]). The plain probe always runs unconditionally; [extra_gates]
+          lists additional parent-gate probes. *)
   | Parameter  (** Passed explicitly as [~backend] to [Schedule_cache.cache_key]. *)
 
 type keyed_entry = { scope : scope; mechanism : mechanism }
@@ -152,7 +154,7 @@ let keyed_defaults : (string * keyed_entry) list =
         mechanism = Shared_numerics { default = "auto"; off_defaults = [ "true"; "false" ] };
       } );
     ( "cc_pool_core_class",
-      { scope = Cpu; mechanism = Startup_lazy { default = "auto"; startup_gates = [ [] ] } } );
+      { scope = Cpu; mechanism = Startup_lazy { default = "auto"; extra_gates = [] } } );
     ( "cc_backend_optimization_level",
       {
         scope = Cpu;
@@ -234,7 +236,7 @@ let keyed_defaults : (string * keyed_entry) list =
         scope = Cpu;
         mechanism =
           Startup_lazy
-            { default = "262144"; startup_gates = [ []; [ "--ocannl_cc_parallel_grid=openmp" ] ] };
+            { default = "262144"; extra_gates = [ [ "--ocannl_cc_parallel_grid=openmp" ] ] };
       } );
     ( "cc_grid_min_updates",
       {
@@ -252,7 +254,7 @@ let keyed_defaults : (string * keyed_entry) list =
               default = "false";
               off_defaults = [ "true" ];
               under = [];
-              startup_gates = [ [] ];
+              extra_gates = [];
               flip = flip_large_models;
             };
       } );
@@ -270,7 +272,7 @@ let keyed_defaults : (string * keyed_entry) list =
               default = "0";
               off_defaults = [ "2" ];
               under = [ Routine_logs true ];
-              startup_gates = [ []; [ "--ocannl_debug_log_from_routines=true" ] ];
+              extra_gates = [ [ "--ocannl_debug_log_from_routines=true" ] ];
               flip = flip_log_level;
             };
       } );
@@ -283,7 +285,7 @@ let keyed_defaults : (string * keyed_entry) list =
               default = "false";
               off_defaults = [ "true" ];
               under = [ Log_level 2 ];
-              startup_gates = [ []; [ "--ocannl_log_level=2" ] ];
+              extra_gates = [ [ "--ocannl_log_level=2" ] ];
               flip = flip_routine_logs;
             };
       } );
@@ -302,7 +304,7 @@ let keyed_defaults : (string * keyed_entry) list =
               default = "false";
               off_defaults = [ "true" ];
               under = [ Log_level 2 ];
-              startup_gates = [ []; [ "--ocannl_log_level=2" ] ];
+              extra_gates = [ [ "--ocannl_log_level=2" ] ];
               flip = flip_debug_files;
             };
       } );
@@ -397,22 +399,45 @@ type synthetic_profile = {
   limits : unit -> BI.hardware_limits;
 }
 
-(* Six synthetic profiles exercising both [Schedule_cache] and the production GPU tag builders
-   ([Cuda_like_config.Cuda.codegen_tag], [Cuda_like_config.Hip.codegen_tag], and
-   [Compiler_options.metal_regime_tag]) on every host, including CPU-only CI. *)
+(* Production CPU tag builder with fixed host/toolchain probes so the [cc] and [cc-pool] profiles
+   exercise the real [Cc_backend.codegen_tag] config reads deterministically on every host
+   (gh-ocannl-2522). *)
+let synthetic_cc_tag ~parallel_grid ?parallel_chunks () =
+  Context.Cc_backend.codegen_tag_with ~compiler:"synthetic-cc" ~target_fp:"synthetic-target"
+    ~arch:"-march=synthetic" ~simd:""
+    ~vector_file:{ Ir.Vector_file.bytes = 16; registers = 16 }
+    ~fp16_support:`Promoted ~parallel_grid ?parallel_chunks
+    ~omp_env:(fun _ -> None)
+    ()
+
+(* Six synthetic profiles exercising [Schedule_cache] together with the production CPU and GPU tag
+   builders ([Cc_backend.codegen_tag_with], [Cuda_like_config.Cuda.codegen_tag],
+   [Cuda_like_config.Hip.codegen_tag], and [Compiler_options.metal_regime_tag]) on every host,
+   including CPU-only CI. *)
 let synthetic_profiles : synthetic_profile list =
   [
     {
       label = "cc";
       backend = "cc";
       facts = BI.cc_facts;
-      limits = (fun () -> BI.no_hardware_limits);
+      limits =
+        (fun () ->
+          {
+            BI.no_hardware_limits with
+            codegen_tag = Some (synthetic_cc_tag ~parallel_grid:`None ());
+          });
     };
     {
       label = "cc-pool";
       backend = "cc";
       facts = BI.cc_facts;
-      limits = (fun () -> { BI.no_hardware_limits with worker_pool_tag = Some "w4" });
+      limits =
+        (fun () ->
+          {
+            BI.no_hardware_limits with
+            worker_pool_tag = Some "w4";
+            codegen_tag = Some (synthetic_cc_tag ~parallel_grid:`Openmp ~parallel_chunks:8 ());
+          });
     };
     {
       label = "metal";
@@ -506,8 +531,8 @@ let pinned_baselines : profile_snapshot list =
     { label; full_key; components }
   in
   [
-    mk ~label:"cc" ~backend:"cc" ~codegen:"c3781b555" ~pool:"" ~timing:"tqueued";
-    mk ~label:"cc-pool" ~backend:"cc" ~codegen:"cf9cbe24e" ~pool:"pw4" ~timing:"tqueued";
+    mk ~label:"cc" ~backend:"cc" ~codegen:"c814d1e52" ~pool:"" ~timing:"tqueued";
+    mk ~label:"cc-pool" ~backend:"cc" ~codegen:"c9eef7c7e" ~pool:"pw4" ~timing:"tqueued";
     mk ~label:"metal" ~backend:"metal" ~codegen:"c0848c3d8" ~pool:"" ~timing:"tqueued";
     mk ~label:"cuda" ~backend:"cuda" ~codegen:"cc354dbf2" ~pool:"" ~timing:"tqueued-v3";
     mk ~label:"hip" ~backend:"hip" ~codegen:"ccc1eb43c" ~pool:"" ~timing:"tqueued-v3";
@@ -782,11 +807,16 @@ let run_child_synthetic () =
           printf "synthetic-off-default\t%s\t%b\n" key ok
       | Live_only_per_lookup _ | Startup_alias _ | Startup_lazy _ | Parameter -> ());
   (* Production GPU tag builders and pure helpers at clean built-in defaults. *)
+  (* Production CPU and GPU tag builders and pure helpers at clean built-in defaults. *)
+  let cc_serial_tag = synthetic_cc_tag ~parallel_grid:`None () in
+  let cc_openmp_tag = synthetic_cc_tag ~parallel_grid:`Openmp ~parallel_chunks:8 () in
   let cuda_tag = CLC.Cuda.codegen_tag () in
   let hip_plain_tag = CLC.Hip.codegen_tag ~target_archs:[] () in
   let hip_gfx1102_tag = CLC.Hip.codegen_tag ~target_archs:[ "gfx1102" ] () in
   let pure_backend_defaults_ok =
-    String.equal cuda_tag expected_cuda_default_tag
+    String.equal cc_serial_tag "26ff7357"
+    && String.equal cc_openmp_tag "840b553a"
+    && String.equal cuda_tag expected_cuda_default_tag
     && String.equal hip_plain_tag (expected_hip_default_tag ~target_archs:[])
     && String.equal hip_gfx1102_tag (expected_hip_default_tag ~target_archs:[ "gfx1102" ])
     && Option.is_none (CO.metal_regime_tag ~contraction_off:false CO.Modern_split)
@@ -799,8 +829,9 @@ let run_child_synthetic () =
     && List.is_empty (CLC.hip_extra_compile_options ())
   in
   if not pure_backend_defaults_ok then
-    eprintf "child-synthetic production GPU default tags: cuda=%S hip=%S hip-gfx1102=%S\n" cuda_tag
-      hip_plain_tag hip_gfx1102_tag;
+    eprintf
+      "child-synthetic production default tags: cc=%S cc-openmp=%S cuda=%S hip=%S hip-gfx1102=%S\n"
+      cc_serial_tag cc_openmp_tag cuda_tag hip_plain_tag hip_gfx1102_tag;
   printf "pure-backend-defaults\t%b\n" pure_backend_defaults_ok;
   (* Synthetic negative controls: every perturbation must be detected by [check_continuity], naming
      the exact affected profiles and components. *)
@@ -1140,7 +1171,9 @@ let () =
     "flipping each shared or CUDA/HIP Keyed gate off its default moves its classified component on \
      in-scope synthetic profiles and leaves out-of-scope profiles unchanged"
     synthetic_off ~f:(fun (_, ok) -> dump_synthetic_on_fail ok);
-  p "production GPU default tag builders (CUDA, HIP, Metal) stay at their continuity defaults"
+  p
+    "production CPU and GPU default tag builders (CC, CUDA, HIP, Metal) stay at their continuity \
+     defaults"
     (dump_synthetic_on_fail (find_bool synthetic_lines "pure-backend-defaults"));
 
   (* 4. Live backend default-key continuity (zero backend-skip branches), with exact sorted key-set
@@ -1194,15 +1227,15 @@ let () =
      classified component"
     live_off_each ~f:(fun (_, ok) -> dump_live_on_fail ok);
 
-  (* 5. Per-key startup and lazy Keyed default invariance (individually and behind parent gates),
-     plus the startup alias off-default control. *)
+  (* 5. Per-key startup and lazy Keyed default invariance: every startup key runs its plain
+     unset-gate probe unconditionally, plus any [extra_gates] parent-gate probes, requiring every
+     child to emit all six synthetic profiles and a concrete [live-key]. *)
   let startup_cases =
     List.filter_map keyed_defaults ~f:(fun (key, entry) ->
         match entry.mechanism with
-        | Synthetic_settings { default; startup_gates; _ } | Startup_lazy { default; startup_gates }
-          ->
-            Some (key, default, startup_gates)
-        | Startup_alias { default; _ } -> Some (key, default, [ [] ])
+        | Synthetic_settings { default; extra_gates; _ } | Startup_lazy { default; extra_gates } ->
+            Some (key, default, extra_gates)
+        | Startup_alias { default; _ } -> Some (key, default, [])
         | Synthetic_per_lookup _ | Shared_numerics _ | Live_only_per_lookup _ | Parameter -> None)
   in
   let snapshot_cache = Hashtbl.create (module String) in
@@ -1214,9 +1247,12 @@ let () =
           ([ child_snapshot_flag; "--ocannl_backend=" ^ backend ] @ gate_args))
   in
   let startup_results =
-    List.map startup_cases ~f:(fun (key, default, gates) ->
+    List.map startup_cases ~f:(fun (key, default, extra_gates) ->
+        let gates = [] :: extra_gates in
+        let probes_run = ref 0 in
         let ok =
           List.for_all gates ~f:(fun gate_args ->
+              Int.incr probes_run;
               match
                 ( unset_snapshot_for gate_args,
                   run_child ~label:("child-startup-default-" ^ key)
@@ -1227,23 +1263,35 @@ let () =
               | Some base_child, Some def_child ->
                   let base_profiles = parse_profiles base_child.lines in
                   let def_profiles = parse_profiles def_child.lines in
+                  let profiles_present =
+                    List.length base_profiles = List.length synthetic_profiles
+                    && List.length def_profiles = List.length synthetic_profiles
+                  in
                   let diffs = check_continuity ~baseline:base_profiles ~observed:def_profiles in
                   let live_eq =
-                    Option.equal String.equal
-                      (find_string base_child.lines "live-key")
-                      (find_string def_child.lines "live-key")
+                    match
+                      ( find_string base_child.lines "live-key",
+                        find_string def_child.lines "live-key" )
+                    with
+                    | Some base_key, Some def_key -> String.equal base_key def_key
+                    | _ -> false
                   in
                   let plain_matches_pinned =
                     (not (List.is_empty gate_args))
                     || List.is_empty
                          (check_continuity ~baseline:pinned_baselines ~observed:def_profiles)
                   in
-                  let gate_ok = List.is_empty diffs && live_eq && plain_matches_pinned in
+                  let gate_ok =
+                    profiles_present && List.is_empty diffs && live_eq && plain_matches_pinned
+                  in
                   if not gate_ok then (
-                    eprintf "startup-default %s=%S (gate=[%s]): live=%s pinned=%s diffs=[%s]\n" key
-                      default
+                    eprintf
+                      "startup-default %s=%S (gate=[%s]): profiles=%d/%d live=%s pinned=%s \
+                       diffs=[%s]\n"
+                      key default
                       (String.concat ~sep:" " gate_args)
-                      (if live_eq then "same" else "DRIFT")
+                      (List.length base_profiles) (List.length def_profiles)
+                      (if live_eq then "same" else "MISSING-OR-DRIFT")
                       (if plain_matches_pinned then "same" else "DRIFT")
                       (String.concat ~sep:"; " (List.map diffs ~f:(fun (_, _, d) -> d)));
                     surface_child_stderr base_child;
@@ -1251,7 +1299,7 @@ let () =
                   gate_ok
               | _ -> false)
         in
-        (key, ok))
+        (key, !probes_run >= 1 && ok))
   in
   p "startup-default checks cover every startup and lazy Keyed key"
     (exact_key_set ~label:"startup-defaults"

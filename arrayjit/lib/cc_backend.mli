@@ -65,6 +65,22 @@ val timing_identity : unit -> Ir.Backend_intf.timing_identity option
     Executable provenance retains the probe cache's path/size/mtime contract; opaque wrappers and
     separately updated runtime libraries are not completely fingerprinted. *)
 
+val codegen_tag_with :
+  ?compiler:string ->
+  ?target_fp:string ->
+  ?arch:string ->
+  ?simd:string ->
+  ?vector_file:Ir.Vector_file.t ->
+  ?fp16_support:[ `None | `Promoted | `Native ] ->
+  ?parallel_grid:[ `None | `Dispatch | `Openmp ] ->
+  ?parallel_chunks:int ->
+  ?omp_env:(string -> string option) ->
+  unit ->
+  string
+(** {!codegen_tag} with optional fixed host/toolchain probe overrides so continuity tests can
+    exercise the exact production CPU tag builder deterministically across hosts without bypassing
+    its configuration reads (gh-ocannl-2522). *)
+
 val codegen_tag : unit -> string
 (** A short digest of this backend's resolved codegen configuration: the compiler command and its
     flags, the vector width, the fp16-arithmetic support, the parallel-grid syntax and chunking, and

@@ -975,19 +975,30 @@ end
 
 let translation_units_compiled () = Stdlib.Atomic.get Translation_units.count
 
-let codegen_tag () =
+let codegen_tag_with ?compiler ?target_fp ?arch ?simd ?vector_file ?fp16_support ?parallel_grid
+    ?parallel_chunks ?omp_env () =
+  let compiler = Option.value_or_thunk compiler ~default:compiler_command in
+  let target_fp =
+    Option.value_or_thunk target_fp ~default:(fun () -> Lazy.force target_fingerprint)
+  in
+  let arch = Option.value_or_thunk arch ~default:arch_flags in
+  let simd = Option.value_or_thunk simd ~default:simd_flags in
+  let vector_file = Option.value_or_thunk vector_file ~default:vector_file_setting in
+  let fp16_support = Option.value_or_thunk fp16_support ~default:fp16_arithmetic_support in
+  let parallel_grid = Option.value_or_thunk parallel_grid ~default:parallel_grid_syntax_setting in
+  let omp_env = Option.value omp_env ~default:Stdlib.Sys.getenv_opt in
   let parts =
     [
-      compiler_command ();
-      Lazy.force target_fingerprint;
+      compiler;
+      target_fp;
       Int.to_string (optimization_level ());
       Option.value (fast_math_flag ()) ~default:"fast-math-off";
       Option.value (fp_contract_flag ()) ~default:"fp-contract-default";
-      arch_flags ();
-      simd_flags ();
-      Int.to_string (vector_file_setting ()).bytes;
-      Int.to_string (vector_file_setting ()).registers;
-      (match fp16_arithmetic_support () with
+      arch;
+      simd;
+      Int.to_string vector_file.bytes;
+      Int.to_string vector_file.registers;
+      (match fp16_support with
       | `None -> "fp16-none"
       | `Promoted -> "fp16-promoted"
       | `Native -> "fp16-native");
@@ -1001,9 +1012,12 @@ let codegen_tag () =
        privatization cap can reach the emitted code, so hashing them would retune identical serial
        kernels (Codex P2 on PR #337). *)
     @
-    match parallel_grid_syntax_setting () with
+    match parallel_grid with
     | `None -> [ "grid-none" ]
     | (`Dispatch | `Openmp) as mode ->
+        let parallel_chunks =
+          Option.value_or_thunk parallel_chunks ~default:parallel_grid_chunks_setting
+        in
         let runtime_controls =
           match mode with
           | `Dispatch -> []
@@ -1042,12 +1056,12 @@ let codegen_tag () =
                   "GOMP_SPINCOUNT";
                   "KMP_AFFINITY";
                   "KMP_BLOCKTIME";
-                ] ~f:(fun var -> var ^ "=" ^ Option.value (Stdlib.Sys.getenv_opt var) ~default:"")
+                ] ~f:(fun var -> var ^ "=" ^ Option.value (omp_env var) ~default:"")
         in
         (match mode with `Dispatch -> "grid-dispatch" | `Openmp -> "grid-openmp")
         :: runtime_controls
         @ [
-            Int.to_string (parallel_grid_chunks_setting ());
+            Int.to_string parallel_chunks;
             Int.to_string (Lazy.force C_syntax.per_chunk_private_bytes_cap);
             "grid-min-updates=" ^ Int.to_string (C_syntax.grid_min_updates ());
             "mma-macs-per-update=" ^ Int.to_string C_syntax.tile_mma_macs_per_update;
@@ -1058,6 +1072,8 @@ let codegen_tag () =
      regime adds a component, so every other key stays valid. *)
   let parts = if contraction_off () then parts @ [ "mma-fallback-unfused" ] else parts in
   String.prefix (Stdlib.Digest.to_hex (Stdlib.Digest.string (String.concat ~sep:"\000" parts))) 8
+
+let codegen_tag () = codegen_tag_with ()
 
 (* gh-ocannl-1371: which kind of host a run had, from the probes and settings the renderer itself
    reads, so a log can say it without anything restating the probe logic. The ISA is what those
