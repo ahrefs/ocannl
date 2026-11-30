@@ -63,10 +63,58 @@ let nounroll_stats src =
   done;
   (!nounroll_count, !all_before_for, !for_count)
 
-let count_asm_mnemonics dump ~prefix =
+let first_token line =
+  let trimmed = String.strip line in
+  match String.lfindi trimmed ~f:(fun _ c -> Char.is_whitespace c) with
+  | None -> trimmed
+  | Some idx -> String.prefix trimmed idx
+
+let count_logical_barriers dump =
+  (* GCN/CDNA/RDNA1-3.5 lower each [__syncthreads()] to one [s_barrier]; RDNA4 (gfx12) lowers it to
+     an [s_barrier_signal]/[s_barrier_wait] pair. Counting [s_barrier] and [s_barrier_wait] counts
+     one logical barrier per [__syncthreads()] on both. *)
   List.count (String.split_lines dump) ~f:(fun line ->
-      let trimmed = String.strip line in
-      String.is_prefix trimmed ~prefix)
+      match first_token line with "s_barrier" | "s_barrier_wait" -> true | _ -> false)
+
+let count_scratch_spills dump =
+  List.count (String.split_lines dump) ~f:(fun line ->
+      String.is_prefix (first_token line) ~prefix:"scratch_")
+
+let has_llvm_objdump () =
+  let is_exec p =
+    (not (String.is_empty p))
+    && Stdlib.Sys.file_exists p
+    && (not (Stdlib.Sys.is_directory p))
+    &&
+      try
+        Unix.access p [ Unix.X_OK ];
+        true
+      with Unix.Unix_error _ -> false
+  in
+  let versioned =
+    try
+      Stdlib.Sys.readdir "/usr/lib" |> Array.to_list
+      |> List.filter_map ~f:(fun d ->
+          Option.bind (String.chop_prefix d ~prefix:"llvm-") ~f:Int.of_string_opt
+          |> Option.map ~f:(fun _ -> "/usr/lib/" ^ d ^ "/bin/llvm-objdump"))
+    with Sys_error _ -> []
+  in
+  let fixed =
+    [ "/opt/rocm/llvm/bin/llvm-objdump"; "/opt/rocm/lib/llvm/bin/llvm-objdump" ] @ versioned
+  in
+  let names = [ "llvm-objdump"; "llvm-objdump-21"; "llvm-objdump-20"; "llvm-objdump-19" ] in
+  let path_dirs =
+    Option.value_map (Stdlib.Sys.getenv_opt "PATH") ~default:[]
+      ~f:(String.split ~on:(if Stdlib.Sys.win32 then ';' else ':'))
+  in
+  let from_path =
+    List.concat_map path_dirs ~f:(fun d ->
+        List.concat_map names ~f:(fun n ->
+            if Stdlib.Sys.win32 then
+              [ Stdlib.Filename.concat d (n ^ ".exe"); Stdlib.Filename.concat d n ]
+            else [ Stdlib.Filename.concat d n ]))
+  in
+  List.exists (fixed @ from_path) ~f:is_exec
 
 let () =
   Stdio.eprintf "hip_barrier_loop_nounroll: on the %s backend (not part of the golden)\n%!"
@@ -283,11 +331,21 @@ let () =
   in
   p "HIP emits #pragma nounroll on a multi-iteration barrier-carrying Scan_loop and CUDA does not"
     (hip_scan_n = 1 && hip_scan_ok && cuda_scan_n = 0);
+  p "logical barrier counter counts one per gfx11 s_barrier and one per gfx12 signal/wait pair"
+    (count_logical_barriers "\ts_barrier\n\ts_barrier\n" = 2
+    && count_logical_barriers
+         "\ts_barrier_signal -1\n\ts_barrier_wait -1\n\ts_barrier_signal -1\n\ts_barrier_wait -1\n"
+       = 2);
 
   (* --- HIP HSACO disassembly pin --- *)
   let hip_leg = Verdict.leg ~when_:on_hip ~on:backend_name () in
-  Verdict.in_leg ~leg:hip_leg
-    "on HIP, the compiled 64x64x8/4x4 HSACO keeps 2 s_barrier instructions and 0 scratch spills"
+  let hip_objdump_leg =
+    Verdict.sub_leg ~aggregation:`Environment hip_leg
+      ~when_:(lazy (has_llvm_objdump ()))
+      ~on:"a host without llvm-objdump"
+  in
+  Verdict.in_leg ~leg:hip_objdump_leg
+    "on HIP, the compiled 64x64x8/4x4 HSACO keeps 2 logical barriers and 0 scratch spills"
     (fun label ->
       let artifact = Generated.path ~ext:".hsaco" tiled_name in
       let ok =
@@ -298,10 +356,10 @@ let () =
               why;
             false
         | Ok (dump, toolchain) ->
-            let barriers = count_asm_mnemonics dump ~prefix:"s_barrier" in
-            let scratches = count_asm_mnemonics dump ~prefix:"scratch_" in
+            let barriers = count_logical_barriers dump in
+            let scratches = count_scratch_spills dump in
             Stdio.eprintf
-              "hip_barrier_loop_nounroll: HSACO (%s): s_barrier=%d scratch_=%d (not part of the \
+              "hip_barrier_loop_nounroll: HSACO (%s): barriers=%d scratch_=%d (not part of the \
                golden)\n\
                %!"
               toolchain barriers scratches;

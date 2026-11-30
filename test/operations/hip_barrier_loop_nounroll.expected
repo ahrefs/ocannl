@@ -6,4 +6,5 @@ HIP emits #pragma nounroll before both multi-iteration barrier loops and not the
 CUDA emits no #pragma nounroll on the same nested barrier loops: true
 HIP omits #pragma nounroll on a single-iteration barrier loop: true
 HIP emits #pragma nounroll on a multi-iteration barrier-carrying Scan_loop and CUDA does not: true
-on HIP, the compiled 64x64x8/4x4 HSACO keeps 2 s_barrier instructions and 0 scratch spills: true
+logical barrier counter counts one per gfx11 s_barrier and one per gfx12 signal/wait pair: true
+on HIP, the compiled 64x64x8/4x4 HSACO keeps 2 logical barriers and 0 scratch spills: true
