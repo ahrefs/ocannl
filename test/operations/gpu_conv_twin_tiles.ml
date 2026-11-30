@@ -137,6 +137,16 @@ let () =
       ~on:(backend ^ " (no f16 x f16 -> f32 tile)")
       ()
   in
+  let parity_leg =
+    Verdict.leg
+      ~aggregation:
+        (match capability with
+        | `Withheld aggregation when on_gpu -> aggregation
+        | `Withheld _ | `Advertised -> `Backend)
+      ~when_:((not on_gpu) || gpu_advertised)
+      ~on:(backend ^ " (no f16 x f16 -> f32 tile)")
+      ()
+  in
   let standin_limits = Ll_test.mma_8x8x8_limits Ll_test.f16_mma_formats in
   let conv_seeds ?capabilities ~limits opt =
     Autotune.sketch_seed_params ?capabilities ~is_gpu:true ~is_cpu:false ~limits opt
@@ -157,38 +167,42 @@ let () =
         Stdio.eprintf "%s: twin seeds [%s], f16-storage seeds [%s] (not part of the golden)\n" label
           (String.concat ~sep:"; " got) (String.concat ~sep:"; " want);
       p label ok);
-  (* Recompile a fresh graph for each seed: node identity belongs to that lowering. On backends
-     without an advertised f16->f32 MMA tile (such as cc), execute the stand-in GPU-staged conv
-     seeds via serial barrier fission so staged twin-load rounding parity is checked on cc too. *)
-  let exec_seeds =
-    if gpu_advertised then Lazy.force device_seeds else conv_seeds ~limits:standin_limits opt
-  in
+  (* Recompile a fresh graph for each seed: node identity belongs to that lowering. On CPU backends
+     (cc), execute the stand-in GPU-staged conv seeds via serial barrier fission so staged twin-load
+     rounding parity is checked on cc too; physical GPUs without an advertised f16->f32 tile skip
+     rather than running synthetic seeds past their own hardware limits. *)
   let executions =
-    List.mapi exec_seeds ~f:(fun index q ->
-        let got, routine =
-          compile
-            ("gct_seed_" ^ Int.to_string index)
-            (product `Virtual)
-            ~transform:(fun o ->
-              Ir.Schedule.apply
-                (Autotune.sketch_schedule ~accum_prec:capabilities.accum_prec ~p:q o)
-                o)
-        in
-        Stdio.eprintf "%s: %s %s (not part of the golden)\n" backend
-          (Autotune.sketch_params_label q)
-          (Ir.C_syntax.mma_summary_string routine.Context.mma);
-        (got, routine))
+    lazy
+      (let exec_seeds =
+         if gpu_advertised then Lazy.force device_seeds else conv_seeds ~limits:standin_limits opt
+       in
+       List.mapi exec_seeds ~f:(fun index q ->
+           let got, routine =
+             compile
+               ("gct_seed_" ^ Int.to_string index)
+               (product `Virtual)
+               ~transform:(fun o ->
+                 Ir.Schedule.apply
+                   (Autotune.sketch_schedule ~accum_prec:capabilities.accum_prec ~p:q o)
+                   o)
+           in
+           Stdio.eprintf "%s: %s %s (not part of the golden)\n" backend
+             (Autotune.sketch_params_label q)
+             (Ir.C_syntax.mma_summary_string routine.Context.mma);
+           (got, routine)))
   in
   in_leg ~leg:gpu_leg "every seeded twin-site conv compiles to tensor code, no scalar fallback"
     (fun label ->
-      p_all label executions ~f:(fun (_, r) ->
+      p_all label (Lazy.force executions) ~f:(fun (_, r) ->
           Ll_test.all_tensorized ~what:r.Context.name (Ll_test.renderings r.Context.mma)));
-  p_all "every seeded twin-site conv equals the materialized twin bitwise" executions
-    ~f:(fun (got, r) ->
-      let ok =
-        Array.length got = Array.length reference && Array.for_all2_exn got reference ~f:Float.equal
-      in
-      if not ok then
-        Stdio.eprintf "%s: values differ from the materialized twin (not part of the golden)\n"
-          r.Context.name;
-      ok)
+  in_leg ~leg:parity_leg "every seeded twin-site conv equals the materialized twin bitwise"
+    (fun label ->
+      p_all label (Lazy.force executions) ~f:(fun (got, r) ->
+          let ok =
+            Array.length got = Array.length reference
+            && Array.for_all2_exn got reference ~f:Float.equal
+          in
+          if not ok then
+            Stdio.eprintf "%s: values differ from the materialized twin (not part of the golden)\n"
+              r.Context.name;
+          ok))
