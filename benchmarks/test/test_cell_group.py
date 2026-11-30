@@ -551,10 +551,12 @@ class CellGroupTest(unittest.TestCase):
                 limit = max(limit, load_tolerant_timeout(base_s, cap_s=cap_s))
             remaining = limit - (time.monotonic() - started)
             if remaining <= 0:
-                try:
-                    return driver.communicate(timeout=0)
-                except subprocess.TimeoutExpired:
-                    break
+                if driver.poll() is not None:
+                    try:
+                        return driver.communicate(timeout=load_tolerant_timeout(5.0))
+                    except subprocess.TimeoutExpired:
+                        break
+                break
             step = remaining if timeout is not None else min(1.0, remaining)
             try:
                 return driver.communicate(timeout=step)
@@ -958,17 +960,23 @@ class CellGroupTest(unittest.TestCase):
         proc.kill.assert_called_once_with()
 
     def test_post_deadline_ready_events_and_monotonic_limits(self):
-        # A completed driver observed past its deadline must return output instead of failing.
-        done = unittest.mock.Mock()
-        done.communicate.return_value = ("done\n", "")
-        self.assertEqual(
-            self.communicate_with_load_cap(done, 1, label="done control", timeout=0),
-            ("done\n", ""),
+        # A real completed driver with piped stdout/stderr observed past its deadline must drain
+        # its output instead of being reported as hung (CPython raises TimeoutExpired on
+        # communicate(timeout=0) before reading ready pipes).
+        done = subprocess.Popen(
+            self.python("import sys; sys.stdout.write('done\\n'); sys.stderr.write('err\\n')"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        done.communicate.assert_called_once_with(timeout=0)
+        self.addCleanup(reap_or_kill, done)
+        done.wait(timeout=load_tolerant_timeout(15.0))
+        self.assertEqual(
+            self.communicate_with_load_cap(done, done.pid, label="done control", timeout=0),
+            ("done\n", "err\n"),
+        )
 
         # Dropping host load mid-wait must never move an active deadline backward.
         delayed = unittest.mock.Mock()
+        delayed.poll.return_value = None
         delayed.communicate.side_effect = [
             subprocess.TimeoutExpired("driver", 1.0),
             ("recovered\n", ""),
@@ -985,6 +993,9 @@ class CellGroupTest(unittest.TestCase):
                 self.communicate_with_load_cap(delayed, 1, label="monotonic control", base_s=15.0),
                 ("recovered\n", ""),
             )
+        self.assertEqual(len(delayed.communicate.call_args_list), 2)
+        for call in delayed.communicate.call_args_list:
+            self.assertGreater(call.kwargs["timeout"], 0)
 
         if hasattr(os, "pidfd_open"):
             # A pidfd that becomes ready while the parent is descheduled past the deadline
