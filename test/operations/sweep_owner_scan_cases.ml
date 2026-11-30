@@ -410,6 +410,19 @@ let () =
            \      run: |")
     ~fragment:"has no windows-latest-eligible step building @runtest"
     (skip_source (ci_job_owner ()));
+  refuses
+    "a Windows step overriding SUITE_TARGETS with an unsupported matrix.os expression is refused"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        SUITE_TARGETS: ${{ matrix.os == 'ubuntu-latest' && '@runtest' || '@check' }}\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
   refuses "a Windows step whose working-directory is a sibling directory is refused" ~dune:diff_dune
     ~workflow:
       (String.substr_replace_all job_workflow
@@ -429,6 +442,31 @@ let () =
     defaults:
       run:
         working-directory: other
+    steps:
+      - run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a job whose inline flow defaults hides a sibling working-directory is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: test/training } }
+    steps:
+      - run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a job whose inline flow defaults.run hides a sibling working-directory is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      run: { working-directory: test/training }
     steps:
       - run: opam exec -- dune build "@runtest"
 |}

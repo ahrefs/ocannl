@@ -48,15 +48,16 @@
       declared in [strategy.matrix.os] as a list item, quoted string, or flow-sequence element); and
       at least one step of that job whose [if:] does not exclude [os] (via case-insensitive
       [runner.os] or [matrix.os] equality/inequality checks), whose effective [working-directory:]
-      (step, falling back to job or workflow [defaults.run.working-directory], defaulting to
-      repository root) is repository root or a path-segment ancestor/equal of the owning stanza's
-      directory, and whose uncommented [run:] line spells [dune build] followed by either an exact
-      single-[@] [@<target>] (quoted on a PowerShell Windows step, where bare [@word] splats) or a
-      reference ([$VAR], [${VAR}], or [$env:VAR]) to an effective [env:] variable (step [env:]
-      shadowing job [env:], case-insensitively on Windows) whose uncommented value for a suite
-      reachable on that step (evaluating simple [matrix.suite == '<S>' && '<then>' || '<else>']
-      expressions against [strategy.matrix.suite] and any step [if:] [matrix.suite] guard) contains
-      exact single-[@] [@<target>] at an alias boundary.
+      (step, falling back to block-mapping job or workflow [defaults.run.working-directory],
+      refusing opaque/inline [defaults:] blocks, defaulting to repository root) is repository root
+      or a path-segment ancestor/equal of the owning stanza's directory, and whose uncommented
+      [run:] line spells [dune build] followed by either an exact single-[@] [@<target>] (quoted on
+      a PowerShell Windows step, where bare [@word] splats) or a reference ([$VAR], [${VAR}], or
+      [$env:VAR]) to an effective [env:] variable (step [env:] shadowing job [env:],
+      case-insensitively on Windows) whose uncommented value is either a literal without [${{] or a
+      standalone [${{ matrix.suite == '<S>' && '<then>' || '<else>' }}] expression (other
+      [${{ ... }}] expressions are refused) yielding exact single-[@] [@<target>] at an alias
+      boundary for a suite reachable on that step.
     - {b A [Plain_run] owner}: none of the owning stanza's runs of the source passes the atom
       [forcing], and some stanza of the same [dune] file runs the source with it -- the forced run
       whose skips the owner answers for.
@@ -729,64 +730,59 @@ let matrix_suite_values ~inline ~body =
               |> List.filter ~f:(Fn.non String.is_empty)
           | _ -> []))
 
-(* Parse a single-ternary [matrix.suite == '<S>' && '<then>' || '<else>'] expression in an [env:]
-   value. Returns [Some (suite_name, then_val, else_val)] when matched. *)
+(* Parse a standalone [${{ matrix.suite == '<S>' && '<then>' || '<else>' }}] expression in an [env:]
+   value. Returns [Some (suite_name, then_val, else_val)] only when the whole value is that single
+   ternary; any other [${{ ... }}] expression returns [None] and is refused below. *)
 let parse_suite_ternary text =
-  let n = String.length text in
-  let skip_spaces i =
-    let j = ref i in
-    while !j < n && Char.is_whitespace text.[!j] do
-      Int.incr j
-    done;
-    !j
-  in
-  let read_quoted i =
-    let i = skip_spaces i in
-    if i >= n then None
-    else
-      let q = text.[i] in
-      if not (Char.equal q '\'' || Char.equal q '"') then None
-      else
-        match String.index_from text (i + 1) q with
-        | None -> None
-        | Some end_q -> Some (String.sub text ~pos:(i + 1) ~len:(end_q - i - 1), end_q + 1)
-  in
-  let expect_token i tok =
-    let i = skip_spaces i in
-    let tlen = String.length tok in
-    if i + tlen <= n && String.equal (String.sub text ~pos:i ~len:tlen) tok then Some (i + tlen)
-    else None
-  in
-  match String.substr_index text ~pattern:"matrix.suite" with
-  | None -> None
-  | Some at -> (
-      match expect_token (at + String.length "matrix.suite") "==" with
-      | None -> None
-      | Some p1 -> (
-          match read_quoted p1 with
-          | None -> None
-          | Some (suite_name, p2) -> (
-              match expect_token p2 "&&" with
-              | None -> None
-              | Some p3 -> (
-                  match read_quoted p3 with
-                  | None -> None
-                  | Some (then_val, p4) -> (
-                      match expect_token p4 "||" with
-                      | None -> None
-                      | Some p5 -> (
-                          match read_quoted p5 with
-                          | None -> None
-                          | Some (else_val, _) -> Some (suite_name, then_val, else_val)))))))
+  let stripped = unquote (String.strip text) in
+  match (String.chop_prefix stripped ~prefix:"${{", String.chop_suffix stripped ~suffix:"}}") with
+  | Some rest, Some _ ->
+      let inner = String.sub rest ~pos:0 ~len:(String.length rest - 2) in
+      let n = String.length inner in
+      let skip_spaces i =
+        let j = ref i in
+        while !j < n && Char.is_whitespace inner.[!j] do
+          Int.incr j
+        done;
+        !j
+      in
+      let read_quoted i =
+        let i = skip_spaces i in
+        if i >= n then None
+        else
+          let q = inner.[i] in
+          if not (Char.equal q '\'' || Char.equal q '"') then None
+          else
+            match String.index_from inner (i + 1) q with
+            | None -> None
+            | Some end_q -> Some (String.sub inner ~pos:(i + 1) ~len:(end_q - i - 1), end_q + 1)
+      in
+      let expect_token i tok =
+        let i = skip_spaces i in
+        let tlen = String.length tok in
+        if i + tlen <= n && String.equal (String.sub inner ~pos:i ~len:tlen) tok then Some (i + tlen)
+        else None
+      in
+      Option.bind (expect_token 0 "matrix.suite") ~f:(fun p0 ->
+          Option.bind (expect_token p0 "==") ~f:(fun p1 ->
+              Option.bind (read_quoted p1) ~f:(fun (suite_name, p2) ->
+                  Option.bind (expect_token p2 "&&") ~f:(fun p3 ->
+                      Option.bind (read_quoted p3) ~f:(fun (then_val, p4) ->
+                          Option.bind (expect_token p4 "||") ~f:(fun p5 ->
+                              Option.bind (read_quoted p5) ~f:(fun (else_val, p6) ->
+                                  if skip_spaces p6 = n then Some (suite_name, then_val, else_val)
+                                  else None)))))))
+  | _ -> None
 
 let env_var_carries_target ~target ~matrix_suites ~suite_cmps text =
   match parse_suite_ternary text with
-  | None -> (
-      match matrix_suites with
-      | [] -> has_alias_token text target
-      | suites ->
-          List.exists suites ~f:(fun s -> suite_eligible ~suite:s suite_cmps)
-          && has_alias_token text target)
+  | None ->
+      if String.is_substring text ~substring:"${{" then false
+      else
+        (match matrix_suites with
+          | [] -> true
+          | suites -> List.exists suites ~f:(fun s -> suite_eligible ~suite:s suite_cmps))
+        && has_alias_token text target
   | Some (guarded_suite, then_val, else_val) -> (
       let branch_for suite =
         if String.Caseless.equal suite guarded_suite then then_val else else_val
@@ -840,16 +836,25 @@ let line_builds_target ~require_quoted ~target ~target_env_vars line =
       builds_alias ~require_quoted line target
       || List.exists target_env_vars ~f:(fun var -> has_env_var_ref line ~after_pos:build var)
 
+(* Read [defaults.run.working-directory]. Inline/flow [defaults:] or [defaults.run:] blocks and
+   empty/block-scalar [working-directory:] values return [Error ()] (fail-closed) unless a step sets
+   an explicit valid [working-directory:]. *)
 let defaults_working_dir entries =
   match find_entry entries "defaults" with
-  | None -> None
-  | Some (_, _, _, defaults_body) -> (
-      match find_entry (yaml_mapping defaults_body) "run" with
-      | None -> None
-      | Some (_, _, _, run_body) -> (
-          match find_entry (yaml_mapping run_body) "working-directory" with
-          | None -> None
-          | Some (_, _, inline, _) -> Some (unquote (String.strip (uncommented inline)))))
+  | None -> Ok None
+  | Some (_, _, defaults_inline, defaults_body) -> (
+      if not (String.is_empty (String.strip (uncommented defaults_inline))) then Error ()
+      else
+        match find_entry (yaml_mapping defaults_body) "run" with
+        | None -> Ok None
+        | Some (_, _, run_inline, run_body) -> (
+            if not (String.is_empty (String.strip (uncommented run_inline))) then Error ()
+            else
+              match find_entry (yaml_mapping run_body) "working-directory" with
+              | None -> Ok None
+              | Some (_, _, inline, _) ->
+                  let v = unquote (String.strip (uncommented inline)) in
+                  if String.is_empty v then Error () else Ok (Some v)))
 
 (* Whether a step's effective [working-directory] (empty for repository root) contains [dir] so that
    a recursive [@target] built from there reaches [dir]. Refuses expressions, parent hops, and
@@ -980,7 +985,12 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                   let job_env_entries =
                     Result.ok (read_env_entries fields) |> Option.value ~default:[]
                   in
-                  let job_wd = Option.first_some (defaults_working_dir fields) workflow_wd in
+                  let job_wd =
+                    match defaults_working_dir fields with
+                    | Ok (Some wd) -> Ok (Some wd)
+                    | Ok None -> workflow_wd
+                    | Error () -> Error ()
+                  in
                   let env_case_insensitive =
                     Option.equal String.equal (runner_os_of os) (Some "Windows")
                   in
@@ -1002,10 +1012,15 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                         let step_wd =
                           match find_entry sfields "working-directory" with
                           | Some (_, _, inline, _) ->
-                              Some (unquote (String.strip (uncommented inline)))
+                              let v = unquote (String.strip (uncommented inline)) in
+                              if String.is_empty v then Error () else Ok (Some v)
                           | None -> job_wd
                         in
-                        let wd_ok = working_dir_contains ~dir (Option.value step_wd ~default:"") in
+                        let wd_ok =
+                          match step_wd with
+                          | Error () -> false
+                          | Ok wd -> working_dir_contains ~dir (Option.value wd ~default:"")
+                        in
                         let if_text =
                           match find_entry sfields "if" with
                           | None -> ""
