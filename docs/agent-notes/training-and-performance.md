@@ -545,16 +545,25 @@ files.
   physical `max_blocks_per_mp = 24` to `Cost_model.occupancy` fails in every arm
   (`shipped`+thread-cap 0.148, `outproj_b256` 90.3% -> 88.6%, `qkv_b8` 100.0% -> 97.5%;
   `shipped`+warp-cap or `nolane`+thread-cap 0.296, `outproj_b256` -> 89.9%; `nolane`+warp-cap
-  0.592, no closure, while mispricing unsaturated 16-thread blocks). The actual gap is
+  0.592, no closure, while mispricing unsaturated 16-thread blocks). The actual gap was
   `Schedule.Stage`'s non-cooperative copy folding (`divide`: `List.last` of unfolded loops
-  divisible by `w`): for `16x16x8/4x4` (`w = 4`) it partitions `j_t(4)` rather than `k_i(8)`
-  across `i_w`, giving 16-row strided reads on `w[N, K]` (`outproj`/`qkv`; coalescing only that
-  copy at the same 16 threads and 24-block cap cuts runtime 2.099 -> 1.401 ms, 1.50x, moving
-  `2x2/4x4` to 0.781) while making `x[K, N]` contiguous on `wgrad_b8` (0.859);
+  divisible by `w`): before gh-ocannl-1842, `16x16x8/4x4` (`w = 4`) partitioned `j_t(4)` rather
+  than `k_i(8)` across `i_w`, giving 16-row strided reads on `w[N, K]` (`outproj`/`qkv`; coalescing
+  only that copy at the same 16 threads and 24-block cap cut runtime 2.099 -> 1.401 ms, 1.50x,
+  moving `2x2/4x4` to 0.781) while making `x[K, N]` contiguous on `wgrad_b8` (0.859);
   `memory_transactions` reports 0 excess sectors because contiguous serial-run folding collapses
   each thread's 8 serial `K` reads into one 32-byte sector span, matching the compact baseline and
-  hiding the per-instruction coalescing cost. The plain, under-filled pairs stay gh-ocannl-1639's.
-  The `noshl`/`nolane` arms of `gh1253_cells.sh` are the references.
+  hiding the per-instruction coalescing cost. gh-ocannl-1842 resolved the `16x16x8/4x4` gap via
+  `+16 B` bank padding and `dense_copy` (gh-ocannl-2552, exclusive rog RTX 5070 Ti sm_120
+  re-measurement at `2b22592a` and repeated on the PR head): `outproj_b256` `16x16x8/4x4 bgrid`
+  (`wg = 1408 B`, slot 0 unit-stride on `e`) measures 1.237 ms (`2x2/4x4 = 0.810`), `qkv_b256`
+  1.229 ms (`2x2/4x4 = 0.813`), and `wgrad_b8` 0.156 ms (`2x2/4x4 = 0.783`); in the same window an
+  ABBA control forcing `sk_no_bank_pad = true` (`wg = 1024 B`, non-dense `List.last -> j_t(4)`)
+  still runs 1.964 vs 1.291 ms (1.521x slower, `max_diff = 0`), and every weight read across
+  unfused, non-MMA whole-routine `outproj_b256`/`qkv_b256` seeds under `rog` and `tuf` limits
+  carries a workgroup axis with coefficient 1 on `w`'s minor dimension (`stage_copy_partition`
+  Section 6). The plain, under-filled pairs stay gh-ocannl-1639's. The `noshl`/`nolane` arms of
+  `gh1253_cells.sh` are the references.
 - **Compare a plan and its rivals in ONE kernel decomposition** (gh-ocannl-1477). The ranking score
   sums `max(compute, memory)` per kernel, so a memory-bound kernel run on its own (the seeded plan's
   zero-fill, the default segmentation having no zero fold) is charged in full, while the same writes
