@@ -1890,10 +1890,12 @@ type ('dev, 'runner, 'event) context = {
   finalizing : Utils.atomic_bool;
       (** [true] while [Backends.finalize] is actively running pool cleanup inside [finalize_mutex],
           cleared in [~finally] after [finalized] commits (or on cleanup failure). Buffer entry
-          points ([Context.check_live]) read [finalizing || finalized] so no buffer operation can
-          enter the backend during pool teardown while failed cleanup still leaves [finalized] false
-          for ledger retirement (gh-ocannl-2547). Fresh in {!Device.make_context},
-          {!Device.make_child}, and {!evolve_with_buffer} forks. *)
+          points ([Context.check_live]) read [finalizing || finalized] so a buffer operation
+          checking liveness during pool teardown is refused, while failed cleanup still leaves
+          [finalized] false for ledger retirement (gh-ocannl-2547). [check_live] holds no lock
+          across the subsequent backend call, so callers must synchronize release with buffer
+          operations already past that check. Fresh in {!Device.make_context}, {!Device.make_child},
+          and {!evolve_with_buffer} forks. *)
   finalize_mutex : (Stdlib.Mutex.t[@sexp.opaque]);
       (** Per-release-unit lock serializing initial pool cleanup in [Backends.finalize]
           (gh-ocannl-2547): a second domain finalizing the same context waits for cleanup to commit

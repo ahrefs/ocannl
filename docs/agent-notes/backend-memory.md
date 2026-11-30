@@ -427,8 +427,9 @@ files.
   over freed pools. Hooks are idempotent and leave the routine able to recapture, since an upload
   fork shares the list and can outlive the value released; `finalize_mutex` (per release unit) holds
   concurrent first-time finalizers of the same context behind pool cleanup, sets `finalizing` during
-  cleanup so `Context.check_live` refuses buffer operations during teardown (`finalizing ||
-  finalized`), and commits `finalized` monotonically only after `cleanup ()` returns (never
+  cleanup so `Context.check_live` refuses buffer operations checking liveness during teardown
+  (`finalizing || finalized`; callers must still synchronize release with operations already past
+  `check_live`), and commits `finalized` monotonically only after `cleanup ()` returns (never
   provisionally for ledger retirement), `release_hooks.hooks_mutex` serializes both live-checked
   `Context.add_release_hook` registration and the full drain/execute/restore retry cycle across
   concurrent releases and upload forks, and `ledger.release_mutex` serializes `Context.release`

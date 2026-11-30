@@ -390,9 +390,10 @@ let upload_lineage wrapped = Backends.query wrapped { q = (fun _ c -> c.BI.uploa
    refused. [release] itself does not check: a descendant must still be able to free its own
    pools. *)
 (* Read [finalizing] before [finalized]: [Backends.finalize] sets [finalized = true] before
-   clearing [finalizing = false], so this order refuses buffer entry throughout pool teardown
-   without flickering false across commit, while keeping [finalized] strictly post-commit for
-   ledger retirement and [release_minted] (gh-ocannl-2547). *)
+   clearing [finalizing = false], so this order refuses buffer operations checking liveness during
+   pool teardown without flickering false across commit, while keeping [finalized] strictly
+   post-commit for ledger retirement and [release_minted] (gh-ocannl-2547). Callers must still
+   synchronize release with operations already past [check_live]. *)
 let is_finalized_or_finalizing c = Atomic.get c.BI.finalizing || Atomic.get c.BI.finalized
 
 let released_ancestor_depth wrapped =
