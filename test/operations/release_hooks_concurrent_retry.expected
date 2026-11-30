@@ -27,3 +27,5 @@ scenario 8a (Context.release cleanup retry): failing concurrent cleanups leave a
 scenario 8b (Context.release cleanup stress): zero premature retirements across 50 concurrent failing retries: true
 scenario 9a (add_release_hook race): registration during in-flight final release waits and reports dead handle without stranding hook: true
 scenario 9b (add_release_hook stress): every racing registration either runs its hook or reports dead handle (zero stranded hooks): true
+scenario 10 (teardown check_live): buffer ops on handle and descendant are refused during Finalize_before_free before reaching backend: true
+scenario 10 (teardown check_live): failed cleanup clears finalizing for retry and committed release refuses later reads: true

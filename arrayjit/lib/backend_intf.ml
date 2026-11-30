@@ -76,8 +76,9 @@ type release_hooks = {
     forks; fresh in {!Device.make_child}). [hooks_mutex] guards both registration and the full
     drain/execute/restore retry cycle in [Backends.finalize] (gh-ocannl-2547), so concurrent
     releases from different domains serialize rather than racing on failed-hook retries or returning
-    while a hook is still in flight. Release hooks must not re-enter [Backends.finalize] on the same
-    release-hook group. *)
+    while a hook is still in flight. Release hooks must not re-enter [Backends.finalize] or
+    [add_release_hook] on any context sharing the same release-hook group (including a surviving
+    upload fork). *)
 
 let fresh_release_hooks () = { hooks_mutex = Stdlib.Mutex.create (); hooks = [] }
 
@@ -1883,6 +1884,16 @@ type ('dev, 'runner, 'event) context = {
       (** This map contains the deterministic buffer locations used in this context or an ancestor
           context. *)
   finalized : Utils.atomic_bool;
+      (** Monotonic commit flag: transitions [false -> true] only AFTER pool cleanup succeeds in
+          [Backends.finalize]. Used by ledger retirement, [release_minted], and release-unit
+          identity. *)
+  finalizing : Utils.atomic_bool;
+      (** [true] while [Backends.finalize] is actively running pool cleanup inside [finalize_mutex],
+          cleared in [~finally] after [finalized] commits (or on cleanup failure). Buffer entry
+          points ([Context.check_live]) read [finalizing || finalized] so no buffer operation can
+          enter the backend during pool teardown while failed cleanup still leaves [finalized] false
+          for ledger retirement (gh-ocannl-2547). Fresh in {!Device.make_context},
+          {!Device.make_child}, and {!evolve_with_buffer} forks. *)
   finalize_mutex : (Stdlib.Mutex.t[@sexp.opaque]);
       (** Per-release-unit lock serializing initial pool cleanup in [Backends.finalize]
           (gh-ocannl-2547): a second domain finalizing the same context waits for cleanup to commit
@@ -1905,8 +1916,8 @@ type ('dev, 'runner, 'event) context = {
           by {!field-release_hooks.hooks_mutex} across concurrent releases and retries
           (gh-ocannl-2547). Each hook must be idempotent, must leave its routine runnable
           (rebuilding what it dropped) since a fork can outlive the value it came from, and must not
-          re-enter [Backends.finalize] on the same release-hook group. Fresh in
-          {!Device.make_child}. *)
+          re-enter [Backends.finalize] or [add_release_hook] on any context sharing the same
+          release-hook group (including a surviving upload fork). Fresh in {!Device.make_child}. *)
   optimize_ctx : Low_level.optimize_ctx;
       (** The optimization context threaded through compilation: all OCANNL backends compile through
           the {!Low_level} IR, so this is concretely {!Low_level.optimize_ctx} (the abstraction for
@@ -2045,6 +2056,7 @@ let evolve_with_buffer ctx tn loc =
       held_constant_pools =
         hold_constants ctx.device (constant_pools_of ctx.device ~root:ctx.constant_root ctx_buffers);
       finalized = Atomic.make false;
+      finalizing = Atomic.make false;
       finalize_mutex = Stdlib.Mutex.create ();
       released_pool_ids = Set.empty (module Int);
       upload_tip;

@@ -6,23 +6,26 @@
    [Backends.finalize], serialized under [ledger.release_mutex] so concurrent releases cannot
    double-decrement an adopted ancestor's holder count while a sibling still holds it.
 
-   This test runs on [multidev_cc] and [cc] and exercises nine concurrent two-domain scenarios using
+   This test runs on [multidev_cc] and [cc] and exercises ten concurrent two-domain scenarios using
    the existing [Resource_fault_injection] ([Graph_exec_before_destroy], [Finalize_before_await],
-   [Finalize_before_free]) seams, with bounded monotonic waits ([Utils.poll_within]), strict barrier
-   completion checks, and direct mutex-exclusion probes so no lost hook can hang the test: (1)
-   deterministic in-flight retry on an already-finalized [multidev_cc] context, (2) deterministic
-   in-flight concurrent release of two real [init_from_host] upload forks on [multidev_cc], (3)
-   250-trial stress race on concurrent failing upload-fork retries on [multidev_cc], (4) multi-hook
-   partial failure ([h_ok; h_fail; h_fail2]) plus an uninjected concurrent control on [multidev_cc],
-   (5) concurrent first-time release of two unfinalized [init_from_host] upload forks on [cc] with
-   an in-cleanup [Finalize_before_free] handshake, (6) concurrent first-time finalization of the
-   same unfinalized [cc] context while cleanup fails at [Finalize_before_await], (7) concurrent
-   two-domain [Context.release] on [multidev_cc] with [Context.add_release_hook],
-   [Context.adopt_ancestor], and a live sibling upload fork, (8) concurrent failing
-   [Context.release] cleanups on [cc] proving [finalized] is never set provisionally and neither
-   ledger nor adopted ancestor is retired while a retry cleanup is in progress, and (9)
-   [Context.add_release_hook] racing final [Context.release] on [multidev_cc], proving live-check
-   and insertion share [hooks_mutex] (zero stranded hooks). *)
+   [Finalize_before_free], [To_host_before_copy]) seams, with bounded monotonic waits
+   ([Utils.poll_within]), strict barrier completion checks, and direct mutex-exclusion probes so no
+   lost hook can hang the test: (1) deterministic in-flight retry on an already-finalized
+   [multidev_cc] context, (2) deterministic in-flight concurrent release of two real
+   [init_from_host] upload forks on [multidev_cc], (3) 250-trial stress race on concurrent failing
+   upload-fork retries on [multidev_cc], (4) multi-hook partial failure ([h_ok; h_fail; h_fail2])
+   plus an uninjected concurrent control on [multidev_cc], (5) concurrent first-time release of two
+   unfinalized [init_from_host] upload forks on [cc] with an in-cleanup [Finalize_before_free]
+   handshake, (6) concurrent first-time finalization of the same unfinalized [cc] context while
+   cleanup fails at [Finalize_before_await], (7) concurrent two-domain [Context.release] on
+   [multidev_cc] with [Context.add_release_hook], [Context.adopt_ancestor], and a live sibling
+   upload fork, (8) concurrent failing [Context.release] cleanups on [cc] proving [finalized] is
+   never set provisionally and neither ledger nor adopted ancestor is retired while a retry cleanup
+   is in progress, (9) [Context.add_release_hook] racing final [Context.release] on [multidev_cc],
+   proving live-check and insertion share [hooks_mutex] (zero stranded hooks), and (10) a buffer
+   operation ([Context.get_values]) starting on the handle or a descendant while [Context.release]
+   is paused at [Finalize_before_free], proving [finalizing] refuses backend entry during teardown
+   while clearing cleanly if cleanup raises. *)
 
 open Base
 open Verdict.Claims
@@ -1100,6 +1103,93 @@ let () =
        reports dead handle (zero stranded hooks)"
       (!barrier_timeouts = 0 && !stranded = 0 && !ran_after_dead_error = 0
       && !registered_and_ran + !dead_and_not_ran = trials
+      && ac1.AC.live_working_pools = ac0.AC.live_working_pools)
+  in
+
+  (* Scenario 10 (cc through [Context.release]): while Domain A is paused at [Finalize_before_free]
+     (after [Backend.await], actively tearing down pools), Domain B starts buffer operations
+     ([Context.get_values] on both the handle and a descendant). [check_live] must refuse them via
+     [finalizing || finalized] before they ever reach the backend ([To_host_before_copy] hits = 0),
+     and if cleanup raises, [finalizing] clears so the still-live handle remains readable until a
+     subsequent [Context.release] commits. *)
+  let () =
+    let cc_root = Context.cpu () in
+    let ac0 = AC.snapshot () in
+    let tn_leaf = make_node "rh_s10_leaf" in
+    let leaf_nd = make_nd ~offset:40 "rh_s10_nd" in
+    let leaf =
+      Context.from_host
+        (Context.decide_readings ~skip_empty:false cc_root ([], [], []))
+        tn_leaf leaf_nd
+    in
+    let desc = Context.decide_readings ~skip_empty:false leaf ([], [], []) in
+    let a_gate = make_gate () in
+    let b_done = Atomic.make false in
+    let to_host_hits = Atomic.make 0 in
+    let dom_b =
+      Stdlib.Domain.spawn (fun () ->
+          let entered = await_entered ~seconds:5.0 a_gate in
+          Exn.protect
+            ~finally:(fun () -> Atomic.set b_done true)
+            ~f:(fun () ->
+              if not entered then (false, false, false)
+              else
+                FI.with_event_callback
+                  (fun ev ->
+                    if FI.equal_point ev.point FI.To_host_before_copy then Atomic.incr to_host_hits)
+                  ~f:(fun () ->
+                    let leaf_refused =
+                      match Context.get_values leaf tn_leaf with
+                      | _ -> false
+                      | exception Utils.User_error _ -> true
+                    in
+                    let desc_refused =
+                      match Context.get_values desc tn_leaf with
+                      | _ -> false
+                      | exception Utils.User_error _ -> true
+                    in
+                    (true, leaf_refused, desc_refused))))
+    in
+    let b_finished_during_pause = ref false in
+    let res_a =
+      Exn.protect
+        ~finally:(fun () -> mark_exited a_gate)
+        ~f:(fun () ->
+          FI.with_event_callback
+            (fun ev ->
+              if FI.equal_point ev.point FI.Finalize_before_free then (
+                mark_entered a_gate;
+                b_finished_during_pause := await_flag ~seconds:5.0 b_done;
+                failwith "rh_s10 abort free"))
+            ~f:(fun () -> catch_context_release leaf))
+    in
+    let a_entered, leaf_refused, desc_refused = Stdlib.Domain.join dom_b in
+    let backend_hits = Atomic.get to_host_hits in
+    let readable_after_failed_free =
+      match Context.get_values leaf tn_leaf with
+      | [| 41.; 42.; 43.; 44. |] -> true
+      | _ -> false
+      | exception _ -> false
+    in
+    Context.release desc;
+    Context.release leaf;
+    let refused_after_commit =
+      match Context.get_values leaf tn_leaf with _ -> false | exception Utils.User_error _ -> true
+    in
+    let ac1 = AC.snapshot () in
+    Stdio.eprintf
+      "(not part of the golden) scenario10 (teardown check_live): a=%s backend_hits=%d\n%!"
+      (match res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+      backend_hits;
+    p
+      "scenario 10 (teardown check_live): buffer ops on handle and descendant are refused during \
+       Finalize_before_free before reaching backend"
+      (a_entered && !b_finished_during_pause && leaf_refused && desc_refused && backend_hits = 0
+      && match res_a with Error msg -> String.equal msg "rh_s10 abort free" | Ok () -> false);
+    p
+      "scenario 10 (teardown check_live): failed cleanup clears finalizing for retry and committed \
+       release refuses later reads"
+      (readable_after_failed_free && refused_after_commit
       && ac1.AC.live_working_pools = ac0.AC.live_working_pools)
   in
   ()

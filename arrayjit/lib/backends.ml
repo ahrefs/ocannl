@@ -2279,18 +2279,25 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
     Stdlib.Mutex.protect ctx.finalize_mutex (fun () ->
         if Atomic.get ctx.finalized then None
         else (
-          cleanup ();
-          Atomic.set ctx.finalized true;
-          Alloc_census.count_context_released ();
-          (* gh-ocannl-1654, gh-ocannl-1762: the constant pools (its root's and the device-wide
-             literals) this unit was the last live binder of. Past the committed flag, like the
-             hooks: the unit's own pools ARE freed, and the counts are already given back, so a
-             failed free leaks the pool rather than freeing it twice. *)
-          let unowned = reclaim_constants ctx.device ctx.held_constant_pools ~mode:`Release in
-          Set.iter unowned ~f:(fun pool_id -> on_retire (Pool pool_id));
-          Option.iter Backend.free_pool ~f:(fun free_pool ->
-              free_pools_continuing ctx.device ~free_pool (Set.to_list unowned));
-          Some (arena_violations ())))
+          Atomic.set ctx.finalizing true;
+          Exn.protect
+            ~finally:(fun () -> Atomic.set ctx.finalizing false)
+            ~f:(fun () ->
+              cleanup ();
+              (* Commit [finalized = true] before [~finally] clears [finalizing = false], so readers
+                 checking [finalizing || finalized] never observe a false flicker across the
+                 transition. *)
+              Atomic.set ctx.finalized true;
+              Alloc_census.count_context_released ();
+              (* gh-ocannl-1654, gh-ocannl-1762: the constant pools (its root's and the device-wide
+                 literals) this unit was the last live binder of. Past the committed flag, like the
+                 hooks: the unit's own pools ARE freed, and the counts are already given back, so a
+                 failed free leaks the pool rather than freeing it twice. *)
+              let unowned = reclaim_constants ctx.device ctx.held_constant_pools ~mode:`Release in
+              Set.iter unowned ~f:(fun pool_id -> on_retire (Pool pool_id));
+              Option.iter Backend.free_pool ~f:(fun free_pool ->
+                  free_pools_continuing ctx.device ~free_pool (Set.to_list unowned));
+              Some (arena_violations ()))))
   in
   run_release_hooks ();
   match cleanup_violations with

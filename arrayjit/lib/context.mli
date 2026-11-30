@@ -1108,7 +1108,8 @@ val add_release_hook : t -> (unit -> unit) -> unit
     linear upload chain and its upload forks, gh-ocannl-2547). Hooks run after pool cleanup commits
     in {!release}, serialized by {!Ir.Backend_intf.field-release_hooks.hooks_mutex}; a failing hook
     remains queued for retry on subsequent {!release} calls. [hook] must be idempotent and must not
-    re-enter {!release} on the same release-hook group. Refuses a {!release}d [ctx] like
+    re-enter {!release} or {!add_release_hook} on any context sharing the same release-hook group
+    (including a surviving upload fork). Refuses a {!release}d or finalizing [ctx] like
     {!adopt_ancestor}. *)
 
 val placements : t -> Ir.Tnode.Placements.t

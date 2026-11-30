@@ -389,6 +389,12 @@ let upload_lineage wrapped = Backends.query wrapped { q = (fun _ c -> c.BI.uploa
    keeps its source's PARENT, not the source, so a fork outliving the chain it forked from is not
    refused. [release] itself does not check: a descendant must still be able to free its own
    pools. *)
+(* Read [finalizing] before [finalized]: [Backends.finalize] sets [finalized = true] before
+   clearing [finalizing = false], so this order refuses buffer entry throughout pool teardown
+   without flickering false across commit, while keeping [finalized] strictly post-commit for
+   ledger retirement and [release_minted] (gh-ocannl-2547). *)
+let is_finalized_or_finalizing c = Atomic.get c.BI.finalizing || Atomic.get c.BI.finalized
+
 let released_ancestor_depth wrapped =
   Backends.query wrapped
     {
@@ -397,14 +403,14 @@ let released_ancestor_depth wrapped =
           let rec walk depth p =
             match p with
             | None -> None
-            | Some p when Atomic.get p.BI.finalized -> Some depth
+            | Some p when is_finalized_or_finalizing p -> Some depth
             | Some p -> walk (depth + 1) p.BI.parent
           in
           walk 1 c.BI.parent);
     }
 
 let check_live ~fn ctx =
-  if Atomic.get (release_flag ctx.wrapped) then
+  if Backends.query ctx.wrapped { q = (fun _ c -> is_finalized_or_finalizing c) } then
     raise
     @@ Utils.User_error
          (Printf.sprintf
