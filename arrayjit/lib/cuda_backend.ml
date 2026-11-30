@@ -2533,30 +2533,7 @@ end = struct
        runtime debug switches this compiler to debug compilation, which no other backend's does.
        Both are the EFFECTIVE predicates and both are recomputed per call, since the settings behind
        them are mutable within a process (Codex P1/P2 on PR #337). *)
-    let codegen_tag () =
-      (if
-         Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-         && not (Utils.debug_log_from_routines ())
-       then "graph-capture"
-       else "no-graph-capture")
-      ^ (if Utils.with_runtime_debug () then "/device-debug" else "/no-device-debug")
-      (* gh-ocannl-1710: the math policy, derived from the same switches the compile passes. Only
-         the precise regime adds a component, so every key crowned under fast math -- the default,
-         [performance], [approximate] -- stays valid, and a fast-math crown does not replay under
-         [profile=reproducible]. *)
-      ^
-      let fast_math = Cuda_like_config.cuda_fast_math () in
-      (if fast_math then ""
-       else
-         "/nvrtc-math:"
-         ^ Compiler_options.render (Compiler_options.nvrtc_math_options ~fast_math)
-         (* gh-ocannl-1457: a contraction-off compile renders a [Tile_mma] fallback unfused, so a
-            crown timed with the fused one does not replay. Derived from the dialect's own pin. *)
-         ^ if Cuda_like_config.Cuda.compiler_contraction_off () then "/mma-fallback-unfused" else "")
-      (* gh-ocannl-1705: the PTX target, the [cuda_ptx_target] key or a [with_ptx_target] extent.
-         Only the native target adds a component, so every floor-crowned key stays valid. *)
-      ^ match Cuda_mma.current_ptx_target () with Floor -> "" | Native -> "/ptx-target:native"
-    in
+    let codegen_tag = Cuda_like_config.Cuda.codegen_tag in
     fun () -> { (Lazy.force limits) with Backend_intf.codegen_tag = Some (codegen_tag ()) }
 
   (* {2 Failure classification (gh-ocannl-536)}

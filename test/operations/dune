@@ -318,6 +318,7 @@
   (alias runtest-routine_log_nested_scopes)
   (alias runtest-routine_log_rng_init)
   (alias runtest-routine_log_stream_files)
+  (alias runtest-schedule_cache_key_continuity)
   (alias runtest-test_log_stmt_format)
   (alias runtest-uniform_rank_zero-logged)))
 
@@ -15396,6 +15397,31 @@
   arrayjit.verdict
   test_utils
   arrayjit.ir))
+
+; gh-ocannl-2522: default schedule-cache key continuity across newly registered Keyed gates.
+; Runs clean child processes (OCANNL_* stripped, --ocannl_no_config_file=true) to pin all four
+; backend fact profiles against the regime baseline, hold every Keyed key's explicit default
+; key-preserving, verify off-default discrimination, and exercise negative controls.
+
+(test
+ ; ocannl-policy-invariance: exempt -- clean children strip every OCANNL_* variable to test built-in defaults, so policy-matrix runs would only repeat the default probe.
+ (name schedule_cache_key_continuity)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules schedule_cache_key_continuity)
+ (libraries
+  base
+  stdio
+  unix
+  fresh_process
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here)))
 
 (test
  ; cc-vector-width: independent -- the regimes differ only in numerics policy; claims compare

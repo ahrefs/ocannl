@@ -139,6 +139,34 @@ module Cuda = struct
     | Uint64_prec _, Uint4x32_prec _ -> ("uint64_to_uint4x32(", ")")
     | _, Uint4x32_prec _ -> ("{(unsigned int)(", "), 0, 0, 0}")
     | _ -> ("(" ^ typ_of_prec to_ ^ ")(", ")")
+
+  (* CUDA's own schedule-cache codegen tag, factored here so CPU-only continuity tests can exercise
+     the production builder without linking [cudajit] (gh-ocannl-2522). Graph capture fires only for
+     multi-segment routines and only without routine logging; runtime debug switches nvrtc to debug
+     compilation. Both are effective predicates recomputed per call. *)
+  let codegen_tag () =
+    (if
+       Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
+       && not (Utils.debug_log_from_routines ())
+     then "graph-capture"
+     else "no-graph-capture")
+    ^ (if Utils.with_runtime_debug () then "/device-debug" else "/no-device-debug")
+    (* gh-ocannl-1710: the math policy, derived from the same switches the compile passes. Only the
+       precise regime adds a component, so every key crowned under fast math -- the default,
+       [performance], [approximate] -- stays valid, and a fast-math crown does not replay under
+       [profile=reproducible]. *)
+    ^
+    let fast_math = cuda_fast_math () in
+    (if fast_math then ""
+     else
+       "/nvrtc-math:"
+       ^ Compiler_options.render (Compiler_options.nvrtc_math_options ~fast_math)
+       (* gh-ocannl-1457: a contraction-off compile renders a [Tile_mma] fallback unfused, so a
+          crown timed with the fused one does not replay. Derived from the dialect's own pin. *)
+       ^ if compiler_contraction_off () then "/mma-fallback-unfused" else "")
+    (* gh-ocannl-1705: the PTX target, the [cuda_ptx_target] key or a [with_ptx_target] extent. Only
+       the native target adds a component, so every floor-crowned key stays valid. *)
+    ^ match Cuda_mma.current_ptx_target () with Floor -> "" | Native -> "/ptx-target:native"
 end
 
 module Hip = struct
@@ -320,6 +348,50 @@ module Hip = struct
            float, like the CC backend. *)
         ("(" ^ typ_of_prec to_ ^ ")((float)(", "))")
     | _ -> ("(" ^ typ_of_prec to_ ^ ")(", ")")
+
+  (* HIP's own schedule-cache codegen tag, factored here so CPU-only continuity tests can exercise
+     the production builder with fixed target architectures without linking [hipjit]
+     (gh-ocannl-2522). *)
+  let codegen_tag ~target_archs () =
+    (if
+       Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
+       && not (Utils.debug_log_from_routines ())
+     then "graph-capture"
+     else "no-graph-capture")
+    (* No fp8 component here any more (gh-ocannl-647): the float-to-fp8 guard used to be
+       configurable, so the two regimes needed distinct cache entries; it is now unconditional, and
+       a constant contributes nothing to a tag. Restore a component here if the guard ever becomes
+       conditional again -- say on a ROCm version predicate, once upstream fixes it. *)
+    ^ (if Utils.with_runtime_debug () then "/device-debug" else "/no-device-debug")
+    (* Derive the cache regime from the same option selector the compiler uses. A pre-workaround
+       crown is not evidence for the target-workaround regime. Limits describe this backend's device
+       set, so include every device's policy. *)
+    ^ (match Compiler_options.hip_target_options ~target_archs with
+      | [] -> ""
+      | options -> "/hiprtc-target:" ^ Compiler_options.render options)
+    (* gh-ocannl-2427: a version marker retires placement and schedule crowns timed with eagerly
+       loaded arms. The diagnostic override shares this identity. *)
+    ^ "/load-free-selects"
+    (* gh-ocannl-1909: key both regimes by the actual switches. The old fast regime had no
+       component; adding one invalidates its approximate-division/fast-contraction crowns. *)
+    ^
+    let fast_math = hip_fast_math () in
+    "/hiprtc-math:"
+    ^ Compiler_options.render (Compiler_options.hip_math_options ~fast_math)
+    (* gh-ocannl-1457: a contraction-off compile renders a [Tile_mma] fallback unfused, so a crown
+       timed with the fused one does not replay. Derived from the dialect's own pin. *)
+    ^ (if compiler_contraction_off () then "/mma-fallback-unfused" else "")
+    (* gh-ocannl-2344: diagnostic extra hiprtc options. Placed last so arbitrary flag spellings
+       (including paths with [/]) cannot collide with any fixed tag component above; omitted when
+       empty so default keys stay valid. *)
+    ^
+    match hip_extra_compile_options () with
+    | [] -> ""
+    | options -> "/hiprtc-extra:" ^ Compiler_options.render options
+  (* No [bf16_accum_wide] component (gh-ocannl-1117): gh-ocannl-1051 added one by hand when
+     [Bf16_auto] went wide here with the configured mode unchanged, but what a mode resolves to is
+     now cache identity by derivation -- [Schedule_cache.codegen_tag] tabulates this backend's
+     [accum_prec] (which this predicate drives, as it does [mma_combo]) over every precision. *)
 end
 
 (** Shared CUDA/HIP scalar semantics. Hardware MMA, asynchronous copies and conversions with

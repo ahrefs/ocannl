@@ -246,6 +246,14 @@ let cached_probe ?(validate = fun _ -> true) ~name ~compute () =
            with _ -> ());
           value)
 
+let resolve_compiler_command ~fallback () =
+  (* Resolve lazily rather than passing [Lazy.force resolved] as [~default]: that spawns [ocamlc
+     -config] even when the setting makes the answer irrelevant. An empty setting means unset --
+     which is how [ocannl_config.reference] spells it. *)
+  match Utils.get_global_arg ~default:"" ~arg_name:"cc_backend_compiler_command" with
+  | "" -> fallback ()
+  | command -> command
+
 let compiler_command =
   let resolved =
     (* TODO: there's a direct way to get the compiler command from the OCaml compiler. *)
@@ -266,13 +274,12 @@ let compiler_command =
            compiler)
          ())
   in
-  fun () ->
-    (* Resolve lazily rather than passing [Lazy.force resolved] as [~default]: that spawns [ocamlc
-       -config] even when the setting makes the answer irrelevant. An empty setting means unset --
-       which is how [ocannl_config.reference] spells it. *)
-    match Utils.get_global_arg ~default:"" ~arg_name:"cc_backend_compiler_command" with
-    | "" -> Lazy.force resolved
-    | command -> command
+  fun () -> resolve_compiler_command ~fallback:(fun () -> Lazy.force resolved) ()
+
+let compiler_command_with ?probed_compiler () =
+  match probed_compiler with
+  | None -> compiler_command ()
+  | Some probed -> resolve_compiler_command ~fallback:(fun () -> probed) ()
 
 let () = compiler_command_ref := compiler_command
 
@@ -324,7 +331,7 @@ let probe_compiles ?(mode = `Compile) ~flags ~data () =
    family's spelling, falling back to no flag -- the compiler's own default target, which is the
    host on Apple and a portable baseline elsewhere. Any other config value is passed through
    verbatim, so [cc_backend_arch_flags=-march=native] restores the old behavior exactly. *)
-let arch_flags =
+let arch_flags_with =
   let probed =
     lazy
       (cached_probe ~name:"arch"
@@ -343,13 +350,15 @@ let arch_flags =
            if probe_compiles ~flags:candidate ~data:trivial () then candidate else "")
          ())
   in
-  fun () ->
+  fun ?probed_arch () ->
     match Utils.get_global_arg ~default:"auto" ~arg_name:"cc_backend_arch_flags" with
-    | "auto" -> Lazy.force probed
+    | "auto" -> Option.value_or_thunk probed_arch ~default:(fun () -> Lazy.force probed)
     (* The portable baseline, spelled as a word because a config source cannot carry an empty value
        (an empty setting means "unset"), and the `reproducible` profile has to be able to pin it. *)
     | "none" -> ""
     | flags -> flags
+
+let arch_flags () = arch_flags_with ()
 
 (* gh-ocannl-1682: gcc's x86 tunings (every [-mtune] a Zen or a recent Intel core selects, so
    [-march=native] on the fleet's x86 boxes and on CI's runners) set [avoid-fma-max-bits], which
@@ -383,9 +392,9 @@ let fma_chain_param =
    before gh-ocannl-559 did. Every mode but "off" also turns gcc's FMA-chain avoidance off
    ({!fma_chain_param}), so that what the compiler may contract does not depend on whether an
    accumulation is loop-carried; under "off" nothing is contracted and the parameter is moot. *)
-let fp_contract_flag () =
+let fp_contract_flag ?probed_fma_chain () =
   let with_chains base =
-    match (base, fma_chain_param ()) with
+    match (base, Option.value_or_thunk probed_fma_chain ~default:fma_chain_param) with
     | None, "" -> None
     | None, param -> Some param
     | Some flag, "" -> Some flag
@@ -403,13 +412,15 @@ let fp_contract_flag () =
 (* gh-ocannl-1457: whether the kernel compile pins contraction off, read off the floating-point
    flags in the order [kernel_compiler_flag_settings] passes them (the other settings name no
    contraction switch, and computing them would run the target probes). *)
-let contraction_off () =
+let contraction_off_with ?probed_fma_chain () =
   Compiler_options.clang_contraction_off
     (List.concat_map
-       (List.filter_opt [ fast_math_flag (); fp_contract_flag () ])
+       (List.filter_opt [ fast_math_flag (); fp_contract_flag ?probed_fma_chain () ])
        ~f:(String.split ~on:' '))
 
-let simd_flags =
+let contraction_off () = contraction_off_with ()
+
+let simd_flags_with =
   let probed =
     lazy
       (cached_probe ~name:"simd"
@@ -429,9 +440,9 @@ let simd_flags =
            else "")
          ())
   in
-  fun () ->
+  fun ?probed_simd () ->
     match Utils.get_global_arg ~default:"auto" ~arg_name:"cc_backend_simd_flags" with
-    | "auto" -> Lazy.force probed
+    | "auto" -> Option.value_or_thunk probed_simd ~default:(fun () -> Lazy.force probed)
     (* No SIMD flags, spelled as a word for the same reason as [arch_flags]' "none": a config source
        cannot carry an empty value. Whether the probe fires at all depends on what the toolchain's
        default target already exposes, which is a per-machine fact, so a run that must be
@@ -439,6 +450,8 @@ let simd_flags =
        changed a result. *)
     | "none" -> ""
     | flags -> flags
+
+let simd_flags () = simd_flags_with ()
 
 (* Pool-backed Grid rendering (docs/design/gh-ocannl-164.md): eligible outermost [Grid] loops render
    as chunked parallel loops on a process-global native pool -- libdispatch's [dispatch_apply] on
@@ -452,7 +465,7 @@ let parallel_grid_of_string = function
   | "none" | "false" -> Some `None
   | _ -> None
 
-let parallel_grid_syntax_setting =
+let parallel_grid_syntax_setting_with =
   let probed =
     lazy
       (let probe () =
@@ -488,16 +501,19 @@ let parallel_grid_syntax_setting =
        Option.value_exn ~message:"Cc_backend: unexpected parallel-grid probe result"
          (parallel_grid_of_string cached))
   in
-  fun () ->
+  fun ?probed_parallel_grid () ->
     let setting =
       String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_parallel_grid")
     in
-    if String.equal setting "auto" then Lazy.force probed
+    if String.equal setting "auto" then
+      Option.value_or_thunk probed_parallel_grid ~default:(fun () -> Lazy.force probed)
     else
       match parallel_grid_of_string setting with
       | Some mode -> mode
       | None ->
           invalid_arg ("cc_parallel_grid: expected auto | dispatch | openmp | none, got " ^ setting)
+
+let parallel_grid_syntax_setting () = parallel_grid_syntax_setting_with ()
 
 (* gh-ocannl-516: whether the target has native fp16 arithmetic. Three states, and the middle one is
    the reason a boolean will not do:
@@ -519,7 +535,7 @@ let fp16_arithmetic_of_string = function
   | "native" | "true" -> Some `Native
   | _ -> None
 
-let fp16_arithmetic_support =
+let fp16_arithmetic_support_with =
   let probed =
     lazy
       (let cached =
@@ -551,17 +567,20 @@ let fp16_arithmetic_support =
        Option.value_exn ~message:"Cc_backend: unexpected fp16-arithmetic probe result"
          (fp16_arithmetic_of_string cached))
   in
-  fun () ->
+  fun ?probed_fp16 () ->
     let setting =
       String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_fp16_arithmetic")
     in
-    if String.equal setting "auto" then Lazy.force probed
+    if String.equal setting "auto" then
+      Option.value_or_thunk probed_fp16 ~default:(fun () -> Lazy.force probed)
     else
       match fp16_arithmetic_of_string setting with
       | Some support -> support
       | None ->
           invalid_arg
             ("cc_fp16_arithmetic: expected auto | none | promoted | native, got " ^ setting)
+
+let fp16_arithmetic_support () = fp16_arithmetic_support_with ()
 
 let has_native_fp16_arithmetic () =
   match fp16_arithmetic_support () with `Native -> true | `Promoted | `None -> false
@@ -613,18 +632,22 @@ let avx512_target =
    Widening a *default* cannot narrow what already vectorizes: a loop too short to fill the wider
    vector degrades to the width it can fill rather than declining, see [vec_lanes_for] in
    [C_syntax]. *)
-let auto_vector_bytes () =
+let auto_vector_bytes_with ?probed_simd ?probed_avx512 () =
   (* Gated on the AVX2 stage having fired, so that [cc_backend_simd_flags=none] -- pinned by a run
      that must not depend on what this machine happens to have -- keeps answering 16 rather than
      acquiring a wider vector through the arch flag's back door. *)
-  if not (String.is_substring (simd_flags ()) ~substring:"avx2") then 16
-  else if avx512_target () then 64
+  if not (String.is_substring (simd_flags_with ?probed_simd ()) ~substring:"avx2") then 16
+  else if Option.value_or_thunk probed_avx512 ~default:avx512_target then 64
   else 32
 
-let vector_bytes_setting () =
+let auto_vector_bytes () = auto_vector_bytes_with ()
+
+let vector_bytes_setting_with ?probed_simd ?probed_avx512 () =
   match Int.of_string @@ Utils.get_global_arg ~default:"-1" ~arg_name:"cc_vector_bytes" with
   | n when n >= 0 -> n
-  | _ -> auto_vector_bytes ()
+  | _ -> auto_vector_bytes_with ?probed_simd ?probed_avx512 ()
+
+let vector_bytes_setting () = vector_bytes_setting_with ()
 
 (* The register file the kernels' target allocates vectors from (gh-ocannl-1285): its register count
    and native register width -- 32 x 64 bytes on AVX-512 (F and VL: VL is what gives the narrower
@@ -675,8 +698,8 @@ let native_vector_file =
    tile's columns to the count. Not a function of the width alone: a 16-byte file is 32 registers on
    NEON and 16 on SSE, and keying the cap on the width gave SSE NEON's 4 x 6 tile, which spills
    there (gh-ocannl-1285). *)
-let vector_file_setting () =
-  let bytes = vector_bytes_setting () in
+let vector_file_setting_with ?probed_simd ?probed_avx512 ?probed_native_vector_file () =
+  let bytes = vector_bytes_setting_with ?probed_simd ?probed_avx512 () in
   let registers =
     match Int.of_string @@ Utils.get_global_arg ~default:"-1" ~arg_name:"cc_vector_registers" with
     | n when n > 256 ->
@@ -689,10 +712,14 @@ let vector_file_setting () =
     | _ ->
         if bytes <= 0 then 0
         else
-          let registers, native_bytes = native_vector_file () in
+          let registers, native_bytes =
+            Option.value_or_thunk probed_native_vector_file ~default:native_vector_file
+          in
           registers * native_bytes / Int.max native_bytes bytes
   in
   { Ir.Vector_file.bytes; registers }
+
+let vector_file_setting () = vector_file_setting_with ()
 
 (* Whether the kernel .so is a macOS bundle or an ELF/PE shared object. [Sys.os_type] does not tell
    the BSDs from Darwin, so this reads [Utils.host_is_darwin], the build target's answer, shared
@@ -744,34 +771,47 @@ let pool_core_class_of_string = function
   | "efficiency" -> Some `Efficiency
   | _ -> None
 
+type probed_pool_topology = {
+  classes : Utils.Cpu_topology.core_class list;
+  hypervisor : [ `Yes | `No | `Unknown ];
+  effective : int;
+  affinity_mask : int64 option;
+}
+
+let pool_decision_with ?probed_parallel_grid ?probed_pool_topology () =
+  let open Utils.Cpu_topology in
+  let setting_str =
+    String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_pool_core_class")
+  in
+  let setting =
+    match pool_core_class_of_string setting_str with
+    | Some s -> s
+    | None ->
+        invalid_arg
+          ("cc_pool_core_class: expected auto | all | performance | efficiency, got " ^ setting_str)
+  in
+  let openmp =
+    match parallel_grid_syntax_setting_with ?probed_parallel_grid () with
+    | `Openmp -> true
+    | `Dispatch | `None -> false
+  in
+  let effective, affinity_mask, classes, hypervisor =
+    match probed_pool_topology with
+    | Some topo ->
+        (topo.effective, topo.affinity_mask, (fun () -> topo.classes), fun () -> topo.hypervisor)
+    | None -> (effective_cpu_count (), current_affinity_mask (), core_classes, hypervisor_present)
+  in
+  (* The class and hypervisor probes only matter where a restriction is possible at all; skip their
+     syscalls when the outcome is structurally "keep". *)
+  if (not openmp) || Poly.equal setting `All then unrestricted_decision ~effective ~affinity_mask
+  else
+    decide_pool_restriction ~openmp ~setting ~classes:(classes ()) ~hypervisor:(hypervisor ())
+      ~effective ~affinity_mask
+
 let pool_restriction =
   lazy
     (let open Utils.Cpu_topology in
-     let setting_str =
-       String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_pool_core_class")
-     in
-     let setting =
-       match pool_core_class_of_string setting_str with
-       | Some s -> s
-       | None ->
-           invalid_arg
-             ("cc_pool_core_class: expected auto | all | performance | efficiency, got "
-            ^ setting_str)
-     in
-     let openmp =
-       match parallel_grid_syntax_setting () with `Openmp -> true | `Dispatch | `None -> false
-     in
-     let effective = effective_cpu_count () in
-     let affinity_mask = current_affinity_mask () in
-     let decision =
-       (* The class and hypervisor probes only matter where a restriction is possible at all; skip
-          their syscalls when the outcome is structurally "keep". *)
-       if (not openmp) || Poly.equal setting `All then
-         unrestricted_decision ~effective ~affinity_mask
-       else
-         decide_pool_restriction ~openmp ~setting ~classes:(core_classes ())
-           ~hypervisor:(hypervisor_present ()) ~effective ~affinity_mask
-     in
+     let decision = pool_decision_with () in
      match decision.pool_restrict with
      | None -> decision
      | Some cls -> (
@@ -786,7 +826,7 @@ let pool_restriction =
 let effective_pool_width () = (Lazy.force pool_restriction).Utils.Cpu_topology.pool_width
 let pool_tag () = (Lazy.force pool_restriction).Utils.Cpu_topology.pool_tag
 
-let parallel_grid_chunks_setting () =
+let parallel_grid_chunks_setting_with ?probed_parallel_grid ?probed_pool_topology () =
   match Int.of_string @@ Utils.get_global_arg ~default:"0" ~arg_name:"cc_parallel_chunks" with
   | n when n > 0 -> n
   (* Auto: a small multiple of the worker-pool width -- enough chunks that uneven per-chunk cost
@@ -794,7 +834,15 @@ let parallel_grid_chunks_setting () =
      pool-policy result (gh-ocannl-530), which is affinity-respecting -- unlike
      [Domain.recommended_domain_count], which on Windows reports the full machine under any pinning,
      silently mis-sizing the grid decomposition of a pinned run. *)
-  | _ -> 4 * effective_pool_width ()
+  | _ ->
+      let width =
+        match probed_pool_topology with
+        | None -> effective_pool_width ()
+        | Some _ -> (pool_decision_with ?probed_parallel_grid ?probed_pool_topology ()).pool_width
+      in
+      4 * width
+
+let parallel_grid_chunks_setting () = parallel_grid_chunks_setting_with ()
 
 (* gh-ocannl-572: the codegen knobs of this backend, as one signature for the autotune disk-cache
    key. They are consulted when a kernel is rendered and compiled -- after the lowered code the
@@ -975,19 +1023,33 @@ end
 
 let translation_units_compiled () = Stdlib.Atomic.get Translation_units.count
 
-let codegen_tag () =
+let codegen_tag_with ?probed_compiler ?probed_target_fp ?probed_arch ?probed_simd ?probed_fma_chain
+    ?probed_avx512 ?probed_native_vector_file ?probed_fp16 ?probed_parallel_grid
+    ?probed_pool_topology ?omp_env () =
+  let compiler = compiler_command_with ?probed_compiler () in
+  let target_fp =
+    Option.value_or_thunk probed_target_fp ~default:(fun () -> Lazy.force target_fingerprint)
+  in
+  let arch = arch_flags_with ?probed_arch () in
+  let simd = simd_flags_with ?probed_simd () in
+  let vector_file =
+    vector_file_setting_with ?probed_simd ?probed_avx512 ?probed_native_vector_file ()
+  in
+  let fp16_support = fp16_arithmetic_support_with ?probed_fp16 () in
+  let parallel_grid = parallel_grid_syntax_setting_with ?probed_parallel_grid () in
+  let omp_env = Option.value omp_env ~default:Stdlib.Sys.getenv_opt in
   let parts =
     [
-      compiler_command ();
-      Lazy.force target_fingerprint;
+      compiler;
+      target_fp;
       Int.to_string (optimization_level ());
       Option.value (fast_math_flag ()) ~default:"fast-math-off";
-      Option.value (fp_contract_flag ()) ~default:"fp-contract-default";
-      arch_flags ();
-      simd_flags ();
-      Int.to_string (vector_file_setting ()).bytes;
-      Int.to_string (vector_file_setting ()).registers;
-      (match fp16_arithmetic_support () with
+      Option.value (fp_contract_flag ?probed_fma_chain ()) ~default:"fp-contract-default";
+      arch;
+      simd;
+      Int.to_string vector_file.bytes;
+      Int.to_string vector_file.registers;
+      (match fp16_support with
       | `None -> "fp16-none"
       | `Promoted -> "fp16-promoted"
       | `Native -> "fp16-native");
@@ -1001,9 +1063,12 @@ let codegen_tag () =
        privatization cap can reach the emitted code, so hashing them would retune identical serial
        kernels (Codex P2 on PR #337). *)
     @
-    match parallel_grid_syntax_setting () with
+    match parallel_grid with
     | `None -> [ "grid-none" ]
     | (`Dispatch | `Openmp) as mode ->
+        let parallel_chunks =
+          parallel_grid_chunks_setting_with ?probed_parallel_grid ?probed_pool_topology ()
+        in
         let runtime_controls =
           match mode with
           | `Dispatch -> []
@@ -1042,12 +1107,12 @@ let codegen_tag () =
                   "GOMP_SPINCOUNT";
                   "KMP_AFFINITY";
                   "KMP_BLOCKTIME";
-                ] ~f:(fun var -> var ^ "=" ^ Option.value (Stdlib.Sys.getenv_opt var) ~default:"")
+                ] ~f:(fun var -> var ^ "=" ^ Option.value (omp_env var) ~default:"")
         in
         (match mode with `Dispatch -> "grid-dispatch" | `Openmp -> "grid-openmp")
         :: runtime_controls
         @ [
-            Int.to_string (parallel_grid_chunks_setting ());
+            Int.to_string parallel_chunks;
             Int.to_string (Lazy.force C_syntax.per_chunk_private_bytes_cap);
             "grid-min-updates=" ^ Int.to_string (C_syntax.grid_min_updates ());
             "mma-macs-per-update=" ^ Int.to_string C_syntax.tile_mma_macs_per_update;
@@ -1056,8 +1121,12 @@ let codegen_tag () =
   (* gh-ocannl-1457: a contraction-off compile renders a plain-add [Tile_mma] fallback, and its
      register tile, unfused, so a crown timed with the fused tile is not evidence for it. Only that
      regime adds a component, so every other key stays valid. *)
-  let parts = if contraction_off () then parts @ [ "mma-fallback-unfused" ] else parts in
+  let parts =
+    if contraction_off_with ?probed_fma_chain () then parts @ [ "mma-fallback-unfused" ] else parts
+  in
   String.prefix (Stdlib.Digest.to_hex (Stdlib.Digest.string (String.concat ~sep:"\000" parts))) 8
+
+let codegen_tag () = codegen_tag_with ()
 
 (* gh-ocannl-1371: which kind of host a run had, from the probes and settings the renderer itself
    reads, so a log can say it without anything restating the probe logic. The ISA is what those
