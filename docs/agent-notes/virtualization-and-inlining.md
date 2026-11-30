@@ -1251,16 +1251,20 @@ files.
   or refuses a committed-virtual or inherited node (deferred as `164:capture-cyclic-replay` during
   speculative phase-1 capture so dead `Where` arms do not fail). When
   `materialize_observable_readers` commits a reader `On_device` (`Observed_reader_reads_local`) at
-  the end of `virtual_llc`, scopes minted for it after its final live write retract to `Get` so
-  same-routine readers agree with the stored buffer, while scopes captured before a later write of
-  that node stay lexical (preserving gh-ocannl-2415's pre-overwrite captures). A retained read
+  the end of `virtual_llc`, scopes minted for it after its final live write retract to `Get` both in
+  emitted statements (via `cleanup_virtual_llc`) and inside `optim_ctx.computations` (in
+  `virtual_llc`) so same-routine readers and later replays of downstream virtual nodes agree with
+  the stored buffer, while scopes captured before a later write of that node stay lexical
+  (preserving gh-ocannl-2415's pre-overwrite captures). A retained read
   observes the dependency's visible components at consumption; by contrast, split loops capture a
   `Local_scope` of the earlier write (matching producer-time while virtual, retracting to
   replay-time if materialized). The read site's bounds can eliminate a `Where` arm after
   substitution. Scopes that retract to a materialized buffer shield their bodies. Cleanup refuses a
   surviving virtual buffer read with its provenance. `buffer_aliasing` checks the virtual dependency
   chain and the materialized shield against one materialized run; `virtual_shared_loop_replay` pins
-  the `Local`-fed extent-20 seam fixture, the shared-versus-split comparison against producer-time
+  the `Local`-fed extent-20 seam fixture, observable-scope retraction inside
+  `optim_ctx.computations` for a downstream virtual reader (gh-ocannl-2562), the shared-versus-split
+  comparison against producer-time
   and replay-time references, phase-2 read visibility before later sibling writes, mid-write reads,
   multi-hop retained chains, cyclic and disjoint-cell retained reads, dead-arm cycle capture, and
   cross-routine dependency updates.
