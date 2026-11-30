@@ -1103,6 +1103,14 @@ val adopt_ancestor : t -> ancestor:t -> unit
     [ancestor] is not on [ctx]'s lifecycle chain, and refuses a {!release}d [ctx] like {!compile}.
 *)
 
+val add_release_hook : t -> (unit -> unit) -> unit
+(** [add_release_hook ctx hook] registers a release hook on [ctx]'s release-hook group (shared by a
+    linear upload chain and its upload forks, gh-ocannl-2547). Hooks run after pool cleanup commits
+    in {!release}, serialized by {!Ir.Backend_intf.field-release_hooks.hooks_mutex}; a failing hook
+    remains queued for retry on subsequent {!release} calls. [hook] must be idempotent and must not
+    re-enter {!release} on the same release-hook group. Refuses a {!release}d [ctx] like
+    {!adopt_ancestor}. *)
+
 val placements : t -> Ir.Tnode.Placements.t
 (** The context's compilation lineage's memory-mode resolution
     (docs/design/context-scoped-memory-modes.md): which nodes this lineage decided to inline

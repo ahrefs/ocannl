@@ -8,7 +8,7 @@ scenario 2 (upload forks): failing fork reports error and sibling retries to suc
 scenario 2 (upload forks): no overlap and post-success finalize is a no-op: true
 scenario 3 (stress): zero failed hooks dropped across concurrent fork releases: true
 scenario 3 (stress): neither failing domain silently returned ok: true
-scenario 3 (stress): zero concurrent overlaps and exact retry count per trial: true
+scenario 3 (stress): all barriers met, zero overlaps, and exact retry count per trial: true
 scenario 4 (multi-hook): succeeding hook runs exactly once, never re-run on retry: true
 scenario 4 (multi-hook): both failing hooks retry in order with first failure reported: true
 control (uninjected concurrent): each hook runs exactly once with no overlap: true
@@ -18,3 +18,8 @@ scenario 5 (cc unfinalized forks): concurrent first-time fork releases serialize
 scenario 6 (cc cleanup race): concurrent first-time finalizer waits behind failing cleanup without running release hooks early: true
 scenario 6 (cc cleanup race): uninjected retry commits cleanup and runs release hook once: true
 cc scenarios cleanly released all pools and contexts: true
+scenario 7 runs through Context on multidev_cc: true
+scenario 7a (Context.release): concurrent retry preserves hook failure, succeeds on retry, and third release is a no-op: true
+scenario 7a (Context.release): adopted ancestor stays live and readable until last holder releases it: true
+scenario 7b (Context.release stress): adopted ancestor never released early across 100 concurrent retries: true
+scenario 7 (Context.release): all working pools cleanly freed: true
