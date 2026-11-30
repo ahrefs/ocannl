@@ -78,9 +78,9 @@ observable retraction (computations): v_reader materializes On_device and w stay
 observable retraction (computations): stored v_reader retains Get(v_loc) and no Local_scope(v_loc): true
 observable retraction (computations): stored w retracts to Get(v_reader) and retains no Local_scope(v_reader): true
 observable retraction (computations): routine 1 out_replay witnesses post-W2 v_loc: true
+observable retraction (computations): w is Recomputable for host readback: true
+observable retraction (computations): Context.get_values on w agrees with materialized producer-time w: true
 observable retraction (computations): routine 2 (with loc covered) replays w from v_reader buffer: true
 observable retraction (computations): routine 2 (with loc covered) agrees with materialized producer-time w: true
-observable retraction (computations): w is Recomputable for host readback: true
 observable retraction (computations): routine 2 (direct) replays w from v_reader buffer: true
 observable retraction (computations): routine 2 (direct) agrees with materialized producer-time w: true
-observable retraction (computations): Context.get_values on w agrees with materialized producer-time w: true
