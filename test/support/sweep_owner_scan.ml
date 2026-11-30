@@ -836,25 +836,54 @@ let line_builds_target ~require_quoted ~target ~target_env_vars line =
       builds_alias ~require_quoted line target
       || List.exists target_env_vars ~f:(fun var -> has_env_var_ref line ~after_pos:build var)
 
-(* Read [defaults.run.working-directory]. Inline/flow [defaults:] or [defaults.run:] blocks and
+let first_content_line body =
+  List.find_map body ~f:(fun (_, line) ->
+      let t = String.strip (uncommented line) in
+      Option.some_if (not (String.is_empty t)) t)
+
+let is_opaque_mapping_start text =
+  String.is_prefix text ~prefix:"{" || String.is_prefix text ~prefix:"["
+  || String.is_prefix text ~prefix:"&" || String.is_prefix text ~prefix:"*"
+  || String.is_prefix text ~prefix:"?"
+  || String.is_prefix text ~prefix:"<<"
+
+let block_mapping_strict ~inline ~body =
+  let inline = String.strip (uncommented inline) in
+  if not (String.is_empty inline) then Error ()
+  else
+    match first_content_line body with
+    | None -> Ok []
+    | Some first when is_opaque_mapping_start first -> Error ()
+    | Some _ ->
+        let entries = yaml_mapping body in
+        if
+          List.exists entries ~f:(fun (_, k, _, _) ->
+              is_opaque_mapping_start k || String.mem k '{' || String.mem k '}')
+        then Error ()
+        else Ok entries
+
+(* Read [defaults.run.working-directory]. Inline/flow [defaults:] or [defaults.run:] blocks (whether
+   on the key line or on indented continuation lines), YAML merge/anchor keys, and
    empty/block-scalar [working-directory:] values return [Error ()] (fail-closed) unless a step sets
    an explicit valid [working-directory:]. *)
 let defaults_working_dir entries =
   match find_entry entries "defaults" with
   | None -> Ok None
   | Some (_, _, defaults_inline, defaults_body) -> (
-      if not (String.is_empty (String.strip (uncommented defaults_inline))) then Error ()
-      else
-        match find_entry (yaml_mapping defaults_body) "run" with
-        | None -> Ok None
-        | Some (_, _, run_inline, run_body) -> (
-            if not (String.is_empty (String.strip (uncommented run_inline))) then Error ()
-            else
-              match find_entry (yaml_mapping run_body) "working-directory" with
-              | None -> Ok None
-              | Some (_, _, inline, _) ->
-                  let v = unquote (String.strip (uncommented inline)) in
-                  if String.is_empty v then Error () else Ok (Some v)))
+      match block_mapping_strict ~inline:defaults_inline ~body:defaults_body with
+      | Error () -> Error ()
+      | Ok defaults_entries -> (
+          match find_entry defaults_entries "run" with
+          | None -> Ok None
+          | Some (_, _, run_inline, run_body) -> (
+              match block_mapping_strict ~inline:run_inline ~body:run_body with
+              | Error () -> Error ()
+              | Ok run_entries -> (
+                  match find_entry run_entries "working-directory" with
+                  | None -> Ok None
+                  | Some (_, _, inline, _) ->
+                      let v = unquote (String.strip (uncommented inline)) in
+                      if String.is_empty v then Error () else Ok (Some v)))))
 
 (* Whether a step's effective [working-directory] (empty for repository root) contains [dir] so that
    a recursive [@target] built from there reaches [dir]. Refuses expressions, parent hops, and
@@ -896,31 +925,42 @@ let split_flow_entries inner =
   in
   if String.is_empty (String.strip inner) then [] else go [] 0 None 0
 
+let parse_flow_mapping text =
+  let text = String.strip text in
+  match (String.chop_prefix text ~prefix:"{", String.chop_suffix text ~suffix:"}") with
+  | Some rest, Some _ ->
+      let inner = String.sub rest ~pos:0 ~len:(String.length rest - 1) in
+      let parsed =
+        List.map (split_flow_entries inner) ~f:(fun part ->
+            match String.lsplit2 part ~on:':' with
+            | Some (k, v) ->
+                let k = unquote (String.strip k) in
+                if String.is_empty k || is_opaque_mapping_start k then None
+                else Some (k, String.strip v)
+            | None -> None)
+      in
+      if List.exists parsed ~f:Option.is_none then Error () else Ok (List.filter_opt parsed)
+  | _ -> Error ()
+
 let read_env_entries entries =
   match find_entry entries "env" with
   | None -> Ok []
   | Some (_, _, inline, env_body) -> (
-      let inline = String.strip (uncommented inline) in
-      if String.is_empty inline then
-        Ok
-          (List.map (yaml_mapping env_body) ~f:(fun (_, var, val_inline, body) ->
-               let text =
-                 String.concat ~sep:" "
-                   (uncommented val_inline :: List.map body ~f:(fun (_, l) -> uncommented l))
-               in
-               (var, text)))
-      else
-        match (String.chop_prefix inline ~prefix:"{", String.chop_suffix inline ~suffix:"}") with
-        | Some rest, Some _ ->
-            let inner = String.sub rest ~pos:0 ~len:(String.length rest - 1) in
-            let parsed =
-              List.map (split_flow_entries inner) ~f:(fun part ->
-                  match String.lsplit2 part ~on:':' with
-                  | Some (k, v) -> Some (unquote (String.strip k), String.strip v)
-                  | None -> None)
-            in
-            if List.exists parsed ~f:Option.is_none then Error () else Ok (List.filter_opt parsed)
-        | _ -> Error ())
+      match block_mapping_strict ~inline ~body:env_body with
+      | Ok block_entries ->
+          Ok
+            (List.map block_entries ~f:(fun (_, var, val_inline, body) ->
+                 let text =
+                   String.concat ~sep:" "
+                     (uncommented val_inline :: List.map body ~f:(fun (_, l) -> uncommented l))
+                 in
+                 (var, text)))
+      | Error () ->
+          let joined =
+            String.concat ~sep:" "
+              (uncommented inline :: List.map env_body ~f:(fun (_, l) -> uncommented l))
+          in
+          parse_flow_mapping joined)
 
 let merge_env_entries ~case_insensitive ~base ~override =
   let same = if case_insensitive then String.Caseless.equal else String.equal in

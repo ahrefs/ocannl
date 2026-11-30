@@ -32,12 +32,15 @@ a Windows step guarded to matrix.suite == 'train' cannot own @runtest via SUITE_
 a step guard excluding runner.os case-insensitively ('windows') is refused: true
 a Windows step shadowing job SUITE_TARGETS with '@check' is refused: true
 a Windows step shadowing job SUITE_TARGETS with inline flow env: { SUITE_TARGETS: '@check' } is refused: true
+a Windows step shadowing job SUITE_TARGETS with next-line flow env is refused: true
 a Windows step shadowing job SUITE_TARGETS case-insensitively is refused: true
 a Windows step overriding SUITE_TARGETS with an unsupported matrix.os expression is refused: true
 a Windows step whose working-directory is a sibling directory is refused: true
 a job whose defaults.run.working-directory is a sibling directory is refused: true
 a job whose inline flow defaults hides a sibling working-directory is refused: true
 a job whose inline flow defaults.run hides a sibling working-directory is refused: true
+a job whose next-line flow defaults hides a sibling working-directory is refused: true
+a job whose next-line flow defaults.run hides a sibling working-directory is refused: true
 a Windows step whose working-directory is the owning stanza's directory resolves: true
 a CI job whose name does not exist in the workflow is refused: true
 a CI job whose matrix.os drops windows-latest is refused: true
