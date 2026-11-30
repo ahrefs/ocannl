@@ -144,9 +144,10 @@ let hip_to_code_dies_by_deadline () =
   by_sigalrm && says "stall-began" && (not (says "survived")) && diagnostic
 
 let concurrent_metadata_single_read () =
-  (* Retry a fresh child up to three times only when scheduling delays Domain B past the cold-miss
-     window (healthy exit with [stall_calls < 3]); a SIGALRM death or extra driver read fails
-     immediately. Requiring [stall_calls=3] guarantees the cold-cache overlap actually ran. *)
+  (* Retry a fresh child up to three times only on a demonstrated missed cold-cache overlap (healthy
+     exit with [stall_calls=2], meaning Domain B hit the warm cache); any other count, a missing
+     counter, a SIGALRM death, or an extra driver read fails immediately. Requiring [stall_calls=3]
+     guarantees the cold-cache overlap actually ran. *)
   let rec attempt n =
     let status, out, err =
       run_child
@@ -164,7 +165,7 @@ let concurrent_metadata_single_read () =
       && says "completed" && no_deadline_diagnostic
     in
     if healthy_single_read && says "stall_calls=3" then true
-    else if healthy_single_read && (not (says "stall_calls=3")) && n < 3 then (
+    else if healthy_single_read && says "stall_calls=2" && n < 3 then (
       Stdio.eprintf
         "concurrent-metadata attempt %d missed cold-cache overlap; retrying (not part of the golden)\n\
          %!"
