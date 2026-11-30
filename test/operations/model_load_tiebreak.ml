@@ -31,7 +31,9 @@
    gather rate it picks an unstaged one.
 
    The same claims are made over the backend's own record and rule where it advertises the staged
-   fp8 layout (CUDA from sm_89), and [Autotune.model_explain]'s shape on every backend. *)
+   fp8 layout (CUDA from sm_89), [Autotune.model_explain]'s shape on every backend, and a shared f16
+   -> f32 matmul where Metal, HIP and CUDA all advertise tile-MMA arms and must report positive
+   [Loads] counts for their tensorized candidates (gh-ocannl-1456). *)
 
 open Base
 open Ocannl
@@ -826,3 +828,51 @@ let () =
     in
     Option.iter !choice ~f:(fun r ->
         Stdio.eprintf "model_default picks %s (not part of the golden)\n" r.Autotune.mc_label)
+
+(* gh-ocannl-1456 / #1537: Metal and HIP do not advertise staged fp8, so the fp8 site above skips
+   both the undescribed-backend claim and the staged-fp8 tie-break claim there. Exercise a dividing
+   f16 -> f32 matmul (advertised on Metal, HIP and CUDA) to pin positively that their tensorized
+   candidates receive positive [Loads] counts through [model_explain], never [Undescribed]. *)
+let () =
+  let ctx = Context.auto () in
+  let limits = Context.hardware_limits ctx in
+  let ranks = match Autotune.envelope_legs ~limits with None, None -> false | _ -> true in
+  let f16_f32 = (BI.Mma_f16, BI.Mma_f16, BI.Mma_f32) in
+  let has_f16_mma =
+    match limits.BI.mma with
+    | Some mma -> List.Assoc.mem mma.BI.mma_format_tiles f16_f32 ~equal:BI.equal_mma_format_triple
+    | None -> false
+  in
+  let evaluated = ranks && has_f16_mma in
+  let f16_n = 128 in
+  let fa =
+    NTDSL.init ~l:"mlt_f16_a" ~prec:Ir.Ops.half ~i:[ f16_n ] ~o:[ f16_n ] ~f:(fun _ -> 1.) ()
+  in
+  let fb =
+    NTDSL.init ~l:"mlt_f16_b" ~prec:Ir.Ops.half ~i:[ f16_n ] ~o:[ f16_n ] ~f:(fun _ -> 1.) ()
+  in
+  let%op t = fa * fb in
+  Ir.Tnode.update_prec t.Tensor.value Ir.Ops.single;
+  let comp = Train.forward t in
+  let explained =
+    if evaluated then
+      (Autotune.model_explain ~name:"mlt_f16_explain" ctx comp Ir.Indexing.Empty).Autotune.x_routine
+    else []
+  in
+  let leaves = List.tl explained |> Option.value ~default:[] in
+  let tensorized =
+    List.filter leaves ~f:(fun (_, ex) ->
+        Option.exists ex.Autotune.ex_mma_work ~f:(List.exists ~f:(fun w -> Float.(w > 0.))))
+  in
+  List.iter tensorized ~f:(fun (label, ex) ->
+      Stdio.eprintf "f16 explain %s: loads %s (not part of the golden)\n" label
+        (Sexp.to_string (CM.sexp_of_load_count ex.Autotune.ex_operand_loads)));
+  gated_all ~min:1 ~when_:evaluated ~on:backend_name
+    "f16->f32: every tensorized candidate in model_explain gets a positive Loads count" tensorized
+    ~f:(fun (_, ex) ->
+      match ex.Autotune.ex_operand_loads with
+      | CM.Loads n -> n > 0
+      | CM.No_tile_mma | CM.Undescribed -> false);
+  gated_all ~min:1 ~when_:evaluated ~on:backend_name
+    "f16->f32: no candidate in model_explain has an Undescribed load count" leaves
+    ~f:(fun (_, ex) -> not (CM.equal_load_count ex.Autotune.ex_operand_loads CM.Undescribed))
