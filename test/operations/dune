@@ -368,7 +368,6 @@
   (alias runtest-profile_fp16_floor)
   (alias runtest-ptx_target_parity)
   (alias runtest-reduction_forms)
-  (alias runtest-schedule_cache_key_continuity)
   (alias runtest-schedule_cache_numerics)
   (alias runtest-schedule_coalesce)
   (alias runtest-schedule_contraction_nest)
@@ -15339,6 +15338,7 @@
 ; key-preserving, verify off-default discrimination, and exercise negative controls.
 
 (test
+ ; ocannl-policy-invariance: exempt -- clean children strip every OCANNL_* variable to test built-in defaults, so policy-matrix runs would only repeat the default probe.
  (name schedule_cache_key_continuity)
  (package neural_nets_lib)
  (deps

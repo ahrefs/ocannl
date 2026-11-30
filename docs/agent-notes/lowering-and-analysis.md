@@ -283,12 +283,15 @@ files.
   being traced. `schedule_cache_key_continuity` (gh-ocannl-2522) pins the continuity half
   `cache_key_agreement` does not check: in clean child processes (`OCANNL_*` stripped,
   `no_config_file=true`), it holds its `keyed_defaults` table equal to
-  `Utils.config_key_classification`'s `Keyed` class, compares all five synthetic backend fact
-  profiles (`cc`, `cc-pool`, `metal`, `cuda`, `hip`) against an independent regime baseline tied to
-  `Schedule_cache.cache_regime_version`, checks explicit-default invariance and off-default
+  `Utils.config_key_classification`'s `Keyed` class, compares six synthetic backend fact profiles
+  (`cc`, `cc-pool`, `metal`, `cuda`, `hip`, `hip-gfx1102`, calling production
+  `Cuda_like_config.Cuda.codegen_tag`, `Cuda_like_config.Hip.codegen_tag` and
+  `Compiler_options.metal_regime_tag`) against an independent baseline, checks explicit-default
+  invariance (individually, behind parent gates, and per startup/lazy key) and off-default
   discrimination on both synthetic and live-backend keys, and runs built-in negative controls -- so
-  a newly added `Keyed` gate that hashes its built-in default (as staging#2405's first version did on
-  CUDA/HIP) fails on `cc` before merge. `digest_identity_flips` calibrates one representative per class against a real
+  a newly added `Keyed` gate that hashes its built-in default (as staging#2405's first version did
+  on CUDA/HIP, or a backend-specific knob inside `Cuda.codegen_tag`/`Hip.codegen_tag`) fails on `cc`
+  before merge. `digest_identity_flips` calibrates one representative per class against a real
   compile; when picking a code-borne representative note that many optimizer keys
   (`virtualize_max_visits` and its neighbors) are read ONCE into `Low_level.virtualize_settings`
   at module init, so poking `Utils.config_file_args` at runtime does not move them. Caches with an
