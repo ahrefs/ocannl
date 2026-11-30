@@ -20,16 +20,18 @@
    predicate the traffic floor prices the scratch tile by (gh-ocannl-1856) holds exactly on the
    loop-site seeds.
 
-   On a GPU whose seeder advertises the f16 -> f32 tile, every loop-site seed is compiled, run twice
-   and compared with the unscheduled reference bitwise; where the fragment scope is advertised its
-   routine renders persistent-fragment scopes, and its emitted source holds exactly that many
-   resident regions ([Ll_test.resident_regions]). A third graph, f16 x f16 -> f16 under the wide
-   policy, is the A/B against the non-persistent path: its k-block partial sums leave f16, so the
-   per-step narrowing of the former shared round-trip and the once-per-tile narrowing of the
-   persistent fragment give different values, and the output must be the once-narrowed one wherever
-   the scope rendered. *)
+   Every loop-site seed of the two f16 -> f32 graphs is compiled, run twice and compared with the
+   unscheduled reference bitwise on every backend (including cc via serial barrier fission); on a
+   GPU whose seeder advertises the f16 -> f32 tile and fragment scope, its routine renders
+   persistent-fragment scopes, and its emitted source holds exactly that many resident regions
+   ([Ll_test.resident_regions]). A third graph, f16 x f16 -> f16 under the wide policy, is the A/B
+   against the non-persistent path: its k-block partial sums leave f16, so the per-step narrowing of
+   the former shared round-trip and the once-per-tile narrowing of the persistent fragment give
+   different values, and the output must be the once-narrowed one wherever the scope rendered. *)
 
-(* cc-fp-contract: not-cc -- executed claims need a GPU advertising an f16 tile; cc skips them *)
+(* cc-fp-contract: exact-operands -- both f16->f32 graphs derive Ll_test.exact_partials over their
+   products, and the f16->f16 narrowing leg runs only on GPUs advertising a wide f16 fragment
+   scope *)
 
 open Base
 open Ocannl
@@ -235,15 +237,14 @@ let execute ?(select = loop_site) ~tag ~make (seeds : seed list) =
 let markers = Ll_test.residency_markers ~backend_name ()
 
 let executed_claims ~leg ~tag ~d_prec ~want (runs : executed list Lazy.t) =
-  in_leg ~leg (tag ^ ": every loop-site seed matches the reference bitwise, run twice")
-    (fun label ->
-      p_all label (Lazy.force runs) ~f:(fun r ->
-          let ok =
-            Array.length r.got = Array.length (Lazy.force want)
-            && Array.for_all2_exn r.got (Lazy.force want) ~f:Float.equal
-          in
-          if not ok then Stdio.eprintf "%s: values differ from the reference\n" r.ex_seed.label;
-          ok));
+  let runs = Lazy.force runs in
+  let want = Lazy.force want in
+  p_all (tag ^ ": every loop-site seed matches the reference bitwise, run twice") runs ~f:(fun r ->
+      let ok =
+        Array.length r.got = Array.length want && Array.for_all2_exn r.got want ~f:Float.equal
+      in
+      if not ok then Stdio.eprintf "%s: values differ from the reference\n" r.ex_seed.label;
+      ok);
   let scope_leg =
     Verdict.sub_leg leg
       ~when_:(lazy (scope_advertised ~d_prec))
@@ -252,7 +253,7 @@ let executed_claims ~leg ~tag ~d_prec ~want (runs : executed list Lazy.t) =
   in_leg ~leg:scope_leg
     (tag ^ ": every loop-site seed renders persistent-fragment scopes, each resident in its source")
     (fun label ->
-      p_all label (Lazy.force runs) ~f:(fun r ->
+      p_all label runs ~f:(fun r ->
           let scopes = r.census.Ir.C_syntax.fragment_scopes in
           let resident = Ll_test.resident_regions r.src markers in
           let ok = scopes >= 1 && Option.equal Int.equal resident (Some scopes) in

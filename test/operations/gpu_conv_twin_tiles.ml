@@ -124,39 +124,59 @@ let () =
     Ll_test.tensorized_capability ~is_gpu:true ~is_cpu:false ~limits ~a_prec:Ir.Ops.half
       ~b_prec:Ir.Ops.half ~d_prec:Ir.Ops.single
   in
+  let gpu_advertised =
+    on_gpu && match capability with `Advertised -> true | `Withheld _ -> false
+  in
   let gpu_leg =
     Verdict.leg
       ~aggregation:
         (match capability with
         | `Withheld aggregation when on_gpu -> aggregation
         | `Withheld _ | `Advertised -> `Backend)
-      ~when_:(on_gpu && match capability with `Advertised -> true | `Withheld _ -> false)
+      ~when_:gpu_advertised
       ~on:(backend ^ " (no f16 x f16 -> f32 tile)")
       ()
   in
-  let conv_seeds opt =
-    Autotune.sketch_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits opt
+  let parity_leg =
+    Verdict.leg
+      ~aggregation:
+        (match capability with
+        | `Withheld aggregation when on_gpu -> aggregation
+        | `Withheld _ | `Advertised -> `Backend)
+      ~when_:((not on_gpu) || gpu_advertised)
+      ~on:(backend ^ " (no f16 x f16 -> f32 tile)")
+      ()
+  in
+  let standin_limits = Ll_test.mma_8x8x8_limits Ll_test.f16_mma_formats in
+  let conv_seeds ?capabilities ~limits opt =
+    Autotune.sketch_seed_params ?capabilities ~is_gpu:true ~is_cpu:false ~limits opt
     |> List.filter ~f:(fun q -> q.Autotune.sk_conv)
   in
-  let seeds = lazy (conv_seeds opt) in
+  let device_seeds = lazy (conv_seeds ~capabilities ~limits opt) in
   in_leg ~leg:gpu_leg "the backend's capability seeds conv tiles at the twin site" (fun label ->
-      p_exists label (Lazy.force seeds) ~f:(fun q -> q.Autotune.sk_mma));
+      p_exists label (Lazy.force device_seeds) ~f:(fun q -> q.Autotune.sk_mma));
   (* The seeder must judge the twins' reads as f16 operands stored at f16, in format, tile and
      staged-traffic pricing alike: the same seeds, field for field. (The materialized twins'
      lowering, which computes the casts beside the conv, seeds no conv tile at all.) *)
   in_leg ~leg:gpu_leg "the twin site seeds exactly an f16-storage site's conv tiles" (fun label ->
       let labels seeds = List.map seeds ~f:Autotune.sketch_params_label in
-      let got = labels (Lazy.force seeds)
-      and want = labels (conv_seeds (Option.value_exn !stored_opt)) in
+      let got = labels (Lazy.force device_seeds)
+      and want = labels (conv_seeds ~capabilities ~limits (Option.value_exn !stored_opt)) in
       let ok = List.equal String.equal got want in
       if not ok then
         Stdio.eprintf "%s: twin seeds [%s], f16-storage seeds [%s] (not part of the golden)\n" label
           (String.concat ~sep:"; " got) (String.concat ~sep:"; " want);
       p label ok);
-  (* Recompile a fresh graph for each seed: node identity belongs to that lowering. *)
+  (* Recompile a fresh graph for each seed: node identity belongs to that lowering. On CPU backends
+     (cc), execute the stand-in GPU-staged conv seeds via serial barrier fission so staged twin-load
+     rounding parity is checked on cc too; physical GPUs without an advertised f16->f32 tile skip
+     rather than running synthetic seeds past their own hardware limits. *)
   let executions =
     lazy
-      (List.mapi (Lazy.force seeds) ~f:(fun index q ->
+      (let exec_seeds =
+         if gpu_advertised then Lazy.force device_seeds else conv_seeds ~limits:standin_limits opt
+       in
+       List.mapi exec_seeds ~f:(fun index q ->
            let got, routine =
              compile
                ("gct_seed_" ^ Int.to_string index)
@@ -175,7 +195,7 @@ let () =
     (fun label ->
       p_all label (Lazy.force executions) ~f:(fun (_, r) ->
           Ll_test.all_tensorized ~what:r.Context.name (Ll_test.renderings r.Context.mma)));
-  in_leg ~leg:gpu_leg "every seeded twin-site conv equals the materialized twin bitwise"
+  in_leg ~leg:parity_leg "every seeded twin-site conv equals the materialized twin bitwise"
     (fun label ->
       p_all label (Lazy.force executions) ~f:(fun (got, r) ->
           let ok =

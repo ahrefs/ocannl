@@ -11,15 +11,13 @@
    rounded to f32, so products and partial sums round: a host replay of one cell's f32 accumulation
    in the reverse order changes its bits, which is the control that bitwise agreement below is not
    an accident of exact arithmetic (schedule_coalesce's inputs are exact by design, so its bitwise
-   claims could not tell). On a GPU backend, per layout: every scalar blocktile seed of the ordinary
-   family ([Autotune.scalar_blocktile], the set the seeded default draws from) is executed, and they
-   agree among themselves bitwise; then every coalesced seed of the layout is executed and must
-   compute that same output bitwise. Seeds are enumerated under the device's own limits, so every
-   one of them can run. Off GPU the coalesced seeds cannot execute and only the structural claims
-   hold. *)
-
-(* cc-fp-contract: not-cc -- the executed bitwise claims are gated on a hardware grid, so cc skips
-   them *)
+   claims could not tell). On every backend (including cc via serial barrier fission, with
+   [cc_backend_fp_contract=off] and [cc_backend_fast_math=false] pinned in-process), per layout:
+   every scalar blocktile seed of the ordinary family ([Autotune.scalar_blocktile], the set the
+   seeded default draws from) is executed, and they agree among themselves bitwise; then every
+   coalesced seed of the layout is executed and must compute that same output bitwise. Seeds are
+   enumerated under the device's own limits on GPU and under no-limits on cc, so every one of them
+   can run. *)
 
 open Base
 open Ocannl
@@ -28,21 +26,25 @@ module Sched = Ir.Schedule
 module Asgns = Ir.Assignments
 open Verdict.Claims
 
+(* Pin [cc_backend_fp_contract=off] and [cc_backend_fast_math=false] before any compile so cc's
+   compiler can neither contract nor reassociate the deliberately inexact 1/37 sums across scalar
+   blocktile kernel shapes, even under [OCANNL_CC_BACKEND_FAST_MATH=true] or the [approximate]
+   profile (gh-ocannl-1696). *)
+let () =
+  Utils.state_config ~key:"cc_backend_fp_contract" ~data:"off";
+  Utils.state_config ~key:"cc_backend_fast_math" ~data:"false"
+
 let accum_prec = Ll_test.backend_accum_prec
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
 
 (* HIP's fast-math contraction can move equal-order sums across kernels (gh-ocannl-1661). Its
-   precise regime pins contraction off (gh-ocannl-1779), restoring the bitwise claims. CUDA and
-   Metal retain their existing coverage: Metal does not advertise contraction-off. *)
+   precise regime pins contraction off (gh-ocannl-1779), restoring the bitwise claims. CUDA, Metal
+   and cc (with [cc_backend_fp_contract=off] pinned above) evaluate the bitwise claims directly. *)
 let bitwise_leg =
   Verdict.leg
-    ~when_:
-      (on_gpu && ((not (String.equal backend_name "hip")) || Ll_test.backend_contraction_off ()))
-    ~on:
-      (if String.equal backend_name "hip" then "hip with compiler contraction enabled"
-       else backend_name)
-    ()
+    ~when_:((not (String.equal backend_name "hip")) || Ll_test.backend_contraction_off ())
+    ~on:"hip with compiler contraction enabled" ()
 
 (* Within 2^-16 of the output's largest magnitude: wide of contraction drift (a rounding per
    product), narrow of a lost, stale or misplaced product, which moves a cell by a product. *)
@@ -156,29 +158,24 @@ let leg ~tag ~layout cand reversed =
   Stdio.eprintf
     "coalesce_numerics: %s on %s: %d family seed(s), %d %s seed(s) (not part of the golden)\n%!" tag
     backend_name (List.length family) (List.length coalesced) lt;
-  (* The executed populations exist only on a GPU; off it they are empty and the gated claims skip
-     without reading them. *)
-  let outs = if on_gpu then List.map family ~f:(fun q -> (q, run q)) else [] in
+  let outs = List.map family ~f:(fun q -> (q, run q)) in
   let coal_outs =
-    if on_gpu then
-      List.map scalar ~f:(fun q ->
-          match run q with
-          | got -> (q, Some got)
-          | exception exn ->
-              Stdio.eprintf "coalesce_numerics: %s %s FAILED: %s\n%!" tag (label q)
-                (Exn.to_string exn);
-              (q, None))
-    else []
+    List.map scalar ~f:(fun q ->
+        match run q with
+        | got -> (q, Some got)
+        | exception exn ->
+            Stdio.eprintf "coalesce_numerics: %s %s FAILED: %s\n%!" tag (label q)
+              (Exn.to_string exn);
+            (q, None))
   in
   let want = match outs with (_, w) :: _ -> w | [] -> [||] in
-  gated ~when_:on_gpu ~on:backend_name
+  p
     (Printf.sprintf "%s: the family's output is not all zeros" tag)
     (Array.exists want ~f:(fun v -> Float.(v <> 0.)));
   (let claim =
      Printf.sprintf "%s: the family's scalar blocktile seeds agree within 2^-16 of its scale" tag
    in
-   gated_all ~when_:on_gpu ~on:backend_name claim outs ~f:(fun (q, got) ->
-       within ~what_ran:(label q) claim ~want got));
+   p_all claim outs ~f:(fun (q, got) -> within ~what_ran:(label q) claim ~want got));
   in_leg ~leg:bitwise_leg
     (Printf.sprintf "%s: the family's scalar blocktile seeds agree bitwise among themselves" tag)
     (fun claim ->
@@ -193,26 +190,25 @@ let leg ~tag ~layout cand reversed =
      see a layout that reordered a cell's summation. *)
   let rev_out =
     match family with
-    | q :: _ when on_gpu ->
+    | q :: _ ->
         let fwd_rev = named (tag ^ "_rev") (Train.forward reversed) in
         run_with fwd_rev reversed (fun o ->
             Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o)
-    | _ -> [||]
+    | [] -> [||]
   in
-  gated ~when_:on_gpu ~on:backend_name
+  p
     (Printf.sprintf "%s: control: summing every cell's products in reverse changes some cell" tag)
     (Array.length rev_out = Array.length want && not (Array.equal Float.equal rev_out want));
   (* Informational: the serial reference, unscheduled. Its accumulation form differs from a
      register-tiled one (a backend may contract one and not the other), so it is not claimed. *)
-  if on_gpu then
-    Stdio.eprintf
-      "coalesce_numerics: %s: the serial reference %s the family (not part of the golden)\n%!" tag
-      (if Array.equal Float.equal (run_with fwd cand Fn.id) want then "matches" else "differs from");
+  Stdio.eprintf
+    "coalesce_numerics: %s: the serial reference %s the family (not part of the golden)\n%!" tag
+    (if Array.equal Float.equal (run_with fwd cand Fn.id) want then "matches" else "differs from");
   (let claim =
      Printf.sprintf "%s: every scalar blocktile %s seed computes the family's values within 2^-16"
        tag lt
    in
-   gated_all ~when_:on_gpu ~on:backend_name claim coal_outs ~f:(fun (q, got) ->
+   p_all claim coal_outs ~f:(fun (q, got) ->
        Option.exists got ~f:(within ~what_ran:(label q) claim ~want)));
   in_leg ~leg:bitwise_leg
     (Printf.sprintf "%s: every scalar blocktile %s seed computes the family's values bitwise" tag lt)

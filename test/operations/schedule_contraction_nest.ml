@@ -33,11 +33,11 @@
    accumulation order a tiling imposes; every compared cell of the contraction's output is required
    nonzero, so a candidate that drops a write and leaves the zero-initialized destination in place
    cannot pass (the companion leg compares the materialized pre-relu result as well as the relu'd
-   tail, which legitimately zeros cells). GPU backends execute the blocktile family
-   (workgroup-shared staging) and, where the device advertises a uniform-bf16 tile, the tensorized
-   family, bitwise against the serial twin on exact same-sign data (the leg below says why); cc
-   executes the CPU families (packed and register-tiled pipelines included), so every backend
-   executes a multi-axis-contraction sketch. *)
+   tail, which legitimately zeros cells). Every backend executes the GPU blocktile family
+   (workgroup-shared staging, rendered serially by barrier fission on cc); GPU backends also check
+   shared-address-space dialect spelling and, where the device advertises a uniform-bf16 tile, the
+   tensorized family, bitwise against the serial twin on exact same-sign data (the leg below says
+   why); cc also executes the CPU families (packed and register-tiled pipelines included). *)
 
 (* cc-fp-contract: exact-operands -- half-integer times quarter-step cycles, Ll_test.exact_partials
    for bf16 *)
@@ -276,40 +276,26 @@ let leg ~tag ~ko_extents ~nk ?(companion = false) ~build () =
               List.exists (Ir.Schedule_space.exclusions tree) ~f:(fun (_, w) ->
                   String.is_substring w ~substring:"gh-ocannl-1609")
           | Autotune.Seeding_conv _ | Autotune.Seeding_none -> false));
-  (* Claims, in [leg], that every seed of the family ran and matched; returns the seeds whose
-     routine rendered tensorized per its mma census (gh-ocannl-1283), forced only where [leg] is
-     open: a tensorized seed whose [Tile_mma] declined to the scalar fallback still matches
-     bitwise. *)
-  let execute ~leg ~what seeds =
-    let ran =
-      lazy
-        (let rendered = ref [] in
-         let n_ran, n_match =
-           execute_seeds
-             ~on_routine:(fun q r ->
-               if Ll_test.rendered_tensorized r.Context.mma then rendered := q :: !rendered
-               else if q.Autotune.sk_mma then
-                 Stdio.eprintf "%s: a tensorized %s seed rendered %s\n" tag what
-                   (Ir.C_syntax.mma_summary_string r.Context.mma))
-             ~tag ~routine:(tag ^ "_sched") ~fwd ~outs ~wants:want ~close:Float.equal seeds
-         in
-         (n_ran, n_match, !rendered))
+  (* Execute each seed of a family against [want], returning the run/match counts and the seeds
+     whose routine rendered tensorized per its mma census (gh-ocannl-1283): a tensorized seed whose
+     [Tile_mma] declined to the scalar fallback still matches bitwise. *)
+  let run_seeds ~what seeds =
+    let rendered = ref [] in
+    let n_ran, n_match =
+      execute_seeds
+        ~on_routine:(fun q r ->
+          if Ll_test.rendered_tensorized r.Context.mma then rendered := q :: !rendered
+          else if q.Autotune.sk_mma then
+            Stdio.eprintf "%s: a tensorized %s seed rendered %s\n" tag what
+              (Ir.C_syntax.mma_summary_string r.Context.mma))
+        ~tag ~routine:(tag ^ "_sched") ~fwd ~outs ~wants:want ~close:Float.equal seeds
     in
-    in_legf ~leg "%s: every %s seed compiles and runs" tag what (fun label ->
-        let n_ran, _, _ = Lazy.force ran in
-        p label (n_ran = List.length seeds && n_ran > 0));
-    in_legf ~leg "%s: every %s candidate matches the serial reference bitwise" tag what
-      (fun label ->
-        let n_ran, n_match, _ = Lazy.force ran in
-        p label (n_ran = n_match));
-    lazy
-      (let _, _, rendered = Lazy.force ran in
-       rendered)
+    (n_ran, n_match, !rendered)
   in
-  if not on_gpu then
-    Stdio.eprintf "%s: %s cannot execute workgroup-shared staging -- GPU execution legs skipped\n"
-      tag backend_name;
-  ignore (execute ~leg:gpu_leg ~what:"GPU blocktile" gpu_seeds : Autotune.sketch_params list Lazy.t);
+  let n_ran, n_match, _ = run_seeds ~what:"GPU blocktile" gpu_seeds in
+  pf "%s: every GPU blocktile seed compiles and runs" tag
+    (n_ran = List.length gpu_seeds && n_ran > 0);
+  pf "%s: every GPU blocktile candidate matches the serial reference bitwise" tag (n_ran = n_match);
   (* The seed that shipped untiled before: its kernel now carries a workgroup-shared tile. *)
   in_legf ~leg:gpu_leg "%s: the blocktiled kernel stages operands through workgroup-shared tiles"
     tag (fun label ->
@@ -335,7 +321,19 @@ let leg ~tag ~ko_extents ~nk ?(companion = false) ~build () =
   in_legf ~leg:cpu_leg "%s: the CPU seeds include the register-tiled packed pipelines" tag
     (fun label ->
       p label (List.exists cpu_seeds ~f:(fun q -> q.Autotune.sk_mma && q.Autotune.sk_bk > 0)));
-  let rendered = execute ~leg:cpu_leg ~what:"CPU" cpu_valid in
+  let cpu_ran = lazy (run_seeds ~what:"CPU" cpu_valid) in
+  in_legf ~leg:cpu_leg "%s: every CPU seed compiles and runs" tag (fun label ->
+      let n_ran, _, _ = Lazy.force cpu_ran in
+      p label (n_ran = List.length cpu_valid && n_ran > 0));
+  in_legf ~leg:cpu_leg "%s: every CPU candidate matches the serial reference bitwise" tag
+    (fun label ->
+      let n_ran, n_match, _ = Lazy.force cpu_ran in
+      p label (n_ran = n_match));
+  let rendered =
+    lazy
+      (let _, _, rendered = Lazy.force cpu_ran in
+       rendered)
+  in
   (* The executed CPU family's tensorized members (the register-tiled packed pipelines) must render
      register-tiled, gated on the seeder's own capability judgment for the site's precisions under
      the CPU limits -- never on the seeds under test (gh-ocannl-1115). *)
@@ -612,9 +610,9 @@ let k_witnesses ~name ~is_gpu ~prefix build =
    which neither curated [bk] (8, 16) divides. The pipeline stages BOTH operands through zero-fringe
    workgroup tiles, so the extent pads to the block size and the family is seeded where it used to
    refute wholesale; the leaf guards the pad leaves behind are what [Schedule.Privatize] classifies
-   as an iteration mask. Structure everywhere; executed against the serial reference on GPU, where
-   every compared cell must agree bitwise -- the padded k slots contribute exact zeros, so a padded
-   candidate is not merely close to the serial twin, it is equal to it. *)
+   as an iteration mask. Structure and executed parity against the serial reference on every
+   backend, where every compared cell must agree bitwise -- the padded k slots contribute exact
+   zeros, so a padded candidate is not merely close to the serial twin, it is equal to it. *)
 let padded_leg ~tag ~nk ~build () =
   let ref_t = build () in
   let want =
@@ -647,22 +645,13 @@ let padded_leg ~tag ~nk ~build () =
     constructs_and_validates ~fork_join:false ~tag ~what:"padded GPU blocktile" seeds opt
   in
   p_empty (tag ^ ": every padded GPU blocktile seed validates") ~over:seeds invalid;
-  if not on_gpu then
-    Stdio.eprintf
-      "%s: %s cannot execute workgroup-shared staging -- padded execution legs skipped\n" tag
-      backend_name;
-  let ran =
-    lazy
-      (execute_seeds ~tag ~routine:(tag ^ "_sched") ~fwd ~outs:[ cand ] ~wants:[ want ]
-         ~close:Float.equal seeds)
+  let n_ran, n_match =
+    execute_seeds ~tag ~routine:(tag ^ "_sched") ~fwd ~outs:[ cand ] ~wants:[ want ]
+      ~close:Float.equal seeds
   in
-  in_legf ~leg:gpu_leg "%s: every padded GPU blocktile seed compiles and runs" tag (fun label ->
-      let n_ran, _ = Lazy.force ran in
-      p label (n_ran = List.length seeds && n_ran > 0));
-  in_legf ~leg:gpu_leg "%s: every padded candidate matches the serial reference bitwise" tag
-    (fun label ->
-      let n_ran, n_match = Lazy.force ran in
-      p label (n_ran = n_match))
+  pf "%s: every padded GPU blocktile seed compiles and runs" tag
+    (n_ran = List.length seeds && n_ran > 0);
+  pf "%s: every padded candidate matches the serial reference bitwise" tag (n_ran = n_match)
 
 let () =
   (* --- The out projection: [{ w_o } * attn] with two input axes on the weight. --- *)

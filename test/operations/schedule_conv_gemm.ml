@@ -757,8 +757,9 @@ let () =
   in
   (* Compile+run through the fission seam, with [conv_sched] supplying the schedule for the segment
      containing the detected conv site and every other segment staying unscheduled (zero segments
-     get the default zero expansion on GPU). *)
-  let run_fiss_sched name y ~conv_sched =
+     get the default zero expansion on GPU). Returns the readback and the compiled routine so
+     callers can inspect both [routine.Context.segments] and [routine.Context.mma]. *)
+  let run_fiss_sched_routine name y ~conv_sched =
     let ctx = Context.auto () in
     let limits = Context.hardware_limits ctx in
     let transforms (opt : LL.optimized) =
@@ -777,7 +778,29 @@ let () =
     (* Run twice: fresh buffers are already zero, so a zero segment or expansion that misses cells
        shows only on the second run, as the first run's sums left in them (gh-ocannl-1625). *)
     let ctx = Context.run (Context.run ctx routine) routine in
-    (Context.get_values ctx y.Tensor.value, routine.Context.mma)
+    (Context.get_values ctx y.Tensor.value, routine)
+  in
+  let run_fiss_sched name y ~conv_sched =
+    let vals, routine = run_fiss_sched_routine name y ~conv_sched in
+    (vals, routine.Context.mma)
+  in
+  let has_multi_lane_workgroup_barriers (seg : LL.optimized) =
+    (not (Set.is_empty seg.LL.workgroup_shared))
+    && snd (Ll_test.guards_and_barriers seg.LL.llc) > 0
+    && List.exists (Ll_test.loop_sites seg.LL.llc) ~f:(fun s ->
+        match s.Ll_test.ls_stmt with
+        | LL.For_loop { axis = LL.Workgroup; _ } -> s.Ll_test.ls_extent > 1
+        | _ -> false)
+  in
+  let gpu_staged_lane_width () =
+    (* On CPU backends, [hardware_limits.mma] carries the register-tiling descriptor whose
+       [mma_simd_width = 1]; a one-thread workgroup strips barriers and bypasses cross-lane barrier
+       fission, so use an explicit 32-lane workgroup on CPU. *)
+    if on_cpu then 32
+    else
+      match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
+      | Some m -> m.Ir.Backend_intf.mma_simd_width
+      | None -> 32
   in
   let want8 =
     let _, _, y = make_conv8 "cvu_r" in
@@ -785,54 +808,49 @@ let () =
   in
   (* --- The GPU staged pipeline, hand-built: Grid outer loops, cooperative shared staging at the
      kernel-window anchor, Tensorize at the backend lane width (the accumulator fragment stays
-     resident across the whole kernel window, gh-ocannl-480/501). Tolerance tier: the reorder and
-     the fragment arithmetic reassociate each element's reduction. --- *)
+     resident across the whole kernel window, gh-ocannl-480/501). Parity runs on every backend
+     (serially via barrier fission on cc); the tensorized census stays gated on uniform-f32 MMA.
+     Tolerance tier: the reorder and the fragment arithmetic reassociate each element's reduction.
+     --- *)
   let uniform_f32_leg = Verdict.leg ~when_:has_uniform_f32_mma ~on:backend_name () in
-  (let cvu =
-     lazy
-       (let x, kern, y = make_conv8 "cvu_g" in
-        let conv_sched (site : Autotune.conv_site) _seg =
-          let w =
-            match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
-            | Some m -> m.Ir.Backend_intf.mma_simd_width
-            | None -> 32
-          in
-          let stage source tile_loops =
-            Sched.Stage
-              {
-                source;
-                tile_loops;
-                shared = true;
-                cooperative = Some w;
-                hoisted = false;
-                swizzle = None;
-                pad_stride = None;
-                pipeline_depth = 1;
-                tile_prec = None;
-              }
-          in
-          let tz, _lane =
-            Sched.tensorize ~i:site.Autotune.c_row ~j:site.Autotune.c_oc ~k:site.Autotune.c_red
-              ~simd_width:w ()
-          in
-          List.map site.Autotune.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
-          @ reorder_swaps ~current:site.Autotune.c_loops ~target:(conv_target site)
-          @ [
-              stage x.Tensor.value [ site.Autotune.c_row; site.Autotune.c_red ];
-              stage kern.Tensor.value [ site.Autotune.c_red; site.Autotune.c_oc ];
-              tz;
-            ]
-        in
-        run_fiss_sched "cvu_gpu" y ~conv_sched)
+  (let got, routine =
+     let x, kern, y = make_conv8 "cvu_g" in
+     let conv_sched (site : Autotune.conv_site) _seg =
+       let w = gpu_staged_lane_width () in
+       let stage source tile_loops =
+         Sched.Stage
+           {
+             source;
+             tile_loops;
+             shared = true;
+             cooperative = Some w;
+             hoisted = false;
+             swizzle = None;
+             pad_stride = None;
+             pipeline_depth = 1;
+             tile_prec = None;
+           }
+       in
+       let tz, _lane =
+         Sched.tensorize ~i:site.Autotune.c_row ~j:site.Autotune.c_oc ~k:site.Autotune.c_red
+           ~simd_width:w ()
+       in
+       List.map site.Autotune.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
+       @ reorder_swaps ~current:site.Autotune.c_loops ~target:(conv_target site)
+       @ [
+           stage x.Tensor.value [ site.Autotune.c_row; site.Autotune.c_red ];
+           stage kern.Tensor.value [ site.Autotune.c_red; site.Autotune.c_oc ];
+           tz;
+         ]
+     in
+     run_fiss_sched_routine "cvu_gpu" y ~conv_sched
    in
-   in_leg ~leg:uniform_f32_leg
-     "cvu: GPU staged conv pipeline matches the natural form within tolerance" (fun label ->
-       let got, _ = Lazy.force cvu in
-       p_close label got want8 ~tol:(fun _ -> 1e-3));
+   claim "cvu: GPU staged conv pipeline lowers a multi-lane workgroup with barriers"
+     (List.exists routine.Context.segments ~f:has_multi_lane_workgroup_barriers);
+   p_close "cvu: GPU staged conv pipeline matches the natural form within tolerance" got want8
+     ~tol:(fun _ -> 1e-3);
    in_leg ~leg:uniform_f32_leg "cvu: the GPU staged conv pipeline's routine is labeled tensorized"
-     (fun label ->
-       let _, census = Lazy.force cvu in
-       claim_tensorized label (rendered_tensorized census)));
+     (fun label -> claim_tensorized label (rendered_tensorized routine.Context.mma)));
   (* --- The whole-routine zeroed GPU site (gh-ocannl-503): unfissioned, the conv output's
      whole-node [Zero_out] shares the annotated kernel, so the pipeline expands it into a per-cell
      nest with the site's own geometry (Grid outer loops, the row-block split, the column over the
@@ -847,7 +865,9 @@ let () =
      fused-epilogue twins compile: every seed proposed is a fused one, and every one compiles. Gated
      on the seeder's own capability judgment for an f32 site, never on the seed list. --- *)
   let whole_routine_gpu_leg ~tag ~build ~want =
-    let limits = Context.hardware_limits (Context.auto ()) in
+    let limits =
+      if on_cpu then Ll_test.f32_mma_limits else Context.hardware_limits (Context.auto ())
+    in
     let seeds = ref [] and zeroed = ref false in
     (let y = build (tag ^ "_p") in
      let transform (opt : LL.optimized) =
@@ -896,22 +916,27 @@ let () =
   in
   let ran = function `Ran _ -> true | `Declined -> false in
   let ran_ok f = function `Ran r -> f r | `Declined -> true in
-  (* The GPU legs below are open where the seeder judges an f32 site seedable on this backend. *)
+  (* Real-device seeding and MMA tensorization census stay in [gpu_leg]; value parity executes on cc
+     (using [Ll_test.f32_mma_limits] via serial barrier fission) and on capable GPUs (using their
+     real hardware limits). Physical GPUs without the tile retain the capability skip so no-limits
+     synthetic seeds never exceed device workgroup memory. *)
   let gpu_leg = Verdict.leg ~when_:(Lazy.force gpu_capable) ~on:backend_name () in
+  let gpu_parity_leg = Verdict.leg ~when_:(on_cpu || Lazy.force gpu_capable) ~on:backend_name () in
   (let cvz =
      lazy
        (whole_routine_gpu_leg ~tag:"cvz" ~want:want8 ~build:(fun sub ->
             let _, _, y = make_conv8 sub in
             y))
    in
-   in_leg ~leg:gpu_leg "cvz: the whole-routine conv site is zeroed in its lowering" (fun label ->
+   in_leg ~leg:gpu_parity_leg "cvz: the whole-routine conv site is zeroed in its lowering"
+     (fun label ->
        let zeroed, _, _ = Lazy.force cvz in
        p label zeroed);
    in_leg ~leg:gpu_leg "cvz: the whole-routine zeroed site seeds GPU staged conv flavors"
      (fun label ->
        let _, seeds, _ = Lazy.force cvz in
        p_all label seeds ~f:(fun s -> s.Autotune.sk_conv && s.Autotune.sk_gpu));
-   in_leg ~leg:gpu_leg
+   in_leg ~leg:gpu_parity_leg
      "cvz: every whole-routine zeroed GPU candidate compiles, and matches the natural form run \
       twice" (fun label ->
        let _, _, results = Lazy.force cvz in
@@ -926,7 +951,7 @@ let () =
             let _, _, _, y = make_tail sub in
             y))
    in
-   in_leg ~leg:gpu_leg "cvzt: the whole-routine conv+tail site is zeroed in its lowering"
+   in_leg ~leg:gpu_parity_leg "cvzt: the whole-routine conv+tail site is zeroed in its lowering"
      (fun label ->
        let zeroed, _, _ = Lazy.force cvzt in
        p label zeroed);
@@ -938,11 +963,11 @@ let () =
      "cvzt: every whole-routine zeroed conv+tail GPU seed is a fused-epilogue twin" (fun label ->
        let _, seeds, _ = Lazy.force cvzt in
        p_all label seeds ~f:(fun s -> s.Autotune.sk_epilogue));
-   in_leg ~leg:gpu_leg "cvzt: every whole-routine zeroed conv+tail GPU candidate compiles"
+   in_leg ~leg:gpu_parity_leg "cvzt: every whole-routine zeroed conv+tail GPU candidate compiles"
      (fun label ->
        let _, _, results = Lazy.force cvzt in
        p_all label results ~f:ran);
-   in_leg ~leg:gpu_leg
+   in_leg ~leg:gpu_parity_leg
      "cvzt: every compiling whole-routine conv+tail GPU candidate matches the natural form, run \
       twice" (fun label ->
        let _, _, results = Lazy.force cvzt in
@@ -963,7 +988,12 @@ let () =
      and executed twice against the natural form (the second run fails a zero that missed cells);
      the unfused seeds decline at companion coverage, as on the whole routine ([cvzt]). --- *)
   let segment_gpu_leg ~tag ~build ~want =
-    let limits = Context.hardware_limits (Context.auto ()) in
+    let limits, target =
+      if on_cpu then
+        let l = Ll_test.f32_mma_limits in
+        (l, Some (Ll_test.synthetic_gpu ~limits:l ()))
+      else (Context.hardware_limits (Context.auto ()), None)
+    in
     (* Every compile below is a per-segment sketch candidate's ([Ll_test.tuner_transform],
        gh-ocannl-1483): the tuner's segmentation derived, then replayed with the conv segment
        sketched and every other one on its preset. *)
@@ -984,7 +1014,7 @@ let () =
      in
      ignore
        (Context.compile
-          ~lowered_transform:(Ll_test.tuner_transform ~schedule)
+          ~lowered_transform:(Ll_test.tuner_transform ?target ~schedule)
           (Context.auto ())
           (named (tag ^ "_probe") (Train.forward y))
           Ir.Indexing.Empty));
@@ -1000,7 +1030,7 @@ let () =
       let result =
         match
           Context.compile
-            ~lowered_transform:(Ll_test.tuner_transform ~schedule)
+            ~lowered_transform:(Ll_test.tuner_transform ?target ~schedule)
             (Context.auto ())
             (named name (Train.forward y))
             Ir.Indexing.Empty
@@ -1083,20 +1113,21 @@ let () =
        let _, seeds, _ = Lazy.force cvft in
        p_exists label seeds ~f:(fun s ->
            s.Autotune.sk_conv && s.Autotune.sk_gpu && s.Autotune.sk_epilogue));
-   in_leg ~leg:gpu_leg
+   in_leg ~leg:gpu_parity_leg
      "cvft: every fused-epilogue GPU twin of the folded segment compiles, and matches the natural \
       form run twice" (fun label ->
        let _, _, results = Lazy.force cvft in
-       let fused = List.filter results ~f:(fun (s, _) -> s.Autotune.sk_epilogue) in
-       p_all label fused ~f:(function _, `Ran (ok, _) -> ok | _, (`Declined | `Failed _) -> false));
-   in_leg ~leg:gpu_leg
+       p_all label
+         (List.filter results ~f:(fun (s, _) -> s.Autotune.sk_epilogue))
+         ~f:(function _, `Ran (ok, _) -> ok | _, (`Declined | `Failed _) -> false));
+   in_leg ~leg:gpu_parity_leg
      "cvft: every compiling candidate of the folded segment matches the natural form run twice"
      (fun label ->
        let _, _, results = Lazy.force cvft in
        p_all label results ~f:(function
          | _, `Ran (ok, _) -> ok
          | _, (`Declined | `Failed _) -> true));
-   in_leg ~leg:gpu_leg
+   in_leg ~leg:gpu_parity_leg
      "cvft: no candidate of the folded segment fails other than at companion coverage" (fun label ->
        let _, _, results = Lazy.force cvft in
        p_none label results ~f:(function _, `Failed _ -> true | _, (`Ran _ | `Declined) -> false));
@@ -1176,60 +1207,53 @@ let () =
     run_plain "cvu2_ref" y
   in
   let f32_input_leg = Verdict.leg ~when_:has_f32_input_mma ~on:backend_name () in
-  (let cvu2 =
-     lazy
-       (let x, kern, y = make_conv8_s2 "cvu2_g" in
-        let kernel_extents = ref None in
-        let conv_sched (site : Autotune.conv_site) _seg =
-          kernel_extents := Some (site.Autotune.c_nrow, site.Autotune.c_noc, site.Autotune.c_nred);
-          let w =
-            match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
-            | Some m -> m.Ir.Backend_intf.mma_simd_width
-            | None -> 32
-          in
-          let stage source tile_loops =
-            Sched.Stage
-              {
-                source;
-                tile_loops;
-                shared = true;
-                cooperative = Some w;
-                hoisted = false;
-                swizzle = None;
-                pad_stride = None;
-                pipeline_depth = 1;
-                tile_prec = None;
-              }
-          in
-          let tz, _lane =
-            Sched.tensorize ~i:site.Autotune.c_row ~j:site.Autotune.c_oc ~k:site.Autotune.c_red
-              ~simd_width:w ()
-          in
-          List.map site.Autotune.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
-          @ reorder_swaps ~current:site.Autotune.c_loops ~target:(conv_target site)
-          @ [
-              stage x.Tensor.value [ site.Autotune.c_row; site.Autotune.c_red ];
-              stage kern.Tensor.value [ site.Autotune.c_red; site.Autotune.c_oc ];
-              tz;
-            ]
-        in
-        let got, census = run_fiss_sched "cvu2_gpu" y ~conv_sched in
-        (got, census, !kernel_extents))
+  (let got, routine, kernel_extents =
+     let x, kern, y = make_conv8_s2 "cvu2_g" in
+     let kernel_extents = ref None in
+     let conv_sched (site : Autotune.conv_site) _seg =
+       kernel_extents := Some (site.Autotune.c_nrow, site.Autotune.c_noc, site.Autotune.c_nred);
+       let w = gpu_staged_lane_width () in
+       let stage source tile_loops =
+         Sched.Stage
+           {
+             source;
+             tile_loops;
+             shared = true;
+             cooperative = Some w;
+             hoisted = false;
+             swizzle = None;
+             pad_stride = None;
+             pipeline_depth = 1;
+             tile_prec = None;
+           }
+       in
+       let tz, _lane =
+         Sched.tensorize ~i:site.Autotune.c_row ~j:site.Autotune.c_oc ~k:site.Autotune.c_red
+           ~simd_width:w ()
+       in
+       List.map site.Autotune.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
+       @ reorder_swaps ~current:site.Autotune.c_loops ~target:(conv_target site)
+       @ [
+           stage x.Tensor.value [ site.Autotune.c_row; site.Autotune.c_red ];
+           stage kern.Tensor.value [ site.Autotune.c_red; site.Autotune.c_oc ];
+           tz;
+         ]
+     in
+     let got, routine = run_fiss_sched_routine "cvu2_gpu" y ~conv_sched in
+     (got, routine, !kernel_extents)
    in
-   in_leg ~leg:f32_input_leg
-     "cvu2: GPU staged stride-2 conv (compacted) matches the natural form within tolerance"
-     (fun label ->
-       let got, _, _ = Lazy.force cvu2 in
-       p_close label got want8s2 ~tol:(fun _ -> 1e-3));
+   claim "cvu2: GPU staged stride-2 conv pipeline lowers a multi-lane workgroup with barriers"
+     (List.exists routine.Context.segments ~f:has_multi_lane_workgroup_barriers);
+   p_close "cvu2: GPU staged stride-2 conv (compacted) matches the natural form within tolerance"
+     got want8s2 ~tol:(fun _ -> 1e-3);
    in_leg ~leg:f32_input_leg
      "cvu2: the GPU staged stride-2 conv pipeline's routine is labeled tensorized" (fun label ->
-       let _, census, kernel_extents = Lazy.force cvu2 in
        match kernel_extents with
        | Some (m, n, k) when not (advertised_tile_divides ~m ~n ~k) ->
            Stdio.eprintf
              "cvu2: the advertised f32-site tile does not divide the %dx%dx%d micro-kernel\n" m n k;
            skipped label
-       | Some _ -> claim_tensorized label (rendered_tensorized census)
+       | Some _ -> claim_tensorized label (rendered_tensorized routine.Context.mma)
        | None -> p label false));
 
   (* --- The same stride-2 site through the seeding wave (gh-ocannl-502): the per-segment counts
@@ -1502,8 +1526,8 @@ let () =
             let _, _, y = make_conv16 sub in
             y))
    in
-   in_leg ~leg:gpu_leg "cvzb: the whole-routine blocked-shape conv site is zeroed in its lowering"
-     (fun label ->
+   in_leg ~leg:gpu_parity_leg
+     "cvzb: the whole-routine blocked-shape conv site is zeroed in its lowering" (fun label ->
        let zeroed, _, _ = Lazy.force cvzb in
        p label zeroed);
    (* An 8-row block is a flavor only where it is a whole number of the advertised tile's rows
@@ -1515,7 +1539,7 @@ let () =
          p_exists label seeds ~f:(fun s ->
              s.Autotune.sk_conv && s.Autotune.sk_gpu && s.Autotune.sk_bm > 0)
        else skipped label);
-   in_leg ~leg:gpu_leg
+   in_leg ~leg:gpu_parity_leg
      "cvzb: every whole-routine zeroed GPU candidate compiles, and matches the natural form run \
       twice" (fun label ->
        let _, _, results = Lazy.force cvzb in
