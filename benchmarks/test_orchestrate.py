@@ -44,7 +44,8 @@ from test_cells import (  # noqa: F401  (likewise)
     Gh1557DriverTest, Gh740DriverTest, ProgressCommandTest, ProseTraceScanTest,
     ShellDriverDeclarationTest, shell_driver_path)
 from test.test_cell_group import (
-    cap_counted_from, interrupt_once_published, kill_the_group_on_cleanup, publish_pid)
+    cap_counted_from, interrupt_once_published, kill_the_group_on_cleanup, publish_pid,
+    reap_or_kill, wait_zombie)
 
 HERE = Path(__file__).resolve().parent
 
@@ -5942,22 +5943,23 @@ class CellTimeoutTest(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, "-c", "pass"], stdout=subprocess.DEVNULL, start_new_session=True
         )
-        self.addCleanup(proc.wait)
-        # Bounded, not `while alive`: against a probe that cannot see the distinction this must
-        # FAIL rather than hang. Deliberately unreaped throughout -- the process becomes a zombie
-        # in its own group (pgid == pid), and signal 0 still finds it.
-        end = time.monotonic() + 10
-        alive = True
-        while time.monotonic() < end and alive:
-            alive = (
-                cell_group._observe_posix_group(proc.pid, allow_zombie_gone=True)
-                is not cell_group.GONE
-            )
-            if alive:
-                time.sleep(0.02)
+        self.addCleanup(reap_or_kill, proc)
+        # Synchronize on the child exiting into zombie state (unreaped) via the kernel exit event
+        # with a load-tolerant cap, rather than racing startup against a fixed 10 s poll loop
+        # (gh-ocannl-2529). Deliberately unreaped throughout -- signal 0 still finds it, and a
+        # single census call must classify the zombie-only group as GONE (or fail immediately).
+        wait_zombie(proc)
         os.kill(proc.pid, 0)
 
-        self.assertFalse(alive, "a group of nothing but zombies read as alive")
+        self.assertIs(
+            cell_group._observe_posix_group(proc.pid, allow_zombie_gone=False),
+            cell_group.UNKNOWN,
+        )
+        self.assertIs(
+            cell_group._observe_posix_group(proc.pid, allow_zombie_gone=True),
+            cell_group.GONE,
+            "a group of nothing but zombies read as alive",
+        )
 
     def test_two_cells_killed_in_the_same_second_do_not_overwrite_each_other(self):
         # The stamp is second-resolution, so a low cap or a GPU column that wedges at once puts
