@@ -10359,6 +10359,27 @@
   (env_var OCANNL_BACKEND))
  (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context))
 
+; gh-ocannl-2538: isolated kernel JSON identity (written tensors and launch geometry) on a live
+; fixture where a companion tensor moves between launches and launch ordinals swap.
+
+(test
+ (name isolated_kernel_identity)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules isolated_kernel_identity)
+ (libraries
+  base
+  ocannl
+  stdio
+  yojson
+  bench_harness
+  ll_test
+  arrayjit.verdict
+  arrayjit.context
+  arrayjit.ir))
+
 ; gh-ocannl-1442: the issue-rate calibration behind tools/calibrate_issue_rate.exe -- the fit's
 ; readings on synthetic sweeps, and the sweep itself on the configured backend: a toy sweep of the
 ; seeded sketch on CUDA/HIP, a refusal elsewhere.

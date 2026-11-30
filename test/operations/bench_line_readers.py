@@ -171,6 +171,33 @@ record = {"dominant_kernel": strict_json.loads(captured("harness", "out").strip(
 claim("the dominant-kernel record names the timing mode the table's legend states",
       bench_output.dominant_kernel_timing(record) == bench_output.kernel_table_timing(err)
       == "isolated", repr(record["dominant_kernel"].get("timing")))
+# gh-ocannl-2538: the JSON isolated kernel rows agree with the stderr per-kernel table from the
+# exact same run, keeping written_tensors and launch_geometry even on declined and untimed rows.
+iso_rows = bench_output.isolated_kernels(record)
+claim("the JSON isolated kernels list matches the table's kernel count and ordinals",
+      iso_rows is not None and [k["segment"] for k in iso_rows] == [r["i"] for r in rows],
+      repr(iso_rows))
+p_all("each JSON isolated kernel agrees with its stderr table row's geometry, writes and stage",
+      list(zip(iso_rows, rows)),
+      lambda pair: (
+          pair[0]["launch_geometry"]["grid"] == [int(x) for x in pair[1]["grid"].split(";")]
+          and pair[0]["launch_geometry"]["block"] == [int(x) for x in pair[1]["block"].split(";")]
+          and bool(pair[0]["written_tensors"])
+          and len(pair[0]["written_tensor_ids"]) == len(pair[0]["written_tensors"])
+          and len(set(pair[0]["written_tensor_ids"])) == len(pair[0]["written_tensor_ids"])
+          and (
+              (pair[1]["failure"] is None
+               and pair[0]["stage"] == "retimed"
+               and pair[0]["admitted"] is True
+               and pair[0]["timing"] == "isolated"
+               and pair[0]["written_tensors"] == pair[1]["writes"]
+               and abs(pair[0]["seg_ms"] - pair[1]["ms"]) <= 5e-4 + 1e-6)
+              or (pair[1]["failure"] == "DECLINED" and pair[0]["stage"] == "declined"
+                  and pair[0]["admitted"] is False and pair[0]["seg_ms"] is None)
+              or (pair[1]["failure"] == "UNTIMED" and pair[0]["stage"] == "untimed"
+                  and pair[0]["admitted"] is False and pair[0]["seg_ms"] is None)
+          )),
+      describe=lambda pair: (pair[0]["segment"], pair[0]["stage"], pair[1]["failure"]))
 
 # ---------------------------------------------------------------------------------------------
 print("== the launch-geometry trace (schedule_log_launches)")
