@@ -23,3 +23,7 @@ scenario 7a (Context.release): concurrent retry preserves hook failure, succeeds
 scenario 7a (Context.release): adopted ancestor stays live and readable until last holder releases it: true
 scenario 7b (Context.release stress): adopted ancestor never released early across 100 concurrent retries: true
 scenario 7 (Context.release): all working pools cleanly freed: true
+scenario 8a (Context.release cleanup retry): failing concurrent cleanups leave ancestor and ledger live until commit: true
+scenario 8b (Context.release cleanup stress): zero premature retirements across 50 concurrent failing retries: true
+scenario 9a (add_release_hook race): registration during in-flight final release waits and reports dead handle without stranding hook: true
+scenario 9b (add_release_hook stress): every racing registration either runs its hook or reports dead handle (zero stranded hooks): true

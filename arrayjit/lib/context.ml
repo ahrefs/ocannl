@@ -2545,8 +2545,14 @@ let adopt_ancestor ctx ~ancestor =
         | Some entry -> { entry with holds = entry.holds @ [ hold ] }))
 
 let add_release_hook ctx hook =
-  check_live ~fn:"add_release_hook" ctx;
-  Backends.query ctx.wrapped { q = (fun _ c -> BI.add_release_hook c.BI.release_hooks hook) }
+  Backends.query ctx.wrapped
+    {
+      q =
+        (fun _ c ->
+          Stdlib.Mutex.protect c.BI.release_hooks.hooks_mutex (fun () ->
+              check_live ~fn:"add_release_hook" ctx;
+              c.BI.release_hooks.hooks <- hook :: c.BI.release_hooks.hooks));
+    }
 
 (* {2 Recompute-on-read (gh-ocannl-777)}
 

@@ -2177,14 +2177,16 @@ let debug_check_upload_arenas =
 let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner event)
     (module Backend : Backend with type dev = dev and type runner = runner and type event = event)
     (ctx : Backend.context) : unit =
-  (* The flag means "this context's pools have been freed", NOT "a free was attempted" — so cleanup
-     that RAISES resets it (gh-ocannl-550). [Backend.await] is the realistic raiser: a device still
-     reporting an asynchronous error, or a dead worker domain. Left set, every later release of this
-     context would be a silent no-op and its pools would stay rooted for the process — restoring
-     exactly the unbounded growth this exists to end, and on the failure paths where it matters
-     most, since the tuner catches a failed release and carries on with the next candidate or arm. A
-     retry skips the pool ids whose frees already returned successfully; backend frees are
-     idempotent too, but relying on that would still call a raw deallocator twice. *)
+  (* The flag means "this context's pools have been freed", NOT "a free was attempted"
+     (gh-ocannl-550, gh-ocannl-2547): [ctx.finalize_mutex] serializes initial pool cleanup, and
+     [ctx.finalized] is set to [true] only AFTER [cleanup ()] returns, so it never transitions to
+     [true] provisionally while [cleanup ()] is still running or about to raise ([Backend.await] is
+     the realistic raiser: a device still reporting an asynchronous error, or a dead worker domain).
+     A failed cleanup thus leaves [ctx.finalized = false] throughout, so neither a later retry nor a
+     concurrent caller can observe a provisional [true] and retire ledger bookkeeping or adopted
+     ancestors prematurely. A retry skips the pool ids whose frees already returned successfully;
+     backend frees are idempotent too, but relying on that would still call a raw deallocator
+     twice. *)
   let cleanup () =
     Option.iter Backend.free_pool ~f:(fun free_pool ->
         Resource_fault_injection.hit
@@ -2275,23 +2277,20 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
   in
   let cleanup_violations =
     Stdlib.Mutex.protect ctx.finalize_mutex (fun () ->
-        if Atomic.compare_and_set ctx.finalized false true then (
-          match cleanup () with
-          | () ->
-              Alloc_census.count_context_released ();
-              (* gh-ocannl-1654, gh-ocannl-1762: the constant pools (its root's and the device-wide
-                 literals) this unit was the last live binder of. Past the committed flag, like the
-                 hooks: the unit's own pools ARE freed, and the counts are already given back, so a
-                 failed free leaks the pool rather than freeing it twice. *)
-              let unowned = reclaim_constants ctx.device ctx.held_constant_pools ~mode:`Release in
-              Set.iter unowned ~f:(fun pool_id -> on_retire (Pool pool_id));
-              Option.iter Backend.free_pool ~f:(fun free_pool ->
-                  free_pools_continuing ctx.device ~free_pool (Set.to_list unowned));
-              Some (arena_violations ())
-          | exception exn ->
-              Atomic.set ctx.finalized false;
-              raise exn)
-        else None)
+        if Atomic.get ctx.finalized then None
+        else (
+          cleanup ();
+          Atomic.set ctx.finalized true;
+          Alloc_census.count_context_released ();
+          (* gh-ocannl-1654, gh-ocannl-1762: the constant pools (its root's and the device-wide
+             literals) this unit was the last live binder of. Past the committed flag, like the
+             hooks: the unit's own pools ARE freed, and the counts are already given back, so a
+             failed free leaks the pool rather than freeing it twice. *)
+          let unowned = reclaim_constants ctx.device ctx.held_constant_pools ~mode:`Release in
+          Set.iter unowned ~f:(fun pool_id -> on_retire (Pool pool_id));
+          Option.iter Backend.free_pool ~f:(fun free_pool ->
+              free_pools_continuing ctx.device ~free_pool (Set.to_list unowned));
+          Some (arena_violations ())))
   in
   run_release_hooks ();
   match cleanup_violations with
