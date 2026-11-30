@@ -804,14 +804,12 @@ let env_var_carries_target ~target ~matrix_suites ~suite_cmps text =
           List.exists suites ~f:(fun suite ->
               suite_eligible ~suite suite_cmps && has_alias_token (branch_for suite) target))
 
-let step_uses_powershell ~os sfields =
+let shell_is_powershell ~os shell =
   match runner_os_of os with
   | Some "Windows" -> (
-      match find_entry sfields "shell" with
+      match shell with
       | None -> true
-      | Some (_, _, inline, _) ->
-          let sh = unquote (String.strip (uncommented inline)) in
-          String.Caseless.equal sh "pwsh" || String.Caseless.equal sh "powershell")
+      | Some sh -> String.Caseless.equal sh "pwsh" || String.Caseless.equal sh "powershell")
   | _ -> false
 
 let has_env_var_ref ~is_powershell line ~after_pos var =
@@ -871,11 +869,10 @@ let block_mapping_strict ~inline ~body =
         then Error ()
         else Ok entries
 
-(* Read [defaults.run.working-directory]. Inline/flow [defaults:] or [defaults.run:] blocks (whether
-   on the key line or on indented continuation lines), YAML merge/anchor keys, and
-   empty/block-scalar [working-directory:] values return [Error ()] (fail-closed) unless a step sets
-   an explicit valid [working-directory:]. *)
-let defaults_working_dir entries =
+(* Read [defaults.run.<field>]. Inline/flow [defaults:] or [defaults.run:] blocks (whether on the
+   key line or on indented continuation lines), YAML merge/anchor keys, and empty/block-scalar field
+   values return [Error ()] (fail-closed) unless a step sets an explicit valid value. *)
+let defaults_run_field entries field_name =
   match find_entry entries "defaults" with
   | None -> Ok None
   | Some (_, _, defaults_inline, defaults_body) -> (
@@ -888,11 +885,14 @@ let defaults_working_dir entries =
               match block_mapping_strict ~inline:run_inline ~body:run_body with
               | Error () -> Error ()
               | Ok run_entries -> (
-                  match find_entry run_entries "working-directory" with
+                  match find_entry run_entries field_name with
                   | None -> Ok None
                   | Some (_, _, inline, _) ->
                       let v = unquote (String.strip (uncommented inline)) in
                       if String.is_empty v then Error () else Ok (Some v)))))
+
+let inherit_default ~base ~override =
+  match override with Ok (Some v) -> Ok (Some v) | Ok None -> base | Error () -> Error ()
 
 (* Whether a step's effective [working-directory] (empty for repository root) contains [dir] so that
    a recursive [@target] built from there reaches [dir]. Refuses expressions, parent hops, and
@@ -989,7 +989,8 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
     | Some content -> (
         let numbered = List.mapi (String.split_lines content) ~f:(fun i line -> (i + 1, line)) in
         let top_level = yaml_mapping numbered in
-        let workflow_wd = defaults_working_dir top_level in
+        let workflow_wd = defaults_run_field top_level "working-directory" in
+        let workflow_shell = defaults_run_field top_level "shell" in
         match find_entry top_level "jobs" with
         | None -> Error (Printf.sprintf "%s has no top-level jobs: block" path)
         | Some (_, _, _, jobs_body) -> (
@@ -1035,10 +1036,12 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                     Result.ok (read_env_entries fields) |> Option.value ~default:[]
                   in
                   let job_wd =
-                    match defaults_working_dir fields with
-                    | Ok (Some wd) -> Ok (Some wd)
-                    | Ok None -> workflow_wd
-                    | Error () -> Error ()
+                    inherit_default ~base:workflow_wd
+                      ~override:(defaults_run_field fields "working-directory")
+                  in
+                  let job_shell =
+                    inherit_default ~base:workflow_shell
+                      ~override:(defaults_run_field fields "shell")
                   in
                   let env_case_insensitive =
                     Option.equal String.equal (runner_os_of os) (Some "Windows")
@@ -1104,10 +1107,17 @@ let ci_job_builds ~read ~workflow ~job ~os ~target ~dir ~alias =
                                            text)
                                         var)
                             in
-                            let is_powershell = step_uses_powershell ~os sfields in
-                            match find_entry sfields "run" with
-                            | None -> false
-                            | Some (_, _, inline, body) ->
+                            let step_shell =
+                              match find_entry sfields "shell" with
+                              | Some (_, _, inline, _) ->
+                                  let v = unquote (String.strip (uncommented inline)) in
+                                  if String.is_empty v then Error () else Ok (Some v)
+                              | None -> job_shell
+                            in
+                            match (step_shell, find_entry sfields "run") with
+                            | Error (), _ | _, None -> false
+                            | Ok shell, Some (_, _, inline, body) ->
+                                let is_powershell = shell_is_powershell ~os shell in
                                 let run_lines =
                                   uncommented inline
                                   :: List.map body ~f:(fun (_, l) -> uncommented l)
