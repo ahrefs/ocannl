@@ -87,47 +87,21 @@ let write_tiny_conv_fixture () =
       Stdio.Out_channel.output_string oc (String.make !size '\000'));
   path
 
-let capture_file suffix = Stdlib.Filename.temp_file "bench_precision_refusal" suffix
-
-let read_and_remove path =
-  let text = Stdio.In_channel.read_all path in
-  (try Unix.unlink path with Unix.Unix_error _ -> ());
-  text
-
-let managed_env_vars =
-  [
-    "BENCH_PRECISION";
-    "BENCH_STATIC_SCALE";
-    "BENCH_GATE_INTERVAL";
-    "BENCH_LOSS_SCALE";
-    "BENCH_FIXTURE";
-    "BENCH_TUNE";
-    "BENCH_MATERIALIZE";
-    "BENCH_DEBUG";
-    "BENCH_DOMINANT_KERNEL";
-    "BENCH_CENSUS_ONLY";
-    "OCANNL_BACKEND";
-    "OCANNL_DEFAULT_PREC";
-  ]
+(* Strip every inherited BENCH_* mode/override (e.g. BENCH_WEIGHT_SWAP=1, which makes bench_conv
+   exit before emitting JSON) plus the backend/default-prec variables that each case pins
+   explicitly. *)
+let strip_env_binding binding =
+  String.Caseless.is_prefix binding ~prefix:"BENCH_"
+  || String.Caseless.is_prefix binding ~prefix:"OCANNL_BACKEND="
+  || String.Caseless.is_prefix binding ~prefix:"OCANNL_DEFAULT_PREC="
 
 let run_child ~exe ~extra_env ~args =
-  let out_path = capture_file ".out" and err_path = capture_file ".err" in
-  let open_capture path = Unix.openfile path [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-  let out = open_capture out_path and err = open_capture err_path in
   let env =
     Array.append
-      (Array.filter (Unix.environment ()) ~f:(fun binding ->
-           not
-             (List.exists managed_env_vars ~f:(fun var ->
-                  String.Caseless.is_prefix binding ~prefix:(var ^ "=")))))
+      (Array.filter (Unix.environment ()) ~f:(Fn.non strip_env_binding))
       (Array.of_list (List.map extra_env ~f:(fun (k, v) -> k ^ "=" ^ v)))
   in
-  let pid = Unix.create_process_env exe (Array.of_list (exe :: args)) env Unix.stdin out err in
-  let _, status = Unix.waitpid [] pid in
-  Unix.close out;
-  Unix.close err;
-  let stdout_text = read_and_remove out_path and stderr_text = read_and_remove err_path in
-  (status, stdout_text, stderr_text)
+  Fresh_process.run ~exe ~env args
 
 let is_nonzero_exit = function Unix.WEXITED n -> n <> 0 | _ -> false
 let is_zero_exit = function Unix.WEXITED 0 -> true | _ -> false

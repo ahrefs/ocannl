@@ -2953,6 +2953,7 @@
   stdio
   unix
   yojson
+  fresh_process
   bench_harness
   arrayjit.ir
   arrayjit.verdict)
