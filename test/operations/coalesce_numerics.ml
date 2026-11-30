@@ -12,11 +12,12 @@
    in the reverse order changes its bits, which is the control that bitwise agreement below is not
    an accident of exact arithmetic (schedule_coalesce's inputs are exact by design, so its bitwise
    claims could not tell). On every backend (including cc via serial barrier fission, with
-   [cc_backend_fp_contract=off] pinned in-process), per layout: every scalar blocktile seed of the
-   ordinary family ([Autotune.scalar_blocktile], the set the seeded default draws from) is executed,
-   and they agree among themselves bitwise; then every coalesced seed of the layout is executed and
-   must compute that same output bitwise. Seeds are enumerated under the device's own limits on GPU
-   and under no-limits on cc, so every one of them can run. *)
+   [cc_backend_fp_contract=off] and [cc_backend_fast_math=false] pinned in-process), per layout:
+   every scalar blocktile seed of the ordinary family ([Autotune.scalar_blocktile], the set the
+   seeded default draws from) is executed, and they agree among themselves bitwise; then every
+   coalesced seed of the layout is executed and must compute that same output bitwise. Seeds are
+   enumerated under the device's own limits on GPU and under no-limits on cc, so every one of them
+   can run. *)
 
 open Base
 open Ocannl
@@ -25,9 +26,14 @@ module Sched = Ir.Schedule
 module Asgns = Ir.Assignments
 open Verdict.Claims
 
-(* Pin [cc_backend_fp_contract=off] before any compile so cc's compiler cannot contract inexact 1/37
-   sums differently across scalar blocktile kernel shapes (gh-ocannl-1696). *)
-let () = Utils.state_config ~key:"cc_backend_fp_contract" ~data:"off"
+(* Pin [cc_backend_fp_contract=off] and [cc_backend_fast_math=false] before any compile so cc's
+   compiler can neither contract nor reassociate the deliberately inexact 1/37 sums across scalar
+   blocktile kernel shapes, even under [OCANNL_CC_BACKEND_FAST_MATH=true] or the [approximate]
+   profile (gh-ocannl-1696). *)
+let () =
+  Utils.state_config ~key:"cc_backend_fp_contract" ~data:"off";
+  Utils.state_config ~key:"cc_backend_fast_math" ~data:"false"
+
 let accum_prec = Ll_test.backend_accum_prec
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)

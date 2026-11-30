@@ -758,7 +758,7 @@ let () =
   (* Compile+run through the fission seam, with [conv_sched] supplying the schedule for the segment
      containing the detected conv site and every other segment staying unscheduled (zero segments
      get the default zero expansion on GPU). *)
-  let run_fiss_sched name y ~conv_sched =
+  let run_fiss_sched ?(on_segments = ignore) name y ~conv_sched =
     let ctx = Context.auto () in
     let limits = Context.hardware_limits ctx in
     let transforms (opt : LL.optimized) =
@@ -766,8 +766,12 @@ let () =
         match Autotune.detect_conv seg.LL.llc with Some site -> conv_sched site seg | None -> []
       in
       let zero_sched tns = if on_cpu then [] else Sched.zero_expansion ~limits tns in
-      Sched.fission_scheduled ~preset ~zero_sched ~static_indices:[] opt
-      |> List.map ~f:(fun (_, _, _, post) -> post)
+      let segs =
+        Sched.fission_scheduled ~preset ~zero_sched ~static_indices:[] opt
+        |> List.map ~f:(fun (_, _, _, post) -> post)
+      in
+      on_segments segs;
+      segs
     in
     let ctx, routine =
       Context.compile ~lowered_transform:transforms ctx
@@ -778,6 +782,24 @@ let () =
        shows only on the second run, as the first run's sums left in them (gh-ocannl-1625). *)
     let ctx = Context.run (Context.run ctx routine) routine in
     (Context.get_values ctx y.Tensor.value, routine.Context.mma)
+  in
+  let has_multi_lane_workgroup_barriers (seg : LL.optimized) =
+    (not (Set.is_empty seg.LL.workgroup_shared))
+    && snd (Ll_test.guards_and_barriers seg.LL.llc) > 0
+    && List.exists (Ll_test.loop_sites seg.LL.llc) ~f:(fun s ->
+        match s.Ll_test.ls_stmt with
+        | LL.For_loop { axis = LL.Workgroup; _ } -> s.Ll_test.ls_extent > 1
+        | _ -> false)
+  in
+  let gpu_staged_lane_width () =
+    (* On CPU backends, [hardware_limits.mma] carries the register-tiling descriptor whose
+       [mma_simd_width = 1]; a one-thread workgroup strips barriers and bypasses cross-lane barrier
+       fission, so use an explicit 32-lane workgroup on CPU. *)
+    if on_cpu then 32
+    else
+      match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
+      | Some m -> m.Ir.Backend_intf.mma_simd_width
+      | None -> 32
   in
   let want8 =
     let _, _, y = make_conv8 "cvu_r" in
@@ -790,14 +812,11 @@ let () =
      Tolerance tier: the reorder and the fragment arithmetic reassociate each element's reduction.
      --- *)
   let uniform_f32_leg = Verdict.leg ~when_:has_uniform_f32_mma ~on:backend_name () in
-  (let got, census =
+  (let multi_lane = ref false in
+   let got, census =
      let x, kern, y = make_conv8 "cvu_g" in
      let conv_sched (site : Autotune.conv_site) _seg =
-       let w =
-         match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
-         | Some m -> m.Ir.Backend_intf.mma_simd_width
-         | None -> 32
-       in
+       let w = gpu_staged_lane_width () in
        let stage source tile_loops =
          Sched.Stage
            {
@@ -824,8 +843,12 @@ let () =
            tz;
          ]
      in
-     run_fiss_sched "cvu_gpu" y ~conv_sched
+     run_fiss_sched
+       ~on_segments:(fun segs ->
+         multi_lane := List.exists segs ~f:has_multi_lane_workgroup_barriers)
+       "cvu_gpu" y ~conv_sched
    in
+   claim "cvu: GPU staged conv pipeline lowers a multi-lane workgroup with barriers" !multi_lane;
    p_close "cvu: GPU staged conv pipeline matches the natural form within tolerance" got want8
      ~tol:(fun _ -> 1e-3);
    in_leg ~leg:uniform_f32_leg "cvu: the GPU staged conv pipeline's routine is labeled tensorized"
@@ -1173,16 +1196,13 @@ let () =
     run_plain "cvu2_ref" y
   in
   let f32_input_leg = Verdict.leg ~when_:has_f32_input_mma ~on:backend_name () in
-  (let got, census, kernel_extents =
+  (let multi_lane = ref false in
+   let got, census, kernel_extents =
      let x, kern, y = make_conv8_s2 "cvu2_g" in
      let kernel_extents = ref None in
      let conv_sched (site : Autotune.conv_site) _seg =
        kernel_extents := Some (site.Autotune.c_nrow, site.Autotune.c_noc, site.Autotune.c_nred);
-       let w =
-         match (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.mma with
-         | Some m -> m.Ir.Backend_intf.mma_simd_width
-         | None -> 32
-       in
+       let w = gpu_staged_lane_width () in
        let stage source tile_loops =
          Sched.Stage
            {
@@ -1209,9 +1229,16 @@ let () =
            tz;
          ]
      in
-     let got, census = run_fiss_sched "cvu2_gpu" y ~conv_sched in
+     let got, census =
+       run_fiss_sched
+         ~on_segments:(fun segs ->
+           multi_lane := List.exists segs ~f:has_multi_lane_workgroup_barriers)
+         "cvu2_gpu" y ~conv_sched
+     in
      (got, census, !kernel_extents)
    in
+   claim "cvu2: GPU staged stride-2 conv pipeline lowers a multi-lane workgroup with barriers"
+     !multi_lane;
    p_close "cvu2: GPU staged stride-2 conv (compacted) matches the natural form within tolerance"
      got want8s2 ~tol:(fun _ -> 1e-3);
    in_leg ~leg:f32_input_leg
