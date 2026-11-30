@@ -144,7 +144,8 @@
   cuda_mma
   metal_mma
   hip_mma
-  hip_limits)
+  hip_limits
+  hip_timing_phase)
  (modes best))
 
 (library

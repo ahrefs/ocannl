@@ -60,7 +60,7 @@ let child_concurrent_metadata () =
             done;
             align_starting := true;
             Stdlib.Condition.broadcast sync_cond);
-        Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx))
+        Option.is_some (Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx)))
   in
   (* Wait for Domain B to be running and parked before entering the watchdog region, so domain
      startup latency does not consume the stall window. *)

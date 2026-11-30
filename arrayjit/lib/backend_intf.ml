@@ -2230,9 +2230,10 @@ module type Backend_device_common = sig
       discovery is unavailable and disables persistent schedule AND placement I/O. Missing toolchain
       metadata alone does not disable persistence. Query lazily, never at initialization. *)
 
-  val align_timing_queue : device -> await:(unit -> unit) -> bool
+  val align_timing_queue : device -> await:(unit -> unit) -> Hip_timing_phase.probe_event option
   (** Prepare the selected runner for a timing call. [await] supplies the caller's bounded wait for
-      the probe and any padding. Returns [true] when preparation submitted work. *)
+      the probe and any padding. Returns [Some probe] when preparation submitted work and decoded a
+      phase probe, or [None] when no phase probe is active on this runner. *)
 
   val hardware_limits : unit -> hardware_limits
   (** Conservative per-workgroup device limits: on multi-device backends the minimum across the
