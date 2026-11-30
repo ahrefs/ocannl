@@ -2339,6 +2339,31 @@ end = struct
              min_over (fun (a : Cu.Device.attributes) -> a.max_threads_per_block);
            max_workgroup_memory_bytes =
              min_over (fun (a : Cu.Device.attributes) -> a.max_shared_memory_per_block);
+           (* Keep each device's SM residency tuple intact (gh-ocannl-2518): cross-device minima can
+              hide a residency drop on a higher-capacity device (e.g. A100 beside an RTX). *)
+           workgroup_residency =
+             Array.to_list attrs
+             |> List.filter_map ~f:(fun (a : Cu.Device.attributes) ->
+                 if
+                   a.multiprocessor_count > 0
+                   && a.max_threads_per_multiprocessor > 0
+                   && a.max_shared_memory_per_multiprocessor > 0
+                 then
+                   Some
+                     {
+                       Backend_intf.mp_count = a.multiprocessor_count;
+                       mp_max_threads = a.max_threads_per_multiprocessor;
+                       mp_max_blocks =
+                         (if a.max_blocks_per_multiprocessor > 0 then
+                            Some a.max_blocks_per_multiprocessor
+                          else None);
+                       mp_warp_size = (if a.warp_size > 0 then Some a.warp_size else None);
+                       mp_workgroup_memory_bytes = a.max_shared_memory_per_multiprocessor;
+                       mp_workgroup_memory_reserve_bytes =
+                         Int.max 0 a.reserved_shared_memory_per_block;
+                     }
+                 else None)
+             |> List.dedup_and_sort ~compare:Backend_intf.compare_mp_residency_limits;
            (* Unmeasured (gh-ocannl-1313): CUDA documents a 512 KiB local-memory ceiling per thread,
               but none of our kernels has been checked against it, so the gate stays off rather than
               encode an untested figure. *)

@@ -533,6 +533,16 @@ val coalesce_prefix :
   layout:coalesce_layout -> Ir.Low_level.optimized -> Ir.Schedule.schedule option
 (** See {!Sketch_families.coalesce_prefix} (gh-ocannl-1165, gh-ocannl-1279). Exposed for tests. *)
 
+val bank_pad_drops_residency_tier :
+  limits:Ir.Backend_intf.hardware_limits ->
+  grid_blocks:int ->
+  wg_threads:int ->
+  unpadded_bytes:int ->
+  padded_bytes:int ->
+  bool
+(** See {!Sketch_families.bank_pad_drops_residency_tier} (gh-ocannl-2518). Exposed for unit tests.
+*)
+
 val coalesced_seed_params :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
   is_gpu:bool ->
@@ -619,8 +629,10 @@ module Family_decision : sig
         (** One binary interval refinement of a lattice axis: the value range still open below the
             commitment, [lb_lo = lb_hi] at a singleton. A box prices at [lb_lo], its most favorable
             corner. *)
-    | Twin of [ `Plain | `Swizzled | `Depth of int ]
-        (** The per-staged-geometry twins: the swizzled staged layout, the pipelined depths. *)
+    | Twin of [ `Plain | `Swizzled | `Depth of int | `No_bank_pad ]
+        (** The per-staged-geometry twins: the swizzled staged layout, the pipelined depths, and the
+            unpadded bank-stride sibling emitted when +16 B padding drops a saturated residency tier
+            (gh-ocannl-2518). *)
     | Tensorized_form of [ `Whole_triple | `Packed ]  (** The CPU tensorized composition. *)
     | Row_block of int
         (** The CPU whole-triple row block; [0] is the unsplit form, [> 0] a pool-rendered Grid

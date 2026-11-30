@@ -9,7 +9,13 @@
    2. Shared-versus-split comparison (deferred from gh-ocannl-2493): two distinct dependency writes
    run in shared versus split loops. Each stored reader is inspected for a retained [Get] versus a
    captured [Local_scope], and executed host reads (and same-routine reads) are compared against
-   both producer-time and replay-time materialized references with discriminating producers. *)
+   both producer-time and replay-time materialized references with discriminating producers.
+
+   3. Observable-scope retraction inside [optim_ctx.computations] (gh-ocannl-2562): a downstream
+   virtual node [w] written after an observable [v_reader]'s final write retracts its stored
+   [Local_scope(v_reader)] to [Get(v_reader)], verified structurally and by executing follow-on
+   routines (both covering [loc] and direct) and [Context.get_values] against materialized
+   producer-time and post-W2 references. *)
 
 open Base
 open Stdio
@@ -63,6 +69,34 @@ let stored_reader_shape (ctx : LL.optimize_ctx) ~self ~dep =
         | _ -> ()));
   (!direct_gets, !captured_scopes)
 
+(* Shared extent-20 producer prefix (Part 1 and Part 10): loc[i] = 210 + 20*i (settles Local because
+   reduction extent 20 > max_inline_reduction = 16); W1: v_loc[i] = loc[i] + (1 + i) = 211 + 21*i;
+   shared loop: v_reader[i] = v_loc[i] + 10 (optional [between_writes i] hook), then W2: v_loc[i] =
+   loc[i] + (2 + 2*i) = 212 + 22*i. *)
+let extent20_shared_loop_prefix ?between_writes ~loc ~v_loc ~v_reader () =
+  let i1 = L.sym () and r = L.sym () and i2 = L.sym () and i3 = L.sym () in
+  let read_v = L.set_at v_reader (L.iter i3) (L.add (L.get v_loc [| L.iter i3 |]) (L.c 10.)) in
+  let update_v =
+    L.set_at v_loc (L.iter i3)
+      (L.add (L.get loc [| L.iter i3 |]) (L.add (L.c 2.) (L.mul (L.c 2.) (L.embed i3))))
+  in
+  let shared_body =
+    match between_writes with
+    | Some mk -> L.seq read_v (L.seq (mk i3) update_v)
+    | None -> L.seq read_v update_v
+  in
+  [
+    L.loop ~upto:(n - 1) i1
+      (L.seq
+         (L.set_at loc (L.iter i1) (L.c 0.))
+         (L.loop ~upto:19 r
+            (L.set_at loc (L.iter i1)
+               (L.add (L.get loc [| L.iter i1 |]) (L.add (L.tick i1) (L.embed r))))));
+    L.loop ~upto:(n - 1) i2
+      (L.set_at v_loc (L.iter i2) (L.add (L.get loc [| L.iter i2 |]) (L.tick i2)));
+    L.loop ~upto:(n - 1) i3 shared_body;
+  ]
+
 (* === Part 1: extent-20 reduction fixture (probe 20261126T174901Z-38521) === *)
 let case_local_shared_loop ~label ~tag ~in_loop_out ~observable_reader =
   let build ~materialized_extra =
@@ -74,31 +108,14 @@ let case_local_shared_loop ~label ~tag ~in_loop_out ~observable_reader =
     L.materialize out;
     L.materialize out_replay;
     if observable_reader then Tn.set_observable v_reader;
-    let i1 = L.sym () and r = L.sym () and i2 = L.sym () and i3 = L.sym () in
     let i4 = L.sym () and i5 = L.sym () in
-    let shared_body =
-      let read_v = L.set_at v_reader (L.iter i3) (L.add (L.get v_loc [| L.iter i3 |]) (L.c 10.)) in
-      let update_v =
-        L.set_at v_loc (L.iter i3)
-          (L.add (L.get loc [| L.iter i3 |]) (L.add (L.c 2.) (L.mul (L.c 2.) (L.embed i3))))
-      in
-      if in_loop_out then
-        L.seq read_v (L.seq (L.set_at out (L.iter i3) (L.get v_reader [| L.iter i3 |])) update_v)
-      else L.seq read_v update_v
+    let between_writes =
+      if in_loop_out then Some (fun i3 -> L.set_at out (L.iter i3) (L.get v_reader [| L.iter i3 |]))
+      else None
     in
     let llc =
       LL.unflat_lines
-      @@ [
-           L.loop ~upto:(n - 1) i1
-             (L.seq
-                (L.set_at loc (L.iter i1) (L.c 0.))
-                (L.loop ~upto:19 r
-                   (L.set_at loc (L.iter i1)
-                      (L.add (L.get loc [| L.iter i1 |]) (L.add (L.tick i1) (L.embed r))))));
-           L.loop ~upto:(n - 1) i2
-             (L.set_at v_loc (L.iter i2) (L.add (L.get loc [| L.iter i2 |]) (L.tick i2)));
-           L.loop ~upto:(n - 1) i3 shared_body;
-         ]
+      @@ extent20_shared_loop_prefix ?between_writes ~loc ~v_loc ~v_reader ()
       @ (if in_loop_out then []
          else
            [ L.loop ~upto:(n - 1) i4 (L.set_at out (L.iter i4) (L.get v_reader [| L.iter i4 |])) ])
@@ -654,6 +671,140 @@ let case_disjoint_cell_replay () =
   p "disjoint cell replay: executed out matches closed form (x + 33)"
     (exact (List.hd_exn got) (Array.map x_vals ~f:(fun v -> v +. 33.)))
 
+(* === Part 10: gh-ocannl-2562 -- observable-scope retraction inside optim_ctx.computations === *)
+let case_observable_retraction_in_computations () =
+  let w_offset i = L.add (L.c 100.) (L.mul (L.c 3.) (L.embed i)) in
+  let build_r1 ~tag =
+    let loc = node (tag ^ "_loc") in
+    let v_loc = node (tag ^ "_les_v_loc") in
+    let v_reader = node (tag ^ "_v_reader") in
+    let w = node (tag ^ "_w") in
+    let out_replay = node (tag ^ "_out_replay") in
+    Tn.set_observable v_reader;
+    L.materialize out_replay;
+    let i4 = L.sym () and i5 = L.sym () in
+    let llc =
+      LL.unflat_lines
+      @@ extent20_shared_loop_prefix ~loc ~v_loc ~v_reader ()
+      @ [
+          L.loop ~upto:(n - 1) i4
+            (L.set_at w (L.iter i4) (L.add (L.get v_reader [| L.iter i4 |]) (w_offset i4)));
+          L.loop ~upto:(n - 1) i5
+            (L.set_at out_replay (L.iter i5)
+               (L.add (L.add (L.get v_loc [| L.iter i5 |]) (L.c 10.)) (w_offset i5)));
+        ]
+    in
+    (loc, v_loc, v_reader, w, out_replay, llc)
+  in
+  (* Expected values: loc[i] = 210 + 20*i W1: v_loc[i] = 211 + 21*i => producer-time v_reader[i] =
+     221 + 21*i => producer-time w[i] = (221 + 21*i) + (100 + 3*i) = 321 + 24*i W2: v_loc[i] = 212 +
+     22*i => post-W2 replay w[i] = (222 + 22*i) + (100 + 3*i) = 322 + 25*i *)
+  let expected_producer_w = Array.init n ~f:(fun i -> Float.of_int (321 + (24 * i))) in
+  let expected_replay_w = Array.init n ~f:(fun i -> Float.of_int (322 + (25 * i))) in
+  let _, v_loc_m, v_reader_m, w_m, out_replay_m, llc_m = build_r1 ~tag:"orc_m" in
+  let o_m =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~materialized:[ v_loc_m; v_reader_m; w_m ] ~name:"vslr_orc_mat" llc_m)
+  in
+  let got_m = L.execute ~name:"vslr_orc_mat" o_m ~seed:[] ~read:[ w_m; out_replay_m ] in
+  let mat_w, mat_replay_w = match got_m with [ a; b ] -> (a, b) | _ -> assert false in
+  p "observable retraction (computations): materialized w reference matches closed form"
+    (exact mat_w expected_producer_w);
+  p "observable retraction (computations): materialized post-W2 reference matches closed form"
+    (exact mat_replay_w expected_replay_w);
+
+  let loc, v_loc, v_reader, w, out_replay, llc_r1 = build_r1 ~tag:"orc" in
+  let o1 =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_orc_r1" llc_r1)
+  in
+  let ctx1 = L.run ~ctx:(Context.auto ()) ~name:"vslr_orc_r1" o1 ~seed:[] in
+  p "observable retraction (computations): loc settles Local and v_loc stays Virtual"
+    (L.known_local o1 loc && L.known_virtual o1 v_loc);
+  p "observable retraction (computations): v_reader materializes On_device and w stays Virtual"
+    ((match Context.observability ctx1 v_reader with Context.Stored -> true | _ -> false)
+    && L.known_virtual o1 w);
+  let v_reader_gets, v_reader_scopes =
+    stored_reader_shape o1.LL.optimize_ctx ~self:v_reader ~dep:v_loc
+  in
+  p
+    "observable retraction (computations): stored v_reader retains Get(v_loc) and no \
+     Local_scope(v_loc)"
+    (v_reader_gets = 1 && v_reader_scopes = 0);
+  let w_gets, w_scopes = stored_reader_shape o1.LL.optimize_ctx ~self:w ~dep:v_reader in
+  p
+    "observable retraction (computations): stored w retracts to Get(v_reader) and retains no \
+     Local_scope(v_reader)"
+    (w_gets = 1 && w_scopes = 0);
+  p "observable retraction (computations): routine 1 out_replay witnesses post-W2 v_loc"
+    (exact (Context.get_values ctx1 out_replay) mat_replay_w);
+
+  (* Host readback of virtual [w] directly on [ctx1] immediately after routine 1, before any
+     follow-on routine runs. *)
+  case "observable-retraction-host-readback" (fun () ->
+      p "observable retraction (computations): w is Recomputable for host readback"
+        (match Context.observability ctx1 w with Context.Recomputable -> true | _ -> false);
+      p
+        "observable retraction (computations): Context.get_values on w agrees with materialized \
+         producer-time w"
+        (exact (Context.get_values ctx1 w) mat_w));
+
+  (* Second routine covering [loc] with the same producer value [210 + 20*i], on a fresh fork of
+     [o1.optimize_ctx]: without retraction inside [optim_ctx.computations], [w] keeps
+     [Local_scope(v_reader)] reading [loc], compiles cleanly because [loc] is covered, and silently
+     computes post-W2 [322 + 25*i] instead of [v_reader]'s stored producer-time value [321 +
+     24*i]. *)
+  case "observable-retraction-r2-covered" (fun () ->
+      let out_r2_recomp = node "orc_out_r2_recomp" in
+      L.materialize out_r2_recomp;
+      let llc_r2_recomp =
+        let i_loc = L.sym () and i_out = L.sym () in
+        LL.unflat_lines
+          [
+            L.loop_n i_loc n
+              (L.set_at loc (L.iter i_loc) (L.add (L.c 210.) (L.mul (L.c 20.) (L.embed i_loc))));
+            L.loop_n i_out n (L.set_at out_r2_recomp (L.iter i_out) (L.get w [| L.iter i_out |]));
+          ]
+      in
+      let o2_recomp =
+        with_pinned_virtualize_settings (fun () ->
+            L.optimize_in
+              (LL.copy_optimize_ctx o1.LL.optimize_ctx)
+              ~name:"vslr_orc_r2_recomp" llc_r2_recomp)
+      in
+      let ctx2_recomp = L.run ~ctx:ctx1 ~name:"vslr_orc_r2_recomp" o2_recomp ~seed:[] in
+      p
+        "observable retraction (computations): routine 2 (with loc covered) replays w from \
+         v_reader buffer"
+        (L.count_get o2_recomp v_reader = 1 && L.count_get o2_recomp loc = 0);
+      p
+        "observable retraction (computations): routine 2 (with loc covered) agrees with \
+         materialized producer-time w"
+        (exact (Context.get_values ctx2_recomp out_r2_recomp) mat_w));
+
+  (* Second routine without touching [loc], on its own fresh fork of [o1.optimize_ctx]: succeeds
+     only once [w]'s stored computation drops its [Local_scope(v_reader)] reference to [loc]. *)
+  case "observable-retraction-r2-direct" (fun () ->
+      let out_r2_direct = node "orc_out_r2_direct" in
+      L.materialize out_r2_direct;
+      let llc_r2_direct =
+        let i_out = L.sym () in
+        L.loop_n i_out n (L.set_at out_r2_direct (L.iter i_out) (L.get w [| L.iter i_out |]))
+      in
+      let o2_direct =
+        with_pinned_virtualize_settings (fun () ->
+            L.optimize_in
+              (LL.copy_optimize_ctx o1.LL.optimize_ctx)
+              ~name:"vslr_orc_r2_direct" llc_r2_direct)
+      in
+      let ctx2_direct = L.run ~ctx:ctx1 ~name:"vslr_orc_r2_direct" o2_direct ~seed:[] in
+      p "observable retraction (computations): routine 2 (direct) replays w from v_reader buffer"
+        (L.count_get o2_direct v_reader = 1 && L.count_get o2_direct loc = 0);
+      p
+        "observable retraction (computations): routine 2 (direct) agrees with materialized \
+         producer-time w"
+        (exact (Context.get_values ctx2_direct out_r2_direct) mat_w))
+
 let () =
   case "local-shared-loop-downstream" (fun () ->
       case_local_shared_loop ~label:"local shared loop (downstream out)" ~tag:"lsd"
@@ -672,4 +823,5 @@ let () =
   case "mid-write-read" case_mid_write_read;
   case "dead-arm-local-cycle" case_dead_arm_local_cycle;
   case "disjoint-cell-replay" case_disjoint_cell_replay;
+  case "observable-retraction-in-computations" case_observable_retraction_in_computations;
   printf "%!"

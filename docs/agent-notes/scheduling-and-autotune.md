@@ -285,7 +285,10 @@ files.
   `test/operations/cc_workgroup_shared_staging.ml` (plus executed `cc` parity in
   `schedule_batch_grid`, `schedule_batched_mma`, `schedule_smem_matmul`,
   `schedule_register_matmul`, `schedule_pipelined_matmul`, `schedule_swizzle_matmul`,
-  `schedule_ldmatrix_matmul`, `schedule_mma_matmul`, and `hardware_workgroup_reduce`).
+  `schedule_ldmatrix_matmul`, `schedule_mma_matmul`, `hardware_workgroup_reduce`, and — from
+  gh-ocannl-2524 — `stage_scope_anchor`, `schedule_contraction_nest`, `schedule_pad`,
+  `schedule_coalesce`, `schedule_conv_gemm`, `masked_persistent_fragment`, `gpu_conv_twin_tiles`,
+  `coalesce_numerics`, and `tile_mma_forced_decline`).
 - GPU fission folds a reduction's whole-node zero into the reduction's kernel (gh-ocannl-1175) as a
   pass over the FINISHED segmentation (`group_units`'s `fold_zeros`): a singleton zero segment
   folds, expanded by the zero policy's `Expand_zero` (GPU, above its size threshold), into the
@@ -1274,7 +1277,23 @@ files.
   `outproj b8` pick `64x64x32 coal-k` 0.870x (`0.0464 -> 0.0404 ms`), `outproj b256` pick
   `64x64x32 coal-k` 1.031x (`0.988 -> 1.019 ms`, 64 KiB LDS residency 4 -> 3 WG/CU) while
   `64x64x64` is neutral (1.002x) and deep-K tiles (`32x32x128`, `16x16x64`, `16x16x256`) speed up
-  0.445–0.720x.
+  0.445–0.720x. Follow-up gh-ocannl-2518 adds per-device physical per-MP `workgroup_residency`
+  (`mp_residency_limits list`, `Key`-class, preserving each device's tuple intact so a lower-capacity
+  peer cannot hide a residency drop on a higher-capacity device; including CUDA
+  `reserved_shared_memory_per_block` and per-device `mp_warp_size`, classifying HIP LDS accounting
+  units independently of MMA support — RDNA3/4 wave32 WGP 128 KiB, CDNA wave64 CU, unknown/unverified
+  units such as `gfx10*` failing closed to `None` — and `[]` on Metal) and emits a `No_bank_pad`
+  (`" nopad"`) `Family_decision.Twin` sibling alongside the padded leaf when +16 B padding drops a
+  warp-rounded, block-capped integer workgroups-per-MP tier on a launch saturating padded residency
+  (`grid_blocks > mp_count * res_padded`, `Sketch_families.bank_pad_drops_residency_tier`) on any
+  eligible device: unconditionally skipping padding on a residency drop would regress CUDA `64x64x64`
+  (`model_default` pick, +13.7%) and discrete HIP deep-K tiles (+39.5–88.1%), whereas the sibling
+  lets discrete HIP `outproj b256` move its `model_default` pick (`0.973x` vs base) and `Autotune`
+  crown (`0.979x` vs base, `0.975x` vs padded) to `64x64x32 nopad` and CUDA recover deep-K
+  `32x32x128` (`0.755x`) and `16x16x256` (`0.830x`) while leaving unsaturated `outproj b8`
+  `64x64x32`/`64x64x64` (CUDA's saturated `outproj b8` deep-K `32x32x128`/`16x16x256` emit and win
+  with `nopad`, `0.841x`/`0.961x`) and thread-bound shallow-K tiles padded (`stage_copy_partition`
+  Section 5, `model_coalesced_admission`).
 ## Renderer failures and fault injection
 - A schedule can pass `Schedule.apply`'s validation and still be one the RENDERER cannot express:
   the pipelined-tile checks in `c_syntax.ml` (a read reached outside its rotor loop; a rotor loop no
@@ -2918,7 +2937,21 @@ files.
   that coalescing stayed below 1.0x there.
   [gh-ocannl-1459 remeasurement](https://github.com/ahrefs/ocannl/issues/1459#issuecomment-6325478059).
   Depth 256 won only on CUDA's 16-row small-output site (1.43x), where the search's crown was
-  the split of the merged k (partials plus combine, 0.0096 ms) instead.
+  the split of the merged k (partials plus combine, 0.0096 ms) instead. On unified-memory HIP
+  gfx1151 (minix-amd-linux, exclusive windows at `b4b8b328`, fwd/rev): in f32 (200 repeats, 8
+  batches), `32x32x32/4x4 coal-k` stayed the best finalist at 4352/4350 GFLOP/s (1024 rows) and
+  4340/4367 GFLOP/s (b8 x 128), winning 1.668x/1.656x and 1.657x/1.667x over uncoalesced `32x32`
+  (and 1.446x/1.433x on 16 rows with `16x16x256/2x2 coal-k`); the new `64x64x32/4x4 coal-k`
+  reached 4058/4054 and 4074/4056 GFLOP/s in shortlist (~7% behind `32x32x32/4x4 coal-k` on 20
+  WGPs), and the search crowned `32x32x32/4x4 bgrid coal-k` at b8 x 128 and a 0.0308 ms refinement
+  at 1024 rows. In f16 (`--with-mma --prec=f16`, 200 repeats, 6 batches), the new `64x64x64/4x4`
+  became the best scalar coal-k finalist (5926/5923 and 5872/5877 GFLOP/s, 1.416x and 1.401x over
+  uncoalesced `64x64x8/4x4`), while the staged f16 tensorized `mma-coal-k` finalists
+  (`32x32x32/0x0` at 7779/7796 and `16x32x32/0x0 bgrid` at 7102/7194 GFLOP/s) beat f16 scalar
+  `coal-k` by 1.21-1.32x on the production sites but trailed unstaged uncoalesced
+  `mma-gpu 32x32x0/0x0` (10674/10763 and 10781/10748 GFLOP/s, 0.729x/0.724x and 0.659x/0.669x;
+  0.861x/0.848x on 16 rows), consistent with rocWMMA's whole-fragment loads avoiding LDS staging
+  overhead (not isolated from the tile-shape, K-depth, and layout differences).
 ## Timing objectives and calibration
 - CUDA value-select segment comparisons use byte-identical repeats for each rendering and a common
   device output (gh-ocannl-2385). Independent output allocations can split same-source readings
@@ -3013,7 +3046,17 @@ files.
   10 ms. The rescue's measured minimum must fit the full target. `autotune_timing_modes` pins
   both the recovered window and refusal when every batched depth exceeds the target. If a fit
   projected to depth 1 despite an earlier in-target batch, a missed rescue keeps the deepest such
-  batch. A candidate without a supported batch is refused as `unbatched` and counted in
+  batch. Production calibration traces (measured at `2bee5aad`) do not justify skipping that rescue
+  probe (gh-ocannl-2548): `cc` and `metal` (`Queued_legacy`, cap 200) take `Single_estimate` with
+  zero batch probes (77/77 returned calls on `minix-amd-linux`); on `cuda` and `hip` (`Queued_deep`,
+  cap 2048), unresolved outcomes already bypass rescue via `wall_bounded_fallback_depth` whenever an
+  earlier batch fit the target, and across 51 real searches (1,778 returned timing calls — 475
+  multi-probe GPU records: 1,010 / 315 on `rog-nv-linux` CUDA and 691 / 160 on `minix-amd-linux`
+  HIP unified memory — alongside 466 raised calls whose probe histories `BENCH_TIMING_TRACE=1` does
+  not emit, leaving their rescue incidence unknown), 0 of 13 recorded rescues (including 0 of 3
+  recorded rescues after a depth-one `shallower_crossing` fit, plus 10 after unresolved fallbacks)
+  had a prior in-target batch, so probe ordering stays unchanged. A candidate without a supported
+  batch is refused as `unbatched` and counted in
   `report.timings_unbatched` (a subset of `timings_contended`, like `timings_unreadable`, so every
   cache and completeness
   gate is unchanged), because its depth-1 reading would be the isolated objective. `unbatched`

@@ -771,4 +771,94 @@ let () =
             (mm1 = 0 && mm2 = 0
             && cost1.Ir.Compile_cost.kernels_compiled = 1
             && cost2.Ir.Compile_cost.kernels_compiled = 0
-            && cost2.Ir.Compile_cost.kernels_reused = 1)))
+            && cost2.Ir.Compile_cost.kernels_reused = 1)));
+
+  (* === 13. Get_merge_buffer indexed by Workgroup symbol survives barrier fission (gh-ocannl-2536)
+     === *)
+  let n = 8 in
+  let mvals = Array.init n ~f:(fun i -> Float.of_int ((i * 6) + 11)) in
+  let msrc = make_node ~dims:[| n |] "mg_src" in
+  let out = make_node ~dims:[| n |] "mg_out" in
+  L.materialize msrc;
+  L.materialize out;
+  let tile = make_shared ~dims:[| n |] "mg_tile" in
+  let w = L.sym () in
+  let shifted =
+    LL.Binop
+      ( Ir.Ops.Mod,
+        ( LL.Binop (Ir.Ops.Add, (L.embed w, Ir.Ops.index_prec ()), (L.ic 1, Ir.Ops.index_prec ())),
+          Ir.Ops.index_prec () ),
+        (L.ic n, Ir.Ops.index_prec ()) )
+  in
+  let llc =
+    L.loop_n ~axis:LL.Workgroup w n
+      (LL.unflat_lines
+         [
+           L.set_at tile (L.iter w) (LL.Get_merge_buffer (msrc, [| L.iter w |]));
+           LL.Workgroup_barrier;
+           L.set_at out (L.iter w)
+             (L.gather ~tn:tile
+                ~idcs:[| L.fixed 0 |]
+                ~dyn_axis:0
+                ~dyn_value:(shifted, Ir.Ops.index_prec ()));
+         ])
+  in
+  (* Seed [msrc] on a source context and copy it into the consumer context's merge buffer. *)
+  let src_traced = Hashtbl.create (module Tn) in
+  (LL.get_node src_traced msrc).read_only <- false;
+  let src_opt =
+    {
+      LL.traced_store = src_traced;
+      optimize_ctx = LL.empty_optimize_ctx ();
+      llc = LL.Noop;
+      merge_node = None;
+      workgroup_shared = Set.empty (module Tn);
+      simdgroup_fragments = Set.empty (module Tn);
+      masked_fragments = Set.empty (module Tn);
+      swizzled = Map.empty (module Tn);
+      pipelined = Map.empty (module Tn);
+      zero_fringe = Set.empty (module Tn);
+      flip_candidates = [];
+      spliced_rbw = Set.empty (module Tn);
+      source = LL.Noop;
+    }
+  in
+  let src_ctx, _ =
+    Context.compile ~name:"s678_mg_seed" ~prelowered:src_opt
+      ~lowered_transform:(fun x -> [ x ])
+      (Context.auto ()) Asgns.empty_comp Ir.Indexing.Empty
+  in
+  let src_ctx = Context.set_values src_ctx msrc mvals in
+  let traced_store = Hashtbl.create (module Tn) in
+  (LL.get_node traced_store tile).read_only <- false;
+  (LL.get_node traced_store out).read_only <- false;
+  let opt =
+    {
+      LL.traced_store;
+      optimize_ctx = LL.empty_optimize_ctx ();
+      llc;
+      merge_node = Some msrc;
+      workgroup_shared = Set.singleton (module Tn) tile;
+      simdgroup_fragments = Set.empty (module Tn);
+      masked_fragments = Set.empty (module Tn);
+      swizzled = Map.empty (module Tn);
+      pipelined = Map.empty (module Tn);
+      zero_fringe = Set.empty (module Tn);
+      flip_candidates = [];
+      spliced_rbw = Set.empty (module Tn);
+      source = llc;
+    }
+  in
+  let dst_ctx = Context.copy ~into_merge_buffer:Copy ~src:src_ctx ~dst:(Context.auto ()) msrc in
+  let dst_ctx, routine =
+    Context.compile ~name:"s678_mg_staged" ~prelowered:opt
+      ~lowered_transform:(fun x -> [ x ])
+      dst_ctx Asgns.empty_comp Ir.Indexing.Empty
+  in
+  let prefill = Array.init n ~f:(fun i -> Float.of_int (9000 + i)) in
+  let dst_ctx = Context.set_values dst_ctx out prefill in
+  let dst_ctx = Context.run dst_ctx routine in
+  let got = Context.get_values dst_ctx out in
+  let want = Array.init n ~f:(fun i -> mvals.((i + 1) % n)) in
+  p_all2 "Get_merge_buffer indexed by Workgroup symbol across barrier matches oracle bitwise" got
+    want ~f:Float.equal

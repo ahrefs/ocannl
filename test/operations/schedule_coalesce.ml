@@ -20,8 +20,8 @@
    (one column role over every head's columns), the prefix alone executed against a serial
    reference, and the branch's seeds — offered with column tiles wider than a head, every schedule
    constructing and validating with the merged column blocks on [.x], every schedule surviving the
-   schedule cache's structural round trip, and on GPU backends every seed executed against the
-   serial reference.
+   schedule cache's structural round trip, and every seed executed against the serial reference on
+   every backend (serially via barrier fission on cc).
 
    - The v1 boundary at seeding: a companion nest over the uncoalesced axes (an elementwise tail of
    the projection) cannot share the merged chain's geometry, so the branch offers nothing there
@@ -840,8 +840,7 @@ let () =
             Printf.sprintf "%dx%dx%d/%dx%d%s" q.Autotune.sk_bm q.Autotune.sk_bn q.Autotune.sk_bk
               q.Autotune.sk_tm q.Autotune.sk_tn
               (if q.Autotune.sk_batch_grid then " bgrid" else ""))));
-  gated_all ~when_:on_gpu ~on:backend_name
-    "projection: every coalesced seed executes to the serial reference bitwise" schedules
+  p_all "projection: every coalesced seed executes to the serial reference bitwise" schedules
     ~f:(fun (q, _) ->
       match
         run_with fwd cand (fun o -> Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o)
@@ -974,8 +973,7 @@ let () =
           | exception exn ->
               Stdio.eprintf "folded schedule FAILED: %s\n" (Exn.to_string exn);
               false);
-      gated_alli ~when_:on_gpu ~on:backend_name
-        "folded: every coalesced seed executes to the materialized run" seeds ~f:(fun i q ->
+      p_alli "folded: every coalesced seed executes to the materialized run" seeds ~f:(fun i q ->
           let o = apply (Autotune.sketch_schedule ~accum_prec ~p:q pre) in
           let got =
             List.hd_exn
@@ -1143,7 +1141,7 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
     "%s: %d contraction seed(s) under this device's limits: %s (not part of the golden)\n" tag
     (List.length device_seeds)
     (String.concat ~sep:", " (List.map device_seeds ~f:Autotune.sketch_params_label));
-  gated_all ~when_:on_gpu ~on:backend_name
+  p_all
     (tag ^ ": every contraction seed this device admits executes to the serial reference bitwise")
     device_seeds ~f:(fun q ->
       match
@@ -1181,10 +1179,9 @@ let () =
     ~f:(geom (32, 32, 256));
   p_exists "ck_proj: no-limits enumeration offers the 32x32x256 tile the floor refutes" seeds
     ~f:(geom (32, 32, 256));
-  (* Every GPU this runs on admits at least 32 KiB (Metal exactly that), so the headline tile is
-     among the seeds executed above. *)
-  gated_exists ~when_:on_gpu ~on:backend_name
-    "ck_proj: this device admits, and so executed, the 16x16x256 tile" device_seeds
+  (* Every GPU this runs on admits at least 32 KiB (Metal exactly that), and cc admits the full
+     no-limits scalar menu, so the headline tile is among the seeds executed above. *)
+  p_exists "ck_proj: this device admits, and so executed, the 16x16x256 tile" device_seeds
     ~f:(geom (16, 16, 256));
   (* gh-ocannl-1459: the 64x64 block of 4x4 register tiles (256 threads), the shape CUDA's
      uncoalesced winner uses. Its two f32 operand tiles need 512 bytes per unit of depth: 32 KiB at
@@ -1215,8 +1212,7 @@ let () =
   in
   p_exists "ck_proj: a 256-thread cap admits the 64x64 block" (thread_cap 256) ~f:is_64x64;
   p_none "ck_proj: a 255-thread cap refutes the 64x64 block" (thread_cap 255) ~f:is_64x64;
-  gated_exists ~when_:on_gpu ~on:backend_name
-    "ck_proj: this device admits, and so executed, a 64x64 tile" device_seeds ~f:is_64x64
+  p_exists "ck_proj: this device admits, and so executed, a 64x64 tile" device_seeds ~f:is_64x64
 
 (* An odd K: h = 3 heads of e = 20, K = 60. A depth whose half already covers K would only pad, so
    the menu offers 64 and 32: a 32-deep tile crosses a head boundary in every block and pads the
@@ -1405,16 +1401,30 @@ let tensorized_leg ~tag ~prec =
       let when_, aggregation =
         match gate with `Advertised -> (true, None) | `Withheld a -> (false, Some a)
       in
-      let seeds = if when_ then tensorized_contraction_seeds ~capabilities ~limits opt else [] in
+      let device_seeds =
+        if when_ then tensorized_contraction_seeds ~capabilities ~limits opt else []
+      in
+      let synth_limits =
+        if Ir.Ops.equal_prec prec Ir.Ops.half then Ll_test.mma_8x8x8_limits Ll_test.f16_mma_formats
+        else synthetic_f32_tile
+      in
+      (* Synthetic seeds run on cc (via serial barrier fission); physical GPUs without the tile
+         retain the capability skip rather than running no-limits seeds past device memory caps. *)
+      let run_parity = (not on_gpu) || when_ in
+      let exec_seeds =
+        if when_ then device_seeds
+        else if not on_gpu then tensorized_contraction_seeds ~limits:synth_limits opt
+        else []
+      in
       Stdio.eprintf
         "%s: backend %s, %d tensorized contraction seed(s): %s (not part of the golden)\n" tag
-        backend_name (List.length seeds)
-        (String.concat ~sep:", " (List.map seeds ~f:Autotune.sketch_params_label));
+        backend_name (List.length exec_seeds)
+        (String.concat ~sep:", " (List.map exec_seeds ~f:Autotune.sketch_params_label));
       gated_exists ?aggregation ~when_ ~on:backend_name
-        (tag ^ ": the device seeds a tensorized contraction tile crossing heads") seeds ~f:(fun q ->
-          q.Autotune.sk_bk > ee);
+        (tag ^ ": the device seeds a tensorized contraction tile crossing heads") device_seeds
+        ~f:(fun q -> q.Autotune.sk_bk > ee);
       let runs =
-        List.map seeds ~f:(fun q ->
+        List.map exec_seeds ~f:(fun q ->
             match
               let ctx, routine =
                 Context.compile
@@ -1426,7 +1436,7 @@ let tensorized_leg ~tag ~prec =
               (got, routine.Context.mma)
             with
             | got, mma ->
-                if not (Ll_test.rendered_tensorized mma) then
+                if when_ && not (Ll_test.rendered_tensorized mma) then
                   Stdio.eprintf "%s: %s rendered %s\n" tag (Autotune.sketch_params_label q)
                     (Ir.C_syntax.mma_summary_string mma);
                 Some (Array.equal Float.equal got want, Ll_test.rendered_tensorized mma)
@@ -1435,7 +1445,7 @@ let tensorized_leg ~tag ~prec =
                   (Exn.to_string exn);
                 None)
       in
-      gated_all ?aggregation ~min:1 ~when_ ~on:backend_name
+      gated_all ?aggregation ~min:1 ~when_:run_parity ~on:backend_name
         (tag ^ ": every tensorized contraction seed executes to the serial reference bitwise") runs
         ~f:(function
         | Some (ok, _) -> ok
@@ -1569,52 +1579,44 @@ let fused_leg ~tag ~bb ~ss ~jj ~hh ~ee =
             | Ok fused, Ok unfused -> real_stmts fused + 1 = real_stmts unfused
             | _ -> false)
       in
-      let executed ?aggregation ~when_ what seeds =
-        let runs =
-          if not when_ then []
-          else
-            List.map seeds ~f:(fun q ->
-                match
-                  let ctx, routine =
-                    Context.compile
-                      ~lowered_transform:(fun o ->
-                        [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
-                      (Context.auto ()) fwd Ir.Indexing.Empty
-                  in
-                  ( Context.get_values (Context.run ctx routine) out.Tensor.value,
-                    routine.Context.mma )
-                with
-                | got, mma -> Some (q, Array.equal Float.equal got want, mma)
-                | exception exn ->
-                    Stdio.eprintf "%s fused seed %s FAILED: %s\n" tag
-                      (Autotune.sketch_params_label q) (Exn.to_string exn);
-                    None)
-        in
-        gated_all ?aggregation ~min:1 ~when_ ~on:backend_name
-          (Printf.sprintf "%s: every fused %s contraction twin executes to the reference bitwise"
-             tag what) runs ~f:(function
-          | Some (_, ok, _) -> ok
-          | None -> false);
-        runs
+      let execute_runs seeds =
+        List.map seeds ~f:(fun q ->
+            match
+              let ctx, routine =
+                Context.compile
+                  ~lowered_transform:(fun o ->
+                    [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
+                  (Context.auto ()) fwd Ir.Indexing.Empty
+              in
+              (Context.get_values (Context.run ctx routine) out.Tensor.value, routine.Context.mma)
+            with
+            | got, mma -> Some (q, Array.equal Float.equal got want, mma)
+            | exception exn ->
+                Stdio.eprintf "%s fused seed %s FAILED: %s\n" tag (Autotune.sketch_params_label q)
+                  (Exn.to_string exn);
+                None)
       in
+      let check_run = function Some (_, ok, _) -> ok | None -> false in
       (* Scalar twins: structure under no limits (every backend), executed under the device's. *)
       let fused seeds = List.filter seeds ~f:(fun q -> q.Autotune.sk_epilogue) in
       let scalar_seeds = fused (contraction_seeds opt) |> List.filter ~f:blocktile in
       structural "scalar" scalar_seeds;
-      (* Tensorized twins' structure (gh-ocannl-1626): the executed tensorized claims below are
-         gated on the device's tile, so per-PR CI (cc) never builds a tensorized fused twin; the
-         seeds and schedules are host-side, so they are built here at [ckt]'s synthetic f32 8x8x8
-         tile whatever the host. *)
-      structural "tensorized (synthetic f32 tile)"
-        (fused (tensorized_contraction_seeds ~limits:synthetic_f32_tile opt));
+      (* Tensorized twins' structure (gh-ocannl-1626): built at [ckt]'s synthetic f32 8x8x8 tile
+         whatever the host, and executed for bitwise parity on cc via serial barrier fission. *)
+      let synth_mma_seeds = fused (tensorized_contraction_seeds ~limits:synthetic_f32_tile opt) in
+      structural "tensorized (synthetic f32 tile)" synth_mma_seeds;
       let ctx = Context.auto () in
       let limits = Context.hardware_limits ctx in
       let capabilities = Context.codegen_capabilities ctx in
       let device = fused (contraction_seeds ~capabilities ~limits opt) in
-      ignore
-        (executed ~when_:on_gpu "scalar" (List.filter device ~f:blocktile)
-          : (Autotune.sketch_params * bool * Ir.C_syntax.mma_summary) option list);
-      (* Tensorized twins, gated on the seeder's own capability judgment for the site. *)
+      let scalar_runs = execute_runs (List.filter device ~f:blocktile) in
+      p_all ~min:1
+        (Printf.sprintf "%s: every fused scalar contraction twin executes to the reference bitwise"
+           tag)
+        scalar_runs ~f:check_run;
+      (* Tensorized twins: parity runs on cc (via synthetic f32 seeds) and on GPUs advertising the
+         tile (via their own device limits); physical GPUs without the tile retain the capability
+         skip so no-limits synthetic seeds never exceed device workgroup memory. *)
       let gate =
         Ll_test.tensorized_matmul_capability ~is_gpu:on_gpu ~is_cpu:false ~limits ~a:w.Tensor.value
           ~b:att.Tensor.value ~d:prod.Tensor.value
@@ -1622,11 +1624,20 @@ let fused_leg ~tag ~bb ~ss ~jj ~hh ~ee =
       let when_, aggregation =
         match gate with `Advertised -> (true, None) | `Withheld a -> (false, Some a)
       in
-      let mma_seeds = if when_ then List.filter device ~f:(fun q -> q.Autotune.sk_mma) else [] in
+      let run_mma_parity = (not on_gpu) || when_ in
+      let mma_seeds =
+        if when_ then List.filter device ~f:(fun q -> q.Autotune.sk_mma)
+        else if not on_gpu then synth_mma_seeds
+        else []
+      in
       Stdio.eprintf
         "%s: backend %s, %d fused tensorized contraction twin(s) (not part of the golden)\n" tag
         backend_name (List.length mma_seeds);
-      let runs = executed ?aggregation ~when_ "tensorized" mma_seeds in
+      let runs = execute_runs mma_seeds in
+      gated_all ?aggregation ~min:1 ~when_:run_mma_parity ~on:backend_name
+        (Printf.sprintf
+           "%s: every fused tensorized contraction twin executes to the reference bitwise" tag)
+        runs ~f:check_run;
       gated_all ?aggregation ~min:1 ~when_ ~on:backend_name
         (tag ^ ": every fused tensorized contraction twin renders tensorized per its mma census")
         runs ~f:(function

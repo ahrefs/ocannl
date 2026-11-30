@@ -19,3 +19,4 @@ promoted bf16 accumulator preserves narrowing-init rounding across barrier: true
 negative control: skipped barrier on narrower Grid does not synchronize unguarded groups: true
 tensor labeled memset compiles and matches oracle in staged kernel: true
 staged kernel with barrier-fission temporaries hits cc kernel code cache on second compile: true
+Get_merge_buffer indexed by Workgroup symbol across barrier matches oracle bitwise: true

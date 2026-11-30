@@ -1,8 +1,9 @@
 (* Selected where hipjit is unavailable. The test's subject is then absent for an environment
    reason, not a verdict about whichever runtime backend was requested. *)
 
-let claim =
-  "a stuck HIP driver initialization that a direct Impl.hip_to_code call forces dies by the \
-   device-init deadline, with the diagnostic naming hip"
+let unreachable () = failwith "hip_driver_init_deadline: the hipjit-unavailable leg is closed"
 
-let () = Verdict.skipped ~aggregation:`Environment ~backend:"hipjit unavailable" claim
+let () =
+  Hip_driver_init_deadline_claims.run
+    ~leg:(Verdict.leg ~aggregation:`Environment ~when_:false ~on:"hipjit unavailable" ())
+    ~hip_to_code_dies_by_deadline:unreachable ~concurrent_metadata_single_read:unreachable

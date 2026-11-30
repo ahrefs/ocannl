@@ -3,22 +3,20 @@
    which forces it ahead of its own guarded device discovery and which no
    [Backends.With_device_init_deadline] wraps (test_hip_compile_failure_options is such a caller).
 
-   A wedged driver cannot be produced on demand, so [Utils.driver_init_test_stall] simulates one: it
-   sleeps 5 s right before the driver call. The test re-runs its own executable as the child, with
-   the deadline pinned to 0.5 s on the child's commandline, and reads how the child ended: by
-   SIGALRM, with the deadline's diagnostic naming hip, before the stall ran out. With the driver
-   call outside any guarded region, the stall runs out and the child compiles and exits. *)
+   gh-ocannl-2561: concurrent cold HIP metadata discovery across a guarded caller
+   ([Context.timing_identity]) and an unwrapped caller ([Context.align_timing_queue]) must acquire
+   the watchdog deadline before [Hip_backend.Impl]'s attributes cache mutex and share a single
+   [hip_get_device_properties] driver read. The old lock order (acquiring the cache mutex before
+   arming the watchdog) deadlocks the two domains until SIGALRM kills the process.
+
+   Both cases re-run this executable as a fresh child process with [device_init_deadline] pinned on
+   the child's commandline, and observe how the child ended. *)
 
 open Base
-open Verdict.Claims
-
-let claim =
-  "a stuck HIP driver initialization that a direct Impl.hip_to_code call forces dies by the \
-   device-init deadline, with the diagnostic naming hip"
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 
-let child () =
+let child_driver_init () =
   Utils.driver_init_test_stall :=
     Some
       (fun () ->
@@ -32,41 +30,161 @@ let child () =
   | exception exn -> Stdio.printf "raised %s\n%!" (Exn.to_string exn));
   Stdio.printf "survived\n%!"
 
+let child_concurrent_metadata () =
+  let prop_reads = Atomic.make 0 in
+  Hip.hip_call_hook :=
+    Some
+      (fun ~message ~status:_ ->
+        if String.equal message "hip_get_device_properties" then Atomic.incr prop_reads);
+  let ctx = Context.hip () in
+  let reads_after_open = Atomic.get prop_reads in
+  let stall_calls = Atomic.make 0 in
+  let sync_lock = Stdlib.Mutex.create () in
+  let sync_cond = Stdlib.Condition.create () in
+  let align_ready = ref false in
+  let deadline_held = ref false in
+  let align_starting = ref false in
+  let rendezvous_ok = ref false in
+  (* Hold the watchdog deadline in Domain A ([Context.timing_identity]) while Domain B
+     ([Context.align_timing_queue], which is not wrapped in [With_device_init_deadline]) enters
+     [device_attributes] on a cold cache. Under the old mutex-before-deadline lock order, Domain B
+     takes the cache mutex and blocks waiting for Domain A's deadline, then Domain A blocks on the
+     cache mutex until SIGALRM terminates the process. *)
+  let align_domain =
+    Stdlib.Domain.spawn (fun () ->
+        Stdlib.Mutex.protect sync_lock (fun () ->
+            align_ready := true;
+            Stdlib.Condition.broadcast sync_cond;
+            while not !deadline_held do
+              Stdlib.Condition.wait sync_cond sync_lock
+            done;
+            align_starting := true;
+            Stdlib.Condition.broadcast sync_cond);
+        Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx))
+  in
+  (* Wait for Domain B to be running and parked before entering the watchdog region, so domain
+     startup latency does not consume the stall window. *)
+  Stdlib.Mutex.protect sync_lock (fun () ->
+      while not !align_ready do
+        Stdlib.Condition.wait sync_cond sync_lock
+      done);
+  Utils.device_init_test_stall :=
+    Some
+      (fun () ->
+        if Atomic.fetch_and_add stall_calls 1 = 0 then (
+          Stdlib.Mutex.protect sync_lock (fun () ->
+              deadline_held := true;
+              Stdlib.Condition.broadcast sync_cond;
+              while not !align_starting do
+                Stdlib.Condition.wait sync_cond sync_lock
+              done);
+          rendezvous_ok := true;
+          Unix.sleepf 0.5));
+  let identity =
+    Exn.protect
+      ~f:(fun () -> Context.timing_identity ctx)
+      ~finally:(fun () ->
+        Stdlib.Mutex.protect sync_lock (fun () ->
+            deadline_held := true;
+            Stdlib.Condition.broadcast sync_cond))
+  in
+  let aligned = Stdlib.Domain.join align_domain in
+  Utils.device_init_test_stall := None;
+  let reads_after_concurrent = Atomic.get prop_reads in
+  ignore (Context.thread_scratch_limit ctx : int option);
+  let reads_after_scratch = Atomic.get prop_reads in
+  Hip.hip_call_hook := None;
+  let identity_present = Option.is_some identity in
+  let expects_phase_probe =
+    Option.exists identity ~f:(fun (id : Ir.Backend_intf.timing_identity) ->
+        Stdio.eprintf "device_signature: %s\n%!" id.device_signature;
+        String.is_substring id.device_signature ~substring:"timing_queue_phase")
+  in
+  Stdio.printf "reads_after_open=%d\n%!" reads_after_open;
+  Stdio.printf "reads_after_concurrent=%d\n%!" reads_after_concurrent;
+  Stdio.printf "reads_after_scratch=%d\n%!" reads_after_scratch;
+  Stdio.printf "rendezvous=%s\n%!" (if !rendezvous_ok then "ok" else "missed");
+  Stdio.printf "stall_calls=%d\n%!" (Atomic.get stall_calls);
+  Stdio.printf "identity=%s\n%!" (if identity_present then "present" else "absent");
+  Stdio.printf "phase_probe_expected=%s\n%!" (if expects_phase_probe then "yes" else "no");
+  Stdio.printf "phase_probe_aligned=%s\n%!" (if aligned then "yes" else "no");
+  Stdio.printf "completed\n%!"
+
 let read_lines path =
   Exn.protect
     ~f:(fun () -> Stdio.In_channel.read_lines path)
     ~finally:(fun () -> Stdlib.Sys.remove path)
 
-let parent () =
+let run_child ?(extra_flags = []) ~deadline ~mode () =
   let exe = Stdlib.Sys.executable_name in
   let out = Stdlib.Filename.temp_file "ocannl-hip-init-" ".out" in
   let err = Stdlib.Filename.temp_file "ocannl-hip-init-" ".err" in
   let open_w path = Unix.openfile path [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
   let fd_out = open_w out and fd_err = open_w err in
-  let pid =
-    Unix.create_process exe
-      [| exe; "--ocannl_device_init_deadline=0.5"; "child" |]
-      Unix.stdin fd_out fd_err
+  let argv =
+    Array.of_list
+      ((exe :: ("--ocannl_device_init_deadline=" ^ deadline) :: extra_flags) @ [ "child"; mode ])
   in
+  let pid = Unix.create_process exe argv Unix.stdin fd_out fd_err in
   Unix.close fd_out;
   Unix.close fd_err;
   let _, status = Unix.waitpid [] pid in
   let out = read_lines out and err = read_lines err in
-  List.iter (out @ err) ~f:(Stdio.eprintf "child: %s (not part of the golden)\n");
+  List.iter (out @ err) ~f:(Stdio.eprintf "child[%s]: %s (not part of the golden)\n%!" mode);
+  (status, out, err)
+
+let hip_to_code_dies_by_deadline () =
+  let status, out, err = run_child ~deadline:"0.5" ~mode:"driver-init" () in
   let by_sigalrm = match status with Unix.WSIGNALED s -> s = Stdlib.Sys.sigalrm | _ -> false in
   let says line = List.mem out line ~equal:String.equal in
   let diagnostic =
     List.exists err
       ~f:(String.is_prefix ~prefix:(Utils.device_init_deadline_tag ^ " hip device initialization"))
   in
-  Stdio.eprintf "backend: %s (not part of the golden)\n%!" backend_name;
-  gated
-    ~when_:(Utils.device_init_deadline_supported ())
-    ~on:"a platform without SIGALRM" ~aggregation:`Environment claim
-    (by_sigalrm && says "stall-began" && (not (says "survived")) && diagnostic)
+  by_sigalrm && says "stall-began" && (not (says "survived")) && diagnostic
+
+let concurrent_metadata_single_read () =
+  (* Retry a fresh child up to three times only on a demonstrated missed cold-cache overlap (healthy
+     exit with [stall_calls=2], meaning Domain B hit the warm cache); any other count, a missing
+     counter, a SIGALRM death, or an extra driver read fails immediately. Requiring [stall_calls=3]
+     guarantees the cold-cache overlap actually ran. *)
+  let rec attempt n =
+    let status, out, err =
+      run_child
+        ~extra_flags:[ "--ocannl_hip_scratch_validation=true" ]
+        ~deadline:"4" ~mode:"concurrent-metadata" ()
+    in
+    let exited_0 = match status with Unix.WEXITED 0 -> true | _ -> false in
+    let says line = List.mem out line ~equal:String.equal in
+    let no_deadline_diagnostic =
+      not (List.exists err ~f:(String.is_prefix ~prefix:Utils.device_init_deadline_tag))
+    in
+    let healthy_single_read =
+      exited_0 && says "reads_after_open=0" && says "reads_after_concurrent=1"
+      && says "reads_after_scratch=1" && says "rendezvous=ok" && says "identity=present"
+      && says "completed" && no_deadline_diagnostic
+    in
+    if healthy_single_read && says "stall_calls=3" then true
+    else if healthy_single_read && says "stall_calls=2" && n < 3 then (
+      Stdio.eprintf
+        "concurrent-metadata attempt %d missed cold-cache overlap; retrying (not part of the golden)\n\
+         %!"
+        n;
+      attempt (n + 1))
+    else false
+  in
+  attempt 1
 
 let () =
-  match Stdlib.Sys.argv with
-  | [| _; _; "child" |] -> child ()
-  | _ when String.equal backend_name "hip" -> parent ()
-  | _ -> skipped ~backend:backend_name claim
+  let args =
+    Array.to_list Stdlib.Sys.argv |> List.tl_exn
+    |> List.filter ~f:(fun a -> not (String.is_prefix a ~prefix:"--"))
+  in
+  match args with
+  | [ "child"; "driver-init" ] -> child_driver_init ()
+  | [ "child"; "concurrent-metadata" ] -> child_concurrent_metadata ()
+  | _ ->
+      Stdio.eprintf "backend: %s (not part of the golden)\n%!" backend_name;
+      let leg = Verdict.leg ~when_:(String.equal backend_name "hip") ~on:backend_name () in
+      Hip_driver_init_deadline_claims.run ~leg ~hip_to_code_dies_by_deadline
+        ~concurrent_metadata_single_read

@@ -38,3 +38,64 @@ fallback: 32 KiB unpadded transposed W declines source-minor remapping: true
 fallback: 48 KiB padded transposed W maps slot 0 with unit stride on K: true
 divfirst: fallback slot 0 divides outer 32-trip loop with zero idle-lane guards: true
 divfirst: tile store is partitioned across both Workgroup loops: true
+residency: tuf 64x64x32 unsaturated at b8 (64 blocks <= 112): true
+residency: tuf 64x64x32 exact boundary (112 blocks = 16 * 7) does not trigger: true
+residency: tuf 64x64x32 triggers past boundary (113 blocks > 16 * 7): true
+residency: tuf 64x64x32 triggers at b256 (2048 blocks): true
+residency: rog 32x32x128 exact boundary (92 blocks = 46 * 2) does not trigger: true
+residency: rog 32x32x128 triggers past boundary (93 blocks > 46 * 2): true
+residency: rog 64x64x32 with 1 KiB reserve stays 5 -> 5 WGs/SM and does not trigger: true
+residency: A100 32x32x128 with 1 KiB reserve stays 4 -> 4 WGs/SM and does not trigger: true
+residency: RTX alone on 32x32x64 stays 5 -> 5 and does not trigger: true
+residency: A100 alone on 32x32x64 drops 9 -> 8 and triggers: true
+residency: mixed RTX+A100 host on 32x32x64 preserves A100 9 -> 8 drop: true
+residency: rog thread-bound 64x64x8 (4096 -> 5248 B, wg=256) never triggers: true
+residency: warp-rounding caps 16-thread WG at 32 -> 32 (does not trigger): true
+residency: without warp-rounding the same 16-thread WG drops 64 -> 46 (triggers): true
+residency: rog mp_max_blocks=24 caps 16x16x8/4x4 at 24 -> 24 (does not trigger): true
+residency: removing rog mp_max_blocks lets 16x16x8/4x4 drop 48 -> 42 (triggers): true
+residency: rog 32x32x128 triggers when workgroup_residency is present: true
+residency: missing workgroup_residency ([]) suppresses the same triggering 32x32x128 case: true
+residency: equal unpadded and padded bytes never trigger: true
+residency: HIP gfx1102 wave32 classifies as 128 KiB WGP with 32-block cap: true
+residency: HIP gfx90a wave64 classifies as 64 KiB CU with wave64 rounding: true
+residency: HIP gfx1030 (unverified RDNA2) fails closed to None: true
+residency: HIP gfx1030-only host produces no residency entries: true
+residency: HIP unknown arch and mismatched warp size fail closed to None: true
+residency: mixed HIP gfx1030+gfx90a excludes gfx1030 and retains only gfx90a CU tuple: true
+residency: mixed HIP gfx1102+gfx90a keeps two coherent WGP and CU tuples: true
+residency: mixed HIP gfx1102+gfx90a stays false when unsaturated on both (64 blocks): true
+residency: mixed HIP gfx1102+gfx90a triggers when saturated on gfx1102 alone (200 blocks): true
+residency: CDNA mp_warp_size=64 overrides simdgroup_width=32 (32-thread WG stays 32 -> 32): true
+residency: clearing CDNA mp_warp_size falls back to 32 and drops 64 -> 46: true
+residency: tuf outproj b8 64x64x32 emits only the padded leaf: true
+residency: tuf outproj b256 64x64x32 emits padded then nopad sibling: true
+residency: rog outproj b256 32x32x128 emits padded then nopad sibling: true
+residency: rog outproj b256 16x16x256 emits padded then nopad sibling: true
+residency: rog alone on outproj b256 32x32x64 emits only the padded leaf: true
+residency: A100 alone on outproj b256 32x32x64 emits padded then nopad sibling: true
+residency: mixed RTX+A100 on outproj b256 32x32x64 emits padded then nopad sibling: true
+residency: rog qkv b256 64x64x8 emits only the padded leaf: true
+residency: 64x64x32 padded sibling uses 17920 B and nopad sibling uses 16384 B: true
+residency: parity reference has a nonzero cell: true
+residency: executed 64x64x32 padded matches serial reference: true
+residency: executed 64x64x32 nopad sibling matches serial reference: true
+gh2552: rog outproj b256 16x16x8/4x4 bgrid emits only the padded leaf: true
+gh2552: tuf outproj b256 16x16x8/4x4 bgrid emits only the padded leaf: true
+gh2552: outproj b256 16x16x8/4x4 bgrid launches a (4, 4, 1) workgroup and allocates 1408 B: true
+gh2552: outproj b256 16x16x8/4x4 bgrid has zero copy guards: true
+gh2552: outproj b256 16x16x8/4x4 bgrid partitions both tile stores across 2 WG loops: true
+gh2552: outproj b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor axis: true
+gh2552: outproj b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor axis: true
+gh2552: rog qkv b256 16x16x8/4x4 bgrid emits only the padded leaf: true
+gh2552: qkv b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor axis: true
+gh2552: qkv b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor axis: true
+gh2552: every shipped rog outproj b256 scalar leaf places a WG axis at unit stride on w minor: true
+gh2552: every shipped tuf outproj b256 scalar leaf places a WG axis at unit stride on w minor: true
+gh2552: every shipped rog qkv b256 scalar leaf places a WG axis at unit stride on w minor: true
+gh2552: every shipped tuf qkv b256 scalar leaf places a WG axis at unit stride on w minor: true
+gh2552: parity outproj fixture 16x16x8/4x4 bgrid launches (4, 4, 1) and allocates 1408 B: true
+gh2552: parity outproj fixture 16x16x8/4x4 bgrid has zero copy guards: true
+gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor: true
+gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor: true
+gh2552: executed 16x16x8/4x4 bgrid parity outproj fixture matches serial reference: true

@@ -38,13 +38,15 @@ from test.test_gpu_memory_census import GpuMemoryCensusTest  # same unittest dis
 from test.test_bench_line_scan import BenchLineReaderScanTest  # noqa: F401  (likewise)
 from test.test_modes import ModeReportTest, ModeRuleTest  # noqa: F401  (likewise)
 from test.test_fixture_compare import FixtureCompareTest, write_safetensors  # noqa: F401
+from test.test_isolated_kernels import IsolatedKernelsTest  # noqa: F401  (likewise)
 from test_cells import (  # noqa: F401  (likewise)
     AbDriverTest, CellCommandTest, ConfigRecordsExpectTest, ConsistencyCheckTest,
     Gh1051AbDriverTest, Gh1180DriverTest, Gh1253FlipDriverTest, Gh1279DriverTest,
     Gh1557DriverTest, Gh740DriverTest, ProgressCommandTest, ProseTraceScanTest,
     ShellDriverDeclarationTest, shell_driver_path)
 from test.test_cell_group import (
-    cap_counted_from, interrupt_once_published, kill_the_group_on_cleanup, publish_pid)
+    cap_counted_from, interrupt_once_published, kill_the_group_on_cleanup, publish_pid,
+    reap_or_kill, wait_zombie)
 
 HERE = Path(__file__).resolve().parent
 
@@ -1720,6 +1722,65 @@ class TensorizationTest(unittest.TestCase):
         self.assertIn("tensorized", table)
 
 
+def _run_two_pass_ocannl_sweep(fake_cell, *, workload="subtest"):
+    """Run an isolated cc default+tuned two-pass sweep in a TemporaryDirectory."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        fixtures = tmp / "fixtures"
+        fixtures.mkdir()
+        (fixtures / fixture_digest.DIGEST_FILE).write_bytes(
+            (HERE / "fixtures" / fixture_digest.DIGEST_FILE).read_bytes()
+        )
+        header = json.dumps({"__metadata__": {"model": "mlp", "mode": "train"}}).encode()
+        (fixtures / f"{workload}.safetensors").write_bytes(
+            len(header).to_bytes(8, "little") + header
+        )
+        out = io.StringIO()
+        environ = {k: v for k, v in os.environ.items() if not k.startswith("OCANNL_")}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(unittest.mock.patch.dict(os.environ, environ, clear=True))
+            stack.enter_context(unittest.mock.patch.object(orchestrate, "HERE", tmp))
+            stack.enter_context(
+                unittest.mock.patch.object(orchestrate, "RESULTS_DIR", tmp / "results")
+            )
+            stack.enter_context(unittest.mock.patch.object(orchestrate, "run_cell", fake_cell))
+            stack.enter_context(
+                unittest.mock.patch.object(
+                    orchestrate, "install_termination_handler", lambda: None
+                )
+            )
+            stack.enter_context(
+                unittest.mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "orchestrate.py",
+                        "--only",
+                        "ocannl",
+                        "--gpu",
+                        "none",
+                        "--tuned",
+                        "--skip-build",
+                        "--no-fixture-digest-check",
+                        "--skip-box-check",
+                    ],
+                )
+            )
+            stack.enter_context(contextlib.redirect_stdout(out))
+            rc = 0
+            try:
+                orchestrate.main()
+            except SystemExit as failed:
+                rc = failed.code
+        rows = [
+            strict_loads(line)
+            for line in (tmp / "results" / "results.jsonl").read_text().splitlines()
+        ]
+        [tuned_row] = [r for r in rows if r["variant"] == "tuned"]
+        report_text = (tmp / "results" / "report.md").read_text()
+        return rc, out.getvalue(), tuned_row, report_text
+
+
 class SubstitutionTest(unittest.TestCase):
     """gh-ocannl-1559: a tuned cell whose timed process shipped the untuned default is flagged.
 
@@ -1757,17 +1818,6 @@ class SubstitutionTest(unittest.TestCase):
         # gh-ocannl-1613: a substituted ship is a sweep gate (exit 1 with SUBSTITUTION GATE), while
         # report.md still renders the row marked SHIPPED UNTUNED; an unsubstituted ship passes.
         def run_sweep(ship_substituted, substituted_from=None):
-            tmp = Path(tempfile.mkdtemp())
-            fixtures = tmp / "fixtures"
-            fixtures.mkdir()
-            (fixtures / fixture_digest.DIGEST_FILE).write_bytes(
-                (HERE / "fixtures" / fixture_digest.DIGEST_FILE).read_bytes()
-            )
-            header = json.dumps({"__metadata__": {"model": "mlp", "mode": "train"}}).encode()
-            (fixtures / "subtest.safetensors").write_bytes(
-                len(header).to_bytes(8, "little") + header
-            )
-
             def fake_cell(label, cmd, env=None, **_):
                 if "tuned" not in label:
                     row = cell("ocannl", "cc", "default", [2.3026, 2.3010, 2.3000])
@@ -1792,38 +1842,8 @@ class SubstitutionTest(unittest.TestCase):
                 )
                 return row, None
 
-            out = io.StringIO()
-            environ = {k: v for k, v in os.environ.items() if not k.startswith("OCANNL_")}
-            with contextlib.ExitStack() as stack:
-                stack.enter_context(unittest.mock.patch.dict(os.environ, environ, clear=True))
-                stack.enter_context(unittest.mock.patch.object(orchestrate, "HERE", tmp))
-                stack.enter_context(
-                    unittest.mock.patch.object(orchestrate, "RESULTS_DIR", tmp / "results")
-                )
-                stack.enter_context(unittest.mock.patch.object(orchestrate, "run_cell", fake_cell))
-                stack.enter_context(
-                    unittest.mock.patch.object(
-                        orchestrate, "install_termination_handler", lambda: None
-                    )
-                )
-                stack.enter_context(
-                    unittest.mock.patch.object(
-                        sys,
-                        "argv",
-                        [
-                            "orchestrate.py", "--only", "ocannl", "--gpu", "none",
-                            "--tuned", "--skip-build", "--no-fixture-digest-check",
-                            "--skip-box-check",
-                        ],
-                    )
-                )
-                stack.enter_context(contextlib.redirect_stdout(out))
-                rc = 0
-                try:
-                    orchestrate.main()
-                except SystemExit as failed:
-                    rc = failed.code
-            return rc, out.getvalue(), (tmp / "results" / "report.md").read_text()
+            rc, stdout, _, report_text = _run_two_pass_ocannl_sweep(fake_cell, workload="subtest")
+            return rc, stdout, report_text
 
         rc, stdout, report_text = run_sweep(True, "grid 128")
         self.assertEqual(rc, 1, stdout)
@@ -1840,17 +1860,6 @@ class SubstitutionTest(unittest.TestCase):
         # A two-pass cell whose first (search) pass substituted while its fresh replay pass shipped
         # measured still fails the sweep (with a pass-specific diagnostic) because pass 1's
         # compile_s is published, while the replay row is not marked SHIPPED UNTUNED.
-        tmp = Path(tempfile.mkdtemp())
-        fixtures = tmp / "fixtures"
-        fixtures.mkdir()
-        (fixtures / fixture_digest.DIGEST_FILE).write_bytes(
-            (HERE / "fixtures" / fixture_digest.DIGEST_FILE).read_bytes()
-        )
-        header = json.dumps({"__metadata__": {"model": "mlp", "mode": "train"}}).encode()
-        (fixtures / "subtest.safetensors").write_bytes(
-            len(header).to_bytes(8, "little") + header
-        )
-
         def fake_cell(label, cmd, env=None, **_):
             if "tuned" not in label:
                 row = cell("ocannl", "cc", "default", [2.3026, 2.3010, 2.3000])
@@ -1875,44 +1884,13 @@ class SubstitutionTest(unittest.TestCase):
             )
             return row, None
 
-        out = io.StringIO()
-        environ = {k: v for k, v in os.environ.items() if not k.startswith("OCANNL_")}
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(unittest.mock.patch.dict(os.environ, environ, clear=True))
-            stack.enter_context(unittest.mock.patch.object(orchestrate, "HERE", tmp))
-            stack.enter_context(
-                unittest.mock.patch.object(orchestrate, "RESULTS_DIR", tmp / "results")
-            )
-            stack.enter_context(unittest.mock.patch.object(orchestrate, "run_cell", fake_cell))
-            stack.enter_context(
-                unittest.mock.patch.object(
-                    orchestrate, "install_termination_handler", lambda: None
-                )
-            )
-            stack.enter_context(
-                unittest.mock.patch.object(
-                    sys,
-                    "argv",
-                    [
-                        "orchestrate.py", "--only", "ocannl", "--gpu", "none",
-                        "--tuned", "--skip-build", "--no-fixture-digest-check",
-                        "--skip-box-check",
-                    ],
-                )
-            )
-            stack.enter_context(contextlib.redirect_stdout(out))
-            with self.assertRaises(SystemExit) as failed:
-                orchestrate.main()
-        self.assertEqual(failed.exception.code, 1, out.getvalue())
-        self.assertIn("SUBSTITUTION GATE: 1 tuned cell(s)", out.getvalue())
-        self.assertIn("(search pass discarded grid 128)", out.getvalue())
-        report_text = (tmp / "results" / "report.md").read_text()
+        rc, stdout, tuned_row, report_text = _run_two_pass_ocannl_sweep(
+            fake_cell, workload="subtest"
+        )
+        self.assertEqual(rc, 1, stdout)
+        self.assertIn("SUBSTITUTION GATE: 1 tuned cell(s)", stdout)
+        self.assertIn("(search pass discarded grid 128)", stdout)
         self.assertNotIn(orchestrate.SUBSTITUTED_MARK, report_text)
-        rows = [
-            json.loads(line)
-            for line in (tmp / "results" / "results.jsonl").read_text().splitlines()
-        ]
-        [tuned_row] = [r for r in rows if r["variant"] == "tuned"]
         self.assertIs(tuned_row["search_pass_ship_substituted"], True)
         self.assertEqual(tuned_row["search_pass_substituted_from"], "grid 128")
         self.assertNotIn("ship_substituted", tuned_row)
@@ -1939,6 +1917,366 @@ class SubstitutionTest(unittest.TestCase):
         self.assertEqual(orchestrate.substitution_check(tuned), [])
         flipped = [dict(r, tune=dict(r["tune"], ship_substituted=True)) for r in tuned]
         self.assertEqual(orchestrate.substitution_check(flipped), flipped)
+
+
+class SearchPassArmHealthTest(unittest.TestCase):
+    """gh-ocannl-2514: pass-1 arm health survives two-pass cache replay.
+
+    Pass 2 cleanly replays whatever schedule made it into `autotune_cache`, dropping pass 1's
+    arms. `search_pass_arms` preserves pass 1's `state`, `terminal_failure`, `budget_cut`, and
+    refused timing-window counts onto the pass-2 row: dead placement arms and refused timing
+    windows fail the sweep (`SEARCH-HEALTH GATE` + `SEARCH-HEALTH FAILURE` in `report.md`),
+    while `budget_cut` and `searched-budget-fallback` are announced as a notice (`BUDGET NOTICE`
+    + `**budget-bounded**` in `report.md`) without failing the sweep.
+    """
+
+    def arm(
+        self,
+        name,
+        *,
+        state="searched",
+        budget_cut=False,
+        timings_contended=0,
+        timings_unbatched=0,
+        timings_unreadable=0,
+        terminal_failure=None,
+    ):
+        a = TensorizationTest.arm(self, name, False, "not-requested")
+        a.update(
+            state=state,
+            budget_cut=budget_cut,
+            timings_contended=timings_contended,
+            timings_unbatched=timings_unbatched,
+            timings_unreadable=timings_unreadable,
+            terminal_failure=terminal_failure,
+        )
+        return a
+
+    def run_two_pass_sweep(self, pass1_arms, pass2_arms=None):
+        replay_arms = (
+            pass2_arms
+            if pass2_arms is not None
+            else [self.arm("B", state="cache-replay")]
+        )
+
+        def fake_cell(label, cmd, env=None, **_):
+            if "tuned" not in label:
+                row = cell("ocannl", "cc", "default", [2.3026, 2.3010, 2.3000])
+                row.update(workload="healthtest", searched=False)
+                return row, None
+            is_search = "(search pass)" in label
+            row = cell("ocannl", "cc", "tuned", [2.3026, 2.3010, 2.3000])
+            row.update(
+                workload="healthtest",
+                searched=is_search,
+                tune={
+                    "shipped": "B",
+                    "placement_replay": not is_search,
+                    "shipped_digest": "bbbb",
+                    "ship_substituted": False,
+                    "substituted_from": None,
+                    "searches": len(pass1_arms) if is_search else 0,
+                    "replays": 0 if is_search else len(replay_arms),
+                    "no_searches": 0,
+                    "arms": pass1_arms if is_search else replay_arms,
+                },
+            )
+            return row, None
+
+        return _run_two_pass_ocannl_sweep(fake_cell, workload="healthtest")
+
+    def test_clean_two_pass_replay_passes_and_preserves_search_pass_arms(self):
+        rc, stdout, tuned_row, report_text = self.run_two_pass_sweep(
+            [self.arm("A"), self.arm("B")]
+        )
+        self.assertEqual(rc, 0, stdout)
+        self.assertNotIn("SEARCH-HEALTH GATE", stdout)
+        self.assertNotIn("BUDGET NOTICE", stdout)
+        self.assertNotIn("SEARCH-HEALTH FAILURE", report_text)
+        self.assertNotIn("**budget-bounded**", report_text)
+        self.assertEqual(
+            tuned_row["search_pass_arms"],
+            [
+                {
+                    "arm": "A",
+                    "state": "searched",
+                    "budget_cut": False,
+                    "timings_contended": 0,
+                    "timings_unbatched": 0,
+                    "timings_unreadable": 0,
+                    "terminal_failure": None,
+                },
+                {
+                    "arm": "B",
+                    "state": "searched",
+                    "budget_cut": False,
+                    "timings_contended": 0,
+                    "timings_unbatched": 0,
+                    "timings_unreadable": 0,
+                    "terminal_failure": None,
+                },
+            ],
+        )
+        self.assertNotIn("arm_health_issues", tuned_row)
+        self.assertNotIn("budget_cut_arms", tuned_row)
+
+    def test_dead_placement_arm_on_pass1_fails_sweep_even_when_pass2_replays_cleanly(self):
+        rc, stdout, tuned_row, report_text = self.run_two_pass_sweep(
+            [
+                self.arm("A", state="search-died", terminal_failure="CUDA_ERROR_OUT_OF_MEMORY"),
+                self.arm("B"),
+            ]
+        )
+        self.assertEqual(rc, 1, stdout)
+        self.assertIn("SEARCH-HEALTH GATE: 1 tuned cell(s)", stdout)
+        self.assertIn("search pass arm A: terminal_failure: CUDA_ERROR_OUT_OF_MEMORY", stdout)
+        self.assertIn("SEARCH-HEALTH FAILURE", report_text)
+        self.assertIn("search pass arm A: terminal_failure: CUDA_ERROR_OUT_OF_MEMORY", report_text)
+        self.assertEqual(tuned_row["search_pass_arms"][0]["terminal_failure"], "CUDA_ERROR_OUT_OF_MEMORY")
+        self.assertEqual(len(tuned_row["arm_health_issues"]), 1)
+        self.assertEqual(tuned_row["arm_health_issues"][0]["arm"], "A")
+        self.assertEqual(tuned_row["arm_health_issues"][0]["pass"], "search")
+
+        # State search-died / pre-search-failure with null terminal_failure still fails the gate,
+        # and an adversarial detail string with newline/pipe is escaped rather than breaking logs.
+        rc_state, stdout_state, _, report_state = self.run_two_pass_sweep(
+            [
+                self.arm("A", state="pre-search-failure", terminal_failure=None),
+                self.arm("B", state="search-died", terminal_failure="boom\nPARITY GATE: fake|col"),
+            ]
+        )
+        self.assertEqual(rc_state, 1, stdout_state)
+        self.assertIn("search pass arm A: terminal_failure: pre-search-failure", stdout_state)
+        self.assertNotIn("\nPARITY GATE: fake", stdout_state)
+        self.assertIn("search pass arm B: terminal_failure:", report_state)
+
+    def test_refused_timing_windows_on_pass1_fail_sweep_even_when_pass2_replays_cleanly(self):
+        cases = [
+            (
+                "host contention",
+                dict(timings_contended=2, timings_unbatched=0, timings_unreadable=0),
+                "refused timing windows: 2 contended",
+            ),
+            (
+                "unbatched only",
+                dict(timings_contended=1, timings_unbatched=1, timings_unreadable=0),
+                "refused timing windows: 1 unbatched",
+            ),
+            (
+                "unreadable only",
+                dict(timings_contended=1, timings_unbatched=0, timings_unreadable=1),
+                "refused timing windows: 1 unreadable",
+            ),
+            (
+                "mixed breakdown",
+                dict(timings_contended=4, timings_unbatched=1, timings_unreadable=2),
+                "refused timing windows: 1 contended, 1 unbatched, 2 unreadable",
+            ),
+            (
+                "unbatched without contended total",
+                dict(timings_contended=0, timings_unbatched=1, timings_unreadable=0),
+                "refused timing windows: 1 unbatched",
+            ),
+        ]
+        for label, counts, expected in cases:
+            with self.subTest(label):
+                rc, stdout, tuned_row, report_text = self.run_two_pass_sweep(
+                    [self.arm("A"), self.arm("B", **counts)]
+                )
+                self.assertEqual(rc, 1, stdout)
+                self.assertIn("SEARCH-HEALTH GATE: 1 tuned cell(s)", stdout)
+                self.assertIn(f"search pass arm B: {expected}", stdout)
+                self.assertIn("SEARCH-HEALTH FAILURE", report_text)
+                self.assertIn(f"search pass arm B: {expected}", report_text)
+                self.assertEqual(len(tuned_row["arm_health_issues"]), 1)
+                self.assertEqual(tuned_row["arm_health_issues"][0]["arm"], "B")
+                if label in ("unbatched only", "unreadable only"):
+                    [gate_line] = [
+                        line for line in stdout.splitlines()
+                        if line.startswith("SEARCH-HEALTH GATE:")
+                    ]
+                    self.assertNotIn("contended", gate_line)
+
+    def test_legacy_runner_omitting_refusal_breakdown_preserves_unknown_cause(self):
+        # BENCH_OCANNL_TREE (gh-ocannl-2008): an older runner (e.g. a88da3a2c^) counted unreadable
+        # windows inside timings_contended while omitting timings_unreadable from JSON. Carry only
+        # the keys the runner supplied and label an incomplete breakdown's remainder as unknown
+        # rather than fabricating timings_unreadable=0 and misreporting host contention.
+        def legacy_arm(name, *, omit, **kwargs):
+            a = self.arm(name, **kwargs)
+            for key in omit:
+                a.pop(key, None)
+            return a
+
+        cases = [
+            (
+                "omits timings_unreadable, 1 refused total",
+                ("timings_unreadable",),
+                dict(timings_contended=1, timings_unbatched=0),
+                "refused timing windows: 1 cause unknown (breakdown incomplete)",
+            ),
+            (
+                "omits timings_unreadable, 1 unbatched + 1 unknown",
+                ("timings_unreadable",),
+                dict(timings_contended=2, timings_unbatched=1),
+                "refused timing windows: 1 cause unknown (breakdown incomplete), 1 unbatched",
+            ),
+            (
+                "omits timings_unreadable, total accounted for by unbatched",
+                ("timings_unreadable",),
+                dict(timings_contended=1, timings_unbatched=1),
+                "refused timing windows: 1 unbatched",
+            ),
+            (
+                "omits both subset counters",
+                ("timings_unbatched", "timings_unreadable"),
+                dict(timings_contended=2),
+                "refused timing windows: 2 cause unknown (breakdown incomplete)",
+            ),
+        ]
+        for label, omitted, counts, expected in cases:
+            with self.subTest(label):
+                rc, stdout, tuned_row, report_text = self.run_two_pass_sweep(
+                    [
+                        legacy_arm("A", omit=omitted),
+                        legacy_arm("B", omit=omitted, **counts),
+                    ],
+                    pass2_arms=[legacy_arm("B", omit=omitted, state="cache-replay")],
+                )
+                self.assertEqual(rc, 1, stdout)
+                [gate_line] = [
+                    line for line in stdout.splitlines() if line.startswith("SEARCH-HEALTH GATE:")
+                ]
+                self.assertIn(f"search pass arm B: {expected}", gate_line)
+                self.assertNotIn("contended", gate_line)
+                self.assertIn(f"search pass arm B: {expected}", report_text)
+                for key in omitted:
+                    self.assertNotIn(key, tuned_row["search_pass_arms"][0])
+                    self.assertNotIn(key, tuned_row["search_pass_arms"][1])
+                    self.assertNotIn(key, tuned_row["arm_health_issues"][0])
+
+        # Clean legacy pass 1 still omits unreported keys instead of fabricating zeros.
+        rc_ok, stdout_ok, row_ok, _ = self.run_two_pass_sweep(
+            [
+                legacy_arm("A", omit=("timings_unreadable",)),
+                legacy_arm("B", omit=("timings_unreadable",)),
+            ],
+            pass2_arms=[legacy_arm("B", omit=("timings_unreadable",), state="cache-replay")],
+        )
+        self.assertEqual(rc_ok, 0, stdout_ok)
+        self.assertNotIn("timings_unreadable", row_ok["search_pass_arms"][0])
+        self.assertNotIn("timings_unreadable", row_ok["search_pass_arms"][1])
+        self.assertNotIn("arm_health_issues", row_ok)
+
+    def test_budget_cut_and_budget_fallback_on_pass1_record_notice_without_failing_sweep(self):
+        # Pass-1 losing arm A hit budget_cut; pass 2 replays uncapped winning arm B.
+        rc, stdout, tuned_row, report_text = self.run_two_pass_sweep(
+            [self.arm("A", budget_cut=True), self.arm("B", budget_cut=False)]
+        )
+        self.assertEqual(rc, 0, stdout)
+        self.assertNotIn("SEARCH-HEALTH GATE", stdout)
+        self.assertIn("BUDGET NOTICE: 1 tuned cell(s)", stdout)
+        self.assertIn("search pass arm A: budget_cut", stdout)
+        self.assertIn("**budget-bounded**", report_text)
+        self.assertIn("search pass arm A: budget_cut", report_text)
+        # No per-cell budget flag on the row -> report does not falsely claim a +... variant mark.
+        self.assertNotIn("+tune_call_budget_seconds=", report_text)
+        self.assertNotIn("+autotune_budget_seconds=", report_text)
+        self.assertTrue(tuned_row["search_pass_arms"][0]["budget_cut"])
+        self.assertEqual(len(tuned_row["budget_cut_arms"]), 1)
+        self.assertFalse(tuned_row["budget_cut_arms"][0]["budget_fallback"])
+
+        # Pass-1 losing arm A fell back to the unmeasured default after a budget cut.
+        rc_fb, stdout_fb, row_fb, report_fb = self.run_two_pass_sweep(
+            [
+                self.arm("A", state="searched-budget-fallback", budget_cut=True),
+                self.arm("B", budget_cut=False),
+            ]
+        )
+        self.assertEqual(rc_fb, 0, stdout_fb)
+        self.assertNotIn("SEARCH-HEALTH GATE", stdout_fb)
+        self.assertIn("BUDGET NOTICE: 1 tuned cell(s)", stdout_fb)
+        self.assertIn("search pass arm A: searched-budget-fallback", stdout_fb)
+        self.assertIn("**budget-bounded**", report_fb)
+        self.assertIn("search pass arm A: searched-budget-fallback", report_fb)
+        self.assertEqual(row_fb["search_pass_arms"][0]["state"], "searched-budget-fallback")
+        self.assertTrue(row_fb["budget_cut_arms"][0]["budget_fallback"])
+
+        # When pass 2 replays a cached budget_cut arm, that arm is reported once, not twice.
+        rc_dup, stdout_dup, row_dup, report_dup = self.run_two_pass_sweep(
+            [self.arm("A", budget_cut=False), self.arm("B", budget_cut=True)],
+            pass2_arms=[self.arm("B", state="cache-replay", budget_cut=True)],
+        )
+        self.assertEqual(rc_dup, 0, stdout_dup)
+        self.assertEqual(len(row_dup["budget_cut_arms"]), 1)
+        [notice_line] = [
+            line for line in stdout_dup.splitlines() if line.startswith("BUDGET NOTICE:")
+        ]
+        self.assertEqual(notice_line.count("arm B: budget_cut"), 1, notice_line)
+        self.assertEqual(report_dup.count("arm B: budget_cut"), 1, report_dup)
+
+        # A fresh pass-2 search hitting budget_cut under the same arm name as a pass-1 fallback is
+        # NOT a cache replay and must not be deduplicated away.
+        fresh_row = {
+            "workload": "healthtest",
+            "framework": "ocannl",
+            "backend": "cc",
+            "variant": "tuned",
+            "searched": True,
+            "search_pass_arms": [
+                {
+                    "arm": "A",
+                    "state": "searched-budget-fallback",
+                    "budget_cut": True,
+                    "timings_contended": 0,
+                    "timings_unbatched": 0,
+                    "timings_unreadable": 0,
+                    "terminal_failure": None,
+                }
+            ],
+            "tune": {
+                "shipped": "A",
+                "searches": 1,
+                "replays": 0,
+                "no_searches": 0,
+                "arms": [self.arm("A", state="searched", budget_cut=True)],
+            },
+        }
+        self.assertEqual(orchestrate.budget_cut_check([fresh_row]), [fresh_row])
+        self.assertEqual(
+            [(a["pass"], a["arm"], a["budget_fallback"]) for a in fresh_row["budget_cut_arms"]],
+            [("search", "A", True), ("timed", "A", False)],
+        )
+        fresh_notice = orchestrate.budget_cut_notice([fresh_row])
+        self.assertIn("search pass arm A: searched-budget-fallback", fresh_notice)
+        self.assertIn("; arm A: budget_cut)", fresh_notice)
+
+    def test_the_runners_own_spelling_is_what_is_read(self):
+        # On the real OCaml emitter's diverged line (test/operations/bench_result_line.expected):
+        # arm A is search-died with terminal_failure, arm B is cache-replay with budget_cut=true,
+        # arm C is search-disabled, arm D has contended=2/unbatched=1 (1 contended, 1 unbatched),
+        # arm E has contended=1/unreadable=1 (1 unreadable). A renamed key on either side fails.
+        golden = [strict_loads(line) for line in OcannlResultLineTest.lines(OcannlResultLineTest)]
+        [tuned] = [r for r in golden if r.get("tune")]
+        carried = {
+            "workload": tuned["workload"],
+            "framework": tuned["framework"],
+            "backend": tuned["backend"],
+            "variant": tuned["variant"],
+            "search_pass_arms": orchestrate.search_pass_arm_health(tuned),
+        }
+        self.assertEqual(orchestrate.arm_health_check([carried]), [carried])
+        issues = {i["arm"]: i for i in carried["arm_health_issues"]}
+        self.assertEqual(set(issues), {"A", "D", "E"})
+        gate = orchestrate.arm_health_gate([carried])
+        self.assertIn("search pass arm A: terminal_failure:", gate)
+        self.assertIn("search pass arm D: refused timing windows: 1 contended, 1 unbatched", gate)
+        self.assertIn("search pass arm E: refused timing windows: 1 unreadable", gate)
+
+        self.assertEqual(orchestrate.budget_cut_check([carried]), [carried])
+        self.assertEqual([a["arm"] for a in carried["budget_cut_arms"]], ["B"])
+        notice = orchestrate.budget_cut_notice([carried])
+        self.assertIn("search pass arm B: budget_cut", notice)
 
 
 class GridNoticeTest(unittest.TestCase):
@@ -5606,22 +5944,23 @@ class CellTimeoutTest(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, "-c", "pass"], stdout=subprocess.DEVNULL, start_new_session=True
         )
-        self.addCleanup(proc.wait)
-        # Bounded, not `while alive`: against a probe that cannot see the distinction this must
-        # FAIL rather than hang. Deliberately unreaped throughout -- the process becomes a zombie
-        # in its own group (pgid == pid), and signal 0 still finds it.
-        end = time.monotonic() + 10
-        alive = True
-        while time.monotonic() < end and alive:
-            alive = (
-                cell_group._observe_posix_group(proc.pid, allow_zombie_gone=True)
-                is not cell_group.GONE
-            )
-            if alive:
-                time.sleep(0.02)
+        self.addCleanup(reap_or_kill, proc)
+        # Synchronize on the child exiting into zombie state (unreaped) via the kernel exit event
+        # with a load-tolerant cap, rather than racing startup against a fixed 10 s poll loop
+        # (gh-ocannl-2529). Deliberately unreaped throughout -- signal 0 still finds it, and a
+        # single census call must classify the zombie-only group as GONE (or fail immediately).
+        wait_zombie(proc)
         os.kill(proc.pid, 0)
 
-        self.assertFalse(alive, "a group of nothing but zombies read as alive")
+        self.assertIs(
+            cell_group._observe_posix_group(proc.pid, allow_zombie_gone=False),
+            cell_group.UNKNOWN,
+        )
+        self.assertIs(
+            cell_group._observe_posix_group(proc.pid, allow_zombie_gone=True),
+            cell_group.GONE,
+            "a group of nothing but zombies read as alive",
+        )
 
     def test_two_cells_killed_in_the_same_second_do_not_overwrite_each_other(self):
         # The stamp is second-resolution, so a low cap or a GPU column that wedges at once puts

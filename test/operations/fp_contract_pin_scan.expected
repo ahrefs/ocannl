@@ -90,7 +90,7 @@ test/operations/bf16_local_scratch.ml -- no-contraction: the kernel moves, conve
 test/operations/bf16_subnormal_storage.ml -- no-contraction: the legs copy, convert, add or halve; no product feeds an add
 test/operations/branchless_select.ml -- exact-operands: selects, adds and a pool gradient multiplying dyadic weights by one
 test/operations/cc_workgroup_shared_staging.ml -- exact-operands: dyadic small operands whose products and sums stay exact in f32
-test/operations/coalesce_numerics.ml -- not-cc: the executed bitwise claims are gated on a hardware grid, so cc skips them
+test/operations/coalesce_numerics.ml -- pinned off
 test/operations/codegen_text_scan_cases.ml -- not-executed: the bitwise text is fixture prose a codegen-text scan classifies
 test/operations/conv_family_tree.ml -- pinned off
 test/operations/conv_twin_packing.ml -- exact-operands: Ll_test.exact_partials derives the f32 reduction premise from the initialized operands after their required rounding.
@@ -128,7 +128,7 @@ test/operations/issue_calibration.ml -- not-executed: the bitwise claim compares
 test/operations/lane_bounds_static.ml -- no-contraction: Threefry uniform draws and plain addition, no product feeding an add
 test/operations/layer_norm_param_grad_split.ml -- same-shape: on cc seeded_default neither sinks nor splits, so every untuned leg compiles the default plan
 test/operations/lineage_recompile_step.ml -- exact-operands: integer inputs, eighth-step weights and a dyadic rate stay exact for the three steps
-test/operations/masked_persistent_fragment.ml -- not-cc: executed claims need a GPU advertising an f16 tile; cc skips them
+test/operations/masked_persistent_fragment.ml -- exact-operands: both f16->f32 graphs derive Ll_test.exact_partials over their products, and the f16->f16 narrowing leg runs only on GPUs advertising a wide f16 fragment scope
 test/operations/matmul_interchange.ml -- exact-operands: positive quarters and eighths with an explicit fma; every gradient sum is exact
 test/operations/metal_fp_contract.ml -- not-cc: every device claim sits in the Metal leg; cc skips them all
 test/operations/mma_bf16_seed_parity.ml -- not-cc: every device bitwise claim is a GPU leg; on cc it skips and nothing executes

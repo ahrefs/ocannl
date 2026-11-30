@@ -876,8 +876,9 @@ type entry = {
    29: gh-ocannl-2324 -- plain packed Grid with split k returns to the menu
    30: gh-ocannl-2506 -- Metal's untuned floor splits long reductions before GPU mapping
    31: gh-ocannl-1842 -- GPU scalar blocktiles use source-minor stage copies with 16-byte bank padding and 3D workgroup split for shallow K
+   32: gh-ocannl-2518 -- GPU scalar blocktiles emit a nopad sibling when bank padding drops a saturated residency tier
 *)
-let entry_version = 31
+let entry_version = 32
 
 let sanitize name =
   String.map name ~f:(fun c ->

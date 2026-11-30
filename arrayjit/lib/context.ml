@@ -99,6 +99,10 @@ type buffer_writer = Routine_writer of int | Released_writer
 type execution_ledger = {
   mutable next_id : int;
   mutable next_context_id : int;
+  release_mutex : Stdlib.Mutex.t;
+      (** Serializes release-time ledger retirement and [minted_holds] bookkeeping across concurrent
+          {!release} calls on the same context or upload forks (gh-ocannl-2547). Never held across
+          {!Backends.finalize} or recursive [release_ancestor] calls. *)
   minted_holds : minted_entry Hashtbl.M(Int).t;
       (** By release unit ([context_id]), the ancestors the unit holds ({!adopt_ancestor},
           gh-ocannl-1762): every value of the unit -- a [run] result, a linear upload, the routine's
@@ -258,22 +262,33 @@ and token_undo = {
   tu_prev_observed : int option;
 }
 
-let shared_write_tokens : int Map.M(Buffer_key).t ref = ref (Map.empty (module Buffer_key))
-let next_write_token = ref 0
+let shared_write_tokens : int Map.M(Buffer_key).t Atomic.t =
+  Atomic.make (Map.empty (module Buffer_key))
+
+let next_write_token = Atomic.make 0
+
+let update_shared_write_tokens f =
+  let rec loop () =
+    let cur = Atomic.get shared_write_tokens in
+    if Atomic.compare_and_set shared_write_tokens cur (f cur) then () else loop ()
+  in
+  loop ()
 
 (* Mint a token for [key] in [ledger]'s name; the record says how to undo it. *)
 let mint_write_token ledger key =
-  let token = !next_write_token in
-  Int.incr next_write_token;
+  let token = Atomic.fetch_and_add next_write_token 1 in
+  let prev_device = ref None in
+  update_shared_write_tokens (fun m ->
+      prev_device := Map.find m key;
+      Map.set m ~key ~data:token);
   let undo =
     {
       tu_key = key;
       tu_minted = token;
-      tu_prev_device = Map.find !shared_write_tokens key;
+      tu_prev_device = !prev_device;
       tu_prev_observed = Map.find ledger.observed_tokens key;
     }
   in
-  shared_write_tokens := Map.set !shared_write_tokens ~key ~data:token;
   ledger.observed_tokens <- Map.set ledger.observed_tokens ~key ~data:token;
   undo
 
@@ -282,14 +297,15 @@ let undo_write_token ledger { tu_key = key; tu_minted; tu_prev_device; tu_prev_o
   let restore m prev =
     match prev with None -> Map.remove m key | Some data -> Map.set m ~key ~data
   in
-  if Option.equal Int.equal (Map.find !shared_write_tokens key) (Some tu_minted) then
-    shared_write_tokens := restore !shared_write_tokens tu_prev_device;
+  update_shared_write_tokens (fun m ->
+      if Option.equal Int.equal (Map.find m key) (Some tu_minted) then restore m tu_prev_device
+      else m);
   if Option.equal Int.equal (Map.find ledger.observed_tokens key) (Some tu_minted) then
     ledger.observed_tokens <- restore ledger.observed_tokens tu_prev_observed
 
 (* Whether another root wrote [key] since [ledger] last wrote or adopted it. *)
 let stale_in ledger key =
-  match Map.find !shared_write_tokens key with
+  match Map.find (Atomic.get shared_write_tokens) key with
   | None -> false
   | Some token -> not (Option.equal Int.equal (Map.find ledger.observed_tokens key) (Some token))
 
@@ -309,6 +325,7 @@ let create_ledger () =
   {
     next_id = 0;
     next_context_id = 1;
+    release_mutex = Stdlib.Mutex.create ();
     minted_holds = Hashtbl.create (module Int);
     routine_units = Hashtbl.create (module Int);
     routine_holders = Hashtbl.create (module Int);
@@ -372,6 +389,13 @@ let upload_lineage wrapped = Backends.query wrapped { q = (fun _ c -> c.BI.uploa
    keeps its source's PARENT, not the source, so a fork outliving the chain it forked from is not
    refused. [release] itself does not check: a descendant must still be able to free its own
    pools. *)
+(* Read [finalizing] before [finalized]: [Backends.finalize] sets [finalized = true] before
+   clearing [finalizing = false], so this order refuses buffer operations checking liveness during
+   pool teardown without flickering false across commit, while keeping [finalized] strictly
+   post-commit for ledger retirement and [release_minted] (gh-ocannl-2547). Callers must still
+   synchronize release with operations already past [check_live]. *)
+let is_finalized_or_finalizing c = Atomic.get c.BI.finalizing || Atomic.get c.BI.finalized
+
 let released_ancestor_depth wrapped =
   Backends.query wrapped
     {
@@ -380,14 +404,14 @@ let released_ancestor_depth wrapped =
           let rec walk depth p =
             match p with
             | None -> None
-            | Some p when Atomic.get p.BI.finalized -> Some depth
+            | Some p when is_finalized_or_finalizing p -> Some depth
             | Some p -> walk (depth + 1) p.BI.parent
           in
           walk 1 c.BI.parent);
     }
 
 let check_live ~fn ctx =
-  if Atomic.get (release_flag ctx.wrapped) then
+  if Backends.query ctx.wrapped { q = (fun _ c -> is_finalized_or_finalizing c) } then
     raise
     @@ Utils.User_error
          (Printf.sprintf
@@ -438,26 +462,31 @@ let derive ?frontier ctx wrapped =
   if phys_equal (release_flag wrapped) (release_flag ctx.wrapped) then
     { ctx with wrapped; frontier }
   else
-    let context_id = ctx.ledger.next_context_id in
-    ctx.ledger.next_context_id <- context_id + 1;
-    if not (Set.is_empty frontier.lineage_routines) then (
-      Hashtbl.set ctx.ledger.routine_units ~key:context_id ~data:frontier.lineage_routines;
-      Set.iter frontier.lineage_routines ~f:(fun id ->
-          Hashtbl.update ctx.ledger.routine_holders id ~f:(fun count ->
-              1 + Option.value count ~default:0)));
     let fork = phys_equal (upload_lineage wrapped) (upload_lineage ctx.wrapped) in
-    (if fork then
-       let readers = ctx.ledger.merge_buffer_readers in
-       Hashtbl.map_inplace readers ~f:(fun registered ->
-           List.filter_map registered ~f:(fun (reader_id, owner) ->
-               Option.some_if (owner = ctx.context_id) (reader_id, context_id))
-           @ registered));
-    (if fork then
-       match Hashtbl.find ctx.ledger.minted_holds ctx.context_id with
-       | Some { holds; given_back = false } ->
-           List.iter holds ~f:(fun h -> Atomic.incr h.holders);
-           Hashtbl.set ctx.ledger.minted_holds ~key:context_id ~data:{ holds; given_back = false }
-       | Some { given_back = true; _ } | None -> ());
+    let context_id =
+      Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () ->
+          let context_id = ctx.ledger.next_context_id in
+          ctx.ledger.next_context_id <- context_id + 1;
+          if not (Set.is_empty frontier.lineage_routines) then (
+            Hashtbl.set ctx.ledger.routine_units ~key:context_id ~data:frontier.lineage_routines;
+            Set.iter frontier.lineage_routines ~f:(fun id ->
+                Hashtbl.update ctx.ledger.routine_holders id ~f:(fun count ->
+                    1 + Option.value count ~default:0)));
+          (if fork then
+             let readers = ctx.ledger.merge_buffer_readers in
+             Hashtbl.map_inplace readers ~f:(fun registered ->
+                 List.filter_map registered ~f:(fun (reader_id, owner) ->
+                     Option.some_if (owner = ctx.context_id) (reader_id, context_id))
+                 @ registered));
+          (if fork then
+             match Hashtbl.find ctx.ledger.minted_holds ctx.context_id with
+             | Some { holds; given_back = false } ->
+                 List.iter holds ~f:(fun h -> Atomic.incr h.holders);
+                 Hashtbl.set ctx.ledger.minted_holds ~key:context_id
+                   ~data:{ holds; given_back = false }
+             | Some { given_back = true; _ } | None -> ());
+          context_id)
+    in
     { ctx with wrapped; context_id; frontier }
 
 let buffer_key ctx tn =
@@ -2354,40 +2383,50 @@ let retire_written ledger ~device_id retired =
        stay for the process. *)
     ledger.current_writers <- Map.filter_keys ledger.current_writers ~f:(fun key -> not (gone key));
     ledger.observed_tokens <- Map.filter_keys ledger.observed_tokens ~f:(fun key -> not (gone key));
-    shared_write_tokens := Map.filter_keys !shared_write_tokens ~f:(fun key -> not (gone key));
+    update_shared_write_tokens (Map.filter_keys ~f:(fun key -> not (gone key)));
     ledger.accumulated <- Map.filter_keys ledger.accumulated ~f:(fun key -> not (gone key));
     ledger.persisted <- Map.filter_keys ledger.persisted ~f:(fun key -> not (gone key));
     Hashtbl.map_inplace ledger.fresh_writes ~f:(List.filter ~f:(fun key -> not (gone key))))
 
-(* gh-ocannl-1762: once [ctx]'s unit is released, its holds on the ancestors a wrapper minted for it
-   are given back (once per unit), and every ancestor no unit holds any more is released, deepest
+(* gh-ocannl-1762, gh-ocannl-2547: once [ctx]'s unit is released, its holds on the ancestors a
+   wrapper minted for it are given back (once per unit, serialized under [ledger.release_mutex] so
+   concurrent releases cannot decrement [holders] twice and release an ancestor a sibling still
+   holds), and every ancestor no unit holds any more is released outside [release_mutex], deepest
    first. Releasing an ancestor is idempotent, so the entry stays until every such release
    succeeded: a release that raised part way is resumed by the next [release] of any value of the
    unit. The first failure is re-raised once all were tried. *)
 let release_minted ctx =
   let table = ctx.ledger.minted_holds in
-  match Hashtbl.find table ctx.context_id with
-  | Some entry when Atomic.get (release_flag ctx.wrapped) -> (
-      if not entry.given_back then (
-        entry.given_back <- true;
-        List.iter entry.holds ~f:(fun h -> Atomic.decr h.holders));
-      let unheld =
-        List.filter entry.holds ~f:(fun h -> Atomic.get h.holders <= 0)
-        |> List.sort ~compare:(fun a b -> Int.compare b.depth a.depth)
-      in
-      let first_failure =
-        List.fold unheld ~init:None ~f:(fun failure h ->
-            match h.release_ancestor () with
-            | () -> failure
-            | exception exn -> (
-                match failure with
-                | Some _ -> failure
-                | None -> Some (exn, Stdlib.Printexc.get_raw_backtrace ())))
-      in
-      match first_failure with
-      | None -> Hashtbl.remove table ctx.context_id
-      | Some (exn, backtrace) -> Stdlib.Printexc.raise_with_backtrace exn backtrace)
-  | Some _ | None -> ()
+  let unheld =
+    Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () ->
+        match Hashtbl.find table ctx.context_id with
+        | Some entry when Atomic.get (release_flag ctx.wrapped) ->
+            if not entry.given_back then (
+              entry.given_back <- true;
+              List.iter entry.holds ~f:(fun h -> Atomic.decr h.holders));
+            let unheld =
+              List.filter entry.holds ~f:(fun h -> Atomic.get h.holders <= 0)
+              |> List.sort ~compare:(fun a b -> Int.compare b.depth a.depth)
+            in
+            if List.is_empty unheld then Hashtbl.remove table ctx.context_id;
+            unheld
+        | Some _ | None -> [])
+  in
+  if not (List.is_empty unheld) then
+    let first_failure =
+      List.fold unheld ~init:None ~f:(fun failure h ->
+          match h.release_ancestor () with
+          | () -> failure
+          | exception exn -> (
+              match failure with
+              | Some _ -> failure
+              | None -> Some (exn, Stdlib.Printexc.get_raw_backtrace ())))
+    in
+    match first_failure with
+    | None ->
+        Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () ->
+            Hashtbl.remove table ctx.context_id)
+    | Some (exn, backtrace) -> Stdlib.Printexc.raise_with_backtrace exn backtrace
 
 (* Retirement is not rollback: a released routine may have written a surviving ancestor's buffer.
    Its values and write tokens remain valid; only records no live routine can use go. *)
@@ -2444,6 +2483,13 @@ let release ctx =
   in
   let retired = ref [] in
   let device_id = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.device.device_id) } in
+  let retire_bookkeeping ~committed =
+    Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () ->
+        retire_written ctx.ledger ~device_id !retired;
+        if committed then (
+          retire_readers ();
+          retire_routine_unit ctx))
+  in
   match
     Backends.query ctx.wrapped
       {
@@ -2453,20 +2499,16 @@ let release ctx =
       }
   with
   | () ->
-      retire_written ctx.ledger ~device_id !retired;
-      retire_readers ();
-      retire_routine_unit ctx;
+      retire_bookkeeping ~committed:true;
       release_minted ctx
   | exception exn ->
       (* gh-ocannl-1445: a release hook (graph execs) that fails runs after the pools were freed and
          leaves the context finalized, so it is a released consumer all the same. A cleanup that
          raised part way reported only what it did give up, so that is retired either way. *)
       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-      retire_written ctx.ledger ~device_id !retired;
-      if Backends.query ctx.wrapped { q = (fun _ c -> Atomic.get c.BI.finalized) } then (
-        retire_readers ();
-        retire_routine_unit ctx;
-        try release_minted ctx with _ -> ());
+      let committed = Backends.query ctx.wrapped { q = (fun _ c -> Atomic.get c.BI.finalized) } in
+      retire_bookkeeping ~committed;
+      (if committed then try release_minted ctx with _ -> ());
       Stdlib.Printexc.raise_with_backtrace exn backtrace
 
 let same_release_unit a b = phys_equal (release_flag a.wrapped) (release_flag b.wrapped)
@@ -2504,9 +2546,20 @@ let adopt_ancestor ctx ~ancestor =
       holders = Atomic.make 1;
     }
   in
-  Hashtbl.update ctx.ledger.minted_holds ctx.context_id ~f:(function
-    | None -> { holds = [ hold ]; given_back = false }
-    | Some entry -> { entry with holds = entry.holds @ [ hold ] })
+  Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () ->
+      Hashtbl.update ctx.ledger.minted_holds ctx.context_id ~f:(function
+        | None -> { holds = [ hold ]; given_back = false }
+        | Some entry -> { entry with holds = entry.holds @ [ hold ] }))
+
+let add_release_hook ctx hook =
+  Backends.query ctx.wrapped
+    {
+      q =
+        (fun _ c ->
+          Stdlib.Mutex.protect c.BI.release_hooks.hooks_mutex (fun () ->
+              check_live ~fn:"add_release_hook" ctx;
+              c.BI.release_hooks.hooks <- hook :: c.BI.release_hooks.hooks));
+    }
 
 (* {2 Recompute-on-read (gh-ocannl-777)}
 
@@ -3107,7 +3160,9 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
           then
             Option.iter (buffer_key dst tn) ~f:(fun key ->
                 dst.ledger.written_buffers <- Set.add dst.ledger.written_buffers key;
-                Option.iter (Map.find !shared_write_tokens key) ~f:(fun token ->
+                Option.iter
+                  (Map.find (Atomic.get shared_write_tokens) key)
+                  ~f:(fun token ->
                     dst.ledger.observed_tokens <-
                       Map.set dst.ledger.observed_tokens ~key ~data:token));
           mark_initialized dst (Set.singleton (module Tn) tn))

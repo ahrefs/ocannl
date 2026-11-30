@@ -33,12 +33,16 @@ and it names the counter it was read from, in both spellings: true
 dominant_kernel names a kernel timed on its own, with a positive time (or every reading was refused): true
 a timed dominant kernel names the configured objective its re-timing ran under (or every reading was refused): true
 its verdict is one the report renders, and a number is printed exactly when exact: true
+dominant_kernel.kernels lists every shipped kernel in launch order: true
+every isolated kernel entry matches its shipped segment's written_tensors, written_tensor_ids, scratch_tensors, ambiguous_tensors, launch_geometry and admission: true
+dominant_kernel's own written_tensors, written_tensor_ids and launch_geometry match its selected segment (or every reading was refused): true
 timed_steps is the count the protocol asked for: true
 losses carries one parity checksum per parity step: true
 every parity checksum is a finite number: true
 the last checkpoint before the instrument holds the result line's own losses: true
 a stalled kernel timing is cut short: the instrument returns in a fraction of the stall: true
 and the instrument reports no-kernel, naming the budget it ran past: true
+an over-budget instrument emits null kernels rather than an empty list: true
 the over-budget cell still emits its result line with its timings: true
 and with one loss per parity step: true
 an inherited alarm due after the instrument keeps the time it had left: true

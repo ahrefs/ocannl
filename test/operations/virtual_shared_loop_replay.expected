@@ -71,3 +71,16 @@ dead-arm local cycle: undecided capture falls back to 164 and compiles: true
 dead-arm local cycle: live arm executes to x + 7: true
 disjoint cell replay: both a and b stay virtual with no false cycle: true
 disjoint cell replay: executed out matches closed form (x + 33): true
+observable retraction (computations): materialized w reference matches closed form: true
+observable retraction (computations): materialized post-W2 reference matches closed form: true
+observable retraction (computations): loc settles Local and v_loc stays Virtual: true
+observable retraction (computations): v_reader materializes On_device and w stays Virtual: true
+observable retraction (computations): stored v_reader retains Get(v_loc) and no Local_scope(v_loc): true
+observable retraction (computations): stored w retracts to Get(v_reader) and retains no Local_scope(v_reader): true
+observable retraction (computations): routine 1 out_replay witnesses post-W2 v_loc: true
+observable retraction (computations): w is Recomputable for host readback: true
+observable retraction (computations): Context.get_values on w agrees with materialized producer-time w: true
+observable retraction (computations): routine 2 (with loc covered) replays w from v_reader buffer: true
+observable retraction (computations): routine 2 (with loc covered) agrees with materialized producer-time w: true
+observable retraction (computations): routine 2 (direct) replays w from v_reader buffer: true
+observable retraction (computations): routine 2 (direct) agrees with materialized producer-time w: true

@@ -280,6 +280,7 @@
   (alias runtest-env_spelling_gate)
   (alias runtest-gpu_resource_fault_injection)
   (alias runtest-link_delta_parity)
+  (alias runtest-release_hooks_concurrent_retry)
   (alias runtest-resource_fault_injection)
   (alias runtest-resource_fault_injection_domains)
   (alias runtest-schedule_cache_device)
@@ -363,6 +364,7 @@
   (alias runtest-narrow_storage_compute)
   (alias runtest-op_table_compile)
   (alias runtest-pipelined_move_legality)
+  (alias runtest-privatize_guarded_fp8)
   (alias runtest-privatize_recheck)
   (alias runtest-profile_fp16_floor)
   (alias runtest-ptx_target_parity)
@@ -616,7 +618,9 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules access_fold)
- (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict))
+ (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict)
+ (preprocess
+  (pps ppx_enumerate)))
 
 ; gh-ocannl-878: real-graph maximum-one reachability and executed index-zero-write probe.
 
@@ -10034,6 +10038,18 @@
  (modules hip_half_masked_gradient)
  (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.context))
 
+; gh-ocannl-2532: HIP cost-model ranking rate selection across unified, discrete, mixed
+; integrated+discrete, and non-RDNA device sets, plus live-HIP agreement against static_properties.
+
+(test
+ (name hip_ranking_rates)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules hip_ranking_rates)
+ (libraries base stdio arrayjit.ir arrayjit.context arrayjit.verdict))
+
 ; gh-ocannl-533: the HIP scratch pre-validator. Gated behind `slow`: meaningful only on HIP, and it
 ; deliberately compiles a kernel with a ~128 KiB per-work-item stack frame. `no-infer` keeps the
 ; .actual out of the build targets so a plain `dune build` does not run it.
@@ -10343,6 +10359,27 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context))
+
+; gh-ocannl-2538: isolated kernel JSON identity (written tensors and launch geometry) on a live
+; fixture where a companion tensor moves between launches and launch ordinals swap.
+
+(test
+ (name isolated_kernel_identity)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules isolated_kernel_identity)
+ (libraries
+  base
+  ocannl
+  stdio
+  yojson
+  bench_harness
+  ll_test
+  arrayjit.verdict
+  arrayjit.context
+  arrayjit.ir))
 
 ; gh-ocannl-1442: the issue-rate calibration behind tools/calibrate_issue_rate.exe -- the fit's
 ; readings on synthetic sweeps, and the sweep itself on the configured backend: a toy sweep of the
@@ -13672,6 +13709,17 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ (name privatize_guarded_fp8)
+ (package neural_nets_lib)
+ (action
+  (run %{test} --ocannl_large_models=false))
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules privatize_guarded_fp8)
+ (libraries base stdio arrayjit.verdict ll_test test_utils arrayjit.ir))
+
+(test
  (name privatize_recheck)
  (package neural_nets_lib)
  (deps
@@ -14438,6 +14486,24 @@
  (package neural_nets_lib)
  (action
   (diff refused_action_streams.expected refused_action_streams.actual)))
+
+; gh-ocannl-2547: concurrent two-domain Backends.finalize retries on ctx.release_hooks (multidev_cc).
+
+(test
+ ; ocannl-backend: cc,multidev_cc -- constructs Backends.Multidev_cc and Backends.Cc explicitly to test concurrent two-domain finalize retries.
+ ; ocannl-lifecycle: release_hooks_concurrent_retry -- checks concurrent release-hook retry serialization across domains
+ (name release_hooks_concurrent_retry)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules release_hooks_concurrent_retry)
+ (libraries
+  base
+  stdio
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.verdict
+  ll_test))
 
 ; gh-ocannl-1351: every render-time typed decline (a `Cause_at` at `Backend_codegen`) has an entry in
 ; the agent note's inventory, classified paired-with-the-oracle or render-only by how its site
@@ -17179,6 +17245,8 @@
   ../../tools/aggregate-bypasses.sh
   ; the cross-sweep streak checker sweep.sh resolves beside itself (gh-ocannl-2424)
   ../../tools/sweep-streaks.sh
+  ; the shared atomic summary staging helper sourced by aggregate-skips/bypasses (gh-ocannl-2553)
+  ../../tools/sweep-summary.sh
   ../../tools/sweep.sh
   ../../tools/lab-map.sh
   ../../tools/fleet-registry.sh

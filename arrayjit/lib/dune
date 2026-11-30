@@ -143,7 +143,8 @@
   cuda_like_config
   cuda_mma
   metal_mma
-  hip_mma)
+  hip_mma
+  hip_limits)
  (modes best))
 
 (library

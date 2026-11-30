@@ -632,9 +632,10 @@ files.
   the catch-alls with warning 4** (gh-ocannl-696). Most walkers list every constructor, so the
   build fails at each (82 sites for `Scan_loop`); the ones it cannot flag are the `| _ ->` matches.
   The analyses built on `Access_fold` (next bullet) do not appear among them: descent is owned by
-  `Access_fold.fold`'s match, and "what does this statement write" by `Low_level.direct_write`'s,
-  both exhaustive (a probe constructor flagged those two and no migrated walk, gh-ocannl-1451,
-  gh-ocannl-1628).
+  `Access_fold.fold`'s match, immediate statement effects (both writes and non-writes) by
+  `Low_level.classify_statement`'s (with `Low_level.direct_write` projected from it), and
+  structural child reconstruction by `Low_level.map_stmt_children`/`map_scalar_children`, all
+  exhaustive (gh-ocannl-1451, gh-ocannl-1628, gh-ocannl-2536).
   `OCAMLPARAM="_,w=+4" dune build @arrayjit/lib/check` reports every fragile match with the type it
   is over — filter for `Low_level.t` (136 sites at the time) and read them in place: nearly all are
   shape recognizers whose fall-through is the right answer for a new statement kind, and the few
@@ -660,11 +661,15 @@ files.
   `write_demand`/`fold_statement_positions` is the one statement-position walk (loops, scans,
   guards, sequences; no expressions, no `Tile_mma` fallback), which the sketch demand walks,
   `accumulating_writes`, `serial_accum_widths` and `seed_first_write`'s binders use. A new analysis
-  asks one of them before writing its own recursion; one that must refuse unknown writes matches
-  its known ones and refuses whatever else `direct_write` calls a write, as `trace_node_facts` and
-  `check_and_store_virtual` do (the wildcard is deliberately fail-open on non-writes, so a new
-  non-write effect constructor must still add a refusal arm in `check_and_store_virtual`).
-  Rewriters, affine path construction and cleanup's
+  asks one of them before writing its own recursion; one that is sensitive to writes or non-write
+  effects matches exhaustively on `Low_level.classify_statement` with no wildcard, as
+  `check_and_store_virtual`, `iter_buffer_accesses`, `trace_node_facts`, `select_arm_is_load_free`,
+  `sink_zero_outs` and `elide_covered_zeros` do (gh-ocannl-2536: adding a new `Low_level.t`
+  constructor breaks `classify_statement`, and adding a new effect class breaks every client).
+  Structural IR rewriters share `Low_level.map_stmt_children` / `map_scalar_children` (and the
+  exported recursive `Low_level.map_indices` / `map_scalar_indices`, used by `Schedule.map_code`
+  and `Low_level.serialize_workgroup_barriers`' walkers, gh-ocannl-2536), keeping reconstruction
+  decoupled from `Access_fold`'s analysis policies; affine path construction and cleanup's
   placement-dependent survival checks retain their own semantics; do not infer execution order
   among hoisted sibling scope definitions from scalar source order: an analysis that needs it walks
   the `Emitted` mode (next bullet).

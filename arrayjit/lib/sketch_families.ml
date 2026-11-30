@@ -2113,6 +2113,53 @@ let gpu_stage_padded_minor ~prec ~no_bank_pad minor_extent =
   if no_bank_pad then minor_extent
   else Option.value (gpu_stage_bank_pad_stride ~prec minor_extent) ~default:minor_extent
 
+(* gh-ocannl-2518: whether +16 B bank padding lowers the effective integer workgroups-per-MP
+   residency floor on a launch whose grid actually saturates the padded residency. Accounting for
+   warp-rounded thread occupancy keeps thread-bound shallow-K tiles (e.g. 64x64x8, 32x32x8, 16x16x8)
+   out of the trigger, and requiring [grid_blocks > mp_count * res_padded] keeps under-subscribed
+   launches (e.g. outproj b8, 64 blocks on 16 WGPs / 46 SMs) on their padded leaf. When true,
+   [blocktile_child] emits a [" nopad"] sibling alongside the padded leaf so [Autotune] and
+   [model_default] can choose per device and geometry rather than regressing CUDA 64x64x32 /
+   64x64x64 or HIP deep-K tiles where conflict-free stores beat the extra resident workgroup. *)
+let bank_pad_drops_residency_tier ~(limits : Ir.Backend_intf.hardware_limits) ~grid_blocks
+    ~wg_threads ~unpadded_bytes ~padded_bytes : bool =
+  if padded_bytes <= unpadded_bytes || unpadded_bytes <= 0 || wg_threads <= 0 || grid_blocks <= 0
+  then false
+  else
+    List.exists limits.Ir.Backend_intf.workgroup_residency
+      ~f:(fun
+          {
+            mp_count;
+            mp_max_threads;
+            mp_max_blocks;
+            mp_warp_size;
+            mp_workgroup_memory_bytes;
+            mp_workgroup_memory_reserve_bytes;
+          }
+        ->
+        if mp_count <= 0 || mp_max_threads <= 0 || mp_workgroup_memory_bytes <= 0 then false
+        else
+          let reserve = Int.max 0 mp_workgroup_memory_reserve_bytes in
+          let eff_threads =
+            match Option.first_some mp_warp_size limits.Ir.Backend_intf.simdgroup_width with
+            | Some w when w > 1 -> (wg_threads + w - 1) / w * w
+            | _ -> wg_threads
+          in
+          let by_threads =
+            let t = mp_max_threads / eff_threads in
+            match mp_max_blocks with Some b when b > 0 -> Int.min t b | _ -> t
+          in
+          if by_threads <= 1 then false
+          else
+            let unpadded_charge = unpadded_bytes + reserve
+            and padded_charge = padded_bytes + reserve in
+            let res_unpadded = Int.min by_threads (mp_workgroup_memory_bytes / unpadded_charge) in
+            let res_padded = Int.min by_threads (mp_workgroup_memory_bytes / padded_charge) in
+            let blocks_per_mp = grid_blocks / mp_count in
+            res_padded > 0 && res_padded < res_unpadded
+            && (blocks_per_mp > res_padded
+               || (blocks_per_mp = res_padded && grid_blocks % mp_count > 0)))
+
 (* gh-ocannl-1842: when a single-axis-contraction GPU scalar blocktile has [bk < bn/tn] dividing
    [bn/tn] (e.g. 64x64x8/4x4 on qkv / standard matmuls: wg_x=16, bk=8), split the column workgroup
    axis into [(wg_x / bk, bk)] so hardware slot 0 (.x) has width [bk] and [Schedule.Stage]'s dense
@@ -3668,8 +3715,10 @@ module Family_decision = struct
         (** One binary interval refinement of a lattice axis: the value range still open below this
             commitment, [lb_lo = lb_hi] at a singleton. Boxes are priced at [lb_lo], their most
             favorable corner. *)
-    | Twin of [ `Plain | `Swizzled | `Depth of int ]
-        (** The per-staged-geometry twins: the swizzled staged layout, the pipelined depths. *)
+    | Twin of [ `Plain | `Swizzled | `Depth of int | `No_bank_pad ]
+        (** The per-staged-geometry twins: the swizzled staged layout, the pipelined depths, and the
+            unpadded bank-stride sibling emitted when +16 B padding drops a saturated residency tier
+            (gh-ocannl-2518). *)
     | Tensorized_form of [ `Whole_triple | `Packed ]  (** The CPU tensorized composition. *)
     | Row_block of int
         (** The CPU whole-triple row block; [0] is the unsplit form, [> 0] a pool-rendered Grid
@@ -3763,6 +3812,7 @@ module Family_decision = struct
     | Twin `Plain -> "plain"
     | Twin `Swizzled -> "swizzled"
     | Twin (`Depth d) -> Printf.sprintf "depth%d" d
+    | Twin `No_bank_pad -> "nopad"
     | Tensorized_form `Whole_triple -> "whole-triple"
     | Tensorized_form `Packed -> "packed"
     | Row_block bm -> Printf.sprintf "bm%d" bm
@@ -4084,12 +4134,13 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                             ]
                         | _ -> [])
                         (fun () ->
+                          let unpadded = staged_bytes ~no_bank_pad:true in
                           let padded = staged_bytes ~no_bank_pad:false in
-                          let sk_no_bank_pad =
+                          let exceeds_cap =
                             Option.exists limits.Ir.Backend_intf.max_workgroup_memory_bytes
                               ~f:(fun cap -> padded > cap)
                           in
-                          leaf
+                          let params ~sk_no_bank_pad =
                             {
                               base_params with
                               sk_gpu = true;
@@ -4101,7 +4152,38 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                               sk_batch_grid = batch_grid_of batch;
                               sk_batch_inner = batch_inner_of batch;
                               sk_no_bank_pad;
-                            }) ))))
+                            }
+                          in
+                          if exceeds_cap then leaf (params ~sk_no_bank_pad:true)
+                          else
+                            let sat_mul a b =
+                              if a <= 0 || b <= 0 then 0
+                              else if a > Int.max_value / b then Int.max_value
+                              else a * b
+                            in
+                            let base_blocks =
+                              sat_mul (blocks_of site.m_ni bm) (blocks_of site.m_nj bn)
+                            in
+                            let grid_blocks =
+                              match batch with
+                              | `Serial -> base_blocks
+                              | `Grid | `Grid_inner ->
+                                  List.fold (matmul_batch_loops site) ~init:base_blocks
+                                    ~f:(fun acc (_, n) -> sat_mul acc (Int.max 1 n))
+                            in
+                            if
+                              bank_pad_drops_residency_tier ~limits ~grid_blocks ~wg_threads
+                                ~unpadded_bytes:unpadded ~padded_bytes:padded
+                            then
+                              subt (fun () ->
+                                  choice
+                                    [
+                                      ( Family_decision.Twin `Plain,
+                                        leaf (params ~sk_no_bank_pad:false) );
+                                      ( Family_decision.Twin `No_bank_pad,
+                                        leaf (params ~sk_no_bank_pad:true) );
+                                    ])
+                            else leaf (params ~sk_no_bank_pad:false)) ))))
     else if is_cpu then
       (* Hoisted vs in-kernel packing stays a measured choice (gh-ocannl-470): when a constant
          operand can be packed at link time, propose each tiling in both flavors. The packing level

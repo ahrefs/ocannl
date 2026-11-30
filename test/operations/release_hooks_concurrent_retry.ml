@@ -1,0 +1,1195 @@
+(* gh-ocannl-2547: [Backends.finalize] runs [ctx.release_hooks] outside [ctx.finalized]'s pool
+   cleanup so a failing hook leaves pools freed while remaining queued for retry. Upload forks share
+   [release_hooks] across independent [finalized] flags and can be released concurrently from
+   different domains, and two domains can concurrently retry a finalized context or first finalize
+   the same context. [Context.release] also retires ledger bookkeeping and [minted_holds] after
+   [Backends.finalize], serialized under [ledger.release_mutex] so concurrent releases cannot
+   double-decrement an adopted ancestor's holder count while a sibling still holds it.
+
+   This test runs on [multidev_cc] and [cc] and exercises ten concurrent two-domain scenarios using
+   the existing [Resource_fault_injection] ([Graph_exec_before_destroy], [Finalize_before_await],
+   [Finalize_before_free], [To_host_before_copy]) seams, with bounded monotonic waits
+   ([Utils.poll_within]), strict barrier completion checks, and direct mutex-exclusion probes so no
+   lost hook can hang the test: (1) deterministic in-flight retry on an already-finalized
+   [multidev_cc] context, (2) deterministic in-flight concurrent release of two real
+   [init_from_host] upload forks on [multidev_cc], (3) 250-trial stress race on concurrent failing
+   upload-fork retries on [multidev_cc], (4) multi-hook partial failure ([h_ok; h_fail; h_fail2])
+   plus an uninjected concurrent control on [multidev_cc], (5) concurrent first-time release of two
+   unfinalized [init_from_host] upload forks on [cc] with an in-cleanup [Finalize_before_free]
+   handshake, (6) concurrent first-time finalization of the same unfinalized [cc] context while
+   cleanup fails at [Finalize_before_await], (7) concurrent two-domain [Context.release] on
+   [multidev_cc] with [Context.add_release_hook], [Context.adopt_ancestor], and a live sibling
+   upload fork, (8) concurrent failing [Context.release] cleanups on [cc] proving [finalized] is
+   never set provisionally and neither ledger nor adopted ancestor is retired while a retry cleanup
+   is in progress, (9) [Context.add_release_hook] racing final [Context.release] on [multidev_cc],
+   proving live-check and insertion share [hooks_mutex] (zero stranded hooks), and (10) a buffer
+   operation ([Context.get_values]) starting on the handle or a descendant while [Context.release]
+   is paused at [Finalize_before_free], proving [finalizing] refuses backend entry during teardown
+   while clearing cleanly if cleanup raises. *)
+
+open Base
+open Verdict.Claims
+module BI = Ir.Backend_intf
+module FI = Ir.Resource_fault_injection
+module AC = Ir.Alloc_census
+module Backends = Context.Backends
+
+type gate_state = Pending | Entered | Exited
+
+let make_gate () = Atomic.make Pending
+let mark_entered g = Atomic.set g Entered
+let mark_exited g = ignore (Atomic.compare_and_set g Pending Exited : bool)
+
+let await_entered ~seconds g =
+  ignore
+    (Utils.poll_within ~seconds (fun () ->
+         match Atomic.get g with Pending -> false | Entered | Exited -> true)
+      : bool);
+  match Atomic.get g with Entered -> true | Pending | Exited -> false
+
+let await_flag ~seconds flag = Utils.poll_within ~seconds (fun () -> Atomic.get flag)
+
+let mutex_held_by_other m =
+  if Stdlib.Mutex.try_lock m then (
+    Stdlib.Mutex.unlock m;
+    false)
+  else true
+
+let make_barrier () =
+  let arrived = Atomic.make 0 in
+  fun () ->
+    ignore (Atomic.fetch_and_add arrived 1 : int);
+    Utils.poll_within ~seconds:5.0 (fun () -> Atomic.get arrived >= 2)
+
+let catch_exn f = match f () with () -> Ok () | exception Failure msg -> Error msg
+
+let catch_finalize (type d r e) ((module B) : (d, r, e) Backends.backend_module) c =
+  catch_exn (fun () -> Backends.finalize (module B) c)
+
+let catch_context_release ctx = catch_exn (fun () -> Context.release ctx)
+
+type inflight_result = {
+  a_entered : bool;
+  lock_held : bool;
+  b_reached : bool;
+  b_returned_early : bool;
+  res_a : (unit, string) Result.t;
+  res_b : (unit, string) Result.t;
+}
+
+(* Shared two-domain in-flight rendezvous fixture: - Domain A runs [run_a ~on_enter]; when its
+   target seam fires, it calls [on_enter ()] which marks entry, waits (monotonic 5 s bound) for
+   Domain B to reach the release gate, and polls (monotonic 50 ms bound) to detect any early return
+   or premature hook execution while Domain A is still in flight. - Domain B awaits entry (or Domain
+   A's exit if the hook was lost, preventing a hang), optionally probes [lock] with
+   [Mutex.try_lock], signals the gate (unless [signal_b_inside_run_b] defers the signal to an
+   in-finalize seam), and runs [run_b ~signal_gate]. *)
+let run_inflight_retry ?lock ?(signal_b_inside_run_b = false) ?(early_predicate = fun () -> false)
+    ~run_a ~run_b () =
+  let a_gate = make_gate () in
+  let b_at_gate = Atomic.make false in
+  let b_returned = Atomic.make false in
+  let b_reached = Atomic.make false in
+  let b_returned_early = Atomic.make false in
+  let dom_b =
+    Stdlib.Domain.spawn (fun () ->
+        let a_entered = await_entered ~seconds:5.0 a_gate in
+        if not a_entered then (
+          Atomic.set b_at_gate true;
+          Atomic.set b_returned true;
+          (false, false, Ok ()))
+        else
+          let lock_held = Option.value_map lock ~default:true ~f:mutex_held_by_other in
+          let res =
+            Exn.protect
+              ~finally:(fun () ->
+                Atomic.set b_at_gate true;
+                Atomic.set b_returned true)
+              ~f:(fun () ->
+                if not signal_b_inside_run_b then Atomic.set b_at_gate true;
+                run_b ~signal_gate:(fun () -> Atomic.set b_at_gate true))
+          in
+          (true, lock_held, res))
+  in
+  let res_a =
+    Exn.protect
+      ~finally:(fun () -> mark_exited a_gate)
+      ~f:(fun () ->
+        run_a ~on_enter:(fun () ->
+            mark_entered a_gate;
+            Atomic.set b_reached (await_flag ~seconds:5.0 b_at_gate);
+            Atomic.set b_returned_early
+              (Utils.poll_within ~seconds:0.05 (fun () ->
+                   Atomic.get b_returned || early_predicate ()))))
+  in
+  let a_entered, lock_held, res_b = Stdlib.Domain.join dom_b in
+  {
+    a_entered;
+    lock_held;
+    b_reached = Atomic.get b_reached;
+    b_returned_early = Atomic.get b_returned_early;
+    res_a;
+    res_b;
+  }
+
+let make_hook ~device_id ~routine ~key ~attempts ~succeeded ~overlap_detected () =
+  let in_hook = Atomic.make false in
+  fun () ->
+    if Atomic.exchange in_hook true then Atomic.set overlap_detected true;
+    Exn.protect
+      ~finally:(fun () -> Atomic.set in_hook false)
+      ~f:(fun () ->
+        Atomic.incr attempts;
+        FI.hit
+          ~artifact:(FI.Graph_capture { device_id; routine; key = Some key })
+          FI.Graph_exec_before_destroy;
+        Atomic.incr succeeded)
+
+let make_node = Ll_test.node_factory ~first_id:254700 ~dims:[| 4 |] ()
+
+let make_nd ?(offset = 0) label =
+  Ir.Ndarray.init_array ~debug:label Ir.Ops.single ~dims:[| 4 |] ~padding:None ~f:(fun i ->
+      Float.of_int (i.(0) + 1 + offset))
+
+let () =
+  let wrapped = Backends.make_context Backends.Multidev_cc in
+  let backend_name = Backends.backend_name (Backends.wrapped_backend wrapped) in
+  p "test runs on multidev_cc" (String.equal backend_name "multidev_cc");
+  Backends.query wrapped
+    {
+      q =
+        (fun (type d r e) ((module B) : (d, r, e) Backends.backend_module) root ->
+          let device_id = root.BI.device.device_id in
+          let ac0 = AC.snapshot () in
+
+          (* Scenario 1: deterministic in-flight concurrent retry on a finalized context. *)
+          let () =
+            let c = B.make_child root in
+            let attempts = Atomic.make 0 in
+            let succeeded = Atomic.make 0 in
+            let overlap = Atomic.make false in
+            let hook =
+              make_hook ~device_id ~routine:"rh_inflight" ~key:"k1" ~attempts ~succeeded
+                ~overlap_detected:overlap ()
+            in
+            BI.add_release_hook c.BI.release_hooks hook;
+            (* Initial finalize commits [finalized = true], while the hook fails and stays queued.
+               Snapshot [c.finalized] immediately before any retry call. *)
+            let initial_res =
+              FI.with_event_callback
+                (fun ev ->
+                  if FI.equal_point ev.point FI.Graph_exec_before_destroy then
+                    failwith "rh_inflight initial failure")
+                ~f:(fun () -> catch_finalize (module B) c)
+            in
+            let finalized_after_initial = Atomic.get c.BI.finalized in
+            let r =
+              run_inflight_retry ~lock:c.BI.release_hooks.hooks_mutex
+                ~run_a:(fun ~on_enter ->
+                  FI.with_event_callback
+                    (fun ev ->
+                      if FI.equal_point ev.point FI.Graph_exec_before_destroy then (
+                        on_enter ();
+                        failwith "rh_inflight domain A failure"))
+                    ~f:(fun () -> catch_finalize (module B) c))
+                ~run_b:(fun ~signal_gate:_ ->
+                  FI.with_event_callback (fun _ -> ()) ~f:(fun () -> catch_finalize (module B) c))
+                ()
+            in
+            let attempts_after_pair = Atomic.get attempts in
+            let succeeded_after_pair = Atomic.get succeeded in
+            let res_third = catch_finalize (module B) c in
+            let attempts_after_third = Atomic.get attempts in
+            Stdio.eprintf
+              "(not part of the golden) scenario1: initial=%s a=%s b=%s attempts=%d->%d succeeded=%d\n\
+               %!"
+              (match initial_res with Ok () -> "ok" | Error m -> "err:" ^ m)
+              (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+              (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m)
+              attempts_after_pair attempts_after_third succeeded_after_pair;
+            p "scenario 1 (finalized retry): initial finalize commits flag and reports hook failure"
+              (finalized_after_initial
+              &&
+              match initial_res with
+              | Error msg -> String.equal msg "rh_inflight initial failure"
+              | Ok () -> false);
+            p "scenario 1 (finalized retry): failing domain holds hooks_mutex and reports failure"
+              (r.a_entered && r.lock_held && r.b_reached && (not r.b_returned_early)
+              &&
+              match r.res_a with
+              | Error msg -> String.equal msg "rh_inflight domain A failure"
+              | Ok () -> false);
+            p "scenario 1 (finalized retry): concurrent domain waits, retries failed hook, succeeds"
+              (Result.is_ok r.res_b && succeeded_after_pair = 1 && attempts_after_pair = 3);
+            p "scenario 1 (finalized retry): no concurrent overlap and third finalize is a no-op"
+              ((not (Atomic.get overlap))
+              && Result.is_ok res_third
+              && attempts_after_third = attempts_after_pair)
+          in
+
+          (* Scenario 2: deterministic in-flight concurrent release of two upload forks.
+             [Multidev.await] asserts [Domain.is_main_domain ()], so the main domain finalizes [f1]
+             (running [cleanup ()] and entering [run_release_hooks ()]) while [f2] was already
+             pool-finalized on the main domain (with the hook failing) and is retried concurrently
+             from the spawned domain. Both forks have distinct [finalized] flags and share
+             [release_hooks]. *)
+          let () =
+            let c = B.make_child root in
+            let attempts = Atomic.make 0 in
+            let succeeded = Atomic.make 0 in
+            let overlap = Atomic.make false in
+            let hook =
+              make_hook ~device_id ~routine:"rh_fork" ~key:"k_fork" ~attempts ~succeeded
+                ~overlap_detected:overlap ()
+            in
+            BI.add_release_hook c.BI.release_hooks hook;
+            let tn1 = make_node "rh_fork_a" in
+            let tn2 = make_node "rh_fork_b" in
+            let nd = make_nd "rh_fork_nd" in
+            let f1 = B.init_from_host c tn1 nd in
+            let f2 = B.init_from_host c tn2 nd in
+            let forks_distinct_finalized = not (phys_equal f1.BI.finalized f2.BI.finalized) in
+            let forks_share_hooks = phys_equal f1.BI.release_hooks f2.BI.release_hooks in
+            let f2_init_res =
+              FI.with_event_callback
+                (fun ev ->
+                  if FI.equal_point ev.point FI.Graph_exec_before_destroy then
+                    failwith "rh_fork f2 initial failure")
+                ~f:(fun () -> catch_finalize (module B) f2)
+            in
+            let f2_finalized_after_initial = Atomic.get f2.BI.finalized in
+            let r =
+              run_inflight_retry ~lock:f2.BI.release_hooks.hooks_mutex
+                ~run_a:(fun ~on_enter ->
+                  FI.with_event_callback
+                    (fun ev ->
+                      if FI.equal_point ev.point FI.Graph_exec_before_destroy then (
+                        on_enter ();
+                        failwith "rh_fork domain A failure"))
+                    ~f:(fun () -> catch_finalize (module B) f1))
+                ~run_b:(fun ~signal_gate:_ ->
+                  FI.with_event_callback (fun _ -> ()) ~f:(fun () -> catch_finalize (module B) f2))
+                ()
+            in
+            let attempts_after_pair = Atomic.get attempts in
+            let succeeded_after_pair = Atomic.get succeeded in
+            let res_third = catch_finalize (module B) f1 in
+            let attempts_after_third = Atomic.get attempts in
+            Stdio.eprintf
+              "(not part of the golden) scenario2: f2_init=%s a=%s b=%s attempts=%d->%d succeeded=%d\n\
+               %!"
+              (match f2_init_res with Ok () -> "ok" | Error m -> "err:" ^ m)
+              (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+              (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m)
+              attempts_after_pair attempts_after_third succeeded_after_pair;
+            p "scenario 2 (upload forks): forks have distinct finalized flags and share hooks"
+              (forks_distinct_finalized && forks_share_hooks && f2_finalized_after_initial
+              &&
+              match f2_init_res with
+              | Error msg -> String.equal msg "rh_fork f2 initial failure"
+              | Ok () -> false);
+            p "scenario 2 (upload forks): failing fork reports error and sibling retries to success"
+              (r.a_entered && r.lock_held && r.b_reached && (not r.b_returned_early)
+              && (match r.res_a with
+                | Error msg -> String.equal msg "rh_fork domain A failure"
+                | Ok () -> false)
+              && Result.is_ok r.res_b && succeeded_after_pair = 1 && attempts_after_pair = 3);
+            p "scenario 2 (upload forks): no overlap and post-success finalize is a no-op"
+              ((not (Atomic.get overlap))
+              && Result.is_ok res_third
+              && attempts_after_third = attempts_after_pair)
+          in
+
+          (* Scenario 3: stress race on concurrent failing upload-fork retries. Both upload forks
+             [f1] and [f2] are pool-finalized on the main domain (with the shared hook failing so it
+             stays queued), so both domains enter [run_release_hooks] at the same instant behind the
+             barrier without [cleanup ()] skewing their timing. Both domains fail the hook;
+             afterwards a sequential uninjected finalize must still find and run the hook in every
+             single trial (zero permanently dropped hooks), neither failing domain may silently
+             return [Ok ()], the hook must never overlap with itself, and every trial must meet at
+             the barrier without timing out. *)
+          let () =
+            let trials = 250 in
+            let dropped = ref 0 in
+            let silent_ok = ref 0 in
+            let overlaps = ref 0 in
+            let bad_attempt_counts = ref 0 in
+            let barrier_timeouts = ref 0 in
+            let nd = make_nd "rh_stress_nd" in
+            for i = 0 to trials - 1 do
+              let c = B.make_child root in
+              let attempts = Atomic.make 0 in
+              let succeeded = Atomic.make 0 in
+              let overlap = Atomic.make false in
+              let hook =
+                make_hook ~device_id ~routine:"rh_stress" ~key:(Int.to_string i) ~attempts
+                  ~succeeded ~overlap_detected:overlap ()
+              in
+              BI.add_release_hook c.BI.release_hooks hook;
+              let tn1 = make_node ("rh_stress_a_" ^ Int.to_string i) in
+              let tn2 = make_node ("rh_stress_b_" ^ Int.to_string i) in
+              let f1 = B.init_from_host c tn1 nd in
+              let f2 = B.init_from_host c tn2 nd in
+              ignore
+                (FI.with_event_callback
+                   (fun ev ->
+                     if FI.equal_point ev.point FI.Graph_exec_before_destroy then
+                       failwith "rh_stress init f1")
+                   ~f:(fun () -> catch_finalize (module B) f1)
+                  : (unit, string) Result.t);
+              ignore
+                (FI.with_event_callback
+                   (fun ev ->
+                     if FI.equal_point ev.point FI.Graph_exec_before_destroy then
+                       failwith "rh_stress init f2")
+                   ~f:(fun () -> catch_finalize (module B) f2)
+                  : (unit, string) Result.t);
+              let barrier = make_barrier () in
+              let spin_fail label (ev : FI.event) =
+                if FI.equal_point ev.point FI.Graph_exec_before_destroy then (
+                  for _ = 1 to 200 do
+                    Stdlib.Domain.cpu_relax ()
+                  done;
+                  failwith label)
+              in
+              let dom_b =
+                Stdlib.Domain.spawn (fun () ->
+                    let b_ok = barrier () in
+                    let res =
+                      FI.with_event_callback (spin_fail "rh_stress B") ~f:(fun () ->
+                          catch_finalize (module B) f2)
+                    in
+                    (b_ok, res))
+              in
+              let a_ok = barrier () in
+              let res_a =
+                FI.with_event_callback (spin_fail "rh_stress A") ~f:(fun () ->
+                    catch_finalize (module B) f1)
+              in
+              let b_ok, res_b = Stdlib.Domain.join dom_b in
+              if not (a_ok && b_ok) then Int.incr barrier_timeouts;
+              if Result.is_ok res_a || Result.is_ok res_b then Int.incr silent_ok;
+              if Atomic.get overlap then Int.incr overlaps;
+              (* Cleanup retry with no fault injection: must run the preserved failed hook once. *)
+              let res_cleanup = catch_finalize (module B) f1 in
+              if (not (Result.is_ok res_cleanup)) || Atomic.get succeeded <> 1 then Int.incr dropped;
+              if Atomic.get attempts <> 5 then Int.incr bad_attempt_counts
+            done;
+            Stdio.eprintf
+              "(not part of the golden) scenario3 (%d trials): dropped=%d silent_ok=%d overlaps=%d \
+               bad_attempts=%d barrier_timeouts=%d\n\
+               %!"
+              trials !dropped !silent_ok !overlaps !bad_attempt_counts !barrier_timeouts;
+            p "scenario 3 (stress): zero failed hooks dropped across concurrent fork releases"
+              (!dropped = 0);
+            p "scenario 3 (stress): neither failing domain silently returned ok" (!silent_ok = 0);
+            p
+              "scenario 3 (stress): all barriers met, zero overlaps, and exact retry count per \
+               trial"
+              (!barrier_timeouts = 0 && !overlaps = 0 && !bad_attempt_counts = 0)
+          in
+
+          (* Scenario 4: multi-hook partial failure under concurrent retry + uninjected control. *)
+          let () =
+            let c = B.make_child root in
+            let ok_attempts = Atomic.make 0 in
+            let ok_succeeded = Atomic.make 0 in
+            let fail_attempts = Atomic.make 0 in
+            let fail_succeeded = Atomic.make 0 in
+            let overlap = Atomic.make false in
+            let h_ok =
+              make_hook ~device_id ~routine:"rh_multi" ~key:"ok" ~attempts:ok_attempts
+                ~succeeded:ok_succeeded ~overlap_detected:overlap ()
+            in
+            let h_fail =
+              make_hook ~device_id ~routine:"rh_multi" ~key:"fail" ~attempts:fail_attempts
+                ~succeeded:fail_succeeded ~overlap_detected:overlap ()
+            in
+            (* Push [h_fail2], [h_fail], then [h_ok] so execution order is [h_ok], [h_fail],
+               [h_fail2]. On Domain A, [h_ok] succeeds while both [h_fail] and [h_fail2] fail;
+               Domain A must report the first failure ([h_fail]), and Domain B must retry ONLY
+               [h_fail] and [h_fail2] in order until both succeed. *)
+            let fail2_attempts = Atomic.make 0 in
+            let fail2_succeeded = Atomic.make 0 in
+            let retry_order = ref [] in
+            let h_fail2 =
+              make_hook ~device_id ~routine:"rh_multi" ~key:"fail2" ~attempts:fail2_attempts
+                ~succeeded:fail2_succeeded ~overlap_detected:overlap ()
+            in
+            BI.add_release_hook c.BI.release_hooks h_fail2;
+            BI.add_release_hook c.BI.release_hooks h_fail;
+            BI.add_release_hook c.BI.release_hooks h_ok;
+            let r =
+              run_inflight_retry ~lock:c.BI.release_hooks.hooks_mutex
+                ~run_a:(fun ~on_enter ->
+                  FI.with_event_callback
+                    (fun ev ->
+                      match (ev.point, ev.artifact) with
+                      | FI.Graph_exec_before_destroy, FI.Graph_capture { key = Some "fail"; _ } ->
+                          on_enter ();
+                          failwith "rh_multi h_fail failure"
+                      | FI.Graph_exec_before_destroy, FI.Graph_capture { key = Some "fail2"; _ } ->
+                          failwith "rh_multi h_fail2 failure"
+                      | _ -> ())
+                    ~f:(fun () -> catch_finalize (module B) c))
+                ~run_b:(fun ~signal_gate:_ ->
+                  FI.with_event_callback
+                    (fun ev ->
+                      match (ev.point, ev.artifact) with
+                      | FI.Graph_exec_before_destroy, FI.Graph_capture { key = Some k; _ } ->
+                          retry_order := k :: !retry_order
+                      | _ -> ())
+                    ~f:(fun () -> catch_finalize (module B) c))
+                ()
+            in
+            let ok_after_pair = Atomic.get ok_attempts in
+            let fail_attempts_after_pair = Atomic.get fail_attempts in
+            let fail_succeeded_after_pair = Atomic.get fail_succeeded in
+            let fail2_attempts_after_pair = Atomic.get fail2_attempts in
+            let fail2_succeeded_after_pair = Atomic.get fail2_succeeded in
+            let res_third = catch_finalize (module B) c in
+            let ok_after_third = Atomic.get ok_attempts in
+            let fail_after_third = Atomic.get fail_attempts in
+            let fail2_after_third = Atomic.get fail2_attempts in
+            let retry_order = List.rev !retry_order in
+            Stdio.eprintf
+              "(not part of the golden) scenario4: ok=%d->%d/%d fail=%d->%d/%d fail2=%d->%d/%d \
+               retry_order=%s a=%s b=%s\n\
+               %!"
+              ok_after_pair ok_after_third (Atomic.get ok_succeeded) fail_attempts_after_pair
+              fail_after_third fail_succeeded_after_pair fail2_attempts_after_pair fail2_after_third
+              fail2_succeeded_after_pair
+              (String.concat ~sep:"," retry_order)
+              (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+              (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m);
+            p "scenario 4 (multi-hook): succeeding hook runs exactly once, never re-run on retry"
+              (ok_after_pair = 1 && ok_after_third = 1 && Atomic.get ok_succeeded = 1);
+            p
+              "scenario 4 (multi-hook): both failing hooks retry in order with first failure \
+               reported"
+              (r.a_entered && r.lock_held && r.b_reached && (not r.b_returned_early)
+              && (match r.res_a with
+                | Error msg -> String.equal msg "rh_multi h_fail failure"
+                | Ok () -> false)
+              && Result.is_ok r.res_b && Result.is_ok res_third && fail_attempts_after_pair = 2
+              && fail_succeeded_after_pair = 1
+              && fail_after_third = fail_attempts_after_pair
+              && fail2_attempts_after_pair = 2 && fail2_succeeded_after_pair = 1
+              && fail2_after_third = fail2_attempts_after_pair
+              && List.equal String.equal retry_order [ "fail"; "fail2" ]
+              && not (Atomic.get overlap));
+
+            (* Uninjected control: concurrent two-domain release with two succeeding hooks on two
+               upload forks sharing [release_hooks] ([f2] pre-finalized with no hooks yet so the
+               spawned domain never calls [Multidev.await]). *)
+            let c_ctrl = B.make_child root in
+            let tn_c1 = make_node "rh_ctrl_a" in
+            let tn_c2 = make_node "rh_ctrl_b" in
+            let nd_c = make_nd "rh_ctrl_nd" in
+            let f_ctrl1 = B.init_from_host c_ctrl tn_c1 nd_c in
+            let f_ctrl2 = B.init_from_host c_ctrl tn_c2 nd_c in
+            Backends.finalize (module B) f_ctrl2;
+            let ctrl1_attempts = Atomic.make 0 in
+            let ctrl1_succeeded = Atomic.make 0 in
+            let ctrl2_attempts = Atomic.make 0 in
+            let ctrl2_succeeded = Atomic.make 0 in
+            let ctrl_overlap = Atomic.make false in
+            let h1 =
+              make_hook ~device_id ~routine:"rh_ctrl" ~key:"c1" ~attempts:ctrl1_attempts
+                ~succeeded:ctrl1_succeeded ~overlap_detected:ctrl_overlap ()
+            in
+            let h2 =
+              make_hook ~device_id ~routine:"rh_ctrl" ~key:"c2" ~attempts:ctrl2_attempts
+                ~succeeded:ctrl2_succeeded ~overlap_detected:ctrl_overlap ()
+            in
+            BI.add_release_hook f_ctrl1.BI.release_hooks h1;
+            BI.add_release_hook f_ctrl1.BI.release_hooks h2;
+            let barrier = make_barrier () in
+            let dom_b =
+              Stdlib.Domain.spawn (fun () ->
+                  let b_ok = barrier () in
+                  (b_ok, catch_finalize (module B) f_ctrl2))
+            in
+            let a_ok = barrier () in
+            let res_a = catch_finalize (module B) f_ctrl1 in
+            let b_ok, res_b = Stdlib.Domain.join dom_b in
+            let res_third = catch_finalize (module B) f_ctrl1 in
+            p "control (uninjected concurrent): each hook runs exactly once with no overlap"
+              (a_ok && b_ok && Result.is_ok res_a && Result.is_ok res_b && Result.is_ok res_third
+              && Atomic.get ctrl1_attempts = 1
+              && Atomic.get ctrl1_succeeded = 1
+              && Atomic.get ctrl2_attempts = 1
+              && Atomic.get ctrl2_succeeded = 1
+              && not (Atomic.get ctrl_overlap))
+          in
+
+          let ac1 = AC.snapshot () in
+          p "all test pools and contexts were cleanly released (zero live working-pool leak)"
+            (ac1.AC.live_working_pools = ac0.AC.live_working_pools
+            && ac1.AC.contexts_created - ac1.AC.contexts_released
+               = ac0.AC.contexts_created - ac0.AC.contexts_released));
+    };
+
+  (* Scenarios 5 & 6 (cc): [Sync.await] permits both domains to enter the [CAS finalized false true]
+     cleanup branch concurrently. *)
+  let cc_wrapped = Backends.make_context Backends.Cc in
+  let cc_name = Backends.backend_name (Backends.wrapped_backend cc_wrapped) in
+  p "scenarios 5 and 6 run on cc" (String.equal cc_name "cc");
+  Backends.query cc_wrapped
+    {
+      q =
+        (fun (type d r e) ((module B) : (d, r, e) Backends.backend_module) root ->
+          let device_id = root.BI.device.device_id in
+          let ac0 = AC.snapshot () in
+
+          (* Scenario 5: concurrent two-domain first-time release of two UNFINALIZED upload forks
+             sharing [release_hooks]. Domain B signals from inside [Finalize_before_free] (during
+             its own pool cleanup, immediately before [run_release_hooks]) while Domain A holds
+             [hooks_mutex] inside the failing hook. *)
+          let () =
+            let c = B.make_child root in
+            let attempts = Atomic.make 0 in
+            let succeeded = Atomic.make 0 in
+            let overlap = Atomic.make false in
+            let hook =
+              make_hook ~device_id ~routine:"rh_cc_unfinalized" ~key:"k_cc" ~attempts ~succeeded
+                ~overlap_detected:overlap ()
+            in
+            BI.add_release_hook c.BI.release_hooks hook;
+            let tn1 = make_node "rh_cc_a" in
+            let tn2 = make_node "rh_cc_b" in
+            let nd = make_nd "rh_cc_nd" in
+            let f1 = B.init_from_host c tn1 nd in
+            let f2 = B.init_from_host c tn2 nd in
+            let r =
+              run_inflight_retry ~lock:f2.BI.release_hooks.hooks_mutex ~signal_b_inside_run_b:true
+                ~run_a:(fun ~on_enter ->
+                  FI.with_event_callback
+                    (fun ev ->
+                      if FI.equal_point ev.point FI.Graph_exec_before_destroy then (
+                        on_enter ();
+                        failwith "rh_cc_unfinalized domain A failure"))
+                    ~f:(fun () -> catch_finalize (module B) f1))
+                ~run_b:(fun ~signal_gate ->
+                  FI.with_event_callback
+                    (fun ev ->
+                      if FI.equal_point ev.point FI.Finalize_before_free then signal_gate ())
+                    ~f:(fun () -> catch_finalize (module B) f2))
+                ()
+            in
+            let attempts_after_pair = Atomic.get attempts in
+            let succeeded_after_pair = Atomic.get succeeded in
+            let res_third = catch_finalize (module B) f1 in
+            let attempts_after_third = Atomic.get attempts in
+            Stdio.eprintf
+              "(not part of the golden) scenario5 (cc): a=%s b=%s attempts=%d->%d succeeded=%d\n%!"
+              (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+              (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m)
+              attempts_after_pair attempts_after_third succeeded_after_pair;
+            p
+              "scenario 5 (cc unfinalized forks): concurrent first-time fork releases serialize \
+               and retry failed hook to success"
+              (r.a_entered && r.lock_held && r.b_reached && (not r.b_returned_early)
+              && (match r.res_a with
+                | Error msg -> String.equal msg "rh_cc_unfinalized domain A failure"
+                | Ok () -> false)
+              && Result.is_ok r.res_b && Result.is_ok res_third && succeeded_after_pair = 1
+              && attempts_after_pair = 2
+              && attempts_after_third = attempts_after_pair
+              && not (Atomic.get overlap))
+          in
+
+          (* Scenario 6: two domains concurrently first-finalize the SAME unfinalized context while
+             pool cleanup fails at [Finalize_before_await]. [finalize_mutex] must keep Domain B from
+             running [release_hooks] while Domain A's cleanup is in flight or after it rolls back
+             [finalized = false]. *)
+          let () =
+            let c = B.make_child root in
+            let tn = make_node "rh_cleanup_race_a" in
+            let nd = make_nd "rh_cleanup_race_nd" in
+            let f = B.init_from_host c tn nd in
+            let attempts = Atomic.make 0 in
+            let succeeded = Atomic.make 0 in
+            let overlap = Atomic.make false in
+            let hook =
+              make_hook ~device_id ~routine:"rh_cleanup_race" ~key:"k_cleanup" ~attempts ~succeeded
+                ~overlap_detected:overlap ()
+            in
+            BI.add_release_hook f.BI.release_hooks hook;
+            let r =
+              run_inflight_retry ~lock:f.BI.finalize_mutex
+                ~early_predicate:(fun () -> Atomic.get attempts > 0)
+                ~run_a:(fun ~on_enter ->
+                  FI.with_event_callback
+                    (fun ev ->
+                      if FI.equal_point ev.point FI.Finalize_before_await then (
+                        on_enter ();
+                        failwith "rh_cleanup_race domain A await failure"))
+                    ~f:(fun () -> catch_finalize (module B) f))
+                ~run_b:(fun ~signal_gate:_ ->
+                  FI.with_event_callback
+                    (fun ev ->
+                      if FI.equal_point ev.point FI.Finalize_before_await then
+                        failwith "rh_cleanup_race domain B await failure")
+                    ~f:(fun () -> catch_finalize (module B) f))
+                ()
+            in
+            let finalized_after_fail = Atomic.get f.BI.finalized in
+            let attempts_after_fail = Atomic.get attempts in
+            let res_commit = catch_finalize (module B) f in
+            let finalized_after_commit = Atomic.get f.BI.finalized in
+            let attempts_after_commit = Atomic.get attempts in
+            let succeeded_after_commit = Atomic.get succeeded in
+            Stdio.eprintf
+              "(not part of the golden) scenario6 (cc cleanup race): a=%s b=%s attempts=%d->%d \
+               succeeded=%d\n\
+               %!"
+              (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+              (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m)
+              attempts_after_fail attempts_after_commit succeeded_after_commit;
+            p
+              "scenario 6 (cc cleanup race): concurrent first-time finalizer waits behind failing \
+               cleanup without running release hooks early"
+              (r.a_entered && r.lock_held && r.b_reached && (not r.b_returned_early)
+             && (not finalized_after_fail) && attempts_after_fail = 0
+              && (match r.res_a with
+                | Error msg -> String.equal msg "rh_cleanup_race domain A await failure"
+                | Ok () -> false)
+              &&
+              match r.res_b with
+              | Error msg -> String.equal msg "rh_cleanup_race domain B await failure"
+              | Ok () -> false);
+            p
+              "scenario 6 (cc cleanup race): uninjected retry commits cleanup and runs release \
+               hook once"
+              (Result.is_ok res_commit && finalized_after_commit && attempts_after_commit = 1
+             && succeeded_after_commit = 1)
+          in
+
+          let ac1 = AC.snapshot () in
+          p "cc scenarios cleanly released all pools and contexts"
+            (ac1.AC.live_working_pools = ac0.AC.live_working_pools
+            && ac1.AC.contexts_created - ac1.AC.contexts_released
+               = ac0.AC.contexts_created - ac0.AC.contexts_released));
+    };
+
+  (* Scenario 7 (multidev_cc through [Context.release]): exercises concurrent two-domain
+     [Context.release] retries with [Context.add_release_hook], [Context.adopt_ancestor], and a live
+     sibling upload fork. Verifies: (a) deterministic in-flight retry through [Context.release]:
+     failing domain reports its hook exception, concurrent domain retries to success, adopted
+     ancestor stays live and readable through the surviving fork until the fork itself is released,
+     and [Context.add_release_hook] refuses a released context; (b) 100-trial concurrent two-domain
+     [Context.release] stress race targeting [release_minted]'s [given_back] bookkeeping: the
+     adopted ancestor is never released early while a sibling fork holds it, and releasing the
+     sibling frees it exactly once in every trial. *)
+  let () =
+    let ctx_root = Context.cpu ~threads:2 () in
+    p "scenario 7 runs through Context on multidev_cc"
+      (String.equal (Context.backend_name ctx_root) "multidev_cc");
+    let ac0 = AC.snapshot () in
+    let anc_nd = make_nd "rh_ctx_anc_nd" in
+    let leaf_nd = make_nd ~offset:10 "rh_ctx_leaf_nd" in
+
+    (* 7a: deterministic in-flight concurrent [Context.release] with adopted ancestor + sibling. *)
+    let tn_anc = make_node "rh_ctx_anc" in
+    let tn1 = make_node "rh_ctx_leaf1" in
+    let tn2 = make_node "rh_ctx_fork2" in
+    let anc_base = Context.decide_readings ~skip_empty:false ctx_root ([], [], []) in
+    let anc = Context.from_host anc_base tn_anc anc_nd in
+    let child = Context.decide_readings ~skip_empty:false anc ([], [], []) in
+    Context.adopt_ancestor child ~ancestor:anc;
+    let leaf1 = Context.from_host child tn1 leaf_nd in
+    let fork2 = Context.from_host child tn2 leaf_nd in
+    let anc_released_count = Atomic.make 0 in
+    Context.add_release_hook anc (fun () -> Atomic.incr anc_released_count);
+    let attempts = Atomic.make 0 in
+    let succeeded = Atomic.make 0 in
+    let overlap = Atomic.make false in
+    let hook =
+      make_hook ~device_id:0 ~routine:"rh_ctx_release" ~key:"k_ctx" ~attempts ~succeeded
+        ~overlap_detected:overlap ()
+    in
+    Context.add_release_hook leaf1 hook;
+    let r =
+      run_inflight_retry
+        ~run_a:(fun ~on_enter ->
+          FI.with_event_callback
+            (fun ev ->
+              if FI.equal_point ev.point FI.Graph_exec_before_destroy then (
+                on_enter ();
+                failwith "rh_ctx_release domain A failure"))
+            ~f:(fun () -> catch_context_release leaf1))
+        ~run_b:(fun ~signal_gate:_ ->
+          FI.with_event_callback (fun _ -> ()) ~f:(fun () -> catch_context_release leaf1))
+        ()
+    in
+    let attempts_after_pair = Atomic.get attempts in
+    let succeeded_after_pair = Atomic.get succeeded in
+    let anc_count_while_fork_live = Atomic.get anc_released_count in
+    let fork2_reads_anc =
+      match Context.get_values fork2 tn_anc with
+      | [| a; b; c; d |] -> Float.(a = 1. && b = 2. && c = 3. && d = 4.)
+      | _ -> false
+      | exception _ -> false
+    in
+    let dead_hook_refused =
+      match Context.add_release_hook leaf1 (fun () -> ()) with
+      | () -> false
+      | exception Utils.User_error _ -> true
+    in
+    let res_third = catch_context_release leaf1 in
+    let attempts_after_third = Atomic.get attempts in
+    let anc_count_after_third = Atomic.get anc_released_count in
+    let res_fork2 = catch_context_release fork2 in
+    let anc_count_after_fork2 = Atomic.get anc_released_count in
+    let attempts_after_fork2 = Atomic.get attempts in
+    Stdio.eprintf
+      "(not part of the golden) scenario7a (Context.release): a=%s b=%s attempts=%d->%d->%d \
+       succeeded=%d anc=%d->%d->%d\n\
+       %!"
+      (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+      (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m)
+      attempts_after_pair attempts_after_third attempts_after_fork2 succeeded_after_pair
+      anc_count_while_fork_live anc_count_after_third anc_count_after_fork2;
+    p
+      "scenario 7a (Context.release): concurrent retry preserves hook failure, succeeds on retry, \
+       and third release is a no-op"
+      (r.a_entered && r.b_reached && (not r.b_returned_early)
+      && (match r.res_a with
+        | Error msg -> String.equal msg "rh_ctx_release domain A failure"
+        | Ok () -> false)
+      && Result.is_ok r.res_b && Result.is_ok res_third && attempts_after_pair = 2
+      && succeeded_after_pair = 1
+      && attempts_after_third = attempts_after_pair
+      && (not (Atomic.get overlap))
+      && dead_hook_refused);
+    p
+      "scenario 7a (Context.release): adopted ancestor stays live and readable until last holder \
+       releases it"
+      (anc_count_while_fork_live = 0 && anc_count_after_third = 0 && fork2_reads_anc
+     && Result.is_ok res_fork2 && anc_count_after_fork2 = 1
+      && attempts_after_fork2 = attempts_after_pair);
+
+    (* 7b: 100-trial stress race targeting concurrent [Context.release] retirement +
+       [release_minted] bookkeeping: Domain A fails the hook on initial release while Domain B
+       enters [Context.release] in flight and immediately succeeds on retry, so both domains hit
+       [release_minted] concurrently while sibling [fork2] still holds the adopted ancestor. *)
+    let trials = 100 in
+    let early_anc_releases = ref 0 in
+    let bad_anc_final = ref 0 in
+    let bad_hook_counts = ref 0 in
+    let failed_reads = ref 0 in
+    let barrier_timeouts = ref 0 in
+    for i = 0 to trials - 1 do
+      let tn_a = make_node ("rh_ctx_s_anc_" ^ Int.to_string i) in
+      let tn_l1 = make_node ("rh_ctx_s_l1_" ^ Int.to_string i) in
+      let tn_f2 = make_node ("rh_ctx_s_f2_" ^ Int.to_string i) in
+      let anc_b = Context.decide_readings ~skip_empty:false ctx_root ([], [], []) in
+      let anc_i = Context.from_host anc_b tn_a anc_nd in
+      let child_i = Context.decide_readings ~skip_empty:false anc_i ([], [], []) in
+      Context.adopt_ancestor child_i ~ancestor:anc_i;
+      let l1 = Context.from_host child_i tn_l1 leaf_nd in
+      let f2 = Context.from_host child_i tn_f2 leaf_nd in
+      let anc_cnt = Atomic.make 0 in
+      Context.add_release_hook anc_i (fun () -> Atomic.incr anc_cnt);
+      let h_attempts = Atomic.make 0 in
+      let h_succeeded = Atomic.make 0 in
+      let h_overlap = Atomic.make false in
+      Context.add_release_hook l1
+        (make_hook ~device_id:0 ~routine:"rh_ctx_stress" ~key:(Int.to_string i) ~attempts:h_attempts
+           ~succeeded:h_succeeded ~overlap_detected:h_overlap ());
+      let a_gate = make_gate () in
+      let barrier = make_barrier () in
+      let dom_b =
+        Stdlib.Domain.spawn (fun () ->
+            let entered = await_entered ~seconds:5.0 a_gate in
+            let b_ok = barrier () in
+            let res =
+              FI.with_event_callback (fun _ -> ()) ~f:(fun () -> catch_context_release l1)
+            in
+            (entered, b_ok, res))
+      in
+      let a_ok = ref false in
+      let res_a =
+        Exn.protect
+          ~finally:(fun () -> mark_exited a_gate)
+          ~f:(fun () ->
+            FI.with_event_callback
+              (fun ev ->
+                if FI.equal_point ev.point FI.Graph_exec_before_destroy then (
+                  mark_entered a_gate;
+                  a_ok := barrier ();
+                  failwith "rh_ctx_stress A"))
+              ~f:(fun () -> catch_context_release l1))
+      in
+      let entered, b_ok, res_b = Stdlib.Domain.join dom_b in
+      if not (entered && !a_ok && b_ok) then Int.incr barrier_timeouts;
+      if Atomic.get anc_cnt <> 0 then Int.incr early_anc_releases;
+      (match Context.get_values f2 tn_a with
+      | [| a; b; c; d |] when Float.(a = 1. && b = 2. && c = 3. && d = 4.) -> ()
+      | _ -> Int.incr failed_reads
+      | exception _ -> Int.incr failed_reads);
+      if
+        (match res_a with Error msg -> not (String.equal msg "rh_ctx_stress A") | Ok () -> true)
+        || (not (Result.is_ok res_b))
+        || Atomic.get h_attempts <> 2
+        || Atomic.get h_succeeded <> 1
+        || Atomic.get h_overlap
+      then Int.incr bad_hook_counts;
+      Context.release f2;
+      if Atomic.get anc_cnt <> 1 then Int.incr bad_anc_final
+    done;
+    let ac1 = AC.snapshot () in
+    Stdio.eprintf
+      "(not part of the golden) scenario7b (%d trials): early_anc=%d bad_anc_final=%d bad_hooks=%d \
+       failed_reads=%d barrier_timeouts=%d\n\
+       %!"
+      trials !early_anc_releases !bad_anc_final !bad_hook_counts !failed_reads !barrier_timeouts;
+    p
+      "scenario 7b (Context.release stress): adopted ancestor never released early across 100 \
+       concurrent retries"
+      (!barrier_timeouts = 0 && !early_anc_releases = 0 && !failed_reads = 0 && !bad_anc_final = 0
+     && !bad_hook_counts = 0);
+    p "scenario 7 (Context.release): all working pools cleanly freed"
+      (ac1.AC.live_working_pools = ac0.AC.live_working_pools)
+  in
+
+  (* Scenario 8 (cc through [Context.release]): concurrent failing [Context.release] cleanups must
+     never set [finalized] provisionally during [cleanup ()], so neither domain retires the
+     still-live context's ledger/written records or releases its adopted ancestor while another
+     domain's retry cleanup is in progress and subsequently fails. *)
+  let () =
+    let cc_root = Context.cpu () in
+    let ac0 = AC.snapshot () in
+    let anc_nd = make_nd "rh_s8_anc_nd" in
+    let leaf_nd = make_nd ~offset:20 "rh_s8_leaf_nd" in
+
+    (* 8a: deterministic in-flight failing cleanups on the same [Context.t]. *)
+    let tn_anc = make_node "rh_s8_anc" in
+    let tn_leaf = make_node "rh_s8_leaf" in
+    let anc =
+      Context.from_host
+        (Context.decide_readings ~skip_empty:false cc_root ([], [], []))
+        tn_anc anc_nd
+    in
+    let child = Context.decide_readings ~skip_empty:false anc ([], [], []) in
+    Context.adopt_ancestor child ~ancestor:anc;
+    let leaf = Context.from_host child tn_leaf leaf_nd in
+    let anc_released = Atomic.make 0 in
+    let leaf_hook_attempts = Atomic.make 0 in
+    Context.add_release_hook anc (fun () -> Atomic.incr anc_released);
+    Context.add_release_hook leaf (fun () -> Atomic.incr leaf_hook_attempts);
+    let r =
+      run_inflight_retry
+        ~early_predicate:(fun () ->
+          Atomic.get anc_released > 0 || Atomic.get leaf_hook_attempts > 0)
+        ~run_a:(fun ~on_enter ->
+          FI.with_event_callback
+            (fun ev ->
+              if FI.equal_point ev.point FI.Finalize_before_await then (
+                on_enter ();
+                failwith "rh_s8 domain A await failure"))
+            ~f:(fun () -> catch_context_release leaf))
+        ~run_b:(fun ~signal_gate:_ ->
+          FI.with_event_callback
+            (fun ev ->
+              if FI.equal_point ev.point FI.Finalize_before_await then
+                failwith "rh_s8 domain B await failure")
+            ~f:(fun () -> catch_context_release leaf))
+        ()
+    in
+    let anc_after_fail = Atomic.get anc_released in
+    let leaf_hook_after_fail = Atomic.get leaf_hook_attempts in
+    let leaf_still_written = Context.buffer_written leaf tn_leaf in
+    let anc_still_written = Context.buffer_written leaf tn_anc in
+    let leaf_readable =
+      match (Context.get_values leaf tn_anc, Context.get_values leaf tn_leaf) with
+      | [| 1.; 2.; 3.; 4. |], [| 21.; 22.; 23.; 24. |] -> true
+      | _ -> false
+      | exception _ -> false
+    in
+    let res_commit = catch_context_release leaf in
+    let anc_after_commit = Atomic.get anc_released in
+    let leaf_hook_after_commit = Atomic.get leaf_hook_attempts in
+    let written_after_commit = Context.buffer_written leaf tn_leaf in
+
+    (* 8b: 50-trial barrier stress loop catching the window where Domain A exits a failed cleanup
+       while Domain B is inside its own failing retry cleanup. *)
+    let trials = 50 in
+    let premature_retire = ref 0 in
+    let bad_commit = ref 0 in
+    let barrier_timeouts = ref 0 in
+    for i = 0 to trials - 1 do
+      let tn_a = make_node ("rh_s8s_anc_" ^ Int.to_string i) in
+      let tn_l = make_node ("rh_s8s_leaf_" ^ Int.to_string i) in
+      let anc_i =
+        Context.from_host
+          (Context.decide_readings ~skip_empty:false cc_root ([], [], []))
+          tn_a anc_nd
+      in
+      let child_i = Context.decide_readings ~skip_empty:false anc_i ([], [], []) in
+      Context.adopt_ancestor child_i ~ancestor:anc_i;
+      let leaf_i = Context.from_host child_i tn_l leaf_nd in
+      let anc_cnt = Atomic.make 0 in
+      let leaf_cnt = Atomic.make 0 in
+      Context.add_release_hook anc_i (fun () -> Atomic.incr anc_cnt);
+      Context.add_release_hook leaf_i (fun () -> Atomic.incr leaf_cnt);
+      let barrier = make_barrier () in
+      let dom_b =
+        Stdlib.Domain.spawn (fun () ->
+            let b_ok = barrier () in
+            let res =
+              FI.with_event_callback
+                (fun ev ->
+                  if FI.equal_point ev.point FI.Finalize_before_await then (
+                    for _ = 1 to 200 do
+                      Stdlib.Domain.cpu_relax ()
+                    done;
+                    failwith "rh_s8s B"))
+                ~f:(fun () -> catch_context_release leaf_i)
+            in
+            (b_ok, res))
+      in
+      let a_ok = barrier () in
+      let res_a =
+        FI.with_event_callback
+          (fun ev -> if FI.equal_point ev.point FI.Finalize_before_await then failwith "rh_s8s A")
+          ~f:(fun () -> catch_context_release leaf_i)
+      in
+      let b_ok, res_b = Stdlib.Domain.join dom_b in
+      if not (a_ok && b_ok) then Int.incr barrier_timeouts;
+      let still_ok =
+        Result.is_error res_a && Result.is_error res_b
+        && Atomic.get anc_cnt = 0
+        && Atomic.get leaf_cnt = 0
+        && Context.buffer_written leaf_i tn_l
+        &&
+        match Context.get_values leaf_i tn_a with
+        | [| 1.; 2.; 3.; 4. |] -> true
+        | _ -> false
+        | exception _ -> false
+      in
+      if not still_ok then Int.incr premature_retire;
+      Context.release leaf_i;
+      if Atomic.get anc_cnt <> 1 || Atomic.get leaf_cnt <> 1 || Context.buffer_written leaf_i tn_l
+      then Int.incr bad_commit
+    done;
+    let ac1 = AC.snapshot () in
+    Stdio.eprintf
+      "(not part of the golden) scenario8 (cc Context.release cleanup retry): a=%s b=%s anc=%d->%d \
+       leaf_hook=%d->%d stress_premature=%d bad_commit=%d barrier_timeouts=%d\n\
+       %!"
+      (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+      (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m)
+      anc_after_fail anc_after_commit leaf_hook_after_fail leaf_hook_after_commit !premature_retire
+      !bad_commit !barrier_timeouts;
+    p
+      "scenario 8a (Context.release cleanup retry): failing concurrent cleanups leave ancestor and \
+       ledger live until commit"
+      (r.a_entered && r.b_reached && (not r.b_returned_early)
+      && (match r.res_a with
+        | Error msg -> String.equal msg "rh_s8 domain A await failure"
+        | Ok () -> false)
+      && (match r.res_b with
+        | Error msg -> String.equal msg "rh_s8 domain B await failure"
+        | Ok () -> false)
+      && anc_after_fail = 0 && leaf_hook_after_fail = 0 && leaf_still_written && anc_still_written
+      && leaf_readable && Result.is_ok res_commit && anc_after_commit = 1
+      && leaf_hook_after_commit = 1 && not written_after_commit);
+    p
+      "scenario 8b (Context.release cleanup stress): zero premature retirements across 50 \
+       concurrent failing retries"
+      (!barrier_timeouts = 0 && !premature_retire = 0 && !bad_commit = 0
+      && ac1.AC.live_working_pools = ac0.AC.live_working_pools)
+  in
+
+  (* Scenario 9 (multidev_cc through [Context.release]): [Context.add_release_hook] racing final
+     [Context.release] must either enqueue before [run_release_hooks] drains (so the hook runs) or
+     fail with [Utils.User_error] (dead handle) without stranding an unrun hook. *)
+  let () =
+    let ctx_root = Context.cpu ~threads:2 () in
+    let ac0 = AC.snapshot () in
+    let nd = make_nd ~offset:30 "rh_s9_nd" in
+
+    (* 9a: deterministic race while Domain A is inside an initial release hook holding [hooks_mutex]
+       with [finalized = true]. Domain B's [add_release_hook] must wait on [hooks_mutex] and then
+       refuse with [User_error], leaving [late_ran = 0]. *)
+    let tn0 = make_node "rh_s9_a" in
+    let leaf0 =
+      Context.from_host (Context.decide_readings ~skip_empty:false ctx_root ([], [], [])) tn0 nd
+    in
+    let late_ran = Atomic.make 0 in
+    let h0_attempts = Atomic.make 0 in
+    let h0_succeeded = Atomic.make 0 in
+    let h0_overlap = Atomic.make false in
+    Context.add_release_hook leaf0
+      (make_hook ~device_id:0 ~routine:"rh_s9_det" ~key:"h0" ~attempts:h0_attempts
+         ~succeeded:h0_succeeded ~overlap_detected:h0_overlap ());
+    let reg_dead_error = Atomic.make false in
+    let r =
+      run_inflight_retry
+        ~run_a:(fun ~on_enter ->
+          FI.with_event_callback
+            (fun ev -> if FI.equal_point ev.point FI.Graph_exec_before_destroy then on_enter ())
+            ~f:(fun () -> catch_context_release leaf0))
+        ~run_b:(fun ~signal_gate:_ ->
+          match Context.add_release_hook leaf0 (fun () -> Atomic.incr late_ran) with
+          | () -> Ok ()
+          | exception Utils.User_error _ ->
+              Atomic.set reg_dead_error true;
+              Error "dead_handle")
+        ()
+    in
+
+    (* 9b: 100-trial barrier stress race between [Context.release] and [Context.add_release_hook].
+       Every trial must land in exactly one of the two atomic outcomes: registered-and-ran or
+       dead-handle-and-not-ran (zero stranded hooks). *)
+    let trials = 100 in
+    let registered_and_ran = ref 0 in
+    let dead_and_not_ran = ref 0 in
+    let stranded = ref 0 in
+    let ran_after_dead_error = ref 0 in
+    let barrier_timeouts = ref 0 in
+    for i = 0 to trials - 1 do
+      let tn_i = make_node ("rh_s9s_" ^ Int.to_string i) in
+      let leaf_i =
+        Context.from_host (Context.decide_readings ~skip_empty:false ctx_root ([], [], [])) tn_i nd
+      in
+      let raced_ran = Atomic.make 0 in
+      let barrier = make_barrier () in
+      let dom_b =
+        Stdlib.Domain.spawn (fun () ->
+            let b_ok = barrier () in
+            for _ = 1 to Int.rem i 5 * 500 do
+              Stdlib.Domain.cpu_relax ()
+            done;
+            let reg_outcome =
+              match Context.add_release_hook leaf_i (fun () -> Atomic.incr raced_ran) with
+              | () -> `Registered
+              | exception Utils.User_error _ -> `Dead_handle
+            in
+            (b_ok, reg_outcome))
+      in
+      let a_ok = barrier () in
+      Context.release leaf_i;
+      let b_ok, reg_outcome = Stdlib.Domain.join dom_b in
+      if not (a_ok && b_ok) then Int.incr barrier_timeouts;
+      let ran = Atomic.get raced_ran in
+      match (reg_outcome, ran) with
+      | `Registered, 1 -> Int.incr registered_and_ran
+      | `Dead_handle, 0 -> Int.incr dead_and_not_ran
+      | `Registered, _ -> Int.incr stranded
+      | `Dead_handle, _ -> Int.incr ran_after_dead_error
+    done;
+    let ac1 = AC.snapshot () in
+    Stdio.eprintf
+      "(not part of the golden) scenario9 (add_release_hook race): det_b=%s late_ran=%d \
+       stress(%d): reg_and_ran=%d dead_and_not_ran=%d stranded=%d ran_after_dead=%d \
+       barrier_timeouts=%d\n\
+       %!"
+      (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m)
+      (Atomic.get late_ran) trials !registered_and_ran !dead_and_not_ran !stranded
+      !ran_after_dead_error !barrier_timeouts;
+    p
+      "scenario 9a (add_release_hook race): registration during in-flight final release waits and \
+       reports dead handle without stranding hook"
+      (r.a_entered && r.b_reached && (not r.b_returned_early) && Result.is_ok r.res_a
+     && Atomic.get reg_dead_error
+      && Atomic.get late_ran = 0
+      && Atomic.get h0_attempts = 1
+      && Atomic.get h0_succeeded = 1);
+    p
+      "scenario 9b (add_release_hook stress): every racing registration either runs its hook or \
+       reports dead handle (zero stranded hooks)"
+      (!barrier_timeouts = 0 && !stranded = 0 && !ran_after_dead_error = 0
+      && !registered_and_ran + !dead_and_not_ran = trials
+      && ac1.AC.live_working_pools = ac0.AC.live_working_pools)
+  in
+
+  (* Scenario 10 (cc through [Context.release]): while Domain A is paused at [Finalize_before_free]
+     (after [Backend.await], actively tearing down pools), Domain B starts buffer operations
+     ([Context.get_values] on both the handle and a descendant). [check_live] must refuse them via
+     [finalizing || finalized] before they ever reach the backend ([To_host_before_copy] hits = 0),
+     and if cleanup raises, [finalizing] clears so the still-live handle remains readable until a
+     subsequent [Context.release] commits. *)
+  let () =
+    let cc_root = Context.cpu () in
+    let ac0 = AC.snapshot () in
+    let tn_leaf = make_node "rh_s10_leaf" in
+    let leaf_nd = make_nd ~offset:40 "rh_s10_nd" in
+    let leaf =
+      Context.from_host
+        (Context.decide_readings ~skip_empty:false cc_root ([], [], []))
+        tn_leaf leaf_nd
+    in
+    let desc = Context.decide_readings ~skip_empty:false leaf ([], [], []) in
+    let a_gate = make_gate () in
+    let b_done = Atomic.make false in
+    let to_host_hits = Atomic.make 0 in
+    let dom_b =
+      Stdlib.Domain.spawn (fun () ->
+          let entered = await_entered ~seconds:5.0 a_gate in
+          Exn.protect
+            ~finally:(fun () -> Atomic.set b_done true)
+            ~f:(fun () ->
+              if not entered then (false, false, false)
+              else
+                FI.with_event_callback
+                  (fun ev ->
+                    if FI.equal_point ev.point FI.To_host_before_copy then Atomic.incr to_host_hits)
+                  ~f:(fun () ->
+                    let leaf_refused =
+                      match Context.get_values leaf tn_leaf with
+                      | _ -> false
+                      | exception Utils.User_error _ -> true
+                    in
+                    let desc_refused =
+                      match Context.get_values desc tn_leaf with
+                      | _ -> false
+                      | exception Utils.User_error _ -> true
+                    in
+                    (true, leaf_refused, desc_refused))))
+    in
+    let b_finished_during_pause = ref false in
+    let res_a =
+      Exn.protect
+        ~finally:(fun () -> mark_exited a_gate)
+        ~f:(fun () ->
+          FI.with_event_callback
+            (fun ev ->
+              if FI.equal_point ev.point FI.Finalize_before_free then (
+                mark_entered a_gate;
+                b_finished_during_pause := await_flag ~seconds:5.0 b_done;
+                failwith "rh_s10 abort free"))
+            ~f:(fun () -> catch_context_release leaf))
+    in
+    let a_entered, leaf_refused, desc_refused = Stdlib.Domain.join dom_b in
+    let backend_hits = Atomic.get to_host_hits in
+    let readable_after_failed_free =
+      match Context.get_values leaf tn_leaf with
+      | [| 41.; 42.; 43.; 44. |] -> true
+      | _ -> false
+      | exception _ -> false
+    in
+    Context.release desc;
+    Context.release leaf;
+    let refused_after_commit =
+      match Context.get_values leaf tn_leaf with _ -> false | exception Utils.User_error _ -> true
+    in
+    let ac1 = AC.snapshot () in
+    Stdio.eprintf
+      "(not part of the golden) scenario10 (teardown check_live): a=%s backend_hits=%d\n%!"
+      (match res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+      backend_hits;
+    p
+      "scenario 10 (teardown check_live): buffer ops on handle and descendant are refused during \
+       Finalize_before_free before reaching backend"
+      (a_entered && !b_finished_during_pause && leaf_refused && desc_refused && backend_hits = 0
+      && match res_a with Error msg -> String.equal msg "rh_s10 abort free" | Ok () -> false);
+    p
+      "scenario 10 (teardown check_live): failed cleanup clears finalizing for retry and committed \
+       release refuses later reads"
+      (readable_after_failed_free && refused_after_commit
+      && ac1.AC.live_working_pools = ac0.AC.live_working_pools)
+  in
+  ()

@@ -141,18 +141,21 @@ let unit_coeff_on sym = function
       List.exists symbols ~f:(fun (c, s) -> c = 1 && Ir.Indexing.equal_symbol sym s)
   | Ir.Indexing.Fixed_idx _ | Ir.Indexing.Sub_axis | Ir.Indexing.Concat _ -> false
 
-let slot0_unit_on_src_minor_reads ~(source : Ir.Tnode.t) (post : LL.optimized) : bool list =
-  let slot0_syms =
+let wg_unit_on_src_minor_reads ?slot ~(source : Ir.Tnode.t) (post : LL.optimized) : bool list =
+  let wg_syms =
     LL.hardware_axes post.LL.llc
     |> List.filter_map ~f:(fun a ->
-        if Poly.equal a.LL.ha_kind `Workgroup && a.LL.ha_slot = 0 then Some a.LL.ha_index else None)
+        let slot_ok = match slot with None -> true | Some s -> Int.equal a.LL.ha_slot s in
+        if Poly.equal a.LL.ha_kind `Workgroup && slot_ok then Some a.LL.ha_index else None)
   in
   LL.affine_accesses post.LL.llc
   |> List.filter_map ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
       if (not a.a_write) && (not a.a_whole) && Ir.Tnode.equal a.a_tn source then
         let minor = a.a_map.(Array.length a.a_map - 1) in
-        Some (List.exists slot0_syms ~f:(fun s -> unit_coeff_on s minor))
+        Some (List.exists wg_syms ~f:(fun s -> unit_coeff_on s minor))
       else None)
+
+let slot0_unit_on_src_minor_reads = wg_unit_on_src_minor_reads ~slot:0
 
 let transposed_matmul_ref ~m ~n ~k mav mwv =
   Array.init (m * n) ~f:(fun c ->
@@ -470,3 +473,515 @@ let () =
     ~over:stores !guards;
   p_all ~min:1 "divfirst: tile store is partitioned across both Workgroup loops" stores
     ~f:(fun (n_wg, named_all) -> n_wg = 2 && named_all)
+
+(* Section 5 (gh-ocannl-2518): occupancy-aware residency-floor sibling ([sk_no_bank_pad = true]
+   beside the padded leaf) when +16 B bank padding drops an integer workgroups-per-MP tier on a
+   saturated launch. Pins [bank_pad_drops_residency_tier] on boundary and thread-bound cases, seed
+   enumeration on outproj b8 (unsaturated -> padded only) vs b256 (saturated -> padded + nopad
+   sibling) under tuf-like HIP and rog-like CUDA limits, and GPU execution parity of both twins. *)
+let () =
+  let module BI = Ir.Backend_intf in
+  let tuf_mp =
+    {
+      BI.mp_count = 16;
+      mp_max_threads = 2048;
+      mp_max_blocks = Some 32;
+      mp_warp_size = Some 32;
+      mp_workgroup_memory_bytes = 131072;
+      mp_workgroup_memory_reserve_bytes = 0;
+    }
+  in
+  let rog_mp =
+    {
+      BI.mp_count = 46;
+      mp_max_threads = 1536;
+      mp_max_blocks = Some 24;
+      mp_warp_size = Some 32;
+      mp_workgroup_memory_bytes = 102400;
+      mp_workgroup_memory_reserve_bytes = 1024;
+    }
+  in
+  let a100_mp =
+    {
+      BI.mp_count = 108;
+      mp_max_threads = 2048;
+      mp_max_blocks = Some 32;
+      mp_warp_size = Some 32;
+      mp_workgroup_memory_bytes = 167936;
+      mp_workgroup_memory_reserve_bytes = 1024;
+    }
+  in
+  let tuf_limits =
+    {
+      BI.no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 65536;
+      workgroup_residency = [ tuf_mp ];
+      max_workgroup_dims = Some (1024, 1024, 1024);
+      max_grid_yz = Some 65535;
+      simdgroup_width = Some 32;
+    }
+  in
+  let rog_limits =
+    {
+      BI.no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 49152;
+      workgroup_residency = [ rog_mp ];
+      max_workgroup_dims = Some (1024, 1024, 64);
+      max_grid_yz = Some 65535;
+      simdgroup_width = Some 32;
+    }
+  in
+  let a100_limits = { rog_limits with workgroup_residency = [ a100_mp ] } in
+  let mixed_cuda_limits = { rog_limits with workgroup_residency = [ rog_mp; a100_mp ] } in
+  let drops = Autotune.bank_pad_drops_residency_tier in
+  (* tuf 64x64x32 (16384 -> 17920 B, wg=256): 8 -> 7 WGs/WGP; 16 * 7 = 112 blocks saturation. *)
+  p "residency: tuf 64x64x32 unsaturated at b8 (64 blocks <= 112)"
+    (not
+       (drops ~limits:tuf_limits ~grid_blocks:64 ~wg_threads:256 ~unpadded_bytes:16384
+          ~padded_bytes:17920));
+  p "residency: tuf 64x64x32 exact boundary (112 blocks = 16 * 7) does not trigger"
+    (not
+       (drops ~limits:tuf_limits ~grid_blocks:112 ~wg_threads:256 ~unpadded_bytes:16384
+          ~padded_bytes:17920));
+  p "residency: tuf 64x64x32 triggers past boundary (113 blocks > 16 * 7)"
+    (drops ~limits:tuf_limits ~grid_blocks:113 ~wg_threads:256 ~unpadded_bytes:16384
+       ~padded_bytes:17920);
+  p "residency: tuf 64x64x32 triggers at b256 (2048 blocks)"
+    (drops ~limits:tuf_limits ~grid_blocks:2048 ~wg_threads:256 ~unpadded_bytes:16384
+       ~padded_bytes:17920);
+  (* rog deep-K 32x32x128 (32768 -> 35328 B + 1 KiB reserve, wg=64): 3 -> 2 WGs/SM; 46 * 2 = 92
+     blocks saturation. With 1 KiB reserve, rog 64x64x32 (16384 -> 17920 B) stays 5 -> 5 WGs/SM and
+     A100 (164 KiB/SM) 32x32x128 stays 4 -> 4 WGs/SM, so neither emits a false nopad sibling. *)
+  p "residency: rog 32x32x128 exact boundary (92 blocks = 46 * 2) does not trigger"
+    (not
+       (drops ~limits:rog_limits ~grid_blocks:92 ~wg_threads:64 ~unpadded_bytes:32768
+          ~padded_bytes:35328));
+  p "residency: rog 32x32x128 triggers past boundary (93 blocks > 46 * 2)"
+    (drops ~limits:rog_limits ~grid_blocks:93 ~wg_threads:64 ~unpadded_bytes:32768
+       ~padded_bytes:35328);
+  p "residency: rog 64x64x32 with 1 KiB reserve stays 5 -> 5 WGs/SM and does not trigger"
+    (not
+       (drops ~limits:rog_limits ~grid_blocks:2048 ~wg_threads:256 ~unpadded_bytes:16384
+          ~padded_bytes:17920));
+  p "residency: A100 32x32x128 with 1 KiB reserve stays 4 -> 4 WGs/SM and does not trigger"
+    (not
+       (drops ~limits:a100_limits ~grid_blocks:8192 ~wg_threads:64 ~unpadded_bytes:32768
+          ~padded_bytes:35328));
+  (* Mixed-device CUDA host (RTX + A100): 32x32x64 (16384 -> 17920 B + 1 KiB reserve, wg=64) stays 5
+     -> 5 on RTX alone but drops 9 -> 8 on A100; keeping per-device tuples preserves the drop. *)
+  p "residency: RTX alone on 32x32x64 stays 5 -> 5 and does not trigger"
+    (not
+       (drops ~limits:rog_limits ~grid_blocks:2048 ~wg_threads:64 ~unpadded_bytes:16384
+          ~padded_bytes:17920));
+  p "residency: A100 alone on 32x32x64 drops 9 -> 8 and triggers"
+    (drops ~limits:a100_limits ~grid_blocks:2048 ~wg_threads:64 ~unpadded_bytes:16384
+       ~padded_bytes:17920);
+  p "residency: mixed RTX+A100 host on 32x32x64 preserves A100 9 -> 8 drop"
+    (drops ~limits:mixed_cuda_limits ~grid_blocks:2048 ~wg_threads:64 ~unpadded_bytes:16384
+       ~padded_bytes:17920);
+  (* Thread-bound shallow-K tile: 64x64x8 (by_threads=6 <= 19). *)
+  p "residency: rog thread-bound 64x64x8 (4096 -> 5248 B, wg=256) never triggers"
+    (not
+       (drops ~limits:rog_limits ~grid_blocks:2048 ~wg_threads:256 ~unpadded_bytes:4096
+          ~padded_bytes:5248));
+  (* Discriminating warp-rounding control (no block cap): 16-thread WG on 1024-thread, 64 KiB MP
+     with 1024 -> 1408 B memory floors 64 -> 46. Rounding to 32 caps residency at 32 -> 32 (false),
+     while unrounded (simdgroup_width=None) allows 64 -> 46 (true). *)
+  let warp_only_mp =
+    {
+      BI.mp_count = 16;
+      mp_max_threads = 1024;
+      mp_max_blocks = None;
+      mp_warp_size = None;
+      mp_workgroup_memory_bytes = 65536;
+      mp_workgroup_memory_reserve_bytes = 0;
+    }
+  in
+  let warp_rounded_limits =
+    { BI.no_hardware_limits with workgroup_residency = [ warp_only_mp ]; simdgroup_width = Some 32 }
+  in
+  let warp_unrounded_limits = { warp_rounded_limits with simdgroup_width = None } in
+  p "residency: warp-rounding caps 16-thread WG at 32 -> 32 (does not trigger)"
+    (not
+       (drops ~limits:warp_rounded_limits ~grid_blocks:2048 ~wg_threads:16 ~unpadded_bytes:1024
+          ~padded_bytes:1408));
+  p "residency: without warp-rounding the same 16-thread WG drops 64 -> 46 (triggers)"
+    (drops ~limits:warp_unrounded_limits ~grid_blocks:2048 ~wg_threads:16 ~unpadded_bytes:1024
+       ~padded_bytes:1408);
+  (* Discriminating hardware block-cap control: on rog_limits (102400 B, 1 KiB reserve, warp=32),
+     16x16x8/4x4 (wg=16 -> eff=32, by_threads=48, mem=50->42) stays 24 -> 24 under mp_max_blocks=24
+     but drops 48 -> 42 when mp_max_blocks=None. *)
+  let rog_without_block_cap =
+    { rog_limits with workgroup_residency = [ { rog_mp with mp_max_blocks = None } ] }
+  in
+  p "residency: rog mp_max_blocks=24 caps 16x16x8/4x4 at 24 -> 24 (does not trigger)"
+    (not
+       (drops ~limits:rog_limits ~grid_blocks:32768 ~wg_threads:16 ~unpadded_bytes:1024
+          ~padded_bytes:1408));
+  p "residency: removing rog mp_max_blocks lets 16x16x8/4x4 drop 48 -> 42 (triggers)"
+    (drops ~limits:rog_without_block_cap ~grid_blocks:32768 ~wg_threads:16 ~unpadded_bytes:1024
+       ~padded_bytes:1408);
+  (* Discriminating missing-descriptor control on the triggering rog 32x32x128 case. *)
+  p "residency: rog 32x32x128 triggers when workgroup_residency is present"
+    (drops ~limits:rog_limits ~grid_blocks:8192 ~wg_threads:64 ~unpadded_bytes:32768
+       ~padded_bytes:35328);
+  p "residency: missing workgroup_residency ([]) suppresses the same triggering 32x32x128 case"
+    (not
+       (drops
+          ~limits:{ rog_limits with workgroup_residency = [] }
+          ~grid_blocks:8192 ~wg_threads:64 ~unpadded_bytes:32768 ~padded_bytes:35328));
+  p "residency: equal unpadded and padded bytes never trigger"
+    (not
+       (drops ~limits:tuf_limits ~grid_blocks:2048 ~wg_threads:256 ~unpadded_bytes:16384
+          ~padded_bytes:16384));
+  (* Synthetic HIP LDS accounting-unit classification (independent of MMA support): RDNA3/4 wave32
+     maps to 128 KiB WGP, CDNA wave64 maps to per-CU shared_mem_per_multiprocessor, and unverified
+     or unknown units (gfx1030, gfx803, mismatched warp size) return None. *)
+  let hip_gfx1102 =
+    {
+      BI.hip_gcn_arch_name = "gfx1102";
+      hip_warp_size = 32;
+      hip_multiprocessor_count = 16;
+      hip_max_threads_per_multiprocessor = 2048;
+      hip_shared_mem_per_multiprocessor = 65536;
+    }
+  in
+  let hip_gfx90a =
+    {
+      BI.hip_gcn_arch_name = "gfx90a";
+      hip_warp_size = 64;
+      hip_multiprocessor_count = 104;
+      hip_max_threads_per_multiprocessor = 2048;
+      hip_shared_mem_per_multiprocessor = 65536;
+    }
+  in
+  let hip_gfx1030 =
+    {
+      BI.hip_gcn_arch_name = "gfx1030";
+      hip_warp_size = 32;
+      hip_multiprocessor_count = 36;
+      hip_max_threads_per_multiprocessor = 2048;
+      hip_shared_mem_per_multiprocessor = 65536;
+    }
+  in
+  let hip_unknown = { hip_gfx90a with hip_gcn_arch_name = "gfx803" } in
+  let hip_wrong_wave = { hip_gfx1102 with hip_warp_size = 64 } in
+  p "residency: HIP gfx1102 wave32 classifies as 128 KiB WGP with 32-block cap"
+    (match BI.hip_device_workgroup_residency hip_gfx1102 with
+    | Some m -> BI.compare_mp_residency_limits m tuf_mp = 0
+    | None -> false);
+  p "residency: HIP gfx90a wave64 classifies as 64 KiB CU with wave64 rounding"
+    (match BI.hip_device_workgroup_residency hip_gfx90a with
+    | Some m ->
+        m.mp_count = 104 && m.mp_max_threads = 2048 && Option.is_none m.mp_max_blocks
+        && Option.equal Int.equal m.mp_warp_size (Some 64)
+        && m.mp_workgroup_memory_bytes = 65536
+        && m.mp_workgroup_memory_reserve_bytes = 0
+    | None -> false);
+  p "residency: HIP gfx1030 (unverified RDNA2) fails closed to None"
+    (Option.is_none (BI.hip_device_workgroup_residency hip_gfx1030));
+  p_empty ~over:[ hip_gfx1030 ] "residency: HIP gfx1030-only host produces no residency entries"
+    (BI.hip_workgroup_residency_of_devices [ hip_gfx1030 ]);
+  p "residency: HIP unknown arch and mismatched warp size fail closed to None"
+    (Option.is_none (BI.hip_device_workgroup_residency hip_unknown)
+    && Option.is_none (BI.hip_device_workgroup_residency hip_wrong_wave));
+  let hip_gfx10_cdna = BI.hip_workgroup_residency_of_devices [ hip_gfx1030; hip_gfx90a ] in
+  p "residency: mixed HIP gfx1030+gfx90a excludes gfx1030 and retains only gfx90a CU tuple"
+    (match hip_gfx10_cdna with
+    | [ m ] -> m.mp_count = 104 && m.mp_workgroup_memory_bytes = 65536
+    | _ -> false);
+  let hip_rdna_cdna = BI.hip_workgroup_residency_of_devices [ hip_gfx1102; hip_gfx90a ] in
+  let hip_rdna_cdna_limits =
+    { tuf_limits with workgroup_residency = hip_rdna_cdna; simdgroup_width = Some 32 }
+  in
+  p "residency: mixed HIP gfx1102+gfx90a keeps two coherent WGP and CU tuples"
+    (List.length hip_rdna_cdna = 2
+    && List.exists hip_rdna_cdna ~f:(fun m ->
+        m.mp_count = 16 && m.mp_workgroup_memory_bytes = 131072)
+    && List.exists hip_rdna_cdna ~f:(fun m ->
+        m.mp_count = 104 && m.mp_workgroup_memory_bytes = 65536));
+  p "residency: mixed HIP gfx1102+gfx90a stays false when unsaturated on both (64 blocks)"
+    (not
+       (drops ~limits:hip_rdna_cdna_limits ~grid_blocks:64 ~wg_threads:256 ~unpadded_bytes:16384
+          ~padded_bytes:17920));
+  p "residency: mixed HIP gfx1102+gfx90a triggers when saturated on gfx1102 alone (200 blocks)"
+    (drops ~limits:hip_rdna_cdna_limits ~grid_blocks:200 ~wg_threads:256 ~unpadded_bytes:16384
+       ~padded_bytes:17920);
+  (* Per-device wave64 rounding on CDNA even when backend simdgroup_width is 32. *)
+  let cdna_limits =
+    {
+      tuf_limits with
+      workgroup_residency = BI.hip_workgroup_residency_of_devices [ hip_gfx90a ];
+      simdgroup_width = Some 32;
+    }
+  in
+  let cdna_without_mp_warp =
+    {
+      cdna_limits with
+      workgroup_residency =
+        List.map cdna_limits.workgroup_residency ~f:(fun m -> { m with mp_warp_size = None });
+    }
+  in
+  p "residency: CDNA mp_warp_size=64 overrides simdgroup_width=32 (32-thread WG stays 32 -> 32)"
+    (not
+       (drops ~limits:cdna_limits ~grid_blocks:8192 ~wg_threads:32 ~unpadded_bytes:1024
+          ~padded_bytes:1408));
+  p "residency: clearing CDNA mp_warp_size falls back to 32 and drops 64 -> 46"
+    (drops ~limits:cdna_without_mp_warp ~grid_blocks:8192 ~wg_threads:32 ~unpadded_bytes:1024
+       ~padded_bytes:1408);
+  let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
+  let outproj_opt ~name ~nb =
+    let w = NTDSL.init ~l:(name ^ "_w") ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell () in
+    let x =
+      NTDSL.init ~l:(name ^ "_x") ~prec:Ir.Ops.single ~b:[ nb; 128 ] ~o:[ 8; 32 ] ~f:cell ()
+    in
+    let%op d = w * x in
+    Train.set_materialized d.Tensor.value;
+    Ll_test.captured_lowering ~name (Train.forward d)
+  in
+  let opt_b8 = outproj_opt ~name:"scp_res_outproj_b8" ~nb:8 in
+  let opt_b256 = outproj_opt ~name:"scp_res_outproj_b256" ~nb:256 in
+  let coal_matching ~limits ~bm ~bn ~bk ~tm ~tn opt =
+    Autotune.coalesced_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
+    |> List.filter ~f:(fun (q : Autotune.sketch_params) ->
+        q.sk_gpu && (not q.sk_mma) && (not q.sk_epilogue) && q.sk_bm = bm && q.sk_bn = bn
+        && q.sk_bk = bk && q.sk_tm = tm && q.sk_tn = tn && q.sk_batch_grid
+        && Poly.equal q.sk_coalesce (Some Autotune.Coalesce_contraction))
+  in
+  let b8_tuf_64x32 = coal_matching ~limits:tuf_limits ~bm:64 ~bn:64 ~bk:32 ~tm:4 ~tn:4 opt_b8 in
+  let b256_tuf_64x32 = coal_matching ~limits:tuf_limits ~bm:64 ~bn:64 ~bk:32 ~tm:4 ~tn:4 opt_b256 in
+  let b256_rog_32x128 =
+    coal_matching ~limits:rog_limits ~bm:32 ~bn:32 ~bk:128 ~tm:4 ~tn:4 opt_b256
+  in
+  let b256_rog_16x256 =
+    coal_matching ~limits:rog_limits ~bm:16 ~bn:16 ~bk:256 ~tm:2 ~tn:2 opt_b256
+  in
+  let b256_rog_32x64 = coal_matching ~limits:rog_limits ~bm:32 ~bn:32 ~bk:64 ~tm:4 ~tn:4 opt_b256 in
+  let b256_a100_32x64 =
+    coal_matching ~limits:a100_limits ~bm:32 ~bn:32 ~bk:64 ~tm:4 ~tn:4 opt_b256
+  in
+  let b256_mixed_cuda_32x64 =
+    coal_matching ~limits:mixed_cuda_limits ~bm:32 ~bn:32 ~bk:64 ~tm:4 ~tn:4 opt_b256
+  in
+  p "residency: tuf outproj b8 64x64x32 emits only the padded leaf"
+    (List.equal Bool.equal (List.map b8_tuf_64x32 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  p "residency: tuf outproj b256 64x64x32 emits padded then nopad sibling"
+    (List.equal Bool.equal (List.map b256_tuf_64x32 ~f:(fun q -> q.sk_no_bank_pad)) [ false; true ]);
+  p "residency: rog outproj b256 32x32x128 emits padded then nopad sibling"
+    (List.equal Bool.equal
+       (List.map b256_rog_32x128 ~f:(fun q -> q.sk_no_bank_pad))
+       [ false; true ]);
+  p "residency: rog outproj b256 16x16x256 emits padded then nopad sibling"
+    (List.equal Bool.equal
+       (List.map b256_rog_16x256 ~f:(fun q -> q.sk_no_bank_pad))
+       [ false; true ]);
+  p "residency: rog alone on outproj b256 32x32x64 emits only the padded leaf"
+    (List.equal Bool.equal (List.map b256_rog_32x64 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  p "residency: A100 alone on outproj b256 32x32x64 emits padded then nopad sibling"
+    (List.equal Bool.equal
+       (List.map b256_a100_32x64 ~f:(fun q -> q.sk_no_bank_pad))
+       [ false; true ]);
+  p "residency: mixed RTX+A100 on outproj b256 32x32x64 emits padded then nopad sibling"
+    (List.equal Bool.equal
+       (List.map b256_mixed_cuda_32x64 ~f:(fun q -> q.sk_no_bank_pad))
+       [ false; true ]);
+  let w_qkv = NTDSL.init ~l:"scp_res_wqkv" ~prec:Ir.Ops.single ~o:[ 8; 32 ] ~i:[ 256 ] ~f:cell () in
+  let x_qkv =
+    NTDSL.init ~l:"scp_res_xqkv" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 256 ] ~f:cell ()
+  in
+  let%op d_qkv = w_qkv * x_qkv in
+  Train.set_materialized d_qkv.Tensor.value;
+  let opt_qkv_b256 = Ll_test.captured_lowering ~name:"scp_res_qkv_b256" (Train.forward d_qkv) in
+  let qkv_rog_64x8 =
+    Autotune.coalesced_seed_params ~is_gpu:true ~is_cpu:false ~limits:rog_limits opt_qkv_b256
+    |> List.filter ~f:(fun (q : Autotune.sketch_params) ->
+        q.sk_gpu && (not q.sk_mma) && (not q.sk_epilogue) && q.sk_bm = 64 && q.sk_bn = 64
+        && q.sk_bk = 8 && q.sk_tm = 4 && q.sk_tn = 4 && q.sk_batch_grid
+        && Poly.equal q.sk_coalesce (Some Autotune.Coalesce_columns))
+  in
+  p "residency: rog qkv b256 64x64x8 emits only the padded leaf"
+    (List.equal Bool.equal (List.map qkv_rog_64x8 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  let pad_p, nopad_p = match b256_tuf_64x32 with [ p0; p1 ] -> (p0, p1) | _ -> assert false in
+  let pad_bytes =
+    Sched.workgroup_memory_bytes ~capabilities:BI.no_codegen_capabilities
+      (Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:pad_p opt_b256) opt_b256)
+  and nopad_bytes =
+    Sched.workgroup_memory_bytes ~capabilities:BI.no_codegen_capabilities
+      (Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:nopad_p opt_b256) opt_b256)
+  in
+  p "residency: 64x64x32 padded sibling uses 17920 B and nopad sibling uses 16384 B"
+    (pad_bytes = 17920 && nopad_bytes = 16384);
+  (* GPU execution parity for both padded and nopad 64x64x32 bgrid coal-k siblings on a small
+     discriminating outproj tensor [2, 64, 64] = w[64, 2, 32] * x[2, 64, 2, 32]. *)
+  let nb = 2 and ns = 64 and nj = 64 and nh = 2 and ne = 32 in
+  let nk = nh * ne in
+  let wv =
+    Array.init (nj * nk)
+      ~f:(Ll_test.cycle_flat ~dims:[| nj; nk |] ~modulus:13 ~offset:0. ~stride:0.25)
+  in
+  let xv =
+    Array.init
+      (nb * ns * nk)
+      ~f:(Ll_test.cycle_flat ~dims:[| nb * ns; nk |] ~modulus:17 ~offset:(-8.) ~stride:0.5)
+  in
+  let want =
+    Array.init
+      (nb * ns * nj)
+      ~f:(fun flat ->
+        let row = flat / nj and j = flat % nj in
+        List.sum
+          (module Float)
+          (List.range 0 nk)
+          ~f:(fun k -> wv.((j * nk) + k) *. xv.((row * nk) + k)))
+  in
+  p_exists "residency: parity reference has a nonzero cell" (Array.to_list want) ~f:(fun v ->
+      Float.(v <> 0.));
+  let w_par = TDSL.ndarray wv ~label:[ "respar_w" ] ~output_dims:[ nj ] ~input_dims:[ nh; ne ] () in
+  let x_par =
+    TDSL.ndarray xv ~label:[ "respar_x" ] ~batch_dims:[ nb; ns ] ~output_dims:[ nh; ne ] ()
+  in
+  let%op d_par = w_par * x_par in
+  Train.set_materialized d_par.Tensor.value;
+  let comp_par = named "scp_res_parity" (Train.forward d_par) in
+  let run_sibling ~routine_name p =
+    let ctx, routine =
+      Context.compile ~name:routine_name
+        ~lowered_transform:(fun o ->
+          [ Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p o) o ])
+        (Context.auto ()) comp_par Ir.Indexing.Empty
+    in
+    let prefill = Array.init (nb * ns * nj) ~f:(fun c -> Float.of_int (2000 + c)) in
+    let ctx = Context.set_values ctx d_par.Tensor.value prefill in
+    let ctx = Context.run ctx routine in
+    Context.get_values ctx d_par.Tensor.value
+  in
+  let gpu_leg = Verdict.leg ~when_:has_shared ~on:backend_name () in
+  in_leg ~leg:gpu_leg "residency: executed 64x64x32 padded matches serial reference" (fun label ->
+      p_close label (run_sibling ~routine_name:"scp_res_par_pad" pad_p) want ~tol:(fun _ -> 1e-3));
+  in_leg ~leg:gpu_leg "residency: executed 64x64x32 nopad sibling matches serial reference"
+    (fun label ->
+      p_close label (run_sibling ~routine_name:"scp_res_par_nopad" nopad_p) want ~tol:(fun _ ->
+          1e-3));
+
+  (* Section 6 (gh-ocannl-2552): gh-ocannl-1842 resolved the 16x16x8/4x4 outproj/qkv b256
+     weight-tile copy gap via +16 B bank padding + dense_copy. Pin that shipped 16x16x8/4x4 bgrid
+     keeps sk_no_bank_pad=false (1408 B), zero copy guards, and slot 0 unit-stride on the source
+     minor axis for both w and x, that every unfused non-MMA whole-routine outproj_b256/qkv_b256
+     seed under rog or tuf limits carries a workgroup axis with coefficient 1 on w's minor
+     dimension, and that 16x16x8/4x4 bgrid matches the serial reference on GPU. *)
+  let w_b256 =
+    NTDSL.init ~l:"scp_2552_wout" ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell ()
+  in
+  let x_b256 =
+    NTDSL.init ~l:"scp_2552_xout" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 8; 32 ] ~f:cell ()
+  in
+  let%op d_b256 = w_b256 * x_b256 in
+  Train.set_materialized d_b256.Tensor.value;
+  let opt_out_2552 = Ll_test.captured_lowering ~name:"scp_2552_outproj" (Train.forward d_b256) in
+  let find_16x16x8_bgrid ~limits opt =
+    Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
+    |> List.filter ~f:(fun (q : Autotune.sketch_params) ->
+        q.sk_gpu && (not q.sk_mma) && (not q.sk_epilogue) && q.sk_bm = 16 && q.sk_bn = 16
+        && q.sk_bk = 8 && q.sk_tm = 4 && q.sk_tn = 4 && q.sk_batch_grid && not q.sk_batch_inner)
+  in
+  let out_rog_16 = find_16x16x8_bgrid ~limits:rog_limits opt_out_2552 in
+  let out_tuf_16 = find_16x16x8_bgrid ~limits:tuf_limits opt_out_2552 in
+  p "gh2552: rog outproj b256 16x16x8/4x4 bgrid emits only the padded leaf"
+    (List.equal Bool.equal (List.map out_rog_16 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  p "gh2552: tuf outproj b256 16x16x8/4x4 bgrid emits only the padded leaf"
+    (List.equal Bool.equal (List.map out_tuf_16 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  let p_16_out = List.hd_exn out_rog_16 in
+  let post_16_out =
+    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_16_out opt_out_2552) opt_out_2552
+  in
+  let dims_16_out = LL.launch_dims post_16_out.LL.llc in
+  p "gh2552: outproj b256 16x16x8/4x4 bgrid launches a (4, 4, 1) workgroup and allocates 1408 B"
+    (Array.equal Int.equal dims_16_out.LL.block [| 4; 4; 1 |]
+    && Sched.workgroup_memory_bytes ~capabilities:BI.no_codegen_capabilities post_16_out = 1408);
+  let guards_16 = ref [] in
+  Ll_test.walk post_16_out.LL.llc ~on_if:(fun c -> guards_16 := c :: !guards_16);
+  let stores_16 =
+    Ll_test.tile_store_partitions ~tiles:post_16_out.LL.workgroup_shared post_16_out.LL.llc
+  in
+  p_empty "gh2552: outproj b256 16x16x8/4x4 bgrid has zero copy guards" ~over:stores_16 !guards_16;
+  p_all ~min:2
+    "gh2552: outproj b256 16x16x8/4x4 bgrid partitions both tile stores across 2 WG loops" stores_16
+    ~f:(fun (n_wg, named_all) -> n_wg = 2 && named_all);
+  p_all ~min:1 "gh2552: outproj b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor axis"
+    (slot0_unit_on_src_minor_reads ~source:w_b256.Tensor.value post_16_out)
+    ~f:Fn.id;
+  p_all ~min:1 "gh2552: outproj b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor axis"
+    (slot0_unit_on_src_minor_reads ~source:x_b256.Tensor.value post_16_out)
+    ~f:Fn.id;
+  let qkv_rog_16 = find_16x16x8_bgrid ~limits:rog_limits opt_qkv_b256 in
+  p "gh2552: rog qkv b256 16x16x8/4x4 bgrid emits only the padded leaf"
+    (List.equal Bool.equal (List.map qkv_rog_16 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
+  let post_16_qkv =
+    Sched.apply
+      (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:(List.hd_exn qkv_rog_16) opt_qkv_b256)
+      opt_qkv_b256
+  in
+  p_all ~min:1 "gh2552: qkv b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor axis"
+    (slot0_unit_on_src_minor_reads ~source:w_qkv.Tensor.value post_16_qkv)
+    ~f:Fn.id;
+  p_all ~min:1 "gh2552: qkv b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor axis"
+    (slot0_unit_on_src_minor_reads ~source:x_qkv.Tensor.value post_16_qkv)
+    ~f:Fn.id;
+  let all_scalar_w_minor_reads_per_seed ~limits ~source opt =
+    let seeds =
+      Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
+      @ Autotune.coalesced_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
+      |> List.filter ~f:(fun (q : Autotune.sketch_params) ->
+          q.sk_gpu && (not q.sk_mma) && not q.sk_epilogue)
+    in
+    List.map seeds ~f:(fun q ->
+        let post = Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q opt) opt in
+        wg_unit_on_src_minor_reads ~source post)
+  in
+  let non_empty_all_true reads = (not (List.is_empty reads)) && List.for_all reads ~f:Fn.id in
+  p_all ~min:20
+    "gh2552: every shipped rog outproj b256 scalar leaf places a WG axis at unit stride on w minor"
+    (all_scalar_w_minor_reads_per_seed ~limits:rog_limits ~source:w_b256.Tensor.value opt_out_2552)
+    ~f:non_empty_all_true;
+  p_all ~min:20
+    "gh2552: every shipped tuf outproj b256 scalar leaf places a WG axis at unit stride on w minor"
+    (all_scalar_w_minor_reads_per_seed ~limits:tuf_limits ~source:w_b256.Tensor.value opt_out_2552)
+    ~f:non_empty_all_true;
+  p_all ~min:10
+    "gh2552: every shipped rog qkv b256 scalar leaf places a WG axis at unit stride on w minor"
+    (all_scalar_w_minor_reads_per_seed ~limits:rog_limits ~source:w_qkv.Tensor.value opt_qkv_b256)
+    ~f:non_empty_all_true;
+  p_all ~min:10
+    "gh2552: every shipped tuf qkv b256 scalar leaf places a WG axis at unit stride on w minor"
+    (all_scalar_w_minor_reads_per_seed ~limits:tuf_limits ~source:w_qkv.Tensor.value opt_qkv_b256)
+    ~f:non_empty_all_true;
+  (* Verify the smaller parity fixture [comp_par] realizes the exact same padded, guard-free,
+     slot-0-on-source-minor 16x16x8/4x4 bgrid copy layout before executing it on GPU. *)
+  let opt_par_16 =
+    let base = Ll_test.captured_lowering ~name:"scp_2552_par_cap" comp_par in
+    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_16_out base) base
+  in
+  let dims_par_16 = LL.launch_dims opt_par_16.LL.llc in
+  let guards_par_16 = ref [] in
+  Ll_test.walk opt_par_16.LL.llc ~on_if:(fun c -> guards_par_16 := c :: !guards_par_16);
+  let stores_par_16 =
+    Ll_test.tile_store_partitions ~tiles:opt_par_16.LL.workgroup_shared opt_par_16.LL.llc
+  in
+  p "gh2552: parity outproj fixture 16x16x8/4x4 bgrid launches (4, 4, 1) and allocates 1408 B"
+    (Array.equal Int.equal dims_par_16.LL.block [| 4; 4; 1 |]
+    && Sched.workgroup_memory_bytes ~capabilities:BI.no_codegen_capabilities opt_par_16 = 1408);
+  p_empty "gh2552: parity outproj fixture 16x16x8/4x4 bgrid has zero copy guards"
+    ~over:stores_par_16 !guards_par_16;
+  p_all ~min:1 "gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor"
+    (slot0_unit_on_src_minor_reads ~source:w_par.Tensor.value opt_par_16)
+    ~f:Fn.id;
+  p_all ~min:1 "gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor"
+    (slot0_unit_on_src_minor_reads ~source:x_par.Tensor.value opt_par_16)
+    ~f:Fn.id;
+  in_leg ~leg:gpu_leg
+    "gh2552: executed 16x16x8/4x4 bgrid parity outproj fixture matches serial reference"
+    (fun label ->
+      p_close label (run_sibling ~routine_name:"scp_2552_par_16x16" p_16_out) want ~tol:(fun _ ->
+          1e-3))

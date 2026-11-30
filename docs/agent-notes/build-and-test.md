@@ -6250,7 +6250,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   merge whose tree is the base's, which changes nothing).
 - **After the merge,** `tools/owed-run.sh prune <head sha>` (or bare `prune`, every merged head)
   deletes the record refs of heads already on master; an open head's record stays.
-- **Scoped owed Linux shell leg (gh-ocannl-2414).** On non-Linux hosts (`uname -s` != `Linux`),
+- **Scoped owed Linux shell leg (gh-ocannl-2414, gh-ocannl-2541).** On non-Linux hosts (`uname -s` != `Linux`),
   `tools/merge-build-check.sh` owes a Linux shell leg when the head side's diff touches a `*.sh`
   source (including base-side renames) reached by the harness census
   (`tools/test-harnesses.sh --affected --list --files`) or by a sweep-driver Dune rule
@@ -6258,13 +6258,17 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   literal `.sh` dependencies of rules executing `test/operations/sweep_harness_driver.exe`, or
   `sweep-driver reach unavailable` when the Dune probe did not run, failing closed). Changes
   touching no such script (including non-shell files, `# harness: none` scripts, and unreached
-  non-sweep `*.sh` files) owe nothing new. A merge build running on Linux satisfies the harness
-  tier and any sweep-driver alias built in its tests tier by itself, owing a Linux record only for
-  reached sweep-driver aliases omitted from its tests tier (e.g. an OWED list or narrowed first
-  tier). Each reached harness member owes `linux:member:<MEMBER>` (collapsed to `linux:harnesses`
-  when the entire manifest is reached, a census ask fails on a `*.sh`, or a base-added member is
-  absent from the PR head), and each reached sweep-driver alias owes
-  `linux:@<DIR>/runtest-<NAME>`. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`
+  non-sweep `*.sh` files) owe nothing new. Validated reached sweep-driver aliases are merged into
+  the effective tests-tier list within `TESTS_MAX` even when the ordinary tests list is OWED
+  (taking priority over the ordinary list if their union exceeds `TESTS_MAX`, and failing closed
+  if sweep-driver aliases alone exceed `TESTS_MAX`), so the merged tree runs those Dune shell tests
+  and `cover_tier` scopes the remaining local harness tier to the harness census instead of running
+  all 42 harnesses. A merge build running on Linux satisfies the harness tier and those scheduled
+  sweep-driver aliases by itself, owing `linux:@ALIAS` only if a reached sweep-driver alias is
+  absent from the effective list; non-Linux hosts still owe `linux:member:<MEMBER>` (collapsed to
+  `linux:harnesses` when the entire manifest is reached, a census ask fails on a `*.sh`, or a
+  base-added member is absent from the PR head) and `linux:@<DIR>/runtest-<NAME>` for every reached
+  sweep-driver alias. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`
   print the exact `fleet-worker.sh execution leg ... --cpu --wait-window -- tools/linux-shell-leg.sh`
   command alongside `ship-pr-merge-plan:`. `tools/linux-shell-leg.sh` refuses non-Linux hosts,
   requires `dune` (and `ocamlc` for `--all-harnesses` or toolchain members), runs the requested
@@ -7240,8 +7244,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   armed (gh-ocannl-1446, the `fork-disarm` case). The disposition is read at arm time, so a handler
   installed mid-region is overridden only at the death (a recorded boundary). HIP's `hipInit` takes
   the deadline itself, inside `ensure_initialized`, because `Impl.hip_to_code` forces it ahead of its
-  guarded discovery; `Utils.driver_init_test_stall` stalls there
-  (`arrayjit/test/test_hip_driver_init_deadline`, a HIP leg only).
+  guarded discovery; `Utils.driver_init_test_stall` stalls there, and the same test's
+  two-domain fixture pins concurrent cold `timing_identity` and `align_timing_queue` discovery
+  under the watchdog with one `hip_get_device_properties` read
+  (`arrayjit/test/test_hip_driver_init_deadline`, a HIP leg only, gh-ocannl-2561).
 - **Revisit a per-action bound from the traces, through `tools/action-durations.sh`**: it reads a
   dune trace (`_build/trace.csexp` by default). A `tools/test-run.sh run` writes its
   batch's trace into the run directory. The reader
@@ -7429,40 +7435,51 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `*.verdict-records` copies. Records from a commit predating the records, or with a malformed
   hatched record, refuse the aggregation (exit 2, `post-run-failed`), as the skip aggregator does.
 
-- **Coverage streaks across consecutive sweeps** (gh-ocannl-2424): a single-night skip or bypass
-  can come from a box outage or contended host, while the same coverage gap persisting across
-  several sweeps is coverage that silently stopped. `tools/sweep-streaks.sh` compares chronological
-  saved `*-skip-coverage.txt` and `*-bypass-rates.txt` reports (fail-closed against both
-  aggregators' output grammars, accepting legacy pre-environment skip reports with the environment
-  dimension unjudged; exit 0 clear/not-checked, 1 alert, 2 CLI/I/O error or malformed current
-  report, 3 malformed older historical report under `--up-to STAMP`) and flags trailing streaks of
-  length `>= N` with default **`N = 3` consecutive judged reports** (`--min-streak N` /
-  `OCANNL_TOOL_SWEEP_STREAK_MIN`, integer `>= 2`; single-report and two-report runs stay unreported
-  at the default). Note that `N` counts saved reports in each family, not calendar nights:
-  bypass-rate reports are written by every unscoped sweep (daily, so `N = 3` is ~3 nights), while
-  skip-coverage reports are written only by forced unscoped sweeps (weekly on Sundays, so `N = 3` is
-  ~3 forced sweeps / ~3 weeks at the current cadence), and same-day reruns each write a report and
-  count as one sweep in that family's sequence (not collapsed by UTC date). The four tracked
-  streaks are: (1) a claim `FAIL`-skipped on every box (`every declared box` and `every required
-  sweep box` normalized together so streaks spanning `--unswept-box` adoption do not split), (2) a
-  claim `FAIL`-skipped on every known backend, (3) a unit at 100% bypass (`B == R && C == 0` on
-  exact counts, never the rounded percentage, so `199 of 200 (100%), 1 checked` clears), and (4) a
-  claim listed as `UNVERIFIED` across all units that reached it. Inconclusive reports (`partial`
-  skip reports that still list the claim in `POTENTIAL`, `insufficient`/`unavailable`/`NOT
-  AGGREGATED` reports, or bypass reports where a unit reached no hatched claims or was absent)
-  neither advance nor clear an ongoing streak, whereas positive evidence (`PASS`, a `partial` skip
-  report whose `POTENTIAL` omits the claim, `C > 0` checked on the unit, or a hatched-reaching
-  bypass report whose `UNVERIFIED` set omits the claim) resets the streak; a streak alerts only when
-  the latest report itself is a hit. `tools/sweep.sh` runs `tools/sweep-streaks.sh` after publishing
-  the run's skip and/or bypass reports (checking only the report family or families written by that
-  run, up to `$stamp`), writes `logs/<stamp>-streaks.txt`, and quotes `coverage streaks:` plus each
-  indented `STREAK:` line on stdout (and `sweep: coverage streaks ALERT` on stderr) without failing
-  the sweep; a malformed older historical report (exit 3) prints `coverage streaks: NOT CHECKED --
-  malformed history (...)` and a stderr warning without rewriting the run record to
-  `post-run-failed`, while a malformed report from the current `$stamp` or a broken checker (exit 2)
-  still fails post-run. **Who reads the notice**: the scheduled sweep routine reads the `STREAK:`
-  findings and files or updates **one standing issue per streak** (the way CI-red records are
-  filed), and the **CI-red triage routine** reads those standing issues.
+- **Coverage streaks across consecutive sweeps** (gh-ocannl-2424, gh-ocannl-2553): a single-night skip
+  or bypass can come from a box outage or contended host, while the same coverage gap persisting across
+  several sweeps is coverage that silently stopped. Both `tools/aggregate-skips.sh` and
+  `tools/aggregate-bypasses.sh` accept `--summary PATH` (sharing `tools/sweep-summary.sh` for atomic
+  same-directory staging and publication) to emit a compact schema-1 TSV summary beside each
+  human-readable report (`logs/<stamp>-skip-coverage.tsv` and `logs/<stamp>-bypass-rates.tsv`);
+  `skip-coverage.tsv` records dimension verdicts, findings, and per-claim `EVALUATED` counts across
+  supplied runs, while `bypass-rates.tsv` records every reached hatched claim per unit including
+  0%-bypass checked claims (`bypassed == 0`, `checked > 0`), which the human `.txt` report omits from
+  its `  bypassed` detail lines. `tools/sweep-streaks.sh` compares chronological saved reports
+  (validating the `--up-to STAMP` report in both selected families before reading either family's
+  older history, preferring `.tsv` per UTC stamp without falling back on a corrupted `.tsv`, and
+  keeping its legacy `.txt` readers only for older reports that have no `.tsv` summary, including
+  legacy pre-environment skip reports; exit 0
+  clear/not-checked, 1 alert, 2 CLI/I/O error or malformed current report, 3 malformed older historical
+  report under `--up-to STAMP`) and flags trailing streaks of length `>= N` with default **`N = 3`
+  consecutive judged reports** (`--min-streak N` / `OCANNL_TOOL_SWEEP_STREAK_MIN`, integer `>= 2`;
+  single-report and two-report runs stay unreported at the default). Note that `N` counts saved reports
+  in each family, not calendar nights: bypass-rate reports are written by every unscoped sweep (daily,
+  so `N = 3` is ~3 nights), while skip-coverage reports are written only by forced unscoped sweeps
+  (weekly on Sundays, so `N = 3` is ~3 forced sweeps / ~3 weeks at the current cadence), and same-day
+  reruns each write a report and count as one sweep in that family's sequence (not collapsed by UTC
+  date). The four tracked streaks are: (1) a claim `FAIL`-skipped on every box (`every declared box`
+  and `every required sweep box` normalized together so streaks spanning `--unswept-box` adoption do
+  not split), (2) a claim `FAIL`-skipped on every known backend, (3) a unit at 100% bypass
+  (`B == R && C == 0` on exact counts, never the rounded percentage, so `199 of 200 (100%), 1 checked`
+  clears), and (4) a claim listed as `UNVERIFIED` across all units that reached it. Inconclusive
+  reports (`partial` skip reports that still list the claim in `POTENTIAL`,
+  `insufficient`/`unavailable`/`NOT AGGREGATED` reports, bypass reports where a unit reached no hatched
+  claims or was absent, or `.tsv` bypass summaries where a claim was cached-unreached in an incremental
+  sweep) neither advance nor clear an ongoing streak, whereas positive evidence (`PASS`, a `partial`
+  skip report whose `POTENTIAL` omits the claim, `C > 0` checked on the unit, or a `.tsv` bypass
+  summary reaching the claim with `checked > 0`, including 0%-bypass checked claims; legacy `.txt`
+  reports without `.tsv` still clear on omission in `CLEAR_CHECKED`/`UNVERIFIED`) resets the streak; a
+  streak alerts only when the latest report itself is a hit. `tools/sweep.sh` publishes the `.tsv`
+  summary beside each `.txt` report, runs `tools/sweep-streaks.sh` after publishing the run's skip
+  and/or bypass reports (checking only the report family or families written by that run, up to
+  `$stamp`), writes `logs/<stamp>-streaks.txt`, and quotes `coverage streaks:` plus each indented
+  `STREAK:` line on stdout (and `sweep: coverage streaks ALERT` on stderr) without failing the sweep; a
+  malformed older historical report (exit 3) prints `coverage streaks: NOT CHECKED -- malformed history
+  (...)` and a stderr warning without rewriting the run record to `post-run-failed`, while a malformed
+  report from the current `$stamp` or a broken checker (exit 2) still fails post-run. **Who reads the
+  notice**: the scheduled sweep routine reads the `STREAK:` findings and files or updates **one
+  standing issue per streak** (the way CI-red records are filed), and the **CI-red triage routine**
+  reads those standing issues.
 
 - Floor/native-PTX runtime-refusal signatures have one owner, `tools/environment-refusals.sh`
   (gh-ocannl-2219). It reads only its allowlisted uncaught exceptions/statuses and named runtime

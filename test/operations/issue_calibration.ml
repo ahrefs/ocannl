@@ -1,13 +1,14 @@
 (* gh-ocannl-1442: the issue-rate calibration behind tools/calibrate_issue_rate.exe.
 
-   [Calibrate.fit_issue_rate] fits [time = latency + ops / rate] by least squares over a sweep of
-   the seeded sketch; its readings are exercised on synthetic sweeps -- an exact line, a launch
-   floor that only moves the intercept, a sweep whose time does not grow, too few points -- and
-   [Calibrate.issue_sweep] is run on the configured backend: at toy extents on CUDA and HIP, where
-   only structural facts are claimed (every point seeded one scalar kernel whose operations grow
-   with the extent), and elsewhere, where the seeded default does not apply and the sweep must
-   refuse rather than time the default's kernel under the sketch's name. No time reaches the
-   golden. *)
+   [Calibrate.fit_issue_rate] fits [time = latency + ops / rate] by Theil-Sen (median pairwise slope
+   and median intercept) over a sweep of the seeded sketch; its readings are exercised on synthetic
+   sweeps -- an exact line, a high-k rate drop (the rog k >= 16384 spill that gave OLS a negative
+   intercept and 2.04 relative residual), a low-k launch floor, a sweep whose time does not grow,
+   too few points -- and [Calibrate.issue_sweep] is run on the configured backend: at toy extents on
+   CUDA and HIP, where only structural facts are claimed (every point seeded one scalar kernel whose
+   operations grow with the extent), and elsewhere, where the seeded default does not apply and the
+   sweep must refuse rather than time the default's kernel under the sketch's name. No time reaches
+   the golden. *)
 
 (* cc-fp-contract: not-executed -- the bitwise claim compares two fill fits computed in OCaml over
    synthetic sweeps *)
@@ -56,7 +57,37 @@ let () =
   p "one operation count fits nothing"
     (match Cal.fit_issue_rate [ point ~ops:1_000 ~ms:1.; point ~ops:1_000 ~ms:1.1 ] with
     | Cal.Issue_unfittable _ -> true
-    | Cal.Issue_fit _ -> false)
+    | Cal.Issue_fit _ -> false);
+  (* gh-ocannl-1442 / #1537: a high-k slowdown (rog's k >= 16384 drop on the 512x512 sweep) tilts
+     OLS's slope and drives its intercept negative, inflating small-k relative residuals; Theil-Sen
+     keeps the unperturbed regime's rate and positive intercept. *)
+  let high_k_drop =
+    List.map [ 256; 512; 1024; 2048; 4096; 8192; 16384; 32768 ] ~f:(fun k ->
+        let ops = 2 * 512 * 512 * k in
+        let r = if k < 16384 then 3.6e12 else 2.7e12 in
+        { (point ~ops ~ms:(0.015 +. (Float.of_int ops /. r *. 1e3))) with Cal.ip_k = k })
+  in
+  (let label = "a high-k rate drop leaves the fitted rate and positive intercept intact" in
+   p label
+     (match Cal.fit_issue_rate high_k_drop with
+     | Cal.Issue_fit { rate; latency_ms; max_residual; points } ->
+         close label [| rate; latency_ms |] [| 3.6e12; 0.015 |]
+         && Float.(max_residual < 0.3)
+         && points = 8
+     | Cal.Issue_unfittable _ -> false));
+  (* A low-k launch floor (like tuf's small-kernel floor) leaves the steady-state rate intact. *)
+  let low_k_floor =
+    List.map [ 256; 512; 1024; 2048; 4096; 8192; 16384; 32768 ] ~f:(fun k ->
+        let ops = 2 * 512 * 512 * k in
+        let linear = 0.01 +. (Float.of_int ops /. 2.0e12 *. 1e3) in
+        { (point ~ops ~ms:(Float.max 0.15 linear)) with Cal.ip_k = k })
+  in
+  let label = "a low-k launch floor leaves the steady-state rate and intercept intact" in
+  p label
+    (match Cal.fit_issue_rate low_k_floor with
+    | Cal.Issue_fit { rate; latency_ms; points; _ } ->
+        close label [| rate; latency_ms |] [| 2.0e12; 0.01 |] && points = 8
+    | Cal.Issue_unfittable _ -> false)
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 let seeds_here = Autotune.seeded_default_backend (Context.backend_facts_of_name backend_name)
