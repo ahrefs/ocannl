@@ -44,6 +44,8 @@ residency: tuf 64x64x32 triggers past boundary (113 blocks > 16 * 7): true
 residency: tuf 64x64x32 triggers at b256 (2048 blocks): true
 residency: rog 32x32x128 exact boundary (92 blocks = 46 * 2) does not trigger: true
 residency: rog 32x32x128 triggers past boundary (93 blocks > 46 * 2): true
+residency: rog 64x64x32 with 1 KiB reserve stays 5 -> 5 WGs/SM and does not trigger: true
+residency: A100 32x32x128 with 1 KiB reserve stays 4 -> 4 WGs/SM and does not trigger: true
 residency: rog thread-bound 64x64x8 (4096 -> 5248 B, wg=256) never triggers: true
 residency: rog warp-rounded 16x16x8/4x4 (1024 -> 1408 B, wg=16) never triggers: true
 residency: missing workgroup_residency (Metal-like) never triggers: true

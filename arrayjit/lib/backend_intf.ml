@@ -294,14 +294,21 @@ type timing_identity = { device_signature : string; toolchain_signature : string
     physical identity, not just an ordinal. Toolchain metadata is intentionally partial: its absence
     does not disable caching or claim that all driver/runtime/compiler inputs are represented. *)
 
-type mp_residency_limits = { mp_count : int; mp_max_threads : int; mp_workgroup_memory_bytes : int }
+type mp_residency_limits = {
+  mp_count : int;
+  mp_max_threads : int;
+  mp_max_blocks : int option; [@sexp.option]
+  mp_workgroup_memory_bytes : int;
+  mp_workgroup_memory_reserve_bytes : int;
+}
 [@@deriving sexp_of]
 (** Physical per-multiprocessor (SM / WGP / CU) workgroup-residency geometry (gh-ocannl-2518): the
-    multiprocessor count, resident thread slots per multiprocessor, and shared-memory capacity per
-    multiprocessor in bytes, all in the same hardware unit (SM on CUDA, WGP on RDNA wave32 HIP, CU
-    on CDNA HIP). Distinct from the [Untimed] cost-model advisories ([multiprocessors],
-    [max_resident_threads], [workgroup_bytes_per_multiprocessor]), which may be unset or overridden
-    for ranking calibration without altering the seed space. *)
+    multiprocessor count, resident thread slots per multiprocessor, shared-memory capacity per
+    multiprocessor in bytes, and per-block driver/hardware shared-memory reservation in bytes (CUDA
+    [reserved_shared_memory_per_block], 0 on HIP), all in the same hardware unit (SM on CUDA, WGP on
+    RDNA wave32 HIP, CU on CDNA HIP). Distinct from the [Untimed] cost-model advisories
+    ([multiprocessors], [max_resident_threads], [workgroup_bytes_per_multiprocessor]), which may be
+    unset or overridden for ranking calibration without altering the seed space. *)
 
 type hardware_limits = {
   max_bound_pools : int option;

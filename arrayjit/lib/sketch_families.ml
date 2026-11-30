@@ -2128,19 +2128,32 @@ let bank_pad_drops_residency_tier ~(limits : Ir.Backend_intf.hardware_limits) ~g
   else
     match limits.Ir.Backend_intf.workgroup_residency with
     | None -> false
-    | Some { mp_count; mp_max_threads; mp_workgroup_memory_bytes } ->
+    | Some
+        {
+          mp_count;
+          mp_max_threads;
+          mp_max_blocks;
+          mp_workgroup_memory_bytes;
+          mp_workgroup_memory_reserve_bytes;
+        } ->
         if mp_count <= 0 || mp_max_threads <= 0 || mp_workgroup_memory_bytes <= 0 then false
         else
+          let reserve = Int.max 0 mp_workgroup_memory_reserve_bytes in
           let eff_threads =
             match limits.Ir.Backend_intf.simdgroup_width with
             | Some w when w > 1 -> (wg_threads + w - 1) / w * w
             | _ -> wg_threads
           in
-          let by_threads = mp_max_threads / eff_threads in
+          let by_threads =
+            let t = mp_max_threads / eff_threads in
+            match mp_max_blocks with Some b when b > 0 -> Int.min t b | _ -> t
+          in
           if by_threads <= 1 then false
           else
-            let res_unpadded = Int.min by_threads (mp_workgroup_memory_bytes / unpadded_bytes) in
-            let res_padded = Int.min by_threads (mp_workgroup_memory_bytes / padded_bytes) in
+            let unpadded_charge = unpadded_bytes + reserve
+            and padded_charge = padded_bytes + reserve in
+            let res_unpadded = Int.min by_threads (mp_workgroup_memory_bytes / unpadded_charge) in
+            let res_padded = Int.min by_threads (mp_workgroup_memory_bytes / padded_charge) in
             let blocks_per_mp = grid_blocks / mp_count in
             res_padded > 0 && res_padded < res_unpadded
             && (blocks_per_mp > res_padded

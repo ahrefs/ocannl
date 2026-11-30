@@ -2155,12 +2155,21 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
              min_over (fun (a : H.Device.attributes) -> a.shared_mem_per_block);
            (* On RDNA wave32 parts, [multiprocessor_count] and [max_threads_per_multiprocessor]
               count WGPs (128 KiB LDS per WGP, matching [workgroup_bytes_per_multiprocessor]),
-              whereas [shared_mem_per_multiprocessor] reports the 64 KiB per-CU limit. *)
+              whereas [shared_mem_per_multiprocessor] reports the 64 KiB per-CU limit. On a mixed
+              RDNA + CDNA host those units do not align across devices, so disable the residency
+              heuristic ([None]) rather than pairing RDNA's per-CU LDS with its WGP count. *)
            workgroup_residency =
-             (let mp_smem =
-                if Lazy.force all_rdna_wave32 then Some 131072
-                else min_over (fun (a : H.Device.attributes) -> a.shared_mem_per_multiprocessor)
+             (let all_non_rdna =
+                (not (Array.is_empty attrs))
+                && Array.for_all attrs ~f:(fun a -> not (tile_mma_eligible a))
               in
+              let mp_smem =
+                if Lazy.force all_rdna_wave32 then Some 131072
+                else if all_non_rdna then
+                  min_over (fun (a : H.Device.attributes) -> a.shared_mem_per_multiprocessor)
+                else None
+              in
+              let mp_max_blocks = if Lazy.force all_rdna_wave32 then Some 32 else None in
               match
                 ( min_over (fun (a : H.Device.attributes) -> a.multiprocessor_count),
                   min_over (fun (a : H.Device.attributes) -> a.max_threads_per_multiprocessor),
@@ -2168,7 +2177,14 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               with
               | Some mp_count, Some mp_max_threads, Some mp_workgroup_memory_bytes
                 when mp_count > 0 && mp_max_threads > 0 && mp_workgroup_memory_bytes > 0 ->
-                  Some { Backend_intf.mp_count; mp_max_threads; mp_workgroup_memory_bytes }
+                  Some
+                    {
+                      Backend_intf.mp_count;
+                      mp_max_threads;
+                      mp_max_blocks;
+                      mp_workgroup_memory_bytes;
+                      mp_workgroup_memory_reserve_bytes = 0;
+                    }
               | _ -> None);
            max_thread_private_bytes = Some (compiler_frame_limit_bytes - frame_reserve_bytes);
            (* Per-dimension workgroup caps (gh-ocannl-679), from the same queried [max_threads_dim]

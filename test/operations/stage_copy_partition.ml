@@ -484,7 +484,14 @@ let () =
       max_threads_per_workgroup = Some 1024;
       max_workgroup_memory_bytes = Some 65536;
       workgroup_residency =
-        Some { BI.mp_count = 16; mp_max_threads = 2048; mp_workgroup_memory_bytes = 131072 };
+        Some
+          {
+            BI.mp_count = 16;
+            mp_max_threads = 2048;
+            mp_max_blocks = Some 32;
+            mp_workgroup_memory_bytes = 131072;
+            mp_workgroup_memory_reserve_bytes = 0;
+          };
       max_workgroup_dims = Some (1024, 1024, 1024);
       max_grid_yz = Some 65535;
       simdgroup_width = Some 32;
@@ -496,10 +503,31 @@ let () =
       max_threads_per_workgroup = Some 1024;
       max_workgroup_memory_bytes = Some 49152;
       workgroup_residency =
-        Some { BI.mp_count = 46; mp_max_threads = 1536; mp_workgroup_memory_bytes = 102400 };
+        Some
+          {
+            BI.mp_count = 46;
+            mp_max_threads = 1536;
+            mp_max_blocks = Some 24;
+            mp_workgroup_memory_bytes = 102400;
+            mp_workgroup_memory_reserve_bytes = 1024;
+          };
       max_workgroup_dims = Some (1024, 1024, 64);
       max_grid_yz = Some 65535;
       simdgroup_width = Some 32;
+    }
+  in
+  let a100_limits =
+    {
+      rog_limits with
+      workgroup_residency =
+        Some
+          {
+            BI.mp_count = 108;
+            mp_max_threads = 2048;
+            mp_max_blocks = Some 32;
+            mp_workgroup_memory_bytes = 167936;
+            mp_workgroup_memory_reserve_bytes = 1024;
+          };
     }
   in
   let drops = Autotune.bank_pad_drops_residency_tier in
@@ -518,8 +546,9 @@ let () =
   p "residency: tuf 64x64x32 triggers at b256 (2048 blocks)"
     (drops ~limits:tuf_limits ~grid_blocks:2048 ~wg_threads:256 ~unpadded_bytes:16384
        ~padded_bytes:17920);
-  (* rog deep-K 32x32x128 (32768 -> 35328 B, wg=64): 3 -> 2 WGs/SM; 46 * 2 = 92 blocks
-     saturation. *)
+  (* rog deep-K 32x32x128 (32768 -> 35328 B + 1 KiB reserve, wg=64): 3 -> 2 WGs/SM; 46 * 2 = 92
+     blocks saturation. With 1 KiB reserve, rog 64x64x32 (16384 -> 17920 B) stays 5 -> 5 WGs/SM and
+     A100 (164 KiB/SM) 32x32x128 stays 4 -> 4 WGs/SM, so neither emits a false nopad sibling. *)
   p "residency: rog 32x32x128 exact boundary (92 blocks = 46 * 2) does not trigger"
     (not
        (drops ~limits:rog_limits ~grid_blocks:92 ~wg_threads:64 ~unpadded_bytes:32768
@@ -527,6 +556,14 @@ let () =
   p "residency: rog 32x32x128 triggers past boundary (93 blocks > 46 * 2)"
     (drops ~limits:rog_limits ~grid_blocks:93 ~wg_threads:64 ~unpadded_bytes:32768
        ~padded_bytes:35328);
+  p "residency: rog 64x64x32 with 1 KiB reserve stays 5 -> 5 WGs/SM and does not trigger"
+    (not
+       (drops ~limits:rog_limits ~grid_blocks:2048 ~wg_threads:256 ~unpadded_bytes:16384
+          ~padded_bytes:17920));
+  p "residency: A100 32x32x128 with 1 KiB reserve stays 4 -> 4 WGs/SM and does not trigger"
+    (not
+       (drops ~limits:a100_limits ~grid_blocks:8192 ~wg_threads:64 ~unpadded_bytes:32768
+          ~padded_bytes:35328));
   (* Thread-bound shallow-K tiles must never trigger: 64x64x8 (by_threads=6 <= 19) and 16x16x8/4x4
      (warp-rounded eff_threads=32, by_threads=48 <= 72). *)
   p "residency: rog thread-bound 64x64x8 (4096 -> 5248 B, wg=256) never triggers"
