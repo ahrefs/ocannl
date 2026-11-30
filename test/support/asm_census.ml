@@ -1505,6 +1505,10 @@ let metal_toolchain_version line =
   | Some rest -> List.hd (String.split rest ~on:' ')
   | None -> None
 
+let find_amdgpu_objdump () =
+  find_tool ~candidates:(llvm_objdump_candidates ())
+    ~names:[ "llvm-objdump"; "llvm-objdump-21"; "llvm-objdump-20"; "llvm-objdump-19" ]
+
 (** [disassemble_gpu dialect ?cuda_arch ~artifact] is the listing of the code object at [artifact]
     (a [.ptx] for [Sass], a [.hsaco] for [Amdgpu]), with the tool chain that produced it, or why
     there is none. [?cuda_arch] is the EXECUTING device's architecture as [ptxas -arch] spells it
@@ -1575,10 +1579,7 @@ let disassemble_gpu ?cuda_arch ?metal_options ?metal_toolchain dialect ~artifact
                         (Option.value (ptx_target ptx) ~default:"?")
                         version )))
   | Amdgpu -> (
-      match
-        find_tool ~candidates:(llvm_objdump_candidates ())
-          ~names:[ "llvm-objdump"; "llvm-objdump-21"; "llvm-objdump-20"; "llvm-objdump-19" ]
-      with
+      match find_amdgpu_objdump () with
       | None -> Error "no llvm-objdump (ROCm's, /usr/lib/llvm-<N>/bin, PATH)"
       | Some objdump ->
           let rc, out = run_capture (Printf.sprintf "%s -d -l %s" (q objdump) (q artifact)) in

@@ -10017,7 +10017,6 @@
   ocannl
   pprint
   stdio
-  unix
   arrayjit.verdict
   test_utils
   ll_test

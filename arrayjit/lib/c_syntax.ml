@@ -1367,9 +1367,10 @@ module type C_syntax_config = sig
 
   val barrier_loop_nounroll_pragma : string option
   (** Pragma line emitted verbatim before a multi-iteration serial [for] loop (or
-      {!Low_level.t.Scan_loop}) whose body contains a barrier ({!Low_level.contains_barrier}), e.g.
-      [Some "#pragma nounroll"] on HIP (gh-ocannl-2535). [None] (the {!Pure_C_config} default) emits
-      no pragma. *)
+      {!Low_level.t.Scan_loop}) whose body contains both a barrier ({!Low_level.contains_barrier})
+      and a conditional branch ({!Low_level.contains_if}), e.g. [Some "#pragma nounroll"] on HIP
+      (gh-ocannl-2535). Branchless barrier loops stay unannotated so hiprtc can still fold their
+      offsets without raising VGPR count. [None] (the {!Pure_C_config} default) emits no pragma. *)
 
   val vector_file : Vector_file.t
   (** The vector register file of the explicit-SIMD renderings, its width and its register count as
@@ -7378,7 +7379,8 @@ module C_syntax (B : C_syntax_config) = struct
         in
         let pragma_doc =
           match B.barrier_loop_nounroll_pragma with
-          | Some pragma when to_ > from_ && Low_level.contains_barrier body ->
+          | Some pragma
+            when to_ > from_ && Low_level.contains_barrier body && Low_level.contains_if body ->
               string pragma ^^ hardline
           | _ -> empty
         in
@@ -8649,7 +8651,10 @@ module C_syntax (B : C_syntax_config) = struct
           if not (PPrint.is_empty leading_doc) then leading_doc
           else
             match B.barrier_loop_nounroll_pragma with
-            | Some pragma when to_ > from_ && Low_level.contains_barrier body_ir ->
+            | Some pragma
+              when to_ > from_
+                   && Low_level.contains_barrier body_ir
+                   && Low_level.contains_if body_ir ->
                 string pragma ^^ hardline
             | _ -> empty
         in

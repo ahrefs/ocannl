@@ -1312,11 +1312,13 @@ type backend_facts = {
           compile on them under the key says so, once per process, on stderr
           ([Backends.warn_unchecked_lane_bounds], gh-ocannl-1990). *)
   disables_barrier_loop_unroll : bool;
-      (** Whether the dialect prefixes multi-iteration barrier-carrying serial loops with a
-          no-unroll pragma ({!C_syntax.C_syntax_config.barrier_loop_nounroll_pragma},
-          gh-ocannl-2535). On HIP/RDNA3, hiprtc otherwise unrolls short outer reduction loops across
-          [__syncthreads()] and spills VGPRs. [true] on HIP; [false] on CUDA, Metal and CPU
-          backends. *)
+      (** Whether the dialect prefixes multi-iteration guarded barrier-carrying serial loops
+          ({!Low_level.contains_barrier} and {!Low_level.contains_if}) with a no-unroll pragma
+          ({!C_syntax.C_syntax_config.barrier_loop_nounroll_pragma}, gh-ocannl-2535). On HIP/RDNA3,
+          hiprtc otherwise unrolls short outer reduction loops across guarded staging copies and
+          [__syncthreads()], exploding live ranges and spilling VGPRs, whereas branchless barrier
+          loops fold offsets under unroll with lower VGPR pressure and stay unannotated. [true] on
+          HIP; [false] on CUDA, Metal and CPU backends. *)
 }
 [@@deriving equal]
 

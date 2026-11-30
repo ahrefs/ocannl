@@ -352,7 +352,7 @@ module Hip = struct
   (* HIP's own schedule-cache codegen tag, factored here so CPU-only continuity tests can exercise
      the production builder with fixed target architectures without linking [hipjit]
      (gh-ocannl-2522). *)
-  let codegen_tag ~target_archs () =
+  let codegen_tag ?(facts = backend_facts) ~target_archs () =
     (if
        Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
        && not (Utils.debug_log_from_routines ())
@@ -372,6 +372,10 @@ module Hip = struct
     (* gh-ocannl-2427: a version marker retires placement and schedule crowns timed with eagerly
        loaded arms. The diagnostic override shares this identity. *)
     ^ "/load-free-selects"
+    (* gh-ocannl-2535: disabling unroll on guarded barrier-carrying outer loops flips the admitted
+       non-coalesced outproj winner from 32x32x8/4x4 to 64x64x8/4x4, so crowns timed before it must
+       not replay across it. Derived from [facts.disables_barrier_loop_unroll]. *)
+    ^ (if facts.Backend_intf.disables_barrier_loop_unroll then "/guarded-barrier-nounroll" else "")
     (* gh-ocannl-1909: key both regimes by the actual switches. The old fast regime had no
        component; adding one invalidates its approximate-division/fast-contraction crowns. *)
     ^
