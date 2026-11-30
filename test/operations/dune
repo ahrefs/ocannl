@@ -363,6 +363,7 @@
   (alias runtest-narrow_storage_compute)
   (alias runtest-op_table_compile)
   (alias runtest-pipelined_move_legality)
+  (alias runtest-privatize_guarded_fp8)
   (alias runtest-privatize_recheck)
   (alias runtest-profile_fp16_floor)
   (alias runtest-ptx_target_parity)
@@ -13670,6 +13671,22 @@
   arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+(test
+ (name privatize_guarded_fp8)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules privatize_guarded_fp8)
+ (libraries
+  base
+  stdio
+  arrayjit.verdict
+  ll_test
+  test_utils
+  arrayjit.context
+  arrayjit.ir))
 
 (test
  (name privatize_recheck)

@@ -3000,6 +3000,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
       let accesses = ref [] in
       let has_write = ref false in
       let updates = ref [] in
+      let write_sites = ref [] in
       let rec scan stack conds llc =
         match llc with
         | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> ()
@@ -3033,6 +3034,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                   | _ -> ());
               has_write := true;
               updates := llc :: !updates;
+              write_sites := (llc, stack) :: !write_sites;
               accesses := (idcs, stack, conds) :: !accesses);
             scan_scalar stack conds llsc
         | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
@@ -3189,9 +3191,11 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                 Indexing.equal_axis_index idx e && Float.(n <= of_int tgt_dims.(a)))
         | _ -> false
       in
-      (* Only the invariant conditions gate the transfers; the masks stay where they are. *)
-      let transfer_conds =
-        List.filter conds0 ~f:(fun (c, _) ->
+      (* Only the invariant conditions gate the transfers; the masks stay on the update, and
+         [dropped_conds] records them so we can decide whether untouched cells need a per-cell
+         touched guard on store-back (gh-ocannl-2546). *)
+      let transfer_conds, dropped_conds =
+        List.partition_tf conds0 ~f:(fun (c, _) ->
             match cond_syms c with
             | Some syms when List.for_all syms ~f:sym_free -> true
             | Some syms when hardware_free syms || output_mask c -> false
@@ -3202,6 +3206,45 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                     mask on one thread's own iterations (it reads memory, or restricts threads); \
                     cannot gate the init/store-back with it"))
       in
+      (* gh-ocannl-2546: mirrors [C_syntax.guarded_accum_scope] (gh-ocannl-2500). A pre-existing
+         guarded [Schedule_minted] [Local_scope] (from materializing [Unroll]/[Partition] before
+         [Privatize]) can skip every [Set_local] inside its body, yet [scope_purity] forbids writing
+         a per-cell touched flag inside a pure scope body. Refuse typed before minting any tile. *)
+      let rec definitely_updates_local ~id (c : t) =
+        match c with
+        | Set_local (id', _) -> equal_scope_id id id'
+        | Seq (a, b) -> definitely_updates_local ~id a || definitely_updates_local ~id b
+        | For_loop { from_; to_; body; _ } -> to_ >= from_ && definitely_updates_local ~id body
+        | Noop | Comment _ | If _ | Scan_loop _ | Staged_compilation _ | Zero_out _ | Set _
+        | Set_dynamic _ | Set_from_vec _ | Declare_local _ | Workgroup_barrier | Tile_mma _ ->
+            false
+      in
+      let is_guarded_accum_scope ~idcs (llsc : scalar_t) =
+        match llsc with
+        | Local_scope { id; body; mint = Schedule_minted; _ } -> (
+            match
+              List.filter (flat_lines [ body ]) ~f:(function
+                | Noop | Comment _ -> false
+                | _ -> true)
+            with
+            | Set_local (id', Get (tn', idcs')) :: rest
+              when equal_scope_id id id' && Tn.equal target tn'
+                   && Array.equal Indexing.equal_axis_index idcs idcs'
+                   && not (definitely_updates_local ~id (unflat_lines rest)) ->
+                true
+            | _ -> false)
+        | _ -> false
+      in
+      List.iter !write_sites ~f:(fun (st, _) ->
+          match st with
+          | Set { tn; idcs; llsc; _ } when Tn.equal tn target && is_guarded_accum_scope ~idcs llsc
+            ->
+              refuse ~check:"privatize_guarded_scope"
+                ("Schedule.Privatize: guarded Schedule_minted Local_scope update of "
+               ^ Tn.debug_name target
+               ^ " cannot track per-cell writes inside a pure scope body; apply Privatize before \
+                  materializing Unroll/Partition")
+          | _ -> ());
       (* Loops bound inside the subtree, by index symbol (union over access paths). *)
       let inner_loop s =
         List.find_map !accesses ~f:(fun (_, stack, _) ->
@@ -3347,6 +3390,130 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
         else []
       in
       let tile_prec = if wide then acc_prec else storage in
+      (* gh-ocannl-2546: whether every in-bounds cell transferred by [transfer] is guaranteed to
+         receive at least one update inside [over]. Fail-closed: returning [false] emits a per-cell
+         [Ops.byte] [acc_touched] flag so untouched cells are never written back (preventing narrow
+         widening/narrowing corruption such as E5M2 NaN payload [0x7d -> 0x7f] and spurious writes).
+         Unguarded reductions, lane-guarded reductions, forwarded [zero_pos], and padded matmuls
+         (exact output masks matching [transfer]'s per-axis edge guards plus pure reduction masks
+         satisfied at the starting iteration) prove [true] and keep zero overhead. *)
+      let guaranteed_updated =
+        if Option.is_some zero_pos then true
+        else if fc.to_ < fc.from_ then false
+        else
+          let add64 a b =
+            let r = Int64.(a + b) in
+            if Int64.((b > 0L && r < a) || (b < 0L && r > a)) then None else Some r
+          in
+          let neg64 a = if Int64.(a = min_value) then None else Some (Int64.neg a) in
+          let sub64 a b = Option.bind (neg64 b) ~f:(add64 a) in
+          let mul64 a b =
+            if Int64.(a = 0L || b = 0L) then Some 0L
+            else if Int64.((a = -1L && b = min_value) || (b = -1L && a = min_value)) then None
+            else
+              let r = Int64.(a * b) in
+              if Int64.(r / a = b) then Some r else None
+          in
+          let int64_of_float x =
+            if
+              Float.is_finite x
+              && Float.equal x (Float.round_towards_zero x)
+              && Float.(x >= -0x1p53 && x <= 0x1p53)
+            then Some (Int64.of_float x)
+            else None
+          in
+          let eval_index ~env = function
+            | Indexing.Fixed_idx n -> Some (Int64.of_int n)
+            | Indexing.Iterator s -> List.Assoc.find env ~equal:Indexing.equal_symbol s
+            | Indexing.Affine { symbols; offset } ->
+                List.fold_until symbols ~init:(Int64.of_int offset)
+                  ~f:(fun acc (c, s) ->
+                    match
+                      Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s) ~f:(fun v ->
+                          Option.bind (mul64 (Int64.of_int c) v) ~f:(add64 acc))
+                    with
+                    | Some next -> Continue next
+                    | None -> Stop None)
+                  ~finish:Option.some
+            | Indexing.Sub_axis | Indexing.Concat _ -> None
+          in
+          let rec eval_const_int ~env (llsc : scalar_t) =
+            match llsc with
+            | Constant x -> int64_of_float x
+            | Embed_index idx -> eval_index ~env idx
+            | Unop (Ops.Identity, (a, _)) -> eval_const_int ~env a
+            | Unop (Ops.Neg, (a, _)) -> Option.bind (eval_const_int ~env a) ~f:neg64
+            | Binop (Ops.Add, (a, _), (b, _)) ->
+                Option.both (eval_const_int ~env a) (eval_const_int ~env b)
+                |> Option.bind ~f:(fun (x, y) -> add64 x y)
+            | Binop (Ops.Sub, (a, _), (b, _)) ->
+                Option.both (eval_const_int ~env a) (eval_const_int ~env b)
+                |> Option.bind ~f:(fun (x, y) -> sub64 x y)
+            | Binop (Ops.Mul, (a, _), (b, _)) ->
+                Option.both (eval_const_int ~env a) (eval_const_int ~env b)
+                |> Option.bind ~f:(fun (x, y) -> mul64 x y)
+            | _ -> None
+          in
+          let rec eval_const_bool ~env (llsc : scalar_t) =
+            match llsc with
+            | Binop (Ops.Cmplt, (a, _), (b, _)) ->
+                Option.both (eval_const_int ~env a) (eval_const_int ~env b)
+                |> Option.map ~f:(fun (x, y) -> Int64.(x < y))
+            | Binop (Ops.Cmple, (a, _), (b, _)) ->
+                Option.both (eval_const_int ~env a) (eval_const_int ~env b)
+                |> Option.map ~f:(fun (x, y) -> Int64.(x <= y))
+            | Binop (Ops.Cmpeq, (a, _), (b, _)) ->
+                Option.both (eval_const_int ~env a) (eval_const_int ~env b)
+                |> Option.map ~f:(fun (x, y) -> Int64.(x = y))
+            | Binop (Ops.Cmpne, (a, _), (b, _)) ->
+                Option.both (eval_const_int ~env a) (eval_const_int ~env b)
+                |> Option.map ~f:(fun (x, y) -> Int64.(x <> y))
+            | Binop (Ops.And, (a, _), (b, _)) -> (
+                match (eval_const_bool ~env a, eval_const_bool ~env b) with
+                | Some true, Some true -> Some true
+                | Some false, _ | _, Some false -> Some false
+                | _ -> None)
+            | Binop (Ops.Or, (a, _), (b, _)) -> (
+                match (eval_const_bool ~env a, eval_const_bool ~env b) with
+                | Some true, _ | _, Some true -> Some true
+                | Some false, Some false -> Some false
+                | _ -> None)
+            | Constant x -> Option.map (int64_of_float x) ~f:(fun n -> Int64.(n <> 0L))
+            | _ -> None
+          in
+          let tile_syms =
+            Array.fold tile_axes
+              ~init:(Set.empty (module Indexing.Symbol))
+              ~f:(fun acc (a, _) ->
+                let tp, _, _ = decomp.(a) in
+                List.fold tp ~init:acc ~f:(fun acc (_, s) -> Set.add acc s))
+          in
+          let exact_output_mask (c : scalar_t) =
+            match c with
+            | Binop (Ops.Cmplt, (Embed_index e, _), (Constant n, _)) ->
+                Array.exists tile_axes ~f:(fun (a, _) ->
+                    Indexing.equal_axis_index idcs0.(a) e
+                    && Float.equal n (Float.of_int tgt_dims.(a)))
+            | _ -> false
+          in
+          let remaining_conds =
+            List.filter dropped_conds ~f:(fun (c, _) -> not (exact_output_mask c))
+          in
+          let write_site_guaranteed (_, stack) =
+            List.for_all stack ~f:(fun fl -> fl.to_ >= fl.from_)
+            && Set.for_all tile_syms ~f:(fun s ->
+                List.exists stack ~f:(fun fl -> Indexing.equal_symbol fl.index s))
+            &&
+            let red_env =
+              (over, Int64.of_int fc.from_)
+              :: List.filter_map stack ~f:(fun fl ->
+                  if Set.mem tile_syms fl.index then None else Some (fl.index, Int64.of_int fl.from_))
+            in
+            List.for_all remaining_conds ~f:(fun (c, _) ->
+                Option.equal Bool.equal (eval_const_bool ~env:red_env c) (Some true))
+          in
+          List.exists !write_sites ~f:write_site_guaranteed
+      in
       let tile =
         Tn.create ~namespace:tile_namespace
           (if wide then Tn.Default tile_prec else Tn.Specified tile_prec)
@@ -3360,6 +3527,21 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
       ignore (get_node opt.traced_store tile : traced_array);
       if wide then app.wide_tiles := (target, tile) :: !(app.wide_tiles);
       app.privatized := (target, tile) :: !(app.privatized);
+      let touched =
+        if guaranteed_updated then None
+        else
+          let flag =
+            Tn.create ~namespace:tile_namespace (Tn.Specified Ops.byte) ~id:(fresh_tile_id ())
+              ~label:("acc_touched" :: target.Tn.label)
+              ~unpadded_dims:(lazy tile_dims)
+              ~padding:(lazy None)
+              ()
+          in
+          Tn.Placements.update opt.Low_level.optimize_ctx.placements flag Tn.Local
+            (Site "2546:privatize-acc-touched");
+          ignore (get_node opt.traced_store flag : traced_array);
+          Some flag
+      in
       let tile_read_idcs =
         if scalar_acc then [| Indexing.Fixed_idx 0 |]
         else
@@ -3390,14 +3572,26 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
         in
         let stmt =
           if into_tile then
-            Set
-              {
-                tn = tile;
-                idcs = t_idcs;
-                llsc = (if Option.is_some zero_pos then Constant 0. else Get (target, src_idcs));
-                debug = "";
-              }
-          else Set { tn = target; idcs = src_idcs; llsc = Get (tile, t_idcs); debug = "" }
+            let init_tile =
+              Set
+                {
+                  tn = tile;
+                  idcs = t_idcs;
+                  llsc = (if Option.is_some zero_pos then Constant 0. else Get (target, src_idcs));
+                  debug = "";
+                }
+            in
+            match touched with
+            | None -> init_tile
+            | Some flag ->
+                Seq (init_tile, Set { tn = flag; idcs = t_idcs; llsc = Constant 0.; debug = "" })
+          else
+            let store =
+              Set { tn = target; idcs = src_idcs; llsc = Get (tile, t_idcs); debug = "" }
+            in
+            match touched with
+            | None -> store
+            | Some flag -> If { cond = (Get (flag, t_idcs), Ops.byte); body = store }
         in
         (* Per-axis edge guards (construct-then-fold; they survive only for non-dividing tiles). *)
         let stmt =
@@ -3456,6 +3650,21 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
               | other -> other
             in
             go remapped
+      in
+      let remapped =
+        match touched with
+        | None -> remapped
+        | Some flag ->
+            let rec mark (llc : t) : t =
+              match llc with
+              | Seq (a, b) -> Seq (mark a, mark b)
+              | For_loop fl -> For_loop { fl with body = mark fl.body }
+              | If i -> If { i with body = mark i.body }
+              | Set { tn; idcs; _ } as st when Tn.equal tn tile ->
+                  Seq (st, Set { tn = flag; idcs; llsc = Constant 1.; debug = "" })
+              | other -> other
+            in
+            mark remapped
       in
       unflat_lines
         [

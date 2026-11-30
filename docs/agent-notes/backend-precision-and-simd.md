@@ -803,7 +803,13 @@ files.
   `ocannl_acc_touched_<id>` flag whenever their scope body has no unconditional update path
   (gh-ocannl-2500), so a cell no iteration touched keeps its raw bits (pinned on `cc` for E5M2 NaN
   `0x7d` and `+inf` `0x7c`; expected on GPU backends through the shared `C_syntax` emitter) while
-  updated cells still keep single-rounding residency.
+  updated cells still keep single-rounding residency. `Schedule.Privatize` applies the same
+  contract to privatized accumulator tiles (gh-ocannl-2546): whenever updates are not statically
+  guaranteed for every in-bounds transferred cell (non-invariant inner guards, strict sub-bound
+  output masks, dead loops), it mints a companion `Ops.byte` `Local` `acc_touched` tile reset on
+  init-load and tested on store-back (refusing pre-existing guarded `Schedule_minted` `Local_scope`
+  writes typed), leaving unguarded reductions and padded matmuls (`i < M`, `j < N`, `k < K` with
+  `K >= 1`) overhead-free and fusable (`test/operations/privatize_guarded_fp8`).
   A cell with independent supported positive affine pairs, one per axis (gh-ocannl-2423,
   gh-ocannl-2464), is reparametrized per overlapping axis by owner and residue while preserving
   each cell's original contribution order across windows and interleaved reductions (each
