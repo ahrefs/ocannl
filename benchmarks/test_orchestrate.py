@@ -9977,7 +9977,7 @@ def iter_loaded_tests(suite):
             yield (type(item), item._testMethodName)
 
 
-def module_test_cases(module, loader=unittest.defaultTestLoader):
+def module_test_cases(module, loader=None):
     """Concrete `unittest.TestCase` subclasses defined in `module` that carry tests.
 
     Includes classes defined directly in `module` (`__module__ == module.__name__`, bound under
@@ -9986,6 +9986,8 @@ def module_test_cases(module, loader=unittest.defaultTestLoader):
     no tests (such as `StubRunTest` and `DriverTreeTest`), abstract classes, aliases, and classes
     imported from other modules.
     """
+    if loader is None:
+        loader = unittest.TestLoader()
     cases = {}
     for name, obj in sorted(vars(module).items()):
         if (
@@ -10001,15 +10003,15 @@ def module_test_cases(module, loader=unittest.defaultTestLoader):
     return cases
 
 
-def export_module_test_cases(module, target_globals, loader=unittest.defaultTestLoader):
+def export_module_test_cases(module, target_globals, loader=None):
     """Bind every concrete `TestCase` in `module` into `target_globals` for unittest discovery.
 
     Refuses name collisions rather than silently shadowing an existing binding in `target_globals`.
     """
     cases = module_test_cases(module, loader=loader)
     for name, cls in cases.items():
-        existing = target_globals.get(name)
-        if existing is not None and existing is not cls:
+        if name in target_globals and target_globals[name] is not cls:
+            existing = target_globals[name]
             raise RuntimeError(
                 f"test class name collision: {module.__name__}.{name} would shadow {existing!r}"
             )
@@ -10023,7 +10025,8 @@ class TestCellsDiscoveryTest(unittest.TestCase):
     silently skip a newly added test class (as happened to Gh2195AbDriverTest)."""
 
     def test_every_test_cells_case_is_loaded_by_test_orchestrate(self):
-        loader = unittest.defaultTestLoader
+        # Fresh loader so outer `unittest -k` filters do not shrink the checked population.
+        loader = unittest.TestLoader()
         orch_mod = sys.modules[__name__]
         # Independent oracle following the same module-ownership / non-abstract contract without
         # reusing module_test_cases: feed every concrete TestCase defined in test_cells to unittest.
@@ -10053,13 +10056,11 @@ class TestCellsDiscoveryTest(unittest.TestCase):
         self.assertIn(test_cells.Gh2195AbDriverTest, loaded_classes)
         # No test is loaded twice (e.g., via an alias or duplicate export).
         self.assertEqual(len(orch_tests), len(set(orch_tests)))
-        # Helper base classes with no test methods are not exported.
-        self.assertNotIn("StubRunTest", vars(orch_mod))
-        self.assertNotIn("DriverTreeTest", vars(orch_mod))
 
     def test_discovery_picks_up_new_classes_and_guards_boundaries(self):
         import abc
 
+        loader = unittest.TestLoader()
         fake_cells = types.ModuleType("fake_test_cells")
 
         class BaseHelper(unittest.TestCase):
@@ -10096,7 +10097,7 @@ class TestCellsDiscoveryTest(unittest.TestCase):
         fake_cells.ImportedElsewhere = ImportedElsewhere
         fake_cells.AliasTest = ExistingTest
 
-        discovered = module_test_cases(fake_cells)
+        discovered = module_test_cases(fake_cells, loader=loader)
         self.assertEqual(
             discovered,
             {
@@ -10107,10 +10108,10 @@ class TestCellsDiscoveryTest(unittest.TestCase):
         )
 
         # Exported into a fresh runner module: unittest loads every discovered test, including the
-        # newly added class, with no duplicates.
+        # newly added class, with no duplicates and without exporting testless base helpers.
         fake_runner = types.ModuleType("fake_runner")
-        export_module_test_cases(fake_cells, vars(fake_runner))
-        loader = unittest.defaultTestLoader
+        export_module_test_cases(fake_cells, vars(fake_runner), loader=loader)
+        self.assertNotIn("BaseHelper", vars(fake_runner))
         loaded = list(iter_loaded_tests(loader.loadTestsFromModule(fake_runner)))
         self.assertEqual(
             set(loaded),
@@ -10135,18 +10136,18 @@ class TestCellsDiscoveryTest(unittest.TestCase):
         actual = set(iter_loaded_tests(loader.loadTestsFromModule(partial_runner)))
         self.assertEqual(expected - actual, {(NewFutureTest, "test_new")})
 
-        # Negative control: a name collision raises instead of silently shadowing a test class.
+        # Negative control: a name collision raises instead of silently shadowing an existing
+        # binding (whether another class or None).
         class ExistingTestCollision(unittest.TestCase):
             def test_collision(self):
                 pass
 
-        colliding_runner = types.ModuleType("colliding_runner")
-        colliding_runner.ExistingTest = ExistingTestCollision
-        with self.assertRaisesRegex(RuntimeError, "name collision.*ExistingTest"):
-            export_module_test_cases(fake_cells, vars(colliding_runner))
-
-
-export_module_test_cases(test_cells, globals())
+        for existing in (ExistingTestCollision, None):
+            with self.subTest(existing=existing):
+                colliding_runner = types.ModuleType("colliding_runner")
+                colliding_runner.ExistingTest = existing
+                with self.assertRaisesRegex(RuntimeError, "name collision.*ExistingTest"):
+                    export_module_test_cases(fake_cells, vars(colliding_runner), loader=loader)
 
 
 class TimingFreeTestRunner(unittest.TextTestRunner):
@@ -10172,6 +10173,9 @@ class TimingFreeTestRunner(unittest.TextTestRunner):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.stream = self.Stream(self.stream)
+
+
+export_module_test_cases(test_cells, globals())
 
 
 if __name__ == "__main__":
