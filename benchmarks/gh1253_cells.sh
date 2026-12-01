@@ -271,6 +271,7 @@ pick_env=()
 if [[ -n "${BENCH_PICK:-}" ]]; then pick_env=("BENCH_PICK=$BENCH_PICK"); fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+. "$root/benchmarks/launcher-identity.sh"
 cd "$root"
 echo "gh1253_cells: revision $(git rev-parse HEAD) backend $backend host $(hostname) at $(date -u +%FT%TZ)"
 git status --porcelain --untracked-files=no | sed 's/^/  dirty: /'
@@ -301,7 +302,7 @@ cell() {
   shift
   if [[ $1 == env ]]; then shift; fi
   echo "== cell $name: $*"
-  python3 "$root/benchmarks/cells.py" cell --backend "$backend" --dir "$out/$name" \
+  run_with_launcher_identity python3 "$root/benchmarks/cells.py" cell --backend "$backend" --dir "$out/$name" \
     --stdout "$out/$name.out" --stderr "$out/$name.err" --timeout "$cap" -- \
     ${pick_env[@]+"${pick_env[@]}"} "$@" || rc=$?
   if [[ $rc -eq 0 ]]; then

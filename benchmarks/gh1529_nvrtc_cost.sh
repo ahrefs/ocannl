@@ -47,6 +47,7 @@
 #
 # Exit: 0 every step succeeded; 1 a step failed; 2 usage; 125 a process outlived its cleanup.
 set -u
+. "$(dirname -- "$0")/launcher-identity.sh"
 usage() { sed -n '/^# Usage/,/^# Exit/p' "$0" | sed '$d' >&2; exit 2; }
 CUDA_HOME=${CUDA_HOME:-/usr/local/cuda}
 BENCH=benchmarks/runners/ocannl/bench_gpt.exe
@@ -122,7 +123,7 @@ case "${1:-}" in
     DUMP=$OUT/dump/build_files/$PREFIX
     # With the kernel code cache off (gh-ocannl-1529) the routine compiles as one program whose PTX
     # is written beside its source as <routine>.ptx; with it on, a cache-miss program is named apart.
-    python3 "$ROOT/benchmarks/cells.py" cell --backend cuda --dir "$OUT/dump" \
+    run_with_launcher_identity python3 "$ROOT/benchmarks/cells.py" cell --backend cuda --dir "$OUT/dump" \
       --stdout "$OUT/dump.out" --stderr "$OUT/dump.err" --expect cuda_kernel_cache_mib=0 -- \
       BENCH_FIXTURE="$FIX" BENCH_TUNE=0 BENCH_DOMINANT_KERNEL=0 "$OUT/bin/bench_gpt.exe" \
       --ocannl_output_debug_files_in_build_directory=true --ocannl_cuda_kernel_cache_mib=0 \
@@ -169,7 +170,7 @@ case "${1:-}" in
       -I"$CUDA_HOME/include" --use_fast_math "$(cat "$OUT/src/arch")" > "$OUT/probe.out" 2>&1 \
       || { echo "gh1529: probe failed (see $OUT/probe.out)" >&2; exit 1; }
     rm -rf "$OUT/autotune_cache"
-    python3 "$ROOT/benchmarks/cells.py" cell --backend cuda --dir "$OUT/search" \
+    run_with_launcher_identity python3 "$ROOT/benchmarks/cells.py" cell --backend cuda --dir "$OUT/search" \
       --stdout "$OUT/search.out" --stderr "$OUT/search.err" -- \
       BENCH_FIXTURE="$FIX" BENCH_TUNE=1 BENCH_DOMINANT_KERNEL=0 BENCH_TIMING_TRACE=1 \
       "$OUT/bin/bench_gpt.exe" \
@@ -203,7 +204,7 @@ case "${1:-}" in
         arm=(); [ "$mib" = default ] || arm=(--ocannl_cuda_kernel_cache_mib="$mib")
         base=$OUT/search-mib$mib-r$r
         rm -rf "$OUT/autotune_cache"
-        CUDA_CACHE_DISABLE=1 python3 "$ROOT/benchmarks/cells.py" cell --backend cuda \
+        run_with_launcher_identity CUDA_CACHE_DISABLE=1 python3 "$ROOT/benchmarks/cells.py" cell --backend cuda \
           --dir "$base" --stdout "$base.out" --stderr "$base.err" -- \
           BENCH_FIXTURE="$FIX" BENCH_TUNE=1 BENCH_DOMINANT_KERNEL=0 BENCH_TIMING_TRACE=1 \
           "$OUT/bin/bench_gpt.exe" \

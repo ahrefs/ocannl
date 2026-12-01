@@ -22,6 +22,7 @@ set -u
 OUT=$1 BACKEND=$2 ORDER=$3; shift 3
 case $ORDER in *[!AB]*|'') echo "arm order must be a word over A,B: $ORDER" >&2; exit 2;; esac
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/benchmarks/launcher-identity.sh"
 mkdir -p "$OUT" || exit 1
 OUT=$(CDPATH= cd -- "$OUT" && pwd)
 cd "$ROOT" || exit 1
@@ -33,10 +34,10 @@ for arm in $(echo "$ORDER" | sed 's/./& /g'); do
   case $arm in A) thr=inf ;; B) thr=default ;; esac
   leg="$OUT/$BACKEND-$n-$arm"
   if [ "$thr" = default ]; then
-    python3 "$ROOT/benchmarks/cells.py" cell --backend "$BACKEND" --dir "$leg" -- \
+    run_with_launcher_identity python3 "$ROOT/benchmarks/cells.py" cell --backend "$BACKEND" --dir "$leg" -- \
       "$EXE" "$@" --ocannl_autotune_log=true
   else
-    python3 "$ROOT/benchmarks/cells.py" cell --backend "$BACKEND" --dir "$leg" \
+    run_with_launcher_identity python3 "$ROOT/benchmarks/cells.py" cell --backend "$BACKEND" --dir "$leg" \
       --expect autotune_pad_waste_max="$thr" -- \
       "$EXE" "$@" --ocannl_autotune_pad_waste_max="$thr" --ocannl_autotune_log=true
   fi
