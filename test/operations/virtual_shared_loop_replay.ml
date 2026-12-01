@@ -741,7 +741,116 @@ let case_disjoint_cell_replay () =
   (* a[0,i] replay = x[i] + 2; b[i] replay = (a[0,i] + 10) + 1 = x[i] + 13; a[1,i] = b[i] + 20 =
      x[i] + 33 *)
   p "disjoint cell replay: executed out matches closed form (x + 33)"
-    (exact (List.hd_exn got) (Array.map x_vals ~f:(fun v -> v +. 33.)))
+    (exact (List.hd_exn got) (Array.map x_vals ~f:(fun v -> v +. 33.)));
+
+  (* gh-ocannl-2551 (confirm #6 finding #5): observable [tap] retaining [a[1,i]] where [a[0,i]]
+     reads a producer-local [Declare_local tmp]. Because [replay_local_deps] tracks active [Set]
+     components per node (matching [close_replay_scalar]), revisiting [a] at disjoint row 0
+     discovers [tmp]: undecided observable [tap] commits [On_device] ([Observed_reader_reads_local])
+     and executes cleanly in a second routine without [tmp] against the materialized oracle, while
+     declared-virtual observable [tap] is refused in Routine 1 with [19:declare-local]. *)
+  let build_dcr_local ~tag ~declare_tap_virtual ~materialize_tap =
+    let x = node (tag ^ "_x") and b = node (tag ^ "_b") in
+    let tap = node (tag ^ "_tap") and out2 = node (tag ^ "_out2") in
+    let a = mk2 (tag ^ "_a") and tmp_tn = node ~dims:[| 1 |] (tag ^ "_tmp") in
+    L.materialize x;
+    L.materialize out2;
+    L.virtualize a;
+    L.virtualize tmp_tn;
+    if materialize_tap then L.materialize tap
+    else (
+      Tn.set_observable tap;
+      if declare_tap_virtual then L.virtualize tap);
+    let tmp = LL.get_scope tmp_tn in
+    let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () and i4 = L.sym () in
+    let at1 tn i = L.get tn [| L.iter i |] in
+    let at2 row i = L.get a [| L.fixed row; L.iter i |] in
+    let set2 row i v = L.set a [| L.fixed row; L.iter i |] v in
+    let llc1 =
+      LL.unflat_lines
+        (L.define_local tmp (L.c 2.)
+        @ [
+            L.loop_n i1 n (set2 0 i1 (L.add (at1 x i1) (L.c 1.)));
+            L.loop_n i2 n
+              (L.seq
+                 (L.set_at b (L.iter i2) (L.add (at2 0 i2) (L.c 10.)))
+                 (set2 0 i2 (L.add (at1 x i2) (LL.Get_local tmp))));
+            L.loop_n i3 n
+              (LL.unflat_lines
+                 [
+                   set2 1 i3 (L.add (at1 b i3) (L.c 20.));
+                   L.set_at b (L.iter i3) (L.add (at1 b i3) (L.c 1.));
+                   L.set_at tap (L.iter i3) (at2 1 i3);
+                 ]);
+          ])
+    in
+    let llc2 = L.loop_n i4 n (L.set_at out2 (L.iter i4) (at1 tap i4)) in
+    (llc1, llc2, x, tap, out2)
+  in
+  let llc1_u, llc2_u, x_u, tap_u, out2_u =
+    build_dcr_local ~tag:"dcrlu" ~declare_tap_virtual:false ~materialize_tap:false
+  in
+  let o1_u =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlu_r1" llc1_u)
+  in
+  p
+    "disjoint cell replay (local): undecided observable tap commits On_device \
+     (Observed_reader_reads_local)"
+    (Option.equal Tn.equal_provenance (L.rejection_code o1_u tap_u)
+       (Some Tn.Observed_reader_reads_local)
+    && L.known_non_virtual o1_u tap_u
+    && not (L.known_local o1_u tap_u));
+  let ctx1_u = L.run ~name:"vslr_dcrlu_r1" o1_u ~seed:[ (x_u, x_vals) ] in
+  let o2_u =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_in (LL.copy_optimize_ctx o1_u.LL.optimize_ctx) ~name:"vslr_dcrlu_r2" llc2_u)
+  in
+  p "disjoint cell replay (local): R2 reads tap from buffer without tmp" (L.count_get o2_u tap_u = 1);
+  let got_u =
+    List.hd_exn
+      (L.execute ~ctx:ctx1_u ~name:"vslr_dcrlu_r2" o2_u
+         ~seed:[ (out2_u, L.blank n) ]
+         ~read:[ out2_u ])
+  in
+  let llc1_m, llc2_m, x_m, _, out2_m =
+    build_dcr_local ~tag:"dcrlm" ~declare_tap_virtual:false ~materialize_tap:true
+  in
+  let o1_m =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlm_r1" llc1_m)
+  in
+  let ctx1_m = L.run ~name:"vslr_dcrlm_r1" o1_m ~seed:[ (x_m, x_vals) ] in
+  let o2_m =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_in (LL.copy_optimize_ctx o1_m.LL.optimize_ctx) ~name:"vslr_dcrlm_r2" llc2_m)
+  in
+  let got_m =
+    List.hd_exn
+      (L.execute ~ctx:ctx1_m ~name:"vslr_dcrlm_r2" o2_m
+         ~seed:[ (out2_m, L.blank n) ]
+         ~read:[ out2_m ])
+  in
+  p "disjoint cell replay (local): R2 out2 agrees with materialized two-routine oracle"
+    (exact got_u got_m);
+
+  let llc1_dv, _, _, tap_dv, _ =
+    build_dcr_local ~tag:"dcrldv" ~declare_tap_virtual:true ~materialize_tap:false
+  in
+  let dv_rejected =
+    match
+      with_pinned_virtualize_settings (fun () ->
+          L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_dcrldv_r1" llc1_dv)
+    with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"19:declare-local"
+        && String.is_substring msg ~substring:(Tn.debug_name tap_dv)
+  in
+  p
+    "disjoint cell replay (local): declared-virtual observable tap is refused in R1 with \
+     19:declare-local"
+    dv_rejected
 
 (* === Part 10: gh-ocannl-2562 -- observable-scope retraction inside optim_ctx.computations === *)
 let case_observable_retraction_in_computations () =

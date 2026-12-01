@@ -2862,31 +2862,42 @@ let scope_id_retracts_to_buffer ?retractable_observable_scopes plc (id : scope_i
    dropped when replayed, and retracted [Local_scope] bodies ([scope_retracts id.tn]) are skipped
    (turning into a buffer read of [id.tn]) just as [close_replay_scalar] skips them. *)
 let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
+    ?(decide_where :
+       (loops:(Indexing.symbol * (int * int)) list -> scalar_arg -> bool option) option)
     ?(init_bound = Set.empty (module Scope_id)) ?(init_loops = []) ~self code =
   let empty = Set.empty (module Scope_id) in
+  let where_selection loops op a =
+    match (op, decide_where) with Ops.Where, Some dw -> dw ~loops a | _ -> None
+  in
   (* gh-ocannl-2258, gh-ocannl-2551: unconditional live non-retracted [Local_scope] binders directly
      in a statement's scalar expression are declared in that statement's shared block and are
      visible to sibling operands of the same statement. Conditional operands ([Ops.Cond_and_one_arm]
      such as [Where] arms, and [Ops.Gated_second] such as gated [Binop]s) may be elided by later
-     specialization, so only binders surviving unconditionally (or in both [Where] arms) count for
-     siblings outside the conditional. *)
-  let rec top_scope_binders acc (sc : scalar_t) =
+     specialization, so only binders surviving unconditionally (in the selected arm when [Where] is
+     decided by [decide_where], or in both arms when undecided) count for siblings outside the
+     conditional. *)
+  let rec top_scope_binders loops acc (sc : scalar_t) =
     match sc with
     | Local_scope { id; _ } -> if scope_retracts id.tn then acc else Set.add acc id
-    | Get_dynamic { dyn_value = v, _; _ } -> top_scope_binders acc v
-    | Ternop (op, (a, _), (b, _), (c, _)) -> (
-        let acc = top_scope_binders acc a in
+    | Get_dynamic { dyn_value = v, _; _ } -> top_scope_binders loops acc v
+    | Ternop (op, ((va, _) as a), (vb, _), (vc, _)) -> (
+        let acc = top_scope_binders loops acc va in
         match Ops.ternop_conditionality op with
-        | Ops.All_three -> top_scope_binders (top_scope_binders acc b) c
-        | Ops.Cond_and_one_arm ->
-            let b_only = top_scope_binders empty b and c_only = top_scope_binders empty c in
-            Set.union acc (Set.inter b_only c_only))
+        | Ops.All_three -> top_scope_binders loops (top_scope_binders loops acc vb) vc
+        | Ops.Cond_and_one_arm -> (
+            match where_selection loops op a with
+            | Some true -> top_scope_binders loops acc vb
+            | Some false -> top_scope_binders loops acc vc
+            | None ->
+                let b_only = top_scope_binders loops empty vb
+                and c_only = top_scope_binders loops empty vc in
+                Set.union acc (Set.inter b_only c_only)))
     | Binop (op, (a, _), (b, _)) -> (
         match Ops.binop_conditionality op with
-        | Ops.Both_operands -> top_scope_binders (top_scope_binders acc a) b
-        | Ops.Only_first | Ops.Gated_second -> top_scope_binders acc a
-        | Ops.Only_second -> top_scope_binders acc b)
-    | Unop (_, (a, _)) -> top_scope_binders acc a
+        | Ops.Both_operands -> top_scope_binders loops (top_scope_binders loops acc a) b
+        | Ops.Only_first | Ops.Gated_second -> top_scope_binders loops acc a
+        | Ops.Only_second -> top_scope_binders loops acc b)
+    | Unop (_, (a, _)) -> top_scope_binders loops acc a
     | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
   in
   let note_read loops bound (free, reads) tn idcs_opt =
@@ -2901,11 +2912,15 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
     | Get (tn, idcs) -> note_read loops bound acc tn (Some idcs)
     | Get_dynamic { tn; dyn_value = v, _; _ } ->
         scalar loops bound (note_read loops bound acc tn None) v
-    | Ternop (op, (a, _), (b, _), (c, _)) -> (
-        let acc = scalar loops bound acc a in
+    | Ternop (op, ((va, _) as a), (vb, _), (vc, _)) -> (
+        let acc = scalar loops bound acc va in
         match Ops.ternop_conditionality op with
-        | Ops.All_three -> scalar loops bound (scalar loops bound acc b) c
-        | Ops.Cond_and_one_arm -> scalar_rhs loops bound (scalar_rhs loops bound acc b) c)
+        | Ops.All_three -> scalar loops bound (scalar loops bound acc vb) vc
+        | Ops.Cond_and_one_arm -> (
+            match where_selection loops op a with
+            | Some true -> scalar loops bound acc vb
+            | Some false -> scalar loops bound acc vc
+            | None -> scalar_rhs loops bound (scalar_rhs loops bound acc vb) vc))
     | Binop (op, (a, _), (b, _)) -> (
         match Ops.binop_conditionality op with
         | Ops.Both_operands -> scalar loops bound (scalar loops bound acc a) b
@@ -2914,7 +2929,8 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
         | Ops.Gated_second -> scalar_rhs loops bound (scalar loops bound acc a) b)
     | Unop (_, (a, _)) -> scalar loops bound acc a
     | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
-  and scalar_rhs loops bound acc (sc : scalar_t) = scalar loops (top_scope_binders bound sc) acc sc
+  and scalar_rhs loops bound acc (sc : scalar_t) =
+    scalar loops (top_scope_binders loops bound sc) acc sc
   and stmt loops bound acc (c : t) :
       (Set.M(Scope_id).t
       * (Tn.t
@@ -2945,12 +2961,13 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
           in
           (fst (stmt ((index, (from_, to_)) :: loops) inner_bound acc body), bound)
     | If { cond = c, _; body } ->
-        (fst (stmt loops (top_scope_binders bound c) (scalar_rhs loops bound acc c) body), bound)
+        ( fst (stmt loops (top_scope_binders loops bound c) (scalar_rhs loops bound acc c) body),
+          bound )
     | Set { tn; llsc; _ } ->
         ((if Tn.equal tn self then scalar_rhs loops bound acc llsc else acc), bound)
     | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
         ( (if Tn.equal tn self then
-             let rhs_bound = top_scope_binders (top_scope_binders bound v) llsc in
+             let rhs_bound = top_scope_binders loops (top_scope_binders loops bound v) llsc in
              scalar loops rhs_bound (scalar loops rhs_bound acc v) llsc
            else acc),
           bound )
@@ -2964,8 +2981,8 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
   in
   fst (stmt init_loops init_bound (empty, []) code)
 
-let computation_free_locals ?scope_retracts ~self code =
-  fst (computation_free_locals_and_reads ?scope_retracts ~self code)
+let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code =
+  fst (computation_free_locals_and_reads ?scope_retracts ?decide_where ?init_loops ~self code)
 
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     ~(elide_stored : opaque:(Indexing.symbol -> bool) -> t -> t) ~(capture_hit : capture_hit option)
@@ -4666,15 +4683,6 @@ let replay_local_deps ?(static_indices = [])
         let v, p = opts.dyn_value in
         Get_dynamic { opts with dyn_value = (loop ~prec:p v, p) }
     | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> loop ~prec a
-    | Ternop (Ops.Where, (va, pa), (vb, pb), (vc, pc)) -> (
-        let slots = operand_eval_precisions ~eval:prec (Ops.Ternop Ops.Where) [| pa; pb; pc |] in
-        let va' = loop ~prec:slots.(0) va in
-        match decide_where ~loops (va', slots.(0)) with
-        | Some true -> loop ~prec:slots.(1) vb
-        | Some false -> loop ~prec:slots.(2) vc
-        | None ->
-            Ternop
-              (Ops.Where, (va', pa), (loop ~prec:slots.(1) vb, pb), (loop ~prec:slots.(2) vc, pc)))
     | Ternop _ | Binop _ | Unop _ ->
         walk_scalar_operands ~decided:(decide_where ~loops) ~prec ~walk:loop sc
     | Constant _ | Constant_bits _ | Get _ | Get_local _ | Get_merge_buffer _ | Embed_index _ -> sc
@@ -4692,58 +4700,88 @@ let replay_local_deps ?(static_indices = [])
           (id, elide_scalar ~decide_where ~loops ~prec:(Lazy.force id.tn.Tn.storage_prec) value)
     | Scan_loop _ | If _ | Set _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _ -> code
   in
-  let rec deps_of_unspecialized visiting tn =
+  (* Track active [Set] component indices per node (mirroring [close_replay_scalar]'s
+     [replay_stack]) so disjoint cell chains like [a[1,i] -> b[i] -> a[0,i]] are traversed fully
+     rather than stopping at the second visit to [a], while [unspec_visiting] guards unspecialized
+     fallback walks. *)
+  let rec deps_of_unspecialized visiting unspec_visiting tn =
     if Tn.Placements.is_local_peek plc tn then (empty_locals, true, false)
     else if Tn.Placements.known_non_virtual plc tn then (empty_locals, false, false)
-    else if Set.mem visiting tn then (empty_locals, false, true)
+    else if Set.mem unspec_visiting tn then (empty_locals, false, true)
     else
-      match Hashtbl.find memo tn with
-      | Some (fl, rl) -> (fl, rl, false)
-      | None -> (
+      let prev_active = Map.find visiting tn |> Option.value ~default:(Set.empty (module Int)) in
+      match (Set.is_empty prev_active, Hashtbl.find memo tn) with
+      | true, Some (fl, rl) -> (fl, rl, false)
+      | _ -> (
           match Hashtbl.find computations tn with
           | None -> (empty_locals, false, false)
           | Some comps ->
-              let fl, rl, hit_cycle = deps_of_components (Set.add visiting tn) ~self:tn comps in
-              if not hit_cycle then Hashtbl.set memo ~key:tn ~data:(fl, rl);
+              let fl, rl, hit_cycle =
+                deps_of_components visiting (Set.add unspec_visiting tn) ~skip_indices:prev_active
+                  ~self:tn comps
+              in
+              if Set.is_empty prev_active && not hit_cycle then
+                Hashtbl.set memo ~key:tn ~data:(fl, rl);
               (fl, rl, hit_cycle))
-  and deps_of_read visiting dep idcs_opt read_loops =
+  and deps_of_read visiting unspec_visiting dep idcs_opt read_loops =
     if Tn.Placements.is_local_peek plc dep then (empty_locals, true, false)
     else if Tn.Placements.known_non_virtual plc dep then (empty_locals, false, false)
-    else if Set.mem visiting dep then (empty_locals, false, true)
     else
       match (idcs_opt, decide_where, Hashtbl.find computations dep) with
       | Some call_args, Some decide_where, Some comps -> (
           let plc_copy = Tn.Placements.copy plc in
           let call_range s = List.Assoc.find read_loops s ~equal:Indexing.equal_symbol in
           let id = fresh_scope dep in
+          let active = ref (Set.empty (module Int)) in
           match
-            instantiate_computations ~fresh_symbol ~placements:plc_copy ~call_range
-              ~coverage_exempt:true ~id dep comps static_indices call_args
+            instantiate_computations ~active_components:active ~fresh_symbol ~placements:plc_copy
+              ~call_range ~coverage_exempt:true ~id dep comps static_indices call_args
           with
           | Ok inst_body ->
-              let elided = elide_proc ~decide_where ~loops:read_loops inst_body in
-              deps_of_code (Set.add visiting dep) ~self:dep
-                ~init_bound:(Set.singleton (module Scope_id) id)
-                ~init_loops:read_loops elided
-          | Error _ -> deps_of_unspecialized visiting dep)
-      | _ -> deps_of_unspecialized visiting dep
-  and deps_of_code visiting ~self ?init_bound ?init_loops code =
+              let prev_active =
+                Map.find visiting dep |> Option.value ~default:(Set.empty (module Int))
+              in
+              if not (Set.are_disjoint prev_active !active) then (empty_locals, false, true)
+              else
+                let visiting' = Map.set visiting ~key:dep ~data:(Set.union prev_active !active) in
+                let elided = elide_proc ~decide_where ~loops:read_loops inst_body in
+                deps_of_code visiting' unspec_visiting ~self:dep
+                  ~init_bound:(Set.singleton (module Scope_id) id)
+                  ~init_loops:read_loops elided
+          | Error _ -> deps_of_unspecialized visiting unspec_visiting dep)
+      | _ -> deps_of_unspecialized visiting unspec_visiting dep
+  and deps_of_code visiting unspec_visiting ~self ?init_bound ?init_loops code =
     let scope_retracts tn = (not (Tn.equal tn self)) && scope_retracts_to_buffer plc tn in
     let own_free, reads =
-      computation_free_locals_and_reads ~scope_retracts ?init_bound ?init_loops ~self code
+      computation_free_locals_and_reads ~scope_retracts ?decide_where ?init_bound ?init_loops ~self
+        code
     in
     List.fold reads ~init:(own_free, false, false)
       ~f:(fun (free_acc, local_acc, cycle_acc) (dep, idcs_opt, read_loops, site_bound) ->
-        let dep_free, dep_local, dep_cycle = deps_of_read visiting dep idcs_opt read_loops in
+        let dep_free, dep_local, dep_cycle =
+          deps_of_read visiting unspec_visiting dep idcs_opt read_loops
+        in
         let remaining = Set.diff dep_free site_bound in
         (Set.union free_acc remaining, local_acc || dep_local, cycle_acc || dep_cycle))
-  and deps_of_components visiting ~self components =
-    List.fold components ~init:(empty_locals, false, false)
-      ~f:(fun (free_acc, local_acc, cycle_acc) (_, code) ->
-        let fl, rl, cyc = deps_of_code visiting ~self code in
-        (Set.union free_acc fl, local_acc || rl, cycle_acc || cyc))
+  and deps_of_components visiting unspec_visiting ?(skip_indices = Set.empty (module Int)) ~self
+      components =
+    let ordered = List.rev components in
+    List.foldi ordered ~init:(empty_locals, false, false)
+      ~f:(fun idx (free_acc, local_acc, cycle_acc) (def_args, code) ->
+        if Option.is_some def_args && Set.mem skip_indices idx then (free_acc, local_acc, true)
+        else
+          let visiting' =
+            if Option.is_some def_args then
+              let prev = Map.find visiting self |> Option.value ~default:(Set.empty (module Int)) in
+              Map.set visiting ~key:self ~data:(Set.add prev idx)
+            else visiting
+          in
+          let fl, rl, cyc = deps_of_code visiting' unspec_visiting ~self code in
+          (Set.union free_acc fl, local_acc || rl, cycle_acc || cyc))
   in
-  let fl, rl, _ = deps_of_components (Set.singleton (module Tnode) self) ~self components in
+  let fl, rl, _ =
+    deps_of_components (Map.empty (module Tnode)) (Set.empty (module Tnode)) ~self components
+  in
   (fl, rl)
 
 let replay_reads_local ?static_indices ?decide_where plc computations ~self components =
@@ -5296,13 +5334,16 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      site (allowing consumers that declare the same [scope_id] in scope, e.g.
      [footprint_materialization]'s [inherited-local] case, or supply it via a sibling [Local_scope]
      in the same statement, gh-ocannl-2258). *)
-  let check_inherited_free_locals ?on_unbound_local ~tn ~id ~in_scope_locals body =
+  let check_inherited_free_locals ?on_unbound_local ~opaque ~enclosing ~tn ~id ~in_scope_locals body
+      =
     if Hash_set.mem inherited_tns tn then
       let bound_at_site = Set.add in_scope_locals id in
       let scope_retracts tn' = (not (Tn.equal tn' tn)) && scope_retracts_to_buffer plc tn' in
+      let decide_where ~loops arg = decide ~opaque ~enclosing:loops arg in
       let has_unbound =
-        Set.exists (computation_free_locals ~scope_retracts ~self:tn body) ~f:(fun lid ->
-            not (Set.mem bound_at_site lid))
+        Set.exists
+          (computation_free_locals ~scope_retracts ~decide_where ~init_loops:enclosing ~self:tn body)
+          ~f:(fun lid -> not (Set.mem bound_at_site lid))
       in
       if has_unbound then
         match on_unbound_local with
@@ -5414,7 +5455,10 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                   close_replay ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
                     ~in_scope_locals body
                 in
-                if not (check_inherited_free_locals ?on_unbound_local ~tn ~id ~in_scope_locals body)
+                if
+                  not
+                    (check_inherited_free_locals ?on_unbound_local ~opaque ~enclosing ~tn ~id
+                       ~in_scope_locals body)
                 then value
                 else (
                   if Hash_set.mem inherited_tns tn then record_spliced_reads body;
@@ -5459,8 +5503,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         if
           !unbound
           || not
-               (check_inherited_free_locals ?on_unbound_local:on_unbound ~tn:traced.tn ~id
-                  ~in_scope_locals body)
+               (check_inherited_free_locals ?on_unbound_local:on_unbound ~opaque ~enclosing
+                  ~tn:traced.tn ~id ~in_scope_locals body)
         then None
         else (
           if Hash_set.mem inherited_tns traced.tn then record_spliced_reads body;

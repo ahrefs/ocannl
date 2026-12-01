@@ -74,6 +74,12 @@ top-level Declare_local across two routines (tlriav): R1 out_mid matches k1[0] +
 top-level Declare_local across two routines (tlriau): R1 keeps observable r and y virtual when retained y[0] elides tmp: true
 top-level Declare_local across two routines (tlriau): R2 inlines r and y cleanly without tmp: true
 top-level Declare_local across two routines (tlriau): R1 out_mid matches k1[0] + 1 and R2 recomputes changed k2[0] + 1: true
+top-level Declare_local across two routines (tlrswv): R1 keeps observable r and y virtual when selected arm supplies tmp: true
+top-level Declare_local across two routines (tlrswv): R2 without top-level tmp inlines r and y cleanly: true
+top-level Declare_local across two routines (tlrswv): R1 out_mid matches k1[0] + 1 and R2 true-arm replay matches oracle (12 + k2[0] + 1): true
+top-level Declare_local across two routines (tlrswu): R1 keeps observable r and y virtual when selected arm supplies tmp: true
+top-level Declare_local across two routines (tlrswu): R2 without top-level tmp inlines r and y cleanly: true
+top-level Declare_local across two routines (tlrswu): R1 out_mid matches k1[0] + 1 and R2 true-arm replay matches oracle (12 + k2[0] + 1): true
 top-level Declare_local across two routines: unread unobservable y stays virtual in R1: true
 top-level Declare_local across two routines: R2 reading unread unobservable y without tmp is refused with 19:declare-local: true
 top-level Declare_local across two routines: R2 superseding unread unobservable y without tmp inlines cleanly: true

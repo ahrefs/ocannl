@@ -74,6 +74,10 @@ dead-arm local cycle: undecided capture falls back to 164 and compiles: true
 dead-arm local cycle: live arm executes to x + 7: true
 disjoint cell replay: both a and b stay virtual with no false cycle: true
 disjoint cell replay: executed out matches closed form (x + 33): true
+disjoint cell replay (local): undecided observable tap commits On_device (Observed_reader_reads_local): true
+disjoint cell replay (local): R2 reads tap from buffer without tmp: true
+disjoint cell replay (local): R2 out2 agrees with materialized two-routine oracle: true
+disjoint cell replay (local): declared-virtual observable tap is refused in R1 with 19:declare-local: true
 observable retraction (computations): materialized w reference matches closed form: true
 observable retraction (computations): materialized post-W2 reference matches closed form: true
 observable retraction (computations): loc settles Local and v_loc stays Virtual: true
