@@ -2010,7 +2010,12 @@ let writes_of llc = llc|}
         {|let dummy_staged () = LL.Staged_compilation (fun () -> assert false)
 let compile_staged ctx comp bindings =
   let llc = dummy_staged () in
-  Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|}
+  Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings
+let local_module_compile o ctx comp bindings =
+  let module M = struct
+    let compiled = Context.compile ~prelowered:o ctx comp bindings
+  end in
+  M.compiled|}
       );
       ("Ast_wrap", {|include Ast_kit|});
       ("Pure", {|let delta ctx o = Context.link_delta ~prelowered:true ctx o [ o ]|});
@@ -2020,8 +2025,9 @@ let compile_staged ctx comp bindings =
 
 let exec_frontier_expected =
   "Asm_kit.compile [calls cc's compiler]; Ast_kit.compile_staged [through Ast_kit.dummy_staged]; \
-   Ast_kit.dummy_staged [staged callback]; Ast_wrap.compile_staged [through \
-   Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through Ast_kit.dummy_staged]; \
+   Ast_kit.dummy_staged [staged callback]; Ast_kit.local_module_compile [prelowered compile]; \
+   Ast_wrap.compile_staged [through Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through \
+   Ast_kit.dummy_staged]; Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
    Bench_harness.compile_shipped_kernel [prelowered compile]; Bench_harness.time_shipped_kernels \
    [through Bench_harness.compile_shipped_kernel]; Ll_test.execute [through Ll_test.run]; \
    Ll_test.link [prelowered compile]; Ll_test.run [through Ll_test.link]; Ll_wrap.execute [through \
@@ -2143,6 +2149,27 @@ let _ = E.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bind
 end
 let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|},
       "none" );
+    ( "a staged callback compiled through a parameter annotated with Backends.backend_module is a \
+       member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let run_with (backend : ('d, 'r, 'e) Backends.backend_module) =
+  let (module B) = backend in
+  B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+      "staged callback" );
+    ( "a later open overrides an earlier value binding of a harness value",
+      {|let execute = ()
+open Ll_test
+let got = execute ~name o ~seed ~read|},
+      "through Ll_test.execute" );
+    ( "a later open of Context overrides an earlier local compile binding",
+      {|let compile x = x
+open Context
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "a harness helper compiling inside a local module retains its route",
+      {|let _ = Ast_kit.local_module_compile o ctx comp bindings|},
+      "through Ast_kit.local_module_compile" );
     ( "a staged callback beside Ll_test.execute keeps both routes",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let got = Ll_test.execute ~name o ~seed ~read|},

@@ -280,6 +280,10 @@ ok: executing -- a staged callback compiled through Autotune.Context_driver.comp
 ok: executing -- a staged callback compiled through Autotune.Context_driver.compile_outcome under open Autotune is a member
 ok: executing -- a staged callback compiled through a five-step module alias chain is a member
 ok: executing -- a dummy staged callback calling a locally shadowed Context module is not a member
+ok: executing -- a staged callback compiled through a parameter annotated with Backends.backend_module is a member
+ok: executing -- a later open overrides an earlier value binding of a harness value
+ok: executing -- a later open of Context overrides an earlier local compile binding
+ok: executing -- a harness helper compiling inside a local module retains its route
 ok: executing -- a staged callback beside Ll_test.execute keeps both routes
 ok: executing -- a pure staged-building harness helper called without compilation is not a member
 ok: executing -- a pure staged-building harness helper called alongside Context.compile is a member

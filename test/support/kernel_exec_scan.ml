@@ -292,16 +292,26 @@ let make_walker ~harness ~self ~on_item ~on_include =
   in
   let record_harness_key key =
     if keep_key key then (
-      if Map.mem harness.values key then routes := Through key :: !routes;
-      if Set.mem harness.compilers key then compiles := true)
+      let hit = ref false in
+      if Map.mem harness.values key then (
+        routes := Through key :: !routes;
+        hit := true);
+      if Set.mem harness.compilers key then (
+        compiles := true;
+        hit := true);
+      !hit)
+    else false
   in
   let record_candidates candidates =
     let direct = compiler_entries_matching candidates in
-    if not (List.is_empty direct) then (
+    let hit_direct = not (List.is_empty direct) in
+    if hit_direct then (
       entries_found := direct @ !entries_found;
       routes := List.map direct ~f:(fun e -> Compiles e.entry_backend) @ !routes;
       compiles := true);
-    if matches_any_entry candidates compile_entries then compiles := true
+    let hit_compile = matches_any_entry candidates compile_entries in
+    if hit_compile then compiles := true;
+    hit_direct || hit_compile
   in
   let walker =
     object (self_obj)
@@ -370,12 +380,22 @@ let make_walker ~harness ~self ~on_item ~on_include =
             self_obj#is_backend_package_type env ct || self_obj#is_backend_carrier env inner
         | Pexp_ident { txt; _ } -> (
             match txt with
-            | Lident v -> (
-                match Lexical_scope.lookup env v with
-                | Some Backend_val -> true
-                | Some (Local | Top_self | Opened _) -> false
-                | None ->
-                    matches_any_entry (self_obj#ident_candidates env txt) backend_selector_entries)
+            | Lident v ->
+                let rec walk_frames = function
+                  | [] -> false
+                  | frame :: rest -> (
+                      match Map.find frame v with
+                      | Some Backend_val -> true
+                      | Some (Local | Top_self | Opened _) -> false
+                      | None -> (
+                          match Map.find frame open_frame_key with
+                          | Some (Opened (Paths ps)) ->
+                              let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
+                              if matches_any_entry cands backend_selector_entries then true
+                              else walk_frames rest
+                          | _ -> walk_frames rest))
+                in
+                walk_frames env.Lexical_scope.frames
             | Ldot _ ->
                 matches_any_entry (self_obj#ident_candidates env txt) backend_selector_entries
             | Lapply _ -> false)
@@ -427,49 +447,65 @@ let make_walker ~harness ~self ~on_item ~on_include =
            | _ -> ());
         match m with Some m -> push_open env m | None -> env
 
-      method pattern_unpacks_classified env ~carrier pat =
-        let rec go carrier p acc =
+      method pattern_bindings_classified env ~carrier pat =
+        let rec go carrier p (vars, unpacks) =
           match p.ppat_desc with
-          | Ppat_unpack { txt = Some name; _ } -> (name, carrier) :: acc
+          | Ppat_var { txt; _ } -> ((txt, carrier) :: vars, unpacks)
+          | Ppat_alias (inner, { txt; _ }) -> go carrier inner ((txt, carrier) :: vars, unpacks)
+          | Ppat_unpack { txt = Some name; _ } -> (vars, (name, carrier) :: unpacks)
           | Ppat_constraint (inner, ct) ->
-              go (carrier || self_obj#is_backend_package_type env ct) inner acc
-          | Ppat_alias (inner, _) | Ppat_lazy inner | Ppat_exception inner -> go carrier inner acc
-          | Ppat_open (_, inner) -> go carrier inner acc
+              go (carrier || self_obj#is_backend_package_type env ct) inner (vars, unpacks)
+          | Ppat_lazy inner | Ppat_exception inner | Ppat_open (_, inner) ->
+              go carrier inner (vars, unpacks)
           | Ppat_tuple ps | Ppat_array ps ->
-              List.fold ps ~init:acc ~f:(fun acc p -> go carrier p acc)
+              List.fold ps ~init:(vars, unpacks) ~f:(fun acc p -> go carrier p acc)
           | Ppat_construct (_, Some (_, inner)) | Ppat_variant (_, Some inner) ->
-              go carrier inner acc
-          | Ppat_or (p1, p2) -> go carrier p2 (go carrier p1 acc)
+              go carrier inner (vars, unpacks)
+          | Ppat_or (p1, p2) -> go carrier p2 (go carrier p1 (vars, unpacks))
           | Ppat_record (fields, _) ->
-              List.fold fields ~init:acc ~f:(fun acc ({ txt; _ }, sub) ->
+              List.fold fields ~init:(vars, unpacks) ~f:(fun acc ({ txt; _ }, sub) ->
                   let field_carrier =
                     carrier || String.equal (Longident.last_exn txt) "bi_module"
                   in
                   go field_carrier sub acc)
-          | _ -> acc
+          | _ -> (vars, unpacks)
         in
-        go carrier pat []
+        go carrier pat ([], [])
 
-      method bind_unpacks (env : (val_denotes, mod_denotes) Lexical_scope.env) ~carrier patterns =
+      method bind_classified (env : (val_denotes, mod_denotes) Lexical_scope.env) ~default_denote
+          ~carrier patterns =
+        let all_vars, all_unpacks =
+          List.fold patterns ~init:([], []) ~f:(fun (vs, us) pat ->
+              let pvs, pus = self_obj#pattern_bindings_classified env ~carrier pat in
+              (pvs @ vs, pus @ us))
+        in
+        let env =
+          match all_vars with
+          | [] -> env
+          | _ ->
+              let frame =
+                Map.of_alist_reduce
+                  (module String)
+                  (List.map all_vars ~f:(fun (name, is_backend) ->
+                       (name, if is_backend then Backend_val else default_denote)))
+                  ~f:(fun _ later -> later)
+              in
+              Lexical_scope.push_frame env frame
+        in
         let modules =
-          List.fold patterns ~init:env.Lexical_scope.modules ~f:(fun modules pat ->
-              List.fold (self_obj#pattern_unpacks_classified env ~carrier pat) ~init:modules
-                ~f:(fun modules (name, is_backend) ->
-                  Map.set modules ~key:name
-                    ~data:(if is_backend then Unpacked_backend else Shadowed)))
+          List.fold all_unpacks ~init:env.Lexical_scope.modules
+            ~f:(fun modules (name, is_backend) ->
+              Map.set modules ~key:name ~data:(if is_backend then Unpacked_backend else Shadowed))
         in
         { env with Lexical_scope.modules }
 
       method! bind_patterns env patterns =
-        let env = Lexical_scope.bind_values env (Lexical_scope.pattern_vars patterns) Local in
-        self_obj#bind_unpacks env ~carrier:false patterns
+        self_obj#bind_classified env ~default_denote:Local ~carrier:false patterns
 
       method! bind_parameter env _ pat = self_obj#bind_patterns env [ pat ]
 
       method bind_pattern_with_carrier env ~carrier pat =
-        let denote = if carrier then Backend_val else Local in
-        let env = Lexical_scope.bind_values env (Lexical_scope.pattern_vars [ pat ]) denote in
-        self_obj#bind_unpacks env ~carrier [ pat ]
+        self_obj#bind_classified env ~default_denote:Local ~carrier [ pat ]
 
       method! binding_denotes env binding =
         if self_obj#is_backend_carrier env binding.pvb_expr then Backend_val else Local
@@ -477,10 +513,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
       method! bind_group env bindings denotes =
         List.fold2_exn bindings denotes ~init:env ~f:(fun env b denote ->
             let carrier = match denote with Backend_val -> true | _ -> false in
-            let env =
-              Lexical_scope.bind_values env (Lexical_scope.pattern_vars [ b.pvb_pat ]) denote
-            in
-            self_obj#bind_unpacks env ~carrier [ b.pvb_pat ])
+            self_obj#bind_classified env ~default_denote:denote ~carrier [ b.pvb_pat ])
 
       method! recursive_denotes ~top env bindings =
         let base = super#recursive_denotes ~top env bindings in
@@ -490,11 +523,12 @@ let make_walker ~harness ~self ~on_item ~on_include =
 
       method! define ~top env rec_flag bindings ~walk =
         let walk_binding b =
-          match (self, var_name_of_pat b.pvb_pat) with
-          | Some m, Some v ->
-              let saved_routes = !routes
-              and saved_compiles = !compiles
-              and saved_exclude = !exclude_key in
+          (* Isolate only top-level / module-level harness items; nested local modules inside a
+             helper expression (when [exclude_key] is already set) contribute their routes and
+             compilation reach directly to their enclosing helper. *)
+          match (self, !exclude_key, var_name_of_pat b.pvb_pat) with
+          | Some m, None, Some v ->
+              let saved_routes = !routes and saved_compiles = !compiles in
               routes := [];
               compiles := false;
               exclude_key := Some (m ^ "." ^ v);
@@ -502,7 +536,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
               on_item v (List.dedup_and_sort !routes ~compare:compare_route) !compiles;
               routes := saved_routes;
               compiles := saved_compiles;
-              exclude_key := saved_exclude
+              exclude_key := None
           | _ -> walk env b
         in
         List.iter bindings ~f:walk_binding;
@@ -513,33 +547,45 @@ let make_walker ~harness ~self ~on_item ~on_include =
 
       method! ident env ident =
         match ident.txt with
-        | Lident name -> (
-            match Lexical_scope.lookup env name with
-            | Some Top_self -> Option.iter self ~f:(fun m -> record_harness_key (m ^ "." ^ name))
-            | Some (Local | Backend_val | Opened _) -> ()
-            | None ->
-                let opens = active_opens env in
-                if
-                  is_backend_op name
-                  && List.exists opens ~f:(function Unpacked_backend -> true | _ -> false)
-                then compiles := true;
-                let candidates = self_obj#ident_candidates env ident.txt in
-                record_candidates candidates;
-                List.iter opens ~f:(function
-                  | Paths ps ->
-                      List.iter ps ~f:(fun p ->
-                          Option.iter (harness_module_of ~known p) ~f:(fun m ->
-                              record_harness_key (m ^ "." ^ name)))
-                  | Unpacked_backend | Shadowed -> ()))
+        | Lident name ->
+            (* Walk lexical frames innermost-first so a later [open] overrides an earlier value
+               binding of a known export, while a later value binding still shadows an earlier
+               [open]. *)
+            let rec walk_frames = function
+              | [] -> ()
+              | frame :: rest -> (
+                  match Map.find frame name with
+                  | Some Top_self ->
+                      Option.iter self ~f:(fun m ->
+                          ignore (record_harness_key (m ^ "." ^ name) : bool))
+                  | Some (Local | Backend_val | Opened _) -> ()
+                  | None -> (
+                      match Map.find frame open_frame_key with
+                      | Some (Opened Unpacked_backend) ->
+                          if is_backend_op name then compiles := true else walk_frames rest
+                      | Some (Opened (Paths ps)) ->
+                          let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
+                          let hit_entry = record_candidates candidates in
+                          let hit_harness =
+                            List.fold ps ~init:false ~f:(fun acc p ->
+                                match harness_module_of ~known p with
+                                | Some m -> record_harness_key (m ^ "." ^ name) || acc
+                                | None -> acc)
+                          in
+                          if not (hit_entry || hit_harness) then walk_frames rest
+                      | Some (Opened Shadowed | Local | Backend_val | Top_self) | None ->
+                          walk_frames rest))
+            in
+            walk_frames env.Lexical_scope.frames
         | Ldot (qualifier, name) -> (
             match self_obj#module_path env qualifier with
             | Some Unpacked_backend -> if is_backend_op name then compiles := true
             | Some (Paths ps) ->
                 let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
-                record_candidates candidates;
+                ignore (record_candidates candidates : bool);
                 List.iter ps ~f:(fun p ->
                     Option.iter (harness_module_of ~known p) ~f:(fun m ->
-                        record_harness_key (m ^ "." ^ name)))
+                        ignore (record_harness_key (m ^ "." ^ name) : bool)))
             | Some Shadowed | None -> ())
         | Lapply _ -> ()
 
