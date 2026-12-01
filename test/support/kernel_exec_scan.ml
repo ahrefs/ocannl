@@ -27,14 +27,15 @@
       compilation or execution) counts only when the caller also reaches compilation or execution.
 
     The harness values are DERIVED, not listed: {!harness} reads the support modules handed over and
-    closes both the kernel-text route set and the compilation-reach set under reference, so a new
-    executing helper is on the frontier the day it is written. A support module's [include] passes
-    its included module's values on, and a test reaches a harness module by a qualifier, an alias of
-    one, an [open] or an [include].
+    closes both the kernel-text route set and the compilation-reach set under reference (preserving
+    nested module paths such as [Kit.Inner.run]), so a new executing helper is on the frontier the
+    day it is written. A support module's [include] passes its included module's values on, and a
+    test reaches a harness module by a qualifier, an alias of one, an [open] or an [include].
 
-    Module aliases and opens are resolved lexically at their bindings through {!Lexical_scope}, so
-    arbitrary-length alias chains ([module A = Context; ...; module E = D]) resolve in one step and
-    nested opens or local module shadowings stay scoped to their blocks.
+    Module aliases, value bindings, and opens are resolved lexically in frame order through
+    {!Lexical_scope}, so arbitrary-length alias chains ([module A = Context; ...; module E = D])
+    resolve in one step, a later [open] of a known exporter overrides an earlier same-named binding,
+    and nested opens or local shadowings stay scoped to their blocks.
 
     {1 Recognised forms (closed) for compilation/execution reach}
 
@@ -58,10 +59,11 @@
     - a [compile] or [link] reference on an unpacked first-class backend module: one unpacked via
       [let (module B) = ...], [let module B = (val ...)], [match ...], [open (val ...)], or a
       parameter from [Backends.{backend_module, impl_of_backend, unwrap, pair_contexts}], from a
-      [.bi_module] field, from a packed named backend module, from a
-      [Backends.{with_backend, query}] callback, or carrying an [Ir.Backend_intf.Backend] /
-      [Backends.backend_module] / [Backends.backend_impl] type annotation (looking up or unpacking
-      the backend module without reaching [compile] or [link] does NOT qualify);
+      [.bi_module] field of a backend-impl carrier (or qualified [Backends.bi_module]), from a
+      packed named backend module, from a [Backends.{with_backend, query}] callback, or carrying an
+      [Ir.Backend_intf.Backend] / [Backends.backend_module] / [Backends.backend_impl] type
+      annotation (looking up or unpacking the backend module without reaching [compile] or [link],
+      or unpacking an unrelated record's bare [bi_module] field, does NOT qualify);
     - a reference to a support-library harness value whose derived closure reaches any of the above.
 
     {1 Deliberate boundaries}
@@ -197,6 +199,22 @@ let compile_entries : string list list =
   @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune"; fn ])
   @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune"; "Make"; fn ])
 
+(** Known parent-module -> exported-submodule relationships among library modules, used so a later
+    [open] of an exporting module overrides an earlier local module binding of that submodule name
+    (for example [module Train = struct end; open Ocannl; Train.run_once]). *)
+let known_library_exports : (string * string list) list =
+  [
+    ("Ocannl", [ "Train"; "Calibrate"; "Mixed_prec"; "Context"; "Autotune"; "Ir" ]);
+    ("Arrayjit", [ "Context"; "Autotune"; "Ir" ]);
+    ("Context", [ "Backends"; "Cc_backend" ]);
+    ("Backends", named_backend_modules);
+    ("Autotune", [ "Make"; "Context_driver" ]);
+    ("Hip_backend", [ "Impl" ]);
+    ("Cudajit", [ "Nvrtc" ]);
+    ("Metal", [ "Library" ]);
+    ("Ir", [ "Backend_intf" ]);
+  ]
+
 (** The spellings the two direct routes are recognized by. The constructor and the label are
     [Low_level.t]'s and [Context]'s own; the callee names keep [Context.link_delta]'s link-free
     [~prelowered:true] out. *)
@@ -219,11 +237,11 @@ let module_name_of_path path =
 type harness = {
   modules : Set.M(String).t;  (** every support module read, executing or not *)
   values : route list Map.M(String).t;
-      (** every value of them reaching self-built kernel text, as [Module.value], with the routes
-          that put it there: the frontier the census was taken with *)
+      (** every value of them reaching self-built kernel text, as [Module(.Sub)*.value], with the
+          routes that put it there: the frontier the census was taken with *)
   compilers : Set.M(String).t;
-      (** every value of them reaching backend compilation or execution, as [Module.value]: used to
-          qualify [Staged_compilation] constructions in callers (gh-ocannl-2537) *)
+      (** every value of them reaching backend compilation or execution, as [Module(.Sub)*.value]:
+          used to qualify [Staged_compilation] constructions in callers (gh-ocannl-2537) *)
 }
 
 let empty_harness =
@@ -233,29 +251,66 @@ let empty_harness =
     compilers = Set.empty (module String);
   }
 
-(** Every module prefix in {!compiler_entries}, {!compile_entries}, {!backend_selector_entries},
-    {!backend_callback_entries} and {!harness.modules} has length at most 2, so keeping suffixes of
-    length at most 2 keeps path sets linear in the number of active [open]s without dropping any
-    entry suffix. *)
-let cap_prefix path =
+(** The nested submodule paths present in [harness] (every [Parent.Sub] prefix of a key in
+    [harness.values] or [harness.compilers]), as a set of dot-joined module paths. *)
+let harness_submodules harness =
+  let add_key acc key =
+    match List.rev (String.split key ~on:'.') with
+    | _ :: rev_mods ->
+        let rec add_prefixes acc prefix = function
+          | [] -> acc
+          | seg :: rest ->
+              let next = if String.is_empty prefix then seg else prefix ^ "." ^ seg in
+              let acc = if String.is_empty prefix then acc else Set.add acc next in
+              add_prefixes acc next rest
+        in
+        add_prefixes acc "" (List.rev rev_mods)
+    | [] -> acc
+  in
+  let acc =
+    Map.fold harness.values
+      ~init:(Set.empty (module String))
+      ~f:(fun ~key ~data:_ acc -> add_key acc key)
+  in
+  Set.fold harness.compilers ~init:acc ~f:add_key
+
+(** Keep suffixes of length at most 2 when combining consecutive [open]s so the candidate set stays
+    linear in the number of opens without dropping any 1- or 2-component entry prefix. Explicit
+    [Ldot] chains are not truncated. *)
+let cap_open_prefix path =
   let len = List.length path in
   if len <= 2 then path else List.drop path (len - 2)
 
 let dedup_paths paths = List.dedup_and_sort paths ~compare:(List.compare String.compare)
 
-type mod_denotes = Paths of string list list | Unpacked_backend | Shadowed
-type val_denotes = Local | Backend_val | Top_self | Opened of mod_denotes
+type mod_denotes =
+  | Paths of string list list
+  | Self_sub of string list
+      (** a nested module inside the harness module currently being scanned *)
+  | Unpacked_backend
+  | Shadowed
 
-(* Sentinel key in [Lexical_scope.env.frames] carrying active [open]s, which never collides with an
-   OCaml identifier and automatically pops when a local [let open] or nested structure ends. *)
+type val_denotes =
+  | Local
+  | Backend_val
+  | Top_self of string  (** a binding of the harness module currently being scanned, with its key *)
+  | Opened of mod_denotes
+  | Mod_bound of mod_denotes
+
+(* Sentinel keys in [Lexical_scope.env.frames] carrying active [open]s and module bindings in exact
+   lexical order; they contain ['$'] so they can never collide with an OCaml identifier. *)
 let open_frame_key = "$open"
+let mod_frame_key name = "$mod:" ^ name
+
+let push_open env m =
+  Lexical_scope.push_frame env (Map.singleton (module String) open_frame_key (Opened m))
+
+let push_mod_frame env name m =
+  Lexical_scope.push_frame env (Map.singleton (module String) (mod_frame_key name) (Mod_bound m))
 
 let active_opens (env : (val_denotes, mod_denotes) Lexical_scope.env) =
   List.filter_map env.frames ~f:(fun frame ->
       match Map.find frame open_frame_key with Some (Opened m) -> Some m | _ -> None)
-
-let push_open env m =
-  Lexical_scope.push_frame env (Map.singleton (module String) open_frame_key (Opened m))
 
 let matches_any_entry candidates entries =
   List.exists entries ~f:(fun entry_path ->
@@ -267,8 +322,18 @@ let compiler_entries_matching candidates =
       List.exists candidates ~f:(fun candidate ->
           List.is_suffix candidate ~suffix:entry.entry_path ~equal:String.equal))
 
-let harness_module_of ~known path =
-  match List.last path with Some m when known m -> Some m | _ -> None
+(** The rightmost suffix of [path] starting at a known harness module in [known], joined with dots
+    (for example [Test_support.Kit.Inner] -> [Some "Kit.Inner"]). *)
+let harness_path_of ~known path =
+  let rec go = function
+    | [] -> None
+    | m :: rest when known m -> (
+        match go rest with
+        | Some _ as deeper -> deeper
+        | None -> Some (String.concat ~sep:"." (m :: rest)))
+    | _ :: rest -> go rest
+  in
+  go path
 
 let is_backend_op name = List.mem backend_ops name ~equal:String.equal
 
@@ -278,15 +343,17 @@ let var_name_of_pat pat =
   | Ppat_constraint ({ ppat_desc = Ppat_var { txt; _ }; _ }, _) -> Some txt
   | _ -> None
 
-(** Walks a structure with {!Lexical_scope.scoped}, resolving module aliases at their bindings and
-    tracking active opens, unpacked first-class backend modules, kernel-text routes, compiler
-    entries, and compilation reach. *)
+(** Walks a structure with {!Lexical_scope.scoped}, resolving module aliases, value bindings, and
+    opens in lexical frame order while tracking nested harness module paths, unpacked first-class
+    backend modules, kernel-text routes, compiler entries, and compilation reach. *)
 let make_walker ~harness ~self ~on_item ~on_include =
   let known m = Set.mem harness.modules m in
+  let submodules = harness_submodules harness in
   let routes = ref [] in
   let compiles = ref false in
   let entries_found = ref [] in
   let exclude_key : string option ref = ref None in
+  let module_prefix : string list ref = ref [] in
   let keep_key key =
     match !exclude_key with None -> true | Some self_key -> not (String.equal key self_key)
   in
@@ -313,6 +380,25 @@ let make_walker ~harness ~self ~on_item ~on_include =
     if hit_compile then compiles := true;
     hit_direct || hit_compile
   in
+  let is_known_module_export parent_path sub =
+    let library_export =
+      match List.last parent_path with
+      | Some parent -> (
+          match List.Assoc.find known_library_exports parent ~equal:String.equal with
+          | Some exports -> List.mem exports sub ~equal:String.equal
+          | None -> false)
+      | None -> false
+    in
+    let harness_export =
+      match harness_path_of ~known (parent_path @ [ sub ]) with
+      | Some full -> Set.mem submodules full
+      | None -> (
+          match List.last parent_path with
+          | Some ("Test_support" | "Test_utils") -> known sub
+          | _ -> false)
+    in
+    library_export || harness_export
+  in
   let walker =
     object (self_obj)
       inherit [val_denotes, mod_denotes] Lexical_scope.scoped as super
@@ -320,22 +406,69 @@ let make_walker ~harness ~self ~on_item ~on_include =
       method! shadowed = Some Shadowed
       method! attribute _ a = a
 
+      method! bind_module (env : (val_denotes, mod_denotes) Lexical_scope.env) name module_expr =
+        let denotes =
+          match (self, !exclude_key, module_expr.pmod_desc) with
+          | ( Some m,
+              None,
+              (Pmod_structure _ | Pmod_constraint ({ pmod_desc = Pmod_structure _; _ }, _)) ) ->
+              Some (Self_sub ((m :: List.rev !module_prefix) @ [ name ]))
+          | _ -> self_obj#module_of env module_expr
+        in
+        let env =
+          {
+            env with
+            Lexical_scope.modules =
+              (match denotes with
+              | Some d -> Map.set env.Lexical_scope.modules ~key:name ~data:d
+              | None -> Map.remove env.Lexical_scope.modules name);
+          }
+        in
+        match denotes with Some d -> push_mod_frame env name d | None -> env
+
+      method! forget (env : (val_denotes, mod_denotes) Lexical_scope.env) names =
+        let env = super#forget env names in
+        List.fold names ~init:env ~f:(fun env name -> push_mod_frame env name Shadowed)
+
       method module_path (env : (val_denotes, mod_denotes) Lexical_scope.env) lid =
         let rec resolve = function
-          | Longident.Lident name -> (
-              match Map.find env.Lexical_scope.modules name with
-              | Some denotes -> Some denotes
-              | None ->
-                  let from_opens =
-                    List.concat_map (active_opens env) ~f:(function
-                      | Paths ps -> List.map ps ~f:(fun p -> cap_prefix (p @ [ name ]))
-                      | Unpacked_backend | Shadowed -> [])
-                  in
-                  Some (Paths (dedup_paths ([ name ] :: from_opens))))
+          | Longident.Lident name ->
+              let key = mod_frame_key name in
+              let rec walk_frames seen_opens = function
+                | [] ->
+                    let from_opens =
+                      List.concat_map seen_opens ~f:(fun ps ->
+                          List.map ps ~f:(fun p -> cap_open_prefix p @ [ name ]))
+                    in
+                    Some (Paths (dedup_paths ([ name ] :: from_opens)))
+                | frame :: rest -> (
+                    match Map.find frame key with
+                    | Some (Mod_bound denotes) -> Some denotes
+                    | Some (Local | Backend_val | Top_self _ | Opened _) | None -> (
+                        match Map.find frame open_frame_key with
+                        | Some (Opened (Paths ps)) ->
+                            let exported =
+                              List.filter_map ps ~f:(fun p ->
+                                  Option.some_if (is_known_module_export p name) (p @ [ name ]))
+                            in
+                            if not (List.is_empty exported) then Some (Paths (dedup_paths exported))
+                            else walk_frames (ps :: seen_opens) rest
+                        | Some (Opened (Self_sub prefix)) ->
+                            let full = String.concat ~sep:"." (prefix @ [ name ]) in
+                            if Set.mem submodules full then Some (Self_sub (prefix @ [ name ]))
+                            else walk_frames seen_opens rest
+                        | Some
+                            ( Opened (Unpacked_backend | Shadowed)
+                            | Local | Backend_val | Top_self _ | Mod_bound _ )
+                        | None ->
+                            walk_frames seen_opens rest))
+              in
+              walk_frames [] env.Lexical_scope.frames
           | Longident.Ldot (parent, name) -> (
               match resolve parent with
               | Some (Paths ps) ->
-                  Some (Paths (dedup_paths (List.map ps ~f:(fun p -> cap_prefix (p @ [ name ])))))
+                  Some (Paths (dedup_paths (List.map ps ~f:(fun p -> p @ [ name ]))))
+              | Some (Self_sub prefix) -> Some (Self_sub (prefix @ [ name ]))
               | Some (Unpacked_backend | Shadowed) | None -> Some Shadowed)
           | Longident.Lapply (fn, _) -> resolve fn
         in
@@ -347,13 +480,13 @@ let make_walker ~harness ~self ~on_item ~on_include =
             let from_opens =
               List.concat_map (active_opens env) ~f:(function
                 | Paths ps -> List.map ps ~f:(fun p -> p @ [ name ])
-                | Unpacked_backend | Shadowed -> [])
+                | Self_sub _ | Unpacked_backend | Shadowed -> [])
             in
             dedup_paths ([ name ] :: from_opens)
         | Longident.Ldot (qualifier, name) -> (
             match self_obj#module_path env qualifier with
             | Some (Paths ps) -> dedup_paths (List.map ps ~f:(fun p -> p @ [ name ]))
-            | Some (Unpacked_backend | Shadowed) | None -> [])
+            | Some (Self_sub _ | Unpacked_backend | Shadowed) | None -> [])
         | Longident.Lapply _ -> []
 
       method is_backend_module_type env mty =
@@ -374,6 +507,13 @@ let make_walker ~harness ~self ~on_item ~on_include =
         | Ptyp_alias (inner, _) | Ptyp_poly (_, inner) -> self_obj#is_backend_package_type env inner
         | _ -> false
 
+      method is_qualified_backends_bi_module env lid =
+        match lid with
+        | Longident.Ldot _ ->
+            String.equal (Longident.last_exn lid) "bi_module"
+            && matches_any_entry (self_obj#ident_candidates env lid) [ [ "Backends"; "bi_module" ] ]
+        | Longident.Lident _ | Longident.Lapply _ -> false
+
       method is_backend_carrier env expr =
         match expr.pexp_desc with
         | Pexp_constraint (inner, ct) | Pexp_coerce (inner, _, ct) ->
@@ -386,7 +526,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                   | frame :: rest -> (
                       match Map.find frame v with
                       | Some Backend_val -> true
-                      | Some (Local | Top_self | Opened _) -> false
+                      | Some (Local | Top_self _ | Opened _ | Mod_bound _) -> false
                       | None -> (
                           match Map.find frame open_frame_key with
                           | Some (Opened (Paths ps)) ->
@@ -400,7 +540,10 @@ let make_walker ~harness ~self ~on_item ~on_include =
                 matches_any_entry (self_obj#ident_candidates env txt) backend_selector_entries
             | Lapply _ -> false)
         | Pexp_apply (fn, _) -> self_obj#is_backend_carrier env fn
-        | Pexp_field (_, { txt; _ }) -> String.equal (Longident.last_exn txt) "bi_module"
+        | Pexp_field (record, { txt; _ }) ->
+            String.equal (Longident.last_exn txt) "bi_module"
+            && (self_obj#is_backend_carrier env record
+               || self_obj#is_qualified_backends_bi_module env txt)
         | Pexp_pack me -> (
             match self_obj#module_of env me with
             | Some Unpacked_backend -> true
@@ -408,7 +551,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                 List.exists paths ~f:(fun p ->
                     List.exists named_backend_modules ~f:(fun m ->
                         List.is_suffix p ~suffix:[ m ] ~equal:String.equal))
-            | Some Shadowed | None -> false)
+            | Some (Self_sub _ | Shadowed) | None -> false)
         | Pexp_let (rec_flag, bindings, body) ->
             let denotes = self_obj#denotations env rec_flag bindings in
             self_obj#is_backend_carrier (self_obj#bind_group env bindings denotes) body
@@ -427,7 +570,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
         | Pmod_constraint (inner, mty) -> (
             match self_obj#module_of env inner with
             | Some Unpacked_backend -> Some Unpacked_backend
-            | Some (Paths _ as p) -> Some p
+            | Some ((Paths _ | Self_sub _) as p) -> Some p
             | _ ->
                 if self_obj#is_backend_module_type env mty then Some Unpacked_backend
                 else self_obj#shadowed)
@@ -437,13 +580,25 @@ let make_walker ~harness ~self ~on_item ~on_include =
             else self_obj#shadowed
         | _ -> self_obj#shadowed
 
+      method! module_binding env mb =
+        match (self, !exclude_key, mb.pmb_name.txt) with
+        | Some _, None, Some sub_name ->
+            let saved = !module_prefix in
+            module_prefix := sub_name :: saved;
+            let res = super#module_binding env mb in
+            module_prefix := saved;
+            res
+        | _ -> super#module_binding env mb
+
       method! opened ~top ~include_ env m =
         let _ = top in
         (if include_ then
            match m with
            | Some (Paths ps) ->
                List.iter ps ~f:(fun p ->
-                   Option.iter (harness_module_of ~known p) ~f:(fun inc -> on_include inc))
+                   Option.iter (harness_path_of ~known p) ~f:(fun inc ->
+                       on_include !module_prefix inc))
+           | Some (Self_sub prefix) -> on_include !module_prefix (String.concat ~sep:"." prefix)
            | _ -> ());
         match m with Some m -> push_open env m | None -> env
 
@@ -464,9 +619,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
           | Ppat_or (p1, p2) -> go carrier p2 (go carrier p1 (vars, unpacks))
           | Ppat_record (fields, _) ->
               List.fold fields ~init:(vars, unpacks) ~f:(fun acc ({ txt; _ }, sub) ->
-                  let field_carrier =
-                    carrier || String.equal (Longident.last_exn txt) "bi_module"
-                  in
+                  let field_carrier = carrier || self_obj#is_qualified_backends_bi_module env txt in
                   go field_carrier sub acc)
           | _ -> (vars, unpacks)
         in
@@ -487,25 +640,28 @@ let make_walker ~harness ~self ~on_item ~on_include =
                 Map.of_alist_reduce
                   (module String)
                   (List.map all_vars ~f:(fun (name, is_backend) ->
-                       (name, if is_backend then Backend_val else default_denote)))
+                       (name, if is_backend then Backend_val else default_denote name)))
                   ~f:(fun _ later -> later)
               in
               Lexical_scope.push_frame env frame
         in
-        let modules =
-          List.fold all_unpacks ~init:env.Lexical_scope.modules
-            ~f:(fun modules (name, is_backend) ->
-              Map.set modules ~key:name ~data:(if is_backend then Unpacked_backend else Shadowed))
-        in
-        { env with Lexical_scope.modules }
+        List.fold all_unpacks ~init:env ~f:(fun env (name, is_backend) ->
+            let denotes = if is_backend then Unpacked_backend else Shadowed in
+            let env =
+              {
+                env with
+                Lexical_scope.modules = Map.set env.Lexical_scope.modules ~key:name ~data:denotes;
+              }
+            in
+            push_mod_frame env name denotes)
 
       method! bind_patterns env patterns =
-        self_obj#bind_classified env ~default_denote:Local ~carrier:false patterns
+        self_obj#bind_classified env ~default_denote:(fun _ -> Local) ~carrier:false patterns
 
       method! bind_parameter env _ pat = self_obj#bind_patterns env [ pat ]
 
       method bind_pattern_with_carrier env ~carrier pat =
-        self_obj#bind_classified env ~default_denote:Local ~carrier [ pat ]
+        self_obj#bind_classified env ~default_denote:(fun _ -> Local) ~carrier [ pat ]
 
       method! binding_denotes env binding =
         if self_obj#is_backend_carrier env binding.pvb_expr then Backend_val else Local
@@ -513,27 +669,39 @@ let make_walker ~harness ~self ~on_item ~on_include =
       method! bind_group env bindings denotes =
         List.fold2_exn bindings denotes ~init:env ~f:(fun env b denote ->
             let carrier = match denote with Backend_val -> true | _ -> false in
-            self_obj#bind_classified env ~default_denote:denote ~carrier [ b.pvb_pat ])
+            self_obj#bind_classified env ~default_denote:(fun _ -> denote) ~carrier [ b.pvb_pat ])
+
+      method self_item_key v =
+        match self with
+        | Some m -> String.concat ~sep:"." ((m :: List.rev !module_prefix) @ [ v ])
+        | None -> v
 
       method! recursive_denotes ~top env bindings =
         let base = super#recursive_denotes ~top env bindings in
-        match (self, top) with
-        | Some _, true -> List.map base ~f:(function Backend_val -> Backend_val | _ -> Top_self)
+        match (self, !exclude_key) with
+        | Some _, None ->
+            List.map2_exn bindings base ~f:(fun b d ->
+                match (d, var_name_of_pat b.pvb_pat) with
+                | Backend_val, _ -> Backend_val
+                | _, Some v -> Top_self (self_obj#self_item_key v)
+                | _ -> d)
         | _ -> base
 
       method! define ~top env rec_flag bindings ~walk =
+        let _ = top in
         let walk_binding b =
-          (* Isolate only top-level / module-level harness items; nested local modules inside a
-             helper expression (when [exclude_key] is already set) contribute their routes and
-             compilation reach directly to their enclosing helper. *)
+          (* Isolate only module-level harness items; nested local modules inside a helper
+             expression (when [exclude_key] is already set) contribute their routes and compilation
+             reach directly to their enclosing helper. *)
           match (self, !exclude_key, var_name_of_pat b.pvb_pat) with
-          | Some m, None, Some v ->
+          | Some _, None, Some v ->
+              let key = self_obj#self_item_key v in
               let saved_routes = !routes and saved_compiles = !compiles in
               routes := [];
               compiles := false;
-              exclude_key := Some (m ^ "." ^ v);
+              exclude_key := Some key;
               walk env b;
-              on_item v (List.dedup_and_sort !routes ~compare:compare_route) !compiles;
+              on_item key (List.dedup_and_sort !routes ~compare:compare_route) !compiles;
               routes := saved_routes;
               compiles := saved_compiles;
               exclude_key := None
@@ -541,8 +709,13 @@ let make_walker ~harness ~self ~on_item ~on_include =
         in
         List.iter bindings ~f:walk_binding;
         let base = self_obj#denotations env rec_flag bindings in
-        match (self, top) with
-        | Some _, true -> List.map base ~f:(function Backend_val -> Backend_val | _ -> Top_self)
+        match (self, !exclude_key) with
+        | Some _, None ->
+            List.map2_exn bindings base ~f:(fun b d ->
+                match (d, var_name_of_pat b.pvb_pat) with
+                | Backend_val, _ -> Backend_val
+                | _, Some v -> Top_self (self_obj#self_item_key v)
+                | _ -> d)
         | _ -> base
 
       method! ident env ident =
@@ -555,37 +728,41 @@ let make_walker ~harness ~self ~on_item ~on_include =
               | [] -> ()
               | frame :: rest -> (
                   match Map.find frame name with
-                  | Some Top_self ->
-                      Option.iter self ~f:(fun m ->
-                          ignore (record_harness_key (m ^ "." ^ name) : bool))
-                  | Some (Local | Backend_val | Opened _) -> ()
+                  | Some (Top_self key) -> ignore (record_harness_key key : bool)
+                  | Some (Local | Backend_val | Opened _ | Mod_bound _) -> ()
                   | None -> (
                       match Map.find frame open_frame_key with
                       | Some (Opened Unpacked_backend) ->
                           if is_backend_op name then compiles := true else walk_frames rest
+                      | Some (Opened (Self_sub prefix)) ->
+                          let key = String.concat ~sep:"." (prefix @ [ name ]) in
+                          if not (record_harness_key key) then walk_frames rest
                       | Some (Opened (Paths ps)) ->
                           let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
                           let hit_entry = record_candidates candidates in
                           let hit_harness =
                             List.fold ps ~init:false ~f:(fun acc p ->
-                                match harness_module_of ~known p with
-                                | Some m -> record_harness_key (m ^ "." ^ name) || acc
+                                match harness_path_of ~known p with
+                                | Some hp -> record_harness_key (hp ^ "." ^ name) || acc
                                 | None -> acc)
                           in
                           if not (hit_entry || hit_harness) then walk_frames rest
-                      | Some (Opened Shadowed | Local | Backend_val | Top_self) | None ->
+                      | Some (Opened Shadowed | Local | Backend_val | Top_self _ | Mod_bound _)
+                      | None ->
                           walk_frames rest))
             in
             walk_frames env.Lexical_scope.frames
         | Ldot (qualifier, name) -> (
             match self_obj#module_path env qualifier with
             | Some Unpacked_backend -> if is_backend_op name then compiles := true
+            | Some (Self_sub prefix) ->
+                ignore (record_harness_key (String.concat ~sep:"." (prefix @ [ name ])) : bool)
             | Some (Paths ps) ->
                 let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
                 ignore (record_candidates candidates : bool);
                 List.iter ps ~f:(fun p ->
-                    Option.iter (harness_module_of ~known p) ~f:(fun m ->
-                        ignore (record_harness_key (m ^ "." ^ name) : bool)))
+                    Option.iter (harness_path_of ~known p) ~f:(fun hp ->
+                        ignore (record_harness_key (hp ^ "." ^ name) : bool)))
             | Some Shadowed | None -> ())
         | Lapply _ -> ()
 
@@ -681,32 +858,33 @@ let harness modules =
         let included_ref = ref [] in
         let walker, empty_env, _, _, _ =
           make_walker ~harness ~self:(Some m)
-            ~on_item:(fun v item_routes item_compiles ->
-              let key = m ^ "." ^ v in
+            ~on_item:(fun key item_routes item_compiles ->
               if not (List.is_empty item_routes) then
                 values_ref := Map.set !values_ref ~key ~data:item_routes;
               if item_compiles then compilers_ref := Set.add !compilers_ref key)
-            ~on_include:(fun inc -> included_ref := inc :: !included_ref)
+            ~on_include:(fun rev_prefix inc -> included_ref := (rev_prefix, inc) :: !included_ref)
         in
         ignore (walker#structure empty_env structure : structure);
         (* An include re-exports: what the included module reaches, this one reaches by the same
-           name, unless a binding of its own says more. *)
+           relative path, unless a binding of its own says more. *)
         List.fold !included_ref ~init:(!values_ref, !compilers_ref)
-          ~f:(fun (values, compilers) inc ->
+          ~f:(fun (values, compilers) (rev_prefix, inc) ->
+            let target_prefix = String.concat ~sep:"." (m :: List.rev rev_prefix) in
+            let inc_prefix = inc ^ "." in
             let values =
               Map.fold harness.values ~init:values ~f:(fun ~key ~data:_ values ->
-                  match String.lsplit2 key ~on:'.' with
-                  | Some (owner, v) when String.equal owner inc ->
+                  match String.chop_prefix key ~prefix:inc_prefix with
+                  | Some suffix ->
                       Map.update values
-                        (m ^ "." ^ v)
+                        (target_prefix ^ "." ^ suffix)
                         ~f:(function Some routes -> routes | None -> [ Through key ])
-                  | _ -> values)
+                  | None -> values)
             in
             let compilers =
               Set.fold harness.compilers ~init:compilers ~f:(fun compilers key ->
-                  match String.lsplit2 key ~on:'.' with
-                  | Some (owner, v) when String.equal owner inc -> Set.add compilers (m ^ "." ^ v)
-                  | _ -> compilers)
+                  match String.chop_prefix key ~prefix:inc_prefix with
+                  | Some suffix -> Set.add compilers (target_prefix ^ "." ^ suffix)
+                  | None -> compilers)
             in
             (values, compilers)))
   in
@@ -742,7 +920,7 @@ let base_routes harness routes =
 let classify harness ~contents =
   let structure = Codegen_text_scan.structure_of contents in
   let walker, empty_env, routes_ref, compiles_ref, _ =
-    make_walker ~harness ~self:None ~on_item:(fun _ _ _ -> ()) ~on_include:(fun _ -> ())
+    make_walker ~harness ~self:None ~on_item:(fun _ _ _ -> ()) ~on_include:(fun _ _ -> ())
   in
   ignore (walker#structure empty_env structure : structure);
   let routes = List.dedup_and_sort !routes_ref ~compare:compare_route in
@@ -770,7 +948,7 @@ let entries_named ~contents =
   let walker, empty_env, _, _, entries_ref =
     make_walker ~harness:empty_harness ~self:None
       ~on_item:(fun _ _ _ -> ())
-      ~on_include:(fun _ -> ())
+      ~on_include:(fun _ _ -> ())
   in
   ignore (walker#structure empty_env structure : structure);
   List.dedup_and_sort !entries_ref ~compare:Poly.compare

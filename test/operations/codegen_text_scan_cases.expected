@@ -284,6 +284,14 @@ ok: executing -- a staged callback compiled through a parameter annotated with B
 ok: executing -- a later open overrides an earlier value binding of a harness value
 ok: executing -- a later open of Context overrides an earlier local compile binding
 ok: executing -- a harness helper compiling inside a local module retains its route
+ok: executing -- a qualified call into a nested harness module keeps its route
+ok: executing -- a nested harness module reached under open of its parent keeps its route
+ok: executing -- a later open of Ocannl overrides an earlier local module Train
+ok: executing -- a local module Train after open Ocannl shadows Ocannl.Train
+ok: executing -- a later open of Base does not override an earlier local module Context
+ok: executing -- an unrelated record with a bi_module field unpacked for an in-memory renderer is not a member
+ok: executing -- an unrelated record pattern matching a bare bi_module field is not a member
+ok: executing -- a qualified Backends.bi_module record pattern unpacking and compiling is a member
 ok: executing -- a staged callback beside Ll_test.execute keeps both routes
 ok: executing -- a pure staged-building harness helper called without compilation is not a member
 ok: executing -- a pure staged-building harness helper called alongside Context.compile is a member

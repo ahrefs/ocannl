@@ -2018,6 +2018,11 @@ let local_module_compile o ctx comp bindings =
   M.compiled|}
       );
       ("Ast_wrap", {|include Ast_kit|});
+      ( "Kit",
+        {|module Inner = struct
+  let run ~name o = Context.compile ~name ~prelowered:o ctx comp bindings
+end|}
+      );
       ("Pure", {|let delta ctx o = Context.link_delta ~prelowered:true ctx o [ o ]|});
       ( "Asm_kit",
         {|let compile ~src = Sys.command (Context.Cc_backend.compiler_command () ^ " " ^ src)|} );
@@ -2029,9 +2034,10 @@ let exec_frontier_expected =
    Ast_wrap.compile_staged [through Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through \
    Ast_kit.dummy_staged]; Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
    Bench_harness.compile_shipped_kernel [prelowered compile]; Bench_harness.time_shipped_kernels \
-   [through Bench_harness.compile_shipped_kernel]; Ll_test.execute [through Ll_test.run]; \
-   Ll_test.link [prelowered compile]; Ll_test.run [through Ll_test.link]; Ll_wrap.execute [through \
-   Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; Ll_wrap.run [through Ll_test.run]"
+   [through Bench_harness.compile_shipped_kernel]; Kit.Inner.run [prelowered compile]; \
+   Ll_test.execute [through Ll_test.run]; Ll_test.link [prelowered compile]; Ll_test.run [through \
+   Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
+   Ll_wrap.run [through Ll_test.run]"
 
 let exec_cases =
   [
@@ -2170,6 +2176,49 @@ let _ = compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindin
     ( "a harness helper compiling inside a local module retains its route",
       {|let _ = Ast_kit.local_module_compile o ctx comp bindings|},
       "through Ast_kit.local_module_compile" );
+    ( "a qualified call into a nested harness module keeps its route",
+      {|let _ = Kit.Inner.run ~name o|},
+      "through Kit.Inner.run" );
+    ( "a nested harness module reached under open of its parent keeps its route",
+      {|open Kit
+let _ = Inner.run ~name o|},
+      "through Kit.Inner.run" );
+    ( "a later open of Ocannl overrides an earlier local module Train",
+      {|module Train = struct end
+open Ocannl
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Train.run_once ctx t|},
+      "staged callback" );
+    ( "a local module Train after open Ocannl shadows Ocannl.Train",
+      {|open Ocannl
+module Train = struct
+  let run_once _ _ = ()
+end
+let llc = LL.Staged_compilation (fun () -> assert false)
+let _ = Train.run_once ctx t|},
+      "none" );
+    ( "a later open of Base does not override an earlier local module Context",
+      {|module Context = struct
+  let compile x = x
+end
+open Base
+let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    ( "an unrelated record with a bi_module field unpacked for an in-memory renderer is not a member",
+      {|type renderer = { bi_module : (module S) }
+let r = { bi_module = (module Pure_renderer) }
+let (module B) = r.bi_module
+let _ = B.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    ( "an unrelated record pattern matching a bare bi_module field is not a member",
+      {|let render_it { bi_module = (module B) } =
+  B.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    ( "a qualified Backends.bi_module record pattern unpacking and compiling is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let run { Backends.bi_module = (module B); _ } =
+  B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+      "staged callback" );
     ( "a staged callback beside Ll_test.execute keeps both routes",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let got = Ll_test.execute ~name o ~seed ~read|},
