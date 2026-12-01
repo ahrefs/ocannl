@@ -208,7 +208,8 @@ docs/agent-notes/virtualization-and-inlining.md -- 8 9 10 13 19 37 39 40 41 51 5
 docs/lowering_and_inlining.md -- 4 5 7 8 9 10 11 12 13 14 16 18 19 39 41 51 52 140 141 142 143 144 145 146 147 148 149 151 152 154 155 156 157 158 432
 lib/train.ml -- 28 29
 tensor/tensor.ml -- 24 49 241
-test/operations/capture_pass_side_effects.ml -- 9 13
+test/operations/capture_pass_side_effects.expected -- 19
+test/operations/capture_pass_side_effects.ml -- 9 12 13 19
 test/operations/cost_model_template.expected -- 9 13
 test/operations/cost_model_template.ml -- 13
 test/operations/footprint_materialization.ml -- 13
@@ -230,7 +231,8 @@ test/operations/virtual_guarded_setter.ml -- 142
 test/operations/virtual_inliner_oracle.ml -- 10 13 51 157 158
 test/operations/virtual_rejection_boundary.expected -- 1 4 7 9 10 13 19 36 40 51 142 147 148 157 158
 test/operations/virtual_rejection_boundary.ml -- 1 4 5 7 8 9 10 11 12 13 14 17 19 36 39 40 41 51 52 140 141 142 143 144 145 146 147 148 149 154 155 156 157 158
-test/operations/virtual_shared_loop_replay.ml -- 162 163 164
+test/operations/virtual_shared_loop_replay.expected -- 19
+test/operations/virtual_shared_loop_replay.ml -- 19 147 162 163 164 165
 test/operations/virtual_uncaptured_loop.expected -- 147
 test/operations/virtual_uncaptured_loop.ml -- 147
 test/support/provenance_tag_scan.ml -- 13 41

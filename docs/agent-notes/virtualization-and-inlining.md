@@ -975,17 +975,55 @@ files.
   setter's right-hand side was walked with the CANDIDATE's write-index loops opaque, entering arms
   the emitted code never evaluates — committing an unservable local producer `Never_virtual` and
   marking an inherited template's operands spliced; a setter the walk will not store, not the
-  candidate's, now decides `Where` with every loop's extent, as the emit walk does. **Stated
-  boundary** (gh-ocannl-1620): a node whose own loop nests inside a width-1 capture gets the walk's
-  per-statement store (`in_storage_pass` suppresses the nested capture), which lacks its inner
-  binder and refuses a loop-varying operand (`9:sibling-escaping-read-index`); that refusal is a
-  placement, which restoring the provisional computations does not retract, so the node
-  materializes where the emit walk alone would have captured it at its loop. A lost
-  virtualization, values correct; `capture_pass_side_effects.ml`'s `nested loop under a width-1
-  capture` pins it (`zero y; for i<1 { w[i] := x[i] + 1; for j<4 { y[j] += k[j] } }`). Retracting
-  the placement alone is unsound: phase 1's template already holds a raw read of the node, which
-  would then read a virtual node with no buffer — a fix needs transactional nested captures. Shared
-  loops are hand-built IR (`Ll_test`); `Assignments` lowering gives each assignment its own nest.
+  candidate's, now decides `Where` with every loop's extent, as the emit walk does. **Nested-loop
+  candidates are deferred out of outer Phase 1 in program order** (gh-ocannl-2551, retiring
+  gh-ocannl-1620's stated boundary): `loop_candidates` filters `reverse_node_map` by `body_writers`
+  (descending into `Local_scope` bodies to match `trace_node_facts`, so sibling loops reusing a
+  symbol never claim each other's candidates in either phase). When outer Phase 1
+  (`in_storage_pass = true`) enters a nested live `For_loop`, it adds those candidates to
+  `deferred_nested` (cleared with `provisional` when each candidate's Phase 1 ends). Because
+  deferral starts at the nested loop rather than across the whole outer body, an earlier bare write
+  before the nested loop still feeds intervening captures provisionally, while setters inside/after
+  the nested loop skip bare `store_statement` (preventing spurious
+  `9:sibling-escaping-read-index` / `147` rejections and declared-virtual crashes) and later outer
+  reads — both direct in `loop_scalar` and transitive in `close_replay_scalar` via the shared
+  `is_deferred_read` predicate — retain `Get` for `close_replay` once Phase 2 captures the nested
+  loop normally. Captures also reject `Get_local`/`Set_local` in the candidate's own retained
+  statements (checked via `computation_free_locals`, so a discarded sibling setter in a shared loop
+  cannot falsely reject a valid virtual candidate) that reference block-scoped `Declare_local`s
+  declared in an enclosing `For_loop`/`If`/`Scan_loop` (`enclosing_locals`, `19:declare-local`).
+  Routine-level `Declare_local`s referenced directly or transitively (through retained `Get`s) by
+  an observable output are checked at the end of `virtual_llc` by `materialize_observable_readers`
+  via `replay_local_deps` (which specializes retained `Get (dep, idcs)` through
+  `instantiate_computations` and dead-arm/dead-gate elision over the read site's loop ranges, and
+  carries each read site's in-scope lexical binders, including unconditional sibling `Local_scope`
+  binders, into retained dependencies so self-contained or dead-arm replays stay virtual): undecided
+  observable outputs with remaining free locals are committed `On_device`
+  (`Observed_reader_reads_local`), and committed-virtual observable outputs are then checked against
+  those planned persistent placements (so a declared-virtual reader whose retained dependency is
+  itself observable and planned to materialize is not falsely refused) and refused in the producing
+  routine via `virtual_unstorable_rejection` (`19:declare-local`) if any free local still remains so
+  `Context.observability` cannot classify them recomputable (gh-ocannl-777). Unobservable templates
+  stay eligible for
+  same-routine inlining (`flip_twins`) and for a later routine declaring the same `scope_id`
+  (`footprint_materialization`'s `inherited-local`); `check_inherited_free_locals` checks each
+  closed replay body (after fixed-index component omission, supersession, `close_replay`
+  dead-operand elision, and skipping `Local_scope` bodies that retract to buffer reads via
+  `scope_retracts_to_buffer`) and refuses any later routine read where a free `Get_local`/`Set_local`
+  is not in scope at the read site — tracking `Declare_local`s in `Seq` order (`visible_locals`,
+  gh-ocannl-2100), enclosing `Local_scope`/`Scan_loop` carried binders (not `Scan_loop` initializer
+  scopes, whose blocks close before the loop in `C_syntax.pp_ll`), and unconditional live
+  non-retracted sibling `Local_scope` binders in the same statement (`scalar_sibling_scope_binders`,
+  gh-ocannl-2258, propagated both at outer RHS sites and inside `close_replay`'s `Set_local` arm;
+  one-arm `Where` / gated binders do not bind siblings outside the conditional; footprint prologues
+  whose missing binder lives only at the original read site report `` `Unsupported `` so
+  `footprint_get` falls back to inlining at that read site) — via
+  `inherited_uninlinable_rejection ~code:"19:declare-local"`. Pinned by `capture_pass_side_effects.ml`'s
+  `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing,
+  bare-provisional, enclosing-local, provisional-before-nested-overwrite, transitive-chain,
+  two-routine top-level-local, and reused-inner-symbol cases, and `virtual_shared_loop_replay.ml`'s
+  `dead-arm-mid-write-read` control for `165:capture-mid-write-read`. Shared loops are hand-built
+  IR (`Ll_test`); `Assignments` lowering gives each assignment its own nest.
 - Big-reduction producers are forced `Never_virtual` by `virtualize_max_inline_reduction`
   (default 16) — remember it when a structural expectation assumes inlining.
 - Wide-fanin producers are forced `Never_virtual 41` by `virtualize_max_inline_fanin` (default 8,
@@ -1266,8 +1304,8 @@ files.
   `optim_ctx.computations` for a downstream virtual reader (gh-ocannl-2562), the shared-versus-split
   comparison against producer-time
   and replay-time references, phase-2 read visibility before later sibling writes, mid-write reads,
-  multi-hop retained chains, cyclic and disjoint-cell retained reads, dead-arm cycle capture, and
-  cross-routine dependency updates.
+  multi-hop retained chains, cyclic and disjoint-cell retained reads, dead-arm cycle (`164`) and
+  mid-write (`165`) capture controls, and cross-routine dependency updates.
   A materialized node with a buffer ends the walk (it shields a `Local` dependency behind
   it). Lineage placement takes precedence over an uploaded buffer for a `Virtual` node
   (gh-ocannl-2475), including at a dependency the walk reaches. Host readback follows its stored
