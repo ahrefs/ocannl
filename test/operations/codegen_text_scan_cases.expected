@@ -322,6 +322,10 @@ ok: executing -- a support helper referencing a compiler from an inline struct i
 ok: executing -- a support helper capturing an internal sibling value before enclosing module rebinding keeps its route
 ok: executing -- a support module aliasing a submodule that included a harness before rebinding keeps its route
 ok: executing -- the replaced submodule in that harness alias support module loses its route
+ok: executing -- an anonymous open inside a support module does not overwrite its earlier exported helper
+ok: executing -- a support helper referencing a binding shadowed by an anonymous open stays pure
+ok: executing -- a staged callback compiled through a backend carrier exported by a support module is a member
+ok: executing -- a dummy staged callback unpacking a support module backend carrier without compile is not a member
 ok: executing -- calling a support module including Context without staged or prelowered is not a member
 ok: executing -- a staged callback compiled through a local module including Context is a member
 ok: executing -- a local module including Context then shadowing compile does not qualify a dummy staged callback

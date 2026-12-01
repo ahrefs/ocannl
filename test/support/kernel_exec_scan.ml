@@ -242,6 +242,9 @@ type harness = {
   compilers : Set.M(String).t;
       (** every value of them reaching backend compilation or execution, as [Module(.Sub)*.value]:
           used to qualify [Staged_compilation] constructions in callers (gh-ocannl-2537) *)
+  backend_carriers : Set.M(String).t;
+      (** every exported value of them carrying a packed backend module or backend impl, as
+          [Module(.Sub)*.value] *)
 }
 
 let empty_harness =
@@ -249,10 +252,12 @@ let empty_harness =
     modules = Set.empty (module String);
     values = Map.empty (module String);
     compilers = Set.empty (module String);
+    backend_carriers = Set.empty (module String);
   }
 
 (** The nested submodule paths present in [harness] (every [Parent.Sub] prefix of a key in
-    [harness.values] or [harness.compilers]), as a set of dot-joined module paths. *)
+    [harness.values], [harness.compilers], or [harness.backend_carriers]), as a set of dot-joined
+    module paths. *)
 let harness_submodules harness =
   let add_key acc key =
     match List.rev (String.split key ~on:'.') with
@@ -272,7 +277,8 @@ let harness_submodules harness =
       ~init:(Set.empty (module String))
       ~f:(fun ~key ~data:_ acc -> add_key acc key)
   in
-  Set.fold harness.compilers ~init:acc ~f:add_key
+  let acc = Set.fold harness.compilers ~init:acc ~f:add_key in
+  Set.fold harness.backend_carriers ~init:acc ~f:add_key
 
 (** Keep suffixes of length at most 2 when combining consecutive [open]s so the candidate set stays
     linear in the number of opens without dropping any 1- or 2-component entry prefix. Explicit
@@ -427,6 +433,13 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
   let cur_self_members : local_member list ref = ref [] in
   let last_walked_members : local_member list option ref = ref None in
   let enclosing_final = ref true in
+  let in_open = ref false in
+  let is_harness_carrier_path ps v =
+    List.exists ps ~f:(fun p ->
+        match harness_path_of ~known p with
+        | Some hp -> Set.mem harness.backend_carriers (hp ^ "." ^ v)
+        | None -> false)
+  in
   let is_final_val_export v =
     !enclosing_final && !cur_item_idx > !cur_last_include
     && match Map.find !cur_last_val v with Some last -> !cur_item_idx >= last | None -> false
@@ -464,13 +477,20 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
   let emit_lib_path_under target_prefix p =
     List.iter compile_entries ~f:(fun entry_path ->
         Option.iter (relative_suffix_under ~included_path:p ~entry_path) ~f:(fun rest ->
-            on_item (target_prefix ^ "." ^ String.concat ~sep:"." rest) [] true));
+            on_item
+              (target_prefix ^ "." ^ String.concat ~sep:"." rest)
+              ~routes:[] ~compiles:true ~carrier:false));
     List.iter compiler_entries ~f:(fun entry ->
         Option.iter (relative_suffix_under ~included_path:p ~entry_path:entry.entry_path)
           ~f:(fun rest ->
             on_item
               (target_prefix ^ "." ^ String.concat ~sep:"." rest)
-              [ Compiles entry.entry_backend ] true))
+              ~routes:[ Compiles entry.entry_backend ] ~compiles:true ~carrier:false));
+    List.iter backend_selector_entries ~f:(fun entry_path ->
+        Option.iter (relative_suffix_under ~included_path:p ~entry_path) ~f:(fun rest ->
+            on_item
+              (target_prefix ^ "." ^ String.concat ~sep:"." rest)
+              ~routes:[] ~compiles:false ~carrier:true))
   in
   let rec emit_local_members m_self target_rev_prefix members =
     let target_prefix = String.concat ~sep:"." (m_self :: List.rev target_rev_prefix) in
@@ -481,8 +501,10 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
           emit_lib_path_under pref_str p)
     in
     List.iter (List.rev members) ~f:(function
-      | Local_val (v, _, _, item_routes, item_compiles) ->
-          on_item (target_prefix ^ "." ^ v) item_routes item_compiles
+      | Local_val (v, is_carrier, _, item_routes, item_compiles) ->
+          on_item
+            (target_prefix ^ "." ^ v)
+            ~routes:item_routes ~compiles:item_compiles ~carrier:is_carrier
       | Local_mod (sub, d) -> (
           let sub_rev = sub :: target_rev_prefix in
           let sub_prefix = target_prefix ^ "." ^ sub in
@@ -493,7 +515,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
               emit_local_members m_self sub_rev sub_m
           | Paths ps -> emit_paths sub_rev ps
           | Unpacked_backend ->
-              List.iter backend_ops ~f:(fun op -> on_item (sub_prefix ^ "." ^ op) [] true)
+              List.iter backend_ops ~f:(fun op ->
+                  on_item (sub_prefix ^ "." ^ op) ~routes:[] ~compiles:true ~carrier:false)
           | Shadowed -> ())
       | Local_include d -> (
           match d with
@@ -503,7 +526,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
               emit_local_members m_self target_rev_prefix sub_m
           | Paths ps -> emit_paths target_rev_prefix ps
           | Unpacked_backend ->
-              List.iter backend_ops ~f:(fun op -> on_item (target_prefix ^ "." ^ op) [] true)
+              List.iter backend_ops ~f:(fun op ->
+                  on_item (target_prefix ^ "." ^ op) ~routes:[] ~compiles:true ~carrier:false)
           | Shadowed -> ()))
   in
   let record_reexport m =
@@ -520,7 +544,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             on_include !module_prefix (String.concat ~sep:"." prefix)
         | Some (Self_sub (_, false, members)) -> emit_local_members m_self !module_prefix members
         | Some Unpacked_backend ->
-            List.iter backend_ops ~f:(fun op -> on_item (prefix_str ^ "." ^ op) [] true)
+            List.iter backend_ops ~f:(fun op ->
+                on_item (prefix_str ^ "." ^ op) ~routes:[] ~compiles:true ~carrier:false)
         | Some (Local_struct _ | Shadowed) | None -> ())
   in
   let is_known_module_export parent_path sub =
@@ -588,7 +613,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         if accept_carrier && is_carrier then Val_hit else Val_shadowed
     | Local_include (Paths ps) :: rest ->
         let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
-        if matches_any_entry cands entries then Val_hit
+        if matches_any_entry cands entries || (accept_carrier && is_harness_carrier_path ps v) then
+          Val_hit
         else check_members_entries ~accept_carrier rest v entries
     | Local_include Unpacked_backend :: rest ->
         if is_backend_op v then Val_shadowed
@@ -684,9 +710,11 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
           match (self, !expr_depth, self_obj#module_of env module_expr) with
           | Some m, 0, Some (Local_struct ls) ->
               let members = Option.value walked ~default:ls in
-              Some
-                (Self_sub
-                   ((m :: List.rev !module_prefix) @ [ name ], is_final_mod_export name, members))
+              if !in_open then Some (Local_struct members)
+              else
+                Some
+                  (Self_sub
+                     ((m :: List.rev !module_prefix) @ [ name ], is_final_mod_export name, members))
           | _, _, d -> d
         in
         (match (self, !expr_depth, denotes) with
@@ -881,7 +909,10 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                           match Map.find frame open_frame_key with
                           | Some (Opened (Paths ps)) ->
                               let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
-                              if matches_any_entry cands backend_selector_entries then true
+                              if
+                                matches_any_entry cands backend_selector_entries
+                                || is_harness_carrier_path ps v
+                              then true
                               else walk_frames rest
                           | Some (Opened (Local_struct ls | Self_sub (_, _, ls))) -> (
                               match
@@ -900,6 +931,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                     matches_any_entry
                       (dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])))
                       backend_selector_entries
+                    || is_harness_carrier_path ps v
                 | Some (Local_struct ls | Self_sub (_, _, ls)) -> (
                     match
                       check_members_entries ~accept_carrier:true ls v backend_selector_entries
@@ -1031,9 +1063,19 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             else self_obj#shadowed
         | _ -> self_obj#shadowed
 
+      method! open_declaration env od =
+        let saved_open = !in_open in
+        let saved_enclosing_final = !enclosing_final in
+        in_open := true;
+        enclosing_final := false;
+        let res = super#open_declaration env od in
+        in_open := saved_open;
+        enclosing_final := saved_enclosing_final;
+        res
+
       method! module_binding env mb =
         match (self, !expr_depth, mb.pmb_name.txt) with
-        | Some m_self, 0, Some sub_name ->
+        | Some m_self, 0, Some sub_name when not !in_open ->
             let rhs = self_obj#module_of env mb.pmb_expr in
             let saved = !module_prefix in
             let saved_enclosing_final = !enclosing_final in
@@ -1053,7 +1095,9 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             module_prefix := saved;
             enclosing_final := saved_enclosing_final;
             res
-        | _ -> super#module_binding env mb
+        | _ ->
+            last_walked_members := None;
+            super#module_binding env mb
 
       method! opened ~top ~include_ env m =
         let _ = top in
@@ -1065,7 +1109,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
           | _ -> m
         in
         if include_ && Option.is_some self && !expr_depth = 0 then (
-          record_reexport m;
+          if not !in_open then record_reexport m;
           Option.iter m ~f:(fun d -> cur_self_members := Local_include d :: !cur_self_members));
         match m with Some m -> push_open env m | None -> env
 
@@ -1210,9 +1254,6 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                   List.map2_exn meta (close_rec init) ~f:(fun (_, keys, _, _) res ->
                       match keys with _ :: _ -> Some res | [] -> None)
             in
-            List.iter2_exn meta binding_results ~f:(fun (_, keys, _, _) result ->
-                Option.iter result ~f:(fun (item_routes, item_compiles) ->
-                    List.iter keys ~f:(fun key -> on_item key item_routes item_compiles)));
             List.map3_exn bindings base (List.zip_exn meta binding_results)
               ~f:(fun b d ((bid, _, key, final), result) ->
                 let carrier = match d with Backend_val -> true | _ -> false in
@@ -1221,6 +1262,9 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                 in
                 let vars, _ = self_obj#pattern_bindings_classified env ~carrier b.pvb_pat in
                 List.iter vars ~f:(fun (v, is_b) ->
+                    if not !in_open then
+                      on_item (self_obj#self_item_key v) ~routes:item_routes ~compiles:item_compiles
+                        ~carrier:is_b;
                     cur_self_members :=
                       Local_val (v, is_b, is_final_val_export v, item_routes, item_compiles)
                       :: !cur_self_members);
@@ -1239,7 +1283,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         (match (self, !expr_depth) with
         | Some _, 0 ->
             let name = declaration.pval_name.txt in
-            on_item (self_obj#self_item_key name) [] false;
+            if not !in_open then
+              on_item (self_obj#self_item_key name) ~routes:[] ~compiles:false ~carrier:is_carrier;
             cur_self_members :=
               Local_val (name, is_carrier, is_final_val_export name, [], false) :: !cur_self_members
         | _ -> ());
@@ -1412,19 +1457,26 @@ let harness modules =
   let names = Set.of_list (module String) (List.map parsed ~f:fst) in
   let step harness prev_exported =
     List.fold parsed
-      ~init:(Map.empty (module String), Set.empty (module String), Set.empty (module String))
-      ~f:(fun (values, compilers, exported) (m, structure) ->
+      ~init:
+        ( Map.empty (module String),
+          Set.empty (module String),
+          Set.empty (module String),
+          Set.empty (module String) )
+      ~f:(fun (values, compilers, carriers, exported) (m, structure) ->
         let values_ref = ref values in
         let compilers_ref = ref compilers in
+        let carriers_ref = ref carriers in
         let exported_ref = ref exported in
         let walker, empty_env, _, _, _ =
           make_walker ~harness ~self:(Some m)
-            ~on_item:(fun key item_routes item_compiles ->
+            ~on_item:(fun key ~routes:item_routes ~compiles:item_compiles ~carrier:is_carrier ->
               exported_ref := Set.add !exported_ref key;
               if List.is_empty item_routes then values_ref := Map.remove !values_ref key
               else values_ref := Map.set !values_ref ~key ~data:item_routes;
               if item_compiles then compilers_ref := Set.add !compilers_ref key
-              else compilers_ref := Set.remove !compilers_ref key)
+              else compilers_ref := Set.remove !compilers_ref key;
+              if is_carrier then carriers_ref := Set.add !carriers_ref key
+              else carriers_ref := Set.remove !carriers_ref key)
             ~on_include:(fun rev_prefix inc ->
               let target_prefix = String.concat ~sep:"." (m :: List.rev rev_prefix) in
               let inc_prefix = inc ^ "." in
@@ -1443,7 +1495,10 @@ let harness modules =
                         else values_ref := Map.remove !values_ref dst;
                         if Set.mem harness.compilers key then
                           compilers_ref := Set.add !compilers_ref dst
-                        else compilers_ref := Set.remove !compilers_ref dst
+                        else compilers_ref := Set.remove !compilers_ref dst;
+                        if Set.mem harness.backend_carriers key then
+                          carriers_ref := Set.add !carriers_ref dst
+                        else carriers_ref := Set.remove !carriers_ref dst
                     | None -> ()))
             ~on_clear_prefix:(fun rev_prefix ->
               let prefix = String.concat ~sep:"." (m :: List.rev rev_prefix) ^ "." in
@@ -1452,22 +1507,30 @@ let harness modules =
               values_ref :=
                 Map.filter_keys !values_ref ~f:(fun k -> not (String.is_prefix k ~prefix));
               compilers_ref :=
-                Set.filter !compilers_ref ~f:(fun k -> not (String.is_prefix k ~prefix)))
+                Set.filter !compilers_ref ~f:(fun k -> not (String.is_prefix k ~prefix));
+              carriers_ref :=
+                Set.filter !carriers_ref ~f:(fun k -> not (String.is_prefix k ~prefix)))
         in
         ignore (walker#structure empty_env structure : structure);
-        (!values_ref, !compilers_ref, !exported_ref))
+        (!values_ref, !compilers_ref, !carriers_ref, !exported_ref))
   in
   let rec close harness prev_exported =
-    let values, compilers, exported = step harness prev_exported in
+    let values, compilers, backend_carriers, exported = step harness prev_exported in
     if
       Map.equal (List.equal Poly.equal) values harness.values
       && Set.equal compilers harness.compilers
+      && Set.equal backend_carriers harness.backend_carriers
       && Set.equal exported prev_exported
     then harness
-    else close { harness with values; compilers } exported
+    else close { harness with values; compilers; backend_carriers } exported
   in
   close
-    { modules = names; values = Map.empty (module String); compilers = Set.empty (module String) }
+    {
+      modules = names;
+      values = Map.empty (module String);
+      compilers = Set.empty (module String);
+      backend_carriers = Set.empty (module String);
+    }
     (Set.empty (module String))
 
 (** The routes [routes] reach once every [Through] is followed to the harness values it names:
@@ -1492,7 +1555,7 @@ let classify harness ~contents =
   let structure = Codegen_text_scan.structure_of contents in
   let walker, empty_env, routes_ref, compiles_ref, _ =
     make_walker ~harness ~self:None
-      ~on_item:(fun _ _ _ -> ())
+      ~on_item:(fun _ ~routes:_ ~compiles:_ ~carrier:_ -> ())
       ~on_include:(fun _ _ -> ())
       ~on_clear_prefix:(fun _ -> ())
   in
@@ -1521,7 +1584,7 @@ let entries_named ~contents =
   let structure = Codegen_text_scan.structure_of contents in
   let walker, empty_env, _, _, entries_ref =
     make_walker ~harness:empty_harness ~self:None
-      ~on_item:(fun _ _ _ -> ())
+      ~on_item:(fun _ ~routes:_ ~compiles:_ ~carrier:_ -> ())
       ~on_include:(fun _ _ -> ())
       ~on_clear_prefix:(fun _ -> ())
   in

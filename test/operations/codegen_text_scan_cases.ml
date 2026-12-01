@@ -2057,6 +2057,13 @@ module C = struct end|}
 end
 module Saved = C
 module C = struct end|} );
+      ( "Anon_open_shadow",
+        {|let execute = Ll_test.execute
+open struct
+  let execute x = x
+end
+let pure = execute|} );
+      ("Backend_kit", {|let backend = Backends.backend_module Backends.Cuda|});
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2091,10 +2098,11 @@ end|}
     ]
 
 let exec_frontier_expected =
-  "Asm_kit.compile [calls cc's compiler]; Ast_kit.compile_staged [through Ast_kit.dummy_staged]; \
-   Ast_kit.dummy_staged [staged callback]; Ast_kit.local_module_compile [prelowered compile]; \
-   Ast_wrap.compile_staged [through Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through \
-   Ast_kit.dummy_staged]; Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
+  "Anon_open_shadow.execute [through Ll_test.execute]; Asm_kit.compile [calls cc's compiler]; \
+   Ast_kit.compile_staged [through Ast_kit.dummy_staged]; Ast_kit.dummy_staged [staged callback]; \
+   Ast_kit.local_module_compile [prelowered compile]; Ast_wrap.compile_staged [through \
+   Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through Ast_kit.dummy_staged]; \
+   Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
    Bench_harness.compile_shipped_kernel [prelowered compile]; Bench_harness.time_shipped_kernels \
    [through Bench_harness.compile_shipped_kernel]; Bridge.Ll_test.execute [through \
    Ll_test.execute]; Bridge.Ll_test.link [through Ll_test.link]; Bridge.Ll_test.run [through \
@@ -2456,6 +2464,23 @@ let _ = Inline_include.execute ~lowered_transform:(fun o -> [ { o with llc } ]) 
       "through Mod_harness_alias.Saved.execute" );
     ( "the replaced submodule in that harness alias support module loses its route",
       {|let _ = Mod_harness_alias.C.execute ~name o ~seed ~read|},
+      "none" );
+    ( "an anonymous open inside a support module does not overwrite its earlier exported helper",
+      {|let _ = Anon_open_shadow.execute ~name o ~seed ~read|},
+      "through Anon_open_shadow.execute" );
+    ( "a support helper referencing a binding shadowed by an anonymous open stays pure",
+      {|let _ = Anon_open_shadow.pure 1|},
+      "none" );
+    ( "a staged callback compiled through a backend carrier exported by a support module is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let (module B) = Backend_kit.backend
+let _ = B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+      "staged callback" );
+    ( "a dummy staged callback unpacking a support module backend carrier without compile is not a \
+       member",
+      {|let _ = LL.Staged_compilation (fun () -> assert false)
+let (module B) = Backend_kit.backend
+let _ = B.num_devices ()|},
       "none" );
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
