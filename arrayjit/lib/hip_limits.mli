@@ -25,6 +25,7 @@ type ranking_rates = {
   idle_rate : float option;
   shared_rate : float option;
   lane_width : int option;
+  sync_rate : float option;
 }
 [@@deriving sexp_of, equal]
 (** The device-class and RDNA-wave32 ranking-rate fields {!Hip_backend} populates on

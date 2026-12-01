@@ -43,5 +43,20 @@ the actual gate's delivery charge separates the tied arithmetic: true
 auto-legacy keeps the arithmetic tie and admits neither sketch: true
 every staged leaf's census equals M*N*K*(BM+BN)/(BM*BN) cells of 4 bytes: true
 a coalesced leaf is among them: true
-every lowered 64x64x8/4x4 outproj leaf reports idle bytes equal to its staged bytes: true
-every unguarded 4x4 outproj leaf reports zero idle bytes: true
+gh2516: lowered 64x64x8/4x4 outproj leaf uses 3D split and reports zero idle bytes: true
+every 4x4 outproj leaf reports zero idle bytes: true
+lowered 64x64x8/4x4 wgrad leaf still reports nonzero partition-guarded idle bytes: true
+outproj 64x64x8/4x4 carries 4x the barriers of 64x64x32 coal-k and 8x of 64x64x64 coal-k: true
+workgroup_barriers counts Grid * nested Serial * block_threads exactly: true
+workgroup_barriers is invariant across 2D vs 3D workgroups and inside vs beside WG loops: true
+workgroup_barriers is invariant to copy partition guards and barrier-free inner loops: true
+workgroup_barriers skips dead loops (to_ < from_): true
+workgroup_barriers excludes Tile_mma kernels: true
+None and 0. barrier_rate leave ranking_legs_of bitwise identical: true
+positive barrier_rate adds exact filled_barriers /. rate to compute leg: true
+model_barrier_rate value beats the backend's advisory barrier_rate: true
+model_barrier_rate=none beats the backend's advisory barrier_rate: true
+empty model_barrier_rate resolves to the backend's advisory barrier_rate: true
+residency saturation fallback charges per-block reserve and wave tails (2x at 35 KiB, 4/3x at 24,832 B + 1 KiB reserve, 4/3x at 6-block/5-cap wave tail): true
+model_workgroup_bytes_per_multiprocessor=none disables the residency saturation fallback: true
+model_workgroup_bytes_per_multiprocessor=none produces a distinct staffed-start gate_tag: true

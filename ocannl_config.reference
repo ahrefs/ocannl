@@ -1464,6 +1464,16 @@
 # identity as model_cache_capacity.
 #model_staged_idle_rate=
 
+# gh-ocannl-2516: overrides the backend's advisory workgroup-barrier rate of the ranking score, in
+# explicit workgroup thread-barriers per second. Counts explicit Low_level.Workgroup_barrier
+# executions in non-Tile_mma kernels (enclosing Grid/Serial/Scan_loop trips times launch
+# block_threads, over launch fill) and adds count / rate to the compute leg before occupancy.
+# Fit it with `benchmarks/gh1600_txn_fit.py --barrier-rate`. `none`: no term. Unset/empty uses the
+# backend's value. Read by model_default's ranking, model_explain, and model-ordered seeded
+# geometry selection, not the auto seeding gate's preset comparison. Same cache identity as
+# model_cache_capacity.
+#model_barrier_rate=
+
 # gh-ocannl-2262: overrides the backend's advisory shared-load rate of the ranking score, in
 # workgroup-memory cells per second. Per k-step a thread of an rm x rn register tile reads rm + rn
 # staged cells (one cell once per loop iteration: the register file serves repeats) for rm * rn

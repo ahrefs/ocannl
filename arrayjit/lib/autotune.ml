@@ -3361,6 +3361,14 @@ let shared_load_rate_override =
     (parse_rate ~key:"model_shared_load_rate" ~what:"rate in loads/s"
        (Utils.get_global_arg ~arg_name:"model_shared_load_rate" ~default:""))
 
+(* gh-ocannl-2516: the workgroup-barrier rate (explicit thread-barriers/s; [none]: no barrier term)
+   beats the backend's advisory [barrier_rate]. Read by the leaf ranking and model-ordered seeding,
+   not the [auto] seeding gate's preset comparison. *)
+let barrier_rate_override =
+  lazy
+    (parse_rate ~key:"model_barrier_rate" ~what:"rate in barriers/s"
+       (Utils.get_global_arg ~arg_name:"model_barrier_rate" ~default:""))
+
 let resolve override advisory =
   match Lazy.force override with `Advisory -> advisory | `Off -> None | `Value v -> Some v
 
@@ -3460,6 +3468,10 @@ let ranking_shared_load_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve shared_load_rate_override u.shared_rate
 
+let ranking_barrier_rate ~limits =
+  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
+  resolve barrier_rate_override u.sync_rate
+
 (* gh-ocannl-2262: the launch fill's lane group as resolved, 1 (the thread-only fill) where neither
    the config nor the backend states one. *)
 let ranking_fill_lane_width ~limits =
@@ -3519,10 +3531,11 @@ type kernel_legs = {
   kl_staged_bytes : float;
   kl_idle_bytes : float;
   kl_shared_loads : float;
-      (** gh-ocannl-1821/2280/2262: the operand staging copies' bytes
+  kl_barriers : float;
+      (** gh-ocannl-1821/2280/2262/2516: the operand staging copies' bytes
           ({!Ir.Cost_model.filled_staged_bytes}, 0 where no copy rate prices them), the
-          partition-guarded workgroup idle bytes (counted where priced or requested), and the excess
-          shared loads. *)
+          partition-guarded workgroup idle bytes, excess shared loads, and explicit workgroup
+          thread-barriers (each counted where priced or requested). *)
   kl_workgroup_bytes : int;
   kl_block_threads : int;
       (** The kernel's static workgroup-shared bytes ({!Sched.workgroup_memory_bytes}; 0 without
@@ -3536,11 +3549,24 @@ type kernel_legs = {
 (* Per kernel, the ranking score's two legs and whether its working set left the cache, beside the
    candidate's roofline lower bound ([summaries_roofline]'s). [None] exactly where
    [summaries_roofline] is. *)
+(* gh-ocannl-2516: distinguish an explicit occupancy opt-out
+   ([model_workgroup_bytes_per_multiprocessor=none], or a caller clearing a backend-published
+   capacity) from a backend that publishes no full-table capacity (CUDA), so the residency
+   saturation fallback neither defeats an explicit opt-out nor collides with CUDA's default in
+   [sp_start.gate_tag]. *)
+let occupancy_disabled_for ~limits ~workgroup_capacity =
+  match workgroup_capacity with
+  | Some (Some _) -> false
+  | Some None ->
+      (match Lazy.force workgroup_capacity_override with `Off -> true | _ -> false)
+      || Option.is_some (Ir.Backend_intf.untimed_limits limits).workgroup_capacity
+  | None -> ( match Lazy.force workgroup_capacity_override with `Off -> true | _ -> false)
+
 let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_bandwidth ?mma_rate
     ?device_gather_rate ?fill_model ?transaction_rate ?workgroup_capacity ?staged_copy_rate
-    ?staged_idle_rate ?shared_load_rate ?(count_transactions = false) ?(price_direct_loads = false)
-    ~peak_flops ~peak_memory_bandwidth ~limits (segs : LL.optimized list) :
-    (float * kernel_legs list) option =
+    ?staged_idle_rate ?shared_load_rate ?barrier_rate ?(count_transactions = false)
+    ?(price_direct_loads = false) ~peak_flops ~peak_memory_bandwidth ~limits
+    (segs : LL.optimized list) : (float * kernel_legs list) option =
   (* Each reading only where no explicit value replaces it: a caller's gate isolates the score from
      the configuration it overrides, a malformed override of it included. *)
   let max_resident_threads = (Ir.Backend_intf.untimed_limits limits).resident_threads in
@@ -3567,6 +3593,7 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
   let shared_load_rate =
     match shared_load_rate with Some r -> r | None -> ranking_shared_load_rate ~limits
   in
+  let barrier_rate = match barrier_rate with Some r -> r | None -> ranking_barrier_rate ~limits in
   (* gh-ocannl-1821: the launch tail follows the copy rate the score prices, whichever reading
      supplied the fill model -- the two are one calibration. *)
   let fill_model =
@@ -3585,6 +3612,7 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
   (* gh-ocannl-1600: the occupancy factor, where a capacity, the residency and a multiprocessor
      count all resolve: each multiprocessor's thread slots are the device's resident threads over
      the fill model's multiprocessors. *)
+  let occupancy_disabled = occupancy_disabled_for ~limits ~workgroup_capacity in
   let workgroup_capacity =
     match workgroup_capacity with Some c -> c | None -> ranking_workgroup_capacity ~limits
   in
@@ -3630,10 +3658,54 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                 Option.value_map capabilities ~default:0 ~f:(fun capabilities ->
                     Sched.workgroup_memory_bytes ~capabilities o)
               in
-              let block_threads = Array.fold (LL.launch_dims o.LL.llc).LL.block ~init:1 ~f:( * ) in
+              let dims = LL.launch_dims o.LL.llc in
+              let grid_blocks = Array.fold dims.LL.grid ~init:1 ~f:( * ) in
+              let block_threads = Array.fold dims.LL.block ~init:1 ~f:( * ) in
               let occupancy =
-                Option.map2 workgroup_capacity threads_per_mp ~f:(fun bytes_per_mp threads_per_mp ->
-                    CM.occupancy ~workgroup_bytes ~block_threads ~threads_per_mp ~bytes_per_mp)
+                match (workgroup_capacity, threads_per_mp) with
+                | Some bytes_per_mp, Some threads_per_mp ->
+                    Some
+                      (CM.occupancy ~workgroup_bytes ~block_threads ~threads_per_mp ~bytes_per_mp)
+                | _ when occupancy_disabled || workgroup_bytes <= 0 -> None
+                | _ -> (
+                    (* gh-ocannl-2516: even where a backend leaves full-table occupancy unset
+                       (CUDA), a kernel whose shared memory caps an SM below [fill_threads] active
+                       threads (e.g. 32x32x128/4x4 coal-k at 35 KiB and 64 threads: 2 blocks = 128 <
+                       256 threads/SM) or splits a small grid into an extra residency wave (e.g.
+                       32x32x64/4x4 on outproj b8: 6 blocks/SM with 5-block residency -> 2 waves,
+                       avg 3 blocks = 192 < 256 threads/SM) cannot saturate scalar issue. *)
+                    match (fill_model, limits.workgroup_residency) with
+                    | Some fm, (_ :: _ as residency) ->
+                        let blocks_per_mp =
+                          (grid_blocks + max 1 fm.CM.fm_multiprocessors - 1)
+                          / max 1 fm.CM.fm_multiprocessors
+                        in
+                        let o =
+                          List.fold residency ~init:1. ~f:(fun acc r ->
+                              match
+                                Ir.Backend_intf.resident_blocks_per_mp
+                                  ?simdgroup_width:limits.simdgroup_width ~workgroup_bytes
+                                  ~wg_threads:(max 1 block_threads) r
+                              with
+                              | None -> acc
+                              | Some blocks ->
+                                  let cap_blocks = max 1 blocks in
+                                  let eff_blocks =
+                                    if blocks_per_mp > cap_blocks then
+                                      let waves = (blocks_per_mp + cap_blocks - 1) / cap_blocks in
+                                      Float.of_int blocks_per_mp /. Float.of_int waves
+                                    else Float.of_int cap_blocks
+                                  in
+                                  let sat =
+                                    Float.min 1.
+                                      (eff_blocks
+                                      *. Float.of_int (max 1 block_threads)
+                                      /. Float.of_int (max 1 fm.CM.fm_fill_threads))
+                                  in
+                                  Float.min acc sat)
+                        in
+                        if Float.(o < 1.) then Some o else None
+                    | _ -> None)
               in
               let count sector =
                 Option.value_map lane_width ~default:[] ~f:(fun lane_width ->
@@ -3648,9 +3720,11 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                  traversal for all. *)
               let count_shared = Option.is_some shared_load_rate || count_transactions in
               let count_idle = Option.is_some staged_idle_rate || count_transactions in
-              let staged_copies, idle_copies, direct_loads, shared_loads =
+              let count_barriers = Option.is_some barrier_rate || count_transactions in
+              let staged_copies, idle_copies, direct_loads, shared_loads, barriers =
                 match staged_copy_rate with
-                | None when (not count_shared) && not count_idle -> ([], [], [], [])
+                | None when (not count_shared) && (not count_idle) && not count_barriers ->
+                    ([], [], [], [], [])
                 | _ ->
                     let is_staged tn =
                       Set.mem o.LL.workgroup_shared tn
@@ -3663,7 +3737,8 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                       else None
                     in
                     let census =
-                      CM.operand_census ?is_global ~shared:count_shared ~is_staged o.LL.llc
+                      CM.operand_census ?is_global ~shared:count_shared ~barriers:count_barriers
+                        ~is_staged o.LL.llc
                     in
                     let shared_loads =
                       if List.is_empty census.oc_shared then []
@@ -3678,7 +3753,8 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                     ( (if Option.is_some staged_copy_rate then census.oc_staged else []),
                       (if count_idle then census.oc_idle else []),
                       census.oc_direct,
-                      shared_loads )
+                      shared_loads,
+                      if count_barriers then census.oc_barriers else [] )
               in
               let kl_compute, kl_memory =
                 CM.ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes
@@ -3687,7 +3763,9 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                   ~idle_copies:(if Option.is_some staged_idle_rate then idle_copies else [])
                   ~direct_loads ?staged_copy_rate ?staged_idle_rate
                   ~shared_loads:(if Option.is_some shared_load_rate then shared_loads else [])
-                  ?shared_load_rate ?occupancy s reuse
+                  ?shared_load_rate
+                  ~barriers:(if Option.is_some barrier_rate then barriers else [])
+                  ?barrier_rate ?occupancy s reuse
               in
               let filled ts = CM.filled_transactions ?fill_model:(Option.map launch ~f:fst) ts in
               let kl_mma_work, kl_device_gathers =
@@ -3709,6 +3787,7 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                   CM.filled_staged_bytes ?fill_model:(Option.map launch ~f:fst) idle_copies;
                 kl_shared_loads =
                   CM.filled_shared_loads ?fill_model:(Option.map launch ~f:fst) shared_loads;
+                kl_barriers = CM.filled_barriers ?fill_model:(Option.map launch ~f:fst) barriers;
                 kl_workgroup_bytes = workgroup_bytes;
                 kl_block_threads = block_threads;
                 kl_occupancy = Option.value occupancy ~default:1.;
@@ -3733,13 +3812,13 @@ let kernel_rank { kl_compute; kl_memory; _ } =
    explicit [capacity] / [cache_bandwidth] (the gate's own, or a test's) overrides the readings. *)
 let segments_ranking ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_bandwidth ?mma_rate
     ?device_gather_rate ?fill_model ?transaction_rate ?workgroup_capacity ?staged_copy_rate
-    ?staged_idle_rate ?shared_load_rate ?price_direct_loads ~peak_flops ~peak_memory_bandwidth
-    ~limits (segs : LL.optimized list) : (float * float) option =
+    ?staged_idle_rate ?shared_load_rate ?barrier_rate ?price_direct_loads ~peak_flops
+    ~peak_memory_bandwidth ~limits (segs : LL.optimized list) : (float * float) option =
   Option.map
     (segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_bandwidth ?mma_rate
        ?device_gather_rate ?fill_model ?transaction_rate ?workgroup_capacity ?staged_copy_rate
-       ?staged_idle_rate ?shared_load_rate ?price_direct_loads ~peak_flops ~peak_memory_bandwidth
-       ~limits segs) ~f:(fun (bound, legs) ->
+       ?staged_idle_rate ?shared_load_rate ?barrier_rate ?price_direct_loads ~peak_flops
+       ~peak_memory_bandwidth ~limits segs) ~f:(fun (bound, legs) ->
       (List.fold legs ~init:0. ~f:(fun acc l -> acc +. kernel_rank l), bound))
 
 let ranking_ms ?capabilities ~limits segs =
@@ -5894,35 +5973,74 @@ let scalar_blocktile p =
   && Option.is_none p.sk_coalesce && (not p.sk_batch_inner) && Option.is_none p.sk_swizzle
   && p.sk_depth = 1
 
-(* [Error] names the refusing gate, for the seeding census (gh-ocannl-1407). [capabilities] are the
-   compiling context's, so the family's workgroup-memory refutation charges the tiles as the gate
-   that judges the seeded kernel does ([Sched.kernel_workgroup_bytes], gh-ocannl-1330). *)
-let seeded_params_judged ?capabilities ~limits ~min_reduction (seg : LL.optimized) :
-    (sketch_params, string) Result.t =
+(* gh-ocannl-1600: whether [model_default] (and model-ordered untuned seeding, gh-ocannl-2516) ranks
+   the coalesced layouts: only where the terms that tell them apart are priced -- the
+   memory-transaction rate (with the lane group's width stated), and a geometry term: the occupancy
+   factor (its workgroup capacity, the device residency and the fill model's multiprocessor count)
+   or, since gh-ocannl-1821, the staged-copy term (its rate and a fill model, whose launch tail it
+   switches on). A coalesced layout never changes which lanes read contiguous cells (its
+   transactions equal its twin's); what it adds is geometry the uncoalesced site cannot reach --
+   deep-K tiles and wider block tiles at a merged contraction -- which only those terms order: the
+   occupancy factor by their workgroup memory, the copy term by their operands' reuse across the
+   block. *)
+let ranks_coalesced_with ~limits ~fill ~sector_rate ~wg_capacity ~copy_rate =
+  let fill = Option.is_some fill in
+  Option.is_some sector_rate
+  && (Option.is_some wg_capacity
+      (* The occupancy factor needs the residency and a multiprocessor count too (segments_legs): a
+         capacity that prices nothing must not admit what only it ranks. *)
+      && Option.is_some (Ir.Backend_intf.untimed_limits limits).resident_threads
+      && fill
+     || (Option.is_some copy_rate && fill))
+  && Option.is_some limits.Ir.Backend_intf.simdgroup_width
+
+let model_ranks_coalesced ~limits =
+  ranks_coalesced_with ~limits ~fill:(ranking_fill_model ~limits)
+    ~sector_rate:(ranking_transaction_rate ~limits)
+    ~wg_capacity:(ranking_workgroup_capacity ~limits)
+    ~copy_rate:(ranking_staged_copy_rate ~limits)
+
+let is_seeded_tile_shape p =
+  match p.sk_coalesce with
+  | Some Coalesce_columns ->
+      List.exists seeded_geometries ~f:(fun (bm, bn, bk, tm, tn) ->
+          p.sk_bm = bm && p.sk_bn = bn && p.sk_bk = bk && p.sk_tm = tm && p.sk_tn = tn)
+  | _ ->
+      List.exists seeded_geometries ~f:(fun (bm, bn, _bk, tm, tn) ->
+          p.sk_bm = bm && p.sk_bn = bn && p.sk_tm = tm && p.sk_tn = tn)
+
+(* gh-ocannl-2516: enumerate eligible untuned seed candidates for one segment in fallback preference
+   order (uncoalesced [seeded_geometries] first, ordered by [blocks >= seeded_min_blocks] then
+   descending [threads], followed by numerics-preserving coalesced scalar blocktiles when
+   [rank_coalesced] holds). [Error] names the refusing gate, for the seeding census
+   (gh-ocannl-1407). *)
+let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesced
+    (seg : LL.optimized) : (sketch_params list, string) Result.t =
   match detect_matmul_canonical seg with
   | None -> Error "no matmul site"
   | Some (site, _, _) when site_reduction_extent site < min_reduction ->
       Error
         (Printf.sprintf "site %s: reduction extent %d is under the seeding threshold %d"
            (Ir.Tnode.debug_name site.m_d) (site_reduction_extent site) min_reduction)
-  | Some (site, _, _) -> (
+  | Some (site, prefix, _) -> (
       match matmul_sketch_tree ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg with
       | None -> Error "no matmul site"
-      | Some tree -> (
+      | Some tree ->
           (* The tree's own leaves, so every refutation the search applies (launch caps,
              workgroup-memory and thread floors, companion coverage) applies here too; of those, the
              unfused scalar blocktile pipeline with no twin flavor: tensorized forms change
              numerics, and the twins are the search's to time. *)
           let leaves = List.filter (Sspace.leaves tree) ~f:scalar_blocktile in
           let batch = List.map (site.m_bo @ site.m_bi) ~f:snd in
+          let prefer_batch_grid xs =
+            match List.filter xs ~f:(fun p -> p.sk_batch_grid) with
+            | [] -> xs
+            | grid when not (List.is_empty batch) -> grid
+            | _ -> xs
+          in
           (* A batched site's batch loops launch as grid blocks where the device's [.z] cap admits
              them (the tree refutes the flavor otherwise); serial inside each block otherwise. *)
-          let leaves =
-            match List.filter leaves ~f:(fun p -> p.sk_batch_grid) with
-            | [] -> leaves
-            | grid when not (List.is_empty batch) -> grid
-            | _ -> leaves
-          in
+          let leaves = prefer_batch_grid leaves in
           let blocks p =
             (site.m_ni + p.sk_bm - 1)
             / p.sk_bm
@@ -5938,32 +6056,189 @@ let seeded_params_judged ?capabilities ~limits ~min_reduction (seg : LL.optimize
           (* A block tile wider than the output pads it with cells every thread computes and
              discards — attention's value product (a 32-column output) under a 64-column tile wastes
              half its threads. Geometries padding the output by at most an eighth go first. *)
-          let padded p =
-            8
-            * ((site.m_ni + p.sk_bm - 1) / p.sk_bm * p.sk_bm)
-            * ((site.m_nj + p.sk_bn - 1) / p.sk_bn * p.sk_bn)
-            > 9 * site.m_ni * site.m_nj
+          let padded_dims ~ni ~nj p =
+            8 * ((ni + p.sk_bm - 1) / p.sk_bm * p.sk_bm) * ((nj + p.sk_bn - 1) / p.sk_bn * p.sk_bn)
+            > 9 * ni * nj
           in
+          let padded p = padded_dims ~ni:site.m_ni ~nj:site.m_nj p in
           let ranked =
             match List.filter ranked ~f:(fun p -> not (padded p)) with [] -> ranked | snug -> snug
           in
-          match List.find ranked ~f:(fun p -> blocks p >= seeded_min_blocks) with
-          | Some p -> Ok p
-          | None -> (
-              (* Nothing reaches the block count: the geometry putting the most threads on the
-                 output, the earlier one on a tie. *)
-              match
-                List.fold ranked ~init:None ~f:(fun best p ->
-                    match best with Some b when threads b >= threads p -> best | _ -> Some p)
-              with
-              | Some p -> Ok p
-              | None ->
-                  Error
-                    (Printf.sprintf
-                       "site %s: no seeded geometry is a scalar blocktile leaf of its family tree \
-                        (%d such leaves, %d refutations)"
-                       (Ir.Tnode.debug_name site.m_d) (List.length leaves)
-                       (List.length (Sspace.refutations tree))))))
+          let enough_blocks, under_blocks =
+            List.partition_tf ranked ~f:(fun p -> blocks p >= seeded_min_blocks)
+          in
+          let under_blocks_sorted =
+            List.stable_sort under_blocks ~compare:(fun a b -> Int.compare (threads b) (threads a))
+          in
+          let uncoalesced = enough_blocks @ under_blocks_sorted in
+          (* gh-ocannl-2516: when non-padded >= 32x32 tiles already saturate [seeded_min_blocks],
+             16x16 tiles only add redundant probe cost during untuned seeding without winning
+             against 32x32/64x64 tiles. Retain 16x16 on tiny or narrow shapes where no >= 32x32
+             non-padded tile meets the block floor. *)
+          let drop_small_tiles =
+            List.exists enough_blocks ~f:(fun p -> p.sk_bm >= 32 && p.sk_bn >= 32 && not (padded p))
+          in
+          let keep_tile p = (not drop_small_tiles) || (p.sk_bm >= 32 && p.sk_bn >= 32) in
+          let uncoalesced =
+            match List.filter uncoalesced ~f:keep_tile with [] -> uncoalesced | xs -> xs
+          in
+          (* gh-ocannl-2516: when the ranking model admits coalesced layouts, include the
+             numerics-preserving coalesced scalar blocktile leaves (preserving summation order
+             bitwise per test/operations/coalesce_numerics) so untuned seeding can pick deep-K
+             [coal-k] and merged-column [coal-n] schedules directly without hard-coding
+             geometries. *)
+          let coalesced =
+            if
+              (not rank_coalesced)
+              || (not (List.is_empty prefix))
+              || (List.is_empty site.m_bi && List.is_empty site.m_ko)
+            then []
+            else
+              (* gh-ocannl-2516: judge coalesced padding on the prepared coalesced site's output
+                 width (Coalesce_columns merges [last site.m_bi] into [m_j], e.g. 8 heads of 32
+                 columns -> width 256 where a 64-column tile fits with zero padding), never against
+                 the uncoalesced [site.m_nj]. *)
+              let coalesced_padded p =
+                let nj =
+                  match (p.sk_coalesce, List.last site.m_bi) with
+                  | Some Coalesce_columns, Some (_, nh) -> nh * site.m_nj
+                  | _ -> site.m_nj
+                in
+                padded_dims ~ni:site.m_ni ~nj p
+              in
+              let raw =
+                coalesced_seed_params ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg
+                |> List.filter ~f:(fun p ->
+                    Option.is_some p.sk_coalesce
+                    && scalar_blocktile { p with sk_coalesce = None }
+                    && is_seeded_tile_shape p && keep_tile p)
+                |> prefer_batch_grid
+              in
+              match List.filter raw ~f:(fun p -> not (coalesced_padded p)) with
+              | [] -> raw
+              | snug -> snug
+          in
+          let candidates = uncoalesced @ coalesced in
+          if List.is_empty candidates then
+            Error
+              (Printf.sprintf
+                 "site %s: no seeded geometry is a scalar blocktile leaf of its family tree (%d \
+                  such leaves, %d refutations)"
+                 (Ir.Tnode.debug_name site.m_d) (List.length leaves)
+                 (List.length (Sspace.refutations tree)))
+          else Ok candidates)
+
+(* gh-ocannl-2516: probe and rank [candidates] once each under [Ir.Indexing.discarding_symbols],
+   applying via [Sched.apply_classified] and validating lazily in ranked order via
+   [validate_segments_for_model]. Typed refusals drop only that candidate; untyped exceptions escape
+   as bugs (gh-ocannl-1390). When [score] is [None], stops at the first viable candidate (preserving
+   pre-2516 preference order). When [score] is [Some _], orders applied candidates by ascending
+   score (ties broken by candidate list order) and picks the highest-ranked valid candidate that
+   [admit] accepts; if none is admitted, returns [Error] naming the top-ranked valid candidate. *)
+let choose_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score ~validate
+    (candidates : sketch_params list) (pre : LL.optimized) :
+    (sketch_params * LL.optimized * float option, string) Result.t =
+  Ir.Indexing.discarding_symbols (fun () ->
+      let viable = ref [] and first_refusal = ref None in
+      let record_refusal p cause =
+        logf "seeded_default: %s declined on a segment; skipping" (sketch_params_label p);
+        if Option.is_none !first_refusal then
+          first_refusal :=
+            Some
+              (sketch_params_label p ^ " declined on the segment: " ^ Outcome.detail_of_cause cause)
+      in
+      let validate_one p post =
+        if not validate then Some post
+        else
+          match validate_segments_for_model ~limits [ post ] with
+          | exception Outcome.Cause_at (_, cause) ->
+              record_refusal p cause;
+              None
+          | [ post ] -> Some post
+          | _ -> Some post
+      in
+      let probe ~eager_validate idx p =
+        match
+          let post =
+            Sched.apply_classified ~static_indices
+              (sketch_schedule ~accum_prec ~p pre)
+              (scratch_of pre)
+          in
+          let post =
+            if eager_validate && validate then
+              match validate_segments_for_model ~limits [ post ] with [ post ] -> post | _ -> post
+            else post
+          in
+          (post, Option.bind score ~f:(fun f -> f post))
+        with
+        | exception Outcome.Cause_at (_, cause) ->
+            record_refusal p cause;
+            false
+        | post, s ->
+            viable := (idx, p, post, s) :: !viable;
+            true
+      in
+      let eager_validate = Option.is_none score in
+      (match score with
+      | None -> ignore (List.existsi candidates ~f:(probe ~eager_validate) : bool)
+      | Some _ ->
+          List.iteri candidates ~f:(fun idx p -> ignore (probe ~eager_validate idx p : bool)));
+      let ranked =
+        List.sort !viable ~compare:(fun (i1, _, _, s1) (i2, _, _, s2) ->
+            match (s1, s2) with
+            | Some a, Some b ->
+                let c = Float.compare a b in
+                if c <> 0 then c else Int.compare i1 i2
+            | Some _, None -> -1
+            | None, Some _ -> 1
+            | None, None -> Int.compare i1 i2)
+      in
+      let first_valid = ref None in
+      let picked =
+        List.find_map ranked ~f:(fun (_, p, post, s) ->
+            let post_opt = if eager_validate then Some post else validate_one p post in
+            match post_opt with
+            | None -> None
+            | Some post -> (
+                if Option.is_none !first_valid then first_valid := Some p;
+                match admit with
+                | None -> Some (p, post, s)
+                | Some (admit_fn, _) -> if admit_fn post then Some (p, post, s) else None))
+      in
+      match (picked, !first_valid, admit) with
+      | Some choice, _, _ -> Ok choice
+      | None, Some top_p, Some (_, refuse_msg) -> Error (refuse_msg top_p)
+      | None, _, _ ->
+          Error
+            (Option.value !first_refusal ~default:"every seeded candidate declined on the segment"))
+
+(* [Error] names the refusing gate, for the seeding census (gh-ocannl-1407). [capabilities] are the
+   compiling context's, so the family's workgroup-memory refutation charges the tiles as the gate
+   that judges the seeded kernel does ([Sched.kernel_workgroup_bytes], gh-ocannl-1330).
+   gh-ocannl-2516: when the device has rated envelope limits and a launch fill model, ranks the
+   eligible candidates through [segments_ranking] (preserving fallback preference order on exact
+   ties, unrated limits, or absent launch fill). *)
+let seeded_params_judged ?capabilities ~limits ~min_reduction (seg : LL.optimized) :
+    (sketch_params, string) Result.t =
+  let rank_coalesced = model_ranks_coalesced ~limits in
+  match seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesced seg with
+  | Error _ as e -> e
+  | Ok candidates -> (
+      let peak_flops, peak_memory_bandwidth = envelope ~limits in
+      match (peak_flops, peak_memory_bandwidth, ranking_fill_model ~limits) with
+      | None, None, _ | _, _, None -> Ok (List.hd_exn candidates)
+      | _, _, Some _ ->
+          let caps = Option.value capabilities ~default:Ir.Backend_intf.no_codegen_capabilities in
+          let accum_prec = caps.Ir.Backend_intf.accum_prec in
+          let score post =
+            Option.map
+              (segments_ranking ~capabilities:caps ~peak_flops ~peak_memory_bandwidth ~limits
+                 [ post ])
+              ~f:fst
+          in
+          Result.map
+            (choose_seeded_candidate ~limits ~accum_prec ~static_indices:[] ~score:(Some score)
+               ~validate:true candidates seg) ~f:(fun (p, _, _) -> p))
 
 let seeded_params ?capabilities ~limits ~min_reduction seg =
   Result.ok (seeded_params_judged ?capabilities ~limits ~min_reduction seg)
@@ -6175,24 +6450,34 @@ let seeded_split ~facts ~min_serial ~static_indices (opt : LL.optimized) =
    docs/agent-notes/scheduling-and-autotune.md ("A change to what the [auto] gate seeds"). *)
 let seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices ~capacity ~cache_bandwidth
     ~issue_rate ~dram_bandwidth ~mma_rate ~device_gather_rate ~fill_model ~transaction_rate
-    ~workgroup_capacity ~staged_copy_rate p pre =
+    ~workgroup_capacity ~staged_copy_rate pre =
+  let _ = accum_prec in
   let peak_flops, peak_memory_bandwidth = envelope ~limits in
-  let rank sched =
-    match Sched.apply_classified ~static_indices (sched ()) (scratch_of pre) with
-    | exception Outcome.Cause_at _ -> None
-    | post ->
-        Option.map
-          (segments_ranking ~capabilities ~capacity ~cache_bandwidth ~issue_rate ~dram_bandwidth
-             ~mma_rate ~device_gather_rate ~fill_model ~transaction_rate ~workgroup_capacity
-             ~staged_copy_rate ~staged_idle_rate:None ~shared_load_rate:None
-             ~price_direct_loads:true ~peak_flops ~peak_memory_bandwidth ~limits [ post ])
-          ~f:fst
+  (* gh-ocannl-2516: keep the auto gate's preset comparison on its documented contract
+     (ocannl_config.reference: staged_idle_rate, shared_load_rate, barrier_rate, and fill_lane_width
+     govern geometry/candidate ranking, not preset admission) and hoist the preset build + score to
+     once per segment across any fallthrough checks. *)
+  let score seg =
+    Option.map
+      (segments_ranking ~capabilities ~capacity ~cache_bandwidth ~issue_rate ~dram_bandwidth
+         ~mma_rate ~device_gather_rate ~fill_model ~transaction_rate ~workgroup_capacity
+         ~staged_copy_rate ~staged_idle_rate:None ~shared_load_rate:None ~barrier_rate:None
+         ~price_direct_loads:true ~peak_flops ~peak_memory_bandwidth ~limits [ seg ])
+      ~f:fst
   in
-  match
-    (rank (fun () -> sketch_schedule ~accum_prec ~p pre), rank (fun () -> seeded_preset ~limits pre))
-  with
-  | Some sketch, Some plain -> Float.(sketch < plain)
-  | _ -> false
+  let plain =
+    lazy
+      (Ir.Indexing.discarding_symbols (fun () ->
+           match
+             Sched.apply_classified ~static_indices (seeded_preset ~limits pre) (scratch_of pre)
+           with
+           | exception Outcome.Cause_at _ -> None
+           | preset_post -> score preset_post))
+  in
+  fun post ->
+    match (score post, Lazy.force plain) with
+    | Some sketch, Some plain -> Float.(sketch < plain)
+    | _ -> false
 
 (* What the seeded plan does with each segment of the (split) routine: the segmentation and one
    decision per segment, plus how many default segments were refined, or [None] where the plan is
@@ -6204,57 +6489,94 @@ let seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices ~capacity ~c
    names the refusing gate, for the seeding census (gh-ocannl-1407). *)
 let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~gate ~ranked_below
     (pre : LL.optimized) : (sketch_params, string) Result.t =
-  let candidate =
-    (* [seeded_decisions] handles backend-disabled gates before judgment, and the staffed start
-       exists only on seeding backends. *)
-    match gate with
-    | Min_reduction n when n <= 0 -> Error (sketch_seeding_off configured_seed_refusal)
-    | Min_reduction min_reduction -> seeded_params_judged ~capabilities ~limits ~min_reduction pre
-    | Ranked
-        {
-          capacity;
-          cache_rate;
-          scalar_rate;
-          dram_rate;
-          matrix_rate;
-          gather_rate;
-          fill;
-          sector_rate;
-          wg_capacity;
-          copy_rate;
-        } -> (
-        match seeded_params_judged ~capabilities ~limits ~min_reduction:1 pre with
-        | Ok p
-          when ranked_below ~capacity ~cache_bandwidth:cache_rate ~issue_rate:scalar_rate
-                 ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate ~device_gather_rate:gather_rate
-                 ~fill_model:fill ~transaction_rate:sector_rate ~workgroup_capacity:wg_capacity
-                 ~staged_copy_rate:copy_rate p pre ->
-            Ok p
-        | Ok p ->
-            Error
-              (sketch_params_label p
-             ^ ": the auto gate's ranking score does not place it below the preset")
-        | Error _ as refused -> refused)
-  in
-  match candidate with
-  | Error _ as refused -> refused
-  | Ok p -> (
-      match
-        validate_segments_for_model ~limits
-          [
-            Sched.apply_classified ~static_indices
-              (sketch_schedule ~accum_prec ~p pre)
-              (scratch_of pre);
-          ]
-      with
-      | _ -> Ok p
-      | exception Outcome.Cause_at (_, cause) ->
-          (* Typed refusals only (gh-ocannl-1390): an untyped exception from the builder or the
-             transforms is a bug, not this segment's decline. *)
-          logf "seeded_default: %s declined on a segment; keeping the preset"
-            (sketch_params_label p);
-          Error
-            (sketch_params_label p ^ " declined on the segment: " ^ Outcome.detail_of_cause cause))
+  (* [seeded_decisions] handles backend-disabled gates before judgment, and the staffed start exists
+     only on seeding backends. *)
+  match gate with
+  | Min_reduction n when n <= 0 -> Error (sketch_seeding_off configured_seed_refusal)
+  | Min_reduction min_reduction -> (
+      let rank_coalesced = model_ranks_coalesced ~limits in
+      match seeded_candidates_judged ~capabilities ~limits ~min_reduction ~rank_coalesced pre with
+      | Error _ as refused -> refused
+      | Ok candidates -> (
+          let peak_flops, peak_memory_bandwidth = envelope ~limits in
+          let score =
+            match (peak_flops, peak_memory_bandwidth, ranking_fill_model ~limits) with
+            | None, None, _ | _, _, None -> None
+            | _, _, Some _ ->
+                Some
+                  (fun post ->
+                    Option.map
+                      (segments_ranking ~capabilities ~peak_flops ~peak_memory_bandwidth ~limits
+                         [ post ])
+                      ~f:fst)
+          in
+          match
+            choose_seeded_candidate ~limits ~accum_prec ~static_indices ~score ~validate:true
+              candidates pre
+          with
+          | Ok (p, _, _) -> Ok p
+          | Error _ as refused -> refused))
+  | Ranked
+      {
+        capacity;
+        cache_rate;
+        scalar_rate;
+        dram_rate;
+        matrix_rate;
+        gather_rate;
+        fill;
+        sector_rate;
+        wg_capacity;
+        copy_rate;
+      } -> (
+      let delivery = Option.is_some copy_rate in
+      let idle_rate = if delivery then ranking_staged_idle_rate ~limits else None in
+      let shared_rate = if delivery then ranking_shared_load_rate ~limits else None in
+      let barrier_rate = if delivery then ranking_barrier_rate ~limits else None in
+      let candidate_fill =
+        if delivery then
+          Option.map fill ~f:(fun fm ->
+              { fm with CM.fm_lane_width = ranking_fill_lane_width ~limits })
+        else fill
+      in
+      let rank_coalesced =
+        ranks_coalesced_with ~limits ~fill:candidate_fill ~sector_rate ~wg_capacity ~copy_rate
+      in
+      match seeded_candidates_judged ~capabilities ~limits ~min_reduction:1 ~rank_coalesced pre with
+      | Error _ as refused -> refused
+      | Ok candidates -> (
+          let peak_flops, peak_memory_bandwidth = envelope ~limits in
+          let score =
+            if not (delivery && Option.is_some candidate_fill) then None
+            else
+              Some
+                (fun post ->
+                  Option.map
+                    (segments_ranking ~capabilities ~capacity ~cache_bandwidth:cache_rate
+                       ~issue_rate:scalar_rate ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate
+                       ~device_gather_rate:gather_rate ~fill_model:candidate_fill
+                       ~transaction_rate:sector_rate ~workgroup_capacity:wg_capacity
+                       ~staged_copy_rate:copy_rate ~staged_idle_rate:idle_rate
+                       ~shared_load_rate:shared_rate ~barrier_rate ~peak_flops
+                       ~peak_memory_bandwidth ~limits [ post ])
+                    ~f:fst)
+          in
+          let admit_below =
+            ranked_below ~capacity ~cache_bandwidth:cache_rate ~issue_rate:scalar_rate
+              ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate ~device_gather_rate:gather_rate
+              ~fill_model:fill ~transaction_rate:sector_rate ~workgroup_capacity:wg_capacity
+              ~staged_copy_rate:copy_rate pre
+          in
+          let refuse_msg p =
+            sketch_params_label p
+            ^ ": the auto gate's ranking score does not place it below the preset"
+          in
+          match
+            choose_seeded_candidate ~admit:(admit_below, refuse_msg) ~limits ~accum_prec
+              ~static_indices ~score ~validate:true candidates pre
+          with
+          | Error _ as refused -> refused
+          | Ok (p, _, _) -> Ok p))
 
 let seeded_segment_params ~capabilities ~limits ~accum_prec ~static_indices ~gate ~ranked_below pre
     =
@@ -6478,10 +6800,64 @@ let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narr
           Some plan
       | plan ->
           report_plan (fun () -> seeded_plan_label plan);
-          (* Every reading the per-segment decisions rest on (gh-ocannl-1442, gh-ocannl-1479): the
-             staffed start re-decides on the search's own segments, which the plan digest does not
-             cover. *)
-          let gate_tag = seed_gate_tag gate in
+          (* Every reading the per-segment decisions rest on (gh-ocannl-1442, gh-ocannl-1479,
+             gh-ocannl-2516): the staffed start re-decides on the search's own segments, which the
+             plan digest does not cover. Model-ordered geometry selection reads the ranking rates on
+             both positive-threshold and delivery-mode ranked gates. *)
+          let selection_tag ~limits gate =
+            let rate = Option.value_map ~default:"none" ~f:Float.to_string in
+            let set key =
+              Option.value_map ~default:"" ~f:(fun r -> Printf.sprintf " %s=%s" key (rate (Some r)))
+            in
+            let occ_tag ~wg_capacity =
+              if
+                Option.is_none wg_capacity
+                && occupancy_disabled_for ~limits ~workgroup_capacity:(Some wg_capacity)
+              then " occ=off"
+              else ""
+            in
+            let extra_rates ~delivery =
+              if not delivery then ""
+              else
+                let lw = ranking_fill_lane_width ~limits in
+                set "idle_rate" (ranking_staged_idle_rate ~limits)
+                ^ set "shared_rate" (ranking_shared_load_rate ~limits)
+                ^ set "barrier_rate" (ranking_barrier_rate ~limits)
+                ^ if lw > 1 then Printf.sprintf " lane_width=%d" lw else ""
+            in
+            match gate with
+            | Min_reduction n when n <= 0 -> seed_gate_tag gate
+            | Min_reduction _ ->
+                let model_tag =
+                  match envelope ~limits with
+                  | None, None -> ""
+                  | _ ->
+                      let fill = ranking_fill_model ~limits in
+                      let copy_rate = ranking_staged_copy_rate ~limits in
+                      let wg_capacity = ranking_workgroup_capacity ~limits in
+                      " "
+                      ^ seed_gate_tag
+                          (Ranked
+                             {
+                               capacity = fst (ranking_capacity ~limits);
+                               cache_rate = ranking_cache_bandwidth ~limits;
+                               scalar_rate = ranking_issue_rate ~limits;
+                               dram_rate = ranking_dram_bandwidth ~limits;
+                               matrix_rate = ranking_mma_rate ~limits;
+                               gather_rate = ranking_device_gather_rate ~limits;
+                               fill;
+                               sector_rate = ranking_transaction_rate ~limits;
+                               wg_capacity;
+                               copy_rate;
+                             })
+                      ^ occ_tag ~wg_capacity ^ extra_rates ~delivery:true
+                in
+                seed_gate_tag gate ^ model_tag
+            | Ranked { wg_capacity; copy_rate; _ } ->
+                seed_gate_tag gate ^ occ_tag ~wg_capacity
+                ^ extra_rates ~delivery:(Option.is_some copy_rate)
+          in
+          let gate_tag = selection_tag ~limits gate in
           (* gh-ocannl-1697: the derivation over another split, under this one's settings, its
              decisions shared through the search's [memo]; it prints no census (the census is the
              untuned plan's). *)
@@ -6586,26 +6962,6 @@ let model_untuned_plan ~facts ~limits =
 let model_seeding ~facts ~limits =
   if seeded_default_backend facts then model_untuned_plan ~facts ~limits else None
 
-(* gh-ocannl-1600: whether [model_default] ranks the coalesced layouts: only where the terms that
-   tell them apart are priced -- the memory-transaction rate (with the lane group's width stated),
-   and a geometry term: the occupancy factor (its workgroup capacity, the device residency and the
-   fill model's multiprocessor count) or, since gh-ocannl-1821, the staged-copy term (its rate and a
-   fill model, whose launch tail it switches on). A coalesced layout never changes which lanes read
-   contiguous cells (its transactions equal its twin's); what it adds is geometry the uncoalesced
-   site cannot reach -- deep-K tiles and wider block tiles at a merged contraction -- which only
-   those terms order: the occupancy factor by their workgroup memory, the copy term by their
-   operands' reuse across the block. *)
-let model_ranks_coalesced ~limits =
-  let fill = Option.is_some (ranking_fill_model ~limits) in
-  Option.is_some (ranking_transaction_rate ~limits)
-  && (Option.is_some (ranking_workgroup_capacity ~limits)
-      (* The occupancy factor needs the residency and a multiprocessor count too (segments_legs): a
-         capacity that prices nothing must not admit what only it ranks. *)
-      && Option.is_some (Ir.Backend_intf.untimed_limits limits).resident_threads
-      && fill
-     || (Option.is_some (ranking_staged_copy_rate ~limits) && fill))
-  && Option.is_some limits.Ir.Backend_intf.simdgroup_width
-
 (* With a seeded incumbent, the scalar blocktiles keep the seeded plan's narrowing points and
    summation order, including at sites with widened accumulators (gh-ocannl-1405, gh-ocannl-2195).
    The model may also rank tensorized matmuls (gh-ocannl-1663), which can reround the sum. The
@@ -6685,6 +7041,7 @@ type explain_kernel = {
   ek_staged_bytes : float;
   ek_idle_bytes : float;
   ek_shared_loads : float;
+  ek_barriers : float;
 }
 
 type explain = {
@@ -8399,6 +8756,7 @@ module Make (D : Driver) = struct
                        ek_staged_bytes = l.kl_staged_bytes;
                        ek_idle_bytes = l.kl_idle_bytes;
                        ek_shared_loads = l.kl_shared_loads;
+                       ek_barriers = l.kl_barriers;
                      }));
             ex_operand_loads;
             ex_admitted;
@@ -8463,10 +8821,24 @@ module Make (D : Driver) = struct
             | segs -> Some (label p, explain ~ex_admitted:(admits p) segs))
       in
       let record = !record.sd_seeded in
-      (* gh-ocannl-1477: the leaf [model_default] anchors the walk on [prog] at -- the best-ranked
-         of the seeded plan's own sketches there ({!model_seeded_anchors}, from [seeded], the plan's
-         record for the units [prog] covers) -- marked [ex_anchor]; listed after the leaves when the
-         walk's leaves do not include it. *)
+      (* gh-ocannl-1278: the coalesced tuner branch's whole-routine leaves, listed on request to
+         check the score's ranking of them against timings, and always where [model_default] ranks
+         them (gh-ocannl-1600, {!model_ranks_coalesced}), so its pick is among the listed rows.
+         Admission here is conditional on ranking the coalesced branch. *)
+      let coalesced_explains ?(label = fun p -> spec_label (Whole (W_sketch p))) prog =
+        if not (coalesced || model_ranks_coalesced ~limits) then []
+        else
+          explain_leaves ~label
+            ~admits:(model_admits ~seeding ~coalesced:true)
+            prog
+            (coalesced_seed_params ~capabilities:caps ~is_gpu ~is_cpu ~limits prog)
+      in
+      (* gh-ocannl-1477 / gh-ocannl-2516: the leaf [model_default] anchors the walk on [prog] at --
+         the best-ranked of the seeded plan's own sketches there ({!model_seeded_anchors}, from
+         [seeded], the plan's record for the units [prog] covers) -- marked [ex_anchor] across the
+         combined uncoalesced and coalesced listings so a coalesced seeded anchor marks its existing
+         row in place rather than emitting a duplicate label; listed after the leaves only when
+         neither listing includes it. *)
       let leaf_explains ~seeded ~label prog =
         let leaves =
           match sketch_family_tree ~capabilities:caps ~is_gpu ~is_cpu ~limits prog with
@@ -8475,7 +8847,10 @@ module Make (D : Driver) = struct
                 (if Lazy.force geometry_lattice_enabled then lift_geometry_lattice tree else tree)
           | None -> []
         in
-        let listed = explain_leaves ~label ~admits:(fun p -> model_admits ~seeding p) prog leaves in
+        let listed =
+          explain_leaves ~label ~admits:(fun p -> model_admits ~seeding p) prog leaves
+          @ coalesced_explains ~label prog
+        in
         let rank (_, ex) = Option.value ex.ex_rank_ms ~default:Float.infinity in
         let anchors =
           List.map (model_seeded_anchors ~limits ~accum_prec ~static_indices ~seeded prog)
@@ -8492,18 +8867,6 @@ module Make (D : Driver) = struct
               List.map listed ~f:(fun (l, ex) ->
                   if String.equal l anchor then (l, { ex with ex_anchor = true }) else (l, ex))
             else listed @ [ row ]
-      in
-      (* gh-ocannl-1278: the coalesced tuner branch's whole-routine leaves, listed on request to
-         check the score's ranking of them against timings, and always where [model_default] ranks
-         them (gh-ocannl-1600, {!model_ranks_coalesced}), so its pick is among the listed rows.
-         Admission here is conditional on ranking the coalesced branch. *)
-      let coalesced_explains ?(label = fun p -> spec_label (Whole (W_sketch p))) prog =
-        if not (coalesced || model_ranks_coalesced ~limits) then []
-        else
-          explain_leaves ~label
-            ~admits:(model_admits ~seeding ~coalesced:true)
-            prog
-            (coalesced_seed_params ~capabilities:caps ~is_gpu ~is_cpu ~limits prog)
       in
       (* gh-ocannl-1438: [model_default]'s per-segment substitution, as it derives it
          ({!model_segments}: the search's fold-zeros segmentation of the searched program, when it
@@ -8526,14 +8889,10 @@ module Make (D : Driver) = struct
                   xs_segment = tag;
                   xs_candidates =
                     ("preset", explain [ post ])
-                    :: (leaf_explains
-                          ~seeded:(seeded_record_for_key ~plan ~record key)
-                          ~label:(fun p -> sketch_params_label p ^ " @" ^ tag)
-                          pre
-                       (* gh-ocannl-1600: the segment's coalesced menu, which [model_default]'s walk
-                          on the segment searches too where it ranks them. *)
-                       @ coalesced_explains ~label:(fun p -> sketch_params_label p ^ " @" ^ tag) pre
-                       );
+                    :: leaf_explains
+                         ~seeded:(seeded_record_for_key ~plan ~record key)
+                         ~label:(fun p -> sketch_params_label p ^ " @" ^ tag)
+                         pre;
                   (* gh-ocannl-1633: the segment under the configured preset -- what a substitution
                      ships where it leaves the segment unsketched ([model_default]'s
                      [apply_fiss]). *)
@@ -8545,10 +8904,9 @@ module Make (D : Driver) = struct
       {
         x_routine =
           (incumbent_label, explain incumbent)
-          :: (leaf_explains ~seeded:(List.map record ~f:snd)
-                ~label:(fun p -> spec_label (Whole (W_sketch p)))
-                base
-             @ coalesced_explains base);
+          :: leaf_explains ~seeded:(List.map record ~f:snd)
+               ~label:(fun p -> spec_label (Whole (W_sketch p)))
+               base;
         x_segments;
       }
 

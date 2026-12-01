@@ -8162,7 +8162,8 @@ box.
 - `affine.ml`: `legality_crosscheck`.
 - `backends.ml`: `debug_check_upload_arenas`.
 - `autotune.ml`: `autotune_bound_pruning`, `autotune_calibration_file`, `autotune_log`,
-  `autotune_log_seeding`, `autotune_progress`, `model_cache_bandwidth`, `model_cache_capacity`,
+  `autotune_log_seeding`, `autotune_progress`, `model_barrier_rate`, `model_cache_bandwidth`,
+  `model_cache_capacity`,
   `model_default_geometry_lattice`, `model_default_schedule`, `model_device_gather_rate`,
   `model_dram_bandwidth`, `model_fill_chains`, `model_fill_lane_width`, `model_fill_threads`,
   `model_issue_rate`, `model_mma_rate`, `model_multiprocessors`, `model_peak_flops`,

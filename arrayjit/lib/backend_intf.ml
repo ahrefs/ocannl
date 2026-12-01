@@ -386,6 +386,31 @@ let hip_workgroup_residency_of_devices (devices : hip_device_residency_query lis
   List.filter_map devices ~f:hip_device_workgroup_residency
   |> List.dedup_and_sort ~compare:compare_mp_residency_limits
 
+(* gh-ocannl-2516 / gh-ocannl-2518: concurrent resident workgroups per multiprocessor under physical
+   shared-memory, thread-slot, and block-slot caps. Charges [mp_workgroup_memory_reserve_bytes] per
+   resident block (CUDA reserves it per block, not once per SM; 0 on HIP). Shared by
+   [Sketch_families]'s nopad residency check and [Autotune]'s saturation occupancy fallback. *)
+let resident_blocks_per_mp ?simdgroup_width ~workgroup_bytes ~wg_threads (r : mp_residency_limits) :
+    int option =
+  if
+    r.mp_count <= 0 || r.mp_max_threads <= 0 || r.mp_workgroup_memory_bytes <= 0
+    || workgroup_bytes <= 0 || wg_threads <= 0
+  then None
+  else
+    let reserve = Int.max 0 r.mp_workgroup_memory_reserve_bytes in
+    let eff_threads =
+      match Option.first_some r.mp_warp_size simdgroup_width with
+      | Some w when w > 1 -> (wg_threads + w - 1) / w * w
+      | _ -> wg_threads
+    in
+    let by_threads =
+      let t = r.mp_max_threads / eff_threads in
+      match r.mp_max_blocks with Some b when b > 0 -> Int.min t b | _ -> t
+    in
+    let charge = workgroup_bytes + reserve in
+    if by_threads <= 0 || charge <= 0 then None
+    else Some (Int.min by_threads (r.mp_workgroup_memory_bytes / charge))
+
 type hardware_limits = {
   max_bound_pools : int option;
       (** Maximum number of distinct device-memory pools one routine may bind. [None] when the
@@ -680,6 +705,18 @@ type hardware_limits = {
           binding {!field-simdgroup_width} reads. Overridable by config [model_fill_lane_width];
           [None], which is [W = 1], the thread-only fill. Read wherever the fill model is but the
           [auto] seeding gate, which keeps the thread-only fill. Same cache identity as
+          {!field-cache_capacity_bytes}. *)
+  barrier_rate : float option; [@sexp.option]
+      (** [Untimed]: how many explicit workgroup thread-barriers per second the device retires --
+          the rate of the ranking score's workgroup-barrier term (gh-ocannl-2516,
+          {!Ir.Cost_model.workgroup_barriers}): explicit {!Low_level.t.Workgroup_barrier} arrivals
+          scaled by launch [block_threads] over their launch fill, added to the compute leg before
+          occupancy. Separates deeper K-tiles (fewer barriers per output tile) from guard-free
+          shallow K-tiles without confounding block-tile area. A FITTED constant
+          ([benchmarks/gh1600_txn_fit.py --barrier-rate]), per measured device class. Overridable by
+          config [model_barrier_rate]; [None] where unmeasured, which adds no term. Read by the leaf
+          ranking ([model_default], [model_explain], and model-ordered [seeded_params_judged]); the
+          [auto] seeding gate's preset comparison prices no barriers. Same cache identity as
           {!field-cache_capacity_bytes}. *)
   mma_peak_f16 : mma_peak option; [@sexp.option]
       (** [Reporting] (see {!limits_key}): advisory dense matrix-unit peak for FP16 operands, in
@@ -1210,6 +1247,7 @@ let no_hardware_limits =
     staged_idle_rate = None;
     shared_load_rate = None;
     fill_lane_width = None;
+    barrier_rate = None;
     mma_peak_f16 = None;
     mma_peak_bf16 = None;
     mma_peak_tf32 = None;
@@ -1568,6 +1606,7 @@ let limits_key
        staged_idle_rate = _;
        shared_load_rate = _;
        fill_lane_width = _;
+       barrier_rate = _;
        mma_peak_f16 = _;
        mma_peak_bf16 = _;
        mma_peak_tf32 = _;
@@ -1621,6 +1660,7 @@ type untimed_limits = {
   idle_rate : float option;  (** {!field-hardware_limits.staged_idle_rate}. *)
   shared_rate : float option;  (** {!field-hardware_limits.shared_load_rate}. *)
   lane_width : int option;  (** {!field-hardware_limits.fill_lane_width}. *)
+  sync_rate : float option;  (** {!field-hardware_limits.barrier_rate}. *)
 }
 (** The [Untimed] fields' readings, the one accessor their readers go through
     ([test/operations/limits_field_classes] refuses a direct read elsewhere). *)
@@ -1643,6 +1683,7 @@ let untimed_limits (l : hardware_limits) : untimed_limits =
     idle_rate = l.staged_idle_rate;
     shared_rate = l.shared_load_rate;
     lane_width = l.fill_lane_width;
+    sync_rate = l.barrier_rate;
   }
 
 type reporting_limits = {

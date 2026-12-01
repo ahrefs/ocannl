@@ -4,7 +4,8 @@
 Usage: gh1600_txn_fit.py CELL [CELL ...] [--band B] [--sector 32|64|128] [--rate R] [--show]
                          [--occupancy CAP,TPM] [--staged-rate R|sweep --listed-staged-rate L]
                          [--idle-rate R|sweep [--listed-idle-rate L]]
-                         [--shared-rate R|sweep [--listed-shared-rate L]] [--pairs]
+                         [--shared-rate R|sweep [--listed-shared-rate L]]
+                         [--barrier-rate R|sweep [--listed-barrier-rate L]] [--pairs]
                          [--census [CELL=]TIMING_STDERR ...]
 
   CELL      NAME=TSV,EXPLAIN: one site's stock timing rows (config autotune_calibration_file,
@@ -59,6 +60,11 @@ Usage: gh1600_txn_fit.py CELL [CELL ...] [--band B] [--sector 32|64|128] [--rate
             bytes over their fill, listed whether or not a rate priced them) moves its compute leg
             by idl * (1/R - 1/L), before its occupancy. With --staged-rate too, the two sweep
             jointly (a grid of pairs). Refuses listings without idl= (exit 2).
+  --barrier-rate  gh-ocannl-2516: re-score the explicit workgroup-barrier term at this rate
+            (thread-barriers/s; `none` for 0), or `sweep` a log grid, on a listing scored at
+            --listed-barrier-rate L (default 0, meaning none): each kernel's bar= (its filled
+            workgroup barriers, listed whether or not a rate priced them) moves its compute leg by
+            bar * (1/R - 1/L), before its occupancy. Refuses listings without bar= (exit 2).
   --shared-rate  gh-ocannl-2262: re-score the register-reuse term at this rate (cells/s), or
             `sweep` a log grid, on a listing scored at --listed-shared-rate L (default none): each
             kernel's shl= (its shared loads beyond the calibration tile's reuse, over their fill,
@@ -224,7 +230,9 @@ def parse_kernel(spec):
             # gh-ocannl-2262: None on a listing from before the term, which --shared-rate refuses.
             "shl": float(fields["shl"]) if "shl" in fields else None,
             # gh-ocannl-2280: None on a listing from before the term, which --idle-rate refuses.
-            "idl": float(fields["idl"]) if "idl" in fields else None}
+            "idl": float(fields["idl"]) if "idl" in fields else None,
+            # gh-ocannl-2516: None on a listing from before the term, which --barrier-rate refuses.
+            "bar": float(fields["bar"]) if "bar" in fields else None}
 
 
 def occupancy(wg, thr, cap, tpm):
@@ -250,7 +258,7 @@ def listing(path):
     return {l: (r, pos, adm, kernels.get(l)) for l, (r, pos, adm) in ranks.items()}
 
 
-def rescore(kernels, rate, sector, occ=None, staged=None, shared=None, idle=None):
+def rescore(kernels, rate, sector, occ=None, staged=None, shared=None, idle=None, barrier=None):
     total = 0.0
     for k in kernels:
         c = k["c"]
@@ -274,6 +282,11 @@ def rescore(kernels, rate, sector, occ=None, staged=None, shared=None, idle=None
             r, listed = shared
             inv = lambda x: 0.0 if not x else 1.0 / x
             c = c + (k["shl"] or 0.0) * (inv(r) - inv(listed)) * 1e3
+        if c is not None and barrier is not None:
+            # gh-ocannl-2516: (rate, listed rate), a rate of 0 meaning none.
+            r, listed = barrier
+            inv = lambda x: 0.0 if not x else 1.0 / x
+            c = c + (k["bar"] or 0.0) * (inv(r) - inv(listed)) * 1e3
         if c is not None:
             o = k["occ"] if occ is None else occupancy(k["wg"], k["thr"], *occ)
             c = c / o
@@ -319,8 +332,9 @@ def spread_of(cands):
     return q[8] / q[0]
 
 
-def evaluate(cands, rate, sector, band, occ=None, staged=None, shared=None, idle=None):
-    ranks = {l: rescore(c["kernels"], rate, sector, occ, staged, shared, idle) for l, c in cands.items()}
+def evaluate(cands, rate, sector, band, occ=None, staged=None, shared=None, idle=None, barrier=None):
+    ranks = {l: rescore(c["kernels"], rate, sector, occ, staged, shared, idle, barrier)
+             for l, c in cands.items()}
     labels = sorted(cands)
     decided = right = 0
     for i, a in enumerate(labels):
@@ -367,9 +381,11 @@ def print_pairs(cells, sector, scoring):
                             f" measured={ca['median'] / cb['median']:.3f} listed={listed:.3f}")
                     if any(v is not None for v in scoring.values()):
                         ra = rescore(ca["kernels"], scoring["rate"], sector, scoring["occ"],
-                                     scoring["staged"], scoring["shared"], scoring["idle"])
+                                     scoring["staged"], scoring["shared"], scoring["idle"],
+                                     scoring["barrier"])
                         rb = rescore(cb["kernels"], scoring["rate"], sector, scoring["occ"],
-                                     scoring["staged"], scoring["shared"], scoring["idle"])
+                                     scoring["staged"], scoring["shared"], scoring["idle"],
+                                     scoring["barrier"])
                         line += f" rescored={ra / rb:.3f}"
                     print(line)
 
@@ -413,6 +429,8 @@ def main():
     ap.add_argument("--listed-idle-rate", dest="listed_idle_rate", default="0")
     ap.add_argument("--shared-rate", dest="shared_rate")
     ap.add_argument("--listed-shared-rate", dest="listed_shared_rate", default="0")
+    ap.add_argument("--barrier-rate", dest="barrier_rate")
+    ap.add_argument("--listed-barrier-rate", dest="listed_barrier_rate", default="0")
     ap.add_argument("--pairs", action="store_true")
     ap.add_argument("--census", action="append", default=[], metavar="[CELL=]TIMING_STDERR",
                     help="stock timing cell's stderr for preset attribution (repeatable)")
@@ -430,6 +448,10 @@ def main():
             "--shared-rate", args.shared_rate, allow_sweep=True, allow_none=True)
         args.listed_shared_rate = parse_rate_arg(
             "--listed-shared-rate", args.listed_shared_rate, allow_none=True, allow_zero=True)
+        args.barrier_rate = parse_rate_arg(
+            "--barrier-rate", args.barrier_rate, allow_sweep=True, allow_none=True)
+        args.listed_barrier_rate = parse_rate_arg(
+            "--listed-barrier-rate", args.listed_barrier_rate, allow_none=True, allow_zero=True)
     except ValueError as e:
         print(f"gh1600_txn_fit: {e}", file=sys.stderr)
         return 2
@@ -482,15 +504,23 @@ def main():
             print(f"gh1600_txn_fit: {name}: --idle-rate needs kernel lines carrying idl="
                   " (a listing from before gh-ocannl-2280 has none)", file=sys.stderr)
             return 2
+        if args.barrier_rate is not None and any(
+                k["bar"] is None for c in cands.values() for k in c["kernels"]):
+            # A listing without bar= would re-score to itself at every rate and pass vacuously.
+            print(f"gh1600_txn_fit: {name}: --barrier-rate needs kernel lines carrying bar="
+                  " (a listing from before gh-ocannl-2516 has none)", file=sys.stderr)
+            return 2
         spread = spread_of(cands)
         unc = sum(c["uncovered"] for c in cands.values())
         base = evaluate(cands, None, args.sector, args.band)  # the listing as it was scored
-        if (args.shared_rate is not None or args.idle_rate is not None) and args.staged_rate is None:
-            # gh-ocannl-2262/2280: judged against the listing without the swept term(s).
+        if (args.shared_rate is not None or args.idle_rate is not None
+                or args.barrier_rate is not None) and args.staged_rate is None:
+            # gh-ocannl-2262/2280/2516: judged against the listing without the swept term(s).
             base = evaluate(
                 cands, None, args.sector, args.band,
                 shared=(0.0, args.listed_shared_rate) if args.shared_rate is not None else None,
-                idle=(0.0, args.listed_idle_rate) if args.idle_rate is not None else None)
+                idle=(0.0, args.listed_idle_rate) if args.idle_rate is not None else None,
+                barrier=(0.0, args.listed_barrier_rate) if args.barrier_rate is not None else None)
         if args.staged_rate is not None:
             # gh-ocannl-1821: the comparison is against the cell's fill-only reference, its `nostg`
             # listing, scored as listed -- the staged term cannot be subtracted back out of this
@@ -517,7 +547,22 @@ def main():
                 print(f"gh1600_txn_fit: {name}: nostg listing has no admitted candidates",
                       file=sys.stderr)
                 return 2
-            base = evaluate(ref_cands, None, args.sector, args.band)
+            if args.idle_rate is not None and args.listed_idle_rate:
+                if any(k["idl"] is None for c in ref_cands.values() for k in c["kernels"]):
+                    print(f"gh1600_txn_fit: {name}: nostg listing needs kernel lines carrying idl="
+                          " when --listed-idle-rate is nonzero", file=sys.stderr)
+                    return 2
+            if args.barrier_rate is not None and args.listed_barrier_rate:
+                if any(k["bar"] is None for c in ref_cands.values() for k in c["kernels"]):
+                    print(f"gh1600_txn_fit: {name}: nostg listing needs kernel lines carrying bar="
+                          " when --listed-barrier-rate is nonzero", file=sys.stderr)
+                    return 2
+            base = evaluate(
+                ref_cands, None, args.sector, args.band,
+                idle=((0.0, args.listed_idle_rate)
+                      if args.idle_rate is not None and args.listed_idle_rate else None),
+                barrier=((0.0, args.listed_barrier_rate)
+                         if args.barrier_rate is not None and args.listed_barrier_rate else None))
         summaries.append(
             f"{name}: joined={len(cands)} spread={spread:.3f} uncovered_accesses={unc}"
             f" off_agreement={base[0]:.1f}% decided={base[1]}"
@@ -526,11 +571,11 @@ def main():
     for line in summaries:
         print(line)
 
-    def judge(rate, staged=None, shared=None, idle=None):
+    def judge(rate, staged=None, shared=None, idle=None, barrier=None):
         rows = []
         for name, cands, spread, base in cells:
             agree, _, sets, ranks = evaluate(cands, rate, args.sector, args.band, occ, staged,
-                                             shared, idle)
+                                             shared, idle, barrier)
             pick, slow, best = sets.get("admitted+coalesced", (None, 1.0, None))
             _, adm_slow, _ = sets.get("admitted", (None, 1.0, None))
             _, base_adm_slow, _ = base[2].get("admitted", (None, 1.0, None))
@@ -553,7 +598,63 @@ def main():
             shared=((args.shared_rate, args.listed_shared_rate)
                     if one(args.shared_rate) else None),
             idle=((args.idle_rate, args.listed_idle_rate)
-                  if one(args.idle_rate) else None)))
+                  if one(args.idle_rate) else None),
+            barrier=((args.barrier_rate, args.listed_barrier_rate)
+                     if one(args.barrier_rate) else None)))
+
+    if args.shared_rate is not None and args.barrier_rate is not None:
+        print("gh1600_txn_fit: --barrier-rate cannot be combined with --shared-rate",
+              file=sys.stderr)
+        return 2
+    if args.barrier_rate is not None and args.shared_rate is None:
+        listed = args.listed_barrier_rate
+        rates = ([10 ** (e / 10) for e in range(90, 141)] if args.barrier_rate == "sweep"
+                 else [args.barrier_rate])
+        if args.staged_rate is None:
+            stageds = [None]
+        else:
+            stageds = ([10 ** (e / 10) for e in range(100, 141)] if args.staged_rate == "sweep"
+                       else [args.staged_rate])
+        if args.idle_rate is None:
+            idles = [None]
+        else:
+            idles = ([10 ** (e / 10) for e in range(100, 141)] if args.idle_rate == "sweep"
+                     else [args.idle_rate])
+        scored = []
+        for st in stageds:
+            for idl in idles:
+                for r in rates:
+                    rows = judge(args.rate or None,
+                                 None if st is None else (st, args.listed_staged_rate),
+                                 idle=None if idl is None else (idl, args.listed_idle_rate),
+                                 barrier=(r, listed))
+                    passing = sum(row[5] for row in rows)
+                    worst = max(row[3] for row in rows)
+                    least = min(row[1] for row in rows)
+                    scored.append(((-passing, worst, -least), r, st, idl))
+                    print(f"barrier_rate={r:.3e}"
+                          + ("" if st is None else f" staged_rate={st:.3e}")
+                          + ("" if idl is None else f" idle_rate={idl:.3e}")
+                          + f" passing={passing}/{len(rows)} worst_slowdown={worst:.3f}"
+                          f" least_agreement={least:.1f}%"
+                          + "".join(f" {row[0]}={row[1]:.1f}%@{row[3]:.3f}:{row[2]!r}" for row in rows))
+        (key, r, st, idl) = min(scored)
+        print(f"fit: model_barrier_rate={r:.6e}"
+              + ("" if st is None else f" model_staged_copy_rate={st:.6e}")
+              + ("" if idl is None else f" model_staged_idle_rate={idl:.6e}")
+              + f" passing={-key[0]}/{len(cells)} worst_slowdown={key[1]:.3f}"
+              f" least_agreement={-key[2]:.1f}%")
+        if args.show and len(rates) == 1 and len(stageds) == 1 and len(idles) == 1:
+            rows = judge(args.rate or None,
+                         None if st is None else (st, args.listed_staged_rate),
+                         idle=None if idl is None else (idl, args.listed_idle_rate),
+                         barrier=(r, listed))
+            for name, _, _, _, _, _, _, ranks, cands in rows:
+                for l in sorted(cands, key=lambda l: cands[l]["median"]):
+                    c = cands[l]
+                    print(f"  {name}: {l!r} median_ms={c['median']:.6f} rank_ms={ranks[l]:.6f}"
+                          f" admitted={str(c['admitted']).lower()}")
+        return 0 if len(rates) * len(stageds) * len(idles) > 1 or key[0] == -len(cells) else 1
 
     if args.shared_rate is not None:
         listed = args.listed_shared_rate

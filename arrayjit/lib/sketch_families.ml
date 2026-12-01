@@ -2168,42 +2168,39 @@ let bank_pad_drops_residency_tier ~(limits : Ir.Backend_intf.hardware_limits) ~g
             mp_workgroup_memory_reserve_bytes;
           }
         ->
-        if mp_count <= 0 || mp_max_threads <= 0 || mp_workgroup_memory_bytes <= 0 then false
-        else
-          let reserve = Int.max 0 mp_workgroup_memory_reserve_bytes in
-          let eff_threads =
-            match Option.first_some mp_warp_size limits.Ir.Backend_intf.simdgroup_width with
-            | Some w when w > 1 -> (wg_threads + w - 1) / w * w
-            | _ -> wg_threads
-          in
-          let by_threads =
-            let t = mp_max_threads / eff_threads in
-            match mp_max_blocks with Some b when b > 0 -> Int.min t b | _ -> t
-          in
-          if by_threads <= 1 then false
-          else
-            let unpadded_charge = unpadded_bytes + reserve
-            and padded_charge = padded_bytes + reserve in
-            let res_unpadded = Int.min by_threads (mp_workgroup_memory_bytes / unpadded_charge) in
-            let res_padded = Int.min by_threads (mp_workgroup_memory_bytes / padded_charge) in
+        let blocks_for bytes =
+          Ir.Backend_intf.resident_blocks_per_mp
+            ?simdgroup_width:limits.Ir.Backend_intf.simdgroup_width ~workgroup_bytes:bytes
+            ~wg_threads
+            {
+              mp_count;
+              mp_max_threads;
+              mp_max_blocks;
+              mp_warp_size;
+              mp_workgroup_memory_bytes;
+              mp_workgroup_memory_reserve_bytes;
+            }
+        in
+        match (blocks_for unpadded_bytes, blocks_for padded_bytes) with
+        | Some res_unpadded, Some res_padded ->
             let blocks_per_mp = grid_blocks / mp_count in
             res_padded > 0 && res_padded < res_unpadded
             && (blocks_per_mp > res_padded
-               || (blocks_per_mp = res_padded && grid_blocks % mp_count > 0)))
+               || (blocks_per_mp = res_padded && grid_blocks % mp_count > 0))
+        | _ -> false)
 
-(* gh-ocannl-1842: when a single-axis-contraction GPU scalar blocktile has [bk < bn/tn] dividing
-   [bn/tn] (e.g. 64x64x8/4x4 on qkv / standard matmuls: wg_x=16, bk=8), split the column workgroup
+(* gh-ocannl-1842 / gh-ocannl-2516: when a GPU scalar blocktile has [bk < bn/tn] dividing [bn/tn]
+   (e.g. 64x64x8/4x4 on qkv / outproj / standard matmuls: wg_x=16, bk=8), split the column workgroup
    axis into [(wg_x / bk, bk)] so hardware slot 0 (.x) has width [bk] and [Schedule.Stage]'s dense
    copy folds all three workgroup axes onto the tile with full thread participation and zero
    idle-lane [if (tx < bk)] / [if (ty < bk)] guards. The divisibility check [bm % (wg_y * factor) =
    0 && bn % (wg_y * factor) = 0] ensures that after slot 0 divides [k_i] (extent [bk]), the two
    remaining workgroup slots (widths [factor = wg_x / bk] and [wg_y]) divide the remaining spatial
    tile axis of both operands ([bm] on A and [bn] on B) evenly so both dense copies partition
-   without guards. Multi-axis contractions (e.g. uncoalesced outproj) already have the [coal-k]
-   branch with [bk >= wg_x] and far fewer barriers, so keeping their uncoalesced 64x64x8 unsplit
-   lets [model_family_search] continue to prefer [coal-k] over 32-barrier 64x64x8. *)
-let gpu_blocktile_split_wg_x ~single_k ~bm ~bn ~bk ~tm ~tn =
-  if single_k && tm > 0 && tn > 0 && bk > 0 then
+   without guards. The cost model's explicit workgroup-barrier term separates 32-barrier [64x64x8]
+   from larger-[bk] [coal-k] schedules without leaving multi-axis sites artificially guarded. *)
+let gpu_blocktile_split_wg_x ~bm ~bn ~bk ~tm ~tn =
+  if tm > 0 && tn > 0 && bk > 0 then
     let wg_y = bm / tm and wg_x = bn / tn in
     bk < wg_x
     && wg_x % bk = 0
@@ -2226,10 +2223,8 @@ let matmul_launch_geometry (site : matmul_site) (p : sketch_params) : Sched.laun
       if p.sk_mma then [ p.sk_simd ]
       else if p.sk_tm > 0 && p.sk_tn > 0 then
         let wg_y = p.sk_bm / p.sk_tm and wg_x = p.sk_bn / p.sk_tn in
-        if
-          gpu_blocktile_split_wg_x ~single_k:(List.is_empty site.m_ko) ~bm:p.sk_bm ~bn:p.sk_bn
-            ~bk:p.sk_bk ~tm:p.sk_tm ~tn:p.sk_tn
-        then [ wg_y; wg_x / p.sk_bk; p.sk_bk ]
+        if gpu_blocktile_split_wg_x ~bm:p.sk_bm ~bn:p.sk_bn ~bk:p.sk_bk ~tm:p.sk_tm ~tn:p.sk_tn then
+          [ wg_y; wg_x / p.sk_bk; p.sk_bk ]
         else [ wg_y; wg_x ]
       else []
     in
@@ -2315,9 +2310,7 @@ let gpu_sketch_schedule ~accum_prec ~(opt : LL.optimized) (site : matmul_site)
        _;
      } as p) : Sched.schedule =
   let layout = batch_layout_of p in
-  let split_wg_x =
-    gpu_blocktile_split_wg_x ~single_k:(List.is_empty site.m_ko) ~bm ~bn ~bk ~tm ~tn
-  in
+  let split_wg_x = gpu_blocktile_split_wg_x ~bm ~bn ~bk ~tm ~tn in
   (* One geometry description drives the accumulation nest, the expanded zeroing nest and the
      companion nests: per row/column chain position, the block split (Grid) and the register split
      (Workgroup), which is what makes their slots and workgroup extents agree by construction; batch

@@ -984,4 +984,39 @@ let () =
     "gh2552: executed 16x16x8/4x4 bgrid parity outproj fixture matches serial reference"
     (fun label ->
       p_close label (run_sibling ~routine_name:"scp_2552_par_16x16" p_16_out) want ~tol:(fun _ ->
+          1e-3));
+  (* Section 7 (gh-ocannl-2516): multi-axis contraction (outproj) 64x64x8/4x4 bgrid now takes the 3D
+     (8, 2, 16) workgroup split with zero copy guards and matches the serial reference on GPU. *)
+  let p_64x8_out =
+    Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits:rog_limits opt_out_2552
+    |> List.find_exn ~f:(fun (q : Autotune.sketch_params) ->
+        q.sk_gpu && (not q.sk_mma) && (not q.sk_epilogue) && q.sk_bm = 64 && q.sk_bn = 64
+        && q.sk_bk = 8 && q.sk_tm = 4 && q.sk_tn = 4 && q.sk_batch_grid && not q.sk_batch_inner)
+  in
+  let post_64x8_out =
+    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_64x8_out opt_out_2552) opt_out_2552
+  in
+  let dims_64x8 = LL.launch_dims post_64x8_out.LL.llc in
+  let guards_64x8 = ref [] in
+  Ll_test.walk post_64x8_out.LL.llc ~on_if:(fun c -> guards_64x8 := c :: !guards_64x8);
+  let stores_64x8 =
+    Ll_test.tile_store_partitions ~tiles:post_64x8_out.LL.workgroup_shared post_64x8_out.LL.llc
+  in
+  p "gh2516: outproj b256 64x64x8/4x4 bgrid launches a 3D (8, 2, 16) workgroup"
+    (Array.equal Int.equal dims_64x8.LL.block [| 8; 2; 16 |]);
+  p_empty "gh2516: outproj b256 64x64x8/4x4 bgrid has zero copy guards" ~over:stores_64x8
+    !guards_64x8;
+  p_all ~min:2
+    "gh2516: outproj b256 64x64x8/4x4 bgrid partitions both tile stores across 3 WG loops"
+    stores_64x8 ~f:(fun (n_wg, named_all) -> n_wg = 3 && named_all);
+  p_all ~min:1 "gh2516: outproj b256 64x64x8/4x4 bgrid maps slot 0 unit-stride on w minor axis"
+    (slot0_unit_on_src_minor_reads ~source:w_b256.Tensor.value post_64x8_out)
+    ~f:Fn.id;
+  p_all ~min:1 "gh2516: outproj b256 64x64x8/4x4 bgrid maps slot 0 unit-stride on x minor axis"
+    (slot0_unit_on_src_minor_reads ~source:x_b256.Tensor.value post_64x8_out)
+    ~f:Fn.id;
+  in_leg ~leg:gpu_leg
+    "gh2516: executed 64x64x8/4x4 bgrid 3D-split parity outproj fixture matches serial reference"
+    (fun label ->
+      p_close label (run_sibling ~routine_name:"scp_2516_par_64x8" p_64x8_out) want ~tol:(fun _ ->
           1e-3))

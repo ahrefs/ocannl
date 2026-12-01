@@ -509,6 +509,7 @@ let () =
           "--ocannl_model_staged_copy_rate=none";
           "--ocannl_model_staged_idle_rate=none";
           "--ocannl_model_shared_load_rate=none";
+          "--ocannl_model_barrier_rate=none";
         ]
     in
     match (status, String.split_lines stdout) with
@@ -568,3 +569,348 @@ let () =
       p label tensorized_performance);
   Verdict.in_leg ~leg:f16_leg "the reproducible f16 pick executes without tensorization"
     (fun label -> p label (not tensorized_reproducible))
+
+(* gh-ocannl-2516: model-ordered untuned seeding selects deep-K coal-k on outproj b256 under both
+   discrete HIP (tuf_like) and CUDA (rog_like) limits instead of 64x64x8/4x4, while unrated limits
+   and exact-tie ceilings preserve the fallback seeded_geometries order. *)
+let () =
+  let open Ir.Backend_intf in
+  let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
+  let w = NTDSL.init ~l:"sd_2516_w" ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell () in
+  let x = NTDSL.init ~l:"sd_2516_x" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 8; 32 ] ~f:cell () in
+  let%op d = w * x in
+  Train.set_materialized d.Tensor.value;
+  let base =
+    Context.lowered_for_decisions ~name:"sd_2516_outproj256" (Context.cpu ()) (Train.forward d)
+      Ir.Indexing.Empty
+  in
+  let rog_like =
+    {
+      no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 49152;
+      workgroup_residency =
+        [
+          {
+            mp_count = 46;
+            mp_max_threads = 1536;
+            mp_max_blocks = Some 24;
+            mp_warp_size = Some 32;
+            mp_workgroup_memory_bytes = 102400;
+            mp_workgroup_memory_reserve_bytes = 1024;
+          };
+        ];
+      max_workgroup_dims = Some (1024, 1024, 64);
+      max_grid_yz = Some 65535;
+      simdgroup_width = Some 32;
+      peak_flops = Some 1.5e13;
+      peak_memory_bandwidth = Some 8.0e12;
+      cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+      cache_bandwidth = Some 1.8e12;
+      issue_rate = Some 3.4e12;
+      dram_bandwidth = Some 6.0e11;
+      max_resident_threads = Some (46 * 1536);
+      multiprocessors = Some 46;
+      fill_threads = Some 256;
+      transaction_rate = Some 1.0e12;
+      staged_copy_rate = Some 1.0e12;
+      shared_load_rate = Some 2.5e12;
+      fill_lane_width = Some 32;
+      barrier_rate = Some 1.5e11;
+    }
+  in
+  let tuf_like =
+    {
+      no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 65536;
+      workgroup_residency =
+        [
+          {
+            mp_count = 16;
+            mp_max_threads = 2048;
+            mp_max_blocks = Some 32;
+            mp_warp_size = Some 32;
+            mp_workgroup_memory_bytes = 131072;
+            mp_workgroup_memory_reserve_bytes = 0;
+          };
+        ];
+      max_workgroup_dims = Some (1024, 1024, 1024);
+      max_grid_yz = Some 65535;
+      simdgroup_width = Some 32;
+      peak_flops = Some 1.0e13;
+      peak_memory_bandwidth = Some 6.0e12;
+      cache_capacity_bytes = Some (2 * 1024 * 1024 * 1024);
+      cache_bandwidth = Some 1.3e12;
+      issue_rate = Some 1.9e12;
+      dram_bandwidth = Some 2.6e11;
+      max_resident_threads = Some (16 * 2048);
+      multiprocessors = Some 16;
+      fill_threads = Some 512;
+      transaction_rate = Some 1.0e11;
+      workgroup_bytes_per_multiprocessor = Some 131072;
+      staged_copy_rate = Some 5.0e11;
+      staged_idle_rate = Some 3.0e11;
+      shared_load_rate = Some 6.3e11;
+      fill_lane_width = Some 32;
+      barrier_rate = Some 2.0e10;
+    }
+  in
+  let label_of limits =
+    Option.map
+      (Autotune.seeded_params ~limits ~min_reduction:32 base)
+      ~f:Autotune.sketch_params_label
+  in
+  let plan_seed_label ~facts ~limits =
+    match
+      Autotune.seeded_plan ~min_reduction:32 ~facts ~limits ~accum_prec:Fn.id ~static_indices:[]
+        base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  let unrated_like =
+    {
+      no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 65536;
+      max_workgroup_dims = Some (1024, 1024, 1024);
+      max_grid_yz = Some 65535;
+    }
+  in
+  p "gh2516: seeded_params on tuf_like outproj b256 picks 64x64x32/4x4 bgrid coal-k nopad"
+    (Option.equal String.equal (label_of tuf_like) (Some "gpu 64x64x32/4x4 bgrid coal-k nopad"));
+  p "gh2516: seeded_params on rog_like outproj b256 picks 64x64x64/4x4 bgrid coal-k"
+    (Option.equal String.equal (label_of rog_like) (Some "gpu 64x64x64/4x4 bgrid coal-k"));
+  p "gh2516: seeded_plan on tuf_like outproj b256 picks 64x64x32/4x4 bgrid coal-k nopad"
+    (Option.equal String.equal
+       (plan_seed_label ~facts:hip_facts ~limits:tuf_like)
+       (Some "gpu 64x64x32/4x4 bgrid coal-k nopad"));
+  p "gh2516: seeded_plan on rog_like outproj b256 picks 64x64x64/4x4 bgrid coal-k"
+    (Option.equal String.equal
+       (plan_seed_label ~facts:cuda_facts ~limits:rog_like)
+       (Some "gpu 64x64x64/4x4 bgrid coal-k"));
+  p "gh2516: unrated negative control falls back to 64x64x8/4x4 bgrid"
+    (Option.equal String.equal (label_of unrated_like) (Some "gpu 64x64x8/4x4 bgrid"));
+  p "gh2516: threshold 0 still refuses seeding"
+    (Option.is_none
+       (Autotune.seeded_plan ~min_reduction:0 ~facts:cuda_facts ~limits:rog_like ~accum_prec:Fn.id
+          ~static_indices:[] base));
+  (* gh-ocannl-2516: when the leaf scorer's top-ranked sketch fails the auto gate against the preset
+     (on 32x32x128: shared_load_rate penalizes 32x32x16/2x2 so 64-thread 32x32x8/4x4 wins leaf
+     ranking, then loses to the DRAM-bound preset under the auto gate while 256-thread 32x32x16/2x2
+     beats it because the gate ignores shared_load_rate), Ranked seeding falls through to the
+     highest-ranked eligible sketch that beats the preset instead of retaining the preset. *)
+  let sw = NTDSL.init ~l:"sd_2516_sw" ~prec:Ir.Ops.single ~o:[ 32 ] ~i:[ 128 ] ~f:cell () in
+  let sx = NTDSL.init ~l:"sd_2516_sx" ~prec:Ir.Ops.single ~o:[ 128 ] ~i:[ 32 ] ~f:cell () in
+  let%op sd = sw * sx in
+  Train.set_materialized sd.Tensor.value;
+  let small_base =
+    Context.lowered_for_decisions ~name:"sd_2516_small_fallthrough" (Context.cpu ())
+      (Train.forward sd) Ir.Indexing.Empty
+  in
+  let fallthrough_limits =
+    {
+      rog_like with
+      cache_capacity_bytes = Some 0;
+      cache_bandwidth = None;
+      transaction_rate = None;
+      issue_rate = Some 2.0e11;
+      dram_bandwidth = Some 5.0e9;
+      staged_copy_rate = Some 1.0e12;
+      shared_load_rate = Some 1.0e6;
+      barrier_rate = None;
+      fill_threads = Some 256;
+      multiprocessors = Some 46;
+    }
+  in
+  let fallthrough_gate =
+    Autotune.Ranked
+      {
+        capacity = Some 0;
+        cache_rate = None;
+        scalar_rate = fallthrough_limits.issue_rate;
+        dram_rate = fallthrough_limits.dram_bandwidth;
+        matrix_rate = None;
+        gather_rate = None;
+        fill = Autotune.ranking_fill_model ~limits:fallthrough_limits;
+        sector_rate = None;
+        wg_capacity = None;
+        copy_rate = fallthrough_limits.staged_copy_rate;
+      }
+  in
+  let fallthrough_leaf =
+    Option.map
+      (Autotune.seeded_params ~limits:fallthrough_limits ~min_reduction:1 small_base)
+      ~f:Autotune.sketch_params_label
+  in
+  let fallthrough_plan =
+    match
+      Autotune.seeded_plan ~seed_gate:fallthrough_gate ~facts:cuda_facts ~limits:fallthrough_limits
+        ~accum_prec:Fn.id ~static_indices:[] small_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  p
+    "gh2516: Ranked seeding falls through past a top leaf that loses the auto gate to one that \
+     beats the preset"
+    (Option.equal String.equal fallthrough_leaf (Some "gpu 32x32x8/4x4")
+    && Option.equal String.equal fallthrough_plan (Some "gpu 32x32x16/2x2"));
+  (* gh-ocannl-2516: the auto gate's preset comparison ignores barrier_rate and staged_idle_rate
+     (ocannl_config.reference). Pin with a single fixed eligible candidate (16x16x8/4x4 via thread
+     and shared-memory caps) so a geometry change cannot mask admission: even an extreme 1/s barrier
+     and idle rate leaves preset admission unchanged. *)
+  let fixed_limits_off =
+    {
+      fallthrough_limits with
+      max_threads_per_workgroup = Some 32;
+      max_workgroup_memory_bytes = Some 2048;
+      dram_bandwidth = Some 5.0e8;
+      shared_load_rate = None;
+      staged_idle_rate = None;
+      barrier_rate = None;
+    }
+  in
+  let fixed_limits_extreme =
+    { fixed_limits_off with staged_idle_rate = Some 1.0; barrier_rate = Some 1.0 }
+  in
+  let fixed_gate limits =
+    Autotune.Ranked
+      {
+        capacity = Some 0;
+        cache_rate = None;
+        scalar_rate = limits.issue_rate;
+        dram_rate = limits.dram_bandwidth;
+        matrix_rate = None;
+        gather_rate = None;
+        fill = Autotune.ranking_fill_model ~limits;
+        sector_rate = None;
+        wg_capacity = None;
+        copy_rate = limits.staged_copy_rate;
+      }
+  in
+  let fixed_pick limits =
+    match
+      Autotune.seeded_plan ~seed_gate:(fixed_gate limits) ~facts:cuda_facts ~limits
+        ~accum_prec:Fn.id ~static_indices:[] small_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  p "gh2516: auto gate preset comparison ignores barrier_rate on a fixed leaf"
+    (Option.equal String.equal (fixed_pick fixed_limits_off) (Some "gpu 16x16x8/4x4")
+    && Option.equal String.equal (fixed_pick fixed_limits_extreme) (Some "gpu 16x16x8/4x4"));
+  (* gh-ocannl-2516: idle-only fixed-leaf witness on guarded wgrad (64x64x8/4x4 keeps its Workgroup
+     i < 8 copy guard and reports strictly positive staged_idle_copies). With [fill = None] and
+     [copy_rate = Some _], [choose_seeded_candidate] tries only the first geometry (64x64x8/4x4)
+     without reordering or falling through, so restoring [staged_idle_rate] inside [seeded_ranker]
+     would immediately reject admission under [staged_idle_rate = Some 1.0]. *)
+  let wg_dy = NTDSL.init ~l:"sd_2516_wg_dy" ~prec:Ir.Ops.single ~o:[ 128; 512 ] ~f:cell () in
+  let wg_x = NTDSL.init ~l:"sd_2516_wg_x" ~prec:Ir.Ops.single ~o:[ 128; 1024 ] ~f:cell () in
+  let%op wg_dw = wg_dy +* "ko; ki => oi" wg_x in
+  Train.set_materialized wg_dw.Tensor.value;
+  let wg_base =
+    Context.lowered_for_decisions ~name:"sd_2516_wgrad_idle" (Context.cpu ()) (Train.forward wg_dw)
+      Ir.Indexing.Empty
+  in
+  let wg_idle_bytes =
+    match Autotune.seeded_params ~limits:unrated_like ~min_reduction:32 wg_base with
+    | None -> 0.
+    | Some sp ->
+        let post =
+          Ir.Schedule.apply
+            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp wg_base)
+            { wg_base with Ir.Low_level.traced_store = Hashtbl.copy wg_base.traced_store }
+        in
+        let is_staged tn =
+          Set.mem post.workgroup_shared tn
+          && (not (Set.mem post.simdgroup_fragments tn))
+          && not (Set.mem post.masked_fragments tn)
+        in
+        let census = Ir.Cost_model.operand_census ~is_staged post.llc in
+        List.sum (module Float) census.oc_idle ~f:(fun c -> c.Ir.Cost_model.sc_bytes)
+  in
+  p "gh2516: guarded wgrad 64x64x8/4x4 leaf reports strictly positive staged_idle_copies"
+    Float.(wg_idle_bytes > 0.);
+  let idle_limits_off =
+    {
+      rog_like with
+      cache_capacity_bytes = Some 0;
+      cache_bandwidth = None;
+      transaction_rate = None;
+      multiprocessors = None;
+      fill_threads = None;
+      issue_rate = Some 1.0e12;
+      dram_bandwidth = Some 1.0e9;
+      staged_copy_rate = Some 1.0e12;
+      shared_load_rate = None;
+      staged_idle_rate = None;
+      barrier_rate = None;
+    }
+  in
+  let idle_limits_extreme = { idle_limits_off with staged_idle_rate = Some 1.0 } in
+  let idle_gate =
+    Autotune.Ranked
+      {
+        capacity = Some 0;
+        cache_rate = None;
+        scalar_rate = idle_limits_off.issue_rate;
+        dram_rate = idle_limits_off.dram_bandwidth;
+        matrix_rate = None;
+        gather_rate = None;
+        fill = None;
+        sector_rate = None;
+        wg_capacity = None;
+        copy_rate = idle_limits_off.staged_copy_rate;
+      }
+  in
+  let idle_pick limits =
+    match
+      Autotune.seeded_plan ~seed_gate:idle_gate ~facts:cuda_facts ~limits ~accum_prec:Fn.id
+        ~static_indices:[] wg_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  p "gh2516: auto gate preset comparison ignores staged_idle_rate on a guarded fixed leaf"
+    (Option.equal String.equal (idle_pick idle_limits_off) (Some "gpu 64x64x8/4x4")
+    && Option.equal String.equal (idle_pick idle_limits_extreme) (Some "gpu 64x64x8/4x4"));
+  (* gh-ocannl-2516: eight-head QKV (8 heads x 32 columns -> coalesced width 256) must judge
+     coalesced padding on the prepared coalesced width rather than uncoalesced m_nj = 32, so untuned
+     seeding admits and picks 64x64x8/4x4 bgrid coal-n. *)
+  let qkv_w = NTDSL.init ~l:"sd_2516_wqkv" ~prec:Ir.Ops.single ~o:[ 8; 32 ] ~i:[ 256 ] ~f:cell () in
+  let qkv_x =
+    NTDSL.init ~l:"sd_2516_xqkv" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 256 ] ~f:cell ()
+  in
+  let%op qkv_d = qkv_w * qkv_x in
+  Train.set_materialized qkv_d.Tensor.value;
+  let qkv_base =
+    Context.lowered_for_decisions ~name:"sd_2516_qkv_b256" (Context.cpu ()) (Train.forward qkv_d)
+      Ir.Indexing.Empty
+  in
+  let qkv_pick =
+    match
+      Autotune.seeded_plan ~min_reduction:32 ~facts:cuda_facts ~limits:rog_like ~accum_prec:Fn.id
+        ~static_indices:[] qkv_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  p "gh2516: seeded_plan on 8-head qkv b256 admits and picks 64x64x8/4x4 bgrid coal-n"
+    (Option.equal String.equal qkv_pick (Some "gpu 64x64x8/4x4 bgrid coal-n"))

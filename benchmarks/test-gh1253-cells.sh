@@ -275,6 +275,7 @@ if harness_leg '1: refuses incompatible options before building'; then
   for spec in 'TIME_REPEATS=0|TIME_REPEATS must be a positive integer' \
     'STAGED_COPY_RATE=5e11|STAGED_COPY_RATE conflicts with this mode' \
     'STAGED_IDLE_RATE=5e11|STAGED_IDLE_RATE conflicts with this mode' \
+    'BARRIER_RATE=1.5e11|BARRIER_RATE conflicts with this mode' \
     'SITES=outproj:1,16,0,2,4|invalid dimensions' \
     'SITES=wgrad:1,32,32,32 wgrad:1,32,32,32|duplicate site'; do
     setting=${spec%%|*}
@@ -382,7 +383,7 @@ if harness_leg '5: stock agreement uses preset attribution and retains the seria
     grep -qF 'conflicting autotune-seeding: plan values' "$TMP/runs/conflict/stdout"
   # The serial report below is the base reader's output for the single-seeded-row fixture.
   # A second seeded row defeats the old uniqueness heuristic.
-  serial_arms=(ceilings nofill nomma mmaonly noocc notxn nostg noidl noilp noshl nolane shipped)
+  serial_arms=(ceilings nofill nomma mmaonly noocc notxn nostg noidl nobar noilp noshl nolane shipped)
   {
     for arm in "${serial_arms[@]}"; do
       cat <<SERIAL
@@ -1269,5 +1270,67 @@ TSV
   check 'EXPLAIN_ONLY refusal-only stock preflight names the .tsv.stock path' \
     grep -qF "EXPLAIN_ONLY: no admitted timing rows for site wgrad:1,32,32,32 in $refstock/$site.tsv.stock" \
       "$TMP/runs/refstock-replay/stdout"
+fi
+if harness_leg '11: gh1600_txn_fit --barrier-rate refuses listings without bar= and rescores ones with it'; then
+  txn_fit="$tree/benchmarks/gh1600_txn_fit.py"
+  bar_dir="$TMP/runs/barrier-fit"
+  mkdir -p "$bar_dir"
+  cat >"$bar_dir/rows.tsv" <<'TSV'
+cuda	11111111/aaaaaaaa	rs_stub	W_sketch[many_bar]	2.000		1	4	8	false	false	false
+cuda	22222222/bbbbbbbb	rs_stub	W_sketch[few_bar]	1.000		1	4	8	false	false	false
+TSV
+  cat >"$bar_dir/no_bar.out" <<'OUT'
+rank-site: explain site=outproj label="W_sketch[many_bar]" rank_ms=1.000000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[many_bar]" kernels=c=1.000000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=5248,thr=256,occ=1.000000,stg=2.710000e+08,shl=0.000000e+00,idl=0.000000e+00
+rank-site: explain site=outproj label="W_sketch[few_bar]" rank_ms=1.000000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[few_bar]" kernels=c=1.000000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=34816,thr=256,occ=1.000000,stg=2.710000e+08,shl=0.000000e+00,idl=0.000000e+00
+OUT
+  cat >"$bar_dir/with_bar.out" <<'OUT'
+rank-site: explain site=outproj label="W_sketch[many_bar]" rank_ms=1.000000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[many_bar]" kernels=c=1.000000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=5248,thr=256,occ=1.000000,stg=2.710000e+08,shl=0.000000e+00,idl=0.000000e+00,bar=3.390000e+07
+rank-site: explain site=outproj label="W_sketch[few_bar]" rank_ms=1.000000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[few_bar]" kernels=c=1.000000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=34816,thr=256,occ=1.000000,stg=2.710000e+08,shl=0.000000e+00,idl=0.000000e+00,bar=4.240000e+06
+OUT
+  got=0
+  python3 "$txn_fit" --barrier-rate 1.5e11 "w=$bar_dir/rows.tsv,$bar_dir/no_bar.out" \
+    >"$bar_dir/no_bar.stdout" 2>"$bar_dir/no_bar.stderr" || got=$?
+  check 'gh1600_txn_fit --barrier-rate refuses listings without bar=' test "$got" = 2
+  check 'missing bar= refusal names bar=' grep -qF 'needs kernel lines carrying bar=' "$bar_dir/no_bar.stderr"
+  check 'missing bar= refusal emits no stdout' test ! -s "$bar_dir/no_bar.stdout"
+  got=0
+  python3 "$txn_fit" --barrier-rate 1.5e11 "w=$bar_dir/rows.tsv,$bar_dir/with_bar.out" \
+    >"$bar_dir/with_bar.stdout" 2>"$bar_dir/with_bar.stderr" || got=$?
+  check 'gh1600_txn_fit --barrier-rate succeeds and separates tied schedules with bar=' test "$got" = 0
+  check 'gh1600_txn_fit --barrier-rate picks the few-barrier leaf at 100% agreement' \
+    grep -qF "w=100.0%@1.000:'W_sketch[few_bar]'" "$bar_dir/with_bar.stdout"
+  # Joint --staged-rate + --barrier-rate with a nonzero --listed-barrier-rate subtracts the listed
+  # barrier charge from the nostg reference (and refuses a nostg reference without bar=).
+  # In nostg_with_bar.out, many_bar has c=1.200 (bar=3.39e7 -> -0.226 ms -> 0.974 ms stripped) and
+  # few_bar has c=1.100 (bar=4.24e6 -> -0.028 ms -> 1.072 ms stripped): as listed, few_bar wins
+  # (100% off_agreement); once the listed barrier charge is stripped, many_bar wins (0% off_agreement).
+  cat >"$bar_dir/nostg_with_bar.out" <<'OUT'
+rank-site: explain site=outproj label="W_sketch[many_bar]" rank_ms=1.200000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[many_bar]" kernels=c=1.200000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=5248,thr=256,occ=1.000000,stg=0.000000e+00,shl=0.000000e+00,idl=0.000000e+00,bar=3.390000e+07
+rank-site: explain site=outproj label="W_sketch[few_bar]" rank_ms=1.100000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[few_bar]" kernels=c=1.100000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=34816,thr=256,occ=1.000000,stg=0.000000e+00,shl=0.000000e+00,idl=0.000000e+00,bar=4.240000e+06
+OUT
+  got=0
+  python3 "$txn_fit" --staged-rate 1e12 --listed-staged-rate 1e12 \
+    --barrier-rate 1.5e11 --listed-barrier-rate 1.5e11 \
+    "w=$bar_dir/rows.tsv,$bar_dir/with_bar.out,$bar_dir/no_bar.out" \
+    >"$bar_dir/joint_nobar.out" 2>"$bar_dir/joint_nobar.err" || got=$?
+  check 'joint --staged-rate + --barrier-rate refuses nostg reference without bar= when listed rate is nonzero' \
+    test "$got" = 2
+  check 'joint missing nostg bar= names nostg listing' \
+    grep -qF 'nostg listing needs kernel lines carrying bar=' "$bar_dir/joint_nobar.err"
+  got=0
+  python3 "$txn_fit" --staged-rate 1e12 --listed-staged-rate 1e12 \
+    --barrier-rate 1.5e11 --listed-barrier-rate 1.5e11 \
+    "w=$bar_dir/rows.tsv,$bar_dir/with_bar.out,$bar_dir/nostg_with_bar.out" \
+    >"$bar_dir/joint_withbar.out" 2>"$bar_dir/joint_withbar.err" || got=$?
+  check 'joint --staged-rate + --barrier-rate succeeds and strips listed barrier from nostg baseline' \
+    test "$got" = 0
+  check 'joint --staged-rate + --barrier-rate off baseline reflects stripped nostg order' \
+    grep -qF "off_agreement=0.0% decided=1 off_admitted='W_sketch[many_bar]'@2.000" "$bar_dir/joint_withbar.out"
 fi
 finish

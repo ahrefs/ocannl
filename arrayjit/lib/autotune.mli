@@ -2482,6 +2482,12 @@ val ranking_fill_lane_width : limits:Ir.Backend_intf.hardware_limits -> int
     the thread-only fill -- where neither states one. {!ranking_fill_model} carries it; the [auto]
     seeding gate resets it to 1. An [Untimed] reading, like {!ranking_capacity}. *)
 
+val ranking_barrier_rate : limits:Ir.Backend_intf.hardware_limits -> float option
+(** The ranking score's workgroup-barrier rate, in explicit thread-barriers/s (gh-ocannl-2516,
+    {!Ir.Cost_model.workgroup_barriers}): config [model_barrier_rate] ([none]: no barrier term) over
+    the backend's advisory [barrier_rate]. Read by the leaf ranking and model-ordered seeding, not
+    the [auto] seeding gate's preset comparison. An [Untimed] reading, like {!ranking_capacity}. *)
+
 val ranking_fill_chains : limits:Ir.Backend_intf.hardware_limits -> int
 (** The launch fill's per-thread ILP cap (gh-ocannl-1639, {!Ir.Cost_model.fill_model}'s
     [fm_chains]): config [model_fill_chains] ([none]: 1) over the backend's advisory [fill_chains],
@@ -3231,6 +3237,12 @@ type explain_kernel = {
           rate ({!Ir.Cost_model.filled_shared_loads}), counted whether or not a rate prices them. A
           listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
           [shl * (1/R - 1/L) / occ] to [c]. *)
+  ek_barriers : float;
+      (** gh-ocannl-2516: its explicit workgroup thread-barriers
+          ({!Ir.Cost_model.workgroup_barriers}) as the compute leg divides them by the barrier rate
+          ({!Ir.Cost_model.filled_barriers}), counted whether or not a rate prices them. A listing
+          scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding [bar * (1/R - 1/L) / occ]
+          to [c]. *)
 }
 (** One kernel of an explained candidate: what [benchmarks/gh1442_agreement.py --fit-txn] re-scores
     offline, the candidate's score being the sum over its kernels of the larger leg. *)
