@@ -879,9 +879,28 @@ let case_top_level_local_two_routines () =
           ~seed:[ (ku, k_vals); (out_yu_sc, blank 1) ]
           ~read:[ out_yu_sc ])).(0)
   in
+  let mat_add_k ~tag ~v =
+    let km = mk (tag ^ "k") and tm = mk ~dims:[| 1 |] (tag ^ "t") in
+    let ym = mk ~dims:[| 1 |] (tag ^ "y") and om = mk ~dims:[| 1 |] (tag ^ "o") in
+    List.iter [ km; tm; ym; om ] ~f:materialize;
+    let llc_m =
+      List.reduce_exn ~f:seq
+        [
+          set tm [| fixed 0 |] (c v);
+          set ym [| fixed 0 |] (add (get tm [| fixed 0 |]) (get km [| fixed 0 |]));
+          set om [| fixed 0 |] (get ym [| fixed 0 |]);
+        ]
+    in
+    (List.hd_exn
+       (execute ~name:("cpse_" ^ tag)
+          (optimize ~name:("cpse_" ^ tag) llc_m)
+          ~seed:[ (km, k_vals); (om, blank 1) ]
+          ~read:[ om ])).(0)
+  in
+  let mat_sc = mat_add_k ~tag:"tlruscm" ~v:5. in
   p
-    (label ^ ": R2 Local_scope supplying tmp_u executes to 5 + k[0]")
-    (Float.equal got_sc (5. +. k_vals.(0)));
+    (label ^ ": R2 Local_scope supplying tmp_u matches materialized replay-time oracle (5 + k[0])")
+    (Float.equal got_sc mat_sc && Float.equal got_sc (5. +. k_vals.(0)));
 
   (* Consumer [Local_scope] whose body declares [tmp_u] via [Declare_local] also supplies [tmp_u] in
      scope for inherited replay. *)
@@ -910,9 +929,11 @@ let case_top_level_local_two_routines () =
           ~seed:[ (ku, k_vals); (out_yu_sc2, blank 1) ]
           ~read:[ out_yu_sc2 ])).(0)
   in
+  let mat_sc2 = mat_add_k ~tag:"tlrusc2m" ~v:9. in
   p
-    (label ^ ": R2 Local_scope declaring tmp_u in body executes to 9 + k[0]")
-    (Float.equal got_sc2 (9. +. k_vals.(0)));
+    (label
+   ^ ": R2 Local_scope declaring tmp_u in body matches materialized replay-time oracle (9 + k[0])")
+    (Float.equal got_sc2 mat_sc2 && Float.equal got_sc2 (9. +. k_vals.(0)));
 
   (* Reversed-order declaration inside a consumer [Local_scope] body (gh-ocannl-2100): reading [yu]
      before [Declare_local tmp_u] in the same body must be refused with [19:declare-local]. *)
@@ -996,6 +1017,26 @@ let case_top_level_local_two_routines () =
     (Float.equal got_sib1 mat_sib && Float.equal got_sib2 mat_sib
    && Float.equal got_sib1 sib_expected);
 
+  (* [If] condition [Local_scope] supplying [tmp_u] for the guarded body (emitted in one enclosing
+     block by [C_syntax.pp_ll]). *)
+  let out_if = mk ~dims:[| 1 |] "tlruoutif" in
+  materialize out_if;
+  let llc_if = if_ (sib_scope ()) (set out_if [| fixed 0 |] (get yu [| fixed 0 |])) in
+  let o_if = optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_if" llc_if in
+  p
+    (label ^ ": R2 If-condition Local_scope supplying tmp_u inlines inherited y in guarded body")
+    (known_virtual o_if yu && count_get o_if yu = 0);
+  let got_if =
+    (List.hd_exn
+       (execute ~name:"cpse_tlru_if" o_if
+          ~seed:[ (ku, k_vals); (out_if, blank 1) ]
+          ~read:[ out_if ])).(0)
+  in
+  let mat_if = mat_add_k ~tag:"tlruifm" ~v:6. in
+  p
+    (label ^ ": R2 If-condition Local_scope matches materialized replay-time oracle (6 + k[0])")
+    (Float.equal got_if mat_if && Float.equal got_if (6. +. k_vals.(0)));
+
   (* Self-contained sibling [Local_scope] inside an inherited template: Routine 1 stores virtual
      [ys[0] := Local_scope tmp_s { tmp_s := 5; tmp_s := tmp_s + 1 } + Get_local tmp_s], and Routine
      2 reads [ys[0]] without any external declaration of [tmp_s]. *)
@@ -1071,7 +1112,21 @@ let case_top_level_local_two_routines () =
   let got_f2 =
     (List.hd_exn (execute ~name:"cpse_tlrf_r2" of2 ~seed:[ (out_yf, blank 1) ] ~read:[ out_yf ])).(0)
   in
-  p (label ^ ": R2 reading omitted-local cell y[1] executes to 7.") (Float.equal got_f2 7.);
+  let mat_f2 =
+    let yfm = mk "tlrfym" and out_yfm = mk ~dims:[| 1 |] "tlrfoutym" in
+    List.iter [ yfm; out_yfm ] ~f:materialize;
+    let llc_fm =
+      seq (set yfm [| fixed 1 |] (c 7.)) (set out_yfm [| fixed 0 |] (get yfm [| fixed 1 |]))
+    in
+    (List.hd_exn
+       (execute ~name:"cpse_tlrf_m"
+          (optimize ~name:"cpse_tlrf_m" llc_fm)
+          ~seed:[ (out_yfm, blank 1) ]
+          ~read:[ out_yfm ])).(0)
+  in
+  p
+    (label ^ ": R2 reading omitted-local cell y[1] matches materialized oracle (7.)")
+    (Float.equal got_f2 mat_f2 && Float.equal got_f2 7.);
 
   (* Dead Where-arm elision: Routine 1 stores [yw[i] := where (i < 1) (Get_local tmp_w) 7.], and
      Routine 2 reads only [yw[1]] without declaring [tmp_w]. [close_replay] elides the dead arm
@@ -1099,7 +1154,24 @@ let case_top_level_local_two_routines () =
   let got_w2 =
     (List.hd_exn (execute ~name:"cpse_tlrw_r2" ow2 ~seed:[ (out_yw, blank 1) ] ~read:[ out_yw ])).(0)
   in
-  p (label ^ ": R2 reading dead-Where-arm cell yw[1] executes to 7.") (Float.equal got_w2 7.);
+  let mat_w2 =
+    let ywm = mk "tlrwym" and out_ywm = mk ~dims:[| 1 |] "tlrwoutym" in
+    List.iter [ ywm; out_ywm ] ~f:materialize;
+    let iwm = sym () in
+    let llc_wm =
+      seq
+        (loop_n iwm dim (set ywm [| iter iwm |] (where_ (lt (embed iwm) (ic 1)) (c 13.) (c 7.))))
+        (set out_ywm [| fixed 0 |] (get ywm [| fixed 1 |]))
+    in
+    (List.hd_exn
+       (execute ~name:"cpse_tlrw_m"
+          (optimize ~name:"cpse_tlrw_m" llc_wm)
+          ~seed:[ (out_ywm, blank 1) ]
+          ~read:[ out_ywm ])).(0)
+  in
+  p
+    (label ^ ": R2 reading dead-Where-arm cell yw[1] matches materialized oracle (7.)")
+    (Float.equal got_w2 mat_w2 && Float.equal got_w2 7.);
 
   (* Unobservable y read inside Routine 1 stays virtual for same-routine inlining (matching
      [flip_twins]), while a second routine in the same lineage that still attempts to read [y] is

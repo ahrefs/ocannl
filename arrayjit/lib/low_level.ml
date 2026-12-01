@@ -3487,10 +3487,12 @@ let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
         else
           let acc = List.fold carried ~init:acc ~f:(fun acc c -> scalar_rhs bound acc c.init) in
           let inner_bound =
-            List.fold carried ~init:bound ~f:(fun b c -> Set.add (Set.add b c.prev) c.next)
+            List.fold carried ~init:bound ~f:(fun b c ->
+                top_scope_binders (Set.add (Set.add b c.prev) c.next) c.init)
           in
           (fst (stmt inner_bound acc body), bound)
-    | If { cond = c, _; body } -> (fst (stmt bound (scalar_rhs bound acc c) body), bound)
+    | If { cond = c, _; body } ->
+        (fst (stmt (top_scope_binders bound c) (scalar_rhs bound acc c) body), bound)
     | Set { tn; llsc; _ } -> ((if Tn.equal tn self then scalar_rhs bound acc llsc else acc), bound)
     | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
         ( (if Tn.equal tn self then
@@ -5522,7 +5524,11 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         let body_visible_locals =
           ref
             (List.fold carried ~init:!visible_locals ~f:(fun acc c ->
-                 Set.add (Set.add acc c.prev) c.next))
+                 let init_binders =
+                   scalar_sibling_scope_binders ~decided:(decide ~opaque ~enclosing)
+                     ~prec:(tn_prec c.prev.tn) c.init
+                 in
+                 Set.union (Set.add (Set.add acc c.prev) c.next) init_binders))
         in
         Scan_loop
           {
@@ -5811,7 +5817,9 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
        (prepending the guard to the stored computation) is adjacent to the Block virtualizer's
        range-guard machinery. *)
     | If { cond = c, prec; body } ->
-        (* gh-ocannl-2052: the condition precedes the guarded body in program order. *)
+        (* gh-ocannl-2052: the condition precedes the guarded body in program order;
+           [C_syntax.pp_ll] emits the condition's [Local_scope] definitions and the [if] in one
+           enclosing block, so live condition binders stay visible inside [body]. *)
         let in_scope_locals = rhs_in_scope_locals ~opaque ~enclosing ~visible_locals ~prec c in
         let c =
           loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
@@ -5820,7 +5828,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         let enclosing_locals' = seq_declared_locals enclosing_locals body in
         let body =
           loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded:true ~in_scan ~enclosing
-            ~enclosing_locals:enclosing_locals' ~visible_locals:(ref !visible_locals) body
+            ~enclosing_locals:enclosing_locals' ~visible_locals:(ref in_scope_locals) body
         in
         If { cond = (c, prec); body }
   and loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
