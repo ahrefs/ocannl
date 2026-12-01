@@ -993,9 +993,14 @@ files.
   cannot falsely reject a valid virtual candidate) that reference block-scoped `Declare_local`s
   declared in an enclosing `For_loop`/`If`/`Scan_loop` (`enclosing_locals`, `19:declare-local`).
   Routine-level `Declare_local`s referenced directly or transitively (through retained `Get`s) by
-  an observable output are committed `On_device` (`Observed_reader_reads_local`) by
-  `materialize_observable_readers` (`replay_reads_local` checking `computation_free_locals` on each
-  component alongside `facts.replay_reads`), while unobservable templates stay eligible for
+  an observable output are checked at the end of `virtual_llc` by `materialize_observable_readers`
+  via `replay_local_deps` (which carries each read site's in-scope lexical binders, including
+  sibling `Local_scope` binders, into retained dependencies so self-contained replays stay virtual):
+  undecided observable outputs with remaining free locals are committed `On_device`
+  (`Observed_reader_reads_local`), while committed-virtual observable outputs with remaining free
+  locals are refused in the producing routine via `virtual_unstorable_rejection`
+  (`19:declare-local`) so `Context.observability` cannot classify them recomputable (gh-ocannl-777).
+  Unobservable templates stay eligible for
   same-routine inlining (`flip_twins`) and for a later routine declaring the same `scope_id`
   (`footprint_materialization`'s `inherited-local`); `check_inherited_free_locals` checks each
   closed replay body (after fixed-index component omission, supersession, `close_replay`

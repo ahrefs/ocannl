@@ -2845,12 +2845,13 @@ let scope_id_retracts_to_buffer ?retractable_observable_scopes plc (id : scope_i
      || Option.exists retractable_observable_scopes ~f:(fun s -> Set.mem s id))
 
 (* gh-ocannl-2551: scope locals ([Get_local] / [Set_local]) referenced by a stored computation of
-   [self] that are not bound inside the computation itself (e.g. a top-level [Declare_local] from an
-   earlier routine of the lineage, or a block-scoped [Declare_local] from an enclosing
-   loop/if/scan). Keeps the same statements as [collect_replay_facts] / [instantiate_computations]:
-   sibling setters of a shared-loop body are dropped when replayed, and retracted [Local_scope]
-   bodies ([scope_retracts id.tn]) are skipped just as [close_replay_scalar] skips them. *)
-let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
+   [self] that are not bound inside the computation itself, paired with the retained tensor reads
+   [(dep, bound)] and the lexical local binders in scope at each read site. Keeps the same
+   statements as [collect_replay_facts] / [instantiate_computations]: sibling setters of a
+   shared-loop body are dropped when replayed, and retracted [Local_scope] bodies ([scope_retracts
+   id.tn]) are skipped (turning into a buffer read of [id.tn]) just as [close_replay_scalar] skips
+   them. *)
+let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false) ~self code =
   let empty = Set.empty (module Scope_id) in
   (* gh-ocannl-2258, gh-ocannl-2551: live non-retracted [Local_scope] binders directly in a
      statement's scalar expression are declared in that statement's shared block and are visible to
@@ -2866,19 +2867,25 @@ let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
     | Unop (_, (a, _)) -> top_scope_binders acc a
     | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
   in
-  let rec scalar bound acc (sc : scalar_t) =
+  let note_read bound (free, reads) tn =
+    if Tn.equal tn self then (free, reads) else (free, (tn, bound) :: reads)
+  in
+  let rec scalar bound ((free, reads) as acc) (sc : scalar_t) =
     match sc with
-    | Get_local id -> if Set.mem bound id then acc else Set.add acc id
+    | Get_local id -> if Set.mem bound id then acc else (Set.add free id, reads)
     | Local_scope { id; body; _ } ->
-        if scope_retracts id.tn then acc else fst (stmt (Set.add bound id) acc body)
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar bound acc v
+        if scope_retracts id.tn then note_read bound acc id.tn
+        else fst (stmt (Set.add bound id) acc body)
+    | Get (tn, _) -> note_read bound acc tn
+    | Get_dynamic { tn; dyn_value = v, _; _ } -> scalar bound (note_read bound acc tn) v
     | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> scalar bound acc v
     | Ternop (_, (a, _), (b, _), (c, _)) -> scalar bound (scalar bound (scalar bound acc a) b) c
     | Binop (_, (a, _), (b, _)) -> scalar bound (scalar bound acc a) b
     | Unop (_, (a, _)) -> scalar bound acc a
-    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
+    | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
   and scalar_rhs bound acc (sc : scalar_t) = scalar (top_scope_binders bound sc) acc sc
-  and stmt bound acc (c : t) : Set.M(Scope_id).t * Set.M(Scope_id).t =
+  and stmt bound acc (c : t) :
+      (Set.M(Scope_id).t * (Tn.t * Set.M(Scope_id).t) list) * Set.M(Scope_id).t =
     match c with
     | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Zero_out _ -> (acc, bound)
     | Declare_local { id; _ } -> (acc, Set.add bound id)
@@ -2909,11 +2916,15 @@ let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
     | Set_from_vec { tn; arg = a, _; _ } ->
         ((if Tn.equal tn self then scalar_rhs bound acc a else acc), bound)
     | Set_local (id, llsc) ->
-        let acc = if Set.mem bound id then acc else Set.add acc id in
-        (scalar_rhs bound acc llsc, bound)
+        let free, reads = acc in
+        let free = if Set.mem bound id then free else Set.add free id in
+        (scalar_rhs bound (free, reads) llsc, bound)
     | Tile_mma { fallback; _ } -> (fst (stmt bound acc fallback), bound)
   in
-  fst (stmt empty empty code)
+  fst (stmt empty (empty, []) code)
+
+let computation_free_locals ?scope_retracts ~self code =
+  fst (computation_free_locals_and_reads ?scope_retracts ~self code)
 
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     ~(elide_stored : opaque:(Indexing.symbol -> bool) -> t -> t) ~(capture_hit : capture_hit option)
@@ -3619,27 +3630,45 @@ let replay_facts ?placements ~self code =
   { facts with replay_merge_reads = facts.replay_merge_reads || computation_reads_merge ~self code }
 
 (* gh-ocannl-2551: a replay depends on routine-local state either when it reads a [Local] scratch
-   node (directly or through a retained [Get] of a virtual producer) or when any kept component
-   references an unbound routine-level [Declare_local] ([computation_free_locals], skipping
-   discarded sibling setters and retracted scopes). *)
-let replay_reads_local plc computations ~self components =
-  let seen = Hash_set.create (module Tnode) in
-  let rec reads_local tn =
-    Tn.Placements.is_local_peek plc tn
-    || (not (Tn.Placements.known_non_virtual plc tn))
-       && (not (Hash_set.mem seen tn))
-       &&
-       (Hash_set.add seen tn;
-        Option.exists (Hashtbl.find computations tn) ~f:(components_read_local ~self:tn))
-  and components_read_local ~self components =
+   buffer (directly or through a retained [Get] of a virtual producer) or when its closed replay
+   still has an unbound routine-level [Declare_local] ([free_locals] non-empty). At each retained
+   read [(dep, site_bound)], lexical binders in scope at the read site (e.g. a sibling [Local_scope]
+   in the same statement, gh-ocannl-2258) satisfy matching free locals of [dep]. *)
+let replay_local_deps plc computations ~self components : Set.M(Scope_id).t * bool =
+  let empty_locals = Set.empty (module Scope_id) in
+  let memo = Hashtbl.create (module Tnode) in
+  let rec deps_of_node visiting tn =
+    if Tn.Placements.is_local_peek plc tn then (empty_locals, true, false)
+    else if Tn.Placements.known_non_virtual plc tn then (empty_locals, false, false)
+    else if Set.mem visiting tn then (empty_locals, false, true)
+    else
+      match Hashtbl.find memo tn with
+      | Some (fl, rl) -> (fl, rl, false)
+      | None -> (
+          match Hashtbl.find computations tn with
+          | None -> (empty_locals, false, false)
+          | Some comps ->
+              let fl, rl, hit_cycle = deps_of_components (Set.add visiting tn) ~self:tn comps in
+              if not hit_cycle then Hashtbl.set memo ~key:tn ~data:(fl, rl);
+              (fl, rl, hit_cycle))
+  and deps_of_components visiting ~self components =
     let scope_retracts tn = (not (Tn.equal tn self)) && scope_retracts_to_buffer plc tn in
-    List.exists components ~f:(fun (_, code) ->
-        let facts = collect_replay_facts ~scope_retracts ~self code in
-        (not (Set.is_empty (computation_free_locals ~scope_retracts ~self code)))
-        || Set.exists facts.replay_reads ~f:reads_local)
+    List.fold components ~init:(empty_locals, false, false)
+      ~f:(fun (free_acc, local_acc, cycle_acc) (_, code) ->
+        let own_free, reads = computation_free_locals_and_reads ~scope_retracts ~self code in
+        let free_acc = Set.union free_acc own_free in
+        List.fold reads ~init:(free_acc, local_acc, cycle_acc)
+          ~f:(fun (free_acc, local_acc, cycle_acc) (dep, site_bound) ->
+            let dep_free, dep_local, dep_cycle = deps_of_node visiting dep in
+            let remaining = Set.diff dep_free site_bound in
+            (Set.union free_acc remaining, local_acc || dep_local, cycle_acc || dep_cycle)))
   in
-  Hash_set.add seen self;
-  components_read_local ~self components
+  let fl, rl, _ = deps_of_components (Set.singleton (module Tnode) self) ~self components in
+  (fl, rl)
+
+let replay_reads_local plc computations ~self components =
+  let fl, rl = replay_local_deps plc computations ~self components in
+  rl || not (Set.is_empty fl)
 
 let observable_replay_reads_local plc computations self components =
   Tn.is_observable self
@@ -3650,17 +3679,41 @@ let materialize_observable_readers ~stores (optim_ctx : optimize_ctx) traced_sto
   let { placements = plc; computations; _ } = optim_ctx in
   (* A later use site can refuse a producer whose scope an earlier reader already captured. Classify
      every reader against the same placements so traversal order cannot affect the verdict. *)
-  let readers =
-    Hashtbl.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced readers ->
+  let readers, incompatible_virtuals =
+    Hashtbl.fold traced_store ~init:([], [])
+      ~f:(fun ~key:tn ~data:traced (readers, incompatible_virtuals) ->
         if
           Tn.is_observable tn && stores tn
           && (traced.has_assignment || traced.zeroed_out)
-          && (not (Tn.Placements.known_non_virtual plc tn))
-          && Option.exists (Hashtbl.find computations tn)
-               ~f:(observable_replay_reads_local plc computations tn)
-        then tn :: readers
-        else readers)
+          && not (Tn.Placements.known_non_virtual plc tn)
+        then
+          match Hashtbl.find computations tn with
+          | None -> (readers, incompatible_virtuals)
+          | Some comps -> (
+              let free_locals, reads_local_buf =
+                replay_local_deps plc computations ~self:tn comps
+              in
+              match Tn.Placements.get plc tn with
+              | Some (Virtual, decided_by) ->
+                  (* gh-ocannl-2551: a committed-virtual observable output cannot be silently
+                     materialized, nor can it publish a template with an unbound routine-level
+                     [Declare_local] (which [Context.observability] could report [Recomputable]
+                     before Routine 2 fails with [19:declare-local], gh-ocannl-777). Report the
+                     incompatible placement here in the producing routine. *)
+                  if not (Set.is_empty free_locals) then
+                    (readers, (tn, decided_by) :: incompatible_virtuals)
+                  else (readers, incompatible_virtuals)
+              | _ ->
+                  if reads_local_buf || not (Set.is_empty free_locals) then
+                    (tn :: readers, incompatible_virtuals)
+                  else (readers, incompatible_virtuals))
+        else (readers, incompatible_virtuals))
   in
+  (match List.sort incompatible_virtuals ~compare:(fun (a, _) (b, _) -> Tn.compare a b) with
+  | (tn, decided_by) :: _ ->
+      raise
+        (Utils.User_error (virtual_unstorable_rejection tn ~decided_by ~code:"19:declare-local"))
+  | [] -> ());
   (* An observable output owns a device buffer. Commit it now so fission does not promote an
      unresolved placement and replace the verdict that preserves its earlier captures. *)
   List.iter readers ~f:(fun tn ->

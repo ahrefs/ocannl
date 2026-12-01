@@ -771,6 +771,23 @@ let case_top_level_local_two_routines () =
   p_all2 (label ^ ": routine 2 out_y matches (x[0] + 5) + k") got_y expected_y ~f:Float.equal;
   p_all2 (label ^ ": routine 2 out_y agrees with materialized oracle") got_y got_ym ~f:Float.equal;
 
+  (* Declared-virtual observable output referencing a top-level [Declare_local] (confirm #3 finding
+     #2): [materialize_observable_readers] rejects the incompatible placement in Routine 1 with
+     [19:declare-local] instead of publishing a virtual template that [Context.observability] could
+     misclassify as recomputable before Routine 2 fails. *)
+  let llc1_dv, _, _, _, _, y_dv, _, _ = build ~tag:"tlrdv" ~materialize_y:false in
+  virtualize y_dv;
+  let dv_r1_rejected =
+    match optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrdv_r1" llc1_dv with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"19:declare-local"
+        && String.is_substring msg ~substring:(Tn.debug_name y_dv)
+  in
+  p
+    (label ^ ": declared-virtual observable y referencing top-level local is rejected in R1")
+    dv_r1_rejected;
+
   (* Transitive observable reader (confirm #2 finding #2): observable [r] retains [Get y] during
      outer Phase 1 while [y] is local-free, then a later post-loop statement overwrites [y] using
      top-level [Declare_local tmp]. [materialize_observable_readers] follows [r]'s retained [Get y]
@@ -853,6 +870,19 @@ let case_top_level_local_two_routines () =
     && Float.equal got_t_after (k_vals.(0) +. 1.)
     && Float.equal got_t_mid got_tm_mid
     && Float.equal got_t_after got_tm_after);
+
+  let tllc1_dv, _, _, _, _, tr_dv, _, _ = build_trans_obs ~tag:"tlrtodv" ~materialize_r:false in
+  virtualize tr_dv;
+  let tr_dv_rejected =
+    match optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtodv_r1" tllc1_dv with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"19:declare-local"
+        && String.is_substring msg ~substring:(Tn.debug_name tr_dv)
+  in
+  p
+    (label ^ ": declared-virtual transitive observable r is rejected in R1 after late y local write")
+    tr_dv_rejected;
 
   (* Unobservable unread y in Routine 1 stays virtual (so a later routine declaring the same
      [scope_id] can still inline it, as in [footprint_materialization]'s [inherited-local] case),
@@ -1149,17 +1179,22 @@ let case_top_level_local_two_routines () =
    ^ ": R2 Scan_loop init Local_scope does not leak into body (refused with 19:declare-local)")
     scan_rejected;
 
-  (* Transitive sibling [Local_scope] during [close_replay] (confirm #2 finding #5): Routine 1
-     captures [rt1]/[rt2] with a retained [Get yt] beside a sibling [Local_scope tmp_t] supplying
-     [tmp_t] (both operand orders). Routine 2 reads [rt1[0]] and [rt2[0]] without declaring [tmp_t]
-     externally; [close_replay]'s [Set_local] arm propagates the sibling [Local_scope] binder so
-     [yt] expands cleanly inside [rt1]/[rt2] and matches the materialized replay-time oracle. *)
+  (* Transitive sibling [Local_scope] during [close_replay] and observable placement (confirm #2
+     finding #5 & confirm #3 finding #6): Routine 1 captures observable [rt1]/[rt2] with a retained
+     [Get yt] beside a sibling [Local_scope tmp_t] supplying [tmp_t] (both operand orders). Because
+     [replay_local_deps] carries the read-site sibling binder into [yt]'s free locals, observable
+     [rt1]/[rt2] stay virtual (NOT materialized [On_device]). Routine 2 runs with a DIFFERENT [kt]
+     value ([kt_vals2]) and no external [tmp_t]; [close_replay]'s [Set_local] arm propagates the
+     sibling [Local_scope] binder so [rt1]/[rt2] recompute with [kt_vals2] and match the
+     materialized replay-time oracle rather than returning Routine 1's stale [k_vals]. *)
   let kt = mk "tlrtk" and yt = mk "tlrty" in
   let rt1 = mk ~dims:[| 1 |] "tlrtrt1" and rt2 = mk ~dims:[| 1 |] "tlrtrt2" in
   let tmp_t_tn = mk ~dims:[| 1 |] "tlrttmp" in
   let out_rt1 = mk ~dims:[| 1 |] "tlrtoutr1" and out_rt2 = mk ~dims:[| 1 |] "tlrtoutr2" in
   List.iter [ kt; out_rt1; out_rt2 ] ~f:materialize;
   virtualize tmp_t_tn;
+  Tn.set_observable rt1;
+  Tn.set_observable rt2;
   let tmp_t = LL.get_scope tmp_t_tn in
   let sib_t () =
     scope_of
@@ -1183,6 +1218,10 @@ let case_top_level_local_two_routines () =
         ])
   in
   let ot1 = optimize ~name:"cpse_tlrt_r1" llc_t1 in
+  p
+    (label ^ ": R1 keeps observable rt1 and rt2 virtual when sibling Local_scope supplies yt's tmp")
+    (known_virtual ot1 rt1 && known_virtual ot1 rt2 && known_virtual ot1 yt);
+  let ctx_t1 = run ~name:"cpse_tlrt_r1" ot1 ~seed:[ (kt, k_vals) ] in
   let llc_t2 =
     seq
       (set out_rt1 [| fixed 0 |] (get rt1 [| fixed 0 |]))
@@ -1191,21 +1230,45 @@ let case_top_level_local_two_routines () =
   let ot2 = optimize_in (LL.copy_optimize_ctx ot1.LL.optimize_ctx) ~name:"cpse_tlrt_r2" llc_t2 in
   p
     (label
-   ^ ": R2 transitive close_replay with sibling Local_scope inlines rt1, rt2, and yt cleanly")
+   ^ ": R2 transitive close_replay with sibling Local_scope inlines observable rt1, rt2, and yt \
+      cleanly")
     (known_virtual ot2 rt1 && known_virtual ot2 rt2 && known_virtual ot2 yt
     && count_get ot2 rt1 = 0
     && count_get ot2 rt2 = 0
     && count_get ot2 yt = 0);
+  let kt_vals2 = Array.init dim ~f:(fun j -> 200. +. (9. *. Float.of_int j)) in
   let got_t =
-    execute ~name:"cpse_tlrt_r2" ot2
-      ~seed:[ (kt, k_vals); (out_rt1, blank 1); (out_rt2, blank 1) ]
+    execute ~ctx:ctx_t1 ~name:"cpse_tlrt_r2" ot2
+      ~seed:[ (kt, kt_vals2); (out_rt1, blank 1); (out_rt2, blank 1) ]
       ~read:[ out_rt1; out_rt2 ]
   in
   let got_t1, got_t2 = match got_t with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
+  let mat_sib_t2 =
+    let km = mk "tlrtmk" and tm = mk ~dims:[| 1 |] "tlrtmt" in
+    let ym = mk ~dims:[| 1 |] "tlrtmy" and om = mk ~dims:[| 1 |] "tlrtmo" in
+    List.iter [ km; tm; ym; om ] ~f:materialize;
+    let llc_m =
+      List.reduce_exn ~f:seq
+        [
+          set tm [| fixed 0 |] (c 5.);
+          set tm [| fixed 0 |] (add (get tm [| fixed 0 |]) (c 1.));
+          set ym [| fixed 0 |] (add (get tm [| fixed 0 |]) (get km [| fixed 0 |]));
+          set om [| fixed 0 |] (add (get tm [| fixed 0 |]) (get ym [| fixed 0 |]));
+        ]
+    in
+    (List.hd_exn
+       (execute ~name:"cpse_tlrt_m"
+          (optimize ~name:"cpse_tlrt_m" llc_m)
+          ~seed:[ (km, kt_vals2); (om, blank 1) ]
+          ~read:[ om ])).(0)
+  in
+  let sib_t2_expected = 6. +. (6. +. kt_vals2.(0)) in
   p
     (label
-   ^ ": R2 transitive close_replay with sibling Local_scope matches oracle in both operand orders")
-    (Float.equal got_t1 mat_sib && Float.equal got_t2 mat_sib && Float.equal got_t1 sib_expected);
+   ^ ": R2 observable rt1/rt2 recompute with updated kt and match replay-time oracle in both orders"
+    )
+    (Float.equal got_t1 mat_sib_t2 && Float.equal got_t2 mat_sib_t2
+    && Float.equal got_t1 sib_t2_expected);
 
   (* Self-contained sibling [Local_scope] inside an inherited template: Routine 1 stores virtual
      [ys[0] := Local_scope tmp_s { tmp_s := 5; tmp_s := tmp_s + 1 } + Get_local tmp_s], and Routine

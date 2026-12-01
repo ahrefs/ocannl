@@ -60,9 +60,11 @@ top-level Declare_local across two routines: routine 1 settles y On_device (not 
 top-level Declare_local across two routines: routine 2 reads y from buffer: true
 top-level Declare_local across two routines: routine 2 out_y matches (x[0] + 5) + k: true
 top-level Declare_local across two routines: routine 2 out_y agrees with materialized oracle: true
+top-level Declare_local across two routines: declared-virtual observable y referencing top-level local is rejected in R1: true
 top-level Declare_local across two routines: transitive observable r commits On_device (Observed_reader_reads_local) after late y local write: true
 top-level Declare_local across two routines: transitive observable R2 reads r from buffer: true
 top-level Declare_local across two routines: transitive observable R1 out_mid and R2 out_after match k1[0] + 1 and oracle: true
+top-level Declare_local across two routines: declared-virtual transitive observable r is rejected in R1 after late y local write: true
 top-level Declare_local across two routines: unread unobservable y stays virtual in R1: true
 top-level Declare_local across two routines: R2 reading unread unobservable y without tmp is refused with 19:declare-local: true
 top-level Declare_local across two routines: R2 superseding unread unobservable y without tmp inlines cleanly: true
@@ -78,8 +80,9 @@ top-level Declare_local across two routines: R2 sibling Local_scope matches mate
 top-level Declare_local across two routines: R2 If-condition Local_scope supplying tmp_u inlines inherited y in guarded body: true
 top-level Declare_local across two routines: R2 If-condition Local_scope matches materialized replay-time oracle (6 + k[0]): true
 top-level Declare_local across two routines: R2 Scan_loop init Local_scope does not leak into body (refused with 19:declare-local): true
-top-level Declare_local across two routines: R2 transitive close_replay with sibling Local_scope inlines rt1, rt2, and yt cleanly: true
-top-level Declare_local across two routines: R2 transitive close_replay with sibling Local_scope matches oracle in both operand orders: true
+top-level Declare_local across two routines: R1 keeps observable rt1 and rt2 virtual when sibling Local_scope supplies yt's tmp: true
+top-level Declare_local across two routines: R2 transitive close_replay with sibling Local_scope inlines observable rt1, rt2, and yt cleanly: true
+top-level Declare_local across two routines: R2 observable rt1/rt2 recompute with updated kt and match replay-time oracle in both orders: true
 top-level Declare_local across two routines: R2 reading self-contained sibling-scope template without tmp inlines cleanly: true
 top-level Declare_local across two routines: R2 self-contained sibling-scope template matches materialized oracle: true
 top-level Declare_local across two routines: R2 reading only fixed cell y[1] without tmp omits y[0] and inlines cleanly: true
