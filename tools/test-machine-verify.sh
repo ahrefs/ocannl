@@ -45,6 +45,35 @@ CREDENTIAL_ENV=$TMP/tools/credential-env.sh
 PER_TEST_CAP=$TMP/tools/per-test-cap.sh
 DEVICE_PROBE=$TMP/tools/device-probe.sh
 SUPERVISOR=$TMP/tools/sweep-supervisor.sh
+# Identity-checked cleanup for supervisor race fixtures that spawn children in
+# separate process groups (registered before any signal is injected so an
+# interrupted harness never leaves a fixture loop behind; gh-ocannl-2540).
+MV_SUP_CLEANUP_SPECS=()
+kill_fixture_pid() { # PID TAG
+  local pid=$1 tag=$2 args pgid
+  case $pid in '' | *[!0-9]* | 0) return 0 ;; esac
+  pid_alive "$pid" || return 0
+  args=$(ps -o args= -p "$pid" 2>/dev/null) || return 0
+  case $args in *"$tag"*) ;; *) return 0 ;; esac
+  pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || pgid=
+  if [ "$pgid" = "$pid" ]; then
+    kill -KILL -- "-$pid" "$pid" 2>/dev/null || true
+  else
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+}
+register_fixture_pid() { # PID_FILE TAG
+  MV_SUP_CLEANUP_SPECS+=("$1|$2")
+}
+cleanup_fixture() {
+  local spec pid_file tag pid
+  for spec in "${MV_SUP_CLEANUP_SPECS[@]}"; do
+    pid_file=${spec%%|*}
+    tag=${spec#*|}
+    pid=$(cat "$pid_file" 2>/dev/null | tr -d '[:space:]') || pid=
+    [ -n "$pid" ] && kill_fixture_pid "$pid" "$tag"
+  done
+}
 # Isolate Git configuration, hooks, identity and URL rewriting. Every Git
 # mutation is confined to this newly allocated scratch directory.
 mkdir -p "$TMP/stubs" "$TMP/home" "$TMP/runs"
@@ -144,7 +173,11 @@ if [ "$1" = build ]; then
       @check)
         case $MODE in
           build-fail) echo 'fixture: compiler failed' >&2; exit 37 ;;
-          timeout | trip-timeout) echo 'fixture: compiler stalled' >&2; exec perl -e 'sleep 4' ;;
+          timeout) echo 'fixture: compiler stalled' >&2; exec perl -e 'sleep 4' ;;
+          trip-timeout)
+            echo 'fixture: compiler stalled' >&2
+            printf '%s\n' "$$" >"$AUDIT.trip-pid"
+            exec perl -e 'sleep 15' "$AUDIT" ;;
           source-change) printf 'changed\n' >>source.ml ;;
           lib-*)
             # What dune leaves for an optional backend: its objects, and the
@@ -369,11 +402,15 @@ run_case() { # SUBJECT NAME MODE [verifier args]; MV_CAP= omits the --cap 10 eve
   done >"$TMP/fixture.env"
   # OPAMSWITCH and DUNE_BUILD_DIR stand for the caller's session: an SSH
   # session never sees them, and the local transport must not either.
+  local launcher=(bash "$subject")
+  if [ "${IGNORE_TERM:-0}" = 1 ]; then
+    launcher=("$REAL_PERL" -e '$SIG{TERM} = "IGNORE"; exec @ARGV' bash "$subject")
+  fi
   env -i PATH="$TMP/stubs:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$TMP/home" \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
     OCANNL_PRINT_DECIMALS_PRECISION=ambient-secret OCANNL_BACKEND=cuda \
     OPAMSWITCH=caller-switch DUNE_BUILD_DIR=caller-build \
-    bash "$subject" loopback "$REF" --backend "$BACKEND" --repo "$run/repo" \
+    "${launcher[@]}" loopback "$REF" --backend "$BACKEND" --repo "$run/repo" \
     --worktree-root "$run/worktrees" --trip-cap 30 "$@" >"$run/stdout" 2>&1 || rc=$?
   printf '%s\n' "$rc" >"$run/rc"
   # Prove ownership: the original checkout, its dirty file and FETCH_HEAD stay
@@ -806,16 +843,19 @@ report $? 'credentials-switch: credentials the opam switch sets reach neither th
 }
 harness_leg_run '8: credentials reach neither dune nor a probe' leg_8
 
-# Process supervisor cancellation races (gh-ocannl-2540): a CORE::GLOBAL::fork
-# and CORE::GLOBAL::kill hook drives the exact supervisor program that
+# Process supervisor cancellation races (gh-ocannl-2540): CORE::GLOBAL::fork,
+# kill, and waitpid hooks drive the exact supervisor program that
 # machine-verify.sh runs locally and ships to machine-verify-far.sh into the
-# fork-window and reap-reentry races without relying on CPU load.
+# fork-window, reap-reentry, late-alarm, and uninterruptible-post-KILL paths
+# without relying on CPU load.
 cat >"$TMP/ForkHook.pm" <<'PERL'
 package ForkHook;
 use strict;
 use warnings;
-my ($child_pid, $reentry_sent);
+use POSIX ();
+my ($child_pid, $reentry_sent, $kill_sent, $post_kill_polls);
 BEGIN {
+  $post_kill_polls = 0;
   *CORE::GLOBAL::fork = sub () {
     my $mode = $ENV{MV_SUP_MODE} // "";
     my $p = CORE::fork();
@@ -863,15 +903,25 @@ BEGIN {
   };
   *CORE::GLOBAL::kill = sub {
     my ($sig, @pids) = @_;
+    my $mode = $ENV{MV_SUP_MODE} // "";
+    if ($mode eq "unreapable_kill" && ($sig eq "TERM" || $sig eq "KILL") && @pids && $pids[0] < 0) {
+      if ($sig eq "KILL") {
+        $kill_sent = 1;
+        if (my $kf = $ENV{MV_SUP_KILL_SENT}) {
+          if (open my $fh, ">", $kf) { print $fh "sent\n"; close $fh; }
+        }
+      }
+      return 1;
+    }
     my $r = CORE::kill($sig, @pids);
     if ($sig eq "TERM" && @pids && $pids[0] < 0) {
-      if (($ENV{MV_SUP_MODE} // "") eq "delay_child" && $ENV{MV_SUP_GATE}) {
+      if ($mode eq "delay_child" && $ENV{MV_SUP_GATE}) {
         if (open my $fh, ">", $ENV{MV_SUP_GATE}) { close $fh; }
       }
       if (my $kl = $ENV{MV_SUP_KILL_LOG}) {
         if (open my $fh, ">>", $kl) { print $fh "$sig @pids rc=$r\n"; close $fh; }
       }
-      if (($ENV{MV_SUP_MODE} // "") eq "reentry_hup") {
+      if ($mode eq "reentry_hup") {
         if (!$reentry_sent) {
           $reentry_sent = 1;
           if (my $hf = $ENV{MV_SUP_HUP_SENT}) {
@@ -884,6 +934,36 @@ BEGIN {
           if (open my $fh, ">", $rf) { print $fh "release\n"; close $fh; }
         }
       }
+    }
+    return $r;
+  };
+  *CORE::GLOBAL::waitpid = sub ($$) {
+    my ($p, $flags) = @_;
+    my $mode = $ENV{MV_SUP_MODE} // "";
+    if ($mode eq "unreapable_kill") {
+      if ($flags & POSIX::WNOHANG()) {
+        if ($kill_sent) {
+          $post_kill_polls++;
+          if (my $pf = $ENV{MV_SUP_POST_KILL_POLLS}) {
+            if (open my $fh, ">", $pf) { print $fh "$post_kill_polls\n"; close $fh; }
+          }
+        }
+        return 0;
+      }
+      if ($kill_sent && $flags == 0) {
+        if (my $bf = $ENV{MV_SUP_BLOCKING_WAIT}) {
+          if (open my $fh, ">", $bf) { print $fh "blocking\n"; close $fh; }
+        }
+        POSIX::_exit(99);
+      }
+    }
+    my $r = CORE::waitpid($p, $flags);
+    if ($mode eq "late_alarm" && $flags == 0 && $r > 0) {
+      if (my $af = $ENV{MV_SUP_ALRM_SENT}) {
+        if (open my $fh, ">", $af) { print $fh "sent\n"; close $fh; }
+      }
+      CORE::kill("ALRM", $$);
+      select undef, undef, undef, 0.02;
     }
     return $r;
   };
@@ -940,6 +1020,7 @@ supervisor_child_term_oracle() { # SUBJECT NAME
     printf 'capture=failed\n' >"$run/stdout"
     return 1
   fi
+  register_fixture_pid "$run/child.pid" "$run"
   MV_SUP_MODE=child_term MV_SUP_CHILD_PID=$run/child.pid \
     MV_SUP_AFTER_KILL=$run/after-kill MV_SUP_CHILD_END=$run/child-end \
     "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
@@ -950,7 +1031,7 @@ supervisor_child_term_oracle() { # SUBJECT NAME
   execd=$([ -e "$run/execd" ] && echo yes || echo no)
   if [ -n "$cpid" ] && pid_alive "$cpid"; then
     alive=yes
-    kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+    kill_fixture_pid "$cpid" "$run"
   fi
   printf 'rc=%s cpid=%s after_kill=%s child_end=%s execd=%s alive=%s\n' \
     "$rc" "${cpid:-missing}" "$after_kill" "$child_end" "$execd" "$alive" >"$run/stdout"
@@ -967,14 +1048,15 @@ supervisor_parent_term_oracle() { # SUBJECT NAME
     printf 'capture=failed\n' >"$run/stdout"
     return 1
   fi
+  register_fixture_pid "$run/proc.pid" "$run"
   MV_SUP_MODE=parent_term_after_ready MV_SUP_READY=$run/proc.ready \
     "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
-      /bin/sh -c 'printf "%s\n" "$$" >"$1.pid"; : >"$1.ready"; while :; do sleep 0.05; done' \
-      _ "$run/proc" 2>"$run/stderr" || rc=$?
+      /bin/sh -c 'printf "%s\n" "$$" >"$1.pid"; : >"$1.ready"; exec "$2" -e '\''sleep 30'\'' "$1"' \
+      _ "$run/proc" "$REAL_PERL" 2>"$run/stderr" || rc=$?
   cpid=$(cat "$run/proc.pid" 2>/dev/null || true)
   if [ -n "$cpid" ] && pid_alive "$cpid"; then
     alive=yes
-    kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+    kill_fixture_pid "$cpid" "$run"
   fi
   printf 'rc=%s cpid=%s alive=%s\n' "$rc" "${cpid:-missing}" "$alive" >"$run/stdout"
   [ "$rc" -eq 143 ] && [ -n "$cpid" ] && [ "$alive" = no ]
@@ -989,6 +1071,7 @@ supervisor_delay_child_oracle() { # SUBJECT NAME
     printf 'capture=failed\n' >"$run/stdout"
     return 1
   fi
+  register_fixture_pid "$run/child.pid" "$run"
   MV_SUP_MODE=delay_child MV_SUP_CHILD_PID=$run/child.pid \
     MV_SUP_GATE=$run/gate MV_SUP_KILL_LOG=$run/kills \
     "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
@@ -998,7 +1081,7 @@ supervisor_delay_child_oracle() { # SUBJECT NAME
   grep -qE '^TERM -[0-9]+ rc=[1-9]' "$run/kills" 2>/dev/null && group_hit=yes
   if [ -n "$cpid" ] && pid_alive "$cpid"; then
     alive=yes
-    kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+    kill_fixture_pid "$cpid" "$run"
   fi
   printf 'rc=%s cpid=%s group_hit=%s execd=%s alive=%s\n' \
     "$rc" "${cpid:-missing}" "$group_hit" "$execd" "$alive" >"$run/stdout"
@@ -1014,12 +1097,15 @@ supervisor_reentry_oracle() { # SUBJECT NAME
     printf 'capture=failed\n' >"$run/stdout"
     return 1
   fi
+  register_fixture_pid "$run/sup.pid" "$run"
+  register_fixture_pid "$run/proc.pid" "$run"
   MV_SUP_MODE=reentry_hup MV_SUP_KILL_LOG=$run/kills \
     MV_SUP_HUP_SENT=$run/hup-sent MV_SUP_RELEASE=$run/proc.release \
     "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
-      /bin/sh -c 'trap "i=0; while [ ! -e \"\$1.release\" ] && [ \"\$i\" -lt 200 ]; do sleep 0.02; i=\$((i + 1)); done; exit 0" TERM; printf "%s\n" "$$" >"$1.pid"; : >"$1.ready"; while :; do sleep 0.05; done' \
+      /bin/sh -c 'trap "i=0; while [ ! -e \"\$1.release\" ] && [ \"\$i\" -lt 200 ]; do sleep 0.02; i=\$((i + 1)); done; exit 0" TERM; printf "%s\n" "$$" >"$1.pid"; : >"$1.ready"; j=0; while [ "$j" -lt 600 ]; do sleep 0.05; j=$((j + 1)); done' \
       _ "$run/proc" 2>"$run/stderr" &
   sup=$!
+  printf '%s\n' "$sup" >"$run/sup.pid"
   waited=0
   until [ -e "$run/proc.ready" ] || [ "$waited" -ge 200 ]; do
     sleep 0.02
@@ -1029,15 +1115,80 @@ supervisor_reentry_oracle() { # SUBJECT NAME
   wait "$sup" || rc=$?
   cpid=$(cat "$run/proc.pid" 2>/dev/null || true)
   [ -e "$run/hup-sent" ] && hup_sent=yes
-  term_kills=$(grep -c '^TERM ' "$run/kills" 2>/dev/null || true)
+  if [ -f "$run/kills" ]; then term_kills=$(grep -c '^TERM ' "$run/kills" 2>/dev/null || true); fi
+  : "${term_kills:=0}"
   if [ -n "$cpid" ] && pid_alive "$cpid"; then
     alive=yes
-    kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+    kill_fixture_pid "$cpid" "$run"
   fi
   printf 'rc=%s hup_sent=%s term_kills=%s cpid=%s alive=%s\n' \
     "$rc" "$hup_sent" "$term_kills" "${cpid:-missing}" "$alive" >"$run/stdout"
   [ "$rc" -eq 143 ] && [ "$hup_sent" = yes ] && [ "$term_kills" -eq 1 ] &&
     [ -n "$cpid" ] && [ "$alive" = no ]
+}
+# 5. A direct child that stays unreapable past SIGKILL (uninterruptible I/O) is
+# polled with WNOHANG for a bounded interval and the supervisor exits 142 rather
+# than blocking forever in waitpid($pid, 0).
+supervisor_unreapable_kill_oracle() { # SUBJECT NAME
+  local subject=$1 name=$2 run=$TMP/runs/$2 rc=0 cpid kill_sent=no blocking_wait=no polls=0
+  mkdir -p "$run" || return 1
+  if ! capture_supervisor "$subject" "$run"; then
+    printf 'capture=failed\n' >"$run/stdout"
+    return 1
+  fi
+  register_fixture_pid "$run/child.pid" "$run"
+  MV_SUP_MODE=unreapable_kill MV_SUP_CHILD_PID=$run/child.pid \
+    MV_SUP_KILL_SENT=$run/kill-sent MV_SUP_BLOCKING_WAIT=$run/blocking-wait \
+    MV_SUP_POST_KILL_POLLS=$run/post-kill-polls \
+    "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 1 \
+      "$REAL_PERL" -e 'sleep 30' "$run" 2>"$run/stderr" || rc=$?
+  cpid=$(cat "$run/child.pid" 2>/dev/null || true)
+  [ -n "$cpid" ] && kill_fixture_pid "$cpid" "$run"
+  [ -e "$run/kill-sent" ] && kill_sent=yes
+  [ -e "$run/blocking-wait" ] && blocking_wait=yes
+  polls=$(cat "$run/post-kill-polls" 2>/dev/null || echo 0)
+  printf 'rc=%s cpid=%s kill_sent=%s blocking_wait=%s post_kill_polls=%s\n' \
+    "$rc" "${cpid:-missing}" "$kill_sent" "$blocking_wait" "$polls" >"$run/stdout"
+  [ "$rc" -eq 142 ] && [ -n "$cpid" ] && [ "$kill_sent" = yes ] &&
+    [ "$blocking_wait" = no ] && [ "$polls" -ge 1 ]
+}
+# 6. A late ALRM arriving immediately after main waitpid reaps a child that
+# exited 42 preserves exit 42 without signalling the process group.
+supervisor_late_alarm_oracle() { # SUBJECT NAME
+  local subject=$1 name=$2 run=$TMP/runs/$2 rc=0 alrm_sent=no term_kills=0
+  mkdir -p "$run" || return 1
+  if ! capture_supervisor "$subject" "$run"; then
+    printf 'capture=failed\n' >"$run/stdout"
+    return 1
+  fi
+  MV_SUP_MODE=late_alarm MV_SUP_ALRM_SENT=$run/alrm-sent MV_SUP_KILL_LOG=$run/kills \
+    "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
+      /bin/sh -c 'exit 42' 2>"$run/stderr" || rc=$?
+  [ -e "$run/alrm-sent" ] && alrm_sent=yes
+  if [ -f "$run/kills" ]; then term_kills=$(grep -c '^TERM ' "$run/kills" 2>/dev/null || true); fi
+  : "${term_kills:=0}"
+  printf 'rc=%s alrm_sent=%s term_kills=%s\n' "$rc" "$alrm_sent" "$term_kills" >"$run/stdout"
+  [ "$rc" -eq 42 ] && [ "$alrm_sent" = yes ] && [ "$term_kills" -eq 0 ]
+}
+# 7. Launching local trip-timeout with TERM ignored on entry still delivers
+# DEFAULT TERM to machine-verify-far.sh so its cleanup trap removes the worktree.
+supervisor_ignore_term_oracle() { # SUBJECT NAME
+  local subject=$1 name=$2 run=$TMP/runs/$2 rc=0 run_ok=0 cleanup_pass=no wt_left=no tpid wt
+  mkdir -p "$run" || return 1
+  register_fixture_pid "$run/audit.trip-pid" "$run"
+  IGNORE_TERM=1 ENDPOINT=127.0.0.1 TRANSPORT=local run_case "$subject" "$name" trip-timeout --trip-cap 1 || run_ok=$?
+  tpid=$(cat "$run/audit.trip-pid" 2>/dev/null || true)
+  [ -n "$tpid" ] && kill_fixture_pid "$tpid" "$run"
+  rc=$(cat "$run/rc" 2>/dev/null || echo missing)
+  grep -q '^machine-verify: cleanup: PASS' "$run/stdout" 2>/dev/null && cleanup_pass=yes
+  if [ -n "$(ls -A "$run/worktrees" 2>/dev/null)" ]; then
+    wt_left=yes
+    for wt in "$run/worktrees"/machine-verify.*; do
+      [ -e "$wt" ] && "$REAL_GIT" -C "$run/repo" worktree remove --force "$wt" 2>/dev/null || true
+    done
+  fi
+  printf 'run_ok=%s rc=%s cleanup_pass=%s wt_left=%s\n' "$run_ok" "$rc" "$cleanup_pass" "$wt_left" >>"$run/stdout"
+  [ "$run_ok" -eq 0 ] && [ "$rc" = 142 ] && [ "$cleanup_pass" = yes ] && [ "$wt_left" = no ]
 }
 
 leg_9() {
@@ -1192,6 +1343,18 @@ mutated=$(mutant_pair no-supervisor-reentry supervisor '{ sub(/\$SIG\{ALRM\} = \
   { harness_abandon "cannot build the no-supervisor-reentry mutant"; return; }
 expect_rejected 'supervisor reap signal ignore removed' "$mutated" supervisor_reentry_oracle \
   'rc=129 .*term_kills=2'
+mutated=$(mutant_pair blocking-post-kill-wait supervisor '/for \(1 \.\. 50\) \{/ { print "          1 while waitpid($pid, 0) < 0 && $! == POSIX::EINTR();"; skip=4; next } skip > 0 { skip--; next } { print }') ||
+  { harness_abandon "cannot build the blocking-post-kill-wait mutant"; return; }
+expect_rejected 'supervisor post-KILL wait made blocking' "$mutated" supervisor_unreapable_kill_oracle \
+  'rc=99 .*blocking_wait=yes'
+mutated=$(mutant_pair no-supervisor-late-alarm supervisor '/if \(\$w0 < 0 && \$! == POSIX::ECHILD\(\)\) \{/ { skip=2; next } skip > 0 { skip--; next } { print }') ||
+  { harness_abandon "cannot build the no-supervisor-late-alarm mutant"; return; }
+expect_rejected 'supervisor late-alarm status check removed' "$mutated" supervisor_late_alarm_oracle \
+  'rc=142 .*term_kills=1'
+mutated=$(mutant_pair no-supervisor-child-default supervisor '{ sub(/\$SIG\{ALRM\} = \$SIG\{INT\} = \$SIG\{TERM\} = \$SIG\{HUP\} = "DEFAULT";/, "# mutant: child default reset removed"); print }') ||
+  { harness_abandon "cannot build the no-supervisor-child-default mutant"; return; }
+expect_rejected 'supervisor child signal reset removed' "$mutated" supervisor_ignore_term_oracle \
+  'cleanup_pass=no wt_left=yes'
 }
 harness_leg_run '9: negative controls: each guard removed loses its oracle' leg_9
 
@@ -1225,8 +1388,10 @@ harness_leg_run '10: the per-command cap'\''s slow budget' leg_10
 leg_11() {
 # Process supervisor signal races (gh-ocannl-2540) and zero-cap mode: the exact
 # supervisor program machine-verify.sh runs locally and ships to
-# machine-verify-far.sh masks INT/TERM/HUP across fork(), establishes -$pid on
-# both sides before unblocking, and ignores further signals while reaping.
+# machine-verify-far.sh masks INT/TERM/HUP across fork(), resets child signal
+# dispositions to DEFAULT before unblocking, establishes -$pid on both sides,
+# preserves a completed child's status on late ALRM, bounds post-KILL reaping,
+# and ignores further signals while reaping.
 supervisor_child_term_oracle "$SRC" supervisor-child-term
 report $? 'supervisor-child-term: TERM in child across fork stays masked and never runs $reap' \
   "$(cat "$TMP/runs/supervisor-child-term/stdout" 2>/dev/null) ($TMP/runs/supervisor-child-term)"
@@ -1239,6 +1404,15 @@ report $? 'supervisor-delay-child: parent-side setpgid reaps a child signalled b
 supervisor_reentry_oracle "$SRC" supervisor-reentry
 report $? 'supervisor-reentry: second signal during reap does not re-enter cleanup' \
   "$(cat "$TMP/runs/supervisor-reentry/stdout" 2>/dev/null) ($TMP/runs/supervisor-reentry)"
+supervisor_unreapable_kill_oracle "$SRC" supervisor-unreapable-kill
+report $? 'supervisor-unreapable-kill: bounded WNOHANG post-KILL reap exits 142 on an unreapable child' \
+  "$(cat "$TMP/runs/supervisor-unreapable-kill/stdout" 2>/dev/null) ($TMP/runs/supervisor-unreapable-kill)"
+supervisor_late_alarm_oracle "$SRC" supervisor-late-alarm
+report $? 'supervisor-late-alarm: late ALRM after waitpid preserves child exit status 42' \
+  "$(cat "$TMP/runs/supervisor-late-alarm/stdout" 2>/dev/null) ($TMP/runs/supervisor-late-alarm)"
+supervisor_ignore_term_oracle "$SRC" supervisor-ignore-term
+report $? 'supervisor-ignore-term: local trip-cap cleanup succeeds even when launcher ignores TERM' \
+  "$(tail -n 1 "$TMP/runs/supervisor-ignore-term/stdout" 2>/dev/null) ($TMP/runs/supervisor-ignore-term)"
 MV_CAP= check_case zero-caps success 0 "verified .*commit=$SHA backend=cc" --cap 0 --trip-cap 0 --test @fixture
 }
 harness_leg_run '11: process supervisor signal races and zero-cap mode' leg_11
