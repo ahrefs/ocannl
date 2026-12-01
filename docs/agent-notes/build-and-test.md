@@ -2990,8 +2990,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   name. Within one directory, exact archive definitions take precedence, including those from
   peers outside the reporting scope. OCaml's Makefile puts `parsing/parsetree.mli` in `ocamlcommon_SOURCES`, so the scan
   attributes `Parsetree` in the Dune-resolved compiler's own `compiler-libs` directory to
-  `compiler-libs.common`. Unresolved ownership refuses the referencing stanza before any unused
-  finding.
+  `compiler-libs.common`. A failed, relative, empty, or unusable `ocamlc -where` lookup (including
+  a missing or non-directory `compiler-libs` path) refuses directly with a lookup diagnostic and
+  suppresses the secondary ambiguous-owner refusal on `Parsetree` in a directory containing
+  `compiler-libs.common`, while still refusing the referencing stanza (gh-ocannl-2557). Unresolved
+  ownership refuses the referencing stanza before any unused finding.
   An archive-less package owns no units; a failed query or
   unreadable archive refuses without falling back to directory ownership. Shared local libraries
   refuse because findlib cannot resolve their archives and `@check` does not build them.

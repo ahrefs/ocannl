@@ -52,6 +52,9 @@ let raw_entries =
         "[scanner-refusal:cc150842e2a3378d147846073232fa3f] shared include directory";
         "[scanner-refusal:16f777ad18ff660f1debccb5fbf474fd] archive query for";
         "[scanner-refusal:53c0a1deae3afb540f685cce0e25b545] interface-only unit";
+        "[scanner-refusal:42afc0ba9b48c05a72b1220de1acdff7] empty compiler directory";
+        "[scanner-refusal:5ea9648b3d7b5a58513894baaabef560] unusable compiler-libs directory";
+        "[scanner-refusal:c5167b6634ea42967bfd51299c012a5c] failed compiler directory";
         "[scanner-refusal:ec195edbfb60eee2dbaf9bcc4c5938ea] stanza without a";
         "[scanner-refusal:584d40dd3eabb5585f6ced0fe671eb57] stanza whose stanzas";
         "[scanner-refusal:532ff6f33244b0d4e6bac5171d60e0b6] carries a libraries";
@@ -81,6 +84,9 @@ let raw_entries =
         "[scanner-refusal:6d3939107d94def89d4eb5d59ebcff14] leaves ownership unresolved";
         "[scanner-refusal:66109474577b0481b9b58c8b76e13d7f] compiler-libs.common";
         "[scanner-refusal:b41831879e1d43e58af207034cdb4ecf] compiler-libs.common";
+        "[scanner-refusal:e66bcb77f377f24cad9d7c642db3086d] refuses Parsetree attribution";
+        "[scanner-refusal:2cffee2a1604f3f9599b4bceb5ac4cf2] refuses Parsetree attribution";
+        "[scanner-refusal:2ff0b169f6b228fe86d78ffc6bd5376c] unusable compiler-libs directory";
         "[scanner-refusal:e465b31053262fa064a9c23ff3892b2c] dependency's archive definition";
         "[scanner-refusal:52ed7f2b3e43e26453e5f6c31ebb5965] co-located archive-less dependency";
         "[scanner-refusal:ffa4bc91bdd9e0c6519d47ab6e078f3c] csexp reader refuses";

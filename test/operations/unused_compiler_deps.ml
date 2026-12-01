@@ -35,13 +35,18 @@
    interface-only unit needs an importing archive with no other archive-bearing peer. A peer may
    define the interface even if it imports it and requires another importer. [Parsetree] in the
    compiler's own [compiler-libs] directory is attributed to [compiler-libs.common] because the
-   compiler distribution ships it as part of the common library's parsing sources. Ambiguous or
-   absent ownership refuses the referencing stanza before it reports any unused library. Imports
-   outside the library's include directories contribute nothing. Imported entries have two
-   tab-separated fields (digest and unit); malformed entries refuse. Archive-less findlib packages
-   own no units. No module inventory is inferred from [META] or [dune-package]. A failed query,
-   unreadable archive or output without definitions refuses without directory fallback. Shared local
-   libraries refuse: findlib cannot resolve their archives and [@check] does not build them.
+   compiler distribution ships it as part of the common library's parsing sources. [ocamlc -where]
+   must exit 0 with an absolute path whose [compiler-libs] entry resolves to an existing directory;
+   a failed query, relative or empty output, or unusable [compiler-libs] directory refuses directly
+   with a lookup diagnostic and suppresses the secondary ambiguous-owner refusal on [Parsetree] in a
+   directory containing [compiler-libs.common], while still refusing the referencing stanza.
+   Ambiguous or absent ownership refuses the referencing stanza before it reports any unused
+   library. Imports outside the library's include directories contribute nothing. Imported entries
+   have two tab-separated fields (digest and unit); malformed entries refuse. Archive-less findlib
+   packages own no units. No module inventory is inferred from [META] or [dune-package]. A failed
+   query, unreadable archive or output without definitions refuses without directory fallback.
+   Shared local libraries refuse: findlib cannot resolve their archives and [@check] does not build
+   them.
 
    USE: the typed tree of every [.cmt]/[.cmti] in the stanza's byte object directory
    ([Cmt_references]): post-preprocessing, so generated modules, a [select]-chosen source and a
@@ -417,6 +422,46 @@ let refuse_interface_owner ~fail:(module F : FAIL) ~name unit peers =
 let realpath path =
   match Unix.realpath path with path -> Some path | exception Unix.Unix_error _ -> None
 
+let is_directory path =
+  match Unix.stat path with
+  | { Unix.st_kind = Unix.S_DIR; _ } -> true
+  | _ -> false
+  | exception Unix.Unix_error _ -> false
+
+let is_windows_sep c = Char.equal c '/' || Char.equal c '\\'
+
+let is_absolute_compiler_dir ?(win32 = Stdlib.Sys.win32) dir =
+  if not win32 then not (Stdlib.Filename.is_relative dir)
+  else
+    let len = String.length dir in
+    (len >= 3 && Char.is_alpha dir.[0] && Char.equal dir.[1] ':' && is_windows_sep dir.[2])
+    || (len >= 3 && is_windows_sep dir.[0] && is_windows_sep dir.[1] && not (is_windows_sep dir.[2]))
+
+type compiler_libs = Unconfigured | Known of string | Lookup_failed
+
+let resolve_compiler_libs_dir ~fail:(module F : FAIL) ?(win32 = Stdlib.Sys.win32) ~ocamlc raw =
+  let open F in
+  let dir = String.strip raw in
+  if not (is_absolute_compiler_dir ~win32 dir) then (
+    fail "relative or empty compiler directory from %s -where: %S" ocamlc dir;
+    Lookup_failed)
+  else
+    let candidate = Stdlib.Filename.concat dir "compiler-libs" in
+    match if is_directory candidate then realpath candidate else None with
+    | Some canonical -> Known canonical
+    | None ->
+        fail "unusable compiler-libs directory from %s -where: %s" ocamlc candidate;
+        Lookup_failed
+
+let lookup_compiler_libs_dir ~fail:sink ?(stderr = Unix.stderr) ~ocamlc () =
+  let (module F : FAIL) = sink in
+  let open F in
+  match capture ~stderr ocamlc [ "-where" ] with
+  | Error e ->
+      fail "failed compiler directory lookup (%s -where): %s" ocamlc e;
+      Lookup_failed
+  | Ok raw -> resolve_compiler_libs_dir ~fail:sink ~ocamlc raw
+
 let depends_on by_uid uid target =
   let rec walk seen = function
     | [] -> false
@@ -451,7 +496,8 @@ let reach_path by_uid uid =
   in
   bfs (Set.singleton (module String) uid) [ (uid, [ name uid ]) ]
 
-let library_owners ~fail ?compiler_libs_dir ~cmi_units ~archive_of ~tracked by_uid =
+let library_owners ~fail ?(compiler_libs_dir = Unconfigured) ~cmi_units ~archive_of ~tracked by_uid
+    =
   let directories = Hashtbl.create (module String) in
   Hashtbl.iter by_uid ~f:(fun l ->
       List.iter l.include_dirs ~f:(fun d -> Hashtbl.add_multi directories ~key:d ~data:l.uid));
@@ -503,20 +549,24 @@ let library_owners ~fail ?compiler_libs_dir ~cmi_units ~archive_of ~tracked by_u
       List.filter peers ~f:(fun uid -> List.mem (archive uid).definitions unit ~equal:String.equal)
     in
     let importers = Hashtbl.find_multi interface_candidates unit in
+    let compiler_peer = List.find peers ~f:(fun uid -> String.equal (name uid) compiler_root) in
     let compiler_owner =
       (* OCaml's Makefile includes [parsing/parsetree.mli] in [ocamlcommon_SOURCES]. *)
-      if
-        String.equal unit "Parsetree"
-        && Option.exists compiler_libs_dir ~f:(fun canonical_dir ->
-            Option.equal String.equal (Some canonical_dir) (realpath dir))
-      then List.find peers ~f:(fun uid -> String.equal (name uid) compiler_root)
-      else None
+      if String.equal unit "Parsetree" then
+        match (compiler_libs_dir, compiler_peer) with
+        | Known canonical_dir, Some uid
+          when Option.equal String.equal (Some canonical_dir) (realpath dir) ->
+            `Owner uid
+        | Lookup_failed, Some _ -> `Lookup_failed
+        | (Unconfigured | Known _ | Lookup_failed), _ -> `None
+      else `None
     in
     match (definitions, compiler_owner, peers) with
     | (_ :: _ as definitions), _, _ -> Some definitions
-    | [], Some uid, _ -> Some [ uid ]
-    | [], None, [ uid ] when List.mem importers uid ~equal:String.equal -> Some [ uid ]
-    | [], None, _ -> refuse_interface_owner ~fail ~name unit peers
+    | [], `Owner uid, _ -> Some [ uid ]
+    | [], `Lookup_failed, _ -> None
+    | [], `None, [ uid ] when List.mem importers uid ~equal:String.equal -> Some [ uid ]
+    | [], `None, _ -> refuse_interface_owner ~fail ~name unit peers
   in
   let interface_cache = Hashtbl.create (module String) in
   fun unit ->
@@ -896,8 +946,13 @@ let controls ~dune ~objinfo ~tool_stderr =
   in
   let empty_dir = temp "ucd-control-empty" in
   let corrupt_dir = temp "ucd-control-corrupt" in
-  List.iter [ empty_dir; corrupt_dir ] ~f:(fun d -> Unix.mkdir d 0o755);
+  let compiler_where_dir = temp "ucd-control-where" in
+  let compiler_where_libs = compiler_where_dir ^ "/compiler-libs" in
+  let file_where_dir = temp "ucd-control-where-file" in
+  List.iter [ empty_dir; corrupt_dir; compiler_where_dir; compiler_where_libs; file_where_dir ]
+    ~f:(fun d -> Unix.mkdir d 0o755);
   Out_channel.write_all (corrupt_dir ^ "/m.cmt") ~data:"not a cmt";
+  Out_channel.write_all (file_where_dir ^ "/compiler-libs") ~data:"not a directory";
   p "an unreadable archive is refused"
     (refused_with ~format:"archive %s: could not inspect (%s)" (fun ~fail ->
          ignore
@@ -1030,28 +1085,61 @@ let controls ~dune ~objinfo ~tool_stderr =
                 { definitions = [ "Owner" ]; interfaces = [] } );
               (library "archive_less" [] "/shared", empty_archive);
             ]));
-   let compiler_fixture ~fail dir =
+   let compiler_world ~fail ~compiler_libs_dir dir =
      let parsetree = "Parsetree" in
-     let w =
-       fixture ~fail ?compiler_libs_dir:(realpath empty_dir)
-         (fun _ -> Some [ parsetree ])
-         [
-           (library compiler_root [] dir, { definitions = [ "Common" ]; interfaces = [ parsetree ] });
-           ( library "toplevel" [ compiler_root ] dir,
-             { definitions = [ "Toplevel" ]; interfaces = [ parsetree ] } );
-         ]
+     fixture ~fail ~compiler_libs_dir
+       (fun _ -> Some [ parsetree ])
+       [
+         (library compiler_root [] dir, { definitions = [ "Common" ]; interfaces = [ parsetree ] });
+         ( library "toplevel" [ compiler_root ] dir,
+           { definitions = [ "Toplevel" ]; interfaces = [ parsetree ] } );
+       ]
+   in
+   let compiler_fixture ~fail dir =
+     let compiler_libs_dir =
+       resolve_compiler_libs_dir ~fail ~ocamlc:"ocamlc" (compiler_where_dir ^ "\n")
      in
-     w.owners parsetree
+     (compiler_world ~fail ~compiler_libs_dir dir).owners "Parsetree"
    in
    p "the compiler's own Parsetree belongs to compiler-libs.common"
      (let owner, messages =
-        Refusals.collect_refusals (fun ~fail -> compiler_fixture ~fail empty_dir)
+        Refusals.collect_refusals (fun ~fail -> compiler_fixture ~fail compiler_where_libs)
       in
       (match messages with [] -> true | _ :: _ -> false)
       && Option.equal (List.equal String.equal) owner (Some [ compiler_root ]));
    p "compiler-libs.common does not get Parsetree from a different directory"
      (refused_with ~format:"interface-only unit %s: no unique archive owner among [%s]"
         (fun ~fail -> ignore (compiler_fixture ~fail corrupt_dir : string list option)));
+   let parsetree_stanza =
+     stanza_of (Printf.sprintf "(library (name uses_parsetree) (libraries %s))" compiler_root)
+   in
+   let read_parsetree _ = Units (Set.singleton (module String) "Parsetree") in
+   let refuses_compiler_lookup ~format lookup =
+     let verdict = ref Inactive in
+     let refused =
+       refused_with ~format (fun ~fail ->
+           let compiler_libs_dir = lookup ~fail in
+           let w = compiler_world ~fail ~compiler_libs_dir compiler_where_libs in
+           verdict := judge ~fail ~read_references:read_parsetree w parsetree_stanza)
+     in
+     refused && match !verdict with Refused -> true | _ -> false
+   in
+   p "a failing ocamlc -where lookup refuses Parsetree attribution as a lookup failure"
+     (refuses_compiler_lookup ~format:"failed compiler directory lookup (%s -where): %s"
+        (fun ~fail -> lookup_compiler_libs_dir ~fail ~stderr:tool_stderr ~ocamlc:dune ()));
+   p_all
+     "a relative or empty ocamlc -where result refuses Parsetree attribution as a lookup failure"
+     [ (false, "relative/ocaml\n"); (false, "   \n"); (true, "C:ocaml\n"); (true, "\\ocaml\n") ]
+     ~f:(fun (win32, raw) ->
+       refuses_compiler_lookup ~format:"relative or empty compiler directory from %s -where: %S"
+         (fun ~fail -> resolve_compiler_libs_dir ~fail ~win32 ~ocamlc:"ocamlc" raw));
+   p_all
+     "an unusable compiler-libs directory under ocamlc -where refuses Parsetree attribution as a \
+      lookup failure"
+     [ empty_dir ^ "\n"; file_where_dir ^ "\n" ]
+     ~f:(fun raw ->
+       refuses_compiler_lookup ~format:"unusable compiler-libs directory from %s -where: %s"
+         (fun ~fail -> resolve_compiler_libs_dir ~fail ~ocamlc:"ocamlc" raw));
    let owner_is ~owner_requires ~owner_definitions expected =
      let known_owner, messages =
        Refusals.collect_refusals (fun ~fail ->
@@ -1232,13 +1320,16 @@ let () =
             controls ~dune ~objinfo ~tool_stderr:(Unix.descr_of_out_channel sink)))
   in
   p "the synthetic tool calls leave action stderr empty" (String.is_empty control_stderr);
-  shared_directory_control ~dune ~ocamlc ~findlib ~objinfo;
   let refusals = ref [] in
   let fail : (module FAIL) =
     (module struct
       let fail fmt = Printf.ksprintf (fun msg -> refusals := msg :: !refusals) fmt
     end)
   in
+  let compiler_libs_dir = lookup_compiler_libs_dir ~fail ~ocamlc () in
+  (match compiler_libs_dir with
+  | Known _ -> shared_directory_control ~dune ~ocamlc ~findlib ~objinfo
+  | Lookup_failed | Unconfigured -> ());
   let describe ~root ~tag =
     match run_describe ~fail ~dune ~env:(Fresh_process.nested_dune_environment ()) ~root ~tag with
     | None -> []
@@ -1318,16 +1409,8 @@ let () =
     | Some path -> Some (Compiler_reaching path)
     | None -> if Set.mem support_uids uid then Some Test_support else None
   in
-  let compiler_libs_dir =
-    match capture ~stderr:Unix.stderr ocamlc [ "-where" ] with
-    | Error _ -> None
-    | Ok dir ->
-        let dir = String.strip dir in
-        if Stdlib.Filename.is_relative dir then None
-        else realpath (Stdlib.Filename.concat dir "compiler-libs")
-  in
   let owners =
-    library_owners ~fail ?compiler_libs_dir ~cmi_units
+    library_owners ~fail ~compiler_libs_dir ~cmi_units
       ~archive_of:(shared_units ~fail ~findlib ~objinfo)
       ~tracked:(fun uid -> Option.is_some (population_of uid))
       by_uid
