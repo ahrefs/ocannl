@@ -710,6 +710,7 @@ let raw_entries =
         "[scanner-refusal:87659b49df04eee3fc19350b0be6629a] repo-relative scanner paths";
         "[scanner-refusal:0e5ddf66a7ff3f9265d5d35a729daec5] by-name environment reads";
         "[scanner-refusal:d7d902ac3600e16a27e9a62229789cb2] tracing-gate walk raised";
+        "[scanner-refusal:434ef9b30f793c1189b2df53254e3673] routine-logging repo module";
         "[scanner-refusal:8dbf084aae3ed7d3e4ce33fb0d06e710] the credential deny-list";
         "[scanner-refusal:490ac5e3405d328c2953c38df4f0974b] arguments the rule's";
         "[scanner-refusal:2dc2479687a000324b3f828912a7f4a8] search derivation lost";
@@ -814,6 +815,13 @@ let raw_entries =
         "[scanner-refusal:949c50e7248e0cf1d74d465a6fcd76a2] without joining routine-logging";
         "[scanner-refusal:6338ab5898b52f4ad97f34a9b1656e74] missing routine-logging member";
         "[scanner-refusal:81424c48c43937e31a411d9f070c649d] missing routine-logging member";
+        "[scanner-refusal:89468600a8c73c155208bec99f040b21] CDSL.enable_all_debugs";
+        "[scanner-refusal:9982227c5884482101ab892305e7baf7] missing routine-logging member";
+        "[scanner-refusal:ce9a385b7097e5ece7b923a7b4c9a0b0] enable_all_debugs";
+        "[scanner-refusal:5044c4df0eda8d647d941b6c309b65aa] enable_all_debugs";
+        "[scanner-refusal:6bf58ab24b0e6468ba9dd259e79d347c] routine-logging flag literal";
+        "[scanner-refusal:6665498f6385490aa0e38315126204cc] indirect routine-logging source";
+        "[scanner-refusal:6d15b94df191cf6bb4f9714dade31950] not trigger routine-logging";
         "[scanner-refusal:1eee2ad70f47864f76e2f9d4fd5838e2] logging reader exception";
         "[scanner-refusal:bb441071afd26790b8593e48298b3afb] local declaration remains";
         "[scanner-refusal:823899fe97c22285dae0552d086d404b] passes without resolving";
@@ -1494,6 +1502,8 @@ let raw_direct_evidence =
       "a false flag does not qualify a listed routine-logging member: true" );
     ( "env_var_deps.ml:5f04af5ddded0f7ca69bdb28bd844c41",
       "a backend condition cannot narrow a logging test's alias: true" );
+    ( "env_var_deps.ml:434ef9b30f793c1189b2df53254e3673",
+      "missing repo module interfaces fail routine-logging export derivation: true" );
   ]
 
 (** Direct failures no control executes, each with the reason none does: a refusal the scanner can
