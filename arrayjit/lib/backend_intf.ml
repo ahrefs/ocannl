@@ -386,6 +386,31 @@ let hip_workgroup_residency_of_devices (devices : hip_device_residency_query lis
   List.filter_map devices ~f:hip_device_workgroup_residency
   |> List.dedup_and_sort ~compare:compare_mp_residency_limits
 
+(* gh-ocannl-2516 / gh-ocannl-2518: concurrent resident workgroups per multiprocessor under physical
+   shared-memory, thread-slot, and block-slot caps. Charges [mp_workgroup_memory_reserve_bytes] per
+   resident block (CUDA reserves it per block, not once per SM; 0 on HIP). Shared by
+   [Sketch_families]'s nopad residency check and [Autotune]'s saturation occupancy fallback. *)
+let resident_blocks_per_mp ?simdgroup_width ~workgroup_bytes ~wg_threads (r : mp_residency_limits) :
+    int option =
+  if
+    r.mp_count <= 0 || r.mp_max_threads <= 0 || r.mp_workgroup_memory_bytes <= 0
+    || workgroup_bytes <= 0 || wg_threads <= 0
+  then None
+  else
+    let reserve = Int.max 0 r.mp_workgroup_memory_reserve_bytes in
+    let eff_threads =
+      match Option.first_some r.mp_warp_size simdgroup_width with
+      | Some w when w > 1 -> (wg_threads + w - 1) / w * w
+      | _ -> wg_threads
+    in
+    let by_threads =
+      let t = r.mp_max_threads / eff_threads in
+      match r.mp_max_blocks with Some b when b > 0 -> Int.min t b | _ -> t
+    in
+    let charge = workgroup_bytes + reserve in
+    if by_threads <= 0 || charge <= 0 then None
+    else Some (Int.min by_threads (r.mp_workgroup_memory_bytes / charge))
+
 type hardware_limits = {
   max_bound_pools : int option;
       (** Maximum number of distinct device-memory pools one routine may bind. [None] when the

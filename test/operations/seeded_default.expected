@@ -45,3 +45,4 @@ gh2516: seeded_plan on rog_like outproj b256 picks 64x64x64/4x4 bgrid coal-k: tr
 gh2516: unrated negative control falls back to 64x64x8/4x4 bgrid: true
 gh2516: threshold 0 still refuses seeding: true
 gh2516: Ranked seeding falls through past a top leaf that loses the auto gate to one that beats the preset: true
+gh2516: auto gate preset comparison ignores barrier_rate and staged_idle_rate on a fixed leaf: true

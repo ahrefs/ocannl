@@ -57,5 +57,6 @@ positive barrier_rate adds exact filled_barriers /. rate to compute leg: true
 model_barrier_rate value beats the backend's advisory barrier_rate: true
 model_barrier_rate=none beats the backend's advisory barrier_rate: true
 empty model_barrier_rate resolves to the backend's advisory barrier_rate: true
-residency saturation fallback halves occupancy when workgroup_bytes_per_multiprocessor is absent: true
+residency saturation fallback charges per-block reserve per block (2x at 35 KiB, 4/3x at 24,832 B + 1 KiB reserve): true
 model_workgroup_bytes_per_multiprocessor=none disables the residency saturation fallback: true
+model_workgroup_bytes_per_multiprocessor=none produces a distinct staffed-start gate_tag: true

@@ -762,4 +762,51 @@ let () =
     "gh2516: Ranked seeding falls through past a top leaf that loses the auto gate to one that \
      beats the preset"
     (Option.equal String.equal fallthrough_leaf (Some "gpu 32x32x8/4x4")
-    && Option.equal String.equal fallthrough_plan (Some "gpu 32x32x16/2x2"))
+    && Option.equal String.equal fallthrough_plan (Some "gpu 32x32x16/2x2"));
+  (* gh-ocannl-2516: the auto gate's preset comparison ignores barrier_rate and staged_idle_rate
+     (ocannl_config.reference). Pin with a single fixed eligible candidate (16x16x8/4x4 via thread
+     and shared-memory caps) so a geometry change cannot mask admission: even an extreme 1/s barrier
+     and idle rate leaves preset admission unchanged. *)
+  let fixed_limits_off =
+    {
+      fallthrough_limits with
+      max_threads_per_workgroup = Some 32;
+      max_workgroup_memory_bytes = Some 2048;
+      dram_bandwidth = Some 5.0e8;
+      shared_load_rate = None;
+      staged_idle_rate = None;
+      barrier_rate = None;
+    }
+  in
+  let fixed_limits_extreme =
+    { fixed_limits_off with staged_idle_rate = Some 1.0; barrier_rate = Some 1.0 }
+  in
+  let fixed_gate limits =
+    Autotune.Ranked
+      {
+        capacity = Some 0;
+        cache_rate = None;
+        scalar_rate = limits.issue_rate;
+        dram_rate = limits.dram_bandwidth;
+        matrix_rate = None;
+        gather_rate = None;
+        fill = Autotune.ranking_fill_model ~limits;
+        sector_rate = None;
+        wg_capacity = None;
+        copy_rate = limits.staged_copy_rate;
+      }
+  in
+  let fixed_pick limits =
+    match
+      Autotune.seeded_plan ~seed_gate:(fixed_gate limits) ~facts:cuda_facts ~limits
+        ~accum_prec:Fn.id ~static_indices:[] small_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  p "gh2516: auto gate preset comparison ignores barrier_rate and staged_idle_rate on a fixed leaf"
+    (Option.equal String.equal (fixed_pick fixed_limits_off) (Some "gpu 16x16x8/4x4")
+    && Option.equal String.equal (fixed_pick fixed_limits_extreme) (Some "gpu 16x16x8/4x4"))

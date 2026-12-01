@@ -52,28 +52,34 @@ let () =
     let mk = Ll_test.node_factory ~first_id:972_500_000 ~dims:[||] () in
     let d = mk ~dims:[| 128; 64 |] "noocc_d"
     and a = mk ~dims:[| 128; 16; 64 |] "noocc_a"
-    and ta = mk ~dims:[| 8832 |] "noocc_ta" in
+    and ta = mk ~dims:[| 8832 |] "noocc_ta"
+    and tb = mk ~dims:[| 6208 |] "noocc_tb" in
     let b = Ll_test.sym () and w = Ll_test.sym () and s = Ll_test.sym () in
-    let code =
-      Ll_test.loop_n ~axis:LL.Grid b 128
-        (Ll_test.loop_n ~axis:LL.Workgroup w 64
-           (Ll_test.loop_n s 16
-              (Ll_test.seq
-                 (Ll_test.set ta
-                    [| Ll_test.iter w |]
-                    (Ll_test.get a [| Ll_test.iter b; Ll_test.iter s; Ll_test.iter w |]))
-                 (Ll_test.set d
-                    [| Ll_test.iter b; Ll_test.iter w |]
-                    (Ll_test.add
-                       (Ll_test.get d [| Ll_test.iter b; Ll_test.iter w |])
-                       (Ll_test.get ta [| Ll_test.iter w |]))))))
-    in
-    let opt =
+    let make_opt name shared_tn =
+      let code =
+        Ll_test.loop_n ~axis:LL.Grid b 128
+          (Ll_test.loop_n ~axis:LL.Workgroup w 64
+             (Ll_test.loop_n s 16
+                (Ll_test.seq
+                   (Ll_test.set shared_tn
+                      [| Ll_test.iter w |]
+                      (Ll_test.get a [| Ll_test.iter b; Ll_test.iter s; Ll_test.iter w |]))
+                   (Ll_test.set d
+                      [| Ll_test.iter b; Ll_test.iter w |]
+                      (Ll_test.add
+                         (Ll_test.get d [| Ll_test.iter b; Ll_test.iter w |])
+                         (Ll_test.get shared_tn [| Ll_test.iter w |]))))))
+      in
       {
-        (Ll_test.optimize ~materialized:[ d; a ] ~name:"noocc_residency" code) with
-        LL.workgroup_shared = Set.singleton (module Ir.Tnode) ta;
+        (Ll_test.optimize ~materialized:[ d; a ] ~name code) with
+        LL.workgroup_shared = Set.singleton (module Ir.Tnode) shared_tn;
       }
     in
+    let opt = make_opt "noocc_residency" ta in
+    (* 24,832 B/block with 102,400 B/SM and 1,024 B per-block reserve: 102400 / (24832 + 1024) = 3
+       blocks -> 192/256 = 0.75 occ -> 4/3 compute ratio. Charging reserve only once per SM would
+       yield (102400 - 1024) / 24832 = 4 -> 1.0. *)
+    let opt_boundary = make_opt "noocc_reserve_boundary" tb in
     let limits_with_residency =
       {
         BI.no_hardware_limits with
@@ -81,6 +87,7 @@ let () =
         issue_rate = Some 1e12;
         multiprocessors = Some 32;
         fill_threads = Some 256;
+        simdgroup_width = Some 32;
         workgroup_bytes_per_multiprocessor = None;
         workgroup_residency =
           [
@@ -89,20 +96,63 @@ let () =
               mp_max_threads = 1536;
               mp_max_blocks = Some 24;
               mp_warp_size = Some 32;
-              mp_workgroup_memory_bytes = 101376;
-              mp_workgroup_memory_reserve_bytes = 0;
+              mp_workgroup_memory_bytes = 102400;
+              mp_workgroup_memory_reserve_bytes = 1024;
             };
           ];
       }
     in
     let limits_no_residency = { limits_with_residency with workgroup_residency = [] } in
-    let comp limits =
-      match Autotune.ranking_legs_ms ~capabilities:BI.no_codegen_capabilities ~limits [ opt ] with
+    let comp o limits =
+      match Autotune.ranking_legs_ms ~capabilities:BI.no_codegen_capabilities ~limits [ o ] with
       | Some (Some c, _) -> c
       | _ -> Float.nan
     in
-    let c_res = comp limits_with_residency and c_no = comp limits_no_residency in
-    Stdio.printf "%.6f\n%!" (c_res /. c_no);
+    let r_big = comp opt limits_with_residency /. comp opt limits_no_residency in
+    let r_bnd = comp opt_boundary limits_with_residency /. comp opt_boundary limits_no_residency in
+    Stdio.printf "%.6f %.6f\n%!" r_big r_bnd;
+    Stdlib.exit 0);
+  if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "noocc-gate-tag" then (
+    let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
+    let w = NTDSL.init ~l:"gt_w" ~prec:Ir.Ops.single ~o:[ 64 ] ~i:[ 64 ] ~f:cell () in
+    let x = NTDSL.init ~l:"gt_x" ~prec:Ir.Ops.single ~o:[ 64 ] ~i:[ 64 ] ~f:cell () in
+    let%op d = w * x in
+    Train.set_materialized d.Tensor.value;
+    let base =
+      Context.lowered_for_decisions ~name:"gt_mm" (Context.cpu ()) (Train.forward d)
+        Ir.Indexing.Empty
+    in
+    let cuda_like =
+      {
+        BI.no_hardware_limits with
+        max_threads_per_workgroup = Some 1024;
+        max_workgroup_memory_bytes = Some 49152;
+        max_workgroup_dims = Some (1024, 1024, 64);
+        max_grid_yz = Some 65535;
+        simdgroup_width = Some 32;
+        peak_flops = Some 1.5e13;
+        peak_memory_bandwidth = Some 8.0e12;
+        cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+        cache_bandwidth = Some 1.8e12;
+        issue_rate = Some 3.4e12;
+        dram_bandwidth = Some 6.0e11;
+        max_resident_threads = Some (46 * 1536);
+        multiprocessors = Some 46;
+        fill_threads = Some 256;
+        staged_copy_rate = Some 1.0e12;
+        barrier_rate = Some 1.5e11;
+        workgroup_bytes_per_multiprocessor = None;
+      }
+    in
+    let tag =
+      match
+        Autotune.seeded_plan ~min_reduction:32 ~facts:BI.cuda_facts ~limits:cuda_like
+          ~accum_prec:Fn.id ~static_indices:[] base
+      with
+      | Some { Autotune.sp_start = Some { gate_tag; _ }; _ } -> gate_tag
+      | _ -> "none"
+    in
+    Stdio.printf "%s\n%!" tag;
     Stdlib.exit 0)
 
 let fresh_tn =
@@ -855,10 +905,25 @@ let () =
         ""
   in
   p
-    "residency saturation fallback halves occupancy when workgroup_bytes_per_multiprocessor is \
-     absent"
-    (String.equal (probe_noocc []) "2.000000");
+    "residency saturation fallback charges per-block reserve per block (2x at 35 KiB, 4/3x at \
+     24,832 B + 1 KiB reserve)"
+    (String.equal (probe_noocc []) "2.000000 1.333333");
   p "model_workgroup_bytes_per_multiprocessor=none disables the residency saturation fallback"
     (String.equal
        (probe_noocc [ "--ocannl_model_workgroup_bytes_per_multiprocessor=none" ])
-       "1.000000")
+       "1.000000 1.000000");
+  let probe_gate_tag flags =
+    let ((status, stdout, _) as child) = Fresh_process.run ("noocc-gate-tag" :: flags) in
+    match status with
+    | Unix.WEXITED 0 -> String.strip stdout
+    | _ ->
+        Fresh_process.report ~label:"noocc-gate-tag" child;
+        ""
+  in
+  let tag_default = probe_gate_tag [ "--ocannl_model_workgroup_bytes_per_multiprocessor=" ] in
+  let tag_off = probe_gate_tag [ "--ocannl_model_workgroup_bytes_per_multiprocessor=none" ] in
+  p "model_workgroup_bytes_per_multiprocessor=none produces a distinct staffed-start gate_tag"
+    ((not (String.equal tag_default "none"))
+    && (not (String.equal tag_off "none"))
+    && (not (String.equal tag_default tag_off))
+    && String.is_substring tag_off ~substring:"occ=off")
