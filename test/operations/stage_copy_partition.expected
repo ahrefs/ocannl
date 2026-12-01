@@ -99,3 +99,9 @@ gh2552: parity outproj fixture 16x16x8/4x4 bgrid has zero copy guards: true
 gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor: true
 gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor: true
 gh2552: executed 16x16x8/4x4 bgrid parity outproj fixture matches serial reference: true
+gh2516: outproj b256 64x64x8/4x4 bgrid launches a 3D (8, 2, 16) workgroup: true
+gh2516: outproj b256 64x64x8/4x4 bgrid has zero copy guards: true
+gh2516: outproj b256 64x64x8/4x4 bgrid partitions both tile stores across 3 WG loops: true
+gh2516: outproj b256 64x64x8/4x4 bgrid maps slot 0 unit-stride on w minor axis: true
+gh2516: outproj b256 64x64x8/4x4 bgrid maps slot 0 unit-stride on x minor axis: true
+gh2516: executed 64x64x8/4x4 bgrid 3D-split parity outproj fixture matches serial reference: true

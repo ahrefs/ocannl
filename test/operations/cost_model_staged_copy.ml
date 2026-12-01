@@ -40,6 +40,13 @@ let () =
       (Option.value_map
          (Autotune.ranking_staged_idle_rate ~limits:advised)
          ~default:"none" ~f:(Printf.sprintf "%.6e"));
+    Stdlib.exit 0);
+  if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "barrier-override" then (
+    let advised = { BI.no_hardware_limits with barrier_rate = Some 1.5e11 } in
+    Stdio.printf "%s\n%!"
+      (Option.value_map
+         (Autotune.ranking_barrier_rate ~limits:advised)
+         ~default:"none" ~f:(Printf.sprintf "%.6e"));
     Stdlib.exit 0)
 
 let fresh_tn =
@@ -609,15 +616,174 @@ let () =
     ~f:(fun (_, bytes, _, expected) -> Float.equal bytes expected);
   p_exists "a coalesced leaf is among them" counted ~f:(fun (sp, _, _, _) ->
       Option.is_some sp.Autotune.sk_coalesce);
-  let guarded_64x8 =
-    List.filter counted ~f:(fun (sp, _, _, _) ->
-        sp.Autotune.sk_bm = 64 && sp.sk_bn = 64 && sp.sk_bk = 8 && sp.sk_tm = 4 && sp.sk_tn = 4)
+  let all_4x4 =
+    List.filter counted ~f:(fun (sp, _, _, _) -> sp.Autotune.sk_tm = 4 && sp.sk_tn = 4)
   in
-  let unguarded_4x4 =
+  let uncoalesced_64x8 =
     List.filter counted ~f:(fun (sp, _, _, _) ->
-        sp.Autotune.sk_tm = 4 && sp.sk_tn = 4 && not (sp.sk_bm = 64 && sp.sk_bn = 64 && sp.sk_bk = 8))
+        sp.Autotune.sk_bm = 64 && sp.sk_bn = 64 && sp.sk_bk = 8 && sp.sk_tm = 4 && sp.sk_tn = 4
+        && Option.is_none sp.sk_coalesce)
   in
-  p_all ~min:1 "every lowered 64x64x8/4x4 outproj leaf reports idle bytes equal to its staged bytes"
-    guarded_64x8 ~f:(fun (_, bytes, idle_bytes, _) -> Float.equal idle_bytes bytes);
-  p_all ~min:4 "every unguarded 4x4 outproj leaf reports zero idle bytes" unguarded_4x4
-    ~f:(fun (_, _, idle_bytes, _) -> Float.equal idle_bytes 0.)
+  p_all ~min:1 "gh2516: lowered 64x64x8/4x4 outproj leaf uses 3D split and reports zero idle bytes"
+    uncoalesced_64x8 ~f:(fun (_, _, idle_bytes, _) -> Float.equal idle_bytes 0.);
+  p_all ~min:5 "every 4x4 outproj leaf reports zero idle bytes" all_4x4
+    ~f:(fun (_, _, idle_bytes, _) -> Float.equal idle_bytes 0.);
+  (* gh-ocannl-2280 / gh-ocannl-2516: a genuinely guarded leaf (wgrad 64x64x8/4x4, whose transposed
+     operand keeps its Workgroup i < 8 copy guard) still reports nonzero idle bytes. *)
+  let k_wg = 8 * 128 in
+  let dy = NTDSL.init ~l:"scc_wg_dy" ~prec:Ir.Ops.single ~o:[ k_wg; 256 ] ~f:cell () in
+  let xw = NTDSL.init ~l:"scc_wg_x" ~prec:Ir.Ops.single ~o:[ k_wg; 1024 ] ~f:cell () in
+  let%op dw = dy +* "ko; ki => oi" xw in
+  Train.set_materialized dw.Tensor.value;
+  let wg_lowered =
+    Context.lowered_for_decisions ~name:"scc_wgrad" ctx (Train.forward dw) Ir.Indexing.Empty
+  in
+  let wg_64x8 =
+    match Autotune.matmul_sketch_tree ~is_gpu:true ~is_cpu:false ~limits:stand_in wg_lowered with
+    | None -> []
+    | Some tree ->
+        List.filter (Ir.Schedule_space.leaves tree) ~f:(fun sp ->
+            Autotune.scalar_blocktile sp && sp.sk_bm = 64 && sp.sk_bn = 64 && sp.sk_bk = 8
+            && sp.sk_tm = 4 && sp.sk_tn = 4)
+  in
+  p_all ~min:1 "lowered 64x64x8/4x4 wgrad leaf still reports nonzero partition-guarded idle bytes"
+    wg_64x8 ~f:(fun sp ->
+      let post =
+        Ir.Schedule.apply
+          (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic wg_lowered))
+          (hermetic wg_lowered)
+      in
+      let is_staged tn =
+        Set.mem post.LL.workgroup_shared tn
+        && (not (Set.mem post.LL.simdgroup_fragments tn))
+        && not (Set.mem post.LL.masked_fragments tn)
+      in
+      let census = CM.operand_census ~is_staged post.LL.llc in
+      let idle_bytes = List.sum (module Float) census.oc_idle ~f:(fun c -> c.CM.sc_bytes) in
+      Float.(idle_bytes > 0.));
+  (* gh-ocannl-2516: explicit Workgroup_barrier census on outproj leaves scales inversely with
+     bk. *)
+  let barrier_total sp =
+    let post =
+      Ir.Schedule.apply
+        (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered))
+        (hermetic lowered)
+    in
+    List.sum (module Float) (CM.workgroup_barriers post.LL.llc) ~f:(fun b -> b.CM.br_barriers)
+  in
+  let find_leaf ~bm ~bn ~bk ~coal =
+    List.find_map counted ~f:(fun (sp, _, _, _) ->
+        if
+          sp.Autotune.sk_bm = bm && sp.sk_bn = bn && sp.sk_bk = bk && sp.sk_tm = 4 && sp.sk_tn = 4
+          && sp.sk_batch_grid && Poly.equal sp.sk_coalesce coal
+        then Some sp
+        else None)
+  in
+  (match
+     ( find_leaf ~bm:64 ~bn:64 ~bk:8 ~coal:None,
+       find_leaf ~bm:64 ~bn:64 ~bk:32 ~coal:(Some Autotune.Coalesce_contraction),
+       find_leaf ~bm:64 ~bn:64 ~bk:64 ~coal:(Some Autotune.Coalesce_contraction) )
+   with
+  | Some p8, Some p32, Some p64 ->
+      let b8 = barrier_total p8 and b32 = barrier_total p32 and b64 = barrier_total p64 in
+      p "outproj 64x64x8/4x4 carries 4x the barriers of 64x64x32 coal-k and 8x of 64x64x64 coal-k"
+        Float.(b64 > 0. && equal b8 (4. *. b32) && equal b8 (8. *. b64))
+  | _ -> p "outproj 64x64x{8,32,64} barrier leaves are present" false);
+  ()
+
+(* gh-ocannl-2516: hand-built IR unit tests for Cost_model.workgroup_barriers, filled_barriers,
+   ranking_legs_of, and model_barrier_rate override. *)
+let () =
+  let sym = Ll_test.sym in
+  let grid n body = Ll_test.loop_n ~axis:LL.Grid (sym ()) n body in
+  let serial n body = Ll_test.loop_n (sym ()) n body in
+  let wg n body = Ll_test.loop_n ~axis:LL.Workgroup (sym ()) n body in
+  let sum_bar code =
+    List.sum (module Float) (CM.workgroup_barriers code) ~f:(fun b -> b.CM.br_barriers)
+  in
+  (* 1. Exact count with nested Grid + Serial + Serial + Workgroup: 4 blocks * (16*16=256 threads) *
+     3 outer serial * 5 inner serial * 2 barriers = 30720. *)
+  let nested_ir =
+    grid 4
+      (serial 3 (serial 5 (wg 16 (wg 16 (Ll_test.seq LL.Workgroup_barrier LL.Workgroup_barrier)))))
+  in
+  let nested_expected = Float.of_int (4 * 256 * 3 * 5 * 2) in
+  p "workgroup_barriers counts Grid * nested Serial * block_threads exactly"
+    (Float.equal (sum_bar nested_ir) nested_expected);
+  (* 2. 2D (16, 16) vs 3D (8, 2, 16) workgroup equivalence, and barrier inside vs beside WG
+     loops. *)
+  let ir_2d_inside =
+    grid 6 (serial 8 (wg 16 (wg 16 (Ll_test.seq LL.Workgroup_barrier LL.Workgroup_barrier))))
+  in
+  let ir_3d_beside =
+    grid 6
+      (serial 8
+         (Ll_test.seq
+            (wg 16 (wg 2 (wg 8 LL.Noop)))
+            (Ll_test.seq LL.Workgroup_barrier LL.Workgroup_barrier)))
+  in
+  let expected_2d = Float.of_int (6 * 256 * 8 * 2) in
+  p "workgroup_barriers is invariant across 2D vs 3D workgroups and inside vs beside WG loops"
+    (Float.equal (sum_bar ir_2d_inside) expected_2d
+    && Float.equal (sum_bar ir_2d_inside) (sum_bar ir_3d_beside));
+  (* 3. Copy partition guard (i < 8) and barrier-free inner loop do not alter barrier count. *)
+  let wg_x = sym () in
+  let ir_with_guard_and_inner =
+    grid 6
+      (serial 8
+         (Ll_test.seq
+            (Ll_test.loop_n ~axis:LL.Workgroup wg_x 16
+               (wg 16
+                  (Ll_test.if_ (Ll_test.lt (Ll_test.embed wg_x) (Ll_test.ic 8)) (serial 4 LL.Noop))))
+            (Ll_test.seq LL.Workgroup_barrier LL.Workgroup_barrier)))
+  in
+  p "workgroup_barriers is invariant to copy partition guards and barrier-free inner loops"
+    Float.(equal (sum_bar ir_with_guard_and_inner) (sum_bar ir_2d_inside));
+  (* 4. Dead loop (to_ < from_) contributes zero barriers. *)
+  let dead_ir = grid 4 (Ll_test.loop ~from_:1 ~upto:0 (sym ()) (wg 64 LL.Workgroup_barrier)) in
+  p "workgroup_barriers skips dead loops (to_ < from_)" Float.(equal (sum_bar dead_ir) 0.);
+  (* 5. Tile_mma kernel is excluded from barrier census. *)
+  let mma_d = fresh_tn "scc_bar_d" [| 16; 16 |]
+  and mma_a = fresh_tn "scc_bar_a" [| 16; 16 |]
+  and mma_b = fresh_tn "scc_bar_b" [| 16; 16 |] in
+  let at tn = (tn, [| Ll_test.fixed 0; Ll_test.fixed 0 |]) in
+  let mma_ir =
+    grid 4
+      (wg 32
+         (Ll_test.seq LL.Workgroup_barrier
+            (Ll_test.tile_mma ~d:(at mma_d) ~a:(at mma_a) ~b:(at mma_b) LL.Noop)))
+  in
+  p_empty "workgroup_barriers excludes Tile_mma kernels"
+    ~over:(CM.workgroup_barriers ir_2d_inside)
+    (CM.workgroup_barriers mma_ir);
+  (* 6. None and Some 0. barrier_rate leave ranking_legs_of bitwise identical; positive rate adds
+     exactly filled_barriers / rate. *)
+  let s = CM.analyze ir_2d_inside in
+  let bars = CM.workgroup_barriers ir_2d_inside in
+  let leg ?barrier_rate () =
+    fst (CM.ranking_legs_of ~peak_flops:1e12 ~issue_rate:1e12 ~barriers:bars ?barrier_rate s None)
+  in
+  let l_none = leg () and l_zero = leg ~barrier_rate:0. () and l_pos = leg ~barrier_rate:1e9 () in
+  p "None and 0. barrier_rate leave ranking_legs_of bitwise identical"
+    (Option.equal Float.equal l_none l_zero);
+  p "positive barrier_rate adds exact filled_barriers /. rate to compute leg"
+    (match (l_none, l_pos) with
+    | Some a, Some b ->
+        let expected = a +. (CM.filled_barriers bars /. 1e9) in
+        Float.(abs (b -. expected) < 1e-15)
+    | _ -> false);
+  (* 7. model_barrier_rate config override resolution via fresh processes (module lazy). *)
+  let probe_bar_override flags =
+    let ((status, stdout, _) as child) = Fresh_process.run ("barrier-override" :: flags) in
+    match status with
+    | Unix.WEXITED 0 -> String.strip stdout
+    | _ ->
+        Fresh_process.report ~label:"barrier-override" child;
+        ""
+  in
+  p "model_barrier_rate value beats the backend's advisory barrier_rate"
+    (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=5e10" ]) "5.000000e+10");
+  p "model_barrier_rate=none beats the backend's advisory barrier_rate"
+    (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=none" ]) "none");
+  p "empty model_barrier_rate resolves to the backend's advisory barrier_rate"
+    (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=" ]) "1.500000e+11")

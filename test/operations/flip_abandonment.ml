@@ -628,6 +628,8 @@ let () =
       (* gh-ocannl-2262: its shared-load rate and its fill's lane group, likewise. *)
       ("model_shared_load_rate", "");
       ("model_fill_lane_width", "");
+      (* gh-ocannl-2516: its workgroup-barrier rate, likewise. *)
+      ("model_barrier_rate", "");
     ]
   in
   p "they are exactly the Untimed_model class" (same_keys model_keys Utils.Untimed_model);

@@ -98,9 +98,10 @@ let rog_like =
     fill_threads = Some 256;
     transaction_rate = Some 1.0e12;
     staged_copy_rate = Some 1.0e12;
+    barrier_rate = Some 1.5e11;
   }
 
-let rog_without_copy_rate = { rog_like with staged_copy_rate = None }
+let rog_without_copy_rate = { rog_like with staged_copy_rate = None; barrier_rate = None }
 
 (* Discrete RDNA wave32 HIP advisories (tuf, RX 7700S: 16 WGPs of 2048 threads, gh-ocannl-2280). *)
 let tuf_like =
@@ -137,6 +138,7 @@ let tuf_like =
     staged_idle_rate = Some 3.0e11;
     shared_load_rate = Some 6.3e11;
     fill_lane_width = Some 32;
+    barrier_rate = Some 2.0e10;
   }
 
 let () =
@@ -226,27 +228,52 @@ let () =
     (Option.exists plain ~f:(fun (p, _) -> Option.is_none p.Autotune.sk_coalesce));
   p "with the coalesced menu, the pick ranks no higher than the uncoalesced walk's"
     (match (plain, with_coal) with Some (_, r0), Some (_, r1) -> Float.(r1 <= r0) | _ -> false);
-  (* gh-ocannl-2280: on discrete RDNA wave32 HIP (tuf_like) at outproj b8, the coalesced walk picks
-     64x64x32/4x4 bgrid coal-k and the uncoalesced walk picks 32x32x8/4x4 bgrid (never 64x64x8);
-     dropping staged_idle_rate flips the uncoalesced pick to 64x64x8/4x4 bgrid, and dropping
-     workgroup_bytes_per_multiprocessor flips the coalesced pick to 64x64x128/4x4 bgrid coal-k. *)
+  (* gh-ocannl-2280 / gh-ocannl-2516: on discrete RDNA wave32 HIP (tuf_like) at outproj b8, 3D
+     workgroup splitting drops 64x64x8/4x4's copy guard, so the uncoalesced walk prefers guard-free
+     64x64x8/4x4 bgrid while the coalesced walk picks 64x64x32/4x4 bgrid coal-k (thanks to
+     barrier_rate); dropping workgroup_bytes_per_multiprocessor flips the coalesced pick to
+     64x64x128/4x4 bgrid coal-k nopad. *)
   let pick_label res = Option.map res ~f:(fun (p, _) -> Autotune.sketch_params_label p) in
   let tuf_plain = search ~limits:tuf_like ~coalesced:false () in
   let tuf_coal = search ~limits:tuf_like ~coalesced:true () in
-  let tuf_noidl = search ~limits:{ tuf_like with staged_idle_rate = None } ~coalesced:false () in
   let tuf_noocc =
     search ~limits:{ tuf_like with workgroup_bytes_per_multiprocessor = None } ~coalesced:true ()
   in
   p "on tuf_like at outproj b8, the coalesced walk picks 64x64x32/4x4 bgrid coal-k"
     (Option.equal String.equal (pick_label tuf_coal) (Some "gpu 64x64x32/4x4 bgrid coal-k"));
-  p "on tuf_like at outproj b8, the uncoalesced walk picks 32x32x8/4x4 bgrid"
-    (Option.equal String.equal (pick_label tuf_plain) (Some "gpu 32x32x8/4x4 bgrid"));
-  p "dropping staged_idle_rate on tuf_like flips the uncoalesced b8 pick to 64x64x8/4x4 bgrid"
-    (Option.equal String.equal (pick_label tuf_noidl) (Some "gpu 64x64x8/4x4 bgrid"));
+  p "on tuf_like at outproj b8, the uncoalesced walk picks guard-free 64x64x8/4x4 bgrid"
+    (Option.equal String.equal (pick_label tuf_plain) (Some "gpu 64x64x8/4x4 bgrid"));
   p
     "dropping workgroup capacity on tuf_like flips the coalesced b8 pick to 64x64x128/4x4 bgrid \
      coal-k"
     (Option.equal String.equal (pick_label tuf_noocc) (Some "gpu 64x64x128/4x4 bgrid coal-k nopad"));
+  (* gh-ocannl-2280: staged_idle_rate still separates genuinely guarded 64x64x8/4x4 (wgrad b8, where
+     the transposed operand keeps its Workgroup i < 8 copy guard) from 32x32x8/4x4. *)
+  let k_wg = 8 * 128 in
+  let dy = NTDSL.init ~l:"mca_wg_dy" ~prec:Ir.Ops.single ~o:[ k_wg; 256 ] ~f:cell () in
+  let xw = NTDSL.init ~l:"mca_wg_x" ~prec:Ir.Ops.single ~o:[ k_wg; 1024 ] ~f:cell () in
+  let%op dw = dy +* "ko; ki => oi" xw in
+  Train.set_materialized dw.Tensor.value;
+  let wg_base =
+    Context.lowered_for_decisions ~name:"mca_wgrad" ctx (Train.forward dw) Ir.Indexing.Empty
+  in
+  let wg_search ~limits =
+    let score = ranked ~limits in
+    match
+      Autotune.model_family_search ~coalesced:false ~capabilities ~is_gpu:true ~is_cpu:false ~limits
+        ~static_indices:[] ~peak_flops:limits.peak_flops
+        ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity wg_base
+    with
+    | Some (Some (p, _), _, _) -> Some (Autotune.sketch_params_label p)
+    | _ -> None
+  in
+  p "at guarded wgrad b8, a tight staged_idle_rate flips 64x64x8/4x4 to 32x32x8/4x4"
+    (Option.equal String.equal
+       (wg_search ~limits:{ tuf_like with staged_idle_rate = Some 1.0e11 })
+       (Some "gpu 32x32x8/4x4")
+    && Option.equal String.equal
+         (wg_search ~limits:{ tuf_like with staged_idle_rate = None })
+         (Some "gpu 64x64x8/4x4"));
   ()
 
 (* gh-ocannl-1821: at outproj b256 under the rog-shaped record, the real score's coalesced walk
@@ -297,21 +324,64 @@ let () =
     | Some (p0, r0), Some (_, r1) -> Option.is_none p0.Autotune.sk_coalesce && Float.(r1 >= r0)
     | _ -> false);
   let pick_label res = Option.map res ~f:(fun (p, _) -> Autotune.sketch_params_label p) in
+  (* gh-ocannl-2516: verify outproj b256 64x64x8/4x4 bgrid is 3D-split (8, 2, 16) with zero copy
+     guards, so 64x64x64/4x4 bgrid coal-k beats it purely through the barrier term (negative
+     control: dropping barrier_rate flips the coalesced pick back to 64x64x8/4x4 bgrid). *)
+  let p_64x8_opt =
+    match Autotune.matmul_sketch_tree ~is_gpu:true ~is_cpu:false ~limits:rog_like base with
+    | None -> None
+    | Some tree ->
+        List.find (Ir.Schedule_space.leaves tree) ~f:(fun sp ->
+            Autotune.scalar_blocktile sp && sp.sk_bm = 64 && sp.sk_bn = 64 && sp.sk_bk = 8
+            && sp.sk_tm = 4 && sp.sk_tn = 4 && sp.sk_batch_grid)
+  in
+  p "gh2516: outproj b256 64x64x8/4x4 bgrid launches 3D (8, 2, 16) with zero copy guards"
+    (match p_64x8_opt with
+    | None -> false
+    | Some sp ->
+        let post =
+          Ir.Schedule.apply
+            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp
+               {
+                 base with
+                 LL.traced_store = Hashtbl.copy base.LL.traced_store;
+                 LL.optimize_ctx = LL.copy_optimize_ctx base.LL.optimize_ctx;
+               })
+            {
+              base with
+              LL.traced_store = Hashtbl.copy base.LL.traced_store;
+              LL.optimize_ctx = LL.copy_optimize_ctx base.LL.optimize_ctx;
+            }
+        in
+        let dims = LL.launch_dims post.LL.llc in
+        let is_staged tn =
+          Set.mem post.LL.workgroup_shared tn
+          && (not (Set.mem post.LL.simdgroup_fragments tn))
+          && not (Set.mem post.LL.masked_fragments tn)
+        in
+        let census = Ir.Cost_model.operand_census ~is_staged post.LL.llc in
+        let idle = List.sum (module Float) census.oc_idle ~f:(fun c -> c.Ir.Cost_model.sc_bytes) in
+        Array.equal Int.equal dims.LL.block [| 8; 2; 16 |]
+        && (not (List.is_empty census.oc_staged))
+        && Float.equal idle 0.);
   let rog_coal = search ~limits:rog_like ~coalesced:true in
+  let rog_nobar = search ~limits:{ rog_like with barrier_rate = None } ~coalesced:true in
   p "on rog_like at outproj b256, the coalesced walk keeps padded 64x64x64/4x4 bgrid coal-k"
     (Option.equal String.equal (pick_label rog_coal) (Some "gpu 64x64x64/4x4 bgrid coal-k"));
+  p "negative control: dropping barrier_rate on rog_like flips outproj b256 back to 64x64x8/4x4"
+    (Option.equal String.equal (pick_label rog_nobar) (Some "gpu 64x64x8/4x4 bgrid"));
   let tuf_plain = search ~limits:tuf_like ~coalesced:false in
   let tuf_coal = search ~limits:tuf_like ~coalesced:true in
-  let tuf_noidl = search ~limits:{ tuf_like with staged_idle_rate = None } ~coalesced:false in
+  let tuf_nobar = search ~limits:{ tuf_like with barrier_rate = None } ~coalesced:true in
   let tuf_noocc =
     search ~limits:{ tuf_like with workgroup_bytes_per_multiprocessor = None } ~coalesced:true
   in
   p "on tuf_like at outproj b256, the coalesced walk picks 64x64x32/4x4 bgrid coal-k nopad"
     (Option.equal String.equal (pick_label tuf_coal) (Some "gpu 64x64x32/4x4 bgrid coal-k nopad"));
-  p "on tuf_like at outproj b256, the uncoalesced walk picks 32x32x8/4x4 bgrid"
-    (Option.equal String.equal (pick_label tuf_plain) (Some "gpu 32x32x8/4x4 bgrid"));
-  p "dropping staged_idle_rate on tuf_like flips the uncoalesced b256 pick to 64x64x8/4x4 bgrid"
-    (Option.equal String.equal (pick_label tuf_noidl) (Some "gpu 64x64x8/4x4 bgrid"));
+  p "on tuf_like at outproj b256, the uncoalesced walk picks guard-free 64x64x8/4x4 bgrid"
+    (Option.equal String.equal (pick_label tuf_plain) (Some "gpu 64x64x8/4x4 bgrid"));
+  p "negative control: dropping barrier_rate on tuf_like flips outproj b256 back to 64x64x8/4x4"
+    (Option.equal String.equal (pick_label tuf_nobar) (Some "gpu 64x64x8/4x4 bgrid"));
   p
     "dropping workgroup capacity on tuf_like flips the coalesced b256 pick to 64x64x128/4x4 bgrid \
      coal-k"

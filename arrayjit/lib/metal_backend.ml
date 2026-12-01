@@ -781,6 +781,8 @@ module Impl = struct
               model_fill_lane_width). *)
            shared_load_rate = None;
            fill_lane_width = None;
+           (* gh-ocannl-2516: unmeasured; configured (model_barrier_rate), never advisory. *)
+           barrier_rate = None;
            (* gh-ocannl-1092: Apple Silicon M1-M4 [simdgroup_matrix] runs on the shader ALUs rather
               than a separate matrix coprocessor, so tensorized Metal kernels map to the scalar
               [peak_flops] ceiling (and follow any [model_peak_flops] override, unless a per-format

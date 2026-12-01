@@ -472,11 +472,29 @@ files.
   `staged_copy_rate = 5e11`, and `staged_idle_rate = 3e11` (leaf-ranking only, unset in the auto
   seeding gate; CUDA and unified HIP keep `staged_idle_rate = None`, and unified HIP keeps
   `staged_copy_rate = None`), putting `outproj` b8/b256 argmin at `64x64x32/4x4 bgrid coal-k`
-  (1.001x/1.000x of fastest; model pick 0.56x/0.20x of seeded). Not modeled: BK order within one block tile (exact score ties, the
-  walk's listing order decides); the register-tile and sub-warp gaps at one block tile are
-  gh-ocannl-2262's terms (below). Re-fit with `gh1600_txn_fit.py --staged-rate sweep
-  --listed-staged-rate L [--idle-rate sweep --listed-idle-rate I]` on listings carrying `stg=` and
-  `idl=`, judged against the cell's `nostg` arm (`gh1253_cells.sh`, which also emits `noidl`).
+  (1.001x/1.000x of fastest; model pick 0.56x/0.20x of seeded). BK order within one block tile is
+  modeled by `workgroup_barriers` / `barrier_rate` (below, gh-ocannl-2516); the register-tile and
+  sub-warp gaps at one block tile are gh-ocannl-2262's terms (below). Re-fit with
+  `gh1600_txn_fit.py --staged-rate sweep --listed-staged-rate L [--idle-rate sweep --listed-idle-rate I]`
+  on listings carrying `stg=` and `idl=`, judged against the cell's `nostg` arm (`gh1253_cells.sh`,
+  which also emits `noidl`).
+- **Explicit workgroup-barrier term and model-ordered untuned seeding (gh-ocannl-2516).**
+  `Cost_model.operand_census` also counts explicit `Workgroup_barrier` executions (`oc_barriers`,
+  `workgroup_barriers`), skipping dead loops and `Tile_mma` kernels and weighting each barrier by
+  enclosing non-`Workgroup` (`Grid`, `Serial`, `Scan_loop`) trips times launch `block_threads`,
+  divided by `context_fill` (`filled_barriers`) and priced at `barrier_rate` (`model_barrier_rate`,
+  `Untimed`, outside the schedule-cache key). This separates `64x64x8/4x4` from larger-`bk`
+  `coal-k` leaves even after lifting the single-axis restriction in
+  `Sketch_families.gpu_blocktile_split_wg_x` (giving multi-axis `outproj 64x64x8/4x4` the guard-free
+  3D `(8, 2, 16)` workgroup). CUDA ships `barrier_rate = 1.5e11` alongside a shared-memory
+  saturation occupancy cap when `workgroup_bytes_per_multiprocessor = None` (preventing low-occupancy
+  `32x32x128/4x4` from beating `32x32x64` at `outproj b8`), and discrete RDNA wave32 HIP ships
+  `barrier_rate = 2.0e10` (gated on `discrete_rdna_wave32`; unified/mixed HIP and Metal keep `None`).
+  `Autotune.seeded_params_judged` / `seeded_segment_judgment` rank eligible `seeded_geometries`
+  (plus numerics-preserving coalesced scalar blocktiles when `model_ranks_coalesced` holds) through
+  `segments_ranking` under `Indexing.discarding_symbols`, falling back to `seeded_geometries` order
+  on exact ties or unrated limits. Re-fit with `gh1600_txn_fit.py --barrier-rate sweep` on listings
+  carrying `bar=` (`gh1253_cells.sh`, which also emits `nobar` and takes `BARRIER_RATE`).
 - **Compare ranked seeding on one build (gh-ocannl-2335).** `COMPARE_AUTO_GATE=1` in
   `gh1253_cells.sh` runs `auto` and `auto-legacy` at each site. Both select the ranked gate on
   CUDA and HIP. The legacy gate omits the operand-delivery rate and its launch tail, as before

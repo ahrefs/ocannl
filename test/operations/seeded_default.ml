@@ -509,6 +509,7 @@ let () =
           "--ocannl_model_staged_copy_rate=none";
           "--ocannl_model_staged_idle_rate=none";
           "--ocannl_model_shared_load_rate=none";
+          "--ocannl_model_barrier_rate=none";
         ]
     in
     match (status, String.split_lines stdout) with
@@ -568,3 +569,133 @@ let () =
       p label tensorized_performance);
   Verdict.in_leg ~leg:f16_leg "the reproducible f16 pick executes without tensorization"
     (fun label -> p label (not tensorized_reproducible))
+
+(* gh-ocannl-2516: model-ordered untuned seeding selects deep-K coal-k on outproj b256 under both
+   discrete HIP (tuf_like) and CUDA (rog_like) limits instead of 64x64x8/4x4, while unrated limits
+   and exact-tie ceilings preserve the fallback seeded_geometries order. *)
+let () =
+  let open Ir.Backend_intf in
+  let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
+  let w = NTDSL.init ~l:"sd_2516_w" ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell () in
+  let x = NTDSL.init ~l:"sd_2516_x" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 8; 32 ] ~f:cell () in
+  let%op d = w * x in
+  Train.set_materialized d.Tensor.value;
+  let base =
+    Context.lowered_for_decisions ~name:"sd_2516_outproj256" (Context.cpu ()) (Train.forward d)
+      Ir.Indexing.Empty
+  in
+  let rog_like =
+    {
+      no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 49152;
+      workgroup_residency =
+        [
+          {
+            mp_count = 46;
+            mp_max_threads = 1536;
+            mp_max_blocks = Some 24;
+            mp_warp_size = Some 32;
+            mp_workgroup_memory_bytes = 102400;
+            mp_workgroup_memory_reserve_bytes = 1024;
+          };
+        ];
+      max_workgroup_dims = Some (1024, 1024, 64);
+      max_grid_yz = Some 65535;
+      simdgroup_width = Some 32;
+      peak_flops = Some 1.5e13;
+      peak_memory_bandwidth = Some 8.0e12;
+      cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+      cache_bandwidth = Some 1.8e12;
+      issue_rate = Some 3.4e12;
+      dram_bandwidth = Some 6.0e11;
+      max_resident_threads = Some (46 * 1536);
+      multiprocessors = Some 46;
+      fill_threads = Some 256;
+      transaction_rate = Some 1.0e12;
+      staged_copy_rate = Some 1.0e12;
+      shared_load_rate = Some 2.5e12;
+      fill_lane_width = Some 32;
+      barrier_rate = Some 1.5e11;
+    }
+  in
+  let tuf_like =
+    {
+      no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 65536;
+      workgroup_residency =
+        [
+          {
+            mp_count = 16;
+            mp_max_threads = 2048;
+            mp_max_blocks = Some 32;
+            mp_warp_size = Some 32;
+            mp_workgroup_memory_bytes = 131072;
+            mp_workgroup_memory_reserve_bytes = 0;
+          };
+        ];
+      max_workgroup_dims = Some (1024, 1024, 1024);
+      max_grid_yz = Some 65535;
+      simdgroup_width = Some 32;
+      peak_flops = Some 1.0e13;
+      peak_memory_bandwidth = Some 6.0e12;
+      cache_capacity_bytes = Some (2 * 1024 * 1024 * 1024);
+      cache_bandwidth = Some 1.3e12;
+      issue_rate = Some 1.9e12;
+      dram_bandwidth = Some 2.6e11;
+      max_resident_threads = Some (16 * 2048);
+      multiprocessors = Some 16;
+      fill_threads = Some 512;
+      transaction_rate = Some 1.0e11;
+      workgroup_bytes_per_multiprocessor = Some 131072;
+      staged_copy_rate = Some 5.0e11;
+      staged_idle_rate = Some 3.0e11;
+      shared_load_rate = Some 6.3e11;
+      fill_lane_width = Some 32;
+      barrier_rate = Some 2.0e10;
+    }
+  in
+  let label_of limits =
+    Option.map
+      (Autotune.seeded_params ~limits ~min_reduction:32 base)
+      ~f:Autotune.sketch_params_label
+  in
+  let plan_seed_label ~facts ~limits =
+    match
+      Autotune.seeded_plan ~min_reduction:32 ~facts ~limits ~accum_prec:Fn.id ~static_indices:[]
+        base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  let unrated_like =
+    {
+      no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 65536;
+      max_workgroup_dims = Some (1024, 1024, 1024);
+      max_grid_yz = Some 65535;
+    }
+  in
+  p "gh2516: seeded_params on tuf_like outproj b256 picks 64x64x32/4x4 bgrid coal-k nopad"
+    (Option.equal String.equal (label_of tuf_like) (Some "gpu 64x64x32/4x4 bgrid coal-k nopad"));
+  p "gh2516: seeded_params on rog_like outproj b256 picks 64x64x64/4x4 bgrid coal-k"
+    (Option.equal String.equal (label_of rog_like) (Some "gpu 64x64x64/4x4 bgrid coal-k"));
+  p "gh2516: seeded_plan on tuf_like outproj b256 picks 64x64x32/4x4 bgrid coal-k nopad"
+    (Option.equal String.equal
+       (plan_seed_label ~facts:hip_facts ~limits:tuf_like)
+       (Some "gpu 64x64x32/4x4 bgrid coal-k nopad"));
+  p "gh2516: seeded_plan on rog_like outproj b256 picks 64x64x64/4x4 bgrid coal-k"
+    (Option.equal String.equal
+       (plan_seed_label ~facts:cuda_facts ~limits:rog_like)
+       (Some "gpu 64x64x64/4x4 bgrid coal-k"));
+  p "gh2516: unrated negative control falls back to 64x64x8/4x4 bgrid"
+    (Option.equal String.equal (label_of unrated_like) (Some "gpu 64x64x8/4x4 bgrid"));
+  p "gh2516: threshold 0 still refuses seeding"
+    (Option.is_none
+       (Autotune.seeded_plan ~min_reduction:0 ~facts:cuda_facts ~limits:rog_like ~accum_prec:Fn.id
+          ~static_indices:[] base))

@@ -24,6 +24,7 @@ type ranking_rates = {
   idle_rate : float option;
   shared_rate : float option;
   lane_width : int option;
+  sync_rate : float option;
 }
 [@@deriving sexp_of, equal]
 
@@ -113,4 +114,14 @@ let ranking_rates ~wave devices =
        model_shared_load_rate and model_fill_lane_width. *)
     shared_rate = (if discrete_rdna_wave32 then Some 6.3e11 else None);
     lane_width = (if discrete_rdna_wave32 then Some wave else None);
+    (* gh-ocannl-2516: explicit workgroup-barrier rate, fitted on the exclusive gh-1479 window on
+       discrete RX 7700S (tuf, gfx1102; benchmarks/gh1600_txn_fit.py --barrier-rate sweep). Across
+       8e9-5e10 thread-barriers/s (log-midpoint 2.0e10), all five cells pick their fastest leaf
+       (argmin 1.000x): 64x64x32/4x4 bgrid coal-k (0.040 ms at b8, 0.987 ms at b256) strictly beats
+       guard-free 64x64x8/4x4 bgrid (0.054 ms / 1.150 ms), while qkv b8/b256 and wgrad b8 keep their
+       fastest leaves with agreement rising across qkv (93.5 -> 97.8%, 89.2 -> 97.3%) and outproj
+       (70.8 -> 77.2%, 72.4 -> 78.3%). Gated on [discrete_rdna_wave32] alongside the other discrete
+       staging rates; unified (minix) and mixed hosts stay None. Overridable by
+       model_barrier_rate. *)
+    sync_rate = (if discrete_rdna_wave32 then Some 2.0e10 else None);
   }

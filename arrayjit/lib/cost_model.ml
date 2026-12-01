@@ -1300,14 +1300,19 @@ type staged_copy_context = { sc_blocks : int; sc_threads : int; sc_bytes : float
 type shared_load_context = { sl_blocks : int; sl_threads : int; sl_loads : float }
 [@@deriving sexp_of]
 
+type barrier_context = { br_blocks : int; br_threads : int; br_barriers : float }
+[@@deriving sexp_of]
+
 type operand_census = {
   oc_staged : staged_copy_context list;
   oc_idle : staged_copy_context list;
   oc_direct : staged_copy_context list;
   oc_shared : shared_load_context list;
+  oc_barriers : barrier_context list;
 }
 
-let operand_census ?is_global ?(shared = false) ~is_staged (code : Low_level.t) =
+let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (code : Low_level.t)
+    =
   let module Access = Low_level.Access_fold in
   let rec has_tile_mma (c : Low_level.t) =
     match c with
@@ -1316,7 +1321,8 @@ let operand_census ?is_global ?(shared = false) ~is_staged (code : Low_level.t) 
     | For_loop { body; _ } | Scan_loop { body; _ } | If { body; _ } -> has_tile_mma body
     | _ -> false
   in
-  if has_tile_mma code then { oc_staged = []; oc_idle = []; oc_direct = []; oc_shared = [] }
+  if has_tile_mma code then
+    { oc_staged = []; oc_idle = []; oc_direct = []; oc_shared = []; oc_barriers = [] }
   else
     let tally () =
       let tbl = Hashtbl.Poly.create () and order = ref [] in
@@ -1338,6 +1344,10 @@ let operand_census ?is_global ?(shared = false) ~is_staged (code : Low_level.t) 
     let add_idle, idle = tally () in
     let direct = Option.map is_global ~f:(fun is_global -> (is_global, tally ())) in
     let shared_tally = if shared then Some (tally ()) else None in
+    let barrier_tally = if barriers then Some (tally ()) else None in
+    let launch_block_threads =
+      lazy (max 1 (Array.fold (Low_level.launch_dims code).Low_level.block ~init:1 ~f:( * )))
+    in
     let fresh () = Hash_set.Poly.create () in
     let loop_ranges = lazy (Low_level.loop_ranges code) in
     let scalar_policy : Access.policy =
@@ -1386,12 +1396,16 @@ let operand_census ?is_global ?(shared = false) ~is_staged (code : Low_level.t) 
     in
     (* [wg_scale] tracks [scale] without shrinking for [Workgroup] [i < c] guards (gh-ocannl-2280):
        [Serial] and [Grid] bounds shrink both, while a [Workgroup] partition guard leaves [wg_scale
-       - scale] workgroup lanes idle across the phase barrier. *)
-    let rec go ~ctx ~scale ~wg_scale ~env ~guards ~localized ~seen (c : Low_level.t) =
+       - scale] workgroup lanes idle across the phase barrier. [barrier_trips] tracks enclosing
+       non-[Workgroup] trips ([Grid], [Serial], [Scan_loop]) so explicit [Workgroup_barrier]
+       executions scale by launch [block_threads] independently of 2D/3D workgroup decomposition or
+       whether a barrier sits inside or beside [Workgroup] loops (gh-ocannl-2516). *)
+    let rec go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen (c : Low_level.t)
+        =
       match c with
       | Low_level.Seq (a, b) ->
-          go ~ctx ~scale ~wg_scale ~env ~guards ~localized ~seen a;
-          go ~ctx ~scale ~wg_scale ~env ~guards ~localized ~seen b
+          go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen a;
+          go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen b
       | For_loop { index; from_; to_; body; axis } ->
           let extent = max 0 (to_ - from_ + 1) in
           let hardware = Low_level.hardware_kind_of_axis axis in
@@ -1419,16 +1433,19 @@ let operand_census ?is_global ?(shared = false) ~is_staged (code : Low_level.t) 
                 | _ -> None)
             | _ -> localized
           in
-          go ~ctx ~scale:(scale * extent) ~wg_scale:(wg_scale * extent) ~env ~guards ~localized
-            ~seen:(fresh ()) body
+          let next_barrier_trips =
+            if is_wg then if extent = 0 then 0 else barrier_trips else barrier_trips * extent
+          in
+          go ~ctx ~scale:(scale * extent) ~wg_scale:(wg_scale * extent)
+            ~barrier_trips:next_barrier_trips ~env ~guards ~localized ~seen:(fresh ()) body
       | Scan_loop { from_; to_; body; carried; _ } ->
           let extent = max 0 (to_ - from_ + 1) in
           List.iter carried ~f:(fun c ->
-              reads ~ctx ~scale ~wg_scale ~env ~guards ~seen [ c.Low_level.init ]);
-          go ~ctx ~scale:(scale * extent) ~wg_scale:(wg_scale * extent) ~env ~guards ~localized
-            ~seen:(fresh ()) body
+              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ c.Low_level.init ]);
+          go ~ctx ~scale:(scale * extent) ~wg_scale:(wg_scale * extent)
+            ~barrier_trips:(barrier_trips * extent) ~env ~guards ~localized ~seen:(fresh ()) body
       | If { cond = (cond, _) as condition; body } -> (
-          reads ~ctx ~scale ~wg_scale ~env ~guards ~seen [ cond ];
+          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ cond ];
           (* [scale] carries each guarded index's count as [env] has it -- its extent, or what an
              enclosing guard admits of it -- so replacing that count with the new one is exact, and
              nested guards on one index compose as their minimum. [wg_scale] shrinks only for
@@ -1450,21 +1467,31 @@ let operand_census ?is_global ?(shared = false) ~is_staged (code : Low_level.t) 
                       next_wg_scale,
                       List.Assoc.add env s (n, is_wg) ~equal:Idx.equal_symbol ))
               in
-              go ~ctx ~scale ~wg_scale ~env ~guards ~localized ~seen body
-          | None -> go ~ctx ~scale ~wg_scale ~env ~guards ~localized ~seen body)
+              go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen body
+          | None -> go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen body)
+      | Workgroup_barrier -> (
+          match barrier_tally with
+          | Some (add_barriers, _) when barrier_trips > 0 ->
+              let threads = Lazy.force launch_block_threads in
+              add_barriers
+                { pc_blocks = ctx.pc_blocks; pc_threads = threads }
+                (Float.of_int barrier_trips *. Float.of_int threads)
+          | _ -> ())
       | Set { tn; llsc; _ } -> (
           match if is_staged tn then staging_guards llsc else None with
           | Some staged_guards ->
               add_staged ctx (bytes scale tn);
               if wg_scale > scale then add_idle ctx (bytes (wg_scale - scale) tn);
-              reads ~ctx ~scale ~wg_scale ~env ~guards ~seen staged_guards
-          | None -> reads ~ctx ~scale ~wg_scale ~env ~guards ~seen ?self:localized [ llsc ])
+              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen staged_guards
+          | None ->
+              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen ?self:localized [ llsc ]
+          )
       | Set_local (_, llsc) | Set_from_vec { arg = llsc, _; _ } ->
-          reads ~ctx ~scale ~wg_scale ~env ~guards ~seen [ llsc ]
+          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ llsc ]
       | Set_dynamic { dyn_value = index, _; llsc; _ } ->
-          reads ~ctx ~scale ~wg_scale ~env ~guards ~seen [ index; llsc ]
+          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ index; llsc ]
       | _ -> ()
-    and reads ~ctx ~scale ~wg_scale ~env ~guards ~seen ?self roots =
+    and reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen ?self roots =
       if Option.is_some direct || Option.is_some shared_tally then
         let add_direct =
           match direct with
@@ -1495,14 +1522,16 @@ let operand_census ?is_global ?(shared = false) ~is_staged (code : Low_level.t) 
               let emitted = Lazy.force emitted in
               if not (Hash_set.mem emitted id) then (
                 Hash_set.add emitted id;
-                go ~ctx ~scale ~wg_scale ~env ~guards ~localized:None ~seen:(fresh ()) body)
+                go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized:None
+                  ~seen:(fresh ()) body)
           | _ -> ());
           Access.Continue ()
         in
         let hooks = { (Access.hooks ()) with scalar } in
         List.iter roots ~f:(fun sc -> Access.fold_scalar ~policy:scalar_policy ~hooks ~init:() sc)
     in
-    go ~ctx:top_ctx ~scale:1 ~wg_scale:1 ~env:[] ~guards:[] ~localized:None ~seen:(fresh ()) code;
+    go ~ctx:top_ctx ~scale:1 ~wg_scale:1 ~barrier_trips:1 ~env:[] ~guards:[] ~localized:None
+      ~seen:(fresh ()) code;
     {
       oc_staged = staged ();
       oc_idle = idle ();
@@ -1511,6 +1540,10 @@ let operand_census ?is_global ?(shared = false) ~is_staged (code : Low_level.t) 
         Option.value_map shared_tally ~default:[] ~f:(fun (_, contexts) ->
             List.map (contexts ()) ~f:(fun c ->
                 { sl_blocks = c.sc_blocks; sl_threads = c.sc_threads; sl_loads = c.sc_bytes }));
+      oc_barriers =
+        Option.value_map barrier_tally ~default:[] ~f:(fun (_, contexts) ->
+            List.map (contexts ()) ~f:(fun c ->
+                { br_blocks = c.sc_blocks; br_threads = c.sc_threads; br_barriers = c.sc_bytes }));
     }
 
 let operand_deliveries ?is_global ~is_staged code =
@@ -1520,6 +1553,9 @@ let operand_deliveries ?is_global ~is_staged code =
 let shared_loads ~is_staged code = (operand_census ~shared:true ~is_staged code).oc_shared
 let staged_copies ~is_staged code = fst (operand_deliveries ~is_staged code)
 let staged_idle_copies ~is_staged code = (operand_census ~is_staged code).oc_idle
+
+let workgroup_barriers code =
+  (operand_census ~barriers:true ~is_staged:(fun _ -> false) code).oc_barriers
 
 (* The staged bytes as the compute leg divides them by the copy rate: each context's over its own
    fill under a fill model, as counted without one. *)
@@ -1568,6 +1604,15 @@ let filled_shared_loads ?fill_model (loads : shared_load_context list) =
       match fill_model with
       | None -> l.sl_loads
       | Some fm -> l.sl_loads /. context_fill fm ~blocks:l.sl_blocks ~threads:l.sl_threads)
+
+let filled_barriers ?fill_model (barriers : barrier_context list) =
+  List.sum
+    (module Float)
+    barriers
+    ~f:(fun b ->
+      match fill_model with
+      | None -> b.br_barriers
+      | Some fm -> b.br_barriers /. context_fill fm ~blocks:b.br_blocks ~threads:b.br_threads)
 
 (* {2 Memory transactions — gh-ocannl-1600}
 
@@ -1914,7 +1959,8 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?ca
     ?issue_rate ?dram_bandwidth ?mma_rate ?(mma_flops = 0) ?(device_gathers = 0) ?device_gather_rate
     ?launch ?(transactions = []) ?transaction_rate ?(staged_copies = []) ?(idle_copies = [])
     ?(direct_loads = []) ?staged_copy_rate ?staged_idle_rate ?(shared_loads = []) ?shared_load_rate
-    ?occupancy (s : summary) (r : reuse option) : float option * float option =
+    ?(barriers = []) ?barrier_rate ?occupancy (s : summary) (r : reuse option) :
+    float option * float option =
   let total = Float.of_int (total_bytes s) in
   let memory =
     Option.map peak_memory_bandwidth ~f:(fun ceiling ->
@@ -1997,13 +2043,22 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?ca
               if Float.(loads > 0.) then leg +. (loads /. rate) else leg
           | _ -> leg
         in
+        (* gh-ocannl-2516: explicit [Workgroup_barrier] thread-barriers (each context's over its own
+           fill), at [barrier_rate] -- nothing without a positive rate or explicit barriers. *)
+        let with_barriers leg =
+          match barrier_rate with
+          | Some rate when Float.(rate > 0.) ->
+              let count = filled_barriers ?fill_model:(Option.map launch ~f:fst) barriers in
+              if Float.(count > 0.) then leg +. (count /. rate) else leg
+          | _ -> leg
+        in
         (* gh-ocannl-1600: the whole leg over the kernel's occupancy, where one is given below 1:
            its resident threads hide that much less latency. *)
         let with_occupancy leg =
           match occupancy with Some o when Float.(o > 0. && o < 1.) -> leg /. o | _ -> leg
         in
-        with_occupancy @@ with_shared_loads @@ with_staged_idle @@ with_operand_deliveries
-        @@ with_transactions
+        with_occupancy @@ with_barriers @@ with_shared_loads @@ with_staged_idle
+        @@ with_operand_deliveries @@ with_transactions
         @@
         match launch with
         | Some (fm, contexts) ->
@@ -2039,13 +2094,13 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?ca
 let ranking_seconds_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
     ?issue_rate ?dram_bandwidth ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate ?launch
     ?transactions ?transaction_rate ?staged_copies ?idle_copies ?direct_loads ?staged_copy_rate
-    ?staged_idle_rate ?shared_loads ?shared_load_rate ?occupancy (s : summary) (r : reuse option) :
-    float option =
+    ?staged_idle_rate ?shared_loads ?shared_load_rate ?barriers ?barrier_rate ?occupancy
+    (s : summary) (r : reuse option) : float option =
   let compute, memory =
     ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
       ?issue_rate ?dram_bandwidth ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate ?launch
       ?transactions ?transaction_rate ?staged_copies ?idle_copies ?direct_loads ?staged_copy_rate
-      ?staged_idle_rate ?shared_loads ?shared_load_rate ?occupancy s r
+      ?staged_idle_rate ?shared_loads ?shared_load_rate ?barriers ?barrier_rate ?occupancy s r
   in
   match List.filter_opt [ compute; memory ] with
   | [] -> None
@@ -2054,7 +2109,8 @@ let ranking_seconds_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes 
 let ranking_seconds ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
     ?issue_rate ?dram_bandwidth ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate ?fill_model
     ?transaction_rate ?lane_width ?max_resident_threads ?staged_copy_rate ?staged_idle_rate
-    ?shared_load_rate ?is_staged ?is_private ~is_global (code : Low_level.t) : float option =
+    ?shared_load_rate ?barrier_rate ?is_staged ?is_private ~is_global (code : Low_level.t) :
+    float option =
   let s = analyze code in
   let staged_copies, idle_copies =
     match is_staged with
@@ -2064,6 +2120,7 @@ let ranking_seconds ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?ca
           if Option.is_some staged_idle_rate then c.oc_idle else [] )
     | _ -> ([], [])
   in
+  let barriers = if Option.is_some barrier_rate then workgroup_barriers code else [] in
   let contexts = lazy (launch_contexts ?is_private code) in
   let launch = Option.map fill_model ~f:(fun fm -> (fm, Lazy.force contexts)) in
   let shared_loads =
@@ -2085,7 +2142,7 @@ let ranking_seconds ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?ca
   ranking_seconds_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
     ?issue_rate ?dram_bandwidth ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate ?launch
     ~transactions ?transaction_rate ~staged_copies ~idle_copies ?staged_copy_rate ?staged_idle_rate
-    ~shared_loads ?shared_load_rate s r
+    ~shared_loads ?shared_load_rate ~barriers ?barrier_rate s r
 
 (* {2 Tile-MMA operand loads — gh-ocannl-1254}
 

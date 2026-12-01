@@ -2525,6 +2525,14 @@ end = struct
               model_fill_lane_width. *)
            shared_load_rate = Some 2.5e12;
            fill_lane_width = Some warp;
+           (* gh-ocannl-2516: explicit workgroup-barrier rate, fitted on the exclusive gh-1479
+              window on rog-nv's RTX 5070 Ti (benchmarks/gh1600_txn_fit.py --barrier-rate sweep)
+              beside the shared-memory saturation occupancy cap. Separates 64x64x64/4x4 bgrid coal-k
+              (4.2e6 thread-barriers, 0.442 ms) from guard-free 64x64x8/4x4 bgrid (3.39e7
+              thread-barriers, 0.558 ms) at outproj b256 and raises agreement across qkv b256 (93.1
+              -> 96.1%), outproj b8 (84.5 -> 92.0%), and outproj b256 (83.0 -> 93.3%). Overridable
+              by model_barrier_rate. *)
+           barrier_rate = Some 1.5e11;
            (* gh-ocannl-1092: advisory per-format dense tensor-core peaks (reporting-only, never
               feeds autotune ranking or bound pruning), gated by attached devices' minimum compute
               capability via [Cuda_mma.mma_peaks]. *)

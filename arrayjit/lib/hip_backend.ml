@@ -2252,6 +2252,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
            staged_idle_rate = rates.idle_rate;
            shared_load_rate = rates.shared_rate;
            fill_lane_width = rates.lane_width;
+           barrier_rate = rates.sync_rate;
            (* gh-ocannl-1092: advisory per-format dense RDNA3 WMMA peaks (reporting-only, never
               feeds autotune ranking or bound pruning), gated on [mma_supported ()] so CDNA and
               header-less hosts stay [None]. *)

@@ -38,3 +38,9 @@ seeded performance admits fp8: true
 seeded reproducible excludes fp8: true
 the admitted f16 pick executes a tensorized kernel: true
 the reproducible f16 pick executes without tensorization: true
+gh2516: seeded_params on tuf_like outproj b256 picks 64x64x32/4x4 bgrid coal-k nopad: true
+gh2516: seeded_params on rog_like outproj b256 picks 64x64x64/4x4 bgrid coal-k: true
+gh2516: seeded_plan on tuf_like outproj b256 picks 64x64x32/4x4 bgrid coal-k nopad: true
+gh2516: seeded_plan on rog_like outproj b256 picks 64x64x64/4x4 bgrid coal-k: true
+gh2516: unrated negative control falls back to 64x64x8/4x4 bgrid: true
+gh2516: threshold 0 still refuses seeding: true

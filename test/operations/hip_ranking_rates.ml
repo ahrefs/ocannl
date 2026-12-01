@@ -33,6 +33,7 @@ let expected_unified_rdna3 =
     idle_rate = None;
     shared_rate = None;
     lane_width = None;
+    sync_rate = None;
   }
 
 let expected_discrete_rdna3 =
@@ -48,6 +49,7 @@ let expected_discrete_rdna3 =
     idle_rate = Some 3.0e11;
     shared_rate = Some 6.3e11;
     lane_width = Some 32;
+    sync_rate = Some 2.0e10;
   }
 
 let expected_mixed_rdna3 =
@@ -58,6 +60,7 @@ let expected_mixed_rdna3 =
     idle_rate = None;
     shared_rate = None;
     lane_width = None;
+    sync_rate = None;
   }
 
 let expected_non_rdna_discrete = { expected_mixed_rdna3 with workgroup_capacity = None }
@@ -131,6 +134,7 @@ let ranking_rates_of_limits (l : Ir.Backend_intf.hardware_limits) =
     idle_rate = u.idle_rate;
     shared_rate = u.shared_rate;
     lane_width = u.lane_width;
+    sync_rate = u.sync_rate;
   }
 
 let () =

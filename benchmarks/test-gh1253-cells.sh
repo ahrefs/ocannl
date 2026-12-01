@@ -382,7 +382,7 @@ if harness_leg '5: stock agreement uses preset attribution and retains the seria
     grep -qF 'conflicting autotune-seeding: plan values' "$TMP/runs/conflict/stdout"
   # The serial report below is the base reader's output for the single-seeded-row fixture.
   # A second seeded row defeats the old uniqueness heuristic.
-  serial_arms=(ceilings nofill nomma mmaonly noocc notxn nostg noidl noilp noshl nolane shipped)
+  serial_arms=(ceilings nofill nomma mmaonly noocc notxn nostg noidl nobar noilp noshl nolane shipped)
   {
     for arm in "${serial_arms[@]}"; do
       cat <<SERIAL
@@ -1269,5 +1269,44 @@ TSV
   check 'EXPLAIN_ONLY refusal-only stock preflight names the .tsv.stock path' \
     grep -qF "EXPLAIN_ONLY: no admitted timing rows for site wgrad:1,32,32,32 in $refstock/$site.tsv.stock" \
       "$TMP/runs/refstock-replay/stdout"
+fi
+if harness_leg '11: gh1600_txn_fit --barrier-rate refuses listings without bar= and rescores ones with it'; then
+  txn_fit="$tree/benchmarks/gh1600_txn_fit.py"
+  bar_dir="$TMP/runs/barrier-fit"
+  mkdir -p "$bar_dir"
+  cat >"$bar_dir/rows.tsv" <<'TSV'
+cuda	11111111/aaaaaaaa	rs_stub	W_sketch[many_bar]	2.000		1	4	8	false	false	false
+cuda	22222222/bbbbbbbb	rs_stub	W_sketch[few_bar]	1.000		1	4	8	false	false	false
+TSV
+  cat >"$bar_dir/no_bar.out" <<'OUT'
+rank-site: explain site=outproj label="W_sketch[many_bar]" rank_ms=1.000000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[many_bar]" kernels=c=1.000000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=5248,thr=256,occ=1.000000,stg=2.710000e+08,shl=0.000000e+00,idl=0.000000e+00
+rank-site: explain site=outproj label="W_sketch[few_bar]" rank_ms=1.000000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[few_bar]" kernels=c=1.000000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=34816,thr=256,occ=1.000000,stg=2.710000e+08,shl=0.000000e+00,idl=0.000000e+00
+OUT
+  cat >"$bar_dir/with_bar.out" <<'OUT'
+rank-site: explain site=outproj label="W_sketch[many_bar]" rank_ms=1.000000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[many_bar]" kernels=c=1.000000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=5248,thr=256,occ=1.000000,stg=2.710000e+08,shl=0.000000e+00,idl=0.000000e+00,bar=3.390000e+07
+rank-site: explain site=outproj label="W_sketch[few_bar]" rank_ms=1.000000 admitted=true
+rank-site: kernels site=outproj label="W_sketch[few_bar]" kernels=c=1.000000,m=0.000000,txn=0.000000e+00,txn64=0.000000e+00,txn128=0.000000e+00,unc=0,wg=34816,thr=256,occ=1.000000,stg=2.710000e+08,shl=0.000000e+00,idl=0.000000e+00,bar=4.240000e+06
+OUT
+  got=0
+  python3 "$txn_fit" --barrier-rate 1.5e11 "w=$bar_dir/rows.tsv,$bar_dir/no_bar.out" \
+    >"$bar_dir/no_bar.stdout" 2>"$bar_dir/no_bar.stderr" || got=$?
+  check 'gh1600_txn_fit --barrier-rate refuses listings without bar=' test "$got" = 2
+  check 'missing bar= refusal names bar=' grep -qF 'needs kernel lines carrying bar=' "$bar_dir/no_bar.stderr"
+  check 'missing bar= refusal emits no stdout' test ! -s "$bar_dir/no_bar.stdout"
+  got=0
+  python3 "$txn_fit" --barrier-rate 1.5e11 "w=$bar_dir/rows.tsv,$bar_dir/with_bar.out" \
+    >"$bar_dir/with_bar.stdout" 2>"$bar_dir/with_bar.stderr" || got=$?
+  check 'gh1600_txn_fit --barrier-rate succeeds and separates tied schedules with bar=' test "$got" = 0
+  check 'gh1600_txn_fit --barrier-rate picks the few-barrier leaf at 100% agreement' \
+    grep -qF "w=100.0%@1.000:'W_sketch[few_bar]'" "$bar_dir/with_bar.stdout"
+  got=0
+  COMPARE_AUTO_GATE=1 BARRIER_RATE=1.5e11 SITES=wgrad:8,128,256,1024 \
+    "$tree/benchmarks/gh1253_cells.sh" cuda "$bar_dir/gate_conflict" 60 \
+    >"$bar_dir/gate_conflict.out" 2>"$bar_dir/gate_conflict.err" || got=$?
+  check 'COMPARE_AUTO_GATE rejects BARRIER_RATE conflict' test "$got" = 2
+  check 'COMPARE_AUTO_GATE conflict names BARRIER_RATE' grep -qF 'BARRIER_RATE conflicts' "$bar_dir/gate_conflict.err"
 fi
 finish

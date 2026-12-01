@@ -13,13 +13,15 @@ not on discrete RDNA wave32 HIP without the transaction rate: true
 the uncoalesced walk returns an uncoalesced leaf: true
 with the coalesced menu, the pick ranks no higher than the uncoalesced walk's: true
 on tuf_like at outproj b8, the coalesced walk picks 64x64x32/4x4 bgrid coal-k: true
-on tuf_like at outproj b8, the uncoalesced walk picks 32x32x8/4x4 bgrid: true
-dropping staged_idle_rate on tuf_like flips the uncoalesced b8 pick to 64x64x8/4x4 bgrid: true
+on tuf_like at outproj b8, the uncoalesced walk picks guard-free 64x64x8/4x4 bgrid: true
 dropping workgroup capacity on tuf_like flips the coalesced b8 pick to 64x64x128/4x4 bgrid coal-k: true
+at guarded wgrad b8, a tight staged_idle_rate flips 64x64x8/4x4 to 32x32x8/4x4: true
 under the staged-copy rate, a coal-k leaf strictly beats the uncoalesced walk's pick at b256: true
 without it, both walks return a pick, the uncoalesced one uncoalesced, and the coalesced menu's ranks no lower: true
+gh2516: outproj b256 64x64x8/4x4 bgrid launches 3D (8, 2, 16) with zero copy guards: true
 on rog_like at outproj b256, the coalesced walk keeps padded 64x64x64/4x4 bgrid coal-k: true
+negative control: dropping barrier_rate on rog_like flips outproj b256 back to 64x64x8/4x4: true
 on tuf_like at outproj b256, the coalesced walk picks 64x64x32/4x4 bgrid coal-k nopad: true
-on tuf_like at outproj b256, the uncoalesced walk picks 32x32x8/4x4 bgrid: true
-dropping staged_idle_rate on tuf_like flips the uncoalesced b256 pick to 64x64x8/4x4 bgrid: true
+on tuf_like at outproj b256, the uncoalesced walk picks guard-free 64x64x8/4x4 bgrid: true
+negative control: dropping barrier_rate on tuf_like flips outproj b256 back to 64x64x8/4x4: true
 dropping workgroup capacity on tuf_like flips the coalesced b256 pick to 64x64x128/4x4 bgrid coal-k: true

@@ -249,6 +249,7 @@ let known_config_keys =
       "model_staged_idle_rate";
       "model_shared_load_rate";
       "model_fill_lane_width";
+      "model_barrier_rate";
       (* Numerics policy (gh-ocannl-478) *)
       "tf32_matmuls";
       "narrow_compute_f32";
@@ -616,6 +617,7 @@ let config_key_classification : (config_key_class * string * string list) list =
         "model_staged_idle_rate";
         "model_shared_load_rate";
         "model_fill_lane_width";
+        "model_barrier_rate";
       ] );
     ( Execution_neutral,
       "advisory reporting-only per-format matrix-unit peak ceilings for the benchmark report's \

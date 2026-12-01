@@ -90,6 +90,7 @@ let full =
     staged_idle_rate = Some 1e12;
     shared_load_rate = Some 1e13;
     fill_lane_width = Some 32;
+    barrier_rate = Some 1.5e11;
     mma_peak_f16 =
       Some
         {
@@ -177,6 +178,7 @@ let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
     ("staged_idle_rate", fun l -> { l with staged_idle_rate = Some 1. });
     ("shared_load_rate", fun l -> { l with shared_load_rate = Some 1. });
     ("fill_lane_width", fun l -> { l with fill_lane_width = Some 64 });
+    ("barrier_rate", fun l -> { l with barrier_rate = Some 1. });
     ( "mma_peak_f16",
       fun l ->
         {
@@ -271,6 +273,7 @@ let () =
     (List.equal String.equal
        (List.sort untimed_fields ~compare:String.compare)
        [
+         "barrier_rate";
          "cache_bandwidth";
          "cache_capacity_bytes";
          "device_gather_rate";
@@ -352,6 +355,7 @@ let presets =
         staged_idle_rate = Some 1e12;
         shared_load_rate = Some 1e13;
         fill_lane_width = Some 32;
+        barrier_rate = Some 1.5e11;
         codegen_tag = Some "graph-capture/no-device-debug";
       } );
   ]
@@ -380,6 +384,7 @@ let () =
           staged_idle_rate = None;
           shared_load_rate = None;
           fill_lane_width = None;
+          barrier_rate = None;
           mma_peak_f16 = None;
           mma_peak_bf16 = None;
           mma_peak_tf32 = None;

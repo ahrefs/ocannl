@@ -501,22 +501,39 @@ val shared_loads : is_staged:(Tnode.t -> bool) -> Low_level.t -> shared_load_con
     A materialized [rm x rn] register tile reads [rm + rn] cells a k-step for its [rm * rn]
     multiply-adds. An [Unrolled] loop that is not materialized counts each iteration. *)
 
+type barrier_context = { br_blocks : int; br_threads : int; br_barriers : float }
+[@@deriving sexp_of]
+(** Explicit {!Low_level.t.Workgroup_barrier} synchronizations in one parallel context of a kernel
+    (gh-ocannl-2516): [br_blocks] is the product of enclosing [Grid] extents, [br_threads] is the
+    launch block's thread count ({!Low_level.launch_dims}), and [br_barriers] is
+    [br_blocks * serial_trips * br_threads] (thread-barrier arrivals across the kernel, invariant to
+    2D/3D workgroup decomposition and to whether a barrier sits inside or beside [Workgroup] loops).
+*)
+
+val workgroup_barriers : Low_level.t -> barrier_context list
+(** Explicit {!Low_level.t.Workgroup_barrier} arrivals per parallel context in first-barrier order
+    (gh-ocannl-2516). Skips dead loops ([to_ < from_]) and kernels containing a [Tile_mma] statement
+    ([mma_rate] already prices tensorized staging and barriers). Compiler-inserted collective
+    barriers are outside this census. *)
+
 type operand_census = {
   oc_staged : staged_copy_context list;
   oc_idle : staged_copy_context list;
   oc_direct : staged_copy_context list;
   oc_shared : shared_load_context list;
+  oc_barriers : barrier_context list;
 }
 
 val operand_census :
   ?is_global:(Tnode.t -> bool) ->
   ?shared:bool ->
+  ?barriers:bool ->
   is_staged:(Tnode.t -> bool) ->
   Low_level.t ->
   operand_census
 (** One traversal for {!operand_deliveries}' two lists ([oc_direct] empty without [is_global]),
-    {!staged_idle_copies} ([oc_idle]), and, with [shared] (default false), {!shared_loads}
-    ([oc_shared], else empty). *)
+    {!staged_idle_copies} ([oc_idle]), with [shared] (default false) {!shared_loads} ([oc_shared]),
+    and with [barriers] (default false) {!workgroup_barriers} ([oc_barriers]). *)
 
 val calibration_register_tile : int * int
 (** The register tile [(rm, rn)] the launch sweep fits the issue rate and the saturating thread
@@ -535,6 +552,9 @@ val excess_shared_loads :
 
 val filled_shared_loads : ?fill_model:fill_model -> shared_load_context list -> float
 (** As {!filled_staged_bytes}, over shared loads. *)
+
+val filled_barriers : ?fill_model:fill_model -> barrier_context list -> float
+(** As {!filled_staged_bytes}, over workgroup barriers (gh-ocannl-2516). *)
 
 val ranking_seconds_of :
   ?peak_flops:float ->
@@ -557,6 +577,8 @@ val ranking_seconds_of :
   ?staged_idle_rate:float ->
   ?shared_loads:shared_load_context list ->
   ?shared_load_rate:float ->
+  ?barriers:barrier_context list ->
+  ?barrier_rate:float ->
   ?occupancy:float ->
   summary ->
   reuse option ->
@@ -604,6 +626,8 @@ val ranking_legs_of :
   ?staged_idle_rate:float ->
   ?shared_loads:shared_load_context list ->
   ?shared_load_rate:float ->
+  ?barriers:barrier_context list ->
+  ?barrier_rate:float ->
   ?occupancy:float ->
   summary ->
   reuse option ->
@@ -641,6 +665,7 @@ val ranking_seconds :
   ?staged_copy_rate:float ->
   ?staged_idle_rate:float ->
   ?shared_load_rate:float ->
+  ?barrier_rate:float ->
   ?is_staged:(Tnode.t -> bool) ->
   ?is_private:(Tnode.t -> bool) ->
   is_global:(Tnode.t -> bool) ->
