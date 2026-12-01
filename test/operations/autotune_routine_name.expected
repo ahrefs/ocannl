@@ -9,6 +9,7 @@ the overriding name wins over the block comment for the routine: true
 the overridingly named search still computes correct values: true
 a search given no name ships a routine named by its block comment: true
 a search contributed rows exactly when it timed a candidate: true
+a search contributed refused rows matching its refused timings: true
 a search with no rows was refused its timings, not silently lost: true
 no calibration row names the block comment the search overrode: true
 every calibration row names one of the searches by the name it was given: true

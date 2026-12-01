@@ -19,8 +19,12 @@
    arm local by its declared name and compares the segments' control source byte for byte. The step
    lowers as well as renders under each choice, so its placements may differ; its check compares the
    control's source with the short arm's up to what each lowering mints afresh ([canonical] below).
-   The dry run checks emitted forms and host parity in every cell, and the step's values across the
-   arms, before enabling timings. *)
+   Because the landed untuned reduction split moves [bias_sel_conv1]'s gradient out of a serial
+   kernel (so the default [Blend_serial_loop] arm may emit zero blend sites), [compare_step] also
+   compiles and executes a split-disabled positive control ([~min_serial:0]) under [No_blend] and
+   [Blend_serial_loop], pinning the one-thread bias writer, its emitted serial blend site, and step
+   value parity. The dry run checks emitted forms and host parity in every cell, and the step's
+   values across the arms and positive control, before enabling timings. *)
 open Base
 open Ocannl
 open Ocannl.Operation.DSL_modules
@@ -458,6 +462,8 @@ type step = {
   comp : Ir.Assignments.comp;
   init_ctx : Context.t;
   snapshot : (Ir.Tnode.t * float array) list;
+  bias_param : Ir.Tnode.t;
+  bias_grad : Ir.Tnode.t;
 }
 
 let build_step ~root ~batch =
@@ -484,40 +490,252 @@ let build_step ~root ~batch =
   let%op loss =
     Nn_blocks.cross_entropy_loss ~spec:"...|v" ~normalize_by:!..batch () ~logits ~targets
   in
+  let bias_param, bias_grad =
+    match
+      Set.to_list loss.Tensor.params
+      |> List.filter_map ~f:(fun p ->
+          if List.equal String.equal p.Tensor.value.Ir.Tnode.label [ "bias"; "sel_conv1" ] then
+            Option.map p.Tensor.diff ~f:(fun d -> (p.Tensor.value, d.Tensor.grad))
+          else None)
+    with
+    | [ pair ] -> pair
+    | pairs ->
+        failwith
+          (Printf.sprintf "sel_step: expected one bias_sel_conv1 parameter with grad, got %d"
+             (List.length pairs))
+  in
   let update = Train.grad_update loss in
   let sgd = Train.sgd_update ~learning_rate:(TDSL.O.( !. ) 0.01) loss in
   let comp = Ir.Assignments.sequence [ update; sgd ] in
   let init_ctx = Train.init_params root Ir.Indexing.Empty loss in
   let snapshot = Bench_harness.param_values init_ctx loss in
-  { loss; comp; init_ctx; snapshot }
+  { loss; comp; init_ctx; snapshot; bias_param; bias_grad }
 
-let compile_step ~policy step =
+let compile_step ?(name = "sel_step") ?min_serial ?lowered_transform ~policy step =
   let (ctx, routine), sources =
     Metal_backend.with_select_rendering_policy ~policy (fun () ->
-        Autotune.untuned_compile ~name:"sel_step" step.init_ctx step.comp Ir.Indexing.Empty)
+        match (lowered_transform, min_serial) with
+        | Some lowered_transform, _ ->
+            Context.compile ~name ~lowered_transform step.init_ctx step.comp Ir.Indexing.Empty
+        | None, None -> Autotune.untuned_compile ~name step.init_ctx step.comp Ir.Indexing.Empty
+        | None, Some min_serial ->
+            Autotune.seeded_default ~name ~min_serial step.init_ctx step.comp Ir.Indexing.Empty)
   in
   (* The routine that runs is the extent's last compile: an untuned compile may retry after a
      rejected attempt that already emitted, so only the last source describes it. *)
   match List.last sources with
   | Some source ->
       if List.length sources > 1 then
-        p "sel_step: %d compiles in the extent, the last one checked\n" (List.length sources);
+        p "%s: %d compiles in the extent, the last one checked\n" name (List.length sources);
       ((ctx, routine), source)
   | None ->
       Context.release ctx;
-      failwith "sel_step: expected emitted Metal source"
+      failwith (name ^ ": expected emitted Metal source")
 
-(* One step from the initial parameters: the loss and every updated parameter, in order. *)
-let step_outputs step (ctx, routine) =
+(* One step from the initial parameters: the updated context, then the loss and every updated
+   parameter, in order. *)
+let run_step step (ctx, routine) =
   let ctx =
     List.fold step.snapshot ~init:ctx ~f:(fun ctx (tn, values) -> Context.set_values ctx tn values)
   in
   let ctx = Context.run ctx routine in
-  Array.concat
-    (Context.get_values ctx step.loss.Tensor.value
-    :: List.map step.snapshot ~f:(fun (tn, _) -> Context.get_values ctx tn))
+  let outputs =
+    Array.concat
+      (Context.get_values ctx step.loss.Tensor.value
+      :: List.map step.snapshot ~f:(fun (tn, _) -> Context.get_values ctx tn))
+  in
+  (ctx, outputs)
 
+let step_outputs step cr = snd (run_step step cr)
 let count_sub src ~sub = List.length (String.substr_index_all src ~may_overlap:false ~pattern:sub)
+
+let step_close a b =
+  Float.is_finite a && Float.is_finite b && Float.(abs (a -. b) <= 1e-4 *. max 1. (abs b))
+
+let arrays_bitwise_equal a b =
+  Array.length a = Array.length b
+  && Array.for_all2_exn a b ~f:(fun x y ->
+      Int64.equal (Int64.bits_of_float x) (Int64.bits_of_float y))
+
+let launch_threads (seg : LL.optimized) =
+  let dims = LL.launch_dims seg.LL.llc in
+  Array.fold dims.grid ~init:(LL.launch_block_threads dims) ~f:( * )
+
+(* Mirrors Metal's [Blend_serial_loop] predicate in [C_syntax]: at least one [Serial] loop and no
+   hardware-parallel [Grid], [Workgroup], or [Workgroup_reduce] loops. *)
+let is_serial_loop_kernel (llc : LL.t) =
+  let hooks =
+    {
+      (LL.Access_fold.hooks ()) with
+      statement =
+        (fun _ (has_serial, has_parallel) stmt ->
+          match stmt with
+          | LL.For_loop { axis = LL.Serial; _ } -> LL.Access_fold.Continue (true, has_parallel)
+          | LL.For_loop { axis = LL.Grid | LL.Workgroup | LL.Workgroup_reduce; _ } ->
+              LL.Access_fold.Continue (has_serial, true)
+          | _ -> LL.Access_fold.Continue (has_serial, has_parallel));
+    }
+  in
+  let has_serial, has_parallel =
+    LL.Access_fold.fold ~policy:LL.Access_fold.structural ~hooks ~init:(false, false) llc
+  in
+  has_serial && not has_parallel
+
+(* True when [llc] writes a non-zero value to [target] (excluding both whole-node [Zero_out] and
+   expanded zero-fills, even when several nodes share one zero-init segment). *)
+let writes_value target (llc : LL.t) =
+  let hooks =
+    {
+      (LL.Access_fold.hooks ()) with
+      statement =
+        (fun _ found stmt ->
+          if found then LL.Access_fold.Prune true
+          else
+            match stmt with
+            | LL.Zero_out _ -> LL.Access_fold.Continue false
+            | LL.Set { llsc = LL.Constant c; _ } when Float.(c = 0.) ->
+                LL.Access_fold.Continue false
+            | _ -> (
+                match LL.direct_write stmt with
+                | Some tn when Ir.Tnode.equal tn target -> LL.Access_fold.Prune true
+                | _ -> LL.Access_fold.Continue false));
+    }
+  in
+  LL.Access_fold.fold ~policy:LL.Access_fold.structural ~hooks ~init:false llc
+
+let seg_kernel_name ~routine segments idx =
+  if List.length segments = 1 then routine
+  else Ir.Kernel_code_cache.segment_kernel_name ~routine idx
+
+let kernel_source ~name src =
+  let marker = "kernel void " ^ name ^ "(" in
+  let rec find = function
+    | [] -> None
+    | line :: rest when String.is_prefix line ~prefix:marker ->
+        let body =
+          List.take_while rest ~f:(fun l -> not (String.is_prefix l ~prefix:"kernel void "))
+        in
+        Some (String.concat ~sep:"\n" (line :: body))
+    | _ :: rest -> find rest
+  in
+  find (String.split_lines src)
+
+(* gh-ocannl-2520: positive serial-blend control. The landed untuned reduction split moves
+   [bias_sel_conv1]'s gradient out of a serial kernel, so the default [serial_loop] arm emits zero
+   blend sites. Compiling the same step with splitting disabled ([~min_serial:0]) keeps
+   [bias_sel_conv1_grad] as a one-thread serial accumulation, so a broken [Blend_serial_loop] path
+   still fails here. *)
+let check_unsplit_serial_control ~label ~want step =
+  let module BI = Ir.Backend_intf in
+  let routine_name = "sel_step_unsplit" in
+  let control_label = label ^ "/unsplit_serial_control" in
+  let blend_pat = Ir.C_syntax.blend_local_a ^ " =" in
+  let linked = ref [] in
+  (* At the default 64-cell mapping threshold (> 32 channels), [Autotune.seeded_default
+     ~min_serial:0] leaves [bias_sel_conv1_grad] on one serial thread. When the caller lowers
+     [gpu_schedule_min_parallel] to 32 or below, pin the control's own schedule at 64 so the timed
+     arms keep the caller's threshold while the positive control still exercises
+     [Blend_serial_loop]. *)
+  let control_min_parallel = 64 in
+  let lowered_transform =
+    if Utils.registered_int ~arg_name:"gpu_schedule_min_parallel" > 32 then None
+    else
+      let limits = Context.hardware_limits step.init_ctx in
+      let preset = Ir.Schedule.default_gpu ~min_parallel:control_min_parallel ~limits in
+      let zero_sched = Ir.Schedule.zero_expansion ~min_parallel:control_min_parallel ~limits in
+      let keep_mapping = Ir.Schedule.mapping_probe preset in
+      Some
+        (fun opt ->
+          Ir.Schedule.fission_scheduled ~keep_mapping ~preset ~zero_sched ~static_indices:[] opt
+          |> List.map ~f:(fun (_, _, _, seg) -> seg))
+  in
+  Exn.protect
+    ~finally:(fun () -> List.iter !linked ~f:Context.release)
+    ~f:(fun () ->
+      let compile policy =
+        let (((ctx, _), _) as arm) =
+          compile_step ~name:routine_name ~min_serial:0 ?lowered_transform ~policy step
+        in
+        linked := ctx :: !linked;
+        arm
+      in
+      let unsplit_short, src_short = compile BI.No_blend in
+      let unsplit_serial, src_serial = compile BI.Blend_serial_loop in
+      dump_source ~name:"train_step_unsplit" ~arm:"short" src_short;
+      dump_source ~name:"train_step_unsplit" ~arm:"serial_loop" src_serial;
+      let bias_writers segments =
+        List.filter_mapi segments ~f:(fun idx seg ->
+            if writes_value step.bias_grad seg.LL.llc then Some (idx, seg) else None)
+      in
+      let short_segments = (snd unsplit_short).Context.segments in
+      let serial_segments = (snd unsplit_serial).Context.segments in
+      let short_has_one_thread_writer =
+        match bias_writers short_segments with
+        | [ (_, seg) ] -> launch_threads seg = 1 && is_serial_loop_kernel seg.LL.llc
+        | _ -> false
+      in
+      let bias_writer_desc, bias_threads, bias_is_serial_loop, bias_kernel_src =
+        match bias_writers serial_segments with
+        | [ (idx, seg) ] ->
+            let kname = seg_kernel_name ~routine:routine_name serial_segments idx in
+            ( kname,
+              launch_threads seg,
+              is_serial_loop_kernel seg.LL.llc,
+              kernel_source ~name:kname src_serial )
+        | writers -> (Printf.sprintf "<count=%d>" (List.length writers), 0, false, None)
+      in
+      let bias_blend_locals =
+        Option.value_map bias_kernel_src ~default:0 ~f:(count_sub ~sub:blend_pat)
+      in
+      let locals_serial = count_sub src_serial ~sub:blend_pat in
+      let serial_seg_blend_locals =
+        List.foldi serial_segments ~init:0 ~f:(fun idx acc seg ->
+            if is_serial_loop_kernel seg.LL.llc then
+              let kname = seg_kernel_name ~routine:routine_name serial_segments idx in
+              acc
+              + Option.value_map
+                  (kernel_source ~name:kname src_serial)
+                  ~default:0 ~f:(count_sub ~sub:blend_pat)
+            else acc)
+      in
+      p
+        "%s short_has_local=%b serial_loop_locals=%d bias_writer=%s bias_writer_threads=%d \
+         bias_writer_serial_loop=%b bias_writer_blend_locals=%d non_serial_blend_locals=%d\n"
+        control_label (has_local src_short) locals_serial bias_writer_desc bias_threads
+        bias_is_serial_loop bias_blend_locals
+        (locals_serial - serial_seg_blend_locals);
+      Verdict.pass_fail
+        (control_label ^ " one-thread bias writer")
+        (short_has_one_thread_writer && bias_threads = 1 && bias_is_serial_loop
+       && Option.is_some bias_kernel_src);
+      Verdict.pass_fail
+        (control_label ^ " emitted serial blend")
+        ((not (has_local src_short))
+        && bias_blend_locals >= 1
+        && Int.equal locals_serial serial_seg_blend_locals);
+      if Verdict.any_failed () then failwith (control_label ^ ": source check failed");
+      let _, got_short = run_step step unsplit_short in
+      let serial_ctx, got_serial = run_step step unsplit_serial in
+      let bias_updated = Context.get_values serial_ctx step.bias_param in
+      let bias_nonzero =
+        Array.for_all bias_updated ~f:Float.is_finite
+        && Array.exists bias_updated ~f:(fun v -> Float.(v <> 0.))
+      in
+      let bitwise_unsplit = arrays_bitwise_equal got_serial got_short in
+      let bitwise_split = arrays_bitwise_equal got_serial want in
+      p
+        "%s step_values=%d bias_nonzero=%b bitwise_equal_to_unsplit_short=%b \
+         bitwise_equal_to_short=%b loss=%.6f\n"
+        control_label (Array.length got_serial) bias_nonzero bitwise_unsplit bitwise_split
+        got_serial.(0);
+      Verdict.pass_fail (control_label ^ " bias updated nonzero") bias_nonzero;
+      Verdict.pass_fail_all2
+        (control_label ^ " step parity with unsplit short")
+        got_serial got_short ~f:step_close;
+      Verdict.pass_fail_all2
+        (control_label ^ " step parity with short")
+        got_serial want ~f:step_close;
+      if Verdict.any_failed () then failwith (control_label ^ ": step parity failed"))
 
 let compare_step ~dry ~step_segments ~calls step =
   let module BI = Ir.Backend_intf in
@@ -579,16 +797,14 @@ let compare_step ~dry ~step_segments ~calls step =
       in
       List.iter arms ~f:(fun (name, (c, _)) ->
           let got = step_outputs step c in
-          let close a b = Float.(abs (a -. b) <= 1e-4 *. max 1. (abs b)) in
-          let bitwise =
-            Array.length got = Array.length want
-            && Array.for_all2_exn got want ~f:(fun a b ->
-                Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b))
-          in
+          let bitwise = arrays_bitwise_equal got want in
           p "%s/%s step_values=%d bitwise_equal_to_short=%b loss=%.6f\n" label name
             (Array.length got) bitwise got.(0);
-          Verdict.pass_fail_all2 (label ^ "/" ^ name ^ " step parity with short") got want ~f:close;
+          Verdict.pass_fail_all2
+            (label ^ "/" ^ name ^ " step parity with short")
+            got want ~f:step_close;
           if Verdict.any_failed () then failwith (label ^ ": step parity failed"));
+      check_unsplit_serial_control ~label ~want step;
       (* Restore the exact parameter snapshot and synchronize before every single timed step so
          parameters, ReLU masks, and pooling masks stay identical across every sample and arm. *)
       let measure_step (ctx, routine) =

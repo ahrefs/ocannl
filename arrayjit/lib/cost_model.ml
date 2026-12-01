@@ -2497,7 +2497,7 @@ module Calibration = struct
             rate, rather than only which candidate of an unnamed computation. Empty for rows
             recorded before the column existed (the 11-column schema), which stay fittable. *)
     label : string;
-    measured_ms : float;
+    measured_ms : float option;
     model_ms : float option;
     kernels : int;
     flops : int;
@@ -2505,8 +2505,12 @@ module Calibration = struct
     flops_approx : bool;
     bytes_approx : bool;
     opaque : bool;
+    admission : string;
+    settle : string;
   }
   [@@deriving sexp_of]
+
+  let is_admitted r = String.equal r.admission "admitted" && Option.is_some r.measured_ms
 
   (* Milliseconds are serialized FLOORED at the 6th decimal (not rounded to nearest): a stored time
      never exceeds the true measurement, so constants fit from the file remain conservative with
@@ -2522,31 +2526,50 @@ module Calibration = struct
   let cell = String.map ~f:(function '\t' | '\n' | '\r' -> ' ' | c -> c)
 
   let to_line r =
-    Printf.sprintf "%s\t%s\t%s\t%s\t%.6f\t%s\t%d\t%d\t%d\t%b\t%b\t%b" r.backend r.digest
+    Printf.sprintf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%b\t%b\t%b\t%s\t%s" r.backend r.digest
       (cell r.routine)
       (cell (r.label [@label_read "a calibration row's own candidate label, not a node's"]))
-      (floor6 r.measured_ms)
+      (match r.measured_ms with Some ms -> Printf.sprintf "%.6f" (floor6 ms) | None -> "")
       (match r.model_ms with Some m -> Printf.sprintf "%.6f" (floor6 m) | None -> "")
-      r.kernels r.flops r.bytes r.flops_approx r.bytes_approx r.opaque
+      r.kernels r.flops r.bytes r.flops_approx r.bytes_approx r.opaque (cell r.admission)
+      (cell r.settle)
+
+  let parse_finite_float s =
+    let f = Float.of_string s in
+    if Float.is_finite f then f else invalid_arg "non-finite float"
 
   let of_line line =
     let build backend digest routine label measured model kernels flops bytes flops_approx
-        bytes_approx opaque =
+        bytes_approx opaque admission settle =
       try
+        let measured_ms =
+          match admission with
+          | "admitted" ->
+              if String.is_empty measured then invalid_arg "missing measured_ms"
+              else Some (parse_finite_float measured)
+          | "refused_unbatched" | "refused_contended" | "refused_unreadable" ->
+              if (not (String.is_empty measured)) || String.is_empty settle then
+                invalid_arg "invalid refused calibration row"
+              else None
+          | _ -> invalid_arg "unrecognized admission"
+        in
+        let model_ms = if String.is_empty model then None else Some (Float.of_string model) in
         Some
           {
             backend;
             digest;
             routine;
             label;
-            measured_ms = Float.of_string measured;
-            model_ms = (if String.is_empty model then None else Some (Float.of_string model));
+            measured_ms;
+            model_ms;
             kernels = Int.of_string kernels;
             flops = Int.of_string flops;
             bytes = Int.of_string bytes;
             flops_approx = Bool.of_string flops_approx;
             bytes_approx = Bool.of_string bytes_approx;
             opaque = Bool.of_string opaque;
+            admission;
+            settle;
           }
       with _ -> None
     in
@@ -2564,9 +2587,28 @@ module Calibration = struct
      flops_approx;
      bytes_approx;
      opaque;
+     admission;
+     settle;
     ] ->
         build backend digest routine label measured model kernels flops bytes flops_approx
-          bytes_approx opaque
+          bytes_approx opaque admission settle
+    (* Rows recorded before the admission and settle columns (gh-ocannl-2523): all were admitted. *)
+    | [
+     backend;
+     digest;
+     routine;
+     label;
+     measured;
+     model;
+     kernels;
+     flops;
+     bytes;
+     flops_approx;
+     bytes_approx;
+     opaque;
+    ] ->
+        build backend digest routine label measured model kernels flops bytes flops_approx
+          bytes_approx opaque "admitted" ""
     (* Rows recorded before the routine column (gh-ocannl-635). Unlike the 9-column rows that
        predate the approx flags, these carry everything a leg needs to prove its counts exact, so
        they still fit — they just cannot name the computation they measured. *)
@@ -2584,7 +2626,7 @@ module Calibration = struct
      opaque;
     ] ->
         build backend digest "" label measured model kernels flops bytes flops_approx bytes_approx
-          opaque
+          opaque "admitted" ""
     | _ -> None
 
   (* How a row names itself in a report: the tuned computation, then the candidate within it. *)
@@ -2609,6 +2651,8 @@ module Calibration = struct
   [@@deriving sexp_of]
 
   let fit rows =
+    (* Refused rows carry per-candidate attribution in the TSV and have no admitted measurement. *)
+    let rows = List.filter rows ~f:is_admitted in
     let by_backend = Hashtbl.create (module String) in
     let order = ref [] in
     List.iter rows ~f:(fun r ->
@@ -2627,13 +2671,18 @@ module Calibration = struct
            touching an exact op count), so a row feeds whichever legs it can prove. The fitted
            constant per leg is the tightest sound one for those rows — [bound <= measured] needs
            [peak >= counts/measured] on every row — so it is the maximum achieved [counts/time]. *)
-        let timed = List.filter rows ~f:(fun r -> (not r.opaque) && Float.(r.measured_ms > 0.)) in
+        let timed =
+          List.filter_map rows ~f:(fun r ->
+              match r.measured_ms with
+              | Some ms when (not r.opaque) && Float.(ms > 0.) -> Some (r, ms)
+              | _ -> None)
+        in
         let leg ~exact count =
-          List.fold timed ~init:None ~f:(fun acc r ->
+          List.fold timed ~init:None ~f:(fun acc (r, ms) ->
               let c = count r in
               if (not (exact r)) || c <= 0 then acc
               else
-                let rate = Float.of_int c /. (r.measured_ms *. 1e-3) in
+                let rate = Float.of_int c /. (ms *. 1e-3) in
                 match acc with
                 | Some (best, _) when Float.(best >= rate) -> acc
                 | _ -> Some (rate, Printf.sprintf "%s (%s)" (row_name r) r.digest))
@@ -2652,12 +2701,12 @@ module Calibration = struct
         let fission_slack =
           match (peak_flops, peak_bandwidth) with
           | Some (pf, _), Some (pb, _) ->
-              List.fold timed ~init:None ~f:(fun acc r ->
+              List.fold timed ~init:None ~f:(fun acc (r, ms) ->
                   (* Only fully-exact rows can force slack: an over-counted leg would inflate the
                      aggregate sum, and with it both fitted constants. *)
                   if r.kernels <= 1 || r.flops_approx || r.bytes_approx then acc
                   else
-                    let t = r.measured_ms *. 1e-3 in
+                    let t = ms *. 1e-3 in
                     let sum = (Float.of_int r.flops /. pf) +. (Float.of_int r.bytes /. pb) in
                     let s = sum /. t in
                     match acc with
@@ -2675,19 +2724,18 @@ module Calibration = struct
           fit_backend = backend;
           fit_rows = List.length timed;
           fit_opaque = List.count rows ~f:(fun r -> r.opaque);
-          fit_flops_approx = List.count timed ~f:(fun r -> r.flops_approx);
-          fit_bytes_approx = List.count timed ~f:(fun r -> r.bytes_approx);
-          fit_multi_kernel = List.count timed ~f:(fun r -> r.kernels > 1);
+          fit_flops_approx = List.count timed ~f:(fun (r, _) -> r.flops_approx);
+          fit_bytes_approx = List.count timed ~f:(fun (r, _) -> r.bytes_approx);
+          fit_multi_kernel = List.count timed ~f:(fun (r, _) -> r.kernels > 1);
           fit_violations =
             (* Fully-exact rows only, matching the runtime warning: on a row with an approx leg the
                exceedance may reflect over-counting, not an understated envelope, and this counter
                prompts a refit. *)
             List.count rows ~f:(fun r ->
-                match r.model_ms with
-                | Some m ->
-                    Float.(m > r.measured_ms)
-                    && (not r.flops_approx) && (not r.bytes_approx) && not r.opaque
-                | None -> false);
+                match (r.model_ms, r.measured_ms) with
+                | Some m, Some ms ->
+                    Float.(m > ms) && (not r.flops_approx) && (not r.bytes_approx) && not r.opaque
+                | _ -> false);
           fit_fission_slack = fission_slack;
           fit_peak_flops = apply_slack peak_flops;
           fit_peak_memory_bandwidth = apply_slack peak_bandwidth;

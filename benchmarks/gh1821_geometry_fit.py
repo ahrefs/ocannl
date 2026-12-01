@@ -16,7 +16,8 @@ Usage: gh1821_geometry_fit.py OUT [--arm ARM] [--multiprocessors P] [--warp W] [
         marker. From the stock timing censuses, reads only `autotune-seeding: plan` and
         `autotune-seeding: preset-digest` records via `gh1442_agreement.stock_attribution`, joins
         configured preset incumbents (`default` and `F_preset[...]` `seeded`) by `preset-digest`
-        against positive 12-column stock rows (replicates kept independent of same-label rows at
+        against positive 14-column (or legacy 12-column) admitted stock rows (replicates kept
+        independent of same-label rows at
         other digests) and census-selected `F_seeded[...]` by exact label, and refuses conflicting
         censuses or missing attributed incumbents (`preset_unmatched` / `seeded_plan_unmatched`,
         exit 2, no stdout) as well as any cell where fewer than two candidates join or no admitted

@@ -2,6 +2,7 @@ kernels tuned: stream_copy stream_scale stream_add stream_triad
 rows appended: true
 every row names its routine: true
 each kernel row count equals its admitted timing count: true
+each kernel refused row count equals its refused timing count: true
 count control: two rows for two timings are accepted: true
 count control: losing one of two rows is rejected: true
 count control: adding a spurious third row is rejected: true

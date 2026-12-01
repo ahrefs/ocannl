@@ -169,9 +169,14 @@ files.
   candidate's generated sources are named) and the candidate, and every report quotes them as
   `routine/label (digest)` — a fitted constant has to say which kernel demonstrated it. Evolving
   the schema means keeping the older column counts parseable: rows accumulate in one file across
-  builds, so `of_line` still accepts the 11-column rows that predate the routine column (they fit,
+  builds, so `of_line` still accepts the 12-column rows that predate `admission`/`settle`
+  (gh-ocannl-2523) and the 11-column rows that predate the routine column (they fit,
   unnamed), while the 9-column rows predating the approx flags cannot prove exactness and the
-  fitter skips them with a warning. The
+  fitter skips them with a warning. Since gh-ocannl-2523 the 14-column schema appends
+  `admission` (`Autotune.batch_admission_name`) and `settle` (`Autotune.batch_settle_name`) and
+  emits rows for refused timings with an empty `measured_ms` cell so offline readers
+  (`benchmarks/gh1253_gate_compare.py`) can distinguish a refused candidate from one never timed;
+  `Calibration.fit` and the Python timing/fit readers skip refused rows. The
   fitter's constants are the tightest envelope respecting every row a leg can be audited on:
   per-leg max achieved counts/time (per backend), where each leg uses the rows whose counts are
   exact FOR THAT LEG (flops-approx and bytes-approx are independent flags — a multi-read

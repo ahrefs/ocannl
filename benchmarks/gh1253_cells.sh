@@ -156,6 +156,22 @@ out=$2
 cap=${3:-900}
 sites=${SITES:-wgrad:8,128,256,1024 wgrad:256,128,256,1024 fp8mm:8192,32,4096}
 stock_snapshot_marker='# gh1253_cells: stock snapshot required'
+root=$(cd "$(dirname "$0")/.." && pwd)
+has_admitted_row() { # TSV [LABEL]
+  local tsv=$1 label=${2-}
+  [[ -f "$tsv" ]] || return 1
+  python3 - "$root/benchmarks" "$tsv" "$label" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import gh1442_agreement
+
+want = sys.argv[3]
+for row_label, _, _ in gh1442_agreement.calibration_rows(sys.argv[2], allow_mixed=True):
+    if not want or row_label == want:
+        sys.exit(0)
+sys.exit(1)
+PY
+}
 site_name() {
   local kind=${1%%:*} dims=${1#*:}
   echo "${kind}_${dims//,/x}"
@@ -228,6 +244,13 @@ if [[ -n "${EXPLAIN_ONLY:-}" ]]; then
     elif [[ ! -f "$tsv.stock" ]] && grep -qxF "$stock_snapshot_marker" "$tsv"; then
       echo "$0: EXPLAIN_ONLY: stock_snapshot_missing: $tsv.stock is required by $tsv" >&2
       missing=$((missing + 1))
+    else
+      stock_src="$tsv"
+      if [[ -f "$tsv.stock" ]]; then stock_src="$tsv.stock"; fi
+      if ! has_admitted_row "$stock_src"; then
+        echo "$0: EXPLAIN_ONLY: no admitted timing rows for site $site in $stock_src" >&2
+        missing=$((missing + 1))
+      fi
     fi
   done
   if [[ $missing -gt 0 ]]; then exit 2; fi
@@ -270,7 +293,6 @@ exec > >(tee -a "$out/driver.log") 2>&1
 pick_env=()
 if [[ -n "${BENCH_PICK:-}" ]]; then pick_env=("BENCH_PICK=$BENCH_PICK"); fi
 
-root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/benchmarks/launcher-identity.sh"
 cd "$root"
 echo "gh1253_cells: revision $(git rev-parse HEAD) backend $backend host $(hostname) at $(date -u +%FT%TZ)"
@@ -582,7 +604,7 @@ for site in $sites; do
         # decoded, an escaped quote in it kept; a line it refuses (named on stderr) leaves it empty.
         seeded=$(python3 "$root/benchmarks/bench_output.py" rank-site-field "$pout" pick seeded_label) || seeded=
         if $timed && [[ -n "$seeded" && "$seeded" != none ]] &&
-          ! grep -qF "$seeded" "$rows"; then
+          ! has_admitted_row "$rows" "$seeded"; then
           if [[ $stock_rows == "$rows" ]]; then
             stock_rows="$rows.stock"
             if [[ -f "$rows" ]]; then cp "$rows" "$stock_rows"; else : > "$stock_rows"; fi
