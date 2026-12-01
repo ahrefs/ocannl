@@ -12,9 +12,12 @@
 # commands after the target build in its own step. Calls into scripts/actions
 # (even scripts known to call dune) are outside this check; their bodies are not read.
 # The harness shard check reads one literal JSON-list matrix axis with
-# fail-fast disabled, and checks an unconditional step with a direct env
-# binding and command.
-# Expressions, extra axes, and alternate command forms are outside that grammar.
+# fail-fast disabled, and checks an unconditional step with direct env
+# bindings and command. The harness-logs leg reads the three named steps of
+# harness-legs-alone, their single-line if conditions and upload-artifact
+# inputs, and executes the extracted checker and summary scripts against
+# hermetic stubs. Expressions, extra axes, alternate YAML/command forms, and
+# actions/upload-artifact's runtime implementation are outside this dialect.
 # The census check reads the named steps in the build job and evaluates their
 # single-line if conditions with explicit job status and baseline outcome.
 # The census check excludes workflow scheduling and cache actions.
@@ -66,19 +69,24 @@ def gh_format(template, *args):
 
 
 def expression(value, event, windows=False, compiler='', *, expected_sha='', sha='',
-               job_status='success', runner_os='', suite='', census_baseline=''):
+               job_status='success', runner_os='', suite='', census_baseline='',
+               run_legs_outcome='', upload_artifact_url=''):
     # This is the workflow's small expression vocabulary, not a second matrix.
     # Parse and whitelist the translated AST so a new operator fails loudly.
     value = value.removeprefix('${{').removesuffix('}}').strip()
     tokens = re.findall(
         r"'(?:[^']*)'|github\.(?:event_name|sha)|inputs\.[a-z_]+"
         r"|runner\.os|matrix\.suite|steps\.census-baseline\.outcome"
-        r"|cancelled\(\)|fromJSON|format|&&|\|\||!=|==|!|[(),]|\s+", value)
+        r"|steps\.run-legs\.outcome|steps\.upload-logs\.outputs\.artifact-url"
+        r"|cancelled\(\)|failure\(\)|fromJSON|format|&&|\|\||!=|==|!|[(),]|\s+", value)
     assert ''.join(tokens) == value, value
     mapping = {'github.event_name': 'event', 'inputs.windows_only': 'windows',
                'inputs.ocaml_compiler': 'compiler', 'inputs.expected_sha': 'expected_sha', 'github.sha': 'sha',
                'runner.os': 'runner_os', 'matrix.suite': 'suite',
-               'steps.census-baseline.outcome': 'census_baseline', 'cancelled()': 'cancelled',
+               'steps.census-baseline.outcome': 'census_baseline',
+               'steps.run-legs.outcome': 'run_legs_outcome',
+               'steps.upload-logs.outputs.artifact-url': 'upload_artifact_url',
+               'cancelled()': 'cancelled', 'failure()': 'failure',
                '&&': ' and ', '||': ' or ', '!': ' not '}
     translated = ''.join(mapping.get(token, token) for token in tokens).strip()
     tree = ast.parse(translated, mode='eval')
@@ -89,12 +97,14 @@ def expression(value, event, windows=False, compiler='', *, expected_sha='', sha
         if isinstance(node, ast.Call):
             assert isinstance(node.func, ast.Name) and node.func.id in ('fromJSON', 'format')
     # Actions supplies a success() check when no explicit status check is present.
-    if job_status != 'success' and 'cancelled()' not in tokens:
+    if job_status != 'success' and not any(fn in tokens for fn in ('cancelled()', 'failure()')):
         return False
     return eval(compile(tree, '<workflow expression>', 'eval'), {'__builtins__': {}},
                 dict(event=event, windows=windows, compiler=compiler, expected_sha=expected_sha, sha=sha,
                      runner_os=runner_os, suite=suite, census_baseline=census_baseline,
-                     cancelled=job_status == 'cancelled', fromJSON=json.loads, format=gh_format))
+                     run_legs_outcome=run_legs_outcome, upload_artifact_url=upload_artifact_url,
+                     cancelled=job_status == 'cancelled', failure=job_status == 'failure',
+                     fromJSON=json.loads, format=gh_format))
 
 
 def unfiltered_triggers(text, events, absent=()):
@@ -537,11 +547,19 @@ def harness_shards(text):
     assert n > 1 and sorted(shards) == sorted('%d/%d' % (k, n) for k in range(1, n + 1)), \
         'harness shards must cover 1/N..N/N exactly once: %s' % shards
     step = workflow_step(job, 'Run every gated leg and group alone')
-    assert step.rstrip() == (
-        '      env:\n'
-        '        HARNESS_SHARD: ${{ matrix.shard }}\n'
-        '      run: tools/harness-legs-alone.sh --shard "$HARNESS_SHARD"'
-    ), 'every harness shard needs an unconditional checker step'
+    assert not re.search(r'^      if:', step, re.M), \
+        'every harness shard needs an unconditional checker step'
+    assert not re.search(r'^      continue-on-error:', step, re.M), \
+        'harness checker step must not set continue-on-error'
+    step_keys = set(re.findall(r'^      ([A-Za-z_][A-Za-z0-9_-]*):', step, re.M))
+    assert step_keys == {'id', 'env', 'run'}, \
+        'harness checker step has unexpected keys: %s' % sorted(step_keys)
+    assert re.findall(r'^      id: (.+)$', step, re.M) == ['run-legs'], \
+        'harness checker step needs id: run-legs'
+    assert '        HARNESS_SHARD: ${{ matrix.shard }}\n' in step, \
+        'harness checker step must bind HARNESS_SHARD to matrix.shard'
+    assert 'tools/harness-legs-alone.sh --shard "$HARNESS_SHARD" --logs "$HARNESS_LOGS_DIR"' in workflow_script(step), \
+        'harness checker step must pass --shard and --logs to tools/harness-legs-alone.sh'
     return axis[1], shards
 
 
@@ -569,6 +587,9 @@ if leg == 'matrix':
     skipped_shard = checker_step + "      if: matrix.shard != '%s'\n" % shards[0]
     rejects_order(harness_shards, source.replace(checker_step, skipped_shard, 1),
                   'a checker step skipped on one shard', 'needs an unconditional checker step')
+    tolerated_failure = checker_step + '      continue-on-error: true\n'
+    rejects_order(harness_shards, source.replace(checker_step, tolerated_failure, 1),
+                  'a checker step with continue-on-error', 'must not set continue-on-error')
 
     print('PASS per PR ci.yml runs the Dune-floor promotion harnesses and the CPU-torch tests, and nothing else')
     print('PASS ci.yml runs per PR, unfiltered, and has no push trigger')
@@ -1686,6 +1707,149 @@ elif leg == 'disk-watchdog':
             ok = False
         assert not ok, 'accepted mutant: ' + label
         print('PASS rejected mutant: disk watchdog with', label)
+elif leg == 'harness-logs':
+    def single_line(step, key, label):
+        matches = re.findall(r'^      ' + re.escape(key) + r': (.+)$', step, re.M)
+        assert len(matches) == 1, '%s needs one %s line' % (label, key)
+        return matches[0]
+
+    def check_harness_logs(text):
+        _, shards = harness_shards(text)
+        job = job_block(text, 'harness-legs-alone')
+        run_step = workflow_step(job, 'Run every gated leg and group alone')
+        upload_step = workflow_step(job, 'Upload failed shell harness logs')
+        summary_step = workflow_step(job, 'Link shell harness logs in job summary')
+        assert job.index(run_step) < job.index(upload_step) < job.index(summary_step), \
+            'harness log steps must run in order: checker, upload, summary'
+        logs_dirs = re.findall(r'^        HARNESS_LOGS_DIR: (.+)$', run_step, re.M)
+        assert len(logs_dirs) == 1 and logs_dirs[0].startswith('${{ runner.temp }}/'), \
+            'HARNESS_LOGS_DIR must live under runner.temp'
+        logs_dir_expr = logs_dirs[0]
+        assert '        RUN_ATTEMPT: ${{ github.run_attempt }}\n' in run_step, \
+            'checker step must bind RUN_ATTEMPT to github.run_attempt'
+
+        assert single_line(upload_step, 'id', 'upload step') == 'upload-logs', \
+            'upload step needs id: upload-logs'
+        assert single_line(upload_step, 'uses', 'upload step') == 'actions/upload-artifact@v4', \
+            'upload step must use actions/upload-artifact@v4'
+        assert '        name: ${{ steps.run-legs.outputs.artifact_name }}\n' in upload_step, \
+            'upload step must read artifact_name from run-legs'
+        upload_paths = re.findall(r'^        path: (.+)$', upload_step, re.M)
+        assert upload_paths == [logs_dir_expr], \
+            'upload path must match HARNESS_LOGS_DIR (%s != %s)' % (upload_paths, logs_dir_expr)
+        assert '        if-no-files-found: warn\n' in upload_step, \
+            'upload step must set if-no-files-found: warn'
+        upload_if = single_line(upload_step, 'if', 'upload step')
+        for case, status, outcome, expected in (
+                ('checker succeeds', 'success', 'success', False),
+                ('setup fails before checker', 'failure', 'skipped', False),
+                ('checker fails', 'failure', 'failure', True),
+                ('job cancelled', 'cancelled', 'cancelled', False),
+        ):
+            actual = expression(upload_if, 'schedule', job_status=status, run_legs_outcome=outcome)
+            assert actual is expected, 'upload %s: expected %s' % (case, expected)
+
+        summary_if = single_line(summary_step, 'if', 'summary step')
+        sample_url = 'https://github.com/lukstafi/ocannl-staging/actions/runs/1/artifacts/2'
+        for case, status, url, expected in (
+                ('checker succeeds', 'success', '', False),
+                ('upload skipped or no artifact', 'failure', '', False),
+                ('upload succeeded after failure', 'failure', sample_url, True),
+                ('job cancelled', 'cancelled', sample_url, False),
+        ):
+            actual = expression(summary_if, 'schedule', job_status=status, upload_artifact_url=url)
+            assert actual is expected, 'summary %s: expected %s' % (case, expected)
+        for binding in (
+                '        HARNESS_SHARD: ${{ matrix.shard }}\n',
+                '        ARTIFACT_NAME: ${{ steps.run-legs.outputs.artifact_name }}\n',
+                '        ARTIFACT_URL: ${{ steps.upload-logs.outputs.artifact-url }}\n',
+        ):
+            assert binding in summary_step, 'summary step missing env binding: ' + binding.strip()
+        return (shards, workflow_script(run_step), workflow_script(summary_step),
+                upload_step, summary_step, upload_if, summary_if, logs_dir_expr)
+
+    (shards, run_script, summary_script,
+     upload_step, summary_step, upload_if, summary_if, logs_dir_expr) = check_harness_logs(source)
+    for label, step, old, new, reason in (
+            ('upload without failure()', upload_step,
+             '      if: ' + upload_if + '\n',
+             "      if: ${{ steps.run-legs.outcome == 'failure' }}\n",
+             'upload checker fails'),
+            ('upload without run-legs outcome check', upload_step,
+             '      if: ' + upload_if + '\n',
+             '      if: ${{ failure() }}\n',
+             'upload setup fails before checker'),
+            ('summary without failure()', summary_step,
+             '      if: ' + summary_if + '\n',
+             "      if: ${{ steps.upload-logs.outputs.artifact-url != '' }}\n",
+             'summary upload succeeded after failure'),
+            ('summary without artifact-url check', summary_step,
+             '      if: ' + summary_if + '\n',
+             '      if: ${{ failure() }}\n',
+             'summary upload skipped or no artifact'),
+            ('mismatched upload path', upload_step,
+             '        path: ' + logs_dir_expr + '\n',
+             '        path: ' + logs_dir_expr + '-other\n',
+             'upload path must match HARNESS_LOGS_DIR'),
+    ):
+        assert step.count(old) == 1 and source.count(step) == 1, label
+        mutant_step = step.replace(old, new, 1)
+        assert mutant_step != step, label
+        rejects_order(check_harness_logs, source.replace(step, mutant_step, 1), label, reason)
+
+    # Execute the extracted checker and summary scripts with hermetic stubs.
+    work = Path(sys.argv[2]) / 'harness-logs'
+    (work / 'tools').mkdir(parents=True)
+    stub = work / 'tools/harness-legs-alone.sh'
+    stub.write_text(
+        '#!/usr/bin/env bash\n'
+        'printf "%s\\n" "$@" > "$STUB_ARGS"\n'
+        'if [ -e "$HARNESS_LOGS_DIR/stale" ]; then echo stale-file-survived >&2; exit 9; fi\n'
+        'mkdir -p "$HARNESS_LOGS_DIR/fixture"\n'
+        'echo "complete failure log" > "$HARNESS_LOGS_DIR/fixture/alone-1"\n'
+        'exit "${STUB_EXIT:-0}"\n'
+    )
+    stub.chmod(0o755)
+    seen_names = set()
+    for shard in shards:
+        for stub_exit in (0, 1):
+            logs_dir = work / ('logs-%s-%d' % (shard.replace('/', '-'), stub_exit))
+            logs_dir.mkdir(parents=True)
+            (logs_dir / 'stale').write_text('old\n')
+            gh_output = work / ('output-%s-%d' % (shard.replace('/', '-'), stub_exit))
+            gh_output.write_text('')
+            stub_args = work / ('args-%s-%d' % (shard.replace('/', '-'), stub_exit))
+            env = dict(os.environ, HARNESS_SHARD=shard, HARNESS_LOGS_DIR=str(logs_dir),
+                       RUN_ATTEMPT='2', GITHUB_OUTPUT=str(gh_output),
+                       STUB_ARGS=str(stub_args), STUB_EXIT=str(stub_exit))
+            res = subprocess.run([sys.argv[5], '-eo', 'pipefail', '-c', run_script],
+                                 cwd=work, env=env, capture_output=True, text=True, timeout=15)
+            assert res.returncode == stub_exit, (shard, stub_exit, res.returncode, res.stderr)
+            assert stub_args.read_text().splitlines() == ['--shard', shard, '--logs', str(logs_dir)]
+            out_lines = gh_output.read_text().splitlines()
+            assert len(out_lines) == 1 and out_lines[0].startswith('artifact_name='), out_lines
+            name = out_lines[0].split('=', 1)[1]
+            assert '/' not in name and 'attempt2' in name, name
+            if stub_exit == 1:
+                seen_names.add(name)
+                assert (logs_dir / 'fixture/alone-1').read_text() == 'complete failure log\n'
+    assert len(seen_names) == len(shards), 'artifact names collided across shards: %s' % seen_names
+
+    summary_file = work / 'step-summary.md'
+    summary_file.write_text('')
+    sample_name = sorted(seen_names)[-1]
+    sample_url = 'https://github.com/lukstafi/ocannl-staging/actions/runs/42/artifacts/99'
+    res = subprocess.run(
+        [sys.argv[5], '-eo', 'pipefail', '-c', summary_script],
+        cwd=work,
+        env=dict(os.environ, HARNESS_SHARD=shards[-1], ARTIFACT_NAME=sample_name,
+                 ARTIFACT_URL=sample_url, GITHUB_STEP_SUMMARY=str(summary_file)),
+        capture_output=True, text=True, timeout=15,
+    )
+    assert res.returncode == 0, res.stderr
+    summary_text = summary_file.read_text()
+    assert shards[-1] in summary_text and ('[%s](%s)' % (sample_name, sample_url)) in summary_text, summary_text
+    print('PASS failed shell harness shards capture logs under runner.temp, upload an artifact, and link it in the job summary')
 elif leg == 'unknown-contract':
     original = (root / 'test/operations/ci_matrix.sh').read_text()
     gates = list(re.finditer(r"^harness_leg_run '([a-z][a-z0-9-]*)' run_contract$", original, re.M))
@@ -1745,5 +1909,6 @@ harness_leg_run 'census-save' run_contract
 harness_leg_run 'weigh' run_contract
 harness_leg_run 'dispatch-guard' run_contract
 harness_leg_run 'disk-watchdog' run_contract
+harness_leg_run 'harness-logs' run_contract
 harness_leg_run 'unknown-contract' run_contract
 finish

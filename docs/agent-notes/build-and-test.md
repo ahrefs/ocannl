@@ -1479,6 +1479,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   its first harness failure marker, or from the end when there is no marker (gh-ocannl-2389).
   The fixture pins the compiler error after the Dune directory line amid noisy output,
   including a UTF-8 character across the byte cap. The failure header names the complete log.
+  In CI, `harness-legs-alone` shards pass `--logs "$HARNESS_LOGS_DIR"` under `runner.temp`,
+  upload that directory via `actions/upload-artifact@v4` when the checker step fails, and link
+  the uploaded artifact from `$GITHUB_STEP_SUMMARY` (gh-ocannl-2544); `ci_matrix.sh`'s
+  `harness-logs` leg pins the step conditions, shared path, artifact naming, and summary link.
   `tools/harness-legs-alone.sh` uses the `/bin/sh` launcher pattern above (gh-ocannl-2401).
   `ci_matrix.sh` checks the workflow supplies every shard once and leaves siblings running
   after a failure. Run it locally, slot-wrapped,
