@@ -151,11 +151,18 @@ usage() {
   exit 2
 }
 
-sq() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
-
 here=$(cd "$(dirname "$0")" && pwd -P) || die "cannot locate the tools directory"
 far=$here/machine-verify-far.sh
 [ -r "$far" ] || die "cannot read the verification procedure $far"
+# One process-group supervisor and POSIX single-quoting are shared with
+# tools/sweep.sh via tools/sweep-supervisor.sh (gh-ocannl-2540): `capped`
+# bounds the whole trip here, and `$capped_perl` is passed as a positional
+# argument to machine-verify-far.sh to bound each build/test/probe there.
+supervisor=$here/sweep-supervisor.sh
+[ -r "$supervisor" ] || die "cannot read the process supervisor $supervisor"
+# shellcheck source=sweep-supervisor.sh
+. "$supervisor" || die "cannot load the process supervisor $supervisor"
+[ -n "${capped_perl:-}" ] || die "cannot load capped_perl from $supervisor"
 # The width table travels with the procedure, as the supervisor source does:
 # the far side evaluates THIS checkout's copy against BOX's devices, so a
 # verified commit older than the table (or one changing it) cannot change
@@ -316,74 +323,6 @@ done
 case $remote_repo in '' | /*) ;; *) die "--repo must be an absolute path on BOX" ;; esac
 case $worktree_root in '' | /*) ;; *) die "--worktree-root must be an absolute path on BOX" ;; esac
 
-# One process-group supervisor is used on both sides of the transport. This
-# instance bounds the whole trip, setup plus cleanup; the same source is passed
-# as a positional argument to the verification procedure and bounds each
-# build/test/probe there. Exit 142 means the wall-clock cap expired. It is perl
-# rather than timeout(1) because macOS ships no timeout(1).
-capped_perl='
-  use POSIX ();
-  my $cap = shift;
-  my ($pid, $done);
-  my $blast = sub { my $sig = shift; kill($sig, -$pid) or kill($sig, $pid) };
-  my $reap = sub {
-    my $code = shift;
-    exit $done if defined $done;
-    if ($pid) {
-      my $saved = $?;
-      my $r = waitpid($pid, POSIX::WNOHANG());
-      if ($r == -1) {
-        exit(($saved & 127) ? 128 + ($saved & 127) : $saved >> 8);
-      }
-      if ($r == $pid) {
-        my $st = $?;
-        exit(($st & 127) ? 128 + ($st & 127) : $st >> 8);
-      }
-      $blast->("TERM");
-      my $gone = 0;
-      for (1 .. 50) {
-        $gone = 1 if !$gone && waitpid($pid, POSIX::WNOHANG()) != 0;
-        last if $gone && !kill(0, -$pid);
-        select undef, undef, undef, 0.1;
-      }
-      if (!$gone || kill(0, -$pid)) {
-        $blast->("KILL");
-        unless ($gone) {
-          for (1 .. 50) {
-            last if waitpid($pid, POSIX::WNOHANG()) != 0;
-            select undef, undef, undef, 0.1;
-          }
-        }
-      }
-    }
-    exit $code;
-  };
-  $SIG{ALRM} = sub { $reap->(142) };
-  $SIG{INT} = sub { $reap->(130) };
-  $SIG{TERM} = sub { $reap->(143) };
-  $SIG{HUP} = sub { $reap->(129) };
-  $pid = fork();
-  die "fork: $!" unless defined $pid;
-  if (!$pid) {
-    $SIG{TERM} = "DEFAULT"; $SIG{INT} = "DEFAULT"; $SIG{HUP} = "DEFAULT";
-    eval { setpgrp(0, 0) };
-    exec @ARGV;
-    exit 127;
-  }
-  alarm $cap if $cap > 0;
-  waitpid($pid, 0);
-  my $st = $?;
-  $done = ($st & 127) ? 128 + ($st & 127) : $st >> 8;
-  $pid = 0;
-  alarm 0;
-  exit $done;
-'
-local_capped() {
-  local budget=$1
-  shift
-  perl -e "$capped_perl" -- "$budget" "$@"
-}
-
 # Is BOX this machine? The question is what `ssh BOX` would reach, so it is
 # asked of ssh's own configuration rather than of a hostname: Apple names the
 # mac-studio host `LukaszsacStudio`, and a map of the site's box names kept here
@@ -415,7 +354,7 @@ locate_box() {
   endpoint_proxy=
   endpoint_here=
   endpoint_else=
-  if cfg=$(local_capped 20 ssh -G "$box" </dev/null 2>/dev/null); then
+  if cfg=$(capped 20 ssh -G "$box" </dev/null 2>/dev/null); then
     endpoint=$(printf '%s\n' "$cfg" | sed -n 's/^hostname //p' | sed -n 1p)
     endpoint_port=$(printf '%s\n' "$cfg" | sed -n 's/^port //p' | sed -n 1p)
     endpoint_proxy=$(printf '%s\n' "$cfg" | sed -n 's/^proxyjump //p; s/^proxycommand //p' |
@@ -427,7 +366,7 @@ locate_box() {
   [ -n "$endpoint_port" ] || endpoint_port=22
   # A proxied endpoint's HostName is resolved from the proxy, not from here.
   [ -z "$endpoint_proxy" ] || return 0
-  resolved=$(local_capped 20 perl -e "$resolve_here_perl" -- "$endpoint") || {
+  resolved=$(capped 20 perl -e "$resolve_here_perl" -- "$endpoint") || {
     locality=unresolved
     return 0
   }
@@ -516,11 +455,11 @@ if [ "$transport" = local ]; then
   done
   echo "machine-verify: local environment: cleared except$kept"
   cd "$HOME" || die "cannot enter $HOME"
-  local_capped "$trip_cap" "${local_env[@]}" /bin/sh -c "$remote_command" <"$far"
+  capped "$trip_cap" "${local_env[@]}" /bin/sh -c "$remote_command" <"$far"
   trip_rc=$?
   echo "machine-verify: local exit: $trip_rc"
 else
-  local_capped "$trip_cap" ssh -o BatchMode=yes -o ConnectTimeout=8 \
+  capped "$trip_cap" ssh -o BatchMode=yes -o ConnectTimeout=8 \
     -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
     "$box" "$remote_command" <"$far"
   trip_rc=$?

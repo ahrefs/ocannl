@@ -5277,8 +5277,9 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   it refuses, naming both hosts, when no endpoint address is this machine's, so a wrong box name
   can never run silently on the wrong hardware; `--ssh` forces the old transport; `localhost`
   always runs here. The whole-trip cap (`--trip-cap`, formerly `--ssh-cap`, still accepted) and
-  the per-command cap are the same perl process-group supervisor on both transports -- never
-  `timeout(1)`, which macOS lacks. BRANCH may instead be a full 40-hex commit that a branch of the
+  the per-command cap share `tools/sweep-supervisor.sh` on both transports (gh-ocannl-2540: the
+  same `sigprocmask` + dual-side `setpgid` perl process-group supervisor `tools/sweep.sh` uses,
+  never `timeout(1)`, which macOS lacks). BRANCH may instead be a full 40-hex commit that a branch of the
   staging remote contains, so measuring a merged commit or a PR head pushes no throwaway branch
   (gh-ocannl-719 pushed two `claude/issue-719-measure-<sha>` for it). The object being present in
   BOX's checkout proves nothing -- it may be an unpushed local commit, or one the remote holds

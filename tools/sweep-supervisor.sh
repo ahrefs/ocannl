@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The sweep's process supervisor and the quoting it is shipped with (gh-ocannl-1380), sourced by
-# tools/sweep.sh and by its fixtures and live witnesses, so they all drive this text rather than a
-# copy of it. Sourcing defines `sq`, `capped_perl`, `capped`, `capped_bg` and `remote_capped` and
-# runs nothing; it needs no caller-owned variable. `capped_bg` replaces the calling shell, so it is
-# valid only backgrounded (see below). `$capped_perl` is a perl program, run as
+# tools/sweep.sh, tools/machine-verify.sh (gh-ocannl-2540) and their fixtures and live witnesses,
+# so they all drive this text rather than a copy of it. Sourcing defines `sq`, `capped_perl`,
+# `capped`, `capped_bg` and `remote_capped` and runs nothing; it needs no caller-owned variable.
+# `capped_bg` replaces the calling shell, so it is valid only backgrounded (see below).
+# `$capped_perl` is a perl program, run as
 # `perl -e "$capped_perl" -- [--hold <why>] <cap> <command...>`.
 
 # POSIX single-quoting, so a generated command can be handed to `sh -c` on the
@@ -78,6 +79,14 @@ sq() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 # fork() and `$SIG{TERM} = ...` kills the supervisor on SIG_DFL and orphans the
 # child in its own group (gh-ocannl-2066); without parent-side setpgid, a signal
 # pending across fork() could run `$reap` before the child calls setpgid(0, 0).
+# The child resets ALRM/INT/TERM/HUP to DEFAULT before unblocking so an inherited
+# SIG_IGN from a caller cannot make the supervised command (or a non-interactive
+# shell trap like machine-verify-far.sh) ignore its own cap signal. `$reap`
+# checks whether the child was already reaped before signalling `-$pid`
+# (preserving a completed command's exit status on a late ALRM once the process
+# group is gone, while still cleaning up surviving descendants in `-$pid`)
+# and bounds post-KILL reaping with WNOHANG (so a direct child stuck in
+# uninterruptible I/O cannot hold the supervisor past its cap; gh-ocannl-2540).
 capped_perl='
   use POSIX ();
   use Fcntl ();
@@ -95,17 +104,32 @@ capped_perl='
   }
   if (!$pid) {
     POSIX::setpgid(0, 0);
+    $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = "DEFAULT";
     POSIX::sigprocmask(POSIX::SIG_SETMASK(), $oldmask);
     exec @ARGV;
     POSIX::_exit(127);
   }
   POSIX::setpgid($pid, $pid);
+  my $done;
   my $reap = sub {
     my $code = shift;
     alarm 0;
     $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = "IGNORE";
+    my ($reaped, $completed) = (0, undef);
+    if (defined $done) {
+      ($reaped, $completed) = (1, $done);
+    } else {
+      my $saved = $?;
+      my $w0 = waitpid($pid, POSIX::WNOHANG());
+      if ($w0 == $pid) {
+        my $st = $?;
+        ($reaped, $completed) = (1, $st & 127 ? 128 + ($st & 127) : $st >> 8);
+      } elsif ($w0 < 0 && $! == POSIX::ECHILD()) {
+        ($reaped, $completed) = (1, $saved & 127 ? 128 + ($saved & 127) : $saved >> 8);
+      }
+    }
+    exit $completed if $reaped && !kill(0, -$pid);
     kill "TERM", -$pid;
-    my $reaped = 0;
     for (1 .. 100) {
       if (!$reaped) {
         my $w = waitpid($pid, POSIX::WNOHANG());
@@ -117,7 +141,11 @@ capped_perl='
     if (!$reaped || kill 0, -$pid) {
       kill "KILL", -$pid;
       if (!$reaped) {
-        1 while waitpid($pid, 0) < 0 && $! == POSIX::EINTR();
+        for (1 .. 50) {
+          my $w = waitpid($pid, POSIX::WNOHANG());
+          last if $w == $pid || ($w < 0 && $! == POSIX::ECHILD());
+          select undef, undef, undef, 0.1;
+        }
       }
     }
     exit $code;
@@ -131,8 +159,9 @@ capped_perl='
   my $r;
   do { $r = waitpid($pid, 0) } while $r < 0 && $! == POSIX::EINTR();
   my $st = $?;
+  $done = ($st & 127 ? 128 + ($st & 127) : $st >> 8);
   alarm 0;
-  exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
+  exit $done;
   sub unheld {
     my ($reason) = @_;
     print STDERR "sweep-hold: WARNING: running WITHOUT a sleep guard, so nothing at the OS level"
