@@ -530,7 +530,13 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                   on_item (target_prefix ^ "." ^ op) ~routes:[] ~compiles:true ~carrier:false)
           | Shadowed -> ()))
   in
-  let record_reexport m =
+  let rec is_inline_structure me =
+    match me.pmod_desc with
+    | Pmod_structure _ -> true
+    | Pmod_constraint (inner, _) -> is_inline_structure inner
+    | _ -> false
+  in
+  let record_reexport ~emit_local m =
     match self with
     | None -> ()
     | Some m_self -> (
@@ -543,6 +549,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Some (Self_sub (prefix, true, _)) ->
             on_include !module_prefix (String.concat ~sep:"." prefix)
         | Some (Self_sub (_, false, members)) -> emit_local_members m_self !module_prefix members
+        | Some (Local_struct members) when emit_local ->
+            emit_local_members m_self !module_prefix members
         | Some Unpacked_backend ->
             List.iter backend_ops ~f:(fun op ->
                 on_item (prefix_str ^ "." ^ op) ~routes:[] ~compiles:true ~carrier:false)
@@ -1068,10 +1076,15 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         let saved_enclosing_final = !enclosing_final in
         in_open := true;
         enclosing_final := false;
+        last_walked_members := None;
         let res = super#open_declaration env od in
         in_open := saved_open;
         enclosing_final := saved_enclosing_final;
         res
+
+      method! include_declaration env id =
+        last_walked_members := None;
+        super#include_declaration env id
 
       method! module_binding env mb =
         match (self, !expr_depth, mb.pmb_name.txt) with
@@ -1089,7 +1102,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
               | _ -> false
             in
             if not is_self_alias then on_clear_prefix !module_prefix;
-            record_reexport rhs;
+            record_reexport ~emit_local:(not (is_inline_structure mb.pmb_expr)) rhs;
             last_walked_members := None;
             let res = super#module_binding env mb in
             module_prefix := saved;
@@ -1109,7 +1122,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
           | _ -> m
         in
         if include_ && Option.is_some self && !expr_depth = 0 then (
-          if not !in_open then record_reexport m;
+          if not !in_open then record_reexport ~emit_local:(Option.is_none walked) m;
           Option.iter m ~f:(fun d -> cur_self_members := Local_include d :: !cur_self_members));
         match m with Some m -> push_open env m | None -> env
 

@@ -324,6 +324,9 @@ ok: executing -- a support module aliasing a submodule that included a harness b
 ok: executing -- the replaced submodule in that harness alias support module loses its route
 ok: executing -- an anonymous open inside a support module does not overwrite its earlier exported helper
 ok: executing -- a support helper referencing a binding shadowed by an anonymous open stays pure
+ok: executing -- an exported alias of a module opened from an anonymous struct forwards its routes
+ok: executing -- an include of a module opened from an anonymous struct forwards its routes
+ok: executing -- the anonymously opened module itself is not exported
 ok: executing -- a staged callback compiled through a backend carrier exported by a support module is a member
 ok: executing -- a dummy staged callback unpacking a support module backend carrier without compile is not a member
 ok: executing -- calling a support module including Context without staged or prelowered is not a member

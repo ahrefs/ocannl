@@ -2063,6 +2063,15 @@ open struct
   let execute x = x
 end
 let pure = execute|} );
+      ( "Anon_open_export",
+        {|open struct
+  module C = struct
+    let execute = Ll_test.execute
+  end
+end
+module Saved = C
+include C|}
+      );
       ("Backend_kit", {|let backend = Backends.backend_module Backends.Cuda|});
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
@@ -2098,10 +2107,11 @@ end|}
     ]
 
 let exec_frontier_expected =
-  "Anon_open_shadow.execute [through Ll_test.execute]; Asm_kit.compile [calls cc's compiler]; \
-   Ast_kit.compile_staged [through Ast_kit.dummy_staged]; Ast_kit.dummy_staged [staged callback]; \
-   Ast_kit.local_module_compile [prelowered compile]; Ast_wrap.compile_staged [through \
-   Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through Ast_kit.dummy_staged]; \
+  "Anon_open_export.Saved.execute [through Ll_test.execute]; Anon_open_export.execute [through \
+   Ll_test.execute]; Anon_open_shadow.execute [through Ll_test.execute]; Asm_kit.compile [calls \
+   cc's compiler]; Ast_kit.compile_staged [through Ast_kit.dummy_staged]; Ast_kit.dummy_staged \
+   [staged callback]; Ast_kit.local_module_compile [prelowered compile]; Ast_wrap.compile_staged \
+   [through Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through Ast_kit.dummy_staged]; \
    Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
    Bench_harness.compile_shipped_kernel [prelowered compile]; Bench_harness.time_shipped_kernels \
    [through Bench_harness.compile_shipped_kernel]; Bridge.Ll_test.execute [through \
@@ -2470,6 +2480,15 @@ let _ = Inline_include.execute ~lowered_transform:(fun o -> [ { o with llc } ]) 
       "through Anon_open_shadow.execute" );
     ( "a support helper referencing a binding shadowed by an anonymous open stays pure",
       {|let _ = Anon_open_shadow.pure 1|},
+      "none" );
+    ( "an exported alias of a module opened from an anonymous struct forwards its routes",
+      {|let _ = Anon_open_export.Saved.execute ~name o ~seed ~read|},
+      "through Anon_open_export.Saved.execute" );
+    ( "an include of a module opened from an anonymous struct forwards its routes",
+      {|let _ = Anon_open_export.execute ~name o ~seed ~read|},
+      "through Anon_open_export.execute" );
+    ( "the anonymously opened module itself is not exported",
+      {|let _ = Anon_open_export.C.execute ~name o ~seed ~read|},
       "none" );
     ( "a staged callback compiled through a backend carrier exported by a support module is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
