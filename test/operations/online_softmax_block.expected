@@ -285,4 +285,26 @@ substituted_f16_fill: w_v_attn0.grad matches materialized f16 composed: true
 substituted_f16_fill: w_v_attn0.grad is not identically zero: true
 substituted_f16_fill: w_o_attn0.grad matches materialized f16 composed: true
 substituted_f16_fill: w_o_attn0.grad is not identically zero: true
+substituted_byte_zero_out: composed byte fill overwrites prefill 7. to 0.: true
+substituted_byte_zero_out: backward fusion applies and keeps the observed byte zero writer: true
+substituted_byte_zero_out: host read overwrites prefill to 0.: true
+substituted_byte_zero_out: w_q_attn0.grad matches materialized composed: true
+substituted_byte_zero_out: w_q_attn0.grad is not identically zero: true
+substituted_byte_zero_out: w_k_attn0.grad matches materialized composed: true
+substituted_byte_zero_out: w_k_attn0.grad is not identically zero: true
+substituted_byte_zero_out: w_v_attn0.grad matches materialized composed: true
+substituted_byte_zero_out: w_v_attn0.grad is not identically zero: true
+substituted_byte_zero_out: w_o_attn0.grad matches materialized composed: true
+substituted_byte_zero_out: w_o_attn0.grad is not identically zero: true
+substituted_byte_const_zero: composed byte fill overwrites prefill 7. to 0.: true
+substituted_byte_const_zero: backward fusion applies and keeps the observed byte zero writer: true
+substituted_byte_const_zero: host read overwrites prefill to 0.: true
+substituted_byte_const_zero: w_q_attn0.grad matches materialized composed: true
+substituted_byte_const_zero: w_q_attn0.grad is not identically zero: true
+substituted_byte_const_zero: w_k_attn0.grad matches materialized composed: true
+substituted_byte_const_zero: w_k_attn0.grad is not identically zero: true
+substituted_byte_const_zero: w_v_attn0.grad matches materialized composed: true
+substituted_byte_const_zero: w_v_attn0.grad is not identically zero: true
+substituted_byte_const_zero: w_o_attn0.grad matches materialized composed: true
+substituted_byte_const_zero: w_o_attn0.grad is not identically zero: true
 one observed attention leaves a sibling fold eligible through the tier fixpoint: true

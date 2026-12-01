@@ -1029,6 +1029,7 @@ let find_backward r (nz : normalizer) : backward option =
     | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ -> Some (Ops.round_to_prec prec c)
     | Ops.Single_prec _ -> Some (Int32.float_of_bits (Int32.bits_of_float c))
     | Ops.Double_prec _ -> Some c
+    | _ when Ops.is_integer prec && Float.equal c 0. -> Some 0.
     | _ -> None
   in
   let constant_of tn =
@@ -1036,7 +1037,7 @@ let find_backward r (nz : normalizer) : backward option =
     | [ pos ] -> (
         let prec = Lazy.force tn.Tn.storage_prec in
         match (r.stmts.(pos), r.nests.(pos)) with
-        | LL.Zero_out _, _ when Ops.is_float prec -> Some (0., pos)
+        | LL.Zero_out _, _ when Ops.is_float prec || Ops.is_integer prec -> Some (0., pos)
         | _, Some ({ llsc = LL.Constant c; _ } as n) when covers_whole n ->
             Option.map (round_storage_constant prec c) ~f:(fun rounded -> (rounded, pos))
         | _ -> None)

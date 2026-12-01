@@ -1392,7 +1392,80 @@ let () =
          got_grad want_grad ~tol:(close_tol ~tol:1e-4);
        p
          (Printf.sprintf "substituted_f16_fill: %s.grad is not identically zero" pname)
-         (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.)))));
+         (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.))));
+   (* Executed control: scalar integer (byte) zero fill between [emit] and the masked gradient link
+      (both [Zero_out] and literal-zero [Constant 0.]): backward fusion applies, keeps the observed
+      zero writer, overwrites a nonzero prefill to zero, and preserves parameter gradients. *)
+   List.iter
+     [ ("zero_out", `Zero_out, 100780); ("const_zero", `Const_zero, 100781) ]
+     ~f:(fun (variant, fill_kind, first_id) ->
+       let byte_zero =
+         Ll_test.node_factory ~prec:Ir.Ops.byte ~first_id ~dims:[| 1 |] () ("mask_zero_" ^ variant)
+       in
+       let fill_stmt =
+         match fill_kind with
+         | `Zero_out -> Ll_test.zero byte_zero
+         | `Const_zero -> Ll_test.set_at byte_zero (Ll_test.fixed 0) (Ll_test.c 0.)
+       in
+       let raw_byte =
+         let without_zero =
+           List.filter (LL.flat_lines [ raw ]) ~f:(fun stmt -> not (Set.mem (written stmt) zero_tn))
+           |> List.map ~f:(replace_node ~from:zero_tn ~into:byte_zero)
+         in
+         insert_before (LL.unflat_lines without_zero)
+           ~before:(fun stmt ->
+             Set.exists (written stmt) ~f:(fun tn ->
+                 String.equal (Tn.label_name tn) scaled_grad_label)
+             && not (match stmt with LL.Zero_out _ -> true | _ -> false))
+           [ fill_stmt ]
+       in
+       let run_byte ~ctx ~name opt =
+         let run_ctx, routine =
+           Context.compile ~name ~prelowered:opt ctx (Ll_test.unowned_copy comp) Ir.Indexing.Empty
+         in
+         let run_ctx = Context.set_values run_ctx byte_zero [| 7. |] in
+         let run_ctx = Context.run run_ctx routine in
+         let grads =
+           List.map params ~f:(fun param ->
+               ( Tn.label_name param.Tensor.value,
+                 Context.get_values run_ctx (Option.value_exn param.Tensor.diff).Tensor.grad ))
+         in
+         (Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx byte_zero), grads)
+       in
+       let tag = "substituted_byte_" ^ variant in
+       let ref_opt =
+         Ll_test.optimize ~materialized:[ byte_zero ] ~name:("osb_" ^ tag ^ "_ref") raw_byte
+       in
+       let want_zero, want_grads =
+         run_byte
+           ~ctx:(Context.decide_materialized ctx [ byte_zero ])
+           ~name:("osb_" ^ tag ^ "_ref")
+           ref_opt
+       in
+       p_close (tag ^ ": composed byte fill overwrites prefill 7. to 0.") want_zero [| 0. |]
+         ~tol:(fun _ -> 1e-5);
+       Tn.set_observable byte_zero;
+       let rewritten =
+         with_gates ~on:true ~block:0 (fun () ->
+             Online_softmax.set_backward_enabled (Some true);
+             Online_softmax.rewrite raw_byte)
+       in
+       let opt = Ll_test.optimize ~name:("osb_" ^ tag ^ "_rewritten") rewritten in
+       let got_zero, got_grads = run_byte ~ctx ~name:("osb_" ^ tag ^ "_rewritten") opt in
+       p
+         (tag ^ ": backward fusion applies and keeps the observed byte zero writer")
+         (rowdot_writes rewritten = 1
+         && rowdot_writes opt.LL.llc = 1
+         && Set.mem (written rewritten) byte_zero);
+       p_close (tag ^ ": host read overwrites prefill to 0.") got_zero want_zero ~tol:(fun _ ->
+           1e-5);
+       List.iter2_exn got_grads want_grads ~f:(fun (pname, got_grad) (_, want_grad) ->
+           p_close
+             (Printf.sprintf "%s: %s.grad matches materialized composed" tag pname)
+             got_grad want_grad ~tol:(close_tol ~tol:1e-4);
+           p
+             (Printf.sprintf "%s: %s.grad is not identically zero" tag pname)
+             (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.))))));
   Tensor.unsafe_reinitialize ();
   let t = model ~seq:12 ~layers:2 ~d_k:8 ~prefix:0 () in
   let raw = Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns in
