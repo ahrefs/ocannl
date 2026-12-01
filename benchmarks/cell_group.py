@@ -16,11 +16,14 @@ import contextlib
 import enum
 import errno
 import os
+import re
 import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,16 +44,262 @@ class CleanupFailed(SystemExit):
     """A managed group was not proven gone; its message owns the operator's next action."""
 
 
+LAUNCHER_FD_ENV = "BENCH_LAUNCHER_FD"
+LAUNCHER_ID_ENV = "BENCH_LAUNCHER_ID"
+_LAUNCHER_ID_RE = re.compile(r"([1-9][0-9]*):([0-9]+)")
+_LAUNCHER_FD_RE = re.compile(r"[0-9]+")
+_launcher_guard_pid = None
+_launcher_guard_owners = []
+
+
+def _read_proc_stat(pid):
+    """Return ``(state, starttime, num_threads)`` for Linux ``pid`` from ``/proc/<pid>/stat``."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    try:
+        fields = text.rsplit(")", 1)[1].split()
+        return fields[0], fields[19], int(fields[17])
+    except (IndexError, ValueError):
+        return None
+
+
+def launcher_identity(pid=None):
+    """Return a stable ``<pid>:<starttime>`` identity for ``pid`` (default self) on Linux."""
+    if sys.platform != "linux":
+        return None
+    target = os.getpid() if pid is None else pid
+    info = _read_proc_stat(target)
+    return None if info is None else f"{target}:{info[1]}"
+
+
+def _parse_launcher_fd(raw):
+    if not _LAUNCHER_FD_RE.fullmatch(raw):
+        raise ValueError(f"invalid {LAUNCHER_FD_ENV}={raw!r}; expected an inherited file descriptor")
+    fd = int(raw)
+    if fd < 3:
+        raise ValueError(f"invalid {LAUNCHER_FD_ENV}={raw!r}; descriptor must be >= 3")
+    return fd
+
+
+def _validate_launcher_fd(fd):
+    """Verify ``fd`` is an open pidfd, pipe, or socket that reports launcher exit via poll."""
+    try:
+        st = os.fstat(fd)
+    except OSError as exc:
+        raise ValueError(f"{LAUNCHER_FD_ENV}={fd} is not an open descriptor") from exc
+    if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
+        return
+    try:
+        target = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        target = ""
+    if target == "anon_inode:[pidfd]":
+        try:
+            fdinfo = Path(f"/proc/self/fdinfo/{fd}").read_text()
+        except OSError:
+            fdinfo = ""
+        for line in fdinfo.splitlines():
+            if line.startswith("Pid:"):
+                pid_text = line.split(":", 1)[1].strip()
+                if pid_text == str(os.getpid()):
+                    raise ValueError(f"{LAUNCHER_FD_ENV}={fd} refers to this driver process itself")
+                break
+        return
+    raise ValueError(
+        f"{LAUNCHER_FD_ENV}={fd} must be a pidfd, pipe, or socket (got {target or oct(st.st_mode)})"
+    )
+
+
+def _parse_launcher_id(raw):
+    match = _LAUNCHER_ID_RE.fullmatch(raw)
+    if match is None:
+        raise ValueError(f"invalid {LAUNCHER_ID_ENV}={raw!r}; expected '<pid>:<starttime>'")
+    pid = int(match.group(1))
+    if pid == os.getpid():
+        raise ValueError(f"{LAUNCHER_ID_ENV}={raw!r} refers to this driver process itself")
+    return pid, match.group(2)
+
+
+def _fd_signalled(fd):
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    return bool(poller.poll(0))
+
+
+def _launcher_id_alive(pid, starttime):
+    info = _read_proc_stat(pid)
+    if info is None or info[1] != starttime:
+        return False
+    if info[0] != "Z":
+        return True
+    # On Linux, a multithreaded process whose thread-group leader called pthread_exit() reports
+    # state 'Z' with num_threads > 1 while non-leader threads remain alive.
+    num_threads = info[2] if len(info) > 2 else 1
+    return num_threads > 1
+
+
+def _set_pdeathsig_term():
+    import ctypes
+
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    # PR_SET_PDEATHSIG. A launcher that exits during registration cannot send this signal.
+    if prctl(1, signal.SIGTERM, 0, 0, 0) == -1:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def _relocate_fd_above_stdio(fd):
+    """Ensure ``fd`` is >= 3 (preserving CLOEXEC) so stdio slots are never exported."""
+    if fd >= 3:
+        return fd
+    import fcntl
+
+    try:
+        return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def launcher_handoff(env=None, *, close_fds=True, prefer_fd=True):
+    """Yield ``(child_env, extra_pass_fds)`` carrying this launcher's identity across driver exec.
+
+    On Linux with ``pidfd_open`` (when ``prefer_fd`` is true), passes an inherited process pidfd in
+    ``BENCH_LAUNCHER_FD`` (relocated to fd >= 3).  Otherwise, on Linux with procfs, passes
+    ``<pid>:<starttime>`` in ``BENCH_LAUNCHER_ID``.  When ``close_fds`` is false (to preserve
+    inherited fleet locks), the pidfd is marked inheritable without returning ``extra_pass_fds``
+    because CPython overrides ``close_fds=False`` whenever ``pass_fds`` is non-empty.
+    """
+    child_env = dict(os.environ if env is None else env)
+    child_env.pop(LAUNCHER_FD_ENV, None)
+    child_env.pop(LAUNCHER_ID_ENV, None)
+    if sys.platform != "linux":
+        yield child_env, ()
+        return
+
+    fd = None
+    if prefer_fd and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        try:
+            fd = os.pidfd_open(os.getpid())
+        except OSError as exc:
+            if exc.errno != errno.ENOSYS:
+                raise
+    if fd is not None:
+        fd = _relocate_fd_above_stdio(fd)
+        try:
+            child_env[LAUNCHER_FD_ENV] = str(fd)
+            if not close_fds:
+                os.set_inheritable(fd, True)
+                yield child_env, ()
+            else:
+                yield child_env, (fd,)
+        finally:
+            os.close(fd)
+        return
+
+    identity = launcher_identity()
+    if identity is None:
+        raise RuntimeError(
+            f"failed to capture Linux launcher identity (pidfd_open unavailable and "
+            f"/proc/{os.getpid()}/stat unreadable); refusing to launch without handoff"
+        )
+    child_env[LAUNCHER_ID_ENV] = identity
+    yield child_env, ()
+
+
+def launch_driver(args, **kwargs):
+    """Spawn a benchmark driver carrying this launcher's stable identity or lifetime descriptor."""
+    env = kwargs.pop("env", None)
+    prefer_fd = kwargs.pop("prefer_fd", True)
+    # CPython forces close_fds=True whenever pass_fds is non-empty, so include the launcher fd in
+    # pass_fds whenever the caller supplied pass_fds, even if close_fds=False was also passed.
+    effective_close_fds = bool(kwargs.get("pass_fds")) or kwargs.get("close_fds", True)
+    with launcher_handoff(
+        env, close_fds=effective_close_fds, prefer_fd=prefer_fd
+    ) as (child_env, extra_fds):
+        if extra_fds:
+            kwargs["pass_fds"] = (*kwargs.get("pass_fds", ()), *extra_fds)
+        return subprocess.Popen(args, env=child_env, **kwargs)
+
+
 def cancel_on_launcher_exit():
-    """Ask Linux to route direct-launcher death through the driver's SIGTERM handler."""
+    """Ask Linux to route launcher death through the driver's SIGTERM handler.
+
+    When the launch passed a lifetime descriptor (``BENCH_LAUNCHER_FD``) or a stable
+    ``<pid>:<starttime>`` identity (``BENCH_LAUNCHER_ID``), ownership follows that launcher
+    from launch time, so an early launcher exit before this call is detected instead of
+    binding to an adoptive parent.  Malformed or invalid handoff values fail closed with
+    ``ValueError``.  When neither variable is set, falls back to the live direct parent.
+    """
+    global _launcher_guard_pid
+    if sys.platform != "linux":
+        return
+    if _launcher_guard_pid == os.getpid():
+        return
+
+    raw_fd = os.environ.pop(LAUNCHER_FD_ENV, None)
+    raw_id = os.environ.pop(LAUNCHER_ID_ENV, None)
+
     # A driver that explicitly inherited ignored HUP can outlive its launcher.
-    if sys.platform != "linux" or signal.getsignal(signal.SIGHUP) is signal.SIG_IGN:
+    if signal.getsignal(signal.SIGHUP) is signal.SIG_IGN:
+        if raw_fd is not None:
+            fd = _parse_launcher_fd(raw_fd)
+            _validate_launcher_fd(fd)
+            os.close(fd)
+        return
+
+    if raw_fd is not None:
+        launcher_fd = _parse_launcher_fd(raw_fd)
+        _validate_launcher_fd(launcher_fd)
+        try:
+            if _fd_signalled(launcher_fd):
+                signal.raise_signal(signal.SIGTERM)
+                return
+            _start_launcher_guard(launcher_fd)
+            _launcher_guard_pid = os.getpid()
+        finally:
+            os.close(launcher_fd)
+        return
+
+    if raw_id is not None:
+        expected_pid, expected_start = _parse_launcher_id(raw_id)
+        if not _launcher_id_alive(expected_pid, expected_start):
+            signal.raise_signal(signal.SIGTERM)
+            return
+        if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+            try:
+                launcher_fd = _relocate_fd_above_stdio(os.pidfd_open(expected_pid))
+            except ProcessLookupError:
+                signal.raise_signal(signal.SIGTERM)
+                return
+            except OSError as exc:
+                if exc.errno != errno.ENOSYS:
+                    raise
+            else:
+                try:
+                    if (
+                        not _launcher_id_alive(expected_pid, expected_start)
+                        or _fd_signalled(launcher_fd)
+                    ):
+                        signal.raise_signal(signal.SIGTERM)
+                        return
+                    _start_launcher_guard(launcher_fd)
+                    _launcher_guard_pid = os.getpid()
+                finally:
+                    os.close(launcher_fd)
+                return
+        # Explicit process identities always watch the launcher process, never PR_SET_PDEATHSIG
+        # (which fires when a spawning worker thread exits while the launcher process lives).
+        _start_launcher_id_guard(expected_pid, expected_start)
+        _launcher_guard_pid = os.getpid()
         return
 
     parent = os.getppid()
     if parent and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
         try:
-            launcher_fd = os.pidfd_open(parent)
+            launcher_fd = _relocate_fd_above_stdio(os.pidfd_open(parent))
         except ProcessLookupError:
             signal.raise_signal(signal.SIGTERM)
             return
@@ -63,53 +312,135 @@ def cancel_on_launcher_exit():
                     signal.raise_signal(signal.SIGTERM)
                     return
                 _start_launcher_guard(launcher_fd)
+                _launcher_guard_pid = os.getpid()
             finally:
                 os.close(launcher_fd)
             return
 
     # Linux without pidfds still delivers a notification for the launching thread.
-    import ctypes
-
-    prctl = ctypes.CDLL(None, use_errno=True).prctl
-    # PR_SET_PDEATHSIG. A launcher that exits during registration cannot send this signal.
-    if prctl(1, signal.SIGTERM, 0, 0, 0) == -1:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
+    _set_pdeathsig_term()
     if os.getppid() != parent:
         signal.raise_signal(signal.SIGTERM)
+        return
+    _launcher_guard_pid = os.getpid()
 
 
 def _guard_command(*args):
     return [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), *args]
 
 
-def _start_launcher_guard(launcher_fd):
-    driver_fd = os.pidfd_open(os.getpid())
-    try:
-        guard = subprocess.Popen(
-            _guard_command("--launcher-guard", str(launcher_fd), str(driver_fd)),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            pass_fds=(launcher_fd, driver_fd), start_new_session=True,
-        )
-    finally:
-        os.close(driver_fd)
+def _register_guard_reaper(guard, owner=None):
+    if owner is not None:
+        _launcher_guard_owners.append(owner)
 
     def reap():
-        # The monitor owns only pidfds and can inherit a blocked SIGTERM.
+        # The monitor owns only its watch descriptors and can inherit a blocked SIGTERM.
+        if owner is not None:
+            with contextlib.suppress(OSError):
+                owner.close()
         guard.kill()
         guard.wait()
 
     atexit.register(reap)
 
 
+def _start_socket_cancel_listener(owner):
+    """Deliver SIGTERM to this process's main thread when a fallback guard writes ``b'T'``."""
+    main_ident = threading.main_thread().ident
+
+    def listen():
+        try:
+            data = owner.recv(1)
+        except OSError:
+            return
+        if data == b"T":
+            with contextlib.suppress(OSError):
+                signal.pthread_kill(main_ident, signal.SIGTERM)
+
+    thread = threading.Thread(target=listen, daemon=True)
+    thread.start()
+
+
+def _start_launcher_guard(launcher_fd):
+    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        try:
+            driver_fd = _relocate_fd_above_stdio(os.pidfd_open(os.getpid()))
+        except OSError as exc:
+            if exc.errno != errno.ENOSYS:
+                raise
+        else:
+            try:
+                guard = subprocess.Popen(
+                    _guard_command("--launcher-guard", str(launcher_fd), str(driver_fd)),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    pass_fds=(launcher_fd, driver_fd), start_new_session=True,
+                )
+            finally:
+                os.close(driver_fd)
+            _register_guard_reaper(guard)
+            return
+
+    driver_owner, driver_reader = socket.socketpair()
+    try:
+        with driver_reader:
+            guard = subprocess.Popen(
+                _guard_command("--launcher-fd-guard", str(launcher_fd)),
+                stdin=driver_reader, stdout=subprocess.DEVNULL,
+                pass_fds=(launcher_fd,), start_new_session=True,
+            )
+    except BaseException:
+        driver_owner.close()
+        raise
+    _start_socket_cancel_listener(driver_owner)
+    _register_guard_reaper(guard, driver_owner)
+
+
+def _start_launcher_id_guard(launcher_pid, launcher_start):
+    driver_owner, driver_reader = socket.socketpair()
+    try:
+        with driver_reader:
+            guard = subprocess.Popen(
+                _guard_command("--launcher-id-guard", str(launcher_pid), launcher_start),
+                stdin=driver_reader, stdout=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+    except BaseException:
+        driver_owner.close()
+        raise
+    _start_socket_cancel_listener(driver_owner)
+    _register_guard_reaper(guard, driver_owner)
+
+
 def _guard_launcher(launcher_fd, driver_fd):
-    # A process pidfd becomes readable after the last thread exits.
+    # A process pidfd becomes readable after the last thread exits; a pipe/socket signals EOF.
     deaths = select.poll()
     deaths.register(launcher_fd, select.POLLIN)
     deaths.register(driver_fd, select.POLLIN)
     if driver_fd not in dict(deaths.poll()):
         with contextlib.suppress(ProcessLookupError):
             signal.pidfd_send_signal(driver_fd, signal.SIGTERM)
+
+
+def _guard_launcher_fd(launcher_fd):
+    driver_sock = sys.stdin.fileno()
+    deaths = select.poll()
+    deaths.register(launcher_fd, select.POLLIN)
+    deaths.register(driver_sock, select.POLLIN)
+    if driver_sock not in dict(deaths.poll()):
+        # Notify the driver over the shared socket instead of signalling a numeric PID.
+        with contextlib.suppress(OSError):
+            os.write(driver_sock, b"T")
+
+
+def _guard_launcher_id(launcher_pid, launcher_start):
+    driver_sock = sys.stdin.fileno()
+    deaths = select.poll()
+    deaths.register(driver_sock, select.POLLIN)
+    while not deaths.poll(50):
+        if not _launcher_id_alive(launcher_pid, launcher_start):
+            with contextlib.suppress(OSError):
+                os.write(driver_sock, b"T")
+            return
 
 
 class _DriverDeathGuard:
@@ -720,3 +1051,7 @@ if __name__ == "__main__":
         _guard_driver()
     elif len(sys.argv) == 4 and sys.argv[1] == "--launcher-guard":
         _guard_launcher(*map(int, sys.argv[2:]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--launcher-fd-guard":
+        _guard_launcher_fd(int(sys.argv[2]))
+    elif len(sys.argv) == 4 and sys.argv[1] == "--launcher-id-guard":
+        _guard_launcher_id(int(sys.argv[2]), sys.argv[3])

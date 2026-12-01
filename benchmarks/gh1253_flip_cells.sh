@@ -34,6 +34,7 @@
 set -euo pipefail
 
 . "$(dirname "$0")/box-gate.sh"
+. "$(dirname "$0")/launcher-identity.sh"
 box_gate_args "$@"
 shift "$box_gate_shift"
 
@@ -78,7 +79,7 @@ failed=0
 for fixture in "${fixtures[@]}"; do
   echo "== fixture $fixture"
   rc=0
-  python3 "$root/benchmarks/bin_cells.py" --exe "$gpt" --backend "$backend" --out "$out/$fixture" \
+  run_with_launcher_identity python3 "$root/benchmarks/bin_cells.py" --exe "$gpt" --backend "$backend" --out "$out/$fixture" \
     "${gate[@]}" --reader record --rounds 2 --cell-timeout "$cap" \
     --env "BENCH_FIXTURE=$fixture_dir/$fixture.safetensors" --env BENCH_TUNE=0 \
     --env BENCH_MATERIALIZE=0 --env BENCH_DEBUG=0 \

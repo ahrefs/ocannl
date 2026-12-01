@@ -40,6 +40,7 @@ for n in "$REPEATS" "$BATCHES"; do
 done
 case $BACKEND in cuda | hip | metal) ;; *) echo "gh1279_cells: a GPU backend (cuda, hip, metal), got '$BACKEND'" >&2; exit 2 ;; esac
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/benchmarks/launcher-identity.sh"
 mkdir -p "$OUT" || exit 1
 OUT=$(CDPATH= cd -- "$OUT" && pwd)
 [ -z "$(ls -A "$OUT")" ] || { echo "gh1279_cells: $OUT is not empty" >&2; exit 2; }
@@ -51,7 +52,7 @@ dune build bin/projection_shape_bench.exe 2>/dev/null || { echo "BUILD FAILED"; 
 EXE=$ROOT/_build/default/bin/projection_shape_bench.exe
 rc=0
 leg() { # NAME ORDER MODE
-  python3 "$ROOT/benchmarks/cells.py" cell --backend "$BACKEND" --dir "$OUT/$1" -- \
+  run_with_launcher_identity python3 "$ROOT/benchmarks/cells.py" cell --backend "$BACKEND" --dir "$OUT/$1" -- \
     "$EXE" "$REPEATS" "$BATCHES" outproj "$2" "$3"
   local r=$?
   echo "exit: $r" >>"$OUT/$1/stdout"

@@ -82,6 +82,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/box-gate.sh"
+. "$HERE/launcher-identity.sh"
 box_gate_args "$@"
 shift "$box_gate_shift"
 USAGE="usage: $0 [--box BOX | --skip-box-check] [--repeats N] [--training-fixture PATH [--tuned-training]] <repo-root> <backend hip|metal> <memory-label> [rounds] [sizes...]"
@@ -182,7 +183,7 @@ identity_run() {
   local prefix="gh1051_${tag}_${prec}_$arm" dir="$OUT/identity_run_${tag}_${prec}_$arm"
   local expect=(--expect bf16_arithmetic="$arm")
   [ -n "$default_prec" ] && expect+=(--expect default_prec="$default_prec")
-  python3 "$HERE/cells.py" cell --backend "$BACKEND" --dir "$dir" --timeout 1800 "${expect[@]}" -- \
+  run_with_launcher_identity python3 "$HERE/cells.py" cell --backend "$BACKEND" --dir "$dir" --timeout 1800 "${expect[@]}" -- \
     "$@" --ocannl_bf16_arithmetic="$arm" --ocannl_output_debug_files_in_build_directory=true \
     --ocannl_build_files_prefix="$prefix"
   local rc=$?
@@ -266,7 +267,7 @@ if [ -n "$FIXTURE" ]; then
     # Both placement arms of each policy search cold. The replay pins search off so a missing
     # cache entry cannot silently run a new search in a timed process.
     for arm in false true; do
-      python3 "$HERE/cells.py" cell --backend "$BACKEND" --dir "$OUT/search_$arm" --timeout 3600 \
+      run_with_launcher_identity python3 "$HERE/cells.py" cell --backend "$BACKEND" --dir "$OUT/search_$arm" --timeout 3600 \
         --expect bf16_arithmetic="$arm" --expect autotune_search=true -- \
         "${TRAIN_ENV[@]}" BENCH_TUNE=1 BENCH_PRECISION=bf16 "$GPT" "${TRAIN_ARGS[@]}" \
         --ocannl_bf16_arithmetic="$arm" --ocannl_autotune_search=true \
@@ -303,7 +304,7 @@ for size in "${SIZES[@]}"; do
       arms+=(--arm "$arm-$prec=--ocannl_bf16_arithmetic=$arm --ocannl_default_prec=$prec")
     done
   done
-  python3 "$HERE/bin_cells.py" --exe "$BENCH" --backend "$BACKEND" --out "$OUT/n$size" \
+  run_with_launcher_identity python3 "$HERE/bin_cells.py" --exe "$BENCH" --backend "$BACKEND" --out "$OUT/n$size" \
     --rounds "$ROUNDS" "${arms[@]}" -- "$size" "$REPEATS" "$size" "$size" 0 >/dev/null
   rc=$?
   [ "$rc" -eq 125 ] && { echo "n=$size: a process outlived its cleanup; stopping"; exit 125; }
@@ -327,7 +328,7 @@ if [ "$TUNED" = 1 ]; then
   cache_false=" --ocannl_autotune_cache_dir=${quoted_out}/cache-false"
   cache_true=" --ocannl_autotune_cache_dir=${quoted_out}/cache-true"
 fi
-python3 "${runner[@]}" --exe "$GPT" --backend "$BACKEND" --out "$TRAIN" ${GATE[@]+"${GATE[@]}"} \
+run_with_launcher_identity python3 "${runner[@]}" --exe "$GPT" --backend "$BACKEND" --out "$TRAIN" ${GATE[@]+"${GATE[@]}"} \
   --reader record --rounds "$ROUNDS" --cell-timeout 1800 "${envs[@]}" \
   --arm "false-bfloat16=BENCH_TUNE=$tune BENCH_PRECISION=bf16 --ocannl_bf16_arithmetic=false$cache_false" \
   --arm "true-bfloat16=BENCH_TUNE=$tune BENCH_PRECISION=bf16 --ocannl_bf16_arithmetic=true$cache_true" \

@@ -54,6 +54,7 @@ benchmarks/test-gh1253-cells.sh	benchmarks/gh1253_gate_compare.py
 benchmarks/test-gh1253-cells.sh	benchmarks/gh1442_agreement.py
 benchmarks/test-gh1253-cells.sh	benchmarks/gh1600_txn_fit.py
 benchmarks/test-gh1253-cells.sh	benchmarks/gh1821_geometry_fit.py
+benchmarks/test-gh1253-cells.sh	benchmarks/launcher-identity.sh
 benchmarks/test-gh1253-cells.sh	benchmarks/runners/ocannl/bench_rank_site.ml
 benchmarks/test-gh1253-cells.sh	benchmarks/strict_json.py
 benchmarks/test-gh1253-cells.sh	benchmarks/test-gh1253-cells.sh

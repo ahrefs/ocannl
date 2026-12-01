@@ -17,9 +17,9 @@ tree="$TMP/tree"
 exe="$tree/_build/default/benchmarks/runners/ocannl/bench_rank_site.exe"
 mkdir -p "$tree/benchmarks" "$(dirname "$exe")" "$TMP/shims" "$TMP/runs"
 cp "$here/cells.py" "$here/cell_group.py" "$here/config_records.py" "$here/display_safe.py" \
-  "$here/strict_json.py" "$here/bench_output.py" "$here/gh1253_gate_compare.py" \
-  "$here/gh1442_agreement.py" "$here/gh1600_txn_fit.py" "$here/gh1821_geometry_fit.py" \
-  "$tree/benchmarks/" || exit 2
+  "$here/launcher-identity.sh" "$here/strict_json.py" "$here/bench_output.py" \
+  "$here/gh1253_gate_compare.py" "$here/gh1442_agreement.py" "$here/gh1600_txn_fit.py" \
+  "$here/gh1821_geometry_fit.py" "$tree/benchmarks/" || exit 2
 git -C "$tree" init -q &&
   git -C "$tree" -c user.name=Fixture -c user.email=fixture@example.invalid \
     -c commit.gpgsign=false commit -q --allow-empty -m "Initialize scratch tree" || exit 2

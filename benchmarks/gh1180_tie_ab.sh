@@ -51,6 +51,7 @@
 set -u
 usage() { sed -n '/^# Usage/,/^# Exit/p' "$0" | sed '$d' >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd -P)
+. "$HERE/launcher-identity.sh"
 
 summary() { # OUT
   python3 - "$1" "$HERE" <<'EOF'
@@ -272,7 +273,7 @@ for c in "$@"; do
     f16) common=(f16 "$n" "$reps" "$bm" "$bk" --ocannl_fp16_arithmetic=false) ;;
     f16a) common=(f16 "$n" "$reps" "$bm" "$bk" --ocannl_fp16_arithmetic=true) ;;
   esac
-  python3 "$HERE/bin_cells.py" --exe "$bench" --backend cc --out "$out/$prec-$n-$bm-$bk-$reps-rn$rna-rn$rnb" \
+  run_with_launcher_identity python3 "$HERE/bin_cells.py" --exe "$bench" --backend cc --out "$out/$prec-$n-$bm-$bk-$reps-rn$rna-rn$rnb" \
     --rounds "$rounds" --arm "rn$rna=--rn=$rna" --arm "rn$rnb=--rn=$rnb" \
     --arm "control=--rn=$rna" -- "${common[@]}" >/dev/null
   st=$?
