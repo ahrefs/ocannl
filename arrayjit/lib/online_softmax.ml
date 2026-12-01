@@ -228,6 +228,7 @@ type normalizer = {
   sig_l : signature;
   n : Tn.t;  (** The shifted scores [x - m]. *)
   e : Tn.t;  (** The exponential [exp n]. *)
+  e_pos : int;  (** [e]'s pointwise definition. *)
   sig_e : signature;
 }
 
@@ -406,6 +407,7 @@ let find_normalizer r (a : int) : normalizer option =
         sig_l = l_sig;
         n = n_tn;
         e = e_tn;
+        e_pos;
         sig_e;
       }
   in
@@ -1020,13 +1022,23 @@ let find_backward r (nz : normalizer) : backward option =
   let is_output tn = List.exists outputs ~f:(fun (g, _) -> Tn.equal g tn) in
   let before_emit tn = List.for_all (writers r tn) ~f:(fun w -> w < emit) in
   (* A scalar node the chain reads that is (re)filled after the fused nests' position -- the zero of
-     a masked branch, say -- enters them as its constant. *)
+     a masked branch, say -- enters them as its storage-rounded constant so substitution preserves
+     any narrowing store rounding. *)
+  let round_storage_constant prec c =
+    match prec with
+    | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ -> Some (Ops.round_to_prec prec c)
+    | Ops.Single_prec _ -> Some (Int32.float_of_bits (Int32.bits_of_float c))
+    | Ops.Double_prec _ -> Some c
+    | _ -> None
+  in
   let constant_of tn =
     match writers r tn with
     | [ pos ] -> (
+        let prec = Lazy.force tn.Tn.storage_prec in
         match (r.stmts.(pos), r.nests.(pos)) with
-        | LL.Zero_out _, _ -> Some (0., pos)
-        | _, Some ({ llsc = LL.Constant c; _ } as n) when covers_whole n -> Some (c, pos)
+        | LL.Zero_out _, _ when Ops.is_float prec -> Some (0., pos)
+        | _, Some ({ llsc = LL.Constant c; _ } as n) when covers_whole n ->
+            Option.map (round_storage_constant prec c) ~f:(fun rounded -> (rounded, pos))
         | _ -> None)
     | _ -> None
   in
@@ -1089,6 +1101,11 @@ let find_backward r (nz : normalizer) : backward option =
   let contract =
     List.for_all intermediates ~f:complete_before_read
     && filled_before_read
+    (* Every matched denominator-gradient read of [l] or [e] must sit after the forward definition
+       assumed by the fusion (not ahead of [l]'s init reading an entry value). *)
+    && List.for_all (d_pos :: aux) ~f:(fun pos ->
+        let reads = reads_at r pos in
+        ((not (Set.mem reads nz.l)) || pos > nz.c) && ((not (Set.mem reads nz.e)) || pos > nz.e_pos))
     (* One precision per side: the probabilities and bypassed denominator-gradient auxiliaries at
        the scores' (the forward's chain), the gradient chain from dP to dS at one of its own -- a
        node narrower or wider than its neighbours rounds where the fused locals would not. *)
@@ -1474,6 +1491,10 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
     List.filter (sr_pos :: chain_defs) ~f:(fun p -> Set.mem (reads_at r p) tn)
     |> List.fold ~init:nz.a ~f:Int.min
   in
+  let sr_first_read =
+    List.filter chain_defs ~f:(fun p -> Set.mem (reads_at r p) sr)
+    |> List.fold ~init:nz.a ~f:Int.min
+  in
   let untouched_from lo tn = List.for_all (writers r tn) ~f:(fun w -> w < lo || w > f_at) in
   let lo = List.fold (z_s :: sr_pos :: chain_defs) ~init:nz.a ~f:Int.min in
   let consumed0 = [ nz.a_init; nz.a; nz.c_init; nz.c; z_o; f_at ] in
@@ -1554,6 +1575,8 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let span_lo = List.fold consumed0 ~init:lo ~f:Int.min in
   let contract =
     List.for_all [ sr; qa; kb; vp.v_tn; vp.o_tn ] ~f:float_node
+    (* The score accumulation must precede every reader of [sr] along the unfolded score chain. *)
+    && sr_pos < sr_first_read
     (* The scores and unfolded score-chain intermediates are computed into a tile at the chain's
        state precision: the composed reduction and each intermediate store round to their own node,
        so every score-chain definition must stay at the chain's precision. *)

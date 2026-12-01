@@ -257,4 +257,32 @@ relocated_denominator_square: two-pass still fuses backward and keeps the writer
 relocated_denominator_square: two-pass fused backward host read matches composed: true
 narrow observed score-chain intermediate (f16 under f32): no fold: true
 narrow observed denominator square (f16 under f32): no backward fusion: true
+late_score_accumulation: moves a single accumulation past observed scaled scores: true
+late_score_accumulation: reordered output differs from the normal composed output: true
+late_score_accumulation: block fold declines on both rewritten and optimized IR: true
+late_score_accumulation: scaled host read matches composed: true
+late_score_accumulation: attention output matches reordered composed output: true
+pre_init_denominator_square: current forward row sum exceeds the prefilled entry value 1.: true
+pre_init_denominator_square: composed auxiliary reads the prefilled entry value 1.: true
+pre_init_denominator_square: backward fusion declines and keeps the writer: true
+pre_init_denominator_square: host read matches prefilled composed value: true
+pre_init_denominator_square: w_q_attn0.grad matches composed: true
+pre_init_denominator_square: w_q_attn0.grad is not identically zero: true
+pre_init_denominator_square: w_k_attn0.grad matches composed: true
+pre_init_denominator_square: w_k_attn0.grad is not identically zero: true
+pre_init_denominator_square: w_v_attn0.grad matches composed: true
+pre_init_denominator_square: w_v_attn0.grad is not identically zero: true
+pre_init_denominator_square: w_o_attn0.grad matches composed: true
+pre_init_denominator_square: w_o_attn0.grad is not identically zero: true
+substituted_f16_fill: materialized f16 fill rounds 2049. to 2048.: true
+substituted_f16_fill: backward fusion applies and keeps the observed fill: true
+substituted_f16_fill: host read matches rounded f16 value 2048.: true
+substituted_f16_fill: w_q_attn0.grad matches materialized f16 composed: true
+substituted_f16_fill: w_q_attn0.grad is not identically zero: true
+substituted_f16_fill: w_k_attn0.grad matches materialized f16 composed: true
+substituted_f16_fill: w_k_attn0.grad is not identically zero: true
+substituted_f16_fill: w_v_attn0.grad matches materialized f16 composed: true
+substituted_f16_fill: w_v_attn0.grad is not identically zero: true
+substituted_f16_fill: w_o_attn0.grad matches materialized f16 composed: true
+substituted_f16_fill: w_o_attn0.grad is not identically zero: true
 one observed attention leaves a sibling fold eligible through the tier fixpoint: true

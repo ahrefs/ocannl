@@ -1187,6 +1187,212 @@ let () =
    in
    p "narrow observed denominator square (f16 under f32): no backward fusion"
      (rowdot_writes narrowed_bwd = 0));
+  (* Executed control: score accumulation moved after an observed scaled-scores reader reads the
+     zeroed score buffer; the fold must decline rather than recomputing [Q * K] into the tile. *)
+  (Tensor.unsafe_reinitialize ();
+   let y = model ~mask_fill:(-2.) ~seq:12 ~layers:1 ~d_k:8 ~prefix:2 () in
+   Train.set_materialized y.Tensor.value;
+   let comp = y.Tensor.forward in
+   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty y in
+   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+   let scaled = scaled_scores raw and sr = score_contraction raw in
+   let raw_stmts = LL.flat_lines [ raw ] in
+   let is_sr_acc stmt =
+     Set.mem (written stmt) sr && not (match stmt with LL.Zero_out _ -> true | _ -> false)
+   in
+   let sr_acc_stmts, without_sr_acc = List.partition_tf raw_stmts ~f:is_sr_acc in
+   let late_sr =
+     insert_before (LL.unflat_lines without_sr_acc)
+       ~before:(fun stmt -> Set.mem (written stmt) (labelled "where" raw))
+       sr_acc_stmts
+   in
+   p "late_score_accumulation: moves a single accumulation past observed scaled scores"
+     (List.length sr_acc_stmts = 1);
+   let run_fwd ~ctx ~name opt =
+     let run_ctx, routine =
+       Context.compile ~name ~prelowered:opt ctx (Ll_test.unowned_copy comp) Ir.Indexing.Empty
+     in
+     let run_ctx = Context.run run_ctx routine in
+     ( Context.get_values run_ctx y.Tensor.value,
+       Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx scaled) )
+   in
+   let normal_opt = Ll_test.optimize ~materialized:[ scaled ] ~name:"osb_late_sr_normal" raw in
+   let normal_y, _ =
+     run_fwd ~ctx:(Context.decide_materialized ctx [ scaled ]) ~name:"osb_late_sr_normal" normal_opt
+   in
+   let ref_opt = Ll_test.optimize ~materialized:[ scaled ] ~name:"osb_late_sr_ref" late_sr in
+   let want_y, want_scaled =
+     run_fwd ~ctx:(Context.decide_materialized ctx [ scaled ]) ~name:"osb_late_sr_ref" ref_opt
+   in
+   p "late_score_accumulation: reordered output differs from the normal composed output"
+     (Array.exists2_exn want_y normal_y ~f:(fun a b -> Float.(abs (a - b) > 1e-3)));
+   Tn.set_observable scaled;
+   let rewritten = with_gates ~on:true ~block:4 (fun () -> Online_softmax.rewrite late_sr) in
+   let opt = Ll_test.optimize ~name:"osb_late_sr_rewritten" rewritten in
+   let got_y, got_scaled = run_fwd ~ctx ~name:"osb_late_sr_rewritten" opt in
+   p "late_score_accumulation: block fold declines on both rewritten and optimized IR"
+     (Set.is_empty (tiles rewritten) && Set.is_empty (tiles opt.LL.llc));
+   p_close "late_score_accumulation: scaled host read matches composed" got_scaled want_scaled
+     ~tol:(close_tol ~tol:1e-5);
+   p_close "late_score_accumulation: attention output matches reordered composed output" got_y
+     want_y ~tol:(close_tol ~tol:1e-5));
+  (* Executed control: backward auxiliary placed ahead of [l]'s initialization reads the prefilled
+     entry value [1.] rather than the current forward row sum; backward fusion must decline. *)
+  (Tensor.unsafe_reinitialize ();
+   let y = model ~mask_fill:(-2.) ~seq:12 ~layers:1 ~d_k:8 ~prefix:2 () in
+   let params =
+     Set.to_list y.Tensor.params
+     |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
+   in
+   let%op loss = (y *. y) ++ "... | ... => 0" in
+   List.iter params ~f:(fun param ->
+       Train.set_materialized (Option.value_exn param.Tensor.diff).Tensor.grad);
+   Train.set_materialized loss.Tensor.value;
+   let comp = Train.grad_update loss in
+   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
+   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+   let l = sum_node raw and l_sq = denominator_square raw in
+   Train.set_materialized l;
+   let ctx = Context.set_values ctx l (Array.create ~len:(Tn.num_elems l) 1.) in
+   let raw_stmts = LL.flat_lines [ raw ] in
+   let l_sq_stmts = List.filter raw_stmts ~f:(fun stmt -> Set.mem (written stmt) l_sq) in
+   let l_sq_deps =
+     List.concat_map l_sq_stmts ~f:(fun stmt ->
+         List.filter_map (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
+             Option.some_if ((not a.a_write) && not (Tn.equal a.a_tn l)) a.a_tn))
+   in
+   let to_move, without_moved =
+     List.partition_tf raw_stmts ~f:(fun stmt ->
+         let ws = written stmt in
+         Set.mem ws l_sq || List.exists l_sq_deps ~f:(Set.mem ws))
+   in
+   let pre_init = LL.unflat_lines (to_move @ without_moved) in
+   let run_bwd ~ctx ~name opt =
+     let run_ctx, routine =
+       Context.compile ~name ~prelowered:opt ctx (Ll_test.unowned_copy comp) Ir.Indexing.Empty
+     in
+     let run_ctx = Context.set_values run_ctx l (Array.create ~len:(Tn.num_elems l) 1.) in
+     let run_ctx = Context.run run_ctx routine in
+     let grads =
+       List.map params ~f:(fun param ->
+           ( Tn.label_name param.Tensor.value,
+             Context.get_values run_ctx (Option.value_exn param.Tensor.diff).Tensor.grad ))
+     in
+     ( Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx l_sq),
+       Context.get_values run_ctx l,
+       grads )
+   in
+   let ref_opt = Ll_test.optimize ~materialized:[ l_sq ] ~name:"osb_pre_init_ref" pre_init in
+   let want_l_sq, want_l, want_grads =
+     run_bwd ~ctx:(Context.decide_materialized ctx [ l_sq ]) ~name:"osb_pre_init_ref" ref_opt
+   in
+   p "pre_init_denominator_square: current forward row sum exceeds the prefilled entry value 1."
+     (Array.exists want_l ~f:(fun v -> Float.(v > 1.5)));
+   p_close "pre_init_denominator_square: composed auxiliary reads the prefilled entry value 1."
+     want_l_sq
+     (Array.create ~len:(Array.length want_l_sq) 1.)
+     ~tol:(fun _ -> 1e-5);
+   Tn.set_observable l_sq;
+   let rewritten =
+     with_gates ~on:true ~block:0 (fun () ->
+         Online_softmax.set_backward_enabled (Some true);
+         Online_softmax.rewrite pre_init)
+   in
+   let opt = Ll_test.optimize ~name:"osb_pre_init_rewritten" rewritten in
+   let got_l_sq, _, got_grads = run_bwd ~ctx ~name:"osb_pre_init_rewritten" opt in
+   p "pre_init_denominator_square: backward fusion declines and keeps the writer"
+     (rowdot_writes rewritten = 0
+     && rowdot_writes opt.LL.llc = 0
+     && Set.mem (written rewritten) l_sq);
+   p_close "pre_init_denominator_square: host read matches prefilled composed value" got_l_sq
+     want_l_sq ~tol:(close_tol ~tol:1e-5);
+   List.iter2_exn got_grads want_grads ~f:(fun (pname, got_grad) (_, want_grad) ->
+       p_close
+         (Printf.sprintf "pre_init_denominator_square: %s.grad matches composed" pname)
+         got_grad want_grad ~tol:(close_tol ~tol:1e-4);
+       p
+         (Printf.sprintf "pre_init_denominator_square: %s.grad is not identically zero" pname)
+         (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.)))));
+  (* Executed control: observed f16 substituted constant fill [2049.] between [emit] and a masked
+     gradient link rounds to [2048.] in storage; substitution must round to storage precision so
+     both host readback and fused parameter gradients match the materialized composed run. *)
+  (Tensor.unsafe_reinitialize ();
+   let y = model ~mask_fill:(-2.) ~seq:12 ~layers:1 ~d_k:8 ~prefix:2 () in
+   let params =
+     Set.to_list y.Tensor.params
+     |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
+   in
+   let%op loss = (y *. y) ++ "... | ... => 0" in
+   List.iter params ~f:(fun param ->
+       Train.set_materialized (Option.value_exn param.Tensor.diff).Tensor.grad);
+   Train.set_materialized loss.Tensor.value;
+   let comp = Train.grad_update loss in
+   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
+   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+   let scaled = scaled_scores raw in
+   let scaled_grad_label = Tn.label_name scaled ^ ".grad" in
+   let zero_tn =
+     unique_writer raw ~label:"masked gradient zero" ~f:(fun tn -> function
+       | LL.Binop (Ir.Ops.Add, _, (LL.Ternop (Ir.Ops.Where, _, _, (LL.Get (z, _), _)), _))
+         when String.equal (Tn.label_name tn) scaled_grad_label ->
+           Some z
+       | _ -> None)
+   in
+   let fill_f16 =
+     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100770 ~dims:[| 1 |] () "mask_fill_f16"
+   in
+   let fill_stmt = Ll_test.set_at fill_f16 (Ll_test.fixed 0) (Ll_test.c 2049.) in
+   let raw_f16 =
+     let without_zero =
+       List.filter (LL.flat_lines [ raw ]) ~f:(fun stmt -> not (Set.mem (written stmt) zero_tn))
+       |> List.map ~f:(replace_node ~from:zero_tn ~into:fill_f16)
+     in
+     insert_before (LL.unflat_lines without_zero)
+       ~before:(fun stmt ->
+         Set.exists (written stmt) ~f:(fun tn -> String.equal (Tn.label_name tn) scaled_grad_label)
+         && not (match stmt with LL.Zero_out _ -> true | _ -> false))
+       [ fill_stmt ]
+   in
+   let run_sub ~ctx ~name opt =
+     let run_ctx, routine =
+       Context.compile ~name ~prelowered:opt ctx (Ll_test.unowned_copy comp) Ir.Indexing.Empty
+     in
+     let run_ctx = Context.run run_ctx routine in
+     let grads =
+       List.map params ~f:(fun param ->
+           ( Tn.label_name param.Tensor.value,
+             Context.get_values run_ctx (Option.value_exn param.Tensor.diff).Tensor.grad ))
+     in
+     (Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx fill_f16), grads)
+   in
+   let ref_opt = Ll_test.optimize ~materialized:[ fill_f16 ] ~name:"osb_sub_f16_ref" raw_f16 in
+   let want_fill, want_grads =
+     run_sub ~ctx:(Context.decide_materialized ctx [ fill_f16 ]) ~name:"osb_sub_f16_ref" ref_opt
+   in
+   p_close "substituted_f16_fill: materialized f16 fill rounds 2049. to 2048." want_fill
+     (Array.create ~len:(Array.length want_fill) 2048.)
+     ~tol:(fun _ -> 1e-5);
+   Tn.set_observable fill_f16;
+   let rewritten =
+     with_gates ~on:true ~block:0 (fun () ->
+         Online_softmax.set_backward_enabled (Some true);
+         Online_softmax.rewrite raw_f16)
+   in
+   let opt = Ll_test.optimize ~name:"osb_sub_f16_rewritten" rewritten in
+   let got_fill, got_grads = run_sub ~ctx ~name:"osb_sub_f16_rewritten" opt in
+   p "substituted_f16_fill: backward fusion applies and keeps the observed fill"
+     (rowdot_writes rewritten = 1
+     && rowdot_writes opt.LL.llc = 1
+     && Set.mem (written rewritten) fill_f16);
+   p_close "substituted_f16_fill: host read matches rounded f16 value 2048." got_fill want_fill
+     ~tol:(close_tol ~tol:1e-5);
+   List.iter2_exn got_grads want_grads ~f:(fun (pname, got_grad) (_, want_grad) ->
+       p_close
+         (Printf.sprintf "substituted_f16_fill: %s.grad matches materialized f16 composed" pname)
+         got_grad want_grad ~tol:(close_tol ~tol:1e-4);
+       p
+         (Printf.sprintf "substituted_f16_fill: %s.grad is not identically zero" pname)
+         (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.)))));
   Tensor.unsafe_reinitialize ();
   let t = model ~seq:12 ~layers:2 ~d_k:8 ~prefix:0 () in
   let raw = Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns in

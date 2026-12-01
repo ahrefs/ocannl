@@ -214,7 +214,7 @@ let rec unfold r ~stop ~before ~depth (s : LL.scalar_t) : (LL.scalar_t * int lis
                   | _ -> None
                 in
                 let* body, _ = map_scalar ~idx ~get:(fun _ _ -> None) n.llsc in
-                let* body, ps = unfold r ~stop ~before ~depth:(depth - 1) body in
+                let* body, ps = unfold r ~stop ~before:pos ~depth:(depth - 1) body in
                 found := (pos :: ps) :: !found;
                 Some body
           | _ -> None)

@@ -83,8 +83,9 @@ val unfold :
   Low_level.scalar_t ->
   (Low_level.scalar_t * int list) option
 (** The expression a read stands for, unfolded through single-writer elementwise definitions and
-    constant fills (short of the [stop] nodes) that write their whole node at a position before
-    [before], with the positions of the definitions it went through. *)
+    constant fills (short of the [stop] nodes) that write their whole node in program order ahead of
+    the statement reading them (top-level reads before [before]), with the positions of the
+    definitions it went through. *)
 
 (** {1 Index arithmetic} *)
 
