@@ -198,8 +198,9 @@ let () =
       [
         ("Ll_builders", builders_source);
         ("Ll_opener", "open Ll_builders\nlet wrap (x : LL.t) = x\n");
-        ("Ll_consumer", "open Ll_opener\nlet via_open (x : LL.t) = x\n");
-        ("Ll_includer_of_opener", "include Ll_opener\nlet via_include (x : LL.t) = x\n");
+        ("Ll_consumer", "module LL = Other\nopen Ll_opener\nlet via_open (x : LL.t) = x\n");
+        ( "Ll_includer_of_opener",
+          "module LL = Other\ninclude Ll_opener\nlet via_include (x : LL.t) = x\n" );
       ]
   in
   let included_chain =
@@ -207,7 +208,7 @@ let () =
       [
         ("Ll_builders", builders_source);
         ("Ll_includer", "include Ll_builders\n");
-        ("Ll_consumer", "open Ll_includer\nlet via_open (x : LL.t) = x\n");
+        ("Ll_consumer", "module LL = Other\nopen Ll_includer\nlet via_open (x : LL.t) = x\n");
         ("Ll_re_includer", "include Ll_includer\nlet via_include (x : LL.t) = x\n");
       ]
   in
@@ -222,7 +223,11 @@ let () =
       [
         ("Ll_builders", builders_source);
         ("Ll_reexport", "open Ll_builders\nmodule My_LL = LL\n");
-        ("Ll_consumer", "open Ll_reexport\nlet ok (x : My_LL.t) = x\nlet leaked (x : LL.t) = x\n");
+        ( "Ll_consumer",
+          "module LL = Other\n\
+           open Ll_reexport\n\
+           let ok (x : My_LL.t) = x\n\
+           let leaked (x : LL.t) = x\n" );
       ]
   in
   p "a top-level module binding over an opened Ir alias exports only the new binding"
@@ -268,13 +273,13 @@ let () =
           "module Sub = struct module LL = Ir.Low_level end\n\
            module _ = Ir.Low_level\n\
            let f () = let module LL = Ir.Low_level in ()\n" );
-        ("Ll_nested_consumer", "open Ll_nested\nlet f (x : LL.t) = x\n");
-        ("Ll_opener", "open Ll_builders\n");
+        ("Ll_nested_consumer", "module LL = Other\nopen Ll_nested\nlet f (x : LL.t) = x\n");
+        ("Ll_own_other", "module LL = Other\nopen Ll_builders\n");
         ("Ll_includer", "include Ll_builders\n");
         ( "Ll_dotted_consumer",
-          "let ok (x : Ll_includer.LL.t) = x\nlet via_open (x : Ll_opener.LL.t) = x\n" );
+          "let ok (x : Ll_includer.LL.t) = x\nlet via_open (x : Ll_own_other.LL.t) = x\n" );
         ("Ll_alias", "module B = Ll_builders\n");
-        ("Ll_alias_opener", "open Ll_alias\n");
+        ("Ll_alias_opener", "module B = Other\nopen Ll_alias\n");
         ("Ll_alias_includer", "include Ll_alias\n");
         ("Ll_wrapper", "module Ll_builders = Ll_alias.B\n");
       ]
@@ -293,6 +298,25 @@ let () =
     && Scan.uses_surface ~surface:nested_and_harness_alias "open Ll_alias_includer\nlet _ = B.seq"
     && Scan.uses_surface ~surface:nested_and_harness_alias
          "open Ll_wrapper\nlet _ = Ll_builders.seq");
+  let ctor_vs_module =
+    Scan.surface
+      [
+        ( "Ll_builders",
+          "module LL = Ir.Low_level\ntype marker = LL\nlet seq a b : LL.t = LL.Seq (a, b)\n" );
+        ( "Ll_test",
+          "let marker = Ll_builders.LL\n\
+           let is_marker = function Ll_builders.LL -> true\n\
+           let bare_ctor = let open Ll_builders in LL\n\
+           let annotated (x : Ll_builders.LL.t) = x\n\
+           let mod_ref () = let module _ = Ll_builders.LL in ()\n" );
+      ]
+  in
+  p "a qualified constructor sharing an Ir alias name stays outside the IR surface"
+    ((not (Scan.is_ir ctor_vs_module "Ll_test" "marker"))
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "is_marker"))
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "bare_ctor"))
+    && Scan.is_ir ctor_vs_module "Ll_test" "annotated"
+    && Scan.is_ir ctor_vs_module "Ll_test" "mod_ref");
   let uses source = Scan.uses_surface ~surface source in
   p "a qualified builder call uses the IR surface" (uses "let _ = Ll_test.seq");
   p "linking for an operand helper alone uses nothing of the IR surface"

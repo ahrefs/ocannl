@@ -36,6 +36,7 @@ a top-level module binding over an opened Ir alias exports only the new binding:
 rebinding or rec-declaring an exported Ir alias drops the export and shadows consumers: true
 a top-level open updates internal scope without overwriting the module's own exports: true
 nested or anonymous module bindings export nothing and qualified or opened harness aliases follow exports: true
+a qualified constructor sharing an Ir alias name stays outside the IR surface: true
 a qualified builder call uses the IR surface: true
 linking for an operand helper alone uses nothing of the IR surface: true
 an alias of the harness reaches the IR surface: true

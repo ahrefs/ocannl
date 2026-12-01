@@ -125,7 +125,7 @@ let resolve (surface : surface) (env : env) = function
     and returns what each of its names denotes. *)
 class virtual scoped (surface : surface) =
   object (self)
-    inherit [denotes, module_denotes] Lexical_scope.scoped
+    inherit [denotes, module_denotes] Lexical_scope.scoped as super
     method virtual use : denotes option -> unit
     method virtual mentions_ir : unit
     method local = Local
@@ -141,8 +141,45 @@ class virtual scoped (surface : surface) =
       | _ -> ());
       open_denoted surface env denoted
 
+    method private check_ir_module env path =
+      match resolve_module_path surface env path with Some Ir_root -> self#mentions_ir | _ -> ()
+
+    method! module_expr env me =
+      (match me.pmod_desc with Pmod_ident { txt; _ } -> self#check_ir_module env txt | _ -> ());
+      super#module_expr env me
+
+    method! module_type env mt =
+      (match mt.pmty_desc with Pmty_alias { txt; _ } -> self#check_ir_module env txt | _ -> ());
+      super#module_type env mt
+
+    method! with_constraint env wc =
+      (match wc with
+      | Pwith_module (_, { txt; _ }) | Pwith_modsubst (_, { txt; _ }) ->
+          self#check_ir_module env txt
+      | _ -> ());
+      super#with_constraint env wc
+
+    method! open_description env od =
+      self#check_ir_module env od.popen_expr.txt;
+      super#open_description env od
+
+    method! module_substitution env ms =
+      self#check_ir_module env ms.pms_manifest.txt;
+      super#module_substitution env ms
+
+    method! class_expr env ce =
+      (match ce.pcl_desc with
+      | Pcl_open ({ popen_expr = { txt; _ }; _ }, _) -> self#check_ir_module env txt
+      | _ -> ());
+      super#class_expr env ce
+
+    (* Non-module paths (values, constructors, labels, types) mention [Ir] only through their module
+       qualifier; full-path checks stay confined to module-position AST nodes above so a constructor
+       sharing a module alias's name ([Ll_builders.LL]) is not read as [Ir]. *)
     method! longident env l =
-      (match resolve_module_path surface env l with Some Ir_root -> self#mentions_ir | _ -> ());
+      (match l with
+      | Ldot (qualifier, _) -> self#check_ir_module env qualifier
+      | Lident _ | Lapply _ -> ());
       l
   end
 
