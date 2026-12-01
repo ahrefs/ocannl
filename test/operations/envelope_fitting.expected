@@ -44,3 +44,5 @@ model_peak_flops=1.000002e+9
 model_peak_memory_bandwidth=8.000016e+10
 (timed 1, opaque 0, approx-flops 0, approx-bytes 0, multi-kernel 1, violations 0)
 
+fit_envelope ignores # comment lines (leading, indented, and 9-tab header) with zero malformed or legacy warnings: true
+fit_envelope still counts genuinely malformed lines alongside # comments: true

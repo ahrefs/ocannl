@@ -150,4 +150,57 @@ let () =
       Stdio.printf
         "(timed %d, opaque %d, approx-flops %d, approx-bytes %d, multi-kernel %d, violations %d)\n\n"
         f.Cal.fit_rows f.Cal.fit_opaque f.Cal.fit_flops_approx f.Cal.fit_bytes_approx
-        f.Cal.fit_multi_kernel f.Cal.fit_violations)
+        f.Cal.fit_multi_kernel f.Cal.fit_violations);
+  (* CLI handling of '#' comment lines vs genuinely malformed rows in tools/fit_envelope.exe. *)
+  let fit_exe =
+    match Sys.get_argv () with
+    | [| _; exe |] -> exe
+    | _ -> failwith "envelope_fitting: expected path to tools/fit_envelope.exe"
+  in
+  let with_tsv lines f =
+    let path = Stdlib.Filename.temp_file "ocannl-fit-envelope-" ".tsv" in
+    Exn.protect
+      ~finally:(fun () -> try Unix.unlink path with Unix.Unix_error _ -> ())
+      ~f:(fun () ->
+        Stdio.Out_channel.write_lines path lines;
+        f path)
+  in
+  let has_skipped_warning stderr =
+    String.is_substring ("\n" ^ stderr) ~substring:"\nfit_envelope: skipped"
+  in
+  let skipped_lines stderr =
+    String.split_lines stderr |> List.filter ~f:(String.is_prefix ~prefix:"fit_envelope: skipped")
+  in
+  let valid_rows = List.take lines 2 in
+  with_tsv
+    ([
+       "# calibration header comment";
+       "  \t # indented comment";
+       "#col1\tcol2\tcol3\tcol4\tcol5\tcol6\tcol7\tcol8\tcol9";
+       "";
+     ]
+    @ valid_rows)
+    (fun path ->
+      let ((status, stdout, stderr) as res) = Fresh_process.run ~exe:fit_exe [ path ] in
+      let ok =
+        Poly.equal status (Unix.WEXITED 0)
+        && String.is_substring stdout ~substring:"model_peak_flops="
+        && String.is_substring stdout ~substring:"model_peak_memory_bandwidth="
+        && not (has_skipped_warning stderr)
+      in
+      if not ok then Fresh_process.report ~label:"fit_envelope comments" res;
+      Verdict.p
+        "fit_envelope ignores # comment lines (leading, indented, and 9-tab header) with zero \
+         malformed or legacy warnings"
+        ok);
+  with_tsv
+    ([ "# ignored comment"; "not\ta\tvalid\trow" ] @ valid_rows)
+    (fun path ->
+      let ((status, _stdout, stderr) as res) = Fresh_process.run ~exe:fit_exe [ path ] in
+      let ok =
+        Poly.equal status (Unix.WEXITED 0)
+        && List.equal String.equal (skipped_lines stderr)
+             [ "fit_envelope: skipped 1 malformed line(s)" ]
+      in
+      if not ok then Fresh_process.report ~label:"fit_envelope malformed" res;
+      Verdict.p "fit_envelope still counts genuinely malformed lines alongside # comments" ok)
