@@ -986,6 +986,7 @@ test/operations/simplify_rng_operands.ml [through Ll_test.execute; run by @test/
 test/operations/splice_semantics.ml [through Ll_test.execute; through Ll_test.link_finalized; through Ll_test.run; run by @test/operations/runtest-splice_semantics]
 test/operations/stage_scope_anchor.ml [through Ll_test.execute; run by @test/operations/runtest-stage_scope_anchor]
 test/operations/stored_template_elision.ml [through Ll_test.execute; through Ll_test.link_finalized; through Ll_test.run; run by @test/operations/runtest-stored_template_elision]
+test/operations/sub_reduction_localization.ml [prelowered compile; run by @test/operations/runtest-sub_reduction_localization]
 test/operations/symbolic_extent_backward.ml [through Ll_test.execute; run by @test/operations/runtest-symbolic_extent_backward]
 test/operations/symbolic_extent_contract.ml [through Ll_test.link; run by @test/operations/runtest-symbolic_extent_contract]
 test/operations/thread_private_gate.ml [through Ll_test.link; run by @test/operations/runtest-thread_private_gate, @test/operations/runtest-thread_private_gate-outlined]
@@ -1159,6 +1160,7 @@ test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations
 @test/operations/runtest-splice_semantics
 @test/operations/runtest-stage_scope_anchor
 @test/operations/runtest-stored_template_elision
+@test/operations/runtest-sub_reduction_localization
 @test/operations/runtest-symbolic_extent_backward
 @test/operations/runtest-symbolic_extent_contract
 @test/operations/runtest-thread_private_gate

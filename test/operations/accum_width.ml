@@ -1383,8 +1383,10 @@ let () =
 (* [acc_prec] is the residency of a RECOGNIZED widenable accumulation, as the backend's own is. A
    body code generation does not widen narrows at its own points in the serial rendering, so a
    Privatize tile taking it over must stay at storage precision, or a tuned schedule would change
-   its rounding (Codex P1s, rounds 1-2 on staging PR #880): a non-reduction recurrence (256 - 0.5
-   - 0.5 is 255 in f32 and stays 256 at bf16), a mixed-operator update (max(256 + 1, 0) twice is
+   its rounding (Codex P1s, rounds 1-2 on staging PR #880): a non-reduction scaled recurrence
+   (2 * 256 - 255 = 257 rounds to 256 at bf16 twice, while f32 reaches 259 -> 260; plain [Sub] is
+   canonicalized to [Add] of [Neg] by gh-ocannl-2542), a mixed-operator update (max(256 + 1, 0)
+   twice is
    258 in f32 and stays 256 — not [* 1], which simplification folds into a plain reduction), and
    sibling accumulation statements into one cell, whose separate stores are their semantics: each
    update alone would widen, but the peel refuses a level carrying two (256 +1 +1 twice is 260
@@ -1404,8 +1406,8 @@ let claim_priv_gate_add =
   "a privatized bf16 reduction widens with the serial rendering (256 + 1 + 1 reaches 258)"
 
 let claim_priv_gate_sub =
-  "a privatized non-reduction recurrence keeps per-step narrowing with the serial rendering (256 - \
-   0.5 - 0.5 stays 256)"
+  "a privatized non-reduction recurrence keeps per-step narrowing with the serial rendering (2 * \
+   256 - 255 twice stays 256)"
 
 let claim_priv_gate_sib =
   "privatized sibling accumulation statements keep their separate narrowings with the serial \
@@ -1512,7 +1514,9 @@ let () =
         leg ~staged:true ~label:"aw_pg_stg" ~update:(fun a -> bin Ir.Ops.Add a (LL.Constant 1.0)) ()
       in
       let w_sub, s_sub, p_sub =
-        leg ~label:"aw_pg_sub" ~update:(fun a -> bin Ir.Ops.Sub a (LL.Constant 0.5)) ()
+        leg ~label:"aw_pg_sub"
+          ~update:(fun a -> bin Ir.Ops.Sub (bin Ir.Ops.Mul a (LL.Constant 2.0)) (LL.Constant 255.0))
+          ()
       in
       let w_mix, s_mix, p_mix =
         leg ~label:"aw_pg_mix"
@@ -1888,7 +1892,10 @@ let () =
            LL.unflat_lines
              [
                Ll_test.loop_n k0 2
-                 (Ll_test.set acc c0 (bin Ir.Ops.Sub (Ll_test.get acc c0) (LL.Constant 0.5)));
+                 (Ll_test.set acc c0
+                    (bin Ir.Ops.Sub
+                       (bin Ir.Ops.Mul (Ll_test.get acc c0) (LL.Constant 2.0))
+                       (LL.Constant 255.0)));
                Ll_test.loop_n i 2
                  (Ll_test.loop_n k 2
                     (Ll_test.set acc
