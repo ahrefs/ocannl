@@ -186,6 +186,7 @@ tools/test-machine-verify.sh	arrayjit/lib/metal_backend_impl.metal.ml
 tools/test-machine-verify.sh	arrayjit/lib/metal_backend_impl.missing.ml
 tools/test-machine-verify.sh	arrayjit/test/dune
 tools/test-machine-verify.sh	scripts/harness-support.sh
+tools/test-machine-verify.sh	scripts/process-group.sh
 tools/test-machine-verify.sh	test/config/ocannl_read_config.ml
 tools/test-machine-verify.sh	test/config/ocannl_slot_kind.ml
 tools/test-machine-verify.sh	tools/batch-backends.sh
@@ -197,6 +198,7 @@ tools/test-machine-verify.sh	tools/machine-verify.sh
 tools/test-machine-verify.sh	tools/opam-env.sh
 tools/test-machine-verify.sh	tools/per-test-cap.sh
 tools/test-machine-verify.sh	tools/remote-verify.sh
+tools/test-machine-verify.sh	tools/sweep-supervisor.sh
 tools/test-machine-verify.sh	tools/test-machine-verify.sh
 tools/test-merge-build-check.sh	.github/fleet-leg
 tools/test-merge-build-check.sh	.github/fleet-leg	declares	--only '#owed-record|#linux-shell'

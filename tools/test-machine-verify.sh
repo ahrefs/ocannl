@@ -13,14 +13,16 @@
 # Run directly (Ubuntu CI does), never from a Dune action.
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
+. "$(cd "$(dirname "$0")/../scripts" && pwd)/process-group.sh"
 harness_args "$@"
 harness_require git perl bash
 harness_scratch test-machine-verify
 TMP=$(cd "$TMP" && pwd -P)
 HERE=$(cd "$(dirname "$0")" && pwd)
 REAL_GIT=$(command -v git)
+REAL_PERL=$(command -v perl)
 for f in machine-verify.sh machine-verify-far.sh remote-verify.sh box-jobs.sh batch-backends.sh \
-  credential-env.sh per-test-cap.sh device-probe.sh; do
+  credential-env.sh per-test-cap.sh device-probe.sh sweep-supervisor.sh; do
   printf 'testing %s (cksum %s)\n' "$HERE/$f" "$(cksum <"$HERE/$f")"
 done
 # The subjects run from a scratch copy of tools/: the scripts unchanged, and
@@ -32,7 +34,7 @@ done
 mkdir -p "$TMP/tools" || exit 2
 cp "$HERE/machine-verify.sh" "$HERE/machine-verify-far.sh" "$HERE/remote-verify.sh" \
   "$HERE/box-jobs.sh" "$HERE/batch-backends.sh" "$HERE/credential-env.sh" "$HERE/per-test-cap.sh" \
-  "$HERE/device-probe.sh" "$TMP/tools/" || exit 2
+  "$HERE/device-probe.sh" "$HERE/sweep-supervisor.sh" "$TMP/tools/" || exit 2
 printf '. %q\n' "$TMP/fixture.env" >>"$TMP/tools/box-jobs.sh" || exit 2
 SRC=$TMP/tools/machine-verify.sh
 FAR=$TMP/tools/machine-verify-far.sh
@@ -42,6 +44,7 @@ BATCH_BACKENDS=$TMP/tools/batch-backends.sh
 CREDENTIAL_ENV=$TMP/tools/credential-env.sh
 PER_TEST_CAP=$TMP/tools/per-test-cap.sh
 DEVICE_PROBE=$TMP/tools/device-probe.sh
+SUPERVISOR=$TMP/tools/sweep-supervisor.sh
 # Isolate Git configuration, hooks, identity and URL rewriting. Every Git
 # mutation is confined to this newly allocated scratch directory.
 mkdir -p "$TMP/stubs" "$TMP/home" "$TMP/runs"
@@ -803,16 +806,250 @@ report $? 'credentials-switch: credentials the opam switch sets reach neither th
 }
 harness_leg_run '8: credentials reach neither dune nor a probe' leg_8
 
+# Process supervisor cancellation races (gh-ocannl-2540): a CORE::GLOBAL::fork
+# and CORE::GLOBAL::kill hook drives the exact supervisor program that
+# machine-verify.sh runs locally and ships to machine-verify-far.sh into the
+# fork-window and reap-reentry races without relying on CPU load.
+cat >"$TMP/ForkHook.pm" <<'PERL'
+package ForkHook;
+use strict;
+use warnings;
+my ($child_pid, $reentry_sent);
+BEGIN {
+  *CORE::GLOBAL::fork = sub () {
+    my $mode = $ENV{MV_SUP_MODE} // "";
+    my $p = CORE::fork();
+    return $p unless defined $p;
+    if (!$p) {
+      $child_pid = $$;
+      if (my $pf = $ENV{MV_SUP_CHILD_PID}) {
+        if (open my $fh, ">", "$pf.tmp") {
+          print $fh "$$\n";
+          close $fh;
+          rename "$pf.tmp", $pf;
+        }
+      }
+      if ($mode eq "child_term") {
+        CORE::kill("TERM", $$);
+        select undef, undef, undef, 0.05;
+        if (my $af = $ENV{MV_SUP_AFTER_KILL}) {
+          if (open my $fh, ">", $af) { print $fh "survived\n"; close $fh; }
+        }
+      } elsif ($mode eq "delay_child" && $ENV{MV_SUP_GATE}) {
+        for (1 .. 1000) {
+          last if -e $ENV{MV_SUP_GATE};
+          select undef, undef, undef, 0.01;
+        }
+      }
+      return 0;
+    }
+    if ($mode eq "parent_term_after_ready") {
+      my $ready = $ENV{MV_SUP_READY};
+      for (1 .. 400) {
+        last if -e $ready;
+        select undef, undef, undef, 0.01;
+      }
+      CORE::kill("TERM", $$);
+    } elsif ($mode eq "delay_child") {
+      if (my $pf = $ENV{MV_SUP_CHILD_PID}) {
+        for (1 .. 400) {
+          last if -e $pf;
+          select undef, undef, undef, 0.01;
+        }
+      }
+      CORE::kill("TERM", $$);
+    }
+    return $p;
+  };
+  *CORE::GLOBAL::kill = sub {
+    my ($sig, @pids) = @_;
+    my $r = CORE::kill($sig, @pids);
+    if ($sig eq "TERM" && @pids && $pids[0] < 0) {
+      if (($ENV{MV_SUP_MODE} // "") eq "delay_child" && $ENV{MV_SUP_GATE}) {
+        if (open my $fh, ">", $ENV{MV_SUP_GATE}) { close $fh; }
+      }
+      if (my $kl = $ENV{MV_SUP_KILL_LOG}) {
+        if (open my $fh, ">>", $kl) { print $fh "$sig @pids rc=$r\n"; close $fh; }
+      }
+      if (($ENV{MV_SUP_MODE} // "") eq "reentry_hup") {
+        if (!$reentry_sent) {
+          $reentry_sent = 1;
+          if (my $hf = $ENV{MV_SUP_HUP_SENT}) {
+            if (open my $fh, ">", $hf) { print $fh "sent\n"; close $fh; }
+          }
+          CORE::kill("HUP", $$);
+          select undef, undef, undef, 0.05;
+        }
+        if (my $rf = $ENV{MV_SUP_RELEASE}) {
+          if (open my $fh, ">", $rf) { print $fh "release\n"; close $fh; }
+        }
+      }
+    }
+    return $r;
+  };
+}
+END {
+  # Runs only on normal Perl exit (e.g. an inherited $reap handler calling exit),
+  # never on default-action kernel SIGTERM death or POSIX::_exit.
+  if (defined $child_pid && $$ == $child_pid && $ENV{MV_SUP_CHILD_END}) {
+    if (open my $fh, ">", $ENV{MV_SUP_CHILD_END}) { print $fh "end\n"; close $fh; }
+  }
+}
+1;
+PERL
+mv_sq() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
+# Capture the exact Perl supervisor program SUBJECT executes locally AND ships
+# as positional arg 12 to machine-verify-far.sh, asserting both are non-empty
+# and byte-identical without reading sweep-supervisor.sh directly.
+capture_supervisor() { # SUBJECT RUN_DIR
+  local subject=$1 dir=$2 from=${1%/*} git_dir=${REAL_GIT%/*}
+  mkdir -p "$dir/tools" "$dir/bin" || return 1
+  cp "$from"/*.sh "$dir/tools/" || return 1
+  cat >"$dir/tools/machine-verify-far.sh" <<SH
+#!/bin/sh
+printf '%s' "\${12}" >$(mv_sq "$dir/far-supervisor.pl")
+exit 0
+SH
+  cat >"$dir/bin/perl" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = -e ] && [ \$# -ge 2 ] && [ ! -e $(mv_sq "$dir/local-supervisor.pl") ]; then
+  printf '%s' "\$2" >$(mv_sq "$dir/local-supervisor.pl")
+fi
+exec $(mv_sq "$REAL_PERL") "\$@"
+SH
+  cat >"$dir/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+while [ "$#" -gt 1 ]; do shift; done
+exec /bin/sh -c "$1"
+SH
+  chmod +x "$dir/tools/machine-verify-far.sh" "$dir/bin/perl" "$dir/bin/ssh" || return 1
+  env -i PATH="$dir/bin:$git_dir:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$TMP/home" \
+    bash "$dir/tools/machine-verify.sh" loopback fixture --ssh --trip-cap 30 \
+    >"$dir/capture.stdout" 2>&1 || return 1
+  # sq() strips trailing newlines via command substitution; compare modulo that.
+  [ -s "$dir/local-supervisor.pl" ] && [ -s "$dir/far-supervisor.pl" ] &&
+    [ "$(cat "$dir/local-supervisor.pl")" = "$(cat "$dir/far-supervisor.pl")" ]
+}
+# 1. Signal arriving in the child inside fork() before handler reset or setpgid:
+# must stay masked across fork(), never invoke Perl $reap/END, and terminate
+# cleanly on default SIGTERM before exec @ARGV once unmasked.
+supervisor_child_term_oracle() { # SUBJECT NAME
+  local subject=$1 name=$2 run=$TMP/runs/$2 rc=0 cpid after_kill child_end execd alive=no
+  mkdir -p "$run" || return 1
+  if ! capture_supervisor "$subject" "$run"; then
+    printf 'capture=failed\n' >"$run/stdout"
+    return 1
+  fi
+  MV_SUP_MODE=child_term MV_SUP_CHILD_PID=$run/child.pid \
+    MV_SUP_AFTER_KILL=$run/after-kill MV_SUP_CHILD_END=$run/child-end \
+    "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
+      /bin/sh -c ': >"$1"' _ "$run/execd" 2>"$run/stderr" || rc=$?
+  cpid=$(cat "$run/child.pid" 2>/dev/null || true)
+  after_kill=$([ -e "$run/after-kill" ] && echo yes || echo no)
+  child_end=$([ -e "$run/child-end" ] && echo yes || echo no)
+  execd=$([ -e "$run/execd" ] && echo yes || echo no)
+  if [ -n "$cpid" ] && pid_alive "$cpid"; then
+    alive=yes
+    kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+  fi
+  printf 'rc=%s cpid=%s after_kill=%s child_end=%s execd=%s alive=%s\n' \
+    "$rc" "${cpid:-missing}" "$after_kill" "$child_end" "$execd" "$alive" >"$run/stdout"
+  [ "$rc" -eq 143 ] && [ -n "$cpid" ] && [ "$after_kill" = yes ] &&
+    [ "$child_end" = no ] && [ "$execd" = no ] && [ "$alive" = no ]
+}
+# 2. Signal arriving in the parent inside fork() after child execs: must be
+# masked across fork() so the supervisor reaps the child rather than exiting
+# with $pid unset or dying on SIG_DFL and orphaning it.
+supervisor_parent_term_oracle() { # SUBJECT NAME
+  local subject=$1 name=$2 run=$TMP/runs/$2 rc=0 cpid alive=no
+  mkdir -p "$run" || return 1
+  if ! capture_supervisor "$subject" "$run"; then
+    printf 'capture=failed\n' >"$run/stdout"
+    return 1
+  fi
+  MV_SUP_MODE=parent_term_after_ready MV_SUP_READY=$run/proc.ready \
+    "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
+      /bin/sh -c 'printf "%s\n" "$$" >"$1.pid"; : >"$1.ready"; while :; do sleep 0.05; done' \
+      _ "$run/proc" 2>"$run/stderr" || rc=$?
+  cpid=$(cat "$run/proc.pid" 2>/dev/null || true)
+  if [ -n "$cpid" ] && pid_alive "$cpid"; then
+    alive=yes
+    kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+  fi
+  printf 'rc=%s cpid=%s alive=%s\n' "$rc" "${cpid:-missing}" "$alive" >"$run/stdout"
+  [ "$rc" -eq 143 ] && [ -n "$cpid" ] && [ "$alive" = no ]
+}
+# 3. Signal arriving in the parent while child is held before setpgid(0, 0):
+# parent-side setpgid puts the child into -$pid before unblocking, so group
+# TERM hits -$pid and reaps the child before exec @ARGV runs.
+supervisor_delay_child_oracle() { # SUBJECT NAME
+  local subject=$1 name=$2 run=$TMP/runs/$2 rc=0 cpid execd group_hit=no alive=no
+  mkdir -p "$run" || return 1
+  if ! capture_supervisor "$subject" "$run"; then
+    printf 'capture=failed\n' >"$run/stdout"
+    return 1
+  fi
+  MV_SUP_MODE=delay_child MV_SUP_CHILD_PID=$run/child.pid \
+    MV_SUP_GATE=$run/gate MV_SUP_KILL_LOG=$run/kills \
+    "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
+      /bin/sh -c ': >"$1"' _ "$run/execd" 2>"$run/stderr" || rc=$?
+  cpid=$(cat "$run/child.pid" 2>/dev/null || true)
+  execd=$([ -e "$run/execd" ] && echo yes || echo no)
+  grep -qE '^TERM -[0-9]+ rc=[1-9]' "$run/kills" 2>/dev/null && group_hit=yes
+  if [ -n "$cpid" ] && pid_alive "$cpid"; then
+    alive=yes
+    kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+  fi
+  printf 'rc=%s cpid=%s group_hit=%s execd=%s alive=%s\n' \
+    "$rc" "${cpid:-missing}" "$group_hit" "$execd" "$alive" >"$run/stdout"
+  [ "$rc" -eq 143 ] && [ -n "$cpid" ] && [ "$group_hit" = yes ] &&
+    [ "$execd" = no ] && [ "$alive" = no ]
+}
+# 4. Another termination signal (HUP) delivered from inside the reap hook during
+# the first group TERM does not re-enter cleanup or overwrite exit 143.
+supervisor_reentry_oracle() { # SUBJECT NAME
+  local subject=$1 name=$2 run=$TMP/runs/$2 sup waited rc=0 hup_sent=no term_kills=0 cpid alive=no
+  mkdir -p "$run" || return 1
+  if ! capture_supervisor "$subject" "$run"; then
+    printf 'capture=failed\n' >"$run/stdout"
+    return 1
+  fi
+  MV_SUP_MODE=reentry_hup MV_SUP_KILL_LOG=$run/kills \
+    MV_SUP_HUP_SENT=$run/hup-sent MV_SUP_RELEASE=$run/proc.release \
+    "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
+      /bin/sh -c 'trap "i=0; while [ ! -e \"\$1.release\" ] && [ \"\$i\" -lt 200 ]; do sleep 0.02; i=\$((i + 1)); done; exit 0" TERM; printf "%s\n" "$$" >"$1.pid"; : >"$1.ready"; while :; do sleep 0.05; done' \
+      _ "$run/proc" 2>"$run/stderr" &
+  sup=$!
+  waited=0
+  until [ -e "$run/proc.ready" ] || [ "$waited" -ge 200 ]; do
+    sleep 0.02
+    waited=$((waited + 1))
+  done
+  kill -TERM "$sup" 2>/dev/null || true
+  wait "$sup" || rc=$?
+  cpid=$(cat "$run/proc.pid" 2>/dev/null || true)
+  [ -e "$run/hup-sent" ] && hup_sent=yes
+  term_kills=$(grep -c '^TERM ' "$run/kills" 2>/dev/null || true)
+  if [ -n "$cpid" ] && pid_alive "$cpid"; then
+    alive=yes
+    kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+  fi
+  printf 'rc=%s hup_sent=%s term_kills=%s cpid=%s alive=%s\n' \
+    "$rc" "$hup_sent" "$term_kills" "${cpid:-missing}" "$alive" >"$run/stdout"
+  [ "$rc" -eq 143 ] && [ "$hup_sent" = yes ] && [ "$term_kills" -eq 1 ] &&
+    [ -n "$cpid" ] && [ "$alive" = no ]
+}
+
 leg_9() {
 # Negative controls run the same shipping oracle with one guard disabled. They
 # must reach certification (or the leak the guard exists for) erroneously,
 # rather than merely fail to parse/start. The pair is copied so the driver finds
-# its procedure beside it, with exactly one of the two files mutated.
-mutant_pair() { # NAME driver|far AWK_PROGRAM -> path of the pair's driver
+# its procedure beside it, with exactly one of the files mutated.
+mutant_pair() { # NAME driver|far|supervisor AWK_PROGRAM -> path of the pair's driver
   local dir=$TMP/mutants/$1 target
-  case $2 in driver) target=$SRC ;; far) target=$FAR ;; *) return 1 ;; esac
+  case $2 in driver) target=$SRC ;; far) target=$FAR ;; supervisor) target=$SUPERVISOR ;; *) return 1 ;; esac
   mkdir -p "$dir" && cp "$SRC" "$FAR" "$BOX_JOBS" "$BATCH_BACKENDS" "$CREDENTIAL_ENV" "$PER_TEST_CAP" \
-    "$DEVICE_PROBE" "$dir/" || return 1
+    "$DEVICE_PROBE" "$SUPERVISOR" "$dir/" || return 1
   awk "$3" "$target" >"$dir/${target##*/}" || return 1
   bash -n "$dir/${target##*/}" || return 1
   ! cmp -s "$target" "$dir/${target##*/}" || return 1
@@ -938,6 +1175,23 @@ expect_rejected 'slow budget not selected' "$mutated" slow_cap_oracle '^machine-
 mutated=$(mutant_pair no-explicit-cap driver '{ sub(/^      cap_explicit=1$/, "      :"); print }') ||
   { harness_abandon "cannot build the no-explicit-cap mutant"; return; }
 expect_rejected 'explicit --cap ignored for a slow alias' "$mutated" explicit_cap_oracle '^machine-verify: exit: 142$'
+# The supervisor's signal mask, parent-side setpgid, and reap re-entry guard
+# (gh-ocannl-2540): mutating sweep-supervisor.sh proves both that the ForkHook
+# oracles catch each race and that machine-verify.sh executes the shared file.
+mutated=$(mutant_pair no-supervisor-mask supervisor '{ sub(/POSIX::sigprocmask\(POSIX::SIG_BLOCK\(\), \$sigmask, \$oldmask\) or die "sigprocmask: \$!";/, "# mutant: mask removed"); print }') ||
+  { harness_abandon "cannot build the no-supervisor-mask mutant"; return; }
+expect_rejected 'supervisor signal mask removed (child window)' "$mutated" supervisor_child_term_oracle \
+  'after_kill=no'
+expect_rejected 'supervisor signal mask removed (parent window)' "$mutated" supervisor_parent_term_oracle \
+  'alive=yes'
+mutated=$(mutant_pair no-supervisor-setpgid supervisor '{ sub(/POSIX::setpgid\(\$pid, \$pid\);/, "# mutant: parent setpgid removed"); print }') ||
+  { harness_abandon "cannot build the no-supervisor-setpgid mutant"; return; }
+expect_rejected 'supervisor parent setpgid removed' "$mutated" supervisor_delay_child_oracle \
+  'group_hit=no execd=yes'
+mutated=$(mutant_pair no-supervisor-reentry supervisor '{ sub(/\$SIG\{ALRM\} = \$SIG\{INT\} = \$SIG\{TERM\} = \$SIG\{HUP\} = "IGNORE";/, "# mutant: ignore removed"); print }') ||
+  { harness_abandon "cannot build the no-supervisor-reentry mutant"; return; }
+expect_rejected 'supervisor reap signal ignore removed' "$mutated" supervisor_reentry_oracle \
+  'rc=129 .*term_kills=2'
 }
 harness_leg_run '9: negative controls: each guard removed loses its oracle' leg_9
 
@@ -967,5 +1221,26 @@ report $? 'slow-cap-explicit: an explicit --cap bounds a slow alias instead of t
   "$TMP/runs/slow-cap-explicit"
 }
 harness_leg_run '10: the per-command cap'\''s slow budget' leg_10
+
+leg_11() {
+# Process supervisor signal races (gh-ocannl-2540) and zero-cap mode: the exact
+# supervisor program machine-verify.sh runs locally and ships to
+# machine-verify-far.sh masks INT/TERM/HUP across fork(), establishes -$pid on
+# both sides before unblocking, and ignores further signals while reaping.
+supervisor_child_term_oracle "$SRC" supervisor-child-term
+report $? 'supervisor-child-term: TERM in child across fork stays masked and never runs $reap' \
+  "$(cat "$TMP/runs/supervisor-child-term/stdout" 2>/dev/null) ($TMP/runs/supervisor-child-term)"
+supervisor_parent_term_oracle "$SRC" supervisor-parent-term
+report $? 'supervisor-parent-term: TERM in parent across fork reaps the child without orphaning' \
+  "$(cat "$TMP/runs/supervisor-parent-term/stdout" 2>/dev/null) ($TMP/runs/supervisor-parent-term)"
+supervisor_delay_child_oracle "$SRC" supervisor-delay-child
+report $? 'supervisor-delay-child: parent-side setpgid reaps a child signalled before setpgid(0, 0)' \
+  "$(cat "$TMP/runs/supervisor-delay-child/stdout" 2>/dev/null) ($TMP/runs/supervisor-delay-child)"
+supervisor_reentry_oracle "$SRC" supervisor-reentry
+report $? 'supervisor-reentry: second signal during reap does not re-enter cleanup' \
+  "$(cat "$TMP/runs/supervisor-reentry/stdout" 2>/dev/null) ($TMP/runs/supervisor-reentry)"
+MV_CAP= check_case zero-caps success 0 "verified .*commit=$SHA backend=cc" --cap 0 --trip-cap 0 --test @fixture
+}
+harness_leg_run '11: process supervisor signal races and zero-cap mode' leg_11
 
 finish
