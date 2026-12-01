@@ -1008,9 +1008,12 @@ files.
   `scope_retracts_to_buffer`) and refuses any later routine read where a free `Get_local`/`Set_local`
   is not in scope at the read site — tracking `Declare_local`s in `Seq` order (`visible_locals`,
   gh-ocannl-2100), enclosing `Local_scope`/`Scan_loop` carried binders (not `Scan_loop` initializer
-  scopes, whose blocks close before the loop in `C_syntax.pp_ll`), and live non-retracted sibling
-  `Local_scope` binders in the same statement (`scalar_sibling_scope_binders`, gh-ocannl-2258,
-  propagated both at outer RHS sites and inside `close_replay`'s `Set_local` arm) — via
+  scopes, whose blocks close before the loop in `C_syntax.pp_ll`), and unconditional live
+  non-retracted sibling `Local_scope` binders in the same statement (`scalar_sibling_scope_binders`,
+  gh-ocannl-2258, propagated both at outer RHS sites and inside `close_replay`'s `Set_local` arm;
+  one-arm `Where` / gated binders do not bind siblings outside the conditional; footprint prologues
+  whose missing binder lives only at the original read site report `` `Unsupported `` so
+  `footprint_get` falls back to inlining at that read site) — via
   `inherited_uninlinable_rejection ~code:"19:declare-local"`. Pinned by `capture_pass_side_effects.ml`'s
   `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing,
   bare-provisional, enclosing-local, provisional-before-nested-overwrite, transitive-chain,

@@ -1134,6 +1134,113 @@ let case_top_level_local_two_routines () =
     (Float.equal got_sib1 mat_sib && Float.equal got_sib2 mat_sib
    && Float.equal got_sib1 sib_expected);
 
+  (* Footprint preference on sibling-bound inherited [yu] (confirm #4 finding #7): the prologue
+     cannot see the read-site sibling [Local_scope tmp_u], so [footprint_prologue] reports
+     [`Unsupported] instead of raising [19:declare-local] and [footprint_get] falls back to plain
+     inlining at the read site in both operand orders against [mat_sib]. *)
+  let out_sib_fp1 = mk ~dims:[| 1 |] "tlruoutsibfp1"
+  and out_sib_fp2 = mk ~dims:[| 1 |] "tlruoutsibfp2" in
+  List.iter [ out_sib_fp1; out_sib_fp2 ] ~f:materialize;
+  let llc_sib_fp =
+    seq
+      (set out_sib_fp1 [| fixed 0 |] (add (sib_scope ()) (get yu [| fixed 0 |])))
+      (set out_sib_fp2 [| fixed 0 |] (add (get yu [| fixed 0 |]) (sib_scope ())))
+  in
+  let fp_ctx = LL.copy_optimize_ctx ou.LL.optimize_ctx in
+  Hash_set.add fp_ctx.LL.footprint_preferences yu;
+  let o_sib_fp = optimize_in fp_ctx ~name:"cpse_tlru_sib_fp" llc_sib_fp in
+  p
+    (label ^ ": R2 footprint preference on sibling-bound inherited y falls back to clean inlining")
+    (known_virtual o_sib_fp yu && count_get o_sib_fp yu = 0);
+  let got_sib_fp =
+    execute ~name:"cpse_tlru_sib_fp" o_sib_fp
+      ~seed:[ (ku, k_vals); (out_sib_fp1, blank 1); (out_sib_fp2, blank 1) ]
+      ~read:[ out_sib_fp1; out_sib_fp2 ]
+  in
+  let got_sib_fp1, got_sib_fp2 =
+    match got_sib_fp with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false
+  in
+  p
+    (label ^ ": R2 footprint preference on sibling-bound inherited y matches mat_sib in both orders")
+    (Float.equal got_sib_fp1 mat_sib && Float.equal got_sib_fp2 mat_sib
+    && Float.equal got_sib_fp1 sib_expected);
+
+  (* Conditional sibling binder inside one [Where] arm (confirm #4 finding #6): observable [rw[i] :=
+     (Where(i < 1, Local_scope tmp_cb { ... }, 0.) + Get_local tmp_cb) + k[i]] with [tmp_cb]
+     declared in Routine 1 must NOT treat the conditional arm's binder as binding the sibling
+     [Get_local tmp_cb] for all cells; Routine 1 commits [rw] [On_device]
+     ([Observed_reader_reads_local]), and Routine 2 without [tmp_cb] reads the false-arm cell
+     [rw[1]] cleanly from its buffer in parity with the materialized oracle. *)
+  let cb_k_vals = [| 8.; 14. |] in
+  let build_cond_binder ~tag ~materialize_r =
+    let k = mk ~dims:[| 2 |] (tag ^ "k") in
+    let r = mk ~dims:[| 2 |] (tag ^ "r") and tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
+    let out_r = mk ~dims:[| 1 |] (tag ^ "outr") in
+    List.iter [ k; out_r ] ~f:materialize;
+    virtualize tmp_tn;
+    if materialize_r then materialize r else Tn.set_observable r;
+    let tmp = LL.get_scope tmp_tn in
+    let i = sym () in
+    let cond_scope =
+      scope_of
+        ~orig_indices:[| fixed 0 |]
+        tmp
+        (seq (LL.Set_local (tmp, c 5.)) (LL.Set_local (tmp, add (LL.Get_local tmp) (c 1.))))
+    in
+    let llc1 =
+      List.reduce_exn ~f:seq
+        (define_local tmp (c 10.)
+        @ [
+            loop_n i 2
+              (set r
+                 [| iter i |]
+                 (add
+                    (add (where_ (lt (embed i) (ic 1)) cond_scope (c 0.)) (LL.Get_local tmp))
+                    (get k [| iter i |])));
+          ])
+    in
+    let llc2 = set out_r [| fixed 0 |] (get r [| fixed 1 |]) in
+    (llc1, llc2, k, r, out_r)
+  in
+  let cb_llc1, cb_llc2, cb_k, cb_r, cb_out = build_cond_binder ~tag:"tlrcb" ~materialize_r:false in
+  let cb_o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcb_r1" cb_llc1 in
+  p
+    (label
+   ^ ": observable r with one-arm Where Local_scope commits On_device (Observed_reader_reads_local)"
+    )
+    (Option.equal Tn.equal_provenance (rejection_code cb_o1 cb_r)
+       (Some Tn.Observed_reader_reads_local)
+    && known_non_virtual cb_o1 cb_r
+    && not (known_local cb_o1 cb_r));
+  let cb_ctx1 = run ~name:"cpse_tlrcb_r1" cb_o1 ~seed:[ (cb_k, cb_k_vals) ] in
+  let cb_o2 =
+    optimize_in (LL.copy_optimize_ctx cb_o1.LL.optimize_ctx) ~name:"cpse_tlrcb_r2" cb_llc2
+  in
+  p
+    (label ^ ": R2 reading false-arm cell r[1] without tmp reads from buffer")
+    (count_get cb_o2 cb_r = 1);
+  let got_cb =
+    (List.hd_exn
+       (execute ~ctx:cb_ctx1 ~name:"cpse_tlrcb_r2" cb_o2
+          ~seed:[ (cb_out, blank 1) ]
+          ~read:[ cb_out ])).(0)
+  in
+  let cb_llc1m, cb_llc2m, cb_km, _, cb_outm = build_cond_binder ~tag:"tlrcbm" ~materialize_r:true in
+  let cb_o1m = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcbm_r1" cb_llc1m in
+  let cb_ctx1m = run ~name:"cpse_tlrcbm_r1" cb_o1m ~seed:[ (cb_km, cb_k_vals) ] in
+  let cb_o2m =
+    optimize_in (LL.copy_optimize_ctx cb_o1m.LL.optimize_ctx) ~name:"cpse_tlrcbm_r2" cb_llc2m
+  in
+  let got_cbm =
+    (List.hd_exn
+       (execute ~ctx:cb_ctx1m ~name:"cpse_tlrcbm_r2" cb_o2m
+          ~seed:[ (cb_outm, blank 1) ]
+          ~read:[ cb_outm ])).(0)
+  in
+  p
+    (label ^ ": R2 false-arm cell r[1] executes to 6. + k[1] (20.) and matches materialized oracle")
+    (Float.equal got_cb (6. +. cb_k_vals.(1)) && Float.equal got_cb got_cbm);
+
   (* [If] condition [Local_scope] supplying [tmp_u] for the guarded body (emitted in one enclosing
      block by [C_syntax.pp_ll]). *)
   let out_if = mk ~dims:[| 1 |] "tlruoutif" in
