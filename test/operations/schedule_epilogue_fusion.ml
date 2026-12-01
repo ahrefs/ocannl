@@ -232,7 +232,7 @@ let () =
     scan opt.LL.llc;
     opt
   in
-  let check_staged_structure ~name ~label census =
+  let check_staged_structure ~name ~label ~shared_on_cc census =
     let src = Generated.read name in
     let has s = String.is_substring src ~substring:s in
     (* Which way the [Tile_mma] went is the census's to say, read against the backend's capability
@@ -256,7 +256,11 @@ let () =
       | Some store, Some ep -> has "threadgroup float" && store < ep
       | _ -> false
     in
-    p label (rendered && ordered && has "relu_mc[")
+    (* On C backends, [serial_workgroup_staging] poisons every workgroup-shared tile with 0xFF on
+       entry to each workgroup; the non-shared [epf_mma] leg must stay off that path while
+       [epf_mma_shared] must emit the per-workgroup poison for [prod]. *)
+    let cc_shared_ok = on_gpu || Bool.equal (has "memset(prod, 0xff,") shared_on_cc in
+    p label (rendered && ordered && cc_shared_ok && has "relu_mc[")
   in
   let _, _, prod3, mc3 = make_graph () in
   let has_epilogue_sibling = ref false in
@@ -272,7 +276,8 @@ let () =
   (let label = "staged fused bitwise on C backends" in
    if on_gpu then Verdict.skipped ~backend:backend_name label
    else p_all2 label got3 want ~f:Float.equal);
-  check_staged_structure ~name:"epf_mma" ~label:"staged fused structure as expected" census3;
+  check_staged_structure ~name:"epf_mma" ~label:"staged fused structure as expected"
+    ~shared_on_cc:false census3;
 
   (* Companion shared-accumulator leg: forces [shared = true] on every backend so C backends execute
      [Fuse_epilogue { shared = true }] through [Low_level.serialize_workgroup_barriers] (barrier
@@ -295,7 +300,7 @@ let () =
    Verdict.in_leg ~leg:cc_leg "staged fused shared bitwise on C backends" (fun label ->
        p_all2 label got3_s want ~f:Float.equal));
   check_staged_structure ~name:"epf_mma_shared" ~label:"staged fused shared structure as expected"
-    census3_s;
+    ~shared_on_cc:true census3_s;
 
   (* --- Autotune seeding: every matmul sketch gets a fused-epilogue twin on this graph, and the
      tuned routine (whichever candidate wins) matches the two-kernel reference. --- *)
