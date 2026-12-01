@@ -8,7 +8,10 @@
    - the lane-0 fragment store-back synthesized by [Tensorize]'s accumulator contraction (the tail
    becomes a fourth, lane-0-guarded statement of the marked region; with [shared] the accumulator
    moves to workgroup-shared memory so Metal's simdgroup fragment intrinsics keep firing — the
-   epilogue then renders after the intrinsic block's trailing barrier).
+   epilogue then renders after the intrinsic block's trailing barrier; a companion [epf_mma_shared]
+   leg forces [shared = true] on every backend so C backends also execute the shared-accumulator
+   path through [Low_level.serialize_workgroup_barriers] while [epf_mma] preserves production CPU
+   [shared = false] coverage).
 
    Elementwise epilogues never reorder the reduction, so on the C backends every fused form must
    match the two-kernel form BITWISE; GPU fragment paths stay under the usual tolerance (the tile
@@ -171,16 +174,14 @@ let () =
   p_all2 "packed+privatized fused values match two-kernel bitwise" got2 want ~f:Float.equal;
 
   (* --- Site 1: the staged tensorized fragment store-back --- *)
-  let _, _, prod3, mc3 = make_graph () in
-  let has_epilogue_sibling = ref false in
-  let transform3 (opt : LL.optimized) =
+  let staged_mma_transform ~shared ~prod ~mc ~has_epilogue_sibling ~is_shared (opt : LL.optimized) =
     let paths = Ll_test.nest_paths opt.LL.llc in
     let i, j, k =
       match List.find_exn paths ~f:(fun p -> List.length p = 3) with
       | [ i; j; k ] -> (i, j, k)
       | _ -> assert false
     in
-    let out = prod3.Tensor.value in
+    let out = prod.Tensor.value in
     let ez, zsyms = Sched.expand_zero ~tn:out in
     let zi, zj = match zsyms with [ zi; zj ] -> (zi, zj) | _ -> assert false in
     let sp_zi, _, _ = Sched.split ~axis:zi ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
@@ -198,10 +199,11 @@ let () =
         Sched.Swap { outer = j; inner = k_o };
         Sched.Swap { outer = i_i; inner = k_o };
         tz;
-        Sched.Fuse_epilogue { target = out; shared = on_gpu };
+        Sched.Fuse_epilogue { target = out; shared };
       ]
     in
     let opt = Sched.apply sched opt in
+    is_shared := Set.mem opt.LL.workgroup_shared out;
     (* Structural pin: a lane-guarded statement writing the tail output immediately follows the
        lane-guarded fragment store-back, inside the same (Grid) loop body — the marked region kept
        its recognizable shape and gained the sibling epilogue. *)
@@ -222,8 +224,7 @@ let () =
           scan b;
           let b1 = match b with LL.Seq (b1, _) -> b1 | b -> b in
           if
-            is_lane_wg a && is_lane_wg b1 && writes prod3.Tensor.value a
-            && writes mc3.Tensor.value b1
+            is_lane_wg a && is_lane_wg b1 && writes prod.Tensor.value a && writes mc.Tensor.value b1
           then has_epilogue_sibling := true
       | LL.For_loop { body; _ } | LL.If { body; _ } -> scan body
       | _ -> ()
@@ -231,36 +232,75 @@ let () =
     scan opt.LL.llc;
     opt
   in
+  let check_staged_structure ~name ~label ~shared_on_cc census =
+    let src = Generated.read name in
+    let has s = String.is_substring src ~substring:s in
+    (* Which way the [Tile_mma] went is the census's to say, read against the backend's capability
+       for the uniform-f32 site (gh-ocannl-1316): the register tiling on the C backends, Metal's
+       simdgroup intrinsics against the workgroup-shared accumulator, and the lane-0 scalar fallback
+       where the backend advertises no f32-input tile (CUDA outside tf32, HIP). Either way the fused
+       epilogue renders in the same routine. *)
+    let rendered =
+      Ll_test.census_agrees_with_capability ~backend_name ~what:name ~a_prec:Ir.Ops.single
+        ~b_prec:Ir.Ops.single ~d_prec:Ir.Ops.single census
+    in
+    let ordered =
+      (not on_metal)
+      ||
+      (* Metal's fused epilogue renders after the fragment store and its trailing barrier: an order
+         only the source has. *)
+      match
+        ( String.substr_index src ~pattern:"simdgroup_store(__mma_fragment_",
+          String.substr_index src ~pattern:"relu_mc[" )
+      with
+      | Some store, Some ep -> has "threadgroup float" && store < ep
+      | _ -> false
+    in
+    (* On C backends, [serial_workgroup_staging] poisons every workgroup-shared tile with 0xFF on
+       entry to each workgroup; the non-shared [epf_mma] leg must stay off that path while
+       [epf_mma_shared] must emit the per-workgroup poison for [prod]. *)
+    let cc_shared_ok = on_gpu || Bool.equal (has "memset(prod, 0xff,") shared_on_cc in
+    p label (rendered && ordered && cc_shared_ok && has "relu_mc[")
+  in
+  let _, _, prod3, mc3 = make_graph () in
+  let has_epilogue_sibling = ref false in
+  let is_shared3 = ref false in
+  let transform3 =
+    staged_mma_transform ~shared:on_gpu ~prod:prod3 ~mc:mc3 ~has_epilogue_sibling
+      ~is_shared:is_shared3
+  in
   let got3, census3 = run_census "epf_mma" transform3 mc3 in
+  p "staged fused: workgroup-shared placement matches on_gpu" (Bool.equal !is_shared3 on_gpu);
   p "staged fused: epilogue is a sibling of the fragment store-back" !has_epilogue_sibling;
   p_close "staged fused values match two-kernel" got3 want ~tol:(fun _ -> 1e-2);
   (let label = "staged fused bitwise on C backends" in
    if on_gpu then Verdict.skipped ~backend:backend_name label
    else p_all2 label got3 want ~f:Float.equal);
-  (let src = Generated.read "epf_mma" in
-   let has s = String.is_substring src ~substring:s in
-   (* Which way the [Tile_mma] went is the census's to say, read against the backend's capability
-      for the uniform-f32 site (gh-ocannl-1316): the register tiling on the C backends, Metal's
-      simdgroup intrinsics against the workgroup-shared accumulator, and the lane-0 scalar fallback
-      where the backend advertises no f32-input tile (CUDA outside tf32, HIP). Either way the fused
-      epilogue renders in the same routine. *)
-   let rendered =
-     Ll_test.census_agrees_with_capability ~backend_name ~what:"epf_mma" ~a_prec:Ir.Ops.single
-       ~b_prec:Ir.Ops.single ~d_prec:Ir.Ops.single census3
-   in
-   let ordered =
-     (not on_metal)
-     ||
-     (* Metal's fused epilogue renders after the fragment store and its trailing barrier: an order
-        only the source has. *)
-     match
-       ( String.substr_index src ~pattern:"simdgroup_store(__mma_fragment_",
-         String.substr_index src ~pattern:"relu_mc[" )
-     with
-     | Some store, Some ep -> has "threadgroup float" && store < ep
-     | _ -> false
-   in
-   p "staged fused structure as expected" (rendered && ordered && has "relu_mc["));
+  check_staged_structure ~name:"epf_mma" ~label:"staged fused structure as expected"
+    ~shared_on_cc:false census3;
+
+  (* Companion shared-accumulator leg: forces [shared = true] on every backend so C backends execute
+     [Fuse_epilogue { shared = true }] through [Low_level.serialize_workgroup_barriers] (barrier
+     fission with 0xFF shared-tile poisoning), while preserving the [shared = false] production CPU
+     register-tiled coverage in [epf_mma] above. *)
+  let _, _, prod3_s, mc3_s = make_graph () in
+  let has_epilogue_sibling_s = ref false in
+  let is_shared3_s = ref false in
+  let transform3_s =
+    staged_mma_transform ~shared:true ~prod:prod3_s ~mc:mc3_s
+      ~has_epilogue_sibling:has_epilogue_sibling_s ~is_shared:is_shared3_s
+  in
+  let got3_s, census3_s = run_census "epf_mma_shared" transform3_s mc3_s in
+  Stdio.eprintf "epf_mma_shared: is_shared=%b mma=%s (not part of the golden)\n%!" !is_shared3_s
+    (Ll_test.census_string census3_s);
+  p "staged fused shared: accumulator placed in workgroup-shared storage" !is_shared3_s;
+  p "staged fused shared: epilogue is a sibling of the fragment store-back" !has_epilogue_sibling_s;
+  p_close "staged fused shared values match two-kernel" got3_s want ~tol:(fun _ -> 1e-2);
+  (let cc_leg = Verdict.leg ~on:backend_name ~when_:(not on_gpu) () in
+   Verdict.in_leg ~leg:cc_leg "staged fused shared bitwise on C backends" (fun label ->
+       p_all2 label got3_s want ~f:Float.equal));
+  check_staged_structure ~name:"epf_mma_shared" ~label:"staged fused shared structure as expected"
+    ~shared_on_cc:true census3_s;
 
   (* --- Autotune seeding: every matmul sketch gets a fused-epilogue twin on this graph, and the
      tuned routine (whichever candidate wins) matches the two-kernel reference. --- *)

@@ -1,10 +1,16 @@
 plain-nest fusion leaves a single nest (tail merged): true
 plain-nest fused values match two-kernel bitwise: true
 packed+privatized fused values match two-kernel bitwise: true
+staged fused: workgroup-shared placement matches on_gpu: true
 staged fused: epilogue is a sibling of the fragment store-back: true
 staged fused values match two-kernel: true
 staged fused bitwise on C backends: true
 staged fused structure as expected: true
+staged fused shared: accumulator placed in workgroup-shared storage: true
+staged fused shared: epilogue is a sibling of the fragment store-back: true
+staged fused shared values match two-kernel: true
+staged fused shared bitwise on C backends: true
+staged fused shared structure as expected: true
 fused-epilogue sketch twins seeded: true
 tuned matmul+tail matches two-kernel: true
 epf_bad_input rejected with a targeted error: true
