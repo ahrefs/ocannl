@@ -15,6 +15,11 @@ let skip_source owner =
 let ci_owner ?(workflow = "ci.yml") ?(step = "Trace leg") ?(alias = "t/runtest-probe") () =
   Printf.sprintf "(Verdict.Ci_step { workflow = %S; step = %S; alias = %S })" workflow step alias
 
+let ci_job_owner ?(workflow = "ci.yml") ?(job = "run") ?(os = "windows-latest")
+    ?(target = "runtest") ?(alias = "t/runtest-probe") () =
+  Printf.sprintf "(Verdict.Ci_job { workflow = %S; job = %S; os = %S; target = %S; alias = %S })"
+    workflow job os target alias
+
 let plain_owner ?(alias = "t/runtest-probe") ?(forcing = "--forced") () =
   Printf.sprintf "(Verdict.Plain_run { alias = %S; forcing = %S })" alias forcing
 
@@ -263,4 +268,389 @@ let () =
         ^ skip_source "owner")
      with
     | [ { line = 4; _ } ] -> true
-    | _ -> false)
+    | _ -> false);
+  (* Ci_job owners (gh-ocannl-2525): a workflow job running on an OS absent from the fleet sweep and
+     building a directory-recursive suite target that reaches the skipping test's alias, including
+     through a golden-diff rule pair. *)
+  let diff_dune =
+    {|(alias
+ (name runtest)
+ (deps
+  (alias runtest-probe)))
+
+(executable
+ (name probe)
+ (modules probe))
+
+(rule
+ (target probe.actual)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{dep:probe.exe} parent))))
+
+(rule
+ (alias runtest-probe)
+ (action
+  (diff probe.expected probe.actual)))
+|}
+  in
+  let job_workflow =
+    {|jobs:
+  run:
+    strategy:
+      matrix:
+        os: >-
+          ${{ fromJSON(github.event_name == 'schedule'
+          && '["macos-latest", "windows-latest"]'
+          || '["macos-latest"]') }}
+        suite:
+          - main
+    runs-on: ${{ matrix.os }}
+    env:
+      SUITE_TARGETS: ${{ matrix.suite == 'train' && '@train' || '@default @runtest @bin-smoke' }}
+    steps:
+    - if: ${{ !matrix.shard && runner.os != 'Windows' }}
+      shell: bash
+      run: opam exec -- dune build $SUITE_TARGETS
+    - if: ${{ !matrix.shard && runner.os == 'Windows' }}
+      run: |
+        opam exec -- dune build @($env:SUITE_TARGETS -split ' ')
+|}
+  in
+  resolves
+    "a CI job on windows-latest building @runtest via SUITE_TARGETS owns a golden-diff test in \
+     runtest"
+    ~dune:diff_dune ~workflow:job_workflow
+    ~fragment:
+      "t/probe.ml: ci-job:ci.yml:run:windows-latest:runtest:t/runtest-probe -- job \"run\" of \
+       .github/workflows/ci.yml runs on windows-latest and builds @runtest, which reaches \
+       @t/runtest-probe"
+    (skip_source (ci_job_owner ()));
+  resolves
+    "a CI job with literal runs-on and quoted PowerShell dune build \"@runtest\" owns a (test) \
+     stanza"
+    ~workflow:
+      {|jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - name: Run tests
+        run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"job \"win\" of .github/workflows/ci.yml runs on windows-latest and builds @runtest"
+    (skip_source (ci_job_owner ~job:"win" ()));
+  refuses "a Windows PowerShell step with unquoted @runtest (splats to empty) is refused"
+    ~workflow:
+      {|jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - name: Run tests
+        run: opam exec -- dune build @runtest
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ~job:"win" ()));
+  refuses "a CI job passing non-recursive @@runtest instead of @runtest is refused" ~dune:diff_dune
+    ~workflow:(String.substr_replace_all job_workflow ~pattern:"@runtest" ~with_:"@@runtest")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a Windows step guarded to matrix.suite == 'train' cannot own @runtest via SUITE_TARGETS"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow ~pattern:"!matrix.shard && runner.os == 'Windows'"
+         ~with_:"matrix.suite == 'train' && runner.os == 'Windows'")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a step guard excluding runner.os case-insensitively ('windows') is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    steps:
+      - if: ${{ runner.os != 'windows' }}
+        shell: bash
+        run: opam exec -- dune build @runtest
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a Windows step shadowing job SUITE_TARGETS with '@check' is refused" ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        SUITE_TARGETS: '@check'\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses
+    "a Windows step shadowing job SUITE_TARGETS with inline flow env: { SUITE_TARGETS: '@check' } \
+     is refused"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env: { SUITE_TARGETS: '@check' }\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a Windows step shadowing job SUITE_TARGETS with next-line flow env is refused"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        { SUITE_TARGETS: '@check' }\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a Windows step shadowing job SUITE_TARGETS case-insensitively is refused" ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        suite_targets: '@check'\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  resolves "a Windows step overriding SUITE_TARGETS case-insensitively with '@runtest' resolves"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        suite_targets: '@runtest'\n\
+           \      run: |")
+    ~fragment:"job \"run\" of .github/workflows/ci.yml runs on windows-latest and builds @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses
+    "a Windows bash step referencing lowercase $suite_targets for uppercase SUITE_TARGETS is \
+     refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    env:
+      SUITE_TARGETS: '@default @runtest @bin-smoke'
+    steps:
+      - shell: bash
+        run: opam exec -- dune build @check $suite_targets
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  resolves
+    "a Windows step inheriting defaults.run.shell: bash and referencing $SUITE_TARGETS resolves"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      SUITE_TARGETS: '@default @runtest @bin-smoke'
+    steps:
+      - run: opam exec -- dune build $SUITE_TARGETS
+|}
+    ~fragment:"job \"run\" of .github/workflows/ci.yml runs on windows-latest and builds @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses
+    "a folded block-scalar defaults.run.shell (>- pwsh) cannot bypass PowerShell alias quoting"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: >-
+          pwsh
+    steps:
+      - run: opam exec -- dune build "@check" @runtest
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses
+    "an Ubuntu pwsh step referencing lowercase $env:suite_targets for uppercase SUITE_TARGETS is \
+     refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      SUITE_TARGETS: '@runtest'
+    steps:
+      - shell: pwsh
+        run: opam exec -- dune build ($env:suite_targets ?? '@check')
+|}
+    ~fragment:"has no ubuntu-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ~os:"ubuntu-latest" ()));
+  refuses
+    "a Windows step overriding SUITE_TARGETS with an unsupported matrix.os expression is refused"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      env:\n\
+           \        SUITE_TARGETS: ${{ matrix.os == 'ubuntu-latest' && '@runtest' || '@check' }}\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a Windows step whose working-directory is a sibling directory is refused" ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      working-directory: test/training\n\
+           \      run: |")
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a job whose defaults.run.working-directory is a sibling directory is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: other
+    steps:
+      - run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a job whose inline flow defaults hides a sibling working-directory is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: test/training } }
+    steps:
+      - run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a job whose inline flow defaults.run hides a sibling working-directory is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      run: { working-directory: test/training }
+    steps:
+      - run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a job whose next-line flow defaults hides a sibling working-directory is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      { run: { working-directory: test/training } }
+    steps:
+      - run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a job whose next-line flow defaults.run hides a sibling working-directory is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    runs-on: windows-latest
+    defaults:
+      run:
+        { working-directory: test/training }
+    steps:
+      - run: opam exec -- dune build "@runtest"
+|}
+    ~fragment:"has no windows-latest-eligible step building @runtest"
+    (skip_source (ci_job_owner ()));
+  resolves "a Windows step whose working-directory is the owning stanza's directory resolves"
+    ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow
+         ~pattern:"    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n      run: |"
+         ~with_:
+           "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n\
+           \      working-directory: t\n\
+           \      run: |")
+    ~fragment:"job \"run\" of .github/workflows/ci.yml runs on windows-latest and builds @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a CI job whose name does not exist in the workflow is refused" ~dune:diff_dune
+    ~workflow:job_workflow ~fragment:".github/workflows/ci.yml has no job named \"gone\""
+    (skip_source (ci_job_owner ~job:"gone" ()));
+  refuses "a CI job whose matrix.os drops windows-latest is refused" ~dune:diff_dune
+    ~workflow:
+      (String.substr_replace_all job_workflow ~pattern:"\"windows-latest\""
+         ~with_:"\"ubuntu-latest\"")
+    ~fragment:"job \"run\" of .github/workflows/ci.yml (line 2) does not run on \"windows-latest\""
+    (skip_source (ci_job_owner ()));
+  refuses
+    "a CI job whose Windows build step is removed (leaving only runner.os != 'Windows') is refused"
+    ~dune:diff_dune
+    ~workflow:
+      {|jobs:
+  run:
+    strategy:
+      matrix:
+        os:
+          - macos-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      SUITE_TARGETS: '@default @runtest @bin-smoke'
+    steps:
+    - if: ${{ !matrix.shard && runner.os != 'Windows' }}
+      shell: bash
+      run: opam exec -- dune build $SUITE_TARGETS
+|}
+    ~fragment:
+      "job \"run\" of .github/workflows/ci.yml (line 2) has no windows-latest-eligible step \
+       building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a CI job whose SUITE_TARGETS drops @runtest is refused" ~dune:diff_dune
+    ~workflow:(String.substr_replace_all job_workflow ~pattern:"@runtest" ~with_:"@runtest-other")
+    ~fragment:
+      "job \"run\" of .github/workflows/ci.yml (line 2) has no windows-latest-eligible step \
+       building @runtest"
+    (skip_source (ci_job_owner ()));
+  refuses "a CI job whose suite target no longer aggregates the test alias is refused"
+    ~dune:
+      (String.substr_replace_all diff_dune ~pattern:"(deps\n  (alias runtest-probe))"
+         ~with_:"(deps\n  (alias runtest-other))")
+    ~workflow:job_workflow ~fragment:"@runtest in t/dune does not reach @t/runtest-probe"
+    (skip_source (ci_job_owner ()));
+  refuses "a golden-diff rule whose target producer no longer runs the executable is refused"
+    ~dune:
+      (String.substr_replace_all diff_dune ~pattern:"(run %{dep:probe.exe} parent)"
+         ~with_:"(echo stub)")
+    ~workflow:job_workflow
+    ~fragment:
+      "the stanza of t/dune defining @t/runtest-probe does not run an executable compiling probe.ml"
+    (skip_source (ci_job_owner ()));
+  refuses "a CI job target carrying a leading '@' is refused" ~dune:diff_dune ~workflow:job_workflow
+    ~fragment:"target \"@runtest\" must be a directory-recursive alias name"
+    (skip_source (ci_job_owner ~target:"@runtest" ()))

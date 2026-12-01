@@ -791,6 +791,7 @@ sweep_owner_scan.ml: [scanner-refusal:ccfbd7919a1ffc7c1e052d9d49911b39] does not
 sweep_owner_scan.ml: [scanner-refusal:69de7c57450df323441e9dc5d85110a3] outside-sweep owner reader (direct failure) is catalogued beside sweep_owner_scan.expected, sweep_owner_scan_refusal_control.expected, sweep_owner_scan_cases.expected: true
 sweep_owner_scan.ml: [scanner-refusal:d041f52ef5edce112db1ae82bf45699f] tree matches nothing (direct failure) is catalogued beside sweep_owner_scan.expected, sweep_owner_scan_refusal_control.expected, sweep_owner_scan_cases.expected: true
 sweep_owner_scan.ml: [scanner-refusal:13a68f9fac09b107d35175bdfad613d4] cc_backend_trace_name (claim) is catalogued beside sweep_owner_scan.expected, sweep_owner_scan_refusal_control.expected, sweep_owner_scan_cases.expected: true
+sweep_owner_scan.ml: [scanner-refusal:b21f3d3c938e6d7a30b09d738c7be301] cc_temp_library_sweep (claim) is catalogued beside sweep_owner_scan.expected, sweep_owner_scan_refusal_control.expected, sweep_owner_scan_cases.expected: true
 sweep_owner_scan.ml: [scanner-refusal:9fd940ff3d9f45509ae4d01b3bc7efdb] resolves a plain-run (claim) is catalogued beside sweep_owner_scan.expected, sweep_owner_scan_refusal_control.expected, sweep_owner_scan_cases.expected: true
 debug_name_scan.ml has exactly the explicitly assigned refusal controls: true
 debug_name_scan.ml: [scanner-refusal:fe40918919ee07d96a2c92a926ae0b28] does not parse (direct failure) is catalogued beside debug_name_scan.expected, debug_name_scan_control.expected, debug_name_scan_refusal_control.expected: true

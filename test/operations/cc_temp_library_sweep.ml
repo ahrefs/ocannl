@@ -162,7 +162,22 @@ let parent () =
         List.filter after_first ~f:(fun f ->
             (not (List.mem planted f ~equal:String.equal)) && Option.is_some (owner_of f))
       in
-      gated_exists ~aggregation:`Environment ~when_:Sys.win32
+      (* Every declared fleet-sweep box is POSIX (macOS or Linux), where a mapped library is
+         unlinked at once (gh-ocannl-1197). The Windows end-to-end case is owned by the daily
+         scheduled Windows CI job (gh-ocannl-2525), which sweep_owner_scan holds to running this
+         test on windows-latest. *)
+      let windows_ci =
+        `Outside_sweep
+          (Verdict.Ci_job
+             {
+               workflow = "ci.yml";
+               job = "run";
+               os = "windows-latest";
+               target = "runtest";
+               alias = "test/operations/runtest-cc_temp_library_sweep";
+             })
+      in
+      gated_exists ~aggregation:windows_ci ~when_:Sys.win32
         ~on:"POSIX, which removes a loaded library at once"
         "the first child's loaded library outlived it, named after its owner" first_child_left
         ~f:(fun f ->
@@ -170,7 +185,7 @@ let parent () =
               String.equal kernel_name routine && owner_pid <> Utils.os_process_id ()));
       List.iter first_child_left ~f:age;
       p "the second child compiled and ran its routine" (run_child ());
-      gated_all ~aggregation:`Environment ~when_:Sys.win32
+      gated_all ~aggregation:windows_ci ~when_:Sys.win32
         ~on:"POSIX, which removes a loaded library at once"
         "the second child's startup removed every library the first child left" first_child_left
         ~f:(fun f -> not (present f));

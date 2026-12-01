@@ -54,7 +54,8 @@
 # `--unswept-box` (exit 2).
 #
 # An outside-sweep record (`Verdict.skipped ~aggregation:(`Outside_sweep owner)`)
-# carries a fourth field, its owner -- `ci-step:<workflow>:<alias>:<step>` or
+# carries a fourth field, its owner -- `ci-step:<workflow>:<alias>:<step>`,
+# `ci-job:<workflow>:<job>:<os>:<target>:<alias>`, or
 # `plain-run:<alias>:<forcing>` -- and joins neither intersection; the report
 # lists each such claim with its owner. An ungrammatical owner, or a backend or
 # environment record carrying one, is malformed; an outside-sweep record with no
@@ -291,7 +292,7 @@ extract_claims() {
       if (part[1] == "outside-sweep") {
         if (fields < 3 || fields > 4 || part[2] == "" || part[3] == "" ||
             part[2] ~ /[[:cntrl:]]/ || part[3] ~ /[[:cntrl:]]/ ||
-            (fields == 4 && (part[4] !~ /^(ci-step:[^:]+:[^:]+:.+|plain-run:[^:]+:.+)$/ ||
+            (fields == 4 && (part[4] !~ /^(ci-step:[^:]+:[^:]+:.+|ci-job:[^:]+:[^:]+:[^:]+:[^:]+:.+|plain-run:[^:]+:.+)$/ ||
                              part[4] ~ /[[:cntrl:]]/)))
           malformed = 1
         else if (scope == "outside-sweep") {

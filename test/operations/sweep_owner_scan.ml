@@ -101,6 +101,9 @@ let () =
       p_exists "the scan resolves the compiler-trace CI step owning cc_backend_trace_name"
         report.resolved ~f:(fun line ->
           String.is_prefix line ~prefix:"test/operations/cc_backend_trace_name.ml: ci-step:ci.yml:");
+      p_exists "the scan resolves the Windows CI job owning cc_temp_library_sweep" report.resolved
+        ~f:(fun line ->
+          String.is_prefix line ~prefix:"test/operations/cc_temp_library_sweep.ml: ci-job:ci.yml:");
       p_exists "the scan resolves a plain-run owner of a forced skip" report.resolved
         ~f:(String.is_substring ~substring:": plain-run:");
       Test_scan.Refusal_control_manifest.print "sweep_owner_scan.ml"
