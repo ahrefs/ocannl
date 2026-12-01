@@ -104,14 +104,36 @@
 
    The [routine-logging] family reads literal enabling arguments of Dune [run]/[dynamic-run] actions
    and literal action-local [setenv] bindings, the nearest [ocannl_config] of each located test run,
-   and test programs' own parsed OCaml modules. In OCaml it recognizes writes to
-   [settings.debug_log_from_routines] other than literal [false], and concatenation of a literal
-   flag prefix with a value (the fresh-process notice probe). This is a census of enabling inputs:
-   it does not solve precedence, control flow or the companion log-level condition, interpret shell
-   or computed Dune arguments, follow OCaml calls into linked libraries, or read personal
-   configuration and ambient overrides. Test runs are Dune tests and inline tests, rules with
-   per-test aliases, and producers of files judged by a same-directory golden diff. Literal
-   workspace executable paths and public names link runs to their source declarations.
+   and test programs' own parsed OCaml modules. In OCaml, under [Test_scan.Lexical_scope], it
+   recognizes a closed allowlist of four enabling forms: - writes to
+   [settings.debug_log_from_routines] other than literal [false]; - concatenation with unshadowed
+   [^] of a literal flag prefix from [Utils.cmdline_var_prefixes "debug_log_from_routines"] with any
+   value (the fresh-process notice probe); - resolved calls to [Ocannl.Train.CDSL.enable_all_debugs]
+   (through qualified paths, module aliases, [open]/[include], local [struct] wrappers filtered by
+   literal [sig ... end] without [include], local value aliases, partial applications that have not
+   yet fixed [debug_logs] or unit, and unshadowed [|>]/[@@]) passing [~debug_logs:e] where [e] is
+   not literal [false] or [?debug_logs:e] where [e] is not literal [None] or [Some false] — omitting
+   [debug_logs], passing a statically disabled value, or calling a shadowed/unrelated same-named
+   helper is not credited; - complete true routine-logging flag literals ([Utils.cmdline_arg_value]
+   accepted by [Utils.canonical_config_value Flag = Some "true"]) reaching the argv slot of a
+   resolved subprocess launcher ([Fresh_process.run] positional 0; [Unix.create_process],
+   [Unix.create_process_env], [Unix.open_process_args{,_in,_out,_full}], [Unix.execv{,e,p,pe}]
+   positional 1; including local aliases, partial applications, and single-file wrapper functions
+   whose parameter flows into a launcher's argv slot) directly or through lexical bindings,
+   list/array/[Some] constructors, unshadowed
+   [@]/[List.{append,concat,rev_append,cons,filter_opt,rev}]/
+   [Array.{of_list,append,concat,to_list}], [let]/[let module]/[let open], sequence RHS, [if]
+   branches, and [match]/[try] case RHSs — display text, non-argv arguments, discarded sequence
+   LHSs, branch conditions/scrutinees, and false flags are not credited.
+
+   This is a census of enabling inputs: it does not solve precedence, control flow or the companion
+   log-level condition, interpret shell or computed Dune arguments, inspect shell-command launchers
+   ([Sys.command]/[Unix.system]/[Unix.open_process{,_in,_out,_full}]), environment arrays,
+   [Unix.putenv], higher-order iteration ([List.iter]/[List.map]), functor applications, first-class
+   or recursive modules, opaque signature opens/includes, or OCaml calls into linked libraries, nor
+   read personal configuration and ambient overrides. Test runs are Dune tests and inline tests,
+   rules with per-test aliases, and producers of files judged by a same-directory golden diff.
+   Literal workspace executable paths and public names link runs to their source declarations.
 
    {1 What decides "addressed to the configuration"}
 
@@ -1078,16 +1100,18 @@ let diff_judge_aliases file_stanzas ~identities =
 
 let routine_logging_key = "debug_log_from_routines"
 let routine_logging_prefixes = Utils.cmdline_var_prefixes routine_logging_key
+let routine_logging_arg_value = Utils.cmdline_arg_value routine_logging_key
 
 let enables_flag value =
   Option.equal String.equal (Utils.canonical_config_value Flag value) (Some "true")
 
+let enables_logging_arg argument =
+  Option.exists (routine_logging_arg_value argument) ~f:enables_flag
+
 let rec enables_logging_in_action = function
   | Sexp.List (Sexp.Atom ("run" | "dynamic-run") :: _program :: args) ->
       List.exists args ~f:(function
-        | Sexp.Atom argument ->
-            List.exists routine_logging_prefixes ~f:(fun prefix ->
-                Option.exists (String.chop_prefix argument ~prefix) ~f:enables_flag)
+        | Sexp.Atom argument -> enables_logging_arg argument
         | Sexp.List _ -> false)
   | Sexp.List [ Sexp.Atom "setenv"; Sexp.Atom name; Sexp.Atom value; action ]
     when Poly.equal (Utils.classify_env_var name) (Utils.Env_config_key routine_logging_key) ->
@@ -1102,32 +1126,627 @@ let logging_action stanza =
   | None, Sexp.List [ Sexp.Atom "rule"; action ] -> enables_logging_in_action action
   | None, _ -> false
 
-let enables_logging_in_source content =
-  let found = ref false in
-  let visitor =
-    object
-      inherit Ppxlib.Ast_traverse.iter as super
+module Routine_logging_source = struct
+  open Ppxlib
+  module Scope = Test_scan.Lexical_scope
 
-      method! expression expr =
-        (match expr.pexp_desc with
-        | Pexp_setfield (receiver, { txt = field; _ }, value)
-          when String.equal (List.last_exn (Sources.flatten_longident field)) routine_logging_key
-               && Option.exists (Sources.longident_of receiver) ~f:(fun path ->
-                   String.equal (List.last_exn path) "settings") -> (
-            match value.pexp_desc with
-            | Pexp_construct ({ txt = Lident "false"; _ }, None) -> ()
-            | _ -> found := true)
-        | Pexp_apply (operator, [ (Nolabel, prefix); (Nolabel, _) ])
-          when Option.equal (List.equal String.equal) (Sources.longident_of operator) (Some [ "^" ])
-               && Option.exists (Sources.string_literal prefix) ~f:(fun value ->
-                   List.mem routine_logging_prefixes value ~equal:String.equal) ->
-            found := true
-        | _ -> ());
-        if not !found then super#expression expr
-    end
-  in
-  visitor#structure (Sources.structure_of content);
-  !found
+  type arg_slot = Positional of int | Labelled_arg of string
+
+  let equal_arg_slot a b =
+    match (a, b) with
+    | Positional i, Positional j -> Int.equal i j
+    | Labelled_arg a, Labelled_arg b -> String.equal a b
+    | Positional _, Labelled_arg _ | Labelled_arg _, Positional _ -> false
+
+  type param_slot = { owner : int; slot : arg_slot }
+
+  let equal_param_slot a b = Int.equal a.owner b.owner && equal_arg_slot a.slot b.slot
+
+  type arg_flow = { carries_flag : bool; params : param_slot list }
+
+  let empty_flow = { carries_flag = false; params = [] }
+  let add_param params p = if List.mem params p ~equal:equal_param_slot then params else p :: params
+
+  let union_flow a b =
+    {
+      carries_flag = a.carries_flag || b.carries_flag;
+      params = List.fold b.params ~init:a.params ~f:add_param;
+    }
+
+  let flow_nonempty flow = flow.carries_flag || not (List.is_empty flow.params)
+
+  type value_denotes =
+    | Val_other
+    | Val_enable_all_debugs
+    | Val_flow of arg_flow
+    | Val_subprocess of arg_slot list
+    | Val_pipe_right
+    | Val_pipe_left
+    | Val_arg_combinator
+    | Val_string_concat
+
+  type module_denotes =
+    | Exports of { mods : module_denotes Map.M(String).t; vals : value_denotes Map.M(String).t }
+    | May_be_hidden of module_denotes
+
+  let empty_exports = Exports { mods = Map.empty (module String); vals = Map.empty (module String) }
+
+  let mod_of ?(mods = []) ?(vals = []) () =
+    Exports
+      { mods = Map.of_alist_exn (module String) mods; vals = Map.of_alist_exn (module String) vals }
+
+  let mod_cdsl = mod_of ~vals:[ ("enable_all_debugs", Val_enable_all_debugs) ] ()
+  let mod_train = mod_of ~mods:[ ("CDSL", mod_cdsl) ] ()
+  let mod_ocannl = mod_of ~mods:[ ("Train", mod_train) ] ()
+  let mod_fresh_process = mod_of ~vals:[ ("run", Val_subprocess [ Positional 0 ]) ] ()
+
+  let unix_argv_launchers =
+    [
+      "create_process";
+      "create_process_env";
+      "open_process_args";
+      "open_process_args_in";
+      "open_process_args_out";
+      "open_process_args_full";
+      "execv";
+      "execve";
+      "execvp";
+      "execvpe";
+    ]
+
+  let mod_unix =
+    mod_of
+      ~vals:(List.map unix_argv_launchers ~f:(fun name -> (name, Val_subprocess [ Positional 1 ])))
+      ()
+
+  let mod_list =
+    mod_of
+      ~vals:
+        (List.map [ "append"; "concat"; "rev_append"; "cons"; "filter_opt"; "rev" ] ~f:(fun name ->
+             (name, Val_arg_combinator)))
+      ()
+
+  let mod_array =
+    mod_of
+      ~vals:
+        (List.map [ "of_list"; "append"; "concat"; "to_list" ] ~f:(fun name ->
+             (name, Val_arg_combinator)))
+      ()
+
+  let std_vals =
+    [
+      ("|>", Val_pipe_right);
+      ("@@", Val_pipe_left);
+      ("@", Val_arg_combinator);
+      ("^", Val_string_concat);
+    ]
+
+  let mod_base_or_stdlib =
+    mod_of ~mods:[ ("List", mod_list); ("Array", mod_array) ] ~vals:std_vals ()
+
+  let initial_module = function
+    | "Ocannl" -> mod_ocannl
+    | "Fresh_process" -> mod_fresh_process
+    | "Unix" -> mod_unix
+    | "Base" | "Stdlib" -> mod_base_or_stdlib
+    | "List" -> mod_list
+    | "Array" -> mod_array
+    | _ -> empty_exports
+
+  let initial_value = function
+    | "|>" -> Val_pipe_right
+    | "@@" -> Val_pipe_left
+    | "@" -> Val_arg_combinator
+    | "^" -> Val_string_concat
+    | _ -> Val_other
+
+  let overlay base top = Map.merge_skewed base top ~combine:(fun ~key:_ _ later -> later)
+  let rec unhide = function May_be_hidden m -> unhide m | Exports _ as m -> m
+
+  let member m name =
+    match unhide m with
+    | Exports { mods; _ } -> Map.find mods name |> Option.value ~default:empty_exports
+    | May_be_hidden _ -> assert false
+
+  let value_member m name =
+    match unhide m with
+    | Exports { vals; _ } -> Map.find vals name |> Option.value ~default:Val_other
+    | May_be_hidden _ -> assert false
+
+  let rec visible signature m =
+    match signature.pmty_desc with
+    | Pmty_signature items -> (
+        match unhide m with
+        | Exports { mods; vals } ->
+            let declared_mods, declared_vals, readable =
+              List.fold items ~init:([], [], true) ~f:(fun (dm, dv, readable) item ->
+                  match item.psig_desc with
+                  | Psig_module { pmd_name = { txt = Some name; _ }; pmd_type; _ } ->
+                      ((name, pmd_type) :: dm, dv, readable)
+                  | Psig_recmodule ds ->
+                      let added =
+                        List.filter_map ds ~f:(fun d ->
+                            Option.map d.pmd_name.txt ~f:(fun name -> (name, d.pmd_type)))
+                      in
+                      (added @ dm, dv, readable)
+                  | Psig_value { pval_name = { txt = name; _ }; _ } -> (dm, name :: dv, readable)
+                  | Psig_include _ -> (dm, dv, false)
+                  | _ -> (dm, dv, readable))
+            in
+            let kept_mods =
+              Map.filter_mapi mods ~f:(fun ~key ~data ->
+                  List.Assoc.find declared_mods key ~equal:String.equal
+                  |> Option.map ~f:(fun mt -> visible mt data))
+            in
+            let kept_vals =
+              Map.filter_keys vals ~f:(fun key -> List.mem declared_vals key ~equal:String.equal)
+            in
+            if readable then Exports { mods = kept_mods; vals = kept_vals }
+            else
+              May_be_hidden
+                (Exports { mods = overlay mods kept_mods; vals = overlay vals kept_vals })
+        | May_be_hidden _ -> assert false)
+    | _ -> May_be_hidden (unhide m)
+
+  let open_module env = function
+    | Exports { mods; vals } ->
+        let env = { env with Scope.modules = overlay env.Scope.modules mods } in
+        if Map.is_empty vals then env else Scope.push_frame env vals
+    | May_be_hidden _ -> env
+
+  let rec resolve_module_path env = function
+    | Longident.Lident name ->
+        Map.find env.Scope.modules name
+        |> Option.value_or_thunk ~default:(fun () -> initial_module name)
+    | Ldot (parent, name) -> member (resolve_module_path env parent) name
+    | Lapply _ -> empty_exports
+
+  let resolve_value env = function
+    | Longident.Lident name -> (
+        match Scope.lookup env name with Some d -> d | None -> initial_value name)
+    | Ldot (parent, name) -> value_member (resolve_module_path env parent) name
+    | Lapply _ -> Val_other
+
+  let rec unwrap_expr expr =
+    match expr.pexp_desc with
+    | Pexp_constraint (e, _) | Pexp_coerce (e, _, _) -> unwrap_expr e
+    | _ -> expr
+
+  let rec unwrap_pat pat =
+    match pat.ppat_desc with Ppat_constraint (p, _) -> unwrap_pat p | _ -> pat
+
+  let simple_pat_names pat =
+    let rec collect acc p =
+      match (unwrap_pat p).ppat_desc with
+      | Ppat_var { txt; _ } -> Some (txt :: acc)
+      | Ppat_alias (inner, { txt; _ }) -> collect (txt :: acc) inner
+      | _ -> None
+    in
+    collect [] pat
+
+  let is_static_false expr =
+    match (unwrap_expr expr).pexp_desc with
+    | Pexp_construct ({ txt = Lident "false"; _ }, None) -> true
+    | _ -> false
+
+  let is_static_disabled_optional expr =
+    match (unwrap_expr expr).pexp_desc with
+    | Pexp_construct ({ txt = Lident "None" | Ldot (Lident ("Stdlib" | "Base"), "None"); _ }, None)
+      ->
+        true
+    | Pexp_construct
+        ({ txt = Lident "Some" | Ldot (Lident ("Stdlib" | "Base"), "Some"); _ }, Some inner) ->
+        is_static_false inner
+    | _ -> false
+
+  let enabling_debug_logs_arg = function
+    | Asttypes.Labelled "debug_logs", arg -> not (is_static_false arg)
+    | Asttypes.Optional "debug_logs", arg -> not (is_static_disabled_optional arg)
+    | _ -> false
+
+  let has_debug_logs_arg args =
+    List.exists args ~f:(function
+      | Asttypes.Labelled "debug_logs", _ | Asttypes.Optional "debug_logs", _ -> true
+      | _ -> false)
+
+  let matched_slot_args slots args =
+    let positional =
+      List.filter_map args ~f:(function Asttypes.Nolabel, arg -> Some arg | _ -> None)
+    in
+    let labelled =
+      List.filter_map args ~f:(function
+        | (Asttypes.Labelled name | Asttypes.Optional name), arg -> Some (name, arg)
+        | Asttypes.Nolabel, _ -> None)
+    in
+    List.filter_map slots ~f:(function
+      | Positional i -> List.nth positional i
+      | Labelled_arg name -> List.Assoc.find labelled name ~equal:String.equal)
+
+  let remaining_subprocess_slots slots args =
+    let positional_count =
+      List.count args ~f:(function Asttypes.Nolabel, _ -> true | _ -> false)
+    in
+    let supplied_labels =
+      List.filter_map args ~f:(function
+        | (Asttypes.Labelled name | Asttypes.Optional name), _ -> Some name
+        | Asttypes.Nolabel, _ -> None)
+    in
+    List.filter_map slots ~f:(function
+      | Positional i ->
+          if i >= positional_count then Some (Positional (i - positional_count)) else None
+      | Labelled_arg name ->
+          if List.mem supplied_labels name ~equal:String.equal then None
+          else Some (Labelled_arg name))
+
+  let bind_patterns_other env patterns =
+    let env = Scope.bind_values env (Scope.pattern_vars patterns) Val_other in
+    {
+      env with
+      Scope.modules =
+        List.fold (Scope.pattern_unpacks patterns) ~init:env.Scope.modules ~f:(fun mods name ->
+            Map.set mods ~key:name ~data:empty_exports);
+    }
+
+  let bind_value_group env bindings denotes =
+    let init =
+      {
+        env with
+        Scope.modules =
+          List.fold
+            (Scope.pattern_unpacks (List.map bindings ~f:(fun b -> b.pvb_pat)))
+            ~init:env.Scope.modules
+            ~f:(fun mods name -> Map.set mods ~key:name ~data:empty_exports);
+      }
+    in
+    List.fold2_exn bindings denotes ~init ~f:(fun env binding den ->
+        Scope.bind_values env (Scope.pattern_vars [ binding.pvb_pat ]) den)
+
+  let enables content =
+    let structure = Sources.structure_of content in
+    let has_flag_literal =
+      let seen = ref false in
+      let scanner =
+        object
+          inherit Ast_traverse.iter as super
+
+          method! expression e =
+            if not !seen then (
+              (match Sources.string_literal e with
+              | Some s when enables_logging_arg s -> seen := true
+              | _ -> ());
+              if not !seen then super#expression e)
+        end
+      in
+      scanner#structure structure;
+      !seen
+    in
+    let next_owner = ref 0 in
+    let fn_slots_cache = Hashtbl.Poly.create () in
+    let rec flatten_apply env expr =
+      match (unwrap_expr expr).pexp_desc with
+      | Pexp_apply (op, [ (Nolabel, x); (Nolabel, f) ]) -> (
+          match expr_denotes env op with
+          | Val_pipe_right ->
+              let fn, args = flatten_apply env f in
+              (fn, args @ [ (Asttypes.Nolabel, x) ])
+          | Val_pipe_left ->
+              let fn, args = flatten_apply env x in
+              (fn, args @ [ (Asttypes.Nolabel, f) ])
+          | _ ->
+              let fn, args = flatten_apply env op in
+              (fn, args @ [ (Asttypes.Nolabel, x); (Asttypes.Nolabel, f) ]))
+      | Pexp_apply (f, more_args) ->
+          let fn, args = flatten_apply env f in
+          (fn, args @ more_args)
+      | _ -> (unwrap_expr expr, [])
+    and module_of env me =
+      match me.pmod_desc with
+      | Pmod_ident { txt; _ } -> resolve_module_path env txt
+      | Pmod_constraint (inner, signature) -> visible signature (module_of env inner)
+      | Pmod_structure items -> struct_exports env items
+      | _ -> empty_exports
+    and struct_exports env items =
+      let _, mods, vals =
+        List.fold items
+          ~init:(env, Map.empty (module String), Map.empty (module String))
+          ~f:(fun (env, mods, vals) item ->
+            match item.pstr_desc with
+            | Pstr_value (rec_flag, bindings) ->
+                let denotes = denotations_of env rec_flag bindings in
+                let next_env = bind_value_group env bindings denotes in
+                let vals =
+                  List.fold2_exn bindings denotes ~init:vals ~f:(fun vals binding den ->
+                      List.fold (Scope.pattern_vars [ binding.pvb_pat ]) ~init:vals
+                        ~f:(fun vals name -> Map.set vals ~key:name ~data:den))
+                in
+                (next_env, mods, vals)
+            | Pstr_primitive { pval_name = { txt = name; _ }; _ } ->
+                ( Scope.bind_values env [ name ] Val_other,
+                  mods,
+                  Map.set vals ~key:name ~data:Val_other )
+            | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } ->
+                let m = module_of env pmb_expr in
+                ( { env with Scope.modules = Map.set env.Scope.modules ~key:name ~data:m },
+                  Map.set mods ~key:name ~data:m,
+                  vals )
+            | Pstr_recmodule ds ->
+                let names = List.filter_map ds ~f:(fun d -> d.pmb_name.txt) in
+                let next_env =
+                  {
+                    env with
+                    Scope.modules =
+                      List.fold names ~init:env.Scope.modules ~f:(fun acc name ->
+                          Map.set acc ~key:name ~data:empty_exports);
+                  }
+                in
+                let mods =
+                  List.fold names ~init:mods ~f:(fun acc name ->
+                      Map.set acc ~key:name ~data:empty_exports)
+                in
+                (next_env, mods, vals)
+            | Pstr_open { popen_expr; _ } -> (open_module env (module_of env popen_expr), mods, vals)
+            | Pstr_include { pincl_mod; _ } -> (
+                let m = module_of env pincl_mod in
+                let next_env = open_module env m in
+                match m with
+                | Exports { mods = inc_mods; vals = inc_vals } ->
+                    (next_env, overlay mods inc_mods, overlay vals inc_vals)
+                | May_be_hidden _ -> (next_env, mods, vals))
+            | _ -> (env, mods, vals))
+      in
+      Exports { mods; vals }
+    and denotations_of env rec_flag bindings =
+      let rhs_scope =
+        match rec_flag with
+        | Nonrecursive -> env
+        | Recursive -> bind_patterns_other env (List.map bindings ~f:(fun b -> b.pvb_pat))
+      in
+      List.map bindings ~f:(fun binding ->
+          match simple_pat_names binding.pvb_pat with
+          | Some _ -> expr_denotes rhs_scope binding.pvb_expr
+          | None -> Val_other)
+    and arg_flow_of env expr =
+      match Sources.string_literal expr with
+      | Some s -> { carries_flag = enables_logging_arg s; params = [] }
+      | None -> (
+          match (unwrap_expr expr).pexp_desc with
+          | Pexp_ident { txt; _ } -> (
+              match resolve_value env txt with Val_flow flow -> flow | _ -> empty_flow)
+          | Pexp_sequence (_, e2) -> arg_flow_of env e2
+          | Pexp_let (rec_flag, bindings, body) ->
+              let denotes = denotations_of env rec_flag bindings in
+              arg_flow_of (bind_value_group env bindings denotes) body
+          | Pexp_letmodule ({ txt = Some name; _ }, me, body) ->
+              let env =
+                {
+                  env with
+                  Scope.modules = Map.set env.Scope.modules ~key:name ~data:(module_of env me);
+                }
+              in
+              arg_flow_of env body
+          | Pexp_open ({ popen_expr; _ }, body) ->
+              arg_flow_of (open_module env (module_of env popen_expr)) body
+          | Pexp_ifthenelse (_, then_, else_) ->
+              union_flow (arg_flow_of env then_)
+                (Option.value_map else_ ~default:empty_flow ~f:(arg_flow_of env))
+          | Pexp_match (_, cases) | Pexp_try (_, cases) ->
+              List.fold cases ~init:empty_flow ~f:(fun acc c ->
+                  union_flow acc (arg_flow_of (bind_patterns_other env [ c.pc_lhs ]) c.pc_rhs))
+          | Pexp_array elems ->
+              List.fold elems ~init:empty_flow ~f:(fun acc e -> union_flow acc (arg_flow_of env e))
+          | Pexp_construct ({ txt = Lident "::"; _ }, Some { pexp_desc = Pexp_tuple [ hd; tl ]; _ })
+            ->
+              union_flow (arg_flow_of env hd) (arg_flow_of env tl)
+          | Pexp_construct
+              ({ txt = Lident "Some" | Ldot (Lident ("Stdlib" | "Base"), "Some"); _ }, Some e) ->
+              arg_flow_of env e
+          | Pexp_apply _ -> (
+              let fn, args = flatten_apply env expr in
+              match expr_denotes env fn with
+              | Val_arg_combinator ->
+                  List.fold args ~init:empty_flow ~f:(fun acc (_, arg) ->
+                      union_flow acc (arg_flow_of env arg))
+              | _ -> empty_flow)
+          | _ -> empty_flow)
+    and subprocess_slots_of_function env expr =
+      if not has_flag_literal then []
+      else
+        let loc = expr.pexp_loc in
+        if loc.loc_ghost || loc.loc_start.pos_cnum < 0 then compute_subprocess_slots env expr
+        else
+          let key = (loc.loc_start.pos_cnum, loc.loc_end.pos_cnum) in
+          match Hashtbl.find fn_slots_cache key with
+          | Some slots -> slots
+          | None ->
+              let slots = compute_subprocess_slots env expr in
+              Hashtbl.set fn_slots_cache ~key ~data:slots;
+              slots
+    and compute_subprocess_slots env expr =
+      let fold_params pos acc params =
+        List.fold params ~init:(pos, acc) ~f:(fun (pos, acc) param ->
+            match param.pparam_desc with
+            | Pparam_val (label, _, pat) ->
+                let next_pos, slot =
+                  match label with
+                  | Asttypes.Nolabel -> (pos + 1, Positional pos)
+                  | Labelled name | Optional name -> (pos, Labelled_arg name)
+                in
+                (next_pos, (slot, pat) :: acc)
+            | Pparam_newtype _ -> (pos, acc))
+      in
+      let rec collect_params pos acc e =
+        match (unwrap_expr e).pexp_desc with
+        | Pexp_function (params, None, Pfunction_body body) ->
+            let pos, acc = fold_params pos acc params in
+            collect_params pos acc body
+        | Pexp_function (params, _, Pfunction_body body) ->
+            let _, acc = fold_params pos acc params in
+            (List.rev acc, `Body body)
+        | Pexp_function (params, _, Pfunction_cases (cases, _, _)) ->
+            let pos, acc = fold_params pos acc params in
+            (List.rev acc, `Cases (Positional pos, cases))
+        | _ -> (List.rev acc, `Body e)
+      in
+      let param_specs, body_kind = collect_params 0 [] expr in
+      let has_named_param =
+        List.exists param_specs ~f:(fun (_, pat) -> Option.is_some (simple_pat_names pat))
+        ||
+        match body_kind with
+        | `Body _ -> false
+        | `Cases (_, cases) ->
+            List.exists cases ~f:(fun c -> Option.is_some (simple_pat_names c.pc_lhs))
+      in
+      if not has_named_param then []
+      else (
+        Int.incr next_owner;
+        let owner = !next_owner in
+        let bind_param env slot pat =
+          let env = bind_patterns_other env [ pat ] in
+          match simple_pat_names pat with
+          | Some names ->
+              Scope.bind_values env names
+                (Val_flow { carries_flag = false; params = [ { owner; slot } ] })
+          | None -> env
+        in
+        let param_env =
+          List.fold param_specs ~init:env ~f:(fun env (slot, pat) -> bind_param env slot pat)
+        in
+        let found_slots = ref [] in
+        let record_slot slot =
+          if not (List.mem !found_slots slot ~equal:equal_arg_slot) then
+            found_slots := slot :: !found_slots
+        in
+        let collector =
+          object
+            inherit [value_denotes, module_denotes] Scope.scoped as super
+            method local = Val_other
+            method! shadowed = Some empty_exports
+            method module_path env path = Some (resolve_module_path env path)
+            method! module_of env me = Some (module_of env me)
+            method! opened ~top:_ ~include_:_ env m = Option.fold m ~init:env ~f:open_module
+
+            method! binding_denotes env binding =
+              match simple_pat_names binding.pvb_pat with
+              | Some _ -> expr_denotes env binding.pvb_expr
+              | None -> Val_other
+
+            method! expression env e =
+              (match e.pexp_desc with
+              | Pexp_apply _ -> (
+                  let fn, args = flatten_apply env e in
+                  match expr_denotes env fn with
+                  | Val_subprocess slots ->
+                      List.iter (matched_slot_args slots args) ~f:(fun arg ->
+                          let flow = arg_flow_of env arg in
+                          List.iter flow.params ~f:(fun p ->
+                              if Int.equal p.owner owner then record_slot p.slot))
+                  | _ -> ())
+              | _ -> ());
+              super#expression env e
+          end
+        in
+        (match body_kind with
+        | `Body body -> ignore (collector#expression param_env body : expression)
+        | `Cases (case_slot, cases) ->
+            List.iter cases ~f:(fun c ->
+                let case_env = bind_param param_env case_slot c.pc_lhs in
+                Option.iter c.pc_guard ~f:(fun g ->
+                    ignore (collector#expression case_env g : expression));
+                ignore (collector#expression case_env c.pc_rhs : expression)));
+        List.rev !found_slots)
+    and expr_denotes env expr =
+      match (unwrap_expr expr).pexp_desc with
+      | Pexp_ident { txt; _ } -> resolve_value env txt
+      | Pexp_let (rec_flag, bindings, body) ->
+          let denotes = denotations_of env rec_flag bindings in
+          expr_denotes (bind_value_group env bindings denotes) body
+      | Pexp_letmodule ({ txt = Some name; _ }, me, body) ->
+          let env =
+            {
+              env with
+              Scope.modules = Map.set env.Scope.modules ~key:name ~data:(module_of env me);
+            }
+          in
+          expr_denotes env body
+      | Pexp_open ({ popen_expr; _ }, body) ->
+          expr_denotes (open_module env (module_of env popen_expr)) body
+      | Pexp_sequence (_, e2) -> expr_denotes env e2
+      | Pexp_apply _ -> (
+          let fn, args = flatten_apply env expr in
+          match expr_denotes env fn with
+          | Val_enable_all_debugs ->
+              let has_positional =
+                List.exists args ~f:(function Asttypes.Nolabel, _ -> true | _ -> false)
+              in
+              if has_positional || has_debug_logs_arg args then Val_other else Val_enable_all_debugs
+          | Val_subprocess slots -> (
+              match remaining_subprocess_slots slots args with
+              | [] -> Val_other
+              | remaining -> Val_subprocess remaining)
+          | _ ->
+              let flow = arg_flow_of env expr in
+              if flow_nonempty flow then Val_flow flow else Val_other)
+      | Pexp_function _ -> (
+          match subprocess_slots_of_function env expr with
+          | [] -> Val_other
+          | slots -> Val_subprocess slots)
+      | _ ->
+          let flow = arg_flow_of env expr in
+          if flow_nonempty flow then Val_flow flow else Val_other
+    in
+    let found = ref false in
+    let visitor =
+      object
+        inherit [value_denotes, module_denotes] Scope.scoped as super
+        method local = Val_other
+        method! shadowed = Some empty_exports
+        method module_path env path = Some (resolve_module_path env path)
+        method! module_of env me = Some (module_of env me)
+        method! opened ~top:_ ~include_:_ env m = Option.fold m ~init:env ~f:open_module
+
+        method! binding_denotes env binding =
+          match simple_pat_names binding.pvb_pat with
+          | Some _ -> expr_denotes env binding.pvb_expr
+          | None -> Val_other
+
+        method! expression env expr =
+          if not !found then (
+            (match expr.pexp_desc with
+            | Pexp_setfield (receiver, { txt = field; _ }, value)
+              when String.equal
+                     (List.last_exn (Sources.flatten_longident field))
+                     routine_logging_key
+                   && Option.exists (Sources.longident_of receiver) ~f:(fun path ->
+                       String.equal (List.last_exn path) "settings") ->
+                if not (is_static_false value) then found := true
+            | Pexp_apply (operator, [ (Nolabel, prefix); (Nolabel, _) ])
+              when Poly.equal (expr_denotes env operator) Val_string_concat
+                   && Option.exists (Sources.string_literal prefix) ~f:(fun value ->
+                       List.mem routine_logging_prefixes value ~equal:String.equal) ->
+                found := true
+            | Pexp_apply _ -> (
+                let fn, args = flatten_apply env expr in
+                match expr_denotes env fn with
+                | Val_enable_all_debugs ->
+                    if List.exists args ~f:enabling_debug_logs_arg then found := true
+                | Val_subprocess slots ->
+                    if
+                      List.exists (matched_slot_args slots args) ~f:(fun arg ->
+                          (arg_flow_of env arg).carries_flag)
+                    then found := true
+                | _ -> ())
+            | _ -> ());
+            if not !found then ignore (super#expression env expr : expression));
+          expr
+      end
+    in
+    ignore
+      (visitor#structure { Scope.frames = []; modules = Map.empty (module String) } structure
+        : structure);
+    !found
+end
+
+let enables_logging_in_source = Routine_logging_source.enables
 
 let logging_source_or_refusal ~read ~fail path =
   match Test_scan.Scan_attempt.run read with
@@ -5576,6 +6195,55 @@ let family_control () =
   let logging_source_unreadable =
     run_logging ~source:"let () = Utils.settings.debug_log_from_routines <-\n" ()
   in
+  let logging_helper_omitted =
+    run_logging
+      ~source:
+        "open Ocannl\n\
+         module CDSL = Train.CDSL\n\
+         let () = CDSL.enable_all_debugs ~debug_logs:true ()\n"
+      ()
+  in
+  let logging_subprocess_flag_omitted =
+    run_logging
+      ~source:
+        "let () = ignore (Fresh_process.run [ \"--child\"; \
+         \"--ocannl_debug_log_from_routines=true\" ])\n"
+      ()
+  in
+  let logging_helper_disabled =
+    run_logging
+      ~source:
+        "open Ocannl\n\
+         module CDSL = Train.CDSL\n\
+         let () =\n\
+        \  CDSL.enable_all_debugs ();\n\
+        \  CDSL.enable_all_debugs ~debug_logs:false ();\n\
+        \  CDSL.enable_all_debugs ?debug_logs:None ();\n\
+        \  CDSL.enable_all_debugs ?debug_logs:(Some false) ()\n"
+      ()
+  in
+  let logging_helper_unrelated =
+    run_logging
+      ~source:
+        "open Ocannl\n\
+         module CDSL = struct\n\
+        \  let enable_all_debugs ?debug_logs:_ () = ()\n\
+         end\n\
+         let enable_all_debugs ~debug_logs:_ () = ()\n\
+         let () =\n\
+        \  CDSL.enable_all_debugs ~debug_logs:true ();\n\
+        \  enable_all_debugs ~debug_logs:true ()\n"
+      ()
+  in
+  let logging_flag_display_only =
+    run_logging
+      ~source:
+        "let () =\n\
+        \  let msg = \"--ocannl_debug_log_from_routines=true\" in\n\
+        \  Stdio.printf \"hint: %s\\n\" msg;\n\
+        \  ignore (Fresh_process.run ~exe:\"--ocannl_debug_log_from_routines=true\" [ \"--child\" ])\n"
+      ()
+  in
   let marker_only_omitted = run ~probe:Neither ~metal:false ~lifecycle:true ~family:None () in
   let marker_only_listed = run ~probe:Neither ~metal:false ~lifecycle:true ~family:lifecycle () in
   (* The marker's placement on an `(executable)` is the RULE that runs it, so the derivation has to
@@ -5932,6 +6600,120 @@ let family_control () =
     (logging_omitted logging_config_omitted);
   Verdict.p "an enabling source assignment makes an unlisted test a missing routine-logging member"
     logging_source_variant_omitted;
+  if not (logging_omitted logging_helper_omitted) then
+    report "resolved CDSL.enable_all_debugs ~debug_logs:true" logging_helper_omitted;
+  if not (logging_omitted logging_subprocess_flag_omitted) then
+    report "complete true flag passed to subprocess" logging_subprocess_flag_omitted;
+  if not (listed_ok logging_helper_disabled) then
+    report "disabled enable_all_debugs helper" logging_helper_disabled;
+  if not (listed_ok logging_helper_unrelated) then
+    report "unrelated same-named enable_all_debugs helper" logging_helper_unrelated;
+  if not (listed_ok logging_flag_display_only) then
+    report "flag literal used only as display text" logging_flag_display_only;
+  Verdict.p
+    "a resolved CDSL.enable_all_debugs ~debug_logs:true call makes an unlisted test a missing \
+     routine-logging member"
+    (logging_omitted logging_helper_omitted);
+  Verdict.p
+    "a complete true routine-logging flag passed as a subprocess argument makes an unlisted test a \
+     missing routine-logging member"
+    (logging_omitted logging_subprocess_flag_omitted);
+  Verdict.p "a disabled enable_all_debugs helper leaves an unlisted test outside routine-logging"
+    (listed_ok logging_helper_disabled);
+  Verdict.p
+    "an unrelated same-named enable_all_debugs helper leaves an unlisted test outside \
+     routine-logging"
+    (listed_ok logging_helper_unrelated);
+  Verdict.p
+    "a routine-logging flag literal used only as display text leaves the test outside \
+     routine-logging"
+    (listed_ok logging_flag_display_only);
+  let indirect_enabling_cases =
+    [
+      ( "qualified Ocannl.Train.CDSL.enable_all_debugs ~debug_logs:true",
+        "let () = Ocannl.Train.CDSL.enable_all_debugs ~debug_logs:true ()\n" );
+      ( "opened chain Ocannl/Train/CDSL",
+        "open Ocannl\nopen Train\nopen CDSL\nlet () = enable_all_debugs ~debug_logs:true ()\n" );
+      ( "module include wrapper of CDSL",
+        "module W = struct include Ocannl.Train.CDSL end\n\
+         let () = W.enable_all_debugs ~debug_logs:true ()\n" );
+      ( "partial application and value alias of enable_all_debugs",
+        "open Ocannl\n\
+         let enable = Train.CDSL.enable_all_debugs ~hosted_only:false\n\
+         let () = enable ~debug_logs:true ()\n" );
+      ( "optional Some true and dynamic debug_logs argument",
+        "open Ocannl\nlet () = Train.CDSL.enable_all_debugs ?debug_logs:(Some true) ()\n" );
+      ( "pipe application of enable_all_debugs",
+        "open Ocannl\n\
+         module CDSL = Train.CDSL\n\
+         let () = () |> CDSL.enable_all_debugs ~debug_logs:true\n" );
+      ( "Unix.create_process array literal flag",
+        "let () = ignore (Unix.create_process exe [| exe; \"--ocannl_debug_log_from_routines=1\" \
+         |] Unix.stdin Unix.stdout Unix.stderr)\n" );
+      ( "Unix.create_process_env via Array.of_list and local let args",
+        "let args = [ \"--child\"; \"--debug-log-from-routines=true\" ]\n\
+         let () = ignore (Unix.create_process_env exe (Array.of_list (exe :: args)) env Unix.stdin \
+         Unix.stdout Unix.stderr)\n" );
+      ( "local subprocess wrapper forwarding argv parameter",
+        "let run_child ?env args = Fresh_process.run ?env (\"--child\" :: args)\n\
+         let () = ignore (run_child [ \"--ocannl_debug_log_from_routines=true\" ])\n" );
+      ( "pipe to partial Fresh_process.run ~env",
+        "let () = ignore ([ \"--ocannl_debug_log_from_routines=true\" ] |> Fresh_process.run ~env)\n"
+      );
+    ]
+  in
+  let indirect_non_enabling_cases =
+    [
+      ( "shadowed Ocannl module",
+        "module Ocannl = struct module Train = struct module CDSL = struct let enable_all_debugs \
+         ?debug_logs:_ () = () end end end\n\
+         let () = Ocannl.Train.CDSL.enable_all_debugs ~debug_logs:true ()\n" );
+      ( "include CDSL then override enable_all_debugs",
+        "module W = struct include Ocannl.Train.CDSL let enable_all_debugs ?debug_logs:_ () = () end\n\
+         let () = W.enable_all_debugs ~debug_logs:true ()\n" );
+      ( "open CDSL inside nested struct does not leak",
+        "module Inner = struct open Ocannl.Train.CDSL let x = 1 end\n\
+         let () = enable_all_debugs ~debug_logs:true ()\n" );
+      ( "partial enable_all_debugs fixed to debug_logs:false",
+        "open Ocannl\n\
+         let enable = Train.CDSL.enable_all_debugs ~debug_logs:false\n\
+         let () = enable ()\n" );
+      ( "flag literal only in branch condition",
+        "let () = ignore (Fresh_process.run (if String.equal s \
+         \"--ocannl_debug_log_from_routines=true\" then [ \"--child\" ] else []))\n" );
+      ( "flag literal only in discarded sequence LHS",
+        "let () = ignore (Fresh_process.run (Stdio.eprintf \"%s\" \
+         \"--ocannl_debug_log_from_routines=true\"; [ \"--child\" ]))\n" );
+      ( "flag literal in Unix.create_process program position not argv",
+        "let () = ignore (Unix.create_process \"--ocannl_debug_log_from_routines=true\" [| \
+         \"prog\" |] Unix.stdin Unix.stdout Unix.stderr)\n" );
+      ( "false flag in subprocess argv",
+        "let () = ignore (Fresh_process.run [ \"--ocannl_debug_log_from_routines=false\" ])\n" );
+      ( "shadowed Fresh_process module",
+        "module Fresh_process = struct let run _ = () end\n\
+         let () = Fresh_process.run [ \"--ocannl_debug_log_from_routines=true\" ]\n" );
+      ( "shadowed pipe operator",
+        "let ( |> ) _ _ = ()\n\
+         let () = [ \"--ocannl_debug_log_from_routines=true\" ] |> Fresh_process.run\n" );
+      ( "wrapper non-argv parameter passed flag literal",
+        "let run_child label args = Stdio.eprintf \"%s\" label; Fresh_process.run args\n\
+         let () = ignore (run_child \"--ocannl_debug_log_from_routines=true\" [ \"--child\" ])\n" );
+    ]
+  in
+  Verdict.p_all
+    "indirect routine-logging source forms resolve through aliases, opens, wrappers and subprocess \
+     argv"
+    indirect_enabling_cases ~f:(fun (label, source) ->
+      let ok = enables_logging_in_source source in
+      if not ok then eprintf "expected routine-logging input to be recognized: %s\n" label;
+      ok);
+  Verdict.p_none
+    "shadowed helpers, disabled calls, false flags, and non-argv or display flag literals do not \
+     trigger routine-logging"
+    indirect_non_enabling_cases ~f:(fun (label, source) ->
+      let triggered = enables_logging_in_source source in
+      if triggered then eprintf "unexpected routine-logging input recognized: %s\n" label;
+      triggered);
   let unreadable_logging = "a source that cannot be checked for routine logging fails the scan" in
   attribute unreadable_logging [ logging_source_unreadable ];
   Verdict.p unreadable_logging

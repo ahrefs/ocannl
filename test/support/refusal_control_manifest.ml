@@ -814,6 +814,13 @@ let raw_entries =
         "[scanner-refusal:949c50e7248e0cf1d74d465a6fcd76a2] without joining routine-logging";
         "[scanner-refusal:6338ab5898b52f4ad97f34a9b1656e74] missing routine-logging member";
         "[scanner-refusal:81424c48c43937e31a411d9f070c649d] missing routine-logging member";
+        "[scanner-refusal:89468600a8c73c155208bec99f040b21] CDSL.enable_all_debugs";
+        "[scanner-refusal:9982227c5884482101ab892305e7baf7] missing routine-logging member";
+        "[scanner-refusal:ce9a385b7097e5ece7b923a7b4c9a0b0] enable_all_debugs";
+        "[scanner-refusal:5044c4df0eda8d647d941b6c309b65aa] enable_all_debugs";
+        "[scanner-refusal:6bf58ab24b0e6468ba9dd259e79d347c] routine-logging flag literal";
+        "[scanner-refusal:6665498f6385490aa0e38315126204cc] indirect routine-logging source";
+        "[scanner-refusal:6d15b94df191cf6bb4f9714dade31950] not trigger routine-logging";
         "[scanner-refusal:1eee2ad70f47864f76e2f9d4fd5838e2] logging reader exception";
         "[scanner-refusal:bb441071afd26790b8593e48298b3afb] local declaration remains";
         "[scanner-refusal:823899fe97c22285dae0552d086d404b] passes without resolving";
