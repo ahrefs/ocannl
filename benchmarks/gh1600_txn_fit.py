@@ -547,7 +547,22 @@ def main():
                 print(f"gh1600_txn_fit: {name}: nostg listing has no admitted candidates",
                       file=sys.stderr)
                 return 2
-            base = evaluate(ref_cands, None, args.sector, args.band)
+            if args.idle_rate is not None and args.listed_idle_rate:
+                if any(k["idl"] is None for c in ref_cands.values() for k in c["kernels"]):
+                    print(f"gh1600_txn_fit: {name}: nostg listing needs kernel lines carrying idl="
+                          " when --listed-idle-rate is nonzero", file=sys.stderr)
+                    return 2
+            if args.barrier_rate is not None and args.listed_barrier_rate:
+                if any(k["bar"] is None for c in ref_cands.values() for k in c["kernels"]):
+                    print(f"gh1600_txn_fit: {name}: nostg listing needs kernel lines carrying bar="
+                          " when --listed-barrier-rate is nonzero", file=sys.stderr)
+                    return 2
+            base = evaluate(
+                ref_cands, None, args.sector, args.band,
+                idle=((0.0, args.listed_idle_rate)
+                      if args.idle_rate is not None and args.listed_idle_rate else None),
+                barrier=((0.0, args.listed_barrier_rate)
+                         if args.barrier_rate is not None and args.listed_barrier_rate else None))
         summaries.append(
             f"{name}: joined={len(cands)} spread={spread:.3f} uncovered_accesses={unc}"
             f" off_agreement={base[0]:.1f}% decided={base[1]}"

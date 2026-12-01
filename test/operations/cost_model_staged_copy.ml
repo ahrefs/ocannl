@@ -47,6 +47,62 @@ let () =
       (Option.value_map
          (Autotune.ranking_barrier_rate ~limits:advised)
          ~default:"none" ~f:(Printf.sprintf "%.6e"));
+    Stdlib.exit 0);
+  if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "noocc-residency" then (
+    let mk = Ll_test.node_factory ~first_id:972_500_000 ~dims:[||] () in
+    let d = mk ~dims:[| 128; 64 |] "noocc_d"
+    and a = mk ~dims:[| 128; 16; 64 |] "noocc_a"
+    and ta = mk ~dims:[| 8832 |] "noocc_ta" in
+    let b = Ll_test.sym () and w = Ll_test.sym () and s = Ll_test.sym () in
+    let code =
+      Ll_test.loop_n ~axis:LL.Grid b 128
+        (Ll_test.loop_n ~axis:LL.Workgroup w 64
+           (Ll_test.loop_n s 16
+              (Ll_test.seq
+                 (Ll_test.set ta
+                    [| Ll_test.iter w |]
+                    (Ll_test.get a [| Ll_test.iter b; Ll_test.iter s; Ll_test.iter w |]))
+                 (Ll_test.set d
+                    [| Ll_test.iter b; Ll_test.iter w |]
+                    (Ll_test.add
+                       (Ll_test.get d [| Ll_test.iter b; Ll_test.iter w |])
+                       (Ll_test.get ta [| Ll_test.iter w |]))))))
+    in
+    let opt =
+      {
+        (Ll_test.optimize ~materialized:[ d; a ] ~name:"noocc_residency" code) with
+        LL.workgroup_shared = Set.singleton (module Ir.Tnode) ta;
+      }
+    in
+    let limits_with_residency =
+      {
+        BI.no_hardware_limits with
+        peak_flops = Some 1e12;
+        issue_rate = Some 1e12;
+        multiprocessors = Some 32;
+        fill_threads = Some 256;
+        workgroup_bytes_per_multiprocessor = None;
+        workgroup_residency =
+          [
+            {
+              BI.mp_count = 32;
+              mp_max_threads = 1536;
+              mp_max_blocks = Some 24;
+              mp_warp_size = Some 32;
+              mp_workgroup_memory_bytes = 101376;
+              mp_workgroup_memory_reserve_bytes = 0;
+            };
+          ];
+      }
+    in
+    let limits_no_residency = { limits_with_residency with workgroup_residency = [] } in
+    let comp limits =
+      match Autotune.ranking_legs_ms ~capabilities:BI.no_codegen_capabilities ~limits [ opt ] with
+      | Some (Some c, _) -> c
+      | _ -> Float.nan
+    in
+    let c_res = comp limits_with_residency and c_no = comp limits_no_residency in
+    Stdio.printf "%.6f\n%!" (c_res /. c_no);
     Stdlib.exit 0)
 
 let fresh_tn =
@@ -786,4 +842,23 @@ let () =
   p "model_barrier_rate=none beats the backend's advisory barrier_rate"
     (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=none" ]) "none");
   p "empty model_barrier_rate resolves to the backend's advisory barrier_rate"
-    (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=" ]) "1.500000e+11")
+    (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=" ]) "1.500000e+11");
+  (* 8. Explicit model_workgroup_bytes_per_multiprocessor=none disables the residency saturation
+     fallback too, while an unset CUDA-like default activates it (2x compute leg at 128/256
+     fill). *)
+  let probe_noocc flags =
+    let ((status, stdout, _) as child) = Fresh_process.run ("noocc-residency" :: flags) in
+    match status with
+    | Unix.WEXITED 0 -> String.strip stdout
+    | _ ->
+        Fresh_process.report ~label:"noocc-residency" child;
+        ""
+  in
+  p
+    "residency saturation fallback halves occupancy when workgroup_bytes_per_multiprocessor is \
+     absent"
+    (String.equal (probe_noocc []) "2.000000");
+  p "model_workgroup_bytes_per_multiprocessor=none disables the residency saturation fallback"
+    (String.equal
+       (probe_noocc [ "--ocannl_model_workgroup_bytes_per_multiprocessor=none" ])
+       "1.000000")

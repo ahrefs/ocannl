@@ -698,4 +698,68 @@ let () =
   p "gh2516: threshold 0 still refuses seeding"
     (Option.is_none
        (Autotune.seeded_plan ~min_reduction:0 ~facts:cuda_facts ~limits:rog_like ~accum_prec:Fn.id
-          ~static_indices:[] base))
+          ~static_indices:[] base));
+  (* gh-ocannl-2516: when the leaf scorer's top-ranked sketch fails the auto gate against the preset
+     (on 32x32x128: shared_load_rate penalizes 32x32x16/2x2 so 64-thread 32x32x8/4x4 wins leaf
+     ranking, then loses to the DRAM-bound preset under the auto gate while 256-thread 32x32x16/2x2
+     beats it because the gate ignores shared_load_rate), Ranked seeding falls through to the
+     highest-ranked eligible sketch that beats the preset instead of retaining the preset. *)
+  let sw = NTDSL.init ~l:"sd_2516_sw" ~prec:Ir.Ops.single ~o:[ 32 ] ~i:[ 128 ] ~f:cell () in
+  let sx = NTDSL.init ~l:"sd_2516_sx" ~prec:Ir.Ops.single ~o:[ 128 ] ~i:[ 32 ] ~f:cell () in
+  let%op sd = sw * sx in
+  Train.set_materialized sd.Tensor.value;
+  let small_base =
+    Context.lowered_for_decisions ~name:"sd_2516_small_fallthrough" (Context.cpu ())
+      (Train.forward sd) Ir.Indexing.Empty
+  in
+  let fallthrough_limits =
+    {
+      rog_like with
+      cache_capacity_bytes = Some 0;
+      cache_bandwidth = None;
+      transaction_rate = None;
+      issue_rate = Some 2.0e11;
+      dram_bandwidth = Some 5.0e9;
+      staged_copy_rate = Some 1.0e12;
+      shared_load_rate = Some 1.0e6;
+      barrier_rate = None;
+      fill_threads = Some 256;
+      multiprocessors = Some 46;
+    }
+  in
+  let fallthrough_gate =
+    Autotune.Ranked
+      {
+        capacity = Some 0;
+        cache_rate = None;
+        scalar_rate = fallthrough_limits.issue_rate;
+        dram_rate = fallthrough_limits.dram_bandwidth;
+        matrix_rate = None;
+        gather_rate = None;
+        fill = Autotune.ranking_fill_model ~limits:fallthrough_limits;
+        sector_rate = None;
+        wg_capacity = None;
+        copy_rate = fallthrough_limits.staged_copy_rate;
+      }
+  in
+  let fallthrough_leaf =
+    Option.map
+      (Autotune.seeded_params ~limits:fallthrough_limits ~min_reduction:1 small_base)
+      ~f:Autotune.sketch_params_label
+  in
+  let fallthrough_plan =
+    match
+      Autotune.seeded_plan ~seed_gate:fallthrough_gate ~facts:cuda_facts ~limits:fallthrough_limits
+        ~accum_prec:Fn.id ~static_indices:[] small_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  p
+    "gh2516: Ranked seeding falls through past a top leaf that loses the auto gate to one that \
+     beats the preset"
+    (Option.equal String.equal fallthrough_leaf (Some "gpu 32x32x8/4x4")
+    && Option.equal String.equal fallthrough_plan (Some "gpu 32x32x16/2x2"))
