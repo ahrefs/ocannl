@@ -284,7 +284,8 @@ let cap_open_prefix path =
 let dedup_paths paths = List.dedup_and_sort paths ~compare:(List.compare String.compare)
 
 type local_member =
-  | Local_val of string * bool  (** [(name, is_backend_carrier)] *)
+  | Local_val of string * bool * bool * route list * bool
+      (** [(name, is_backend_carrier, is_final_val, binding_routes, binding_compiles)] *)
   | Local_mod of string * mod_denotes
   | Local_include of mod_denotes
 
@@ -293,8 +294,9 @@ and local_struct = local_member list
 
 and mod_denotes =
   | Paths of string list list
-  | Self_sub of string list * local_struct
-      (** a nested module inside the harness module currently being scanned *)
+  | Self_sub of string list * bool * local_struct
+      (** [(prefix, is_final_mod, members)] for a nested module inside the harness module currently
+          being scanned *)
   | Local_struct of local_struct
       (** a local [struct ... end] whose exported values, submodules, and includes are known *)
   | Unpacked_backend
@@ -305,7 +307,7 @@ type val_lookup = Val_hit | Val_shadowed | Val_not_found
 let rec included_paths_of members =
   List.concat_map members ~f:(function
     | Local_include (Paths ps) -> ps
-    | Local_include (Local_struct sub | Self_sub (_, sub)) -> included_paths_of sub
+    | Local_include (Local_struct sub | Self_sub (_, _, sub)) -> included_paths_of sub
     | Local_val _ | Local_mod _ | Local_include (Unpacked_backend | Shadowed) -> [])
 
 type val_denotes =
@@ -376,22 +378,30 @@ let var_name_of_pat pat =
 
 let structure_final_indices items =
   List.foldi items
-    ~init:(Map.empty (module String), -1)
-    ~f:(fun idx (last_def, last_inc) item ->
+    ~init:(Map.empty (module String), Map.empty (module String), -1)
+    ~f:(fun idx (last_val, last_mod, last_inc) item ->
       match item.pstr_desc with
       | Pstr_value (_, bindings) ->
           let vs = Lexical_scope.pattern_vars (List.map bindings ~f:(fun b -> b.pvb_pat)) in
-          let last_def = List.fold vs ~init:last_def ~f:(fun m v -> Map.set m ~key:v ~data:idx) in
-          (last_def, last_inc)
+          let last_val = List.fold vs ~init:last_val ~f:(fun m v -> Map.set m ~key:v ~data:idx) in
+          (last_val, last_mod, last_inc)
       | Pstr_primitive { pval_name = { txt; _ }; _ } ->
-          (Map.set last_def ~key:txt ~data:idx, last_inc)
-      | Pstr_include _ -> (last_def, idx)
-      | _ -> (last_def, last_inc))
+          (Map.set last_val ~key:txt ~data:idx, last_mod, last_inc)
+      | Pstr_module { pmb_name = { txt = Some name; _ }; _ } ->
+          (last_val, Map.set last_mod ~key:name ~data:idx, last_inc)
+      | Pstr_recmodule mbs ->
+          let last_mod =
+            List.fold mbs ~init:last_mod ~f:(fun m mb ->
+                match mb.pmb_name.txt with Some name -> Map.set m ~key:name ~data:idx | None -> m)
+          in
+          (last_val, last_mod, last_inc)
+      | Pstr_include _ -> (last_val, last_mod, idx)
+      | _ -> (last_val, last_mod, last_inc))
 
 (** Walks a structure with {!Lexical_scope.scoped}, resolving module aliases, value bindings, and
     opens in lexical frame order while tracking nested harness module paths, unpacked first-class
     backend modules, kernel-text routes, compiler entries, and compilation reach. *)
-let make_walker ~harness ~self ~on_item ~on_include =
+let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
   let known m = Set.mem harness.modules m in
   let submodules = harness_submodules harness in
   let routes = ref [] in
@@ -401,11 +411,18 @@ let make_walker ~harness ~self ~on_item ~on_include =
   let expr_depth = ref 0 in
   let module_prefix : string list ref = ref [] in
   let cur_item_idx = ref 0 in
-  let cur_last_def = ref (Map.empty (module String)) in
+  let cur_last_val = ref (Map.empty (module String)) in
+  let cur_last_mod = ref (Map.empty (module String)) in
   let cur_last_include = ref (-1) in
-  let is_final_export v =
+  let cur_self_members : local_member list ref = ref [] in
+  let last_walked_members : local_member list option ref = ref None in
+  let is_final_val_export v =
     !cur_item_idx > !cur_last_include
-    && match Map.find !cur_last_def v with Some last -> !cur_item_idx >= last | None -> false
+    && match Map.find !cur_last_val v with Some last -> !cur_item_idx >= last | None -> false
+  in
+  let is_final_mod_export name =
+    !cur_item_idx > !cur_last_include
+    && match Map.find !cur_last_mod name with Some last -> !cur_item_idx >= last | None -> false
   in
   let keep_key key =
     match !exclude_key with None -> true | Some self_key -> not (String.equal key self_key)
@@ -433,28 +450,50 @@ let make_walker ~harness ~self ~on_item ~on_include =
     if hit_compile then compiles := true;
     hit_direct || hit_compile
   in
+  let emit_lib_path_under target_prefix p =
+    List.iter compile_entries ~f:(fun entry_path ->
+        Option.iter (relative_suffix_under ~included_path:p ~entry_path) ~f:(fun rest ->
+            on_item (target_prefix ^ "." ^ String.concat ~sep:"." rest) [] true));
+    List.iter compiler_entries ~f:(fun entry ->
+        Option.iter (relative_suffix_under ~included_path:p ~entry_path:entry.entry_path)
+          ~f:(fun rest ->
+            on_item
+              (target_prefix ^ "." ^ String.concat ~sep:"." rest)
+              [ Compiles entry.entry_backend ] true))
+  in
+  let rec emit_local_members target_prefix members =
+    List.iter (List.rev members) ~f:(function
+      | Local_val (v, _, _, item_routes, item_compiles) ->
+          on_item (target_prefix ^ "." ^ v) item_routes item_compiles
+      | Local_mod (sub, d) -> (
+          let sub_prefix = target_prefix ^ "." ^ sub in
+          match d with
+          | Local_struct sub_m | Self_sub (_, _, sub_m) -> emit_local_members sub_prefix sub_m
+          | Paths ps -> List.iter ps ~f:(emit_lib_path_under sub_prefix)
+          | Unpacked_backend ->
+              List.iter backend_ops ~f:(fun op -> on_item (sub_prefix ^ "." ^ op) [] true)
+          | Shadowed -> ())
+      | Local_include d -> (
+          match d with
+          | Local_struct sub_m | Self_sub (_, _, sub_m) -> emit_local_members target_prefix sub_m
+          | Paths ps -> List.iter ps ~f:(emit_lib_path_under target_prefix)
+          | Unpacked_backend ->
+              List.iter backend_ops ~f:(fun op -> on_item (target_prefix ^ "." ^ op) [] true)
+          | Shadowed -> ()))
+  in
   let record_reexport m =
     match self with
     | None -> ()
     | Some m_self -> (
         let prefix_str = String.concat ~sep:"." (m_self :: List.rev !module_prefix) in
-        let emit_lib_path p =
-          List.iter compile_entries ~f:(fun entry_path ->
-              Option.iter (relative_suffix_under ~included_path:p ~entry_path) ~f:(fun rest ->
-                  on_item (prefix_str ^ "." ^ String.concat ~sep:"." rest) [] true));
-          List.iter compiler_entries ~f:(fun entry ->
-              Option.iter (relative_suffix_under ~included_path:p ~entry_path:entry.entry_path)
-                ~f:(fun rest ->
-                  on_item
-                    (prefix_str ^ "." ^ String.concat ~sep:"." rest)
-                    [ Compiles entry.entry_backend ] true))
-        in
         match m with
         | Some (Paths ps) ->
             List.iter ps ~f:(fun p ->
                 Option.iter (harness_path_of ~known p) ~f:(fun inc -> on_include !module_prefix inc);
-                emit_lib_path p)
-        | Some (Self_sub (prefix, _)) -> on_include !module_prefix (String.concat ~sep:"." prefix)
+                emit_lib_path_under prefix_str p)
+        | Some (Self_sub (prefix, true, _)) ->
+            on_include !module_prefix (String.concat ~sep:"." prefix)
+        | Some (Self_sub (_, false, members)) -> emit_local_members prefix_str members
         | Some Unpacked_backend ->
             List.iter backend_ops ~f:(fun op -> on_item (prefix_str ^ "." ^ op) [] true)
         | Some (Local_struct _ | Shadowed) | None -> ())
@@ -481,9 +520,9 @@ let make_walker ~harness ~self ~on_item ~on_include =
   let rec sub_local_struct members name =
     match members with
     | [] -> []
-    | Local_mod (n, (Local_struct s | Self_sub (_, s))) :: _ when String.equal n name -> s
+    | Local_mod (n, (Local_struct s | Self_sub (_, _, s))) :: _ when String.equal n name -> s
     | Local_mod (n, _) :: _ when String.equal n name -> []
-    | Local_include (Local_struct sub | Self_sub (_, sub)) :: rest -> (
+    | Local_include (Local_struct sub | Self_sub (_, _, sub)) :: rest -> (
         match sub_local_struct sub name with [] -> sub_local_struct rest name | s -> s)
     | _ :: rest -> sub_local_struct rest name
   in
@@ -493,11 +532,14 @@ let make_walker ~harness ~self ~on_item ~on_include =
       | Local_mod (n, m) :: _ when String.equal n name -> Some m
       | Local_include (Local_struct sub) :: rest -> (
           match go sub with Some _ as found -> found | None -> go rest)
-      | Local_include (Self_sub (prefix, sub)) :: rest -> (
-          let full = String.concat ~sep:"." (prefix @ [ name ]) in
-          if Set.mem submodules full then
-            Some (Self_sub (prefix @ [ name ], sub_local_struct sub name))
-          else match go sub with Some _ as found -> found | None -> go rest)
+      | Local_include (Self_sub (prefix, is_final_mod, sub)) :: rest -> (
+          match go sub with
+          | Some _ as found -> found
+          | None ->
+              let full = String.concat ~sep:"." (prefix @ [ name ]) in
+              if Set.mem submodules full then
+                Some (Self_sub (prefix @ [ name ], is_final_mod, sub_local_struct sub name))
+              else go rest)
       | Local_include (Paths ps) :: rest ->
           let exported =
             List.filter_map ps ~f:(fun p ->
@@ -517,7 +559,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
   let rec check_members_entries ~accept_carrier members v entries =
     match members with
     | [] -> Val_not_found
-    | Local_val (n, is_carrier) :: _ when String.equal n v ->
+    | Local_val (n, is_carrier, _, _, _) :: _ when String.equal n v ->
         if accept_carrier && is_carrier then Val_hit else Val_shadowed
     | Local_include (Paths ps) :: rest ->
         let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
@@ -526,32 +568,39 @@ let make_walker ~harness ~self ~on_item ~on_include =
     | Local_include Unpacked_backend :: rest ->
         if is_backend_op v then Val_shadowed
         else check_members_entries ~accept_carrier rest v entries
-    | Local_include (Local_struct sub | Self_sub (_, sub)) :: rest -> (
+    | Local_include (Local_struct sub | Self_sub (_, _, sub)) :: rest -> (
         match check_members_entries ~accept_carrier sub v entries with
         | (Val_hit | Val_shadowed) as r -> r
         | Val_not_found -> check_members_entries ~accept_carrier rest v entries)
     | _ :: rest -> check_members_entries ~accept_carrier rest v entries
   in
-  let rec record_in_members members name =
+  let rec record_in_members ~self_prefix members name =
     match members with
     | [] -> Val_not_found
-    | Local_val (n, _) :: _ when String.equal n name -> Val_shadowed
+    | Local_val (n, _, is_final_val, binding_routes, binding_compiles) :: _ when String.equal n name
+      ->
+        (if not (List.is_empty binding_routes) then
+           match self_prefix with
+           | Some (prefix, true) when is_final_val ->
+               let key = prefix ^ "." ^ name in
+               if keep_key key then routes := Through key :: !routes
+           | _ -> routes := binding_routes @ !routes);
+        if binding_compiles then compiles := true;
+        if (not (List.is_empty binding_routes)) || binding_compiles then Val_hit else Val_shadowed
     | Local_include Unpacked_backend :: rest ->
         if is_backend_op name then (
           compiles := true;
           Val_hit)
-        else record_in_members rest name
-    | Local_include (Self_sub (prefix, sub)) :: rest -> (
-        let key = String.concat ~sep:"." (prefix @ [ name ]) in
-        if record_harness_key key then Val_hit
-        else
-          match record_in_members sub name with
-          | (Val_hit | Val_shadowed) as r -> r
-          | Val_not_found -> record_in_members rest name)
-    | Local_include (Local_struct sub) :: rest -> (
-        match record_in_members sub name with
+        else record_in_members ~self_prefix rest name
+    | Local_include (Self_sub (prefix, is_final_mod, sub)) :: rest -> (
+        let pstr = String.concat ~sep:"." prefix in
+        match record_in_members ~self_prefix:(Some (pstr, is_final_mod)) sub name with
         | (Val_hit | Val_shadowed) as r -> r
-        | Val_not_found -> record_in_members rest name)
+        | Val_not_found -> record_in_members ~self_prefix rest name)
+    | Local_include (Local_struct sub) :: rest -> (
+        match record_in_members ~self_prefix:None sub name with
+        | (Val_hit | Val_shadowed) as r -> r
+        | Val_not_found -> record_in_members ~self_prefix rest name)
     | Local_include (Paths ps) :: rest ->
         let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
         let hit_entry = record_candidates candidates in
@@ -561,8 +610,8 @@ let make_walker ~harness ~self ~on_item ~on_include =
               | Some hp -> record_harness_key (hp ^ "." ^ name) || acc
               | None -> acc)
         in
-        if hit_entry || hit_harness then Val_hit else record_in_members rest name
-    | _ :: rest -> record_in_members rest name
+        if hit_entry || hit_harness then Val_hit else record_in_members ~self_prefix rest name
+    | _ :: rest -> record_in_members ~self_prefix rest name
   in
   let walker =
     object (self_obj)
@@ -574,16 +623,24 @@ let make_walker ~harness ~self ~on_item ~on_include =
       method! structure env items =
         if Option.is_some self && !expr_depth = 0 then (
           let saved_idx = !cur_item_idx
-          and saved_def = !cur_last_def
-          and saved_inc = !cur_last_include in
-          let last_def, last_inc = structure_final_indices items in
+          and saved_val = !cur_last_val
+          and saved_mod = !cur_last_mod
+          and saved_inc = !cur_last_include
+          and saved_members = !cur_self_members in
+          let last_val, last_mod, last_inc = structure_final_indices items in
           cur_item_idx := 0;
-          cur_last_def := last_def;
+          cur_last_val := last_val;
+          cur_last_mod := last_mod;
           cur_last_include := last_inc;
+          cur_self_members := [];
           let res = super#structure env items in
+          let walked = !cur_self_members in
           cur_item_idx := saved_idx;
-          cur_last_def := saved_def;
+          cur_last_val := saved_val;
+          cur_last_mod := saved_mod;
           cur_last_include := saved_inc;
+          cur_self_members := saved_members;
+          last_walked_members := Some walked;
           res)
         else super#structure env items
 
@@ -593,12 +650,20 @@ let make_walker ~harness ~self ~on_item ~on_include =
         env
 
       method! bind_module (env : (val_denotes, mod_denotes) Lexical_scope.env) name module_expr =
+        let walked = !last_walked_members in
+        last_walked_members := None;
         let denotes =
           match (self, !expr_depth, self_obj#module_of env module_expr) with
           | Some m, 0, Some (Local_struct ls) ->
-              Some (Self_sub ((m :: List.rev !module_prefix) @ [ name ], ls))
+              let members = Option.value walked ~default:ls in
+              Some
+                (Self_sub
+                   ((m :: List.rev !module_prefix) @ [ name ], is_final_mod_export name, members))
           | _, _, d -> d
         in
+        (match (self, !expr_depth, denotes) with
+        | Some _, 0, Some d -> cur_self_members := Local_mod (name, d) :: !cur_self_members
+        | _ -> ());
         let env =
           {
             env with
@@ -637,16 +702,18 @@ let make_walker ~harness ~self ~on_item ~on_include =
                             in
                             if not (List.is_empty exported) then Some (Paths (dedup_paths exported))
                             else walk_frames (ps :: seen_opens) rest
-                        | Some (Opened (Self_sub (prefix, ls))) -> (
-                            let full = String.concat ~sep:"." (prefix @ [ name ]) in
-                            if Set.mem submodules full then
-                              Some (Self_sub (prefix @ [ name ], sub_local_struct ls name))
-                            else
-                              match
-                                lookup_mod_in_members ~allow_unqualified_include:false ls name
-                              with
-                              | Some m -> Some m
-                              | None -> walk_frames seen_opens rest)
+                        | Some (Opened (Self_sub (prefix, is_final_mod, ls))) -> (
+                            match
+                              lookup_mod_in_members ~allow_unqualified_include:false ls name
+                            with
+                            | Some m -> Some m
+                            | None ->
+                                let full = String.concat ~sep:"." (prefix @ [ name ]) in
+                                if Set.mem submodules full then
+                                  Some
+                                    (Self_sub
+                                       (prefix @ [ name ], is_final_mod, sub_local_struct ls name))
+                                else walk_frames seen_opens rest)
                         | Some (Opened (Local_struct ls)) -> (
                             match
                               lookup_mod_in_members ~allow_unqualified_include:false ls name
@@ -669,15 +736,11 @@ let make_walker ~harness ~self ~on_item ~on_include =
               match resolve parent with
               | Some (Paths ps) ->
                   Some (Paths (dedup_paths (List.map ps ~f:(fun p -> p @ [ name ]))))
-              | Some (Self_sub (prefix, ls)) ->
-                  let full = String.concat ~sep:"." (prefix @ [ name ]) in
-                  if Set.mem submodules full then
-                    Some (Self_sub (prefix @ [ name ], sub_local_struct ls name))
-                  else
-                    Some
-                      (Option.value
-                         (lookup_mod_in_members ~allow_unqualified_include:true ls name)
-                         ~default:(Self_sub (prefix @ [ name ], sub_local_struct ls name)))
+              | Some (Self_sub (prefix, is_final_mod, ls)) -> (
+                  match lookup_mod_in_members ~allow_unqualified_include:true ls name with
+                  | Some m -> Some m
+                  | None ->
+                      Some (Self_sub (prefix @ [ name ], is_final_mod, sub_local_struct ls name)))
               | Some (Local_struct ls) -> (
                   match lookup_mod_in_members ~allow_unqualified_include:true ls name with
                   | Some m -> Some m
@@ -693,7 +756,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
             let from_opens =
               List.concat_map (active_opens env) ~f:(function
                 | Paths ps -> List.map ps ~f:(fun p -> p @ [ name ])
-                | Self_sub (_, ls) | Local_struct ls ->
+                | Self_sub (_, _, ls) | Local_struct ls ->
                     List.map (included_paths_of ls) ~f:(fun p -> p @ [ name ])
                 | Unpacked_backend | Shadowed -> [])
             in
@@ -701,7 +764,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
         | Longident.Ldot (qualifier, name) -> (
             match self_obj#module_path env qualifier with
             | Some (Paths ps) -> dedup_paths (List.map ps ~f:(fun p -> p @ [ name ]))
-            | Some (Self_sub (_, ls) | Local_struct ls) ->
+            | Some (Self_sub (_, _, ls) | Local_struct ls) ->
                 dedup_paths (List.map (included_paths_of ls) ~f:(fun p -> p @ [ name ]))
             | Some (Unpacked_backend | Shadowed) | None -> [])
         | Longident.Lapply _ -> []
@@ -721,7 +784,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                           if matches_any_entry cands entries then true else walk_frames rest
                       | Some (Opened Unpacked_backend) ->
                           if is_backend_op v then false else walk_frames rest
-                      | Some (Opened (Local_struct ls | Self_sub (_, ls))) -> (
+                      | Some (Opened (Local_struct ls | Self_sub (_, _, ls))) -> (
                           match check_members_entries ~accept_carrier:false ls v entries with
                           | Val_hit -> true
                           | Val_shadowed -> false
@@ -737,7 +800,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
             match self_obj#module_path env qualifier with
             | Some (Paths ps) ->
                 matches_any_entry (dedup_paths (List.map ps ~f:(fun p -> p @ [ v ]))) entries
-            | Some (Local_struct ls | Self_sub (_, ls)) -> (
+            | Some (Local_struct ls | Self_sub (_, _, ls)) -> (
                 match check_members_entries ~accept_carrier:false ls v entries with
                 | Val_hit -> true
                 | Val_shadowed | Val_not_found -> false)
@@ -788,7 +851,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                               let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
                               if matches_any_entry cands backend_selector_entries then true
                               else walk_frames rest
-                          | Some (Opened (Local_struct ls | Self_sub (_, ls))) -> (
+                          | Some (Opened (Local_struct ls | Self_sub (_, _, ls))) -> (
                               match
                                 check_members_entries ~accept_carrier:true ls v
                                   backend_selector_entries
@@ -805,7 +868,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                     matches_any_entry
                       (dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])))
                       backend_selector_entries
-                | Some (Local_struct ls | Self_sub (_, ls)) -> (
+                | Some (Local_struct ls | Self_sub (_, _, ls)) -> (
                     match
                       check_members_entries ~accept_carrier:true ls v backend_selector_entries
                     with
@@ -851,7 +914,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                           self_obj#pattern_bindings_classified cur_env ~carrier b.pvb_pat
                         in
                         List.fold vars ~init:members ~f:(fun acc (v, is_b) ->
-                            Local_val (v, is_b) :: acc))
+                            Local_val (v, is_b, false, [], false) :: acc))
                   in
                   let cur_env = self_obj#bind_group cur_env bindings denotes in
                   (members, cur_env)
@@ -859,7 +922,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                   let is_carrier = self_obj#is_backend_package_type cur_env pval_type in
                   let denotes = if is_carrier then Backend_val else Local in
                   let cur_env = Lexical_scope.bind_values cur_env [ txt ] denotes in
-                  (Local_val (txt, is_carrier) :: members, cur_env)
+                  (Local_val (txt, is_carrier, false, [], false) :: members, cur_env)
               | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } ->
                   let sub_denotes =
                     Option.value (self_obj#module_of cur_env pmb_expr) ~default:Shadowed
@@ -924,10 +987,20 @@ let make_walker ~harness ~self ~on_item ~on_include =
 
       method! module_binding env mb =
         match (self, !expr_depth, mb.pmb_name.txt) with
-        | Some _, 0, Some sub_name ->
+        | Some m_self, 0, Some sub_name ->
+            let rhs = self_obj#module_of env mb.pmb_expr in
             let saved = !module_prefix in
             module_prefix := sub_name :: saved;
-            record_reexport (self_obj#module_of env mb.pmb_expr);
+            let target_prefix = String.concat ~sep:"." (m_self :: List.rev !module_prefix) in
+            let is_self_alias =
+              match rhs with
+              | Some (Self_sub (prefix, _, _)) ->
+                  String.equal (String.concat ~sep:"." prefix) target_prefix
+              | _ -> false
+            in
+            if not is_self_alias then on_clear_prefix !module_prefix;
+            record_reexport rhs;
+            last_walked_members := None;
             let res = super#module_binding env mb in
             module_prefix := saved;
             res
@@ -935,7 +1008,9 @@ let make_walker ~harness ~self ~on_item ~on_include =
 
       method! opened ~top ~include_ env m =
         let _ = top in
-        if include_ && Option.is_some self && !expr_depth = 0 then record_reexport m;
+        if include_ && Option.is_some self && !expr_depth = 0 then (
+          record_reexport m;
+          Option.iter m ~f:(fun d -> cur_self_members := Local_include d :: !cur_self_members));
         match m with Some m -> push_open env m | None -> env
 
       method pattern_bindings_classified env ~carrier pat =
@@ -1053,12 +1128,21 @@ let make_walker ~harness ~self ~on_item ~on_include =
         match (self, !expr_depth) with
         | Some _, 0 ->
             List.map3_exn bindings base binding_results ~f:(fun b d result ->
+                let carrier = match d with Backend_val -> true | _ -> false in
+                let item_routes, item_compiles =
+                  match result with Some r -> r | None -> ([], false)
+                in
+                let vars, _ = self_obj#pattern_bindings_classified env ~carrier b.pvb_pat in
+                List.iter vars ~f:(fun (v, is_b) ->
+                    cur_self_members :=
+                      Local_val (v, is_b, is_final_val_export v, item_routes, item_compiles)
+                      :: !cur_self_members);
                 match (d, result) with
                 | Backend_val, _ -> Backend_val
                 | _, Some (item_routes, item_compiles) ->
                     let key, final =
                       match var_name_of_pat b.pvb_pat with
-                      | Some v -> (self_obj#self_item_key v, is_final_export v)
+                      | Some v -> (self_obj#self_item_key v, is_final_val_export v)
                       | None -> ("", false)
                     in
                     Top_self (key, final, item_routes, item_compiles)
@@ -1067,10 +1151,15 @@ let make_walker ~harness ~self ~on_item ~on_include =
 
       method! declare ~top env declaration =
         let _ = top in
+        let is_carrier = self_obj#is_backend_package_type env declaration.pval_type in
         (match (self, !expr_depth) with
-        | Some _, 0 -> on_item (self_obj#self_item_key declaration.pval_name.txt) [] false
+        | Some _, 0 ->
+            let name = declaration.pval_name.txt in
+            on_item (self_obj#self_item_key name) [] false;
+            cur_self_members :=
+              Local_val (name, is_carrier, is_final_val_export name, [], false) :: !cur_self_members
         | _ -> ());
-        if self_obj#is_backend_package_type env declaration.pval_type then Backend_val else Local
+        if is_carrier then Backend_val else Local
 
       method! ident env ident =
         match ident.txt with
@@ -1094,15 +1183,15 @@ let make_walker ~harness ~self ~on_item ~on_include =
                       match Map.find frame open_frame_key with
                       | Some (Opened Unpacked_backend) ->
                           if is_backend_op name then compiles := true else walk_frames rest
-                      | Some (Opened (Self_sub (prefix, ls))) -> (
-                          let key = String.concat ~sep:"." (prefix @ [ name ]) in
-                          if record_harness_key key then ()
-                          else
-                            match record_in_members ls name with
-                            | Val_hit | Val_shadowed -> ()
-                            | Val_not_found -> walk_frames rest)
+                      | Some (Opened (Self_sub (prefix, is_final_mod, ls))) -> (
+                          let pstr = String.concat ~sep:"." prefix in
+                          match
+                            record_in_members ~self_prefix:(Some (pstr, is_final_mod)) ls name
+                          with
+                          | Val_hit | Val_shadowed -> ()
+                          | Val_not_found -> walk_frames rest)
                       | Some (Opened (Local_struct ls)) -> (
-                          match record_in_members ls name with
+                          match record_in_members ~self_prefix:None ls name with
                           | Val_hit | Val_shadowed -> ()
                           | Val_not_found -> walk_frames rest)
                       | Some (Opened (Paths ps)) ->
@@ -1125,10 +1214,12 @@ let make_walker ~harness ~self ~on_item ~on_include =
         | Ldot (qualifier, name) -> (
             match self_obj#module_path env qualifier with
             | Some Unpacked_backend -> if is_backend_op name then compiles := true
-            | Some (Self_sub (prefix, ls)) ->
-                let key = String.concat ~sep:"." (prefix @ [ name ]) in
-                if not (record_harness_key key) then ignore (record_in_members ls name : val_lookup)
-            | Some (Local_struct ls) -> ignore (record_in_members ls name : val_lookup)
+            | Some (Self_sub (prefix, is_final_mod, ls)) ->
+                let pstr = String.concat ~sep:"." prefix in
+                ignore
+                  (record_in_members ~self_prefix:(Some (pstr, is_final_mod)) ls name : val_lookup)
+            | Some (Local_struct ls) ->
+                ignore (record_in_members ~self_prefix:None ls name : val_lookup)
             | Some (Paths ps) ->
                 let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
                 ignore (record_candidates candidates : bool);
@@ -1271,6 +1362,12 @@ let harness modules =
                     | Some suffix ->
                         compilers_ref := Set.add !compilers_ref (target_prefix ^ "." ^ suffix)
                     | None -> ())))
+            ~on_clear_prefix:(fun rev_prefix ->
+              let prefix = String.concat ~sep:"." (m :: List.rev rev_prefix) ^ "." in
+              values_ref :=
+                Map.filter_keys !values_ref ~f:(fun k -> not (String.is_prefix k ~prefix));
+              compilers_ref :=
+                Set.filter !compilers_ref ~f:(fun k -> not (String.is_prefix k ~prefix)))
         in
         ignore (walker#structure empty_env structure : structure);
         (!values_ref, !compilers_ref))
@@ -1307,7 +1404,10 @@ let base_routes harness routes =
 let classify harness ~contents =
   let structure = Codegen_text_scan.structure_of contents in
   let walker, empty_env, routes_ref, compiles_ref, _ =
-    make_walker ~harness ~self:None ~on_item:(fun _ _ _ -> ()) ~on_include:(fun _ _ -> ())
+    make_walker ~harness ~self:None
+      ~on_item:(fun _ _ _ -> ())
+      ~on_include:(fun _ _ -> ())
+      ~on_clear_prefix:(fun _ -> ())
   in
   ignore (walker#structure empty_env structure : structure);
   let routes = List.dedup_and_sort !routes_ref ~compare:compare_route in
@@ -1336,6 +1436,7 @@ let entries_named ~contents =
     make_walker ~harness:empty_harness ~self:None
       ~on_item:(fun _ _ _ -> ())
       ~on_include:(fun _ _ -> ())
+      ~on_clear_prefix:(fun _ -> ())
   in
   ignore (walker#structure empty_env structure : structure);
   List.dedup_and_sort !entries_ref ~compare:Poly.compare

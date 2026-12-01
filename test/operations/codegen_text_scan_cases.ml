@@ -2009,6 +2009,15 @@ let compile x = x|});
         {|let a = LL.Staged_compilation (fun () -> assert false)
 let b = a
 let a = b|} );
+      ( "Mod_capture",
+        {|module C = struct
+  let compile = Context.compile
+end
+let execute = C.compile
+module C = struct
+  let compile x = x
+end|}
+      );
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2343,6 +2352,13 @@ let _ = Ctx_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx
     ( "a support module rebinding a staged helper qualifies alongside compilation",
       {|let _ = (Rebind_cycle.a, Context.compile ctx comp bindings)|},
       "through Rebind_cycle.a" );
+    ( "a support helper capturing a submodule compiler before module rebinding keeps reach",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Mod_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "the rebound pure submodule in that support module does not qualify a dummy staged callback",
+      {|let _ = Mod_capture.C.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
       "none" );
