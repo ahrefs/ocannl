@@ -1177,6 +1177,23 @@ module Routine_logging_source = struct
 
   let flow_nonempty flow = flow.carries_flag || not (List.is_empty flow.params)
 
+  let compose_proj outer inner =
+    match (outer, inner) with
+    | Whole, p -> Some p
+    | List_drop n, Whole -> Some (List_drop n)
+    | List_drop n, List_nth k -> Some (List_nth (n + k))
+    | List_drop n, List_drop k -> Some (List_drop (n + k))
+    | List_nth _, Whole -> Some outer
+    | List_nth _, (List_nth _ | List_drop _) -> None
+
+  let shift_flow delta flow =
+    {
+      carries_flag = flow.carries_flag;
+      params =
+        List.filter_map flow.params ~f:(fun p ->
+            Option.map (compose_proj p.proj delta) ~f:(fun proj -> { p with proj }));
+    }
+
   type list_shape = { prefix : arg_flow list; tail : arg_flow; closed : bool }
 
   let empty_list_shape = { prefix = []; tail = empty_flow; closed = true }
@@ -1184,6 +1201,20 @@ module Routine_logging_source = struct
   let whole_flow { prefix; tail; _ } = List.fold prefix ~init:tail ~f:union_flow
   let shape_nonempty shape = flow_nonempty (whole_flow shape)
   let cons_shape hd tl = { prefix = hd :: tl.prefix; tail = tl.tail; closed = tl.closed }
+
+  let rev_shape s =
+    if s.closed then { prefix = List.rev s.prefix; tail = empty_flow; closed = true }
+    else opaque_shape (whole_flow s)
+
+  let head_flow_of_shape { prefix; tail; _ } =
+    match prefix with hd :: _ -> hd | [] -> shift_flow (List_nth 0) tail
+
+  let tail_shape_of_shape { prefix; tail; closed } =
+    match prefix with
+    | _ :: rest -> { prefix = rest; tail; closed }
+    | [] ->
+        if closed then empty_list_shape
+        else { prefix = []; tail = shift_flow (List_drop 1) tail; closed = false }
 
   let union_shape a b =
     let rec zip p1 p2 =
@@ -1213,18 +1244,30 @@ module Routine_logging_source = struct
     slots : slot_binding list;
     pos_arity : int;
     req_labels : string list;
+    opt_defaults : (string * list_shape) list;
     captured : arg_flow;
   }
 
   let launcher ~pos_arity ~argv_pos =
-    { slots = [ (Positional argv_pos, Whole) ]; pos_arity; req_labels = []; captured = empty_flow }
+    {
+      slots = [ (Positional argv_pos, Whole) ];
+      pos_arity;
+      req_labels = [];
+      opt_defaults = [];
+      captured = empty_flow;
+    }
 
   type combinator_kind =
-    | Comb_flat of { arity : int; flow : arg_flow }
+    | Comb_id
+    | Comb_rev
+    | Comb_concat
+    | Comb_filter_opt
     | Comb_cons
     | Comb_cons_hd of arg_flow
     | Comb_append
     | Comb_append_lhs of list_shape
+    | Comb_rev_append
+    | Comb_rev_append_lhs of list_shape
 
   type value_denotes =
     | Val_other
@@ -1348,34 +1391,32 @@ module Routine_logging_source = struct
              (name, Val_subprocess (launcher ~pos_arity ~argv_pos:1))))
       ()
 
-  let combinator arity = Val_arg_combinator (Comb_flat { arity; flow = empty_flow })
-
   let stdlib_list_combinator_vals =
     [
       ("append", Val_arg_combinator Comb_append);
-      ("concat", combinator 1);
-      ("flatten", combinator 1);
-      ("rev_append", combinator 2);
+      ("concat", Val_arg_combinator Comb_concat);
+      ("flatten", Val_arg_combinator Comb_concat);
+      ("rev_append", Val_arg_combinator Comb_rev_append);
       ("cons", Val_arg_combinator Comb_cons);
-      ("rev", combinator 1);
+      ("rev", Val_arg_combinator Comb_rev);
     ]
 
   let base_list_combinator_vals =
     [
       ("append", Val_arg_combinator Comb_append);
-      ("concat", combinator 1);
-      ("rev_append", combinator 2);
+      ("concat", Val_arg_combinator Comb_concat);
+      ("rev_append", Val_arg_combinator Comb_rev_append);
       ("cons", Val_arg_combinator Comb_cons);
-      ("filter_opt", combinator 1);
-      ("rev", combinator 1);
+      ("filter_opt", Val_arg_combinator Comb_filter_opt);
+      ("rev", Val_arg_combinator Comb_rev);
     ]
 
   let array_combinator_vals =
     [
-      ("of_list", combinator 1);
-      ("append", combinator 2);
-      ("concat", combinator 1);
-      ("to_list", combinator 1);
+      ("of_list", Val_arg_combinator Comb_id);
+      ("append", Val_arg_combinator Comb_append);
+      ("concat", Val_arg_combinator Comb_concat);
+      ("to_list", Val_arg_combinator Comb_id);
     ]
 
   let mod_stdlib_list =
@@ -1666,23 +1707,60 @@ module Routine_logging_source = struct
     else if has_debug_logs_arg args then Disabled
     else state
 
+  let is_none_expr expr =
+    match (unwrap_expr expr).pexp_desc with
+    | Pexp_construct ({ txt = Lident "None" | Ldot (Lident ("Stdlib" | "Base"), "None"); _ }, None)
+      ->
+        true
+    | _ -> false
+
+  let unwrap_some_expr expr =
+    match (unwrap_expr expr).pexp_desc with
+    | Pexp_construct
+        ({ txt = Lident "Some" | Ldot (Lident ("Stdlib" | "Base"), "Some"); _ }, Some inner) ->
+        Some inner
+    | _ -> None
+
+  let rec literal_list_elements expr =
+    match (unwrap_expr expr).pexp_desc with
+    | Pexp_construct ({ txt = Lident "[]"; _ }, None) -> Some []
+    | Pexp_construct ({ txt = Lident "::"; _ }, Some { pexp_desc = Pexp_tuple [ hd; tl ]; _ }) ->
+        Option.map (literal_list_elements tl) ~f:(fun rest -> hd :: rest)
+    | _ -> None
+
   let apply_subprocess ~project_flow spec args =
     let positional =
       List.filter_map args ~f:(function Asttypes.Nolabel, arg -> Some arg | _ -> None)
     in
     let labelled =
       List.filter_map args ~f:(function
-        | (Asttypes.Labelled name | Asttypes.Optional name), arg -> Some (name, arg)
+        | Asttypes.Labelled name, arg -> Some (name, `Labelled arg)
+        | Asttypes.Optional name, arg -> Some (name, `Optional arg)
         | Asttypes.Nolabel, _ -> None)
+    in
+    let flow_for_labelled name proj = function
+      | `Labelled e -> project_flow proj e
+      | `Optional e -> (
+          let default_flow () =
+            Option.value_map
+              (List.Assoc.find spec.opt_defaults name ~equal:String.equal)
+              ~default:empty_flow ~f:(project_shape proj)
+          in
+          if is_none_expr e then default_flow ()
+          else
+            match unwrap_some_expr e with
+            | Some inner -> project_flow proj inner
+            | None -> union_flow (project_flow proj e) (default_flow ()))
     in
     let captured =
       List.fold spec.slots ~init:spec.captured ~f:(fun acc (slot, proj) ->
-          let arg =
-            match slot with
-            | Positional i -> List.nth positional i
-            | Labelled_arg name -> List.Assoc.find labelled name ~equal:String.equal
-          in
-          match arg with None -> acc | Some e -> union_flow acc (project_flow proj e))
+          match slot with
+          | Positional i ->
+              Option.value_map (List.nth positional i) ~default:acc ~f:(fun e ->
+                  union_flow acc (project_flow proj e))
+          | Labelled_arg name ->
+              Option.value_map (List.Assoc.find labelled name ~equal:String.equal) ~default:acc
+                ~f:(fun supplied -> union_flow acc (flow_for_labelled name proj supplied)))
     in
     let positional_count = List.length positional in
     let supplied_labels = List.map labelled ~f:fst in
@@ -1699,8 +1777,30 @@ module Routine_logging_source = struct
               if List.mem supplied_labels name ~equal:String.equal then None
               else Some (Labelled_arg name, proj))
     in
-    if Int.equal rem_pos 0 && List.is_empty rem_labels then `Launched captured
-    else `Partial { slots = rem_slots; pos_arity = rem_pos; req_labels = rem_labels; captured }
+    let rem_opt_defaults =
+      List.filter spec.opt_defaults ~f:(fun (name, _) ->
+          not (List.mem supplied_labels name ~equal:String.equal))
+    in
+    if Int.equal rem_pos 0 && List.is_empty rem_labels then
+      let captured =
+        List.fold rem_slots ~init:captured ~f:(fun acc (slot, proj) ->
+            match slot with
+            | Positional _ -> acc
+            | Labelled_arg name ->
+                Option.value_map (List.Assoc.find rem_opt_defaults name ~equal:String.equal)
+                  ~default:acc ~f:(fun default_shape ->
+                    union_flow acc (project_shape proj default_shape)))
+      in
+      `Launched captured
+    else
+      `Partial
+        {
+          slots = rem_slots;
+          pos_arity = rem_pos;
+          req_labels = rem_labels;
+          opt_defaults = rem_opt_defaults;
+          captured;
+        }
 
   let bind_patterns_other env patterns =
     let env = Scope.bind_values env (Scope.pattern_vars patterns) Val_other in
@@ -1711,35 +1811,39 @@ module Routine_logging_source = struct
             Map.set mods ~key:name ~data:empty_exports);
     }
 
-  let rec bind_param_pattern env owner slot proj pat =
+  let rec collect_shape_bindings shape pat =
     match (unwrap_pat pat).ppat_desc with
-    | Ppat_var { txt; _ } ->
-        Scope.bind_values env [ txt ]
-          (Val_flow (opaque_shape { carries_flag = false; params = [ { owner; slot; proj } ] }))
-    | Ppat_alias (inner, { txt; _ }) ->
-        let env = bind_param_pattern env owner slot proj inner in
-        Scope.bind_values env [ txt ]
-          (Val_flow (opaque_shape { carries_flag = false; params = [ { owner; slot; proj } ] }))
+    | Ppat_var { txt; _ } -> [ (txt, shape) ]
+    | Ppat_alias (inner, { txt; _ }) -> (txt, shape) :: collect_shape_bindings shape inner
     | Ppat_construct ({ txt = Lident "::"; _ }, Some (_, { ppat_desc = Ppat_tuple [ hd; tl ]; _ }))
-      -> (
-        let hd_proj, tl_proj =
-          match proj with
-          | Whole -> (Some (List_nth 0), Some (List_drop 1))
-          | List_drop n -> (Some (List_nth n), Some (List_drop (n + 1)))
-          | List_nth _ -> (None, None)
-        in
-        let env =
-          match hd_proj with
-          | Some p -> bind_param_pattern env owner slot p hd
-          | None -> bind_patterns_other env [ hd ]
-        in
-        match tl_proj with
-        | Some p -> bind_param_pattern env owner slot p tl
-        | None -> bind_patterns_other env [ tl ])
+      ->
+        collect_shape_bindings (opaque_shape (head_flow_of_shape shape)) hd
+        @ collect_shape_bindings (tail_shape_of_shape shape) tl
     | Ppat_construct
         ({ txt = Lident "Some" | Ldot (Lident ("Stdlib" | "Base"), "Some"); _ }, Some (_, inner)) ->
-        bind_param_pattern env owner slot proj inner
-    | _ -> bind_patterns_other env [ pat ]
+        collect_shape_bindings shape inner
+    | Ppat_or (p1, p2) ->
+        let b1 = collect_shape_bindings shape p1 in
+        let b2 = collect_shape_bindings shape p2 in
+        List.fold b2 ~init:b1 ~f:(fun acc (name, s2) ->
+            match List.Assoc.find acc name ~equal:String.equal with
+            | None -> (name, s2) :: acc
+            | Some s1 -> List.Assoc.add acc name (union_shape s1 s2) ~equal:String.equal)
+    | _ -> []
+
+  let bind_shape_pattern env shape pat =
+    let env = bind_patterns_other env [ pat ] in
+    List.fold (collect_shape_bindings shape pat) ~init:env ~f:(fun env (name, bound_shape) ->
+        let den =
+          if shape_nonempty bound_shape || bound_shape.closed then Val_flow bound_shape
+          else Val_other
+        in
+        Scope.bind_values env [ name ] den)
+
+  let bind_param_pattern env owner slot proj pat =
+    bind_shape_pattern env
+      (opaque_shape { carries_flag = false; params = [ { owner; slot; proj } ] })
+      pat
 
   let bind_value_group env bindings denotes =
     let init =
@@ -1859,11 +1963,55 @@ module Routine_logging_source = struct
           match simple_pat_names binding.pvb_pat with
           | Some _ -> expr_denotes rhs_scope binding.pvb_expr
           | None -> Val_other)
+    and concat_shape_of env arg =
+      let elems_opt =
+        match (unwrap_expr arg).pexp_desc with
+        | Pexp_array elems -> Some elems
+        | _ -> literal_list_elements arg
+      in
+      match elems_opt with
+      | Some elems ->
+          List.fold elems ~init:empty_list_shape ~f:(fun acc e ->
+              append_shape acc (arg_shape_of env e))
+      | None -> opaque_shape (arg_flow_of env arg)
+    and filter_opt_shape_of env arg =
+      match literal_list_elements arg with
+      | None -> opaque_shape (arg_flow_of env arg)
+      | Some elems ->
+          let rec build prefix = function
+            | [] -> { prefix = List.rev prefix; tail = empty_flow; closed = true }
+            | e :: rest -> (
+                if is_none_expr e then build prefix rest
+                else
+                  match unwrap_some_expr e with
+                  | Some inner -> build (arg_flow_of env inner :: prefix) rest
+                  | None ->
+                      let tail =
+                        List.fold (e :: rest) ~init:empty_flow ~f:(fun acc x ->
+                            union_flow acc (arg_flow_of env x))
+                      in
+                      { prefix = List.rev prefix; tail; closed = false })
+          in
+          build [] elems
+    and bind_match_pattern env scrutinee pat =
+      match simple_pat_names pat with
+      | Some names ->
+          let den = expr_denotes env scrutinee in
+          Scope.bind_values (bind_patterns_other env [ pat ]) names den
+      | None -> bind_shape_pattern env (arg_shape_of env scrutinee) pat
     and apply_combinator env kind args =
       let positional =
         List.filter_map args ~f:(function Asttypes.Nolabel, arg -> Some arg | _ -> None)
       in
       match (kind, positional) with
+      | Comb_id, [] -> `Partial Comb_id
+      | Comb_id, arg :: _ -> `Done (arg_shape_of env arg)
+      | Comb_rev, [] -> `Partial Comb_rev
+      | Comb_rev, arg :: _ -> `Done (rev_shape (arg_shape_of env arg))
+      | Comb_concat, [] -> `Partial Comb_concat
+      | Comb_concat, arg :: _ -> `Done (concat_shape_of env arg)
+      | Comb_filter_opt, [] -> `Partial Comb_filter_opt
+      | Comb_filter_opt, arg :: _ -> `Done (filter_opt_shape_of env arg)
       | Comb_cons, [] -> `Partial Comb_cons
       | Comb_cons, [ hd ] -> `Partial (Comb_cons_hd (arg_flow_of env hd))
       | Comb_cons, hd :: tl :: _ -> `Done (cons_shape (arg_flow_of env hd) (arg_shape_of env tl))
@@ -1875,14 +2023,13 @@ module Routine_logging_source = struct
           `Done (append_shape (arg_shape_of env lhs) (arg_shape_of env rhs))
       | Comb_append_lhs lhs_shape, [] -> `Partial (Comb_append_lhs lhs_shape)
       | Comb_append_lhs lhs_shape, rhs :: _ -> `Done (append_shape lhs_shape (arg_shape_of env rhs))
-      | Comb_flat { arity; flow }, _ ->
-          let combined =
-            List.fold args ~init:flow ~f:(fun acc (_, arg) -> union_flow acc (arg_flow_of env arg))
-          in
-          let positional_count = List.length positional in
-          if positional_count < arity then
-            `Partial (Comb_flat { arity = arity - positional_count; flow = combined })
-          else `Done (opaque_shape combined)
+      | Comb_rev_append, [] -> `Partial Comb_rev_append
+      | Comb_rev_append, [ lhs ] -> `Partial (Comb_rev_append_lhs (arg_shape_of env lhs))
+      | Comb_rev_append, lhs :: rhs :: _ ->
+          `Done (append_shape (rev_shape (arg_shape_of env lhs)) (arg_shape_of env rhs))
+      | Comb_rev_append_lhs lhs_shape, [] -> `Partial (Comb_rev_append_lhs lhs_shape)
+      | Comb_rev_append_lhs lhs_shape, rhs :: _ ->
+          `Done (append_shape (rev_shape lhs_shape) (arg_shape_of env rhs))
     and arg_shape_of env expr =
       let expr = unwrap_expr expr in
       match Sources.string_literal expr with
@@ -1911,17 +2058,17 @@ module Routine_logging_source = struct
               union_shape (arg_shape_of env then_)
                 (Option.value_map else_ ~default:(opaque_shape empty_flow) ~f:(arg_shape_of env))
           | Pexp_match (_, []) -> opaque_shape empty_flow
-          | Pexp_match (_, first :: rest) ->
-              let init = arg_shape_of (bind_patterns_other env [ first.pc_lhs ]) first.pc_rhs in
-              List.fold rest ~init ~f:(fun acc c ->
-                  union_shape acc (arg_shape_of (bind_patterns_other env [ c.pc_lhs ]) c.pc_rhs))
+          | Pexp_match (scrutinee, first :: rest) ->
+              let case_shape c =
+                arg_shape_of (bind_match_pattern env scrutinee c.pc_lhs) c.pc_rhs
+              in
+              List.fold rest ~init:(case_shape first) ~f:(fun acc c ->
+                  union_shape acc (case_shape c))
           | Pexp_try (body, cases) ->
               List.fold cases ~init:(arg_shape_of env body) ~f:(fun acc c ->
                   union_shape acc (arg_shape_of (bind_patterns_other env [ c.pc_lhs ]) c.pc_rhs))
           | Pexp_array elems ->
-              opaque_shape
-                (List.fold elems ~init:empty_flow ~f:(fun acc e ->
-                     union_flow acc (arg_flow_of env e)))
+              { prefix = List.map elems ~f:(arg_flow_of env); tail = empty_flow; closed = true }
           | Pexp_construct ({ txt = Lident "[]"; _ }, None) -> empty_list_shape
           | Pexp_construct ({ txt = Lident "::"; _ }, Some { pexp_desc = Pexp_tuple [ hd; tl ]; _ })
             ->
@@ -1954,33 +2101,56 @@ module Routine_logging_source = struct
               Hashtbl.set fn_slots_cache ~key ~data:spec;
               spec
     and compute_subprocess_spec env expr =
-      let fold_params pos req_labels acc params =
-        List.fold params ~init:(pos, req_labels, acc) ~f:(fun (pos, req_labels, acc) param ->
+      let fold_params pos req_labels opt_defaults acc params =
+        List.fold params ~init:(pos, req_labels, opt_defaults, acc)
+          ~f:(fun (pos, req_labels, opt_defaults, acc) param ->
             match param.pparam_desc with
-            | Pparam_val (label, _, pat) ->
-                let next_pos, req_labels, slot =
+            | Pparam_val (label, default_opt, pat) ->
+                let next_pos, req_labels, opt_defaults, slot =
                   match label with
-                  | Asttypes.Nolabel -> (pos + 1, req_labels, Positional pos)
-                  | Labelled name -> (pos, name :: req_labels, Labelled_arg name)
-                  | Optional name -> (pos, req_labels, Labelled_arg name)
+                  | Asttypes.Nolabel -> (pos + 1, req_labels, opt_defaults, Positional pos)
+                  | Labelled name -> (pos, name :: req_labels, opt_defaults, Labelled_arg name)
+                  | Optional name ->
+                      let opt_defaults =
+                        match default_opt with
+                        | None -> opt_defaults
+                        | Some default_expr ->
+                            let default_shape = arg_shape_of env default_expr in
+                            if shape_nonempty default_shape || default_shape.closed then
+                              (name, default_shape) :: opt_defaults
+                            else opt_defaults
+                      in
+                      (pos, req_labels, opt_defaults, Labelled_arg name)
                 in
-                (next_pos, req_labels, (slot, pat) :: acc)
-            | Pparam_newtype _ -> (pos, req_labels, acc))
+                (next_pos, req_labels, opt_defaults, (slot, pat) :: acc)
+            | Pparam_newtype _ -> (pos, req_labels, opt_defaults, acc))
       in
-      let rec collect_params pos req_labels acc e =
+      let rec collect_params pos req_labels opt_defaults acc e =
         match (unwrap_expr e).pexp_desc with
         | Pexp_function (params, None, Pfunction_body body) ->
-            let pos, req_labels, acc = fold_params pos req_labels acc params in
-            collect_params pos req_labels acc body
+            let pos, req_labels, opt_defaults, acc =
+              fold_params pos req_labels opt_defaults acc params
+            in
+            collect_params pos req_labels opt_defaults acc body
         | Pexp_function (params, _, Pfunction_body body) ->
-            let pos, req_labels, acc = fold_params pos req_labels acc params in
-            (pos, List.rev req_labels, List.rev acc, `Body body)
+            let pos, req_labels, opt_defaults, acc =
+              fold_params pos req_labels opt_defaults acc params
+            in
+            (pos, List.rev req_labels, List.rev opt_defaults, List.rev acc, `Body body)
         | Pexp_function (params, _, Pfunction_cases (cases, _, _)) ->
-            let pos, req_labels, acc = fold_params pos req_labels acc params in
-            (pos + 1, List.rev req_labels, List.rev acc, `Cases (Positional pos, cases))
-        | _ -> (pos, List.rev req_labels, List.rev acc, `Body e)
+            let pos, req_labels, opt_defaults, acc =
+              fold_params pos req_labels opt_defaults acc params
+            in
+            ( pos + 1,
+              List.rev req_labels,
+              List.rev opt_defaults,
+              List.rev acc,
+              `Cases (Positional pos, cases) )
+        | _ -> (pos, List.rev req_labels, List.rev opt_defaults, List.rev acc, `Body e)
       in
-      let pos_arity, req_labels, param_specs, body_kind = collect_params 0 [] [] expr in
+      let pos_arity, req_labels, opt_defaults, param_specs, body_kind =
+        collect_params 0 [] [] [] expr
+      in
       let has_named_param =
         List.exists param_specs ~f:(fun (_, pat) ->
             not (List.is_empty (Scope.pattern_vars [ pat ])))
@@ -2019,19 +2189,14 @@ module Routine_logging_source = struct
 
             method! expression env e =
               match e.pexp_desc with
-              | Pexp_match (scrutinee, cases) -> (
+              | Pexp_match (scrutinee, cases) ->
                   ignore (self#expression env scrutinee : expression);
-                  match (arg_flow_of env scrutinee).params with
-                  | [ p ] when Int.equal p.owner owner ->
-                      List.iter cases ~f:(fun c ->
-                          let inner = bind_param_pattern env owner p.slot p.proj c.pc_lhs in
-                          Option.iter c.pc_guard ~f:(fun g ->
-                              ignore (self#expression inner g : expression));
-                          ignore (self#expression inner c.pc_rhs : expression));
-                      e
-                  | _ ->
-                      List.iter cases ~f:(fun c -> ignore (self#case env c : case));
-                      e)
+                  List.iter cases ~f:(fun c ->
+                      let inner = bind_match_pattern env scrutinee c.pc_lhs in
+                      Option.iter c.pc_guard ~f:(fun g ->
+                          ignore (self#expression inner g : expression));
+                      ignore (self#expression inner c.pc_rhs : expression));
+                  e
               | Pexp_apply _ ->
                   (let fn, args = flatten_apply env e in
                    match expr_denotes env fn with
@@ -2056,7 +2221,7 @@ module Routine_logging_source = struct
                 ignore (collector#expression case_env c.pc_rhs : expression)));
         match List.rev !found_slots with
         | [] -> None
-        | slots -> Some { slots; pos_arity; req_labels; captured = empty_flow })
+        | slots -> Some { slots; pos_arity; req_labels; opt_defaults; captured = empty_flow })
     and expr_denotes env expr =
       match (unwrap_expr expr).pexp_desc with
       | Pexp_ident { txt; _ } -> resolve_value env txt
@@ -2105,7 +2270,7 @@ module Routine_logging_source = struct
     in
     let found = ref false in
     let visitor =
-      object
+      object (self)
         inherit [value_denotes, module_denotes] Scope.scoped as super
         method local = Val_other
         method! shadowed = Some empty_exports
@@ -2119,36 +2284,49 @@ module Routine_logging_source = struct
           | None -> Val_other
 
         method! expression env expr =
-          if not !found then (
-            (match expr.pexp_desc with
-            | Pexp_setfield (receiver, { txt = field; _ }, value)
-              when String.equal
-                     (List.last_exn (Sources.flatten_longident field))
-                     routine_logging_key
-                   && Option.exists (Sources.longident_of receiver) ~f:(fun path ->
-                       String.equal (List.last_exn path) "settings") ->
-                if not (is_static_false value) then found := true
-            | Pexp_apply (operator, [ (Nolabel, prefix); (Nolabel, _) ])
-              when Poly.equal (expr_denotes env operator) Val_string_concat
-                   && Option.exists (Sources.string_literal prefix) ~f:(fun value ->
-                       List.mem routine_logging_prefixes value ~equal:String.equal) ->
-                found := true
-            | Pexp_apply _ -> (
-                let fn, args = flatten_apply env expr in
-                match expr_denotes env fn with
-                | Val_enable_all_debugs state ->
-                    let has_positional =
-                      List.exists args ~f:(function Asttypes.Nolabel, _ -> true | _ -> false)
-                    in
-                    if has_positional && Poly.equal (advance_debug_logs_state state args) Enabled
-                    then found := true
-                | Val_subprocess spec -> (
-                    match apply_subprocess ~project_flow:(project_arg_flow env) spec args with
-                    | `Launched flow when flow.carries_flag -> found := true
-                    | `Launched _ | `Partial _ -> ())
-                | _ -> ())
-            | _ -> ());
-            if not !found then ignore (super#expression env expr : expression));
+          (if not !found then
+             match expr.pexp_desc with
+             | Pexp_match (scrutinee, cases) ->
+                 ignore (self#expression env scrutinee : expression);
+                 if not !found then
+                   List.iter cases ~f:(fun c ->
+                       if not !found then (
+                         let inner = bind_match_pattern env scrutinee c.pc_lhs in
+                         Option.iter c.pc_guard ~f:(fun g ->
+                             ignore (self#expression inner g : expression));
+                         if not !found then ignore (self#expression inner c.pc_rhs : expression)))
+             | _ ->
+                 (match expr.pexp_desc with
+                 | Pexp_setfield (receiver, { txt = field; _ }, value)
+                   when String.equal
+                          (List.last_exn (Sources.flatten_longident field))
+                          routine_logging_key
+                        && Option.exists (Sources.longident_of receiver) ~f:(fun path ->
+                            String.equal (List.last_exn path) "settings") ->
+                     if not (is_static_false value) then found := true
+                 | Pexp_apply (operator, [ (Nolabel, prefix); (Nolabel, _) ])
+                   when Poly.equal (expr_denotes env operator) Val_string_concat
+                        && Option.exists (Sources.string_literal prefix) ~f:(fun value ->
+                            List.mem routine_logging_prefixes value ~equal:String.equal) ->
+                     found := true
+                 | Pexp_apply _ -> (
+                     let fn, args = flatten_apply env expr in
+                     match expr_denotes env fn with
+                     | Val_enable_all_debugs state ->
+                         let has_positional =
+                           List.exists args ~f:(function Asttypes.Nolabel, _ -> true | _ -> false)
+                         in
+                         if
+                           has_positional
+                           && Poly.equal (advance_debug_logs_state state args) Enabled
+                         then found := true
+                     | Val_subprocess spec -> (
+                         match apply_subprocess ~project_flow:(project_arg_flow env) spec args with
+                         | `Launched flow when flow.carries_flag -> found := true
+                         | `Launched _ | `Partial _ -> ())
+                     | _ -> ())
+                 | _ -> ());
+                 if not !found then ignore (super#expression env expr : expression));
           expr
       end
     in
@@ -7085,6 +7263,22 @@ let family_control () =
          \"argv\"\n\
          let argv = [ \"probe\"; \"--ocannl_debug_log_from_routines=true\" ]\n\
          let () = ignore (launch argv)\n" );
+      ( "destructuring wrapper with List.rev moving flag into args tail",
+        "let launch = function hint :: args -> Printf.eprintf \"%s\" hint; Fresh_process.run args \
+         | [] -> invalid_arg \"argv\"\n\
+         let () = ignore (launch (List.rev [ \"--ocannl_debug_log_from_routines=true\"; \
+         \"--child\" ]))\n" );
+      ( "wrapper passing match-unwrapped optional argv into launcher",
+        "let launch argv = Fresh_process.run (match argv with Some args -> args | None -> [])\n\
+         let () = ignore (launch (Some [ \"--ocannl_debug_log_from_routines=true\" ]))\n" );
+      ( "wrapper optional argv default supplies logging flag when omitted",
+        "let launch ?(args = [ \"--ocannl_debug_log_from_routines=true\" ]) () = Fresh_process.run \
+         args\n\
+         let () = ignore (launch ())\n" );
+      ( "wrapper optional argv default supplies logging flag on explicit None",
+        "let launch ?(args = [ \"--ocannl_debug_log_from_routines=true\" ]) () = Fresh_process.run \
+         args\n\
+         let () = ignore (launch ?args:None ())\n" );
       ( "Base.List.filter_opt preserves flag option into subprocess argv",
         "open Base\n\
          let () = ignore (Fresh_process.run (List.filter_opt [ Some \
@@ -7140,6 +7334,25 @@ let family_control () =
          | [] -> invalid_arg \"argv\"\n\
          let argv = [ \"--ocannl_debug_log_from_routines=true\"; \"--child\" ]\n\
          let () = ignore (launch argv)\n" );
+      ( "destructuring wrapper with List.rev moving flag into discarded hint head",
+        "let launch = function hint :: args -> Printf.eprintf \"%s\" hint; Fresh_process.run args \
+         | [] -> invalid_arg \"argv\"\n\
+         let () = ignore (launch (List.rev [ \"--child\"; \
+         \"--ocannl_debug_log_from_routines=true\" ]))\n" );
+      ( "wrapper passing match-unwrapped optional argv receives None",
+        "let launch argv = Fresh_process.run (match argv with Some args -> args | None -> [])\n\
+         let () = ignore (launch None)\n" );
+      ( "wrapper passing match-destructured argv tail drops flag in head",
+        "let launch argv = Fresh_process.run (match argv with _ :: args -> args | [] -> [])\n\
+         let () = ignore (launch [ \"--ocannl_debug_log_from_routines=true\"; \"--child\" ])\n" );
+      ( "wrapper optional argv default overridden by non-logging caller args",
+        "let launch ?(args = [ \"--ocannl_debug_log_from_routines=true\" ]) () = Fresh_process.run \
+         args\n\
+         let () = ignore (launch ~args:[ \"--child\" ] ())\n" );
+      ( "uncalled partial wrapper with optional logging argv default",
+        "let launch ?(other = 0) ?(args = [ \"--ocannl_debug_log_from_routines=true\" ]) () = \
+         ignore other; Fresh_process.run args\n\
+         let _unused = launch ~other:1\n" );
       ( "Stdlib.List open does not shadow local filter_opt with a Base combinator",
         "let filter_opt _ = []\n\
          let () = ignore (Fresh_process.run Stdlib.List.(rev (filter_opt [ \
