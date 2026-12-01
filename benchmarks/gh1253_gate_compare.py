@@ -25,9 +25,11 @@ Calibration TSV & timing-admission reader boundary (closed allowlist):
   ValueError.
 - When either arm is missing its admitted timing row, per-candidate status is
   reported from the TSV (`refused (<settle>:<admission>=<count>, ...)` when one
-  or more matching refused rows exist; `not_timed` on a 14-column TSV with no
-  matching row; `unavailable (legacy 12-column TSV)` or `unavailable (no
-  calibration rows)` otherwise) alongside the arm-wide `timing_decisions` field
+  or more matching refused rows exist; `not_timed` when every row is a current
+  14-column row with a non-empty `settle`; `unavailable (legacy calibration
+  TSV)` when any 12-column row or re-emitted legacy 14-column row with empty
+  `settle` is present; or `unavailable (no calibration rows)` when no rows exist)
+  alongside the arm-wide `timing_decisions` field
   of `rank-site: tune` (`none` or comma-separated
   `<settle>:<admission>=<positive int>` where `<settle>` is in KNOWN_SETTLES and
   `<admission>` is in KNOWN_ADMISSIONS, pinned against Autotune's emitters in
@@ -195,11 +197,14 @@ def parse_calibration_row(path, backend, line):
                 )
             if not fields[1] or not fields[2]:
                 raise ValueError(f"{path}: incomplete refused calibration row for {fields[3]!r}")
-        return fields, admission, settle, True
+        # A 14-column admitted row with an empty settle is a re-emitted legacy row
+        # (Cost_model.Calibration.to_line on a parsed 11/12-column row), which carries no
+        # refusal-recording guarantee from the original producer.
+        return fields, admission, settle, bool(settle)
     return fields, "admitted", "", False
 
 
-def format_candidate_status(refused_rows, *, saw_current_14, saw_legacy_12):
+def format_candidate_status(refused_rows, *, saw_current_14, saw_legacy):
     """Summarize per-candidate refusal rows or why no refusal row could be attributed."""
     if refused_rows:
         counts = {}
@@ -213,10 +218,10 @@ def format_candidate_status(refused_rows, *, saw_current_14, saw_legacy_12):
             f"{settle}:{adm}={count}" for (settle, adm), count in ordered
         )
         return f"refused ({detail})"
-    if saw_current_14 and not saw_legacy_12:
+    if saw_current_14 and not saw_legacy:
         return "not_timed"
-    if saw_legacy_12:
-        return "unavailable (legacy 12-column TSV)"
+    if saw_legacy:
+        return "unavailable (legacy calibration TSV)"
     return "unavailable (no calibration rows)"
 
 
@@ -224,7 +229,7 @@ def joined_row(path, backend, label, preset_digest):
     admitted_rows = []
     refused_rows = []
     saw_current_14 = False
-    saw_legacy_12 = False
+    saw_legacy = False
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
@@ -232,11 +237,11 @@ def joined_row(path, backend, label, preset_digest):
     for line in lines:
         if not line or line.startswith("#"):
             continue
-        fields, admission, settle, is_current_14 = parse_calibration_row(path, backend, line)
-        if is_current_14:
+        fields, admission, settle, has_refusal_schema = parse_calibration_row(path, backend, line)
+        if has_refusal_schema:
             saw_current_14 = True
         else:
-            saw_legacy_12 = True
+            saw_legacy = True
         if (fields[1] == preset_digest if preset_digest is not None else fields[3] == label):
             if admission == "admitted":
                 admitted_rows.append(fields)
@@ -246,7 +251,7 @@ def joined_row(path, backend, label, preset_digest):
         key = f"{label!r} at digest {preset_digest}" if preset_digest is not None else repr(label)
         if len(admitted_rows) == 0:
             status = format_candidate_status(
-                refused_rows, saw_current_14=saw_current_14, saw_legacy_12=saw_legacy_12
+                refused_rows, saw_current_14=saw_current_14, saw_legacy=saw_legacy
             )
             raise MissingTimingRowError(path, key, status)
         raise ValueError(f"{path}: expected one timing row for {key}, found {len(admitted_rows)}")

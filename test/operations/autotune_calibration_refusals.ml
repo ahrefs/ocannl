@@ -62,14 +62,30 @@ let run_search ~tag ~scope ~script =
   let comp = Train.forward y in
   let ctx = Context.cpu () in
   let report = ref None in
+  let observed = ref [] in
+  let recording_script ~label ~digest ms =
+    observed := (label, Autotune.digest_tag digest) :: !observed;
+    script ~label ~digest ms
+  in
   let _ctx, _routine =
     scope (fun () ->
-        Autotune.Seam.with_value Autotune.on_candidate_measured script (fun () ->
+        Autotune.Seam.with_value Autotune.on_candidate_measured recording_script (fun () ->
             Autotune.tune ~name:tag ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:""
               ~report:(fun r -> report := Some r)
               ctx comp Ir.Indexing.Empty))
   in
-  Option.value_exn ~here:[%here] !report
+  (Option.value_exn ~here:[%here] !report, List.rev !observed)
+
+let sort_identities xs =
+  List.sort xs ~compare:(fun (l1, d1) (l2, d2) ->
+      match String.compare l1 l2 with 0 -> String.compare d1 d2 | c -> c)
+
+let equal_identities a b =
+  List.equal
+    (fun (l1, d1) (l2, d2) -> String.equal l1 l2 && String.equal d1 d2)
+    (sort_identities a) (sort_identities b)
+
+let row_identities rows = List.map rows ~f:(fun r -> (r.Cal.label, r.Cal.digest))
 
 let settle_multiset_of_report (r : Autotune.report) =
   List.concat_map r.Autotune.timing_decisions ~f:(fun (settle, _adm, count) ->
@@ -126,15 +142,15 @@ let () =
   assert (not (String.is_empty file));
   if Stdlib.Sys.file_exists file then Stdlib.Sys.remove file;
 
-  let rep_admitted =
+  let rep_admitted, adm_observed =
     run_search ~tag:"gh2523_admitted" ~scope:Autotune.with_uncontended_test_windows
       ~script:(fun ~label:_ ~digest:_ _ -> 2.5)
   in
-  let rep_contended =
+  let rep_contended, _ =
     run_search ~tag:"gh2523_contended" ~scope:Autotune.with_contended_test_windows
       ~script:(fun ~label:_ ~digest:_ ms -> ms)
   in
-  let rep_unreadable =
+  let rep_unreadable, unread_observed =
     run_search ~tag:"gh2523_unreadable" ~scope:Autotune.with_uncontended_test_windows
       ~script:(fun ~label:_ ~digest:_ _ -> Float.nan)
   in
@@ -154,6 +170,10 @@ let () =
     (rep_admitted.Autotune.candidates_timed > 0
     && rep_admitted.Autotune.timings_contended = 0
     && List.length adm_rows = rep_admitted.Autotune.candidates_timed);
+  p_exists "admitted search timed at least one non-baseline candidate" adm_observed
+    ~f:(fun (label, _) -> not (String.equal label "baseline"));
+  p "admitted search TSV (label, digest) multiset matches observed candidates"
+    (equal_identities (row_identities adm_rows) adm_observed);
   p_all "every row from the admitted search is admitted with a settle exit" adm_rows ~f:(fun r ->
       Cal.is_admitted r
       && String.equal r.Cal.admission "admitted"
@@ -171,6 +191,8 @@ let () =
     && List.length cont_rows = rep_contended.Autotune.timings_contended);
   p_exists "contended search recorded a refused baseline row" cont_rows ~f:(fun r ->
       String.equal r.Cal.label "baseline");
+  p_exists "contended search recorded at least one refused non-baseline candidate" cont_rows
+    ~f:(fun r -> not (String.equal r.Cal.label "baseline"));
   p_all "every row from the contended search is refused_contended with empty measured_ms" cont_rows
     ~f:(fun r ->
       (not (Cal.is_admitted r))
@@ -191,6 +213,12 @@ let () =
     && List.length unread_rows = rep_unreadable.Autotune.timings_contended);
   p_exists "unreadable search recorded a refused baseline row" unread_rows ~f:(fun r ->
       String.equal r.Cal.label "baseline");
+  p_exists "unreadable search observed at least one non-baseline candidate" unread_observed
+    ~f:(fun (label, _) -> not (String.equal label "baseline"));
+  p "unreadable search TSV (label, digest) multiset matches observed candidates"
+    (equal_identities (row_identities unread_rows) unread_observed);
+  p "contended search TSV (label, digest) multiset matches unreadable search's candidates"
+    (equal_identities (row_identities cont_rows) unread_observed);
   p_all "every row from the unreadable search is refused_unreadable with empty measured_ms"
     unread_rows ~f:(fun r ->
       (not (Cal.is_admitted r))

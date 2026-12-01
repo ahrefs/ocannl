@@ -153,7 +153,7 @@ if mutation != "no-tune-line":
         td = "bogus:refused_unbatched=1"
     elif mutation == "no-tsv":
         td = "cap_unresolved:refused_unbatched=3"
-    elif mutation in ("row", "row-refused", "preset-refused", "legacy12-missing"):
+    elif mutation in ("row", "row-refused", "preset-refused", "legacy12-missing", "legacy14-reemitted-missing"):
         td = "cap_unresolved:refused_unbatched=1,measured_batch:admitted=2"
     elif mutation == "both-rows-refused":
         td = ("cap_unresolved:refused_unbatched=2,measured_batch:admitted=1"
@@ -167,11 +167,12 @@ if mutation != "no-tsv":
         auto_ms, legacy_ms = ("1.25", "8.00") if arm == "auto" else ("9.00", "2.50")
         preset_row = preset_timed_as if mutation in ("preset-dedup", "preset-wrong-digest", "preset-refused") else preset
         legacy12 = mutation in ("legacy12-join", "legacy12-missing")
+        legacy14_reemitted = mutation == "legacy14-reemitted-missing"
         for name, digest, ms in ((label, "11111111/aaaaaaaa", auto_ms),
                                  (legacy, "22222222/bbbbbbbb", legacy_ms),
                                  (preset_row, preset_digest, "0.25")):
             is_selected = (digest == preset_digest if preset_arm else name == selected)
-            if mutation in ("row", "no-tune-line", "bad-timing-decisions", "legacy12-missing") and is_selected:
+            if mutation in ("row", "no-tune-line", "bad-timing-decisions", "legacy12-missing", "legacy14-reemitted-missing") and is_selected:
                 continue
             if mutation == "row-refused" and is_selected:
                 print(opts["backend"], digest, "rs_stub", name, "", "", 1, 4, 8, "false", "false",
@@ -193,6 +194,9 @@ if mutation != "no-tsv":
             if legacy12:
                 print(opts["backend"], digest, "rs_stub", name, ms, "", 1, 4, 8, "false", "false",
                       "false", sep="\t", file=rows)
+            elif legacy14_reemitted:
+                print(opts["backend"], digest, "rs_stub", name, ms, "", 1, 4, 8, "false", "false",
+                      "false", "admitted", "", sep="\t", file=rows)
             else:
                 print(opts["backend"], digest, "rs_stub", name, ms, "", 1, 4, 8, "false", "false",
                       "false", "admitted", "measured_batch", sep="\t", file=rows)
@@ -1150,14 +1154,20 @@ if harness_leg '10: calibration TSV refusal rows attribute per-candidate refusal
     grep -qE "^auto-legacy: joined=1 .*plan bbbbbbbb.*measured_ms=2\.500000$" \
       "$TMP/runs/retried-admitted/out/rank_wgrad_1x32x32x32_gate_r1.txt"
 
-  # Legacy 12-column TSVs remain readable and report unavailable per-candidate attribution when missing.
+  # Legacy 12-column TSVs (and re-emitted 14-column rows with empty settle) remain readable and
+  # report the exact same unavailable legacy attribution when a selected plan is missing.
   drive "$SRC" legacy12-join STUB_MUTATION=legacy12-join
   check 'legacy 12-column TSV still joins cleanly' test "$got" = 0
   drive "$SRC" legacy12-missing STUB_MUTATION=legacy12-missing
   check 'legacy 12-column TSV missing row fails the pair' test "$got" = 1
   check 'legacy 12-column TSV missing row reports unavailable legacy schema' \
-    grep -qF 'found 0 (candidate: unavailable (legacy 12-column TSV); timing_admissions: refused_unbatched=1, admitted=2 (cap_unresolved:refused_unbatched=1, measured_batch:admitted=2))' \
+    grep -qF 'found 0 (candidate: unavailable (legacy calibration TSV); timing_admissions: refused_unbatched=1, admitted=2 (cap_unresolved:refused_unbatched=1, measured_batch:admitted=2))' \
       "$TMP/runs/legacy12-missing/stdout"
+  drive "$SRC" legacy14-reemitted-missing STUB_MUTATION=legacy14-reemitted-missing
+  check 're-emitted legacy 14-column TSV missing row fails the pair' test "$got" = 1
+  check 're-emitted legacy 14-column TSV matches legacy 12-column unavailable status (not not_timed)' \
+    grep -qF 'found 0 (candidate: unavailable (legacy calibration TSV); timing_admissions: refused_unbatched=1, admitted=2 (cap_unresolved:refused_unbatched=1, measured_batch:admitted=2))' \
+      "$TMP/runs/legacy14-reemitted-missing/stdout"
 
   # Malformed 14-column TSV rows fail closed.
   for bad_mut in \
@@ -1230,5 +1240,34 @@ TSV
   check 'profile timing cell ran after stock refusal and joined its admitted measurement' \
     grep -qF "reproducible: pick label='seeded' seeded_label='F_seeded[profile]' row='F_seeded[profile]' measured_ms=0.125000" \
       "$TMP/runs/profile-refused/out/${site}_agreement.txt"
+
+  # Refusal-only archives (either main .tsv or .tsv.stock) must fail EXPLAIN_ONLY preflight before building.
+  refonly="$(cd "$TMP" && pwd)/runs/refusal-only-archive"
+  mkdir -p "$refonly"
+  cat >"$refonly/$site.tsv" <<'TSV'
+cuda	33333333/cccccccc	rs_stub	W_preset[bs=256]		0.500000	1	4	8	false	false	false	refused_unbatched	cap_unresolved
+TSV
+  drive "$SRC" refonly-replay COMPARE_AUTO_GATE=0 "$stock_sites" TIME_REPEATS=1 EXPLAIN_ONLY="$refonly"
+  check 'EXPLAIN_ONLY refuses a refusal-only archive before building' early_exit refonly-replay
+  check 'EXPLAIN_ONLY refusal-only preflight names no admitted timing rows' \
+    grep -qF "EXPLAIN_ONLY: no admitted timing rows for site wgrad:1,32,32,32 in $refonly/$site.tsv" \
+      "$TMP/runs/refonly-replay/stdout"
+
+  refstock="$(cd "$TMP" && pwd)/runs/refusal-only-stock-archive"
+  mkdir -p "$refstock"
+  cat >"$refstock/$site.tsv" <<'TSV'
+cuda	33333333/cccccccc	rs_stub	W_preset[bs=256]		0.500000	1	4	8	false	false	false	refused_unbatched	cap_unresolved
+# gh1253_cells: stock snapshot required
+cuda	55555555/eeeeeeee	rs_stub	F_seeded[profile]	0.125		1	4	8	false	false	false	admitted	measured_batch
+TSV
+  cat >"$refstock/$site.tsv.stock" <<'TSV'
+cuda	33333333/cccccccc	rs_stub	W_preset[bs=256]		0.500000	1	4	8	false	false	false	refused_unbatched	cap_unresolved
+TSV
+  drive "$SRC" refstock-replay COMPARE_AUTO_GATE=0 "$stock_sites" TIME_REPEATS=1 EXPLAIN_ONLY="$refstock"
+  check 'EXPLAIN_ONLY refuses a mixed archive whose .tsv.stock has only refused rows before building' \
+    early_exit refstock-replay
+  check 'EXPLAIN_ONLY refusal-only stock preflight names the .tsv.stock path' \
+    grep -qF "EXPLAIN_ONLY: no admitted timing rows for site wgrad:1,32,32,32 in $refstock/$site.tsv.stock" \
+      "$TMP/runs/refstock-replay/stdout"
 fi
 finish
