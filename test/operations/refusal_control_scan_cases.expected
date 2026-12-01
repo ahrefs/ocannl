@@ -471,6 +471,7 @@ env_var_deps.ml: [scanner-refusal:e68d9277c8a3a5c061164578baf2f632] the populati
 env_var_deps.ml: [scanner-refusal:87659b49df04eee3fc19350b0be6629a] repo-relative scanner paths (claim) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:0e5ddf66a7ff3f9265d5d35a729daec5] by-name environment reads (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:d7d902ac3600e16a27e9a62229789cb2] tracing-gate walk raised (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
+env_var_deps.ml: [scanner-refusal:434ef9b30f793c1189b2df53254e3673] routine-logging repo module (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:8dbf084aae3ed7d3e4ce33fb0d06e710] the credential deny-list (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:490ac5e3405d328c2953c38df4f0974b] arguments the rule's (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:2dc2479687a000324b3f828912a7f4a8] search derivation lost (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true

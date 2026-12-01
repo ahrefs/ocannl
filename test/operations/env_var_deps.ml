@@ -1233,10 +1233,15 @@ module Routine_logging_source = struct
     else { prefix = a.prefix; tail = union_flow a.tail (whole_flow b); closed = false }
 
   let project_shape proj { prefix; tail; _ } =
+    let prefix_len = List.length prefix in
     match proj with
     | Whole | List_drop 0 -> whole_flow { prefix; tail; closed = false }
-    | List_nth n -> Option.value (List.nth prefix n) ~default:tail
-    | List_drop n -> List.fold (List.drop prefix n) ~init:tail ~f:union_flow
+    | List_nth n ->
+        if n < prefix_len then List.nth_exn prefix n
+        else shift_flow (List_nth (n - prefix_len)) tail
+    | List_drop n ->
+        if n <= prefix_len then List.fold (List.drop prefix n) ~init:tail ~f:union_flow
+        else shift_flow (List_drop (n - prefix_len)) tail
 
   type debug_logs_state = Unset | Enabled | Disabled
 
@@ -1288,9 +1293,9 @@ module Routine_logging_source = struct
   let words text =
     String.split_on_chars text ~on:[ ' '; '\n'; '\t' ] |> List.filter ~f:(Fn.non String.is_empty)
 
-  let mod_of ?(shadowed_mods = "") ?(shadowed_vals = "") ?(mods = []) ?(vals = []) () =
+  let mod_of_lists ~shadowed_mods ~shadowed_vals ?(mods = []) ?(vals = []) () =
     let mods_map =
-      List.fold (words shadowed_mods)
+      List.fold shadowed_mods
         ~init:(Map.empty (module String))
         ~f:(fun acc name -> Map.set acc ~key:name ~data:empty_exports)
     in
@@ -1301,7 +1306,7 @@ module Routine_logging_source = struct
           Map.set acc ~key ~data)
     in
     let vals_map =
-      List.fold (words shadowed_vals)
+      List.fold shadowed_vals
         ~init:(Map.empty (module String))
         ~f:(fun acc name -> Map.set acc ~key:name ~data:Val_other)
     in
@@ -1312,38 +1317,122 @@ module Routine_logging_source = struct
     in
     Exports { mods = mods_map; vals = vals_map }
 
-  let mod_cdsl =
-    mod_of
-      ~shadowed_vals:"half single double virtualize_settings enable_all_debugs disable_all_debugs"
-      ~vals:[ ("enable_all_debugs", Val_enable_all_debugs Unset) ]
-      ()
+  let mod_of ?(shadowed_mods = "") ?(shadowed_vals = "") ?(mods = []) ?(vals = []) () =
+    mod_of_lists ~shadowed_mods:(words shadowed_mods) ~shadowed_vals:(words shadowed_vals) ~mods
+      ~vals ()
 
-  let mod_train =
-    mod_of ~shadowed_mods:"CDSL IDX Lr_schedule Outlier_detector"
-      ~shadowed_vals:
-        "clip_by_global_norm embedded_nodes every_non_literal_materialized forward forward_once \
-         grad_checksum grad_l2_norm grad_update host_scalar init_params loss_accumulator \
-         memory_budget_setting placement_arm_of_string placement_evidence_clean \
-         placement_outcome_digest placement_problem printf printf_tree ranged_launch_param run \
-         run_once scheduled_learning_rate sequential_loop set_materialized set_virtual sgd_one \
-         sgd_update to_routine trainable_params tune_placements update_once zero_params_grads"
-      ~mods:[ ("CDSL", mod_cdsl) ]
-      ()
+  type export_names = { val_names : string list; mod_names : string list }
 
-  let mod_ocannl =
-    mod_of
-      ~shadowed_mods:
-        "Calibrate Checkpoint Demo_models Mixed_prec Nn_blocks Operation Parallel Persistence \
-         Precision_policy PrintBox_utils Row Safetensors Shape Tensor Train"
-      ~mods:[ ("Train", mod_train) ]
-      ()
+  type repo_exports = {
+    fresh_process : export_names;
+    ocannl : export_names;
+    train : export_names;
+    cdsl : export_names;
+  }
 
-  let mod_fresh_process =
-    mod_of
-      ~shadowed_vals:
-        "describe_status executable matches nested_dune_environment output prefixed report run"
-      ~vals:[ ("run", Val_subprocess (launcher ~pos_arity:1 ~argv_pos:0)) ]
-      ()
+  let fresh_process_interface_file = "test/support/fresh_process.mli"
+  let ocannl_module_file = "lib/ocannl.ml"
+  let train_interface_file = "lib/train.mli"
+
+  let minimal_repo_exports =
+    {
+      fresh_process = { val_names = [ "run" ]; mod_names = [] };
+      ocannl = { val_names = []; mod_names = [ "Train" ] };
+      train = { val_names = []; mod_names = [ "CDSL" ] };
+      cdsl = { val_names = [ "enable_all_debugs" ]; mod_names = [] };
+    }
+
+  let rec signature_exports items =
+    List.fold items
+      ~init:(Ok ({ val_names = []; mod_names = [] }, []))
+      ~f:(fun acc item ->
+        match acc with
+        | Error _ as err -> err
+        | Ok (exports, submods) -> (
+            match item.psig_desc with
+            | Psig_value { pval_name = { txt; _ }; _ } ->
+                Ok ({ exports with val_names = txt :: exports.val_names }, submods)
+            | Psig_module { pmd_name = { txt = Some name; _ }; pmd_type; _ } -> (
+                let exports = { exports with mod_names = name :: exports.mod_names } in
+                match pmd_type.pmty_desc with
+                | Pmty_signature sub_items -> (
+                    match signature_exports sub_items with
+                    | Error _ as err -> err
+                    | Ok (sub_exports, _) -> Ok (exports, (name, sub_exports) :: submods))
+                | _ -> Ok (exports, submods))
+            | Psig_recmodule decls ->
+                List.fold decls
+                  ~init:(Ok (exports, submods))
+                  ~f:(fun acc decl ->
+                    match acc with
+                    | Error _ as err -> err
+                    | Ok (exports, submods) -> (
+                        match decl.pmd_name.txt with
+                        | None -> Ok (exports, submods)
+                        | Some name -> (
+                            let exports = { exports with mod_names = name :: exports.mod_names } in
+                            match decl.pmd_type.pmty_desc with
+                            | Pmty_signature sub_items -> (
+                                match signature_exports sub_items with
+                                | Error _ as err -> err
+                                | Ok (sub_exports, _) -> Ok (exports, (name, sub_exports) :: submods)
+                                )
+                            | _ -> Ok (exports, submods))))
+            | Psig_include _ -> Error "unsupported top-level include in interface"
+            | _ -> Ok (exports, submods)))
+
+  let signature_exports_of_text text =
+    try signature_exports (Parse.interface (Stdlib.Lexing.from_string text))
+    with exn -> Error (Exn.to_string exn)
+
+  let structure_exports_of_text text =
+    try
+      List.fold (Sources.structure_of text)
+        ~init:(Ok { val_names = []; mod_names = [] })
+        ~f:(fun acc item ->
+          match acc with
+          | Error _ as err -> err
+          | Ok exports -> (
+              match item.pstr_desc with
+              | Pstr_value (_, bindings) ->
+                  let names = Scope.pattern_vars (List.map bindings ~f:(fun b -> b.pvb_pat)) in
+                  Ok { exports with val_names = names @ exports.val_names }
+              | Pstr_module { pmb_name = { txt = Some name; _ }; _ } ->
+                  Ok { exports with mod_names = name :: exports.mod_names }
+              | Pstr_recmodule bindings ->
+                  let names = List.filter_map bindings ~f:(fun b -> b.pmb_name.txt) in
+                  Ok { exports with mod_names = names @ exports.mod_names }
+              | Pstr_include _ -> Error "unsupported top-level include in module structure"
+              | _ -> Ok exports))
+    with exn -> Error (Exn.to_string exn)
+
+  let repo_exports_of_texts ~fresh_process_mli ~ocannl_ml ~train_mli =
+    match signature_exports_of_text fresh_process_mli with
+    | Error why -> Error (Printf.sprintf "%s: %s" fresh_process_interface_file why)
+    | Ok (fresh_process, _) -> (
+        match structure_exports_of_text ocannl_ml with
+        | Error why -> Error (Printf.sprintf "%s: %s" ocannl_module_file why)
+        | Ok ocannl -> (
+            match signature_exports_of_text train_mli with
+            | Error why -> Error (Printf.sprintf "%s: %s" train_interface_file why)
+            | Ok (train, submods) -> (
+                match List.Assoc.find submods "CDSL" ~equal:String.equal with
+                | None ->
+                    Error (Printf.sprintf "%s: missing module CDSL signature" train_interface_file)
+                | Some cdsl -> Ok { fresh_process; ocannl; train; cdsl })))
+
+  let repo_exports_of_files ~fresh_process_path ~ocannl_path ~train_path =
+    try
+      repo_exports_of_texts
+        ~fresh_process_mli:(In_channel.read_all fresh_process_path)
+        ~ocannl_ml:(In_channel.read_all ocannl_path) ~train_mli:(In_channel.read_all train_path)
+    with exn -> Error (Exn.to_string exn)
+
+  let repo_exports_of_root root =
+    repo_exports_of_files
+      ~fresh_process_path:(Stdlib.Filename.concat root fresh_process_interface_file)
+      ~ocannl_path:(Stdlib.Filename.concat root ocannl_module_file)
+      ~train_path:(Stdlib.Filename.concat root train_interface_file)
 
   let unix_argv_launchers =
     [
@@ -1568,15 +1657,45 @@ module Routine_logging_source = struct
       ~mods:[ ("List", mod_base_list); ("Array", mod_base_array) ]
       ~vals:std_vals ()
 
-  let initial_module = function
-    | "Ocannl" -> mod_ocannl
-    | "Fresh_process" -> mod_fresh_process
-    | "Unix" -> mod_unix
-    | "Base" -> mod_base
-    | "Stdlib" -> mod_stdlib
-    | "List" -> mod_stdlib_list
-    | "Array" -> mod_stdlib_array
-    | _ -> empty_exports
+  let initial_env_of_repo_exports repo_exports =
+    let mod_cdsl =
+      mod_of_lists ~shadowed_mods:repo_exports.cdsl.mod_names
+        ~shadowed_vals:repo_exports.cdsl.val_names
+        ~vals:[ ("enable_all_debugs", Val_enable_all_debugs Unset) ]
+        ()
+    in
+    let mod_train =
+      mod_of_lists ~shadowed_mods:repo_exports.train.mod_names
+        ~shadowed_vals:repo_exports.train.val_names
+        ~mods:[ ("CDSL", mod_cdsl) ]
+        ()
+    in
+    let mod_ocannl =
+      mod_of_lists ~shadowed_mods:repo_exports.ocannl.mod_names
+        ~shadowed_vals:repo_exports.ocannl.val_names
+        ~mods:[ ("Train", mod_train) ]
+        ()
+    in
+    let mod_fresh_process =
+      mod_of_lists ~shadowed_mods:repo_exports.fresh_process.mod_names
+        ~shadowed_vals:repo_exports.fresh_process.val_names
+        ~vals:[ ("run", Val_subprocess (launcher ~pos_arity:1 ~argv_pos:0)) ]
+        ()
+    in
+    let modules =
+      Map.of_alist_exn
+        (module String)
+        [
+          ("Ocannl", mod_ocannl);
+          ("Fresh_process", mod_fresh_process);
+          ("Unix", mod_unix);
+          ("Base", mod_base);
+          ("Stdlib", mod_stdlib);
+          ("List", mod_stdlib_list);
+          ("Array", mod_stdlib_array);
+        ]
+    in
+    { Scope.frames = []; modules }
 
   let initial_value = function
     | "|>" -> Val_pipe_right
@@ -1649,8 +1768,7 @@ module Routine_logging_source = struct
 
   let rec resolve_module_path env = function
     | Longident.Lident name ->
-        Map.find env.Scope.modules name
-        |> Option.value_or_thunk ~default:(fun () -> initial_module name)
+        Map.find env.Scope.modules name |> Option.value ~default:empty_exports
     | Ldot (parent, name) -> member (resolve_module_path env parent) name
     | Lapply _ -> empty_exports
 
@@ -1859,7 +1977,7 @@ module Routine_logging_source = struct
     List.fold2_exn bindings denotes ~init ~f:(fun env binding den ->
         Scope.bind_values env (Scope.pattern_vars [ binding.pvb_pat ]) den)
 
-  let enables content =
+  let enables ~initial_env content =
     let structure = Sources.structure_of content in
     let has_flag_literal =
       let seen = ref false in
@@ -2330,9 +2448,7 @@ module Routine_logging_source = struct
           expr
       end
     in
-    ignore
-      (visitor#structure { Scope.frames = []; modules = Map.empty (module String) } structure
-        : structure);
+    ignore (visitor#structure initial_env structure : structure);
     !found
 end
 
@@ -2726,17 +2842,64 @@ let module_reads_or_refusal
       None
 
 let main () =
-  if Array.length argv < 2 then (
-    eprintf "Usage: %s <workspace_root> <dune file or .ml source...>\n" argv.(0);
-    Stdlib.exit 1);
-  let base = Scan.base_dir argv.(1) in
+  let exports_root, raw_args =
+    match Array.to_list argv with
+    | _ :: "--exports-root" :: dir :: rest -> (Some dir, rest)
+    | _ :: rest -> (None, rest)
+    | [] -> (None, [])
+  in
+  let base_arg, file_args =
+    match raw_args with
+    | base_arg :: file_args -> (base_arg, file_args)
+    | [] ->
+        eprintf "Usage: %s [--exports-root <dir>] <workspace_root> <dune file or .ml source...>\n"
+          argv.(0);
+        Stdlib.exit 1
+  in
+  let base = Scan.base_dir base_arg in
   let paths =
-    Array.to_list (Array.subo argv ~pos:2)
+    file_args
     |> List.map ~f:(fun path -> (Scan.repo_relative base path, path))
     |> List.dedup_and_sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
   in
   let dune_files =
     List.filter paths ~f:(fun (path, _) -> String.equal (Stdlib.Filename.basename path) "dune")
+  in
+  let routine_logging_env =
+    let read =
+      match exports_root with
+      | Some dir -> Routine_logging_source.repo_exports_of_root dir
+      | None -> (
+          let lookup file =
+            match List.Assoc.find paths ~equal:String.equal file with
+            | Some on_disk -> Ok on_disk
+            | None -> Error (Printf.sprintf "%s is not among the arguments" file)
+          in
+          match
+            ( lookup Routine_logging_source.fresh_process_interface_file,
+              lookup Routine_logging_source.ocannl_module_file,
+              lookup Routine_logging_source.train_interface_file )
+          with
+          | Ok fresh_process_path, Ok ocannl_path, Ok train_path ->
+              Routine_logging_source.repo_exports_of_files ~fresh_process_path ~ocannl_path
+                ~train_path
+          | Error reason, _, _ | _, Error reason, _ | _, _, Error reason -> Error reason)
+    in
+    let build exports =
+      try Ok (Routine_logging_source.initial_env_of_repo_exports exports)
+      with exn -> Error (Exn.to_string exn)
+    in
+    match Result.bind read ~f:build with
+    | Ok env -> env
+    | Error reason ->
+        fail
+          (Printf.sprintf
+             "routine-logging repo module export tables cannot be derived from %s, %s, %s: %s"
+             Routine_logging_source.fresh_process_interface_file
+             Routine_logging_source.ocannl_module_file Routine_logging_source.train_interface_file
+             reason);
+        Routine_logging_source.initial_env_of_repo_exports
+          Routine_logging_source.minimal_repo_exports
   in
   let credential_patterns =
     let read =
@@ -3279,7 +3442,8 @@ let main () =
                                 ~f:(fun on_disk ->
                                   Hashtbl.find_or_add logging_sources path ~default:(fun () ->
                                       logging_source_or_refusal ~fail path ~read:(fun () ->
-                                          enables_logging_in_source (In_channel.read_all on_disk)))))
+                                          enables_logging_in_source ~initial_env:routine_logging_env
+                                            (In_channel.read_all on_disk)))))
                         in
                         if List.exists modules ~f:source_enables_logging then (
                           Hash_set.add logging_units (here, head, name);
@@ -5867,7 +6031,17 @@ let describe_status = function
 let shipped_credential_env =
   lazy (In_channel.read_all (Stdlib.Filename.concat "../.." credential_env_file))
 
-let run_checker ?(credentials = `Shipped) ~root ~exe args =
+let shipped_repo_root = lazy (Stdlib.Filename.concat (Stdlib.Sys.getcwd ()) "../..")
+
+let shipped_routine_logging_env =
+  lazy
+    (match Routine_logging_source.repo_exports_of_root (Lazy.force shipped_repo_root) with
+    | Ok exports -> Routine_logging_source.initial_env_of_repo_exports exports
+    | Error reason ->
+        failwith ("env_var_deps --control: failed to derive repo module exports: " ^ reason))
+
+let run_checker ?(credentials = `Shipped) ?(exports_root = `Shipped) ~root ~exe args =
+  let repo_root = Lazy.force shipped_repo_root in
   let args =
     let place text =
       write_file (Stdlib.Filename.concat root credential_env_file) text;
@@ -5878,6 +6052,9 @@ let run_checker ?(credentials = `Shipped) ~root ~exe args =
     | `Shipped -> place (Lazy.force shipped_credential_env)
     | `Text text -> place text
     | `Absent -> args
+  in
+  let args =
+    match exports_root with `Shipped -> "--exports-root" :: repo_root :: args | `Absent -> args
   in
   let capture suffix = Stdlib.Filename.temp_file "evd_control" suffix in
   let out_path = capture ".out" and err_path = capture ".err" in
@@ -6688,7 +6865,7 @@ let family_control () =
     :: "t/child/childgate.ml" :: "t/ocannl_config" :: List.map context ~f:fst
   in
   let run ?(shape = Single_test) ?(listing = Every) ?probe ?source ?(config = "") ?(extra = [])
-      ?(transform = Fn.id) ~metal ~lifecycle ~family () =
+      ?(transform = Fn.id) ?exports_root ~metal ~lifecycle ~family () =
     let declares = lifecycle in
     let probe =
       match probe with Some probe -> probe | None -> if lifecycle then Reads else Neither
@@ -6705,7 +6882,7 @@ let family_control () =
     write_file (Stdlib.Filename.concat root "t/ocannl_config") config;
     List.iter extra ~f:(fun (path, content) ->
         write_file (Stdlib.Filename.concat root path) content);
-    run_checker ~root ~exe (("." :: paths) @ List.map extra ~f:fst)
+    run_checker ?exports_root ~root ~exe (("." :: paths) @ List.map extra ~f:fst)
   in
   let report label (status, text) =
     eprintf "the family control's %s run %s. Its captured output:\n%s\n" label
@@ -6784,6 +6961,9 @@ let family_control () =
   in
   let logging_source_unreadable =
     run_logging ~source:"let () = Utils.settings.debug_log_from_routines <-\n" ()
+  in
+  let logging_missing_repo_exports =
+    run ~exports_root:`Absent ~metal:false ~lifecycle:false ~family:None ()
   in
   let logging_helper_omitted =
     run_logging
@@ -7268,6 +7448,17 @@ let family_control () =
          | [] -> invalid_arg \"argv\"\n\
          let () = ignore (launch (List.rev [ \"--ocannl_debug_log_from_routines=true\"; \
          \"--child\" ]))\n" );
+      ( "forwarding wrapper preserves destructured tail projection when flag is in tail",
+        "let launch = function _ :: args -> Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
+         let forward args = launch args\n\
+         let () = ignore (forward [ \"--child\"; \"--ocannl_debug_log_from_routines=true\" ])\n" );
+      ( "forwarding wrapper prepending literal preserves flag passed in first position",
+        "let launch = function _ :: args -> Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
+         let forward args = launch (\"probe\" :: args)\n\
+         let () = ignore (forward [ \"--ocannl_debug_log_from_routines=true\" ])\n" );
+      ( "Fresh_process local open does not shadow private implementation name",
+        "let dune_action_variables = [ \"--ocannl_debug_log_from_routines=true\" ]\n\
+         let () = ignore Fresh_process.(run dune_action_variables)\n" );
       ( "wrapper passing match-unwrapped optional argv into launcher",
         "let launch argv = Fresh_process.run (match argv with Some args -> args | None -> [])\n\
          let () = ignore (launch (Some [ \"--ocannl_debug_log_from_routines=true\" ]))\n" );
@@ -7339,6 +7530,13 @@ let family_control () =
          | [] -> invalid_arg \"argv\"\n\
          let () = ignore (launch (List.rev [ \"--child\"; \
          \"--ocannl_debug_log_from_routines=true\" ]))\n" );
+      ( "forwarding wrapper preserves destructured tail projection when flag is only in head",
+        "let launch = function _ :: args -> Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
+         let forward args = launch args\n\
+         let () = ignore (forward [ \"--ocannl_debug_log_from_routines=true\"; \"--child\" ])\n" );
+      ( "Fresh_process local open shadows outer launcher alias with derived mli export",
+        "let prefixed = Fresh_process.run\n\
+         let () = ignore Fresh_process.(prefixed \"--ocannl_debug_log_from_routines=true\")\n" );
       ( "wrapper passing match-unwrapped optional argv receives None",
         "let launch argv = Fresh_process.run (match argv with Some args -> args | None -> [])\n\
          let () = ignore (launch None)\n" );
@@ -7404,18 +7602,19 @@ let family_control () =
          let () = ignore (run_child \"--ocannl_debug_log_from_routines=true\" [ \"--child\" ])\n" );
     ]
   in
+  let control_logging_env = Lazy.force shipped_routine_logging_env in
   Verdict.p_all
     "indirect routine-logging source forms resolve through aliases, opens, wrappers and subprocess \
      argv"
     indirect_enabling_cases ~f:(fun (label, source) ->
-      let ok = enables_logging_in_source source in
+      let ok = enables_logging_in_source ~initial_env:control_logging_env source in
       if not ok then eprintf "expected routine-logging input to be recognized: %s\n" label;
       ok);
   Verdict.p_none
     "shadowed helpers, disabled calls, false flags, and non-argv or display flag literals do not \
      trigger routine-logging"
     indirect_non_enabling_cases ~f:(fun (label, source) ->
-      let triggered = enables_logging_in_source source in
+      let triggered = enables_logging_in_source ~initial_env:control_logging_env source in
       if triggered then eprintf "unexpected routine-logging input recognized: %s\n" label;
       triggered);
   let unreadable_logging = "a source that cannot be checked for routine logging fails the scan" in
@@ -7424,6 +7623,15 @@ let family_control () =
     (exited 1 logging_source_unreadable
     && String.is_substring (snd logging_source_unreadable)
          ~substring:"cannot be checked for routine logging");
+  let missing_repo_exports =
+    "missing repo module interfaces fail routine-logging export derivation"
+  in
+  attribute missing_repo_exports [ logging_missing_repo_exports ];
+  Verdict.p missing_repo_exports
+    (exited 1 logging_missing_repo_exports
+    && String.is_substring
+         (snd logging_missing_repo_exports)
+         ~substring:"routine-logging repo module export tables cannot be derived");
   let messages = ref [] in
   let enabled =
     logging_source_or_refusal "probe.ml"

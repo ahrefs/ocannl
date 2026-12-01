@@ -710,6 +710,7 @@ let raw_entries =
         "[scanner-refusal:87659b49df04eee3fc19350b0be6629a] repo-relative scanner paths";
         "[scanner-refusal:0e5ddf66a7ff3f9265d5d35a729daec5] by-name environment reads";
         "[scanner-refusal:d7d902ac3600e16a27e9a62229789cb2] tracing-gate walk raised";
+        "[scanner-refusal:434ef9b30f793c1189b2df53254e3673] routine-logging repo module";
         "[scanner-refusal:8dbf084aae3ed7d3e4ce33fb0d06e710] the credential deny-list";
         "[scanner-refusal:490ac5e3405d328c2953c38df4f0974b] arguments the rule's";
         "[scanner-refusal:2dc2479687a000324b3f828912a7f4a8] search derivation lost";
@@ -1501,6 +1502,8 @@ let raw_direct_evidence =
       "a false flag does not qualify a listed routine-logging member: true" );
     ( "env_var_deps.ml:5f04af5ddded0f7ca69bdb28bd844c41",
       "a backend condition cannot narrow a logging test's alias: true" );
+    ( "env_var_deps.ml:434ef9b30f793c1189b2df53254e3673",
+      "missing repo module interfaces fail routine-logging export derivation: true" );
   ]
 
 (** Direct failures no control executes, each with the reason none does: a refusal the scanner can

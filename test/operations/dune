@@ -7984,7 +7984,12 @@
   (glob_files_rec ../../test/*.expected)
   (glob_files_rec ../../arrayjit/test/*.expected)
   ; gh-ocannl-1280: the runners' credential deny-list, which no stanza may declare.
-  ../../tools/credential-env.sh)
+  ../../tools/credential-env.sh
+  ; gh-ocannl-2550: derive repo-owned module export tables (Fresh_process, Ocannl.Train.CDSL)
+  ; directly from their interfaces instead of maintaining hand-copied lists (`lib/ocannl.ml` is
+  ; already in `lib/*.ml` above).
+  ../../test/support/fresh_process.mli
+  ../../lib/train.mli)
  (action
   (progn
    (with-stdout-to
@@ -8016,7 +8021,10 @@
   (alias runtest-env_spelling_gate)
   ocannl_config
   env_var_deps.ml
-  ../../tools/credential-env.sh)
+  ../../tools/credential-env.sh
+  ../../test/support/fresh_process.mli
+  ../../lib/ocannl.ml
+  ../../lib/train.mli)
  (action
   (with-stdout-to
    %{target}
