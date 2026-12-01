@@ -112,6 +112,7 @@ a value operand aliasing the masked scores: no fold: true
 a value operand aliasing a live row-state definition (the exponentials): no fold: true
 a dead definition reading a scope local is removed by the fold: true
 a live definition reading a scope local: no fold: true
+a value operand aliasing observed masked scores: keeps the writer and folds: true
 tiles past the stack threshold: no fold: true
 tiles past the stack threshold: the output matches the composed within 1e-5 relative: true
 probabilities stored narrower than the scores: no fold: true
@@ -164,7 +165,7 @@ analyze-only lowering honors the run's device economics: true
 backend compilation honors the same device economics: true
 analysis and compilation agree on the resolved code structure: true
 auto compilation has the same code structure as the explicit resolved size: true
---- leg 9: observation intent roots online-softmax intermediates ---
+--- leg 9: observation intent across refusal sites and retained cleanup producers ---
 row_max: without observation the rewrite removes the writer: true
 row_max: the reference has finite values: true
 row_max: the reference distinguishes a missing write: true
@@ -193,8 +194,19 @@ masked_scores: the reference has finite values: true
 masked_scores: the reference distinguishes a missing write: true
 masked_scores: the reference varies along every non-singleton axis: true
 masked_scores: the node declares observation alone: true
-masked_scores: the rewrite declines and keeps the writer: true
+masked_scores: the rewrite applies on the executed routine and keeps the writer: true
+masked_scores: the full score-chain writer chain stays in place: true
 masked_scores: host read matches the materialized composed computation: true
+masked_scores: primary output matches the composed computation: true
+scaled_scores: without observation the rewrite removes the writer: true
+scaled_scores: the reference has finite values: true
+scaled_scores: the reference distinguishes a missing write: true
+scaled_scores: the reference varies along every non-singleton axis: true
+scaled_scores: the node declares explicit materialization: true
+scaled_scores: the rewrite applies on the executed routine and keeps the writer: true
+scaled_scores: upstream writers stay while unobserved masked scores are removed: true
+scaled_scores: host read matches the materialized composed computation: true
+scaled_scores: primary output matches the composed computation: true
 probability_gradient: without observation the rewrite removes the writer: true
 probability_gradient: the reference has finite values: true
 probability_gradient: the reference distinguishes a missing write: true
@@ -207,6 +219,24 @@ denominator_square: the reference has finite values: true
 denominator_square: the reference distinguishes a missing write: true
 denominator_square: the reference varies along every non-singleton axis: true
 denominator_square: the node declares observation alone: true
-denominator_square: the rewrite declines and keeps the writer: true
+denominator_square: the rewrite applies on the executed routine and keeps the writer: true
+denominator_square: denominator square stays while unobserved negated exponentials are removed: true
 denominator_square: host read matches the materialized composed computation: true
+denominator_square: primary output matches the composed computation: true
+denominator_square_folded: without observation the rewrite removes the writer: true
+denominator_square_folded: the reference has finite values: true
+denominator_square_folded: the reference distinguishes a missing write: true
+denominator_square_folded: the reference varies along every non-singleton axis: true
+denominator_square_folded: the node declares observation alone: true
+denominator_square_folded: the rewrite applies on the executed routine and keeps the writer: true
+denominator_square_folded: denominator square stays while unobserved negated exponentials are removed: true
+denominator_square_folded: host read matches the materialized composed computation: true
+denominator_square_folded: primary output matches the composed computation: true
+relocated_denominator_square: moves a single writer ahead of the value pass: true
+relocated_denominator_square: the reference has finite values: true
+relocated_denominator_square: the reference distinguishes a missing write: true
+relocated_denominator_square: block fold declines when producer sits before value pass: true
+relocated_denominator_square: declined block fold host read matches composed: true
+relocated_denominator_square: two-pass still fuses backward and keeps the writer: true
+relocated_denominator_square: two-pass fused backward host read matches composed: true
 one observed attention leaves a sibling fold eligible through the tier fixpoint: true

@@ -384,7 +384,13 @@ module Value_alias = struct
     p "a dead definition reading a scope local is removed by the fold"
       (Set.length (tiles without_reader) = 2 && not (Set.mem (written without_reader) scoped_value));
     p "a live definition reading a scope local: no fold"
-      (Set.is_empty (tiles (rewrite ~block:4 (with_later_reader scoped scoped_value))))
+      (Set.is_empty (tiles (rewrite ~block:4 (with_later_reader scoped scoped_value))));
+    (* Observing the masked scores keeps their score chain in place before the fold, so the value
+       operand read keeps its definition and the fold applies. *)
+    Tn.set_observable where;
+    let aliased_observed = rewrite ~block:4 aliased in
+    p "a value operand aliasing observed masked scores: keeps the writer and folds"
+      (Set.length (tiles aliased_observed) = 2 && Set.mem (written aliased_observed) where)
 end
 
 let () =
@@ -849,7 +855,7 @@ let () =
       p "auto compilation has the same code structure as the explicit resolved size"
         (String.equal (Option.value_exn !captured_digest) (Option.value_exn !forced_digest)))
 
-(* --- Leg 9: declared observation at the four refusal sites. --- *)
+(* --- Leg 9: declared observation across refusal sites and retained cleanup producers. --- *)
 
 let unique_writer raw ~label ~f =
   let nodes = ref [] in
@@ -863,33 +869,58 @@ let sum_node raw =
     | LL.Binop (Ir.Ops.Div, _, (LL.Get (l, _), _)) when label_is "softmax" tn -> Some l
     | _ -> None)
 
+let scaled_scores raw =
+  unique_writer raw ~label:"the scaled scores" ~f:(fun tn -> function
+    | LL.Ternop (Ir.Ops.Where, _, (LL.Get (s, _), _), _) when label_is "where" tn -> Some s
+    | _ -> None)
+
+let score_contraction raw =
+  let scaled = scaled_scores raw in
+  unique_writer raw ~label:"the score contraction" ~f:(fun tn -> function
+    | LL.Binop (Ir.Ops.Div, (LL.Get (sr, _), _), _) when Tn.equal tn scaled -> Some sr
+    | _ -> None)
+
 let denominator_square raw =
   let l = sum_node raw in
   unique_writer raw ~label:"the denominator square" ~f:(fun tn -> function
     | LL.Binop (Ir.Ops.ToPowOf, (LL.Get (base, _), _), _) when Tn.equal l base -> Some tn
     | _ -> None)
 
-let observed_values ?(check_placement = false) ~name ~backward target =
+let minus_exp raw =
+  let l_sq = denominator_square raw in
+  unique_writer raw ~label:"the negated exponentials" ~f:(fun _ -> function
+    | LL.Binop (Ir.Ops.Div, (LL.Get (num, _), _), (LL.Get (den, _), _)) when Tn.equal l_sq den ->
+        Some num
+    | _ -> None)
+
+let has_zero_out llc tn =
+  Ll_test.count_stmt llc ~f:(function LL.Zero_out tn' -> Tn.equal tn tn' | _ -> false) = 1
+
+let observed_values ?(check_placement = false) ?(materialize = false)
+    ?(check_rewritten = fun ~raw:_ ~rewritten:_ -> ()) ~name ~backward ~block ~expect target =
   Tensor.unsafe_reinitialize ();
   let y = model ~mask_fill:(-2.) ~seq:12 ~layers:1 ~d_k:8 ~prefix:2 () in
-  let comp =
-    if backward then
+  let comp, primary =
+    if backward then (
       let%op loss = (y *. y) ++ "... | ... => 0" in
-      Train.grad_update loss
+      Train.set_materialized loss.Tensor.value;
+      (Train.grad_update loss, loss.Tensor.value))
     else (
       Train.set_materialized y.Tensor.value;
-      y.Tensor.forward)
+      (y.Tensor.forward, y.Tensor.value))
   in
   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty y in
   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
   let tn = target raw in
-  let block = if backward then 0 else 4 in
   let with_rewrite ~on f =
     with_gates ~on ~block (fun () ->
         Online_softmax.set_backward_enabled (Some backward);
         f ())
   in
-  let rewrites llc = if backward then rowdot_writes llc = 1 else Set.length (tiles llc) = 2 in
+  let rewrites llc =
+    ((not backward) || rowdot_writes llc = 1)
+    && if block > 0 then Set.length (tiles llc) = 2 else Set.is_empty (tiles llc)
+  in
   let unobserved = with_rewrite ~on:true (fun () -> Online_softmax.rewrite raw) in
   p
     (name ^ ": without observation the rewrite removes the writer")
@@ -926,14 +957,22 @@ let observed_values ?(check_placement = false) ~name ~backward target =
       (rewrites folded.LL.llc && not (Set.mem (written folded.LL.llc) tn)));
   let run ~on ~suffix ctx =
     with_rewrite ~on (fun () ->
+        let captured = ref None in
         let ctx, routine =
-          Context.compile ~name:("osb_" ^ name ^ suffix) ctx comp Ir.Indexing.Empty
+          Context.compile
+            ~name:("osb_" ^ name ^ suffix)
+            ~lowered_transform:(fun o ->
+              captured := Some o;
+              Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+                ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
+            ctx comp Ir.Indexing.Empty
         in
-        Context.run ctx routine)
+        (Context.run ctx routine, Option.value_exn !captured))
   in
-  let reference = run ~on:false ~suffix:"_reference" (Context.decide_materialized ctx [ tn ]) in
+  let reference, _ = run ~on:false ~suffix:"_reference" (Context.decide_materialized ctx [ tn ]) in
   let want = Context.to_host reference tn in
   let want_values = Ir.Ndarray.retrieve_flat_values want in
+  let want_primary = Context.get_values reference primary in
   p_all (name ^ ": the reference has finite values") (Array.to_list want_values) ~f:Float.is_finite;
   p
     (name ^ ": the reference distinguishes a missing write")
@@ -948,17 +987,32 @@ let observed_values ?(check_placement = false) ~name ~backward target =
           let next = Array.copy idx in
           next.(axis) <- (next.(axis) + 1) % extent;
           Float.(abs (v - Ir.Ndarray.get_as_float want next) > 1e-6)));
-  Tn.set_observable tn;
-  p
-    (name ^ ": the node declares observation alone")
-    (Tn.is_observable tn && Option.is_none tn.Tn.memory_mode_intent);
+  if materialize then (
+    Train.set_materialized tn;
+    p
+      (name ^ ": the node declares explicit materialization")
+      (Tn.known_non_virtual tn && Option.is_some tn.Tn.memory_mode_intent))
+  else (
+    Tn.set_observable tn;
+    p
+      (name ^ ": the node declares observation alone")
+      (Tn.is_observable tn && Option.is_none tn.Tn.memory_mode_intent));
   let observed = with_rewrite ~on:true (fun () -> Online_softmax.rewrite raw) in
-  p
-    (name ^ ": the rewrite declines and keeps the writer")
-    ((if backward then rowdot_writes observed = 0
-      else LL.equal (LL.unflat_lines (LL.flat_lines [ raw ])) observed)
-    && Set.mem (written observed) tn);
-  let ctx = run ~on:true ~suffix:"_observed" ctx in
+  let ctx, executed = run ~on:true ~suffix:"_observed" ctx in
+  (match expect with
+  | `Decline ->
+      p
+        (name ^ ": the rewrite declines and keeps the writer")
+        ((if backward then rowdot_writes observed = 0 && rowdot_writes executed.LL.llc = 0
+          else
+            LL.equal (LL.unflat_lines (LL.flat_lines [ raw ])) observed
+            && Set.is_empty (tiles executed.LL.llc))
+        && Set.mem (written observed) tn)
+  | `Apply ->
+      p
+        (name ^ ": the rewrite applies on the executed routine and keeps the writer")
+        (rewrites observed && rewrites executed.LL.llc && Set.mem (written observed) tn);
+      check_rewritten ~raw ~rewritten:observed);
   let got =
     try Ir.Ndarray.retrieve_flat_values (Context.to_host ctx tn)
     with Utils.User_error message ->
@@ -967,17 +1021,126 @@ let observed_values ?(check_placement = false) ~name ~backward target =
   in
   p_close
     (name ^ ": host read matches the materialized composed computation")
-    got want_values ~tol:(close_tol ~tol:1e-5)
+    got want_values ~tol:(close_tol ~tol:1e-5);
+  match expect with
+  | `Decline -> ()
+  | `Apply ->
+      p_close
+        (name ^ ": primary output matches the composed computation")
+        (Context.get_values ctx primary) want_primary ~tol:(close_tol ~tol:1e-5)
 
 let () =
-  printf "--- leg 9: observation intent roots online-softmax intermediates ---\n";
+  printf "--- leg 9: observation intent across refusal sites and retained cleanup producers ---\n";
   let labelled label raw = Option.value_exn (Set.find (written raw) ~f:(label_is label)) in
-  observed_values ~name:"row_max" ~backward:false (labelled "max_vals");
-  observed_values ~name:"row_sum" ~backward:false sum_node;
-  observed_values ~check_placement:true ~name:"probabilities" ~backward:false (labelled "softmax");
-  observed_values ~name:"masked_scores" ~backward:false (labelled "where");
-  observed_values ~name:"probability_gradient" ~backward:true (labelled "softmax.grad");
-  observed_values ~name:"denominator_square" ~backward:true denominator_square;
+  observed_values ~name:"row_max" ~backward:false ~block:4 ~expect:`Decline (labelled "max_vals");
+  observed_values ~name:"row_sum" ~backward:false ~block:4 ~expect:`Decline sum_node;
+  observed_values ~check_placement:true ~name:"probabilities" ~backward:false ~block:4
+    ~expect:`Decline (labelled "softmax");
+  observed_values ~name:"masked_scores" ~backward:false ~block:4 ~expect:`Apply
+    ~check_rewritten:(fun ~raw ~rewritten ->
+      let where = labelled "where" raw
+      and scaled = scaled_scores raw
+      and sr = score_contraction raw in
+      let ws = written rewritten in
+      p "masked_scores: the full score-chain writer chain stays in place"
+        (Set.mem ws where && Set.mem ws scaled && Set.mem ws sr && has_zero_out rewritten sr))
+    (labelled "where");
+  observed_values ~materialize:true ~name:"scaled_scores" ~backward:false ~block:4 ~expect:`Apply
+    ~check_rewritten:(fun ~raw ~rewritten ->
+      let where = labelled "where" raw
+      and scaled = scaled_scores raw
+      and sr = score_contraction raw in
+      let ws = written rewritten in
+      p "scaled_scores: upstream writers stay while unobserved masked scores are removed"
+        (Set.mem ws scaled && Set.mem ws sr && has_zero_out rewritten sr && not (Set.mem ws where)))
+    scaled_scores;
+  observed_values ~name:"probability_gradient" ~backward:true ~block:0 ~expect:`Decline
+    (labelled "softmax.grad");
+  let check_denom_selective ~name ~raw ~rewritten =
+    let l_sq = denominator_square raw and neg_e = minus_exp raw in
+    let ws = written rewritten in
+    p
+      (name ^ ": denominator square stays while unobserved negated exponentials are removed")
+      (Set.mem ws l_sq && not (Set.mem ws neg_e))
+  in
+  observed_values ~name:"denominator_square" ~backward:true ~block:0 ~expect:`Apply
+    ~check_rewritten:(check_denom_selective ~name:"denominator_square")
+    denominator_square;
+  observed_values ~name:"denominator_square_folded" ~backward:true ~block:4 ~expect:`Apply
+    ~check_rewritten:(check_denom_selective ~name:"denominator_square_folded")
+    denominator_square;
+  (* A backward auxiliary relocated between the row sum and the value pass cannot stay in place
+     under the block fold because the fold only writes [l] at the value pass: the fold declines and
+     keeps the composed routine, whereas the two-pass form writes [l] at the max and still fuses the
+     backward. Both arms execute the relocated IR directly. *)
+  (Tensor.unsafe_reinitialize ();
+   let y = model ~mask_fill:(-2.) ~seq:12 ~layers:1 ~d_k:8 ~prefix:2 () in
+   let%op loss = (y *. y) ++ "... | ... => 0" in
+   let comp = Train.grad_update loss in
+   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
+   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+   let l = sum_node raw in
+   let l_sq = denominator_square raw in
+   let raw_stmts = LL.flat_lines [ raw ] in
+   let l_sq_stmts = List.filter raw_stmts ~f:(fun stmt -> Set.mem (written stmt) l_sq) in
+   let l_sq_deps =
+     List.concat_map l_sq_stmts ~f:(fun stmt ->
+         List.filter_map (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
+             Option.some_if ((not a.a_write) && not (Tn.equal a.a_tn l)) a.a_tn))
+   in
+   let to_move, without_moved =
+     List.partition_tf raw_stmts ~f:(fun stmt ->
+         let ws = written stmt in
+         Set.mem ws l_sq || List.exists l_sq_deps ~f:(Set.mem ws))
+   in
+   let relocated =
+     insert_before (LL.unflat_lines without_moved) ~before:(reads_node "softmax") to_move
+   in
+   p "relocated_denominator_square: moves a single writer ahead of the value pass"
+     (List.length l_sq_stmts = 1);
+   let run_prelowered ~ctx ~name opt =
+     let run_ctx, routine =
+       Context.compile ~name ~prelowered:opt ctx (Ll_test.unowned_copy comp) Ir.Indexing.Empty
+     in
+     let run_ctx = Context.run run_ctx routine in
+     Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx l_sq)
+   in
+   let ref_opt = Ll_test.optimize ~materialized:[ l_sq ] ~name:"osb_reloc_ref" relocated in
+   let want_reloc =
+     run_prelowered ~ctx:(Context.decide_materialized ctx [ l_sq ]) ~name:"osb_reloc_ref" ref_opt
+   in
+   p_all "relocated_denominator_square: the reference has finite values" (Array.to_list want_reloc)
+     ~f:Float.is_finite;
+   p "relocated_denominator_square: the reference distinguishes a missing write"
+     (Array.exists want_reloc ~f:(fun v -> Float.(abs v > 1e-5)));
+   Tn.set_observable l_sq;
+   let run_reloc ~block ~name =
+     let rewritten =
+       with_gates ~on:true ~block (fun () ->
+           Online_softmax.set_backward_enabled (Some true);
+           Online_softmax.rewrite relocated)
+     in
+     let opt = Ll_test.optimize ~name rewritten in
+     let got = run_prelowered ~ctx ~name opt in
+     (rewritten, opt, got)
+   in
+   let folded_rewritten, folded_opt, folded_got = run_reloc ~block:4 ~name:"osb_reloc_block_fold" in
+   p "relocated_denominator_square: block fold declines when producer sits before value pass"
+     (LL.equal (LL.unflat_lines (LL.flat_lines [ relocated ])) folded_rewritten
+     && Set.is_empty (tiles folded_opt.LL.llc)
+     && rowdot_writes folded_opt.LL.llc = 0
+     && Set.mem (written folded_rewritten) l_sq);
+   p_close "relocated_denominator_square: declined block fold host read matches composed" folded_got
+     want_reloc ~tol:(close_tol ~tol:1e-5);
+   let two_pass_rewritten, two_pass_opt, two_pass_got =
+     run_reloc ~block:0 ~name:"osb_reloc_two_pass"
+   in
+   p "relocated_denominator_square: two-pass still fuses backward and keeps the writer"
+     (rowdot_writes two_pass_rewritten = 1
+     && rowdot_writes two_pass_opt.LL.llc = 1
+     && Set.mem (written two_pass_rewritten) l_sq);
+   p_close "relocated_denominator_square: two-pass fused backward host read matches composed"
+     two_pass_got want_reloc ~tol:(close_tol ~tol:1e-5));
   Tensor.unsafe_reinitialize ();
   let t = model ~seq:12 ~layers:2 ~d_k:8 ~prefix:0 () in
   let raw = Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns in

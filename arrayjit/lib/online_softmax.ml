@@ -23,6 +23,8 @@ let intent_root (tn : Tn.t) =
   | _ when Tn.is_observable tn -> Some (tn, Observable)
   | _ -> None
 
+let is_unobserved tn = Option.is_none (intent_root tn)
+
 let report_refusal ~rewrite (tn, root) =
   if Utils.settings.log_level > 1 then
     let why =
@@ -711,6 +713,7 @@ let transplant_idcs env sym idcs =
 
 type backward = {
   consumed : int list;  (** The statements the fused nests replace, zeroings included. *)
+  kept : int list;  (** Optional auxiliary producers kept in place for observation or readers. *)
   emit : int;  (** Where the fused nests go: the first of the replaced nests. *)
   code : LL.t;
 }
@@ -1111,9 +1114,11 @@ let find_backward r (nz : normalizer) : backward option =
   (* The fusion has no writer for the gradients it represents as locals. *)
   let* () = allow_unobserved ~rewrite:"backward fusion" intermediates in
   (* The definitions only the replaced nests read -- [l ** 2], [-1 * e] and their constants, the
-     masked branch's zero -- go with them. *)
+     masked branch's zero -- go with them unless observed, in which case they and any auxiliary
+     dependencies they read stay in place. *)
   let aux_candidates =
-    aux @ List.filter_map substituted ~f:(fun tn -> Option.map (constant_of tn) ~f:snd)
+    List.dedup_and_sort ~compare:Int.compare
+      (aux @ List.filter_map substituted ~f:(fun tn -> Option.map (constant_of tn) ~f:snd))
   in
   let rec closure consumed =
     let added =
@@ -1122,7 +1127,8 @@ let find_backward r (nz : normalizer) : backward option =
           &&
           match target_of r pos with
           | Some tn ->
-              List.equal Int.equal (writers r tn) [ pos ]
+              is_unobserved tn
+              && List.equal Int.equal (writers r tn) [ pos ]
               && List.for_all (readers r tn) ~f:(Set.mem consumed)
               && not (List.mem read_inputs tn ~equal:Tn.equal)
           | None -> false)
@@ -1131,11 +1137,7 @@ let find_backward r (nz : normalizer) : backward option =
     else closure (Set.union consumed (Set.of_list (module Int) added))
   in
   let consumed = closure consumed_so_far in
-  let removed_aux = Set.to_list (Set.diff consumed consumed_so_far) in
-  let* () =
-    allow_unobserved ~rewrite:"backward fusion auxiliary cleanup"
-      (List.filter_map removed_aux ~f:(target_of r))
-  in
+  let kept = List.filter aux_candidates ~f:(fun pos -> not (Set.mem consumed pos)) in
   (* {2 Emission} *)
   let open LL in
   (* The locals at the wider of the two sides' state precisions: f32 under narrow storage, f64 where
@@ -1291,6 +1293,7 @@ let find_backward r (nz : normalizer) : backward option =
   Some
     {
       consumed = Set.to_list consumed;
+      kept;
       emit;
       code = unflat_lines [ d_code; dq_code; dk_code; dv_code ];
     }
@@ -1392,6 +1395,8 @@ let reduction_covers (n : nest) =
 
 type fold = {
   f_consumed : int list;  (** The statements the fold replaces, moved definitions included. *)
+  f_kept : int list;
+      (** Optional score-chain producers kept in place for observation or readers. *)
   f_at : int;  (** Where it goes: the value pass's position. *)
   f_code : LL.t;  (** The fold, then the moved definitions. *)
 }
@@ -1769,9 +1774,10 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let fold = wrap rows row in
   let moved = List.map live_defs ~f:(fun p -> r.stmts.(p)) in
   (* The score chain the fold no longer reads -- the reduction, its zeroing, the scale and the
-     mask's [where] -- goes too once nothing else reads it: a node the recompute cap keeps would
-     otherwise be computed into a [seq, seq] buffer for no reader. Check observation intent against
-     the result of the closure so surviving raw readers keep their existing definitions. *)
+     mask's [where] -- goes too once nothing else reads it and nothing observes it: a node the
+     recompute cap keeps would otherwise be computed into a [seq, seq] buffer for no reader. An
+     observed score-chain producer stays in place along with its upstream dependencies while the
+     fold still applies. *)
   let removed0 = consumed0 @ dead_defs in
   let candidates = List.dedup_and_sort ~compare:Int.compare (z_s :: sr_pos :: chain_defs) in
   let rec dead removed =
@@ -1783,7 +1789,8 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
           match target_of r pos with
           | Some tn ->
               let ws = writers r tn in
-              List.for_all ws ~f:(fun w -> gone w || List.mem candidates w ~equal:Int.equal)
+              is_unobserved tn
+              && List.for_all ws ~f:(fun w -> gone w || List.mem candidates w ~equal:Int.equal)
               && List.for_all (readers r tn) ~f:(fun p -> gone p || List.mem ws p ~equal:Int.equal)
           | None -> false)
     in
@@ -1807,13 +1814,22 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
         report_refusal ~rewrite:"block fold" (tn, Reader pos);
         None
   in
-  let removed_scores = List.filter candidates ~f:(List.mem removed ~equal:Int.equal) in
+  let removed_scores, kept_scores =
+    List.partition_tf candidates ~f:(List.mem removed ~equal:Int.equal)
+  in
   Some
     (match
        List.find_map (state @ List.filter_map removed_scores ~f:(target_of r)) ~f:intent_root
      with
     | Some root -> Error root
-    | None -> Ok { f_consumed = consumed; f_at; f_code = unflat_lines (fold :: moved) })
+    | None ->
+        Ok
+          {
+            f_consumed = consumed;
+            f_kept = kept_scores;
+            f_at;
+            f_code = unflat_lines (fold :: moved);
+          })
 
 (* {1 The pass} *)
 
@@ -1824,46 +1840,59 @@ let rewrite ?(auto_block = 0) (llc : LL.t) : LL.t =
   else
     let stmts = Array.copy r.stmts in
     let block = block ~auto_block () in
+    let can_apply ~consumed ~protected ~edits ~keeps =
+      (not (List.exists edits ~f:(fun pos -> Set.mem consumed pos || Set.mem protected pos)))
+      && not (List.exists keeps ~f:(Set.mem consumed))
+    in
     (* A shape miss can still use the two-pass form. An observation refusal keeps the composed
        region and withholds its anchor from the backward fusion and hoist. *)
-    let folded, active =
+    let folded, protected, active =
       List.fold normalizers
-        ~init:(Set.empty (module Int), [])
-        ~f:(fun (consumed, active) nz ->
+        ~init:(Set.empty (module Int), Set.empty (module Int), [])
+        ~f:(fun (consumed, protected, active) nz ->
           match if block > 0 then find_fold r nz ~block else None with
           | Some (Error root) ->
               report_refusal ~rewrite:"block fold" root;
-              (consumed, active)
-          | Some (Ok f) when not (List.exists f.f_consumed ~f:(Set.mem consumed)) ->
+              (consumed, protected, active)
+          | Some (Ok f) when can_apply ~consumed ~protected ~edits:f.f_consumed ~keeps:f.f_kept ->
               List.iter f.f_consumed ~f:(fun pos -> stmts.(pos) <- LL.Noop);
               stmts.(f.f_at) <- f.f_code;
-              (Set.union consumed (Set.of_list (module Int) f.f_consumed), nz :: active)
+              ( Set.union consumed (Set.of_list (module Int) f.f_consumed),
+                Set.union protected (Set.of_list (module Int) f.f_kept),
+                nz :: active )
           | _ ->
-              stmts.(nz.a_init) <- LL.Noop;
-              stmts.(nz.c_init) <- LL.Noop;
-              stmts.(nz.c) <- LL.Noop;
-              stmts.(nz.a) <- emit_normalizer nz;
-              (consumed, nz :: active))
+              let two_pass_edits = [ nz.a_init; nz.a; nz.c_init; nz.c ] in
+              if can_apply ~consumed ~protected ~edits:two_pass_edits ~keeps:[] then (
+                stmts.(nz.a_init) <- LL.Noop;
+                stmts.(nz.c_init) <- LL.Noop;
+                stmts.(nz.c) <- LL.Noop;
+                stmts.(nz.a) <- emit_normalizer nz;
+                ( Set.union consumed (Set.of_list (module Int) two_pass_edits),
+                  protected,
+                  nz :: active ))
+              else (consumed, protected, active))
     in
     let normalizers = List.rev active in
     (* The fused backward consumes its nests before the hoist sees them: B reads the probabilities
        and would otherwise be hoisted in place. Two attention blocks never share a nest, but a match
-       overlapping an earlier one is dropped rather than trusted. *)
-    let consumed =
-      if not (backward_enabled ()) then folded
+       overlapping an earlier one's edits or retained producers is dropped rather than trusted. *)
+    let consumed, protected =
+      if not (backward_enabled ()) then (folded, protected)
       else
-        List.fold normalizers ~init:folded ~f:(fun consumed nz ->
+        List.fold normalizers ~init:(folded, protected) ~f:(fun (consumed, protected) nz ->
             match find_backward r nz with
-            | Some b when not (List.exists b.consumed ~f:(Set.mem consumed)) ->
+            | Some b when can_apply ~consumed ~protected ~edits:b.consumed ~keeps:b.kept ->
                 List.iter b.consumed ~f:(fun pos -> stmts.(pos) <- LL.Noop);
                 stmts.(b.emit) <- b.code;
-                Set.union consumed (Set.of_list (module Int) b.consumed)
-            | _ -> consumed)
+                ( Set.union consumed (Set.of_list (module Int) b.consumed),
+                  Set.union protected (Set.of_list (module Int) b.kept) )
+            | _ -> (consumed, protected))
     in
     let ls = List.map normalizers ~f:(fun nz -> nz.l) in
     Array.iteri r.nests ~f:(fun pos -> function
       | Some n
         when (not (Set.mem consumed pos))
+             && (not (Set.mem protected pos))
              && not (List.exists normalizers ~f:(fun nz -> pos = nz.a || pos = nz.c)) -> (
           match hoist r ~ls n with Some replacement -> stmts.(pos) <- replacement | None -> ())
       | _ -> ());
