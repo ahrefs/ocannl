@@ -1257,9 +1257,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   exited 1 under `/bin/bash` 3.2 and 0 under Homebrew 5.3.
 - Under Bash 3.2, unsetting a function-local variable can uncover a caller's export
   (gh-ocannl-2483, gh-ocannl-2504). Use `env -u` at launch when a fixture needs a variable absent
-  from a child. `tools/test-test-run-common.sh` unsets `FLEET_LEG_RUN_RECORD`,
-  `FLEET_LEG_RECEIPT_LINK`, and `FLEET_LEG_RECEIPT_DIR` at startup so ordinary legs never write
-  into an outer leg's receipt pointer; leg 125 of `tools/test-test-run-options.sh` supplies outer
+  from a child. `scripts/harness-support.sh` unsets `FLEET_LEG_RUN_RECORD`,
+  `FLEET_LEG_RECEIPT_LINK`, and `FLEET_LEG_RECEIPT_DIR` at top level (gh-ocannl-2531) so no shell
+  harness writes into an outer leg's receipt pointer; leg 125 of `tools/test-test-run-options.sh`
+  supplies outer
   exports for all three even in ordinary CI, clears the unwanted ones with `env -u` at launch, and
   keeps a supplied `FLEET_LEG_RECEIPT_LINK` on the local probe to check that a link alone creates
   no receipt.
@@ -1479,6 +1480,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   its first harness failure marker, or from the end when there is no marker (gh-ocannl-2389).
   The fixture pins the compiler error after the Dune directory line amid noisy output,
   including a UTF-8 character across the byte cap. The failure header names the complete log.
+  In CI, `harness-legs-alone` shards pass `--logs "$HARNESS_LOGS_DIR"` under `runner.temp`,
+  upload that directory via `actions/upload-artifact@v4` when the checker step fails, and link
+  the uploaded artifact from `$GITHUB_STEP_SUMMARY` (gh-ocannl-2544); `ci_matrix.sh`'s
+  `harness-logs` leg pins the step conditions, shared path, artifact naming, and summary link.
   `tools/harness-legs-alone.sh` uses the `/bin/sh` launcher pattern above (gh-ocannl-2401).
   `ci_matrix.sh` checks the workflow supplies every shard once and leaves siblings running
   after a failure. Run it locally, slot-wrapped,
@@ -5279,8 +5284,9 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   it refuses, naming both hosts, when no endpoint address is this machine's, so a wrong box name
   can never run silently on the wrong hardware; `--ssh` forces the old transport; `localhost`
   always runs here. The whole-trip cap (`--trip-cap`, formerly `--ssh-cap`, still accepted) and
-  the per-command cap are the same perl process-group supervisor on both transports -- never
-  `timeout(1)`, which macOS lacks. BRANCH may instead be a full 40-hex commit that a branch of the
+  the per-command cap share `tools/sweep-supervisor.sh` on both transports (gh-ocannl-2540: the
+  same `sigprocmask` + dual-side `setpgid` perl process-group supervisor `tools/sweep.sh` uses,
+  never `timeout(1)`, which macOS lacks). BRANCH may instead be a full 40-hex commit that a branch of the
   staging remote contains, so measuring a merged commit or a PR head pushes no throwaway branch
   (gh-ocannl-719 pushed two `claude/issue-719-measure-<sha>` for it). The object being present in
   BOX's checkout proves nothing -- it may be an unpushed local commit, or one the remote holds

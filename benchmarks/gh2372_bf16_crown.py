@@ -7,10 +7,11 @@ private working directory through benchmarks/cells.py.
 """
 
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import cell_group
 
 HERE = Path(__file__).resolve().parent
 
@@ -45,7 +46,7 @@ def main(argv=None):
         return 2
     with tempfile.TemporaryDirectory(prefix="gh2372_crown.") as tmp:
         cell_dir = Path(tmp) / "cell"
-        proc = subprocess.run(
+        proc = cell_group.launch_driver(
             [
                 sys.executable,
                 str(HERE / "cells.py"),
@@ -59,12 +60,14 @@ def main(argv=None):
                 "--",
                 str(exe),
                 *args[2:],
-            ]
+            ],
+            close_fds=False,
         )
+        returncode = proc.wait()
         stdout = cell_dir / "stdout"
         if stdout.is_file():
             sys.stdout.write(stdout.read_text())
-        return proc.returncode
+        return returncode
 
 
 if __name__ == "__main__":

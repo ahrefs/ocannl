@@ -54,6 +54,7 @@ benchmarks/test-gh1253-cells.sh	benchmarks/gh1253_gate_compare.py
 benchmarks/test-gh1253-cells.sh	benchmarks/gh1442_agreement.py
 benchmarks/test-gh1253-cells.sh	benchmarks/gh1600_txn_fit.py
 benchmarks/test-gh1253-cells.sh	benchmarks/gh1821_geometry_fit.py
+benchmarks/test-gh1253-cells.sh	benchmarks/launcher-identity.sh
 benchmarks/test-gh1253-cells.sh	benchmarks/runners/ocannl/bench_rank_site.ml
 benchmarks/test-gh1253-cells.sh	benchmarks/strict_json.py
 benchmarks/test-gh1253-cells.sh	benchmarks/test-gh1253-cells.sh
@@ -95,6 +96,7 @@ test/operations/ci_matrix.sh	.github/workflows/gh-pages-api.yml	declares	--only 
 test/operations/ci_matrix.sh	docs/agent-notes/build-and-test.md	declares	--only '^dispatch-guard$'
 test/operations/ci_matrix.sh	scripts/harness-support.sh
 test/operations/ci_matrix.sh	test/operations/ci_matrix.sh
+test/operations/ci_matrix.sh	tools/ci-failed-rules.sh	declares	--only '^host-evidence$'
 test/operations/ci_matrix.sh	tools/ci-shard.sh
 test/operations/ci_matrix.sh	tools/credential-env.sh
 test/operations/ci_matrix.sh	tools/opam-env.sh
@@ -184,6 +186,7 @@ tools/test-machine-verify.sh	arrayjit/lib/metal_backend_impl.metal.ml
 tools/test-machine-verify.sh	arrayjit/lib/metal_backend_impl.missing.ml
 tools/test-machine-verify.sh	arrayjit/test/dune
 tools/test-machine-verify.sh	scripts/harness-support.sh
+tools/test-machine-verify.sh	scripts/process-group.sh
 tools/test-machine-verify.sh	test/config/ocannl_read_config.ml
 tools/test-machine-verify.sh	test/config/ocannl_slot_kind.ml
 tools/test-machine-verify.sh	tools/batch-backends.sh
@@ -195,6 +198,7 @@ tools/test-machine-verify.sh	tools/machine-verify.sh
 tools/test-machine-verify.sh	tools/opam-env.sh
 tools/test-machine-verify.sh	tools/per-test-cap.sh
 tools/test-machine-verify.sh	tools/remote-verify.sh
+tools/test-machine-verify.sh	tools/sweep-supervisor.sh
 tools/test-machine-verify.sh	tools/test-machine-verify.sh
 tools/test-merge-build-check.sh	.github/fleet-leg
 tools/test-merge-build-check.sh	.github/fleet-leg	declares	--only '#owed-record|#linux-shell'

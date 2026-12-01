@@ -51,12 +51,16 @@ declares the parent `On_device` for structural reasons (`Site "27:slice-alias-pa
 reader census determines which definitions dataflow needs. Cost-based placements in a compilation
 fork's `Tnode.Placements` have no bearing on the rewrite.
 
-The block fold keeps an attention site composed if its row state is observed or its score-chain
-cleanup would remove an observed definition. Other fold misses can use the two-pass form, which
-writes both row reductions and keeps their elementwise definitions. The backward fusion keeps the
-composed backward if it would consume an observed gradient or remove an observed auxiliary.
-With `log_level > 1`, the rewrite's refusal names the root and its declared provenance, observable
-flag, or raw reader position.
+The block fold keeps an attention site composed if its row state is observed, because the fold
+replaces the row reductions and moves row-state definitions behind the value pass. Observed
+score-chain cleanup producers stay in place with their upstream dependencies so the fold still
+applies (gh-ocannl-2545). Other fold misses can use the two-pass form, which writes both row
+reductions and keeps their elementwise definitions. The backward fusion keeps the composed backward
+if it would consume an observed gradient intermediate, while observed backward auxiliary producers
+stay in place with their dependencies so the fusion still applies. Observation thus pays the
+retained producer and its dependency chain rather than disabling the enclosing fold or fusion. With
+`log_level > 1`, a refusal names the root and its declared provenance, observable flag, or raw
+reader position.
 
 ## The two shapes
 

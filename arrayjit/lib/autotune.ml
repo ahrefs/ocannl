@@ -4091,7 +4091,28 @@ let bound_prunable = function
   | Whole (W_sketch _) | Fiss (F_sketch _) | Fiss (F_split _) -> true
   | _ -> false
 
-let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest ~measured_ms
+let analyze_calibration ~peak_flops ~peak_memory_bandwidth (opts : LL.optimized list) =
+  let summaries = List.map opts ~f:(fun o -> CM.analyze o.LL.llc) in
+  let flops = List.sum (module Int) summaries ~f:(fun s -> s.CM.flops) in
+  let bytes = List.sum (module Int) summaries ~f:CM.total_bytes in
+  let opaque = List.exists summaries ~f:(fun s -> s.CM.opaque) in
+  let flops_approx = List.exists summaries ~f:(fun s -> s.CM.flops_approx) in
+  let bytes_approx = List.exists summaries ~f:CM.footprint_approximate in
+  let model_ms =
+    Option.map (summaries_roofline ~peak_flops ~peak_memory_bandwidth summaries) ~f:(fun s ->
+        s *. 1e3)
+  in
+  let n_kernels = List.length summaries in
+  (flops, bytes, opaque, flops_approx, bytes_approx, model_ms, n_kernels)
+
+let append_calibration_row file row =
+  let line = CM.Calibration.to_line row ^ "\n" in
+  try
+    Stdio.Out_channel.with_file file ~append:true ~f:(fun oc ->
+        Stdio.Out_channel.output_string oc line)
+  with _ -> logf "calibration: cannot append to %s" file
+
+let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest ~settle ~measured_ms
     (opts : LL.optimized list) =
   let file = Lazy.force calibration_file in
   (* Everything this emits names the computation as well as the candidate (gh-ocannl-635): a process
@@ -4101,15 +4122,8 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
   let peak_flops, peak_memory_bandwidth = envelope ~limits in
   let have_envelope = Option.is_some peak_flops || Option.is_some peak_memory_bandwidth in
   if log_enabled () || (not (String.is_empty file)) || have_envelope then (
-    let summaries = List.map opts ~f:(fun o -> CM.analyze o.LL.llc) in
-    let flops = List.sum (module Int) summaries ~f:(fun s -> s.CM.flops) in
-    let bytes = List.sum (module Int) summaries ~f:CM.total_bytes in
-    let opaque = List.exists summaries ~f:(fun s -> s.CM.opaque) in
-    let flops_approx = List.exists summaries ~f:(fun s -> s.CM.flops_approx) in
-    let bytes_approx = List.exists summaries ~f:CM.footprint_approximate in
-    let model_ms =
-      Option.map (summaries_roofline ~peak_flops ~peak_memory_bandwidth summaries) ~f:(fun s ->
-          s *. 1e3)
+    let flops, bytes, opaque, flops_approx, bytes_approx, model_ms, n_kernels =
+      analyze_calibration ~peak_flops ~peak_memory_bandwidth opts
     in
     let dtag = dshort digest in
     (let seconds = Float.max 1e-12 (measured_ms *. 1e-3) in
@@ -4163,7 +4177,6 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
           approximate upper bounds (guarded/masked code) — possibly over-counting, not the \
           envelope"
          (Option.value_exn model_ms) measured_ms named dtag);
-    let n_kernels = List.length summaries in
     logf "calibration: %s measured %.4f ms, model %s, %d kernel%s, flops %d, bytes %d%s" named
       measured_ms
       (match model_ms with Some m -> Printf.sprintf "%.6f ms" m | None -> "n/a")
@@ -4172,14 +4185,47 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
       flops bytes
       (if opaque then " (opaque: counts may under-estimate)" else "");
     if not (String.is_empty file) then
-      let line =
-        CM.Calibration.to_line
+      append_calibration_row file
+        {
+          CM.Calibration.backend;
+          digest = dtag;
+          routine;
+          label;
+          measured_ms = Some measured_ms;
+          model_ms;
+          kernels = n_kernels;
+          flops;
+          bytes;
+          flops_approx;
+          bytes_approx;
+          opaque;
+          admission = batch_admission_name Admitted;
+          settle = batch_settle_name settle;
+        })
+
+let emit_calibration ~backend ~device ~limits ~routine ~label ~digest ~settle ~timing_result opts =
+  match admitted_timing_ms timing_result with
+  | Some measured_ms ->
+      emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest ~settle
+        ~measured_ms opts
+  | None ->
+      (* gh-ocannl-2523: record refused candidates in the calibration TSV with their admission and
+         settle status (and empty measured_ms) so offline readers can tell a refused candidate from
+         one that was never timed. Skip the roofline bound audit and calibration log line: there is
+         no admitted measurement to audit, and the refusal path already logs the refusal cause. *)
+      let file = Lazy.force calibration_file in
+      if not (String.is_empty file) then
+        let peak_flops, peak_memory_bandwidth = envelope ~limits in
+        let flops, bytes, opaque, flops_approx, bytes_approx, model_ms, n_kernels =
+          analyze_calibration ~peak_flops ~peak_memory_bandwidth opts
+        in
+        append_calibration_row file
           {
             CM.Calibration.backend;
-            digest = dtag;
+            digest = dshort digest;
             routine;
             label;
-            measured_ms;
+            measured_ms = None;
             model_ms;
             kernels = n_kernels;
             flops;
@@ -4187,17 +4233,9 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
             flops_approx;
             bytes_approx;
             opaque;
+            admission = batch_admission_name (timing_admission timing_result);
+            settle = batch_settle_name settle;
           }
-        ^ "\n"
-      in
-      try
-        Stdio.Out_channel.with_file file ~append:true ~f:(fun oc ->
-            Stdio.Out_channel.output_string oc line)
-      with _ -> logf "calibration: cannot append to %s" file)
-
-let emit_calibration ~backend ~device ~limits ~routine ~label ~digest ~timing_result opts =
-  Option.iter (admitted_timing_ms timing_result) ~f:(fun measured_ms ->
-      emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest ~measured_ms opts)
 
 (* Whether the spec's label promises a tensorized pipeline — used to flag "no Tile_mma emitted"
    census anomalies (gh-ocannl-479). *)
@@ -10125,6 +10163,11 @@ module Make (D : Driver) = struct
              admitted, or never ran one. *)
           let baseline_refusal = ref None in
           let baseline_timing_result = ref None in
+          let baseline_settle = ref None in
+          let on_baseline_call (call : timing_call) =
+            baseline_settle := Some call.decision.settle;
+            on_call call
+          in
           let baseline_ms =
             match baseline with
             | Some b when baseline_dispatched -> (
@@ -10172,17 +10215,17 @@ module Make (D : Driver) = struct
                   Outcome.tag Outcome.Preflight before_timing_window;
                   progress_stage "baseline_timing";
                   (* gh-ocannl-1666: the one window that is bounded ({!window_bounded}). *)
-                  time_routine ~label:"baseline" ~on_retry ~on_call ~tag_failures:true
-                    ~window_bound_ms:baseline_window_ms ~timing ~repeats b.cctx b.routine
+                  time_routine ~label:"baseline" ~on_retry ~on_call:on_baseline_call
+                    ~tag_failures:true ~window_bound_ms:baseline_window_ms ~timing ~repeats b.cctx
+                    b.routine
                 with
                 | timing_result -> (
                     let timing_result =
                       apply_measurement_seam ~label:"baseline" ~digest:base_digest timing_result
                     in
+                    baseline_timing_result := Some timing_result;
                     match admitted_timing_ms timing_result with
-                    | Some ms ->
-                        baseline_timing_result := Some timing_result;
-                        ms
+                    | Some ms -> ms
                     | None ->
                         let refusal = timing_admission timing_result in
                         baseline_refusal := Some refusal;
@@ -10222,9 +10265,16 @@ module Make (D : Driver) = struct
                 logf "baseline: %.4f ms (digest %s)" baseline_ms (dshort base_digest);
                 emit_calibration ~backend ~device ~limits ~routine:(Lazy.force routine_name)
                   ~label:"baseline" ~digest:base_digest
+                  ~settle:(Option.value_exn !baseline_settle)
                   ~timing_result:(Option.value_exn !baseline_timing_result)
                   [ base_opt ])
-              else if baseline_dispatched then release_baseline ()
+              else if baseline_dispatched then (
+                release_baseline ();
+                match (!baseline_settle, !baseline_timing_result) with
+                | Some settle, Some timing_result ->
+                    emit_calibration ~backend ~device ~limits ~routine:(Lazy.force routine_name)
+                      ~label:"baseline" ~digest:base_digest ~settle ~timing_result [ base_opt ]
+                | _ -> ())
               else (
                 (* Refused before codegen ([base_undispatched], gh-ocannl-1340), so nothing is
                    linked; the release stays for a baseline this rule ever lets link. *)
@@ -10680,10 +10730,13 @@ module Make (D : Driver) = struct
          it was. *)
             let last_attempt = ref `Other in
             (* gh-ocannl-1697: the depth the last candidate timing window settled at, from its own
-               call record (a contention retry's last), for [timed_depth_by_digest]. *)
+               call record (a contention retry's last), for [timed_depth_by_digest]; beside it
+               (gh-ocannl-2523), the settle exit for calibration TSV rows. *)
             let last_window_depth = ref None in
+            let last_window_settle = ref None in
             let on_window_call (call : timing_call) =
               last_window_depth := Some call.decision.depth;
+              last_window_settle := Some call.decision.settle;
               on_call call
             in
             (* gh-ocannl-1409, gh-ocannl-1556, gh-ocannl-1604: the search's wall-clock budget,
@@ -10796,6 +10849,7 @@ module Make (D : Driver) = struct
                  phase so the fallback handler at the end of [search] reports a pre-dispatch
                  validation failure as [Preflight] rather than as its [Transform] default. *)
               last_window_depth := None;
+              last_window_settle := None;
               Outcome.tag Outcome.Preflight (fun () -> D.check_lineage_runnable c.cctx c.routine);
               (* gh-ocannl-1621: the state every window starts from, restored outside the boundary
                  for the same reason -- it is the lineage's, not this candidate's. *)
@@ -11010,6 +11064,10 @@ module Make (D : Driver) = struct
                           logf "%s: NOT TIMED, %s (digest %s)" (spec_label spec)
                             (refusal_reason refusal) (dshort c.digest_after);
                           release_candidate c;
+                          Option.iter !last_window_settle ~f:(fun settle ->
+                              emit_calibration ~backend ~device ~limits
+                                ~routine:(Lazy.force routine_name) ~label:(spec_label spec)
+                                ~digest:c.digest_after ~settle ~timing_result c.all_opts);
                           None
                       | Ok (`Timed timing_result) ->
                           (* gh-ocannl-1326: the timing is all a candidate is for, the
@@ -11087,7 +11145,9 @@ module Make (D : Driver) = struct
                             ~incumbent_ms:(snd !best_so_far);
                           emit_calibration ~backend ~device ~limits
                             ~routine:(Lazy.force routine_name) ~label:(spec_label spec)
-                            ~digest:c.digest_after ~timing_result c.all_opts;
+                            ~digest:c.digest_after
+                            ~settle:(Option.value_exn !last_window_settle)
+                            ~timing_result c.all_opts;
                           (* The rendering census next to the timing (gh-ocannl-479): a candidate
                              labeled tensorized whose [Tile_mma] statements all declined at emission
                              timed the scalar fallback — report it, or every number off this tuning

@@ -1547,9 +1547,38 @@ jobs:
         test -n "$ppxlib_below"
         opam install dune "ppxlib<$ppxlib_below"
     - name: Run every gated leg and group alone
+      id: run-legs
       env:
         HARNESS_SHARD: ${{ matrix.shard }}
-      run: tools/harness-legs-alone.sh --shard "$HARNESS_SHARD"
+        HARNESS_LOGS_DIR: ${{ runner.temp }}/harness-legs-alone-logs
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        printf 'artifact_name=harness-legs-alone-logs-%s-attempt%s\n' \
+          "${HARNESS_SHARD//\//-of-}" "$RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+        rm -rf "$HARNESS_LOGS_DIR"
+        tools/harness-legs-alone.sh --shard "$HARNESS_SHARD" --logs "$HARNESS_LOGS_DIR"
+    # Upload the full per-run captures when a shard fails: the job log prints
+    # only a bounded preview and the runner-local path vanishes on exit
+    # (gh-ocannl-2544).
+    - name: Upload failed shell harness logs
+      id: upload-logs
+      if: ${{ failure() && steps.run-legs.outcome == 'failure' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.run-legs.outputs.artifact_name }}
+        path: ${{ runner.temp }}/harness-legs-alone-logs
+        if-no-files-found: warn
+    - name: Link shell harness logs in job summary
+      if: ${{ failure() && steps.upload-logs.outputs.artifact-url != '' }}
+      env:
+        HARNESS_SHARD: ${{ matrix.shard }}
+        ARTIFACT_NAME: ${{ steps.run-legs.outputs.artifact_name }}
+        ARTIFACT_URL: ${{ steps.upload-logs.outputs.artifact-url }}
+      run: |
+        {
+          printf '### Shell harness logs (shard %s)\n\n' "$HARNESS_SHARD"
+          printf 'Full captures for failed shard `%s`: [%s](%s)\n' "$HARNESS_SHARD" "$ARTIFACT_NAME" "$ARTIFACT_URL"
+        } >> "$GITHUB_STEP_SUMMARY"
 
   # The benchmark tests WITH torch. The main legs run benchmarks/test_orchestrate.py
   # through dune on a runner without torch, so its legs that drive the real torch

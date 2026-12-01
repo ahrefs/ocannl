@@ -40,9 +40,11 @@
       gradients are the composed ones; [ds] reassociates the composed [(dP / l + dl) * e], hence the
       numerics gate. It declines whole -- the backward stays composed -- on anything it cannot
       prove: no normalizer in the routine, a composed max gradient, another reader of a consumed
-      gradient node, an observed gradient intermediate or auxiliary the fusion would consume, code
-      the census cannot see in the span, a dead or partial loop, mixed precisions along either
-      chain, or an elementwise step between [e / l] and the value pass (active dropout).
+      gradient node, an observed gradient intermediate the fusion would replace, code the census
+      cannot see in the span, a dead or partial loop, mixed precisions along either chain, or an
+      elementwise step between [e / l] and the value pass (active dropout). Observed backward
+      auxiliary producers (such as [l ** 2] or [-1 * e]) stay in place with their dependencies while
+      the fusion still applies.
 
     - With a positive block size [B] in [online_softmax_block] (gh-ocannl-1003), the first two
       shapes give way, per attention, to ONE pass: per query row, a scan over the key blocks of [B]
@@ -58,12 +60,12 @@
       guarded tail, padded with [-inf] scores. The final [(m, l)] land in their nodes when a later
       statement reads them, and the elementwise definitions reading them move behind the fold, so
       the composed or fused backward reads what it reads after the two-pass form. An observed
-      row-state node or an observed score definition the cleanup would remove keeps the attention
-      composed. The two-pass form is the fallback for ordinary misses such as active dropout, a
-      reader of the row state the fold cannot move, or scores that are not a contraction of two
-      reads. The pass emits the scalar form; on a GPU with f32 matrix units the default schedule
-      renders its two contractions as block [Tile_mma]s, one lane per query row
-      ({!Schedule.optop.Fold_mma}).
+      row-state node keeps the attention composed, while an observed score-chain producer stays in
+      place with its upstream dependencies so the fold still applies. The two-pass form is the
+      fallback for ordinary misses such as active dropout, a reader of the row state the fold cannot
+      move, or scores that are not a contraction of two reads. The pass emits the scalar form; on a
+      GPU with f32 matrix units the default schedule renders its two contractions as block
+      [Tile_mma]s, one lane per query row ({!Schedule.optop.Fold_mma}).
 
     What stays as it was in the two-pass form: the score reduction [q * k^T] keeps its own placement
     decision -- the recompute cap [virtualize_max_inline_reduction] decides whether it is replayed

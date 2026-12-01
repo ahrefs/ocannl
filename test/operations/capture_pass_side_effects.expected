@@ -7,6 +7,7 @@ duplicate store, three candidates: y holds exactly one accumulating component: t
 duplicate store, three candidates: y executes to k, accumulated once: true
 duplicate store, three candidates: the deferred reading agrees with the materialized one: true
 duplicate store, later reader: y is deferred: true
+duplicate store, later reader: later reader r is deferred: true
 duplicate store, later reader: y holds exactly one accumulating component: true
 duplicate store, later reader: y executes to k, accumulated once: true
 duplicate store, later reader: the deferred reading agrees with the materialized one: true
@@ -24,7 +25,117 @@ dead sibling arm, inherited template: extra keeps its raw guards-taken verdict (
 dead sibling arm, inherited template: the sibling executes to its live arm: true
 dead sibling arm, inherited template: the reading agrees with the materialized one: true
 nested loop under a width-1 capture: w is deferred: true
-nested loop under a width-1 capture: y is refused by the walk's per-statement store and materializes (the boundary): true
+nested loop under a width-1 capture: y is deferred at its own loop (not rejected by outer Phase 1): true
+nested loop under a width-1 capture: y holds exactly one accumulating component and no buffer read survives: true
 nested loop under a width-1 capture: y executes to k: true
 nested loop under a width-1 capture: with w materialized, y is captured at its own loop: true
 nested loop under a width-1 capture: every reading agrees with the materialized one: true
+nested loop-varying inner candidate with later reader: w, y, and r all stay virtual: true
+nested loop-varying inner candidate with later reader: y holds one accumulating component and no buffer reads of y or r survive: true
+nested loop-varying inner candidate with later reader: y executes to k: true
+nested loop-varying inner candidate with later reader: r executes to k[0] + 1: true
+nested loop-varying inner candidate with later reader: deferred reading agrees with materialized oracle: true
+declared-virtual inner candidate under outer capture: compiles and keeps both w and declared-virtual y virtual: true
+declared-virtual inner candidate under outer capture: executes in parity with materialized oracle: true
+nested inner overwrite timing: both y and r stay virtual: true
+nested inner overwrite timing: in-loop out_mid matches producer-time materialized reference (k1[0] + 1): true
+nested inner overwrite timing: post-loop out_after matches replay-time materialized reference (k2[0] + 1): true
+bare provisional store under width-1 shared loop: y and r stay virtual with one accumulating component: true
+bare provisional store under width-1 shared loop: y executes to k once and r to k + 1: true
+bare provisional store under width-1 shared loop: agrees with materialized oracle: true
+nested loop reading enclosing Declare_local: y falls back to buffer with 19:declare-local: true
+nested loop reading enclosing Declare_local: with w materialized, y still falls back with 19:declare-local: true
+nested loop reading enclosing Declare_local: y executes to (x[0] + 5) + k: true
+nested loop reading enclosing Declare_local: every reading agrees with materialized oracle: true
+provisional bare write before nested overwrite: both y and r stay virtual: true
+provisional bare write before nested overwrite: post-loop r preserves producer-time 6. from earlier bare write: true
+provisional bare write before nested overwrite: y executes to k: true
+provisional bare write before nested overwrite: agrees with materialized oracle: true
+nested transitive chain (y -> r -> s): y, r, and s all stay virtual with no surviving buffer reads: true
+nested transitive chain (y -> r -> s): y executes to k + 1: true
+nested transitive chain (y -> r -> s): r executes to k[0] + 11 and s to k[0] + 111: true
+nested transitive chain (y -> r -> s): agrees with materialized oracle: true
+top-level Declare_local across two routines: routine 1 commits observable y On_device (Observed_reader_reads_local) and keeps w virtual: true
+top-level Declare_local across two routines: routine 1 settles y On_device (not Local): true
+top-level Declare_local across two routines: routine 2 reads y from buffer: true
+top-level Declare_local across two routines: routine 2 out_y matches (x[0] + 5) + k: true
+top-level Declare_local across two routines: routine 2 out_y agrees with materialized oracle: true
+top-level Declare_local across two routines: declared-virtual observable y referencing top-level local is rejected in R1: true
+top-level Declare_local across two routines: transitive observable r commits On_device (Observed_reader_reads_local) after late y local write: true
+top-level Declare_local across two routines: transitive observable R2 reads r from buffer: true
+top-level Declare_local across two routines: transitive observable R1 out_mid and R2 out_after match k1[0] + 1 and oracle: true
+top-level Declare_local across two routines: declared-virtual transitive observable r is rejected in R1 after late y local write: true
+top-level Declare_local across two routines: observable y commits On_device (Observed_reader_reads_local) so declared-virtual observable r stays virtual: true
+top-level Declare_local across two routines: R2 with observable y keeps r virtual and reads y from buffer: true
+top-level Declare_local across two routines: observable y + declared-virtual r matches pre-overwrite out_mid and final buffered y[0] + 1: true
+top-level Declare_local across two routines (tlriav): R1 keeps observable r and y virtual when retained y[0] elides tmp: true
+top-level Declare_local across two routines (tlriav): R2 inlines r and y cleanly without tmp: true
+top-level Declare_local across two routines (tlriav): R1 out_mid matches k1[0] + 1 and R2 recomputes changed k2[0] + 1: true
+top-level Declare_local across two routines (tlriau): R1 keeps observable r and y virtual when retained y[0] elides tmp: true
+top-level Declare_local across two routines (tlriau): R2 inlines r and y cleanly without tmp: true
+top-level Declare_local across two routines (tlriau): R1 out_mid matches k1[0] + 1 and R2 recomputes changed k2[0] + 1: true
+top-level Declare_local across two routines (tlriasc): undecided observable r materializes when unselected arm of retained y reads Local scratch: true
+top-level Declare_local across two routines (tlriasc): Context.to_host on observable r succeeds and matches materialized oracle (k1[0] + 1): true
+top-level Declare_local across two routines (tlrswv): R1 keeps observable r and y virtual when selected arm supplies tmp: true
+top-level Declare_local across two routines (tlrswv): R2 without top-level tmp inlines r and y cleanly: true
+top-level Declare_local across two routines (tlrswv): R1 out_mid matches k1[0] + 1 and R2 true-arm replay matches oracle (12 + k2[0] + 1): true
+top-level Declare_local across two routines (tlrswu): R1 keeps observable r and y virtual when selected arm supplies tmp: true
+top-level Declare_local across two routines (tlrswu): R2 without top-level tmp inlines r and y cleanly: true
+top-level Declare_local across two routines (tlrswu): R1 out_mid matches k1[0] + 1 and R2 true-arm replay matches oracle (12 + k2[0] + 1): true
+top-level Declare_local across two routines: unread unobservable y stays virtual in R1: true
+top-level Declare_local across two routines: R2 reading unread unobservable y without tmp is refused with 19:declare-local: true
+top-level Declare_local across two routines: R2 superseding unread unobservable y without tmp inlines cleanly: true
+top-level Declare_local across two routines: R2 superseded y executes to k2 + 2: true
+top-level Declare_local across two routines: R2 superseded y agrees with materialized oracle: true
+top-level Declare_local across two routines: R2 Local_scope supplying tmp_u inlines inherited y cleanly: true
+top-level Declare_local across two routines: R2 Local_scope supplying tmp_u matches materialized replay-time oracle (5 + k[0]): true
+top-level Declare_local across two routines: R2 Local_scope declaring tmp_u in body inlines inherited y cleanly: true
+top-level Declare_local across two routines: R2 Local_scope declaring tmp_u in body matches materialized replay-time oracle (9 + k[0]): true
+top-level Declare_local across two routines: R2 Local_scope reading y before Declare_local tmp_u is refused with 19:declare-local: true
+top-level Declare_local across two routines: R2 sibling Local_scope supplying tmp_u inlines inherited y cleanly: true
+top-level Declare_local across two routines: R2 sibling Local_scope matches materialized replay-time oracle in both operand orders: true
+top-level Declare_local across two routines: R2 footprint preference on sibling-bound inherited y falls back to clean inlining: true
+top-level Declare_local across two routines: R2 footprint preference on sibling-bound inherited y matches mat_sib in both orders: true
+top-level Declare_local across two routines: observable r with one-arm Where Local_scope commits On_device (Observed_reader_reads_local): true
+top-level Declare_local across two routines: R2 reading false-arm cell r[1] without tmp reads from buffer: true
+top-level Declare_local across two routines: R2 false-arm cell r[1] executes to 6. + k[1] (20.) and matches materialized oracle: true
+top-level Declare_local across two routines: R2 intra-arm sibling Local_scope inside undecided Where inlines inherited y cleanly: true
+top-level Declare_local across two routines: R2 intra-arm sibling Local_scope matches mat_sib: true
+top-level Declare_local across two routines: R2 one-arm Where Local_scope does not authorize outer sibling read of y: true
+top-level Declare_local across two routines: R2 statically open Relu_gate sibling Local_scope inlines inherited y cleanly: true
+top-level Declare_local across two routines: R2 statically open Relu_gate matches mat_sib: true
+top-level Declare_local across two routines: R2 statically open Satur01_gate sibling Local_scope inlines inherited y cleanly: true
+top-level Declare_local across two routines: R2 statically open Satur01_gate matches mat_sib: true
+top-level Declare_local across two routines: mixed-precision int32 observable Relu_gate(65537, Local_scope tmp) + tmp stays virtual in R1: true
+top-level Declare_local across two routines: mixed-precision int32 observable Relu_gate(65537, ...) inlines cleanly in R2: true
+top-level Declare_local across two routines: mixed-precision int32 open Relu_gate matches materialized oracle (2 * (11 + 7)): true
+top-level Declare_local across two routines: R2 If-condition Local_scope supplying tmp_u inlines inherited y in guarded body: true
+top-level Declare_local across two routines: R2 If-condition Local_scope matches materialized replay-time oracle (6 + k[0]): true
+top-level Declare_local across two routines: R2 Scan_loop init Local_scope does not leak into body (refused with 19:declare-local): true
+top-level Declare_local across two routines: R1 keeps observable rt1 and rt2 virtual when sibling Local_scope supplies yt's tmp: true
+top-level Declare_local across two routines: R2 transitive close_replay with sibling Local_scope inlines observable rt1, rt2, and yt cleanly: true
+top-level Declare_local across two routines: R2 observable rt1/rt2 recompute with updated kt and match replay-time oracle in both orders: true
+top-level Declare_local across two routines: R2 reading self-contained sibling-scope template without tmp inlines cleanly: true
+top-level Declare_local across two routines: R2 self-contained sibling-scope template matches materialized oracle: true
+top-level Declare_local across two routines: R2 reading only fixed cell y[1] without tmp omits y[0] and inlines cleanly: true
+top-level Declare_local across two routines: R2 reading omitted-local cell y[1] matches materialized oracle (7.): true
+top-level Declare_local across two routines: R2 reading dead-Where-arm cell yw[1] without tmp elides arm and inlines cleanly: true
+top-level Declare_local across two routines: R2 reading dead-Where-arm cell yw[1] matches materialized oracle (7.): true
+top-level Declare_local across two routines: read-in-R1 unobservable y stays virtual in R1: true
+top-level Declare_local across two routines: R2 reading read-in-R1 unobservable y is refused with 19:declare-local: true
+top-level Declare_local across two routines (dsibu): R1 keeps observable v virtual despite sibling local read: true
+top-level Declare_local across two routines (dsibu): R2 inlines observable v cleanly without tmp: true
+top-level Declare_local across two routines (dsibu): agrees with materialized two-routine oracle: true
+top-level Declare_local across two routines (dsibv): R1 keeps observable v virtual despite sibling local read: true
+top-level Declare_local across two routines (dsibv): R2 inlines observable v cleanly without tmp: true
+top-level Declare_local across two routines (dsibv): agrees with materialized two-routine oracle: true
+top-level Declare_local across two routines: block-scoped enclosing local in discarded sibling keeps declared-virtual v virtual: true
+top-level Declare_local across two routines: block-scoped discarded sibling agrees with materialized oracle: true
+reused inner symbol j (declared-virtual y): compiles and keeps w and y virtual: true
+reused inner symbol j (declared-virtual y): m executes to k + 2: true
+reused inner symbol j (declared-virtual y): y executes to k + 3: true
+reused inner symbol j (declared-virtual y): agrees with materialized oracle: true
+reused inner symbol j (undecided y): compiles and keeps w and y virtual: true
+reused inner symbol j (undecided y): m executes to k + 2: true
+reused inner symbol j (undecided y): y executes to k + 3: true
+reused inner symbol j (undecided y): agrees with materialized oracle: true

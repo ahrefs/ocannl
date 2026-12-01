@@ -169,9 +169,14 @@ files.
   candidate's generated sources are named) and the candidate, and every report quotes them as
   `routine/label (digest)` — a fitted constant has to say which kernel demonstrated it. Evolving
   the schema means keeping the older column counts parseable: rows accumulate in one file across
-  builds, so `of_line` still accepts the 11-column rows that predate the routine column (they fit,
+  builds, so `of_line` still accepts the 12-column rows that predate `admission`/`settle`
+  (gh-ocannl-2523) and the 11-column rows that predate the routine column (they fit,
   unnamed), while the 9-column rows predating the approx flags cannot prove exactness and the
-  fitter skips them with a warning. The
+  fitter skips them with a warning. Since gh-ocannl-2523 the 14-column schema appends
+  `admission` (`Autotune.batch_admission_name`) and `settle` (`Autotune.batch_settle_name`) and
+  emits rows for refused timings with an empty `measured_ms` cell so offline readers
+  (`benchmarks/gh1253_gate_compare.py`) can distinguish a refused candidate from one never timed;
+  `Calibration.fit` and the Python timing/fit readers skip refused rows. The
   fitter's constants are the tightest envelope respecting every row a leg can be audited on:
   per-leg max achieved counts/time (per backend), where each leg uses the rows whose counts are
   exact FOR THAT LEG (flops-approx and bytes-approx are independent flags — a multi-read
@@ -1005,12 +1010,21 @@ files.
   descendants, and it is why a SIGTERM to the DRIVER no longer reaches them, so a driver that
   spawns cells this way owes itself a SIGTERM handler that takes the running cell with it.
 
-- On Linux, the shared `cells.py` driver turns direct launcher death into SIGTERM. Inherited
-  ignored SIGHUP keeps a detached launch, such as `nohup`, independent of its launcher. An
-  attached driver watches the launcher process with a pidfd. On kernels without pidfds, the
-  parent-death signal follows the launching thread. The cell guard keeps the inherited fleet
-  slot and inhibitor alive after a driver SIGKILL until the cell group is observed gone
-  (gh-ocannl-2497). The child registers before exec so driver death during spawn is covered.
+- On Linux, the shared `cells.py` driver turns launcher death into SIGTERM. Inherited
+  ignored SIGHUP keeps a detached launch, such as `nohup`, independent of its launcher. To close
+  the early-exit race before Python registers cancellation, launchers carry their identity through
+  driver startup (gh-ocannl-2521): `cell_group.launch_driver` / `launcher_handoff` passes an
+  inherited process pidfd in `BENCH_LAUNCHER_FD` (or `<pid>:<starttime>` in `BENCH_LAUNCHER_ID`
+  when pidfds are unavailable), and `benchmarks/launcher-identity.sh` passes `BENCH_LAUNCHER_ID`
+  from shell drivers. On Linux, failure to capture a launcher handoff refuses to launch rather
+  than silently falling back to the live parent PID. Malformed or uninherited handoff variables
+  fail closed with `ValueError`. An explicit `BENCH_LAUNCHER_ID` always watches the launcher
+  process (falling back to the polling process-identity guard rather than `PR_SET_PDEATHSIG` when
+  pidfds are unavailable), and guard pidfds are relocated above stdio slots before spawning the
+  monitor. When neither variable is set, an attached driver falls back to watching its live direct
+  parent with a pidfd (or `PR_SET_PDEATHSIG` on kernels without pidfds). The cell guard keeps the
+  inherited fleet slot and inhibitor alive after a driver SIGKILL until the cell group is observed
+  gone (gh-ocannl-2497). The child registers before exec so driver death during spawn is covered.
   Processes that leave the managed group, loss of the guard itself and kernel waits SIGKILL
   cannot complete require operator recovery.
 

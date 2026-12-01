@@ -23,7 +23,8 @@ Usage: gh1600_txn_fit.py CELL [CELL ...] [--band B] [--sector 32|64|128] [--rate
             `autotune-seeding: plan` and `autotune-seeding: preset-digest` records via
             `gh1442_agreement.stock_attribution`, requiring agreement within and across logs per
             cell; other stderr is ignored. Attributes `default` and a preset-plan `seeded`
-            (`F_preset[...]`) by `preset-digest` against positive 12-column stock rows, keeping
+            (`F_preset[...]`) by `preset-digest` against positive 14-column (or legacy 12-column)
+            admitted stock rows, keeping
             attributed replicates independent of same-label rows at other digests, and attributes
             a census-selected `F_seeded[...]` by exact label. Missing attributed incumbents fail
             closed (`preset_unmatched` / `seeded_plan_unmatched`, exit 2, no stdout). With

@@ -34,6 +34,7 @@
 # passes stay sequential by design: the replays read the cache the search pass wrote.
 set -u
 . "$(dirname "$0")/box-gate.sh"
+. "$(dirname "$0")/launcher-identity.sh"
 box_gate_args "$@"; shift "$box_gate_shift"
 usage() { sed -n '/^# Usage/,/^# Exit/p' "$0" | sed '$d' >&2; exit 2; }
 [ $# -ge 3 ] || usage
@@ -64,7 +65,7 @@ for w in "${weights[@]}"; do
     arm=$pass
     [ "$pass" = search ] && arm=a
     echo "gh1557_cells: weights=$w pass=$pass start $(date +%T)" >&2
-    python3 "$root/benchmarks/cells.py" cell --backend cc --dir "$out/$w-$pass" \
+    run_with_launcher_identity python3 "$root/benchmarks/cells.py" cell --backend cc --dir "$out/$w-$pass" \
       --stdout "$out/$w-$pass.out" --stderr "$out/$w-$pass.err" \
       --expect tune_ship_arm="$arm" --expect autotune_cache_dir="$out/cache-$w" -- \
       BENCH_FIXTURE="$fixture" BENCH_TUNE=1 BENCH_TUNE_SCRATCH_WEIGHTS="$w" "$exe" \

@@ -1131,6 +1131,890 @@ class CellGroupTest(unittest.TestCase):
                         with contextlib.suppress(ProcessLookupError):
                             os.kill(int(driver_file.read_text()), signal.SIGKILL)
 
+    def _parse_published_process(self, text):
+        """Parse ``<pid>`` or ``<pid>:<starttime>`` published by a fixture."""
+        raw = text.strip()
+        if ":" in raw:
+            pid_s, start = raw.split(":", 1)
+            return int(pid_s), start
+        return int(raw), None
+
+    def _open_verified_pidfd(self, pid, start_token):
+        """Open a pidfd for ``(pid, start_token)`` while it is still the same process."""
+        if not (hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")):
+            return None
+        try:
+            fd = os.pidfd_open(pid)
+        except OSError:
+            return None
+        if start_token is not None and cell_group.launcher_identity(pid) != f"{pid}:{start_token}":
+            os.close(fd)
+            return None
+        return fd
+
+    def _kill_verified_process(self, pid, start_token, pidfd=None):
+        """SIGKILL a fixture process via its pidfd or verified start token; never a recycled PID."""
+        if pidfd is not None:
+            with contextlib.suppress(ProcessLookupError):
+                signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            return
+        if start_token is not None and cell_group.launcher_identity(pid) == f"{pid}:{start_token}":
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    @unittest.skipUnless(sys.platform == "linux", "launcher handoff guards are Linux-specific")
+    def test_early_launcher_death_before_cancellation_is_detected_and_releases_slot(self):
+        import fcntl
+
+        driver_source = (
+            "import os, pathlib, signal, sys, time, cell_group, cells\n"
+            + publish_pid("sys.argv[1]", "cell_group.launcher_identity() or os.getpid()")
+            + "while not pathlib.Path(sys.argv[2]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "cells.install_cancellation('early launcher test')\n"
+            "pathlib.Path(sys.argv[3]).write_text(f'survived ppid={os.getppid()}')\n"
+            "signal.pause()\n"
+        )
+        python_launcher = (
+            "import os, signal, subprocess, sys, cell_group\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "mode = sys.argv[1]\n"
+            "driver_argv = sys.argv[2:]\n"
+            "if mode == 'pidfd':\n"
+            "    proc = cell_group.launch_driver(driver_argv, close_fds=False, prefer_fd=True)\n"
+            "elif mode == 'id':\n"
+            "    proc = cell_group.launch_driver(driver_argv, close_fds=False, prefer_fd=False)\n"
+            "elif mode == 'pipe':\n"
+            "    r, w = os.pipe()\n"
+            "    os.set_inheritable(r, True)\n"
+            "    env = dict(os.environ)\n"
+            "    env.pop(cell_group.LAUNCHER_ID_ENV, None)\n"
+            "    env[cell_group.LAUNCHER_FD_ENV] = str(r)\n"
+            "    try:\n"
+            "        proc = subprocess.Popen(driver_argv, env=env, close_fds=False)\n"
+            "    finally:\n"
+            "        os.close(r)\n"
+            "    # Keep w open until this launcher dies.\n"
+            "    sys.exit(proc.wait())\n"
+            "sys.exit(proc.wait())\n"
+        )
+        shell_launcher = (
+            f". {str(HERE / 'launcher-identity.sh')!r}\n"
+            'run_with_launcher_identity "$@"\n'
+        )
+        # Attached launches start with default SIGHUP; restore the test process's disposition.
+        prev_hup = signal.getsignal(signal.SIGHUP)
+        self.addCleanup(signal.signal, signal.SIGHUP, prev_hup)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        for mode in ("pidfd", "id", "pipe", "shell"):
+            with self.subTest(mode=mode):
+                driver_file = self.dir / f"early-{mode}-driver.pid"
+                proceed = self.dir / f"early-{mode}-proceed"
+                after_marker = self.dir / f"early-{mode}-survived"
+                stderr_file = self.dir / f"early-{mode}-stderr"
+                lockfile = self.dir / f"early-{mode}.lock"
+                driver_argv = self.python(driver_source, driver_file, proceed, after_marker)
+                if mode == "shell":
+                    launcher_argv = ["bash", "-c", shell_launcher, "early-shell", *driver_argv]
+                else:
+                    launcher_argv = self.python(python_launcher, mode, *driver_argv)
+                with lockfile.open("wb") as slot, stderr_file.open("wb") as err_out:
+                    fcntl.flock(slot, fcntl.LOCK_EX)
+                    launcher = subprocess.Popen(
+                        launcher_argv,
+                        cwd=HERE,
+                        pass_fds=(slot.fileno(),),
+                        start_new_session=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=err_out,
+                    )
+                driver_pid = None
+                driver_start = None
+                driver_pidfd = None
+                try:
+                    self.wait_file(driver_file, proc=launcher)
+                    driver_pid, driver_start = self._parse_published_process(driver_file.read_text())
+                    driver_pidfd = self._open_verified_pidfd(driver_pid, driver_start)
+                    with lockfile.open("rb") as contender:
+                        flags = fcntl.LOCK_EX | fcntl.LOCK_NB
+                        # Kill and reap the launcher strictly BEFORE the driver registers cancellation.
+                        launcher.kill()
+                        launcher.wait(timeout=load_tolerant_timeout(10.0))
+                        # With the launcher gone and the driver paused, contention proves the driver
+                        # itself inherited and holds the slot before it cancels and releases it.
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(contender, flags)
+                        proceed.touch()
+                        deadline = time.monotonic() + load_tolerant_timeout(10.0)
+                        while True:
+                            try:
+                                fcntl.flock(contender, flags)
+                                break
+                            except BlockingIOError:
+                                if time.monotonic() >= deadline:
+                                    self.fail(
+                                        f"mode={mode}: driver failed to release slot after early "
+                                        f"launcher death (marker={after_marker.exists()}, "
+                                        f"stderr={stderr_file.read_text(errors='replace')!r})"
+                                    )
+                                time.sleep(0.02)
+                    self.assertTrue(
+                        self.wait_gone(driver_pid),
+                        f"mode={mode}: driver pid {driver_pid} survived early launcher death",
+                    )
+                    self.assertFalse(
+                        after_marker.exists(),
+                        f"mode={mode}: driver proceeded past install_cancellation "
+                        f"({after_marker.read_text() if after_marker.exists() else ''})",
+                    )
+                    self.assertIn(
+                        "early launcher test: terminated by signal",
+                        stderr_file.read_text(errors="replace"),
+                    )
+                finally:
+                    if launcher.poll() is None:
+                        launcher.kill()
+                        launcher.wait()
+                    if driver_pid is None and driver_file.exists():
+                        driver_pid, driver_start = self._parse_published_process(
+                            driver_file.read_text()
+                        )
+                    if driver_pid is not None:
+                        self._kill_verified_process(driver_pid, driver_start, driver_pidfd)
+                    if driver_pidfd is not None:
+                        os.close(driver_pidfd)
+
+    @unittest.skipUnless(sys.platform == "linux", "launcher identity checks are Linux-specific")
+    def test_launcher_identity_detects_reused_pid_and_zombie_launcher(self):
+        self.addCleanup(setattr, cell_group, "_launcher_guard_pid", cell_group._launcher_guard_pid)
+        for label, stat_seq in (
+            ("missing", [None]),
+            ("zombie", [("Z", "12345")]),
+            ("reused_before_open", [("S", "99999")]),
+            ("reused_after_open", [("S", "12345"), ("S", "99999")]),
+        ):
+            with self.subTest(case=label):
+                cell_group._launcher_guard_pid = None
+                env = {cell_group.LAUNCHER_ID_ENV: "424242:12345"}
+                with (
+                    unittest.mock.patch.dict(os.environ, env, clear=False),
+                    unittest.mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL),
+                    unittest.mock.patch.object(cell_group, "_read_proc_stat", side_effect=stat_seq),
+                    unittest.mock.patch.object(os, "pidfd_open", return_value=99) as pidfd_open,
+                    unittest.mock.patch.object(os, "close") as close_fd,
+                    unittest.mock.patch.object(cell_group, "_start_launcher_guard") as start_guard,
+                    unittest.mock.patch.object(signal, "raise_signal") as raise_sig,
+                ):
+                    cell_group.cancel_on_launcher_exit()
+                raise_sig.assert_called_once_with(signal.SIGTERM)
+                start_guard.assert_not_called()
+                if label == "reused_after_open":
+                    pidfd_open.assert_called_once_with(424242)
+                    close_fd.assert_called_once_with(99)
+                else:
+                    pidfd_open.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "linux", "launcher handoff validation is Linux-specific")
+    def test_invalid_launcher_handoff_env_fails_closed(self):
+        self.addCleanup(setattr, cell_group, "_launcher_guard_pid", cell_group._launcher_guard_pid)
+        for bad_fd in ("", "abc", "0", "2", "99999"):
+            with self.subTest(bad_fd=bad_fd):
+                cell_group._launcher_guard_pid = None
+                with (
+                    unittest.mock.patch.dict(
+                        os.environ, {cell_group.LAUNCHER_FD_ENV: bad_fd}, clear=False
+                    ),
+                    unittest.mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL),
+                    unittest.mock.patch.object(cell_group, "_start_launcher_guard") as start_guard,
+                ):
+                    with self.assertRaises(ValueError):
+                        cell_group.cancel_on_launcher_exit()
+                start_guard.assert_not_called()
+
+        # A regular file fd must be rejected without closing the caller's unrelated descriptor.
+        with tempfile.TemporaryFile() as regular:
+            cell_group._launcher_guard_pid = None
+            with (
+                unittest.mock.patch.dict(
+                    os.environ, {cell_group.LAUNCHER_FD_ENV: str(regular.fileno())}, clear=False
+                ),
+                unittest.mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL),
+                unittest.mock.patch.object(cell_group, "_start_launcher_guard") as start_guard,
+            ):
+                with self.assertRaises(ValueError):
+                    cell_group.cancel_on_launcher_exit()
+            start_guard.assert_not_called()
+            os.fstat(regular.fileno())  # still open
+
+        # Self pidfd must be rejected without closing or arming a guard against self.
+        if hasattr(os, "pidfd_open"):
+            try:
+                self_fd = os.pidfd_open(os.getpid())
+            except OSError as exc:
+                if exc.errno != errno.ENOSYS:
+                    raise
+            else:
+                try:
+                    cell_group._launcher_guard_pid = None
+                    with (
+                        unittest.mock.patch.dict(
+                            os.environ, {cell_group.LAUNCHER_FD_ENV: str(self_fd)}, clear=False
+                        ),
+                        unittest.mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL),
+                        unittest.mock.patch.object(cell_group, "_start_launcher_guard") as start_guard,
+                    ):
+                        with self.assertRaises(ValueError):
+                            cell_group.cancel_on_launcher_exit()
+                    start_guard.assert_not_called()
+                    os.fstat(self_fd)  # still open
+                finally:
+                    os.close(self_fd)
+
+        for bad_id in ("", "123", "0:100", "-1:100", "123:abc", "123:456:789", f"{os.getpid()}:1"):
+            with self.subTest(bad_id=bad_id):
+                cell_group._launcher_guard_pid = None
+                with (
+                    unittest.mock.patch.dict(
+                        os.environ, {cell_group.LAUNCHER_ID_ENV: bad_id}, clear=False
+                    ),
+                    unittest.mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL),
+                    unittest.mock.patch.object(cell_group, "_start_launcher_guard") as start_guard,
+                ):
+                    with self.assertRaises(ValueError):
+                        cell_group.cancel_on_launcher_exit()
+                start_guard.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "linux", "launcher handoff guards are Linux-specific")
+    def test_launcher_handoff_preserves_nohup_and_is_idempotent(self):
+        # 1. Under inherited SIGHUP=SIG_IGN, an explicit handoff FD is closed and stripped from
+        #    os.environ without cancelling the driver when the launcher exits.
+        ready = self.dir / "nohup-handoff.pid"
+        driver = (
+            "import os, signal, sys, time, cell_group, cells\n"
+            "parent = os.getppid()\n"
+            "fd_num = int(os.environ[cell_group.LAUNCHER_FD_ENV])\n"
+            "cells.install_cancellation('nohup handoff')\n"
+            "assert cell_group.LAUNCHER_FD_ENV not in os.environ\n"
+            "assert cell_group.LAUNCHER_ID_ENV not in os.environ\n"
+            "try:\n"
+            "    os.fstat(fd_num)\n"
+            "except OSError:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise AssertionError('inherited launcher fd was not closed')\n"
+            + publish_pid("sys.argv[1]", "cell_group.launcher_identity() or os.getpid()")
+            + "while os.getppid() == parent:\n"
+            "    time.sleep(0.01)\n"
+            "print('nohup handoff survived', flush=True)\n"
+        )
+        # Use an explicit pipe descriptor so the nohup FD-cleanup leg runs independently of
+        # whether the kernel provides pidfd_open.
+        launcher = (
+            "import os, pathlib, signal, subprocess, sys, time, cell_group\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+            "r, w = os.pipe()\n"
+            "env = dict(os.environ)\n"
+            "env.pop(cell_group.LAUNCHER_ID_ENV, None)\n"
+            "env[cell_group.LAUNCHER_FD_ENV] = str(r)\n"
+            "try:\n"
+            "    subprocess.Popen(sys.argv[2:], env=env, pass_fds=(r,), stdin=subprocess.DEVNULL)\n"
+            "finally:\n"
+            "    os.close(r)\n"
+            "while not pathlib.Path(sys.argv[1]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "sys.stdin.buffer.read(1)\n"
+            "os.close(w)\n"
+        )
+        with subprocess.Popen(
+            self.python(launcher, ready, *self.python(driver, ready)),
+            cwd=HERE, start_new_session=True, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as proc:
+            driver_pid = None
+            driver_start = None
+            driver_pidfd = None
+            try:
+                self.wait_file(ready, proc=proc)
+                driver_pid, driver_start = self._parse_published_process(ready.read_text())
+                driver_pidfd = self._open_verified_pidfd(driver_pid, driver_start)
+                out, err = proc.communicate(input="x", timeout=load_tolerant_timeout(15.0))
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertEqual(out, "nohup handoff survived\n", err)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                if driver_pid is None and ready.exists():
+                    driver_pid, driver_start = self._parse_published_process(ready.read_text())
+                if driver_pid is not None:
+                    self._kill_verified_process(driver_pid, driver_start, driver_pidfd)
+                if driver_pidfd is not None:
+                    os.close(driver_pidfd)
+
+        # 2. Repeated cancel_on_launcher_exit() calls in one PID (e.g. ab.py -> bin_cells.main)
+        #    are idempotent and do not spawn a second guard.
+        self.addCleanup(setattr, cell_group, "_launcher_guard_pid", cell_group._launcher_guard_pid)
+        cell_group._launcher_guard_pid = None
+        r, w = os.pipe()
+        self.addCleanup(os.close, w)
+        with (
+            unittest.mock.patch.dict(os.environ, {cell_group.LAUNCHER_FD_ENV: str(r)}, clear=False),
+            unittest.mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL),
+            unittest.mock.patch.object(cell_group, "_start_launcher_guard") as start_guard,
+        ):
+            cell_group.cancel_on_launcher_exit()
+            cell_group.cancel_on_launcher_exit()
+        start_guard.assert_called_once_with(r)
+        with self.assertRaises(OSError):
+            os.fstat(r)  # consumed and closed on first call
+
+    @unittest.skipUnless(sys.platform == "linux", "ENOSYS fallback is Linux-specific")
+    def test_launcher_handoff_without_pidfd_syscall_falls_back_cleanly(self):
+        enosys = OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+        with unittest.mock.patch.object(os, "pidfd_open", side_effect=enosys):
+            with cell_group.launcher_handoff({}) as (child_env, extra_fds):
+                self.assertEqual(extra_fds, ())
+                self.assertNotIn(cell_group.LAUNCHER_FD_ENV, child_env)
+                self.assertEqual(
+                    child_env.get(cell_group.LAUNCHER_ID_ENV),
+                    cell_group.launcher_identity(),
+                )
+
+        # Even without pidfd_open, a pipe lifetime descriptor triggers cancellation via the
+        # --launcher-fd-guard fallback when the launcher closes its write end.
+        ready = self.dir / "enosys-pipe.pid"
+        driver = (
+            "import errno, os, signal, sys, unittest.mock, cells\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "enosys = OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))\n"
+            "with unittest.mock.patch.object(os, 'pidfd_open', side_effect=enosys):\n"
+            "    cells.install_cancellation('enosys pipe test')\n"
+            + publish_pid("sys.argv[1]", "os.getpid()")
+            + "signal.pause()\n"
+        )
+        r, w = os.pipe()
+        self.addCleanup(lambda: None if w is None else os.close(w))
+        env = dict(os.environ)
+        env.pop(cell_group.LAUNCHER_ID_ENV, None)
+        env[cell_group.LAUNCHER_FD_ENV] = str(r)
+        try:
+            proc = subprocess.Popen(
+                self.python(driver, ready),
+                cwd=HERE, env=env, pass_fds=(r,),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+        finally:
+            os.close(r)
+        self.addCleanup(reap_or_kill, proc)
+        self.wait_file(ready, proc=proc)
+        os.close(w)
+        w = None
+        _, err = proc.communicate(timeout=load_tolerant_timeout(15.0))
+        self.assertIn("enosys pipe test: terminated by signal", err)
+
+    @unittest.skipUnless(sys.platform == "linux", "launcher fd handoff is Linux-specific")
+    def test_launch_driver_keeps_launcher_fd_with_pass_fds_and_relocates_stdio_slots(self):
+        # 1. CPython overrides close_fds=False whenever pass_fds is non-empty; launch_driver must
+        #    include its launcher pidfd in pass_fds so both the caller's fd and the launcher fd
+        #    arrive open in the child.
+        with tempfile.TemporaryFile() as extra:
+            extra.write(b"extra payload")
+            extra.seek(0)
+            proc = cell_group.launch_driver(
+                self.python(
+                    "import os, sys, cell_group\n"
+                    "data = os.read(int(sys.argv[1]), 64).decode()\n"
+                    "fd_raw = os.environ.get(cell_group.LAUNCHER_FD_ENV)\n"
+                    "if fd_raw is not None:\n"
+                    "    fd = int(fd_raw)\n"
+                    "    assert fd >= 3, fd\n"
+                    "    os.fstat(fd)\n"
+                    "print(data, flush=True)\n",
+                    extra.fileno(),
+                ),
+                cwd=HERE,
+                close_fds=False,
+                pass_fds=(extra.fileno(),),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.addCleanup(reap_or_kill, proc)
+            out, err = proc.communicate(timeout=load_tolerant_timeout(15.0))
+            self.assertEqual((proc.returncode, out), (0, "extra payload\n"), err)
+
+        # 2. A pidfd allocated in a stdio slot (0, 1, or 2) is relocated to >= 3 before export.
+        r, w = os.pipe()
+        self.addCleanup(os.close, w)
+        with (
+            unittest.mock.patch.object(os, "pidfd_open", return_value=2),
+            unittest.mock.patch.object(cell_group, "_relocate_fd_above_stdio", return_value=r) as reloc,
+        ):
+            with cell_group.launcher_handoff({}) as (child_env, extra_fds):
+                reloc.assert_called_once_with(2)
+                self.assertEqual(child_env[cell_group.LAUNCHER_FD_ENV], str(r))
+                self.assertEqual(extra_fds, (r,))
+        with self.assertRaises(OSError):
+            os.fstat(r)  # closed on context exit
+
+        # Direct test of _relocate_fd_above_stdio: dupes low fd to >= 3 with CLOEXEC and closes it.
+        import fcntl
+
+        low_r, low_w = os.pipe()
+        self.addCleanup(os.close, low_w)
+        with (
+            unittest.mock.patch.object(fcntl, "fcntl", return_value=low_r) as mock_fcntl,
+            unittest.mock.patch.object(os, "close") as mock_close,
+        ):
+            self.assertEqual(cell_group._relocate_fd_above_stdio(1), low_r)
+        mock_fcntl.assert_called_once_with(1, fcntl.F_DUPFD_CLOEXEC, 3)
+        mock_close.assert_called_once_with(1)
+        os.close(low_r)
+
+    @unittest.skipUnless(sys.platform == "linux", "launcher handoff guards are Linux-specific")
+    def test_gh2372_bf16_crown_early_launcher_death_releases_slot(self):
+        import fcntl
+
+        fake_root = self.dir / "crown-root"
+        exe = fake_root / "_build/default/benchmarks/runners/ocannl/bench_bf16_crown.exe"
+        exe.parent.mkdir(parents=True)
+        exe_marker = self.dir / "crown-exe-ran"
+        exe.write_text(
+            "#!/usr/bin/env python3\n"
+            f"import pathlib; pathlib.Path({str(exe_marker)!r}).write_text('ran')\n"
+        )
+        exe.chmod(0o755)
+
+        driver_file = self.dir / "crown-driver.pid"
+        proceed = self.dir / "crown-proceed"
+        stderr_file = self.dir / "crown-stderr"
+        lockfile = self.dir / "crown.lock"
+
+        # Hook cells.py startup via sitecustomize.py so we exercise the literal
+        # benchmarks/gh2372_bf16_crown.py -> benchmarks/cells.py launch before
+        # cells.install_cancellation() runs.
+        site_dir = self.dir / "site"
+        site_dir.mkdir()
+        (site_dir / "sitecustomize.py").write_text(
+            "import os, pathlib, sys, time\n"
+            "if sys.argv and sys.argv[0].endswith('cells.py'):\n"
+            f"    sys.path.insert(0, {str(HERE)!r})\n"
+            "    import cell_group\n"
+            "    "
+            + publish_pid(repr(str(driver_file)), "cell_group.launcher_identity() or os.getpid()")
+            + f"    while not pathlib.Path({str(proceed)!r}).exists():\n"
+            "        time.sleep(0.01)\n"
+        )
+
+        prev_hup = signal.getsignal(signal.SIGHUP)
+        self.addCleanup(signal.signal, signal.SIGHUP, prev_hup)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+        env = dict(os.environ)
+        env.pop("OCANNL_BUILD_FILES_PREFIX", None)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            f"{site_dir}{os.pathsep}{existing_pp}" if existing_pp else str(site_dir)
+        )
+
+        with lockfile.open("wb") as slot, stderr_file.open("wb") as err_out:
+            fcntl.flock(slot, fcntl.LOCK_EX)
+            launcher = subprocess.Popen(
+                [sys.executable, str(HERE / "gh2372_bf16_crown.py"), str(fake_root), "hip"],
+                cwd=HERE,
+                env=env,
+                pass_fds=(slot.fileno(),),
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=err_out,
+            )
+        driver_pid = None
+        driver_start = None
+        driver_pidfd = None
+        try:
+            self.wait_file(driver_file, proc=launcher)
+            driver_pid, driver_start = self._parse_published_process(driver_file.read_text())
+            driver_pidfd = self._open_verified_pidfd(driver_pid, driver_start)
+            with lockfile.open("rb") as contender:
+                flags = fcntl.LOCK_EX | fcntl.LOCK_NB
+                launcher.kill()
+                launcher.wait(timeout=load_tolerant_timeout(10.0))
+                # With gh2372_bf16_crown.py dead and cells.py paused in startup, contention proves
+                # cells.py inherited the slot before install_cancellation detects the dead launcher.
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(contender, flags)
+                proceed.touch()
+                deadline = time.monotonic() + load_tolerant_timeout(10.0)
+                while True:
+                    try:
+                        fcntl.flock(contender, flags)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            self.fail(
+                                "gh2372_bf16_crown early launcher death left slot held "
+                                f"(exe_ran={exe_marker.exists()}, "
+                                f"stderr={stderr_file.read_text(errors='replace')!r})"
+                            )
+                        time.sleep(0.02)
+            self.assertTrue(self.wait_gone(driver_pid))
+            self.assertFalse(exe_marker.exists(), "bench_bf16_crown.exe ran after early launcher death")
+            self.assertIn("cells: terminated by signal", stderr_file.read_text(errors="replace"))
+        finally:
+            if launcher.poll() is None:
+                launcher.kill()
+                launcher.wait()
+            if driver_pid is None and driver_file.exists():
+                driver_pid, driver_start = self._parse_published_process(driver_file.read_text())
+            if driver_pid is not None:
+                self._kill_verified_process(driver_pid, driver_start, driver_pidfd)
+            if driver_pidfd is not None:
+                os.close(driver_pidfd)
+
+    @unittest.skipUnless(sys.platform == "linux", "pidfd guard relocation is Linux-specific")
+    def test_launcher_guard_survives_closed_stdin_and_cancels_on_launcher_exit(self):
+        import fcntl
+
+        # With stdin (fd 0) closed before cancel_on_launcher_exit(), both driver_fd (pidfd mode)
+        # and launcher_fd (id mode) would land on fd 0 and collide with Popen(stdin=DEVNULL)
+        # unless relocated above stdio slots.
+        driver_source = (
+            "import os, signal, sys, cell_group, cells\n"
+            "os.close(0)\n"
+            "cells.install_cancellation('closed stdin test')\n"
+            + publish_pid("sys.argv[1]", "cell_group.launcher_identity() or os.getpid()")
+            + "signal.pause()\n"
+        )
+        launcher_source = (
+            "import signal, sys, cell_group\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "prefer_fd = sys.argv[1] == 'pidfd'\n"
+            "proc = cell_group.launch_driver(sys.argv[2:], close_fds=False, prefer_fd=prefer_fd)\n"
+            "sys.exit(proc.wait())\n"
+        )
+        for mode in ("pidfd", "id"):
+            with self.subTest(mode=mode):
+                driver_file = self.dir / f"closed-stdin-{mode}.pid"
+                stderr_file = self.dir / f"closed-stdin-{mode}.err"
+                lockfile = self.dir / f"closed-stdin-{mode}.lock"
+                with lockfile.open("wb") as slot, stderr_file.open("wb") as err_out:
+                    fcntl.flock(slot, fcntl.LOCK_EX)
+                    launcher = subprocess.Popen(
+                        self.python(
+                            launcher_source, mode, *self.python(driver_source, driver_file)
+                        ),
+                        cwd=HERE,
+                        pass_fds=(slot.fileno(),),
+                        start_new_session=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=err_out,
+                    )
+                driver_pid = None
+                driver_start = None
+                driver_pidfd = None
+                try:
+                    self.wait_file(driver_file, proc=launcher)
+                    driver_pid, driver_start = self._parse_published_process(driver_file.read_text())
+                    driver_pidfd = self._open_verified_pidfd(driver_pid, driver_start)
+                    with lockfile.open("rb") as contender:
+                        flags = fcntl.LOCK_EX | fcntl.LOCK_NB
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(contender, flags)
+                        # Launcher stayed alive through registration; now kill it and verify the
+                        # guard cancels the driver and releases the slot.
+                        launcher.kill()
+                        launcher.wait(timeout=load_tolerant_timeout(10.0))
+                        deadline = time.monotonic() + load_tolerant_timeout(10.0)
+                        while True:
+                            try:
+                                fcntl.flock(contender, flags)
+                                break
+                            except BlockingIOError:
+                                if time.monotonic() >= deadline:
+                                    self.fail(
+                                        f"mode={mode}: closed-stdin driver failed to cancel on "
+                                        f"launcher exit (stderr={stderr_file.read_text(errors='replace')!r})"
+                                    )
+                                time.sleep(0.02)
+                    self.assertTrue(self.wait_gone(driver_pid))
+                    self.assertIn(
+                        "closed stdin test: terminated by signal",
+                        stderr_file.read_text(errors="replace"),
+                    )
+                finally:
+                    if launcher.poll() is None:
+                        launcher.kill()
+                        launcher.wait()
+                    if driver_pid is None and driver_file.exists():
+                        driver_pid, driver_start = self._parse_published_process(
+                            driver_file.read_text()
+                        )
+                    if driver_pid is not None:
+                        self._kill_verified_process(driver_pid, driver_start, driver_pidfd)
+                    if driver_pidfd is not None:
+                        os.close(driver_pidfd)
+
+    @unittest.skipUnless(sys.platform == "linux", "ENOSYS leader-exit guard is Linux-specific")
+    def test_launcher_identity_guard_survives_leader_thread_exit_without_pidfd(self):
+        # Complementary ENOSYS control: the thread-group leader calls pthread_exit(0) (leaving
+        # /proc/<pid>/stat in state 'Z' with num_threads > 1) while a worker thread keeps the
+        # launcher process alive. The polling guard must keep the driver alive until the worker
+        # thread also exits and ends the process.
+        ready = self.dir / "enosys-leader-driver.pid"
+        worker_ready = self.dir / "enosys-leader-worker-ready"
+        finish_worker = self.dir / "enosys-leader-finish-worker"
+        driver_alive_after = self.dir / "enosys-leader-driver-alive"
+        check_driver = self.dir / "enosys-leader-check-driver"
+        stderr_file = self.dir / "enosys-leader-stderr"
+
+        driver = (
+            "import errno, os, pathlib, signal, sys, time, unittest.mock, cell_group, cells\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "enosys = OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))\n"
+            "with unittest.mock.patch.object(os, 'pidfd_open', side_effect=enosys):\n"
+            "    cells.install_cancellation('enosys leader test')\n"
+            + publish_pid("sys.argv[1]", "cell_group.launcher_identity() or os.getpid()")
+            + "while not pathlib.Path(sys.argv[2]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "pathlib.Path(sys.argv[3]).touch()\n"
+            "signal.pause()\n"
+        )
+        launcher = (
+            "import ctypes, errno, os, pathlib, signal, subprocess, sys, threading, time, unittest.mock, cell_group\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "enosys = OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))\n"
+            "with unittest.mock.patch.object(os, 'pidfd_open', side_effect=enosys):\n"
+            "    cell_group.launch_driver(sys.argv[4:], stdin=subprocess.DEVNULL)\n"
+            "while not pathlib.Path(sys.argv[1]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "def worker():\n"
+            "    pathlib.Path(sys.argv[2]).touch()\n"
+            "    while not pathlib.Path(sys.argv[3]).exists():\n"
+            "        time.sleep(0.01)\n"
+            "threading.Thread(target=worker).start()\n"
+            "while not pathlib.Path(sys.argv[2]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "ctypes.CDLL('libc.so.6').pthread_exit(ctypes.c_void_p(0))\n"
+        )
+        with stderr_file.open("wb") as err_out:
+            proc = subprocess.Popen(
+                self.python(
+                    launcher, ready, worker_ready, finish_worker,
+                    *self.python(driver, ready, check_driver, driver_alive_after),
+                ),
+                cwd=HERE, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err_out,
+            )
+        driver_pid = None
+        driver_start = None
+        driver_pidfd = None
+        try:
+            self.wait_file(ready, proc=proc)
+            driver_pid, driver_start = self._parse_published_process(ready.read_text())
+            driver_pidfd = self._open_verified_pidfd(driver_pid, driver_start)
+            self.wait_file(worker_ready, proc=proc)
+            # Wait until /proc/<launcher.pid>/stat shows leader state 'Z' with num_threads >= 2.
+            deadline = time.monotonic() + load_tolerant_timeout(10.0)
+            while True:
+                try:
+                    fields = Path(f"/proc/{proc.pid}/stat").read_text().rsplit(")", 1)[1].split()
+                except (OSError, IndexError):
+                    fields = []
+                if len(fields) > 17 and fields[0] == "Z" and int(fields[17]) >= 2:
+                    break
+                if time.monotonic() >= deadline:
+                    self.fail(f"launcher leader never entered zombie-with-worker state: {fields!r}")
+                time.sleep(0.01)
+            # Let several 50 ms guard poll ticks elapse while the leader is 'Z' and worker lives.
+            time.sleep(0.25)
+            check_driver.touch()
+            self.wait_file(driver_alive_after, proc=proc)
+            self.assertTrue(
+                self.alive(driver_pid),
+                "driver was cancelled while launcher worker thread was still alive",
+            )
+            # Now let the worker thread exit, ending the launcher process.
+            finish_worker.touch()
+            proc.wait(timeout=load_tolerant_timeout(15.0))
+            self.assertTrue(
+                self.wait_gone(driver_pid),
+                "driver survived after the launcher's last worker thread exited",
+            )
+            self.assertIn(
+                "enosys leader test: terminated by signal",
+                stderr_file.read_text(errors="replace"),
+            )
+        finally:
+            finish_worker.touch()
+            reap_or_kill(proc)
+            if driver_pid is None and ready.exists():
+                driver_pid, driver_start = self._parse_published_process(ready.read_text())
+            if driver_pid is not None:
+                self._kill_verified_process(driver_pid, driver_start, driver_pidfd)
+            if driver_pidfd is not None:
+                os.close(driver_pidfd)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux handoff refusal is Linux-specific")
+    def test_failed_linux_identity_capture_refuses_launch(self):
+        # 1. Python launch_driver fails closed on Linux when neither pidfd nor procfs is usable
+        #    and never starts the child.
+        enosys = OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+        child_marker = self.dir / "py-should-not-start"
+        with (
+            unittest.mock.patch.object(os, "pidfd_open", side_effect=enosys),
+            unittest.mock.patch.object(cell_group, "_read_proc_stat", return_value=None),
+            unittest.mock.patch.object(subprocess, "Popen") as mock_popen,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "refusing to launch without handoff"):
+                cell_group.launch_driver(
+                    self.python(f"import pathlib; pathlib.Path({str(child_marker)!r}).touch()")
+                )
+            mock_popen.assert_not_called()
+        self.assertFalse(child_marker.exists())
+
+        # Non-Linux platforms keep launching without a Linux handoff.
+        with unittest.mock.patch.object(sys, "platform", "darwin"):
+            with cell_group.launcher_handoff({}) as (child_env, extra_fds):
+                self.assertEqual(extra_fds, ())
+                self.assertNotIn(cell_group.LAUNCHER_FD_ENV, child_env)
+                self.assertNotIn(cell_group.LAUNCHER_ID_ENV, child_env)
+
+        # 2. Shell launcher-identity.sh fails closed on Linux when identity capture fails and
+        #    also fails closed when `uname -s` fails; neither case may start the child.
+        for label, extra in (
+            ("linux_stat_failed", ""),
+            ("uname_failed", "uname() { return 1; }\n"),
+        ):
+            with self.subTest(case=label):
+                sh_marker = self.dir / f"sh-should-not-start-{label}"
+                script = (
+                    f". {str(HERE / 'launcher-identity.sh')!r}\n"
+                    "bench_launcher_identity() { return 1; }\n"
+                    f"{extra}"
+                    f'run_with_launcher_identity {sys.executable!r} -c '
+                    f'"import pathlib; pathlib.Path({str(sh_marker)!r}).touch()"\n'
+                )
+                res = subprocess.run(
+                    ["bash", "-c", script],
+                    cwd=HERE, capture_output=True, text=True, timeout=load_tolerant_timeout(15.0),
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("refusing to launch without handoff", res.stderr)
+                self.assertFalse(
+                    sh_marker.exists(),
+                    f"{label}: shell helper launched child despite failed identity capture",
+                )
+
+    @unittest.skipUnless(sys.platform == "linux", "ENOSYS thread-lifetime guard is Linux-specific")
+    def test_launcher_identity_guard_waits_for_process_after_spawning_thread_exits_without_pidfd(self):
+        ready = self.dir / "enosys-thread-driver.pid"
+        thread_exited = self.dir / "enosys-thread-exited"
+        after_thread = self.dir / "enosys-driver-after-thread"
+        driver = (
+            "import errno, os, pathlib, signal, sys, time, unittest.mock, cell_group, cells\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "enosys = OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))\n"
+            "with unittest.mock.patch.object(os, 'pidfd_open', side_effect=enosys):\n"
+            "    cells.install_cancellation('enosys thread test')\n"
+            + publish_pid("sys.argv[1]", "cell_group.launcher_identity() or os.getpid()")
+            + "while not pathlib.Path(sys.argv[2]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "pathlib.Path(sys.argv[3]).touch()\n"
+            "signal.pause()\n"
+        )
+        launcher = (
+            "import errno, os, pathlib, signal, subprocess, sys, threading, time, unittest.mock, cell_group\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+            "enosys = OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))\n"
+            "def launch():\n"
+            "    with unittest.mock.patch.object(os, 'pidfd_open', side_effect=enosys):\n"
+            "        cell_group.launch_driver(sys.argv[3:], stdin=subprocess.DEVNULL)\n"
+            "    while not pathlib.Path(sys.argv[1]).exists():\n"
+            "        time.sleep(0.01)\n"
+            "thread = threading.Thread(target=launch)\n"
+            "thread.start()\n"
+            "thread.join()\n"
+            "pathlib.Path(sys.argv[2]).touch()\n"
+            "sys.stdin.buffer.read(1)\n"
+        )
+        with subprocess.Popen(
+            self.python(
+                launcher, ready, thread_exited,
+                *self.python(driver, ready, thread_exited, after_thread),
+            ),
+            cwd=HERE, start_new_session=True, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as proc:
+            driver_pid = None
+            driver_start = None
+            driver_pidfd = None
+            try:
+                self.wait_file(ready, proc=proc)
+                driver_pid, driver_start = self._parse_published_process(ready.read_text())
+                driver_pidfd = self._open_verified_pidfd(driver_pid, driver_start)
+                self.wait_file(after_thread, proc=proc)
+                _, err = proc.communicate(input=b"x", timeout=load_tolerant_timeout(15.0))
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertIn(b"enosys thread test: terminated by signal", err)
+                self.assertTrue(self.wait_gone(driver_pid))
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                if driver_pid is None and ready.exists():
+                    driver_pid, driver_start = self._parse_published_process(ready.read_text())
+                if driver_pid is not None:
+                    self._kill_verified_process(driver_pid, driver_start, driver_pidfd)
+                if driver_pidfd is not None:
+                    os.close(driver_pidfd)
+
+    def test_shell_drivers_carry_launcher_identity_for_shared_cell_runners(self):
+        """Every non-test benchmarks/*.sh invoking cells.py or bin_cells.py (not via `exec`)
+        must source `launcher-identity.sh` and launch through `run_with_launcher_identity`.
+
+        Closed dialect: scans non-comment lines containing `python3` plus `cells.py` or
+        `bin_cells.py`. `exec python3 ...` (e.g. `gh1343_ab.sh`) replaces the shell and preserves
+        its caller's launcher identity, so it is outside the requirement.
+        """
+        call_re = re.compile(r"\bpython3\b.*\b(?:cells|bin_cells)\.py\b")
+        exec_re = re.compile(r"^\s*exec\s+")
+        source_re = re.compile(r"^\s*(?:\.|source)\s+.*launcher-identity\.sh\b")
+
+        def scan(text):
+            sourced = any(source_re.search(line) for line in text.splitlines())
+            bad = []
+            hits = 0
+            for lineno, raw in enumerate(text.splitlines(), 1):
+                line = raw.lstrip()
+                if not line or line.startswith("#"):
+                    continue
+                if not call_re.search(line) or exec_re.search(raw):
+                    continue
+                hits += 1
+                if "run_with_launcher_identity " not in line or not sourced:
+                    bad.append(lineno)
+            return hits, bad
+
+        # Two-sided negative controls.
+        self.assertEqual(scan('python3 "$HERE/cells.py" cell\n'), (1, [1]))
+        self.assertEqual(scan('. "$HERE/launcher-identity.sh"\npython3 "$HERE/bin_cells.py"\n'), (1, [2]))
+        self.assertEqual(
+            scan('. "$HERE/launcher-identity.sh"\nrun_with_launcher_identity python3 "$HERE/cells.py"\n'),
+            (1, []),
+        )
+        self.assertEqual(scan('exec python3 "$HERE/bin_cells.py"\n'), (0, []))
+
+        checked = []
+        offenders = []
+        for path in sorted(HERE.glob("*.sh")):
+            if path.name.startswith("test-") or path.name == "launcher-identity.sh":
+                continue
+            hits, bad = scan(path.read_text())
+            if hits:
+                checked.append(path.name)
+                offenders.extend(f"{path.name}:{ln}" for ln in bad)
+        for required in ("gh1051_bf16_ab.sh", "gh1180_tie_ab.sh", "gh1253_cells.sh", "gh740_cells.sh"):
+            self.assertIn(required, checked)
+        self.assertEqual(offenders, [], "shell drivers launching cells.py/bin_cells.py without launcher identity")
+
     def gh1002_driver(self, child_source, pidfile, timeout=30):
         driver = subprocess.Popen(
             self.python(

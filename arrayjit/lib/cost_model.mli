@@ -939,7 +939,10 @@ module Calibration : sig
             [tools/calibrate_bandwidth.exe] to reconstruct per-kernel rates outside the schema.
             Empty for rows recorded before the column existed; see {!of_line}. *)
     label : string;
-    measured_ms : float;
+    measured_ms : float option;
+        (** [Some ms] for admitted timing rows; [None] for refused timing windows (gh-ocannl-2523),
+            serialized as an empty cell so no reader can mistake a refused window for a measured
+            time. *)
     model_ms : float option;
         (** The roofline bound under the envelope constants in force at recording time; [None] when
             the model had no coverage (opaque code or no envelope constants). *)
@@ -953,23 +956,39 @@ module Calibration : sig
             excluded from envelope fitting. *)
     bytes_approx : bool;
     opaque : bool;
+    admission : string;
+        (** Timing admission verdict ({!Autotune.batch_admission_name}, gh-ocannl-2523):
+            ["admitted"], ["refused_unbatched"], ["refused_contended"], or ["refused_unreadable"].
+            Legacy 11- and 12-column rows predate refusal recording and parse as ["admitted"]. *)
+    settle : string;
+        (** Calibration settle exit ({!Autotune.batch_settle_name}, gh-ocannl-2523), or [""] for
+            legacy 11- and 12-column rows recorded before the column existed. *)
   }
   [@@deriving sexp_of]
 
+  val is_admitted : row -> bool
+  (** [true] iff [r.admission] is ["admitted"] and [r.measured_ms] is [Some _]. Refused rows carry
+      per-candidate refusal attribution in the TSV and are excluded from {!fit}. *)
+
   val to_line : row -> string
-  (** Tab-separated, no trailing newline. [of_line (to_line r)] recovers [r] up to float formatting:
-      [measured_ms] and [model_ms] record 6 decimals, {e floored} rather than rounded — a stored
-      time never exceeds the true measurement, so constants fit from a file remain conservative with
-      respect to the original in-process measurement (round-to-nearest could overstate a 5 us
-      kernel's time by a fitting-relevant 1e-4 relative). Tabs and newlines in the free-text
-      [routine] and [label] columns become spaces: a name carrying one would otherwise split its row
-      into fragments no reader can parse. *)
+  (** Tab-separated (14 columns), no trailing newline. [of_line (to_line r)] recovers [r] up to
+      float formatting: [measured_ms] and [model_ms] record 6 decimals, {e floored} rather than
+      rounded — a stored time never exceeds the true measurement, so constants fit from a file
+      remain conservative with respect to the original in-process measurement (round-to-nearest
+      could overstate a 5 us kernel's time by a fitting-relevant 1e-4 relative). Refused rows write
+      an empty [measured_ms] cell. Tabs and newlines in the free-text [routine] and [label] columns
+      become spaces: a name carrying one would otherwise split its row into fragments no reader can
+      parse. *)
 
   val of_line : string -> row option
-  (** [None] on malformed lines (wrong column count, unparseable numbers). Rows in the 11-column
-      schema that predates {!field-routine} (gh-ocannl-635) still parse, with an empty [routine]:
-      they carry every exactness flag the fit needs, so a file accumulated across builds keeps its
-      old rows — they merely cannot name their computation. *)
+  (** [None] on malformed lines (wrong column count, unparseable numbers, non-finite [measured_ms],
+      unrecognized [admission], an ["admitted"] row without [measured_ms], or a refused row carrying
+      [measured_ms] or an empty [settle]). Diagnostic [model_ms] accepts any [Float.of_string]
+      (including [inf] from a tiny peak override) so admitted measurements stay usable for
+      refitting. Rows in the legacy 12-column schema (pre-gh-ocannl-2523) and 11-column schema
+      (pre-gh-ocannl-635, empty [routine]) still parse as ["admitted"] with an empty [settle]: they
+      carry every exactness flag the fit needs, so a file accumulated across builds keeps its old
+      rows. *)
 
   val qualified : routine:string -> label:string -> string
   (** How a row names itself in a report: ["routine/label"], or just the label when the routine is

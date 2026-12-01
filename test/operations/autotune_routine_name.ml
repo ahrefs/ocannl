@@ -148,33 +148,37 @@ let () =
       List.filter_map (Stdio.In_channel.read_lines file) ~f:Cal.of_line
     else []
   in
-  let named name = List.filter rows ~f:(fun row -> String.equal row.Cal.routine name) in
-  let contributed name = not (List.is_empty (named name)) in
+  let admitted_rows = List.filter rows ~f:Cal.is_admitted in
+  let refused_rows = List.filter rows ~f:(Fn.non Cal.is_admitted) in
+  let named subset name = List.filter subset ~f:(fun row -> String.equal row.Cal.routine name) in
+  let contributed subset name = not (List.is_empty (named subset name)) in
   let searches = [ (tuned_name, tr); (passed_name, r); (derived_name, dr) ] in
   List.iter searches ~f:(fun (name, rep) ->
       Stdio.eprintf
         "%s (not part of the golden): %d candidate(s) timed, %d timing(s) refused, %d candidate(s) \
-         failed, %s\n"
+         failed, %d admitted row(s), %d refused row(s)\n"
         name rep.Autotune.candidates_timed rep.Autotune.timings_contended
         rep.Autotune.candidates_failed
-        (if contributed name then "contributed rows" else "NO ROWS"));
+        (List.length (named admitted_rows name))
+        (List.length (named refused_rows name)));
   (* WHICH candidates a search timed is host-dependent (gh-ocannl-892): a timing window that is
-     mostly host stalls is refused ([Autotune.admitted_timing_ms]), a refused candidate emits no
-     row, and processes sharing one GPU refuse whole searches this small -- the 08-31 and 09-02 hip
-     sweeps ran the directory in parallel and this search timed nothing. So the claims below are the
-     RELATIONSHIP between the report and the rows, which load moves on both sides at once: a search
-     contributed rows exactly when it timed a candidate, and a row-less search must show the
-     refusals that emptied it, so a search whose every candidate failed compile or dispatch
-     ([candidates_failed]) -- nothing timed, nothing refused, nothing contributed -- still fails. *)
+     mostly host stalls is refused ([Autotune.admitted_timing_ms]), emitting a refused calibration
+     row (gh-ocannl-2523) rather than an admitted one, and processes sharing one GPU can refuse
+     whole searches this small. So the claims below pin the RELATIONSHIP between the report and the
+     rows, which load moves on both sides at once: a search contributed admitted rows exactly when
+     it timed a candidate, refused rows exactly when it had refusals, and a search with no admitted
+     rows must show the refusals that emptied it. *)
   p_all "a search contributed rows exactly when it timed a candidate" searches
-    ~f:(fun (name, rep) -> Bool.equal (contributed name) (rep.Autotune.candidates_timed > 0));
+    ~f:(fun (name, rep) ->
+      Bool.equal (contributed admitted_rows name) (rep.Autotune.candidates_timed > 0));
+  p_all "a search contributed refused rows matching its refused timings" searches
+    ~f:(fun (name, rep) -> List.length (named refused_rows name) = rep.Autotune.timings_contended);
   p_all "a search with no rows was refused its timings, not silently lost" searches
-    ~f:(fun (name, rep) -> contributed name || rep.Autotune.timings_contended > 0);
+    ~f:(fun (name, rep) -> contributed admitted_rows name || rep.Autotune.timings_contended > 0);
   (* The discriminating claim: re-deriving the column would have named the block comment here. Every
-     row that exists names one of the two searches by the name it was given -- counted rather than
-     quantified, because a run refused all its timings has no rows and the two claims above have
-     already required the evidence for that. *)
-  p "no calibration row names the block comment the search overrode" (not (contributed block_name));
+     row that exists (admitted or refused) names one of the searches by the name it was given. *)
+  p "no calibration row names the block comment the search overrode"
+    (not (contributed rows block_name));
   p "every calibration row names one of the searches by the name it was given"
     (List.length rows
-    = List.sum (module Int) searches ~f:(fun (name, _) -> List.length (named name)))
+    = List.sum (module Int) searches ~f:(fun (name, _) -> List.length (named rows name)))

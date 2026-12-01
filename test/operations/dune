@@ -1424,6 +1424,33 @@
      autotune_cache_dir_records.expected
      autotune_cache_dir_records.actual)))))
 
+; gh-ocannl-2523: Autotune's calibration TSV records refused candidates with their admission and
+; settle status (14 columns, empty measured_ms) alongside admitted rows, and Cal.fit ignores them.
+
+(test
+ ; cc-vector-width: independent -- a row sum seeds no sketch family; claims check emitted TSV
+ ; columns, admission/settle status, and Cal.fit invariance under injected refusal scopes.
+ (name autotune_calibration_refusals)
+ ; ocannl-backend: cc -- Context.cpu (); TSV refusal emission is backend-independent
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules autotune_calibration_refusals)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.utils
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl))
+ (action
+  (run
+   %{test}
+   "--ocannl_autotune_calibration_file=autotune_calibration_refusals.tsv")))
+
 (test
  ; cc-vector-width: independent -- the scripted clock fixes the winner, and a 16x16 matmul seeds the
  ; two windows it needs at any width.
@@ -3758,6 +3785,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  arrayjit.context
   arrayjit.ir
   arrayjit.utils)
  (preprocess
