@@ -289,32 +289,36 @@ type matmul_site = {
           Candidate schedules rewrite operand reads but never the accumulation form, so this is
           decidable at seeding time. *)
   m_guarded : bool;
-      (** An [If] guard already encloses the accumulation inside the detected serial nest. A
-          pre-existing guard can become a [Tensorize] mask (and, if it mentions a reduction symbol,
-          block loop-site contraction in {!Ir.Schedule.contract_tensorized_accumulator} and fall
-          back to statement-site transfers inside the reduction loop). *)
+      (** An [If] guard sits inside the row loop [m_i] of the detected serial nest (where
+          {!Ir.Schedule.Tensorize} can skim it into an accumulator mask, and where a
+          reduction-dependent guard can block loop-site contraction in
+          {!Ir.Schedule.contract_tensorized_accumulator} and fall back to statement-site transfers
+          inside the reduction loop). Enclosing guards outside [m_i] (e.g. around a batch loop's
+          body) stay outside the Grid launch and never reach [Tensorize]. *)
 }
 
 let strip_stmts stmts =
   List.filter stmts ~f:(function LL.Noop | LL.Comment _ -> false | _ -> true)
 
-(* The perfectly nested serial prefix of a statement: (symbol, extent) per loop, the leaf, and
-   whether an [If] guard sits along the path. *)
-let rec serial_nest_guarded_of (llc : LL.t) : (Idx.symbol * int) list * LL.t * bool =
+(* The perfectly nested serial prefix of a statement: (symbol, extent) per loop, the leaf, and the
+   deepest loop depth at which an [If] guard sits along the path ([-1] when unguarded; depth [d]
+   means [d] enclosing loops sit above the [If], so a guard inside [m_i] has [d > List.length
+   m_bo]). *)
+let rec serial_nest_with_guards ~depth (llc : LL.t) : (Idx.symbol * int) list * LL.t * int =
   match llc with
   | LL.For_loop { index; body; from_ = 0; to_; axis = LL.Serial; _ } -> (
       match strip_stmts (LL.flat_lines [ body ]) with
       | [ single ] ->
-          let rest, leaf, guarded = serial_nest_guarded_of single in
-          ((index, to_ + 1) :: rest, leaf, guarded)
-      | _ -> ([ (index, to_ + 1) ], body, false))
+          let rest, leaf, max_gd = serial_nest_with_guards ~depth:(depth + 1) single in
+          ((index, to_ + 1) :: rest, leaf, max_gd)
+      | _ -> ([ (index, to_ + 1) ], body, -1))
   | LL.If { body; _ } ->
-      let rest, leaf, _ = serial_nest_guarded_of body in
-      (rest, leaf, true)
-  | _ -> ([], llc, false)
+      let rest, leaf, max_gd = serial_nest_with_guards ~depth body in
+      (rest, leaf, Int.max depth max_gd)
+  | _ -> ([], llc, -1)
 
 let serial_nest_of llc =
-  let loops, leaf, _ = serial_nest_guarded_of llc in
+  let loops, leaf, _ = serial_nest_with_guards ~depth:0 llc in
   (loops, leaf)
 
 let rec collect_gets (sc : LL.scalar_t) : (Ir.Tnode.t * Idx.axis_index array) list =
@@ -375,8 +379,8 @@ let unit_axis (idcs : Idx.axis_index array) s : int option =
    compile (op preconditions, [validate_parallel], hardware limits) and is skipped. *)
 let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t)
     ~(di : Idx.axis_index array) ~(o1 : Ir.Tnode.t * Idx.axis_index array)
-    ~(o2 : Ir.Tnode.t * Idx.axis_index array) ~(zeroed : bool) ~(fma : bool) ~(guarded : bool) :
-    matmul_site option =
+    ~(o2 : Ir.Tnode.t * Idx.axis_index array) ~(zeroed : bool) ~(fma : bool)
+    ~(max_guard_depth : int) : matmul_site option =
   let rank = Array.length di in
   let rev_ks, rev_ws =
     List.split_while (List.rev loops) ~f:(fun (s, _) ->
@@ -503,7 +507,7 @@ let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t)
                       m_zeroed = zeroed;
                       m_tb;
                       m_fma = fma;
-                      m_guarded = guarded;
+                      m_guarded = max_guard_depth > List.length !m_bo;
                     })
             in
             match try_order o1 o2 with Some _ as r -> r | None -> try_order o2 o1)
@@ -513,8 +517,8 @@ let detect_matmul_procedural (llc : LL.t) : matmul_site option =
   let stmts = strip_stmts (LL.flat_lines [ llc ]) in
   let zeroed = List.filter_map stmts ~f:(function LL.Zero_out tn -> Some tn | _ -> None) in
   List.find_map stmts ~f:(fun stmt ->
-      match serial_nest_guarded_of stmt with
-      | (_ :: _ :: _ :: _ as loops), LL.Set { tn = d; idcs = di; llsc; _ }, guarded -> (
+      match serial_nest_with_guards ~depth:0 stmt with
+      | (_ :: _ :: _ :: _ as loops), LL.Set { tn = d; idcs = di; llsc; _ }, max_guard_depth -> (
           let gets = collect_gets llsc in
           let is_d_read (tn, idcs) = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
           let d_reads, others = List.partition_tf gets ~f:is_d_read in
@@ -523,7 +527,7 @@ let detect_matmul_procedural (llc : LL.t) : matmul_site option =
               let fma = Option.is_some (Ir.Schedule.fused_accumulation ~d ~di llsc) in
               classify_matmul ~loops ~d ~di ~o1 ~o2
                 ~zeroed:(List.exists zeroed ~f:(phys_equal d))
-                ~fma ~guarded
+                ~fma ~max_guard_depth
           | _ -> None)
       | _ -> None)
 
@@ -572,6 +576,17 @@ let rec stmt_at (llc : LL.t) (path : A.path_comp list) : LL.t option =
   | LL.If { body; _ }, A.Body :: rest -> stmt_at body rest
   | _, [ (A.Rhs | A.Write) ] -> Some llc
   | _ -> None
+
+let rec max_guard_depth_along ~depth (llc : LL.t) (path : A.path_comp list) : int =
+  match (llc, path) with
+  | LL.For_loop { body; _ }, _ -> max_guard_depth_along ~depth:(depth + 1) body path
+  | LL.Seq _, A.Stmt k :: rest -> (
+      match List.nth (LL.flat_lines [ llc ]) k with
+      | Some s -> max_guard_depth_along ~depth s rest
+      | None -> -1)
+  | LL.If { body; _ }, A.Body :: rest -> Int.max depth (max_guard_depth_along ~depth body rest)
+  | _, [ (A.Rhs | A.Write) ] -> -1
+  | _ -> -1
 
 (* The accumulation form (fused, or fusable at render: {!Ir.Schedule.fused_accumulation}) is scalar
    structure the access records do not carry; probe the recognized write's own statement
@@ -628,7 +643,7 @@ let detect_matmul_affine (llc : LL.t) : matmul_site option =
             ~o2:(o2.A.a_tn, o2.A.a_map)
             ~zeroed:(List.exists zeroed ~f:(fun z -> phys_equal z.A.a_tn w.A.a_tn))
             ~fma:(fma_form llc ~stmt_path:w.A.a_path ~d:w.A.a_tn ~di:w.A.a_map)
-            ~guarded:(List.exists w.A.a_path ~f:(function A.Body -> true | _ -> false))
+            ~max_guard_depth:(max_guard_depth_along ~depth:0 llc w.A.a_path)
       | _ -> None)
 
 let matmul_site_equal (x : matmul_site) (y : matmul_site) =
@@ -2822,10 +2837,12 @@ let cpu_mma_epilogue_cell_updates (site : matmul_site) (opt : LL.optimized) =
    outside the outermost repeating reduction-block loop (before [pad_edge_partition] splits [k_o]),
    so those transfers run once per output tile rather than repeating per reduction block. Statement-
    site shapes (plain Grid, or a single reduction block) already have [reductions = 1]. Only a
-   pre-existing [If] guard in the detected site ([m_guarded], which can become a reduction-dependent
-   mask blocking loop-site contraction, or force a statement-site fragment on a dividing shape) or
-   an operand-aliasing masked site can fall back to statement-site transfers inside the reduction
-   loop; both conservatively keep per-reduction fragment charges.
+   pre-existing [If] guard inside the detected row loop ([m_guarded], which [Schedule.Tensorize]
+   skims into an accumulator mask and which can block loop-site contraction if it mentions a
+   reduction symbol, or force a statement-site fragment on a dividing shape) can fall back to
+   statement-site transfers inside the reduction loop; such sites conservatively keep per-reduction
+   fragment charges. (An accumulator aliasing a staged operand is refused by [Stage] and by masked
+   [Tensorize], so it needs no separate branch.)
 
    The fused epilogue runs once per output tile after the last reduction block. The renderer charges
    full padded extents and every lane iteration of its lane-0 guard. A serial shape or unknown
@@ -2879,20 +2896,9 @@ let cpu_mma_grid_updates_bound ?epilogue_cell_updates (site : matmul_site) (p : 
       then product [ 2; bm; bn ]
       else 0
     in
-    let acc_aliases_operand =
-      Ir.Tnode.equal site.m_d site.m_a || Ir.Tnode.equal site.m_d site.m_b
-    in
-    let fragment_repeats_with_reductions =
-      site.m_guarded
-      || packed && acc_aliases_operand
-         && cpu_pack_acc_masked site ~sk_hoist:p.sk_hoist ~sk_grid:p.sk_grid
-              ~sk_pack_rest:p.sk_pack_rest ~bm ~bn:p.sk_bn
-    in
-    let body = add packing (add mma (if fragment_repeats_with_reductions then fragment else 0)) in
+    let body = add packing (add mma (if site.m_guarded then fragment else 0)) in
     let once_per_tile =
-      add
-        (if fragment_repeats_with_reductions then 0 else fragment)
-        (product [ bm; bn; epilogue_cell_updates ])
+      add (if site.m_guarded then 0 else fragment) (product [ bm; bn; epilogue_cell_updates ])
     in
     let reductions =
       if grid_outermost then product (blocks site.m_nk bk :: List.map site.m_ko ~f:snd)

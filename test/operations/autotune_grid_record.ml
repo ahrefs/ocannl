@@ -1263,6 +1263,29 @@ let () =
       p_exists label (Lazy.force whole_floor_judged) ~f:(fun j ->
           (not j.j_proposed) && site_below_floor j))
 
+(* Shared typed-census compile helper: applies [p]'s schedule, captures the contraction Grid loop's
+   symbol, compiles, releases, and looks up its census entry under [census_order]. *)
+let compile_site_census ~name ~comp ~census_order ?note p =
+  let site_loop = ref None in
+  let ctx, routine =
+    Context.compile ~name
+      ~lowered_transform:(fun opt ->
+        let scheduled =
+          Ir.Schedule.apply
+            (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
+            opt
+        in
+        site_loop := matmul_grid_loop scheduled.llc;
+        [ scheduled ])
+      (Context.auto ()) (comp name) Ir.Indexing.Empty
+  in
+  Context.release ctx;
+  let grid = routine.Context.grid in
+  let prefix = match note with None -> name | Some s -> name ^ " " ^ s in
+  Stdio.eprintf "agr: %s %s: %s (not part of the golden)\n%!" prefix
+    (Autotune.sketch_params_label p) (Cs.grid_summary_string grid);
+  grid_site !site_loop (census_order grid.Cs.loops)
+
 (* gh-ocannl-2285: the fused tail contributes a store per padded output cell and per Workgroup
    iteration. Re-ask refused seeds at their own renderer count and the admitted boundary seed one
    update above the floor. The contraction and output zeroing have independent Grid decisions. *)
@@ -1290,25 +1313,7 @@ let judge_fused_grid ~select ~m ~n ~k =
   in
   List.mapi candidates ~f:(fun i p ->
       let compile phase ~census_order =
-        let name = Printf.sprintf "%s_%s_%d" tag phase i in
-        let site_loop = ref None in
-        let ctx, routine =
-          Context.compile ~name
-            ~lowered_transform:(fun opt ->
-              let scheduled =
-                Ir.Schedule.apply
-                  (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
-                  opt
-              in
-              site_loop := matmul_grid_loop scheduled.llc;
-              [ scheduled ])
-            (Context.auto ()) (comp name) Ir.Indexing.Empty
-        in
-        Context.release ctx;
-        let grid = routine.Context.grid in
-        Stdio.eprintf "agr: %s %s: %s (not part of the golden)\n%!" name
-          (Autotune.sketch_params_label p) (Cs.grid_summary_string grid);
-        grid_site !site_loop (census_order grid.Cs.loops)
+        compile_site_census ~name:(Printf.sprintf "%s_%s_%d" tag phase i) ~comp ~census_order p
       in
       let site = compile "default" ~census_order:Fn.id in
       let control_floor =
@@ -1367,26 +1372,15 @@ let judge_repeated_k_floor ~tag ~comp ~select ~floor =
       [ ("cc_grid_min_updates", Int.to_string floor_val) ]
       (fun () ->
         let proposed = List.mem (seeds ()) p ~equal:equal_params in
-        let name = Printf.sprintf "%s_%s_%d" tag phase i in
-        let site_loop = ref None in
-        let ctx, routine =
-          Context.compile ~name
-            ~lowered_transform:(fun opt ->
-              let scheduled =
-                Ir.Schedule.apply
-                  (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
-                  opt
-              in
-              site_loop := matmul_grid_loop scheduled.llc;
-              [ scheduled ])
-            (Context.auto ()) (comp name) Ir.Indexing.Empty
+        let note =
+          Printf.sprintf "floor=%d %s" floor_val (if proposed then "proposed" else "refused")
         in
-        Context.release ctx;
-        let grid = routine.Context.grid in
-        Stdio.eprintf "agr: %s floor=%d %s %s: %s (not part of the golden)\n%!" name floor_val
-          (if proposed then "proposed" else "refused")
-          (Autotune.sketch_params_label p) (Cs.grid_summary_string grid);
-        (proposed, grid_site !site_loop (census_order grid.Cs.loops)))
+        let site =
+          compile_site_census
+            ~name:(Printf.sprintf "%s_%s_%d" tag phase i)
+            ~comp ~census_order ~note p
+        in
+        (proposed, site))
   in
   List.mapi candidates ~f:(fun i p ->
       let prop_floor, site_floor = run_at "floor" ~census_order:Fn.id floor i p in
@@ -1710,6 +1704,85 @@ let () =
       p_all label (Lazy.force rk_whole_multi_k)
         ~f:(fun (updates, bound, prop_default, prop_exact, prop_above) ->
           updates = 10_240 && bound = updates && (not prop_default) && prop_exact && not prop_above));
+  (* 7. Outer-guard contrast (gh-ocannl-2352 review): unfused 32x16x16 whole-triple Grid enclosed by
+     a batch guard [for b = 0..1 { if (b < 1) { for i ... } }] outside [m_i]. [Tensorize] only skims
+     guards inside [m_i], so this guard stays outside the Grid launch and mints no fragment:
+     [m_guarded = false], scheduled Grid updates stay 8,192 < 16,384, and seeding refuses it at the
+     default floor -- the opposite proposal decision from Case 6's inner guard. Measured on
+     scheduled IR ([Cs.grid_update_count]) because [validate_parallel] rejects [Tile_mma] under an
+     enclosing [If] before codegen. *)
+  let rk_outer_guarded_whole =
+    lazy
+      (let nf = Ll_test.node_factory ~first_id:235300 ~dims:[| 2; 32; 16 |] () in
+       let d = nf ~dims:[| 2; 32; 16 |] "rk_outer_d" in
+       let a = nf ~dims:[| 2; 32; 16 |] "rk_outer_a" in
+       let b_w = nf ~dims:[| 2; 16; 16 |] "rk_outer_b" in
+       Ll_test.materialize d;
+       Ll_test.materialize a;
+       Ll_test.materialize b_w;
+       let b = Ll_test.sym ()
+       and i = Ll_test.sym ()
+       and j = Ll_test.sym ()
+       and k = Ll_test.sym () in
+       let body =
+         Ll_test.set d
+           [| Ll_test.iter b; Ll_test.iter i; Ll_test.iter j |]
+           (Ir.Low_level.apply_op (Ir.Ops.Ternop FMA)
+              [|
+                Ll_test.get a [| Ll_test.iter b; Ll_test.iter i; Ll_test.iter k |];
+                Ll_test.get b_w [| Ll_test.iter b; Ll_test.iter k; Ll_test.iter j |];
+                Ll_test.get d [| Ll_test.iter b; Ll_test.iter i; Ll_test.iter j |];
+              |])
+       in
+       let raw =
+         Ll_test.seq (Ll_test.zero d)
+           (Ll_test.loop_n b 2
+              (Ll_test.if_
+                 (Ll_test.lt (Ll_test.embed b) (Ll_test.ic 1))
+                 (Ll_test.loop_n i 32 (Ll_test.loop_n j 16 (Ll_test.loop_n k 16 body)))))
+       in
+       let opt = Ll_test.optimize ~materialized:[ d; a; b_w ] ~name:"agr_rk_outer_probe" raw in
+       let site = Option.value_exn (Autotune.detect_matmul opt.llc) in
+       let limits = Context.hardware_limits (Context.auto ()) in
+       let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits opt in
+       let candidates =
+         List.filter (without_launch_floor seeds) ~f:(fun p ->
+             p.Autotune.sk_mma && (not p.sk_epilogue) && p.sk_bk = 0 && p.sk_bm = 16)
+       in
+       List.map candidates ~f:(fun p ->
+           let scheduled =
+             Ir.Schedule.apply
+               (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
+               opt
+           in
+           let grid_loop =
+             List.filter_map (Ll_test.loop_sites scheduled.llc) ~f:(fun loop ->
+                 match loop.ls_stmt with
+                 | Ir.Low_level.For_loop { axis = Grid; body; _ }
+                   when Ll_test.count_stmt body ~f:(function Tile_mma _ -> true | _ -> false) > 0 ->
+                     Some loop.ls_stmt
+                 | _ -> None)
+           in
+           match grid_loop with
+           | [ stmt ] ->
+               let updates = Cs.grid_update_count ~cap:Int.max_value stmt in
+               let bound = Autotune.cpu_mma_grid_updates_bound site p ~cap:Int.max_value in
+               let proposed_at floor_val =
+                 Scripted_search.with_settings
+                   [ ("cc_grid_min_updates", Int.to_string floor_val) ]
+                   (fun () -> List.mem (seeds ()) p ~equal:equal_params)
+               in
+               Stdio.eprintf
+                 "agr: rk_outer %s: m_guarded=%b updates=%d bound=%d (not part of the golden)\n%!"
+                 (Autotune.sketch_params_label p) site.m_guarded updates bound;
+               ( site.m_guarded,
+                 updates,
+                 bound,
+                 proposed_at default_floor,
+                 proposed_at updates,
+                 proposed_at (updates + 1) )
+           | _ -> (true, -1, -2, true, false, true)))
+  in
   in_leg ~leg
     "agr-repeated-k: guarded repeated-K 32x32x(4*16) grid-pack-rest keeps per-reduction transfers \
      and stays proposed on the pool" (fun label ->
@@ -1721,7 +1794,14 @@ let () =
             false,
             Some (Cs.Grid_serial (Grid_below_min_updates { updates = 18_432; floor = 18_433 })) ) ->
             true
-        | _ -> false))
+        | _ -> false));
+  in_leg ~leg
+    "agr-repeated-k: outer batch guard above row loop on 32x16x16 whole-triple adds no fragment \
+     and is refused at the default floor" (fun label ->
+      p_all label (Lazy.force rk_outer_guarded_whole)
+        ~f:(fun (guarded, updates, bound, prop_default, prop_exact, prop_above) ->
+          (not guarded) && updates = 8_192 && bound = updates && (not prop_default) && prop_exact
+          && not prop_above))
 
 (* --- The tuning leg. *)
 
