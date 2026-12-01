@@ -1245,22 +1245,29 @@ module Routine_logging_source = struct
   let tail_shape_of_shape s = apply_step_shape (Drop 1) s
 
   let union_shape a b =
-    let rec zip p1 p2 =
-      match (p1, p2) with
-      | h1 :: t1, h2 :: t2 ->
-          let p, extra = zip t1 t2 in
-          (union_flow h1 h2 :: p, extra)
-      | rem, [] | [], rem ->
-          ( [],
-            List.fold rem ~init:empty_flow ~f:(fun acc f -> union_flow acc (shift_flow [ Any ] f))
-          )
-    in
     let len_a = List.length a.prefix and len_b = List.length b.prefix in
-    let prefix, extra = zip a.prefix b.prefix in
-    let tail_a = if len_a > len_b then shift_flow [ Any ] a.tail else a.tail in
-    let tail_b = if len_b > len_a then shift_flow [ Any ] b.tail else b.tail in
-    let closed = a.closed && b.closed && Int.equal len_a len_b in
-    { prefix; tail = union_flow (union_flow tail_a tail_b) extra; closed }
+    if a.closed && b.closed then
+      let rec zip_pad p1 p2 =
+        match (p1, p2) with
+        | h1 :: t1, h2 :: t2 -> union_flow h1 h2 :: zip_pad t1 t2
+        | rem, [] | [], rem -> rem
+      in
+      { prefix = zip_pad a.prefix b.prefix; tail = empty_flow; closed = Int.equal len_a len_b }
+    else
+      let rec zip p1 p2 =
+        match (p1, p2) with
+        | h1 :: t1, h2 :: t2 ->
+            let p, extra = zip t1 t2 in
+            (union_flow h1 h2 :: p, extra)
+        | rem, [] | [], rem ->
+            ( [],
+              List.fold rem ~init:empty_flow ~f:(fun acc f -> union_flow acc (shift_flow [ Any ] f))
+            )
+      in
+      let prefix, extra = zip a.prefix b.prefix in
+      let tail_a = if len_a > len_b then shift_flow [ Any ] a.tail else a.tail in
+      let tail_b = if len_b > len_a then shift_flow [ Any ] b.tail else b.tail in
+      { prefix; tail = union_flow (union_flow tail_a tail_b) extra; closed = false }
 
   let append_shape a b =
     if a.closed then { prefix = a.prefix @ b.prefix; tail = b.tail; closed = b.closed }
@@ -2425,10 +2432,70 @@ module Routine_logging_source = struct
                     ignore (collector#expression case_env g : expression));
                 ignore (collector#expression case_env c.pc_rhs : expression)));
         match List.rev !found_slots with
-        | [] -> None
-        | slots ->
+        | _ :: _ as slots ->
             Some
               { owner; slots; pos_arity; pos_consumed = 0; req_labels; opt_defaults; supplied = [] }
+        | [] -> (
+            match body_kind with
+            | `Cases _ -> None
+            | `Body body -> (
+                match expr_denotes param_env body with
+                | Val_subprocess inner_spec -> (
+                    let record_from_shape proj shape =
+                      List.iter (project_shape proj shape).params ~f:(fun p ->
+                          if Int.equal p.owner owner then record_slot (p.slot, p.proj))
+                    in
+                    let record_inner_default inner_slot proj =
+                      match inner_slot with
+                      | Positional _ -> ()
+                      | Labelled_arg name ->
+                          Option.iter
+                            (List.Assoc.find inner_spec.opt_defaults name ~equal:String.equal)
+                            ~f:(record_from_shape proj)
+                    in
+                    List.iter inner_spec.slots ~f:(fun (inner_slot, inner_proj) ->
+                        match
+                          List.Assoc.find inner_spec.supplied inner_slot ~equal:equal_arg_slot
+                        with
+                        | Some (Supplied_shape shape) -> record_from_shape inner_proj shape
+                        | Some (Supplied_optional_or_default shape) ->
+                            record_from_shape inner_proj shape;
+                            record_inner_default inner_slot inner_proj
+                        | Some Supplied_default -> record_inner_default inner_slot inner_proj
+                        | None -> (
+                            match inner_slot with
+                            | Positional j when j >= inner_spec.pos_consumed ->
+                                record_slot
+                                  ( Positional (pos_arity + (j - inner_spec.pos_consumed)),
+                                    inner_proj )
+                            | Positional _ -> ()
+                            | Labelled_arg name -> record_slot (Labelled_arg name, inner_proj)));
+                    let inner_rem_pos =
+                      Int.max 0 (inner_spec.pos_arity - inner_spec.pos_consumed)
+                    in
+                    let merged_opt_defaults =
+                      List.fold inner_spec.opt_defaults ~init:opt_defaults ~f:(fun acc (name, sh) ->
+                          if
+                            List.Assoc.mem acc name ~equal:String.equal
+                            || List.Assoc.mem inner_spec.supplied (Labelled_arg name)
+                                 ~equal:equal_arg_slot
+                          then acc
+                          else (name, sh) :: acc)
+                    in
+                    match List.rev !found_slots with
+                    | [] -> None
+                    | slots ->
+                        Some
+                          {
+                            owner;
+                            slots;
+                            pos_arity = pos_arity + inner_rem_pos;
+                            pos_consumed = 0;
+                            req_labels = req_labels @ inner_spec.req_labels;
+                            opt_defaults = merged_opt_defaults;
+                            supplied = [];
+                          })
+                | _ -> None))
     and expr_denotes env expr =
       match (unwrap_expr expr).pexp_desc with
       | Pexp_ident { txt; _ } -> resolve_value env txt
@@ -7611,6 +7678,17 @@ let family_control () =
         "let spawn = Unix.create_process \"probe\" [| \"probe\"; \
          \"--ocannl_debug_log_from_routines=true\" |]\n\
          let () = ignore (spawn Unix.stdin Unix.stdout Unix.stderr)\n" );
+      ( "wrapper returning partial Unix.create_process credited when completed",
+        "let start argv = Unix.create_process \"probe\" argv\n\
+         let spawn = start [| \"probe\"; \"--ocannl_debug_log_from_routines=true\" |]\n\
+         let pid = spawn Unix.stdin Unix.stdout Unix.stderr\n\
+         let () = ignore pid\n" );
+      ( "destructuring wrapper merging nonempty closed list with empty list credits tail flag",
+        "let launch = function hint :: args -> Printf.eprintf \"%s\" hint; Fresh_process.run args \
+         | [] -> Fresh_process.run []\n\
+         let cond = true\n\
+         let () = ignore (launch (if cond then [ \"hint\"; \
+         \"--ocannl_debug_log_from_routines=true\" ] else []))\n" );
       ( "open Stdlib preserves unexported launcher alias",
         "let run_child = Fresh_process.run\n\
          open Stdlib\n\
@@ -7641,6 +7719,15 @@ let family_control () =
       ( "uncalled partial Unix.create_process waiting for file descriptors",
         "let _unused = Unix.create_process \"probe\" [| \"probe\"; \
          \"--ocannl_debug_log_from_routines=true\" |]\n" );
+      ( "wrapper returning partial Unix.create_process not credited when uncalled",
+        "let start argv = Unix.create_process \"probe\" argv\n\
+         let _spawn = start [| \"probe\"; \"--ocannl_debug_log_from_routines=true\" |]\n" );
+      ( "destructuring wrapper merging singleton display list with empty list drops flag",
+        "let launch = function hint :: args -> Printf.eprintf \"%s\" hint; Fresh_process.run args \
+         | [] -> Fresh_process.run []\n\
+         let cond = true\n\
+         let () = ignore (launch (if cond then [ \"--ocannl_debug_log_from_routines=true\" ] else \
+         []))\n" );
       ( "destructuring list wrapper with flag only in exe head",
         "let launch = function exe :: args -> Fresh_process.run ~exe args | [] -> invalid_arg \
          \"argv\"\n\
