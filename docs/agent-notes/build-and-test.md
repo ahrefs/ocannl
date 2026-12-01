@@ -1257,9 +1257,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   exited 1 under `/bin/bash` 3.2 and 0 under Homebrew 5.3.
 - Under Bash 3.2, unsetting a function-local variable can uncover a caller's export
   (gh-ocannl-2483, gh-ocannl-2504). Use `env -u` at launch when a fixture needs a variable absent
-  from a child. `tools/test-test-run-common.sh` unsets `FLEET_LEG_RUN_RECORD`,
-  `FLEET_LEG_RECEIPT_LINK`, and `FLEET_LEG_RECEIPT_DIR` at startup so ordinary legs never write
-  into an outer leg's receipt pointer; leg 125 of `tools/test-test-run-options.sh` supplies outer
+  from a child. `scripts/harness-support.sh` unsets `FLEET_LEG_RUN_RECORD`,
+  `FLEET_LEG_RECEIPT_LINK`, and `FLEET_LEG_RECEIPT_DIR` at top level (gh-ocannl-2531) so no shell
+  harness writes into an outer leg's receipt pointer; leg 125 of `tools/test-test-run-options.sh`
+  supplies outer
   exports for all three even in ordinary CI, clears the unwanted ones with `env -u` at launch, and
   keeps a supplied `FLEET_LEG_RECEIPT_LINK` on the local probe to check that a link alone creates
   no receipt.

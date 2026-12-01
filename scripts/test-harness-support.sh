@@ -5,7 +5,8 @@
 # themselves or are abandoned at a failed errexit check, legs that declare
 # themselves not applicable (and the shapes of that declaration it refuses),
 # a scratch directory removed inside a leg, the default TERM its subshells
-# take, and reason-specific rejection.
+# take, top-level clearing of enclosing FLEET_LEG_* receipt variables, and
+# reason-specific rejection.
 # Also audits standalone Bash scripts under `tools/*.sh` for the unset-locale
 # startup guard (gh-ocannl-2484). Closed boundary: scans non-comment lines of
 # `tools/*.sh` files whose first line invokes Bash (`#!/usr/bin/env bash` or
@@ -172,6 +173,19 @@ case $MODE in
       harness_leg_run_errexit 'chi leg' chi
       harness_leg_run 'omega leg' omega
     fi ;;
+  fleet-env)
+    # Record both the harness's own view and a child process's view of the
+    # enclosing FLEET_LEG_* receipt variables (gh-ocannl-2531). If they leak,
+    # the child writes a portable pointer file at the decoy receipt path
+    # naming $TMP (which vanishes when the probe cleans its scratch directory).
+    printf 'self=%s|%s|%s\n' "${FLEET_LEG_RUN_RECORD-unset}" "${FLEET_LEG_RECEIPT_LINK-unset}" "${FLEET_LEG_RECEIPT_DIR-unset}" >"$RECORD.fleet-env"
+    sh -c '
+      printf "child=%s|%s|%s\n" "${FLEET_LEG_RUN_RECORD-unset}" "${FLEET_LEG_RECEIPT_LINK-unset}" "${FLEET_LEG_RECEIPT_DIR-unset}" >>"$1"
+      if [ -n "${FLEET_LEG_RUN_RECORD:-}" ] && [ -n "${FLEET_LEG_RECEIPT_LINK:-}" ] &&
+         [ ! -e "$FLEET_LEG_RECEIPT_LINK" ] && [ ! -L "$FLEET_LEG_RECEIPT_LINK" ]; then
+        printf "%s\n" "$2" >"$FLEET_LEG_RECEIPT_LINK"
+      fi
+    ' _ "$RECORD.fleet-env" "$TMP" ;;
 esac
 finish
 PROBE
@@ -780,6 +794,78 @@ for variant in term-first exit-first; do
         report 0 'control: with EXIT trapped before TERM, the TERMed subshell runs on to its next pid'
       else report 1 'control: with EXIT trapped before TERM, the TERMed subshell runs on to its next pid' \
         "subshell exit and witness: ${seen:-none} (want the witness signalled): the oracle saw nothing to catch; $(cat "$TMP/out")"; fi ;;
+  esac
+done
+# Sourcing harness-support.sh clears enclosing FLEET_LEG_* receipt variables
+# at top level (outside any function, for Bash 3.2, gh-ocannl-2531) so no
+# shell harness or child process can write into an outer leg's receipt link
+# or inherit its receipt directory.
+decoy_record=$TMP/decoy-fleet-record decoy_link=$TMP/decoy-fleet-link decoy_dir=$TMP/decoy-fleet-dir
+mkdir -p "$decoy_dir"
+printf 'outer-record\n' >"$decoy_record"
+printf 'outer-dir\n' >"$decoy_dir/marker"
+cat >"$TMP/source-only-fleet.sh" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+. "$SUPPORT"
+printf 'self=%s|%s|%s\n' "${FLEET_LEG_RUN_RECORD-unset}" "${FLEET_LEG_RECEIPT_LINK-unset}" "${FLEET_LEG_RECEIPT_DIR-unset}"
+sh -c 'printf "child=%s|%s|%s\n" "${FLEET_LEG_RUN_RECORD-unset}" "${FLEET_LEG_RECEIPT_LINK-unset}" "${FLEET_LEG_RECEIPT_DIR-unset}"'
+EOF
+rc=0
+(
+  export FLEET_LEG_RUN_RECORD=$decoy_record FLEET_LEG_RECEIPT_LINK=$decoy_link FLEET_LEG_RECEIPT_DIR=$decoy_dir
+  SUPPORT=$SRC "$BASH" "$TMP/source-only-fleet.sh"
+) >"$TMP/fleet-source-only.out" 2>&1 || rc=$?
+rc_clean=0
+(
+  unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
+  SUPPORT=$SRC "$BASH" "$TMP/source-only-fleet.sh"
+) >"$TMP/fleet-source-clean.out" 2>&1 || rc_clean=$?
+want_unset=$'self=unset|unset|unset\nchild=unset|unset|unset'
+if [ "$rc" = 0 ] && [ "$rc_clean" = 0 ] &&
+   [ "$(cat "$TMP/fleet-source-only.out")" = "$want_unset" ] &&
+   [ "$(cat "$TMP/fleet-source-clean.out")" = "$want_unset" ]; then
+  report 0 'sourcing harness-support.sh clears FLEET_LEG_* at top level before harness_args and succeeds when already unset'
+else
+  report 1 'sourcing harness-support.sh clears FLEET_LEG_* at top level before harness_args and succeeds when already unset' \
+    "decoy_rc=$rc clean_rc=$rc_clean decoy=$(tr '\n' '|' <"$TMP/fleet-source-only.out") clean=$(tr '\n' '|' <"$TMP/fleet-source-clean.out")"
+fi
+for variant in cleared leaked; do
+  support=$SRC
+  if [ "$variant" = leaked ]; then
+    support=$(mutant no-fleet-unset '/^unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR$/ { next } { print }') ||
+      { report 1 'the fleet-env control builds' 'awk or bash -n refused the mutant'; continue; }
+    cmp -s "$support" "$SRC" && { report 1 'the fleet-env control builds' 'the mutant removed no unset'; continue; }
+  fi
+  rm -f "$RECORD.fleet-env" "$decoy_link"
+  rc=0
+  (
+    export FLEET_LEG_RUN_RECORD=$decoy_record FLEET_LEG_RECEIPT_LINK=$decoy_link FLEET_LEG_RECEIPT_DIR=$decoy_dir
+    SUPPORT=$support MODE=fleet-env "$BASH" "$TMP/probe.sh"
+  ) >"$TMP/out" 2>&1 || rc=$?
+  seen=$(cat "$RECORD.fleet-env" 2>/dev/null)
+  case $variant in
+    cleared)
+      if [ "$rc" = 0 ] && [ "$seen" = "$want_unset" ] &&
+         [ ! -e "$decoy_link" ] && [ ! -L "$decoy_link" ] &&
+         [ "$(cat "$decoy_record")" = 'outer-record' ] &&
+         [ "$(cat "$decoy_dir/marker")" = 'outer-dir' ]; then
+        report 0 'a harness started under decoy FLEET_LEG_* values clears them before child execution and leaves decoy paths untouched'
+      else
+        report 1 'a harness started under decoy FLEET_LEG_* values clears them before child execution and leaves decoy paths untouched' \
+          "exit $rc; seen=$(printf '%s' "$seen" | tr '\n' ' '); link=$(ls -ld "$decoy_link" 2>/dev/null || echo absent); $(cat "$TMP/out")"
+      fi ;;
+    leaked)
+      want_leaked=$(printf 'self=%s|%s|%s\nchild=%s|%s|%s' "$decoy_record" "$decoy_link" "$decoy_dir" "$decoy_record" "$decoy_link" "$decoy_dir")
+      leaked_target=$(cat "$decoy_link" 2>/dev/null)
+      if [ "$rc" = 0 ] && [ "$seen" = "$want_leaked" ] &&
+         [ -f "$decoy_link" ] && [ -n "$leaked_target" ] && [ ! -e "$leaked_target" ]; then
+        report 0 'control: without the top-level unset, the child inherits decoy FLEET_LEG_* values and writes a stale decoy receipt path'
+      else
+        report 1 'control: without the top-level unset, the child inherits decoy FLEET_LEG_* values and writes a stale decoy receipt path' \
+          "exit $rc; seen=$(printf '%s' "$seen" | tr '\n' ' '); link=$(ls -ld "$decoy_link" 2>/dev/null || echo absent); target=${leaked_target:-none}; $(cat "$TMP/out")"
+      fi
+      rm -f "$decoy_link" ;;
   esac
 done
 printf '\033[1mFile "dune"\033[0m\n\033[31mError\033[0m: missing\n' >"$TMP/ansi"

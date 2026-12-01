@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# Shared shell test contracts. Sourcing only defines functions; Dune actions
-# can use rejection checks without parsing arguments, installing traps or Dune.
+# Shared shell test contracts. Sourcing defines functions and clears enclosing
+# fleet leg receipt variables; Dune actions can use rejection checks without
+# parsing arguments, installing traps or Dune.
 # Once harness_scratch installs EXIT cleanup, reaching finish is required:
 # unfinished status 0 becomes exit 1; existing nonzero statuses are preserved.
 # Parse errors before trap installation rely on Bash's own nonzero status.
+
+# Hermetic against an enclosing fleet execution leg (gh-ocannl-2531): clear
+# at top level (outside any function, for Bash 3.2) so no shell harness or
+# child process can write into an outer leg's receipt link or inherit its
+# receipt directory.
+unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
 
 # Read from the named checkout even when invoked from a different repo's hook.
 harness_git() (
