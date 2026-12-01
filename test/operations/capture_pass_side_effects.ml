@@ -1537,6 +1537,33 @@ let case_top_level_local_two_routines () =
     (label ^ ": R2 one-arm Where Local_scope does not authorize outer sibling read of y")
     out_arm_rejected;
 
+  (* Statically open gate (Codex round 10): [Relu_gate(1., sib_scope ()) + yu[0]] provably evaluates
+     its second operand, so [sib_scope ()] binds [tmp_u] for sibling [yu[0]] in the shared block. *)
+  let out_open_gate = mk ~dims:[| 1 |] "tlruoutog" in
+  materialize out_open_gate;
+  let llc_open_gate =
+    set out_open_gate
+      [| fixed 0 |]
+      (add
+         (LL.Binop (Ir.Ops.Relu_gate, (c 1., Ir.Ops.single), (sib_scope (), Ir.Ops.single)))
+         (get yu [| fixed 0 |]))
+  in
+  let o_open_gate =
+    optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_og" llc_open_gate
+  in
+  p
+    (label ^ ": R2 statically open Relu_gate sibling Local_scope inlines inherited y cleanly")
+    (known_virtual o_open_gate yu && count_get o_open_gate yu = 0);
+  let got_open_gate =
+    (List.hd_exn
+       (execute ~name:"cpse_tlru_og" o_open_gate
+          ~seed:[ (ku, k_vals); (out_open_gate, blank 1) ]
+          ~read:[ out_open_gate ])).(0)
+  in
+  p
+    (label ^ ": R2 statically open Relu_gate matches mat_sib")
+    (Float.equal got_open_gate mat_sib && Float.equal got_open_gate sib_expected);
+
   (* [If] condition [Local_scope] supplying [tmp_u] for the guarded body (emitted in one enclosing
      block by [C_syntax.pp_ll]). *)
   let out_if = mk ~dims:[| 1 |] "tlruoutif" in

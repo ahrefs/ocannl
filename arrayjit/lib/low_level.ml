@@ -1107,6 +1107,16 @@ let gate_shut ~decided ~prec op ((value, _) as gate) =
         (Some false)
   | _ -> false
 
+let gate_open ~decided ~prec op ((value, _) as gate) =
+  match op with
+  | Ops.And -> Option.equal Bool.equal (decided (value, prec)) (Some true)
+  | Ops.Or -> Option.equal Bool.equal (decided (value, prec)) (Some false)
+  | Ops.Relu_gate ->
+      Option.equal Bool.equal
+        (decided (Binop (Ops.Cmplt, (Constant 0., prec), gate), prec))
+        (Some true)
+  | _ -> false
+
 (* A shut operand can still type the gate's integer arithmetic or pin an entire store to its storage
    width. Visit the operand normally when erasing it would lose either property. *)
 let preserves_gate_types ((a, _) : scalar_arg) ((b, _) : scalar_arg) =
@@ -2892,11 +2902,17 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
                 let b_only = top_scope_binders loops empty vb
                 and c_only = top_scope_binders loops empty vc in
                 Set.union acc (Set.inter b_only c_only)))
-    | Binop (op, (a, _), (b, _)) -> (
+    | Binop (op, ((va, pa) as a), (vb, _)) -> (
         match Ops.binop_conditionality op with
-        | Ops.Both_operands -> top_scope_binders loops (top_scope_binders loops acc a) b
-        | Ops.Only_first | Ops.Gated_second -> top_scope_binders loops acc a
-        | Ops.Only_second -> top_scope_binders loops acc b)
+        | Ops.Both_operands -> top_scope_binders loops (top_scope_binders loops acc va) vb
+        | Ops.Only_first -> top_scope_binders loops acc va
+        | Ops.Only_second -> top_scope_binders loops acc vb
+        | Ops.Gated_second ->
+            let acc = top_scope_binders loops acc va in
+            if
+              Option.exists decide_where ~f:(fun dw -> gate_open ~decided:(dw ~loops) ~prec:pa op a)
+            then top_scope_binders loops acc vb
+            else acc)
     | Unop (_, (a, _)) -> top_scope_binders loops acc a
     | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
   in
@@ -2921,12 +2937,21 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
             | Some true -> scalar loops bound acc vb
             | Some false -> scalar loops bound acc vc
             | None -> scalar_rhs loops bound (scalar_rhs loops bound acc vb) vc))
-    | Binop (op, (a, _), (b, _)) -> (
+    | Binop (op, ((va, pa) as a), ((vb, _) as b)) -> (
         match Ops.binop_conditionality op with
-        | Ops.Both_operands -> scalar loops bound (scalar loops bound acc a) b
-        | Ops.Only_first -> scalar loops bound acc a
-        | Ops.Only_second -> scalar loops bound acc b
-        | Ops.Gated_second -> scalar_rhs loops bound (scalar loops bound acc a) b)
+        | Ops.Both_operands -> scalar loops bound (scalar loops bound acc va) vb
+        | Ops.Only_first -> scalar loops bound acc va
+        | Ops.Only_second -> scalar loops bound acc vb
+        | Ops.Gated_second ->
+            let acc = scalar loops bound acc va in
+            if
+              Option.exists decide_where ~f:(fun dw -> gate_open ~decided:(dw ~loops) ~prec:pa op a)
+            then scalar loops bound acc vb
+            else if
+              Option.exists decide_where ~f:(fun dw ->
+                  gate_shut ~decided:(dw ~loops) ~prec:pa op a && preserves_gate_types a b)
+            then acc
+            else scalar_rhs loops bound acc vb)
     | Unop (_, (a, _)) -> scalar loops bound acc a
     | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
   and scalar_rhs loops bound acc (sc : scalar_t) =
@@ -5306,7 +5331,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                   let b_only = go empty ~prec:slots.(1) vb
                   and c_only = go empty ~prec:slots.(2) vc in
                   Set.union acc (Set.inter b_only c_only)))
-      | Binop (op, ((va, pa) as a), ((vb, pb) as b)) -> (
+      | Binop (op, ((va, pa) as a), (vb, pb)) -> (
           let slots = operand_eval_precisions ~eval:prec (Ops.Binop op) [| pa; pb |] in
           match Ops.binop_conditionality op with
           | Ops.Both_operands -> go (go acc ~prec:slots.(0) va) ~prec:slots.(1) vb
@@ -5314,8 +5339,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
           | Ops.Only_second -> go acc ~prec:slots.(1) vb
           | Ops.Gated_second ->
               let acc = go acc ~prec:slots.(0) va in
-              if gate_shut ~decided ~prec:slots.(0) op a && preserves_gate_types a b then acc
-              else acc)
+              if gate_open ~decided ~prec:slots.(0) op a then go acc ~prec:slots.(1) vb else acc)
       | Unop (op, (va, pa)) ->
           let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
           go acc ~prec:slots.(0) va
