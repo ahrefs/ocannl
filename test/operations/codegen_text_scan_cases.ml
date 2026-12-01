@@ -2018,6 +2018,23 @@ module C = struct
   let compile x = x
 end|}
       );
+      ( "Rec_capture",
+        {|let rec compile x = Context.compile x
+and execute x = compile x
+let compile x = x|} );
+      ( "Mod_nested_capture",
+        {|module C = struct
+  module D = struct
+    let staged = LL.Staged_compilation (fun () -> assert false)
+  end
+end
+let execute = C.D.staged
+module C = struct
+  module D = struct
+    let staged = ()
+  end
+end|}
+      );
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2062,8 +2079,8 @@ let exec_frontier_expected =
    Ll_test.run]; Kit.Inner.run [prelowered compile]; Kit.Pure.run [prelowered compile]; \
    Ll_test.execute [through Ll_test.run]; Ll_test.link [prelowered compile]; Ll_test.run [through \
    Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
-   Ll_wrap.run [through Ll_test.run]; Rebind_cycle.a [through Rebind_cycle.b]; Rebind_cycle.b \
-   [staged callback]"
+   Ll_wrap.run [through Ll_test.run]; Mod_nested_capture.execute [staged callback]; Rebind_cycle.a \
+   [through Rebind_cycle.b]; Rebind_cycle.b [staged callback]"
 
 let exec_cases =
   [
@@ -2358,6 +2375,20 @@ let _ = Mod_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx
       "staged callback" );
     ( "the rebound pure submodule in that support module does not qualify a dummy staged callback",
       {|let _ = Mod_capture.C.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    ( "a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Rec_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "the rebound pure sibling after that let rec group does not qualify a dummy staged callback",
+      {|let _ = Rec_capture.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    ( "a support helper capturing a nested submodule staged callback before outer rebinding keeps \
+       its route",
+      {|let _ = (Mod_nested_capture.execute, Context.compile ctx comp bindings)|},
+      "through Mod_nested_capture.execute" );
+    ( "the replaced nested submodule does not keep the earlier staged route",
+      {|let _ = (Mod_nested_capture.C.D.staged, Context.compile ctx comp bindings)|},
       "none" );
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},

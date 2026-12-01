@@ -310,14 +310,18 @@ let rec included_paths_of members =
     | Local_include (Local_struct sub | Self_sub (_, _, sub)) -> included_paths_of sub
     | Local_val _ | Local_mod _ | Local_include (Unpacked_backend | Shadowed) -> [])
 
+let with_parent_finality parent_final = function
+  | Self_sub (prefix, is_final, members) -> Self_sub (prefix, parent_final && is_final, members)
+  | (Paths _ | Local_struct _ | Unpacked_backend | Shadowed) as d -> d
+
 type val_denotes =
   | Local
   | Backend_val
-  | Top_self of string * bool * route list * bool
-      (** a binding of the harness module currently being scanned: its exported key, whether it is
-          still the structure's final visible binding of that name (never rebound or followed by an
-          [include]), and the routes and compilation reach computed for that specific binding *)
-  | Top_rec of string  (** a recursive sibling binding while walking its own [let rec] group *)
+  | Top_self of int * string * bool * route list * bool
+      (** a binding of the harness module currently being scanned: its unique binding id, exported
+          key, whether it is still the structure's final visible binding of that name (never rebound
+          or followed by an [include]), and the routes and compilation reach computed for that
+          specific binding *)
   | Opened of mod_denotes
   | Mod_bound of mod_denotes
 
@@ -408,6 +412,12 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
   let compiles = ref false in
   let entries_found = ref [] in
   let exclude_key : string option ref = ref None in
+  let exclude_id : int option ref = ref None in
+  let next_binding_id = ref 0 in
+  let fresh_binding_id () =
+    Int.incr next_binding_id;
+    !next_binding_id
+  in
   let expr_depth = ref 0 in
   let module_prefix : string list ref = ref [] in
   let cur_item_idx = ref 0 in
@@ -533,7 +543,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
       | Local_include (Local_struct sub) :: rest -> (
           match go sub with Some _ as found -> found | None -> go rest)
       | Local_include (Self_sub (prefix, is_final_mod, sub)) :: rest -> (
-          match go sub with
+          match Option.map (go sub) ~f:(with_parent_finality is_final_mod) with
           | Some _ as found -> found
           | None ->
               let full = String.concat ~sep:"." (prefix @ [ name ]) in
@@ -594,7 +604,10 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         else record_in_members ~self_prefix rest name
     | Local_include (Self_sub (prefix, is_final_mod, sub)) :: rest -> (
         let pstr = String.concat ~sep:"." prefix in
-        match record_in_members ~self_prefix:(Some (pstr, is_final_mod)) sub name with
+        let parent_final = match self_prefix with Some (_, pf) -> pf | None -> true in
+        match
+          record_in_members ~self_prefix:(Some (pstr, parent_final && is_final_mod)) sub name
+        with
         | (Val_hit | Val_shadowed) as r -> r
         | Val_not_found -> record_in_members ~self_prefix rest name)
     | Local_include (Local_struct sub) :: rest -> (
@@ -693,7 +706,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                 | frame :: rest -> (
                     match Map.find frame key with
                     | Some (Mod_bound denotes) -> Some denotes
-                    | Some (Local | Backend_val | Top_self _ | Top_rec _ | Opened _) | None -> (
+                    | Some (Local | Backend_val | Top_self _ | Opened _) | None -> (
                         match Map.find frame open_frame_key with
                         | Some (Opened (Paths ps)) ->
                             let exported =
@@ -704,7 +717,9 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                             else walk_frames (ps :: seen_opens) rest
                         | Some (Opened (Self_sub (prefix, is_final_mod, ls))) -> (
                             match
-                              lookup_mod_in_members ~allow_unqualified_include:false ls name
+                              Option.map
+                                (lookup_mod_in_members ~allow_unqualified_include:false ls name)
+                                ~f:(with_parent_finality is_final_mod)
                             with
                             | Some m -> Some m
                             | None ->
@@ -727,7 +742,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                                 walk_frames seen_opens rest)
                         | Some
                             ( Opened (Unpacked_backend | Shadowed)
-                            | Local | Backend_val | Top_self _ | Top_rec _ | Mod_bound _ )
+                            | Local | Backend_val | Top_self _ | Mod_bound _ )
                         | None ->
                             walk_frames seen_opens rest))
               in
@@ -737,7 +752,11 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
               | Some (Paths ps) ->
                   Some (Paths (dedup_paths (List.map ps ~f:(fun p -> p @ [ name ]))))
               | Some (Self_sub (prefix, is_final_mod, ls)) -> (
-                  match lookup_mod_in_members ~allow_unqualified_include:true ls name with
+                  match
+                    Option.map
+                      (lookup_mod_in_members ~allow_unqualified_include:true ls name)
+                      ~f:(with_parent_finality is_final_mod)
+                  with
                   | Some m -> Some m
                   | None ->
                       Some (Self_sub (prefix @ [ name ], is_final_mod, sub_local_struct ls name)))
@@ -789,9 +808,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                           | Val_hit -> true
                           | Val_shadowed -> false
                           | Val_not_found -> walk_frames rest)
-                      | Some
-                          ( Opened Shadowed
-                          | Local | Backend_val | Top_self _ | Top_rec _ | Mod_bound _ )
+                      | Some (Opened Shadowed | Local | Backend_val | Top_self _ | Mod_bound _)
                       | None ->
                           walk_frames rest))
             in
@@ -844,7 +861,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                   | frame :: rest -> (
                       match Map.find frame v with
                       | Some Backend_val -> true
-                      | Some (Local | Top_self _ | Top_rec _ | Opened _ | Mod_bound _) -> false
+                      | Some (Local | Top_self _ | Opened _ | Mod_bound _) -> false
                       | None -> (
                           match Map.find frame open_frame_key with
                           | Some (Opened (Paths ps)) ->
@@ -1087,47 +1104,78 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Some m -> String.concat ~sep:"." ((m :: List.rev !module_prefix) @ [ v ])
         | None -> v
 
-      method! recursive_denotes ~top env bindings =
-        let base = super#recursive_denotes ~top env bindings in
-        match (self, !expr_depth) with
-        | Some _, 0 ->
-            List.map2_exn bindings base ~f:(fun b d ->
-                match (d, var_name_of_pat b.pvb_pat) with
-                | Backend_val, _ -> Backend_val
-                | _, Some v -> Top_rec (self_obj#self_item_key v)
-                | _ -> d)
-        | _ -> base
-
       method! define ~top env rec_flag bindings ~walk =
         let _ = top in
-        let walk_binding b =
-          (* Isolate only module-level harness items; nested local modules inside a helper
-             expression (when [expr_depth > 0]) contribute their routes and compilation reach
-             directly to their enclosing helper. *)
-          match (self, !expr_depth, Lexical_scope.pattern_vars [ b.pvb_pat ]) with
-          | Some _, 0, (_ :: _ as vs) ->
-              let keys = List.map vs ~f:self_obj#self_item_key in
-              let saved_routes = !routes and saved_compiles = !compiles in
-              routes := [];
-              compiles := false;
-              (exclude_key := match keys with [ k ] -> Some k | _ -> None);
-              walk env b;
-              let item_routes = List.dedup_and_sort !routes ~compare:compare_route in
-              let item_compiles = !compiles in
-              List.iter keys ~f:(fun key -> on_item key item_routes item_compiles);
-              routes := saved_routes;
-              compiles := saved_compiles;
-              exclude_key := None;
-              Some (item_routes, item_compiles)
-          | _ ->
-              walk env b;
-              None
+        let walk_isolated walk_env b ~bid ~keys =
+          let saved_routes = !routes
+          and saved_compiles = !compiles
+          and saved_exclude_key = !exclude_key
+          and saved_exclude_id = !exclude_id in
+          routes := [];
+          compiles := false;
+          (exclude_key := match keys with [ k ] -> Some k | _ -> None);
+          exclude_id := Some bid;
+          ignore (self_obj#value_binding walk_env b : value_binding);
+          let item_routes = List.dedup_and_sort !routes ~compare:compare_route in
+          let item_compiles = !compiles in
+          routes := saved_routes;
+          compiles := saved_compiles;
+          exclude_key := saved_exclude_key;
+          exclude_id := saved_exclude_id;
+          (item_routes, item_compiles)
         in
-        let binding_results = List.map bindings ~f:walk_binding in
-        let base = self_obj#denotations env rec_flag bindings in
         match (self, !expr_depth) with
         | Some _, 0 ->
-            List.map3_exn bindings base binding_results ~f:(fun b d result ->
+            let base = self_obj#denotations env rec_flag bindings in
+            let meta =
+              List.map bindings ~f:(fun b ->
+                  let vs = Lexical_scope.pattern_vars [ b.pvb_pat ] in
+                  let keys = List.map vs ~f:self_obj#self_item_key in
+                  let key, final =
+                    match var_name_of_pat b.pvb_pat with
+                    | Some v -> (self_obj#self_item_key v, is_final_val_export v)
+                    | None -> ("", false)
+                  in
+                  (fresh_binding_id (), keys, key, final))
+            in
+            let binding_results =
+              match rec_flag with
+              | Nonrecursive ->
+                  List.map2_exn bindings meta ~f:(fun b (bid, keys, _, _) ->
+                      match keys with
+                      | _ :: _ -> Some (walk_isolated env b ~bid ~keys)
+                      | [] ->
+                          walk env b;
+                          None)
+              | Recursive ->
+                  let eq_res (r1, c1) (r2, c2) = Bool.equal c1 c2 && List.equal Poly.equal r1 r2 in
+                  let rec close_rec prev =
+                    let rec_denotes =
+                      List.map3_exn base meta prev ~f:(fun d (bid, _, key, final) (rs, cs) ->
+                          match d with
+                          | Backend_val -> Backend_val
+                          | _ -> Top_self (bid, key, final, rs, cs))
+                    in
+                    let cur_inner = self_obj#bind_group env bindings rec_denotes in
+                    let next =
+                      List.map2_exn bindings meta ~f:(fun b (bid, keys, _, _) ->
+                          match keys with
+                          | _ :: _ -> walk_isolated cur_inner b ~bid ~keys
+                          | [] ->
+                              ignore (self_obj#value_binding cur_inner b : value_binding);
+                              ([], false))
+                    in
+                    if List.equal eq_res next prev then next else close_rec next
+                  in
+                  let init = List.map bindings ~f:(fun _ -> ([], false)) in
+                  List.map2_exn meta (close_rec init) ~f:(fun (_, keys, _, _) res ->
+                      match keys with _ :: _ -> Some res | [] -> None)
+            in
+            List.iter2_exn meta binding_results ~f:(fun (_, keys, _, _) result ->
+                Option.iter result ~f:(fun (item_routes, item_compiles) ->
+                    List.iter keys ~f:(fun key -> on_item key item_routes item_compiles)));
+            List.map3_exn bindings base (List.zip_exn meta binding_results)
+              ~f:(fun b d ((bid, _, key, final), result) ->
                 let carrier = match d with Backend_val -> true | _ -> false in
                 let item_routes, item_compiles =
                   match result with Some r -> r | None -> ([], false)
@@ -1140,14 +1188,11 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                 match (d, result) with
                 | Backend_val, _ -> Backend_val
                 | _, Some (item_routes, item_compiles) ->
-                    let key, final =
-                      match var_name_of_pat b.pvb_pat with
-                      | Some v -> (self_obj#self_item_key v, is_final_val_export v)
-                      | None -> ("", false)
-                    in
-                    Top_self (key, final, item_routes, item_compiles)
+                    Top_self (bid, key, final, item_routes, item_compiles)
                 | _, None -> d)
-        | _ -> base
+        | _ ->
+            List.iter bindings ~f:(walk env);
+            self_obj#denotations env rec_flag bindings
 
       method! declare ~top env declaration =
         let _ = top in
@@ -1171,13 +1216,13 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
               | [] -> ()
               | frame :: rest -> (
                   match Map.find frame name with
-                  | Some (Top_self (key, is_final, binding_routes, binding_compiles)) ->
-                      if not (List.is_empty binding_routes) then
-                        if is_final && (not (String.is_empty key)) && keep_key key then
-                          routes := Through key :: !routes
-                        else routes := binding_routes @ !routes;
-                      if binding_compiles then compiles := true
-                  | Some (Top_rec key) -> ignore (record_harness_key key : bool)
+                  | Some (Top_self (bid, key, is_final, binding_routes, binding_compiles)) ->
+                      if not (Option.equal Int.equal !exclude_id (Some bid)) then (
+                        if not (List.is_empty binding_routes) then
+                          if is_final && (not (String.is_empty key)) && keep_key key then
+                            routes := Through key :: !routes
+                          else routes := binding_routes @ !routes;
+                        if binding_compiles then compiles := true)
                   | Some (Local | Backend_val | Opened _ | Mod_bound _) -> ()
                   | None -> (
                       match Map.find frame open_frame_key with
@@ -1204,9 +1249,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                                 | None -> acc)
                           in
                           if not (hit_entry || hit_harness) then walk_frames rest
-                      | Some
-                          ( Opened Shadowed
-                          | Local | Backend_val | Top_self _ | Top_rec _ | Mod_bound _ )
+                      | Some (Opened Shadowed | Local | Backend_val | Top_self _ | Mod_bound _)
                       | None ->
                           walk_frames rest))
             in
