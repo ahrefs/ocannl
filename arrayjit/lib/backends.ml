@@ -915,10 +915,9 @@ let%track6_sexp lower_assignments ~(facts : backend_facts) ~limits ~accum_prec o
   let name : string =
     Option.value_or_thunk name ~default:(fun () -> Assignments.get_name_exn asgns)
   in
-  let stem = Utils.routine_artifact_stem name in
-  let unoptim_ll_source = Utils.output_to_build_file ~fname:(stem ^ "-unoptimized.ll") in
-  let ll_source = Utils.output_to_build_file ~fname:(stem ^ ".ll") in
-  let cd_source = Utils.output_to_build_file ~fname:(stem ^ ".cd") in
+  let unoptim_ll_source = Utils.output_to_build_file ~suffix:"-unoptimized" ~extension:".ll" name in
+  let ll_source = Utils.output_to_build_file ~extension:".ll" name in
+  let cd_source = Utils.output_to_build_file ~extension:".cd" name in
   ( name,
     Assignments.lower
       ~rewrite_target:{ online_softmax_auto_block = limits.online_softmax_auto_block }

@@ -7,3 +7,19 @@ the long-named routine computes its expected values: true
 both generated sources retain their own full routine symbol: true
 both routines have all their lowering artifacts: true
 both optional training dumps retain their full labels: true
+the near-limit batch label sits at the stem limit while .part0 crosses it: true
+separating .part0 from the routine name preserves the unsuffixed stem: true
+near-limit: split routine compiles both segments first then only the missed segment: true
+near-limit: split routine computes expected values on both compiles: true
+near-limit: full batch source retains both segment symbols: true
+near-limit: split .part0 artifact retains only the missed segment symbol: true
+near-limit: no artifact was written at the misordered pre-attached .part0 path: true
+near-limit: every backend .part0 artifact is readable through the shared constructor: true
+over-limit: split routine compiles both segments first then only the missed segment: true
+over-limit: split routine computes expected values on both compiles: true
+over-limit: full batch source retains both segment symbols: true
+over-limit: split .part0 artifact retains only the missed segment symbol: true
+over-limit: no artifact was written at the misordered pre-attached .part0 path: true
+over-limit: every backend .part0 artifact is readable through the shared constructor: true
+routine_artifact.exe copies the source while preserving source and sibling log under startup cleanup: true
+--print-routine-artifact prints the constructed path while preserving source and sibling log under startup cleanup: true

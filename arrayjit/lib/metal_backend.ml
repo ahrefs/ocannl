@@ -1986,9 +1986,12 @@ module Impl = struct
 
   (* Writes [source] as the [<name>.metal] build artifact when debug files are on: the extension is
      the backend's stated [source_extension] fact, which test-side readers are held equal to. *)
-  let write_source_artifact ~name source =
+  let write_source_artifact ?suffix ~name source =
     if Utils.settings.output_debug_files_in_build_directory then (
-      let metal_file = Utils.build_file (name ^ Backend_intf.metal_facts.source_extension) in
+      let metal_file =
+        Utils.routine_artifact_path ?suffix ~extension:Backend_intf.metal_facts.source_extension
+          name
+      in
       Stdio.Out_channel.write_all metal_file ~data:source;
       Some metal_file)
     else None
@@ -2212,12 +2215,11 @@ module Impl = struct
   let clear_part_artifacts name =
     if Utils.settings.output_debug_files_in_build_directory then
       let extension = Backend_intf.metal_facts.source_extension in
-      let dir = Stdlib.Filename.dirname (Utils.build_file (name ^ extension)) in
+      let dir = Stdlib.Filename.dirname (Utils.routine_artifact_path ~extension name) in
+      let part_prefix = Utils.routine_artifact_name ~suffix:".part" ~extension:"" name in
       try
         Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
-            if
-              String.is_prefix file ~prefix:(name ^ ".part")
-              && String.is_suffix file ~suffix:extension
+            if String.is_prefix file ~prefix:part_prefix && String.is_suffix file ~suffix:extension
             then try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
       with Sys_error _ -> ()
 
@@ -2229,8 +2231,7 @@ module Impl = struct
     let option_state = metal_option_state () in
     (* The routine's full source is its [.metal] artifact whatever is compiled: the debug view of
        what codegen emitted (and what tests read) does not depend on what the cache held. *)
-    let stem = Utils.routine_artifact_stem k.artifact_name in
-    let metal_file = write_source_artifact ~name:stem k.source in
+    let metal_file = write_source_artifact ~name:k.artifact_name k.source in
     (* One library of [idxs]. Every kernel in batch order is the routine's own source, already
        written; any other subset is written as [<name>.part<k>.metal], under the name its
        diagnostics then carry. *)
@@ -2239,9 +2240,11 @@ module Impl = struct
       let name, source, metal_file =
         if whole then (k.artifact_name, k.source, metal_file)
         else
-          let part = ".part" ^ Int.to_string group in
+          let suffix = ".part" ^ Int.to_string group in
           let source = k.assemble idxs in
-          (k.artifact_name ^ part, source, write_source_artifact ~name:(stem ^ part) source)
+          ( k.artifact_name ^ suffix,
+            source,
+            write_source_artifact ~suffix ~name:k.artifact_name source )
       in
       let routine_names = List.map idxs ~f:(fun i -> (k.symbols.(i), k.given_names.(i))) in
       let library =
@@ -2252,7 +2255,7 @@ module Impl = struct
     in
     if not (Kernel_code_cache.enabled kernel_cache && not (Utils.with_runtime_debug ())) then
       Stdlib.Mutex.protect kernel_compile_lock (fun () ->
-          clear_part_artifacts stem;
+          clear_part_artifacts k.artifact_name;
           let program, _ = compile_group ~group:0 ~n_groups:1 all in
           Array.map k.symbols ~f:(fun symbol -> (program, symbol)))
     else
@@ -2270,7 +2273,7 @@ module Impl = struct
       in
       Kernel_code_cache.resolve kernel_cache ~lock:kernel_compile_lock ~keys ~options
         ~symbols:k.symbols ~always_lock:Utils.settings.output_debug_files_in_build_directory
-        ~before_compile:(fun ~n_compiled:_ ~n_groups:_ -> clear_part_artifacts stem)
+        ~before_compile:(fun ~n_compiled:_ ~n_groups:_ -> clear_part_artifacts k.artifact_name)
         ~compile_group:(fun ~group ~n_groups _options idxs -> compile_group ~group ~n_groups idxs)
         ()
 

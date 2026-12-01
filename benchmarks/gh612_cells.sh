@@ -264,7 +264,16 @@ cmd_snap() { (
   local snap="$out/armsnap"; rm -rf "$snap"; mkdir -p "$snap"
   cd "$tree/benchmarks" || exit 1
   rm -rf build_files
-  local f=build_files/bench_gpt/${ROUTINE}__seg.hip
+  local f=""
+  if f=$("$EXE" --print-routine-artifact --routine "${ROUTINE}__seg" --ext ".hip" \
+    --ocannl_suppress_welcome_message=true "$@" 2>/dev/null) \
+    && [ -n "$f" ]; then
+    :
+  else
+    # Historical pinned trees (gh612v_session.sh) predate routine_artifact_stem and
+    # --print-routine-artifact; they write the raw path verbatim.
+    f="build_files/bench_gpt/${ROUTINE}__seg.hip"
+  fi
   ( while :; do
       if [ -f "$f" ]; then h=$(md5sum "$f" 2>/dev/null | cut -d' ' -f1)
         [ -n "$h" ] && [ ! -f "$snap/$h.hip" ] && cp "$f" "$snap/$h.hip"; fi

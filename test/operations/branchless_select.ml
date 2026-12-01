@@ -336,7 +336,7 @@ let for_each_gpu_artifact dialect name ~on_error ~on_parsed =
     | Asm.Air -> (".metal", ".metal")
   in
   (* The whole program's artifact, or each part a split compile wrote ([<name>.part<k>], from 0). *)
-  let exists suffix = Stdlib.Sys.file_exists (Generated.path ~ext:(suffix ^ artifact_ext) name) in
+  let exists suffix = Stdlib.Sys.file_exists (Generated.path ~suffix ~ext:artifact_ext name) in
   let rec parts k =
     let suffix = Printf.sprintf ".part%d" k in
     if exists suffix then suffix :: parts (k + 1) else []
@@ -346,10 +346,11 @@ let for_each_gpu_artifact dialect name ~on_error ~on_parsed =
   if List.is_empty suffixes then say_line ("no " ^ artifact_ext ^ " artifact");
   List.map suffixes ~f:(fun suffix ->
       let stem = name ^ suffix in
-      let artifact = Generated.path ~ext:(suffix ^ artifact_ext) name in
-      let ext = suffix ^ source_ext in
-      let source_basename = Stdlib.Filename.basename (Generated.path ~ext name) in
-      let source = Generated.read ~ext name in
+      let artifact = Generated.path ~suffix ~ext:artifact_ext name in
+      let source_basename =
+        Stdlib.Filename.basename (Generated.path ~suffix ~ext:source_ext name)
+      in
+      let source = Generated.read ~suffix ~ext:source_ext name in
       match
         Asm.disassemble_gpu ?cuda_arch:(Lazy.force cuda_arch)
           ?metal_options:(Lazy.force metal_options)

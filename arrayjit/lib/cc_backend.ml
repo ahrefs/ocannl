@@ -2112,23 +2112,21 @@ let compile_source ~name ~part sources =
      [Dl.dlclose] need not unload it, so a later [temp_file] landing on the freed name would
      otherwise run the earlier kernel. *)
   let run_id = Utils.get_global_run_id () in
-  let stem = Utils.routine_artifact_stem name ^ part in
-  let name = name ^ part in
   let write unit_suffix source =
+    let suffix = part ^ unit_suffix in
     let build_file =
-      Utils.open_build_file ~base_name:(stem ^ unit_suffix)
-        ~extension:Backend_intf.cc_facts.source_extension
+      Utils.open_build_file ~suffix ~extension:Backend_intf.cc_facts.source_extension name
     in
     Out_channel.output_string build_file.oc source;
     build_file.finalize ();
-    compilation_copy ~name:(name ^ unit_suffix) ~run_id build_file source
+    compilation_copy ~name:(name ^ suffix) ~run_id build_file source
   in
   let f_paths =
     match sources with
     | [ source ] -> [ write "" source ]
     | _ -> List.mapi sources ~f:(fun k source -> write (".tu" ^ Int.to_string k) source)
   in
-  c_compile_and_load ~name ~run_id ~f_paths
+  c_compile_and_load ~name:(name ^ part) ~run_id ~f_paths
 
 (* {2 The kernel code cache (gh-ocannl-1525)}
 
@@ -2165,11 +2163,7 @@ let kernel_compile_lock = Stdlib.Mutex.create ()
 
 let write_source_artifact ~name source =
   if Utils.settings.output_debug_files_in_build_directory then (
-    let build_file =
-      Utils.open_build_file
-        ~base_name:(Utils.routine_artifact_stem name)
-        ~extension:Backend_intf.cc_facts.source_extension
-    in
+    let build_file = Utils.open_build_file ~extension:Backend_intf.cc_facts.source_extension name in
     Out_channel.output_string build_file.oc source;
     build_file.finalize ())
 

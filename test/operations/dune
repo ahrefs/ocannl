@@ -9297,18 +9297,11 @@
 (executable
  (name generated_provenance)
  (modules generated_provenance)
- (libraries
-  base
-  stdio
-  unix
-  arrayjit.utils
-  arrayjit.verdict
-  test_utils
-  fresh_process))
+ (libraries base stdio unix arrayjit.verdict test_utils fresh_process))
 
 (rule
- ; ocannl-backend: none -- links arrayjit.utils, test_utils and unix, and writes its artifacts by
- ; hand rather than compiling any. Its `backend_name = "cc"` is the label a generated file's name
+ ; ocannl-backend: none -- links test_utils and unix, and writes its artifacts by hand rather than
+ ; compiling any. Its `backend_name = "cc"` is the label a generated file's name
  ; carries, not a backend it selects: what is under test is how Generated decides a file on disk
  ; belongs to this run.
  ; One alias, not two (gh-ocannl-726): this rule used to name `runtest` and
@@ -11175,8 +11168,14 @@
      "--ocannl_debug_log_from_routines=true"
      "--ocannl_log_level=2"
      "--ocannl_build_files_prefix=log_index_width_narrow")
-    (copy
-     build_files/log_index_width_narrow/d_fwd.c
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=log_index_width_narrow"
+     "--routine"
+     "d_fwd"
+     "--ext"
+     ".c"
+     "--copy-to"
      log_index_width_narrow.c.actual)))))
 
 (rule
@@ -11206,8 +11205,14 @@
      "--ocannl_debug_log_from_routines=true"
      "--ocannl_log_level=2"
      "--ocannl_build_files_prefix=log_index_width_wide")
-    (copy
-     build_files/log_index_width_wide/d_fwd.c
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=log_index_width_wide"
+     "--routine"
+     "d_fwd"
+     "--ext"
+     ".c"
+     "--copy-to"
      log_index_width_wide.c.actual)))))
 
 (rule
@@ -12239,7 +12244,17 @@
      "--ocannl_output_prec_in_ll_files=true"
      "--ocannl_output_debug_files_in_build_directory=true"
      "--ocannl_build_files_prefix=threefry4x32_demo")
-    (copy build_files/threefry4x32_demo/n3_fwd-unoptimized.ll %{target})))))
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=threefry4x32_demo"
+     "--routine"
+     "n3_fwd"
+     "--suffix"
+     "-unoptimized"
+     "--ext"
+     ".ll"
+     "--copy-to"
+     %{target})))))
 
 (rule
  (alias runtest-n3_fwd_with_prec-unoptimized)
@@ -14894,12 +14909,17 @@
  (package neural_nets_lib)
  (deps
   ocannl_config
+  ../../tools/routine_artifact.exe
   (env_var OCANNL_BACKEND))
  (modules routine_artifact_paths)
  (libraries
   base
   ocannl
+  stdio
+  unix
   test_utils
+  ll_test
+  fresh_process
   arrayjit.verdict
   arrayjit.utils
   arrayjit.context)
@@ -17989,8 +18009,14 @@
      "--ocannl_debug_log_from_routines=true"
      "--ocannl_log_level=2"
      "--ocannl_build_files_prefix=test_log_stmt_format")
-    (copy
-     build_files/test_log_stmt_format/c_fwd.c
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=test_log_stmt_format"
+     "--routine"
+     "c_fwd"
+     "--ext"
+     ".c"
+     "--copy-to"
      test_log_stmt_format.c.actual)))))
 
 (rule
@@ -18457,13 +18483,26 @@
      "--ocannl_output_prec_in_ll_files=true"
      "--ocannl_output_debug_files_in_build_directory=true"
      "--ocannl_build_files_prefix=test_where_precision")
-    (copy
-     build_files/test_where_precision/where_fwd-unoptimized.ll
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=test_where_precision"
+     "--routine"
+     "where_fwd"
+     "--suffix"
+     "-unoptimized"
+     "--ext"
+     ".ll"
+     "--copy-to"
      test_where_precision-unoptimized.ll.actual)
     (run
-     %{dep:../../tools/minised.exe}
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=test_where_precision"
+     "--routine"
+     "where_fwd"
+     "--ext"
+     ".%{read:../config/ocannl_backend_extension.txt}"
      "--normalize-eol-only"
-     build_files/test_where_precision/where_fwd.%{read:../config/ocannl_backend_extension.txt}
+     "--copy-to"
      test_where_precision.extension.actual)))))
 
 (rule
@@ -18860,13 +18899,26 @@
      "--ocannl_output_prec_in_ll_files=true"
      "--ocannl_output_debug_files_in_build_directory=true"
      "--ocannl_build_files_prefix=top_down_prec")
-    (copy
-     build_files/top_down_prec/d_fwd-unoptimized.ll
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=top_down_prec"
+     "--routine"
+     "d_fwd"
+     "--suffix"
+     "-unoptimized"
+     "--ext"
+     ".ll"
+     "--copy-to"
      top_down_prec-unoptimized.ll.actual)
     (run
-     %{dep:../../tools/minised.exe}
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=top_down_prec"
+     "--routine"
+     "d_fwd"
+     "--ext"
+     ".%{read:../config/ocannl_backend_extension.txt}"
      "--normalize-eol-only"
-     build_files/top_down_prec/d_fwd.%{read:../config/ocannl_backend_extension.txt}
+     "--copy-to"
      top_down_prec.extension.actual)))))
 
 (rule
@@ -20445,13 +20497,26 @@
      "--ocannl_output_prec_in_ll_files=true"
      "--ocannl_output_debug_files_in_build_directory=true"
      "--ocannl_build_files_prefix=zero_out_local_decl")
-    (copy
-     build_files/zero_out_local_decl/out_fwd-unoptimized.ll
+    (run
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=zero_out_local_decl"
+     "--routine"
+     "out_fwd"
+     "--suffix"
+     "-unoptimized"
+     "--ext"
+     ".ll"
+     "--copy-to"
      zero_out_local_decl-unoptimized.ll.actual)
     (run
-     %{dep:../../tools/minised.exe}
+     %{dep:../../tools/routine_artifact.exe}
+     "--ocannl_build_files_prefix=zero_out_local_decl"
+     "--routine"
+     "out_fwd"
+     "--ext"
+     ".%{read:../config/ocannl_backend_extension.txt}"
      "--normalize-eol-only"
-     build_files/zero_out_local_decl/out_fwd.%{read:../config/ocannl_backend_extension.txt}
+     "--copy-to"
      zero_out_local_decl.extension.actual)))))
 
 (rule

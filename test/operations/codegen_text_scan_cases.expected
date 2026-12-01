@@ -49,6 +49,7 @@ ok: source -- the compiler-plan annotation is binding-scoped and cannot hide a r
 ok: source -- a source reached through a tuple pattern is still a source
 ok: source -- a test binding its own build_file is not reading the artifact directory
 ok: source -- the qualified Utils.build_file is a read of the artifact directory
+ok: source -- the qualified Utils.routine_artifact_path is a read of the artifact directory
 ok: source -- a module alias of the reader is the reader
 ok: source -- an alias of an alias is an alias
 ok: source -- an alias bound in expression position counts too

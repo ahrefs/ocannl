@@ -36,8 +36,7 @@ open Base
 module Generated = Test_utils.Generated
 
 let backend_name = "cc"
-let dir () = Utils.build_files_dir ()
-let path routine = Stdlib.Filename.concat (dir ()) (routine ^ ".c")
+let path routine = Generated.path ~ext:".c" routine
 
 (* The symlink modes below must NOT call [dir ()] first: it creates the directory whose place the
    link has to take. They resolve the same path the way Generated does instead. *)

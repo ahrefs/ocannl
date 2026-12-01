@@ -50,6 +50,7 @@ let report_footprints ctx loss step_shape bindings =
         (show_limit snd score.fp_total))
 
 let () =
+  Utils.maybe_print_routine_artifact ();
   let footprint_only = H.env_flag "BENCH_FOOTPRINT_ONLY" in
   let tune = (not footprint_only) && H.env_flag "BENCH_TUNE" in
   (* The splice-segments A/B (gh-ocannl-1277): this arm's cache, written from the control's and the
