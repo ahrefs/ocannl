@@ -1250,11 +1250,17 @@ module Routine_logging_source = struct
       | h1 :: t1, h2 :: t2 ->
           let p, extra = zip t1 t2 in
           (union_flow h1 h2 :: p, extra)
-      | rem, [] | [], rem -> ([], List.fold rem ~init:empty_flow ~f:union_flow)
+      | rem, [] | [], rem ->
+          ( [],
+            List.fold rem ~init:empty_flow ~f:(fun acc f -> union_flow acc (shift_flow [ Any ] f))
+          )
     in
+    let len_a = List.length a.prefix and len_b = List.length b.prefix in
     let prefix, extra = zip a.prefix b.prefix in
-    let closed = a.closed && b.closed && Int.equal (List.length a.prefix) (List.length b.prefix) in
-    { prefix; tail = union_flow (union_flow a.tail b.tail) extra; closed }
+    let tail_a = if len_a > len_b then shift_flow [ Any ] a.tail else a.tail in
+    let tail_b = if len_b > len_a then shift_flow [ Any ] b.tail else b.tail in
+    let closed = a.closed && b.closed && Int.equal len_a len_b in
+    { prefix; tail = union_flow (union_flow tail_a tail_b) extra; closed }
 
   let append_shape a b =
     if a.closed then { prefix = a.prefix @ b.prefix; tail = b.tail; closed = b.closed }
@@ -7584,6 +7590,11 @@ let family_control () =
       ( "nested wrapper optional default captures outer wrapper parameter",
         "let launch args = let inner ?(argv = args) () = Fresh_process.run argv in inner ()\n\
          let () = ignore (launch [ \"--ocannl_debug_log_from_routines=true\" ])\n" );
+      ( "wrapper destructuring if-branch with different prefix lengths preserves flag in shifted \
+         tail",
+        "let launch cond argv = match (if cond then \"--child\" :: argv else argv) with _ :: args \
+         -> Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
+         let () = ignore (launch true [ \"--ocannl_debug_log_from_routines=true\" ])\n" );
       ( "Base.List.filter_opt preserves flag option into subprocess argv",
         "open Base\n\
          let () = ignore (Fresh_process.run (List.filter_opt [ Some \
@@ -7685,6 +7696,11 @@ let family_control () =
       ( "nested wrapper optional default does not credit non-logging outer argument",
         "let launch args = let inner ?(argv = args) () = Fresh_process.run argv in inner ()\n\
          let () = ignore (launch [ \"--child\" ])\n" );
+      ( "wrapper destructuring if-branch with equal prefix lengths still drops flag in head",
+        "let launch cond argv = match (if cond then argv else argv) with _ :: args -> \
+         Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
+         let () = ignore (launch true [ \"--ocannl_debug_log_from_routines=true\"; \"--child\" ])\n"
+      );
       ( "Stdlib.List open does not shadow local filter_opt with a Base combinator",
         "let filter_opt _ = []\n\
          let () = ignore (Fresh_process.run Stdlib.List.(rev (filter_opt [ \
