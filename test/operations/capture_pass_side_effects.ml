@@ -993,6 +993,7 @@ let case_top_level_local_two_routines () =
         o1
         ~seed:[ (k1, k_vals); (k2, k2_tr_vals); (out_mid, blank 1) ]
     in
+    let got_r_host = Ir.Ndarray.get_as_float (Context.to_host ctx1 r) [| 0 |] in
     let o2 =
       optimize_in (LL.copy_optimize_ctx o1.LL.optimize_ctx) ~name:("cpse_" ^ tag ^ "_r2") llc2
     in
@@ -1028,11 +1029,81 @@ let case_top_level_local_two_routines () =
       (label ^ " (" ^ tag ^ "): R1 out_mid matches k1[0] + 1 and R2 recomputes changed k2[0] + 1")
       (Float.equal got_mid (k_vals.(0) +. 1.)
       && Float.equal got_mid got_tm_mid
+      && Float.equal got_r_host (k2_tr_vals.(0) +. 1.)
       && Float.equal got_after (k2_ia_vals2.(0) +. 1.)
       && Float.equal got_after mat_after)
   in
   check_index_aware_retained ~tag:"tlriav" ~declare_r_virtual:true;
   check_index_aware_retained ~tag:"tlriau" ~declare_r_virtual:false;
+
+  (* Unspecialized [Local] scratch-buffer consistency with [Context.observability] (confirm #8
+     finding #5): replace [Get_local tmp] in the unselected arm of [y[j]] with a small initialized
+     [Never_virtual] scratch tensor that settles [Local]. Placement must still materialize the
+     undecided observable [r] (matching [Context.observability]'s unspecialized [replay_facts] walk)
+     so reading [r] directly through [Context.to_host] succeeds instead of raising
+     [Unobservable_local], and matches the materialized oracle. *)
+  let build_scratch_retained ~tag ~materialize_r =
+    let k1 = mk (tag ^ "k1") and k2 = mk (tag ^ "k2") in
+    let y = mk (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
+    let scratch = mk ~dims:[| 1 |] (tag ^ "sc") in
+    let out_mid = mk ~dims:[| 1 |] (tag ^ "outmid") in
+    List.iter [ k1; k2; out_mid ] ~f:materialize;
+    Tn.update_memory_mode scratch Never_virtual (Site "99:test-setup");
+    if materialize_r then materialize r else Tn.set_observable r;
+    let i = sym () and j1 = sym () and j2 = sym () in
+    let llc1 =
+      List.reduce_exn ~f:seq
+        [
+          set scratch [| fixed 0 |] (c 5.);
+          loop ~upto:0 i
+            (List.reduce_exn ~f:seq
+               [
+                 loop_n j1 dim (set y [| iter j1 |] (get k1 [| iter j1 |]));
+                 set r [| iter i |] (add (get y [| fixed 0 |]) (c 1.));
+                 set out_mid [| iter i |] (get r [| iter i |]);
+               ]);
+          loop_n j2 dim
+            (set y
+               [| iter j2 |]
+               (where_ (lt (embed j2) (ic 1)) (get k2 [| iter j2 |]) (get scratch [| fixed 0 |])));
+        ]
+    in
+    (k1, k2, r, out_mid, llc1)
+  in
+  let k1_sc, k2_sc, r_sc, out_mid_sc, llc_sc =
+    build_scratch_retained ~tag:"tlriasc" ~materialize_r:false
+  in
+  let o_sc = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlriasc_r1" llc_sc in
+  p
+    (label
+   ^ " (tlriasc): undecided observable r materializes when unselected arm of retained y reads \
+      Local scratch")
+    (known_non_virtual o_sc r_sc);
+  let ctx_sc =
+    run ~name:"cpse_tlriasc_r1" o_sc
+      ~seed:[ (k1_sc, k_vals); (k2_sc, k2_tr_vals); (out_mid_sc, blank 1) ]
+  in
+  let got_r_sc = Ir.Ndarray.get_as_float (Context.to_host ctx_sc r_sc) [| 0 |] in
+  let got_mid_sc = Ir.Ndarray.get_as_float (Context.to_host ctx_sc out_mid_sc) [| 0 |] in
+  Context.release ctx_sc;
+  let k1_scm, k2_scm, r_scm, out_mid_scm, llc_scm =
+    build_scratch_retained ~tag:"tlriascm" ~materialize_r:true
+  in
+  let o_scm = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlriascm_r1" llc_scm in
+  let ctx_scm =
+    run ~name:"cpse_tlriascm_r1" o_scm
+      ~seed:[ (k1_scm, k_vals); (k2_scm, k2_tr_vals); (r_scm, blank 1); (out_mid_scm, blank 1) ]
+  in
+  let mat_r_sc = Ir.Ndarray.get_as_float (Context.to_host ctx_scm r_scm) [| 0 |] in
+  let mat_mid_sc = Ir.Ndarray.get_as_float (Context.to_host ctx_scm out_mid_scm) [| 0 |] in
+  Context.release ctx_scm;
+  p
+    (label
+   ^ " (tlriasc): Context.to_host on observable r succeeds and matches materialized oracle (k1[0] \
+      + 1)")
+    (Float.equal got_r_sc mat_r_sc
+    && Float.equal got_r_sc (k_vals.(0) +. 1.)
+    && Float.equal got_mid_sc mat_mid_sc);
 
   (* Selected true-arm [Where] binder shared between placement and inherited replay (confirm #6
      finding #6): observable [r] retains [y[0]], with [y[j] := (Where(j < 1, Local_scope tmp { ...

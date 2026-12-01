@@ -3729,6 +3729,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  arrayjit.context
   arrayjit.ir
   arrayjit.utils)
  (preprocess

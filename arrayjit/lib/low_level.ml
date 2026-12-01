@@ -4706,19 +4706,40 @@ let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inh
         Tn.Placements.update optim_ctx.placements traced.tn Never_virtual (Site i);
         None)
 
-(* gh-ocannl-2551: a replay depends on routine-local state either when it reads a [Local] scratch
-   buffer (directly or through a retained [Get] of a virtual producer) or when its closed replay
-   still has an unbound routine-level [Declare_local] ([free_locals] non-empty). At each retained
-   read [(dep, idcs_opt, read_loops, site_bound)], when static indices and [decide_where] are
-   available we specialize [dep] at [idcs_opt] through [instantiate_computations] and dead-arm /
-   dead-gate elision (matching [close_replay_scalar]) so components or [Where] arms that cannot
-   execute at the retained read's indices do not pollute [free_locals]; lexical binders in scope at
-   the read site (e.g. a sibling [Local_scope], gh-ocannl-2258) satisfy matching free locals of
-   [dep]. *)
-let replay_local_deps ?(static_indices = [])
+(* Unspecialized [Local] scratch-buffer dependency walk, matching [Context.observability]
+   ([arrayjit/lib/context.ml]), which walks every arm via [replay_facts] / [collect_replay_facts].
+   Keeping [Local] scratch-buffer detection on this exact same walk ensures an undecided observable
+   output that [Context.observability] would classify as [Unobservable_local] materializes here
+   rather than staying virtual and failing a subsequent [Context.to_host] read. *)
+let replay_reads_local_buffer plc computations ~self components =
+  let seen = Hash_set.create (module Tnode) in
+  let rec reads_local tn =
+    Tn.Placements.is_local_peek plc tn
+    || (not (Tn.Placements.known_non_virtual plc tn))
+       && (not (Hash_set.mem seen tn))
+       &&
+       (Hash_set.add seen tn;
+        Option.exists (Hashtbl.find computations tn) ~f:(components_read_local ~self:tn))
+  and components_read_local ~self components =
+    let scope_retracts tn = (not (Tn.equal tn self)) && scope_retracts_to_buffer plc tn in
+    List.exists components ~f:(fun (_, code) ->
+        let facts = collect_replay_facts ~scope_retracts ~self code in
+        Set.exists facts.replay_reads ~f:reads_local)
+  in
+  Hash_set.add seen self;
+  components_read_local ~self components
+
+(* gh-ocannl-2551: unbound routine-level [Declare_local] requirements of replaying [self]'s stored
+   [components]. At each retained read [(dep, idcs_opt, read_loops, site_bound)], when static
+   indices and [decide_where] are available we specialize [dep] at [idcs_opt] through
+   [instantiate_computations] and dead-arm / dead-gate elision (matching [close_replay_scalar]) so
+   components or [Where] arms that cannot execute at the retained read's indices do not pollute
+   [free_locals]; lexical binders in scope at the read site (e.g. a sibling [Local_scope],
+   gh-ocannl-2258) satisfy matching free locals of [dep]. *)
+let replay_free_locals ?(static_indices = [])
     ?(decide_where :
        (loops:(Indexing.symbol * (int * int)) list -> scalar_arg -> bool option) option) plc
-    computations ~self components : Set.M(Scope_id).t * bool =
+    computations ~self components : Set.M(Scope_id).t =
   let empty_locals = Set.empty (module Scope_id) in
   let memo = Hashtbl.create (module Tnode) in
   let fresh_counter = ref (-100000) in
@@ -4760,27 +4781,24 @@ let replay_local_deps ?(static_indices = [])
      rather than stopping at the second visit to [a], while [unspec_visiting] guards unspecialized
      fallback walks. *)
   let rec deps_of_unspecialized visiting unspec_visiting tn =
-    if Tn.Placements.is_local_peek plc tn then (empty_locals, true, false)
-    else if Tn.Placements.known_non_virtual plc tn then (empty_locals, false, false)
-    else if Set.mem unspec_visiting tn then (empty_locals, false, true)
+    if Tn.Placements.known_non_virtual plc tn then (empty_locals, false)
+    else if Set.mem unspec_visiting tn then (empty_locals, true)
     else
       let prev_active = Map.find visiting tn |> Option.value ~default:(Set.empty (module Int)) in
       match (Set.is_empty prev_active, Hashtbl.find memo tn) with
-      | true, Some (fl, rl) -> (fl, rl, false)
+      | true, Some fl -> (fl, false)
       | _ -> (
           match Hashtbl.find computations tn with
-          | None -> (empty_locals, false, false)
+          | None -> (empty_locals, false)
           | Some comps ->
-              let fl, rl, hit_cycle =
+              let fl, hit_cycle =
                 deps_of_components visiting (Set.add unspec_visiting tn) ~skip_indices:prev_active
                   ~self:tn comps
               in
-              if Set.is_empty prev_active && not hit_cycle then
-                Hashtbl.set memo ~key:tn ~data:(fl, rl);
-              (fl, rl, hit_cycle))
+              if Set.is_empty prev_active && not hit_cycle then Hashtbl.set memo ~key:tn ~data:fl;
+              (fl, hit_cycle))
   and deps_of_read visiting unspec_visiting dep idcs_opt read_loops =
-    if Tn.Placements.is_local_peek plc dep then (empty_locals, true, false)
-    else if Tn.Placements.known_non_virtual plc dep then (empty_locals, false, false)
+    if Tn.Placements.known_non_virtual plc dep then (empty_locals, false)
     else
       match (idcs_opt, decide_where, Hashtbl.find computations dep) with
       | Some call_args, Some decide_where, Some comps -> (
@@ -4796,7 +4814,7 @@ let replay_local_deps ?(static_indices = [])
               let prev_active =
                 Map.find visiting dep |> Option.value ~default:(Set.empty (module Int))
               in
-              if not (Set.are_disjoint prev_active !active) then (empty_locals, false, true)
+              if not (Set.are_disjoint prev_active !active) then (empty_locals, true)
               else
                 let visiting' = Map.set visiting ~key:dep ~data:(Set.union prev_active !active) in
                 let elided = elide_proc ~decide_where ~loops:read_loops inst_body in
@@ -4811,19 +4829,17 @@ let replay_local_deps ?(static_indices = [])
       computation_free_locals_and_reads ~scope_retracts ?decide_where ?init_bound ?init_loops ~self
         code
     in
-    List.fold reads ~init:(own_free, false, false)
-      ~f:(fun (free_acc, local_acc, cycle_acc) (dep, idcs_opt, read_loops, site_bound) ->
-        let dep_free, dep_local, dep_cycle =
-          deps_of_read visiting unspec_visiting dep idcs_opt read_loops
-        in
+    List.fold reads ~init:(own_free, false)
+      ~f:(fun (free_acc, cycle_acc) (dep, idcs_opt, read_loops, site_bound) ->
+        let dep_free, dep_cycle = deps_of_read visiting unspec_visiting dep idcs_opt read_loops in
         let remaining = Set.diff dep_free site_bound in
-        (Set.union free_acc remaining, local_acc || dep_local, cycle_acc || dep_cycle))
+        (Set.union free_acc remaining, cycle_acc || dep_cycle))
   and deps_of_components visiting unspec_visiting ?(skip_indices = Set.empty (module Int)) ~self
       components =
     let ordered = List.rev components in
-    List.foldi ordered ~init:(empty_locals, false, false)
-      ~f:(fun idx (free_acc, local_acc, cycle_acc) (def_args, code) ->
-        if Option.is_some def_args && Set.mem skip_indices idx then (free_acc, local_acc, true)
+    List.foldi ordered ~init:(empty_locals, false)
+      ~f:(fun idx (free_acc, cycle_acc) (def_args, code) ->
+        if Option.is_some def_args && Set.mem skip_indices idx then (free_acc, true)
         else
           let visiting' =
             if Option.is_some def_args then
@@ -4831,17 +4847,16 @@ let replay_local_deps ?(static_indices = [])
               Map.set visiting ~key:self ~data:(Set.add prev idx)
             else visiting
           in
-          let fl, rl, cyc = deps_of_code visiting' unspec_visiting ~self code in
-          (Set.union free_acc fl, local_acc || rl, cycle_acc || cyc))
+          let fl, cyc = deps_of_code visiting' unspec_visiting ~self code in
+          (Set.union free_acc fl, cycle_acc || cyc))
   in
-  let fl, rl, _ =
-    deps_of_components (Map.empty (module Tnode)) (Set.empty (module Tnode)) ~self components
-  in
-  (fl, rl)
+  fst (deps_of_components (Map.empty (module Tnode)) (Set.empty (module Tnode)) ~self components)
 
 let replay_reads_local ?static_indices ?decide_where plc computations ~self components =
-  let fl, rl = replay_local_deps ?static_indices ?decide_where plc computations ~self components in
-  rl || not (Set.is_empty fl)
+  replay_reads_local_buffer plc computations ~self components
+  || not
+       (Set.is_empty
+          (replay_free_locals ?static_indices ?decide_where plc computations ~self components))
 
 let observable_replay_reads_local ?static_indices ?decide_where plc computations self components =
   Tn.is_observable self
@@ -4880,8 +4895,8 @@ let materialize_observable_readers ~stores ~static_indices ~decide_where (optim_
         if Tn.is_observable tn && stores tn && (traced.has_assignment || traced.zeroed_out) then
           match (Tn.Placements.get plc tn, Hashtbl.find computations tn) with
           | Some (Virtual, decided_by), Some comps ->
-              let free_locals, _ =
-                replay_local_deps ~static_indices ~decide_where planned_plc computations ~self:tn
+              let free_locals =
+                replay_free_locals ~static_indices ~decide_where planned_plc computations ~self:tn
                   comps
               in
               if not (Set.is_empty free_locals) then (tn, decided_by) :: acc else acc
