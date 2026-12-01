@@ -981,15 +981,17 @@ let make_walker ~harness ~self ~on_item ~on_include =
           (* Isolate only module-level harness items; nested local modules inside a helper
              expression (when [expr_depth > 0]) contribute their routes and compilation reach
              directly to their enclosing helper. *)
-          match (self, !expr_depth, var_name_of_pat b.pvb_pat) with
-          | Some _, 0, Some v ->
-              let key = self_obj#self_item_key v in
+          match (self, !expr_depth, Lexical_scope.pattern_vars [ b.pvb_pat ]) with
+          | Some _, 0, (_ :: _ as vs) ->
+              let keys = List.map vs ~f:self_obj#self_item_key in
               let saved_routes = !routes and saved_compiles = !compiles in
               routes := [];
               compiles := false;
-              exclude_key := Some key;
+              (exclude_key := match keys with [ k ] -> Some k | _ -> None);
               walk env b;
-              on_item key (List.dedup_and_sort !routes ~compare:compare_route) !compiles;
+              let item_routes = List.dedup_and_sort !routes ~compare:compare_route in
+              let item_compiles = !compiles in
+              List.iter keys ~f:(fun key -> on_item key item_routes item_compiles);
               routes := saved_routes;
               compiles := saved_compiles;
               exclude_key := None
@@ -1005,6 +1007,13 @@ let make_walker ~harness ~self ~on_item ~on_include =
                 | _, Some v -> Top_self (self_obj#self_item_key v)
                 | _ -> d)
         | _ -> base
+
+      method! declare ~top env declaration =
+        let _ = top in
+        (match (self, !expr_depth) with
+        | Some _, 0 -> on_item (self_obj#self_item_key declaration.pval_name.txt) [] false
+        | _ -> ());
+        if self_obj#is_backend_package_type env declaration.pval_type then Backend_val else Local
 
       method! ident env ident =
         match ident.txt with
@@ -1164,45 +1173,42 @@ let harness modules =
   in
   let names = Set.of_list (module String) (List.map parsed ~f:fst) in
   let step harness =
-    List.fold parsed ~init:(harness.values, harness.compilers)
+    List.fold parsed
+      ~init:(Map.empty (module String), Set.empty (module String))
       ~f:(fun (values, compilers) (m, structure) ->
         let values_ref = ref values in
         let compilers_ref = ref compilers in
-        let included_ref = ref [] in
         let walker, empty_env, _, _, _ =
           make_walker ~harness ~self:(Some m)
             ~on_item:(fun key item_routes item_compiles ->
-              if not (List.is_empty item_routes) then
-                values_ref := Map.set !values_ref ~key ~data:item_routes;
-              if item_compiles then compilers_ref := Set.add !compilers_ref key)
-            ~on_include:(fun rev_prefix inc -> included_ref := (rev_prefix, inc) :: !included_ref)
-        in
-        ignore (walker#structure empty_env structure : structure);
-        (* An include or exported module alias re-exports: what the target module reaches, this one
-           reaches under [target_prefix], unless a binding of its own says more. *)
-        List.fold !included_ref ~init:(!values_ref, !compilers_ref)
-          ~f:(fun (values, compilers) (rev_prefix, inc) ->
-            let target_prefix = String.concat ~sep:"." (m :: List.rev rev_prefix) in
-            let inc_prefix = inc ^ "." in
-            if String.equal target_prefix inc || String.is_prefix target_prefix ~prefix:inc_prefix
-            then (values, compilers)
-            else
-              let values =
-                Map.fold harness.values ~init:values ~f:(fun ~key ~data:_ values ->
+              if List.is_empty item_routes then values_ref := Map.remove !values_ref key
+              else values_ref := Map.set !values_ref ~key ~data:item_routes;
+              if item_compiles then compilers_ref := Set.add !compilers_ref key
+              else compilers_ref := Set.remove !compilers_ref key)
+            ~on_include:(fun rev_prefix inc ->
+              let target_prefix = String.concat ~sep:"." (m :: List.rev rev_prefix) in
+              let inc_prefix = inc ^ "." in
+              if
+                not
+                  (String.equal target_prefix inc
+                  || String.is_prefix target_prefix ~prefix:inc_prefix)
+              then (
+                Map.iter_keys harness.values ~f:(fun key ->
                     match String.chop_prefix key ~prefix:inc_prefix with
                     | Some suffix ->
-                        Map.update values
-                          (target_prefix ^ "." ^ suffix)
-                          ~f:(function Some routes -> routes | None -> [ Through key ])
-                    | None -> values)
-              in
-              let compilers =
-                Set.fold harness.compilers ~init:compilers ~f:(fun compilers key ->
+                        values_ref :=
+                          Map.set !values_ref
+                            ~key:(target_prefix ^ "." ^ suffix)
+                            ~data:[ Through key ]
+                    | None -> ());
+                Set.iter harness.compilers ~f:(fun key ->
                     match String.chop_prefix key ~prefix:inc_prefix with
-                    | Some suffix -> Set.add compilers (target_prefix ^ "." ^ suffix)
-                    | None -> compilers)
-              in
-              (values, compilers)))
+                    | Some suffix ->
+                        compilers_ref := Set.add !compilers_ref (target_prefix ^ "." ^ suffix)
+                    | None -> ())))
+        in
+        ignore (walker#structure empty_env structure : structure);
+        (!values_ref, !compilers_ref))
   in
   let rec close harness =
     let values, compilers = step harness in

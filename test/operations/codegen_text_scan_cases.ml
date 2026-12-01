@@ -2000,6 +2000,8 @@ let cycle x = x + 1|}
       ("Ll_wrap", {|include Ll_test|});
       ("Bridge", {|module Ll_test = Ll_test|});
       ("Ctx_wrap", {|include Context|});
+      ("Ctx_shadow", {|include Context
+let compile x = x|});
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2310,6 +2312,14 @@ let _ = M.B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bin
     ( "a staged callback compiled through a support module including Context is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Ctx_wrap.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "a support module including Context then shadowing compile does not qualify a dummy staged \
+       callback",
+      {|let _ = Ctx_shadow.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    ( "an unshadowed compiler entry from a support module including Context still qualifies staged",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Ctx_shadow.run ctx routine|},
       "staged callback" );
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
