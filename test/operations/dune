@@ -10029,6 +10029,31 @@
     -)
    (diff? hello_world_op.ml hello_world_op.ml.corrected))))
 
+; gh-ocannl-2535: HIP barrier-carrying loop no-unroll hint (#pragma nounroll behind
+; backend_facts.disables_barrier_loop_unroll): executed parity, emitted-pragma pin, and HIP HSACO
+; barrier/spill disassembly check on the 64x64x8/4x4 outproj geometry.
+
+(test
+ (name hip_barrier_loop_nounroll)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules hip_barrier_loop_nounroll)
+ (libraries
+  base
+  ocannl
+  pprint
+  stdio
+  arrayjit.verdict
+  test_utils
+  ll_test
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.utils)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-2344: diagnostic HIP extra compile options (hip_extra_compile_options): codegen_tag,
 ; schedule-cache and kernel-cache separation, left-to-right contraction override, multi-token
 ; execution, and loud rejection of unknown flags.

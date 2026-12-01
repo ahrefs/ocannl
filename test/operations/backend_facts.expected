@@ -12,6 +12,7 @@ queued_timing alone moves the queued batch depth cap: true
 retries_contended_window alone moves the contended-window retry: true
 host_load_attributable alone moves the dispersion policy: true
 renders_lane_bounds_check alone moves whether a compile under the key owes the cc-only notice: true
+disables_barrier_loop_unroll alone moves the CUDA-like barrier-loop no-unroll pragma and HIP codegen_tag: true
 speculating loaded arms moves the inline fan-in cap's decision on a select: true
 load-free blending keeps the loaded select within the fan-in cap: true
 serial-loop blending keeps the loaded select within the fan-in cap: true

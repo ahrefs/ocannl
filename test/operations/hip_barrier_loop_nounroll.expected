@@ -1,0 +1,15 @@
+the prefill differs from the unscheduled reference in every cell: true
+64x64x8/4x4 guarded staged contraction matches the unscheduled reference: true
+32x32x8/4x4 branchless staged contraction matches the unscheduled reference: true
+disables_barrier_loop_unroll holds on HIP and not on other backends: true
+emitted 64x64x8/4x4 guarded kernel annotates only the h (0..7) and e_o (0..3) loops on HIP and none elsewhere: true
+emitted 32x32x8/4x4 branchless barrier kernel emits no #pragma nounroll on any backend: true
+HIP annotates exact outer_k and inner_k loop headers on guarded nested barrier loops and not inner_no_bar: true
+misplaced-pragma negative control still counts 2 pragmas but fails header identity: true
+CUDA emits no #pragma nounroll on the same guarded nested barrier loops: true
+HIP omits #pragma nounroll on branchless nested barrier loops: true
+HIP omits #pragma nounroll on a single-iteration guarded barrier loop: true
+HIP annotates a multi-iteration guarded barrier Scan_loop and omits branchless and CUDA scans: true
+HIP codegen_tag and Schedule_cache.codegen_tag distinguish guarded-barrier-nounroll regimes: true
+logical barrier counter counts one per gfx11 s_barrier and one per gfx12 signal/wait pair: true
+on HIP, the compiled 64x64x8/4x4 HSACO keeps 2 logical barriers and 0 scratch spills: true

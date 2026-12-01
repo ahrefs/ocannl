@@ -854,6 +854,13 @@ module type C_syntax_config = sig
       [hardware_index = None]. Used when explicit vector emission ([vector_file.bytes]) is disabled
       or the loop body is ineligible for it. *)
 
+  val barrier_loop_nounroll_pragma : string option
+  (** Pragma line emitted verbatim before a multi-iteration serial [for] loop (or
+      {!Low_level.t.Scan_loop}) whose body contains both a barrier ({!Low_level.contains_barrier})
+      and a conditional branch ({!Low_level.contains_if}), e.g. [Some "#pragma nounroll"] on HIP
+      (gh-ocannl-2535). Branchless barrier loops stay unannotated so hiprtc can still fold their
+      offsets without raising VGPR count. [None] (the {!Pure_C_config} default) emits no pragma. *)
+
   val vector_file : Vector_file.t
   (** The vector register file of the explicit-SIMD renderings, its width and its register count as
       one value (gh-ocannl-1399), so that a backend overriding the width cannot inherit a count of

@@ -1365,6 +1365,13 @@ module type C_syntax_config = sig
       [hardware_index = None]. Used when explicit vector emission ([vector_file.bytes]) is disabled
       or the loop body is ineligible for it. *)
 
+  val barrier_loop_nounroll_pragma : string option
+  (** Pragma line emitted verbatim before a multi-iteration serial [for] loop (or
+      {!Low_level.t.Scan_loop}) whose body contains both a barrier ({!Low_level.contains_barrier})
+      and a conditional branch ({!Low_level.contains_if}), e.g. [Some "#pragma nounroll"] on HIP
+      (gh-ocannl-2535). Branchless barrier loops stay unannotated so hiprtc can still fold their
+      offsets without raising VGPR count. [None] (the {!Pure_C_config} default) emits no pragma. *)
+
   val vector_file : Vector_file.t
   (** The vector register file of the explicit-SIMD renderings, its width and its register count as
       one value (gh-ocannl-1399), so that a backend overriding the width cannot inherit a count of
@@ -3363,6 +3370,7 @@ struct
       "#endif";
     ]
 
+  let barrier_loop_nounroll_pragma = None
   let aligned_local_attr = Some (Printf.sprintf "__attribute__((aligned(%d)))" Ops.buffer_alignment)
   let private_array_cell _ = None
   let heap_local_arrays = false
@@ -7369,8 +7377,16 @@ module C_syntax (B : C_syntax_config) = struct
               else doc)
             ~finally:(fun () -> ctx.serial_loop_stack := List.tl_exn !(ctx.serial_loop_stack))
         in
+        let pragma_doc =
+          match B.barrier_loop_nounroll_pragma with
+          | Some pragma
+            when to_ > from_ && Low_level.contains_barrier body && Low_level.contains_if body ->
+              string pragma ^^ hardline
+          | _ -> empty
+        in
         let loop_doc =
-          group (header ^^ space ^^ lbrace ^^ nest 2 (hardline ^^ body_doc) ^^ hardline ^^ rbrace)
+          pragma_doc
+          ^^ group (header ^^ space ^^ lbrace ^^ nest 2 (hardline ^^ body_doc) ^^ hardline ^^ rbrace)
         in
         lbrace
         ^^ nest 2 (hardline ^^ separate hardline decls ^^ hardline ^^ loop_doc)
@@ -8631,7 +8647,18 @@ module C_syntax (B : C_syntax_config) = struct
               else string (Option.value_exn B.barrier_syntax) ^^ hardline
           | _ -> empty
         in
-        leading_doc
+        let pragma_doc =
+          if not (PPrint.is_empty leading_doc) then leading_doc
+          else
+            match B.barrier_loop_nounroll_pragma with
+            | Some pragma
+              when to_ > from_
+                   && Low_level.contains_barrier body_ir
+                   && Low_level.contains_if body_ir ->
+                string pragma ^^ hardline
+            | _ -> empty
+        in
+        pragma_doc
         ^^ group
              (header ^^ space ^^ lbrace
              ^^ nest 2 (hardline ^^ async_prefix ^^ body)

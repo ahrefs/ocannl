@@ -561,8 +561,10 @@ let pinned_baselines : profile_snapshot list =
     mk ~label:"cc-pool" ~backend:"cc" ~codegen:"c782f95e5" ~pool:"pw2P" ~timing:"tqueued";
     mk ~label:"metal" ~backend:"metal" ~codegen:"c0848c3d8" ~pool:"" ~timing:"tqueued";
     mk ~label:"cuda" ~backend:"cuda" ~codegen:"cc354dbf2" ~pool:"" ~timing:"tqueued-v3";
-    mk ~label:"hip" ~backend:"hip" ~codegen:"ccc1eb43c" ~pool:"" ~timing:"tqueued-v3";
-    mk ~label:"hip-gfx1102" ~backend:"hip" ~codegen:"c9df4a4a0" ~pool:"" ~timing:"tqueued-v3";
+    (* gh-ocannl-2535: Hip.codegen_tag carries /guarded-barrier-nounroll to retire pre-fix HIP
+       crowns across the 64x64x8/4x4 vs 32x32x8/4x4 winner reversal. *)
+    mk ~label:"hip" ~backend:"hip" ~codegen:"c36b38cbb" ~pool:"" ~timing:"tqueued-v3";
+    mk ~label:"hip-gfx1102" ~backend:"hip" ~codegen:"c219724f1" ~pool:"" ~timing:"tqueued-v3";
   ]
 
 (* Compare observed profile snapshots against a baseline, returning [(label, field, message)] for
@@ -694,7 +696,8 @@ let expected_hip_default_tag ~target_archs =
     | [] -> ""
     | options -> "/hiprtc-target:" ^ CO.render options
   in
-  "graph-capture/no-device-debug" ^ target_part ^ "/load-free-selects/hiprtc-math:"
+  "graph-capture/no-device-debug" ^ target_part
+  ^ "/load-free-selects/guarded-barrier-nounroll/hiprtc-math:"
   ^ CO.render (CO.hip_math_options ~fast_math:true)
 
 let live_default_tag_matches ~backend tag =

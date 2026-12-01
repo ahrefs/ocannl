@@ -262,6 +262,7 @@ test/operations/heap_local_arrays.ml [run by @test/operations/runtest-heap_local
     "hla_fs_named"
     ... ^ "_second"
     sprintf "free(%s);"
+test/operations/hip_barrier_loop_nounroll.ml [renders generated text in memory; run by @test/operations/runtest-hip_barrier_loop_nounroll]
 test/operations/integer_power_domain.ml [run by @test/operations/runtest-integer_power_domain]
     ")["
     "ipow_once_input["
@@ -738,6 +739,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-hardware_workgroup_reduce
 @test/operations/runtest-heap_local_arrays
 @test/operations/runtest-heap_local_arrays-outlined
+@test/operations/runtest-hip_barrier_loop_nounroll
 @test/operations/runtest-integer_power_domain
 @test/operations/runtest-lane_bounds_check
 @test/operations/runtest-ll_printer_constants

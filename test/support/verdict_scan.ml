@@ -7403,6 +7403,7 @@ let leg_gate_allowed_paths =
       "Ll_test.tensorized_matmul_capability";
       "Row.substitution_cross_checked";
       "Test_utils.Asm_census.compilation_plan";
+      "Test_utils.Asm_census.find_amdgpu_objdump";
       "Test_utils.Asm_census.metal_compiler";
       "Test_utils.Asm_census.metal_toolchain_version";
       "Test_utils.Descriptors.count";

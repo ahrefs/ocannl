@@ -2562,6 +2562,13 @@ val contains_explicit_barrier : t -> bool
 (** Whether [llc] contains an explicit {!t.Workgroup_barrier} statement (excluding bare
     {!t.Tile_mma} on CPU register-tiled schedules). *)
 
+val contains_barrier : t -> bool
+(** Whether [llc] contains an explicit {!t.Workgroup_barrier} or a {!t.Tile_mma} statement. *)
+
+val contains_if : t -> bool
+(** Whether [llc] contains an {!t.If} conditional statement (including inside nested
+    {!scalar_t.Local_scope} bodies). *)
+
 type serialized_workgroup = {
   sw_proc : optimized;
   sw_grid_loops : (Indexing.symbol * int) list;

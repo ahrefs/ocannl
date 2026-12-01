@@ -8591,6 +8591,31 @@ and scalar_contains_barrier_aux ~tile_mma_is_barrier (llsc : scalar_t) : bool =
 let contains_explicit_barrier (llc : t) : bool = contains_barrier_aux ~tile_mma_is_barrier:false llc
 let contains_barrier (llc : t) : bool = contains_barrier_aux ~tile_mma_is_barrier:true llc
 
+let rec contains_if (llc : t) : bool =
+  match llc with
+  | If _ -> true
+  | Tile_mma { fallback; _ } -> contains_if fallback
+  | Seq (a, b) -> contains_if a || contains_if b
+  | For_loop { body; _ } -> contains_if body
+  | Scan_loop { carried; body; _ } ->
+      List.exists carried ~f:(fun c -> scalar_contains_if c.init) || contains_if body
+  | Set { llsc; _ } -> scalar_contains_if llsc
+  | Set_dynamic { dyn_value = v, _; llsc; _ } -> scalar_contains_if v || scalar_contains_if llsc
+  | Set_from_vec { arg = s, _; _ } -> scalar_contains_if s
+  | Set_local (_, llsc) -> scalar_contains_if llsc
+  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
+      false
+
+and scalar_contains_if (llsc : scalar_t) : bool =
+  match llsc with
+  | Local_scope { body; _ } -> contains_if body
+  | Get_dynamic { dyn_value = v, _; _ } -> scalar_contains_if v
+  | Ternop (_, (s1, _), (s2, _), (s3, _)) ->
+      scalar_contains_if s1 || scalar_contains_if s2 || scalar_contains_if s3
+  | Binop (_, (s1, _), (s2, _)) -> scalar_contains_if s1 || scalar_contains_if s2
+  | Unop (_, (s, _)) -> scalar_contains_if s
+  | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> false
+
 (* Whether the tree carries a read-modify-write accumulation: some [Set] (resp. [Set_local]) reads
    its own target — a loop-carried dependency through memory when the written cell does not vary
    with an enclosing loop. Conservative: [Local_scope] contents count as reading anything, and
