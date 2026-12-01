@@ -1188,8 +1188,7 @@ module Routine_logging_source = struct
     | _ -> (
         match List.rev proj with
         | [] -> Some [ step ]
-        | Any :: _ -> Some proj
-        | Nth _ :: _ -> ( match step with Any -> Some proj | Nth _ | Drop _ | Rev -> None)
+        | Any :: _ | Nth _ :: _ -> Some proj
         | Drop a :: rev_init -> (
             match step with
             | Drop b -> Some (List.rev (Drop (a + b) :: rev_init))
@@ -1234,7 +1233,8 @@ module Routine_logging_source = struct
         else opaque_shape (shift_flow [ Nth (n - prefix_len) ] tail)
     | Rev ->
         if closed then { prefix = List.rev prefix; tail = empty_flow; closed = true }
-        else opaque_shape (shift_flow [ Rev ] (whole_flow shape))
+        else if List.is_empty prefix then opaque_shape (shift_flow [ Rev ] tail)
+        else opaque_shape (shift_flow [ Any ] (whole_flow shape))
     | Any -> opaque_shape (shift_flow [ Any ] (whole_flow shape))
 
   let project_shape proj shape =
@@ -7553,6 +7553,10 @@ let family_control () =
         "let launch argv = match List.rev (List.rev argv) with _ :: args -> Fresh_process.run args \
          | [] -> invalid_arg \"argv\"\n\
          let () = ignore (launch [ \"--child\"; \"--ocannl_debug_log_from_routines=true\" ])\n" );
+      ( "wrapper double-reversing prefixed symbolic argv preserves flag",
+        "let launch argv = match List.rev (List.rev (\"--child\" :: argv)) with _ :: args -> \
+         Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
+         let () = ignore (launch [ \"--ocannl_debug_log_from_routines=true\" ])\n" );
       ( "forwarding wrapper preserves destructured tail projection when flag is in tail",
         "let launch = function _ :: args -> Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
          let forward args = launch args\n\
