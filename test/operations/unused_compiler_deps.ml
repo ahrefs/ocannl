@@ -428,19 +428,28 @@ let is_directory path =
   | _ -> false
   | exception Unix.Unix_error _ -> false
 
+let is_windows_sep c = Char.equal c '/' || Char.equal c '\\'
+
+let is_absolute_compiler_dir ?(win32 = Stdlib.Sys.win32) dir =
+  if not win32 then not (Stdlib.Filename.is_relative dir)
+  else
+    let len = String.length dir in
+    (len >= 3 && Char.is_alpha dir.[0] && Char.equal dir.[1] ':' && is_windows_sep dir.[2])
+    || (len >= 3 && is_windows_sep dir.[0] && is_windows_sep dir.[1] && not (is_windows_sep dir.[2]))
+
 type compiler_libs = Unconfigured | Known of string | Lookup_failed
 
-let resolve_compiler_libs_dir ~fail:(module F : FAIL) ~ocamlc raw =
+let resolve_compiler_libs_dir ~fail:(module F : FAIL) ?(win32 = Stdlib.Sys.win32) ~ocamlc raw =
   let open F in
   let dir = String.strip raw in
-  if Stdlib.Filename.is_relative dir then (
+  if not (is_absolute_compiler_dir ~win32 dir) then (
     fail "relative or empty compiler directory from %s -where: %S" ocamlc dir;
     Lookup_failed)
   else
     let candidate = Stdlib.Filename.concat dir "compiler-libs" in
-    match realpath candidate with
-    | Some canonical when is_directory canonical -> Known canonical
-    | Some _ | None ->
+    match if is_directory candidate then realpath candidate else None with
+    | Some canonical -> Known canonical
+    | None ->
         fail "unusable compiler-libs directory from %s -where: %s" ocamlc candidate;
         Lookup_failed
 
@@ -1120,9 +1129,10 @@ let controls ~dune ~objinfo ~tool_stderr =
         (fun ~fail -> lookup_compiler_libs_dir ~fail ~stderr:tool_stderr ~ocamlc:dune ()));
    p_all
      "a relative or empty ocamlc -where result refuses Parsetree attribution as a lookup failure"
-     [ "relative/ocaml\n"; "   \n" ] ~f:(fun raw ->
+     [ (false, "relative/ocaml\n"); (false, "   \n"); (true, "C:ocaml\n"); (true, "\\ocaml\n") ]
+     ~f:(fun (win32, raw) ->
        refuses_compiler_lookup ~format:"relative or empty compiler directory from %s -where: %S"
-         (fun ~fail -> resolve_compiler_libs_dir ~fail ~ocamlc:"ocamlc" raw));
+         (fun ~fail -> resolve_compiler_libs_dir ~fail ~win32 ~ocamlc:"ocamlc" raw));
    p_all
      "an unusable compiler-libs directory under ocamlc -where refuses Parsetree attribution as a \
       lookup failure"
@@ -1310,13 +1320,16 @@ let () =
             controls ~dune ~objinfo ~tool_stderr:(Unix.descr_of_out_channel sink)))
   in
   p "the synthetic tool calls leave action stderr empty" (String.is_empty control_stderr);
-  shared_directory_control ~dune ~ocamlc ~findlib ~objinfo;
   let refusals = ref [] in
   let fail : (module FAIL) =
     (module struct
       let fail fmt = Printf.ksprintf (fun msg -> refusals := msg :: !refusals) fmt
     end)
   in
+  let compiler_libs_dir = lookup_compiler_libs_dir ~fail ~ocamlc () in
+  (match compiler_libs_dir with
+  | Known _ -> shared_directory_control ~dune ~ocamlc ~findlib ~objinfo
+  | Lookup_failed | Unconfigured -> ());
   let describe ~root ~tag =
     match run_describe ~fail ~dune ~env:(Fresh_process.nested_dune_environment ()) ~root ~tag with
     | None -> []
@@ -1396,7 +1409,6 @@ let () =
     | Some path -> Some (Compiler_reaching path)
     | None -> if Set.mem support_uids uid then Some Test_support else None
   in
-  let compiler_libs_dir = lookup_compiler_libs_dir ~fail ~ocamlc () in
   let owners =
     library_owners ~fail ~compiler_libs_dir ~cmi_units
       ~archive_of:(shared_units ~fail ~findlib ~objinfo)
