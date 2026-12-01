@@ -73,8 +73,13 @@ let () =
        candidates — prefer re-recording calibration data with the current build\n"
       !legacy;
   if !malformed > 0 then Stdio.eprintf "fit_envelope: skipped %d malformed line(s)\n" !malformed;
+  let refused = List.count rows ~f:(Fn.non Cal.is_admitted) in
+  let rows = List.filter rows ~f:Cal.is_admitted in
   if List.is_empty rows then (
-    Stdio.eprintf "fit_envelope: no calibration rows\n";
+    if refused > 0 then
+      Stdio.eprintf "fit_envelope: no admitted calibration rows (%d refused row(s) skipped)\n"
+        refused
+    else Stdio.eprintf "fit_envelope: no calibration rows\n";
     Stdlib.exit 1);
   let fits = Cal.fit rows in
   let fits =

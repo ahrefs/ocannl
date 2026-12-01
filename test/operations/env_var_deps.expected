@@ -90,6 +90,7 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test autotune_budget (Scripted_search.search): pinned: autotune_budget.ml calls `Fissioned_chain.small_menu` at initialization, before any search
   test/operations/dune, test autotune_budget_overrun (Scripted_search.search): pinned: autotune_budget_overrun.ml calls `Fissioned_chain.small_menu` at initialization, before any search
   test/operations/dune, test autotune_budget_unfloored (Scripted_search.search): independent, by its marker
+  test/operations/dune, test autotune_calibration_refusals (Autotune.tune): independent, by its marker
   test/operations/dune, test autotune_callback_release (Autotune.tune): independent, by its marker
   test/operations/dune, test autotune_candidate_release (Autotune.tune): independent, by its marker
   test/operations/dune, test autotune_composite_playoff (Scripted_search.search, Train.tune_placements): pinned: autotune_composite_playoff.ml calls `Fissioned_chain.small_menu` at initialization, before any search

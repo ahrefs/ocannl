@@ -72,7 +72,9 @@ let () =
       List.filter_map (Stdio.In_channel.read_lines file) ~f:Cal.of_line
     else []
   in
-  Verdict.p "rows appended" (not (List.is_empty rows));
+  let admitted_rows = List.filter rows ~f:Cal.is_admitted in
+  let refused_rows = List.filter rows ~f:(Fn.non Cal.is_admitted) in
+  Verdict.p "rows appended" (not (List.is_empty admitted_rows));
   (* Every row names the computation it timed (gh-ocannl-635) — the writer-side half of the schema,
      which only an end-to-end tuning run exercises: the name comes from the comp's block comment
      through [Autotune.tune]'s compiles. Without it the fitted memory-leg floor cannot say which
@@ -84,18 +86,21 @@ let () =
   List.iter reports ~f:(fun (name, rep) ->
       Stdio.eprintf
         "%s (not part of the golden): %d candidate(s) timed, %d timing(s) refused, %d candidate(s) \
-         failed, %d row(s)\n"
+         failed, %d admitted row(s), %d refused row(s)\n"
         name rep.Autotune.candidates_timed rep.Autotune.timings_contended
-        rep.Autotune.candidates_failed (row_count rows name));
+        rep.Autotune.candidates_failed (row_count admitted_rows name) (row_count refused_rows name));
   (* [Calibrate.stream] forces search with no cache replay. The baseline initializes [n_timed]
      exactly when its admitted timing is emitted; each admitted candidate increments it once and
-     emits once. The TSV aggregates all segments into ONE row, not one row per segment. Refused
-     timings do neither. Exact multiplicity catches partial omission and duplicate emission too. *)
+     emits one admitted row; each refused timing increments [timings_contended] once and emits one
+     refused row (gh-ocannl-2523). The TSV aggregates all segments into ONE row, not one row per
+     segment. Exact multiplicity catches partial omission and duplicate emission too. *)
   Verdict.p_all "each kernel row count equals its admitted timing count" reports
-    ~f:(row_count_matches_timing rows);
-  count_controls rows reports;
+    ~f:(row_count_matches_timing admitted_rows);
+  Verdict.p_all "each kernel refused row count equals its refused timing count" reports
+    ~f:(fun (name, rep) -> row_count refused_rows name = rep.Autotune.timings_contended);
+  count_controls admitted_rows reports;
   Verdict.p "omission control: a timed kernel with no row is rejected"
-    (omission_control_rejected rows reports);
+    (omission_control_rejected admitted_rows reports);
   (* The count equality alone would also accept a kernel whose every candidate failed compile or
      dispatch ([candidates_failed]): nothing timed, nothing contributed, both counts zero. That is
      the loss of coverage the ordered list used to catch, and it is not what load does -- a refused
@@ -103,11 +108,11 @@ let () =
      evidence. Cache replay would zero both counters, but [Calibrate.stream] passes [~cache_dir:""],
      so every search here times live. *)
   Verdict.p_all "a kernel with no rows was refused its timings, not silently lost" reports
-    ~f:(fun (name, rep) -> contributed rows name || rep.Autotune.timings_contended > 0);
+    ~f:(fun (name, rep) -> contributed admitted_rows name || rep.Autotune.timings_contended > 0);
   let exact_bytes =
-    List.filter rows ~f:(fun r ->
+    List.filter admitted_rows ~f:(fun r ->
         (not r.Cal.bytes_approx) && (not r.Cal.opaque) && r.Cal.bytes > 0
-        && Float.(r.Cal.measured_ms > 0.))
+        && Option.exists r.Cal.measured_ms ~f:(fun ms -> Float.(ms > 0.)))
   in
   Verdict.p "bytes-exact rows present" (not (List.is_empty exact_bytes));
   let fits = Cal.fit rows in

@@ -56,18 +56,25 @@ let () =
   let before = List.length (read_lines ()) in
   let ctx = Context.auto () in
   let reports = Ocannl.Calibrate.stream ~elems:!elems ?repeats:!repeats ctx in
-  let rows = List.filter_map (List.drop (read_lines ()) before) ~f:Cal.of_line in
+  let rows =
+    List.filter_map (List.drop (read_lines ()) before) ~f:Cal.of_line
+    |> List.filter ~f:Cal.is_admitted
+  in
   if List.is_empty rows then (
     Stdio.eprintf
       "calibrate_bandwidth: the pass appended no calibration rows to %s — was anything timed?\n"
       file;
     Stdlib.exit 1);
   let exact_bytes =
-    List.filter rows ~f:(fun r ->
-        (not r.Cal.bytes_approx) && (not r.Cal.opaque) && r.Cal.bytes > 0
-        && Float.(r.Cal.measured_ms > 0.))
+    List.filter_map rows ~f:(fun r ->
+        match r.Cal.measured_ms with
+        | Some ms
+          when (not r.Cal.bytes_approx) && (not r.Cal.opaque) && r.Cal.bytes > 0 && Float.(ms > 0.)
+          ->
+            Some (r, ms)
+        | _ -> None)
   in
-  let gbps r = Float.of_int r.Cal.bytes /. (r.Cal.measured_ms *. 1e-3) /. 1e9 in
+  let gbps (r, ms) = Float.of_int r.Cal.bytes /. (ms *. 1e-3) /. 1e9 in
   let by_rate r1 r2 = Float.compare (gbps r1) (gbps r2) in
   (* Per-kernel rates read off the rows themselves (gh-ocannl-635): each row names the computation
      it timed, so the fastest bytes-exact row of a kernel is the bandwidth that kernel demonstrated
@@ -82,12 +89,12 @@ let () =
       in
       match
         List.max_elt
-          (List.filter exact_bytes ~f:(fun r -> String.equal r.Cal.routine name))
+          (List.filter exact_bytes ~f:(fun (r, _) -> String.equal r.Cal.routine name))
           ~compare:by_rate
       with
-      | Some r ->
+      | Some ((r, _) as entry) ->
           Stdio.printf "# %-13s winner %s, best bytes-exact row %7.2f GB/s (%s, digest %s)\n" name
-            winner (gbps r) r.Cal.label r.Cal.digest
+            winner (gbps entry) r.Cal.label r.Cal.digest
       | None -> Stdio.printf "# %-13s winner %s, no bytes-exact row\n" name winner);
   (match List.max_elt exact_bytes ~compare:by_rate with
   | None ->
@@ -99,8 +106,8 @@ let () =
          memory leg remains unfittable; try a power-of-two --elems\n"
         (List.length rows);
       Stdlib.exit 1
-  | Some r ->
-      Stdio.printf "# demonstrated bandwidth floor: %.2f GB/s (%s, digest %s)\n" (gbps r)
+  | Some ((r, _) as entry) ->
+      Stdio.printf "# demonstrated bandwidth floor: %.2f GB/s (%s, digest %s)\n" (gbps entry)
         (Cal.row_name r) r.Cal.digest);
   let backend = (List.hd_exn rows).Cal.backend in
   let all_rows = List.filter_map (read_lines ()) ~f:Cal.of_line in
