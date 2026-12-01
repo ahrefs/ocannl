@@ -426,12 +426,13 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
   let cur_last_include = ref (-1) in
   let cur_self_members : local_member list ref = ref [] in
   let last_walked_members : local_member list option ref = ref None in
+  let enclosing_final = ref true in
   let is_final_val_export v =
-    !cur_item_idx > !cur_last_include
+    !enclosing_final && !cur_item_idx > !cur_last_include
     && match Map.find !cur_last_val v with Some last -> !cur_item_idx >= last | None -> false
   in
   let is_final_mod_export name =
-    !cur_item_idx > !cur_last_include
+    !enclosing_final && !cur_item_idx > !cur_last_include
     && match Map.find !cur_last_mod name with Some last -> !cur_item_idx >= last | None -> false
   in
   let keep_key key =
@@ -471,22 +472,36 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
               (target_prefix ^ "." ^ String.concat ~sep:"." rest)
               [ Compiles entry.entry_backend ] true))
   in
-  let rec emit_local_members target_prefix members =
+  let rec emit_local_members m_self target_rev_prefix members =
+    let target_prefix = String.concat ~sep:"." (m_self :: List.rev target_rev_prefix) in
+    let emit_paths rev_pref ps =
+      let pref_str = String.concat ~sep:"." (m_self :: List.rev rev_pref) in
+      List.iter ps ~f:(fun p ->
+          Option.iter (harness_path_of ~known p) ~f:(fun inc -> on_include rev_pref inc);
+          emit_lib_path_under pref_str p)
+    in
     List.iter (List.rev members) ~f:(function
       | Local_val (v, _, _, item_routes, item_compiles) ->
           on_item (target_prefix ^ "." ^ v) item_routes item_compiles
       | Local_mod (sub, d) -> (
+          let sub_rev = sub :: target_rev_prefix in
           let sub_prefix = target_prefix ^ "." ^ sub in
+          on_clear_prefix sub_rev;
           match d with
-          | Local_struct sub_m | Self_sub (_, _, sub_m) -> emit_local_members sub_prefix sub_m
-          | Paths ps -> List.iter ps ~f:(emit_lib_path_under sub_prefix)
+          | Self_sub (prefix, true, _) -> on_include sub_rev (String.concat ~sep:"." prefix)
+          | Local_struct sub_m | Self_sub (_, false, sub_m) ->
+              emit_local_members m_self sub_rev sub_m
+          | Paths ps -> emit_paths sub_rev ps
           | Unpacked_backend ->
               List.iter backend_ops ~f:(fun op -> on_item (sub_prefix ^ "." ^ op) [] true)
           | Shadowed -> ())
       | Local_include d -> (
           match d with
-          | Local_struct sub_m | Self_sub (_, _, sub_m) -> emit_local_members target_prefix sub_m
-          | Paths ps -> List.iter ps ~f:(emit_lib_path_under target_prefix)
+          | Self_sub (prefix, true, _) ->
+              on_include target_rev_prefix (String.concat ~sep:"." prefix)
+          | Local_struct sub_m | Self_sub (_, false, sub_m) ->
+              emit_local_members m_self target_rev_prefix sub_m
+          | Paths ps -> emit_paths target_rev_prefix ps
           | Unpacked_backend ->
               List.iter backend_ops ~f:(fun op -> on_item (target_prefix ^ "." ^ op) [] true)
           | Shadowed -> ()))
@@ -503,7 +518,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                 emit_lib_path_under prefix_str p)
         | Some (Self_sub (prefix, true, _)) ->
             on_include !module_prefix (String.concat ~sep:"." prefix)
-        | Some (Self_sub (_, false, members)) -> emit_local_members prefix_str members
+        | Some (Self_sub (_, false, members)) -> emit_local_members m_self !module_prefix members
         | Some Unpacked_backend ->
             List.iter backend_ops ~f:(fun op -> on_item (prefix_str ^ "." ^ op) [] true)
         | Some (Local_struct _ | Shadowed) | None -> ())
@@ -1021,6 +1036,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Some m_self, 0, Some sub_name ->
             let rhs = self_obj#module_of env mb.pmb_expr in
             let saved = !module_prefix in
+            let saved_enclosing_final = !enclosing_final in
+            enclosing_final := saved_enclosing_final && is_final_mod_export sub_name;
             module_prefix := sub_name :: saved;
             let target_prefix = String.concat ~sep:"." (m_self :: List.rev !module_prefix) in
             let is_self_alias =
@@ -1034,6 +1051,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             last_walked_members := None;
             let res = super#module_binding env mb in
             module_prefix := saved;
+            enclosing_final := saved_enclosing_final;
             res
         | _ -> super#module_binding env mb
 

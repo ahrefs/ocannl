@@ -2043,6 +2043,20 @@ end|}
   let compile = Context.compile
 end
 let execute = compile|} );
+      ( "Mod_internal_capture",
+        {|module C = struct
+  let staged = LL.Staged_compilation (fun () -> assert false)
+  let wrapped = staged
+end
+let execute = C.wrapped
+module C = struct end|}
+      );
+      ( "Mod_harness_alias",
+        {|module C = struct
+  include Ll_test
+end
+module Saved = C
+module C = struct end|} );
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2087,8 +2101,10 @@ let exec_frontier_expected =
    Ll_test.run]; Kit.Inner.run [prelowered compile]; Kit.Pure.run [prelowered compile]; \
    Ll_test.execute [through Ll_test.run]; Ll_test.link [prelowered compile]; Ll_test.run [through \
    Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
-   Ll_wrap.run [through Ll_test.run]; Mod_nested_capture.execute [staged callback]; Rebind_cycle.a \
-   [through Rebind_cycle.b]; Rebind_cycle.b [staged callback]"
+   Ll_wrap.run [through Ll_test.run]; Mod_harness_alias.Saved.execute [through Ll_test.execute]; \
+   Mod_harness_alias.Saved.link [through Ll_test.link]; Mod_harness_alias.Saved.run [through \
+   Ll_test.run]; Mod_internal_capture.execute [staged callback]; Mod_nested_capture.execute \
+   [staged callback]; Rebind_cycle.a [through Rebind_cycle.b]; Rebind_cycle.b [staged callback]"
 
 let exec_cases =
   [
@@ -2430,6 +2446,17 @@ let _ = Rec_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Inline_include.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
       "staged callback" );
+    ( "a support helper capturing an internal sibling value before enclosing module rebinding \
+       keeps its route",
+      {|let _ = (Mod_internal_capture.execute, Context.compile ctx comp bindings)|},
+      "through Mod_internal_capture.execute" );
+    ( "a support module aliasing a submodule that included a harness before rebinding keeps its \
+       route",
+      {|let _ = Mod_harness_alias.Saved.execute ~name o ~seed ~read|},
+      "through Mod_harness_alias.Saved.execute" );
+    ( "the replaced submodule in that harness alias support module loses its route",
+      {|let _ = Mod_harness_alias.C.execute ~name o ~seed ~read|},
+      "none" );
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
       "none" );

@@ -274,6 +274,8 @@ ok: executing -- a dummy staged callback unpacking a backend module without comp
 ok: executing -- a dummy staged callback calling Backends.impl_of_backend or unwrap without compile or link is not a member
 ok: executing -- a dummy staged callback in Backends.with_backend without compile or link is not a member
 ok: executing -- a staged callback compiled through an unpacked Backends.backend_module is a member
+ok: executing -- a staged callback compiled through a conditional Backends.backend_module is a member
+ok: executing -- a dummy staged callback unpacking a conditional backend without compile or link is not a member
 ok: executing -- a staged callback linked through Backends.unwrap and bi_module is a member
 ok: executing -- a staged callback compiled inside Backends.with_backend is a member
 ok: executing -- a staged callback compiled through Autotune.Context_driver.compile without prelowered is a member
@@ -294,7 +296,35 @@ ok: executing -- an unrelated record pattern matching a bare bi_module field is 
 ok: executing -- a qualified Backends.bi_module record pattern unpacking and compiling is a member
 ok: executing -- open Ocannl does not override a local Context = Train alias
 ok: executing -- a nested harness module colliding with another top-level support module keeps its route
+ok: executing -- a support module re-exporting another harness module via module alias keeps its route
 ok: executing -- a staged callback compiled inside a Backends.with_backend function callback is a member
+ok: executing -- a shadowed with_backend under open Backends does not qualify a pure renderer
+ok: executing -- a later open Backends overrides an earlier local with_backend
+ok: executing -- opening a local renderer module after open Backends shadows with_backend
+ok: executing -- opening Backends after a local renderer module overrides its with_backend
+ok: executing -- a staged callback compiled through a local module unpacking a backend binding is a member
+ok: executing -- a staged callback compiled through a support module including Context is a member
+ok: executing -- a support module including Context then shadowing compile does not qualify a dummy staged callback
+ok: executing -- an unshadowed compiler entry from a support module including Context still qualifies staged
+ok: executing -- a support module including Context then a pure module exporting compile drops compile
+ok: executing -- an unshadowed compiler entry after a pure include still qualifies staged
+ok: executing -- a support helper capturing an earlier compiler binding before rebinding keeps reach
+ok: executing -- the rebound pure helper in that support module does not qualify a dummy staged callback
+ok: executing -- a support module rebinding a staged helper through another binding converges and stays pure alone
+ok: executing -- a support module rebinding a staged helper qualifies alongside compilation
+ok: executing -- a support helper capturing a submodule compiler before module rebinding keeps reach
+ok: executing -- the rebound pure submodule in that support module does not qualify a dummy staged callback
+ok: executing -- a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach
+ok: executing -- the rebound pure sibling after that let rec group does not qualify a dummy staged callback
+ok: executing -- a support helper capturing a nested submodule staged callback before outer rebinding keeps its route
+ok: executing -- the replaced nested submodule does not keep the earlier staged route
+ok: executing -- a support helper referencing a compiler from an inline struct include keeps reach
+ok: executing -- a support helper capturing an internal sibling value before enclosing module rebinding keeps its route
+ok: executing -- a support module aliasing a submodule that included a harness before rebinding keeps its route
+ok: executing -- the replaced submodule in that harness alias support module loses its route
+ok: executing -- calling a support module including Context without staged or prelowered is not a member
+ok: executing -- a staged callback compiled through a local module including Context is a member
+ok: executing -- a local module including Context then shadowing compile does not qualify a dummy staged callback
 ok: executing -- a staged callback beside Ll_test.execute keeps both routes
 ok: executing -- a pure staged-building harness helper called without compilation is not a member
 ok: executing -- a pure staged-building harness helper called alongside Context.compile is a member
