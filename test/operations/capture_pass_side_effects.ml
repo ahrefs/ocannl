@@ -884,6 +884,156 @@ let case_top_level_local_two_routines () =
     (label ^ ": declared-virtual transitive observable r is rejected in R1 after late y local write")
     tr_dv_rejected;
 
+  (* Planned persistent dependency before committed-virtual refusal (confirm #5 finding #6): same
+     shape as [tr_dv] above, EXCEPT [y] is ALSO observable. [y] qualifies for [On_device]
+     ([Observed_reader_reads_local]) in Routine 1, so declared-virtual observable [r] sees [y]'s
+     planned persistent buffer, stays virtual, and Routine 2 reads the final buffered [y[0] + 1]
+     ((k2[0] + 5) + 1) while R1's [out_mid] retains the pre-overwrite [k1[0] + 1]. *)
+  let tyllc1, tyllc2, tyk1, tyk2, tyy, tyr, tyout_mid, tyout_after =
+    build_trans_obs ~tag:"tlrtoyo" ~materialize_r:false
+  in
+  Tn.set_observable tyy;
+  virtualize tyr;
+  let tyo1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtoyo_r1" tyllc1 in
+  p
+    (label
+   ^ ": observable y commits On_device (Observed_reader_reads_local) so declared-virtual \
+      observable r stays virtual")
+    (Option.equal Tn.equal_provenance (rejection_code tyo1 tyy)
+       (Some Tn.Observed_reader_reads_local)
+    && known_non_virtual tyo1 tyy
+    && (not (known_local tyo1 tyy))
+    && known_virtual tyo1 tyr);
+  let tyctx1 =
+    run ~name:"cpse_tlrtoyo_r1" tyo1
+      ~seed:[ (tyk1, k_vals); (tyk2, k2_tr_vals); (tyout_mid, blank 1) ]
+  in
+  let tyo2 =
+    optimize_in (LL.copy_optimize_ctx tyo1.LL.optimize_ctx) ~name:"cpse_tlrtoyo_r2" tyllc2
+  in
+  p
+    (label ^ ": R2 with observable y keeps r virtual and reads y from buffer")
+    (known_virtual tyo2 tyr && count_get tyo2 tyr = 0 && count_get tyo2 tyy = 1);
+  let got_ty =
+    execute ~ctx:tyctx1 ~name:"cpse_tlrtoyo_r2" tyo2
+      ~seed:[ (tyout_after, blank 1) ]
+      ~read:[ tyout_mid; tyout_after ]
+  in
+  let got_ty_mid, got_ty_after =
+    match got_ty with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false
+  in
+  let mat_ty_after =
+    let km = mk "tlrtoyomk" and ym = mk "tlrtoyomy" and om = mk ~dims:[| 1 |] "tlrtoyomo" in
+    List.iter [ km; ym; om ] ~f:materialize;
+    let j = sym () in
+    let llc_m =
+      seq
+        (loop_n j dim (set ym [| iter j |] (add (get km [| iter j |]) (c 5.))))
+        (set om [| fixed 0 |] (add (get ym [| fixed 0 |]) (c 1.)))
+    in
+    (List.hd_exn
+       (execute ~name:"cpse_tlrtoyom"
+          (optimize ~name:"cpse_tlrtoyom" llc_m)
+          ~seed:[ (km, k2_tr_vals); (om, blank 1) ]
+          ~read:[ om ])).(0)
+  in
+  p
+    (label
+   ^ ": observable y + declared-virtual r matches pre-overwrite out_mid and final buffered y[0] + 1"
+    )
+    (Float.equal got_ty_mid (k_vals.(0) +. 1.)
+    && Float.equal got_ty_mid got_tm_mid
+    && Float.equal got_ty_after (k2_tr_vals.(0) +. 5. +. 1.)
+    && Float.equal got_ty_after mat_ty_after);
+
+  (* Index-aware retained-read specialization (confirm #5 finding #5): declared-virtual (and
+     undecided) observable [r] retains [Get (y, [| fixed 0 |])], and a later overwrite sets [y[j] :=
+     Where(j < 1, k2[j], Get_local tmp)]. Every replay of [r] selects [k2[0]] (eliding the dead
+     [Get_local tmp] arm), so Routine 1 keeps both [r] and [y] virtual, and Routine 2 with a changed
+     [k2[0]] recomputes [r[0] = k2_vals2[0] + 1.] in exact parity with a materialized replay-time
+     oracle. *)
+  let k2_ia_vals2 = Array.init dim ~f:(fun j -> 250. +. (11. *. Float.of_int j)) in
+  let check_index_aware_retained ~tag ~declare_r_virtual =
+    let k1 = mk (tag ^ "k1") and k2 = mk (tag ^ "k2") in
+    let y = mk (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
+    let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
+    let out_mid = mk ~dims:[| 1 |] (tag ^ "outmid")
+    and out_after = mk ~dims:[| 1 |] (tag ^ "outafter") in
+    List.iter [ k1; k2; out_mid; out_after ] ~f:materialize;
+    virtualize tmp_tn;
+    Tn.set_observable r;
+    if declare_r_virtual then virtualize r;
+    let tmp = LL.get_scope tmp_tn in
+    let i = sym () and j1 = sym () and j2 = sym () in
+    let llc1 =
+      List.reduce_exn ~f:seq
+        (define_local tmp (c 5.)
+        @ [
+            loop ~upto:0 i
+              (List.reduce_exn ~f:seq
+                 [
+                   loop_n j1 dim (set y [| iter j1 |] (get k1 [| iter j1 |]));
+                   set r [| iter i |] (add (get y [| fixed 0 |]) (c 1.));
+                   set out_mid [| iter i |] (get r [| iter i |]);
+                 ]);
+            loop_n j2 dim
+              (set y
+                 [| iter j2 |]
+                 (where_ (lt (embed j2) (ic 1)) (get k2 [| iter j2 |]) (LL.Get_local tmp)));
+          ])
+    in
+    let llc2 = set out_after [| fixed 0 |] (get r [| fixed 0 |]) in
+    let o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
+    p
+      (label ^ " (" ^ tag ^ "): R1 keeps observable r and y virtual when retained y[0] elides tmp")
+      (known_virtual o1 r && known_virtual o1 y);
+    let ctx1 =
+      run
+        ~name:("cpse_" ^ tag ^ "_r1")
+        o1
+        ~seed:[ (k1, k_vals); (k2, k2_tr_vals); (out_mid, blank 1) ]
+    in
+    let o2 =
+      optimize_in (LL.copy_optimize_ctx o1.LL.optimize_ctx) ~name:("cpse_" ^ tag ^ "_r2") llc2
+    in
+    p
+      (label ^ " (" ^ tag ^ "): R2 inlines r and y cleanly without tmp")
+      (known_virtual o2 r && known_virtual o2 y && count_get o2 r = 0 && count_get o2 y = 0);
+    let got =
+      execute ~ctx:ctx1
+        ~name:("cpse_" ^ tag ^ "_r2")
+        o2
+        ~seed:[ (k2, k2_ia_vals2); (out_after, blank 1) ]
+        ~read:[ out_mid; out_after ]
+    in
+    let got_mid, got_after = match got with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
+    let mat_after =
+      let km = mk (tag ^ "mk2") and ym = mk (tag ^ "my") and om = mk ~dims:[| 1 |] (tag ^ "mo") in
+      List.iter [ km; ym; om ] ~f:materialize;
+      let jm = sym () in
+      let llc_m =
+        seq
+          (loop_n jm dim
+             (set ym [| iter jm |] (where_ (lt (embed jm) (ic 1)) (get km [| iter jm |]) (c 5.))))
+          (set om [| fixed 0 |] (add (get ym [| fixed 0 |]) (c 1.)))
+      in
+      (List.hd_exn
+         (execute
+            ~name:("cpse_" ^ tag ^ "m")
+            (optimize ~name:("cpse_" ^ tag ^ "m") llc_m)
+            ~seed:[ (km, k2_ia_vals2); (om, blank 1) ]
+            ~read:[ om ])).(0)
+    in
+    p
+      (label ^ " (" ^ tag ^ "): R1 out_mid matches k1[0] + 1 and R2 recomputes changed k2[0] + 1")
+      (Float.equal got_mid (k_vals.(0) +. 1.)
+      && Float.equal got_mid got_tm_mid
+      && Float.equal got_after (k2_ia_vals2.(0) +. 1.)
+      && Float.equal got_after mat_after)
+  in
+  check_index_aware_retained ~tag:"tlriav" ~declare_r_virtual:true;
+  check_index_aware_retained ~tag:"tlriau" ~declare_r_virtual:false;
+
   (* Unobservable unread y in Routine 1 stays virtual (so a later routine declaring the same
      [scope_id] can still inline it, as in [footprint_materialization]'s [inherited-local] case),
      while a second routine that does not declare [tmp_u] is refused cleanly with [19:declare-local]
