@@ -288,7 +288,8 @@ files.
   `schedule_ldmatrix_matmul`, `schedule_mma_matmul`, `hardware_workgroup_reduce`, and — from
   gh-ocannl-2524 — `stage_scope_anchor`, `schedule_contraction_nest`, `schedule_pad`,
   `schedule_coalesce`, `schedule_conv_gemm`, `masked_persistent_fragment`, `gpu_conv_twin_tiles`,
-  `coalesce_numerics`, and `tile_mma_forced_decline`).
+  `coalesce_numerics`, `tile_mma_forced_decline`, and `schedule_epilogue_fusion`'s `epf_mma_shared`
+  leg).
 - GPU fission folds a reduction's whole-node zero into the reduction's kernel (gh-ocannl-1175) as a
   pass over the FINISHED segmentation (`group_units`'s `fold_zeros`): a singleton zero segment
   folds, expanded by the zero policy's `Expand_zero` (GPU, above its size threshold), into the
