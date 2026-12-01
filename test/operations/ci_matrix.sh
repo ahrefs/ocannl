@@ -397,6 +397,12 @@ def workflow_step(text, name):
     return '\n'.join(lines) + '\n'
 
 
+def step_single_line(step, key, label):
+    matches = re.findall(r'^      ' + re.escape(key) + r': (.+)$', step, re.M)
+    assert len(matches) == 1, '%s needs a single-line %s' % (label, key)
+    return matches[0]
+
+
 def workflow_script(step):
     # A full list entry starts two columns before its keys; workflow_step
     # returns only the key/body lines. Never normalize text inside the script.
@@ -1301,18 +1307,13 @@ elif leg == 'census-save':
         'census-baseline must identify the baseline listing step'
     assert job.index(baseline) < job.index(decision), 'census save must follow the baseline listing'
 
-    def condition(step, label):
-        conditions = re.findall(r'^      if: (.+)$', step, re.M)
-        assert len(conditions) == 1, label + ' needs a single-line if'
-        return conditions[0]
-
     context = dict(runner_os='Linux', suite='main')
-    baseline_if = condition(baseline, 'census baseline')
+    baseline_if = step_single_line(baseline, 'if', 'census baseline')
     assert expression(baseline_if, 'workflow_dispatch', **context), \
         'census baseline must run after successful setup'
     assert not expression(baseline_if, 'workflow_dispatch', job_status='failure', **context), \
         'census baseline must skip after an early setup failure'
-    decision_if = condition(decision, 'census save')
+    decision_if = step_single_line(decision, 'if', 'census save')
     for case, status, outcome, expected in (
             ('setup fails before cache initialization', 'failure', 'skipped', False),
             ('baseline listing fails', 'failure', 'failure', False),
@@ -1708,11 +1709,6 @@ elif leg == 'disk-watchdog':
         assert not ok, 'accepted mutant: ' + label
         print('PASS rejected mutant: disk watchdog with', label)
 elif leg == 'harness-logs':
-    def single_line(step, key, label):
-        matches = re.findall(r'^      ' + re.escape(key) + r': (.+)$', step, re.M)
-        assert len(matches) == 1, '%s needs one %s line' % (label, key)
-        return matches[0]
-
     def check_harness_logs(text):
         _, shards = harness_shards(text)
         job = job_block(text, 'harness-legs-alone')
@@ -1728,9 +1724,9 @@ elif leg == 'harness-logs':
         assert '        RUN_ATTEMPT: ${{ github.run_attempt }}\n' in run_step, \
             'checker step must bind RUN_ATTEMPT to github.run_attempt'
 
-        assert single_line(upload_step, 'id', 'upload step') == 'upload-logs', \
+        assert step_single_line(upload_step, 'id', 'upload step') == 'upload-logs', \
             'upload step needs id: upload-logs'
-        assert single_line(upload_step, 'uses', 'upload step') == 'actions/upload-artifact@v4', \
+        assert step_single_line(upload_step, 'uses', 'upload step') == 'actions/upload-artifact@v4', \
             'upload step must use actions/upload-artifact@v4'
         assert '        name: ${{ steps.run-legs.outputs.artifact_name }}\n' in upload_step, \
             'upload step must read artifact_name from run-legs'
@@ -1739,7 +1735,7 @@ elif leg == 'harness-logs':
             'upload path must match HARNESS_LOGS_DIR (%s != %s)' % (upload_paths, logs_dir_expr)
         assert '        if-no-files-found: warn\n' in upload_step, \
             'upload step must set if-no-files-found: warn'
-        upload_if = single_line(upload_step, 'if', 'upload step')
+        upload_if = step_single_line(upload_step, 'if', 'upload step')
         for case, status, outcome, expected in (
                 ('checker succeeds', 'success', 'success', False),
                 ('setup fails before checker', 'failure', 'skipped', False),
@@ -1749,7 +1745,7 @@ elif leg == 'harness-logs':
             actual = expression(upload_if, 'schedule', job_status=status, run_legs_outcome=outcome)
             assert actual is expected, 'upload %s: expected %s' % (case, expected)
 
-        summary_if = single_line(summary_step, 'if', 'summary step')
+        summary_if = step_single_line(summary_step, 'if', 'summary step')
         sample_url = 'https://github.com/lukstafi/ocannl-staging/actions/runs/1/artifacts/2'
         for case, status, url, expected in (
                 ('checker succeeds', 'success', '', False),
@@ -1812,28 +1808,30 @@ elif leg == 'harness-logs':
     stub.chmod(0o755)
     seen_names = set()
     for shard in shards:
-        for stub_exit in (0, 1):
-            logs_dir = work / ('logs-%s-%d' % (shard.replace('/', '-'), stub_exit))
+        for attempt, stub_exit in (('1', 0), ('1', 1), ('2', 1)):
+            tag = '%s-a%s-e%d' % (shard.replace('/', '-'), attempt, stub_exit)
+            logs_dir = work / ('logs-' + tag)
             logs_dir.mkdir(parents=True)
             (logs_dir / 'stale').write_text('old\n')
-            gh_output = work / ('output-%s-%d' % (shard.replace('/', '-'), stub_exit))
+            gh_output = work / ('output-' + tag)
             gh_output.write_text('')
-            stub_args = work / ('args-%s-%d' % (shard.replace('/', '-'), stub_exit))
+            stub_args = work / ('args-' + tag)
             env = dict(os.environ, HARNESS_SHARD=shard, HARNESS_LOGS_DIR=str(logs_dir),
-                       RUN_ATTEMPT='2', GITHUB_OUTPUT=str(gh_output),
+                       RUN_ATTEMPT=attempt, GITHUB_OUTPUT=str(gh_output),
                        STUB_ARGS=str(stub_args), STUB_EXIT=str(stub_exit))
             res = subprocess.run([sys.argv[5], '-eo', 'pipefail', '-c', run_script],
                                  cwd=work, env=env, capture_output=True, text=True, timeout=15)
-            assert res.returncode == stub_exit, (shard, stub_exit, res.returncode, res.stderr)
+            assert res.returncode == stub_exit, (shard, attempt, stub_exit, res.returncode, res.stderr)
             assert stub_args.read_text().splitlines() == ['--shard', shard, '--logs', str(logs_dir)]
             out_lines = gh_output.read_text().splitlines()
             assert len(out_lines) == 1 and out_lines[0].startswith('artifact_name='), out_lines
             name = out_lines[0].split('=', 1)[1]
-            assert '/' not in name and 'attempt2' in name, name
+            assert '/' not in name and ('attempt' + attempt) in name, name
             if stub_exit == 1:
                 seen_names.add(name)
                 assert (logs_dir / 'fixture/alone-1').read_text() == 'complete failure log\n'
-    assert len(seen_names) == len(shards), 'artifact names collided across shards: %s' % seen_names
+    assert len(seen_names) == len(shards) * 2, \
+        'artifact names collided across shards or attempts: %s' % seen_names
 
     summary_file = work / 'step-summary.md'
     summary_file.write_text('')
