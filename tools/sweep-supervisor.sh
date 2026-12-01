@@ -82,8 +82,9 @@ sq() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 # The child resets ALRM/INT/TERM/HUP to DEFAULT before unblocking so an inherited
 # SIG_IGN from a caller cannot make the supervised command (or a non-interactive
 # shell trap like machine-verify-far.sh) ignore its own cap signal. `$reap`
-# checks whether the child was already reaped before signalling `-$pid` (so a
-# late ALRM after waitpid cannot overwrite a completed command's exit status)
+# checks whether the child was already reaped before signalling `-$pid`
+# (preserving a completed command's exit status on a late ALRM once the process
+# group is gone, while still cleaning up surviving descendants in `-$pid`)
 # and bounds post-KILL reaping with WNOHANG (so a direct child stuck in
 # uninterruptible I/O cannot hold the supervisor past its cap; gh-ocannl-2540).
 capped_perl='
@@ -114,18 +115,21 @@ capped_perl='
     my $code = shift;
     alarm 0;
     $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = "IGNORE";
-    exit $done if defined $done;
-    my $saved = $?;
-    my $w0 = waitpid($pid, POSIX::WNOHANG());
-    if ($w0 == $pid) {
-      my $st = $?;
-      exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
+    my ($reaped, $completed) = (0, undef);
+    if (defined $done) {
+      ($reaped, $completed) = (1, $done);
+    } else {
+      my $saved = $?;
+      my $w0 = waitpid($pid, POSIX::WNOHANG());
+      if ($w0 == $pid) {
+        my $st = $?;
+        ($reaped, $completed) = (1, $st & 127 ? 128 + ($st & 127) : $st >> 8);
+      } elsif ($w0 < 0 && $! == POSIX::ECHILD()) {
+        ($reaped, $completed) = (1, $saved & 127 ? 128 + ($saved & 127) : $saved >> 8);
+      }
     }
-    if ($w0 < 0 && $! == POSIX::ECHILD()) {
-      exit($saved & 127 ? 128 + ($saved & 127) : $saved >> 8);
-    }
+    exit $completed if $reaped && !kill(0, -$pid);
     kill "TERM", -$pid;
-    my $reaped = 0;
     for (1 .. 100) {
       if (!$reaped) {
         my $w = waitpid($pid, POSIX::WNOHANG());

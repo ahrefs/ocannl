@@ -67,7 +67,8 @@ register_fixture_pid() { # PID_FILE TAG
 }
 cleanup_fixture() {
   local spec pid_file tag pid
-  for spec in "${MV_SUP_CLEANUP_SPECS[@]}"; do
+  [ "${#MV_SUP_CLEANUP_SPECS[@]}" -gt 0 ] || return 0
+  for spec in ${MV_SUP_CLEANUP_SPECS[@]+"${MV_SUP_CLEANUP_SPECS[@]}"}; do
     pid_file=${spec%%|*}
     tag=${spec#*|}
     pid=$(cat "$pid_file" 2>/dev/null | tr -d '[:space:]') || pid=
@@ -964,6 +965,12 @@ BEGIN {
       }
       CORE::kill("ALRM", $$);
       select undef, undef, undef, 0.02;
+    } elsif ($mode eq "leader_exited_descendant" && $flags == 0 && $r > 0) {
+      if (my $sf = $ENV{MV_SUP_TERM_SENT}) {
+        if (open my $fh, ">", $sf) { print $fh "sent\n"; close $fh; }
+      }
+      CORE::kill("TERM", $$);
+      select undef, undef, undef, 0.02;
     }
     return $r;
   };
@@ -1170,6 +1177,34 @@ supervisor_late_alarm_oracle() { # SUBJECT NAME
   printf 'rc=%s alrm_sent=%s term_kills=%s\n' "$rc" "$alrm_sent" "$term_kills" >"$run/stdout"
   [ "$rc" -eq 42 ] && [ "$alrm_sent" = yes ] && [ "$term_kills" -eq 0 ]
 }
+# 6b. Cancellation arriving right after the leader exited while a descendant
+# still runs in -$pid must still signal and clean up the process group rather
+# than returning the leader's status with the descendant left alive.
+supervisor_leader_exited_descendant_oracle() { # SUBJECT NAME
+  local subject=$1 name=$2 run=$TMP/runs/$2 rc=0 term_sent=no term_kills=0 dpid desc_alive=no
+  mkdir -p "$run" || return 1
+  if ! capture_supervisor "$subject" "$run"; then
+    printf 'capture=failed\n' >"$run/stdout"
+    return 1
+  fi
+  register_fixture_pid "$run/desc.pid" "$run"
+  MV_SUP_MODE=leader_exited_descendant MV_SUP_TERM_SENT=$run/term-sent MV_SUP_KILL_LOG=$run/kills \
+    "$REAL_PERL" -I"$TMP" -MForkHook "$run/local-supervisor.pl" 30 \
+      /bin/sh -c '"$2" -e '\''open my $f, ">", "$ARGV[0].tmp" or die; print $f "$$\n"; close $f; rename "$ARGV[0].tmp", $ARGV[0]; sleep 30'\'' "$1.pid" "$1" & while [ ! -e "$1.pid" ]; do sleep 0.01; done; exit 0' \
+      _ "$run/desc" "$REAL_PERL" 2>"$run/stderr" || rc=$?
+  dpid=$(cat "$run/desc.pid" 2>/dev/null || true)
+  [ -e "$run/term-sent" ] && term_sent=yes
+  if [ -f "$run/kills" ]; then term_kills=$(grep -c '^TERM ' "$run/kills" 2>/dev/null || true); fi
+  : "${term_kills:=0}"
+  if [ -n "$dpid" ] && pid_alive "$dpid"; then
+    desc_alive=yes
+    kill_fixture_pid "$dpid" "$run"
+  fi
+  printf 'rc=%s term_sent=%s term_kills=%s dpid=%s desc_alive=%s\n' \
+    "$rc" "$term_sent" "$term_kills" "${dpid:-missing}" "$desc_alive" >"$run/stdout"
+  [ "$rc" -eq 143 ] && [ "$term_sent" = yes ] && [ "$term_kills" -ge 1 ] &&
+    [ -n "$dpid" ] && [ "$desc_alive" = no ]
+}
 # 7. Launching local trip-timeout with TERM ignored on entry still delivers
 # DEFAULT TERM to machine-verify-far.sh so its cleanup trap removes the worktree.
 supervisor_ignore_term_oracle() { # SUBJECT NAME
@@ -1347,10 +1382,14 @@ mutated=$(mutant_pair blocking-post-kill-wait supervisor '/for \(1 \.\. 50\) \{/
   { harness_abandon "cannot build the blocking-post-kill-wait mutant"; return; }
 expect_rejected 'supervisor post-KILL wait made blocking' "$mutated" supervisor_unreapable_kill_oracle \
   'rc=99 .*blocking_wait=yes'
-mutated=$(mutant_pair no-supervisor-late-alarm supervisor '/if \(\$w0 < 0 && \$! == POSIX::ECHILD\(\)\) \{/ { skip=2; next } skip > 0 { skip--; next } { print }') ||
+mutated=$(mutant_pair no-supervisor-late-alarm supervisor '{ sub(/exit \$completed if \$reaped && !kill\(0, -\$pid\);/, "# mutant: late-alarm exit removed"); print }') ||
   { harness_abandon "cannot build the no-supervisor-late-alarm mutant"; return; }
 expect_rejected 'supervisor late-alarm status check removed' "$mutated" supervisor_late_alarm_oracle \
   'rc=142 .*term_kills=1'
+mutated=$(mutant_pair skip-descendant-cleanup supervisor '{ sub(/exit \$completed if \$reaped && !kill\(0, -\$pid\);/, "exit $completed if $reaped;"); print }') ||
+  { harness_abandon "cannot build the skip-descendant-cleanup mutant"; return; }
+expect_rejected 'supervisor group liveness check removed on reaped leader' "$mutated" \
+  supervisor_leader_exited_descendant_oracle 'rc=0 .*term_kills=0 .*desc_alive=yes'
 mutated=$(mutant_pair no-supervisor-child-default supervisor '{ sub(/\$SIG\{ALRM\} = \$SIG\{INT\} = \$SIG\{TERM\} = \$SIG\{HUP\} = "DEFAULT";/, "# mutant: child default reset removed"); print }') ||
   { harness_abandon "cannot build the no-supervisor-child-default mutant"; return; }
 expect_rejected 'supervisor child signal reset removed' "$mutated" supervisor_ignore_term_oracle \
@@ -1410,6 +1449,9 @@ report $? 'supervisor-unreapable-kill: bounded WNOHANG post-KILL reap exits 142 
 supervisor_late_alarm_oracle "$SRC" supervisor-late-alarm
 report $? 'supervisor-late-alarm: late ALRM after waitpid preserves child exit status 42' \
   "$(cat "$TMP/runs/supervisor-late-alarm/stdout" 2>/dev/null) ($TMP/runs/supervisor-late-alarm)"
+supervisor_leader_exited_descendant_oracle "$SRC" supervisor-leader-exited-descendant
+report $? 'supervisor-leader-exited-descendant: cancellation after leader exit still cleans up live descendants' \
+  "$(cat "$TMP/runs/supervisor-leader-exited-descendant/stdout" 2>/dev/null) ($TMP/runs/supervisor-leader-exited-descendant)"
 supervisor_ignore_term_oracle "$SRC" supervisor-ignore-term
 report $? 'supervisor-ignore-term: local trip-cap cleanup succeeds even when launcher ignores TERM' \
   "$(tail -n 1 "$TMP/runs/supervisor-ignore-term/stdout" 2>/dev/null) ($TMP/runs/supervisor-ignore-term)"
