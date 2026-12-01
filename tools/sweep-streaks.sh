@@ -40,10 +40,18 @@
 #   `.tsv` summary or a legacy `.txt` report, reading the named file itself.
 # Any unrecognized or truncated line, missing required section, duplicate unit
 # or claim within one report, count mismatch, unreadable file or directory, or
-# invalid option refuses the run: exit 2 normally (and always for the report
-# matching `--up-to STAMP`), or exit 3 when `--up-to STAMP` is given and an
-# OLDER historical report (< STAMP) is malformed so `tools/sweep.sh` can warn
-# loudly without failing every subsequent nightly sweep as `post-run-failed`.
+# invalid option fails closed with exit 2 for explicit `--skip-report` /
+# `--bypass-report` inputs, for directory runs without `--up-to`, and always
+# for the report matching `--up-to STAMP` (validated first across both selected
+# families). When `--up-to STAMP` is given and an OLDER historical report
+# (`< STAMP`) fails parsing (including a corrupted `.tsv`, which still never
+# falls back to a sibling `.txt`), that older report is treated as inconclusive
+# (neither advancing nor clearing any streak, and if trailing not activating an
+# earlier streak), emits `WARNING: malformed history <file> (<reason>)` in the
+# report (with control and non-ASCII bytes escaped as `\xHH`) plus a stderr
+# diagnostic, and lets streak detection continue across all remaining valid
+# reports so one stale or corrupted file never blinds the detector
+# (gh-ocannl-2554). I/O and CLI errors always exit 2.
 #
 # Streak rules (default min-streak N = 3; minimum permitted N = 2):
 # Note on cadence: N counts consecutive judged REPORTS in each family, not
@@ -105,11 +113,17 @@
 #   tools/sweep-streaks.sh [--min-streak N] \
 #     [--skip-report FILE]... [--bypass-report FILE]...
 #
-# Exit 0 when no streak reached min-streak (or no reports were supplied);
-# 1 when one or more streaks reached min-streak; 2 on CLI/I/O error or a
-# malformed report (including the `--up-to STAMP` report itself); 3 when
-# `--up-to STAMP` is given and only an older historical report (< STAMP) is
-# malformed.
+# Exit 0 when no streak reached min-streak and no malformed older historical
+# reports were encountered (including when no reports were supplied);
+# 1 when one or more streaks reached min-streak (even if malformed older
+# historical reports were also skipped, in which case both `STREAK:` and
+# `WARNING: malformed history` lines are emitted);
+# 2 on CLI/I/O error or a malformed report when `--up-to` is omitted or on the
+# `--up-to STAMP` report itself (writes no stdout report);
+# 3 when `--up-to STAMP` is given, no streak reached min-streak, and one or
+# more older historical reports (< STAMP) were malformed (the report is still
+# written with `WARNING: malformed history` lines, reporting `CLEAR WITH
+# WARNINGS` over any valid reports or `NOT CHECKED` when none were valid).
 
 set -uo pipefail
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
@@ -119,22 +133,29 @@ exec perl -e '
 use strict;
 use warnings;
 
-our $MALFORMED_EXIT = 2;
-our $MALFORMED_KIND = "";
+our $CATCH_MALFORMED = 0;
+
+sub sanitize_text {
+  my ($s) = @_;
+  # Escape control and non-ASCII bytes so GNU grep in UTF-8 locales never
+  # treats $stamp-streaks.txt as binary and hides WARNING/STREAK lines.
+  $s =~ s/([^\x20-\x7e])/sprintf("\\x%02x", ord($1))/ge;
+  return $s;
+}
 
 sub die_input {
   my ($msg) = @_;
-  print STDERR "sweep-streaks: $msg\n";
+  print STDERR "sweep-streaks: " . sanitize_text($msg) . "\n";
   exit 2;
 }
 
 sub die_malformed {
   my ($msg) = @_;
-  if ($MALFORMED_KIND ne "") {
-    $msg =~ s/^malformed /malformed $MALFORMED_KIND /;
+  if ($CATCH_MALFORMED) {
+    die bless { msg => $msg }, "MalformedReport";
   }
-  print STDERR "sweep-streaks: $msg\n";
-  exit $MALFORMED_EXIT;
+  print STDERR "sweep-streaks: " . sanitize_text($msg) . "\n";
+  exit 2;
 }
 
 sub write_line {
@@ -243,8 +264,6 @@ if (defined $bypass_logs_dir) {
 } else {
   @bypass_items = map { { path => $_, stamp => undef, format => undef } } @bypass_reports;
 }
-@skip_reports   = map { $_->{path} } @skip_items;
-@bypass_reports = map { $_->{path} } @bypass_items;
 
 sub read_lines {
   my ($path) = @_;
@@ -1019,42 +1038,79 @@ sub validate_current_stamp {
   return unless defined $up_to;
   for my $item (@$items_ref) {
     next unless defined $item->{stamp} && $item->{stamp} eq $up_to;
-    local $MALFORMED_EXIT = 2;
-    local $MALFORMED_KIND = "";
+    local $CATCH_MALFORMED = 0;
     $item->{parsed} = $parser->($item);
   }
 }
 
 sub parse_family {
-  my ($items_ref, $parser) = @_;
+  my ($items_ref, $parser, $warnings_ref, $stderr_warnings_ref) = @_;
   my @parsed;
+  my $valid_count = 0;
   for my $item (@$items_ref) {
     if (exists $item->{parsed}) {
       push @parsed, $item->{parsed};
+      $valid_count++;
     } else {
       my $is_old = defined $up_to && defined $item->{stamp} && $item->{stamp} lt $up_to;
-      local $MALFORMED_EXIT = $is_old ? 3 : 2;
-      local $MALFORMED_KIND = $is_old ? "historical" : "";
-      push @parsed, $parser->($item);
+      if ($is_old) {
+        my $parsed_item;
+        my $ok = eval {
+          local $CATCH_MALFORMED = 1;
+          $parsed_item = $parser->($item);
+          1;
+        };
+        if ($ok) {
+          push @parsed, $parsed_item;
+          $valid_count++;
+        } else {
+          my $err = $@;
+          die $err unless ref($err) eq "MalformedReport";
+          my $raw_msg = $err->{msg};
+          my $path = $item->{path};
+          my $stderr_msg = $raw_msg;
+          $stderr_msg =~ s/^malformed /malformed historical /;
+          push @$stderr_warnings_ref, sanitize_text($stderr_msg);
+          my $detail = $raw_msg;
+          if ($detail =~ s/^malformed (?:skip|bypass) report \Q$path\E:([0-9]+): //) {
+            $detail = "line $1: $detail";
+          } elsif ($detail =~ s/^malformed (?:skip|bypass) report \Q$path\E: //) {
+            # $detail already holds the reason
+          }
+          push @$warnings_ref,
+            "WARNING: malformed history " . sanitize_text($path) . " (" . sanitize_text($detail) . ")";
+          push @parsed, { malformed => 1 };
+        }
+      } else {
+        local $CATCH_MALFORMED = 0;
+        push @parsed, $parser->($item);
+        $valid_count++;
+      }
     }
   }
-  return @parsed;
+  return ($valid_count, \@parsed);
 }
 
 # When --up-to STAMP is set, validate the current-stamp report in BOTH selected
 # families before reading either family'\''s older history (exit 2 if malformed),
 # so a malformed older skip report can never mask a malformed current bypass
-# summary (or vice versa) with exit 3.
+# summary (or vice versa).
 validate_current_stamp(\@skip_items, \&parse_skip_item);
 validate_current_stamp(\@bypass_items, \&parse_bypass_item);
 
-my @parsed_skips  = parse_family(\@skip_items, \&parse_skip_item);
-my @parsed_bypass = parse_family(\@bypass_items, \&parse_bypass_item);
+my (@warnings, @stderr_warnings);
+my ($valid_skips, $parsed_skips_ref) =
+  parse_family(\@skip_items, \&parse_skip_item, \@warnings, \@stderr_warnings);
+my ($valid_bypass, $parsed_bypass_ref) =
+  parse_family(\@bypass_items, \&parse_bypass_item, \@warnings, \@stderr_warnings);
+my @parsed_skips  = @$parsed_skips_ref;
+my @parsed_bypass = @$parsed_bypass_ref;
 
 # Compute trailing streaks for skip-coverage dimensions.
 my (%box_streak, %box_latest, %backend_streak, %backend_latest);
 for my $idx (0 .. $#parsed_skips) {
   my $r = $parsed_skips[$idx];
+  next if $r->{malformed};
   my $is_last = ($idx == $#parsed_skips);
 
   # Box (environment) dimension.
@@ -1093,6 +1149,7 @@ for my $idx (0 .. $#parsed_skips) {
 my (%unit_streak, %unit_latest_detail, %unver_streak, %unver_latest_units);
 for my $idx (0 .. $#parsed_bypass) {
   my $r = $parsed_bypass[$idx];
+  next if $r->{malformed};
   my $is_last = ($idx == $#parsed_bypass);
 
   # Per-unit 100% bypass dimension.
@@ -1151,21 +1208,41 @@ for my $c (sort keys %unver_latest_units) {
   push @alerts, "STREAK: UNVERIFIED bypassed claim ($n consecutive sweeps): $c ($unver_latest_units{$c})" if $n >= $min_streak;
 }
 
+for my $w (@stderr_warnings) {
+  print STDERR "sweep-streaks: $w\n";
+}
+
 write_line("min-streak: $min_streak");
-write_line("skip reports: " . scalar(@skip_reports));
-write_line("bypass reports: " . scalar(@bypass_reports));
+write_line("skip reports: $valid_skips");
+write_line("bypass reports: $valid_bypass");
+if (@warnings > 0) {
+  write_line("malformed historical reports: " . scalar(@warnings));
+}
 
 my $rc = 0;
-if (@skip_reports == 0 && @bypass_reports == 0) {
+my $n_valid = $valid_skips + $valid_bypass;
+my $n_warn  = scalar(@warnings);
+if ($n_valid == 0 && $n_warn == 0) {
   write_line("result: NOT CHECKED -- no skip or bypass reports supplied");
-} elsif (@alerts == 0) {
+} elsif ($n_valid == 0) {
+  write_line("result: NOT CHECKED -- no valid reports ($n_warn malformed historical report(s))");
+  $rc = 3;
+} elsif (@alerts == 0 && $n_warn == 0) {
   write_line("result: CLEAR -- no streak reached $min_streak consecutive sweeps");
+} elsif (@alerts == 0) {
+  write_line("result: CLEAR WITH WARNINGS -- no streak reached $min_streak consecutive sweeps ($n_warn malformed historical report(s) treated as inconclusive)");
+  $rc = 3;
 } else {
-  write_line("result: ALERT -- " . scalar(@alerts) . " streak(s) reached $min_streak consecutive sweeps");
+  my $warn_suffix = $n_warn > 0 ? " ($n_warn malformed historical report(s) treated as inconclusive)" : "";
+  write_line("result: ALERT -- " . scalar(@alerts) . " streak(s) reached $min_streak consecutive sweeps$warn_suffix");
   for my $a (@alerts) {
     write_line($a);
   }
   $rc = 1;
+}
+
+for my $w (@warnings) {
+  write_line($w);
 }
 
 close(STDOUT) or die_input("cannot write report");

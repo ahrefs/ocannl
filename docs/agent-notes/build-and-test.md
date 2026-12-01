@@ -7426,51 +7426,59 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `*.verdict-records` copies. Records from a commit predating the records, or with a malformed
   hatched record, refuse the aggregation (exit 2, `post-run-failed`), as the skip aggregator does.
 
-- **Coverage streaks across consecutive sweeps** (gh-ocannl-2424, gh-ocannl-2553): a single-night skip
-  or bypass can come from a box outage or contended host, while the same coverage gap persisting across
-  several sweeps is coverage that silently stopped. Both `tools/aggregate-skips.sh` and
-  `tools/aggregate-bypasses.sh` accept `--summary PATH` (sharing `tools/sweep-summary.sh` for atomic
-  same-directory staging and publication) to emit a compact schema-1 TSV summary beside each
-  human-readable report (`logs/<stamp>-skip-coverage.tsv` and `logs/<stamp>-bypass-rates.tsv`);
-  `skip-coverage.tsv` records dimension verdicts, findings, and per-claim `EVALUATED` counts across
-  supplied runs, while `bypass-rates.tsv` records every reached hatched claim per unit including
-  0%-bypass checked claims (`bypassed == 0`, `checked > 0`), which the human `.txt` report omits from
-  its `  bypassed` detail lines. `tools/sweep-streaks.sh` compares chronological saved reports
-  (validating the `--up-to STAMP` report in both selected families before reading either family's
-  older history, preferring `.tsv` per UTC stamp without falling back on a corrupted `.tsv`, and
-  keeping its legacy `.txt` readers only for older reports that have no `.tsv` summary, including
-  legacy pre-environment skip reports; exit 0
-  clear/not-checked, 1 alert, 2 CLI/I/O error or malformed current report, 3 malformed older historical
-  report under `--up-to STAMP`) and flags trailing streaks of length `>= N` with default **`N = 3`
-  consecutive judged reports** (`--min-streak N` / `OCANNL_TOOL_SWEEP_STREAK_MIN`, integer `>= 2`;
-  single-report and two-report runs stay unreported at the default). Note that `N` counts saved reports
-  in each family, not calendar nights: bypass-rate reports are written by every unscoped sweep (daily,
-  so `N = 3` is ~3 nights), while skip-coverage reports are written only by forced unscoped sweeps
-  (weekly on Sundays, so `N = 3` is ~3 forced sweeps / ~3 weeks at the current cadence), and same-day
-  reruns each write a report and count as one sweep in that family's sequence (not collapsed by UTC
-  date). The four tracked streaks are: (1) a claim `FAIL`-skipped on every box (`every declared box`
-  and `every required sweep box` normalized together so streaks spanning `--unswept-box` adoption do
-  not split), (2) a claim `FAIL`-skipped on every known backend, (3) a unit at 100% bypass
-  (`B == R && C == 0` on exact counts, never the rounded percentage, so `199 of 200 (100%), 1 checked`
-  clears), and (4) a claim listed as `UNVERIFIED` across all units that reached it. Inconclusive
-  reports (`partial` skip reports that still list the claim in `POTENTIAL`,
-  `insufficient`/`unavailable`/`NOT AGGREGATED` reports, bypass reports where a unit reached no hatched
-  claims or was absent, or `.tsv` bypass summaries where a claim was cached-unreached in an incremental
-  sweep) neither advance nor clear an ongoing streak, whereas positive evidence (`PASS`, a `partial`
-  skip report whose `POTENTIAL` omits the claim, `C > 0` checked on the unit, or a `.tsv` bypass
-  summary reaching the claim with `checked > 0`, including 0%-bypass checked claims; legacy `.txt`
-  reports without `.tsv` still clear on omission in `CLEAR_CHECKED`/`UNVERIFIED`) resets the streak; a
-  streak alerts only when the latest report itself is a hit. `tools/sweep.sh` publishes the `.tsv`
-  summary beside each `.txt` report, runs `tools/sweep-streaks.sh` after publishing the run's skip
-  and/or bypass reports (checking only the report family or families written by that run, up to
-  `$stamp`), writes `logs/<stamp>-streaks.txt`, and quotes `coverage streaks:` plus each indented
-  `STREAK:` line on stdout (and `sweep: coverage streaks ALERT` on stderr) without failing the sweep; a
-  malformed older historical report (exit 3) prints `coverage streaks: NOT CHECKED -- malformed history
-  (...)` and a stderr warning without rewriting the run record to `post-run-failed`, while a malformed
-  report from the current `$stamp` or a broken checker (exit 2) still fails post-run. **Who reads the
-  notice**: the scheduled sweep routine reads the `STREAK:` findings and files or updates **one
-  standing issue per streak** (the way CI-red records are filed), and the **CI-red triage routine**
-  reads those standing issues.
+- **Coverage streaks across consecutive sweeps** (gh-ocannl-2424, gh-ocannl-2553, gh-ocannl-2554): a
+  single-night skip or bypass can come from a box outage or contended host, while the same coverage
+  gap persisting across several sweeps is coverage that silently stopped. Both
+  `tools/aggregate-skips.sh` and `tools/aggregate-bypasses.sh` accept `--summary PATH` (sharing
+  `tools/sweep-summary.sh` for atomic same-directory staging and publication) to emit a compact
+  schema-1 TSV summary beside each human-readable report (`logs/<stamp>-skip-coverage.tsv` and
+  `logs/<stamp>-bypass-rates.tsv`); `skip-coverage.tsv` records dimension verdicts, findings, and
+  per-claim `EVALUATED` counts across supplied runs, while `bypass-rates.tsv` records every reached
+  hatched claim per unit including 0%-bypass checked claims (`bypassed == 0`, `checked > 0`), which
+  the human `.txt` report omits from its `  bypassed` detail lines. `tools/sweep-streaks.sh`
+  compares chronological saved reports (validating the `--up-to STAMP` report in both selected
+  families before reading either family's older history, preferring `.tsv` per UTC stamp without
+  falling back on a corrupted `.tsv`, and keeping its legacy `.txt` readers only for older reports
+  that have no `.tsv` summary, including legacy pre-environment skip reports) and flags trailing
+  streaks of length `>= N` with default **`N = 3` consecutive judged reports** (`--min-streak N` /
+  `OCANNL_TOOL_SWEEP_STREAK_MIN`, integer `>= 2`; single-report and two-report runs stay unreported
+  at the default). Under `--up-to STAMP`, a malformed older historical report (`< STAMP`) is treated
+  as inconclusive while checking continues across the remaining valid reports — emitting
+  `WARNING: malformed history <file> (<reason>)` in stdout and a `sweep-streaks: malformed
+  historical ...` diagnostic on stderr — so one drifted or corrupted historical file never blinds
+  the detector (exit 0 clean/not-checked with no malformed history, 1 alert — emitting both
+  `STREAK:` and any `WARNING: malformed history` lines — 2 CLI/I/O error or malformed
+  current/explicit/non-`--up-to` report, 3 warnings-only with no alert: `CLEAR WITH WARNINGS` over
+  valid reports, or `NOT CHECKED` when no valid reports exist). Note that `N` counts saved reports
+  in each family, not calendar nights: bypass-rate reports are written by every unscoped sweep
+  (daily, so `N = 3` is ~3 nights), while skip-coverage reports are written only by forced unscoped
+  sweeps (weekly on Sundays, so `N = 3` is ~3 forced sweeps / ~3 weeks at the current cadence), and
+  same-day reruns each write a report and count as one sweep in that family's sequence (not
+  collapsed by UTC date). The four tracked streaks are: (1) a claim `FAIL`-skipped on every box
+  (`every declared box` and `every required sweep box` normalized together so streaks spanning
+  `--unswept-box` adoption do not split), (2) a claim `FAIL`-skipped on every known backend, (3) a
+  unit at 100% bypass (`B == R && C == 0` on exact counts, never the rounded percentage, so `199 of
+  200 (100%), 1 checked` clears), and (4) a claim listed as `UNVERIFIED` across all units that
+  reached it. Inconclusive reports (`partial` skip reports that still list the claim in `POTENTIAL`,
+  `insufficient`/`unavailable`/`NOT AGGREGATED` reports, bypass reports where a unit reached no
+  hatched claims or was absent, `.tsv` bypass summaries where a claim was cached-unreached in an
+  incremental sweep, or malformed older historical reports under `--up-to STAMP`) neither advance
+  nor clear an ongoing streak, whereas positive evidence (`PASS`, a `partial` skip report whose
+  `POTENTIAL` omits the claim, `C > 0` checked on the unit, or a `.tsv` bypass summary reaching the
+  claim with `checked > 0`, including 0%-bypass checked claims; legacy `.txt` reports without `.tsv`
+  still clear on omission in `CLEAR_CHECKED`/`UNVERIFIED`) resets the streak; a streak alerts only
+  when the latest report itself is a hit. `tools/sweep.sh` publishes the `.tsv` summary beside each
+  `.txt` report, runs `tools/sweep-streaks.sh` after publishing the run's skip and/or bypass reports
+  (checking only the report family or families written by that run, up to `$stamp`), publishes
+  `logs/<stamp>-streaks.txt` on exit 0, 1, and 3, quotes `coverage streaks:` plus each indented
+  `STREAK:` and `WARNING:` line on stdout, and warns on stderr (`sweep: coverage streaks ALERT`
+  and/or `sweep: coverage streaks WARNING` plus malformed-history diagnostics) without marking the
+  run `post-run-failed`, while a malformed report from the current `$stamp`, an I/O error, or a
+  broken checker (exit 2) still fails post-run. **Who reads the notice**: the scheduled sweep
+  routine reads both the `STREAK:` findings (filing or updating **one standing issue per streak**,
+  the way CI-red records are filed) and the `WARNING: malformed history` lines (filing or updating a
+  standing issue for the malformed historical report(s) so they are repaired or removed rather than
+  lingering silently), and the **CI-red triage routine** reads those standing issues.
 
 - Floor/native-PTX runtime-refusal signatures have one owner, `tools/environment-refusals.sh`
   (gh-ocannl-2219). It reads only its allowlisted uncaught exceptions/statuses and named runtime

@@ -3494,11 +3494,13 @@ else
     "$bypass_report" | sed 's/^/  /'
 fi
 
-# Persistent coverage streaks across consecutive saved reports (gh-ocannl-2424):
-# only the report family(ies) written by THIS sweep are checked up to $stamp, so
-# a weekday incremental run does not re-alert on Sunday's skip report. A finding
-# never fails the sweep; the scheduled sweep routine reads the STREAK lines and
-# maintains one standing issue per streak for the CI-red triage routine.
+# Persistent coverage streaks across consecutive saved reports (gh-ocannl-2424,
+# gh-ocannl-2554): only the report family(ies) written by THIS sweep are
+# checked up to $stamp, so a weekday incremental run does not re-alert on
+# Sunday's skip report. A finding or malformed-history warning never fails the
+# sweep; the scheduled sweep routine reads both STREAK lines (one standing
+# issue per streak) and WARNING: malformed history lines (a standing issue for
+# the corrupted older file(s)) for the CI-red triage routine.
 if [ -n "$TARGET" ]; then
   echo "coverage streaks: not checked (requires no --target)"
 elif [ "$skip_report_written" = 0 ] && [ "$bypass_report_written" = 0 ]; then
@@ -3518,24 +3520,23 @@ else
   } >"$streak_stage" 2>"$streak_err"
   streak_rc=$?
   case $streak_rc in
-    0 | 1)
-      rm -f "$streak_err"
-      mv "$streak_stage" "$streak_report" || die_post_run "cannot publish $streak_report"
-      streak_result=$(grep '^result:' "$streak_report" | head -1)
+    0 | 1 | 3)
+      if ! mv "$streak_stage" "$streak_report"; then
+        rm -f "$streak_stage" "$streak_err"
+        die_post_run "cannot publish $streak_report"
+      fi
+      streak_result=$(grep -a '^result:' "$streak_report" | head -1)
       echo "coverage streaks: ${streak_result#result: } -- $streak_report"
       if [ "$streak_rc" -eq 1 ]; then
         echo "sweep: coverage streaks ALERT -- $streak_report" >&2
       fi
-      grep -E '^STREAK: ' "$streak_report" | sed 's/^/  /'
-      ;;
-    3)
-      # An older saved report failed the parser (e.g. grammar drift across an
-      # older sweep version); surface loudly without marking this sweep
-      # post-run-failed, while keeping exit 2 fatal for this run's own report.
-      streak_why=$(head -1 "$streak_err" | sed 's/^sweep-streaks: //')
-      rm -f "$streak_stage" "$streak_err"
-      echo "coverage streaks: NOT CHECKED -- malformed history (${streak_why:-unreadable older report})"
-      echo "sweep: coverage streaks WARNING -- ${streak_why:-malformed historical report}" >&2
+      if [ "$streak_rc" -eq 3 ] || grep -aq '^WARNING: ' "$streak_report"; then
+        echo "sweep: coverage streaks WARNING -- $streak_report" >&2
+        [ -s "$streak_err" ] && cat "$streak_err" >&2
+      fi
+      rm -f "$streak_err"
+      grep -aE '^STREAK: ' "$streak_report" | sed 's/^/  /'
+      grep -aE '^WARNING: ' "$streak_report" | sed 's/^/  /'
       ;;
     *)
       [ -s "$streak_err" ] && cat "$streak_err" >&2
