@@ -2271,6 +2271,33 @@ let _ =
                 B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp ));
     }|},
       "staged callback" );
+    ( "opening a local renderer module after open Backends shadows with_backend",
+      {|module Renderer = struct
+  let with_backend renderer visitor = visitor.f renderer
+end
+open Backends
+open Renderer
+let dummy = LL.Staged_compilation (fun () -> assert false)
+let _ = with_backend renderer { f = (function (module R) -> R.compile dummy) }|},
+      "none" );
+    ( "opening Backends after a local renderer module overrides its with_backend",
+      {|module Renderer = struct
+  let with_backend renderer visitor = visitor.f renderer
+end
+open Renderer
+open Backends
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  with_backend ctx
+    {
+      f =
+        (function
+        | (module B) ->
+            fun raw ->
+              ( raw,
+                B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp ));
+    }|},
+      "staged callback" );
     ( "a staged callback beside Ll_test.execute keeps both routes",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let got = Ll_test.execute ~name o ~seed ~read|},
