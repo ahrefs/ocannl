@@ -23,6 +23,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -142,15 +143,27 @@ def _set_pdeathsig_term():
         raise OSError(error, os.strerror(error))
 
 
+def _relocate_fd_above_stdio(fd):
+    """Ensure ``fd`` is >= 3 (preserving CLOEXEC) so stdio slots are never exported."""
+    if fd >= 3:
+        return fd
+    import fcntl
+
+    try:
+        return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    finally:
+        os.close(fd)
+
+
 @contextlib.contextmanager
 def launcher_handoff(env=None, *, close_fds=True, prefer_fd=True):
     """Yield ``(child_env, extra_pass_fds)`` carrying this launcher's identity across driver exec.
 
     On Linux with ``pidfd_open`` (when ``prefer_fd`` is true), passes an inherited process pidfd in
-    ``BENCH_LAUNCHER_FD``.  Otherwise, on Linux with procfs, passes ``<pid>:<starttime>`` in
-    ``BENCH_LAUNCHER_ID``.  When ``close_fds`` is false (to preserve inherited fleet locks), the
-    pidfd is marked inheritable without returning ``extra_pass_fds`` because CPython overrides
-    ``close_fds=False`` whenever ``pass_fds`` is non-empty.
+    ``BENCH_LAUNCHER_FD`` (relocated to fd >= 3).  Otherwise, on Linux with procfs, passes
+    ``<pid>:<starttime>`` in ``BENCH_LAUNCHER_ID``.  When ``close_fds`` is false (to preserve
+    inherited fleet locks), the pidfd is marked inheritable without returning ``extra_pass_fds``
+    because CPython overrides ``close_fds=False`` whenever ``pass_fds`` is non-empty.
     """
     child_env = dict(os.environ if env is None else env)
     child_env.pop(LAUNCHER_FD_ENV, None)
@@ -167,6 +180,7 @@ def launcher_handoff(env=None, *, close_fds=True, prefer_fd=True):
             if exc.errno != errno.ENOSYS:
                 raise
     if fd is not None:
+        fd = _relocate_fd_above_stdio(fd)
         try:
             child_env[LAUNCHER_FD_ENV] = str(fd)
             if not close_fds:
@@ -188,8 +202,12 @@ def launch_driver(args, **kwargs):
     """Spawn a benchmark driver carrying this launcher's stable identity or lifetime descriptor."""
     env = kwargs.pop("env", None)
     prefer_fd = kwargs.pop("prefer_fd", True)
-    close_fds = kwargs.get("close_fds", True)
-    with launcher_handoff(env, close_fds=close_fds, prefer_fd=prefer_fd) as (child_env, extra_fds):
+    # CPython forces close_fds=True whenever pass_fds is non-empty, so include the launcher fd in
+    # pass_fds whenever the caller supplied pass_fds, even if close_fds=False was also passed.
+    effective_close_fds = bool(kwargs.get("pass_fds")) or kwargs.get("close_fds", True)
+    with launcher_handoff(
+        env, close_fds=effective_close_fds, prefer_fd=prefer_fd
+    ) as (child_env, extra_fds):
         if extra_fds:
             kwargs["pass_fds"] = (*kwargs.get("pass_fds", ()), *extra_fds)
         return subprocess.Popen(args, env=child_env, **kwargs)
@@ -320,6 +338,23 @@ def _register_guard_reaper(guard, owner=None):
     atexit.register(reap)
 
 
+def _start_socket_cancel_listener(owner):
+    """Deliver SIGTERM to this process's main thread when a fallback guard writes ``b'T'``."""
+    main_ident = threading.main_thread().ident
+
+    def listen():
+        try:
+            data = owner.recv(1)
+        except OSError:
+            return
+        if data == b"T":
+            with contextlib.suppress(OSError):
+                signal.pthread_kill(main_ident, signal.SIGTERM)
+
+    thread = threading.Thread(target=listen, daemon=True)
+    thread.start()
+
+
 def _start_launcher_guard(launcher_fd):
     if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
         try:
@@ -340,43 +375,33 @@ def _start_launcher_guard(launcher_fd):
             return
 
     driver_owner, driver_reader = socket.socketpair()
-    driver_pid = os.getpid()
-    driver_start = (_read_proc_stat(driver_pid) or ("", ""))[1]
     try:
         with driver_reader:
             guard = subprocess.Popen(
-                _guard_command(
-                    "--launcher-fd-guard", str(launcher_fd), str(driver_pid), driver_start
-                ),
+                _guard_command("--launcher-fd-guard", str(launcher_fd)),
                 stdin=driver_reader, stdout=subprocess.DEVNULL,
                 pass_fds=(launcher_fd,), start_new_session=True,
             )
     except BaseException:
         driver_owner.close()
         raise
+    _start_socket_cancel_listener(driver_owner)
     _register_guard_reaper(guard, driver_owner)
 
 
 def _start_launcher_id_guard(launcher_pid, launcher_start):
     driver_owner, driver_reader = socket.socketpair()
-    driver_pid = os.getpid()
-    driver_start = (_read_proc_stat(driver_pid) or ("", ""))[1]
     try:
         with driver_reader:
             guard = subprocess.Popen(
-                _guard_command(
-                    "--launcher-id-guard",
-                    str(launcher_pid),
-                    launcher_start,
-                    str(driver_pid),
-                    driver_start,
-                ),
+                _guard_command("--launcher-id-guard", str(launcher_pid), launcher_start),
                 stdin=driver_reader, stdout=subprocess.DEVNULL,
                 start_new_session=True,
             )
     except BaseException:
         driver_owner.close()
         raise
+    _start_socket_cancel_listener(driver_owner)
     _register_guard_reaper(guard, driver_owner)
 
 
@@ -390,26 +415,25 @@ def _guard_launcher(launcher_fd, driver_fd):
             signal.pidfd_send_signal(driver_fd, signal.SIGTERM)
 
 
-def _guard_launcher_fd(launcher_fd, driver_pid, driver_start):
-    driver_eof = sys.stdin.fileno()
+def _guard_launcher_fd(launcher_fd):
+    driver_sock = sys.stdin.fileno()
     deaths = select.poll()
     deaths.register(launcher_fd, select.POLLIN)
-    deaths.register(driver_eof, select.POLLIN)
-    if driver_eof not in dict(deaths.poll()):
-        if not driver_start or _launcher_id_alive(driver_pid, driver_start):
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(driver_pid, signal.SIGTERM)
+    deaths.register(driver_sock, select.POLLIN)
+    if driver_sock not in dict(deaths.poll()):
+        # Notify the driver over the shared socket instead of signalling a numeric PID.
+        with contextlib.suppress(OSError):
+            os.write(driver_sock, b"T")
 
 
-def _guard_launcher_id(launcher_pid, launcher_start, driver_pid, driver_start):
-    driver_eof = sys.stdin.fileno()
+def _guard_launcher_id(launcher_pid, launcher_start):
+    driver_sock = sys.stdin.fileno()
     deaths = select.poll()
-    deaths.register(driver_eof, select.POLLIN)
+    deaths.register(driver_sock, select.POLLIN)
     while not deaths.poll(50):
         if not _launcher_id_alive(launcher_pid, launcher_start):
-            if not driver_start or _launcher_id_alive(driver_pid, driver_start):
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.kill(driver_pid, signal.SIGTERM)
+            with contextlib.suppress(OSError):
+                os.write(driver_sock, b"T")
             return
 
 
@@ -1021,7 +1045,7 @@ if __name__ == "__main__":
         _guard_driver()
     elif len(sys.argv) == 4 and sys.argv[1] == "--launcher-guard":
         _guard_launcher(*map(int, sys.argv[2:]))
-    elif len(sys.argv) == 5 and sys.argv[1] == "--launcher-fd-guard":
-        _guard_launcher_fd(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])
-    elif len(sys.argv) == 6 and sys.argv[1] == "--launcher-id-guard":
-        _guard_launcher_id(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), sys.argv[5])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--launcher-fd-guard":
+        _guard_launcher_fd(int(sys.argv[2]))
+    elif len(sys.argv) == 4 and sys.argv[1] == "--launcher-id-guard":
+        _guard_launcher_id(int(sys.argv[2]), sys.argv[3])

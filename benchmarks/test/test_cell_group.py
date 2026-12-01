@@ -1367,12 +1367,22 @@ class CellGroupTest(unittest.TestCase):
             "    time.sleep(0.01)\n"
             "print('nohup handoff survived', flush=True)\n"
         )
+        # Use an explicit pipe descriptor so the nohup FD-cleanup leg runs independently of
+        # whether the kernel provides pidfd_open.
         launcher = (
-            "import pathlib, signal, subprocess, sys, time, cell_group\n"
+            "import os, pathlib, signal, subprocess, sys, time, cell_group\n"
             "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
-            "cell_group.launch_driver(sys.argv[2:], stdin=subprocess.DEVNULL)\n"
+            "r, w = os.pipe()\n"
+            "env = dict(os.environ)\n"
+            "env.pop(cell_group.LAUNCHER_ID_ENV, None)\n"
+            "env[cell_group.LAUNCHER_FD_ENV] = str(r)\n"
+            "try:\n"
+            "    subprocess.Popen(sys.argv[2:], env=env, pass_fds=(r,), stdin=subprocess.DEVNULL)\n"
+            "finally:\n"
+            "    os.close(r)\n"
             "while not pathlib.Path(sys.argv[1]).exists():\n"
             "    time.sleep(0.01)\n"
+            "os.close(w)\n"
         )
         with subprocess.Popen(
             self.python(launcher, ready, *self.python(driver, ready)),
@@ -1452,6 +1462,65 @@ class CellGroupTest(unittest.TestCase):
         w = None
         _, err = proc.communicate(timeout=load_tolerant_timeout(15.0))
         self.assertIn("enosys pipe test: terminated by signal", err)
+
+    @unittest.skipUnless(sys.platform == "linux", "launcher fd handoff is Linux-specific")
+    def test_launch_driver_keeps_launcher_fd_with_pass_fds_and_relocates_stdio_slots(self):
+        # 1. CPython overrides close_fds=False whenever pass_fds is non-empty; launch_driver must
+        #    include its launcher pidfd in pass_fds so both the caller's fd and the launcher fd
+        #    arrive open in the child.
+        with tempfile.TemporaryFile() as extra:
+            extra.write(b"extra payload")
+            extra.seek(0)
+            proc = cell_group.launch_driver(
+                self.python(
+                    "import os, sys, cell_group\n"
+                    "data = os.read(int(sys.argv[1]), 64).decode()\n"
+                    "fd_raw = os.environ.get(cell_group.LAUNCHER_FD_ENV)\n"
+                    "if fd_raw is not None:\n"
+                    "    fd = int(fd_raw)\n"
+                    "    assert fd >= 3, fd\n"
+                    "    os.fstat(fd)\n"
+                    "print(data, flush=True)\n",
+                    extra.fileno(),
+                ),
+                cwd=HERE,
+                close_fds=False,
+                pass_fds=(extra.fileno(),),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.addCleanup(reap_or_kill, proc)
+            out, err = proc.communicate(timeout=load_tolerant_timeout(15.0))
+            self.assertEqual((proc.returncode, out), (0, "extra payload\n"), err)
+
+        # 2. A pidfd allocated in a stdio slot (0, 1, or 2) is relocated to >= 3 before export.
+        r, w = os.pipe()
+        self.addCleanup(os.close, w)
+        with (
+            unittest.mock.patch.object(os, "pidfd_open", return_value=2),
+            unittest.mock.patch.object(cell_group, "_relocate_fd_above_stdio", return_value=r) as reloc,
+        ):
+            with cell_group.launcher_handoff({}) as (child_env, extra_fds):
+                reloc.assert_called_once_with(2)
+                self.assertEqual(child_env[cell_group.LAUNCHER_FD_ENV], str(r))
+                self.assertEqual(extra_fds, (r,))
+        with self.assertRaises(OSError):
+            os.fstat(r)  # closed on context exit
+
+        # Direct test of _relocate_fd_above_stdio: dupes low fd to >= 3 with CLOEXEC and closes it.
+        import fcntl
+
+        low_r, low_w = os.pipe()
+        self.addCleanup(os.close, low_w)
+        with (
+            unittest.mock.patch.object(fcntl, "fcntl", return_value=low_r) as mock_fcntl,
+            unittest.mock.patch.object(os, "close") as mock_close,
+        ):
+            self.assertEqual(cell_group._relocate_fd_above_stdio(1), low_r)
+        mock_fcntl.assert_called_once_with(1, fcntl.F_DUPFD_CLOEXEC, 3)
+        mock_close.assert_called_once_with(1)
+        os.close(low_r)
 
     def test_shell_drivers_carry_launcher_identity_for_shared_cell_runners(self):
         """Every non-test benchmarks/*.sh invoking cells.py or bin_cells.py (not via `exec`)
