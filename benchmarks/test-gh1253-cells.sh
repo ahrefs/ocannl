@@ -787,27 +787,29 @@ PY
     grep -qF 'conflicting autotune-seeding: plan values' "$TMP/runs/preset-conflict-fits/geo.err"
   check 'gh1821_geometry_fit conflict emits no stdout' test ! -s "$TMP/runs/preset-conflict-fits/geo.out"
 fi
-if harness_leg '8: gh1821_geometry_fit refuses <2 candidates and handles empty pick sets'; then
+if harness_leg '8: gh1600_txn_fit and gh1821_geometry_fit guard <2 candidates and empty pick sets'; then
   site=rank_wgrad_1x32x32x32
+  site2=rank_wgrad_1x64x32x32
+  txn_fit="$tree/benchmarks/gh1600_txn_fit.py"
   geo_fit="$tree/benchmarks/gh1821_geometry_fit.py"
   geo_base="$TMP/runs/geo-guards"
 
-  write_geo_cell() { # DIR ROW_SPECS EXPLAIN_SPECS
-    local dir=$1 rows=$2 explains=$3
+  write_geo_cell() { # DIR ROW_SPECS EXPLAIN_SPECS [CELL_SITE]
+    local dir=$1 rows=$2 explains=$3 cell_site=${4:-$site}
     mkdir -p "$dir"
-    : >"$dir/$site.tsv"
-    : >"$dir/${site}_shipped.out"
+    : >"$dir/$cell_site.tsv"
+    : >"$dir/${cell_site}_shipped.out"
     while IFS='|' read -r label digest ms; do
       [ -n "$label" ] || continue
       printf 'cuda\t%s\trs_stub\t%s\t%s\t\t1\t4\t8\tfalse\tfalse\tfalse\n' \
-        "$digest" "$label" "$ms" >>"$dir/$site.tsv"
+        "$digest" "$label" "$ms" >>"$dir/$cell_site.tsv"
     done <<<"$rows"
     while IFS='|' read -r label rank_ms admitted; do
       [ -n "$label" ] || continue
       printf 'rank-site: explain label="%s" rank_ms=%s admitted=%s\n' \
-        "$label" "$rank_ms" "$admitted" >>"$dir/${site}_shipped.out"
+        "$label" "$rank_ms" "$admitted" >>"$dir/${cell_site}_shipped.out"
       printf 'rank-site: kernels label="%s" kernels="c=%s,m=0.0,txn=0,txn64=0,txn128=0,unc=0,wg=0,thr=32"\n' \
-        "$label" "$rank_ms" >>"$dir/${site}_shipped.out"
+        "$label" "$rank_ms" >>"$dir/${cell_site}_shipped.out"
     done <<<"$explains"
   }
 
@@ -876,32 +878,161 @@ if harness_leg '8: gh1821_geometry_fit refuses <2 candidates and handles empty p
     grep -qxF "F ${site}: agreement=0.0% spread=1.000 argmin='W_sketch[gpu 64x64x16/4x4 coal-k]'@2.500 admitted_argmin=none pass=false" \
       "$geo_base/all-coal-bad.out"
 
-  # All-unadmitted cell: both pick sets empty, spread defaults to 1.0 like gh1600_txn_fit.spread_of.
+  # Admitted cell (positive control): both fit scripts succeed with pass=true.
+  adm_dir="$geo_base/admitted"
+  write_geo_cell "$adm_dir" \
+    $'W_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.50\nW_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.25\nW_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.50\nW_sketch[gpu 32x32x16/4x4]|22222222/bbbbbbbb|1.25' \
+    $'W_sketch[gpu 64x64x16/4x4]|0.5|true\nW_sketch[gpu 32x32x16/4x4]|1.25|true'
+  got=0
+  python3 "$geo_fit" "$adm_dir" --copy-rate 1e12 \
+    >"$geo_base/admitted-geo.out" 2>"$geo_base/admitted-geo.err" || got=$?
+  check 'gh1821_geometry_fit passes an admitted cell' test "$got" = 0
+  check 'gh1821_geometry_fit admitted cell reports pass=true' \
+    grep -qxF "F ${site}: agreement=100.0% spread=1.667 argmin='W_sketch[gpu 64x64x16/4x4]'@1.000 admitted_argmin@1.000 pass=true" \
+      "$geo_base/admitted-geo.out"
+  check 'gh1821_geometry_fit admitted cell counts in passing=1/1' \
+    grep -qxF 'cells/s=1.000e+12 (bytes/s=4.000e+12): passing=1/1' "$geo_base/admitted-geo.out"
+  check 'gh1821_geometry_fit admitted cell emits no stderr' test ! -s "$geo_base/admitted-geo.err"
+
+  got=0
+  python3 "$txn_fit" --rate 1e12 "${site}=$adm_dir/$site.tsv,$adm_dir/${site}_shipped.out" \
+    >"$geo_base/admitted-txn.out" 2>"$geo_base/admitted-txn.err" || got=$?
+  check 'gh1600_txn_fit passes an admitted cell' test "$got" = 0
+  check 'gh1600_txn_fit admitted cell reports pass=true' \
+    grep -qF "${site}: rate=1.000e+12 agreement=100.0% pass=true" "$geo_base/admitted-txn.out"
+  check 'gh1600_txn_fit admitted cell emits no stderr' test ! -s "$geo_base/admitted-txn.err"
+
+  # All-unadmitted cell (gh-ocannl-2528): empty admitted+coalesced pick set must be refused
+  # (exit 2, no stdout) by both fit scripts rather than passing vacuously.
   unadm_dir="$geo_base/all-unadm"
   write_geo_cell "$unadm_dir" \
     $'W_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.50\nW_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.25\nW_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.50\nW_sketch[gpu 32x32x16/4x4]|22222222/bbbbbbbb|1.25' \
     $'W_sketch[gpu 64x64x16/4x4]|0.5|false\nW_sketch[gpu 32x32x16/4x4]|1.25|false'
   got=0
   python3 "$geo_fit" "$unadm_dir" --copy-rate 1e12 \
-    >"$geo_base/all-unadm.out" 2>"$geo_base/all-unadm.err" || got=$?
-  check 'gh1821_geometry_fit handles an all-unadmitted cell without crashing' test "$got" = 0
-  check 'all-unadmitted cell reports empty pick sets and spread=1.000' \
-    grep -qxF "F ${site}: agreement=100.0% spread=1.000 argmin=none admitted_argmin=none pass=true" \
-      "$geo_base/all-unadm.out"
-  check 'all-unadmitted cell rescoring with --copy-rate passes' \
-    grep -qxF 'cells/s=1.000e+12 (bytes/s=4.000e+12): passing=1/1' "$geo_base/all-unadm.out"
-  check 'all-unadmitted cell emits no stderr' test ! -s "$geo_base/all-unadm.err"
+    >"$geo_base/all-unadm-geo.out" 2>"$geo_base/all-unadm-geo.err" || got=$?
+  check 'gh1821_geometry_fit refuses an all-unadmitted cell with exit 2' test "$got" = 2
+  check 'gh1821_geometry_fit all-unadmitted refusal names no admitted candidates join' \
+    grep -qF "${site}: no admitted candidates join" "$geo_base/all-unadm-geo.err"
+  check 'gh1821_geometry_fit all-unadmitted refusal emits no stdout' test ! -s "$geo_base/all-unadm-geo.out"
 
-  check 'gh1821_geometry_fit.evaluate omits empty pick sets like gh1600_txn_fit.evaluate' \
-    python3 - "$tree/benchmarks" "$coal_dir" "$unadm_dir" <<'PY'
-import sys
+  got=0
+  python3 "$txn_fit" --rate 1e12 "${site}=$unadm_dir/$site.tsv,$unadm_dir/${site}_shipped.out" \
+    >"$geo_base/all-unadm-txn-rate.out" 2>"$geo_base/all-unadm-txn-rate.err" || got=$?
+  check 'gh1600_txn_fit --rate refuses an all-unadmitted cell with exit 2' test "$got" = 2
+  check 'gh1600_txn_fit --rate all-unadmitted refusal names no admitted candidates join' \
+    grep -qF "${site}: no admitted candidates join" "$geo_base/all-unadm-txn-rate.err"
+  check 'gh1600_txn_fit --rate all-unadmitted refusal emits no stdout' test ! -s "$geo_base/all-unadm-txn-rate.out"
+
+  got=0
+  python3 "$txn_fit" "${site}=$unadm_dir/$site.tsv,$unadm_dir/${site}_shipped.out" \
+    >"$geo_base/all-unadm-txn-sweep.out" 2>"$geo_base/all-unadm-txn-sweep.err" || got=$?
+  check 'gh1600_txn_fit sweep refuses an all-unadmitted cell with exit 2' test "$got" = 2
+  check 'gh1600_txn_fit sweep all-unadmitted refusal names no admitted candidates join' \
+    grep -qF "${site}: no admitted candidates join" "$geo_base/all-unadm-txn-sweep.err"
+  check 'gh1600_txn_fit sweep all-unadmitted refusal emits no stdout' test ! -s "$geo_base/all-unadm-txn-sweep.out"
+
+  # Multi-cell batch with an earlier admitted cell and a later all-unadmitted cell: both scripts
+  # refuse with exit 2 and emit no partial stdout.
+  multi_dir="$geo_base/multi-unadm"
+  write_geo_cell "$multi_dir" \
+    $'W_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.50\nW_sketch[gpu 32x32x16/4x4]|22222222/bbbbbbbb|1.25' \
+    $'W_sketch[gpu 64x64x16/4x4]|0.5|true\nW_sketch[gpu 32x32x16/4x4]|1.25|true' \
+    "$site"
+  write_geo_cell "$multi_dir" \
+    $'W_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.50\nW_sketch[gpu 32x32x16/4x4]|22222222/bbbbbbbb|1.25' \
+    $'W_sketch[gpu 64x64x16/4x4]|0.5|false\nW_sketch[gpu 32x32x16/4x4]|1.25|false' \
+    "$site2"
+  got=0
+  python3 "$geo_fit" "$multi_dir" --copy-rate 1e12 \
+    >"$geo_base/multi-unadm-geo.out" 2>"$geo_base/multi-unadm-geo.err" || got=$?
+  check 'gh1821_geometry_fit refuses multi-cell dir with an all-unadmitted cell' test "$got" = 2
+  check 'gh1821_geometry_fit multi-cell refusal names the all-unadmitted cell' \
+    grep -qF "${site2}: no admitted candidates join" "$geo_base/multi-unadm-geo.err"
+  check 'gh1821_geometry_fit multi-cell refusal emits no stdout' test ! -s "$geo_base/multi-unadm-geo.out"
+
+  got=0
+  python3 "$txn_fit" --rate 1e12 \
+    "${site}=$multi_dir/$site.tsv,$multi_dir/${site}_shipped.out" \
+    "${site2}=$multi_dir/$site2.tsv,$multi_dir/${site2}_shipped.out" \
+    >"$geo_base/multi-unadm-txn.out" 2>"$geo_base/multi-unadm-txn.err" || got=$?
+  check 'gh1600_txn_fit refuses multi-cell run with an all-unadmitted cell' test "$got" = 2
+  check 'gh1600_txn_fit multi-cell refusal names the all-unadmitted cell' \
+    grep -qF "${site2}: no admitted candidates join" "$geo_base/multi-unadm-txn.err"
+  check 'gh1600_txn_fit multi-cell refusal emits no stdout' test ! -s "$geo_base/multi-unadm-txn.out"
+
+  # --no-coalesced dropping the only admitted candidate leaves 2 unadmitted non-coalesced rows:
+  # passes without --no-coalesced, refused with exit 2 when --no-coalesced empties the pick set.
+  nocoal_dir="$geo_base/nocoal-unadm"
+  write_geo_cell "$nocoal_dir" \
+    $'W_sketch[gpu 64x64x16/4x4]|11111111/aaaaaaaa|0.50\nW_sketch[gpu 32x32x16/4x4]|22222222/bbbbbbbb|1.25\nW_sketch[gpu 64x64x16/4x4 coal-k]|33333333/cccccccc|0.40' \
+    $'W_sketch[gpu 64x64x16/4x4]|0.5|false\nW_sketch[gpu 32x32x16/4x4]|1.25|false\nW_sketch[gpu 64x64x16/4x4 coal-k]|0.4|true'
+  got=0
+  python3 "$txn_fit" --rate 1e12 "${site}=$nocoal_dir/$site.tsv,$nocoal_dir/${site}_shipped.out" \
+    >"$geo_base/nocoal-with.out" 2>"$geo_base/nocoal-with.err" || got=$?
+  check 'gh1600_txn_fit passes when an admitted coalesced candidate remains' test "$got" = 0
+  check 'gh1600_txn_fit with admitted coalesced reports pass=true' \
+    grep -qF "${site}: rate=1.000e+12 agreement=100.0% pass=true" "$geo_base/nocoal-with.out"
+  got=0
+  python3 "$txn_fit" --no-coalesced --rate 1e12 "${site}=$nocoal_dir/$site.tsv,$nocoal_dir/${site}_shipped.out" \
+    >"$geo_base/nocoal-empty.out" 2>"$geo_base/nocoal-empty.err" || got=$?
+  check 'gh1600_txn_fit --no-coalesced refuses when only coalesced candidates were admitted' test "$got" = 2
+  check 'gh1600_txn_fit --no-coalesced refusal names no admitted candidates join' \
+    grep -qF "${site}: no admitted candidates join" "$geo_base/nocoal-empty.err"
+  check 'gh1600_txn_fit --no-coalesced refusal emits no stdout' test ! -s "$geo_base/nocoal-empty.out"
+
+  # --staged-rate nostg reference: admitted reference passes, all-unadmitted reference (directly
+  # or after --no-coalesced) is refused with exit 2 and empty stdout.
+  got=0
+  python3 "$txn_fit" --staged-rate 1e12 --listed-staged-rate 1e12 \
+    "${site}=$adm_dir/$site.tsv,$adm_dir/${site}_shipped.out,$adm_dir/${site}_shipped.out" \
+    >"$geo_base/staged-adm-ref.out" 2>"$geo_base/staged-adm-ref.err" || got=$?
+  check 'gh1600_txn_fit --staged-rate passes with an admitted nostg reference' test "$got" = 0
+  check 'gh1600_txn_fit --staged-rate admitted nostg reports passing=1/1' \
+    grep -qF 'passing=1/1' "$geo_base/staged-adm-ref.out"
+  check 'gh1600_txn_fit --staged-rate admitted nostg emits no stderr' test ! -s "$geo_base/staged-adm-ref.err"
+
+  got=0
+  python3 "$txn_fit" --staged-rate 1e12 --listed-staged-rate 1e12 \
+    "${site}=$adm_dir/$site.tsv,$adm_dir/${site}_shipped.out,$unadm_dir/${site}_shipped.out" \
+    >"$geo_base/staged-unadm-ref.out" 2>"$geo_base/staged-unadm-ref.err" || got=$?
+  check 'gh1600_txn_fit --staged-rate refuses an all-unadmitted nostg reference with exit 2' test "$got" = 2
+  check 'gh1600_txn_fit --staged-rate refusal names cell and nostg reference' \
+    grep -qF "${site}: nostg listing has no admitted candidates" "$geo_base/staged-unadm-ref.err"
+  check 'gh1600_txn_fit --staged-rate all-unadmitted nostg refusal emits no stdout' \
+    test ! -s "$geo_base/staged-unadm-ref.out"
+
+  got=0
+  python3 "$txn_fit" --no-coalesced --staged-rate 1e12 --listed-staged-rate 1e12 \
+    "${site}=$nocoal_dir/$site.tsv,$adm_dir/${site}_shipped.out,$nocoal_dir/${site}_shipped.out" \
+    >"$geo_base/staged-nocoal-ref.out" 2>"$geo_base/staged-nocoal-ref.err" || got=$?
+  check 'gh1600_txn_fit --no-coalesced --staged-rate refuses when nostg only had coalesced admitted' test "$got" = 2
+  check 'gh1600_txn_fit --no-coalesced --staged-rate refusal names cell and nostg reference' \
+    grep -qF "${site}: nostg listing has no admitted candidates" "$geo_base/staged-nocoal-ref.err"
+  check 'gh1600_txn_fit --no-coalesced --staged-rate refusal emits no stdout' \
+    test ! -s "$geo_base/staged-nocoal-ref.out"
+
+  check 'gh1821_geometry_fit.evaluate omits empty pick sets and report never marks them pass=true' \
+    python3 - "$tree/benchmarks" "$coal_dir" <<'PY'
+import contextlib, io, sys
 sys.path.insert(0, sys.argv[1])
 import gh1821_geometry_fit
 
-coal_res = gh1821_geometry_fit.evaluate(gh1821_geometry_fit.load(sys.argv[2], "shipped"), None, 0, 0.10)
+coal_cells = gh1821_geometry_fit.load(sys.argv[2], "shipped")
+coal_res = gh1821_geometry_fit.evaluate(coal_cells, None, 0, 0.10)
 assert len(coal_res) == 1 and sorted(coal_res[0][2]) == ["admitted+coalesced"], coal_res
-unadm_res = gh1821_geometry_fit.evaluate(gh1821_geometry_fit.load(sys.argv[3], "shipped"), None, 0, 0.10)
+
+# Direct Python call on synthetic all-unadmitted rows (bypassing load): evaluate stays safe and
+# report refuses to count an empty admitted+coalesced pick set as pass=true.
+cell_name, mnk, rows = coal_cells[0]
+unadm_rows = [dict(r, adm=False) for r in rows]
+unadm_res = gh1821_geometry_fit.evaluate([(cell_name, mnk, unadm_rows)], None, 0, 0.10)
 assert len(unadm_res) == 1 and unadm_res[0][2] == {} and unadm_res[0][3] == 1.0, unadm_res
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    passing = gh1821_geometry_fit.report("F", unadm_res)
+out = buf.getvalue()
+assert passing == 0 and "pass=false" in out and "pass=true" not in out, (passing, out)
 PY
 fi
 if harness_leg '9: gh1600_txn_fit --idle-rate refuses listings without idl= and rescores ones with it'; then

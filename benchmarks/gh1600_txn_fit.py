@@ -80,13 +80,17 @@ or legs the kernel lines do not carry, fail here rather than fit noise (exit 2).
 
 Times are per-label MEDIANS over every replicate row, not the fastest-of: the acceptance compares
 medians against a spread fixed before fitting -- the fastest admitted+coalesced candidate's p90/p10
-over its own replicates (1.0 with fewer than 3). Per cell and rate: the agreement (decided pairs,
-measured more than the band apart, ordered as measured; a score tie orders none), and per pick set
--- `admitted` (the explain line's admitted=true, labels without `coal-`) and `admitted+coalesced`
--- the score's argmin (ties to the listing order, model_default's rule) and its median slowdown
-against the set's fastest member. A cell PASSES at a rate when its admitted+coalesced argmin's
-slowdown is at most the spread or is not a coalesced leaf (the issue's criterion), its agreement is
-no lower than the listing's own, and its admitted-set argmin is no slower than the listing's.
+over its own replicates (1.0 with fewer than 3). A cell where fewer than two candidates join or no
+admitted candidates join (an empty `admitted+coalesced` pick set, including after `--no-coalesced`
+or in a `--staged-rate` `nostg` reference) is refused (exit 2, no stdout) rather than evaluated
+vacuously. Per cell and rate: the agreement
+(decided pairs, measured more than the band apart, ordered as measured; a score tie orders none),
+and per pick set -- `admitted` (the explain line's admitted=true, labels without `coal-`) and
+`admitted+coalesced` -- the score's argmin (ties to the listing order, model_default's rule) and
+its median slowdown against the set's fastest member. A cell PASSES at a rate when its
+admitted+coalesced argmin is present and either is not a coalesced leaf or has slowdown at most the
+spread (the issue's criterion), its agreement is no lower than the listing's own, and its
+admitted-set argmin is no slower than the listing's.
 
 The sweep (no --rate) prints one row per rate on a log grid and the rate the cells agree on: the
 largest number of passing cells, then the smallest worst slowdown, then the highest least
@@ -461,6 +465,10 @@ def main():
         if len(cands) < 2:
             print(f"gh1600_txn_fit: {name}: fewer than two candidates join", file=sys.stderr)
             return 2
+        if not any(c["admitted"] for c in cands.values()):
+            # An empty admitted+coalesced pick set has no pick to judge and no spread source.
+            print(f"gh1600_txn_fit: {name}: no admitted candidates join", file=sys.stderr)
+            return 2
         if args.shared_rate is not None and any(
                 k["shl"] is None for c in cands.values() for k in c["kernels"]):
             # A listing without shl= would re-score to itself at every rate and pass vacuously.
@@ -503,6 +511,11 @@ def main():
                 print(f"gh1600_txn_fit: {name}: the nostg listing does not rebuild from its kernel"
                       " legs", file=sys.stderr)
                 return 2
+            if not any(c["admitted"] for c in ref_cands.values()):
+                # An all-unadmitted nostg reference has no pick to anchor base_adm_slow.
+                print(f"gh1600_txn_fit: {name}: nostg listing has no admitted candidates",
+                      file=sys.stderr)
+                return 2
             base = evaluate(ref_cands, None, args.sector, args.band)
         summaries.append(
             f"{name}: joined={len(cands)} spread={spread:.3f} uncovered_accesses={unc}"
@@ -520,9 +533,10 @@ def main():
             pick, slow, best = sets.get("admitted+coalesced", (None, 1.0, None))
             _, adm_slow, _ = sets.get("admitted", (None, 1.0, None))
             _, base_adm_slow, _ = base[2].get("admitted", (None, 1.0, None))
-            # The issue's criterion: the argmin is never a COALESCED leaf slower than the spread;
-            # beside it, no agreement and no admitted-set argmin worse than the listing's own.
-            coalesced_ok = "coal-" not in (pick or "") or slow <= spread
+            # The issue's criterion: the argmin is present and never a COALESCED leaf slower than
+            # the spread; beside it, no agreement and no admitted-set argmin worse than the
+            # listing's own.
+            coalesced_ok = pick is not None and ("coal-" not in pick or slow <= spread)
             ok = (coalesced_ok and agree >= base[0] - 1e-9
                   and adm_slow <= base_adm_slow + 1e-9)
             rows.append((name, agree, pick, slow, best, ok, sets, ranks, cands))

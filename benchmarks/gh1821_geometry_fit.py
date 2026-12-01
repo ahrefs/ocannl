@@ -19,9 +19,9 @@ Usage: gh1821_geometry_fit.py OUT [--arm ARM] [--multiprocessors P] [--warp W] [
         against positive 12-column stock rows (replicates kept independent of same-label rows at
         other digests) and census-selected `F_seeded[...]` by exact label, and refuses conflicting
         censuses or missing attributed incumbents (`preset_unmatched` / `seeded_plan_unmatched`,
-        exit 2, no stdout) as well as any cell where fewer than two candidates join (exit 2, no
-        stdout). Archives without census logs keep the legacy `baseline` / unique `F_seeded[...]`
-        lookup.
+        exit 2, no stdout) as well as any cell where fewer than two candidates join or no admitted
+        candidates join (empty `admitted+coalesced` pick set; exit 2, no stdout). Archives without
+        census logs keep the legacy `baseline` / unique `F_seeded[...]` lookup.
   --arm the listing to re-score (default `shipped`): the fill-only reference F, i.e. scored with no
         staged-copy term and a continuous fill (`shipped` before gh-ocannl-1821 on CUDA; `noocc`
         on HIP, whose shipped listing carries an occupancy factor).
@@ -48,9 +48,9 @@ Per cell it prints the agreement (decided pairs, measured more than the band apa
 measured; a tie orders none), and the admitted+coalesced and admitted-only argmins (ties to the
 listing order, model_default's rule; `none` when a pick set is empty) with their median slowdown
 against the fastest member, and the measured spread (the fastest admitted candidate's p90/p10 over
-its replicates, 1.0 under 3 or when no candidate is admitted): #1600's criterion passes where the
-admitted+coalesced argmin is absent, not coalesced, or within the spread, at an agreement no lower
-than F's.
+its replicates, 1.0 under 3): cells with no admitted candidates are refused at load time (exit 2,
+no stdout), and #1600's criterion passes only where the admitted+coalesced argmin is present and
+either not coalesced or within the spread, at an agreement no lower than F's.
 """
 
 import argparse
@@ -146,6 +146,9 @@ def load(out, arm):
                          "bgrid": bool(g and g.group(6)), "coal": bool(g and g.group(7))})
         if len(rows) < 2:
             raise ValueError(f"{cell}: fewer than two candidates join")
+        if not any(r["adm"] for r in rows):
+            # An empty admitted+coalesced pick set has no pick to judge and no spread source.
+            raise ValueError(f"{cell}: no admitted candidates join")
         # The seeded plan borrows the geometry of a leaf whose main kernel matches its own.
         for r in rows:
             if r["geo"] is None and r["kernels"]:
@@ -225,7 +228,7 @@ def report(tag, res, base=None):
     passing = 0
     for i, (cell, agr, sets, spr) in enumerate(res):
         pick, slow, _ = sets.get("admitted+coalesced", (None, 1.0, None))
-        ok = ((pick is None or not pick["coal"] or slow <= spr)
+        ok = (pick is not None and (not pick["coal"] or slow <= spr)
               and (base is None or agr >= base[i][1] - 1e-9))
         passing += ok
         argmin = f"{pick['label']!r}@{slow:.3f}" if pick is not None else "none"
