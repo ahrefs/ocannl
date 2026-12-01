@@ -2002,6 +2002,9 @@ let cycle x = x + 1|}
       ("Ctx_wrap", {|include Context|});
       ("Ctx_shadow", {|include Context
 let compile x = x|});
+      ("Ctx_capture", {|let compile = Context.compile
+let execute = compile
+let compile x = x|});
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2321,6 +2324,13 @@ let _ = Ctx_wrap.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx co
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Ctx_shadow.run ctx routine|},
       "staged callback" );
+    ( "a support helper capturing an earlier compiler binding before rebinding keeps reach",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Ctx_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "the rebound pure helper in that support module does not qualify a dummy staged callback",
+      {|let _ = Ctx_capture.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
       "none" );

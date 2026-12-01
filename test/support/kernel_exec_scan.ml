@@ -311,7 +311,11 @@ let rec included_paths_of members =
 type val_denotes =
   | Local
   | Backend_val
-  | Top_self of string  (** a binding of the harness module currently being scanned, with its key *)
+  | Top_self of string * route list * bool
+      (** a binding of the harness module currently being scanned: its exported key, plus the routes
+          and compilation reach computed for that specific binding so a later rebinding of the same
+          name cannot erase what earlier bindings captured *)
+  | Top_rec of string  (** a recursive sibling binding while walking its own [let rec] group *)
   | Opened of mod_denotes
   | Mod_bound of mod_denotes
 
@@ -582,7 +586,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                 | frame :: rest -> (
                     match Map.find frame key with
                     | Some (Mod_bound denotes) -> Some denotes
-                    | Some (Local | Backend_val | Top_self _ | Opened _) | None -> (
+                    | Some (Local | Backend_val | Top_self _ | Top_rec _ | Opened _) | None -> (
                         match Map.find frame open_frame_key with
                         | Some (Opened (Paths ps)) ->
                             let exported =
@@ -614,7 +618,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                                 walk_frames seen_opens rest)
                         | Some
                             ( Opened (Unpacked_backend | Shadowed)
-                            | Local | Backend_val | Top_self _ | Mod_bound _ )
+                            | Local | Backend_val | Top_self _ | Top_rec _ | Mod_bound _ )
                         | None ->
                             walk_frames seen_opens rest))
               in
@@ -680,7 +684,9 @@ let make_walker ~harness ~self ~on_item ~on_include =
                           | Val_hit -> true
                           | Val_shadowed -> false
                           | Val_not_found -> walk_frames rest)
-                      | Some (Opened Shadowed | Local | Backend_val | Top_self _ | Mod_bound _)
+                      | Some
+                          ( Opened Shadowed
+                          | Local | Backend_val | Top_self _ | Top_rec _ | Mod_bound _ )
                       | None ->
                           walk_frames rest))
             in
@@ -733,7 +739,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
                   | frame :: rest -> (
                       match Map.find frame v with
                       | Some Backend_val -> true
-                      | Some (Local | Top_self _ | Opened _ | Mod_bound _) -> false
+                      | Some (Local | Top_self _ | Top_rec _ | Opened _ | Mod_bound _) -> false
                       | None -> (
                           match Map.find frame open_frame_key with
                           | Some (Opened (Paths ps)) ->
@@ -971,7 +977,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
             List.map2_exn bindings base ~f:(fun b d ->
                 match (d, var_name_of_pat b.pvb_pat) with
                 | Backend_val, _ -> Backend_val
-                | _, Some v -> Top_self (self_obj#self_item_key v)
+                | _, Some v -> Top_rec (self_obj#self_item_key v)
                 | _ -> d)
         | _ -> base
 
@@ -994,18 +1000,27 @@ let make_walker ~harness ~self ~on_item ~on_include =
               List.iter keys ~f:(fun key -> on_item key item_routes item_compiles);
               routes := saved_routes;
               compiles := saved_compiles;
-              exclude_key := None
-          | _ -> walk env b
+              exclude_key := None;
+              Some (item_routes, item_compiles)
+          | _ ->
+              walk env b;
+              None
         in
-        List.iter bindings ~f:walk_binding;
+        let binding_results = List.map bindings ~f:walk_binding in
         let base = self_obj#denotations env rec_flag bindings in
         match (self, !expr_depth) with
         | Some _, 0 ->
-            List.map2_exn bindings base ~f:(fun b d ->
-                match (d, var_name_of_pat b.pvb_pat) with
+            List.map3_exn bindings base binding_results ~f:(fun b d result ->
+                match (d, result) with
                 | Backend_val, _ -> Backend_val
-                | _, Some v -> Top_self (self_obj#self_item_key v)
-                | _ -> d)
+                | _, Some (item_routes, item_compiles) ->
+                    let key =
+                      match var_name_of_pat b.pvb_pat with
+                      | Some v -> self_obj#self_item_key v
+                      | None -> ""
+                    in
+                    Top_self (key, item_routes, item_compiles)
+                | _, None -> d)
         | _ -> base
 
       method! declare ~top env declaration =
@@ -1025,7 +1040,17 @@ let make_walker ~harness ~self ~on_item ~on_include =
               | [] -> ()
               | frame :: rest -> (
                   match Map.find frame name with
-                  | Some (Top_self key) -> ignore (record_harness_key key : bool)
+                  | Some (Top_self (key, binding_routes, binding_compiles)) ->
+                      (if not (List.is_empty binding_routes) then
+                         match Map.find harness.values key with
+                         | Some exported
+                           when (not (String.is_empty key))
+                                && keep_key key
+                                && List.equal Poly.equal exported binding_routes ->
+                             routes := Through key :: !routes
+                         | _ -> routes := binding_routes @ !routes);
+                      if binding_compiles then compiles := true
+                  | Some (Top_rec key) -> ignore (record_harness_key key : bool)
                   | Some (Local | Backend_val | Opened _ | Mod_bound _) -> ()
                   | None -> (
                       match Map.find frame open_frame_key with
@@ -1052,7 +1077,9 @@ let make_walker ~harness ~self ~on_item ~on_include =
                                 | None -> acc)
                           in
                           if not (hit_entry || hit_harness) then walk_frames rest
-                      | Some (Opened Shadowed | Local | Backend_val | Top_self _ | Mod_bound _)
+                      | Some
+                          ( Opened Shadowed
+                          | Local | Backend_val | Top_self _ | Top_rec _ | Mod_bound _ )
                       | None ->
                           walk_frames rest))
             in
