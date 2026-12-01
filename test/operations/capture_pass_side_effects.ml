@@ -971,10 +971,80 @@ let case_top_level_local_two_routines () =
   in
   let sib_expected = 6. +. (6. +. k_vals.(0)) in
   let got_sib1, got_sib2 = match got_sib with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
+  let mat_sib =
+    let km = mk "tlrusibmk" and tm = mk ~dims:[| 1 |] "tlrusibmt" in
+    let ym = mk ~dims:[| 1 |] "tlrusibmy" and om = mk ~dims:[| 1 |] "tlrusibmo" in
+    List.iter [ km; tm; ym; om ] ~f:materialize;
+    let llc_m =
+      List.reduce_exn ~f:seq
+        [
+          set tm [| fixed 0 |] (c 5.);
+          set tm [| fixed 0 |] (add (get tm [| fixed 0 |]) (c 1.));
+          set ym [| fixed 0 |] (add (get tm [| fixed 0 |]) (get km [| fixed 0 |]));
+          set om [| fixed 0 |] (add (get tm [| fixed 0 |]) (get ym [| fixed 0 |]));
+        ]
+    in
+    (List.hd_exn
+       (execute ~name:"cpse_tlru_sibm"
+          (optimize ~name:"cpse_tlru_sibm" llc_m)
+          ~seed:[ (km, k_vals); (om, blank 1) ]
+          ~read:[ om ])).(0)
+  in
   p
     (label
-   ^ ": R2 sibling Local_scope executes to (5 + 1) + ((5 + 1) + k[0]) in both operand orders")
-    (Float.equal got_sib1 sib_expected && Float.equal got_sib2 sib_expected);
+   ^ ": R2 sibling Local_scope matches materialized replay-time oracle in both operand orders")
+    (Float.equal got_sib1 mat_sib && Float.equal got_sib2 mat_sib
+   && Float.equal got_sib1 sib_expected);
+
+  (* Self-contained sibling [Local_scope] inside an inherited template: Routine 1 stores virtual
+     [ys[0] := Local_scope tmp_s { tmp_s := 5; tmp_s := tmp_s + 1 } + Get_local tmp_s], and Routine
+     2 reads [ys[0]] without any external declaration of [tmp_s]. *)
+  let ys = mk ~dims:[| 1 |] "tlrsy" and tmp_s_tn = mk ~dims:[| 1 |] "tlrstmp" in
+  let out_ys = mk ~dims:[| 1 |] "tlrsouty" in
+  materialize out_ys;
+  virtualize tmp_s_tn;
+  let tmp_s = LL.get_scope tmp_s_tn in
+  let llc_s1 =
+    set ys
+      [| fixed 0 |]
+      (add
+         (scope_of
+            ~orig_indices:[| fixed 0 |]
+            tmp_s
+            (seq
+               (LL.Set_local (tmp_s, c 5.))
+               (LL.Set_local (tmp_s, add (LL.Get_local tmp_s) (c 1.)))))
+         (LL.Get_local tmp_s))
+  in
+  let os1 = optimize ~name:"cpse_tlrs_r1" llc_s1 in
+  let llc_s2 = set out_ys [| fixed 0 |] (get ys [| fixed 0 |]) in
+  let os2 = optimize_in (LL.copy_optimize_ctx os1.LL.optimize_ctx) ~name:"cpse_tlrs_r2" llc_s2 in
+  p
+    (label ^ ": R2 reading self-contained sibling-scope template without tmp inlines cleanly")
+    (known_virtual os2 ys && count_get os2 ys = 0);
+  let got_s2 =
+    (List.hd_exn (execute ~name:"cpse_tlrs_r2" os2 ~seed:[ (out_ys, blank 1) ] ~read:[ out_ys ])).(0)
+  in
+  let mat_s2 =
+    let tm = mk ~dims:[| 1 |] "tlrsmt" and om = mk ~dims:[| 1 |] "tlrsmo" in
+    List.iter [ tm; om ] ~f:materialize;
+    let llc_sm =
+      List.reduce_exn ~f:seq
+        [
+          set tm [| fixed 0 |] (c 5.);
+          set tm [| fixed 0 |] (add (get tm [| fixed 0 |]) (c 1.));
+          set om [| fixed 0 |] (add (get tm [| fixed 0 |]) (get tm [| fixed 0 |]));
+        ]
+    in
+    (List.hd_exn
+       (execute ~name:"cpse_tlrs_m"
+          (optimize ~name:"cpse_tlrs_m" llc_sm)
+          ~seed:[ (om, blank 1) ]
+          ~read:[ om ])).(0)
+  in
+  p
+    (label ^ ": R2 self-contained sibling-scope template matches materialized oracle")
+    (Float.equal got_s2 mat_s2 && Float.equal got_s2 12.);
 
   (* Fixed-index component omission: Routine 1 stores [yf[0] := tmp_f + k[0]] and [yf[1] := 7.], and
      Routine 2 reads only [yf[1]] without declaring [tmp_f]. Because the [yf[0]] component is

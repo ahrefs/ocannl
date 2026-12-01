@@ -71,7 +71,9 @@ top-level Declare_local across two routines: R2 Local_scope declaring tmp_u in b
 top-level Declare_local across two routines: R2 Local_scope declaring tmp_u in body executes to 9 + k[0]: true
 top-level Declare_local across two routines: R2 Local_scope reading y before Declare_local tmp_u is refused with 19:declare-local: true
 top-level Declare_local across two routines: R2 sibling Local_scope supplying tmp_u inlines inherited y cleanly: true
-top-level Declare_local across two routines: R2 sibling Local_scope executes to (5 + 1) + ((5 + 1) + k[0]) in both operand orders: true
+top-level Declare_local across two routines: R2 sibling Local_scope matches materialized replay-time oracle in both operand orders: true
+top-level Declare_local across two routines: R2 reading self-contained sibling-scope template without tmp inlines cleanly: true
+top-level Declare_local across two routines: R2 self-contained sibling-scope template matches materialized oracle: true
 top-level Declare_local across two routines: R2 reading only fixed cell y[1] without tmp omits y[0] and inlines cleanly: true
 top-level Declare_local across two routines: R2 reading omitted-local cell y[1] executes to 7.: true
 top-level Declare_local across two routines: R2 reading dead-Where-arm cell yw[1] without tmp elides arm and inlines cleanly: true

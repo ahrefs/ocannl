@@ -3447,16 +3447,32 @@ let computation_reads_merge ~self code =
    skips them. *)
 let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
   let empty = Set.empty (module Scope_id) in
+  (* gh-ocannl-2258, gh-ocannl-2551: live non-retracted [Local_scope] binders directly in a
+     statement's scalar expression are declared in that statement's shared block and are visible to
+     sibling operands of the same statement. *)
+  let rec top_scope_binders acc (sc : scalar_t) =
+    match sc with
+    | Local_scope { id; _ } -> if scope_retracts id.tn then acc else Set.add acc id
+    | Get_dynamic { dyn_value = v, _; _ } -> top_scope_binders acc v
+    | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> top_scope_binders acc v
+    | Ternop (_, (a, _), (b, _), (c, _)) ->
+        top_scope_binders (top_scope_binders (top_scope_binders acc a) b) c
+    | Binop (_, (a, _), (b, _)) -> top_scope_binders (top_scope_binders acc a) b
+    | Unop (_, (a, _)) -> top_scope_binders acc a
+    | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
+  in
   let rec scalar bound acc (sc : scalar_t) =
     match sc with
     | Get_local id -> if Set.mem bound id then acc else Set.add acc id
     | Local_scope { id; body; _ } ->
         if scope_retracts id.tn then acc else fst (stmt (Set.add bound id) acc body)
     | Get_dynamic { dyn_value = v, _; _ } -> scalar bound acc v
+    | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> scalar bound acc v
     | Ternop (_, (a, _), (b, _), (c, _)) -> scalar bound (scalar bound (scalar bound acc a) b) c
     | Binop (_, (a, _), (b, _)) -> scalar bound (scalar bound acc a) b
     | Unop (_, (a, _)) -> scalar bound acc a
     | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
+  and scalar_rhs bound acc (sc : scalar_t) = scalar (top_scope_binders bound sc) acc sc
   and stmt bound acc (c : t) : Set.M(Scope_id).t * Set.M(Scope_id).t =
     match c with
     | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Zero_out _ -> (acc, bound)
@@ -3469,20 +3485,24 @@ let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
     | Scan_loop { from_; to_; carried; body; _ } ->
         if from_ > to_ then (acc, bound)
         else
-          let acc = List.fold carried ~init:acc ~f:(fun acc c -> scalar bound acc c.init) in
+          let acc = List.fold carried ~init:acc ~f:(fun acc c -> scalar_rhs bound acc c.init) in
           let inner_bound =
             List.fold carried ~init:bound ~f:(fun b c -> Set.add (Set.add b c.prev) c.next)
           in
           (fst (stmt inner_bound acc body), bound)
-    | If { cond = c, _; body } -> (fst (stmt bound (scalar bound acc c) body), bound)
-    | Set { tn; llsc; _ } -> ((if Tn.equal tn self then scalar bound acc llsc else acc), bound)
+    | If { cond = c, _; body } -> (fst (stmt bound (scalar_rhs bound acc c) body), bound)
+    | Set { tn; llsc; _ } -> ((if Tn.equal tn self then scalar_rhs bound acc llsc else acc), bound)
     | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        ((if Tn.equal tn self then scalar bound (scalar bound acc v) llsc else acc), bound)
+        ( (if Tn.equal tn self then
+             let rhs_bound = top_scope_binders (top_scope_binders bound v) llsc in
+             scalar rhs_bound (scalar rhs_bound acc v) llsc
+           else acc),
+          bound )
     | Set_from_vec { tn; arg = a, _; _ } ->
-        ((if Tn.equal tn self then scalar bound acc a else acc), bound)
+        ((if Tn.equal tn self then scalar_rhs bound acc a else acc), bound)
     | Set_local (id, llsc) ->
         let acc = if Set.mem bound id then acc else Set.add acc id in
-        (scalar bound acc llsc, bound)
+        (scalar_rhs bound acc llsc, bound)
     | Tile_mma { fallback; _ } -> (fst (stmt bound acc fallback), bound)
   in
   fst (stmt empty empty code)
