@@ -1147,13 +1147,18 @@ module Routine_logging_source = struct
     | Labelled_arg a, Labelled_arg b -> String.equal a b
     | Positional _, Labelled_arg _ | Labelled_arg _, Positional _ -> false
 
-  type slot_proj = Whole | List_nth of int | List_drop of int
+  type proj_step = Nth of int | Drop of int | Rev | Any
 
-  let equal_slot_proj a b =
+  let equal_proj_step a b =
     match (a, b) with
-    | Whole, Whole -> true
-    | List_nth i, List_nth j | List_drop i, List_drop j -> Int.equal i j
+    | Nth i, Nth j | Drop i, Drop j -> Int.equal i j
+    | Rev, Rev | Any, Any -> true
     | _ -> false
+
+  type slot_proj = proj_step list
+
+  let whole_proj : slot_proj = []
+  let equal_slot_proj = List.equal equal_proj_step
 
   type slot_binding = arg_slot * slot_proj
 
@@ -1177,14 +1182,27 @@ module Routine_logging_source = struct
 
   let flow_nonempty flow = flow.carries_flag || not (List.is_empty flow.params)
 
+  let append_step proj step =
+    match step with
+    | Drop 0 -> Some proj
+    | _ -> (
+        match List.rev proj with
+        | [] -> Some [ step ]
+        | Any :: _ -> Some proj
+        | Nth _ :: _ -> ( match step with Any -> Some proj | Nth _ | Drop _ | Rev -> None)
+        | Drop a :: rev_init -> (
+            match step with
+            | Drop b -> Some (List.rev (Drop (a + b) :: rev_init))
+            | Nth b -> Some (List.rev (Nth (a + b) :: rev_init))
+            | Rev | Any -> Some (proj @ [ step ]))
+        | Rev :: rev_init -> (
+            match step with
+            | Rev -> Some (List.rev rev_init)
+            | Nth _ | Drop _ | Any -> Some (proj @ [ step ])))
+
   let compose_proj outer inner =
-    match (outer, inner) with
-    | Whole, p -> Some p
-    | List_drop n, Whole -> Some (List_drop n)
-    | List_drop n, List_nth k -> Some (List_nth (n + k))
-    | List_drop n, List_drop k -> Some (List_drop (n + k))
-    | List_nth _, Whole -> Some outer
-    | List_nth _, (List_nth _ | List_drop _) -> None
+    List.fold inner ~init:(Some outer) ~f:(fun acc step ->
+        Option.bind acc ~f:(fun proj -> append_step proj step))
 
   let shift_flow delta flow =
     {
@@ -1202,19 +1220,29 @@ module Routine_logging_source = struct
   let shape_nonempty shape = flow_nonempty (whole_flow shape)
   let cons_shape hd tl = { prefix = hd :: tl.prefix; tail = tl.tail; closed = tl.closed }
 
-  let rev_shape s =
-    if s.closed then { prefix = List.rev s.prefix; tail = empty_flow; closed = true }
-    else opaque_shape (whole_flow s)
+  let apply_step_shape step ({ prefix; tail; closed } as shape) =
+    let prefix_len = List.length prefix in
+    match step with
+    | Drop 0 -> shape
+    | Drop n ->
+        if n <= prefix_len then { prefix = List.drop prefix n; tail; closed }
+        else if closed then empty_list_shape
+        else { prefix = []; tail = shift_flow [ Drop (n - prefix_len) ] tail; closed = false }
+    | Nth n ->
+        if n < prefix_len then opaque_shape (List.nth_exn prefix n)
+        else if closed then opaque_shape empty_flow
+        else opaque_shape (shift_flow [ Nth (n - prefix_len) ] tail)
+    | Rev ->
+        if closed then { prefix = List.rev prefix; tail = empty_flow; closed = true }
+        else opaque_shape (shift_flow [ Rev ] (whole_flow shape))
+    | Any -> opaque_shape (shift_flow [ Any ] (whole_flow shape))
 
-  let head_flow_of_shape { prefix; tail; _ } =
-    match prefix with hd :: _ -> hd | [] -> shift_flow (List_nth 0) tail
+  let project_shape proj shape =
+    whole_flow (List.fold proj ~init:shape ~f:(fun acc step -> apply_step_shape step acc))
 
-  let tail_shape_of_shape { prefix; tail; closed } =
-    match prefix with
-    | _ :: rest -> { prefix = rest; tail; closed }
-    | [] ->
-        if closed then empty_list_shape
-        else { prefix = []; tail = shift_flow (List_drop 1) tail; closed = false }
+  let rev_shape s = apply_step_shape Rev s
+  let head_flow_of_shape s = project_shape [ Nth 0 ] s
+  let tail_shape_of_shape s = apply_step_shape (Drop 1) s
 
   let union_shape a b =
     let rec zip p1 p2 =
@@ -1230,18 +1258,13 @@ module Routine_logging_source = struct
 
   let append_shape a b =
     if a.closed then { prefix = a.prefix @ b.prefix; tail = b.tail; closed = b.closed }
-    else { prefix = a.prefix; tail = union_flow a.tail (whole_flow b); closed = false }
-
-  let project_shape proj { prefix; tail; _ } =
-    let prefix_len = List.length prefix in
-    match proj with
-    | Whole | List_drop 0 -> whole_flow { prefix; tail; closed = false }
-    | List_nth n ->
-        if n < prefix_len then List.nth_exn prefix n
-        else shift_flow (List_nth (n - prefix_len)) tail
-    | List_drop n ->
-        if n <= prefix_len then List.fold (List.drop prefix n) ~init:tail ~f:union_flow
-        else shift_flow (List_drop (n - prefix_len)) tail
+    else if b.closed && List.is_empty b.prefix then a
+    else
+      {
+        prefix = a.prefix;
+        tail = union_flow (shift_flow [ Any ] a.tail) (shift_flow [ Any ] (whole_flow b));
+        closed = false;
+      }
 
   type debug_logs_state = Unset | Enabled | Disabled
 
@@ -1263,7 +1286,7 @@ module Routine_logging_source = struct
   let launcher ~pos_arity ~argv_pos =
     {
       owner = 0;
-      slots = [ (Positional argv_pos, Whole) ];
+      slots = [ (Positional argv_pos, whole_proj) ];
       pos_arity;
       pos_consumed = 0;
       req_labels = [];
@@ -2094,10 +2117,10 @@ module Routine_logging_source = struct
       | Some elems ->
           List.fold elems ~init:empty_list_shape ~f:(fun acc e ->
               append_shape acc (arg_shape_of env e))
-      | None -> opaque_shape (arg_flow_of env arg)
+      | None -> opaque_shape (shift_flow [ Any ] (arg_flow_of env arg))
     and filter_opt_shape_of env arg =
       match literal_list_elements arg with
-      | None -> opaque_shape (arg_flow_of env arg)
+      | None -> opaque_shape (shift_flow [ Any ] (arg_flow_of env arg))
       | Some elems ->
           let rec build prefix = function
             | [] -> { prefix = List.rev prefix; tail = empty_flow; closed = true }
@@ -2109,7 +2132,7 @@ module Routine_logging_source = struct
                   | None ->
                       let tail =
                         List.fold (e :: rest) ~init:empty_flow ~f:(fun acc x ->
-                            union_flow acc (arg_flow_of env x))
+                            union_flow acc (shift_flow [ Any ] (arg_flow_of env x)))
                       in
                       { prefix = List.rev prefix; tail; closed = false })
           in
@@ -2244,7 +2267,7 @@ module Routine_logging_source = struct
                       in
                       (pos, req_labels, opt_defaults, Labelled_arg name)
                 in
-                let param_env = bind_param_pattern param_env owner slot Whole pat in
+                let param_env = bind_param_pattern param_env owner slot whole_proj pat in
                 let has_named = has_named || not (List.is_empty (Scope.pattern_vars [ pat ])) in
                 (next_pos, req_labels, opt_defaults, param_env, has_named)
             | Pparam_newtype _ -> (pos, req_labels, opt_defaults, param_env, has_named))
@@ -2325,7 +2348,7 @@ module Routine_logging_source = struct
         | `Body body -> ignore (collector#expression param_env body : expression)
         | `Cases (case_slot, cases) ->
             List.iter cases ~f:(fun c ->
-                let case_env = bind_param_pattern param_env owner case_slot Whole c.pc_lhs in
+                let case_env = bind_param_pattern param_env owner case_slot whole_proj c.pc_lhs in
                 Option.iter c.pc_guard ~f:(fun g ->
                     ignore (collector#expression case_env g : expression));
                 ignore (collector#expression case_env c.pc_rhs : expression)));
@@ -7442,6 +7465,14 @@ let family_control () =
          | [] -> invalid_arg \"argv\"\n\
          let () = ignore (launch (List.rev [ \"--ocannl_debug_log_from_routines=true\"; \
          \"--child\" ]))\n" );
+      ( "wrapper reversing symbolic argv parameter preserves flag moved to args tail",
+        "let launch argv = match List.rev argv with _ :: args -> Fresh_process.run args | [] -> \
+         invalid_arg \"argv\"\n\
+         let () = ignore (launch [ \"--ocannl_debug_log_from_routines=true\"; \"--child\" ])\n" );
+      ( "wrapper double-reversing symbolic argv parameter restores original head/tail order",
+        "let launch argv = match List.rev (List.rev argv) with _ :: args -> Fresh_process.run args \
+         | [] -> invalid_arg \"argv\"\n\
+         let () = ignore (launch [ \"--child\"; \"--ocannl_debug_log_from_routines=true\" ])\n" );
       ( "forwarding wrapper preserves destructured tail projection when flag is in tail",
         "let launch = function _ :: args -> Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
          let forward args = launch args\n\
@@ -7531,6 +7562,10 @@ let family_control () =
          | [] -> invalid_arg \"argv\"\n\
          let () = ignore (launch (List.rev [ \"--child\"; \
          \"--ocannl_debug_log_from_routines=true\" ]))\n" );
+      ( "wrapper reversing symbolic argv parameter drops flag moved to discarded head",
+        "let launch argv = match List.rev argv with hint :: args -> Printf.eprintf \"%s\" hint; \
+         Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
+         let () = ignore (launch [ \"--child\"; \"--ocannl_debug_log_from_routines=true\" ])\n" );
       ( "forwarding wrapper preserves destructured tail projection when flag is only in head",
         "let launch = function _ :: args -> Fresh_process.run args | [] -> invalid_arg \"argv\"\n\
          let forward args = launch args\n\
