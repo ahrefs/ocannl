@@ -23,14 +23,14 @@ bench_launcher_identity() {
 }
 
 run_with_launcher_identity() {
-  local bench_launcher_id=
+  local bench_launcher_id= os_name=
   if bench_launcher_identity; then
     env -u BENCH_LAUNCHER_FD "BENCH_LAUNCHER_ID=$bench_launcher_id" "$@"
-  elif [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
-    printf '%s\n' \
-      "launcher-identity: failed to read Linux launcher identity from /proc/${BASHPID:-$$}/stat; refusing to launch without handoff" >&2
-    return 1
-  else
+  elif os_name=$(uname -s 2>/dev/null) && [ -n "$os_name" ] && [ "$os_name" != Linux ]; then
     env -u BENCH_LAUNCHER_FD -u BENCH_LAUNCHER_ID "$@"
+  else
+    printf '%s\n' \
+      "launcher-identity: failed to read launcher identity from /proc/${BASHPID:-$$}/stat (uname -s: ${os_name:-unknown}); refusing to launch without handoff" >&2
+    return 1
   fi
 }

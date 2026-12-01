@@ -53,15 +53,15 @@ _launcher_guard_owners = []
 
 
 def _read_proc_stat(pid):
-    """Return ``(state, starttime)`` for Linux ``pid`` from ``/proc/<pid>/stat``, or ``None``."""
+    """Return ``(state, starttime, num_threads)`` for Linux ``pid`` from ``/proc/<pid>/stat``."""
     try:
         text = Path(f"/proc/{pid}/stat").read_text()
     except (FileNotFoundError, ProcessLookupError):
         return None
     try:
         fields = text.rsplit(")", 1)[1].split()
-        return fields[0], fields[19]
-    except IndexError:
+        return fields[0], fields[19], int(fields[17])
+    except (IndexError, ValueError):
         return None
 
 
@@ -130,7 +130,14 @@ def _fd_signalled(fd):
 
 def _launcher_id_alive(pid, starttime):
     info = _read_proc_stat(pid)
-    return info is not None and info[0] != "Z" and info[1] == starttime
+    if info is None or info[1] != starttime:
+        return False
+    if info[0] != "Z":
+        return True
+    # On Linux, a multithreaded process whose thread-group leader called pthread_exit() reports
+    # state 'Z' with num_threads > 1 while non-leader threads remain alive.
+    num_threads = info[2] if len(info) > 2 else 1
+    return num_threads > 1
 
 
 def _set_pdeathsig_term():
