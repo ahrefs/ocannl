@@ -261,6 +261,85 @@ ok: population -- the kernel-text population keeps only the routes reaching a bu
 ok: entry -- an entry spelled through an alias
 ok: entry -- an entry in a comment is not spelled
 ok: executing -- a staged callback naming a node is a member
+ok: executing -- a dummy staged callback in a pure AST walk is not a member
+ok: executing -- a dummy staged callback with pure harness builders and in-memory rendering is not a member
+ok: executing -- a dummy staged callback beside an unqualified local compile is not a member
+ok: executing -- a staged callback compiled through lowered_transform is a member
+ok: executing -- a staged callback in a test calling Train.forward_once is a member
+ok: executing -- a staged callback in a test tuning through Autotune.Make is a member
+ok: executing -- a staged callback in a test aliasing Autotune.Make under open Autotune is a member
+ok: executing -- a staged callback compiled through a named backend module is a member
+ok: executing -- a dummy staged callback beside Backends.backend_module lookup alone is not a member
+ok: executing -- a dummy staged callback unpacking a backend module without compile or link is not a member
+ok: executing -- a dummy staged callback calling Backends.impl_of_backend or unwrap without compile or link is not a member
+ok: executing -- a dummy staged callback in Backends.with_backend without compile or link is not a member
+ok: executing -- a staged callback compiled through an unpacked Backends.backend_module is a member
+ok: executing -- a staged callback compiled through a conditional Backends.backend_module is a member
+ok: executing -- a dummy staged callback unpacking a conditional backend without compile or link is not a member
+ok: executing -- a staged callback linked through Backends.unwrap and bi_module is a member
+ok: executing -- a staged callback compiled inside Backends.with_backend is a member
+ok: executing -- a staged callback compiled through Autotune.Context_driver.compile without prelowered is a member
+ok: executing -- a staged callback compiled through Autotune.Context_driver.compile_outcome under open Autotune is a member
+ok: executing -- a staged callback compiled through a five-step module alias chain is a member
+ok: executing -- a dummy staged callback calling a locally shadowed Context module is not a member
+ok: executing -- a staged callback compiled through a parameter annotated with Backends.backend_module is a member
+ok: executing -- a staged callback compiled through a let binding annotated with Ir.Backend_intf.Backend is a member
+ok: executing -- a dummy staged callback unpacking a let binding annotated with Ir.Backend_intf.Backend without compile or link is not a member
+ok: executing -- a later open overrides an earlier value binding of a harness value
+ok: executing -- a later open of Context overrides an earlier local compile binding
+ok: executing -- a harness helper compiling inside a local module retains its route
+ok: executing -- a qualified call into a nested harness module keeps its route
+ok: executing -- a nested harness module reached under open of its parent keeps its route
+ok: executing -- a later open of Ocannl overrides an earlier local module Train
+ok: executing -- a local module Train after open Ocannl shadows Ocannl.Train
+ok: executing -- a later open of Base does not override an earlier local module Context
+ok: executing -- an unrelated record with a bi_module field unpacked for an in-memory renderer is not a member
+ok: executing -- an unrelated record pattern matching a bare bi_module field is not a member
+ok: executing -- a qualified Backends.bi_module record pattern unpacking and compiling is a member
+ok: executing -- open Ocannl does not override a local Context = Train alias
+ok: executing -- a nested harness module colliding with another top-level support module keeps its route
+ok: executing -- a support module re-exporting another harness module via module alias keeps its route
+ok: executing -- a staged callback compiled inside a Backends.with_backend function callback is a member
+ok: executing -- a shadowed with_backend under open Backends does not qualify a pure renderer
+ok: executing -- a later open Backends overrides an earlier local with_backend
+ok: executing -- opening a local renderer module after open Backends shadows with_backend
+ok: executing -- opening Backends after a local renderer module overrides its with_backend
+ok: executing -- a staged callback compiled through a local module unpacking a backend binding is a member
+ok: executing -- a staged callback compiled through a support module including Context is a member
+ok: executing -- a support module including Context then shadowing compile does not qualify a dummy staged callback
+ok: executing -- an unshadowed compiler entry from a support module including Context still qualifies staged
+ok: executing -- a support module including Context then a pure module exporting compile drops compile
+ok: executing -- an unshadowed compiler entry after a pure include still qualifies staged
+ok: executing -- opening a pure support module after Autotune.Context_driver shadows compile
+ok: executing -- opening Autotune.Context_driver after a pure support module restores compile
+ok: executing -- a support helper capturing an earlier compiler binding before rebinding keeps reach
+ok: executing -- the rebound pure helper in that support module does not qualify a dummy staged callback
+ok: executing -- a support module rebinding a staged helper through another binding converges and stays pure alone
+ok: executing -- a support module rebinding a staged helper qualifies alongside compilation
+ok: executing -- a support helper capturing a submodule compiler before module rebinding keeps reach
+ok: executing -- the rebound pure submodule in that support module does not qualify a dummy staged callback
+ok: executing -- a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach
+ok: executing -- the rebound pure sibling after that let rec group does not qualify a dummy staged callback
+ok: executing -- a support helper capturing a nested submodule staged callback before outer rebinding keeps its route
+ok: executing -- the replaced nested submodule does not keep the earlier staged route
+ok: executing -- a support helper referencing a compiler from an inline struct include keeps reach
+ok: executing -- a support helper capturing an internal sibling value before enclosing module rebinding keeps its route
+ok: executing -- a support module aliasing a submodule that included a harness before rebinding keeps its route
+ok: executing -- the replaced submodule in that harness alias support module loses its route
+ok: executing -- an anonymous open inside a support module does not overwrite its earlier exported helper
+ok: executing -- a support helper referencing a binding shadowed by an anonymous open stays pure
+ok: executing -- an exported alias of a module opened from an anonymous struct forwards its routes
+ok: executing -- an include of a module opened from an anonymous struct forwards its routes
+ok: executing -- the anonymously opened module itself is not exported
+ok: executing -- a staged callback compiled through a backend carrier exported by a support module is a member
+ok: executing -- a dummy staged callback unpacking a support module backend carrier without compile is not a member
+ok: executing -- calling a support module including Context without staged or prelowered is not a member
+ok: executing -- a staged callback compiled through a local module including Context is a member
+ok: executing -- a local module including Context then shadowing compile does not qualify a dummy staged callback
+ok: executing -- a staged callback beside Ll_test.execute keeps both routes
+ok: executing -- a pure staged-building harness helper called without compilation is not a member
+ok: executing -- a pure staged-building harness helper called alongside Context.compile is a member
+ok: executing -- a compiling staged-building harness helper is a member through include
 ok: executing -- matching on the constructor builds nothing
 ok: executing -- a hand-held lowering through the seam is a member
 ok: executing -- the seam forwarded as an optional argument is one too
