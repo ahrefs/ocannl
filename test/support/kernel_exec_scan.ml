@@ -1039,6 +1039,13 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
 
       method! opened ~top ~include_ env m =
         let _ = top in
+        let walked = !last_walked_members in
+        last_walked_members := None;
+        let m =
+          match (self, !expr_depth, m, walked) with
+          | Some _, 0, Some (Local_struct _), Some members -> Some (Local_struct members)
+          | _ -> m
+        in
         if include_ && Option.is_some self && !expr_depth = 0 then (
           record_reexport m;
           Option.iter m ~f:(fun d -> cur_self_members := Local_include d :: !cur_self_members));

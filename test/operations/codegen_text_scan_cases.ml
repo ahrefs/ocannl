@@ -2038,6 +2038,11 @@ module C = struct
   end
 end|}
       );
+      ( "Inline_include",
+        {|include struct
+  let compile = Context.compile
+end
+let execute = compile|} );
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2421,6 +2426,10 @@ let _ = Rec_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx
     ( "the replaced nested submodule does not keep the earlier staged route",
       {|let _ = (Mod_nested_capture.C.D.staged, Context.compile ctx comp bindings)|},
       "none" );
+    ( "a support helper referencing a compiler from an inline struct include keeps reach",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Inline_include.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
       "none" );
