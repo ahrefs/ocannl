@@ -2796,12 +2796,18 @@ let cpu_mma_epilogue_cell_updates (site : matmul_site) (opt : LL.optimized) =
   Option.some_if (updates > 0 && updates < cap) updates
 
 (* Upper bound on the renderer's [Cost_model.fork_join_updates] for a CPU tensorized site's Grid
-   launch (gh-ocannl-1857), saturated at the resolved floor. This reads the builder's geometry, not
-   the whole routine: the plain packed Grid launches once per enclosing column/reduction block.
-   Grid-outermost shapes instead contain those blocks. Packing stores and accumulator transfers
-   count as well as [Tile_mma]'s discounted MACs. Pads/edge partitions can only remove stores from
-   this full-block estimate; charging a fragment's two transfers per reduction block is deliberately
-   an upper bound.
+   launch (gh-ocannl-1857, gh-ocannl-2352), saturated at the resolved floor. This reads the
+   builder's geometry, not the whole routine: the plain packed Grid launches once per enclosing
+   column/reduction block. Grid-outermost shapes instead contain those blocks. Packing stores and
+   accumulator transfers count as well as [Tile_mma]'s discounted MACs. Pads/edge partitions can
+   only remove stores from this full-block estimate.
+
+   [Sched.contract_tensorized_accumulator] places a loop-site fragment's init-load and store-back
+   outside the outermost repeating reduction-block loop (before [pad_edge_partition] splits [k_o]),
+   so those transfers run once per output tile rather than repeating per reduction block. Statement-
+   site shapes (plain Grid, or a single reduction block) already have [reductions = 1]; only a
+   masked site whose accumulator aliases an operand blocks loop-site contraction and can fall back
+   to statement-site transfers inside the reduction loop.
 
    The fused epilogue runs once per output tile after the last reduction block. The renderer charges
    full padded extents and every lane iteration of its lane-0 guard. A serial shape or unknown
@@ -2853,7 +2859,20 @@ let cpu_mma_grid_updates_bound ?epilogue_cell_updates (site : matmul_site) (p : 
       then product [ 2; bm; bn ]
       else 0
     in
-    let body = add packing (add mma fragment) in
+    let acc_aliases_operand =
+      Ir.Tnode.equal site.m_d site.m_a || Ir.Tnode.equal site.m_d site.m_b
+    in
+    let fragment_repeats_with_reductions =
+      packed && acc_aliases_operand
+      && cpu_pack_acc_masked site ~sk_hoist:p.sk_hoist ~sk_grid:p.sk_grid
+           ~sk_pack_rest:p.sk_pack_rest ~bm ~bn:p.sk_bn
+    in
+    let body = add packing (add mma (if fragment_repeats_with_reductions then fragment else 0)) in
+    let once_per_tile =
+      add
+        (if fragment_repeats_with_reductions then 0 else fragment)
+        (product [ bm; bn; epilogue_cell_updates ])
+    in
     let reductions =
       if grid_outermost then product (blocks site.m_nk bk :: List.map site.m_ko ~f:snd)
       else if packed then 1
@@ -2866,7 +2885,7 @@ let cpu_mma_grid_updates_bound ?epilogue_cell_updates (site : matmul_site) (p : 
     let lanes = if packed then 1 else site.m_nj in
     add
       (product [ row_blocks; col_blocks; lanes; reductions; body ])
-      (product [ row_blocks; col_blocks; lanes; bm; bn; epilogue_cell_updates ])
+      (product [ row_blocks; col_blocks; lanes; once_per_tile ])
 
 let cpu_pack_partitions_k (site : matmul_site) ~bk =
   Option.is_some (Sched.pad_edge_breakpoint ~extent:site.m_nk ~block:bk)
