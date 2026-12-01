@@ -807,6 +807,84 @@ let () =
           | _ -> None)
     | _ -> None
   in
-  p "gh2516: auto gate preset comparison ignores barrier_rate and staged_idle_rate on a fixed leaf"
+  p "gh2516: auto gate preset comparison ignores barrier_rate on a fixed leaf"
     (Option.equal String.equal (fixed_pick fixed_limits_off) (Some "gpu 16x16x8/4x4")
-    && Option.equal String.equal (fixed_pick fixed_limits_extreme) (Some "gpu 16x16x8/4x4"))
+    && Option.equal String.equal (fixed_pick fixed_limits_extreme) (Some "gpu 16x16x8/4x4"));
+  (* gh-ocannl-2516: idle-only fixed-leaf witness on guarded wgrad (64x64x8/4x4 keeps its Workgroup
+     i < 8 copy guard and reports strictly positive staged_idle_copies). With [fill = None] and
+     [copy_rate = Some _], [choose_seeded_candidate] tries only the first geometry (64x64x8/4x4)
+     without reordering or falling through, so restoring [staged_idle_rate] inside [seeded_ranker]
+     would immediately reject admission under [staged_idle_rate = Some 1.0]. *)
+  let wg_dy = NTDSL.init ~l:"sd_2516_wg_dy" ~prec:Ir.Ops.single ~o:[ 128; 512 ] ~f:cell () in
+  let wg_x = NTDSL.init ~l:"sd_2516_wg_x" ~prec:Ir.Ops.single ~o:[ 128; 1024 ] ~f:cell () in
+  let%op wg_dw = wg_dy +* "ko; ki => oi" wg_x in
+  Train.set_materialized wg_dw.Tensor.value;
+  let wg_base =
+    Context.lowered_for_decisions ~name:"sd_2516_wgrad_idle" (Context.cpu ()) (Train.forward wg_dw)
+      Ir.Indexing.Empty
+  in
+  let wg_idle_bytes =
+    match Autotune.seeded_params ~limits:unrated_like ~min_reduction:32 wg_base with
+    | None -> 0.
+    | Some sp ->
+        let post =
+          Ir.Schedule.apply
+            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp wg_base)
+            { wg_base with Ir.Low_level.traced_store = Hashtbl.copy wg_base.traced_store }
+        in
+        let is_staged tn =
+          Set.mem post.workgroup_shared tn
+          && (not (Set.mem post.simdgroup_fragments tn))
+          && not (Set.mem post.masked_fragments tn)
+        in
+        let census = Ir.Cost_model.operand_census ~is_staged post.llc in
+        List.sum (module Float) census.oc_idle ~f:(fun c -> c.Ir.Cost_model.sc_bytes)
+  in
+  p "gh2516: guarded wgrad 64x64x8/4x4 leaf reports strictly positive staged_idle_copies"
+    Float.(wg_idle_bytes > 0.);
+  let idle_limits_off =
+    {
+      rog_like with
+      cache_capacity_bytes = Some 0;
+      cache_bandwidth = None;
+      transaction_rate = None;
+      multiprocessors = None;
+      fill_threads = None;
+      issue_rate = Some 1.0e12;
+      dram_bandwidth = Some 1.0e9;
+      staged_copy_rate = Some 1.0e12;
+      shared_load_rate = None;
+      staged_idle_rate = None;
+      barrier_rate = None;
+    }
+  in
+  let idle_limits_extreme = { idle_limits_off with staged_idle_rate = Some 1.0 } in
+  let idle_gate =
+    Autotune.Ranked
+      {
+        capacity = Some 0;
+        cache_rate = None;
+        scalar_rate = idle_limits_off.issue_rate;
+        dram_rate = idle_limits_off.dram_bandwidth;
+        matrix_rate = None;
+        gather_rate = None;
+        fill = None;
+        sector_rate = None;
+        wg_capacity = None;
+        copy_rate = idle_limits_off.staged_copy_rate;
+      }
+  in
+  let idle_pick limits =
+    match
+      Autotune.seeded_plan ~seed_gate:idle_gate ~facts:cuda_facts ~limits ~accum_prec:Fn.id
+        ~static_indices:[] wg_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  p "gh2516: auto gate preset comparison ignores staged_idle_rate on a guarded fixed leaf"
+    (Option.equal String.equal (idle_pick idle_limits_off) (Some "gpu 64x64x8/4x4")
+    && Option.equal String.equal (idle_pick idle_limits_extreme) (Some "gpu 64x64x8/4x4"))

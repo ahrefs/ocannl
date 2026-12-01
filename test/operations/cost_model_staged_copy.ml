@@ -50,14 +50,14 @@ let () =
     Stdlib.exit 0);
   if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "noocc-residency" then (
     let mk = Ll_test.node_factory ~first_id:972_500_000 ~dims:[||] () in
-    let d = mk ~dims:[| 128; 64 |] "noocc_d"
-    and a = mk ~dims:[| 128; 16; 64 |] "noocc_a"
-    and ta = mk ~dims:[| 8832 |] "noocc_ta"
-    and tb = mk ~dims:[| 6208 |] "noocc_tb" in
+    let ta = mk ~dims:[| 8832 |] "noocc_ta"
+    and tb = mk ~dims:[| 6208 |] "noocc_tb"
+    and tc = mk ~dims:[| 4480 |] "noocc_tc" in
     let b = Ll_test.sym () and w = Ll_test.sym () and s = Ll_test.sym () in
-    let make_opt name shared_tn =
+    let make_opt name nb shared_tn =
+      let d = mk ~dims:[| nb; 64 |] (name ^ "_d") and a = mk ~dims:[| nb; 16; 64 |] (name ^ "_a") in
       let code =
-        Ll_test.loop_n ~axis:LL.Grid b 128
+        Ll_test.loop_n ~axis:LL.Grid b nb
           (Ll_test.loop_n ~axis:LL.Workgroup w 64
              (Ll_test.loop_n s 16
                 (Ll_test.seq
@@ -75,11 +75,15 @@ let () =
         LL.workgroup_shared = Set.singleton (module Ir.Tnode) shared_tn;
       }
     in
-    let opt = make_opt "noocc_residency" ta in
+    (* Steady-state grid: 960 blocks over 32 SMs = 30 blocks/SM (exact multiple of 2 and 3). *)
+    let opt = make_opt "noocc_residency" 960 ta in
     (* 24,832 B/block with 102,400 B/SM and 1,024 B per-block reserve: 102400 / (24832 + 1024) = 3
        blocks -> 192/256 = 0.75 occ -> 4/3 compute ratio. Charging reserve only once per SM would
        yield (102400 - 1024) / 24832 = 4 -> 1.0. *)
-    let opt_boundary = make_opt "noocc_reserve_boundary" tb in
+    let opt_boundary = make_opt "noocc_reserve_boundary" 960 tb in
+    (* Wave-tail quantization: 192 blocks over 32 SMs = 6 blocks/SM, 17,920 B + 1,024 B reserve ->
+       cap_blocks = 5 -> 2 waves -> avg 3 blocks/SM = 192/256 = 0.75 occ -> 4/3 compute ratio. *)
+    let opt_wave = make_opt "noocc_wave_tail" 192 tc in
     let limits_with_residency =
       {
         BI.no_hardware_limits with
@@ -110,7 +114,8 @@ let () =
     in
     let r_big = comp opt limits_with_residency /. comp opt limits_no_residency in
     let r_bnd = comp opt_boundary limits_with_residency /. comp opt_boundary limits_no_residency in
-    Stdio.printf "%.6f %.6f\n%!" r_big r_bnd;
+    let r_wav = comp opt_wave limits_with_residency /. comp opt_wave limits_no_residency in
+    Stdio.printf "%.6f %.6f %.6f\n%!" r_big r_bnd r_wav;
     Stdlib.exit 0);
   if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "noocc-gate-tag" then (
     let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
@@ -905,25 +910,30 @@ let () =
         ""
   in
   p
-    "residency saturation fallback charges per-block reserve per block (2x at 35 KiB, 4/3x at \
-     24,832 B + 1 KiB reserve)"
-    (String.equal (probe_noocc []) "2.000000 1.333333");
+    "residency saturation fallback charges per-block reserve and wave tails (2x at 35 KiB, 4/3x at \
+     24,832 B + 1 KiB reserve, 4/3x at 6-block/5-cap wave tail)"
+    (String.equal (probe_noocc []) "2.000000 1.333333 1.333333");
   p "model_workgroup_bytes_per_multiprocessor=none disables the residency saturation fallback"
     (String.equal
        (probe_noocc [ "--ocannl_model_workgroup_bytes_per_multiprocessor=none" ])
-       "1.000000 1.000000");
+       "1.000000 1.000000 1.000000");
   let probe_gate_tag flags =
     let ((status, stdout, _) as child) = Fresh_process.run ("noocc-gate-tag" :: flags) in
     match status with
-    | Unix.WEXITED 0 -> String.strip stdout
+    | Unix.WEXITED 0 -> Some (String.strip stdout)
     | _ ->
         Fresh_process.report ~label:"noocc-gate-tag" child;
-        ""
+        None
   in
   let tag_default = probe_gate_tag [ "--ocannl_model_workgroup_bytes_per_multiprocessor=" ] in
   let tag_off = probe_gate_tag [ "--ocannl_model_workgroup_bytes_per_multiprocessor=none" ] in
   p "model_workgroup_bytes_per_multiprocessor=none produces a distinct staffed-start gate_tag"
-    ((not (String.equal tag_default "none"))
-    && (not (String.equal tag_off "none"))
-    && (not (String.equal tag_default tag_off))
-    && String.is_substring tag_off ~substring:"occ=off")
+    (match (tag_default, tag_off) with
+    | Some d, Some off ->
+        (not (String.is_empty d))
+        && (not (String.is_empty off))
+        && (not (String.equal d "none"))
+        && (not (String.equal off "none"))
+        && (not (String.equal d off))
+        && String.is_substring off ~substring:"occ=off"
+    | _ -> false)

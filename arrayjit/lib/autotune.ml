@@ -3658,7 +3658,9 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                 Option.value_map capabilities ~default:0 ~f:(fun capabilities ->
                     Sched.workgroup_memory_bytes ~capabilities o)
               in
-              let block_threads = Array.fold (LL.launch_dims o.LL.llc).LL.block ~init:1 ~f:( * ) in
+              let dims = LL.launch_dims o.LL.llc in
+              let grid_blocks = Array.fold dims.LL.grid ~init:1 ~f:( * ) in
+              let block_threads = Array.fold dims.LL.block ~init:1 ~f:( * ) in
               let occupancy =
                 match (workgroup_capacity, threads_per_mp) with
                 | Some bytes_per_mp, Some threads_per_mp ->
@@ -3669,9 +3671,15 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                     (* gh-ocannl-2516: even where a backend leaves full-table occupancy unset
                        (CUDA), a kernel whose shared memory caps an SM below [fill_threads] active
                        threads (e.g. 32x32x128/4x4 coal-k at 35 KiB and 64 threads: 2 blocks = 128 <
-                       256 threads/SM) cannot saturate scalar issue. *)
+                       256 threads/SM) or splits a small grid into an extra residency wave (e.g.
+                       32x32x64/4x4 on outproj b8: 6 blocks/SM with 5-block residency -> 2 waves,
+                       avg 3 blocks = 192 < 256 threads/SM) cannot saturate scalar issue. *)
                     match (fill_model, limits.workgroup_residency) with
                     | Some fm, (_ :: _ as residency) ->
+                        let blocks_per_mp =
+                          (grid_blocks + max 1 fm.CM.fm_multiprocessors - 1)
+                          / max 1 fm.CM.fm_multiprocessors
+                        in
                         let o =
                           List.fold residency ~init:1. ~f:(fun acc r ->
                               match
@@ -3682,9 +3690,16 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                               | None -> acc
                               | Some blocks ->
                                   let cap_blocks = max 1 blocks in
+                                  let eff_blocks =
+                                    if blocks_per_mp > cap_blocks then
+                                      let waves = (blocks_per_mp + cap_blocks - 1) / cap_blocks in
+                                      Float.of_int blocks_per_mp /. Float.of_int waves
+                                    else Float.of_int cap_blocks
+                                  in
                                   let sat =
                                     Float.min 1.
-                                      (Float.of_int (cap_blocks * max 1 block_threads)
+                                      (eff_blocks
+                                      *. Float.of_int (max 1 block_threads)
                                       /. Float.of_int (max 1 fm.CM.fm_fill_threads))
                                   in
                                   Float.min acc sat)
@@ -6002,7 +6017,7 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
       Error
         (Printf.sprintf "site %s: reduction extent %d is under the seeding threshold %d"
            (Ir.Tnode.debug_name site.m_d) (site_reduction_extent site) min_reduction)
-  | Some (site, _, _) -> (
+  | Some (site, prefix, _) -> (
       match matmul_sketch_tree ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg with
       | None -> Error "no matmul site"
       | Some tree ->
@@ -6052,20 +6067,38 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
             List.stable_sort under_blocks ~compare:(fun a b -> Int.compare (threads b) (threads a))
           in
           let uncoalesced = enough_blocks @ under_blocks_sorted in
+          (* gh-ocannl-2516: when non-padded >= 32x32 tiles already saturate [seeded_min_blocks],
+             16x16 tiles only add redundant probe cost during untuned seeding without winning
+             against 32x32/64x64 tiles. Retain 16x16 on tiny or narrow shapes where no >= 32x32
+             non-padded tile meets the block floor. *)
+          let drop_small_tiles =
+            List.exists enough_blocks ~f:(fun p -> p.sk_bm >= 32 && p.sk_bn >= 32 && not (padded p))
+          in
+          let keep_tile p = (not drop_small_tiles) || (p.sk_bm >= 32 && p.sk_bn >= 32) in
+          let uncoalesced =
+            match List.filter uncoalesced ~f:keep_tile with [] -> uncoalesced | xs -> xs
+          in
           (* gh-ocannl-2516: when the ranking model admits coalesced layouts, include the
              numerics-preserving coalesced scalar blocktile leaves (preserving summation order
              bitwise per test/operations/coalesce_numerics) so untuned seeding can pick deep-K
              [coal-k] and merged-column [coal-n] schedules directly without hard-coding
              geometries. *)
           let coalesced =
-            if not rank_coalesced then []
+            if
+              (not rank_coalesced)
+              || (not (List.is_empty prefix))
+              || (List.is_empty site.m_bi && List.is_empty site.m_ko)
+            then []
             else
-              coalesced_seed_params ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg
-              |> List.filter ~f:(fun p ->
-                  Option.is_some p.sk_coalesce
-                  && scalar_blocktile { p with sk_coalesce = None }
-                  && is_seeded_tile_shape p)
-              |> prefer_batch_grid
+              let raw =
+                coalesced_seed_params ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg
+                |> List.filter ~f:(fun p ->
+                    Option.is_some p.sk_coalesce
+                    && scalar_blocktile { p with sk_coalesce = None }
+                    && is_seeded_tile_shape p && keep_tile p)
+                |> prefer_batch_grid
+              in
+              match List.filter raw ~f:(fun p -> not (padded p)) with [] -> raw | snug -> snug
           in
           let candidates = uncoalesced @ coalesced in
           if List.is_empty candidates then

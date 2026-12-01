@@ -487,8 +487,10 @@ files.
   `coal-k` leaves even after lifting the single-axis restriction in
   `Sketch_families.gpu_blocktile_split_wg_x` (giving multi-axis `outproj 64x64x8/4x4` the guard-free
   3D `(8, 2, 16)` workgroup). CUDA ships `barrier_rate = 1.5e11` alongside a shared-memory
-  saturation occupancy cap when `workgroup_bytes_per_multiprocessor = None` (preventing low-occupancy
-  `32x32x128/4x4` from beating `32x32x64` at `outproj b8`), and discrete RDNA wave32 HIP ships
+  saturation occupancy cap (both steady-state and wave-tail quantization across resident waves) when
+  `workgroup_bytes_per_multiprocessor = None` (preventing low-occupancy `32x32x128/4x4` and 2-wave
+  `32x32x64/4x4` from beating 1-wave `32x32x32/4x4` at `outproj b8`), and discrete RDNA wave32 HIP
+  ships
   `barrier_rate = 2.0e10` (gated on `discrete_rdna_wave32`; unified/mixed HIP and Metal keep `None`).
   `Autotune.seeded_params_judged` / `seeded_segment_judgment` rank eligible `seeded_geometries`
   (plus numerics-preserving coalesced scalar blocktiles when `model_ranks_coalesced` holds) through
