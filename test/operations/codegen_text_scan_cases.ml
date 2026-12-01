@@ -2002,6 +2002,9 @@ let cycle x = x + 1|}
       ("Ctx_wrap", {|include Context|});
       ("Ctx_shadow", {|include Context
 let compile x = x|});
+      ("Pure_compile", {|let compile x = x|});
+      ("Ctx_include_shadow", {|include Context
+include Pure_compile|});
       ("Ctx_capture", {|let compile = Context.compile
 let execute = compile
 let compile x = x|});
@@ -2156,6 +2159,27 @@ let () =
   let module Backend = (val backend : Ir.Backend_intf.Backend) in
   ignore (Backend.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp)|},
       "staged callback" );
+    ( "a staged callback compiled through a conditional Backends.backend_module is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let () =
+  let backend =
+    if use_cuda then Backends.backend_module Backends.Cuda
+    else Backends.backend_module Backends.Cc
+  in
+  let module B = (val backend) in
+  ignore (B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp)|},
+      "staged callback" );
+    ( "a dummy staged callback unpacking a conditional backend without compile or link is not a \
+       member",
+      {|let _ = LL.Staged_compilation (fun () -> assert false)
+let () =
+  let backend =
+    if use_cuda then Backends.backend_module Backends.Cuda
+    else Backends.backend_module Backends.Cc
+  in
+  let module B = (val backend) in
+  ignore (B.num_devices ())|},
+      "none" );
     ( "a staged callback linked through Backends.unwrap and bi_module is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let Backends.Unwrapped (impl, raw) = Backends.unwrap ctx
@@ -2354,6 +2378,13 @@ let _ = Ctx_wrap.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx co
     ( "an unshadowed compiler entry from a support module including Context still qualifies staged",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Ctx_shadow.run ctx routine|},
+      "staged callback" );
+    ( "a support module including Context then a pure module exporting compile drops compile",
+      {|let _ = Ctx_include_shadow.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    ( "an unshadowed compiler entry after a pure include still qualifies staged",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Ctx_include_shadow.run ctx routine|},
       "staged callback" );
     ( "a support helper capturing an earlier compiler binding before rebinding keeps reach",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")

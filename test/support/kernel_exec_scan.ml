@@ -916,6 +916,20 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             self_obj#is_backend_carrier inner body
         | Pexp_letmodule ({ txt = Some name; _ }, me, body) ->
             self_obj#is_backend_carrier (self_obj#bind_module env name me) body
+        | Pexp_sequence (_, rhs) -> self_obj#is_backend_carrier env rhs
+        | Pexp_ifthenelse (_, then_, else_) ->
+            self_obj#is_backend_carrier env then_
+            || Option.exists else_ ~f:(self_obj#is_backend_carrier env)
+        | Pexp_match (scrutinee, cases) ->
+            let carrier = self_obj#is_backend_carrier env scrutinee in
+            List.exists cases ~f:(fun c ->
+                let inner = self_obj#bind_pattern_with_carrier env ~carrier c.pc_lhs in
+                self_obj#is_backend_carrier inner c.pc_rhs)
+        | Pexp_try (body, cases) ->
+            self_obj#is_backend_carrier env body
+            || List.exists cases ~f:(fun c ->
+                let inner = self_obj#bind_patterns env [ c.pc_lhs ] in
+                self_obj#is_backend_carrier inner c.pc_rhs)
         | _ -> false
 
       method extract_local_struct (env : (val_denotes, mod_denotes) Lexical_scope.env) items =
@@ -1371,15 +1385,17 @@ let harness modules =
     List.map modules ~f:(fun (name, contents) -> (name, Codegen_text_scan.structure_of contents))
   in
   let names = Set.of_list (module String) (List.map parsed ~f:fst) in
-  let step harness =
+  let step harness prev_exported =
     List.fold parsed
-      ~init:(Map.empty (module String), Set.empty (module String))
-      ~f:(fun (values, compilers) (m, structure) ->
+      ~init:(Map.empty (module String), Set.empty (module String), Set.empty (module String))
+      ~f:(fun (values, compilers, exported) (m, structure) ->
         let values_ref = ref values in
         let compilers_ref = ref compilers in
+        let exported_ref = ref exported in
         let walker, empty_env, _, _, _ =
           make_walker ~harness ~self:(Some m)
             ~on_item:(fun key item_routes item_compiles ->
+              exported_ref := Set.add !exported_ref key;
               if List.is_empty item_routes then values_ref := Map.remove !values_ref key
               else values_ref := Map.set !values_ref ~key ~data:item_routes;
               if item_compiles then compilers_ref := Set.add !compilers_ref key
@@ -1391,40 +1407,43 @@ let harness modules =
                 not
                   (String.equal target_prefix inc
                   || String.is_prefix target_prefix ~prefix:inc_prefix)
-              then (
-                Map.iter_keys harness.values ~f:(fun key ->
+              then
+                Set.iter prev_exported ~f:(fun key ->
                     match String.chop_prefix key ~prefix:inc_prefix with
                     | Some suffix ->
-                        values_ref :=
-                          Map.set !values_ref
-                            ~key:(target_prefix ^ "." ^ suffix)
-                            ~data:[ Through key ]
-                    | None -> ());
-                Set.iter harness.compilers ~f:(fun key ->
-                    match String.chop_prefix key ~prefix:inc_prefix with
-                    | Some suffix ->
-                        compilers_ref := Set.add !compilers_ref (target_prefix ^ "." ^ suffix)
-                    | None -> ())))
+                        let dst = target_prefix ^ "." ^ suffix in
+                        exported_ref := Set.add !exported_ref dst;
+                        if Map.mem harness.values key then
+                          values_ref := Map.set !values_ref ~key:dst ~data:[ Through key ]
+                        else values_ref := Map.remove !values_ref dst;
+                        if Set.mem harness.compilers key then
+                          compilers_ref := Set.add !compilers_ref dst
+                        else compilers_ref := Set.remove !compilers_ref dst
+                    | None -> ()))
             ~on_clear_prefix:(fun rev_prefix ->
               let prefix = String.concat ~sep:"." (m :: List.rev rev_prefix) ^ "." in
+              exported_ref :=
+                Set.filter !exported_ref ~f:(fun k -> not (String.is_prefix k ~prefix));
               values_ref :=
                 Map.filter_keys !values_ref ~f:(fun k -> not (String.is_prefix k ~prefix));
               compilers_ref :=
                 Set.filter !compilers_ref ~f:(fun k -> not (String.is_prefix k ~prefix)))
         in
         ignore (walker#structure empty_env structure : structure);
-        (!values_ref, !compilers_ref))
+        (!values_ref, !compilers_ref, !exported_ref))
   in
-  let rec close harness =
-    let values, compilers = step harness in
+  let rec close harness prev_exported =
+    let values, compilers, exported = step harness prev_exported in
     if
       Map.equal (List.equal Poly.equal) values harness.values
       && Set.equal compilers harness.compilers
+      && Set.equal exported prev_exported
     then harness
-    else close { harness with values; compilers }
+    else close { harness with values; compilers } exported
   in
   close
     { modules = names; values = Map.empty (module String); compilers = Set.empty (module String) }
+    (Set.empty (module String))
 
 (** The routes [routes] reach once every [Through] is followed to the harness values it names:
     [Staged], [Prelowered] and [Compiles], deduplicated. *)
