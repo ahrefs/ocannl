@@ -311,10 +311,10 @@ let rec included_paths_of members =
 type val_denotes =
   | Local
   | Backend_val
-  | Top_self of string * route list * bool
-      (** a binding of the harness module currently being scanned: its exported key, plus the routes
-          and compilation reach computed for that specific binding so a later rebinding of the same
-          name cannot erase what earlier bindings captured *)
+  | Top_self of string * bool * route list * bool
+      (** a binding of the harness module currently being scanned: its exported key, whether it is
+          still the structure's final visible binding of that name (never rebound or followed by an
+          [include]), and the routes and compilation reach computed for that specific binding *)
   | Top_rec of string  (** a recursive sibling binding while walking its own [let rec] group *)
   | Opened of mod_denotes
   | Mod_bound of mod_denotes
@@ -374,6 +374,20 @@ let var_name_of_pat pat =
   | Ppat_constraint ({ ppat_desc = Ppat_var { txt; _ }; _ }, _) -> Some txt
   | _ -> None
 
+let structure_final_indices items =
+  List.foldi items
+    ~init:(Map.empty (module String), -1)
+    ~f:(fun idx (last_def, last_inc) item ->
+      match item.pstr_desc with
+      | Pstr_value (_, bindings) ->
+          let vs = Lexical_scope.pattern_vars (List.map bindings ~f:(fun b -> b.pvb_pat)) in
+          let last_def = List.fold vs ~init:last_def ~f:(fun m v -> Map.set m ~key:v ~data:idx) in
+          (last_def, last_inc)
+      | Pstr_primitive { pval_name = { txt; _ }; _ } ->
+          (Map.set last_def ~key:txt ~data:idx, last_inc)
+      | Pstr_include _ -> (last_def, idx)
+      | _ -> (last_def, last_inc))
+
 (** Walks a structure with {!Lexical_scope.scoped}, resolving module aliases, value bindings, and
     opens in lexical frame order while tracking nested harness module paths, unpacked first-class
     backend modules, kernel-text routes, compiler entries, and compilation reach. *)
@@ -386,6 +400,13 @@ let make_walker ~harness ~self ~on_item ~on_include =
   let exclude_key : string option ref = ref None in
   let expr_depth = ref 0 in
   let module_prefix : string list ref = ref [] in
+  let cur_item_idx = ref 0 in
+  let cur_last_def = ref (Map.empty (module String)) in
+  let cur_last_include = ref (-1) in
+  let is_final_export v =
+    !cur_item_idx > !cur_last_include
+    && match Map.find !cur_last_def v with Some last -> !cur_item_idx >= last | None -> false
+  in
   let keep_key key =
     match !exclude_key with None -> true | Some self_key -> not (String.equal key self_key)
   in
@@ -549,6 +570,27 @@ let make_walker ~harness ~self ~on_item ~on_include =
       method local = Local
       method! shadowed = Some Shadowed
       method! attribute _ a = a
+
+      method! structure env items =
+        if Option.is_some self && !expr_depth = 0 then (
+          let saved_idx = !cur_item_idx
+          and saved_def = !cur_last_def
+          and saved_inc = !cur_last_include in
+          let last_def, last_inc = structure_final_indices items in
+          cur_item_idx := 0;
+          cur_last_def := last_def;
+          cur_last_include := last_inc;
+          let res = super#structure env items in
+          cur_item_idx := saved_idx;
+          cur_last_def := saved_def;
+          cur_last_include := saved_inc;
+          res)
+        else super#structure env items
+
+      method! item_scope ~top env item =
+        let _ = (top, item) in
+        if Option.is_some self && !expr_depth = 0 then Int.incr cur_item_idx;
+        env
 
       method! bind_module (env : (val_denotes, mod_denotes) Lexical_scope.env) name module_expr =
         let denotes =
@@ -1014,12 +1056,12 @@ let make_walker ~harness ~self ~on_item ~on_include =
                 match (d, result) with
                 | Backend_val, _ -> Backend_val
                 | _, Some (item_routes, item_compiles) ->
-                    let key =
+                    let key, final =
                       match var_name_of_pat b.pvb_pat with
-                      | Some v -> self_obj#self_item_key v
-                      | None -> ""
+                      | Some v -> (self_obj#self_item_key v, is_final_export v)
+                      | None -> ("", false)
                     in
-                    Top_self (key, item_routes, item_compiles)
+                    Top_self (key, final, item_routes, item_compiles)
                 | _, None -> d)
         | _ -> base
 
@@ -1040,15 +1082,11 @@ let make_walker ~harness ~self ~on_item ~on_include =
               | [] -> ()
               | frame :: rest -> (
                   match Map.find frame name with
-                  | Some (Top_self (key, binding_routes, binding_compiles)) ->
-                      (if not (List.is_empty binding_routes) then
-                         match Map.find harness.values key with
-                         | Some exported
-                           when (not (String.is_empty key))
-                                && keep_key key
-                                && List.equal Poly.equal exported binding_routes ->
-                             routes := Through key :: !routes
-                         | _ -> routes := binding_routes @ !routes);
+                  | Some (Top_self (key, is_final, binding_routes, binding_compiles)) ->
+                      if not (List.is_empty binding_routes) then
+                        if is_final && (not (String.is_empty key)) && keep_key key then
+                          routes := Through key :: !routes
+                        else routes := binding_routes @ !routes;
                       if binding_compiles then compiles := true
                   | Some (Top_rec key) -> ignore (record_harness_key key : bool)
                   | Some (Local | Backend_val | Opened _ | Mod_bound _) -> ()

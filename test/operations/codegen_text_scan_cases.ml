@@ -2005,6 +2005,10 @@ let compile x = x|});
       ("Ctx_capture", {|let compile = Context.compile
 let execute = compile
 let compile x = x|});
+      ( "Rebind_cycle",
+        {|let a = LL.Staged_compilation (fun () -> assert false)
+let b = a
+let a = b|} );
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2049,7 +2053,8 @@ let exec_frontier_expected =
    Ll_test.run]; Kit.Inner.run [prelowered compile]; Kit.Pure.run [prelowered compile]; \
    Ll_test.execute [through Ll_test.run]; Ll_test.link [prelowered compile]; Ll_test.run [through \
    Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
-   Ll_wrap.run [through Ll_test.run]"
+   Ll_wrap.run [through Ll_test.run]; Rebind_cycle.a [through Rebind_cycle.b]; Rebind_cycle.b \
+   [staged callback]"
 
 let exec_cases =
   [
@@ -2331,6 +2336,13 @@ let _ = Ctx_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx
     ( "the rebound pure helper in that support module does not qualify a dummy staged callback",
       {|let _ = Ctx_capture.compile (LL.Staged_compilation (fun () -> assert false))|},
       "none" );
+    ( "a support module rebinding a staged helper through another binding converges and stays pure \
+       alone",
+      {|let _ = Rebind_cycle.a|},
+      "none" );
+    ( "a support module rebinding a staged helper qualifies alongside compilation",
+      {|let _ = (Rebind_cycle.a, Context.compile ctx comp bindings)|},
+      "through Rebind_cycle.a" );
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
       "none" );
