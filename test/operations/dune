@@ -8040,13 +8040,15 @@
 ; (Ir.Cost_model.Calibration, gh-ocannl-514 phase 0): no backend, no config sensitivity.
 
 (test
- ; ocannl-backend: none -- pure Cost_model.Calibration row round-trip and fitting; the `~backend`
- ; arguments are TSV column values used to test per-backend grouping, not backend selections.
+ ; ocannl-backend: none -- pure Cost_model.Calibration row round-trip and fitting, plus
+ ; tools/fit_envelope.exe CLI line handling; no device is opened.
  (name envelope_fitting)
  (package neural_nets_lib)
  (deps ocannl_config)
+ (action
+  (run %{test} %{dep:../../tools/fit_envelope.exe}))
  (modules envelope_fitting)
- (libraries base ocannl stdio arrayjit.verdict)
+ (libraries base ocannl stdio unix fresh_process arrayjit.verdict)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

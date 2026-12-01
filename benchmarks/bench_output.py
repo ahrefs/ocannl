@@ -696,7 +696,7 @@ KERNEL = re.compile(r"^bench: kernel (?P<i>\d+)/(?P<n>\d+) (?P<ms>[0-9.]+) ms "
                     r"ms_retimed=(?P<admitted>\d+)/(?P<calls>\d+) )?"
                     r"grid=\[(?P<grid>[0-9;]+)\] block=\[(?P<block>[0-9;]+)\] "
                     r"(?:io:(?P<read>\d+)/(?P<written>\d+)(?P<io_flags>[~?]*) )?"
-                    r"mma:(?P<mma>.*?) (?:vol:.*?)?w: (?P<writes>.*)$")
+                    r"mma:(?P<mma>.*?) (?:vol:(?P<vol>.*?) )?w: (?P<writes>.*)$")
 KERNEL_FAILURE = re.compile(r"^bench: kernel (?P<i>\d+)/(?P<n>\d+) "
                             r"(?:grid=\[(?P<grid>[0-9;]+)\] block=\[(?P<block>[0-9;]+)\] )?"
                             r"(?P<failure>DECLINED|UNTIMED) \(")
@@ -725,9 +725,10 @@ def kernel_table_timing(text):
 def kernel_rows(text):
     """The kernel table's rows, in order: dicts of `i`, `n`, `ms` (None on a row with no time),
     `lo`/`hi` (the row's range: None on a row without one, NaN where it states none), `grid`,
-    `block`, `io` ((read, written, flags), None on a row without it), `mma`, `writes` (the written
-    nodes; [] on a row with no time) and `failure` (None, `DECLINED` or `UNTIMED`). ValueError for a
-    line that opens like a row and reads as neither kind."""
+    `block`, `io` ((read, written, flags), None on a row without it), `mma`, `vol` (None on a
+    row without it), `writes` (the written nodes; [] on a row with no time) and `failure` (None,
+    `DECLINED` or `UNTIMED`). ValueError for a line that opens like a row and reads as neither
+    kind."""
     rows = []
     for line in text.splitlines():
         if not _KERNEL_ROW_HEAD.match(line):
@@ -740,14 +741,15 @@ def kernel_rows(text):
                          "grid": m["grid"], "block": m["block"],
                          "io": None if m["read"] is None
                          else (int(m["read"]), int(m["written"]), m["io_flags"]),
-                         "mma": m["mma"], "writes": m["writes"].split(), "failure": None})
+                         "mma": m["mma"], "vol": m["vol"], "writes": m["writes"].split(),
+                         "failure": None})
             continue
         f = KERNEL_FAILURE.match(line)
         if not f:
             raise ValueError(f"unusable kernel row: {line}")
         rows.append({"i": int(f["i"]), "n": int(f["n"]), "ms": None, "lo": None, "hi": None,
-                     "grid": f["grid"], "block": f["block"], "io": None, "mma": None, "writes": [],
-                     "failure": f["failure"]})
+                     "grid": f["grid"], "block": f["block"], "io": None, "mma": None, "vol": None,
+                     "writes": [], "failure": f["failure"]})
     return rows
 
 

@@ -93,10 +93,13 @@
 
    Usage (bin/ cwd trap: pin the backend, and run from a directory holding an ocannl_config):
    OCANNL_BACKEND=hip <path to>/projection_shape_bench.exe \ [repeats] [batches] [group] [order]
-   [mode] [--with-mma] [--prec=f32|f16] Defaults 50 repeats, 6 timing batches, group "all"
-   (a/b/c/d/e/p/abd/abde/all/qkv/outproj), order fwd (or rev, which reverses every round's complete
-   arm order), mode seeds (or tune, or both). The batch count must be EVEN -- the visiting order
-   mirrors in adjacent pairs -- so the measurement this bench was written for reads, in full:
+   [mode] [--with-mma] [--prec=f32|f16] [--no-tuner-instrument] Defaults 50 repeats, 6 timing
+   batches, group "all" (a/b/c/d/e/p/abd/abde/all/qkv/outproj), order fwd (or rev, which reverses
+   every round's complete arm order), mode seeds (or tune, or both). Passing [--no-tuner-instrument]
+   skips the per-arm [Autotune.time_routine] ([Isolated]/[Queued]) sampling loop and omits the
+   gh-ocannl-755 ranking table, selecting shortlists and finalists on the batched metrics only. The
+   batch count must be EVEN -- the visiting order mirrors in adjacent pairs -- so the measurement
+   this bench was written for reads, in full:
 
    cd benchmarks # the nearest ocannl_config, and bin/ has the cwd trap OCANNL_BACKEND=hip
    ../_build/default/bin/projection_shape_bench.exe 200 8 abde fwd seeds
@@ -276,9 +279,10 @@ let oracle ~prec s =
   done;
   d
 
-(* One measured arm, in GFLOP/s: the median timing batch (the summary), the minimum batch, and the
-   tuner's own [Queued] reading -- the objective a default search ranks by. *)
-type stats = { st_med : float; st_min : float; st_queued : float }
+(* One measured arm, in GFLOP/s: the median timing batch (the summary), the minimum batch, and
+   optionally the tuner's own [Queued] reading -- the objective a default search ranks by (omitted
+   under [--no-tuner-instrument]). *)
+type stats = { st_med : float; st_min : float; st_queued : float option }
 
 (* The label prefix of an arm re-timed in the finalists round, which keeps it apart from the seed
    round's arm of the same geometry in every table. *)
@@ -357,6 +361,7 @@ let () =
      need [tf32_matmuls] (the [approximate] profile), HIP has no f32 tile shape -- so the phase-1
      line per site prints how many the menu offered, and a flag that yields none says so there. *)
   let with_mma = Bench_args.flag args ~name:"with-mma" in
+  let no_tuner_instrument = Bench_args.flag args ~name:"no-tuner-instrument" in
   let prec_name =
     Option.value_map (Bench_args.flag_value args ~flag:"prec") ~default:"f32" ~f:String.lowercase
   in
@@ -377,9 +382,10 @@ let () =
   let limits = Context.hardware_limits probe_ctx in
   let capabilities = Context.codegen_capabilities probe_ctx in
   Context.release probe_ctx;
-  p "backend %s, prec %s, repeats %d, batches %d, group %s, order %s, mode %s%s\n" backend prec_name
-    repeats nbatches group order mode
-    (if with_mma then ", tensorized seeds included" else "");
+  p "backend %s, prec %s, repeats %d, batches %d, group %s, order %s, mode %s%s%s\n" backend
+    prec_name repeats nbatches group order mode
+    (if with_mma then ", tensorized seeds included" else "")
+    (if no_tuner_instrument then ", tuner instrument disabled" else "");
   (* The numerics gate the tensorized f32 seeds hinge on, off the effective policy the seeding
      consults -- so a log says which regime its mma arms (or their absence) belong to. *)
   p "numerics policy: tf32_matmuls=%b\n" (Ir.Numerics.get ()).Ir.Numerics.tf32_matmuls;
@@ -751,28 +757,29 @@ let () =
          The returned context is dropped as the tuner drops it: [time_routine] threads its own
          [Context.run] chain internally and never hands the last one back, and the arm's [lv_ctx] is
          still the lineage every later dispatch continues from. *)
-      for b = 0 to nbatches - 1 do
-        let ord = visit_order n b in
-        for i = 0 to n - 1 do
-          let lv = arr.(ord.(i)) in
-          let sample slot timing =
-            attempt lv (fun () ->
-                let timing_result =
-                  Autotune.time_routine ~tag_failures:true ~timing ~repeats:tuner_repeats
-                    !(lv.lv_ctx) lv.lv_routine
-                in
-                (* Through the shared gate, never the [contended] flag alone: contention and a clock
-                   that resolved nothing are separate refusals (gh-ocannl-888), and a half-proof
-                   here would store a zero as the best tuner time and report it as infinite
-                   throughput. *)
-                Option.iter (Autotune.admitted_timing_ms timing_result) ~f:(fun ms ->
-                    let dt = ms /. 1000. in
-                    if Float.(dt < !slot) then slot := dt))
-          in
-          sample lv.lv_iso Autotune.Isolated;
-          sample lv.lv_queued Autotune.Queued
+      if not no_tuner_instrument then
+        for b = 0 to nbatches - 1 do
+          let ord = visit_order n b in
+          for i = 0 to n - 1 do
+            let lv = arr.(ord.(i)) in
+            let sample slot timing =
+              attempt lv (fun () ->
+                  let timing_result =
+                    Autotune.time_routine ~tag_failures:true ~timing ~repeats:tuner_repeats
+                      !(lv.lv_ctx) lv.lv_routine
+                  in
+                  (* Through the shared gate, never the [contended] flag alone: contention and a
+                     clock that resolved nothing are separate refusals (gh-ocannl-888), and a
+                     half-proof here would store a zero as the best tuner time and report it as
+                     infinite throughput. *)
+                  Option.iter (Autotune.admitted_timing_ms timing_result) ~f:(fun ms ->
+                      let dt = ms /. 1000. in
+                      if Float.(dt < !slot) then slot := dt))
+            in
+            sample lv.lv_iso Autotune.Isolated;
+            sample lv.lv_queued Autotune.Queued
+          done
         done
-      done
     end
   in
   (* Every measured arm's three throughput statistics, by site: what the finalists round and the
@@ -803,12 +810,19 @@ let () =
     in
     Hashtbl.set distribution ~key:(dist_key lv.lv_tag lv.lv_label)
       ~data:((q 0.1, median, q 0.9), lv.lv_launch, lv.lv_smem);
-    p
-      "   %-22s %-26s %8.1f GFLOP/s med (min %7.1f)  tuner iso %8.1f q %8.1f  spread %4.1f%%  %s%s\n"
-      lv.lv_tag lv.lv_label (g median) (g best) (g !(lv.lv_iso)) (g !(lv.lv_queued))
-      ((worst -. best) /. best *. 100.)
-      lv.lv_launch
-      (if String.is_prefix lv.lv_mma ~prefix:"not-requested" then "" else "  mma " ^ lv.lv_mma);
+    if no_tuner_instrument then
+      p "   %-22s %-26s %8.1f GFLOP/s med (min %7.1f)  spread %4.1f%%  %s%s\n" lv.lv_tag lv.lv_label
+        (g median) (g best)
+        ((worst -. best) /. best *. 100.)
+        lv.lv_launch
+        (if String.is_prefix lv.lv_mma ~prefix:"not-requested" then "" else "  mma " ^ lv.lv_mma)
+    else
+      p
+        "   %-22s %-26s %8.1f GFLOP/s med (min %7.1f)  tuner iso %8.1f q %8.1f  spread %4.1f%%  %s%s\n"
+        lv.lv_tag lv.lv_label (g median) (g best) (g !(lv.lv_iso)) (g !(lv.lv_queued))
+        ((worst -. best) /. best *. 100.)
+        lv.lv_launch
+        (if String.is_prefix lv.lv_mma ~prefix:"not-requested" then "" else "  mma " ^ lv.lv_mma);
     (* The line benchmarks/bin_cells.py reads (gh-ocannl-743): the arm's median batch, per
        dispatch. *)
     Bench_out.result
@@ -820,9 +834,10 @@ let () =
     (* The shortlist and finalists rounds re-time arms under a [SHORT] or [FINAL] label; they stay
        out of the gh-755 ranking, whose population is one tuning round's seeds. *)
     if
-      not
-        (String.is_prefix lv.lv_label ~prefix:final_prefix
-        || String.is_prefix lv.lv_label ~prefix:shortlist_prefix)
+      (not no_tuner_instrument)
+      && not
+           (String.is_prefix lv.lv_label ~prefix:final_prefix
+           || String.is_prefix lv.lv_label ~prefix:shortlist_prefix)
     then
       Hashtbl.update instrument
         ~f:(function
@@ -830,7 +845,13 @@ let () =
           | Some l -> (lv.lv_label, median, !(lv.lv_iso), !(lv.lv_queued)) :: l)
         lv.lv_tag;
     Hashtbl.add_multi measured ~key:lv.lv_tag
-      ~data:(lv.lv_label, { st_med = g median; st_min = g best; st_queued = g !(lv.lv_queued) });
+      ~data:
+        ( lv.lv_label,
+          {
+            st_med = g median;
+            st_min = g best;
+            st_queued = (if no_tuner_instrument then None else Some (g !(lv.lv_queued)));
+          } );
     g median
   in
   (* On the success path a release failure is a failed cell, not something to swallow: the arm's
@@ -855,8 +876,10 @@ let () =
       time_round lives;
       List.iter lives ~f:(fun lv ->
           if (not !(lv.lv_failed)) && not (List.is_empty !(lv.lv_times)) then
-            if Float.is_finite !(lv.lv_iso) && Float.is_finite !(lv.lv_queued) then
-              record_result lv (report lv)
+            if
+              no_tuner_instrument
+              || (Float.is_finite !(lv.lv_iso) && Float.is_finite !(lv.lv_queued))
+            then record_result lv (report lv)
             else (
               lv.lv_failed := true;
               refused "%s / %s: every %s tuner timing was refused for host contention" lv.lv_tag
@@ -1104,10 +1127,15 @@ let () =
      primary ranking. Selecting the best under EACH, deduplicated, keeps the best under the
      min-batch or queued reading in the race when the statistics rank differently (the gh-755
      question), not only the median's pick. *)
-  let med (_, st) = st.st_med and min_b (_, st) = st.st_min and queued (_, st) = st.st_queued in
+  let med (_, st) = st.st_med and min_b (_, st) = st.st_min in
+  let other_scores =
+    if no_tuner_instrument then [ min_b ]
+    else [ min_b; (fun (_, st) -> Option.value_exn st.st_queued) ]
+  in
   (* gh-ocannl-1531: the shortlist of each (site, class), from the geometry rounds' readings -- its
-     top [shortlist_size] by median, plus its best by min batch and by queued time
-     ([Bench_select.shortlist], a superset of the single-shot pick this bench used to make). *)
+     top [shortlist_size] by median, plus its best by min batch (and by queued time when the tuner
+     instrument is enabled) ([Bench_select.shortlist], a superset of the single-shot pick this bench
+     used to make). *)
   let shortlists =
     if not do_seeds then []
     else
@@ -1122,7 +1150,7 @@ let () =
             List.filter_map classes ~f:(fun (mma, layout) ->
                 List.filter seed_rows ~f:(fun ((q : Autotune.sketch_params), _) ->
                     Bool.equal q.sk_mma mma && Poly.equal q.sk_coalesce layout)
-                |> Bench_select.shortlist ~k:shortlist_size ~primary:med ~others:[ min_b; queued ]
+                |> Bench_select.shortlist ~k:shortlist_size ~primary:med ~others:other_scores
                 |> List.map ~f:fst
                 |> function
                 | [] -> None
@@ -1133,10 +1161,16 @@ let () =
      in its own geometry round. A one-seed shortlist is already its class's finalist. *)
   run_round
     ~label:
-      (Printf.sprintf
-         "shortlist (each class's top %d seeds by median, plus its best by min batch and by queued \
-          time; the finalists are picked from this round's readings)"
-         shortlist_size)
+      (if no_tuner_instrument then
+         Printf.sprintf
+           "shortlist (each class's top %d seeds by median, plus its best by min batch; the \
+            finalists are picked from this round's readings)"
+           shortlist_size
+       else
+         Printf.sprintf
+           "shortlist (each class's top %d seeds by median, plus its best by min batch and by \
+            queued time; the finalists are picked from this round's readings)"
+           shortlist_size)
     (List.concat_map shortlists ~f:(fun (pr, per_class) ->
          List.concat_map per_class ~f:(function
            | [] | [ _ ] -> []
@@ -1153,7 +1187,7 @@ let () =
               List.filter_map qs ~f:(fun q ->
                   List.Assoc.find retimed ~equal:String.equal (shortlist_prefix ^ geom_label q)
                   |> Option.map ~f:(fun st -> (q, st)))
-              |> Bench_select.best ~scores:[ med; min_b; queued ]
+              |> Bench_select.best ~scores:(med :: other_scores)
               |> List.map ~f:fst)
         |> List.dedup_and_sort ~compare:(fun a b -> String.compare (geom_label a) (geom_label b))
         |> List.filter_map ~f:(seed_arm ~prefix:final_prefix pr))
@@ -1195,56 +1229,59 @@ let () =
      compile their own lowering, so they are not members of the population a tuning round ranks.
      Ranks are printed rather than left to the reader because the whole question is whether two
      orderings differ, and a crown that moves is a rank-1 disagreement specifically. *)
-  p "\n\n== gh-ocannl-755: candidate ranking under the two timing instruments ==\n";
-  p
-    "   batched = this bench's median batch (%d dispatches queued, one sync); iso/queued = \
-     Autotune.time_routine ~repeats:%d in each mode, min over %d interleaved calls\n"
-    repeats tuner_repeats nbatches;
-  List.iter sites ~f:(fun s ->
-      let arms =
-        Option.value (Hashtbl.find instrument s.tag) ~default:[]
-        |> List.filter ~f:(fun (l, _, _, _) ->
-            (not (String.is_prefix l ~prefix:"default")) && not (String.is_prefix l ~prefix:"TUNED"))
-      in
-      if List.is_empty arms then p "\n   %s: no seed arm was measured\n" s.tag
-      else begin
-        (* Rank by a projection: position of each arm's label in that projection's ascending order
-           of time. Derived from the same list all three columns come from, so a rank can never
-           describe a different population than the number beside it. *)
-        let rank_of key =
-          let ordered =
-            List.sort arms ~compare:(fun a b -> Float.compare (key a) (key b))
-            |> List.mapi ~f:(fun i (l, _, _, _) -> (l, i + 1))
+  if not no_tuner_instrument then begin
+    p "\n\n== gh-ocannl-755: candidate ranking under the two timing instruments ==\n";
+    p
+      "   batched = this bench's median batch (%d dispatches queued, one sync); iso/queued = \
+       Autotune.time_routine ~repeats:%d in each mode, min over %d interleaved calls\n"
+      repeats tuner_repeats nbatches;
+    List.iter sites ~f:(fun s ->
+        let arms =
+          Option.value (Hashtbl.find instrument s.tag) ~default:[]
+          |> List.filter ~f:(fun (l, _, _, _) ->
+              (not (String.is_prefix l ~prefix:"default"))
+              && not (String.is_prefix l ~prefix:"TUNED"))
+        in
+        if List.is_empty arms then p "\n   %s: no seed arm was measured\n" s.tag
+        else begin
+          (* Rank by a projection: position of each arm's label in that projection's ascending order
+             of time. Derived from the same list all three columns come from, so a rank can never
+             describe a different population than the number beside it. *)
+          let rank_of key =
+            let ordered =
+              List.sort arms ~compare:(fun a b -> Float.compare (key a) (key b))
+              |> List.mapi ~f:(fun i (l, _, _, _) -> (l, i + 1))
+            in
+            fun label -> List.Assoc.find_exn ordered label ~equal:String.equal
           in
-          fun label -> List.Assoc.find_exn ordered label ~equal:String.equal
-        in
-        let batched (_, m, _, _) = m and iso (_, _, i, _) = i and queued (_, _, _, q) = q in
-        let r_b = rank_of batched and r_i = rank_of iso and r_q = rank_of queued in
-        let crown key =
-          fst4 (List.hd_exn (List.sort arms ~compare:(fun a b -> Float.compare (key a) (key b))))
-        in
-        p "\n   %s (%.1f MFLOP)\n" s.tag (flops s /. 1e6);
-        (* The last two columns subtract the two TUNER columns from each other, never the batched
-           one: iso and queued are the same statistic (a min over the same interleaved passes) of
-           the same instrument, so their difference is the per-launch round trip and nothing else,
-           whereas batched is a median of noisy batches and differencing against it would mix the
-           instrument offset with the choice of summary. *)
-        p "   %-26s %10s %10s %10s   %5s %5s %5s   %9s %7s\n" "candidate" "batched" "iso" "queued"
-          "rank" "rank" "rank" "iso-queued" "iso/";
-        p "   %-26s %10s %10s %10s   %5s %5s %5s   %9s %7s\n" "" "ms" "ms" "ms" "bat" "iso" "que"
-          "us" "queued";
-        List.iter
-          (List.sort arms ~compare:(fun a b -> Float.compare (batched a) (batched b)))
-          ~f:(fun ((l, m, i, q) as a) ->
-            p "   %-26s %10.4f %10.4f %10.4f   %5d %5d %5d   %9.1f %7.2f\n" l (m *. 1e3) (i *. 1e3)
-              (q *. 1e3) (r_b l) (r_i l) (r_q l)
-              ((iso a -. queued a) *. 1e6)
-              (iso a /. queued a));
-        let cb = crown batched and ci = crown iso and cq = crown queued in
-        p "   crown: batched %S | iso %S | queued %S -- %s\n" cb ci cq
-          (if String.equal cb ci then "the isolated instrument crowns the batched winner"
-           else "THE CROWN MOVES between the two instruments")
-      end);
+          let batched (_, m, _, _) = m and iso (_, _, i, _) = i and queued (_, _, _, q) = q in
+          let r_b = rank_of batched and r_i = rank_of iso and r_q = rank_of queued in
+          let crown key =
+            fst4 (List.hd_exn (List.sort arms ~compare:(fun a b -> Float.compare (key a) (key b))))
+          in
+          p "\n   %s (%.1f MFLOP)\n" s.tag (flops s /. 1e6);
+          (* The last two columns subtract the two TUNER columns from each other, never the batched
+             one: iso and queued are the same statistic (a min over the same interleaved passes) of
+             the same instrument, so their difference is the per-launch round trip and nothing else,
+             whereas batched is a median of noisy batches and differencing against it would mix the
+             instrument offset with the choice of summary. *)
+          p "   %-26s %10s %10s %10s   %5s %5s %5s   %9s %7s\n" "candidate" "batched" "iso" "queued"
+            "rank" "rank" "rank" "iso-queued" "iso/";
+          p "   %-26s %10s %10s %10s   %5s %5s %5s   %9s %7s\n" "" "ms" "ms" "ms" "bat" "iso" "que"
+            "us" "queued";
+          List.iter
+            (List.sort arms ~compare:(fun a b -> Float.compare (batched a) (batched b)))
+            ~f:(fun ((l, m, i, q) as a) ->
+              p "   %-26s %10.4f %10.4f %10.4f   %5d %5d %5d   %9.1f %7.2f\n" l (m *. 1e3)
+                (i *. 1e3) (q *. 1e3) (r_b l) (r_i l) (r_q l)
+                ((iso a -. queued a) *. 1e6)
+                (iso a /. queued a));
+          let cb = crown batched and ci = crown iso and cq = crown queued in
+          p "   crown: batched %S | iso %S | queued %S -- %s\n" cb ci cq
+            (if String.equal cb ci then "the isolated instrument crowns the batched winner"
+             else "THE CROWN MOVES between the two instruments")
+        end)
+  end;
   p "\n\n== summary (GFLOP/s, median timing batch) ==\n";
   p
     "   the named-geometry columns compare arms measured in ONE interleaved round; bestseed ranks \
@@ -1383,11 +1420,10 @@ let () =
         ("any contender", fun l -> is_final l || String.equal l tuned_label);
       ]
     and statistics =
-      [
-        ("median batch", fun st -> st.st_med);
-        ("min batch", fun st -> st.st_min);
-        ("tuner queued", fun st -> st.st_queued);
-      ]
+      [ ("median batch", fun st -> st.st_med); ("min batch", fun st -> st.st_min) ]
+      @
+      if no_tuner_instrument then []
+      else [ ("tuner queued", fun st -> Option.value_exn st.st_queued) ]
     in
     let best tag in_class stat =
       Option.value (Hashtbl.find measured tag) ~default:[]

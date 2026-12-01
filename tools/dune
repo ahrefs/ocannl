@@ -32,7 +32,7 @@
 (executable
  (name fit_envelope)
  (modules fit_envelope)
- (libraries base stdio utils ir))
+ (libraries base stdio arrayjit.utils arrayjit.ir))
 
 (executable
  (name calibrate_bandwidth)

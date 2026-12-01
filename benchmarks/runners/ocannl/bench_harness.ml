@@ -1348,6 +1348,28 @@ let kernel_time_fields (s : Bench_retime.spread) =
     refused reading. *)
 let hermetic_failure_label = function Declined _ -> "DECLINED" | Untimed _ -> "UNTIMED"
 
+let dedup_preserve_order xs =
+  let seen = Hash_set.create (module String) in
+  List.filter xs ~f:(fun x ->
+      if Hash_set.mem seen x then false
+      else (
+        Hash_set.add seen x;
+        true))
+
+(** Volatility census string with deduplicated {!Ir.C_syntax.Volatile_rmw_reads} target identifiers
+    appended in emission order when [volatile_rmw_reads > 0]. *)
+let volatility_field (summary : Ir.C_syntax.volatility_summary) =
+  let base = Ir.C_syntax.volatility_summary_string summary in
+  if summary.volatile_rmw_reads <= 0 then base
+  else
+    let targets =
+      dedup_preserve_order
+        (List.filter_map summary.entries ~f:(fun (_, site) ->
+             match site with Ir.C_syntax.Volatile_rmw_reads ident -> Some ident | _ -> None))
+    in
+    if List.is_empty targets then base
+    else Printf.sprintf "%s [%s]" base (String.concat ~sep:", " targets)
+
 (** Diagnostic: per-segment (approximately per-layer) times of the default fission pipeline, each by
     {!time_hermetic} ([calls] timing calls per segment, default {!kernel_calls}). Run the full step
     once before calling so segment inputs are populated; timing mutates segment outputs (and
@@ -1404,7 +1426,7 @@ let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~
           Stdio.printf "  seg%-3d %s %s  mma:%s  vol:%s  w:%s\n" i kind_s
             (kernel_time_fields spread)
             (Ir.C_syntax.mma_summary_string routine.Context.mma)
-            (Ir.C_syntax.volatility_summary_string routine.Context.volatility)
+            (volatility_field routine.Context.volatility)
             ws);
   Stdio.printf "  total (sum of per-segment medians): %.4f ms%s\n" !total
     (if !declined = 0 then ""
@@ -1505,14 +1527,6 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
   in
   (bind, compile)
 
-let dedup_preserve_order xs =
-  let seen = Hash_set.create (module String) in
-  List.filter xs ~f:(fun x ->
-      if Hash_set.mem seen x then false
-      else (
-        Hash_set.add seen x;
-        true))
-
 (** Renderer-independent tensor identifiers written by [seg] ({!Ir.Tnode.label_name},
     gh-ocannl-2538), one entry per distinct {!Ir.Tnode.uid} (parallel to {!written_tensor_ids}) so a
     kernel writing two distinct nodes with the same label keeps both writers in the census. *)
@@ -1604,7 +1618,9 @@ let print_shipped_census ?(out = Stdio.stdout) routines =
     (default {!time_hermetic}), returning the mode its time was measured under beside the time;
     {!dominant_kernel}'s screen stands its one-reading timing in it. *)
 let time_shipped_kernels ?out ?calls ?(stop = fun () -> false)
-    ?(time_kernel = fun ~i:_ timing -> timing ()) ?hermetic ~ctx ~bindings routines =
+    ?(time_kernel = fun ~i:_ timing -> timing ())
+    ?(volatility_of = fun ~i:_ (r : Context.routine) -> r.Context.volatility) ?hermetic ~ctx
+    ~bindings routines =
   let calls = kernel_calls calls in
   let hermetic =
     match hermetic with
@@ -1641,7 +1657,7 @@ let time_shipped_kernels ?out ?calls ?(stop = fun () -> false)
             Stdio.Out_channel.fprintf out "bench: kernel %d/%d %s %s %s mma:%s vol:%s w: %s\n" i n
               (kernel_time_fields spread) (segment_geometry seg) (segment_io seg)
               (Ir.C_syntax.mma_summary_string routine.Context.mma)
-              (Ir.C_syntax.volatility_summary_string routine.Context.volatility)
+              (volatility_field (volatility_of ~i routine))
               ws);
         Stdio.Out_channel.flush out);
     (i, seg, result)
@@ -1851,7 +1867,8 @@ let dominant_kernel_record ~segment ~segments ~declined ~seg_ms ?(seg_ms_lo = Fl
 
     Two kernels whose ranges overlap are not resolved apart, so on a step whose two slowest kernels
     are that close, which one is named can change between processes. *)
-let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing ()) ~ctx ~bindings
+let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing ())
+    ?(volatility_of = fun ~i:_ (r : Context.routine) -> r.Context.volatility) ~ctx ~bindings
     routines =
   let calls = kernel_calls calls in
   let budget_s = Option.value_or_thunk budget_s ~default:dominant_kernel_budget_s in
@@ -1956,7 +1973,7 @@ let dominant_kernel ?calls ?budget_s ?(time_kernel = fun ~i:_ timing -> timing (
         (time_shipped_kernels
            ?out:(if table then Some Stdio.stderr else None)
            ?hermetic:(if table then None else Some screen)
-           ~calls ~stop:over_budget ~time_kernel ~ctx ~bindings routines)
+           ~calls ~stop:over_budget ~time_kernel ~volatility_of ~ctx ~bindings routines)
     in
     if table || List.length rows < n then (rows, `Retimed_all, [], [])
     else if over_budget () then raise Instrument_over_budget

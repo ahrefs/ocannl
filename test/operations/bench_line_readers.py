@@ -128,7 +128,16 @@ timed = [r for r in rows if r["failure"] is None]
 claim("the timed rows are the ones the table counts as timed", len(timed) == timed_count > 0)
 p_all("a timed row reads its range, geometry, bytes and writes", timed,
       lambda r: r["lo"] is not None and r["hi"] is not None and r["grid"] and r["block"]
-      and r["io"] is not None and r["mma"] is not None, describe=lambda r: r["i"])
+      and r["io"] is not None and r["mma"] is not None and r["vol"] is not None,
+      describe=lambda r: r["i"])
+claim("a row with volatile RMW reads appends deduplicated targets in emission order",
+      rows[2]["vol"] is not None
+      and rows[2]["vol"].endswith("3 volatile rmw read(s) [grad_b, grad_a]")
+      and "v_acc" not in rows[2]["vol"],
+      repr(rows[2]["vol"]))
+claim("a row without volatile RMW reads omits the target list",
+      rows[3]["vol"] is not None and "[" not in rows[3]["vol"],
+      repr(rows[3]["vol"]))
 gh1002 = importlib.import_module("gh1002_cells")
 kattr = importlib.import_module("kernel_attribution")
 gh1161 = importlib.import_module("gh1161_sites")

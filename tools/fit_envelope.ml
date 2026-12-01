@@ -53,7 +53,8 @@ let () =
   let rows =
     List.concat_map files ~f:(fun file ->
         List.filter_map (Stdio.In_channel.read_lines file) ~f:(fun line ->
-            if String.is_empty (String.strip line) then None
+            let trimmed = String.strip line in
+            if String.is_empty trimmed || String.is_prefix trimmed ~prefix:"#" then None
             else
               match Cal.of_line line with
               | Some _ as r -> r
