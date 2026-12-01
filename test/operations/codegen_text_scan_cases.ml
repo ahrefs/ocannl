@@ -2314,6 +2314,21 @@ let _ = Ctx_wrap.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx co
     ( "calling a support module including Context without staged or prelowered is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
       "none" );
+    ( "a staged callback compiled through a local module including Context is a member",
+      {|module C = struct
+  include Context
+end
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = C.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "a local module including Context then shadowing compile does not qualify a dummy staged \
+       callback",
+      {|module C = struct
+  include Context
+  let compile x = x
+end
+let _ = C.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
     ( "a staged callback beside Ll_test.execute keeps both routes",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let got = Ll_test.execute ~name o ~seed ~read|},
