@@ -29,6 +29,7 @@
 # affected-reads: .github/workflows/ci-env.yml
 # affected-reads: .github/workflows/gh-pages-api.yml --only '^depexts$'
 # affected-reads: docs/agent-notes/build-and-test.md --only '^dispatch-guard$'
+# affected-reads: tools/ci-failed-rules.sh --only '^host-evidence$'
 # ocannl-harness: standalone
 # Usage: test/operations/ci_matrix.sh [--only REGEX|--list-legs|--keep|--help]
 set -eu
