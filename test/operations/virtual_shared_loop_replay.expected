@@ -38,6 +38,9 @@ split (materialized shield): tap stays virtual and dep is non-virtual: true
 split (materialized shield): stored tap captured Local_scope(dep) (retracted at consumption): true
 split (materialized shield): host read of tap matches replay-time reference: true
 split (materialized shield): same-routine out matches replay-time reference: true
+split (materialized shield, retracted producer local): tap virtual, dep non-virtual, stored Local_scope(dep): true
+split (materialized shield, retracted producer local): R2 without tmp retracts dep scope to buffer read: true
+split (materialized shield, retracted producer local): R2 out2 matches replay-time reference: true
 shared (virtual dep, host only): tap and dep stay virtual: true
 shared (virtual dep, host only): stored tap retains Get(dep) and no Local_scope(dep): true
 shared (virtual dep, host only): host read of tap matches replay-time reference: true

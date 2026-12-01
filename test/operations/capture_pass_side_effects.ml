@@ -914,6 +914,68 @@ let case_top_level_local_two_routines () =
     (label ^ ": R2 Local_scope declaring tmp_u in body executes to 9 + k[0]")
     (Float.equal got_sc2 (9. +. k_vals.(0)));
 
+  (* Reversed-order declaration inside a consumer [Local_scope] body (gh-ocannl-2100): reading [yu]
+     before [Declare_local tmp_u] in the same body must be refused with [19:declare-local]. *)
+  let res_sc_rev_tn = mk ~dims:[| 1 |] "tlruresscrev"
+  and out_yu_sc_rev = mk ~dims:[| 1 |] "tlruoutyscrev" in
+  materialize out_yu_sc_rev;
+  virtualize res_sc_rev_tn;
+  let res_sc_rev = LL.get_scope res_sc_rev_tn in
+  let llc_u_sc_rev =
+    set out_yu_sc_rev
+      [| fixed 0 |]
+      (scope_of
+         ~orig_indices:[| fixed 0 |]
+         res_sc_rev
+         (List.reduce_exn ~f:seq
+            (LL.Set_local (res_sc_rev, get yu [| fixed 0 |]) :: define_local tmp_u (c 9.))))
+  in
+  let sc_rev_rejected =
+    match
+      optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_screv" llc_u_sc_rev
+    with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"19:declare-local"
+        && String.is_substring msg ~substring:(Tn.debug_name yu)
+  in
+  p
+    (label
+   ^ ": R2 Local_scope reading y before Declare_local tmp_u is refused with 19:declare-local")
+    sc_rev_rejected;
+
+  (* Sibling [Local_scope] operand supplying [tmp_u] in the same statement (gh-ocannl-2258):
+     [Local_scope tmp_u { tmp_u := 5; tmp_u := tmp_u + 1 } + yu[0]] (and reversed operand order)
+     declares [tmp_u] in the statement's shared block, ordered by [C_syntax.pp_local_defs]. *)
+  let sib_scope () =
+    scope_of
+      ~orig_indices:[| fixed 0 |]
+      tmp_u
+      (seq (LL.Set_local (tmp_u, c 5.)) (LL.Set_local (tmp_u, add (LL.Get_local tmp_u) (c 1.))))
+  in
+  let out_sib1 = mk ~dims:[| 1 |] "tlruoutsib1" and out_sib2 = mk ~dims:[| 1 |] "tlruoutsib2" in
+  List.iter [ out_sib1; out_sib2 ] ~f:materialize;
+  let llc_sib =
+    seq
+      (set out_sib1 [| fixed 0 |] (add (sib_scope ()) (get yu [| fixed 0 |])))
+      (set out_sib2 [| fixed 0 |] (add (get yu [| fixed 0 |]) (sib_scope ())))
+  in
+  let o_sib = optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_sib" llc_sib in
+  p
+    (label ^ ": R2 sibling Local_scope supplying tmp_u inlines inherited y cleanly")
+    (known_virtual o_sib yu && count_get o_sib yu = 0);
+  let got_sib =
+    execute ~name:"cpse_tlru_sib" o_sib
+      ~seed:[ (ku, k_vals); (out_sib1, blank 1); (out_sib2, blank 1) ]
+      ~read:[ out_sib1; out_sib2 ]
+  in
+  let sib_expected = 6. +. (6. +. k_vals.(0)) in
+  let got_sib1, got_sib2 = match got_sib with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
+  p
+    (label
+   ^ ": R2 sibling Local_scope executes to (5 + 1) + ((5 + 1) + k[0]) in both operand orders")
+    (Float.equal got_sib1 sib_expected && Float.equal got_sib2 sib_expected);
+
   (* Fixed-index component omission: Routine 1 stores [yf[0] := tmp_f + k[0]] and [yf[1] := 7.], and
      Routine 2 reads only [yf[1]] without declaring [tmp_f]. Because the [yf[0]] component is
      omitted at instantiation, [yf[1]] inlines cleanly and executes to 7. *)

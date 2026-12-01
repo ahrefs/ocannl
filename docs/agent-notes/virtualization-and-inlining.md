@@ -995,10 +995,12 @@ files.
   same-routine inlining like `flip_twins` and for a later routine declaring the same `scope_id`
   like `footprint_materialization`'s `inherited-local`, while `computation_free_locals`
   (`check_inherited_free_locals`) checks the closed replay body (after fixed-index component
-  omission, supersession, and `close_replay` dead-operand elision) and refuses any later routine
-  read where a free `Get_local`/`Set_local` is not declared in scope — including consumer
-  `Local_scope` binders and body declarations — via
-  `inherited_uninlinable_rejection ~code:"19:declare-local"`). Pinned
+  omission, supersession, `close_replay` dead-operand elision, and skipping `Local_scope` bodies
+  that retract to buffer reads via `scope_retracts_to_buffer`) and refuses any later routine read
+  where a free `Get_local`/`Set_local` is not in scope at the read site — tracking `Declare_local`s
+  in `Seq` order (`visible_locals`, gh-ocannl-2100), enclosing `Local_scope`/`Scan_loop` binders,
+  and live sibling `Local_scope` binders in the same statement (`scalar_sibling_scope_binders`,
+  gh-ocannl-2258) — via `inherited_uninlinable_rejection ~code:"19:declare-local"`). Pinned
   by `capture_pass_side_effects.ml`'s
   `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing,
   bare-provisional, enclosing-local, provisional-before-nested-overwrite, transitive-chain,

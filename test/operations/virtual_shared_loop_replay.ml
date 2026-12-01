@@ -302,6 +302,75 @@ let case_shared_vs_split () =
   p "split (materialized shield): same-routine out matches replay-time reference"
     (exact (Context.get_values ctx_sps out_sps) ref_replay);
 
+  (* gh-ocannl-2551: split-loop materialized shield where [dep]'s first write uses a producer
+     top-level [Declare_local tmp], captured into [tap]'s stored [Local_scope(dep)] before the late
+     gather materializes [dep]. A second routine reading [tap] without declaring [tmp] retracts
+     [Local_scope(dep)] to a buffer read and must not reject [tap] with [19:declare-local]. *)
+  let early_sl = node "svs_shield_loc_early"
+  and dep_sl = node "svs_shield_loc_dep"
+  and tap_sl = node "svs_shield_loc_tap"
+  and forward_sl = node "svs_shield_loc_fwd"
+  and out2_sl = node "svs_shield_loc_out2"
+  and tmp_sl_tn = node ~dims:[| 1 |] "svs_shield_loc_tmp" in
+  List.iter [ early_sl; forward_sl; out2_sl ] ~f:L.materialize;
+  L.virtualize tmp_sl_tn;
+  let tmp_sl = LL.get_scope tmp_sl_tn in
+  let at tn i = L.get tn [| L.iter i |] in
+  let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () and i5 = L.sym () and i6 = L.sym () in
+  let llc_sl_r1 =
+    LL.unflat_lines
+      (L.define_local tmp_sl (L.c 5.)
+      @ [
+          L.loop_n i1 n
+            (L.set_at dep_sl (L.iter i1)
+               (L.add (at early_sl i1) (L.add (LL.Get_local tmp_sl) (L.embed i1))));
+          L.loop_n i2 n (L.set_at tap_sl (L.iter i2) (L.add (at dep_sl i2) (L.c 10.)));
+          L.loop_n i3 n
+            (L.set_at dep_sl (L.iter i3)
+               (L.add (at early_sl i3) (L.add (L.c 6.) (L.mul (L.c 2.) (L.embed i3)))));
+          L.loop_n i5 n
+            (L.set_at forward_sl (L.iter i5)
+               (L.add (at early_sl i5)
+                  (L.gather ~tn:dep_sl
+                     ~idcs:[| L.iter i5 |]
+                     ~dyn_axis:0
+                     ~dyn_value:(L.embed i5, L.iprec ()))));
+        ])
+  in
+  let o_sl_r1 =
+    with_pinned_virtualize_settings (fun () -> L.optimize ~name:"svs_shield_loc_r1" llc_sl_r1)
+  in
+  let gets_sl, scopes_sl = stored_reader_shape o_sl_r1.LL.optimize_ctx ~self:tap_sl ~dep:dep_sl in
+  p
+    "split (materialized shield, retracted producer local): tap virtual, dep non-virtual, stored \
+     Local_scope(dep)"
+    (L.known_virtual o_sl_r1 tap_sl
+    && L.known_non_virtual o_sl_r1 dep_sl
+    && gets_sl = 0 && scopes_sl = 1);
+  Tn.set_observable dep_sl;
+  let ctx_sl_r1 =
+    L.run ~ctx:(Context.auto ()) ~name:"svs_shield_loc_r1" o_sl_r1 ~seed:[ (early_sl, early_vals) ]
+  in
+  let llc_sl_r2 = L.loop_n i6 n (L.set_at out2_sl (L.iter i6) (at tap_sl i6)) in
+  let o_sl_r2 =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_in
+          (LL.copy_optimize_ctx o_sl_r1.LL.optimize_ctx)
+          ~name:"svs_shield_loc_r2" llc_sl_r2)
+  in
+  p
+    "split (materialized shield, retracted producer local): R2 without tmp retracts dep scope to \
+     buffer read"
+    (L.count_get o_sl_r2 tap_sl = 0 && L.count_get o_sl_r2 dep_sl = 1);
+  let got_sl_r2 =
+    List.hd_exn
+      (L.execute ~ctx:ctx_sl_r1 ~name:"svs_shield_loc_r2" o_sl_r2
+         ~seed:[ (out2_sl, L.blank n) ]
+         ~read:[ out2_sl ])
+  in
+  p "split (materialized shield, retracted producer local): R2 out2 matches replay-time reference"
+    (exact got_sl_r2 ref_replay);
+
   (* Shared loop, virtual dep, host read only (no same-routine consumer of tap) *)
   let o_sh, ctx_sh, dep_sh, tap_sh, _, _, gets_sh, scopes_sh =
     run_variant ~name:"svs_shared_virt_host" ~shared:true ~shield:false ~stored:false

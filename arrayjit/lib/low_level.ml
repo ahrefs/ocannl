@@ -3442,13 +3442,16 @@ let computation_reads_merge ~self code =
 (* gh-ocannl-2551: scope locals ([Get_local] / [Set_local]) referenced by a stored computation of
    [self] that are not bound inside the computation itself (e.g. a top-level [Declare_local] from an
    earlier routine of the lineage). Keeps the same statements as [collect_replay_facts] /
-   [instantiate_computations]: sibling setters of a shared-loop body are dropped when replayed. *)
-let computation_free_locals ~self code =
+   [instantiate_computations]: sibling setters of a shared-loop body are dropped when replayed, and
+   retracted [Local_scope] bodies ([scope_retracts id.tn]) are skipped just as [close_replay_scalar]
+   skips them. *)
+let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
   let empty = Set.empty (module Scope_id) in
   let rec scalar bound acc (sc : scalar_t) =
     match sc with
     | Get_local id -> if Set.mem bound id then acc else Set.add acc id
-    | Local_scope { id; body; _ } -> fst (stmt (Set.add bound id) acc body)
+    | Local_scope { id; body; _ } ->
+        if scope_retracts id.tn then acc else fst (stmt (Set.add bound id) acc body)
     | Get_dynamic { dyn_value = v, _; _ } -> scalar bound acc v
     | Ternop (_, (a, _), (b, _), (c, _)) -> scalar bound (scalar bound (scalar bound acc a) b) c
     | Binop (_, (a, _), (b, _)) -> scalar bound (scalar bound acc a) b
@@ -5038,16 +5041,55 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         true
     | Some None | None -> false
   in
-  let top_declared_locals = ref (Set.empty (module Scope_id)) in
+  let top_visible_locals = ref (Set.empty (module Scope_id)) in
+  (* gh-ocannl-2258, gh-ocannl-2551: [Local_scope] binders living directly in a statement's scalar
+     expression (outside any nested [Local_scope] body). [C_syntax.pp_local_defs] declares them in
+     the containing statement's shared block and orders their dependencies, so sibling operands of
+     the same statement can read them regardless of operand order. Dead [Where]/gated/projected
+     operands are skipped so an elided scope cannot authorize a live sibling read. *)
+  let scalar_sibling_scope_binders ~decided ~prec (sc : scalar_t) =
+    let rec go acc ~prec (sc : scalar_t) =
+      match sc with
+      | Local_scope { id; _ } -> Set.add acc id
+      | Get_dynamic { dyn_value = v, p; _ } -> go acc ~prec:p v
+      | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> go acc ~prec v
+      | Ternop (op, (va, pa), (vb, pb), (vc, pc)) -> (
+          let slots = operand_eval_precisions ~eval:prec (Ops.Ternop op) [| pa; pb; pc |] in
+          let acc = go acc ~prec:slots.(0) va in
+          let selection = match op with Ops.Where -> decided (va, slots.(0)) | _ -> None in
+          match selection with
+          | Some true -> go acc ~prec:slots.(1) vb
+          | Some false -> go acc ~prec:slots.(2) vc
+          | None -> go (go acc ~prec:slots.(1) vb) ~prec:slots.(2) vc)
+      | Binop (op, ((va, pa) as a), ((vb, pb) as b)) ->
+          let slots = operand_eval_precisions ~eval:prec (Ops.Binop op) [| pa; pb |] in
+          let acc = go acc ~prec:slots.(0) va in
+          if gate_shut ~decided ~prec:slots.(0) op a && preserves_gate_types a b then acc
+          else go acc ~prec:slots.(1) vb
+      | Unop (op, (va, pa)) ->
+          let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
+          go acc ~prec:slots.(0) va
+      | Constant _ | Constant_bits _ | Get _ | Get_local _ | Get_merge_buffer _ | Embed_index _ ->
+          acc
+    in
+    go (Set.empty (module Scope_id)) ~prec sc
+  in
+  let rhs_in_scope_locals ~opaque ~enclosing ~visible_locals ~prec sc =
+    Set.union !visible_locals
+      (scalar_sibling_scope_binders ~decided:(decide ~opaque ~enclosing) ~prec sc)
+  in
   (* gh-ocannl-2551: check a closed inherited replay body (after supersession, fixed-index component
-     omission, and [close_replay]'s dead-operand elision) for any free [Get_local]/[Set_local] not
-     bound by [id] or in scope at the read site (allowing consumers that declare the same [scope_id]
-     in scope, e.g. [footprint_materialization]'s [inherited-local] case). *)
+     omission, [close_replay]'s dead-operand elision, and skipping [Local_scope] bodies that retract
+     to buffer reads) for any free [Get_local]/[Set_local] not bound by [id] or in scope at the read
+     site (allowing consumers that declare the same [scope_id] in scope, e.g.
+     [footprint_materialization]'s [inherited-local] case, or supply it via a sibling [Local_scope]
+     in the same statement, gh-ocannl-2258). *)
   let check_inherited_free_locals ~tn ~id ~in_scope_locals body =
     if Hash_set.mem inherited_tns tn then
       let bound_at_site = Set.add in_scope_locals id in
+      let scope_retracts tn' = (not (Tn.equal tn' tn)) && scope_retracts_to_buffer plc tn' in
       let has_unbound =
-        Set.exists (computation_free_locals ~self:tn body) ~f:(fun lid ->
+        Set.exists (computation_free_locals ~scope_retracts ~self:tn body) ~f:(fun lid ->
             not (Set.mem bound_at_site lid))
       in
       if has_unbound then
@@ -5252,7 +5294,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         let enclosing = List.rev_map fresh ~f:(fun (_, f, to_) -> (f, (0, to_))) in
         match
           instantiate_at_read ~opaque ~process_for ~traced call_args ~enclosing
-            ~in_scope_locals:!top_declared_locals ~id
+            ~in_scope_locals:!top_visible_locals ~id
         with
         | None -> `Rejected
         | Some body ->
@@ -5417,10 +5459,10 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      virtualized provider. [in_storage_pass] is set within a per-candidate storage sub-pass so it
      does not recursively re-store nested-loop candidates. See #134. *)
   let rec loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-      ~enclosing_locals (llc : t) : t =
+      ~enclosing_locals ~visible_locals (llc : t) : t =
     let loop =
       loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-        ~enclosing_locals
+        ~enclosing_locals ~visible_locals
     in
     match llc with
     | Noop -> Noop
@@ -5442,17 +5484,25 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
            loop, in the enclosing context. *)
         let carried =
           List.map carried ~f:(fun c ->
+              let prec = tn_prec c.prev.tn in
+              let in_scope_locals =
+                rhs_in_scope_locals ~opaque ~enclosing ~visible_locals ~prec c.init
+              in
               {
                 c with
                 init =
                   loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan
-                    ~enclosing ~enclosing_locals ~footprint_ok:false ~prec:(tn_prec c.prev.tn)
-                    c.init;
+                    ~enclosing ~enclosing_locals ~in_scope_locals ~footprint_ok:false ~prec c.init;
               })
         in
         let enclosing_locals' =
           List.fold carried ~init:(seq_declared_locals enclosing_locals body) ~f:(fun acc c ->
               Set.add (Set.add acc c.prev) c.next)
+        in
+        let body_visible_locals =
+          ref
+            (List.fold carried ~init:!visible_locals ~f:(fun acc c ->
+                 Set.add (Set.add acc c.prev) c.next))
         in
         Scan_loop
           {
@@ -5461,7 +5511,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
             body =
               loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan:true
                 ~enclosing:((index, (from_, to_)) :: enclosing)
-                ~enclosing_locals:enclosing_locals' body;
+                ~enclosing_locals:enclosing_locals' ~visible_locals:body_visible_locals body;
           }
     | For_loop ({ index; body; from_; to_; _ } as for_config) -> (
         (* What an inner candidate's capture would be replaying: this loop is outside any subtree
@@ -5482,7 +5532,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
               for_config with
               body =
                 loop_proc ~opaque ~process_for ~owned ~in_storage_pass:true ~guarded ~in_scan
-                  ~enclosing:enclosing' ~enclosing_locals:enclosing_locals' body;
+                  ~enclosing:enclosing' ~enclosing_locals:enclosing_locals'
+                  ~visible_locals:(ref !visible_locals) body;
             })
         else
           let candidates = loop_candidates ~process_for ~owned index body in
@@ -5493,7 +5544,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                   for_config with
                   body =
                     loop_proc ~opaque ~process_for ~owned ~in_storage_pass:false ~guarded ~in_scan
-                      ~enclosing:enclosing' ~enclosing_locals:enclosing_locals' body;
+                      ~enclosing:enclosing' ~enclosing_locals:enclosing_locals'
+                      ~visible_locals:(ref !visible_locals) body;
                 }
           | _ ->
               let owned' = List.fold candidates ~init:owned ~f:Set.add in
@@ -5550,7 +5602,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                             body =
                               loop_proc ~opaque ~process_for:store_pf ~owned:owned'
                                 ~in_storage_pass:true ~guarded ~in_scan ~enclosing:enclosing'
-                                ~enclosing_locals:enclosing_locals' body;
+                                ~enclosing_locals:enclosing_locals'
+                                ~visible_locals:(ref !visible_locals) body;
                           }
                     in
                     capture := None;
@@ -5588,7 +5641,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                 Exn.protect
                   ~f:(fun () ->
                     loop_proc ~opaque ~process_for ~owned:owned' ~in_storage_pass:false ~guarded
-                      ~in_scan ~enclosing:enclosing' ~enclosing_locals:enclosing_locals' body)
+                      ~in_scan ~enclosing:enclosing' ~enclosing_locals:enclosing_locals'
+                      ~visible_locals:(ref !visible_locals) body)
                   ~finally:(fun () ->
                     List.iter after_comps ~f:(fun (tn, after) ->
                         Hashtbl.remove phase2_pending tn;
@@ -5634,10 +5688,13 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
               idcs;
               llsc =
                 owning_rhs tn (fun () ->
-                    loop_scalar
-                      ~opaque:(rhs_opaque ~opaque ~will_store tn)
-                      ~process_for:next ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-                      ~enclosing_locals ~footprint_ok ~prec:(tn_prec tn) llsc);
+                    let opaque = rhs_opaque ~opaque ~will_store tn in
+                    let prec = tn_prec tn in
+                    let in_scope_locals =
+                      rhs_in_scope_locals ~opaque ~enclosing ~visible_locals ~prec llsc
+                    in
+                    loop_scalar ~opaque ~process_for:next ~owned ~in_storage_pass ~guarded ~in_scan
+                      ~enclosing ~enclosing_locals ~in_scope_locals ~footprint_ok ~prec llsc);
               debug;
             }
         in
@@ -5678,10 +5735,14 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
               vec_unop;
               arg =
                 ( owning_rhs tn (fun () ->
-                      loop_scalar
-                        ~opaque:(rhs_opaque ~opaque ~will_store tn)
-                        ~process_for:next ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-                        ~enclosing_locals ~footprint_ok ~prec:arg_prec arg_scalar),
+                      let opaque = rhs_opaque ~opaque ~will_store tn in
+                      let in_scope_locals =
+                        rhs_in_scope_locals ~opaque ~enclosing ~visible_locals ~prec:arg_prec
+                          arg_scalar
+                      in
+                      loop_scalar ~opaque ~process_for:next ~owned ~in_storage_pass ~guarded
+                        ~in_scan ~enclosing ~enclosing_locals ~in_scope_locals ~footprint_ok
+                        ~prec:arg_prec arg_scalar),
                   arg_prec );
               debug;
             }
@@ -5706,11 +5767,15 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         finish_phase2_setter ~in_storage_pass tn;
         result
     | Set_local (id, llsc) ->
+        let prec = tn_prec id.tn in
+        let in_scope_locals = rhs_in_scope_locals ~opaque ~enclosing ~visible_locals ~prec llsc in
         Set_local
           ( id,
             loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-              ~enclosing_locals ~footprint_ok:false ~prec:(tn_prec id.tn) llsc )
-    | Declare_local _ -> llc
+              ~enclosing_locals ~in_scope_locals ~footprint_ok:false ~prec llsc )
+    | Declare_local { id; _ } ->
+        visible_locals := Set.add !visible_locals id;
+        llc
     | Comment _ -> llc
     | Staged_compilation _ -> llc
     | Workgroup_barrier -> llc
@@ -5727,21 +5792,22 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
        range-guard machinery. *)
     | If { cond = c, prec; body } ->
         (* gh-ocannl-2052: the condition precedes the guarded body in program order. *)
+        let in_scope_locals = rhs_in_scope_locals ~opaque ~enclosing ~visible_locals ~prec c in
         let c =
           loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-            ~enclosing_locals ~footprint_ok:false ~prec c
+            ~enclosing_locals ~in_scope_locals ~footprint_ok:false ~prec c
         in
         let enclosing_locals' = seq_declared_locals enclosing_locals body in
         let body =
           loop_proc ~opaque ~process_for ~owned ~in_storage_pass ~guarded:true ~in_scan ~enclosing
-            ~enclosing_locals:enclosing_locals' body
+            ~enclosing_locals:enclosing_locals' ~visible_locals:(ref !visible_locals) body
         in
         If { cond = (c, prec); body }
   and loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-      ~enclosing_locals ~footprint_ok ~prec (llsc : scalar_t) : scalar_t =
+      ~enclosing_locals ~in_scope_locals ~footprint_ok ~prec (llsc : scalar_t) : scalar_t =
     let loop =
       loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
-        ~enclosing_locals ~footprint_ok
+        ~enclosing_locals ~in_scope_locals ~footprint_ok
     in
     match llsc with
     | Constant _ -> llsc
@@ -5776,10 +5842,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         else if capture_reads_inherited_merge tn then llsc
         else if Hashtbl.mem footprint_scoped tn then
           footprint_get ~opaque ~process_for ~footprint_ok traced indices ~enclosing
-            ~in_scope_locals:(Set.union !top_declared_locals enclosing_locals)
-        else
-          inline_get ~opaque ~process_for traced indices ~enclosing
-            ~in_scope_locals:(Set.union !top_declared_locals enclosing_locals)
+            ~in_scope_locals
+        else inline_get ~opaque ~process_for traced indices ~enclosing ~in_scope_locals
     | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
         (* Review round 12: a dynamically-indexed read cannot be served by recomputation (the gather
            index is only known at runtime), so a LOCAL table materializes — but an INHERITED table
@@ -5821,6 +5885,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
             body =
               loop_proc ~opaque ~process_for:(Set.add process_for opts.id.tn) ~owned
                 ~in_storage_pass ~guarded ~in_scan ~enclosing ~enclosing_locals:enclosing_locals'
+                ~visible_locals:(ref (Set.add in_scope_locals opts.id))
                 opts.body;
           }
     | Get_local _ -> llsc
@@ -5844,14 +5909,13 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         current_stmt := i;
         current_writers := statement_writers (Set.empty (module Tnode)) stmt;
         Hash_set.clear phase2_finished_top;
-        top_declared_locals := seq_declared_locals !top_declared_locals stmt;
         loop_proc
           ~opaque:(fun _ -> false)
           ~process_for:(Set.empty (module Tnode))
           ~owned:(Set.empty (module Tnode))
           ~in_storage_pass:false ~guarded:false ~in_scan:false ~enclosing:[]
           ~enclosing_locals:(Set.empty (module Scope_id))
-          stmt)
+          ~visible_locals:top_visible_locals stmt)
   in
   let newly_materialized = materialize_observable_readers ~stores optim_ctx traced_store in
   let retractable_observable_scopes =
@@ -7455,6 +7519,55 @@ let simplify_llc static_indices llc =
   let licence = Fp_licence.exact in
   let positive_zero c = Float.(c = 0.) && not (Stdlib.Float.sign_bit c) in
   let negative_zero c = Float.(c = 0.) && Stdlib.Float.sign_bit c in
+  (* gh-ocannl-2258, gh-ocannl-2551: a [Local_scope] whose [id] is read or written outside its own
+     body (e.g. by a sibling operand's inlined computation) must not collapse away its binder,
+     matching [C_syntax.collapse_exact_scopes]'s [get_local_read_ids] guard. *)
+  let externally_referenced_locals =
+    let refs = Hash_set.create (module Scope_id) in
+    let rec walk_proc owner (c : t) =
+      match c with
+      | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Zero_out _ | Declare_local _
+        ->
+          ()
+      | Seq (a, b) ->
+          walk_proc owner a;
+          walk_proc owner b
+      | For_loop { body; _ } -> walk_proc owner body
+      | Scan_loop { carried; body; _ } ->
+          List.iter carried ~f:(fun c -> walk_scalar owner c.init);
+          walk_proc owner body
+      | If { cond = c, _; body } ->
+          walk_scalar owner c;
+          walk_proc owner body
+      | Set { llsc; _ } -> walk_scalar owner llsc
+      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
+          walk_scalar owner v;
+          walk_scalar owner llsc
+      | Set_from_vec { arg = a, _; _ } -> walk_scalar owner a
+      | Set_local (id, llsc) ->
+          if not (Option.exists owner ~f:(equal_scope_id id)) then Hash_set.add refs id;
+          walk_scalar owner llsc
+      | Tile_mma { fallback; _ } -> walk_proc owner fallback
+    and walk_scalar owner (sc : scalar_t) =
+      match sc with
+      | Get_local id ->
+          if not (Option.exists owner ~f:(equal_scope_id id)) then Hash_set.add refs id
+      | Local_scope { id; body; _ } -> walk_proc (Some id) body
+      | Get_dynamic { dyn_value = v, _; _ } -> walk_scalar owner v
+      | Ternop (_, (a, _), (b, _), (c, _)) ->
+          walk_scalar owner a;
+          walk_scalar owner b;
+          walk_scalar owner c
+      | Binop (_, (a, _), (b, _)) ->
+          walk_scalar owner a;
+          walk_scalar owner b
+      | Unop (_, (a, _)) -> walk_scalar owner a
+      | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
+    in
+    walk_proc None llc;
+    refs
+  in
+  let unreferenced_externally id = not (Hash_set.mem externally_referenced_locals id) in
   (* Implements top-down rewriting. The interval environment [ienv] tracks every in-scope symbol's
      bounds (seeded from the static indices, extended per [For_loop]) for the interval-driven
      comparison folds. *)
@@ -7662,11 +7775,13 @@ let simplify_llc static_indices llc =
        scope's -- the latter, when the two differ, describes neither the value nor the slot, which
        {!describe_operand_precisions} repairs downstream. *)
     | Local_scope { id; body = Set_local (id2, v); _ }
-      when equal_scope_id id id2 && collapsible id v && rng_collapsible id v ->
+      when equal_scope_id id id2 && unreferenced_externally id && collapsible id v
+           && rng_collapsible id v ->
         ignore (Lazy.force id.tn.Tn.dims);
         (fst (loop_scalar (v, Lazy.force id.tn.Tn.storage_prec)), prec)
     | Local_scope { id; body = Seq (Set_local (id1, v1), Set_local (id2, v2)); _ }
-      when equal_scope_id id id1 && equal_scope_id id id2 && collapsible id v1
+      when equal_scope_id id id1 && equal_scope_id id id2 && unreferenced_externally id
+           && collapsible id v1
            && collapsible id (substitute_float ~var:(Get_local id) ~value:v1 v2)
            && rng_collapsible id v1 && rng_collapsible id v2 ->
         ignore (Lazy.force id.tn.Tn.dims);
@@ -7678,7 +7793,7 @@ let simplify_llc static_indices llc =
        and stays the scope [C_syntax] pins. A [uint4x32] slot keys its conversion on what renders
        there, so it keeps the scope too. *)
     | Local_scope ({ id; body = Set_local (id2, v); _ } as opts)
-      when equal_scope_id id id2 && (not packed)
+      when equal_scope_id id id2 && unreferenced_externally id && (not packed)
            && narrowing_read ~scope_prec:(Lazy.force id.tn.Tn.storage_prec) v -> (
         let scope_prec = Lazy.force id.tn.Tn.storage_prec in
         match fst (own (v, scope_prec)) with
