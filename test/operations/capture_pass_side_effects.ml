@@ -941,6 +941,34 @@ let case_top_level_local_two_routines () =
   in
   p (label ^ ": R2 reading omitted-local cell y[1] executes to 7.") (Float.equal got_f2 7.);
 
+  (* Dead Where-arm elision: Routine 1 stores [yw[i] := where (i < 1) (Get_local tmp_w) 7.], and
+     Routine 2 reads only [yw[1]] without declaring [tmp_w]. [close_replay] elides the dead arm
+     before checking free locals, so [yw[1]] inlines cleanly and executes to 7. *)
+  let yw = mk "tlrwy" and tmp_w_tn = mk ~dims:[| 1 |] "tlrwtmp" in
+  let out_yw = mk ~dims:[| 1 |] "tlrwouty" in
+  materialize out_yw;
+  virtualize tmp_w_tn;
+  let tmp_w = LL.get_scope tmp_w_tn in
+  let iw = sym () in
+  let llc_w1 =
+    List.reduce_exn ~f:seq
+      (define_local tmp_w (c 13.)
+      @ [
+          loop_n iw dim
+            (set yw [| iter iw |] (where_ (lt (embed iw) (ic 1)) (LL.Get_local tmp_w) (c 7.)));
+        ])
+  in
+  let ow1 = optimize ~name:"cpse_tlrw_r1" llc_w1 in
+  let llc_w2 = set out_yw [| fixed 0 |] (get yw [| fixed 1 |]) in
+  let ow2 = optimize_in (LL.copy_optimize_ctx ow1.LL.optimize_ctx) ~name:"cpse_tlrw_r2" llc_w2 in
+  p
+    (label ^ ": R2 reading dead-Where-arm cell yw[1] without tmp elides arm and inlines cleanly")
+    (known_virtual ow2 yw && count_get ow2 yw = 0);
+  let got_w2 =
+    (List.hd_exn (execute ~name:"cpse_tlrw_r2" ow2 ~seed:[ (out_yw, blank 1) ] ~read:[ out_yw ])).(0)
+  in
+  p (label ^ ": R2 reading dead-Where-arm cell yw[1] executes to 7.") (Float.equal got_w2 7.);
+
   (* Unobservable y read inside Routine 1 stays virtual for same-routine inlining (matching
      [flip_twins]), while a second routine in the same lineage that still attempts to read [y] is
      refused cleanly with [19:declare-local] rather than emitting an unbound [Get_local]. *)

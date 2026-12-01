@@ -993,10 +993,11 @@ files.
   reject top-level `Declare_local`s (`routine_locals`) whenever the candidate is observable
   (`Tn.is_observable`), both with `19:declare-local` (unobservable templates stay eligible for
   same-routine inlining like `flip_twins` and for a later routine declaring the same `scope_id`
-  like `footprint_materialization`'s `inherited-local`, while `computation_free_locals` in
-  `inline_computation` checks the instantiated body (after fixed-index component omission and
-  supersession) and refuses any later routine read where a free `Get_local`/`Set_local` is not
-  declared in scope — including consumer `Local_scope` binders — via
+  like `footprint_materialization`'s `inherited-local`, while `computation_free_locals`
+  (`check_inherited_free_locals`) checks the closed replay body (after fixed-index component
+  omission, supersession, and `close_replay` dead-operand elision) and refuses any later routine
+  read where a free `Get_local`/`Set_local` is not declared in scope — including consumer
+  `Local_scope` binders and body declarations — via
   `inherited_uninlinable_rejection ~code:"19:declare-local"`). Pinned
   by `capture_pass_side_effects.ml`'s
   `nested loop under a width-1 capture`, later-reader, declared-virtual, overwrite-timing,

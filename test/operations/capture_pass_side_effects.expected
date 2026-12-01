@@ -71,6 +71,8 @@ top-level Declare_local across two routines: R2 Local_scope declaring tmp_u in b
 top-level Declare_local across two routines: R2 Local_scope declaring tmp_u in body executes to 9 + k[0]: true
 top-level Declare_local across two routines: R2 reading only fixed cell y[1] without tmp omits y[0] and inlines cleanly: true
 top-level Declare_local across two routines: R2 reading omitted-local cell y[1] executes to 7.: true
+top-level Declare_local across two routines: R2 reading dead-Where-arm cell yw[1] without tmp elides arm and inlines cleanly: true
+top-level Declare_local across two routines: R2 reading dead-Where-arm cell yw[1] executes to 7.: true
 top-level Declare_local across two routines: read-in-R1 unobservable y stays virtual in R1: true
 top-level Declare_local across two routines: R2 reading read-in-R1 unobservable y is refused with 19:declare-local: true
 reused inner symbol j (declared-virtual y): compiles and keeps w and y virtual: true

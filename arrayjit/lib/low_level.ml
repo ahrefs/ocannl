@@ -4548,10 +4548,9 @@ let instantiate_computations ?(active_components : Set.M(Int).t ref option)
   with Non_virtual i -> Error i
 
 let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inherited_unservable
-    ~call_range ~id ~inherited_merge_tainted ~in_scope_locals ~inherited_tns
-    (optim_ctx : optimize_ctx) (traced : traced_array)
-    (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
-    (t * Set.M(Int).t) option =
+    ~call_range ~id ~inherited_merge_tainted ~inherited_tns (optim_ctx : optimize_ctx)
+    (traced : traced_array) (static_indices : Indexing.static_symbol list)
+    (call_args : Indexing.axis_index array) : (t * Set.M(Int).t) option =
   let computations =
     Hashtbl.find optim_ctx.computations traced.tn
     |> Option.value_or_thunk ~default:(fun () ->
@@ -4578,26 +4577,7 @@ let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inh
     instantiate_computations ~active_components ~fresh_symbol ~placements:optim_ctx.placements
       ~call_range ~coverage_exempt ~id traced.tn computations static_indices call_args
   with
-  | Ok body ->
-      (* gh-ocannl-2551: check the instantiated body (after fixed-index component omission and
-         supersession) for any free [Get_local]/[Set_local] not bound by [id] or in scope at the
-         read site (allowing consumers that declare the same [scope_id] in scope, e.g.
-         [footprint_materialization]'s [inherited-local] case). *)
-      let bound_at_site = Set.add in_scope_locals id in
-      let has_unbound_inherited_local =
-        Hash_set.mem inherited_tns traced.tn
-        && Set.exists (computation_free_locals ~self:traced.tn body) ~f:(fun lid ->
-            not (Set.mem bound_at_site lid))
-      in
-      if has_unbound_inherited_local then (
-        match on_inherited_unservable with
-        | None ->
-            raise
-              (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:"19:declare-local"))
-        | Some record ->
-            record "19:declare-local";
-            None)
-      else Some (body, !active_components)
+  | Ok body -> Some (body, !active_components)
   | Error i ->
       (* Review round 11: an INHERITED computation has no materialization fallback — the deferring
          routine already dropped the setters from its schedule, so committing [Never_virtual] here
@@ -5059,15 +5039,35 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     | Some None | None -> false
   in
   let top_declared_locals = ref (Set.empty (module Scope_id)) in
-  let instantiate_read ~(traced : traced_array) indices ~enclosing ~in_scope_locals ~id =
+  (* gh-ocannl-2551: check a closed inherited replay body (after supersession, fixed-index component
+     omission, and [close_replay]'s dead-operand elision) for any free [Get_local]/[Set_local] not
+     bound by [id] or in scope at the read site (allowing consumers that declare the same [scope_id]
+     in scope, e.g. [footprint_materialization]'s [inherited-local] case). *)
+  let check_inherited_free_locals ~tn ~id ~in_scope_locals body =
+    if Hash_set.mem inherited_tns tn then
+      let bound_at_site = Set.add in_scope_locals id in
+      let has_unbound =
+        Set.exists (computation_free_locals ~self:tn body) ~f:(fun lid ->
+            not (Set.mem bound_at_site lid))
+      in
+      if has_unbound then
+        match !capture with
+        | Some _ ->
+            record_hit (Capture_read_uninlinable (tn, "19:declare-local"));
+            false
+        | None ->
+            raise (Utils.User_error (inherited_uninlinable_rejection tn ~code:"19:declare-local"))
+      else true
+    else true
+  in
+  let instantiate_read ~(traced : traced_array) indices ~enclosing ~id =
     let tn = traced.tn in
     let on_inherited_unservable =
       Option.map !capture ~f:(fun _ code -> record_hit (Capture_read_uninlinable (tn, code)))
     in
     let call_range s = List.Assoc.find enclosing s ~equal:Indexing.equal_symbol in
     inline_computation ~fresh_symbol ?on_inherited_unservable ~call_range ~id
-      ~inherited_merge_tainted ~in_scope_locals ~inherited_tns optim_ctx traced static_indices
-      indices
+      ~inherited_merge_tainted ~inherited_tns optim_ctx traced static_indices indices
   in
   (* A [Local_scope] minted for [tn] after [tn]'s final write in this routine reads [tn]'s final
      value. If [materialize_observable_readers] commits [tn] to [On_device] at the end of the pass,
@@ -5124,7 +5124,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         else
           let traced = get_node traced_store tn in
           let id = fresh_scope tn in
-          match instantiate_read ~traced indices ~enclosing ~in_scope_locals ~id with
+          match instantiate_read ~traced indices ~enclosing ~id with
           | None -> value
           | Some (body, active) ->
               let prev_active =
@@ -5145,8 +5145,10 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                   close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing ~in_scope_locals
                     body
                 in
-                if Hash_set.mem inherited_tns tn then record_spliced_reads body;
-                replay_scope id indices body)
+                if not (check_inherited_free_locals ~tn ~id ~in_scope_locals body) then value
+                else (
+                  if Hash_set.mem inherited_tns tn then record_spliced_reads body;
+                  replay_scope id indices body))
     | Local_scope opts when not (scope_retracts_to_buffer plc opts.id.tn) ->
         let body =
           close_replay ~opaque ~outer_process_for ~replay_stack ~enclosing
@@ -5163,15 +5165,16 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
   in
   let instantiate_at_read ~opaque ~process_for ~(traced : traced_array) indices ~enclosing
       ~in_scope_locals ~id =
-    Option.map (instantiate_read ~traced indices ~enclosing ~in_scope_locals ~id)
-      ~f:(fun (body, active) ->
+    Option.bind (instantiate_read ~traced indices ~enclosing ~id) ~f:(fun (body, active) ->
         let replay_stack = Map.singleton (module Tnode) traced.tn active in
         let body =
           close_replay ~opaque ~outer_process_for:process_for ~replay_stack ~enclosing
             ~in_scope_locals body
         in
-        if Hash_set.mem inherited_tns traced.tn then record_spliced_reads body;
-        body)
+        if not (check_inherited_free_locals ~tn:traced.tn ~id ~in_scope_locals body) then None
+        else (
+          if Hash_set.mem inherited_tns traced.tn then record_spliced_reads body;
+          Some body))
   in
   let inline_get ~opaque ~process_for (traced : traced_array) indices ~enclosing ~in_scope_locals =
     if refuse_mid_write traced.tn then Get (traced.tn, indices)
