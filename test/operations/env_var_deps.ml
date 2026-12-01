@@ -110,21 +110,22 @@
    [^] of a literal flag prefix from [Utils.cmdline_var_prefixes "debug_log_from_routines"] with any
    value (the fresh-process notice probe); - resolved calls to [Ocannl.Train.CDSL.enable_all_debugs]
    (through qualified paths, module aliases, [open]/[include], local [struct] wrappers filtered by
-   literal [sig ... end] without [include], local value aliases, partial applications that have not
-   yet fixed [debug_logs] or unit, and unshadowed [|>]/[@@]) passing [~debug_logs:e] where [e] is
-   not literal [false] or [?debug_logs:e] where [e] is not literal [None] or [Some false] — omitting
-   [debug_logs], passing a statically disabled value, or calling a shadowed/unrelated same-named
-   helper is not credited; - complete true routine-logging flag literals ([Utils.cmdline_arg_value]
-   accepted by [Utils.canonical_config_value Flag = Some "true"]) reaching the argv slot of a
-   resolved subprocess launcher ([Fresh_process.run] positional 0; [Unix.create_process],
-   [Unix.create_process_env], [Unix.open_process_args{,_in,_out,_full}], [Unix.execv{,e,p,pe}]
-   positional 1; including local aliases, partial applications, and single-file wrapper functions
-   whose parameter flows into a launcher's argv slot) directly or through lexical bindings,
-   list/array/[Some] constructors, unshadowed
+   literal [sig ... end] without [include], local value aliases, partial applications, and
+   unshadowed [|>]/[@@]) once a unit (positional) argument is supplied, when [~debug_logs:e] is not
+   literal [false] or [?debug_logs:e] is not literal [None] or [Some false] — omitting [debug_logs],
+   passing a statically disabled value, leaving a partial application uncalled, or calling a
+   shadowed/unrelated same-named helper is not credited; - complete true routine-logging flag
+   literals ([Utils.cmdline_arg_value] accepted by [Utils.canonical_config_value Flag = Some
+   "true"]) reaching the argv slot of a resolved subprocess launcher ([Fresh_process.run] positional
+   0; [Unix.create_process], [Unix.create_process_env], [Unix.open_process_args{,_in,_out,_full}],
+   [Unix.execv{,e,p,pe}] positional 1; including local aliases, partial applications, and
+   single-file wrapper functions whose parameter flows into a launcher's argv slot) directly or
+   through lexical bindings, list/array/[Some] constructors, unshadowed
    [@]/[List.{append,concat,rev_append,cons,filter_opt,rev}]/
-   [Array.{of_list,append,concat,to_list}], [let]/[let module]/[let open], sequence RHS, [if]
-   branches, and [match]/[try] case RHSs — display text, non-argv arguments, discarded sequence
-   LHSs, branch conditions/scrutinees, and false flags are not credited.
+   [Array.{of_list,append,concat,to_list}] (including partial applications), [let]/[let module]/
+   [let open], sequence RHS, [if] branches, [match] case RHSs, and [try] bodies and handlers —
+   display text, non-argv arguments, discarded sequence LHSs, branch conditions, [match] scrutinees,
+   and false flags are not credited.
 
    This is a census of enabling inputs: it does not solve precedence, control flow or the companion
    log-level condition, interpret shell or computed Dune arguments, inspect shell-command launchers
@@ -1155,14 +1156,16 @@ module Routine_logging_source = struct
 
   let flow_nonempty flow = flow.carries_flag || not (List.is_empty flow.params)
 
+  type debug_logs_state = Unset | Enabled | Disabled
+
   type value_denotes =
     | Val_other
-    | Val_enable_all_debugs
+    | Val_enable_all_debugs of debug_logs_state
     | Val_flow of arg_flow
     | Val_subprocess of arg_slot list
     | Val_pipe_right
     | Val_pipe_left
-    | Val_arg_combinator
+    | Val_arg_combinator of { arity : int; flow : arg_flow }
     | Val_string_concat
 
   type module_denotes =
@@ -1175,7 +1178,7 @@ module Routine_logging_source = struct
     Exports
       { mods = Map.of_alist_exn (module String) mods; vals = Map.of_alist_exn (module String) vals }
 
-  let mod_cdsl = mod_of ~vals:[ ("enable_all_debugs", Val_enable_all_debugs) ] ()
+  let mod_cdsl = mod_of ~vals:[ ("enable_all_debugs", Val_enable_all_debugs Unset) ] ()
   let mod_train = mod_of ~mods:[ ("CDSL", mod_cdsl) ] ()
   let mod_ocannl = mod_of ~mods:[ ("Train", mod_train) ] ()
   let mod_fresh_process = mod_of ~vals:[ ("run", Val_subprocess [ Positional 0 ]) ] ()
@@ -1199,27 +1202,34 @@ module Routine_logging_source = struct
       ~vals:(List.map unix_argv_launchers ~f:(fun name -> (name, Val_subprocess [ Positional 1 ])))
       ()
 
+  let combinator arity = Val_arg_combinator { arity; flow = empty_flow }
+
   let mod_list =
     mod_of
       ~vals:
-        (List.map [ "append"; "concat"; "rev_append"; "cons"; "filter_opt"; "rev" ] ~f:(fun name ->
-             (name, Val_arg_combinator)))
+        [
+          ("append", combinator 2);
+          ("concat", combinator 1);
+          ("rev_append", combinator 2);
+          ("cons", combinator 2);
+          ("filter_opt", combinator 1);
+          ("rev", combinator 1);
+        ]
       ()
 
   let mod_array =
     mod_of
       ~vals:
-        (List.map [ "of_list"; "append"; "concat"; "to_list" ] ~f:(fun name ->
-             (name, Val_arg_combinator)))
+        [
+          ("of_list", combinator 1);
+          ("append", combinator 2);
+          ("concat", combinator 1);
+          ("to_list", combinator 1);
+        ]
       ()
 
   let std_vals =
-    [
-      ("|>", Val_pipe_right);
-      ("@@", Val_pipe_left);
-      ("@", Val_arg_combinator);
-      ("^", Val_string_concat);
-    ]
+    [ ("|>", Val_pipe_right); ("@@", Val_pipe_left); ("@", combinator 2); ("^", Val_string_concat) ]
 
   let mod_base_or_stdlib =
     mod_of ~mods:[ ("List", mod_list); ("Array", mod_array) ] ~vals:std_vals ()
@@ -1236,7 +1246,7 @@ module Routine_logging_source = struct
   let initial_value = function
     | "|>" -> Val_pipe_right
     | "@@" -> Val_pipe_left
-    | "@" -> Val_arg_combinator
+    | "@" -> combinator 2
     | "^" -> Val_string_concat
     | _ -> Val_other
 
@@ -1274,12 +1284,20 @@ module Routine_logging_source = struct
                   | _ -> (dm, dv, readable))
             in
             let kept_mods =
-              Map.filter_mapi mods ~f:(fun ~key ~data ->
-                  List.Assoc.find declared_mods key ~equal:String.equal
-                  |> Option.map ~f:(fun mt -> visible mt data))
+              List.fold (List.rev declared_mods)
+                ~init:(Map.empty (module String))
+                ~f:(fun acc (name, mt) ->
+                  let data =
+                    Map.find mods name |> Option.value ~default:empty_exports |> visible mt
+                  in
+                  Map.set acc ~key:name ~data)
             in
             let kept_vals =
-              Map.filter_keys vals ~f:(fun key -> List.mem declared_vals key ~equal:String.equal)
+              List.fold (List.rev declared_vals)
+                ~init:(Map.empty (module String))
+                ~f:(fun acc name ->
+                  let data = Map.find vals name |> Option.value ~default:Val_other in
+                  Map.set acc ~key:name ~data)
             in
             if readable then Exports { mods = kept_mods; vals = kept_vals }
             else
@@ -1348,6 +1366,11 @@ module Routine_logging_source = struct
     List.exists args ~f:(function
       | Asttypes.Labelled "debug_logs", _ | Asttypes.Optional "debug_logs", _ -> true
       | _ -> false)
+
+  let advance_debug_logs_state state args =
+    if List.exists args ~f:enabling_debug_logs_arg then Enabled
+    else if has_debug_logs_arg args then Disabled
+    else state
 
   let matched_slot_args slots args =
     let positional =
@@ -1506,10 +1529,11 @@ module Routine_logging_source = struct
           | Some _ -> expr_denotes rhs_scope binding.pvb_expr
           | None -> Val_other)
     and arg_flow_of env expr =
+      let expr = unwrap_expr expr in
       match Sources.string_literal expr with
       | Some s -> { carries_flag = enables_logging_arg s; params = [] }
       | None -> (
-          match (unwrap_expr expr).pexp_desc with
+          match expr.pexp_desc with
           | Pexp_ident { txt; _ } -> (
               match resolve_value env txt with Val_flow flow -> flow | _ -> empty_flow)
           | Pexp_sequence (_, e2) -> arg_flow_of env e2
@@ -1529,8 +1553,11 @@ module Routine_logging_source = struct
           | Pexp_ifthenelse (_, then_, else_) ->
               union_flow (arg_flow_of env then_)
                 (Option.value_map else_ ~default:empty_flow ~f:(arg_flow_of env))
-          | Pexp_match (_, cases) | Pexp_try (_, cases) ->
+          | Pexp_match (_, cases) ->
               List.fold cases ~init:empty_flow ~f:(fun acc c ->
+                  union_flow acc (arg_flow_of (bind_patterns_other env [ c.pc_lhs ]) c.pc_rhs))
+          | Pexp_try (body, cases) ->
+              List.fold cases ~init:(arg_flow_of env body) ~f:(fun acc c ->
                   union_flow acc (arg_flow_of (bind_patterns_other env [ c.pc_lhs ]) c.pc_rhs))
           | Pexp_array elems ->
               List.fold elems ~init:empty_flow ~f:(fun acc e -> union_flow acc (arg_flow_of env e))
@@ -1543,8 +1570,8 @@ module Routine_logging_source = struct
           | Pexp_apply _ -> (
               let fn, args = flatten_apply env expr in
               match expr_denotes env fn with
-              | Val_arg_combinator ->
-                  List.fold args ~init:empty_flow ~f:(fun acc (_, arg) ->
+              | Val_arg_combinator { flow; _ } ->
+                  List.fold args ~init:flow ~f:(fun acc (_, arg) ->
                       union_flow acc (arg_flow_of env arg))
               | _ -> empty_flow)
           | _ -> empty_flow)
@@ -1674,15 +1701,28 @@ module Routine_logging_source = struct
       | Pexp_apply _ -> (
           let fn, args = flatten_apply env expr in
           match expr_denotes env fn with
-          | Val_enable_all_debugs ->
+          | Val_enable_all_debugs state ->
               let has_positional =
                 List.exists args ~f:(function Asttypes.Nolabel, _ -> true | _ -> false)
               in
-              if has_positional || has_debug_logs_arg args then Val_other else Val_enable_all_debugs
+              if has_positional then Val_other
+              else Val_enable_all_debugs (advance_debug_logs_state state args)
           | Val_subprocess slots -> (
               match remaining_subprocess_slots slots args with
               | [] -> Val_other
               | remaining -> Val_subprocess remaining)
+          | Val_arg_combinator { arity; flow } ->
+              let combined =
+                List.fold args ~init:flow ~f:(fun acc (_, arg) ->
+                    union_flow acc (arg_flow_of env arg))
+              in
+              let positional_count =
+                List.count args ~f:(function Asttypes.Nolabel, _ -> true | _ -> false)
+              in
+              if positional_count < arity then
+                Val_arg_combinator { arity = arity - positional_count; flow = combined }
+              else if flow_nonempty combined then Val_flow combined
+              else Val_other
           | _ ->
               let flow = arg_flow_of env expr in
               if flow_nonempty flow then Val_flow flow else Val_other)
@@ -1727,8 +1767,12 @@ module Routine_logging_source = struct
             | Pexp_apply _ -> (
                 let fn, args = flatten_apply env expr in
                 match expr_denotes env fn with
-                | Val_enable_all_debugs ->
-                    if List.exists args ~f:enabling_debug_logs_arg then found := true
+                | Val_enable_all_debugs state ->
+                    let has_positional =
+                      List.exists args ~f:(function Asttypes.Nolabel, _ -> true | _ -> false)
+                    in
+                    if has_positional && Poly.equal (advance_debug_logs_state state args) Enabled
+                    then found := true
                 | Val_subprocess slots ->
                     if
                       List.exists (matched_slot_args slots args) ~f:(fun arg ->
@@ -6660,10 +6704,34 @@ let family_control () =
       ( "pipe to partial Fresh_process.run ~env",
         "let () = ignore ([ \"--ocannl_debug_log_from_routines=true\" ] |> Fresh_process.run ~env)\n"
       );
+      ( "partial enable_all_debugs ~debug_logs:true invoked later with unit",
+        "open Ocannl\n\
+         let enable = Train.CDSL.enable_all_debugs ~debug_logs:true\n\
+         let () = enable ()\n" );
+      ( "type-annotated argv flag literal",
+        "let () = ignore (Fresh_process.run [ (\"--ocannl_debug_log_from_routines=true\" : string) \
+         ])\n" );
+      ( "partially applied List.cons prefix passing flag in tail",
+        "let prepend = List.cons \"--child\"\n\
+         let () = ignore (Fresh_process.run (prepend [ \"--ocannl_debug_log_from_routines=true\" ]))\n"
+      );
+      ( "partially applied List.cons capturing flag literal",
+        "let prepend = List.cons \"--ocannl_debug_log_from_routines=true\"\n\
+         let () = ignore (Fresh_process.run (prepend [ \"--child\" ]))\n" );
+      ( "try body returning argv flag literal",
+        "let () = ignore (Fresh_process.run (try [ \"--ocannl_debug_log_from_routines=true\" ] \
+         with _ -> []))\n" );
     ]
   in
   let indirect_non_enabling_cases =
     [
+      ( "uncalled partial enable_all_debugs ~debug_logs:true",
+        "open Ocannl\nlet _unused = Train.CDSL.enable_all_debugs ~debug_logs:true\n" );
+      ( "literal signature open shadows outer launcher alias",
+        "let print_endline = Fresh_process.run\n\
+         module Display : sig val print_endline : string -> unit end = Stdlib\n\
+         open Display\n\
+         let () = print_endline \"--ocannl_debug_log_from_routines=true\"\n" );
       ( "shadowed Ocannl module",
         "module Ocannl = struct module Train = struct module CDSL = struct let enable_all_debugs \
          ?debug_logs:_ () = () end end end\n\
