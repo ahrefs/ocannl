@@ -82,6 +82,9 @@ top-level Declare_local across two routines: R2 footprint preference on sibling-
 top-level Declare_local across two routines: observable r with one-arm Where Local_scope commits On_device (Observed_reader_reads_local): true
 top-level Declare_local across two routines: R2 reading false-arm cell r[1] without tmp reads from buffer: true
 top-level Declare_local across two routines: R2 false-arm cell r[1] executes to 6. + k[1] (20.) and matches materialized oracle: true
+top-level Declare_local across two routines: R2 intra-arm sibling Local_scope inside undecided Where inlines inherited y cleanly: true
+top-level Declare_local across two routines: R2 intra-arm sibling Local_scope matches mat_sib: true
+top-level Declare_local across two routines: R2 one-arm Where Local_scope does not authorize outer sibling read of y: true
 top-level Declare_local across two routines: R2 If-condition Local_scope supplying tmp_u inlines inherited y in guarded body: true
 top-level Declare_local across two routines: R2 If-condition Local_scope matches materialized replay-time oracle (6 + k[0]): true
 top-level Declare_local across two routines: R2 Scan_loop init Local_scope does not leak into body (refused with 19:declare-local): true

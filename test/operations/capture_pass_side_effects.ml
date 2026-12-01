@@ -1241,6 +1241,51 @@ let case_top_level_local_two_routines () =
     (label ^ ": R2 false-arm cell r[1] executes to 6. + k[1] (20.) and matches materialized oracle")
     (Float.equal got_cb (6. +. cb_k_vals.(1)) && Float.equal got_cb got_cbm);
 
+  (* Intra-arm vs outer-sibling scope in an undecided [Where] (Codex round 8): inside the arm,
+     [Where(flag[0], sib_scope () + yu[0], 0.)] binds [tmp_u] for [yu[0]] and executes in parity
+     with [mat_sib]; outside the arm, [Where(flag[0], sib_scope (), 0.) + yu[0]] is refused with
+     [19:declare-local]. *)
+  let flag = mk ~dims:[| 1 |] "tlruflag" and out_arm = mk ~dims:[| 1 |] "tlruoutarm" in
+  let out_arm_out = mk ~dims:[| 1 |] "tlruoutarmout" in
+  List.iter [ flag; out_arm; out_arm_out ] ~f:materialize;
+  let llc_in_arm =
+    set out_arm
+      [| fixed 0 |]
+      (where_ (get flag [| fixed 0 |]) (add (sib_scope ()) (get yu [| fixed 0 |])) (c 0.))
+  in
+  let o_arm =
+    optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_arm" llc_in_arm
+  in
+  p
+    (label ^ ": R2 intra-arm sibling Local_scope inside undecided Where inlines inherited y cleanly")
+    (known_virtual o_arm yu && count_get o_arm yu = 0);
+  let got_arm =
+    (List.hd_exn
+       (execute ~name:"cpse_tlru_arm" o_arm
+          ~seed:[ (flag, [| 1. |]); (ku, k_vals); (out_arm, blank 1) ]
+          ~read:[ out_arm ])).(0)
+  in
+  p
+    (label ^ ": R2 intra-arm sibling Local_scope matches mat_sib")
+    (Float.equal got_arm mat_sib && Float.equal got_arm sib_expected);
+  let llc_out_arm =
+    set out_arm_out
+      [| fixed 0 |]
+      (add (where_ (get flag [| fixed 0 |]) (sib_scope ()) (c 0.)) (get yu [| fixed 0 |]))
+  in
+  let out_arm_rejected =
+    match
+      optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_arm_out" llc_out_arm
+    with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"19:declare-local"
+        && String.is_substring msg ~substring:(Tn.debug_name yu)
+  in
+  p
+    (label ^ ": R2 one-arm Where Local_scope does not authorize outer sibling read of y")
+    out_arm_rejected;
+
   (* [If] condition [Local_scope] supplying [tmp_u] for the guarded body (emitted in one enclosing
      block by [C_syntax.pp_ll]). *)
   let out_if = mk ~dims:[| 1 |] "tlruoutif" in

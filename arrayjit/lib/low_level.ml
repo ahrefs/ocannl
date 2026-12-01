@@ -1113,8 +1113,10 @@ let preserves_gate_types ((a, _) : scalar_arg) ((b, _) : scalar_arg) =
   ((not (float_valued b)) || float_valued a)
   && ((not (mentions_rng_conversion b)) || mentions_rng_conversion a)
 
-let walk_scalar_operands ~decided ~prec ~walk (value : scalar_t) =
+let walk_scalar_operands ?walk_conditional ~decided ~prec ~walk (value : scalar_t) =
+  let walk_cond = Option.value walk_conditional ~default:walk in
   let at prec (value, ann) = (walk ~prec value, ann) in
+  let at_cond prec (value, ann) = (walk_cond ~prec value, ann) in
   match value with
   | Ternop (op, ((_, pa) as a), ((_, pb) as b), ((_, pc) as c)) ->
       let slots = operand_eval_precisions ~eval:prec (Ops.Ternop op) [| pa; pb; pc |] in
@@ -1124,9 +1126,14 @@ let walk_scalar_operands ~decided ~prec ~walk (value : scalar_t) =
         match selection with
         | Some true -> (at slots.(1) b, elided_operand)
         | Some false -> (elided_operand, at slots.(2) c)
-        | None ->
-            let b = at slots.(1) b in
-            (b, at slots.(2) c)
+        | None -> (
+            match Ops.ternop_conditionality op with
+            | Ops.All_three ->
+                let b = at slots.(1) b in
+                (b, at slots.(2) c)
+            | Ops.Cond_and_one_arm ->
+                let b = at_cond slots.(1) b in
+                (b, at_cond slots.(2) c))
       in
       Ternop (op, a, b, c)
   | Binop (op, ((_, pa) as a), ((_, pb) as b)) ->
@@ -1134,7 +1141,10 @@ let walk_scalar_operands ~decided ~prec ~walk (value : scalar_t) =
       let a = at slots.(0) a in
       let b =
         if gate_shut ~decided ~prec:slots.(0) op a && preserves_gate_types a b then elided_operand
-        else at slots.(1) b
+        else
+          match Ops.binop_conditionality op with
+          | Ops.Gated_second -> at_cond slots.(1) b
+          | Ops.Both_operands | Ops.Only_first | Ops.Only_second -> at slots.(1) b
       in
       Binop (op, a, b)
   | Unop (op, ((_, ann) as a)) ->
@@ -5325,7 +5335,16 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     | Get_dynamic opts -> Get_dynamic { opts with dyn_value = arg opts.dyn_value }
     | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> loop ~prec a
     | Ternop _ | Binop _ | Unop _ ->
-        walk_scalar_operands ~decided:(decide ~opaque ~enclosing) ~prec ~walk:loop value
+        let walk_conditional ~prec sub =
+          let sub_locals =
+            Set.union in_scope_locals
+              (scalar_sibling_scope_binders ~decided:(decide ~opaque ~enclosing) ~prec sub)
+          in
+          close_replay_scalar ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
+            ~in_scope_locals:sub_locals ~prec sub
+        in
+        walk_scalar_operands ~walk_conditional ~decided:(decide ~opaque ~enclosing) ~prec ~walk:loop
+          value
     | Constant _ | Constant_bits _ | Get _ | Get_local _ | Get_merge_buffer _ | Embed_index _
     | Local_scope _ ->
         value
@@ -6037,7 +6056,16 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     (* Projected operands never run, so do not instantiate their reads. *)
     | Binop (Arg1, (value, _), _) | Binop (Arg2, _, (value, _)) -> loop ~prec value
     | Ternop _ | Binop _ | Unop _ ->
-        walk_scalar_operands ~decided:(decide ~opaque ~enclosing) ~prec ~walk:loop llsc
+        let walk_conditional ~prec sub =
+          let sub_locals =
+            Set.union in_scope_locals
+              (scalar_sibling_scope_binders ~decided:(decide ~opaque ~enclosing) ~prec sub)
+          in
+          loop_scalar ~opaque ~process_for ~owned ~in_storage_pass ~guarded ~in_scan ~enclosing
+            ~enclosing_locals ~in_scope_locals:sub_locals ~footprint_ok ~prec sub
+        in
+        walk_scalar_operands ~walk_conditional ~decided:(decide ~opaque ~enclosing) ~prec ~walk:loop
+          llsc
   in
   (* Top-level statement by statement: a footprint prologue is spliced right after the statement of
      its producer's last write, or ahead of the reader's when the producer is inherited; the [Seq]
