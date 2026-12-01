@@ -592,16 +592,13 @@ let writes_value target (llc : LL.t) =
           if found then LL.Access_fold.Prune true
           else
             match stmt with
-            | LL.Set { tn; llsc = LL.Constant c; _ } when Ir.Tnode.equal tn target && Float.(c = 0.)
-              ->
+            | LL.Zero_out _ -> LL.Access_fold.Continue false
+            | LL.Set { llsc = LL.Constant c; _ } when Float.(c = 0.) ->
                 LL.Access_fold.Continue false
-            | LL.Set { tn; _ }
-            | LL.Set_dynamic { tn; _ }
-            | LL.Set_from_vec { tn; _ }
-            | LL.Tile_mma { d = tn, _; _ }
-              when Ir.Tnode.equal tn target ->
-                LL.Access_fold.Prune true
-            | _ -> LL.Access_fold.Continue false);
+            | _ -> (
+                match LL.direct_write stmt with
+                | Some tn when Ir.Tnode.equal tn target -> LL.Access_fold.Prune true
+                | _ -> LL.Access_fold.Continue false));
     }
   in
   LL.Access_fold.fold ~policy:LL.Access_fold.structural ~hooks ~init:false llc
