@@ -1999,6 +1999,7 @@ let cycle x = x + 1|}
       );
       ("Ll_wrap", {|include Ll_test|});
       ("Bridge", {|module Ll_test = Ll_test|});
+      ("Ctx_wrap", {|include Context|});
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2298,6 +2299,21 @@ let _ =
                 B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp ));
     }|},
       "staged callback" );
+    ( "a staged callback compiled through a local module unpacking a backend binding is a member",
+      {|module M = struct
+  let backend = Backends.backend_module Backends.Cuda
+  module B = (val backend)
+end
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = M.B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+      "staged callback" );
+    ( "a staged callback compiled through a support module including Context is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Ctx_wrap.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "calling a support module including Context without staged or prelowered is not a member",
+      {|let _ = Ctx_wrap.compile ctx comp bindings|},
+      "none" );
     ( "a staged callback beside Ll_test.execute keeps both routes",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let got = Ll_test.execute ~name o ~seed ~read|},

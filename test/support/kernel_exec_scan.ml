@@ -329,6 +329,19 @@ let compiler_entries_matching candidates =
       List.exists candidates ~f:(fun candidate ->
           List.is_suffix candidate ~suffix:entry.entry_path ~equal:String.equal))
 
+(** If a non-empty prefix [pref] of [entry_path] (leaving a non-empty [rest]) is a suffix of
+    [included_path], returns [Some rest]. For example, [~included_path:["Ocannl"; "Train"]] and
+    [~entry_path:["Train"; "run_once"]] yields [Some ["run_once"]]. *)
+let relative_suffix_under ~included_path ~entry_path =
+  let rec split acc = function
+    | [] | [ _ ] -> None
+    | seg :: rest ->
+        let pref = List.rev (seg :: acc) in
+        if List.is_suffix included_path ~suffix:pref ~equal:String.equal then Some rest
+        else split (seg :: acc) rest
+  in
+  split [] entry_path
+
 (** The longest suffix of [path] starting at a known harness module in [known], joined with dots
     (for example [Test_support.Kit.Pure] -> [Some "Kit.Pure"]). Taking the leftmost known harness
     module preserves nested paths even when a nested submodule shares a name with another top-level
@@ -383,6 +396,32 @@ let make_walker ~harness ~self ~on_item ~on_include =
     let hit_compile = matches_any_entry candidates compile_entries in
     if hit_compile then compiles := true;
     hit_direct || hit_compile
+  in
+  let record_reexport m =
+    match self with
+    | None -> ()
+    | Some m_self -> (
+        let prefix_str = String.concat ~sep:"." (m_self :: List.rev !module_prefix) in
+        let emit_lib_path p =
+          List.iter compile_entries ~f:(fun entry_path ->
+              Option.iter (relative_suffix_under ~included_path:p ~entry_path) ~f:(fun rest ->
+                  on_item (prefix_str ^ "." ^ String.concat ~sep:"." rest) [] true));
+          List.iter compiler_entries ~f:(fun entry ->
+              Option.iter (relative_suffix_under ~included_path:p ~entry_path:entry.entry_path)
+                ~f:(fun rest ->
+                  on_item
+                    (prefix_str ^ "." ^ String.concat ~sep:"." rest)
+                    [ Compiles entry.entry_backend ] true))
+        in
+        match m with
+        | Some (Paths ps) ->
+            List.iter ps ~f:(fun p ->
+                Option.iter (harness_path_of ~known p) ~f:(fun inc -> on_include !module_prefix inc);
+                emit_lib_path p)
+        | Some (Self_sub (prefix, _)) -> on_include !module_prefix (String.concat ~sep:"." prefix)
+        | Some Unpacked_backend ->
+            List.iter backend_ops ~f:(fun op -> on_item (prefix_str ^ "." ^ op) [] true)
+        | Some (Local_struct _ | Shadowed) | None -> ())
   in
   let is_known_module_export parent_path sub =
     let library_export =
@@ -620,11 +659,18 @@ let make_walker ~harness ~self ~on_item ~on_include =
             ~init:(Set.empty (module String), Map.empty (module String), env)
             ~f:(fun (struct_vals, struct_mods, cur_env) item ->
               match item.pstr_desc with
-              | Pstr_value (_, bindings) ->
+              | Pstr_value (rec_flag, bindings) ->
                   let vs = Lexical_scope.pattern_vars (List.map bindings ~f:(fun b -> b.pvb_pat)) in
                   let struct_vals = List.fold vs ~init:struct_vals ~f:Set.add in
+                  let denotes = self_obj#denotations cur_env rec_flag bindings in
+                  let cur_env = self_obj#bind_group cur_env bindings denotes in
                   (struct_vals, struct_mods, cur_env)
-              | Pstr_primitive { pval_name = { txt; _ }; _ } ->
+              | Pstr_primitive { pval_name = { txt; _ }; pval_type; _ } ->
+                  let denotes =
+                    if self_obj#is_backend_package_type cur_env pval_type then Backend_val
+                    else Local
+                  in
+                  let cur_env = Lexical_scope.bind_values cur_env [ txt ] denotes in
                   (Set.add struct_vals txt, struct_mods, cur_env)
               | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } ->
                   let sub_denotes =
@@ -703,14 +749,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
         | Some _, 0, Some sub_name ->
             let saved = !module_prefix in
             module_prefix := sub_name :: saved;
-            (match self_obj#module_of env mb.pmb_expr with
-            | Some (Paths ps) ->
-                List.iter ps ~f:(fun p ->
-                    Option.iter (harness_path_of ~known p) ~f:(fun inc ->
-                        on_include !module_prefix inc))
-            | Some (Self_sub (prefix, _)) ->
-                on_include !module_prefix (String.concat ~sep:"." prefix)
-            | Some (Local_struct _ | Unpacked_backend | Shadowed) | None -> ());
+            record_reexport (self_obj#module_of env mb.pmb_expr);
             let res = super#module_binding env mb in
             module_prefix := saved;
             res
@@ -718,15 +757,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
 
       method! opened ~top ~include_ env m =
         let _ = top in
-        (if include_ && Option.is_some self && !expr_depth = 0 then
-           match m with
-           | Some (Paths ps) ->
-               List.iter ps ~f:(fun p ->
-                   Option.iter (harness_path_of ~known p) ~f:(fun inc ->
-                       on_include !module_prefix inc))
-           | Some (Self_sub (prefix, _)) ->
-               on_include !module_prefix (String.concat ~sep:"." prefix)
-           | _ -> ());
+        if include_ && Option.is_some self && !expr_depth = 0 then record_reexport m;
         match m with Some m -> push_open env m | None -> env
 
       method pattern_bindings_classified env ~carrier pat =
