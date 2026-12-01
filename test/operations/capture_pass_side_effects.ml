@@ -1635,6 +1635,34 @@ let case_top_level_local_two_routines () =
     (label ^ ": R2 statically open Relu_gate matches mat_sib")
     (Float.equal got_open_gate mat_sib && Float.equal got_open_gate sib_expected);
 
+  (* Statically open [Satur01_gate] (confirm #9 finding #5): [Satur01_gate(0.5, sib_scope ()) +
+     yu[0]] provably satisfies [0 < 0.5 < 1], so [sib_scope ()] binds [tmp_u] for sibling [yu[0]] in
+     the shared block. *)
+  let out_open_sat01 = mk ~dims:[| 1 |] "tlruoutogs01" in
+  materialize out_open_sat01;
+  let llc_open_sat01 =
+    set out_open_sat01
+      [| fixed 0 |]
+      (add
+         (LL.Binop (Ir.Ops.Satur01_gate, (c 0.5, Ir.Ops.single), (sib_scope (), Ir.Ops.single)))
+         (get yu [| fixed 0 |]))
+  in
+  let o_open_sat01 =
+    optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_ogs01" llc_open_sat01
+  in
+  p
+    (label ^ ": R2 statically open Satur01_gate sibling Local_scope inlines inherited y cleanly")
+    (known_virtual o_open_sat01 yu && count_get o_open_sat01 yu = 0);
+  let got_open_sat01 =
+    (List.hd_exn
+       (execute ~name:"cpse_tlru_ogs01" o_open_sat01
+          ~seed:[ (ku, k_vals); (out_open_sat01, blank 1) ]
+          ~read:[ out_open_sat01 ])).(0)
+  in
+  p
+    (label ^ ": R2 statically open Satur01_gate matches mat_sib")
+    (Float.equal got_open_sat01 mat_sib && Float.equal got_open_sat01 sib_expected);
+
   (* Mixed-precision open gate on a declared-virtual observable [int32] output (gh-ocannl-2551):
      [Relu_gate(65537, Local_scope tmp { ... }) + Get_local tmp], where literal [65537.] carries its
      natural [single] annotation. At the operator's [int32] evaluation precision, [65537] is exact

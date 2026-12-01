@@ -1107,6 +1107,20 @@ let gate_shut ~decided ~prec op ((value, _) as gate) =
         (Some false)
   | _ -> false
 
+(* Whether float constant [c] rounds strictly inside [(0, 1)] at evaluation precision [prec] and
+   every float precision [prec] can widen to through [compute_prec]. Needed for [Satur01_gate]
+   because [Interval.at_prec] intentionally widens non-integral floats to [top]. *)
+let const_in_open_unit (prec : Ops.prec) c =
+  if not (Float.is_finite c) then false
+  else
+    match prec with
+    | Ops.Fp8_prec _ -> Float.(c >= 0.015625 && c <= 0.875)
+    | Ops.Bfloat16_prec _ -> Float.(c >= 0x1p-126 && c <= 255. /. 256.)
+    | Ops.Half_prec _ -> Float.(c >= 0x1p-14 && c <= 2047. /. 2048.)
+    | Ops.Single_prec _ -> Float.(c >= 0x1p-126 && c <= 1. -. 0x1p-24)
+    | Ops.Double_prec _ -> Float.(c > 0. && c < 1.)
+    | _ -> false
+
 let gate_open ~decided ~prec op ((value, _) as gate) =
   match op with
   | Ops.And -> Option.equal Bool.equal (decided (value, prec)) (Some true)
@@ -1115,6 +1129,14 @@ let gate_open ~decided ~prec op ((value, _) as gate) =
       Option.equal Bool.equal
         (decided (Binop (Ops.Cmplt, (Constant 0., prec), gate), prec))
         (Some true)
+  | Ops.Satur01_gate ->
+      (match value with Constant c -> const_in_open_unit prec c | _ -> false)
+      || Option.equal Bool.equal
+           (decided (Binop (Ops.Cmplt, (Constant 0., prec), gate), prec))
+           (Some true)
+         && Option.equal Bool.equal
+              (decided (Binop (Ops.Cmplt, gate, (Constant 1., prec)), prec))
+              (Some true)
   | _ -> false
 
 (* A shut operand can still type the gate's integer arithmetic or pin an entire store to its storage
