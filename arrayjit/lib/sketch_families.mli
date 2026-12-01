@@ -227,6 +227,7 @@ type matmul_site = {
   m_zeroed : bool;
   m_tb : bool option;
   m_fma : bool;
+  m_guarded : bool;
 }
 (** The matmul site separates the innermost contraction from its enclosing contraction and batch
     loops. Extents and operand roles are read from the serial lowering. *)

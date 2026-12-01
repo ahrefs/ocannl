@@ -1632,12 +1632,96 @@ let () =
      and exact" (fun label ->
       p_all label (Lazy.force rk_32_mixed)
         ~f:(exact_refused_and_tight ~expected_floor:default_floor));
+  (* 6. Guarded repeated-K site (32x32x(4*16), if (i + q < 30), grid-pack-rest 16x0x16): the
+     reduction-dependent guard blocks loop-site contraction at [q], so [Tensorize] falls back to
+     statement-site transfers inside [q] (18,432 updates >= 16,384, vs 12,288 if transfers were
+     charged once). [m_guarded] keeps the per-reduction charge so seeding admits the pool-rendered
+     Grid launch at the default floor and refuses one update above it. *)
+  let rk_guarded_multi_k =
+    lazy
+      (let nf = Ll_test.node_factory ~first_id:235200 ~dims:[| 32; 32 |] () in
+       let d = nf ~dims:[| 32; 32 |] "rk_guard_d" in
+       let a = nf ~dims:[| 32; 4; 16 |] "rk_guard_a" in
+       let b = nf ~dims:[| 4; 16; 32 |] "rk_guard_b" in
+       Ll_test.materialize d;
+       Ll_test.materialize a;
+       Ll_test.materialize b;
+       let i = Ll_test.sym ()
+       and j = Ll_test.sym ()
+       and q = Ll_test.sym ()
+       and k = Ll_test.sym () in
+       let cond =
+         Ll_test.lt (Ll_test.embed_idx (Ll_test.aff [ (1, i); (1, q) ] 0)) (Ll_test.ic 30)
+       in
+       let body =
+         Ll_test.if_ cond
+           (Ll_test.set d
+              [| Ll_test.iter i; Ll_test.iter j |]
+              (Ir.Low_level.apply_op (Ir.Ops.Ternop FMA)
+                 [|
+                   Ll_test.get a [| Ll_test.iter i; Ll_test.iter q; Ll_test.iter k |];
+                   Ll_test.get b [| Ll_test.iter q; Ll_test.iter k; Ll_test.iter j |];
+                   Ll_test.get d [| Ll_test.iter i; Ll_test.iter j |];
+                 |]))
+       in
+       let raw =
+         Ll_test.seq (Ll_test.zero d)
+           (Ll_test.loop_n i 32
+              (Ll_test.loop_n j 32 (Ll_test.loop_n q 4 (Ll_test.loop_n k 16 body))))
+       in
+       let opt = Ll_test.optimize ~materialized:[ d; a; b ] ~name:"agr_rk_guarded_probe" raw in
+       let site = Option.value_exn (Autotune.detect_matmul opt.llc) in
+       let limits = Context.hardware_limits (Context.auto ()) in
+       let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits opt in
+       let candidates =
+         List.filter (without_launch_floor seeds) ~f:(is_grid_pack_rest_16 ~epilogue:false)
+       in
+       List.mapi candidates ~f:(fun idx p ->
+           let run_at phase floor_val =
+             Scripted_search.with_settings
+               [ ("cc_grid_min_updates", Int.to_string floor_val) ]
+               (fun () ->
+                 let proposed = List.mem (seeds ()) p ~equal:equal_params in
+                 let name = Printf.sprintf "agr_rk_guarded_%s_%d" phase idx in
+                 let opt_i = Ll_test.optimize ~materialized:[ d; a; b ] ~name raw in
+                 let scheduled =
+                   Ir.Schedule.apply
+                     (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt_i)
+                     opt_i
+                 in
+                 let site_loop = matmul_grid_loop scheduled.llc in
+                 let ctx, routine = Ll_test.link ~name scheduled in
+                 Context.release ctx;
+                 let grid = routine.Context.grid in
+                 Stdio.eprintf "agr: rk_guarded %s floor=%d %s %s: %s (not part of the golden)\n%!"
+                   phase floor_val
+                   (if proposed then "proposed" else "refused")
+                   (Autotune.sketch_params_label p) (Cs.grid_summary_string grid);
+                 (proposed, grid_site site_loop grid.Cs.loops))
+           in
+           let bound = Autotune.cpu_mma_grid_updates_bound site p ~cap:Int.max_value in
+           let prop_default, site_default = run_at "default" default_floor in
+           let prop_above, site_above = run_at "above" (bound + 1) in
+           (site.m_guarded, bound, prop_default, site_default, prop_above, site_above)))
+  in
   in_leg ~leg
     "agr-repeated-k: multi-K whole-triple Grid 32x8x(4*8) fused bound equals scheduled IR updates \
      and gates seeding exactly" (fun label ->
       p_all label (Lazy.force rk_whole_multi_k)
         ~f:(fun (updates, bound, prop_default, prop_exact, prop_above) ->
-          updates = 10_240 && bound = updates && (not prop_default) && prop_exact && not prop_above))
+          updates = 10_240 && bound = updates && (not prop_default) && prop_exact && not prop_above));
+  in_leg ~leg
+    "agr-repeated-k: guarded repeated-K 32x32x(4*16) grid-pack-rest keeps per-reduction transfers \
+     and stays proposed on the pool" (fun label ->
+      p_all label (Lazy.force rk_guarded_multi_k) ~f:(function
+        | ( true,
+            18_432,
+            true,
+            Some (Cs.Grid_pool _),
+            false,
+            Some (Cs.Grid_serial (Grid_below_min_updates { updates = 18_432; floor = 18_433 })) ) ->
+            true
+        | _ -> false))
 
 (* --- The tuning leg. *)
 
