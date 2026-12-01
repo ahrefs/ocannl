@@ -1998,6 +1998,7 @@ let execute ~name o ~seed ~read = ignore (seed, read); run ~name o
 let cycle x = x + 1|}
       );
       ("Ll_wrap", {|include Ll_test|});
+      ("Bridge", {|module Ll_test = Ll_test|});
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
@@ -2037,10 +2038,12 @@ let exec_frontier_expected =
    Ast_wrap.compile_staged [through Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through \
    Ast_kit.dummy_staged]; Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
    Bench_harness.compile_shipped_kernel [prelowered compile]; Bench_harness.time_shipped_kernels \
-   [through Bench_harness.compile_shipped_kernel]; Kit.Inner.run [prelowered compile]; \
-   Kit.Pure.run [prelowered compile]; Ll_test.execute [through Ll_test.run]; Ll_test.link \
-   [prelowered compile]; Ll_test.run [through Ll_test.link]; Ll_wrap.execute [through \
-   Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; Ll_wrap.run [through Ll_test.run]"
+   [through Bench_harness.compile_shipped_kernel]; Bridge.Ll_test.execute [through \
+   Ll_test.execute]; Bridge.Ll_test.link [through Ll_test.link]; Bridge.Ll_test.run [through \
+   Ll_test.run]; Kit.Inner.run [prelowered compile]; Kit.Pure.run [prelowered compile]; \
+   Ll_test.execute [through Ll_test.run]; Ll_test.link [prelowered compile]; Ll_test.run [through \
+   Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
+   Ll_wrap.run [through Ll_test.run]"
 
 let exec_cases =
   [
@@ -2231,10 +2234,34 @@ let _ = Context.run_once ctx t|},
     ( "a nested harness module colliding with another top-level support module keeps its route",
       {|let _ = Kit.Pure.run ~name o|},
       "through Kit.Pure.run" );
+    ( "a support module re-exporting another harness module via module alias keeps its route",
+      {|let got = Bridge.Ll_test.execute ~name o ~seed ~read|},
+      "through Bridge.Ll_test.execute" );
     ( "a staged callback compiled inside a Backends.with_backend function callback is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ =
   Backends.with_backend ctx
+    {
+      f =
+        (function
+        | (module B) ->
+            fun raw ->
+              ( raw,
+                B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp ));
+    }|},
+      "staged callback" );
+    ( "a shadowed with_backend under open Backends does not qualify a pure renderer",
+      {|open Backends
+let with_backend renderer visitor = visitor.f renderer
+let dummy = LL.Staged_compilation (fun () -> assert false)
+let _ = with_backend renderer { f = (function (module R) -> R.compile dummy) }|},
+      "none" );
+    ( "a later open Backends overrides an earlier local with_backend",
+      {|let with_backend renderer visitor = visitor.f renderer
+open Backends
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  with_backend ctx
     {
       f =
         (function
