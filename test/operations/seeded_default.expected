@@ -48,3 +48,4 @@ gh2516: Ranked seeding falls through past a top leaf that loses the auto gate to
 gh2516: auto gate preset comparison ignores barrier_rate on a fixed leaf: true
 gh2516: guarded wgrad 64x64x8/4x4 leaf reports strictly positive staged_idle_copies: true
 gh2516: auto gate preset comparison ignores staged_idle_rate on a guarded fixed leaf: true
+gh2516: seeded_plan on 8-head qkv b256 admits and picks 64x64x8/4x4 bgrid coal-n: true

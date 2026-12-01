@@ -6001,8 +6001,13 @@ let model_ranks_coalesced ~limits =
     ~copy_rate:(ranking_staged_copy_rate ~limits)
 
 let is_seeded_tile_shape p =
-  List.exists seeded_geometries ~f:(fun (bm, bn, _bk, tm, tn) ->
-      p.sk_bm = bm && p.sk_bn = bn && p.sk_tm = tm && p.sk_tn = tn)
+  match p.sk_coalesce with
+  | Some Coalesce_columns ->
+      List.exists seeded_geometries ~f:(fun (bm, bn, bk, tm, tn) ->
+          p.sk_bm = bm && p.sk_bn = bn && p.sk_bk = bk && p.sk_tm = tm && p.sk_tn = tn)
+  | _ ->
+      List.exists seeded_geometries ~f:(fun (bm, bn, _bk, tm, tn) ->
+          p.sk_bm = bm && p.sk_bn = bn && p.sk_tm = tm && p.sk_tn = tn)
 
 (* gh-ocannl-2516: enumerate eligible untuned seed candidates for one segment in fallback preference
    order (uncoalesced [seeded_geometries] first, ordered by [blocks >= seeded_min_blocks] then
@@ -6051,12 +6056,11 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
           (* A block tile wider than the output pads it with cells every thread computes and
              discards — attention's value product (a 32-column output) under a 64-column tile wastes
              half its threads. Geometries padding the output by at most an eighth go first. *)
-          let padded p =
-            8
-            * ((site.m_ni + p.sk_bm - 1) / p.sk_bm * p.sk_bm)
-            * ((site.m_nj + p.sk_bn - 1) / p.sk_bn * p.sk_bn)
-            > 9 * site.m_ni * site.m_nj
+          let padded_dims ~ni ~nj p =
+            8 * ((ni + p.sk_bm - 1) / p.sk_bm * p.sk_bm) * ((nj + p.sk_bn - 1) / p.sk_bn * p.sk_bn)
+            > 9 * ni * nj
           in
+          let padded p = padded_dims ~ni:site.m_ni ~nj:site.m_nj p in
           let ranked =
             match List.filter ranked ~f:(fun p -> not (padded p)) with [] -> ranked | snug -> snug
           in
@@ -6090,6 +6094,18 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
               || (List.is_empty site.m_bi && List.is_empty site.m_ko)
             then []
             else
+              (* gh-ocannl-2516: judge coalesced padding on the prepared coalesced site's output
+                 width (Coalesce_columns merges [last site.m_bi] into [m_j], e.g. 8 heads of 32
+                 columns -> width 256 where a 64-column tile fits with zero padding), never against
+                 the uncoalesced [site.m_nj]. *)
+              let coalesced_padded p =
+                let nj =
+                  match (p.sk_coalesce, List.last site.m_bi) with
+                  | Some Coalesce_columns, Some (_, nh) -> nh * site.m_nj
+                  | _ -> site.m_nj
+                in
+                padded_dims ~ni:site.m_ni ~nj p
+              in
               let raw =
                 coalesced_seed_params ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg
                 |> List.filter ~f:(fun p ->
@@ -6098,7 +6114,9 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
                     && is_seeded_tile_shape p && keep_tile p)
                 |> prefer_batch_grid
               in
-              match List.filter raw ~f:(fun p -> not (padded p)) with [] -> raw | snug -> snug
+              match List.filter raw ~f:(fun p -> not (coalesced_padded p)) with
+              | [] -> raw
+              | snug -> snug
           in
           let candidates = uncoalesced @ coalesced in
           if List.is_empty candidates then

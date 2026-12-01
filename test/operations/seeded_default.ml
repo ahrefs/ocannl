@@ -887,4 +887,30 @@ let () =
   in
   p "gh2516: auto gate preset comparison ignores staged_idle_rate on a guarded fixed leaf"
     (Option.equal String.equal (idle_pick idle_limits_off) (Some "gpu 64x64x8/4x4")
-    && Option.equal String.equal (idle_pick idle_limits_extreme) (Some "gpu 64x64x8/4x4"))
+    && Option.equal String.equal (idle_pick idle_limits_extreme) (Some "gpu 64x64x8/4x4"));
+  (* gh-ocannl-2516: eight-head QKV (8 heads x 32 columns -> coalesced width 256) must judge
+     coalesced padding on the prepared coalesced width rather than uncoalesced m_nj = 32, so untuned
+     seeding admits and picks 64x64x8/4x4 bgrid coal-n. *)
+  let qkv_w = NTDSL.init ~l:"sd_2516_wqkv" ~prec:Ir.Ops.single ~o:[ 8; 32 ] ~i:[ 256 ] ~f:cell () in
+  let qkv_x =
+    NTDSL.init ~l:"sd_2516_xqkv" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 256 ] ~f:cell ()
+  in
+  let%op qkv_d = qkv_w * qkv_x in
+  Train.set_materialized qkv_d.Tensor.value;
+  let qkv_base =
+    Context.lowered_for_decisions ~name:"sd_2516_qkv_b256" (Context.cpu ()) (Train.forward qkv_d)
+      Ir.Indexing.Empty
+  in
+  let qkv_pick =
+    match
+      Autotune.seeded_plan ~min_reduction:32 ~facts:cuda_facts ~limits:rog_like ~accum_prec:Fn.id
+        ~static_indices:[] qkv_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
+  in
+  p "gh2516: seeded_plan on 8-head qkv b256 admits and picks 64x64x8/4x4 bgrid coal-n"
+    (Option.equal String.equal qkv_pick (Some "gpu 64x64x8/4x4 bgrid coal-n"))
