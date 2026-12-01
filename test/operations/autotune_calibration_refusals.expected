@@ -1,0 +1,16 @@
+every Autotune admission x settle pair round-trips in 14 columns: true
+calibration TSV received rows from the searches: true
+every emitted TSV line has 14 tab-separated columns: true
+every emitted TSV line parses cleanly via Cost_model.Calibration.of_line: true
+admitted search emitted one row per timed candidate and zero refused timings: true
+every row from the admitted search is admitted with a settle exit: true
+admitted search TSV settle multiset matches report.timing_decisions: true
+contended search emitted one row per refused timing and zero admitted timings: true
+contended search recorded a refused baseline row: true
+every row from the contended search is refused_contended with empty measured_ms: true
+contended search TSV settle multiset matches report.timing_decisions: true
+unreadable search emitted one row per refused timing and zero admitted timings: true
+unreadable search recorded a refused baseline row: true
+every row from the unreadable search is refused_unreadable with empty measured_ms: true
+unreadable search TSV settle multiset matches report.timing_decisions: true
+Cal.fit over mixed admitted and refused rows equals Cal.fit over admitted rows alone: true

@@ -296,6 +296,21 @@ failed=0
 last_ok=false
 # [cell NAME [env] [NAME=VALUE]... EXE ARGS...]: one cell of the shared runner, its stated runner
 # modes the leading NAME=VALUE words.
+has_admitted_label() {
+  local tsv=$1 label=$2
+  [[ -f "$tsv" ]] || return 1
+  python3 - "$root/benchmarks" "$tsv" "$label" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import gh1442_agreement
+
+for row_label, _, _ in gh1442_agreement.calibration_rows(sys.argv[2], allow_mixed=True):
+    if row_label == sys.argv[3]:
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
 cell() {
   local name=$1 rc=0
   shift
@@ -581,7 +596,7 @@ for site in $sites; do
         # decoded, an escaped quote in it kept; a line it refuses (named on stderr) leaves it empty.
         seeded=$(python3 "$root/benchmarks/bench_output.py" rank-site-field "$pout" pick seeded_label) || seeded=
         if $timed && [[ -n "$seeded" && "$seeded" != none ]] &&
-          ! grep -qF "$seeded" "$rows"; then
+          ! has_admitted_label "$rows" "$seeded"; then
           if [[ $stock_rows == "$rows" ]]; then
             stock_rows="$rows.stock"
             if [[ -f "$rows" ]]; then cp "$rows" "$stock_rows"; else : > "$stock_rows"; fi

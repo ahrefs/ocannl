@@ -116,7 +116,11 @@ if arm == "32":
     with open(opts["autotune_calibration_file"], "a") as tsv:
         for name, digest, ms in rows:
             print(opts["backend"], digest, "rs_stub", name, ms, "", 1, 4, 8, "false", "false",
-                  "false", sep="\t", file=tsv)
+                  "false", "admitted", "measured_batch", sep="\t", file=tsv)
+        if scenario == "stock-profile-refused" and "profile" not in opts:
+            print(opts["backend"], "55555555/eeeeeeee", "rs_stub", profile_seed, "", "", 1, 4, 8,
+                  "false", "false", "false", "refused_unbatched", "cap_unresolved", sep="\t",
+                  file=tsv)
     sys.exit()
 
 assert opts["autotune_keep_fraction"] == "1"
@@ -127,7 +131,7 @@ with open(os.environ["CALLS"], "a") as calls:
 label = "F_seeded[2 segs, 1 seeded, 0 sunk, 0 split, plan aaaaaaaa]"
 legacy = "F_seeded[2 segs, 1 seeded, 0 sunk, 0 split, plan bbbbbbbb]"
 mutation = scenario if arm == "auto-legacy" or scenario == "both-rows-refused" else None
-preset_arm = mutation in ("preset", "preset-dedup", "preset-wrong-digest")
+preset_arm = mutation in ("preset", "preset-dedup", "preset-wrong-digest", "preset-refused")
 selected = label if arm == "auto" or scenario == "equivalent" else legacy
 if preset_arm:
     selected = preset
@@ -149,7 +153,7 @@ if mutation != "no-tune-line":
         td = "bogus:refused_unbatched=1"
     elif mutation == "no-tsv":
         td = "cap_unresolved:refused_unbatched=3"
-    elif mutation == "row":
+    elif mutation in ("row", "row-refused", "preset-refused", "legacy12-missing"):
         td = "cap_unresolved:refused_unbatched=1,measured_batch:admitted=2"
     elif mutation == "both-rows-refused":
         td = ("cap_unresolved:refused_unbatched=2,measured_batch:admitted=1"
@@ -161,14 +165,53 @@ if mutation != "no-tune-line":
 if mutation != "no-tsv":
     with open(opts["autotune_calibration_file"], "w") as rows:
         auto_ms, legacy_ms = ("1.25", "8.00") if arm == "auto" else ("9.00", "2.50")
-        preset_row = preset_timed_as if mutation in ("preset-dedup", "preset-wrong-digest") else preset
+        preset_row = preset_timed_as if mutation in ("preset-dedup", "preset-wrong-digest", "preset-refused") else preset
+        legacy12 = mutation in ("legacy12-join", "legacy12-missing")
         for name, digest, ms in ((label, "11111111/aaaaaaaa", auto_ms),
                                  (legacy, "22222222/bbbbbbbb", legacy_ms),
                                  (preset_row, preset_digest, "0.25")):
-            if mutation in ("row", "both-rows-refused", "no-tune-line", "bad-timing-decisions") and name == selected:
+            is_selected = (digest == preset_digest if preset_arm else name == selected)
+            if mutation in ("row", "no-tune-line", "bad-timing-decisions", "legacy12-missing") and is_selected:
                 continue
-            print(opts["backend"], digest, "rs_stub", name, ms, "", 1, 4, 8, "false", "false",
-                  "false", sep="\t", file=rows)
+            if mutation == "row-refused" and is_selected:
+                print(opts["backend"], digest, "rs_stub", name, "", "", 1, 4, 8, "false", "false",
+                      "false", "refused_unbatched", "cap_unresolved", sep="\t", file=rows)
+                continue
+            if mutation == "preset-refused" and is_selected:
+                print(opts["backend"], digest, "rs_stub", name, "", "", 1, 4, 8, "false", "false",
+                      "false", "refused_unbatched", "cap_unresolved", sep="\t", file=rows)
+                continue
+            if mutation == "both-rows-refused" and is_selected:
+                adm, settle = (("refused_unbatched", "cap_unresolved")
+                               if arm == "auto" else ("refused_contended", "measured_batch"))
+                print(opts["backend"], digest, "rs_stub", name, "", "", 1, 4, 8, "false", "false",
+                      "false", adm, settle, sep="\t", file=rows)
+                continue
+            if mutation == "row-refused-then-admitted" and is_selected:
+                print(opts["backend"], digest, "rs_stub", name, "", "", 1, 4, 8, "false", "false",
+                      "false", "refused_contended", "measured_batch", sep="\t", file=rows)
+            if legacy12:
+                print(opts["backend"], digest, "rs_stub", name, ms, "", 1, 4, 8, "false", "false",
+                      "false", sep="\t", file=rows)
+            else:
+                print(opts["backend"], digest, "rs_stub", name, ms, "", 1, 4, 8, "false", "false",
+                      "false", "admitted", "measured_batch", sep="\t", file=rows)
+        if mutation == "row":
+            # Another candidate was refused in this arm, while the selected plan has no row at all.
+            print(opts["backend"], "99999999/00000000", "rs_stub", "W_sketch[other]", "", "", 1, 4, 8,
+                  "false", "false", "false", "refused_unbatched", "cap_unresolved", sep="\t", file=rows)
+        elif mutation == "bad-tsv-admission":
+            print(opts["backend"], "99999999/00000000", "rs_stub", "W_sketch[other]", "", "", 1, 4, 8,
+                  "false", "false", "false", "bogus_admission", "cap_unresolved", sep="\t", file=rows)
+        elif mutation == "bad-tsv-settle":
+            print(opts["backend"], "99999999/00000000", "rs_stub", "W_sketch[other]", "", "", 1, 4, 8,
+                  "false", "false", "false", "refused_unbatched", "bogus_settle", sep="\t", file=rows)
+        elif mutation == "bad-tsv-refused-ms":
+            print(opts["backend"], "99999999/00000000", "rs_stub", "W_sketch[other]", "0.50", "", 1, 4, 8,
+                  "false", "false", "false", "refused_unbatched", "cap_unresolved", sep="\t", file=rows)
+        elif mutation == "bad-tsv-refused-empty-settle":
+            print(opts["backend"], "99999999/00000000", "rs_stub", "W_sketch[other]", "", "", 1, 4, 8,
+                  "false", "false", "false", "refused_unbatched", "", sep="\t", file=rows)
 PY
 chmod +x "$TMP/shims/dune" "$exe"
 
@@ -276,8 +319,8 @@ if harness_leg '4: mutated twins are rejected'; then
     check "$mutation mutation fails the pair" test "$got" = 1
     check "$mutation mutation names the failed join" grep -qF "$diagnostic" "$TMP/runs/$run/stdout"
   done
-  check 'missing row names the arm admission refusal beside found 0' \
-    grep -qF 'found 0 (timing_admissions: refused_unbatched=1, admitted=2 (cap_unresolved:refused_unbatched=1, measured_batch:admitted=2))' \
+  check 'missing untimed row reports candidate not_timed beside arm admission refusal' \
+    grep -qF 'found 0 (candidate: not_timed; timing_admissions: refused_unbatched=1, admitted=2 (cap_unresolved:refused_unbatched=1, measured_batch:admitted=2))' \
       "$TMP/runs/mutant-row/stdout"
   check 'missing row also reports the sibling arm timing admissions' \
     grep -qF 'auto: timing_admissions: no refusals, admitted=3 (measured_batch:admitted=3)' \
@@ -286,21 +329,21 @@ if harness_leg '4: mutated twins are rejected'; then
   check 'both arms missing rows fail the pair' test "$got" = 1
   check 'both arms missing rows names auto refused_unbatched' \
     grep -qF 'auto: ' "$TMP/runs/mutant-both-rows/stdout"
-  check 'both arms missing rows prints auto admission refusal' \
-    grep -qF 'found 0 (timing_admissions: refused_unbatched=2, admitted=1 (cap_unresolved:refused_unbatched=2, measured_batch:admitted=1))' \
+  check 'both arms missing rows prints auto per-candidate and arm admission refusal' \
+    grep -qF 'found 0 (candidate: refused (cap_unresolved:refused_unbatched=1); timing_admissions: refused_unbatched=2, admitted=1 (cap_unresolved:refused_unbatched=2, measured_batch:admitted=1))' \
       "$TMP/runs/mutant-both-rows/stdout"
-  check 'both arms missing rows prints auto-legacy admission refusal' \
-    grep -qF 'found 0 (timing_admissions: refused_contended=1, admitted=2 (measured_batch:refused_contended=1, measured_batch:admitted=2))' \
+  check 'both arms missing rows prints auto-legacy per-candidate and arm admission refusal' \
+    grep -qF 'found 0 (candidate: refused (measured_batch:refused_contended=1); timing_admissions: refused_contended=1, admitted=2 (measured_batch:refused_contended=1, measured_batch:admitted=2))' \
       "$TMP/runs/mutant-both-rows/stdout"
   drive "$SRC" mutant-no-tune-line STUB_MUTATION=no-tune-line
   check 'missing row without rank-site: tune line still fails' test "$got" = 1
-  check 'missing row without rank-site: tune line reports unavailable admissions' \
-    grep -qF 'found 0 (timing_admissions: unavailable (no rank-site: tune timing_decisions))' \
+  check 'missing row without rank-site: tune line reports not_timed and unavailable admissions' \
+    grep -qF 'found 0 (candidate: not_timed; timing_admissions: unavailable (no rank-site: tune timing_decisions))' \
       "$TMP/runs/mutant-no-tune-line/stdout"
   drive "$SRC" mutant-no-tsv STUB_MUTATION=no-tsv
   check 'missing TSV file still fails as found 0' test "$got" = 1
-  check 'missing TSV file reports arm admission refusals beside found 0' \
-    grep -qF 'found 0 (timing_admissions: refused_unbatched=3 (cap_unresolved:refused_unbatched=3))' \
+  check 'missing TSV file reports unavailable candidate rows and arm admission refusals' \
+    grep -qF 'found 0 (candidate: unavailable (no calibration rows); timing_admissions: refused_unbatched=3 (cap_unresolved:refused_unbatched=3))' \
       "$TMP/runs/mutant-no-tsv/stdout"
   check 'missing TSV file still reports sibling arm timing admissions' \
     grep -qF 'auto: timing_admissions: no refusals, admitted=3 (measured_batch:admitted=3)' \
@@ -1086,5 +1129,106 @@ OUT
   python3 "$txn_fit" --idle-rate none --listed-idle-rate none "w=$idl_dir/rows.tsv,$idl_dir/with_idl.out" \
     >"$idl_dir/none_idl.out" 2>"$idl_dir/none_idl.err" || got=$?
   check 'gh1600_txn_fit accepts none for --idle-rate and --listed-idle-rate' test "$got" = 0
+fi
+if harness_leg '10: calibration TSV refusal rows attribute per-candidate refusals and keep existing readers intact'; then
+  # Per-candidate refusal vs never-timed vs retried-then-admitted vs preset-digest refusal.
+  drive "$SRC" cand-refused STUB_MUTATION=row-refused
+  check 'refused selected candidate fails the pair' test "$got" = 1
+  check 'refused selected candidate reports its own settle and admission beside arm totals' \
+    grep -qF 'found 0 (candidate: refused (cap_unresolved:refused_unbatched=1); timing_admissions: refused_unbatched=1, admitted=2 (cap_unresolved:refused_unbatched=1, measured_batch:admitted=2))' \
+      "$TMP/runs/cand-refused/stdout"
+
+  drive "$SRC" preset-refused STUB_MUTATION=preset-refused
+  check 'refused preset candidate fails the pair' test "$got" = 1
+  check 'refused preset candidate reports per-candidate refusal via preset digest' \
+    grep -qF "at digest 33333333/cccccccc, found 0 (candidate: refused (cap_unresolved:refused_unbatched=1); timing_admissions: refused_unbatched=1, admitted=2 (cap_unresolved:refused_unbatched=1, measured_batch:admitted=2))" \
+      "$TMP/runs/preset-refused/stdout"
+
+  drive "$SRC" retried-admitted STUB_MUTATION=row-refused-then-admitted
+  check 'candidate refused once then admitted still joins cleanly' test "$got" = 0
+  check 'retried-then-admitted join reports the admitted measurement' \
+    grep -qE "^auto-legacy: joined=1 .*plan bbbbbbbb.*measured_ms=2\.500000$" \
+      "$TMP/runs/retried-admitted/out/rank_wgrad_1x32x32x32_gate_r1.txt"
+
+  # Legacy 12-column TSVs remain readable and report unavailable per-candidate attribution when missing.
+  drive "$SRC" legacy12-join STUB_MUTATION=legacy12-join
+  check 'legacy 12-column TSV still joins cleanly' test "$got" = 0
+  drive "$SRC" legacy12-missing STUB_MUTATION=legacy12-missing
+  check 'legacy 12-column TSV missing row fails the pair' test "$got" = 1
+  check 'legacy 12-column TSV missing row reports unavailable legacy schema' \
+    grep -qF 'found 0 (candidate: unavailable (legacy 12-column TSV); timing_admissions: refused_unbatched=1, admitted=2 (cap_unresolved:refused_unbatched=1, measured_batch:admitted=2))' \
+      "$TMP/runs/legacy12-missing/stdout"
+
+  # Malformed 14-column TSV rows fail closed.
+  for bad_mut in \
+    "bad-tsv-admission|unrecognized calibration admission 'bogus_admission'" \
+    "bad-tsv-settle|unrecognized calibration settle 'bogus_settle'" \
+    "bad-tsv-refused-ms|refused calibration row must have empty measured_ms" \
+    "bad-tsv-refused-empty-settle|unrecognized calibration settle ''"; do
+    mut="${bad_mut%%|*}"
+    expect="${bad_mut#*|}"
+    drive "$SRC" "mutant-$mut" "STUB_MUTATION=$mut"
+    check "$mut fails closed" test "$got" = 1
+    check "$mut names the schema violation" grep -qF "$expect" "$TMP/runs/mutant-$mut/stdout"
+  done
+
+  # Existing TSV readers (gh1442_agreement, gh1600_txn_fit, gh1821_geometry_fit) ignore refused
+  # 14-column rows and match their admitted-only outputs byte for byte.
+  site=rank_wgrad_1x32x32x32
+  stock_sites='SITES=wgrad:1,32,32,32'
+  drive "$SRC" mixed-refusals-base COMPARE_AUTO_GATE=0 RANK_ONLY=1 "$stock_sites" \
+    STUB_MUTATION=stock-preset TXN_RATE=1e12
+  check 'stock-preset base run with 14-column admitted rows succeeds' test "$got" = 0
+  base_out="$TMP/runs/mixed-refusals-base/out"
+  with_ref="$TMP/runs/mixed-refusals-with-ref"
+  mkdir -p "$with_ref"
+  cp "$base_out"/*.tsv "$base_out"/*.out "$base_out"/*.err "$with_ref/"
+  cat >>"$with_ref/$site.tsv" <<'TSV'
+cuda	33333333/cccccccc	rs_stub	W_preset[bs=256]		0.500000	1	4	8	false	false	false	refused_unbatched	cap_unresolved
+cuda	11111111/aaaaaaaa	rs_stub	W_sketch[control]		1.250000	1	4	8	false	false	false	refused_contended	measured_batch
+cuda	99999999/00000000	rs_stub	W_sketch[only_refused]			1	4	8	false	false	false	refused_unreadable	isolated
+TSV
+  agreement="$tree/benchmarks/gh1442_agreement.py"
+  txn_fit="$tree/benchmarks/gh1600_txn_fit.py"
+  geo_fit="$tree/benchmarks/gh1821_geometry_fit.py"
+
+  got=0
+  python3 "$agreement" "$with_ref/$site.tsv" "shipped=$with_ref/${site}_shipped.out" \
+    --census "$with_ref/${site}_time.err" --census "$with_ref/${site}_time_r2.err" \
+    >"$TMP/runs/mixed-refusals-agree.out" 2>"$TMP/runs/mixed-refusals-agree.err" || got=$?
+  check 'gh1442_agreement succeeds on 14-column TSV with refused rows' test "$got" = 0
+  check 'gh1442_agreement ignores refused rows and joins preset by digest' \
+    grep -qxF "  shipped: 'default' measured_ms=0.250000 rank_ms=0.500000 admitted=true timed_as='W_preset[bs=256]'" \
+      "$TMP/runs/mixed-refusals-agree.out"
+  check 'gh1442_agreement emits no stderr on mixed admitted+refused TSV' \
+    test ! -s "$TMP/runs/mixed-refusals-agree.err"
+
+  got=0
+  python3 "$txn_fit" --rate 1e12 --show \
+    --census "$with_ref/${site}_time.err" --census "$with_ref/${site}_time_r2.err" \
+    "wgrad_1x32x32x32=$with_ref/$site.tsv,$with_ref/${site}_notxn.out" \
+    >"$TMP/runs/mixed-refusals-txn.out" 2>"$TMP/runs/mixed-refusals-txn.err" || got=$?
+  check 'gh1600_txn_fit succeeds on 14-column TSV with refused rows' test "$got" = 0
+  check 'gh1600_txn_fit output on mixed admitted+refused TSV matches admitted-only output byte for byte' \
+    cmp "$base_out/${site}_txn.txt" "$TMP/runs/mixed-refusals-txn.out"
+
+  got=0
+  python3 "$geo_fit" "$base_out" \
+    >"$TMP/runs/mixed-refusals-geo-base.out" 2>"$TMP/runs/mixed-refusals-geo-base.err" || got=$?
+  check 'gh1821_geometry_fit succeeds on 14-column admitted-only TSV' test "$got" = 0
+  got=0
+  python3 "$geo_fit" "$with_ref" \
+    >"$TMP/runs/mixed-refusals-geo-ref.out" 2>"$TMP/runs/mixed-refusals-geo-ref.err" || got=$?
+  check 'gh1821_geometry_fit succeeds on 14-column TSV with refused rows' test "$got" = 0
+  check 'gh1821_geometry_fit output on mixed admitted+refused TSV matches admitted-only output byte for byte' \
+    cmp "$TMP/runs/mixed-refusals-geo-base.out" "$TMP/runs/mixed-refusals-geo-ref.out"
+
+  # A refused row for a profile's seeded plan in the stock TSV must not suppress the profile timing cell.
+  drive "$SRC" profile-refused COMPARE_AUTO_GATE=0 RANK_ONLY=1 "$stock_sites" \
+    STUB_MUTATION=stock-profile-refused PICK_PROFILES=reproducible
+  check 'stock TSV with refused profile plan still runs profile timing cell and succeeds' test "$got" = 0
+  check 'profile timing cell ran after stock refusal and joined its admitted measurement' \
+    grep -qF "reproducible: pick label='seeded' seeded_label='F_seeded[profile]' row='F_seeded[profile]' measured_ms=0.125000" \
+      "$TMP/runs/profile-refused/out/${site}_agreement.txt"
 fi
 finish

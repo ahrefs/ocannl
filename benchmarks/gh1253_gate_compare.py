@@ -2,25 +2,39 @@
 """Join one gh1253_cells.sh gate pair to its calibration rows.
 
 Reads only the pair's successful cells.py cell.json records, autotune-seeding:
-stderr lines, current 12-column calibration TSVs, and -- only when a join finds
-zero rows for an arm's selected plan -- each arm's `rank-site: tune` stdout line
-via bench_output.rank_site_lines. A join needs one ranked gate, one exact plan
-label, segment census evidence, and one positive timing row in the same arm.
-Seeded plans join by label. The configured preset joins by the tuner's resolved
-digest, which can also identify a deduplicated row. The ranked gate tags must
-match after removing auto's optional copy_rate. An absent calibration TSV counts
-as zero timing rows so missing-sample admission diagnostics still report when an
-arm admitted no timings; other I/O errors propagate.
+stderr lines, current 14-column (or legacy 12-column) calibration TSVs, and --
+only when a join finds zero admitted rows for an arm's selected plan -- each
+arm's `rank-site: tune` stdout line via bench_output.rank_site_lines. A join
+needs one ranked gate, one exact plan label, segment census evidence, and one
+admitted positive timing row in the same arm (refused rows for the same plan do
+not block a join when an admitted retry row is present). Seeded plans join by
+label. The configured preset joins by the tuner's resolved digest, which can
+also identify a deduplicated row. The ranked gate tags must match after removing
+auto's optional copy_rate. An absent calibration TSV counts as zero timing rows
+so missing-sample admission diagnostics still report when an arm admitted no
+timings; other I/O errors propagate.
 
-Timing-admission reader boundary (closed allowlist): consulted only when either
-arm is missing its timing row, reading only the `timing_decisions` field of
-`rank-site: tune` lines (`none` or comma-separated
-`<settle>:<admission>=<positive int>` where `<settle>` is in KNOWN_SETTLES and
-`<admission>` is in KNOWN_ADMISSIONS, pinned against Autotune's emitters in
-test/operations/bench_line_readers.py). Malformed `rank-site:` lines, multiple
-`rank-site: tune` lines, or unrecognized settle/admission/count tokens fail
-closed with ValueError. Other stdout/stderr lines, old TSV schemas, and rows
-from other cells are outside the join and ignored.
+Calibration TSV & timing-admission reader boundary (closed allowlist):
+- Calibration TSV lines (non-empty, non-`#`) must carry 14 columns (current
+  schema: cols 0..11 plus `admission` in col 12 and `settle` in col 13) or 12
+  columns (legacy schema, treated as `admitted` with empty `settle`) for the
+  expected backend. On 14-column rows, `admission` must be in KNOWN_ADMISSIONS;
+  admitted rows require non-empty `measured_ms` and `settle` either empty or in
+  KNOWN_SETTLES; refused rows require empty `measured_ms`, non-empty `digest`
+  and `routine`, and `settle` in KNOWN_SETTLES. Any departure fails closed with
+  ValueError.
+- When either arm is missing its admitted timing row, per-candidate status is
+  reported from the TSV (`refused (<settle>:<admission>=<count>, ...)` when one
+  or more matching refused rows exist; `not_timed` on a 14-column TSV with no
+  matching row; `unavailable (legacy 12-column TSV)` or `unavailable (no
+  calibration rows)` otherwise) alongside the arm-wide `timing_decisions` field
+  of `rank-site: tune` (`none` or comma-separated
+  `<settle>:<admission>=<positive int>` where `<settle>` is in KNOWN_SETTLES and
+  `<admission>` is in KNOWN_ADMISSIONS, pinned against Autotune's emitters in
+  test/operations/bench_line_readers.py). Malformed `rank-site:` lines, multiple
+  `rank-site: tune` lines, or unrecognized settle/admission/count tokens fail
+  closed with ValueError. Other stdout/stderr lines, older (<12-column) TSV
+  schemas, and rows from other cells are outside the join and ignored.
 """
 
 import math
@@ -35,7 +49,9 @@ import strict_json
 GATE_KEY = "gpu_default_sketch_min_reduction"
 TSV_KEY = "autotune_calibration_file"
 CENSUS_PREFIX = "autotune-seeding: "
-CALIBRATION_COLUMNS = 12
+LEGACY_CALIBRATION_COLUMNS = 12
+CALIBRATION_COLUMNS = 14
+CALIBRATION_COLUMN_COUNTS = frozenset({LEGACY_CALIBRATION_COLUMNS, CALIBRATION_COLUMNS})
 
 KNOWN_SETTLES = frozenset({
     "isolated",
@@ -60,11 +76,12 @@ KNOWN_ADMISSIONS = frozenset(ADMISSION_ORDER)
 
 
 class MissingTimingRowError(ValueError):
-    """Raised when the calibration TSV is absent or holds zero rows for the selected plan."""
+    """Raised when the calibration TSV holds zero admitted rows for the selected plan."""
 
-    def __init__(self, path, key):
+    def __init__(self, path, key, candidate_status):
         self.path = path
         self.key = key
+        self.candidate_status = candidate_status
         super().__init__(f"{path}: expected one timing row for {key}, found 0")
 
 
@@ -155,8 +172,59 @@ def seeding_plan(census, *, optional=False, allow_repeated=False):
                      allow_repeated=allow_repeated)
 
 
+def parse_calibration_row(path, backend, line):
+    """Parse one non-comment calibration TSV line under the closed 14/12-column schema."""
+    fields = line.split("\t")
+    if len(fields) not in CALIBRATION_COLUMN_COUNTS or fields[0] != backend:
+        raise ValueError(f"{path}: expected a current calibration row for {backend}")
+    if len(fields) == CALIBRATION_COLUMNS:
+        admission, settle = fields[12], fields[13]
+        if admission not in KNOWN_ADMISSIONS:
+            raise ValueError(f"{path}: unrecognized calibration admission {admission!r}")
+        if admission == "admitted":
+            if not fields[4]:
+                raise ValueError(f"{path}: admitted calibration row missing measured_ms")
+            if settle and settle not in KNOWN_SETTLES:
+                raise ValueError(f"{path}: unrecognized calibration settle {settle!r}")
+        else:
+            if settle not in KNOWN_SETTLES:
+                raise ValueError(f"{path}: unrecognized calibration settle {settle!r}")
+            if fields[4] != "":
+                raise ValueError(
+                    f"{path}: refused calibration row must have empty measured_ms, got {fields[4]!r}"
+                )
+            if not fields[1] or not fields[2]:
+                raise ValueError(f"{path}: incomplete refused calibration row for {fields[3]!r}")
+        return fields, admission, settle, True
+    return fields, "admitted", "", False
+
+
+def format_candidate_status(refused_rows, *, saw_current_14, saw_legacy_12):
+    """Summarize per-candidate refusal rows or why no refusal row could be attributed."""
+    if refused_rows:
+        counts = {}
+        for settle, admission in refused_rows:
+            counts[(settle, admission)] = counts.get((settle, admission), 0) + 1
+        ordered = sorted(
+            counts.items(),
+            key=lambda kv: (ADMISSION_ORDER.index(kv[0][1]), kv[0][0]),
+        )
+        detail = ", ".join(
+            f"{settle}:{adm}={count}" for (settle, adm), count in ordered
+        )
+        return f"refused ({detail})"
+    if saw_current_14 and not saw_legacy_12:
+        return "not_timed"
+    if saw_legacy_12:
+        return "unavailable (legacy 12-column TSV)"
+    return "unavailable (no calibration rows)"
+
+
 def joined_row(path, backend, label, preset_digest):
-    rows = []
+    admitted_rows = []
+    refused_rows = []
+    saw_current_14 = False
+    saw_legacy_12 = False
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
@@ -164,17 +232,25 @@ def joined_row(path, backend, label, preset_digest):
     for line in lines:
         if not line or line.startswith("#"):
             continue
-        fields = line.split("\t")
-        if len(fields) != CALIBRATION_COLUMNS or fields[0] != backend:
-            raise ValueError(f"{path}: expected a current calibration row for {backend}")
+        fields, admission, settle, is_current_14 = parse_calibration_row(path, backend, line)
+        if is_current_14:
+            saw_current_14 = True
+        else:
+            saw_legacy_12 = True
         if (fields[1] == preset_digest if preset_digest is not None else fields[3] == label):
-            rows.append(fields)
-    if len(rows) != 1:
+            if admission == "admitted":
+                admitted_rows.append(fields)
+            else:
+                refused_rows.append((settle, admission))
+    if len(admitted_rows) != 1:
         key = f"{label!r} at digest {preset_digest}" if preset_digest is not None else repr(label)
-        if len(rows) == 0:
-            raise MissingTimingRowError(path, key)
-        raise ValueError(f"{path}: expected one timing row for {key}, found {len(rows)}")
-    _, digest, routine, row_label, time, *_ = rows[0]
+        if len(admitted_rows) == 0:
+            status = format_candidate_status(
+                refused_rows, saw_current_14=saw_current_14, saw_legacy_12=saw_legacy_12
+            )
+            raise MissingTimingRowError(path, key, status)
+        raise ValueError(f"{path}: expected one timing row for {key}, found {len(admitted_rows)}")
+    _, digest, routine, row_label, time, *_ = admitted_rows[0]
     ms = float(time)
     if not digest or not routine or not math.isfinite(ms) or ms <= 0:
         raise ValueError(f"{path}: incomplete timing row for {label!r}")
@@ -228,9 +304,15 @@ def compare(backend, pair):
                 try:
                     admissions = read_timing_admissions(Path(f"{pair}_{arm}"))
                 except (OSError, ValueError) as diag_exc:
-                    out_errors.append(f"{arm}: {exc}; timing_admissions error: {diag_exc}")
+                    out_errors.append(
+                        f"{arm}: {exc} (candidate: {exc.candidate_status}); "
+                        f"timing_admissions error: {diag_exc}"
+                    )
                 else:
-                    out_errors.append(f"{arm}: {exc} (timing_admissions: {admissions})")
+                    out_errors.append(
+                        f"{arm}: {exc} (candidate: {exc.candidate_status}; "
+                        f"timing_admissions: {admissions})"
+                    )
         out_errors.extend(errors)
         if missing:
             for arm in ("auto", "auto-legacy"):

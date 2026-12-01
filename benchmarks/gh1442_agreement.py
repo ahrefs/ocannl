@@ -24,8 +24,9 @@ Usage: gh1442_agreement.py TSV NAME=EXPLAIN [NAME=EXPLAIN ...] [--pick NAME=OUT 
            `stock_snapshot_missing` on stderr and no report. Archive provenance comes solely from
            this marker. Supply --stock-tsv explicitly for older mixed TSVs without the marker.
            Stock explain arms and --fit-mma read only the stock rows; explicit --pick arms read
-           the main TSV so profile picks can join their own rows. A digest join needs a positive
-           measurement in a current 12-column stock row.
+           the main TSV so profile picks can join their own rows. Refused 14-column rows
+           (`admission != "admitted"`, empty measured_ms) are ignored. A digest join needs a
+           positive measurement in a current 14-column (or legacy 12-column) stock row.
 
 The explain lines and the rows join by label: model_explain labels its sketch leaves as the tuner
 does. The stock `seeded` uses the census's plan, which can be a configured preset when seeding
@@ -84,7 +85,12 @@ import sys
 from typing import NamedTuple
 
 import bench_output
-from gh1253_gate_compare import CALIBRATION_COLUMNS, preset_digest, seeding_plan
+from gh1253_gate_compare import (
+    CALIBRATION_COLUMN_COUNTS,
+    CALIBRATION_COLUMNS,
+    preset_digest,
+    seeding_plan,
+)
 
 
 STOCK_SNAPSHOT_REQUIRED = "# gh1253_cells: stock snapshot required"
@@ -252,10 +258,12 @@ def stock_attribution(paths):
 
 def calibration_rows(path, attribution=None, *, allow_mixed=False,
                      missing_snapshot_hint="supply the separate stock snapshot with --stock-tsv"):
-    """Yield (label, ms, attributed) for each timing row in a calibration TSV.
+    """Yield (label, ms, attributed) for each admitted timing row in a calibration TSV.
 
-    Refuses a marked mixed TSV unless allow_mixed is set. An attributed row is a current
-    12-column row whose digest matches attribution with a finite positive time.
+    Refuses a marked mixed TSV unless allow_mixed is set. Refused 14-column rows
+    (`admission != "admitted"`, empty measured_ms) are skipped. An attributed row is a
+    current 14-column (or legacy 12-column) admitted row whose digest matches attribution
+    with a finite positive time.
     """
     with open(path) as f:
         for line in f:
@@ -267,12 +275,16 @@ def calibration_rows(path, attribution=None, *, allow_mixed=False,
             cols = line.split("\t")
             if len(cols) < 5:
                 continue
+            if len(cols) == CALIBRATION_COLUMNS and cols[12] != "admitted":
+                continue
             try:
                 ms = float(cols[4])
             except ValueError:
                 continue
-            attributed = (attribution is not None and len(cols) == CALIBRATION_COLUMNS
-                          and cols[1] == attribution and math.isfinite(ms) and ms > 0)
+            if not (math.isfinite(ms) and ms > 0):
+                continue
+            attributed = (attribution is not None and len(cols) in CALIBRATION_COLUMN_COUNTS
+                          and cols[1] == attribution)
             yield cols[3], ms, attributed
 
 
