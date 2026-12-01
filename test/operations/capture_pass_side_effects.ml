@@ -703,10 +703,12 @@ let case_nested_transitive_chain () =
     (label ^ ": agrees with materialized oracle")
     (Array.concat got) (Array.concat got_m) ~f:Float.equal
 
-(* gh-ocannl-2551 (review checkpoint #2): top-level [Declare_local tmp] ahead of an outer loop
-   cannot outlive Routine 1. A template for [y] that can escape Routine 1 (observable or unread in
-   Routine 1) rejects with [19:declare-local], so Routine 1 writes [y] to its buffer and Routine 2
-   reads [y] cleanly against the materialized two-routine oracle. *)
+(* gh-ocannl-2551 (review checkpoint #2 & confirm #2): top-level [Declare_local tmp] ahead of an
+   outer loop cannot outlive Routine 1. Observable templates referencing it (directly or
+   transitively through a retained [Get] of a virtual producer) are committed [On_device] with
+   [Observed_reader_reads_local] by [materialize_observable_readers] ([replay_reads_local]), so
+   Routine 1 writes them to their buffers and Routine 2 reads them cleanly against the materialized
+   two-routine oracle. *)
 let case_top_level_local_two_routines () =
   let label = "top-level Declare_local across two routines" in
   let k_vals = Array.init dim ~f:(fun j -> 8. +. (6. *. Float.of_int j)) in
@@ -739,8 +741,10 @@ let case_top_level_local_two_routines () =
   let opt_ctx = LL.empty_optimize_ctx () in
   let o1 = optimize_in opt_ctx ~name:"cpse_tlr_r1" llc1 in
   p
-    (label ^ ": routine 1 rejects observable y with 19:declare-local and keeps w virtual")
-    (Option.equal Tn.equal_provenance (rejection_code o1 y) (Some (Tn.Site "19:declare-local"))
+    (label
+   ^ ": routine 1 commits observable y On_device (Observed_reader_reads_local) and keeps w virtual"
+    )
+    (Option.equal Tn.equal_provenance (rejection_code o1 y) (Some Tn.Observed_reader_reads_local)
     && known_virtual o1 w);
   let ctx1 = run ~name:"cpse_tlr_r1" o1 ~seed:[ (x, [| 5. |]); (k, k_vals); (out_w, blank 1) ] in
   p
@@ -766,6 +770,89 @@ let case_top_level_local_two_routines () =
   in
   p_all2 (label ^ ": routine 2 out_y matches (x[0] + 5) + k") got_y expected_y ~f:Float.equal;
   p_all2 (label ^ ": routine 2 out_y agrees with materialized oracle") got_y got_ym ~f:Float.equal;
+
+  (* Transitive observable reader (confirm #2 finding #2): observable [r] retains [Get y] during
+     outer Phase 1 while [y] is local-free, then a later post-loop statement overwrites [y] using
+     top-level [Declare_local tmp]. [materialize_observable_readers] follows [r]'s retained [Get y]
+     into [y]'s final components, commits [r] [On_device] ([Observed_reader_reads_local]), and
+     Routine 2 reads [r] cleanly from its buffer in exact parity with the materialized oracle. *)
+  let k2_tr_vals = Array.init dim ~f:(fun j -> 100. +. (7. *. Float.of_int j)) in
+  let build_trans_obs ~tag ~materialize_r =
+    let k1 = mk (tag ^ "k1") and k2 = mk (tag ^ "k2") in
+    let y = mk (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
+    let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
+    let out_mid = mk ~dims:[| 1 |] (tag ^ "outmid")
+    and out_after = mk ~dims:[| 1 |] (tag ^ "outafter") in
+    List.iter [ k1; k2; out_mid; out_after ] ~f:materialize;
+    virtualize tmp_tn;
+    if materialize_r then materialize r else Tn.set_observable r;
+    let tmp = LL.get_scope tmp_tn in
+    let i = sym () and j1 = sym () and j2 = sym () in
+    let llc1 =
+      List.reduce_exn ~f:seq
+        (define_local tmp (c 5.)
+        @ [
+            loop ~upto:0 i
+              (List.reduce_exn ~f:seq
+                 [
+                   loop_n j1 dim (set y [| iter j1 |] (get k1 [| iter j1 |]));
+                   set r [| iter i |] (add (get y [| iter i |]) (c 1.));
+                   set out_mid [| iter i |] (get r [| iter i |]);
+                 ]);
+            loop_n j2 dim (set y [| iter j2 |] (add (get k2 [| iter j2 |]) (LL.Get_local tmp)));
+          ])
+    in
+    let llc2 = set out_after [| fixed 0 |] (get r [| fixed 0 |]) in
+    (llc1, llc2, k1, k2, y, r, out_mid, out_after)
+  in
+  let tllc1, tllc2, tk1, tk2, ty, tr, tout_mid, tout_after =
+    build_trans_obs ~tag:"tlrto" ~materialize_r:false
+  in
+  let to1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrto_r1" tllc1 in
+  p
+    (label
+   ^ ": transitive observable r commits On_device (Observed_reader_reads_local) after late y local \
+      write")
+    (Option.equal Tn.equal_provenance (rejection_code to1 tr) (Some Tn.Observed_reader_reads_local)
+    && known_non_virtual to1 tr
+    && (not (known_local to1 tr))
+    && known_virtual to1 ty);
+  let tctx1 =
+    run ~name:"cpse_tlrto_r1" to1 ~seed:[ (tk1, k_vals); (tk2, k2_tr_vals); (tout_mid, blank 1) ]
+  in
+  let to2 = optimize_in (LL.copy_optimize_ctx to1.LL.optimize_ctx) ~name:"cpse_tlrto_r2" tllc2 in
+  p (label ^ ": transitive observable R2 reads r from buffer") (count_get to2 tr = 1);
+  let got_t =
+    execute ~ctx:tctx1 ~name:"cpse_tlrto_r2" to2
+      ~seed:[ (tout_after, blank 1) ]
+      ~read:[ tout_mid; tout_after ]
+  in
+  let got_t_mid, got_t_after = match got_t with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
+  let tllc1m, tllc2m, tk1m, tk2m, _, _, tout_midm, tout_afterm =
+    build_trans_obs ~tag:"tlrtom" ~materialize_r:true
+  in
+  let to1m = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtom_r1" tllc1m in
+  let tctx1m =
+    run ~name:"cpse_tlrtom_r1" to1m
+      ~seed:[ (tk1m, k_vals); (tk2m, k2_tr_vals); (tout_midm, blank 1) ]
+  in
+  let to2m =
+    optimize_in (LL.copy_optimize_ctx to1m.LL.optimize_ctx) ~name:"cpse_tlrtom_r2" tllc2m
+  in
+  let got_tm =
+    execute ~ctx:tctx1m ~name:"cpse_tlrtom_r2" to2m
+      ~seed:[ (tout_afterm, blank 1) ]
+      ~read:[ tout_midm; tout_afterm ]
+  in
+  let got_tm_mid, got_tm_after =
+    match got_tm with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false
+  in
+  p
+    (label ^ ": transitive observable R1 out_mid and R2 out_after match k1[0] + 1 and oracle")
+    (Float.equal got_t_mid (k_vals.(0) +. 1.)
+    && Float.equal got_t_after (k_vals.(0) +. 1.)
+    && Float.equal got_t_mid got_tm_mid
+    && Float.equal got_t_after got_tm_after);
 
   (* Unobservable unread y in Routine 1 stays virtual (so a later routine declaring the same
      [scope_id] can still inline it, as in [footprint_materialization]'s [inherited-local] case),
@@ -1037,6 +1124,89 @@ let case_top_level_local_two_routines () =
     (label ^ ": R2 If-condition Local_scope matches materialized replay-time oracle (6 + k[0])")
     (Float.equal got_if mat_if && Float.equal got_if (6. +. k_vals.(0)));
 
+  (* [Scan_loop] initializer [Local_scope] (confirm #2 finding #7): [C_syntax.pp_ll] closes each
+     carried initializer's local-definition block before entering the loop, so a [Local_scope] in
+     [c.init] is NOT in scope inside [body] and reading [yu] there must be refused with
+     [19:declare-local]. *)
+  let scan_acc_tn = mk ~dims:[| 1 |] "tlruscanacc" and out_scan = mk ~dims:[| 1 |] "tlruoutscan" in
+  materialize out_scan;
+  virtualize scan_acc_tn;
+  let scan_cr = carry ~init:(sib_scope ()) scan_acc_tn in
+  let scan_idx = sym () in
+  let llc_scan =
+    scan ~upto:0 scan_idx ~carried:[ scan_cr ]
+      (seq (set_next scan_cr (prev scan_cr)) (set out_scan [| fixed 0 |] (get yu [| fixed 0 |])))
+  in
+  let scan_rejected =
+    match optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:"cpse_tlru_scan" llc_scan with
+    | _ -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"19:declare-local"
+        && String.is_substring msg ~substring:(Tn.debug_name yu)
+  in
+  p
+    (label
+   ^ ": R2 Scan_loop init Local_scope does not leak into body (refused with 19:declare-local)")
+    scan_rejected;
+
+  (* Transitive sibling [Local_scope] during [close_replay] (confirm #2 finding #5): Routine 1
+     captures [rt1]/[rt2] with a retained [Get yt] beside a sibling [Local_scope tmp_t] supplying
+     [tmp_t] (both operand orders). Routine 2 reads [rt1[0]] and [rt2[0]] without declaring [tmp_t]
+     externally; [close_replay]'s [Set_local] arm propagates the sibling [Local_scope] binder so
+     [yt] expands cleanly inside [rt1]/[rt2] and matches the materialized replay-time oracle. *)
+  let kt = mk "tlrtk" and yt = mk "tlrty" in
+  let rt1 = mk ~dims:[| 1 |] "tlrtrt1" and rt2 = mk ~dims:[| 1 |] "tlrtrt2" in
+  let tmp_t_tn = mk ~dims:[| 1 |] "tlrttmp" in
+  let out_rt1 = mk ~dims:[| 1 |] "tlrtoutr1" and out_rt2 = mk ~dims:[| 1 |] "tlrtoutr2" in
+  List.iter [ kt; out_rt1; out_rt2 ] ~f:materialize;
+  virtualize tmp_t_tn;
+  let tmp_t = LL.get_scope tmp_t_tn in
+  let sib_t () =
+    scope_of
+      ~orig_indices:[| fixed 0 |]
+      tmp_t
+      (seq (LL.Set_local (tmp_t, c 5.)) (LL.Set_local (tmp_t, add (LL.Get_local tmp_t) (c 1.))))
+  in
+  let it = sym () and jt = sym () in
+  let llc_t1 =
+    List.reduce_exn ~f:seq
+      (define_local tmp_t (c 10.)
+      @ [
+          loop ~upto:0 it
+            (List.reduce_exn ~f:seq
+               [
+                 loop_n jt dim
+                   (set yt [| iter jt |] (add (LL.Get_local tmp_t) (get kt [| iter jt |])));
+                 set rt1 [| iter it |] (add (sib_t ()) (get yt [| iter it |]));
+                 set rt2 [| iter it |] (add (get yt [| iter it |]) (sib_t ()));
+               ]);
+        ])
+  in
+  let ot1 = optimize ~name:"cpse_tlrt_r1" llc_t1 in
+  let llc_t2 =
+    seq
+      (set out_rt1 [| fixed 0 |] (get rt1 [| fixed 0 |]))
+      (set out_rt2 [| fixed 0 |] (get rt2 [| fixed 0 |]))
+  in
+  let ot2 = optimize_in (LL.copy_optimize_ctx ot1.LL.optimize_ctx) ~name:"cpse_tlrt_r2" llc_t2 in
+  p
+    (label
+   ^ ": R2 transitive close_replay with sibling Local_scope inlines rt1, rt2, and yt cleanly")
+    (known_virtual ot2 rt1 && known_virtual ot2 rt2 && known_virtual ot2 yt
+    && count_get ot2 rt1 = 0
+    && count_get ot2 rt2 = 0
+    && count_get ot2 yt = 0);
+  let got_t =
+    execute ~name:"cpse_tlrt_r2" ot2
+      ~seed:[ (kt, k_vals); (out_rt1, blank 1); (out_rt2, blank 1) ]
+      ~read:[ out_rt1; out_rt2 ]
+  in
+  let got_t1, got_t2 = match got_t with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
+  p
+    (label
+   ^ ": R2 transitive close_replay with sibling Local_scope matches oracle in both operand orders")
+    (Float.equal got_t1 mat_sib && Float.equal got_t2 mat_sib && Float.equal got_t1 sib_expected);
+
   (* Self-contained sibling [Local_scope] inside an inherited template: Routine 1 stores virtual
      [ys[0] := Local_scope tmp_s { tmp_s := 5; tmp_s := tmp_s + 1 } + Get_local tmp_s], and Routine
      2 reads [ys[0]] without any external declaration of [tmp_s]. *)
@@ -1208,7 +1378,128 @@ let case_top_level_local_two_routines () =
         String.is_substring msg ~substring:"19:declare-local"
         && String.is_substring msg ~substring:(Tn.debug_name yr)
   in
-  p (label ^ ": R2 reading read-in-R1 unobservable y is refused with 19:declare-local") r2_rejected
+  p (label ^ ": R2 reading read-in-R1 unobservable y is refused with 19:declare-local") r2_rejected;
+
+  (* Discarded sibling setter referencing a local (confirm #2 finding #8): (a) shared loop with
+     top-level [Declare_local tmp] used ONLY by a materialized sibling [out_sib] keeps observable
+     [v] (both undecided and declared-virtual) virtual across R1/R2; (b) shared inner loop under a
+     width-1 loop with block-scoped [Declare_local tmp] used ONLY by [out_sib] keeps
+     declared-virtual [v] virtual instead of falsely raising [19:declare-local]. *)
+  let check_discarded_sibling_top ~tag ~declare_v_virtual =
+    let build ~sfx ~materialize_v =
+      let x = mk ~dims:[| 1 |] (tag ^ "x" ^ sfx) and k = mk (tag ^ "k" ^ sfx) in
+      let v = mk (tag ^ "v" ^ sfx) and out_sib = mk (tag ^ "outsib" ^ sfx) in
+      let out_v = mk (tag ^ "outv" ^ sfx) and tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp" ^ sfx) in
+      List.iter [ x; k; out_sib; out_v ] ~f:materialize;
+      virtualize tmp_tn;
+      if materialize_v then materialize v
+      else (
+        if declare_v_virtual then virtualize v;
+        Tn.set_observable v);
+      let tmp = LL.get_scope tmp_tn in
+      let i = sym () and s = sym () in
+      let llc1 =
+        List.reduce_exn ~f:seq
+          (define_local tmp (add (get x [| fixed 0 |]) (c 5.))
+          @ [
+              loop_n i dim
+                (seq
+                   (set v [| iter i |] (add (get k [| iter i |]) (c 2.)))
+                   (set out_sib [| iter i |] (add (LL.Get_local tmp) (get k [| iter i |]))));
+            ])
+      in
+      let llc2 = loop_n s dim (set out_v [| iter s |] (get v [| iter s |])) in
+      (llc1, llc2, x, k, v, out_sib, out_v)
+    in
+    let llc1, llc2, x, k, v, out_sib, out_v = build ~sfx:"" ~materialize_v:false in
+    let o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
+    p
+      (label ^ " (" ^ tag ^ "): R1 keeps observable v virtual despite sibling local read")
+      (known_virtual o1 v);
+    let ctx1 =
+      run
+        ~name:("cpse_" ^ tag ^ "_r1")
+        o1
+        ~seed:[ (x, [| 5. |]); (k, k_vals); (out_sib, blank dim) ]
+    in
+    let o2 =
+      optimize_in (LL.copy_optimize_ctx o1.LL.optimize_ctx) ~name:("cpse_" ^ tag ^ "_r2") llc2
+    in
+    p
+      (label ^ " (" ^ tag ^ "): R2 inlines observable v cleanly without tmp")
+      (known_virtual o2 v && count_get o2 v = 0);
+    let got =
+      execute ~ctx:ctx1
+        ~name:("cpse_" ^ tag ^ "_r2")
+        o2
+        ~seed:[ (out_v, blank dim) ]
+        ~read:[ out_sib; out_v ]
+    in
+    let llc1m, llc2m, xm, km, _, out_sibm, out_vm = build ~sfx:"m" ~materialize_v:true in
+    let o1m = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "m_r1") llc1m in
+    let ctx1m =
+      run
+        ~name:("cpse_" ^ tag ^ "m_r1")
+        o1m
+        ~seed:[ (xm, [| 5. |]); (km, k_vals); (out_sibm, blank dim) ]
+    in
+    let o2m =
+      optimize_in (LL.copy_optimize_ctx o1m.LL.optimize_ctx) ~name:("cpse_" ^ tag ^ "m_r2") llc2m
+    in
+    let got_m =
+      execute ~ctx:ctx1m
+        ~name:("cpse_" ^ tag ^ "m_r2")
+        o2m
+        ~seed:[ (out_vm, blank dim) ]
+        ~read:[ out_sibm; out_vm ]
+    in
+    p_all2
+      (label ^ " (" ^ tag ^ "): agrees with materialized two-routine oracle")
+      (Array.concat got) (Array.concat got_m) ~f:Float.equal
+  in
+  check_discarded_sibling_top ~tag:"dsibu" ~declare_v_virtual:false;
+  check_discarded_sibling_top ~tag:"dsibv" ~declare_v_virtual:true;
+
+  let build_discarded_sibling_blk ~tag ~materialize_v =
+    let x = mk ~dims:[| 1 |] (tag ^ "x") and k = mk (tag ^ "k") in
+    let v = mk (tag ^ "v") and out_sib = mk (tag ^ "outsib") and out_v = mk (tag ^ "outv") in
+    let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
+    List.iter [ x; k; out_sib; out_v ] ~f:materialize;
+    virtualize tmp_tn;
+    if materialize_v then materialize v else virtualize v;
+    let tmp = LL.get_scope tmp_tn in
+    let o_idx = sym () and i = sym () and s = sym () in
+    let llc =
+      seq
+        (loop ~upto:0 o_idx
+           (List.reduce_exn ~f:seq
+              (define_local tmp (add (get x [| fixed 0 |]) (c 5.))
+              @ [
+                  loop_n i dim
+                    (seq
+                       (set v [| iter i |] (add (get k [| iter i |]) (c 3.)))
+                       (set out_sib [| iter i |] (add (LL.Get_local tmp) (get k [| iter i |]))));
+                ])))
+        (loop_n s dim (set out_v [| iter s |] (get v [| iter s |])))
+    in
+    ( llc,
+      v,
+      [ (x, [| 5. |]); (k, k_vals); (out_sib, blank dim); (out_v, blank dim) ],
+      [ out_sib; out_v ] )
+  in
+  let bllc, bv, bseed, bread = build_discarded_sibling_blk ~tag:"dsibb" ~materialize_v:false in
+  let ob = optimize ~name:"cpse_dsibb" bllc in
+  p
+    (label ^ ": block-scoped enclosing local in discarded sibling keeps declared-virtual v virtual")
+    (known_virtual ob bv && count_get ob bv = 0);
+  let got_b = execute ~name:"cpse_dsibb" ob ~seed:bseed ~read:bread in
+  let bllcm, _, bseedm, breadm = build_discarded_sibling_blk ~tag:"dsibbm" ~materialize_v:true in
+  let got_bm =
+    execute ~name:"cpse_dsibbm" (optimize ~name:"cpse_dsibbm" bllcm) ~seed:bseedm ~read:breadm
+  in
+  p_all2
+    (label ^ ": block-scoped discarded sibling agrees with materialized oracle")
+    (Array.concat got_b) (Array.concat got_bm) ~f:Float.equal
 
 (* gh-ocannl-2551 (review checkpoint #3): two consecutive inner loops reusing the same symbol [j],
    the first writing a materialized [m[j]] and the second writing [y[j]]. [optimize_proc] runs

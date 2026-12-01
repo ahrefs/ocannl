@@ -2832,9 +2832,92 @@ let supersede ~self ((at, body) as c) (current : (Indexing.axis_index array opti
       c :: drop_newest [] current
   | _ -> c :: current
 
+let keeps_observable_scope plc tn =
+  Option.exists (Tn.Placements.get plc tn) ~f:(fun (_, provenance) ->
+      Tn.equal_provenance (Tn.leading_provenance provenance) Tn.Observed_reader_reads_local)
+
+let scope_retracts_to_buffer plc tn =
+  Tn.Placements.known_non_virtual plc tn && not (keeps_observable_scope plc tn)
+
+let scope_id_retracts_to_buffer ?retractable_observable_scopes plc (id : scope_id) =
+  Tn.Placements.known_non_virtual plc id.tn
+  && ((not (keeps_observable_scope plc id.tn))
+     || Option.exists retractable_observable_scopes ~f:(fun s -> Set.mem s id))
+
+(* gh-ocannl-2551: scope locals ([Get_local] / [Set_local]) referenced by a stored computation of
+   [self] that are not bound inside the computation itself (e.g. a top-level [Declare_local] from an
+   earlier routine of the lineage, or a block-scoped [Declare_local] from an enclosing
+   loop/if/scan). Keeps the same statements as [collect_replay_facts] / [instantiate_computations]:
+   sibling setters of a shared-loop body are dropped when replayed, and retracted [Local_scope]
+   bodies ([scope_retracts id.tn]) are skipped just as [close_replay_scalar] skips them. *)
+let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
+  let empty = Set.empty (module Scope_id) in
+  (* gh-ocannl-2258, gh-ocannl-2551: live non-retracted [Local_scope] binders directly in a
+     statement's scalar expression are declared in that statement's shared block and are visible to
+     sibling operands of the same statement. *)
+  let rec top_scope_binders acc (sc : scalar_t) =
+    match sc with
+    | Local_scope { id; _ } -> if scope_retracts id.tn then acc else Set.add acc id
+    | Get_dynamic { dyn_value = v, _; _ } -> top_scope_binders acc v
+    | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> top_scope_binders acc v
+    | Ternop (_, (a, _), (b, _), (c, _)) ->
+        top_scope_binders (top_scope_binders (top_scope_binders acc a) b) c
+    | Binop (_, (a, _), (b, _)) -> top_scope_binders (top_scope_binders acc a) b
+    | Unop (_, (a, _)) -> top_scope_binders acc a
+    | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
+  in
+  let rec scalar bound acc (sc : scalar_t) =
+    match sc with
+    | Get_local id -> if Set.mem bound id then acc else Set.add acc id
+    | Local_scope { id; body; _ } ->
+        if scope_retracts id.tn then acc else fst (stmt (Set.add bound id) acc body)
+    | Get_dynamic { dyn_value = v, _; _ } -> scalar bound acc v
+    | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> scalar bound acc v
+    | Ternop (_, (a, _), (b, _), (c, _)) -> scalar bound (scalar bound (scalar bound acc a) b) c
+    | Binop (_, (a, _), (b, _)) -> scalar bound (scalar bound acc a) b
+    | Unop (_, (a, _)) -> scalar bound acc a
+    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
+  and scalar_rhs bound acc (sc : scalar_t) = scalar (top_scope_binders bound sc) acc sc
+  and stmt bound acc (c : t) : Set.M(Scope_id).t * Set.M(Scope_id).t =
+    match c with
+    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Zero_out _ -> (acc, bound)
+    | Declare_local { id; _ } -> (acc, Set.add bound id)
+    | Seq (a, b) ->
+        let acc, bound = stmt bound acc a in
+        stmt bound acc b
+    | For_loop { from_; to_; body; _ } ->
+        if from_ > to_ then (acc, bound) else (fst (stmt bound acc body), bound)
+    | Scan_loop { from_; to_; carried; body; _ } ->
+        if from_ > to_ then (acc, bound)
+        else
+          let acc = List.fold carried ~init:acc ~f:(fun acc c -> scalar_rhs bound acc c.init) in
+          (* [C_syntax.pp_ll] closes each initializer's local-definition block before entering the
+             loop, so only [c.prev] and [c.next] stay in scope inside [body]. *)
+          let inner_bound =
+            List.fold carried ~init:bound ~f:(fun b c -> Set.add (Set.add b c.prev) c.next)
+          in
+          (fst (stmt inner_bound acc body), bound)
+    | If { cond = c, _; body } ->
+        (fst (stmt (top_scope_binders bound c) (scalar_rhs bound acc c) body), bound)
+    | Set { tn; llsc; _ } -> ((if Tn.equal tn self then scalar_rhs bound acc llsc else acc), bound)
+    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
+        ( (if Tn.equal tn self then
+             let rhs_bound = top_scope_binders (top_scope_binders bound v) llsc in
+             scalar rhs_bound (scalar rhs_bound acc v) llsc
+           else acc),
+          bound )
+    | Set_from_vec { tn; arg = a, _; _ } ->
+        ((if Tn.equal tn self then scalar_rhs bound acc a else acc), bound)
+    | Set_local (id, llsc) ->
+        let acc = if Set.mem bound id then acc else Set.add acc id in
+        (scalar_rhs bound acc llsc, bound)
+    | Tile_mma { fallback; _ } -> (fst (stmt bound acc fallback), bound)
+  in
+  fst (stmt empty empty code)
+
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     ~(elide_stored : opaque:(Indexing.symbol -> bool) -> t -> t) ~(capture_hit : capture_hit option)
-    ~guarded ~in_scan ~enclosing ~enclosing_locals ~routine_locals traced static_indices top_llc =
+    ~guarded ~in_scan ~enclosing ~enclosing_locals traced static_indices top_llc =
   let exception Non_virtual of string in
   let static_indices =
     Set.of_list (module Indexing.Symbol)
@@ -2917,17 +3000,6 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
                 (top_llc : t)];
               raise @@ Non_virtual code)))
   in
-  (* gh-ocannl-2551: block-scoped locals declared in an enclosing [For_loop]/[If]/[Scan_loop] are
-     never in scope outside that block; routine-level [Declare_local]s cannot outlive this routine
-     for an observable output, so an observable template referencing one materializes instead of
-     deferring a dangling [Get_local]/[Set_local] (matching [observable_replay_reads_local]).
-     Unobservable templates referencing top-level locals stay eligible for same-routine inlining
-     ([flip_twins]) and for a later routine declaring the same [scope_id]
-     ([footprint_materialization]), while [computation_free_locals] in [inline_computation] refuses
-     any later routine whose live inherited components reference a local not in scope. *)
-  let escapes_local id =
-    Set.mem enclosing_locals id || (Tn.is_observable top_tn && Set.mem routine_locals id)
-  in
   (* gh-ocannl-1628, gh-ocannl-2536: the legality walk runs on {!Access_fold} with
      {!Access_fold.structural} (every operand, dead loops, scope bodies; pre-order hooks preserve
      first-refusal provenance order), matching exhaustively on {!classify_statement} with no
@@ -2980,16 +3052,11 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
          emits interval guards for clamped-window pooling (gh-504) and extent guards for symbolic
          extents (gh-490), besides the launch-extent guards introduced at backend-compile time. *)
       | Guard -> raise @@ Non_virtual "142:guarded-computation"
-      | Local_write -> (
-          match stmt with
-          | Set_local (id, _) when escapes_local id -> raise @@ Non_virtual "19:declare-local"
-          | _ -> ())
-      | Benign | Structural -> ());
+      | Local_write | Benign | Structural -> ());
       Continue ()
     in
     let scalar ctx () llsc =
       (match llsc with
-      | Get_local id when escapes_local id -> raise @@ Non_virtual "19:declare-local"
       | Get (tn, idcs) | Get_merge_buffer (tn, idcs) ->
           if Tn.equal tn top_tn then check_idcs (binder_widths ctx) idcs
           else check_sibling_escaping ~ctx ~code:"9:sibling-escaping-read-index" idcs
@@ -3047,6 +3114,22 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
        the nest by the walk above. *)
     if in_scan then raise @@ Non_virtual "148:scan-recurrence";
     check_legality top_llc;
+    (* gh-ocannl-2551: block-scoped locals declared in an enclosing [For_loop]/[If]/[Scan_loop] are
+       never in scope outside that block. Check only [top_tn]'s retained statements (via
+       [computation_free_locals]) so a discarded sibling setter in a shared loop referencing an
+       enclosing local does not falsely reject a valid virtual candidate. Routine-level
+       [Declare_local]s referenced directly or transitively by an observable output are instead
+       caught by [materialize_observable_readers] ([replay_reads_local]) at the end of
+       [virtual_llc], where final retained-dependency chains are known. *)
+    (if not (Set.is_empty enclosing_locals) then
+       let scope_retracts tn =
+         (not (Tn.equal tn top_tn)) && scope_retracts_to_buffer optim_ctx.placements tn
+       in
+       if
+         Set.exists
+           (computation_free_locals ~scope_retracts ~self:top_tn top_llc)
+           ~f:(Set.mem enclosing_locals)
+       then raise @@ Non_virtual "19:declare-local");
     if not !has_setter then raise @@ Non_virtual "12:no-setter";
     (* gh-651 (loop half): an enclosing [For_loop] whose symbol the candidate's index map does not
        mention replays the whole captured nest into the SAME cells — it is a reduction/repetition
@@ -3439,93 +3522,11 @@ let computation_reads_merge ~self code =
       | Affine.Barrier | Affine.Staged | Affine.Mma ->
           false)
 
-(* gh-ocannl-2551: scope locals ([Get_local] / [Set_local]) referenced by a stored computation of
-   [self] that are not bound inside the computation itself (e.g. a top-level [Declare_local] from an
-   earlier routine of the lineage). Keeps the same statements as [collect_replay_facts] /
-   [instantiate_computations]: sibling setters of a shared-loop body are dropped when replayed, and
-   retracted [Local_scope] bodies ([scope_retracts id.tn]) are skipped just as [close_replay_scalar]
-   skips them. *)
-let computation_free_locals ?(scope_retracts = fun _ -> false) ~self code =
-  let empty = Set.empty (module Scope_id) in
-  (* gh-ocannl-2258, gh-ocannl-2551: live non-retracted [Local_scope] binders directly in a
-     statement's scalar expression are declared in that statement's shared block and are visible to
-     sibling operands of the same statement. *)
-  let rec top_scope_binders acc (sc : scalar_t) =
-    match sc with
-    | Local_scope { id; _ } -> if scope_retracts id.tn then acc else Set.add acc id
-    | Get_dynamic { dyn_value = v, _; _ } -> top_scope_binders acc v
-    | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> top_scope_binders acc v
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        top_scope_binders (top_scope_binders (top_scope_binders acc a) b) c
-    | Binop (_, (a, _), (b, _)) -> top_scope_binders (top_scope_binders acc a) b
-    | Unop (_, (a, _)) -> top_scope_binders acc a
-    | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
-  in
-  let rec scalar bound acc (sc : scalar_t) =
-    match sc with
-    | Get_local id -> if Set.mem bound id then acc else Set.add acc id
-    | Local_scope { id; body; _ } ->
-        if scope_retracts id.tn then acc else fst (stmt (Set.add bound id) acc body)
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar bound acc v
-    | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> scalar bound acc v
-    | Ternop (_, (a, _), (b, _), (c, _)) -> scalar bound (scalar bound (scalar bound acc a) b) c
-    | Binop (_, (a, _), (b, _)) -> scalar bound (scalar bound acc a) b
-    | Unop (_, (a, _)) -> scalar bound acc a
-    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
-  and scalar_rhs bound acc (sc : scalar_t) = scalar (top_scope_binders bound sc) acc sc
-  and stmt bound acc (c : t) : Set.M(Scope_id).t * Set.M(Scope_id).t =
-    match c with
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Zero_out _ -> (acc, bound)
-    | Declare_local { id; _ } -> (acc, Set.add bound id)
-    | Seq (a, b) ->
-        let acc, bound = stmt bound acc a in
-        stmt bound acc b
-    | For_loop { from_; to_; body; _ } ->
-        if from_ > to_ then (acc, bound) else (fst (stmt bound acc body), bound)
-    | Scan_loop { from_; to_; carried; body; _ } ->
-        if from_ > to_ then (acc, bound)
-        else
-          let acc = List.fold carried ~init:acc ~f:(fun acc c -> scalar_rhs bound acc c.init) in
-          let inner_bound =
-            List.fold carried ~init:bound ~f:(fun b c ->
-                top_scope_binders (Set.add (Set.add b c.prev) c.next) c.init)
-          in
-          (fst (stmt inner_bound acc body), bound)
-    | If { cond = c, _; body } ->
-        (fst (stmt (top_scope_binders bound c) (scalar_rhs bound acc c) body), bound)
-    | Set { tn; llsc; _ } -> ((if Tn.equal tn self then scalar_rhs bound acc llsc else acc), bound)
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        ( (if Tn.equal tn self then
-             let rhs_bound = top_scope_binders (top_scope_binders bound v) llsc in
-             scalar rhs_bound (scalar rhs_bound acc v) llsc
-           else acc),
-          bound )
-    | Set_from_vec { tn; arg = a, _; _ } ->
-        ((if Tn.equal tn self then scalar_rhs bound acc a else acc), bound)
-    | Set_local (id, llsc) ->
-        let acc = if Set.mem bound id then acc else Set.add acc id in
-        (scalar_rhs bound acc llsc, bound)
-    | Tile_mma { fallback; _ } -> (fst (stmt bound acc fallback), bound)
-  in
-  fst (stmt empty empty code)
-
 type replay_facts = {
   replay_reads : Set.M(Tn).t;
   replay_merge_reads : bool;
   replay_free_symbols : Set.M(Indexing.Symbol).t;
 }
-
-let keeps_observable_scope plc tn =
-  Option.exists (Tn.Placements.get plc tn) ~f:(fun (_, provenance) ->
-      Tn.equal_provenance (Tn.leading_provenance provenance) Tn.Observed_reader_reads_local)
-
-let scope_retracts_to_buffer plc tn =
-  Tn.Placements.known_non_virtual plc tn && not (keeps_observable_scope plc tn)
-
-let scope_id_retracts_to_buffer ?retractable_observable_scopes plc (id : scope_id) =
-  Tn.Placements.known_non_virtual plc id.tn
-  && ((not (keeps_observable_scope plc id.tn))
-     || Option.exists retractable_observable_scopes ~f:(fun s -> Set.mem s id))
 
 (* gh-ocannl-777: what one replay of a stored computation of [self] touches, for
    [Context.observability]. The statements kept are exactly the ones [instantiate_computations]'
@@ -3617,9 +3618,12 @@ let replay_facts ?placements ~self code =
   let facts = collect_replay_facts ~scope_retracts ~self code in
   { facts with replay_merge_reads = facts.replay_merge_reads || computation_reads_merge ~self code }
 
+(* gh-ocannl-2551: a replay depends on routine-local state either when it reads a [Local] scratch
+   node (directly or through a retained [Get] of a virtual producer) or when any kept component
+   references an unbound routine-level [Declare_local] ([computation_free_locals], skipping
+   discarded sibling setters and retracted scopes). *)
 let replay_reads_local plc computations ~self components =
   let seen = Hash_set.create (module Tnode) in
-  let scope_retracts tn = (not (Tn.equal tn self)) && scope_retracts_to_buffer plc tn in
   let rec reads_local tn =
     Tn.Placements.is_local_peek plc tn
     || (not (Tn.Placements.known_non_virtual plc tn))
@@ -3628,9 +3632,11 @@ let replay_reads_local plc computations ~self components =
        (Hash_set.add seen tn;
         Option.exists (Hashtbl.find computations tn) ~f:(components_read_local ~self:tn))
   and components_read_local ~self components =
+    let scope_retracts tn = (not (Tn.equal tn self)) && scope_retracts_to_buffer plc tn in
     List.exists components ~f:(fun (_, code) ->
         let facts = collect_replay_facts ~scope_retracts ~self code in
-        Set.exists facts.replay_reads ~f:reads_local)
+        (not (Set.is_empty (computation_free_locals ~scope_retracts ~self code)))
+        || Set.exists facts.replay_reads ~f:reads_local)
   in
   Hash_set.add seen self;
   components_read_local ~self components
@@ -4926,16 +4932,14 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      emitted code never evaluates, and inlining in them committed producers [Never_virtual] and
      registered spliced reads for reads that never execute. *)
   (* Locals declared directly in a block's [Seq] spine; they go out of scope when the enclosing
-     [For_loop]/[If]/[Scan_loop] exits (or when the routine exits, for top-level declarations), so
-     [check_and_store_virtual] rejects templates whose replay would lose their binder
-     (gh-ocannl-2551). *)
+     [For_loop]/[If]/[Scan_loop] exits, so [check_and_store_virtual] rejects templates whose
+     retained statements reference them (gh-ocannl-2551). *)
   let rec seq_declared_locals acc (llc : t) =
     match llc with
     | Seq (a, b) -> seq_declared_locals (seq_declared_locals acc a) b
     | Declare_local { id; _ } -> Set.add acc id
     | _ -> acc
   in
-  let routine_locals = seq_declared_locals (Set.empty (module Scope_id)) llc in
   let capturing : Tn.t option ref = ref None in
   let provisional : (Tn.t * (Indexing.axis_index array option * t) list option) list ref = ref [] in
   (* gh-ocannl-2551: nested live [For_loop] candidates encountered during outer Phase 1
@@ -4951,7 +4955,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     if Option.is_some !capturing then
       provisional := (traced.tn, Hashtbl.find optim_ctx.computations traced.tn) :: !provisional;
     check_and_store_virtual optim_ctx ~elide_stored ~capture_hit ~guarded ~in_scan ~enclosing
-      ~enclosing_locals ~routine_locals traced static_indices llc
+      ~enclosing_locals traced static_indices llc
   in
   let restore_provisional () =
     (* Newest first, so a node stored twice ends at its entry from before the walk. *)
@@ -5072,7 +5076,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
   let scalar_sibling_scope_binders ~decided ~prec (sc : scalar_t) =
     let rec go acc ~prec (sc : scalar_t) =
       match sc with
-      | Local_scope { id; _ } -> Set.add acc id
+      | Local_scope { id; _ } -> if scope_retracts_to_buffer plc id.tn then acc else Set.add acc id
       | Get_dynamic { dyn_value = v, p; _ } -> go acc ~prec:p v
       | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> go acc ~prec v
       | Ternop (op, (va, pa), (vb, pb), (vc, pc)) -> (
@@ -5164,10 +5168,15 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         in
         For_loop { loop with body }
     | Set_local (id, value) ->
+        let prec = tn_prec id.tn in
+        let rhs_locals =
+          Set.union in_scope_locals
+            (scalar_sibling_scope_binders ~decided:(decide ~opaque ~enclosing) ~prec value)
+        in
         Set_local
           ( id,
-            close_replay_scalar ~opaque ~outer_process_for ~replay_stack ~enclosing ~in_scope_locals
-              ~prec:(tn_prec id.tn) value )
+            close_replay_scalar ~opaque ~outer_process_for ~replay_stack ~enclosing
+              ~in_scope_locals:rhs_locals ~prec value )
     | Noop | Comment _ | Staged_compilation _ -> code
     | Scan_loop _ | Zero_out _ | Set _ | Set_dynamic _ | Set_from_vec _ | Declare_local _
     | Workgroup_barrier | Tile_mma _ | If _ ->
@@ -5521,14 +5530,12 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
           List.fold carried ~init:(seq_declared_locals enclosing_locals body) ~f:(fun acc c ->
               Set.add (Set.add acc c.prev) c.next)
         in
+        (* [C_syntax.pp_ll] closes each initializer's local-definition block before entering the
+           loop, so only [c.prev] and [c.next] stay in scope inside [body]. *)
         let body_visible_locals =
           ref
             (List.fold carried ~init:!visible_locals ~f:(fun acc c ->
-                 let init_binders =
-                   scalar_sibling_scope_binders ~decided:(decide ~opaque ~enclosing)
-                     ~prec:(tn_prec c.prev.tn) c.init
-                 in
-                 Set.union (Set.add (Set.add acc c.prev) c.next) init_binders))
+                 Set.add (Set.add acc c.prev) c.next))
         in
         Scan_loop
           {
@@ -5640,7 +5647,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                        contain. *)
                     check_and_store_virtual optim_ctx ~elide_stored
                       ~capture_hit:(Hashtbl.find hits tn) ~guarded ~in_scan ~enclosing
-                      ~enclosing_locals ~routine_locals node static_indices stored));
+                      ~enclosing_locals node static_indices stored));
               (* Phase 2 -- emit. Restore pre-loop computations for candidates still virtual and
                  make each candidate's new computation visible only once its writes in [body] finish
                  (gh-ocannl-2510), so a reader positioned before a sibling write cannot load inputs

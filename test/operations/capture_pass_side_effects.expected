@@ -55,11 +55,14 @@ nested transitive chain (y -> r -> s): y, r, and s all stay virtual with no surv
 nested transitive chain (y -> r -> s): y executes to k + 1: true
 nested transitive chain (y -> r -> s): r executes to k[0] + 11 and s to k[0] + 111: true
 nested transitive chain (y -> r -> s): agrees with materialized oracle: true
-top-level Declare_local across two routines: routine 1 rejects observable y with 19:declare-local and keeps w virtual: true
+top-level Declare_local across two routines: routine 1 commits observable y On_device (Observed_reader_reads_local) and keeps w virtual: true
 top-level Declare_local across two routines: routine 1 settles y On_device (not Local): true
 top-level Declare_local across two routines: routine 2 reads y from buffer: true
 top-level Declare_local across two routines: routine 2 out_y matches (x[0] + 5) + k: true
 top-level Declare_local across two routines: routine 2 out_y agrees with materialized oracle: true
+top-level Declare_local across two routines: transitive observable r commits On_device (Observed_reader_reads_local) after late y local write: true
+top-level Declare_local across two routines: transitive observable R2 reads r from buffer: true
+top-level Declare_local across two routines: transitive observable R1 out_mid and R2 out_after match k1[0] + 1 and oracle: true
 top-level Declare_local across two routines: unread unobservable y stays virtual in R1: true
 top-level Declare_local across two routines: R2 reading unread unobservable y without tmp is refused with 19:declare-local: true
 top-level Declare_local across two routines: R2 superseding unread unobservable y without tmp inlines cleanly: true
@@ -74,6 +77,9 @@ top-level Declare_local across two routines: R2 sibling Local_scope supplying tm
 top-level Declare_local across two routines: R2 sibling Local_scope matches materialized replay-time oracle in both operand orders: true
 top-level Declare_local across two routines: R2 If-condition Local_scope supplying tmp_u inlines inherited y in guarded body: true
 top-level Declare_local across two routines: R2 If-condition Local_scope matches materialized replay-time oracle (6 + k[0]): true
+top-level Declare_local across two routines: R2 Scan_loop init Local_scope does not leak into body (refused with 19:declare-local): true
+top-level Declare_local across two routines: R2 transitive close_replay with sibling Local_scope inlines rt1, rt2, and yt cleanly: true
+top-level Declare_local across two routines: R2 transitive close_replay with sibling Local_scope matches oracle in both operand orders: true
 top-level Declare_local across two routines: R2 reading self-contained sibling-scope template without tmp inlines cleanly: true
 top-level Declare_local across two routines: R2 self-contained sibling-scope template matches materialized oracle: true
 top-level Declare_local across two routines: R2 reading only fixed cell y[1] without tmp omits y[0] and inlines cleanly: true
@@ -82,6 +88,14 @@ top-level Declare_local across two routines: R2 reading dead-Where-arm cell yw[1
 top-level Declare_local across two routines: R2 reading dead-Where-arm cell yw[1] matches materialized oracle (7.): true
 top-level Declare_local across two routines: read-in-R1 unobservable y stays virtual in R1: true
 top-level Declare_local across two routines: R2 reading read-in-R1 unobservable y is refused with 19:declare-local: true
+top-level Declare_local across two routines (dsibu): R1 keeps observable v virtual despite sibling local read: true
+top-level Declare_local across two routines (dsibu): R2 inlines observable v cleanly without tmp: true
+top-level Declare_local across two routines (dsibu): agrees with materialized two-routine oracle: true
+top-level Declare_local across two routines (dsibv): R1 keeps observable v virtual despite sibling local read: true
+top-level Declare_local across two routines (dsibv): R2 inlines observable v cleanly without tmp: true
+top-level Declare_local across two routines (dsibv): agrees with materialized two-routine oracle: true
+top-level Declare_local across two routines: block-scoped enclosing local in discarded sibling keeps declared-virtual v virtual: true
+top-level Declare_local across two routines: block-scoped discarded sibling agrees with materialized oracle: true
 reused inner symbol j (declared-virtual y): compiles and keeps w and y virtual: true
 reused inner symbol j (declared-virtual y): m executes to k + 2: true
 reused inner symbol j (declared-virtual y): y executes to k + 3: true
