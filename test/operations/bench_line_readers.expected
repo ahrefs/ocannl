@@ -20,6 +20,8 @@ the rows are the table's kernels, each once, in order: true
 the injected refusals read as a DECLINED and an UNTIMED row with no time: true
 the timed rows are the ones the table counts as timed: true
 a timed row reads its range, geometry, bytes and writes: true
+a row with volatile RMW reads appends deduplicated targets in emission order: true
+a row without volatile RMW reads omits the target list: true
 gh1002_cells reads the table with an untimed kernel as incomplete: true
 kernel_attribution refuses it as incomplete: true
 gh1161_sites reads every kernel as listed, the refused two untimed: true

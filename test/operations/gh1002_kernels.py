@@ -44,11 +44,14 @@ with tempfile.TemporaryDirectory() as scratch:
     print("multiword mma text with vol preserves the write labels: true")
 
     # gh-ocannl-1444: the cost model's bytes read/written sit between the geometry and mma:.
-    text = row(0, 1, "tile_mma 16x8x16 fp16", "vol:1 accumulation(s), pinned ", "io:4096/1024~ ")
+    vol_rmw = "1 of 1 accumulation(s) use the volatile-read workaround, 2 volatile rmw read(s) [grad_b, grad_a]"
+    text = row(0, 1, "tile_mma 16x8x16 fp16", f"vol:{vol_rmw} ", "io:4096/1024~ ")
     match = bench_output.KERNEL.match(text.rstrip("\n"))
-    check(match is not None and (match["read"], match["written"], match["io_flags"], match["mma"])
-          == ("4096", "1024", "~", "tile_mma 16x8x16 fp16"), "io field: %s" % (match and match.groupdict()))
-    check(parse(text) == expected, "the io field must not contaminate timing, geometry or writes")
+    check(match is not None and (match["read"], match["written"], match["io_flags"], match["mma"],
+                                 match["vol"])
+          == ("4096", "1024", "~", "tile_mma 16x8x16 fp16", vol_rmw),
+          "io/vol field: %s" % (match and match.groupdict()))
+    check(parse(text) == expected, "the io and vol fields must not contaminate timing, geometry or writes")
     legacy = bench_output.KERNEL.match(row(0, 1).rstrip("\n"))
     check(legacy is not None and legacy["read"] is None and legacy["writes"] == "layer_q layer_k",
           "a row without io must still parse")

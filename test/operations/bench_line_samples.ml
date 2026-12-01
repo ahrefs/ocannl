@@ -78,10 +78,30 @@ let harness () =
           Utils.state_config ~key:"autotune_timing" ~data:"queued";
         timed
   in
+  let volatility_of ~i (routine : Context.routine) =
+    if i = 2 then
+      (* Exercise Bench_harness's volatile-RMW target suffix on a real per-kernel row: duplicate
+         targets must deduplicate in emission order and exclude non-RMW entries. *)
+      {
+        Ir.C_syntax.entries =
+          [
+            ("bls_k2", Ir.C_syntax.Volatile_accumulation_reads "v_acc");
+            ("bls_k2", Ir.C_syntax.Volatile_rmw_reads "grad_b");
+            ("bls_k2", Ir.C_syntax.Volatile_rmw_reads "grad_a");
+            ("bls_k2", Ir.C_syntax.Volatile_rmw_reads "grad_b");
+          ];
+        requested = true;
+        volatile_accumulations = 1;
+        plain_accumulations = 0;
+        volatile_rmw_reads = 3;
+      }
+    else routine.Context.volatility
+  in
   (* The record is the result line's [dominant_kernel] object, printed on stdout for the reader of
      its timing mode (gh-ocannl-1860); the rows are read off stderr. *)
   Stdio.print_endline
-    (H.dominant_kernel ~calls:4 ~time_kernel ~ctx:!ctx ~bindings:Train.IDX.empty routines)
+    (H.dominant_kernel ~calls:4 ~time_kernel ~volatility_of ~ctx:!ctx ~bindings:Train.IDX.empty
+       routines)
 
 (* Installed after the trace, so the trace's own seams run first and count what this injects. *)
 let inject_one_raise () =
