@@ -96,6 +96,7 @@ test/operations/ci_matrix.sh	.github/workflows/gh-pages-api.yml	declares	--only 
 test/operations/ci_matrix.sh	docs/agent-notes/build-and-test.md	declares	--only '^dispatch-guard$'
 test/operations/ci_matrix.sh	scripts/harness-support.sh
 test/operations/ci_matrix.sh	test/operations/ci_matrix.sh
+test/operations/ci_matrix.sh	tools/ci-failed-rules.sh	declares	--only '^host-evidence$'
 test/operations/ci_matrix.sh	tools/ci-shard.sh
 test/operations/ci_matrix.sh	tools/credential-env.sh
 test/operations/ci_matrix.sh	tools/opam-env.sh
