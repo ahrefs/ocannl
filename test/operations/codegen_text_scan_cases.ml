@@ -2021,6 +2021,9 @@ let local_module_compile o ctx comp bindings =
       ( "Kit",
         {|module Inner = struct
   let run ~name o = Context.compile ~name ~prelowered:o ctx comp bindings
+end
+module Pure = struct
+  let run ~name o = Context.compile ~name ~prelowered:o ctx comp bindings
 end|}
       );
       ("Pure", {|let delta ctx o = Context.link_delta ~prelowered:true ctx o [ o ]|});
@@ -2035,9 +2038,9 @@ let exec_frontier_expected =
    Ast_kit.dummy_staged]; Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
    Bench_harness.compile_shipped_kernel [prelowered compile]; Bench_harness.time_shipped_kernels \
    [through Bench_harness.compile_shipped_kernel]; Kit.Inner.run [prelowered compile]; \
-   Ll_test.execute [through Ll_test.run]; Ll_test.link [prelowered compile]; Ll_test.run [through \
-   Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
-   Ll_wrap.run [through Ll_test.run]"
+   Kit.Pure.run [prelowered compile]; Ll_test.execute [through Ll_test.run]; Ll_test.link \
+   [prelowered compile]; Ll_test.run [through Ll_test.link]; Ll_wrap.execute [through \
+   Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; Ll_wrap.run [through Ll_test.run]"
 
 let exec_cases =
   [
@@ -2218,6 +2221,28 @@ let _ = B.compile (LL.Staged_compilation (fun () -> assert false))|},
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let run { Backends.bi_module = (module B); _ } =
   B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+      "staged callback" );
+    ( "open Ocannl does not override a local Context = Train alias",
+      {|module Context = Train
+open Ocannl
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Context.run_once ctx t|},
+      "staged callback" );
+    ( "a nested harness module colliding with another top-level support module keeps its route",
+      {|let _ = Kit.Pure.run ~name o|},
+      "through Kit.Pure.run" );
+    ( "a staged callback compiled inside a Backends.with_backend function callback is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  Backends.with_backend ctx
+    {
+      f =
+        (function
+        | (module B) ->
+            fun raw ->
+              ( raw,
+                B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp ));
+    }|},
       "staged callback" );
     ( "a staged callback beside Ll_test.execute keeps both routes",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")

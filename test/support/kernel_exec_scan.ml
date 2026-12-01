@@ -204,8 +204,7 @@ let compile_entries : string list list =
     (for example [module Train = struct end; open Ocannl; Train.run_once]). *)
 let known_library_exports : (string * string list) list =
   [
-    ("Ocannl", [ "Train"; "Calibrate"; "Mixed_prec"; "Context"; "Autotune"; "Ir" ]);
-    ("Arrayjit", [ "Context"; "Autotune"; "Ir" ]);
+    ("Ocannl", [ "Train"; "Calibrate"; "Mixed_prec" ]);
     ("Context", [ "Backends"; "Cc_backend" ]);
     ("Backends", named_backend_modules);
     ("Autotune", [ "Make"; "Context_driver" ]);
@@ -322,18 +321,14 @@ let compiler_entries_matching candidates =
       List.exists candidates ~f:(fun candidate ->
           List.is_suffix candidate ~suffix:entry.entry_path ~equal:String.equal))
 
-(** The rightmost suffix of [path] starting at a known harness module in [known], joined with dots
-    (for example [Test_support.Kit.Inner] -> [Some "Kit.Inner"]). *)
-let harness_path_of ~known path =
-  let rec go = function
-    | [] -> None
-    | m :: rest when known m -> (
-        match go rest with
-        | Some _ as deeper -> deeper
-        | None -> Some (String.concat ~sep:"." (m :: rest)))
-    | _ :: rest -> go rest
-  in
-  go path
+(** The longest suffix of [path] starting at a known harness module in [known], joined with dots
+    (for example [Test_support.Kit.Pure] -> [Some "Kit.Pure"]). Taking the leftmost known harness
+    module preserves nested paths even when a nested submodule shares a name with another top-level
+    support file. *)
+let rec harness_path_of ~known = function
+  | [] -> None
+  | m :: rest when known m -> Some (String.concat ~sep:"." (m :: rest))
+  | _ :: rest -> harness_path_of ~known rest
 
 let is_backend_op name = List.mem backend_ops name ~equal:String.equal
 
@@ -769,7 +764,7 @@ let make_walker ~harness ~self ~on_item ~on_include =
       method walk_backend_callback env fn_expr =
         match fn_expr.pexp_desc with
         | Pexp_function (params, constraint_, body) ->
-            let env, _ =
+            let env, first_val =
               List.fold params ~init:(env, true) ~f:(fun (env, first_val) param ->
                   match param.pparam_desc with
                   | Pparam_val (_, default, pattern) ->
@@ -789,7 +784,16 @@ let make_walker ~harness ~self ~on_item ~on_include =
             (match body with
             | Pfunction_body b -> ignore (self_obj#expression env b : expression)
             | Pfunction_cases (cases, _, _) ->
-                List.iter cases ~f:(fun c -> ignore (self_obj#case env c : case)));
+                List.iter cases ~f:(fun c ->
+                    let inner =
+                      if first_val then
+                        self_obj#bind_pattern_with_carrier env ~carrier:true c.pc_lhs
+                      else self_obj#bind_patterns env [ c.pc_lhs ]
+                    in
+                    ignore (self_obj#pattern env c.pc_lhs : pattern);
+                    Option.iter c.pc_guard ~f:(fun g ->
+                        ignore (self_obj#expression inner g : expression));
+                    ignore (self_obj#expression inner c.pc_rhs : expression)));
             fn_expr
         | _ -> self_obj#expression env fn_expr
 

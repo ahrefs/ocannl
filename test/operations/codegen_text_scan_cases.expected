@@ -292,6 +292,9 @@ ok: executing -- a later open of Base does not override an earlier local module 
 ok: executing -- an unrelated record with a bi_module field unpacked for an in-memory renderer is not a member
 ok: executing -- an unrelated record pattern matching a bare bi_module field is not a member
 ok: executing -- a qualified Backends.bi_module record pattern unpacking and compiling is a member
+ok: executing -- open Ocannl does not override a local Context = Train alias
+ok: executing -- a nested harness module colliding with another top-level support module keeps its route
+ok: executing -- a staged callback compiled inside a Backends.with_backend function callback is a member
 ok: executing -- a staged callback beside Ll_test.execute keeps both routes
 ok: executing -- a pure staged-building harness helper called without compilation is not a member
 ok: executing -- a pure staged-building harness helper called alongside Context.compile is a member
