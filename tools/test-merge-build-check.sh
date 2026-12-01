@@ -70,8 +70,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 # The fixtures' own git: no ambient configuration, identity or repository selection.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
   GIT_COMMON_DIR GIT_CEILING_DIRECTORIES SHIP_PR_MERGE_BASE_SHA SHIP_PR_MERGE_HEAD_SHA \
-  OCANNL_TOOL_OWED_RUN_FETCH_CAP OCANNL_TOOL_OWED_RUN_PUSH_RETRIES OCANNL_TOOL_OWED_RUN_PUSH_BACKOFF \
-  FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
+  OCANNL_TOOL_OWED_RUN_FETCH_CAP OCANNL_TOOL_OWED_RUN_PUSH_RETRIES OCANNL_TOOL_OWED_RUN_PUSH_BACKOFF
 # Keep fake-env fixture legs isolated from each other and from the user's real reach cache; the
 # dedicated #reach-cache leg overrides or unsets this explicitly.
 export OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=off
