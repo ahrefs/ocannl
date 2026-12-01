@@ -3980,17 +3980,22 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   gh-ocannl-1338 renamed every GPU node identifier to `t_<name>`, all 103 text pins passed on CUDA
   and HIP and master still went red: `shipped_kernels_alone`'s staged callback writes
   `sk_staged[0] = 2.0f;` verbatim, and nothing renames inside a `Staged_compilation`.
-  `Test_scan.Kernel_exec_scan` names three routes: CONSTRUCTING a `Staged_compilation` (a pattern
-  matching it builds nothing); passing `?prelowered` to `Context.compile`/`compile_outcome`, which
+  `Test_scan.Kernel_exec_scan` names three routes: CONSTRUCTING a `Staged_compilation` in a file
+  that also reaches backend compilation or execution (gh-ocannl-2537: a pattern matching it builds
+  nothing, and a pure AST / in-memory render test constructing a dummy opacity probe without
+  reaching compilation or execution stays out); passing `?prelowered` to `Context.compile`/`compile_outcome`, which
   compiles a hand-held lowering as written (`link_delta`'s `~prelowered:true` links nothing and is
   not the seam); and calling a support value that reaches either, directly or through other values.
   That third route is how `Ll_test.execute` and `Bench_harness.time_shipped_kernels` (each shipped
   kernel compiled alone) are found. The support values are derived, not listed: every module some
   `(library)` stanza owns, in the test roots and in `benchmarks/runners/ocannl` (whose sources and
-  `dune` the rule also hands over), closed under reference and `include`. The golden prints that
+  `dune` the rule also hands over), closed under reference and `include` (for both kernel-text
+  routes and compilation reach). The golden prints that
   frontier. A test reaches it by a qualifier, an alias of one, or an `open`. The reading errs toward
-  listing: a staged callback counts even in a test that only renders it, since its text is opaque by
-  design and the scan does not guess whether a compiler sees it. The section closes on its own alias
+  listing at file granularity: any compilation/execution reach anywhere in the file (`Context`,
+  `Train`, `Autotune`, `Mixed_prec`, `Calibrate`, `Backends`, direct compiler entries, or a derived
+  compiling harness value) qualifies every `Staged_compilation` construction in that file, while
+  in-memory renderers stay under the text-pinning census above. The section closes on its own alias
   list, the one to hand to `tools/test-run.sh run build` on each GPU backend. This is only the
   kernel-execution set: the applicable golden routes in the earlier alias sections remain required
   on each GPU backend too. For example, `@test/operations/runtest-micrograd_demo_logging` appears

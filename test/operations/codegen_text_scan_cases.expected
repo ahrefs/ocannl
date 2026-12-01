@@ -261,6 +261,18 @@ ok: population -- the kernel-text population keeps only the routes reaching a bu
 ok: entry -- an entry spelled through an alias
 ok: entry -- an entry in a comment is not spelled
 ok: executing -- a staged callback naming a node is a member
+ok: executing -- a dummy staged callback in a pure AST walk is not a member
+ok: executing -- a dummy staged callback with pure harness builders and in-memory rendering is not a member
+ok: executing -- a dummy staged callback beside an unqualified local compile is not a member
+ok: executing -- a staged callback compiled through lowered_transform is a member
+ok: executing -- a staged callback in a test calling Train.forward_once is a member
+ok: executing -- a staged callback in a test tuning through Autotune.Make is a member
+ok: executing -- a staged callback in a test aliasing Autotune.Make under open Autotune is a member
+ok: executing -- a staged callback compiled through a named backend module is a member
+ok: executing -- a staged callback beside Ll_test.execute keeps both routes
+ok: executing -- a pure staged-building harness helper called without compilation is not a member
+ok: executing -- a pure staged-building harness helper called alongside Context.compile is a member
+ok: executing -- a compiling staged-building harness helper is a member through include
 ok: executing -- matching on the constructor builds nothing
 ok: executing -- a hand-held lowering through the seam is a member
 ok: executing -- the seam forwarded as an optional argument is one too

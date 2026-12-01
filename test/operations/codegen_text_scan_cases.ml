@@ -2003,28 +2003,91 @@ let cycle x = x + 1|}
   let compile () = Context.compile_outcome ~prelowered:seg ctx in
   compile
 let time_shipped_kernels routines = List.map routines ~f:(fun r -> compile_shipped_kernel ~ctx r)
+let run_train_step routines ctx_ref ~step = ignore step; ctx_ref := Context.run !ctx_ref routines
 let writes_of llc = llc|}
       );
+      ( "Ast_kit",
+        {|let dummy_staged () = LL.Staged_compilation (fun () -> assert false)
+let compile_staged ctx comp bindings =
+  let llc = dummy_staged () in
+  Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|}
+      );
+      ("Ast_wrap", {|include Ast_kit|});
       ("Pure", {|let delta ctx o = Context.link_delta ~prelowered:true ctx o [ o ]|});
       ( "Asm_kit",
         {|let compile ~src = Sys.command (Context.Cc_backend.compiler_command () ^ " " ^ src)|} );
     ]
 
 let exec_frontier_expected =
-  "Asm_kit.compile [calls cc's compiler]; Bench_harness.compile_shipped_kernel [prelowered \
-   compile]; Bench_harness.time_shipped_kernels [through Bench_harness.compile_shipped_kernel]; \
-   Ll_test.execute [through Ll_test.run]; Ll_test.link [prelowered compile]; Ll_test.run [through \
-   Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
-   Ll_wrap.run [through Ll_test.run]"
+  "Asm_kit.compile [calls cc's compiler]; Ast_kit.compile_staged [through Ast_kit.dummy_staged]; \
+   Ast_kit.dummy_staged [staged callback]; Ast_wrap.compile_staged [through \
+   Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through Ast_kit.dummy_staged]; \
+   Bench_harness.compile_shipped_kernel [prelowered compile]; Bench_harness.time_shipped_kernels \
+   [through Bench_harness.compile_shipped_kernel]; Ll_test.execute [through Ll_test.run]; \
+   Ll_test.link [prelowered compile]; Ll_test.run [through Ll_test.link]; Ll_wrap.execute [through \
+   Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; Ll_wrap.run [through Ll_test.run]"
 
 let exec_cases =
   [
     (* The negative control of the whole census: gh-ocannl-1338's red, a staged callback writing a
-       node by its bare label where the GPU dialects declare [t_<label>]. *)
+       node by its bare label where the GPU dialects declare [t_<label>], executed through a harness
+       helper that reaches [Context.run]. *)
     ( "a staged callback naming a node is a member",
-      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+      {|module H = Bench_harness
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let () = H.run_train_step routines ctx_ref ~step:0|},
       "staged callback" );
+    (* gh-ocannl-2537: pure AST tests constructing dummy [Staged_compilation] opacity probes do not
+       compile or run a kernel, while real staged-callback compilation tests stay classified. *)
+    ( "a dummy staged callback in a pure AST walk is not a member",
+      {|let _ = LL.buffer_access_spans [ LL.Staged_compilation (fun () -> assert false) ]|},
+      "none" );
+    ( "a dummy staged callback with pure harness builders and in-memory rendering is not a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.empty)
+let _ = Ll_test.cycle 3
+let _, doc, _ = C_syntax.compile_proc ~name:"k" [] opt|},
+      "none" );
+    ( "a dummy staged callback beside an unqualified local compile is not a member",
+      {|let compile x = x
+let _ = compile (LL.Staged_compilation (fun () -> PPrint.empty))|},
+      "none" );
+    ( "a staged callback compiled through lowered_transform is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "a staged callback in a test calling Train.forward_once is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Train.forward_once ctx t|},
+      "staged callback" );
+    ( "a staged callback in a test tuning through Autotune.Make is a member",
+      {|module Search = Autotune.Make (Driver)
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Search.tune ctx comp bindings|},
+      "staged callback" );
+    ( "a staged callback in a test aliasing Autotune.Make under open Autotune is a member",
+      {|open Autotune
+module Search = Make (Autotune.Context_driver)
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Search.compile_advisory ctx comp bindings|},
+      "staged callback" );
+    ( "a staged callback compiled through a named backend module is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Backends.Cuda_b.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+      "staged callback" );
+    ( "a staged callback beside Ll_test.execute keeps both routes",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let got = Ll_test.execute ~name o ~seed ~read|},
+      "staged callback; through Ll_test.execute" );
+    ( "a pure staged-building harness helper called without compilation is not a member",
+      {|let _ = Ast_kit.dummy_staged ()|},
+      "none" );
+    ( "a pure staged-building harness helper called alongside Context.compile is a member",
+      {|let llc = Ast_kit.dummy_staged ()
+let _ = Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "through Ast_kit.dummy_staged" );
+    ( "a compiling staged-building harness helper is a member through include",
+      {|let _ = Ast_wrap.compile_staged ctx comp bindings|},
+      "through Ast_wrap.compile_staged" );
     ( "matching on the constructor builds nothing",
       {|let opaque = function LL.Staged_compilation _ -> true | _ -> false|},
       "none" );
