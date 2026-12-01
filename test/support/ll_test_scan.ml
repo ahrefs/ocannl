@@ -173,9 +173,35 @@ class virtual scoped (surface : surface) =
       | _ -> ());
       super#class_expr env ce
 
+    method! pattern env p =
+      match p.ppat_desc with
+      | Ppat_open ({ txt; _ }, inner) ->
+          self#check_ir_module env txt;
+          ignore
+            (self#pattern
+               (self#opened ~top:false ~include_:false env (self#module_path env txt))
+               inner
+              : pattern);
+          p
+      | _ -> super#pattern env p
+
+    method! core_type env ty =
+      match ty.ptyp_desc with
+      | Ptyp_open ({ txt; _ }, inner) ->
+          self#check_ir_module env txt;
+          ignore
+            (self#core_type
+               (self#opened ~top:false ~include_:false env (self#module_path env txt))
+               inner
+              : core_type);
+          ty
+      | _ -> super#core_type env ty
+
     (* Non-module paths (values, constructors, labels, types) mention [Ir] only through their module
-       qualifier; full-path checks stay confined to module-position AST nodes above so a constructor
-       sharing a module alias's name ([Ll_builders.LL]) is not read as [Ir]. *)
+       qualifier; full-path checks stay confined to all module-position AST nodes above
+       ([Pmod_ident], [Pmty_alias], [Pwith_module]/[Pwith_modsubst], [open_description],
+       [module_substitution], [Pcl_open], [Ppat_open], [Ptyp_open]) so a constructor sharing a
+       module alias's name ([Ll_builders.LL]) is not read as [Ir]. *)
     method! longident env l =
       (match l with
       | Ldot (qualifier, _) -> self#check_ir_module env qualifier

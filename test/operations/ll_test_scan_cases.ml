@@ -304,19 +304,28 @@ let () =
         ( "Ll_builders",
           "module LL = Ir.Low_level\ntype marker = LL\nlet seq a b : LL.t = LL.Seq (a, b)\n" );
         ( "Ll_test",
-          "let marker = Ll_builders.LL\n\
+          "include Ll_builders\n\
+           let marker = Ll_builders.LL\n\
            let is_marker = function Ll_builders.LL -> true\n\
+           let is_pat_open_marker = function Ll_builders.(LL) -> true\n\
            let bare_ctor = let open Ll_builders in LL\n\
            let annotated (x : Ll_builders.LL.t) = x\n\
-           let mod_ref () = let module _ = Ll_builders.LL in ()\n" );
+           let mod_ref () = let module _ = Ll_builders.LL in ()\n\
+           let is_seq = function LL.(Seq (_, _)) -> true | _ -> false\n\
+           let ty_open (x : LL.(t)) = x\n\
+           let nested_ty_open (x : Ll_builders.(LL.t)) = x\n" );
       ]
   in
   p "a qualified constructor sharing an Ir alias name stays outside the IR surface"
     ((not (Scan.is_ir ctor_vs_module "Ll_test" "marker"))
     && (not (Scan.is_ir ctor_vs_module "Ll_test" "is_marker"))
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "is_pat_open_marker"))
     && (not (Scan.is_ir ctor_vs_module "Ll_test" "bare_ctor"))
     && Scan.is_ir ctor_vs_module "Ll_test" "annotated"
-    && Scan.is_ir ctor_vs_module "Ll_test" "mod_ref");
+    && Scan.is_ir ctor_vs_module "Ll_test" "mod_ref"
+    && Scan.is_ir ctor_vs_module "Ll_test" "is_seq"
+    && Scan.is_ir ctor_vs_module "Ll_test" "ty_open"
+    && Scan.is_ir ctor_vs_module "Ll_test" "nested_ty_open");
   let uses source = Scan.uses_surface ~surface source in
   p "a qualified builder call uses the IR surface" (uses "let _ = Ll_test.seq");
   p "linking for an operand helper alone uses nothing of the IR surface"
