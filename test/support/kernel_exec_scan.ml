@@ -245,6 +245,9 @@ type harness = {
   backend_carriers : Set.M(String).t;
       (** every exported value of them carrying a packed backend module or backend impl, as
           [Module(.Sub)*.value] *)
+  exported : Set.M(String).t;
+      (** every exported value of them (including pure / empty-route bindings), as
+          [Module(.Sub)*.value], so a later [open] of a pure support module shadows earlier opens *)
 }
 
 let empty_harness =
@@ -253,6 +256,7 @@ let empty_harness =
     values = Map.empty (module String);
     compilers = Set.empty (module String);
     backend_carriers = Set.empty (module String);
+    exported = Set.empty (module String);
   }
 
 (** The nested submodule paths present in [harness] (every [Parent.Sub] prefix of a key in
@@ -440,6 +444,12 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Some hp -> Set.mem harness.backend_carriers (hp ^ "." ^ v)
         | None -> false)
   in
+  let is_harness_exported_path ps v =
+    List.exists ps ~f:(fun p ->
+        match harness_path_of ~known p with
+        | Some hp -> Set.mem harness.exported (hp ^ "." ^ v)
+        | None -> false)
+  in
   let is_final_val_export v =
     !enclosing_final && !cur_item_idx > !cur_last_include
     && match Map.find !cur_last_val v with Some last -> !cur_item_idx >= last | None -> false
@@ -460,7 +470,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
       if Set.mem harness.compilers key then (
         compiles := true;
         hit := true);
-      !hit)
+      !hit || Set.mem harness.exported key)
     else false
   in
   let record_candidates candidates =
@@ -623,6 +633,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
         if matches_any_entry cands entries || (accept_carrier && is_harness_carrier_path ps v) then
           Val_hit
+        else if is_harness_exported_path ps v then Val_shadowed
         else check_members_entries ~accept_carrier rest v entries
     | Local_include Unpacked_backend :: rest ->
         if is_backend_op v then Val_shadowed
@@ -851,7 +862,9 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                       match Map.find frame open_frame_key with
                       | Some (Opened (Paths ps)) ->
                           let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
-                          if matches_any_entry cands entries then true else walk_frames rest
+                          if matches_any_entry cands entries then true
+                          else if is_harness_exported_path ps v then false
+                          else walk_frames rest
                       | Some (Opened Unpacked_backend) ->
                           if is_backend_op v then false else walk_frames rest
                       | Some (Opened (Local_struct ls | Self_sub (_, _, ls))) -> (
@@ -921,6 +934,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                                 matches_any_entry cands backend_selector_entries
                                 || is_harness_carrier_path ps v
                               then true
+                              else if is_harness_exported_path ps v then false
                               else walk_frames rest
                           | Some (Opened (Local_struct ls | Self_sub (_, _, ls))) -> (
                               match
@@ -1188,7 +1202,14 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         self_obj#bind_classified env ~default_denote:(fun _ -> Local) ~carrier [ pat ]
 
       method! binding_denotes env binding =
-        if self_obj#is_backend_carrier env binding.pvb_expr then Backend_val else Local
+        let constraint_carrier =
+          match binding.pvb_constraint with
+          | Some (Pvc_constraint { typ; _ }) -> self_obj#is_backend_package_type env typ
+          | Some (Pvc_coercion { coercion; _ }) -> self_obj#is_backend_package_type env coercion
+          | None -> false
+        in
+        if constraint_carrier || self_obj#is_backend_carrier env binding.pvb_expr then Backend_val
+        else Local
 
       method! bind_group env bindings denotes =
         List.fold2_exn bindings denotes ~init:env ~f:(fun env b denote ->
@@ -1527,24 +1548,17 @@ let harness modules =
         ignore (walker#structure empty_env structure : structure);
         (!values_ref, !compilers_ref, !carriers_ref, !exported_ref))
   in
-  let rec close harness prev_exported =
-    let values, compilers, backend_carriers, exported = step harness prev_exported in
+  let rec close harness =
+    let values, compilers, backend_carriers, exported = step harness harness.exported in
     if
       Map.equal (List.equal Poly.equal) values harness.values
       && Set.equal compilers harness.compilers
       && Set.equal backend_carriers harness.backend_carriers
-      && Set.equal exported prev_exported
+      && Set.equal exported harness.exported
     then harness
-    else close { harness with values; compilers; backend_carriers } exported
+    else close { harness with values; compilers; backend_carriers; exported }
   in
-  close
-    {
-      modules = names;
-      values = Map.empty (module String);
-      compilers = Set.empty (module String);
-      backend_carriers = Set.empty (module String);
-    }
-    (Set.empty (module String))
+  close { empty_harness with modules = names }
 
 (** The routes [routes] reach once every [Through] is followed to the harness values it names:
     [Staged], [Prelowered] and [Compiles], deduplicated. *)

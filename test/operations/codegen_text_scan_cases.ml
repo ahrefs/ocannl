@@ -2268,6 +2268,22 @@ let run_with (backend : ('d, 'r, 'e) Backends.backend_module) =
   let (module B) = backend in
   B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
       "staged callback" );
+    ( "a staged callback compiled through a let binding annotated with Ir.Backend_intf.Backend is \
+       a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let () =
+  let b : (module Ir.Backend_intf.Backend) = Option.get selected in
+  let module B = (val b) in
+  ignore (B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp)|},
+      "staged callback" );
+    ( "a dummy staged callback unpacking a let binding annotated with Ir.Backend_intf.Backend \
+       without compile or link is not a member",
+      {|let _ = LL.Staged_compilation (fun () -> assert false)
+let () =
+  let b : (module Ir.Backend_intf.Backend) = Option.get selected in
+  let module B = (val b) in
+  ignore (B.num_devices ())|},
+      "none" );
     ( "a later open overrides an earlier value binding of a harness value",
       {|let execute = ()
 open Ll_test
@@ -2424,6 +2440,17 @@ let _ = Ctx_shadow.run ctx routine|},
     ( "an unshadowed compiler entry after a pure include still qualifies staged",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Ctx_include_shadow.run ctx routine|},
+      "staged callback" );
+    ( "opening a pure support module after Autotune.Context_driver shadows compile",
+      {|open Autotune.Context_driver
+open Pure_compile
+let _ = compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    ( "opening Autotune.Context_driver after a pure support module restores compile",
+      {|open Pure_compile
+open Autotune.Context_driver
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
       "staged callback" );
     ( "a support helper capturing an earlier compiler binding before rebinding keeps reach",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")

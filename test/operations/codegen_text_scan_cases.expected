@@ -283,6 +283,8 @@ ok: executing -- a staged callback compiled through Autotune.Context_driver.comp
 ok: executing -- a staged callback compiled through a five-step module alias chain is a member
 ok: executing -- a dummy staged callback calling a locally shadowed Context module is not a member
 ok: executing -- a staged callback compiled through a parameter annotated with Backends.backend_module is a member
+ok: executing -- a staged callback compiled through a let binding annotated with Ir.Backend_intf.Backend is a member
+ok: executing -- a dummy staged callback unpacking a let binding annotated with Ir.Backend_intf.Backend without compile or link is not a member
 ok: executing -- a later open overrides an earlier value binding of a harness value
 ok: executing -- a later open of Context overrides an earlier local compile binding
 ok: executing -- a harness helper compiling inside a local module retains its route
@@ -308,6 +310,8 @@ ok: executing -- a support module including Context then shadowing compile does 
 ok: executing -- an unshadowed compiler entry from a support module including Context still qualifies staged
 ok: executing -- a support module including Context then a pure module exporting compile drops compile
 ok: executing -- an unshadowed compiler entry after a pure include still qualifies staged
+ok: executing -- opening a pure support module after Autotune.Context_driver shadows compile
+ok: executing -- opening Autotune.Context_driver after a pure support module restores compile
 ok: executing -- a support helper capturing an earlier compiler binding before rebinding keeps reach
 ok: executing -- the rebound pure helper in that support module does not qualify a dummy staged callback
 ok: executing -- a support module rebinding a staged helper through another binding converges and stays pure alone
