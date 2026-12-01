@@ -13325,6 +13325,8 @@
   base
   ocannl
   stdio
+  unix
+  fresh_process
   arrayjit.verdict
   test_utils
   ll_test
