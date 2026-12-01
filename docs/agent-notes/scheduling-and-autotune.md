@@ -1789,7 +1789,16 @@ files.
   not exceed the bound (equal on unpadded witnesses). A 72x32x64 padded witness detects a
   dropped fragment term. `schedule_pad` derives the Serial seed's Grid twin explicitly so the
   partition-composition test retains both in-kernel packing shapes even when seeding prunes the
-  Grid launch. Full padded blocks and repeated fragment transfers make the bound conservative.
+  Grid launch. Full padded blocks keep the bound conservative, while loop-site fragment transfers
+  are charged once per output tile rather than per reduction block (gh-ocannl-2352):
+  `Schedule.contract_tensorized_accumulator` places them outside the outermost repeating reduction
+  loop (before `pad_edge_partition` splits `k_o`), so only a pre-existing `If` guard inside the
+  row loop `m_i` (`m_guarded`, which `Schedule.Tensorize` can skim into a reduction-dependent
+  mask blocking loop-site contraction; outer guards above `m_i` stay outside the Grid launch and
+  are excluded) keeps per-reduction fragment charges. That tightens fused 64^3 hoisted-grid 16x0x16 from 53,248 to its
+  exact 28,672 scheduled updates (and refuses repeated-K sites like 32x64x64 hoisted-grid, 40^3
+  padded split-k hoisted-grid, 32x32x64 grid-pack-rest, 32x48x64 hoisted-grid-pack-rest, and
+  multi-K whole-triple below the 16,384 default floor).
   Fused twins also charge the relocated store, including scalar scope updates measured on the
   fusion probe's output IR (gh-ocannl-2285). That cost applies once per padded output cell and
   lane iteration, without repeating across reduction blocks. At 33x65x16 the hoisted and plain

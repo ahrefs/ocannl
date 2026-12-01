@@ -1263,6 +1263,29 @@ let () =
       p_exists label (Lazy.force whole_floor_judged) ~f:(fun j ->
           (not j.j_proposed) && site_below_floor j))
 
+(* Shared typed-census compile helper: applies [p]'s schedule, captures the contraction Grid loop's
+   symbol, compiles, releases, and looks up its census entry under [census_order]. *)
+let compile_site_census ~name ~comp ~census_order ?note p =
+  let site_loop = ref None in
+  let ctx, routine =
+    Context.compile ~name
+      ~lowered_transform:(fun opt ->
+        let scheduled =
+          Ir.Schedule.apply
+            (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
+            opt
+        in
+        site_loop := matmul_grid_loop scheduled.llc;
+        [ scheduled ])
+      (Context.auto ()) (comp name) Ir.Indexing.Empty
+  in
+  Context.release ctx;
+  let grid = routine.Context.grid in
+  let prefix = match note with None -> name | Some s -> name ^ " " ^ s in
+  Stdio.eprintf "agr: %s %s: %s (not part of the golden)\n%!" prefix
+    (Autotune.sketch_params_label p) (Cs.grid_summary_string grid);
+  grid_site !site_loop (census_order grid.Cs.loops)
+
 (* gh-ocannl-2285: the fused tail contributes a store per padded output cell and per Workgroup
    iteration. Re-ask refused seeds at their own renderer count and the admitted boundary seed one
    update above the floor. The contraction and output zeroing have independent Grid decisions. *)
@@ -1290,25 +1313,7 @@ let judge_fused_grid ~select ~m ~n ~k =
   in
   List.mapi candidates ~f:(fun i p ->
       let compile phase ~census_order =
-        let name = Printf.sprintf "%s_%s_%d" tag phase i in
-        let site_loop = ref None in
-        let ctx, routine =
-          Context.compile ~name
-            ~lowered_transform:(fun opt ->
-              let scheduled =
-                Ir.Schedule.apply
-                  (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
-                  opt
-              in
-              site_loop := matmul_grid_loop scheduled.llc;
-              [ scheduled ])
-            (Context.auto ()) (comp name) Ir.Indexing.Empty
-        in
-        Context.release ctx;
-        let grid = routine.Context.grid in
-        Stdio.eprintf "agr: %s %s: %s (not part of the golden)\n%!" name
-          (Autotune.sketch_params_label p) (Cs.grid_summary_string grid);
-        grid_site !site_loop (census_order grid.Cs.loops)
+        compile_site_census ~name:(Printf.sprintf "%s_%s_%d" tag phase i) ~comp ~census_order p
       in
       let site = compile "default" ~census_order:Fn.id in
       let control_floor =
@@ -1349,6 +1354,454 @@ let () =
             Some (Cs.Grid_serial (Grid_below_min_updates { updates; floor })) ) ->
             updates = default_floor && floor = default_floor + 1
         | _ -> false))
+
+(* gh-ocannl-2352: loop-site fragment transfers sit outside the repeating reduction-block loops,
+   once per output tile. Charging them per reduction block inflated [cpu_mma_grid_updates_bound]
+   above the renderer's [Cost_model.fork_join_updates] on repeated-K sites (e.g. 53,248 vs 28,672 on
+   fused 64^3 hoisted-grid 16x0x16), letting seeding propose Grid launches the renderer kept serial.
+   Re-ask each repeated-K site at a floor above its renderer count, then at the exact renderer count
+   (must propose and render on the pool) and one update above (must refuse and decline for the
+   floor). *)
+let judge_repeated_k_floor ~tag ~comp ~select ~floor =
+  let lowering = Ll_test.captured_lowering ~name:tag (comp tag) in
+  let limits = Context.hardware_limits (Context.auto ()) in
+  let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits lowering in
+  let candidates = List.filter (without_launch_floor seeds) ~f:select in
+  let run_at phase ~census_order floor_val i p =
+    Scripted_search.with_settings
+      [ ("cc_grid_min_updates", Int.to_string floor_val) ]
+      (fun () ->
+        let proposed = List.mem (seeds ()) p ~equal:equal_params in
+        let note =
+          Printf.sprintf "floor=%d %s" floor_val (if proposed then "proposed" else "refused")
+        in
+        let site =
+          compile_site_census
+            ~name:(Printf.sprintf "%s_%s_%d" tag phase i)
+            ~comp ~census_order ~note p
+        in
+        (proposed, site))
+  in
+  List.mapi candidates ~f:(fun i p ->
+      let prop_floor, site_floor = run_at "floor" ~census_order:Fn.id floor i p in
+      match site_floor with
+      | Some (Cs.Grid_serial (Grid_below_min_updates { updates; floor = recorded_floor })) ->
+          let prop_exact, site_exact = run_at "exact" ~census_order:List.rev updates i p in
+          let prop_above, site_above = run_at "above" ~census_order:Fn.id (updates + 1) i p in
+          ( prop_floor,
+            Some (updates, recorded_floor),
+            (prop_exact, site_exact),
+            (prop_above, site_above) )
+      | _ -> (prop_floor, None, (false, None), (false, None)))
+
+let () =
+  let fused_rect_comp ?(mutable_ = false) ~m ~n ~k name =
+    let prod =
+      if not mutable_ then rect_matmul ~tag:name ~m ~n ~k
+      else
+        let fa, fb = rect_inits ~m ~k ~n in
+        let a =
+          NTDSL.init ~mutable_:true ~l:(name ^ "_a") ~prec:Ir.Ops.single ~o:[ m; k ] ~f:fa ()
+        in
+        let b =
+          NTDSL.init ~mutable_:true ~l:(name ^ "_b") ~prec:Ir.Ops.single ~o:[ k; n ] ~f:fb ()
+        in
+        let%op c = a +* "ik;kj=>ij" b in
+        c
+    in
+    Train.set_materialized prod.Tensor.value;
+    let bias =
+      TDSL.ndarray
+        (Array.init n ~f:(fun j -> Float.of_int (j % 3) -. 1.))
+        ~label:[ name ^ "_bias" ]
+        ~output_dims:[ n ] ()
+    in
+    let%op out = relu (prod + bias) in
+    Train.forward out
+  in
+  let unfused_rect_comp ~m ~n ~k name = Train.forward (rect_matmul ~tag:name ~m ~n ~k) in
+  let multi_k_fused_comp ~m ~ko ~k ~n name =
+    let a =
+      TDSL.ndarray
+        (Array.init
+           (m * ko * k)
+           ~f:(Ll_test.cycle_flat ~dims:[| m; ko; k |] ~modulus:13 ~offset:0. ~stride:0.25))
+        ~label:[ name ^ "_a" ]
+        ~output_dims:[ m; ko; k ] ()
+    in
+    let b =
+      TDSL.ndarray
+        (Array.init
+           (ko * k * n)
+           ~f:(Ll_test.cycle_flat ~dims:[| ko; k; n |] ~modulus:17 ~offset:(-8.) ~stride:1.))
+        ~label:[ name ^ "_b" ]
+        ~output_dims:[ ko; k; n ] ()
+    in
+    let%op prod = a +* "iqk;qkj=>ij" b in
+    Train.set_materialized prod.Tensor.value;
+    let bias =
+      TDSL.ndarray
+        (Array.init n ~f:(fun j -> Float.of_int (j % 3) -. 1.))
+        ~label:[ name ^ "_bias" ]
+        ~output_dims:[ n ] ()
+    in
+    let%op out = relu (prod + bias) in
+    Train.forward out
+  in
+  let exact_refused_and_tight ~expected_floor = function
+    | ( false,
+        Some (updates, recorded_floor),
+        (true, Some (Cs.Grid_pool _)),
+        ( false,
+          Some (Cs.Grid_serial (Grid_below_min_updates { updates = u_above; floor = f_above })) ) )
+      ->
+        recorded_floor = expected_floor && u_above = updates && f_above = updates + 1
+    | _ -> false
+  in
+  let is_hoisted_grid_16 ~epilogue (p : Autotune.sketch_params) =
+    p.sk_mma && Bool.equal p.sk_epilogue epilogue && p.sk_grid && p.sk_hoist && (not p.sk_pack_rest)
+    && p.sk_bm = 16 && p.sk_bn = 0 && p.sk_bk = 16
+  in
+  let is_grid_pack_rest_16 ~epilogue (p : Autotune.sketch_params) =
+    p.sk_mma && Bool.equal p.sk_epilogue epilogue && p.sk_grid && (not p.sk_hoist) && p.sk_pack_rest
+    && p.sk_bm = 16 && p.sk_bn = 0 && p.sk_bk = 16
+  in
+  let is_hoisted_grid_pack_rest_16 ~epilogue (p : Autotune.sketch_params) =
+    p.sk_mma && Bool.equal p.sk_epilogue epilogue && p.sk_grid && p.sk_hoist && p.sk_pack_rest
+    && p.sk_bm = 16 && p.sk_bn = 0 && p.sk_bk = 16
+  in
+  let fused_mixed_comp ~m ~n ~k name =
+    let fa, fb = rect_inits ~m ~k ~n in
+    let a = NTDSL.init ~mutable_:true ~l:(name ^ "_a") ~prec:Ir.Ops.single ~o:[ m; k ] ~f:fa () in
+    let b =
+      TDSL.ndarray
+        (Array.init (k * n) ~f:(fun t -> fb [| t / n; t % n |]))
+        ~label:[ name ^ "_b" ]
+        ~output_dims:[ k; n ] ()
+    in
+    let%op prod = a +* "ik;kj=>ij" b in
+    Train.set_materialized prod.Tensor.value;
+    let bias =
+      TDSL.ndarray
+        (Array.init n ~f:(fun j -> Float.of_int (j % 3) -. 1.))
+        ~label:[ name ^ "_bias" ]
+        ~output_dims:[ n ] ()
+    in
+    let%op out = relu (prod + bias) in
+    Train.forward out
+  in
+  let default_floor = Cs.default_grid_min_updates in
+  (* 1. Exact gh-ocannl-2352 probe: 64^3 fused hoisted-grid 16x0x16 at floor 40,000 (28,672 updates
+     in scheduled IR, vs 53,248 when fragment transfers were charged per reduction block). *)
+  let probe_64 =
+    lazy
+      (judge_repeated_k_floor ~tag:"agr_rk_64_fused"
+         ~comp:(fused_rect_comp ~m:64 ~n:64 ~k:64)
+         ~select:(is_hoisted_grid_16 ~epilogue:true)
+         ~floor:40_000)
+  in
+  (* 2. Default-floor repeated-K hoisted-grid 16x0x16 (32x64x64): fused (14,336) and unfused
+     (12,288) both fall below 16,384 while per-reduction fragment charging cleared it. *)
+  let rk_32_fused =
+    lazy
+      (judge_repeated_k_floor ~tag:"agr_rk_32x64x64_fused"
+         ~comp:(fused_rect_comp ~m:32 ~n:64 ~k:64)
+         ~select:(is_hoisted_grid_16 ~epilogue:true)
+         ~floor:default_floor)
+  in
+  let rk_32_unfused =
+    lazy
+      (judge_repeated_k_floor ~tag:"agr_rk_32x64x64_unfused"
+         ~comp:(unfused_rect_comp ~m:32 ~n:64 ~k:64)
+         ~select:(is_hoisted_grid_16 ~epilogue:false)
+         ~floor:default_floor)
+  in
+  (* 3. Padded repeated-K fused hoisted-grid 16x0x16 (40^3, k partitioned by pad_edge_partition):
+     loop-site contraction runs before k_split, so transfers stay outside both k segments (11,520 <
+     16,384). *)
+  let rk_40_padded =
+    lazy
+      (judge_repeated_k_floor ~tag:"agr_rk_40_padded_fused"
+         ~comp:(fused_rect_comp ~m:40 ~n:40 ~k:40)
+         ~select:(is_hoisted_grid_16 ~epilogue:true)
+         ~floor:default_floor)
+  in
+  (* 4. In-kernel packing repeated-K fused grid-pack-rest 16x0x16 (32x32x64, mutable operands) and
+     mixed hoisted-grid-pack-rest 16x0x16 (32x48x64, mutable A + hoisted B): packing still
+     multiplies by reductions while fragment transfers do not (13,312 and 12,800 < 16,384). *)
+  let rk_32_pack_rest =
+    lazy
+      (judge_repeated_k_floor ~tag:"agr_rk_32x32x64_gpr_fused"
+         ~comp:(fused_rect_comp ~mutable_:true ~m:32 ~n:32 ~k:64)
+         ~select:(is_grid_pack_rest_16 ~epilogue:true)
+         ~floor:default_floor)
+  in
+  let rk_32_mixed =
+    lazy
+      (judge_repeated_k_floor ~tag:"agr_rk_32x48x64_hgpr_fused"
+         ~comp:(fused_mixed_comp ~m:32 ~n:48 ~k:64)
+         ~select:(is_hoisted_grid_pack_rest_16 ~epilogue:true)
+         ~floor:default_floor)
+  in
+  (* 5. Multi-K whole-triple Grid (32x8x(4*8), bm=16, fused): loop-site contraction over m_ko places
+     transfers outside the outer contraction loop (10,240 < 16,384). Tested directly against the
+     scheduled Grid loop's [Cs.grid_update_count] and seeding proposals, because whole-triple's
+     lane-0-guarded fragment currently declines on privatization before the renderer reaches the
+     launch floor. *)
+  let rk_whole_multi_k =
+    lazy
+      (let tag = "agr_rk_whole_multik_fused" in
+       let comp = multi_k_fused_comp ~m:32 ~ko:4 ~k:8 ~n:8 in
+       let lowering = Ll_test.captured_lowering ~name:tag (comp tag) in
+       let site = Option.value_exn (Autotune.detect_matmul lowering.Ir.Low_level.llc) in
+       let limits = Context.hardware_limits (Context.auto ()) in
+       let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits lowering in
+       let candidates =
+         List.filter (without_launch_floor seeds) ~f:(fun p ->
+             p.Autotune.sk_mma && p.sk_epilogue && p.sk_bk = 0 && p.sk_bm = 16)
+       in
+       List.map candidates ~f:(fun p ->
+           let scheduled =
+             Ir.Schedule.apply
+               (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p lowering)
+               lowering
+           in
+           let grid_loop =
+             List.filter_map (Ll_test.loop_sites scheduled.llc) ~f:(fun loop ->
+                 match loop.ls_stmt with
+                 | Ir.Low_level.For_loop { axis = Grid; body; _ }
+                   when Ll_test.count_stmt body ~f:(function Tile_mma _ -> true | _ -> false) > 0 ->
+                     Some loop.ls_stmt
+                 | _ -> None)
+           in
+           match grid_loop with
+           | [ stmt ] ->
+               let updates = Cs.grid_update_count ~cap:Int.max_value stmt in
+               let bound =
+                 Autotune.cpu_mma_grid_updates_bound ~epilogue_cell_updates:1 site p
+                   ~cap:Int.max_value
+               in
+               let proposed_at floor_val =
+                 Scripted_search.with_settings
+                   [ ("cc_grid_min_updates", Int.to_string floor_val) ]
+                   (fun () -> List.mem (seeds ()) p ~equal:equal_params)
+               in
+               Stdio.eprintf "agr: %s %s: updates=%d bound=%d (not part of the golden)\n%!" tag
+                 (Autotune.sketch_params_label p) updates bound;
+               ( updates,
+                 bound,
+                 proposed_at default_floor,
+                 proposed_at updates,
+                 proposed_at (updates + 1) )
+           | _ -> (-1, -2, true, false, true)))
+  in
+  in_leg ~leg
+    "agr-repeated-k: 64^3 fused hoisted-grid 16x0x16 is refused at 40,000 and exact at 28,672"
+    (fun label ->
+      p_all label (Lazy.force probe_64) ~f:(fun r ->
+          exact_refused_and_tight ~expected_floor:40_000 r
+          && match r with _, Some (28_672, _), _, _ -> true | _ -> false));
+  in_leg ~leg
+    "agr-repeated-k: 32x64x64 fused hoisted-grid 16x0x16 is refused at the default floor and exact"
+    (fun label ->
+      p_all label (Lazy.force rk_32_fused)
+        ~f:(exact_refused_and_tight ~expected_floor:default_floor));
+  in_leg ~leg
+    "agr-repeated-k: 32x64x64 unfused hoisted-grid 16x0x16 is refused at the default floor and \
+     exact" (fun label ->
+      p_all label (Lazy.force rk_32_unfused)
+        ~f:(exact_refused_and_tight ~expected_floor:default_floor));
+  in_leg ~leg
+    "agr-repeated-k: padded split-k 40^3 fused hoisted-grid 16x0x16 is refused at the default \
+     floor and exact" (fun label ->
+      p_all label (Lazy.force rk_40_padded)
+        ~f:(exact_refused_and_tight ~expected_floor:default_floor));
+  in_leg ~leg
+    "agr-repeated-k: 32x32x64 fused grid-pack-rest 16x0x16 is refused at the default floor and \
+     exact" (fun label ->
+      p_all label (Lazy.force rk_32_pack_rest)
+        ~f:(exact_refused_and_tight ~expected_floor:default_floor));
+  in_leg ~leg
+    "agr-repeated-k: 32x48x64 fused hoisted-grid-pack-rest 16x0x16 is refused at the default floor \
+     and exact" (fun label ->
+      p_all label (Lazy.force rk_32_mixed)
+        ~f:(exact_refused_and_tight ~expected_floor:default_floor));
+  (* 6. Guarded repeated-K site (32x32x(4*16), if (i + q < 30), grid-pack-rest 16x0x16): the
+     reduction-dependent guard blocks loop-site contraction at [q], so [Tensorize] falls back to
+     statement-site transfers inside [q] (18,432 updates >= 16,384, vs 12,288 if transfers were
+     charged once). [m_guarded] keeps the per-reduction charge so seeding admits the pool-rendered
+     Grid launch at the default floor and refuses one update above it. *)
+  let rk_guarded_multi_k =
+    lazy
+      (let nf = Ll_test.node_factory ~first_id:235200 ~dims:[| 32; 32 |] () in
+       let d = nf ~dims:[| 32; 32 |] "rk_guard_d" in
+       let a = nf ~dims:[| 32; 4; 16 |] "rk_guard_a" in
+       let b = nf ~dims:[| 4; 16; 32 |] "rk_guard_b" in
+       Ll_test.materialize d;
+       Ll_test.materialize a;
+       Ll_test.materialize b;
+       let i = Ll_test.sym ()
+       and j = Ll_test.sym ()
+       and q = Ll_test.sym ()
+       and k = Ll_test.sym () in
+       let cond =
+         Ll_test.lt (Ll_test.embed_idx (Ll_test.aff [ (1, i); (1, q) ] 0)) (Ll_test.ic 30)
+       in
+       let body =
+         Ll_test.if_ cond
+           (Ll_test.set d
+              [| Ll_test.iter i; Ll_test.iter j |]
+              (Ir.Low_level.apply_op (Ir.Ops.Ternop FMA)
+                 [|
+                   Ll_test.get a [| Ll_test.iter i; Ll_test.iter q; Ll_test.iter k |];
+                   Ll_test.get b [| Ll_test.iter q; Ll_test.iter k; Ll_test.iter j |];
+                   Ll_test.get d [| Ll_test.iter i; Ll_test.iter j |];
+                 |]))
+       in
+       let raw =
+         Ll_test.seq (Ll_test.zero d)
+           (Ll_test.loop_n i 32
+              (Ll_test.loop_n j 32 (Ll_test.loop_n q 4 (Ll_test.loop_n k 16 body))))
+       in
+       let opt = Ll_test.optimize ~materialized:[ d; a; b ] ~name:"agr_rk_guarded_probe" raw in
+       let site = Option.value_exn (Autotune.detect_matmul opt.llc) in
+       let limits = Context.hardware_limits (Context.auto ()) in
+       let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits opt in
+       let candidates =
+         List.filter (without_launch_floor seeds) ~f:(is_grid_pack_rest_16 ~epilogue:false)
+       in
+       List.mapi candidates ~f:(fun idx p ->
+           let run_at phase floor_val =
+             Scripted_search.with_settings
+               [ ("cc_grid_min_updates", Int.to_string floor_val) ]
+               (fun () ->
+                 let proposed = List.mem (seeds ()) p ~equal:equal_params in
+                 let name = Printf.sprintf "agr_rk_guarded_%s_%d" phase idx in
+                 let opt_i = Ll_test.optimize ~materialized:[ d; a; b ] ~name raw in
+                 let scheduled =
+                   Ir.Schedule.apply
+                     (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt_i)
+                     opt_i
+                 in
+                 let site_loop = matmul_grid_loop scheduled.llc in
+                 let ctx, routine = Ll_test.link ~name scheduled in
+                 Context.release ctx;
+                 let grid = routine.Context.grid in
+                 Stdio.eprintf "agr: rk_guarded %s floor=%d %s %s: %s (not part of the golden)\n%!"
+                   phase floor_val
+                   (if proposed then "proposed" else "refused")
+                   (Autotune.sketch_params_label p) (Cs.grid_summary_string grid);
+                 (proposed, grid_site site_loop grid.Cs.loops))
+           in
+           let bound = Autotune.cpu_mma_grid_updates_bound site p ~cap:Int.max_value in
+           let prop_default, site_default = run_at "default" default_floor in
+           let prop_above, site_above = run_at "above" (bound + 1) in
+           (site.m_guarded, bound, prop_default, site_default, prop_above, site_above)))
+  in
+  in_leg ~leg
+    "agr-repeated-k: multi-K whole-triple Grid 32x8x(4*8) fused bound equals scheduled IR updates \
+     and gates seeding exactly" (fun label ->
+      p_all label (Lazy.force rk_whole_multi_k)
+        ~f:(fun (updates, bound, prop_default, prop_exact, prop_above) ->
+          updates = 10_240 && bound = updates && (not prop_default) && prop_exact && not prop_above));
+  (* 7. Outer-guard contrast (gh-ocannl-2352 review): unfused 32x16x16 whole-triple Grid enclosed by
+     a batch guard [for b = 0..1 { if (b < 1) { for i ... } }] outside [m_i]. [Tensorize] only skims
+     guards inside [m_i], so this guard stays outside the Grid launch and mints no fragment:
+     [m_guarded = false], scheduled Grid updates stay 8,192 < 16,384, and seeding refuses it at the
+     default floor -- the opposite proposal decision from Case 6's inner guard. Measured on
+     scheduled IR ([Cs.grid_update_count]) because [validate_parallel] rejects [Tile_mma] under an
+     enclosing [If] before codegen. *)
+  let rk_outer_guarded_whole =
+    lazy
+      (let nf = Ll_test.node_factory ~first_id:235300 ~dims:[| 2; 32; 16 |] () in
+       let d = nf ~dims:[| 2; 32; 16 |] "rk_outer_d" in
+       let a = nf ~dims:[| 2; 32; 16 |] "rk_outer_a" in
+       let b_w = nf ~dims:[| 2; 16; 16 |] "rk_outer_b" in
+       Ll_test.materialize d;
+       Ll_test.materialize a;
+       Ll_test.materialize b_w;
+       let b = Ll_test.sym ()
+       and i = Ll_test.sym ()
+       and j = Ll_test.sym ()
+       and k = Ll_test.sym () in
+       let body =
+         Ll_test.set d
+           [| Ll_test.iter b; Ll_test.iter i; Ll_test.iter j |]
+           (Ir.Low_level.apply_op (Ir.Ops.Ternop FMA)
+              [|
+                Ll_test.get a [| Ll_test.iter b; Ll_test.iter i; Ll_test.iter k |];
+                Ll_test.get b_w [| Ll_test.iter b; Ll_test.iter k; Ll_test.iter j |];
+                Ll_test.get d [| Ll_test.iter b; Ll_test.iter i; Ll_test.iter j |];
+              |])
+       in
+       let raw =
+         Ll_test.seq (Ll_test.zero d)
+           (Ll_test.loop_n b 2
+              (Ll_test.if_
+                 (Ll_test.lt (Ll_test.embed b) (Ll_test.ic 1))
+                 (Ll_test.loop_n i 32 (Ll_test.loop_n j 16 (Ll_test.loop_n k 16 body)))))
+       in
+       let opt = Ll_test.optimize ~materialized:[ d; a; b_w ] ~name:"agr_rk_outer_probe" raw in
+       let site = Option.value_exn (Autotune.detect_matmul opt.llc) in
+       let limits = Context.hardware_limits (Context.auto ()) in
+       let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits opt in
+       let candidates =
+         List.filter (without_launch_floor seeds) ~f:(fun p ->
+             p.Autotune.sk_mma && (not p.sk_epilogue) && p.sk_bk = 0 && p.sk_bm = 16)
+       in
+       List.map candidates ~f:(fun p ->
+           let scheduled =
+             Ir.Schedule.apply
+               (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
+               opt
+           in
+           let grid_loop =
+             List.filter_map (Ll_test.loop_sites scheduled.llc) ~f:(fun loop ->
+                 match loop.ls_stmt with
+                 | Ir.Low_level.For_loop { axis = Grid; body; _ }
+                   when Ll_test.count_stmt body ~f:(function Tile_mma _ -> true | _ -> false) > 0 ->
+                     Some loop.ls_stmt
+                 | _ -> None)
+           in
+           match grid_loop with
+           | [ stmt ] ->
+               let updates = Cs.grid_update_count ~cap:Int.max_value stmt in
+               let bound = Autotune.cpu_mma_grid_updates_bound site p ~cap:Int.max_value in
+               let proposed_at floor_val =
+                 Scripted_search.with_settings
+                   [ ("cc_grid_min_updates", Int.to_string floor_val) ]
+                   (fun () -> List.mem (seeds ()) p ~equal:equal_params)
+               in
+               Stdio.eprintf
+                 "agr: rk_outer %s: m_guarded=%b updates=%d bound=%d (not part of the golden)\n%!"
+                 (Autotune.sketch_params_label p) site.m_guarded updates bound;
+               ( site.m_guarded,
+                 updates,
+                 bound,
+                 proposed_at default_floor,
+                 proposed_at updates,
+                 proposed_at (updates + 1) )
+           | _ -> (true, -1, -2, true, false, true)))
+  in
+  in_leg ~leg
+    "agr-repeated-k: guarded repeated-K 32x32x(4*16) grid-pack-rest keeps per-reduction transfers \
+     and stays proposed on the pool" (fun label ->
+      p_all label (Lazy.force rk_guarded_multi_k) ~f:(function
+        | ( true,
+            18_432,
+            true,
+            Some (Cs.Grid_pool _),
+            false,
+            Some (Cs.Grid_serial (Grid_below_min_updates { updates = 18_432; floor = 18_433 })) ) ->
+            true
+        | _ -> false));
+  in_leg ~leg
+    "agr-repeated-k: outer batch guard above row loop on 32x16x16 whole-triple adds no fragment \
+     and is refused at the default floor" (fun label ->
+      p_all label (Lazy.force rk_outer_guarded_whole)
+        ~f:(fun (guarded, updates, bound, prop_default, prop_exact, prop_above) ->
+          (not guarded) && updates = 8_192 && bound = updates && (not prop_default) && prop_exact
+          && not prop_above))
 
 (* --- The tuning leg. *)
 

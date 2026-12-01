@@ -52,6 +52,15 @@ agr-seed: the floor refuses a whole-triple Grid geometry below it: true
 agr-fused: packed Grid seeds below the launch floor are refused: true
 agr-fused: the whole-triple Grid seed below the launch floor is refused: true
 agr-fused: epilogue stores keep the whole-triple Grid seed at the launch floor: true
+agr-repeated-k: 64^3 fused hoisted-grid 16x0x16 is refused at 40,000 and exact at 28,672: true
+agr-repeated-k: 32x64x64 fused hoisted-grid 16x0x16 is refused at the default floor and exact: true
+agr-repeated-k: 32x64x64 unfused hoisted-grid 16x0x16 is refused at the default floor and exact: true
+agr-repeated-k: padded split-k 40^3 fused hoisted-grid 16x0x16 is refused at the default floor and exact: true
+agr-repeated-k: 32x32x64 fused grid-pack-rest 16x0x16 is refused at the default floor and exact: true
+agr-repeated-k: 32x48x64 fused hoisted-grid-pack-rest 16x0x16 is refused at the default floor and exact: true
+agr-repeated-k: multi-K whole-triple Grid 32x8x(4*8) fused bound equals scheduled IR updates and gates seeding exactly: true
+agr-repeated-k: guarded repeated-K 32x32x(4*16) grid-pack-rest keeps per-reduction transfers and stays proposed on the pool: true
+agr-repeated-k: outer batch guard above row loop on 32x16x16 whole-triple adds no fragment and is refused at the default floor: true
 agr: the timing policy kept no timed seed out of the ranking: true
 agr: no ranked candidate rendered a Grid loop serially for the cap: true
 agr: a ranked Grid seed's record shows a loop serial for the launch floor: true

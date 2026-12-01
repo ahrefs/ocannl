@@ -361,6 +361,7 @@ type matmul_site = {
   m_zeroed : bool;
   m_tb : bool option;
   m_fma : bool;
+  m_guarded : bool;
 }
 (** A recognized matmul accumulation site; see the implementation's field docs. Exposed for tests
     (gh-ocannl-683 asserts on the contraction nest directly). *)
