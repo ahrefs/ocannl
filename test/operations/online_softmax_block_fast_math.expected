@@ -223,6 +223,14 @@ denominator_square: the rewrite applies on the executed routine and keeps the wr
 denominator_square: denominator square stays while unobserved negated exponentials are removed: true
 denominator_square: host read matches the materialized composed computation: true
 denominator_square: primary output matches the composed computation: true
+denominator_square: w_q_attn0.grad matches the composed computation: true
+denominator_square: w_q_attn0.grad is not identically zero: true
+denominator_square: w_k_attn0.grad matches the composed computation: true
+denominator_square: w_k_attn0.grad is not identically zero: true
+denominator_square: w_v_attn0.grad matches the composed computation: true
+denominator_square: w_v_attn0.grad is not identically zero: true
+denominator_square: w_o_attn0.grad matches the composed computation: true
+denominator_square: w_o_attn0.grad is not identically zero: true
 denominator_square_folded: without observation the rewrite removes the writer: true
 denominator_square_folded: the reference has finite values: true
 denominator_square_folded: the reference distinguishes a missing write: true
@@ -232,6 +240,14 @@ denominator_square_folded: the rewrite applies on the executed routine and keeps
 denominator_square_folded: denominator square stays while unobserved negated exponentials are removed: true
 denominator_square_folded: host read matches the materialized composed computation: true
 denominator_square_folded: primary output matches the composed computation: true
+denominator_square_folded: w_q_attn0.grad matches the composed computation: true
+denominator_square_folded: w_q_attn0.grad is not identically zero: true
+denominator_square_folded: w_k_attn0.grad matches the composed computation: true
+denominator_square_folded: w_k_attn0.grad is not identically zero: true
+denominator_square_folded: w_v_attn0.grad matches the composed computation: true
+denominator_square_folded: w_v_attn0.grad is not identically zero: true
+denominator_square_folded: w_o_attn0.grad matches the composed computation: true
+denominator_square_folded: w_o_attn0.grad is not identically zero: true
 relocated_denominator_square: moves a single writer ahead of the value pass: true
 relocated_denominator_square: the reference has finite values: true
 relocated_denominator_square: the reference distinguishes a missing write: true
@@ -239,4 +255,6 @@ relocated_denominator_square: block fold declines when producer sits before valu
 relocated_denominator_square: declined block fold host read matches composed: true
 relocated_denominator_square: two-pass still fuses backward and keeps the writer: true
 relocated_denominator_square: two-pass fused backward host read matches composed: true
+narrow observed score-chain intermediate (f16 under f32): no fold: true
+narrow observed denominator square (f16 under f32): no backward fusion: true
 one observed attention leaves a sibling fold eligible through the tier fixpoint: true

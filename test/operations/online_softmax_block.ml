@@ -330,6 +330,18 @@ let rec map_sets ~f (llc : LL.t) : LL.t =
   | LL.Set s -> LL.Set { s with llsc = map_gets ~f s.llsc }
   | other -> other
 
+let rec replace_node ~from ~into (llc : LL.t) : LL.t =
+  match llc with
+  | LL.Seq (a, b) -> LL.Seq (replace_node ~from ~into a, replace_node ~from ~into b)
+  | LL.For_loop fl -> LL.For_loop { fl with body = replace_node ~from ~into fl.body }
+  | LL.Set st ->
+      let llsc =
+        map_gets st.llsc ~f:(fun tn i ->
+            if Tn.equal tn from then LL.Get (into, i) else LL.Get (tn, i))
+      in
+      if Tn.equal st.tn from then LL.Set { st with tn = into; llsc } else LL.Set { st with llsc }
+  | other -> other
+
 (* A value operand aliasing a node of the score chain, on a model whose sequence length equals its
    head width, so that the masked scores have the values' shape. *)
 module Value_alias = struct
@@ -646,21 +658,8 @@ let () =
     B.node_factory ~prec:Ir.Ops.half ~first_id:100700 ~dims:(Lazy.force probs.Tn.dims) ()
       "softmax_f16"
   in
-  let rec renarrow (llc : LL.t) : LL.t =
-    match llc with
-    | LL.Seq (a, b) -> LL.Seq (renarrow a, renarrow b)
-    | LL.For_loop fl -> LL.For_loop { fl with body = renarrow fl.body }
-    | LL.Set st ->
-        let llsc =
-          map_gets st.llsc ~f:(fun tn i ->
-              if Tn.equal tn probs then LL.Get (narrow, i) else LL.Get (tn, i))
-        in
-        if Tn.equal st.tn probs then LL.Set { st with tn = narrow; llsc }
-        else LL.Set { st with llsc }
-    | other -> other
-  in
   p "probabilities stored narrower than the scores: no fold"
-    (Set.is_empty (tiles (rewrite (renarrow raw))));
+    (Set.is_empty (tiles (rewrite (replace_node ~from:probs ~into:narrow raw))));
   let max_vals = Option.value_exn (Set.find (written raw) ~f:(label_is "max_vals")) in
   B.materialize max_vals;
   let r = rewrite raw in
@@ -900,9 +899,17 @@ let observed_values ?(check_placement = false) ?(materialize = false)
     ?(check_rewritten = fun ~raw:_ ~rewritten:_ -> ()) ~name ~backward ~block ~expect target =
   Tensor.unsafe_reinitialize ();
   let y = model ~mask_fill:(-2.) ~seq:12 ~layers:1 ~d_k:8 ~prefix:2 () in
+  let params =
+    if backward then
+      Set.to_list y.Tensor.params
+      |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
+    else []
+  in
   let comp, primary =
     if backward then (
       let%op loss = (y *. y) ++ "... | ... => 0" in
+      List.iter params ~f:(fun param ->
+          Train.set_materialized (Option.value_exn param.Tensor.diff).Tensor.grad);
       Train.set_materialized loss.Tensor.value;
       (Train.grad_update loss, loss.Tensor.value))
     else (
@@ -973,6 +980,11 @@ let observed_values ?(check_placement = false) ?(materialize = false)
   let want = Context.to_host reference tn in
   let want_values = Ir.Ndarray.retrieve_flat_values want in
   let want_primary = Context.get_values reference primary in
+  let want_grads =
+    List.map params ~f:(fun param ->
+        ( Tn.label_name param.Tensor.value,
+          Context.get_values reference (Option.value_exn param.Tensor.diff).Tensor.grad ))
+  in
   p_all (name ^ ": the reference has finite values") (Array.to_list want_values) ~f:Float.is_finite;
   p
     (name ^ ": the reference distinguishes a missing write")
@@ -1027,7 +1039,15 @@ let observed_values ?(check_placement = false) ?(materialize = false)
   | `Apply ->
       p_close
         (name ^ ": primary output matches the composed computation")
-        (Context.get_values ctx primary) want_primary ~tol:(close_tol ~tol:1e-5)
+        (Context.get_values ctx primary) want_primary ~tol:(close_tol ~tol:1e-5);
+      List.iter2_exn params want_grads ~f:(fun param (pname, want_grad) ->
+          let got_grad = Context.get_values ctx (Option.value_exn param.Tensor.diff).Tensor.grad in
+          p_close
+            (Printf.sprintf "%s: %s.grad matches the composed computation" name pname)
+            got_grad want_grad ~tol:(close_tol ~tol:1e-4);
+          p
+            (Printf.sprintf "%s: %s.grad is not identically zero" name pname)
+            (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.))))
 
 let () =
   printf "--- leg 9: observation intent across refusal sites and retained cleanup producers ---\n";
@@ -1140,7 +1160,33 @@ let () =
      && rowdot_writes two_pass_opt.LL.llc = 1
      && Set.mem (written two_pass_rewritten) l_sq);
    p_close "relocated_denominator_square: two-pass fused backward host read matches composed"
-     two_pass_got want_reloc ~tol:(close_tol ~tol:1e-5));
+     two_pass_got want_reloc ~tol:(close_tol ~tol:1e-5);
+   (* Narrowed score-chain intermediate and narrowed backward auxiliary still decline: the rewrites
+      bypass their storage rounding. *)
+   let scaled = scaled_scores raw in
+   let narrow_scaled =
+     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100750 ~dims:(Lazy.force scaled.Tn.dims) ()
+       "scaled_f16"
+   in
+   Tn.set_observable narrow_scaled;
+   let narrowed_fwd =
+     with_gates ~on:true ~block:4 (fun () ->
+         Online_softmax.rewrite (replace_node ~from:scaled ~into:narrow_scaled raw))
+   in
+   p "narrow observed score-chain intermediate (f16 under f32): no fold"
+     (Set.is_empty (tiles narrowed_fwd));
+   let narrow_l_sq =
+     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100760 ~dims:(Lazy.force l_sq.Tn.dims) ()
+       "l_sq_f16"
+   in
+   Tn.set_observable narrow_l_sq;
+   let narrowed_bwd =
+     with_gates ~on:true ~block:0 (fun () ->
+         Online_softmax.set_backward_enabled (Some true);
+         Online_softmax.rewrite (replace_node ~from:l_sq ~into:narrow_l_sq raw))
+   in
+   p "narrow observed denominator square (f16 under f32): no backward fusion"
+     (rowdot_writes narrowed_bwd = 0));
   Tensor.unsafe_reinitialize ();
   let t = model ~seq:12 ~layers:2 ~d_k:8 ~prefix:0 () in
   let raw = Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns in

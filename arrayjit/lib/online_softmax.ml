@@ -1089,10 +1089,11 @@ let find_backward r (nz : normalizer) : backward option =
   let contract =
     List.for_all intermediates ~f:complete_before_read
     && filled_before_read
-    (* One precision per side: the probabilities at the scores' (the forward's chain), the gradient
-       chain from dP to dS at one of its own -- a node narrower or wider than its neighbours rounds
-       where the fused locals would not. *)
+    (* One precision per side: the probabilities and bypassed denominator-gradient auxiliaries at
+       the scores' (the forward's chain), the gradient chain from dP to dS at one of its own -- a
+       node narrower or wider than its neighbours rounds where the fused locals would not. *)
     && float_at x_prec p_tn
+    && List.for_all aux ~f:(fun pos -> Option.for_all (target_of r pos) ~f:(float_at x_prec))
     && List.for_all intermediates ~f:(float_at grad_prec)
     (* [O] is the value pass alone, so that [D] is the row sum of [P * dP]. *)
     && Option.equal (List.equal Int.equal)
@@ -1553,9 +1554,13 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let span_lo = List.fold consumed0 ~init:lo ~f:Int.min in
   let contract =
     List.for_all [ sr; qa; kb; vp.v_tn; vp.o_tn ] ~f:float_node
-    (* The scores are computed into a tile at the chain's state precision: the composed reduction
-       rounds each score to its own node, so it must be at the chain's precision too. *)
+    (* The scores and unfolded score-chain intermediates are computed into a tile at the chain's
+       state precision: the composed reduction and each intermediate store round to their own node,
+       so every score-chain definition must stay at the chain's precision. *)
     && Ops.equal_prec (Lazy.force sr.Tn.storage_prec) (Lazy.force nz.x.Tn.storage_prec)
+    && List.for_all chain_defs ~f:(fun pos ->
+        Option.for_all (target_of r pos) ~f:(fun tn ->
+            Ops.equal_prec (Lazy.force tn.Tn.storage_prec) (Lazy.force nz.x.Tn.storage_prec)))
     (* Likewise the probabilities: the composed value pass reads them rounded to their node, which
        the fold never stores; so the whole chain from the scores to [P] is at one precision (the
        normalizer's own contract already holds [m], [n], [e] and [l] there). *)
