@@ -1309,10 +1309,12 @@ segments (`where_zero`, `relu_gate`, `where_eq`, `where_masked`) over five densi
 (`causal_mask`), a register-only arm (`reg_arm`), a single-threaded serial accumulation loop
 (`serial_relu_accum`), the realistic `pool_backward` kernel, and the `cifar_conv` training step
 (batch 64, comparing `No_blend`, `Blend_serial_loop`, `Blend_speculable`, and a `No_blend` control
-with the parameter snapshot restored before every synchronized step; `--step-segments` also gives
-isolated per-segment leads, and `--step-only` runs only the step). It generates its inputs in
-memory; `BENCH_SELECT_SOURCES=<dir>` writes each arm's emitted `.metal` sources. Build and verify
-with a dry run before requesting an exclusive `mac-studio` (M4 Max) measurement window:
+with the parameter snapshot restored before every synchronized step, plus a split-disabled
+positive serial-blend control pinning the one-thread `bias_sel_conv1` writer, its emitted blend
+site, and step values; `--step-segments` also gives isolated per-segment leads, and `--step-only`
+runs only the step). It generates its inputs in memory; `BENCH_SELECT_SOURCES=<dir>` writes each
+arm's emitted `.metal` sources. Build and verify with a dry run before requesting an exclusive
+`mac-studio` (M4 Max) measurement window:
 
 ```sh
 dune build benchmarks/runners/ocannl/bench_metal_select.exe
