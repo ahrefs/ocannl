@@ -269,6 +269,17 @@ ok: executing -- a staged callback in a test calling Train.forward_once is a mem
 ok: executing -- a staged callback in a test tuning through Autotune.Make is a member
 ok: executing -- a staged callback in a test aliasing Autotune.Make under open Autotune is a member
 ok: executing -- a staged callback compiled through a named backend module is a member
+ok: executing -- a dummy staged callback beside Backends.backend_module lookup alone is not a member
+ok: executing -- a dummy staged callback unpacking a backend module without compile or link is not a member
+ok: executing -- a dummy staged callback calling Backends.impl_of_backend or unwrap without compile or link is not a member
+ok: executing -- a dummy staged callback in Backends.with_backend without compile or link is not a member
+ok: executing -- a staged callback compiled through an unpacked Backends.backend_module is a member
+ok: executing -- a staged callback linked through Backends.unwrap and bi_module is a member
+ok: executing -- a staged callback compiled inside Backends.with_backend is a member
+ok: executing -- a staged callback compiled through Autotune.Context_driver.compile without prelowered is a member
+ok: executing -- a staged callback compiled through Autotune.Context_driver.compile_outcome under open Autotune is a member
+ok: executing -- a staged callback compiled through a five-step module alias chain is a member
+ok: executing -- a dummy staged callback calling a locally shadowed Context module is not a member
 ok: executing -- a staged callback beside Ll_test.execute keeps both routes
 ok: executing -- a pure staged-building harness helper called without compilation is not a member
 ok: executing -- a pure staged-building harness helper called alongside Context.compile is a member

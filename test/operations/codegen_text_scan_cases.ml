@@ -2074,6 +2074,75 @@ let _ = Search.compile_advisory ctx comp bindings|},
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Backends.Cuda_b.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
       "staged callback" );
+    ( "a dummy staged callback beside Backends.backend_module lookup alone is not a member",
+      {|let _ = LL.Staged_compilation (fun () -> assert false)
+let _ = Backends.backend_module Backends.Cc|},
+      "none" );
+    ( "a dummy staged callback unpacking a backend module without compile or link is not a member",
+      {|let _ = LL.Staged_compilation (fun () -> assert false)
+let (module B) = Backends.backend_module Backends.Cc
+let _ = B.num_devices ()|},
+      "none" );
+    ( "a dummy staged callback calling Backends.impl_of_backend or unwrap without compile or link \
+       is not a member",
+      {|let _ = LL.Staged_compilation (fun () -> assert false)
+let Backends.Packed_impl impl = Backends.impl_of_backend Backends.Cc
+let Backends.Unwrapped (impl2, _) = Backends.unwrap ctx
+let _ = (impl.bi_backend, impl2.bi_backend)|},
+      "none" );
+    ( "a dummy staged callback in Backends.with_backend without compile or link is not a member",
+      {|let _ = LL.Staged_compilation (fun () -> assert false)
+let _ = Backends.with_backend ctx { f = (fun (module B) raw -> (raw, B.name)) }|},
+      "none" );
+    ( "a staged callback compiled through an unpacked Backends.backend_module is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let () =
+  let backend = Backends.backend_module (Backends.get_backend ~backend_name:"cuda" ()) in
+  let module Backend = (val backend : Ir.Backend_intf.Backend) in
+  ignore (Backend.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp)|},
+      "staged callback" );
+    ( "a staged callback linked through Backends.unwrap and bi_module is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let Backends.Unwrapped (impl, raw) = Backends.unwrap ctx
+let (module B) = impl.bi_module
+let _ = B.link raw code|},
+      "staged callback" );
+    ( "a staged callback compiled inside Backends.with_backend is a member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  Backends.with_backend ctx
+    {
+      f =
+        (fun (module B) raw ->
+          (raw, B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp));
+    }|},
+      "staged callback" );
+    ( "a staged callback compiled through Autotune.Context_driver.compile without prelowered is a \
+       member",
+      {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Autotune.Context_driver.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "a staged callback compiled through Autotune.Context_driver.compile_outcome under open \
+       Autotune is a member",
+      {|open Autotune
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Context_driver.compile_outcome ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "a staged callback compiled through a five-step module alias chain is a member",
+      {|module A = Context
+module B = A
+module C = B
+module D = C
+module E = D
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = E.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
+      "staged callback" );
+    ( "a dummy staged callback calling a locally shadowed Context module is not a member",
+      {|module Context = struct
+  let compile x = x
+end
+let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
     ( "a staged callback beside Ll_test.execute keeps both routes",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let got = Ll_test.execute ~name o ~seed ~read|},

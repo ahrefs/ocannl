@@ -3993,8 +3993,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   routes and compilation reach). The golden prints that
   frontier. A test reaches it by a qualifier, an alias of one, or an `open`. The reading errs toward
   listing at file granularity: any compilation/execution reach anywhere in the file (`Context`,
-  `Train`, `Autotune`, `Mixed_prec`, `Calibrate`, `Backends`, direct compiler entries, or a derived
-  compiling harness value) qualifies every `Staged_compilation` construction in that file, while
+  `Train`, `Autotune`, `Autotune.Context_driver`, `Mixed_prec`, `Calibrate`, `<Backend>_b`,
+  `compile`/`link` on an unpacked first-class backend module, direct compiler entries, or a derived
+  compiling harness value, resolved lexically via `Lexical_scope`) qualifies every
+  `Staged_compilation` construction in that file, while
   in-memory renderers stay under the text-pinning census above. The section closes on its own alias
   list, the one to hand to `tools/test-run.sh run build` on each GPU backend. This is only the
   kernel-execution set: the applicable golden routes in the earlier alias sections remain required

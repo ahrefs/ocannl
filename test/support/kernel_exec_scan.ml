@@ -32,6 +32,10 @@
     its included module's values on, and a test reaches a harness module by a qualifier, an alias of
     one, an [open] or an [include].
 
+    Module aliases and opens are resolved lexically at their bindings through {!Lexical_scope}, so
+    arbitrary-length alias chains ([module A = Context; ...; module E = D]) resolve in one step and
+    nested opens or local module shadowings stay scoped to their blocks.
+
     {1 Recognised forms (closed) for compilation/execution reach}
 
     A file (or harness value) reaches backend compilation or execution iff its AST contains at least
@@ -39,33 +43,39 @@
 
     - a [Prelowered] seam call ({!seam_callees} with [~prelowered] or [?prelowered]);
     - a direct backend compiler reference ({!compiler_entries});
-    - an identifier matching {!compile_entries} (after leading module-alias expansion, including
-      functor applications such as [module A = Autotune.Make (D)], or prefixed by a file-wide
-      opened/included module — including an alias expanded under an opened module such as
-      [open Autotune; module Search = Make (D); Search.compile_advisory]):
+    - an identifier matching {!compile_entries} (under lexical module-alias and [open]/[include]
+      resolution, including functor applications such as [module A = Autotune.Make (D)] and
+      [open Autotune; module Search = Make (D)]):
       [Context.{compile, compile_outcome, relink_outcome, run}],
       [Train.{to_routine, run, run_once, forward_once, update_once, init_params, tune_placements}],
-      [Autotune.{compile, compile_outcome, compile_advisory, model_default, seeded_default,
-       time_routine, tune, tune_deferred, compile_deferred}] (directly or via [Autotune.Make]),
+      [Autotune.Context_driver.{compile, compile_outcome, relink_outcome, run}],
+      [Autotune.{compile_advisory, model_default, seeded_default, untuned_compile, time_routine,
+       tune, tune_deferred, compile_deferred}] (directly or via [Autotune.Make]),
       [Mixed_prec.{scaled_step, gated_step}],
-      [Calibrate.{stream, working_set, issue_sweep, launch_sweep}],
-      [Backends.{backend_module, with_backend, impl_of_backend, unwrap}], or
-      [<Backend>_b.{compile, link}] for each backend in {!Rerun_aliases.backends} ([Cc_b],
-      [Multidev_cc_b], [Cuda_b], [Hip_b], [Metal_b]);
+      [Calibrate.{stream, working_set, issue_sweep, launch_sweep}], or [<Backend>_b.{compile, link}]
+      for each backend in {!Rerun_aliases.backends} ([Cc_b], [Multidev_cc_b], [Cuda_b], [Hip_b],
+      [Metal_b]);
+    - a [compile] or [link] reference on an unpacked first-class backend module: one unpacked via
+      [let (module B) = ...], [let module B = (val ...)], [match ...], [open (val ...)], or a
+      parameter from [Backends.{backend_module, impl_of_backend, unwrap, pair_contexts}], from a
+      [.bi_module] field, from a packed named backend module, from a
+      [Backends.{with_backend, query}] callback, or carrying an [Ir.Backend_intf.Backend] /
+      [Backends.backend_module] / [Backends.backend_impl] type annotation (looking up or unpacking
+      the backend module without reaching [compile] or [link] does NOT qualify);
     - a reference to a support-library harness value whose derived closure reaches any of the above.
 
     {1 Deliberate boundaries}
 
     - Granularity is file-wide: any compilation/execution reach anywhere in a file qualifies every
-      [Staged_compilation] construction in that file, and module aliases / opens are resolved
-      file-wide without lexical shadowing. A spurious member in a mixed file costs one run; a
-      missing one is the gh-ocannl-1338 red.
+      [Staged_compilation] construction in that file. A spurious member in a mixed file costs one
+      run; a missing one is the gh-ocannl-1338 red.
     - In-memory renderers ([C_syntax.compile_proc], [C_syntax.compile_main], [Low_level.to_doc],
       [Canonical_render.emit]) are NOT backend compilation/execution entries; tests using them are
       covered by {!Codegen_text_scan}'s text-pinning census instead.
     - Compilation hidden behind an unlisted library wrapper outside the scanned support roots (not
-      in {!compile_entries} and not in a [(library)] module handed to {!harness}) is outside this
-      closed list. Attributes (such as docstrings) are skipped.
+      in {!compile_entries} and not in a [(library)] module handed to {!harness}), or a first-class
+      backend module passed across an unannotated helper function boundary, is outside this closed
+      list. Attributes (such as docstrings) are skipped.
 
     {1 The tests calling a backend's compiler themselves}
 
@@ -82,7 +92,6 @@
 
 open Base
 open Ppxlib.Parsetree
-module Ast_traverse = Ppxlib.Ast_traverse
 module Asttypes = Ppxlib.Asttypes
 module Longident = Ppxlib.Longident
 
@@ -130,52 +139,63 @@ let compiler_entries =
 
 let entry_name entry = String.concat ~sep:"." entry.entry_path
 
+let named_backend_modules =
+  List.map Rerun_aliases.backends ~f:(fun backend -> String.capitalize backend ^ "_b")
+
+let backend_ops = [ "compile"; "link" ]
+
+(** Values that select or unpack a first-class backend module or backend impl without compiling on
+    their own; a [compile] or [link] call on the resulting unpacked module qualifies [Staged]. *)
+let backend_selector_entries =
+  [
+    [ "Backends"; "backend_module" ];
+    [ "Backends"; "impl_of_backend" ];
+    [ "Backends"; "unwrap" ];
+    [ "Backends"; "pair_contexts" ];
+  ]
+
+let backend_callback_entries = [ [ "Backends"; "with_backend" ]; [ "Backends"; "query" ] ]
+
 (** Closed list of backend compilation and execution entry points outside the scanned support roots.
     A [Staged_compilation] construction counts toward the GPU kernel-execution census only when its
     file also reaches at least one of these, a {!Prelowered} seam call, a {!compiler_entries}
-    reference, or a support-library harness value closing onto one (gh-ocannl-2537). *)
+    reference, a [compile]/[link] call on an unpacked first-class backend module, or a
+    support-library harness value closing onto one (gh-ocannl-2537). *)
 let compile_entries : string list list =
-  let autotune_fns =
+  let autotune_make_fns =
     [
-      "compile";
-      "compile_outcome";
       "compile_advisory";
       "model_default";
       "seeded_default";
+      "untuned_compile";
       "time_routine";
       "tune";
       "tune_deferred";
       "compile_deferred";
     ]
   in
-  [
-    [ "Context"; "compile" ];
-    [ "Context"; "compile_outcome" ];
-    [ "Context"; "relink_outcome" ];
-    [ "Context"; "run" ];
-    [ "Train"; "to_routine" ];
-    [ "Train"; "run" ];
-    [ "Train"; "run_once" ];
-    [ "Train"; "forward_once" ];
-    [ "Train"; "update_once" ];
-    [ "Train"; "init_params" ];
-    [ "Train"; "tune_placements" ];
-    [ "Mixed_prec"; "scaled_step" ];
-    [ "Mixed_prec"; "gated_step" ];
-    [ "Calibrate"; "stream" ];
-    [ "Calibrate"; "working_set" ];
-    [ "Calibrate"; "issue_sweep" ];
-    [ "Calibrate"; "launch_sweep" ];
-    [ "Backends"; "backend_module" ];
-    [ "Backends"; "with_backend" ];
-    [ "Backends"; "impl_of_backend" ];
-    [ "Backends"; "unwrap" ];
-  ]
-  @ List.concat_map Rerun_aliases.backends ~f:(fun backend ->
-      let m = String.capitalize backend ^ "_b" in
-      [ [ m; "compile" ]; [ m; "link" ] ])
-  @ List.map autotune_fns ~f:(fun fn -> [ "Autotune"; fn ])
-  @ List.map autotune_fns ~f:(fun fn -> [ "Autotune"; "Make"; fn ])
+  let driver_fns = [ "compile"; "compile_outcome"; "relink_outcome"; "run" ] in
+  List.map driver_fns ~f:(fun fn -> [ "Context"; fn ])
+  @ List.map driver_fns ~f:(fun fn -> [ "Autotune"; "Context_driver"; fn ])
+  @ [
+      [ "Train"; "to_routine" ];
+      [ "Train"; "run" ];
+      [ "Train"; "run_once" ];
+      [ "Train"; "forward_once" ];
+      [ "Train"; "update_once" ];
+      [ "Train"; "init_params" ];
+      [ "Train"; "tune_placements" ];
+      [ "Mixed_prec"; "scaled_step" ];
+      [ "Mixed_prec"; "gated_step" ];
+      [ "Calibrate"; "stream" ];
+      [ "Calibrate"; "working_set" ];
+      [ "Calibrate"; "issue_sweep" ];
+      [ "Calibrate"; "launch_sweep" ];
+    ]
+  @ List.concat_map named_backend_modules ~f:(fun m ->
+      List.map backend_ops ~f:(fun op -> [ m; op ]))
+  @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune"; fn ])
+  @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune"; "Make"; fn ])
 
 (** The spellings the two direct routes are recognized by. The constructor and the label are
     [Low_level.t]'s and [Context]'s own; the callee names keep [Context.link_delta]'s link-free
@@ -196,124 +216,6 @@ let module_name_of_path path =
   in
   String.capitalize stem
 
-let flatten = Longident.flatten_exn
-
-type scope = {
-  aliases : (string * string list) list;
-  opened : string list list;
-  included : string list list;
-  items : (string * expression) list;
-}
-(** What a parsed source says about the modules it reaches: its aliases ([module H = Bench_harness],
-    at any depth), the module paths it opens or includes (file-wide, whatever their scope), the
-    paths it includes alone, and its value bindings at structure level, nested modules flattened. *)
-
-let rec module_path me =
-  match me.pmod_desc with
-  | Pmod_ident { txt; _ } -> Some (flatten txt)
-  | Pmod_constraint (me, _) -> module_path me
-  | Pmod_apply (me, _) -> module_path me
-  | _ -> None
-
-let scope_of structure =
-  let aliases = ref [] and opened = ref [] and included = ref [] in
-  let alias name me =
-    match (name, module_path me) with
-    | Some name, Some path -> aliases := (name, path) :: !aliases
-    | _ -> ()
-  in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
-      method! attribute _ = ()
-
-      method! module_binding mb =
-        alias mb.pmb_name.txt mb.pmb_expr;
-        super#module_binding mb
-
-      method! expression e =
-        (match e.pexp_desc with
-        | Pexp_letmodule ({ txt; _ }, me, _) -> alias txt me
-        | Pexp_open (od, _) ->
-            Option.iter (module_path od.popen_expr) ~f:(fun p -> opened := p :: !opened)
-        | _ -> ());
-        super#expression e
-
-      method! open_declaration od =
-        Option.iter (module_path od.popen_expr) ~f:(fun p -> opened := p :: !opened);
-        super#open_declaration od
-
-      method! include_declaration id =
-        Option.iter (module_path id.pincl_mod) ~f:(fun p ->
-            opened := p :: !opened;
-            included := p :: !included);
-        super#include_declaration id
-    end
-  in
-  iterator#structure structure;
-  let rec items_of structure =
-    List.concat_map structure ~f:(fun item ->
-        match item.pstr_desc with
-        | Pstr_value (_, bindings) ->
-            List.filter_map bindings ~f:(fun vb ->
-                match vb.pvb_pat.ppat_desc with
-                | Ppat_var { txt; _ } -> Some (txt, vb.pvb_expr)
-                | Ppat_constraint ({ ppat_desc = Ppat_var { txt; _ }; _ }, _) ->
-                    Some (txt, vb.pvb_expr)
-                | _ -> None)
-        | Pstr_module { pmb_expr; _ } -> items_of_module pmb_expr
-        | Pstr_recmodule mbs -> List.concat_map mbs ~f:(fun mb -> items_of_module mb.pmb_expr)
-        | _ -> [])
-  and items_of_module me =
-    match me.pmod_desc with
-    | Pmod_structure s -> items_of s
-    | Pmod_constraint (me, _) -> items_of_module me
-    | _ -> []
-  in
-  { aliases = !aliases; opened = !opened; included = !included; items = items_of structure }
-
-(** [path] with a leading alias the file binds replaced by what it names, followed a few steps (an
-    alias of an alias), never forever. *)
-let expand scope path =
-  let rec go fuel path =
-    match path with
-    | first :: rest when fuel > 0 -> (
-        match List.Assoc.find scope.aliases first ~equal:String.equal with
-        | Some target -> go (fuel - 1) (target @ rest)
-        | None -> path)
-    | _ -> path
-  in
-  go 4 path
-
-(** The harness module a module path reaches: its rightmost component that names one, so that
-    [Test_utils.Generated] and a bare [Generated] answer alike. *)
-let harness_module_of ~known scope path = List.find (List.rev (expand scope path)) ~f:known
-
-let candidates_of scope path =
-  let expanded = expand scope path in
-  expanded
-  :: List.concat_map scope.opened ~f:(fun opened ->
-      let opened = expand scope opened in
-      [ opened @ path; opened @ expanded ])
-
-(** The compiler entries an identifier [path], spelled in a file with [scope], names: those whose
-    path is a suffix of the identifier's with its leading alias expanded, or of the identifier
-    prefixed by a module the file opens -- so [compiler_command] under [open Cc_backend] counts, and
-    [Impl.hip_to_code] under [open Hip_backend]. *)
-let entries_at scope path =
-  let candidates = candidates_of scope path in
-  List.filter compiler_entries ~f:(fun entry ->
-      List.exists candidates ~f:(fun candidate ->
-          List.is_suffix candidate ~suffix:entry.entry_path ~equal:String.equal))
-
-(** Whether an identifier [path], spelled in a file with [scope], names a backend compilation or
-    execution entry point in {!compile_entries}. *)
-let compiles_at scope path =
-  let candidates = candidates_of scope path in
-  List.exists compile_entries ~f:(fun entry_path ->
-      List.exists candidates ~f:(fun candidate ->
-          List.is_suffix candidate ~suffix:entry_path ~equal:String.equal))
-
 type harness = {
   modules : Set.M(String).t;  (** every support module read, executing or not *)
   values : route list Map.M(String).t;
@@ -324,86 +226,397 @@ type harness = {
           qualify [Staged_compilation] constructions in callers (gh-ocannl-2537) *)
 }
 
-(** The harness keys in [mem] that [path] (a reference inside a file with [scope], itself the module
-    [self] when a harness module) resolves to: a key it names, or -- a bare name -- one of [self]'s
-    own or of a module the file opens. *)
-let resolve_keys ~modules ~mem ~self scope path =
-  let known m = Set.mem modules m in
-  let find m v =
-    let key = m ^ "." ^ v in
-    Option.some_if (mem key) key
+let empty_harness =
+  {
+    modules = Set.empty (module String);
+    values = Map.empty (module String);
+    compilers = Set.empty (module String);
+  }
+
+(** Every module prefix in {!compiler_entries}, {!compile_entries}, {!backend_selector_entries},
+    {!backend_callback_entries} and {!harness.modules} has length at most 2, so keeping suffixes of
+    length at most 2 keeps path sets linear in the number of active [open]s without dropping any
+    entry suffix. *)
+let cap_prefix path =
+  let len = List.length path in
+  if len <= 2 then path else List.drop path (len - 2)
+
+let dedup_paths paths = List.dedup_and_sort paths ~compare:(List.compare String.compare)
+
+type mod_denotes = Paths of string list list | Unpacked_backend | Shadowed
+type val_denotes = Local | Backend_val | Top_self | Opened of mod_denotes
+
+(* Sentinel key in [Lexical_scope.env.frames] carrying active [open]s, which never collides with an
+   OCaml identifier and automatically pops when a local [let open] or nested structure ends. *)
+let open_frame_key = "$open"
+
+let active_opens (env : (val_denotes, mod_denotes) Lexical_scope.env) =
+  List.filter_map env.frames ~f:(fun frame ->
+      match Map.find frame open_frame_key with Some (Opened m) -> Some m | _ -> None)
+
+let push_open env m =
+  Lexical_scope.push_frame env (Map.singleton (module String) open_frame_key (Opened m))
+
+let matches_any_entry candidates entries =
+  List.exists entries ~f:(fun entry_path ->
+      List.exists candidates ~f:(fun candidate ->
+          List.is_suffix candidate ~suffix:entry_path ~equal:String.equal))
+
+let compiler_entries_matching candidates =
+  List.filter compiler_entries ~f:(fun entry ->
+      List.exists candidates ~f:(fun candidate ->
+          List.is_suffix candidate ~suffix:entry.entry_path ~equal:String.equal))
+
+let harness_module_of ~known path =
+  match List.last path with Some m when known m -> Some m | _ -> None
+
+let is_backend_op name = List.mem backend_ops name ~equal:String.equal
+
+let var_name_of_pat pat =
+  match pat.ppat_desc with
+  | Ppat_var { txt; _ } -> Some txt
+  | Ppat_constraint ({ ppat_desc = Ppat_var { txt; _ }; _ }, _) -> Some txt
+  | _ -> None
+
+(** Walks a structure with {!Lexical_scope.scoped}, resolving module aliases at their bindings and
+    tracking active opens, unpacked first-class backend modules, kernel-text routes, compiler
+    entries, and compilation reach. *)
+let make_walker ~harness ~self ~on_item ~on_include =
+  let known m = Set.mem harness.modules m in
+  let routes = ref [] in
+  let compiles = ref false in
+  let entries_found = ref [] in
+  let exclude_key : string option ref = ref None in
+  let keep_key key =
+    match !exclude_key with None -> true | Some self_key -> not (String.equal key self_key)
   in
-  match List.rev path with
-  | [] -> []
-  | [ name ] ->
-      let candidates =
-        Option.to_list self
-        @ List.filter_map scope.opened ~f:(fun p -> harness_module_of ~known scope p)
-      in
-      List.filter_map candidates ~f:(fun m -> find m name)
-  | name :: rev_modules -> (
-      match harness_module_of ~known scope (List.rev rev_modules) with
-      | Some m -> Option.to_list (find m name)
-      | None -> [])
+  let record_harness_key key =
+    if keep_key key then (
+      if Map.mem harness.values key then routes := Through key :: !routes;
+      if Set.mem harness.compilers key then compiles := true)
+  in
+  let record_candidates candidates =
+    let direct = compiler_entries_matching candidates in
+    if not (List.is_empty direct) then (
+      entries_found := direct @ !entries_found;
+      routes := List.map direct ~f:(fun e -> Compiles e.entry_backend) @ !routes;
+      compiles := true);
+    if matches_any_entry candidates compile_entries then compiles := true
+  in
+  let walker =
+    object (self_obj)
+      inherit [val_denotes, mod_denotes] Lexical_scope.scoped as super
+      method local = Local
+      method! shadowed = Some Shadowed
+      method! attribute _ a = a
 
-let resolve harness ~self scope path =
-  resolve_keys ~modules:harness.modules ~mem:(Map.mem harness.values) ~self scope path
+      method module_path (env : (val_denotes, mod_denotes) Lexical_scope.env) lid =
+        let rec resolve = function
+          | Longident.Lident name -> (
+              match Map.find env.Lexical_scope.modules name with
+              | Some denotes -> Some denotes
+              | None ->
+                  let from_opens =
+                    List.concat_map (active_opens env) ~f:(function
+                      | Paths ps -> List.map ps ~f:(fun p -> cap_prefix (p @ [ name ]))
+                      | Unpacked_backend | Shadowed -> [])
+                  in
+                  Some (Paths (dedup_paths ([ name ] :: from_opens))))
+          | Longident.Ldot (parent, name) -> (
+              match resolve parent with
+              | Some (Paths ps) ->
+                  Some (Paths (dedup_paths (List.map ps ~f:(fun p -> cap_prefix (p @ [ name ])))))
+              | Some (Unpacked_backend | Shadowed) | None -> Some Shadowed)
+          | Longident.Lapply (fn, _) -> resolve fn
+        in
+        resolve lid
 
-let resolve_compilers harness ~self scope path =
-  resolve_keys ~modules:harness.modules ~mem:(Set.mem harness.compilers) ~self scope path
+      method ident_candidates env lid =
+        match lid with
+        | Longident.Lident name ->
+            let from_opens =
+              List.concat_map (active_opens env) ~f:(function
+                | Paths ps -> List.map ps ~f:(fun p -> p @ [ name ])
+                | Unpacked_backend | Shadowed -> [])
+            in
+            dedup_paths ([ name ] :: from_opens)
+        | Longident.Ldot (qualifier, name) -> (
+            match self_obj#module_path env qualifier with
+            | Some (Paths ps) -> dedup_paths (List.map ps ~f:(fun p -> p @ [ name ]))
+            | Some (Unpacked_backend | Shadowed) | None -> [])
+        | Longident.Lapply _ -> []
 
-(* The routes and compilation-reach flag found anywhere under a node, each reference resolved by
-   [resolve_ref] and [resolve_compiler], and matched against compiler/compile entries by
-   [entries_of] and [is_compile_entry]. *)
-let collector ~resolve_ref ~resolve_compiler ~entries_of ~is_compile_entry =
-  object
-    inherit [route list * bool] Ast_traverse.fold as super
-    method! attribute _ acc = acc
+      method is_backend_module_type env mty =
+        match mty.pmty_desc with
+        | Pmty_ident { txt; _ } ->
+            matches_any_entry (self_obj#ident_candidates env txt) [ [ "Backend_intf"; "Backend" ] ]
+        | Pmty_with (inner, _) -> self_obj#is_backend_module_type env inner
+        | _ -> false
 
-    method! expression e (routes, compiles) =
-      let acc =
+      method is_backend_package_type env ct =
+        match ct.ptyp_desc with
+        | Ptyp_package ({ txt; _ }, _) ->
+            matches_any_entry (self_obj#ident_candidates env txt) [ [ "Backend_intf"; "Backend" ] ]
+        | Ptyp_constr ({ txt; _ }, _) ->
+            matches_any_entry
+              (self_obj#ident_candidates env txt)
+              [ [ "Backends"; "backend_module" ]; [ "Backends"; "backend_impl" ] ]
+        | Ptyp_alias (inner, _) | Ptyp_poly (_, inner) -> self_obj#is_backend_package_type env inner
+        | _ -> false
+
+      method is_backend_carrier env expr =
+        match expr.pexp_desc with
+        | Pexp_constraint (inner, ct) | Pexp_coerce (inner, _, ct) ->
+            self_obj#is_backend_package_type env ct || self_obj#is_backend_carrier env inner
+        | Pexp_ident { txt; _ } -> (
+            match txt with
+            | Lident v -> (
+                match Lexical_scope.lookup env v with
+                | Some Backend_val -> true
+                | Some (Local | Top_self | Opened _) -> false
+                | None ->
+                    matches_any_entry (self_obj#ident_candidates env txt) backend_selector_entries)
+            | Ldot _ ->
+                matches_any_entry (self_obj#ident_candidates env txt) backend_selector_entries
+            | Lapply _ -> false)
+        | Pexp_apply (fn, _) -> self_obj#is_backend_carrier env fn
+        | Pexp_field (_, { txt; _ }) -> String.equal (Longident.last_exn txt) "bi_module"
+        | Pexp_pack me -> (
+            match self_obj#module_of env me with
+            | Some Unpacked_backend -> true
+            | Some (Paths paths) ->
+                List.exists paths ~f:(fun p ->
+                    List.exists named_backend_modules ~f:(fun m ->
+                        List.is_suffix p ~suffix:[ m ] ~equal:String.equal))
+            | Some Shadowed | None -> false)
+        | Pexp_let (rec_flag, bindings, body) ->
+            let denotes = self_obj#denotations env rec_flag bindings in
+            self_obj#is_backend_carrier (self_obj#bind_group env bindings denotes) body
+        | Pexp_open ({ popen_expr; _ }, body) ->
+            let inner =
+              self_obj#opened ~top:false ~include_:false env (self_obj#module_of env popen_expr)
+            in
+            self_obj#is_backend_carrier inner body
+        | Pexp_letmodule ({ txt = Some name; _ }, me, body) ->
+            self_obj#is_backend_carrier (self_obj#bind_module env name me) body
+        | _ -> false
+
+      method! module_of env me =
+        match me.pmod_desc with
+        | Pmod_ident { txt; _ } -> self_obj#module_path env txt
+        | Pmod_constraint (inner, mty) -> (
+            match self_obj#module_of env inner with
+            | Some Unpacked_backend -> Some Unpacked_backend
+            | Some (Paths _ as p) -> Some p
+            | _ ->
+                if self_obj#is_backend_module_type env mty then Some Unpacked_backend
+                else self_obj#shadowed)
+        | Pmod_apply (fn, _) -> self_obj#module_of env fn
+        | Pmod_unpack expr ->
+            if self_obj#is_backend_carrier env expr then Some Unpacked_backend
+            else self_obj#shadowed
+        | _ -> self_obj#shadowed
+
+      method! opened ~top ~include_ env m =
+        let _ = top in
+        (if include_ then
+           match m with
+           | Some (Paths ps) ->
+               List.iter ps ~f:(fun p ->
+                   Option.iter (harness_module_of ~known p) ~f:(fun inc -> on_include inc))
+           | _ -> ());
+        match m with Some m -> push_open env m | None -> env
+
+      method pattern_unpacks_classified env ~carrier pat =
+        let rec go carrier p acc =
+          match p.ppat_desc with
+          | Ppat_unpack { txt = Some name; _ } -> (name, carrier) :: acc
+          | Ppat_constraint (inner, ct) ->
+              go (carrier || self_obj#is_backend_package_type env ct) inner acc
+          | Ppat_alias (inner, _) | Ppat_lazy inner | Ppat_exception inner -> go carrier inner acc
+          | Ppat_open (_, inner) -> go carrier inner acc
+          | Ppat_tuple ps | Ppat_array ps ->
+              List.fold ps ~init:acc ~f:(fun acc p -> go carrier p acc)
+          | Ppat_construct (_, Some (_, inner)) | Ppat_variant (_, Some inner) ->
+              go carrier inner acc
+          | Ppat_or (p1, p2) -> go carrier p2 (go carrier p1 acc)
+          | Ppat_record (fields, _) ->
+              List.fold fields ~init:acc ~f:(fun acc ({ txt; _ }, sub) ->
+                  let field_carrier =
+                    carrier || String.equal (Longident.last_exn txt) "bi_module"
+                  in
+                  go field_carrier sub acc)
+          | _ -> acc
+        in
+        go carrier pat []
+
+      method bind_unpacks (env : (val_denotes, mod_denotes) Lexical_scope.env) ~carrier patterns =
+        let modules =
+          List.fold patterns ~init:env.Lexical_scope.modules ~f:(fun modules pat ->
+              List.fold (self_obj#pattern_unpacks_classified env ~carrier pat) ~init:modules
+                ~f:(fun modules (name, is_backend) ->
+                  Map.set modules ~key:name
+                    ~data:(if is_backend then Unpacked_backend else Shadowed)))
+        in
+        { env with Lexical_scope.modules }
+
+      method! bind_patterns env patterns =
+        let env = Lexical_scope.bind_values env (Lexical_scope.pattern_vars patterns) Local in
+        self_obj#bind_unpacks env ~carrier:false patterns
+
+      method! bind_parameter env _ pat = self_obj#bind_patterns env [ pat ]
+
+      method bind_pattern_with_carrier env ~carrier pat =
+        let denote = if carrier then Backend_val else Local in
+        let env = Lexical_scope.bind_values env (Lexical_scope.pattern_vars [ pat ]) denote in
+        self_obj#bind_unpacks env ~carrier [ pat ]
+
+      method! binding_denotes env binding =
+        if self_obj#is_backend_carrier env binding.pvb_expr then Backend_val else Local
+
+      method! bind_group env bindings denotes =
+        List.fold2_exn bindings denotes ~init:env ~f:(fun env b denote ->
+            let carrier = match denote with Backend_val -> true | _ -> false in
+            let env =
+              Lexical_scope.bind_values env (Lexical_scope.pattern_vars [ b.pvb_pat ]) denote
+            in
+            self_obj#bind_unpacks env ~carrier [ b.pvb_pat ])
+
+      method! recursive_denotes ~top env bindings =
+        let base = super#recursive_denotes ~top env bindings in
+        match (self, top) with
+        | Some _, true -> List.map base ~f:(function Backend_val -> Backend_val | _ -> Top_self)
+        | _ -> base
+
+      method! define ~top env rec_flag bindings ~walk =
+        let walk_binding b =
+          match (self, var_name_of_pat b.pvb_pat) with
+          | Some m, Some v ->
+              let saved_routes = !routes
+              and saved_compiles = !compiles
+              and saved_exclude = !exclude_key in
+              routes := [];
+              compiles := false;
+              exclude_key := Some (m ^ "." ^ v);
+              walk env b;
+              on_item v (List.dedup_and_sort !routes ~compare:compare_route) !compiles;
+              routes := saved_routes;
+              compiles := saved_compiles;
+              exclude_key := saved_exclude
+          | _ -> walk env b
+        in
+        List.iter bindings ~f:walk_binding;
+        let base = self_obj#denotations env rec_flag bindings in
+        match (self, top) with
+        | Some _, true -> List.map base ~f:(function Backend_val -> Backend_val | _ -> Top_self)
+        | _ -> base
+
+      method! ident env ident =
+        match ident.txt with
+        | Lident name -> (
+            match Lexical_scope.lookup env name with
+            | Some Top_self -> Option.iter self ~f:(fun m -> record_harness_key (m ^ "." ^ name))
+            | Some (Local | Backend_val | Opened _) -> ()
+            | None ->
+                let opens = active_opens env in
+                if
+                  is_backend_op name
+                  && List.exists opens ~f:(function Unpacked_backend -> true | _ -> false)
+                then compiles := true;
+                let candidates = self_obj#ident_candidates env ident.txt in
+                record_candidates candidates;
+                List.iter opens ~f:(function
+                  | Paths ps ->
+                      List.iter ps ~f:(fun p ->
+                          Option.iter (harness_module_of ~known p) ~f:(fun m ->
+                              record_harness_key (m ^ "." ^ name)))
+                  | Unpacked_backend | Shadowed -> ()))
+        | Ldot (qualifier, name) -> (
+            match self_obj#module_path env qualifier with
+            | Some Unpacked_backend -> if is_backend_op name then compiles := true
+            | Some (Paths ps) ->
+                let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
+                record_candidates candidates;
+                List.iter ps ~f:(fun p ->
+                    Option.iter (harness_module_of ~known p) ~f:(fun m ->
+                        record_harness_key (m ^ "." ^ name)))
+            | Some Shadowed | None -> ())
+        | Lapply _ -> ()
+
+      method walk_backend_callback env fn_expr =
+        match fn_expr.pexp_desc with
+        | Pexp_function (params, constraint_, body) ->
+            let env, _ =
+              List.fold params ~init:(env, true) ~f:(fun (env, first_val) param ->
+                  match param.pparam_desc with
+                  | Pparam_val (_, default, pattern) ->
+                      Option.iter default ~f:(fun d ->
+                          ignore (self_obj#expression env d : expression));
+                      ignore (self_obj#pattern env pattern : pattern);
+                      let env =
+                        if first_val then
+                          self_obj#bind_pattern_with_carrier env ~carrier:true pattern
+                        else self_obj#bind_patterns env [ pattern ]
+                      in
+                      (env, false)
+                  | Pparam_newtype _ -> (env, first_val))
+            in
+            Option.iter constraint_ ~f:(fun c ->
+                ignore (self_obj#type_constraint env c : type_constraint));
+            (match body with
+            | Pfunction_body b -> ignore (self_obj#expression env b : expression)
+            | Pfunction_cases (cases, _, _) ->
+                List.iter cases ~f:(fun c -> ignore (self_obj#case env c : case)));
+            fn_expr
+        | _ -> self_obj#expression env fn_expr
+
+      method! expression env e =
         match e.pexp_desc with
         | Pexp_construct ({ txt; _ }, _)
           when String.equal (Longident.last_exn txt) staged_constructor ->
-            (Staged :: routes, compiles)
-        | Pexp_apply ({ pexp_desc = Pexp_ident { txt; _ }; _ }, args)
-          when List.mem seam_callees (Longident.last_exn txt) ~equal:String.equal
-               && List.exists args ~f:(fun (label, _) ->
-                   match label with
-                   | Asttypes.Labelled l | Asttypes.Optional l -> String.equal l seam_label
-                   | Asttypes.Nolabel -> false) ->
-            (Prelowered :: routes, true)
-        | Pexp_ident { txt; _ } ->
-            let path = flatten txt in
-            let direct_entries = entries_of path in
-            let compiles =
-              compiles
-              || (not (List.is_empty direct_entries))
-              || is_compile_entry path
-              || not (List.is_empty (resolve_compiler path))
-            in
-            let routes =
-              List.map direct_entries ~f:(fun entry -> Compiles entry.entry_backend)
-              @ List.map (resolve_ref path) ~f:(fun v -> Through v)
-              @ routes
-            in
-            (routes, compiles)
-        | _ -> (routes, compiles)
-      in
-      super#expression e acc
-  end
-
-let scan_expr harness ~self ~exclude_key scope expr =
-  let keep_other = List.filter ~f:(fun other -> not (String.equal other exclude_key)) in
-  let routes, compiles =
-    (collector
-       ~resolve_ref:(fun path -> keep_other (resolve harness ~self scope path))
-       ~resolve_compiler:(fun path -> keep_other (resolve_compilers harness ~self scope path))
-       ~entries_of:(entries_at scope) ~is_compile_entry:(compiles_at scope))
-      #expression
-      expr ([], false)
+            routes := Staged :: !routes;
+            super#expression env e
+        | Pexp_apply (({ pexp_desc = Pexp_ident { txt; _ }; _ } as callee), args) ->
+            if
+              List.mem seam_callees (Longident.last_exn txt) ~equal:String.equal
+              && List.exists args ~f:(fun (label, _) ->
+                  match label with
+                  | Asttypes.Labelled l | Asttypes.Optional l -> String.equal l seam_label
+                  | Asttypes.Nolabel -> false)
+            then (
+              routes := Prelowered :: !routes;
+              compiles := true);
+            if matches_any_entry (self_obj#ident_candidates env txt) backend_callback_entries then (
+              ignore (self_obj#expression env callee : expression);
+              List.iter args ~f:(fun (_, arg) ->
+                  match arg.pexp_desc with
+                  | Pexp_record (fields, base) ->
+                      Option.iter base ~f:(fun b -> ignore (self_obj#expression env b : expression));
+                      List.iter fields ~f:(fun ({ txt = field; _ }, field_expr) ->
+                          let field_name = Longident.last_exn field in
+                          if String.equal field_name "f" || String.equal field_name "q" then
+                            ignore (self_obj#walk_backend_callback env field_expr : expression)
+                          else ignore (self_obj#expression env field_expr : expression))
+                  | _ -> ignore (self_obj#expression env arg : expression));
+              e)
+            else super#expression env e
+        | Pexp_match (scrutinee, cases) ->
+            ignore (self_obj#expression env scrutinee : expression);
+            let carrier = self_obj#is_backend_carrier env scrutinee in
+            List.iter cases ~f:(fun c ->
+                let inner = self_obj#bind_pattern_with_carrier env ~carrier c.pc_lhs in
+                ignore (self_obj#pattern env c.pc_lhs : pattern);
+                Option.iter c.pc_guard ~f:(fun g ->
+                    ignore (self_obj#expression inner g : expression));
+                ignore (self_obj#expression inner c.pc_rhs : expression));
+            e
+        | _ -> super#expression env e
+    end
   in
-  (List.dedup_and_sort routes ~compare:compare_route, compiles)
+  let empty_env : (val_denotes, mod_denotes) Lexical_scope.env =
+    { frames = []; modules = Map.empty (module String) }
+  in
+  (walker, empty_env, routes, compiles, entries_found)
 
 (** The harness frontier, closed under reference over [modules] -- each a module name with its
     source. Every value's routes and compilation reach are recomputed each round until none changes;
@@ -411,48 +624,45 @@ let scan_expr harness ~self ~exclude_key scope expr =
     cannot read would leave its callers off the census silently. *)
 let harness modules =
   let parsed =
-    List.map modules ~f:(fun (name, contents) ->
-        (name, scope_of (Codegen_text_scan.structure_of contents)))
+    List.map modules ~f:(fun (name, contents) -> (name, Codegen_text_scan.structure_of contents))
   in
   let names = Set.of_list (module String) (List.map parsed ~f:fst) in
   let step harness =
     List.fold parsed ~init:(harness.values, harness.compilers)
-      ~f:(fun (values, compilers) (m, scope) ->
-        let values, compilers =
-          List.fold scope.items ~init:(values, compilers) ~f:(fun (values, compilers) (v, body) ->
+      ~f:(fun (values, compilers) (m, structure) ->
+        let values_ref = ref values in
+        let compilers_ref = ref compilers in
+        let included_ref = ref [] in
+        let walker, empty_env, _, _, _ =
+          make_walker ~harness ~self:(Some m)
+            ~on_item:(fun v item_routes item_compiles ->
               let key = m ^ "." ^ v in
-              let routes, body_compiles =
-                scan_expr harness ~self:(Some m) ~exclude_key:key scope body
-              in
-              let values =
-                if List.is_empty routes then values else Map.set values ~key ~data:routes
-              in
-              let compilers = if body_compiles then Set.add compilers key else compilers in
-              (values, compilers))
+              if not (List.is_empty item_routes) then
+                values_ref := Map.set !values_ref ~key ~data:item_routes;
+              if item_compiles then compilers_ref := Set.add !compilers_ref key)
+            ~on_include:(fun inc -> included_ref := inc :: !included_ref)
         in
+        ignore (walker#structure empty_env structure : structure);
         (* An include re-exports: what the included module reaches, this one reaches by the same
            name, unless a binding of its own says more. *)
-        List.fold scope.included ~init:(values, compilers) ~f:(fun (values, compilers) path ->
-            match harness_module_of ~known:(Set.mem names) scope path with
-            | None -> (values, compilers)
-            | Some inc ->
-                let values =
-                  Map.fold harness.values ~init:values ~f:(fun ~key ~data:_ values ->
-                      match String.lsplit2 key ~on:'.' with
-                      | Some (owner, v) when String.equal owner inc ->
-                          Map.update values
-                            (m ^ "." ^ v)
-                            ~f:(function Some routes -> routes | None -> [ Through key ])
-                      | _ -> values)
-                in
-                let compilers =
-                  Set.fold harness.compilers ~init:compilers ~f:(fun compilers key ->
-                      match String.lsplit2 key ~on:'.' with
-                      | Some (owner, v) when String.equal owner inc ->
-                          Set.add compilers (m ^ "." ^ v)
-                      | _ -> compilers)
-                in
-                (values, compilers)))
+        List.fold !included_ref ~init:(!values_ref, !compilers_ref)
+          ~f:(fun (values, compilers) inc ->
+            let values =
+              Map.fold harness.values ~init:values ~f:(fun ~key ~data:_ values ->
+                  match String.lsplit2 key ~on:'.' with
+                  | Some (owner, v) when String.equal owner inc ->
+                      Map.update values
+                        (m ^ "." ^ v)
+                        ~f:(function Some routes -> routes | None -> [ Through key ])
+                  | _ -> values)
+            in
+            let compilers =
+              Set.fold harness.compilers ~init:compilers ~f:(fun compilers key ->
+                  match String.lsplit2 key ~on:'.' with
+                  | Some (owner, v) when String.equal owner inc -> Set.add compilers (m ^ "." ^ v)
+                  | _ -> compilers)
+            in
+            (values, compilers)))
   in
   let rec close harness =
     let values, compilers = step harness in
@@ -485,17 +695,12 @@ let base_routes harness routes =
     not parse. *)
 let classify harness ~contents =
   let structure = Codegen_text_scan.structure_of contents in
-  let scope = scope_of structure in
-  let routes, file_compiles =
-    (collector
-       ~resolve_ref:(resolve harness ~self:None scope)
-       ~resolve_compiler:(resolve_compilers harness ~self:None scope)
-       ~entries_of:(entries_at scope) ~is_compile_entry:(compiles_at scope))
-      #structure
-      structure ([], false)
+  let walker, empty_env, routes_ref, compiles_ref, _ =
+    make_walker ~harness ~self:None ~on_item:(fun _ _ _ -> ()) ~on_include:(fun _ -> ())
   in
-  let routes = List.dedup_and_sort routes ~compare:compare_route in
-  if file_compiles then routes
+  ignore (walker#structure empty_env structure : structure);
+  let routes = List.dedup_and_sort !routes_ref ~compare:compare_route in
+  if !compiles_ref then routes
   else
     List.filter routes ~f:(function
       | Staged -> false
@@ -516,19 +721,10 @@ let restrict harness ~keep routes =
     [contents] does not parse. *)
 let entries_named ~contents =
   let structure = Codegen_text_scan.structure_of contents in
-  let scope = scope_of structure in
-  let found = ref [] in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
-      method! attribute _ = ()
-
-      method! expression e =
-        (match e.pexp_desc with
-        | Pexp_ident { txt; _ } -> found := entries_at scope (flatten txt) @ !found
-        | _ -> ());
-        super#expression e
-    end
+  let walker, empty_env, _, _, entries_ref =
+    make_walker ~harness:empty_harness ~self:None
+      ~on_item:(fun _ _ _ -> ())
+      ~on_include:(fun _ -> ())
   in
-  iterator#structure structure;
-  List.dedup_and_sort !found ~compare:Poly.compare
+  ignore (walker#structure empty_env structure : structure);
+  List.dedup_and_sort !entries_ref ~compare:Poly.compare
