@@ -102,6 +102,9 @@ top-level Declare_local across two routines: R2 intra-arm sibling Local_scope ma
 top-level Declare_local across two routines: R2 one-arm Where Local_scope does not authorize outer sibling read of y: true
 top-level Declare_local across two routines: R2 statically open Relu_gate sibling Local_scope inlines inherited y cleanly: true
 top-level Declare_local across two routines: R2 statically open Relu_gate matches mat_sib: true
+top-level Declare_local across two routines: mixed-precision int32 observable Relu_gate(65537, Local_scope tmp) + tmp stays virtual in R1: true
+top-level Declare_local across two routines: mixed-precision int32 observable Relu_gate(65537, ...) inlines cleanly in R2: true
+top-level Declare_local across two routines: mixed-precision int32 open Relu_gate matches materialized oracle (2 * (11 + 7)): true
 top-level Declare_local across two routines: R2 If-condition Local_scope supplying tmp_u inlines inherited y in guarded body: true
 top-level Declare_local across two routines: R2 If-condition Local_scope matches materialized replay-time oracle (6 + k[0]): true
 top-level Declare_local across two routines: R2 Scan_loop init Local_scope does not leak into body (refused with 19:declare-local): true

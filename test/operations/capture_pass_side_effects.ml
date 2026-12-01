@@ -1564,6 +1564,82 @@ let case_top_level_local_two_routines () =
     (label ^ ": R2 statically open Relu_gate matches mat_sib")
     (Float.equal got_open_gate mat_sib && Float.equal got_open_gate sib_expected);
 
+  (* Mixed-precision open gate on a declared-virtual observable [int32] output (gh-ocannl-2551):
+     [Relu_gate(65537, Local_scope tmp { ... }) + Get_local tmp], where literal [65537.] carries its
+     natural [single] annotation. At the operator's [int32] evaluation precision, [65537] is exact
+     and provably positive, so placement must evaluate [gate_open] at [int32] rather than [single]
+     (which widens to float precisions and loses the proof at [half]) and keep [y_i32] virtual
+     instead of raising [19:declare-local]. *)
+  let mk_i32 = node_factory ~prec:Ir.Ops.int32 ~first_id:15900 ~dims:[| 1 |] () in
+  let build_i32_open_gate ~tag ~materialize_y =
+    let k_i32 = mk_i32 (tag ^ "k") and y_i32 = mk_i32 (tag ^ "y") in
+    let out_i32 = mk_i32 (tag ^ "out") and tmp_i32_tn = mk_i32 (tag ^ "tmp") in
+    List.iter [ k_i32; out_i32 ] ~f:materialize;
+    if materialize_y then materialize y_i32
+    else (
+      virtualize y_i32;
+      Tn.set_observable y_i32);
+    virtualize tmp_i32_tn;
+    let tmp_i32 = LL.get_scope tmp_i32_tn in
+    let tmp_scope =
+      scope_of
+        ~orig_indices:[| fixed 0 |]
+        tmp_i32
+        (LL.Set_local (tmp_i32, add_own (get k_i32 [| fixed 0 |]) (c 7.)))
+    in
+    let llc_r1 =
+      set y_i32
+        [| fixed 0 |]
+        (add_own (binop_own Ir.Ops.Relu_gate (c 65537.) tmp_scope) (LL.Get_local tmp_i32))
+    in
+    let llc_r2 = set out_i32 [| fixed 0 |] (get y_i32 [| fixed 0 |]) in
+    (k_i32, y_i32, out_i32, llc_r1, llc_r2)
+  in
+  let k_i32, y_i32, out_i32, llc_i32_r1, llc_i32_r2 =
+    build_i32_open_gate ~tag:"tlruogi32" ~materialize_y:false
+  in
+  let o_i32_r1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_r1" llc_i32_r1 in
+  p
+    (label
+   ^ ": mixed-precision int32 observable Relu_gate(65537, Local_scope tmp) + tmp stays virtual in \
+      R1")
+    (known_virtual o_i32_r1 y_i32);
+  let o_i32_r2 =
+    optimize_in
+      (LL.copy_optimize_ctx o_i32_r1.LL.optimize_ctx)
+      ~name:"cpse_tlru_ogi32_r2" llc_i32_r2
+  in
+  p
+    (label ^ ": mixed-precision int32 observable Relu_gate(65537, ...) inlines cleanly in R2")
+    (known_virtual o_i32_r2 y_i32 && count_get o_i32_r2 y_i32 = 0);
+  let got_i32 =
+    (List.hd_exn
+       (execute ~name:"cpse_tlru_ogi32_r2" o_i32_r2
+          ~seed:[ (k_i32, [| 11. |]); (out_i32, blank 1) ]
+          ~read:[ out_i32 ])).(0)
+  in
+  let k_i32_m, y_i32_m, out_i32_m, llc_i32_m1, llc_i32_m2 =
+    build_i32_open_gate ~tag:"tlruogi32m" ~materialize_y:true
+  in
+  let o_i32_m1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_m1" llc_i32_m1 in
+  let ctx_i32_m =
+    run ~name:"cpse_tlru_ogi32_m1" o_i32_m1 ~seed:[ (k_i32_m, [| 11. |]); (y_i32_m, blank 1) ]
+  in
+  let o_i32_m2 =
+    optimize_in
+      (LL.copy_optimize_ctx o_i32_m1.LL.optimize_ctx)
+      ~name:"cpse_tlru_ogi32_m2" llc_i32_m2
+  in
+  let mat_i32 =
+    (List.hd_exn
+       (execute ~ctx:ctx_i32_m ~name:"cpse_tlru_ogi32_m2" o_i32_m2
+          ~seed:[ (out_i32_m, blank 1) ]
+          ~read:[ out_i32_m ])).(0)
+  in
+  p
+    (label ^ ": mixed-precision int32 open Relu_gate matches materialized oracle (2 * (11 + 7))")
+    (Float.equal got_i32 mat_i32 && Float.equal got_i32 36.);
+
   (* [If] condition [Local_scope] supplying [tmp_u] for the guarded body (emitted in one enclosing
      block by [C_syntax.pp_ll]). *)
   let out_if = mk ~dims:[| 1 |] "tlruoutif" in

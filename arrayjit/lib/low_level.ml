@@ -2864,6 +2864,50 @@ let scope_id_retracts_to_buffer ?retractable_observable_scopes plc (id : scope_i
   && ((not (keeps_observable_scope plc id.tn))
      || Option.exists retractable_observable_scopes ~f:(fun s -> Set.mem s id))
 
+(* gh-ocannl-2258, gh-ocannl-2551: [Local_scope] binders living directly in a statement's scalar
+   expression (outside any nested [Local_scope] body). [C_syntax.pp_local_defs] declares them in the
+   containing statement's shared block and orders their dependencies, so sibling operands of the
+   same statement can read them regardless of operand order. Dead [Where]/gated/projected operands
+   are skipped so an elided scope cannot authorize a live sibling read, using each operand's slot
+   evaluation precision ([operand_eval_precisions]) rather than its raw annotation (gh-ocannl-1709).
+   Shared by placement/free-local analysis and read-site replay. *)
+let scalar_sibling_scope_binders ?(scope_retracts = fun _ -> false)
+    ?(init = Set.empty (module Scope_id)) ~decided ~prec (sc : scalar_t) =
+  let empty = Set.empty (module Scope_id) in
+  let rec go acc ~prec (sc : scalar_t) =
+    match sc with
+    | Local_scope { id; _ } -> if scope_retracts id.tn then acc else Set.add acc id
+    | Get_dynamic { dyn_value = v, p; _ } -> go acc ~prec:p v
+    | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> go acc ~prec v
+    | Ternop (op, (va, pa), (vb, pb), (vc, pc)) -> (
+        let slots = operand_eval_precisions ~eval:prec (Ops.Ternop op) [| pa; pb; pc |] in
+        let acc = go acc ~prec:slots.(0) va in
+        match Ops.ternop_conditionality op with
+        | Ops.All_three -> go (go acc ~prec:slots.(1) vb) ~prec:slots.(2) vc
+        | Ops.Cond_and_one_arm -> (
+            let selection = match op with Ops.Where -> decided (va, slots.(0)) | _ -> None in
+            match selection with
+            | Some true -> go acc ~prec:slots.(1) vb
+            | Some false -> go acc ~prec:slots.(2) vc
+            | None ->
+                let b_only = go empty ~prec:slots.(1) vb and c_only = go empty ~prec:slots.(2) vc in
+                Set.union acc (Set.inter b_only c_only)))
+    | Binop (op, ((va, pa) as a), (vb, pb)) -> (
+        let slots = operand_eval_precisions ~eval:prec (Ops.Binop op) [| pa; pb |] in
+        match Ops.binop_conditionality op with
+        | Ops.Both_operands -> go (go acc ~prec:slots.(0) va) ~prec:slots.(1) vb
+        | Ops.Only_first -> go acc ~prec:slots.(0) va
+        | Ops.Only_second -> go acc ~prec:slots.(1) vb
+        | Ops.Gated_second ->
+            let acc = go acc ~prec:slots.(0) va in
+            if gate_open ~decided ~prec:slots.(0) op a then go acc ~prec:slots.(1) vb else acc)
+    | Unop (op, (va, pa)) ->
+        let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
+        go acc ~prec:slots.(0) va
+    | Constant _ | Constant_bits _ | Get _ | Get_local _ | Get_merge_buffer _ | Embed_index _ -> acc
+  in
+  go init ~prec sc
+
 (* gh-ocannl-2551: scope locals ([Get_local] / [Set_local]) referenced by a stored computation of
    [self] that are not bound inside the computation itself, paired with the retained tensor reads
    [(dep, idcs_opt, read_loops, bound)] (the read's static index vector when present, the enclosing
@@ -2876,86 +2920,60 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
        (loops:(Indexing.symbol * (int * int)) list -> scalar_arg -> bool option) option)
     ?(init_bound = Set.empty (module Scope_id)) ?(init_loops = []) ~self code =
   let empty = Set.empty (module Scope_id) in
-  let where_selection loops op a =
-    match (op, decide_where) with Ops.Where, Some dw -> dw ~loops a | _ -> None
-  in
-  (* gh-ocannl-2258, gh-ocannl-2551: unconditional live non-retracted [Local_scope] binders directly
-     in a statement's scalar expression are declared in that statement's shared block and are
-     visible to sibling operands of the same statement. Conditional operands ([Ops.Cond_and_one_arm]
-     such as [Where] arms, and [Ops.Gated_second] such as gated [Binop]s) may be elided by later
-     specialization, so only binders surviving unconditionally (in the selected arm when [Where] is
-     decided by [decide_where], or in both arms when undecided) count for siblings outside the
-     conditional. *)
-  let rec top_scope_binders loops acc (sc : scalar_t) =
-    match sc with
-    | Local_scope { id; _ } -> if scope_retracts id.tn then acc else Set.add acc id
-    | Get_dynamic { dyn_value = v, _; _ } -> top_scope_binders loops acc v
-    | Ternop (op, ((va, _) as a), (vb, _), (vc, _)) -> (
-        let acc = top_scope_binders loops acc va in
-        match Ops.ternop_conditionality op with
-        | Ops.All_three -> top_scope_binders loops (top_scope_binders loops acc vb) vc
-        | Ops.Cond_and_one_arm -> (
-            match where_selection loops op a with
-            | Some true -> top_scope_binders loops acc vb
-            | Some false -> top_scope_binders loops acc vc
-            | None ->
-                let b_only = top_scope_binders loops empty vb
-                and c_only = top_scope_binders loops empty vc in
-                Set.union acc (Set.inter b_only c_only)))
-    | Binop (op, ((va, pa) as a), (vb, _)) -> (
-        match Ops.binop_conditionality op with
-        | Ops.Both_operands -> top_scope_binders loops (top_scope_binders loops acc va) vb
-        | Ops.Only_first -> top_scope_binders loops acc va
-        | Ops.Only_second -> top_scope_binders loops acc vb
-        | Ops.Gated_second ->
-            let acc = top_scope_binders loops acc va in
-            if
-              Option.exists decide_where ~f:(fun dw -> gate_open ~decided:(dw ~loops) ~prec:pa op a)
-            then top_scope_binders loops acc vb
-            else acc)
-    | Unop (_, (a, _)) -> top_scope_binders loops acc a
-    | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
-  in
+  let tn_prec (tn : Tn.t) = Lazy.force tn.Tn.storage_prec in
+  let decided loops arg = Option.bind decide_where ~f:(fun dw -> dw ~loops arg) in
   let note_read loops bound (free, reads) tn idcs_opt =
     if Tn.equal tn self then (free, reads) else (free, (tn, idcs_opt, loops, bound) :: reads)
   in
-  let rec scalar loops bound ((free, reads) as acc) (sc : scalar_t) =
+  let rec scalar loops ~prec bound ((free, reads) as acc) (sc : scalar_t) =
     match sc with
     | Get_local id -> if Set.mem bound id then acc else (Set.add free id, reads)
     | Local_scope { id; body; _ } ->
         if scope_retracts id.tn then note_read loops bound acc id.tn None
         else fst (stmt loops (Set.add bound id) acc body)
     | Get (tn, idcs) -> note_read loops bound acc tn (Some idcs)
-    | Get_dynamic { tn; dyn_value = v, _; _ } ->
-        scalar loops bound (note_read loops bound acc tn None) v
-    | Ternop (op, ((va, _) as a), (vb, _), (vc, _)) -> (
-        let acc = scalar loops bound acc va in
+    | Get_dynamic { tn; dyn_value = v, vp; _ } ->
+        scalar loops ~prec:vp bound (note_read loops bound acc tn None) v
+    | Ternop (op, (va, pa), (vb, pb), (vc, pc)) -> (
+        let slots = operand_eval_precisions ~eval:prec (Ops.Ternop op) [| pa; pb; pc |] in
+        let acc = scalar loops ~prec:slots.(0) bound acc va in
         match Ops.ternop_conditionality op with
-        | Ops.All_three -> scalar loops bound (scalar loops bound acc vb) vc
+        | Ops.All_three ->
+            scalar loops ~prec:slots.(2) bound (scalar loops ~prec:slots.(1) bound acc vb) vc
         | Ops.Cond_and_one_arm -> (
-            match where_selection loops op a with
-            | Some true -> scalar loops bound acc vb
-            | Some false -> scalar loops bound acc vc
-            | None -> scalar_rhs loops bound (scalar_rhs loops bound acc vb) vc))
-    | Binop (op, ((va, pa) as a), ((vb, _) as b)) -> (
+            let selection =
+              match op with Ops.Where -> decided loops (va, slots.(0)) | _ -> None
+            in
+            match selection with
+            | Some true -> scalar loops ~prec:slots.(1) bound acc vb
+            | Some false -> scalar loops ~prec:slots.(2) bound acc vc
+            | None ->
+                scalar_rhs loops ~prec:slots.(2) bound
+                  (scalar_rhs loops ~prec:slots.(1) bound acc vb)
+                  vc))
+    | Binop (op, ((va, pa) as a), ((vb, pb) as b)) -> (
+        let slots = operand_eval_precisions ~eval:prec (Ops.Binop op) [| pa; pb |] in
         match Ops.binop_conditionality op with
-        | Ops.Both_operands -> scalar loops bound (scalar loops bound acc va) vb
-        | Ops.Only_first -> scalar loops bound acc va
-        | Ops.Only_second -> scalar loops bound acc vb
+        | Ops.Both_operands ->
+            scalar loops ~prec:slots.(1) bound (scalar loops ~prec:slots.(0) bound acc va) vb
+        | Ops.Only_first -> scalar loops ~prec:slots.(0) bound acc va
+        | Ops.Only_second -> scalar loops ~prec:slots.(1) bound acc vb
         | Ops.Gated_second ->
-            let acc = scalar loops bound acc va in
-            if
-              Option.exists decide_where ~f:(fun dw -> gate_open ~decided:(dw ~loops) ~prec:pa op a)
-            then scalar loops bound acc vb
-            else if
-              Option.exists decide_where ~f:(fun dw ->
-                  gate_shut ~decided:(dw ~loops) ~prec:pa op a && preserves_gate_types a b)
-            then acc
-            else scalar_rhs loops bound acc vb)
-    | Unop (_, (a, _)) -> scalar loops bound acc a
+            let acc = scalar loops ~prec:slots.(0) bound acc va in
+            let decided = decided loops in
+            if gate_open ~decided ~prec:slots.(0) op a then
+              scalar loops ~prec:slots.(1) bound acc vb
+            else if gate_shut ~decided ~prec:slots.(0) op a && preserves_gate_types a b then acc
+            else scalar_rhs loops ~prec:slots.(1) bound acc vb)
+    | Unop (op, (va, pa)) ->
+        let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
+        scalar loops ~prec:slots.(0) bound acc va
     | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
-  and scalar_rhs loops bound acc (sc : scalar_t) =
-    scalar loops (top_scope_binders loops bound sc) acc sc
+  and scalar_rhs loops ~prec bound acc (sc : scalar_t) =
+    let rhs_bound =
+      scalar_sibling_scope_binders ~scope_retracts ~init:bound ~decided:(decided loops) ~prec sc
+    in
+    scalar loops ~prec rhs_bound acc sc
   and stmt loops bound acc (c : t) :
       (Set.M(Scope_id).t
       * (Tn.t
@@ -2977,7 +2995,8 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
         if from_ > to_ then (acc, bound)
         else
           let acc =
-            List.fold carried ~init:acc ~f:(fun acc c -> scalar_rhs loops bound acc c.init)
+            List.fold carried ~init:acc ~f:(fun acc c ->
+                scalar_rhs loops ~prec:(tn_prec c.prev.tn) bound acc c.init)
           in
           (* [C_syntax.pp_ll] closes each initializer's local-definition block before entering the
              loop, so only [c.prev] and [c.next] stay in scope inside [body]. *)
@@ -2985,23 +3004,34 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
             List.fold carried ~init:bound ~f:(fun b c -> Set.add (Set.add b c.prev) c.next)
           in
           (fst (stmt ((index, (from_, to_)) :: loops) inner_bound acc body), bound)
-    | If { cond = c, _; body } ->
-        ( fst (stmt loops (top_scope_binders loops bound c) (scalar_rhs loops bound acc c) body),
-          bound )
+    | If { cond = c, prec; body } ->
+        let cond_bound =
+          scalar_sibling_scope_binders ~scope_retracts ~init:bound ~decided:(decided loops) ~prec c
+        in
+        (fst (stmt loops cond_bound (scalar loops ~prec cond_bound acc c) body), bound)
     | Set { tn; llsc; _ } ->
-        ((if Tn.equal tn self then scalar_rhs loops bound acc llsc else acc), bound)
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
+        ( (if Tn.equal tn self then scalar_rhs loops ~prec:(tn_prec tn) bound acc llsc else acc),
+          bound )
+    | Set_dynamic { tn; dyn_value = v, vp; llsc; _ } ->
         ( (if Tn.equal tn self then
-             let rhs_bound = top_scope_binders loops (top_scope_binders loops bound v) llsc in
-             scalar loops rhs_bound (scalar loops rhs_bound acc v) llsc
+             let llsc_prec = tn_prec tn in
+             let rhs_bound =
+               scalar_sibling_scope_binders ~scope_retracts ~init:bound ~decided:(decided loops)
+                 ~prec:vp v
+             in
+             let rhs_bound =
+               scalar_sibling_scope_binders ~scope_retracts ~init:rhs_bound ~decided:(decided loops)
+                 ~prec:llsc_prec llsc
+             in
+             scalar loops ~prec:llsc_prec rhs_bound (scalar loops ~prec:vp rhs_bound acc v) llsc
            else acc),
           bound )
-    | Set_from_vec { tn; arg = a, _; _ } ->
-        ((if Tn.equal tn self then scalar_rhs loops bound acc a else acc), bound)
+    | Set_from_vec { tn; arg = a, arg_prec; _ } ->
+        ((if Tn.equal tn self then scalar_rhs loops ~prec:arg_prec bound acc a else acc), bound)
     | Set_local (id, llsc) ->
         let free, reads = acc in
         let free = if Set.mem bound id then free else Set.add free id in
-        (scalar_rhs loops bound (free, reads) llsc, bound)
+        (scalar_rhs loops ~prec:(tn_prec id.tn) bound (free, reads) llsc, bound)
     | Tile_mma { fallback; _ } -> (fst (stmt loops bound acc fallback), bound)
   in
   fst (stmt init_loops init_bound (empty, []) code)
@@ -5306,47 +5336,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     | Some None | None -> false
   in
   let top_visible_locals = ref (Set.empty (module Scope_id)) in
-  (* gh-ocannl-2258, gh-ocannl-2551: [Local_scope] binders living directly in a statement's scalar
-     expression (outside any nested [Local_scope] body). [C_syntax.pp_local_defs] declares them in
-     the containing statement's shared block and orders their dependencies, so sibling operands of
-     the same statement can read them regardless of operand order. Dead [Where]/gated/projected
-     operands are skipped so an elided scope cannot authorize a live sibling read. *)
   let scalar_sibling_scope_binders ~decided ~prec (sc : scalar_t) =
-    let rec go acc ~prec (sc : scalar_t) =
-      match sc with
-      | Local_scope { id; _ } -> if scope_retracts_to_buffer plc id.tn then acc else Set.add acc id
-      | Get_dynamic { dyn_value = v, p; _ } -> go acc ~prec:p v
-      | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) -> go acc ~prec v
-      | Ternop (op, (va, pa), (vb, pb), (vc, pc)) -> (
-          let slots = operand_eval_precisions ~eval:prec (Ops.Ternop op) [| pa; pb; pc |] in
-          let acc = go acc ~prec:slots.(0) va in
-          match Ops.ternop_conditionality op with
-          | Ops.All_three -> go (go acc ~prec:slots.(1) vb) ~prec:slots.(2) vc
-          | Ops.Cond_and_one_arm -> (
-              match decided (va, slots.(0)) with
-              | Some true -> go acc ~prec:slots.(1) vb
-              | Some false -> go acc ~prec:slots.(2) vc
-              | None ->
-                  let empty = Set.empty (module Scope_id) in
-                  let b_only = go empty ~prec:slots.(1) vb
-                  and c_only = go empty ~prec:slots.(2) vc in
-                  Set.union acc (Set.inter b_only c_only)))
-      | Binop (op, ((va, pa) as a), (vb, pb)) -> (
-          let slots = operand_eval_precisions ~eval:prec (Ops.Binop op) [| pa; pb |] in
-          match Ops.binop_conditionality op with
-          | Ops.Both_operands -> go (go acc ~prec:slots.(0) va) ~prec:slots.(1) vb
-          | Ops.Only_first -> go acc ~prec:slots.(0) va
-          | Ops.Only_second -> go acc ~prec:slots.(1) vb
-          | Ops.Gated_second ->
-              let acc = go acc ~prec:slots.(0) va in
-              if gate_open ~decided ~prec:slots.(0) op a then go acc ~prec:slots.(1) vb else acc)
-      | Unop (op, (va, pa)) ->
-          let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
-          go acc ~prec:slots.(0) va
-      | Constant _ | Constant_bits _ | Get _ | Get_local _ | Get_merge_buffer _ | Embed_index _ ->
-          acc
-    in
-    go (Set.empty (module Scope_id)) ~prec sc
+    scalar_sibling_scope_binders ~scope_retracts:(scope_retracts_to_buffer plc) ~decided ~prec sc
   in
   let rhs_in_scope_locals ~opaque ~enclosing ~visible_locals ~prec sc =
     Set.union !visible_locals
