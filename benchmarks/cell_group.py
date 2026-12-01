@@ -193,8 +193,12 @@ def launcher_handoff(env=None, *, close_fds=True, prefer_fd=True):
         return
 
     identity = launcher_identity()
-    if identity is not None:
-        child_env[LAUNCHER_ID_ENV] = identity
+    if identity is None:
+        raise RuntimeError(
+            f"failed to capture Linux launcher identity (pidfd_open unavailable and "
+            f"/proc/{os.getpid()}/stat unreadable); refusing to launch without handoff"
+        )
+    child_env[LAUNCHER_ID_ENV] = identity
     yield child_env, ()
 
 
@@ -259,7 +263,7 @@ def cancel_on_launcher_exit():
             return
         if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
             try:
-                launcher_fd = os.pidfd_open(expected_pid)
+                launcher_fd = _relocate_fd_above_stdio(os.pidfd_open(expected_pid))
             except ProcessLookupError:
                 signal.raise_signal(signal.SIGTERM)
                 return
@@ -279,13 +283,8 @@ def cancel_on_launcher_exit():
                 finally:
                     os.close(launcher_fd)
                 return
-        if os.getppid() == expected_pid:
-            _set_pdeathsig_term()
-            if os.getppid() != expected_pid or not _launcher_id_alive(expected_pid, expected_start):
-                signal.raise_signal(signal.SIGTERM)
-                return
-            _launcher_guard_pid = os.getpid()
-            return
+        # Explicit process identities always watch the launcher process, never PR_SET_PDEATHSIG
+        # (which fires when a spawning worker thread exits while the launcher process lives).
         _start_launcher_id_guard(expected_pid, expected_start)
         _launcher_guard_pid = os.getpid()
         return
@@ -293,7 +292,7 @@ def cancel_on_launcher_exit():
     parent = os.getppid()
     if parent and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
         try:
-            launcher_fd = os.pidfd_open(parent)
+            launcher_fd = _relocate_fd_above_stdio(os.pidfd_open(parent))
         except ProcessLookupError:
             signal.raise_signal(signal.SIGTERM)
             return
@@ -358,7 +357,7 @@ def _start_socket_cancel_listener(owner):
 def _start_launcher_guard(launcher_fd):
     if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
         try:
-            driver_fd = os.pidfd_open(os.getpid())
+            driver_fd = _relocate_fd_above_stdio(os.pidfd_open(os.getpid()))
         except OSError as exc:
             if exc.errno != errno.ENOSYS:
                 raise

@@ -1011,13 +1011,17 @@ files.
   driver startup (gh-ocannl-2521): `cell_group.launch_driver` / `launcher_handoff` passes an
   inherited process pidfd in `BENCH_LAUNCHER_FD` (or `<pid>:<starttime>` in `BENCH_LAUNCHER_ID`
   when pidfds are unavailable), and `benchmarks/launcher-identity.sh` passes `BENCH_LAUNCHER_ID`
-  from shell drivers. Malformed or uninherited handoff variables fail closed with `ValueError`
-  instead of falling back to the live parent PID. When neither variable is set, an attached driver
-  falls back to watching its live direct parent with a pidfd (or `PR_SET_PDEATHSIG` on kernels
-  without pidfds). The cell guard keeps the inherited fleet slot and inhibitor alive after a
-  driver SIGKILL until the cell group is observed gone (gh-ocannl-2497). The child registers
-  before exec so driver death during spawn is covered. Processes that leave the managed group,
-  loss of the guard itself and kernel waits SIGKILL cannot complete require operator recovery.
+  from shell drivers. On Linux, failure to capture a launcher handoff refuses to launch rather
+  than silently falling back to the live parent PID. Malformed or uninherited handoff variables
+  fail closed with `ValueError`. An explicit `BENCH_LAUNCHER_ID` always watches the launcher
+  process (falling back to the polling process-identity guard rather than `PR_SET_PDEATHSIG` when
+  pidfds are unavailable), and guard pidfds are relocated above stdio slots before spawning the
+  monitor. When neither variable is set, an attached driver falls back to watching its live direct
+  parent with a pidfd (or `PR_SET_PDEATHSIG` on kernels without pidfds). The cell guard keeps the
+  inherited fleet slot and inhibitor alive after a driver SIGKILL until the cell group is observed
+  gone (gh-ocannl-2497). The child registers before exec so driver death during spawn is covered.
+  Processes that leave the managed group, loss of the guard itself and kernel waits SIGKILL
+  cannot complete require operator recovery.
 
 - Two traps in that handler, both paid for in gh-ocannl-760's review. A cancellation must be
   DEFERRED across the spawn and across the kill — between `_execute_child` and `Popen` returning

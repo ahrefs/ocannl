@@ -11,10 +11,11 @@
 
 bench_launcher_identity() {
   local pid=${BASHPID:-$$} line
+  local stat_path=${1:-/proc/$pid/stat}
   local -a fields=()
   bench_launcher_id=
-  [ -r "/proc/$pid/stat" ] || return 1
-  { read -r line <"/proc/$pid/stat"; } 2>/dev/null || return 1
+  [ -r "$stat_path" ] || return 1
+  { read -r line <"$stat_path"; } 2>/dev/null || return 1
   line=${line##*) }
   IFS=' ' read -r -a fields <<<"$line"
   case ${fields[19]:-} in '' | *[!0-9]*) return 1 ;; esac
@@ -25,6 +26,10 @@ run_with_launcher_identity() {
   local bench_launcher_id=
   if bench_launcher_identity; then
     env -u BENCH_LAUNCHER_FD "BENCH_LAUNCHER_ID=$bench_launcher_id" "$@"
+  elif [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+    printf '%s\n' \
+      "launcher-identity: failed to read Linux launcher identity from /proc/${BASHPID:-$$}/stat; refusing to launch without handoff" >&2
+    return 1
   else
     env -u BENCH_LAUNCHER_FD -u BENCH_LAUNCHER_ID "$@"
   fi
