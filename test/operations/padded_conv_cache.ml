@@ -317,15 +317,10 @@ let run_main () =
         },
         true );
       ( "Searched_untimed with zero refused timings keeps the gate open",
-        {
-          base with
-          outcome = Autotune.Searched_untimed;
-          timings_contended = 0;
-          candidates_timed = 0;
-        },
+        synthetic_report "untimed-declined",
         false );
       ( "Searched with partial contention keeps the gate open",
-        { base with outcome = Autotune.Searched; timings_contended = 1; candidates_timed = 1 },
+        synthetic_report "searched-partial-contention",
         false );
       ( "Search_disabled keeps the gate open",
         { base with outcome = Autotune.Search_disabled; timings_contended = 0 },
@@ -334,7 +329,7 @@ let run_main () =
         { base with outcome = Autotune.Cache_replay; timings_contended = 0 },
         false );
       ( "Search_died even after a refused timing keeps the gate open",
-        { base with outcome = Autotune.Search_died fatal; timings_contended = 1 },
+        synthetic_report "search-died-contended",
         false );
       ( "Searched_budget_fallback even after a refused timing keeps the gate open",
         { base with outcome = Autotune.Searched_budget_fallback; timings_contended = 1 },
