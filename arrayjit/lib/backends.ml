@@ -1107,7 +1107,15 @@ struct
     let work () = host_to_buffer hosted ~dst:dst_ptr in
     schedule_task dst.device
       (Task.Task
-         { context_lifetime = dst; description = "from_host on " ^ get_name dst.device; work })
+         { context_lifetime = dst; description = "from_host on " ^ get_name dst.device; work });
+    (* The seam's completion contract (see [No_buffer_retrieval_or_syncing.from_host]): [hosted] has
+       been read when this returns. [Sync] ran [work] inline above, so this [await] is free there;
+       [Multidev] only queued it on the device's worker domain, and [Backends.allocate_delta] does
+       not await its [Host_inits] uploads, so the caller could overwrite [hosted] (the
+       [cuda_host_registration] poison check) before the copy ran. Awaiting the FIFO keeps the copy
+       ordered after the device's earlier work, as the queue would have. *)
+    await dst.device;
+    ignore (Stdlib.Sys.opaque_identity hosted)
 
   let to_host ~src ~src_loc hosted =
     let src_ptr = resolve_pool src.device src_loc in
