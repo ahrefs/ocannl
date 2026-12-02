@@ -1372,12 +1372,15 @@ test_cmd() { # backend wt [jobs [host]]
 # with the file the backend will load, and its realpath carries the version in
 # its name (libnvrtc.so.13.3.33 -- strictly more than nvrtcVersion's 13.3).
 #
-# hipjit from 0.3.0.1 links neither libamdhip64 nor libhiprtc: it dlopens
-# `libhiprtc.so.<major>` at first use, from $HIP_PATH/lib{,64}, then from the SDK
-# it was built against (conf-hip-config's hip_path), then through the system's
-# search -- the ldconfig cache for a distribution ROCm under /usr. Where the stub
-# names no hiprtc, the hip arm walks that order; an `ldd` hit still wins, for a
-# switch on an older hipjit.
+# hipjit from 0.3.0.1 links neither libamdhip64 nor libhiprtc: it dlopens exactly
+# `libhiprtc.so.<major>`, <major> being the HIP version it was built against, at
+# first use, from $HIP_PATH/lib{,64}, then from the SDK it was built against
+# (conf-hip-config's hip_path), then through the system's search -- the ldconfig
+# cache for a distribution ROCm under /usr. Where the stub names no hiprtc, the hip
+# arm walks that order for that one file name, reading <major> from the build SDK's
+# hip_version.h (the header hipjit's types were generated from); with no major to
+# read it says unresolved rather than guess. An `ldd` hit still wins, for a switch
+# on an older hipjit.
 loaded_rtc_cmd() {
   local rtc=$1 tmpl
   # Written once with an `RTC` placeholder: the two arms differ only in the name,
@@ -1386,11 +1389,12 @@ loaded_rtc_cmd() {
   tmpl=$tmpl' | sed -n "s/.*=> *\([^ ]*libRTC[^ ]*\).*/\1/p" | head -1); '
   if [ "$rtc" = hiprtc ]; then
     tmpl=$tmpl'if [ -z "$so" ]; then hp=$(opam var conf-hip-config:hip_path 2>/dev/null); '
-    tmpl=$tmpl'for d in ${HIP_PATH:+"$HIP_PATH/lib" "$HIP_PATH/lib64"} ${hp:+"$hp/lib" "$hp/lib64"}; do '
-    tmpl=$tmpl'for f in "$d"/libRTC.so.*; do case ${f##*/libRTC.so.} in "" | *[!0-9]*) ;; '
-    tmpl=$tmpl'*) [ -e "$f" ] && so=$f && break 2 ;; esac; done; done; '
+    tmpl=$tmpl'mj=$(sed -n "s/^#define HIP_VERSION_MAJOR *\([0-9][0-9]*\).*/\1/p" "$hp/include/hip/hip_version.h" 2>/dev/null | head -1); '
+    tmpl=$tmpl'if [ -n "$mj" ]; then '
+    tmpl=$tmpl'for d in ${HIP_PATH:+"$HIP_PATH/lib" "$HIP_PATH/lib64"} "$hp/lib" "$hp/lib64"; do '
+    tmpl=$tmpl'[ -e "$d/libRTC.so.$mj" ] && so=$d/libRTC.so.$mj && break; done; '
     tmpl=$tmpl'[ -n "$so" ] || so=$({ ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } '
-    tmpl=$tmpl'| sed -n "s/^[[:space:]]*libRTC\.so\.[0-9]* (.*=> *//p" | head -1); fi; '
+    tmpl=$tmpl'| sed -n "s/^[[:space:]]*libRTC\.so\.$mj (.*=> *//p" | head -1); fi; fi; '
   fi
   tmpl=$tmpl'if [ -n "$so" ]; then echo "loaded RTC: $(readlink -f "$so")"; '
   tmpl=$tmpl'else echo "loaded RTC: unresolved -- no RTC stub in this opam switch, or no ldd"; fi; '

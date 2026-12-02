@@ -28,11 +28,12 @@ OCANNL is sponsored by [Ahrefs](https://ocaml.org/success-stories/peta-byte-scal
 
 ## Usage
 
-The CUDA backend requires at least CUDA version 12.8. The Metal backend requires at least MSL version 3.1. The HIP backend (AMD GPUs) requires ROCm / the AMD HIP SDK, via the [hipjit](https://github.com/lukstafi/ocaml-hipjit) bindings (`opam install hipjit`, version 0.3.0 or newer). Until opam-repository carries hipjit 0.3.0's SDK-discovery packages `conf-hip-config` and `conf-hip`, pin them from their submission branch first:
+The CUDA backend requires at least CUDA version 12.8. The Metal backend requires at least MSL version 3.1. The HIP backend (AMD GPUs) requires ROCm / the AMD HIP SDK, via the [hipjit](https://github.com/lukstafi/ocaml-hipjit) bindings (version 0.3.0 or newer, built from its tag `0.3.0.1`). Until opam-repository carries hipjit 0.3.0 and its SDK-discovery packages `conf-hip-config` and `conf-hip`, pin all three (installing `arrayjit` from this repository pins hipjit itself through its `pin-depends`), then `opam install hipjit`:
 
 ```bash
 opam pin add -n --subpath packages/conf-hip-config/conf-hip-config.1 conf-hip-config.1 "git+https://github.com/lukstafi/opam-repository.git#hipjit-0.3.0"
 opam pin add -n --subpath packages/conf-hip/conf-hip.1 conf-hip.1 "git+https://github.com/lukstafi/opam-repository.git#hipjit-0.3.0"
+opam pin add -n hipjit.dev "git+https://github.com/lukstafi/ocaml-hipjit.git#0.3.0.1"
 ```
 
 [API documentation entry point](https://ahrefs.github.io/ocannl/dev/).
