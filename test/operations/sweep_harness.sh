@@ -24,6 +24,14 @@
 set -Eeuo pipefail
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
+# A named locale the C library cannot load -- macOS's LC_CTYPE=UTF-8, which ssh's `SendEnv LC_*`
+# carries onto a Linux box that has no locale by that name -- makes every perl
+# here print `Setting locale failed` on stderr, and the supervisor guard cases below assert their
+# captured stderr EMPTY. The C library already falls back to C for it, so say C outright; a locale
+# that loads is left as it is, and the legs probing locale handling set their own with `env -u`.
+case $(perl -e 1 2>&1) in
+  *'Setting locale failed'*) export LC_ALL=C ;;
+esac
 . "$(dirname "$0")/../../scripts/harness-support.sh"
 . "$(dirname "$0")/../../scripts/process-group.sh"
 
