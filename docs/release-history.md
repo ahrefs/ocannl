@@ -596,9 +596,9 @@ memory policy (#565).
 
 A compiled result, a green test and a measured number each mean what they claim. The beta shipped
 December 2 as a feature freeze; the final 1.2.1 waits for its satellite packages (cudajit 0.9.0,
-hipjit, ocaml-metal 0.1.2 and dataprep) to reach opam and for fixes to the sm_86 and native-Windows
-regressions found that day (#2609, #2612, #2613, #2614), which stay in the milestone with the
-metal pin's removal (#1672). 637 issues were completed between the v1.2 tag and the beta, 345 of
+hipjit 0.3.0 and dataprep) to reach opam and for fixes to the sm_86 and native-Windows regressions
+found that day (#2609, #2612, #2613, #2614). ocaml-metal 0.1.2 reached opam the same day, and the
+`metal.dev` pin was dropped (#1672). 637 issues were completed between the v1.2 tag and the beta, 345 of
 them in v1.2.1 and 208 in `process`.
 
 - [x] Silently wrong results in the shape solver and the syntax extensions: concatenations that
