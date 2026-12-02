@@ -28,16 +28,17 @@
    compiler and kernel flags: no conditional branch is attributed to a select's source lines, and
    those lines carry instructions, the realistic leg's included (gh-ocannl-1660); on CUDA
    (gh-ocannl-1695), the same claim of the code object the run compiled (SASS through [ptxas] and
-   [nvdisasm]). HIP keeps loaded arms conditional and blends the register-only gate
-   (gh-ocannl-2427), whose AMDGPU code object is read through [llvm-objdump]. On Metal
-   (gh-ocannl-1828, gh-ocannl-2400), the AIR the Metal Toolchain compiles the run's [.metal]
-   artifact to under the run's own compile options, which keeps the short-circuit's branch on
-   parallel loaded-arm legs (pinned as counted on the toolchain version counted, the zero-branch
-   claim skipping there), compiles the parallel register-only gate branch-free (0 conditional
-   branches and a [select] instruction), and blends single-threaded serial-loop selects branch-free
-   under [Blend_serial_loop]. - The realistic composition: a ReLU feeding a 2x2 max pool, backward
-   through the default placements (the selects inlined into their consumers) — the gradient emits
-   the blend and equals, bitwise, both an OCaml reference and the same program with inlining off. *)
+   [nvdisasm]), on the arch and ptxas pairs it was established on (gh-ocannl-2609). HIP keeps loaded
+   arms conditional and blends the register-only gate (gh-ocannl-2427), whose AMDGPU code object is
+   read through [llvm-objdump]. On Metal (gh-ocannl-1828, gh-ocannl-2400), the AIR the Metal
+   Toolchain compiles the run's [.metal] artifact to under the run's own compile options, which
+   keeps the short-circuit's branch on parallel loaded-arm legs (pinned as counted on the toolchain
+   version counted, the zero-branch claim skipping there), compiles the parallel register-only gate
+   branch-free (0 conditional branches and a [select] instruction), and blends single-threaded
+   serial-loop selects branch-free under [Blend_serial_loop]. - The realistic composition: a ReLU
+   feeding a 2x2 max pool, backward through the default placements (the selects inlined into their
+   consumers) — the gradient emits the blend and equals, bitwise, both an OCaml reference and the
+   same program with inlining off. *)
 
 (* cc-fp-contract: exact-operands -- selects, adds and a pool gradient multiplying dyadic weights by
    one *)
@@ -290,6 +291,39 @@ let cuda_arch =
     (if not (String.equal backend_name "cuda") then None
      else Option.map (List.hd (Ll_test.cuda_compute_capabilities ())) ~f:(Printf.sprintf "sm_%d"))
 
+(* CUDA's zero-branch claim is ptxas's if-conversion, scoped to the pairs it was established on
+   (gh-ocannl-2609, a maintainer decision: scope the claim, keep the emission). CUDA spells a
+   loaded-arm select as C's [?:] ([c[i] ? g[i] : 0.0f]), whose unselected arm C forbids evaluating,
+   so ptxas may branch around the load: at sm_120 ptxas 13.x predicates it (rog-nv, 13.4 and 13.5),
+   at sm_86 ptxas 13.1 and 13.2 emit one [@!P0 BRA] per select (elite-nv). Each pair is the [-arch]
+   the census assembles for and the major release of the ptxas it runs. *)
+let cuda_branch_free_pairs = [ ("sm_120", 13) ]
+
+(* The pair the SASS census reads with: its [-arch] ([cuda_arch]) and its ptxas's release
+   ([Asm.ptxas_release], the binary [Asm.disassemble_gpu] runs). [None] where it names none (no
+   device arch, no ptxas): the census itself then reads nothing, and the claim stays open to fail on
+   that rather than skip. *)
+let cuda_census_pair = lazy (Option.both (Lazy.force cuda_arch) (Asm.ptxas_release ()))
+
+let cuda_pair_established =
+  lazy
+    (match Lazy.force cuda_census_pair with
+    | None -> true
+    | Some (arch, (major, _)) ->
+        List.exists cuda_branch_free_pairs ~f:(fun (a, m) -> String.equal a arch && m = major))
+
+let cuda_pair_scope =
+  lazy
+    (let pair =
+       match Lazy.force cuda_census_pair with
+       | Some (arch, (major, minor)) -> Printf.sprintf "ptxas %d.%d -arch=%s" major minor arch
+       | None -> "an unnamed ptxas"
+     in
+     Printf.sprintf "%s, outside the zero-branch claim's pairs (%s; gh-ocannl-2609)" pair
+       (String.concat ~sep:", "
+          (List.map cuda_branch_free_pairs ~f:(fun (a, m) ->
+               Printf.sprintf "%s with ptxas %d.x" a m))))
+
 (* The Metal Toolchain an AIR census compiles with, its version line (or why there is none) on
    stderr once: the reading's provenance, and the version an exact count is pinned to. *)
 let metal_toolchain =
@@ -325,7 +359,8 @@ let branch_free r = r.readable && r.branches = 0
    conditional branches attributed to a line [select_lines] reads in the source that artifact was
    compiled from. One reading per artifact, a branching one printing its sites; no artifact at all
    is an empty list, which a claim's [p_all] fails, and a missing tool is an unreadable reading: on
-   CUDA and HIP the census is the claim, so neither skips. *)
+   CUDA and HIP the census is the claim, so neither skips for a missing tool (CUDA's claim is scoped
+   to the toolchains it was established on, [cuda_branch_free_pairs]). *)
 (* Shared GPU artifact enumeration and disassembly plumbing for both line-anchored [gpu_census] and
    whole-function [air_function_branch_free_select]. *)
 let for_each_gpu_artifact dialect name ~on_error ~on_parsed =
@@ -467,7 +502,8 @@ let air_pinned_leg =
     ~on:"a Metal Toolchain the AIR counts were not pinned on"
 
 (* Read emitted select source lines in the backend compiler's assembly. CUDA's claim covers the
-   floor PTX target policy only, including the pool kernel (gh-ocannl-1822). On Metal, the AIR
+   floor PTX target policy only, including the pool kernel (gh-ocannl-1822), and the census's
+   [cuda_branch_free_pairs] only (gh-ocannl-2609), an environment skip elsewhere. On Metal, the AIR
    census's pin follows the zero-branch claim's row. *)
 let census_claim ~patterns ~gpu_patterns ?(air_expected = Some air_branches) ~air_claim ~air_skip
     claim name =
@@ -500,8 +536,13 @@ let census_claim ~patterns ~gpu_patterns ?(air_expected = Some air_branches) ~ai
         | Some Asm.Amdgpu ->
             Verdict.in_leg ~leg:single_loaded_blend_leg claim (fun label ->
                 p_all label (gpu_census Asm.Amdgpu ~patterns:gpu_patterns name) ~f:branch_free)
-        | Some dialect ->
-            p_all claim (gpu_census dialect ~patterns:gpu_patterns name) ~f:branch_free
+        | Some Asm.Sass ->
+            (* The census runs, its reading on stderr, on every pair; the claim on established
+               ones. *)
+            let readings = gpu_census Asm.Sass ~patterns:gpu_patterns name in
+            Verdict.gated_all ~aggregation:`Environment
+              ~when_:(Lazy.force cuda_pair_established)
+              ~on:(Lazy.force cuda_pair_scope) claim readings ~f:branch_free
         | None ->
             Stdio.eprintf
               "branchless_select: %s: no census on %s: no tool here reads its compiler's output \

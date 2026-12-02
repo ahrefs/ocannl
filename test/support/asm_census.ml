@@ -1469,6 +1469,41 @@ let cuda_bin_dirs () =
     | _ -> [])
   @ [ "/usr/local/cuda/bin" ]
 
+(* A CUDA toolkit tool, from [CUDA_PATH/bin], [/usr/local/cuda/bin] or [PATH]: the binary a [Sass]
+   census runs, which {!ptxas_release} reads too, so a claim scoped to a toolchain is scoped to the
+   one the census assembled with. *)
+let find_cuda_tool n =
+  find_tool
+    ~candidates:
+      (List.map (cuda_bin_dirs ()) ~f:(fun d -> Stdlib.Filename.concat d (executable_name n)))
+    ~names:[ n ]
+
+(* The last line of [ptxas --version], its build ([Build cuda_13.1.r13.1/compiler.37061995_0]): the
+   toolkit a [Sass] reading names as its provenance. *)
+let ptxas_build ptxas =
+  let _, version = run_capture (Printf.sprintf "%s --version" (Stdlib.Filename.quote ptxas)) in
+  List.last (String.split_lines version) |> Option.value ~default:"?"
+
+(** [cuda_release build] is the toolkit release, [(major, minor)], a [ptxas --version] build line
+    names: [Build cuda_13.1.r13.1/compiler.37061995_0] -> [Some (13, 1)]; [None] where the line
+    names none. *)
+let cuda_release build =
+  Option.bind (String.substr_index build ~pattern:"cuda_") ~f:(fun i ->
+      let rest = String.drop_prefix build (i + String.length "cuda_") in
+      Option.bind (String.lsplit2 rest ~on:'.') ~f:(fun (major, rest) ->
+          let minor =
+            Option.value_map
+              (String.lfindi rest ~f:(fun _ c -> not (Char.is_digit c)))
+              ~default:rest ~f:(String.prefix rest)
+          in
+          Option.both (Int.of_string_opt major) (Int.of_string_opt minor)))
+
+(** [ptxas_release ()] is the toolkit release ({!cuda_release}) of the [ptxas] a [Sass] census
+    assembles with ({!disassemble_gpu}); [None] where there is no [ptxas] or its build line names no
+    release. *)
+let ptxas_release () =
+  Option.bind (find_cuda_tool "ptxas") ~f:(fun p -> cuda_release (ptxas_build p))
+
 (* The distribution's versioned LLVM trees ([/usr/lib/llvm-<N>/bin], Ubuntu's ROCm packaging),
    newest first, after ROCm's own. *)
 let llvm_objdump_candidates () =
@@ -1551,13 +1586,7 @@ let disassemble_gpu ?cuda_arch ?metal_options ?metal_toolchain dialect ~artifact
           if rc <> 0 then Error ("xcrun metal failed: " ^ out)
           else Ok (dump, Printf.sprintf "%s %s (%s)" metal_compiler flags version))
   | Sass -> (
-      let bins = cuda_bin_dirs () in
-      let tool n =
-        find_tool
-          ~candidates:(List.map bins ~f:(fun d -> Stdlib.Filename.concat d (executable_name n)))
-          ~names:[ n ]
-      in
-      match (tool "ptxas", tool "nvdisasm") with
+      match (find_cuda_tool "ptxas", find_cuda_tool "nvdisasm") with
       | None, _ | _, None -> Error "no ptxas / nvdisasm (CUDA_PATH/bin, /usr/local/cuda/bin, PATH)"
       | Some ptxas, Some nvdisasm -> (
           let ptx = Stdio.In_channel.read_all artifact in
@@ -1581,8 +1610,7 @@ let disassemble_gpu ?cuda_arch ?metal_options ?metal_toolchain dialect ~artifact
               else
                 let rc, out = run_capture (Printf.sprintf "%s -g -c %s" (q nvdisasm) (q cubin)) in
                 (try Stdlib.Sys.remove cubin with _ -> ());
-                let _, version = run_capture (Printf.sprintf "%s --version" (q ptxas)) in
-                let version = List.last (String.split_lines version) |> Option.value ~default:"?" in
+                let version = ptxas_build ptxas in
                 if rc <> 0 then Error ("nvdisasm failed: " ^ out)
                 else
                   Ok

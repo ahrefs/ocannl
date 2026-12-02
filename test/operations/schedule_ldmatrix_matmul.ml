@@ -68,6 +68,14 @@ let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~d
 let on_cuda = String.is_substring backend_name ~substring:"cuda"
 let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
 
+(* Whether CUDA renders the fp8 [mma.sync] arm here: the attached devices' compute capability meets
+   that arm's floor ([Cuda_mma.arm_floor], sm_89). Below it the hooks decline fp8 to the lane-0
+   fallback, which the fp8 legs then expect, as on the other backends (gh-ocannl-2609: sm_86). *)
+let cuda_fp8_mma =
+  on_cuda
+  && Option.value_map (Ll_test.cuda_min_compute_capability ()) ~default:false ~f:(fun cc ->
+      cc >= Ir.Cuda_mma.arm_floor (Ir.Cuda_mma.Inline_ptx Ir.Cuda_mma.Fp8_m16n8k32))
+
 module Generated = Test_utils.Generated
 
 let () = Generated.init ~backend_name
@@ -250,7 +258,7 @@ let () =
      rendering that guards for another reason. *)
   let declined ~what ~census = Ll_test.all_declined ~what census in
   let fp8_gather_check ~what ~src ~census =
-    if not on_cuda then declined ~what ~census
+    if not cuda_fp8_mma then declined ~what ~census
     else
       has src "mma.sync.aligned.m16n8k32"
       (* B's gathered column (and transposed A's) uses the fragment group coordinate; cooperative
@@ -349,7 +357,7 @@ let () =
       let%op t = maf * mbf in
       t)
     ~check:(fun ~what ~src ~census ->
-      if not on_cuda then declined ~what ~census
+      if not cuda_fp8_mma then declined ~what ~census
       else
         has src "ldmatrix.sync.aligned.m8n8.x4.shared.b16"
         && has src "mma.sync.aligned.m16n8k32"
@@ -364,7 +372,7 @@ let () =
       let%op t = maf * mbf in
       t)
     ~check:(fun ~what ~src ~census ->
-      if not on_cuda then declined ~what ~census
+      if not cuda_fp8_mma then declined ~what ~census
       else
         has src "ldmatrix.sync.aligned.m8n8.x2.shared.b16"
         && has src "mma.sync.aligned.m16n8k32"
