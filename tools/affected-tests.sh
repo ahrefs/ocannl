@@ -6275,7 +6275,7 @@ my $n_harness = 0;
 {
   # Compile and scans cover link-only reach for comment edits, including slow aliases.
   # The owed run must be one `tools/owed-run.sh record` accepts: started with `--expect-backend cc`.
-  my $owed = q{ (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record last`)};
+  my $owed = q{ (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`)};
   my @slow = sort grep { m{(?:^\@|/)slow-[^/]*$} } keys %out, ($comment_only ? () : @link_only);
   my $slow = @slow ? sprintf(" but its %d slow- alias(es), which no CI job runs: run those locally too", scalar @slow) : "";
   if (!$verdict{"cross-cutting"}) {

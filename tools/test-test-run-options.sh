@@ -3476,7 +3476,7 @@ for probe in "cc|$pp_out|$pp_cc_err|--since base|2|is CROSS-CUTTING" \
     grep -qxF 'test-run: prepush: train: @b/train-z' <<<"$argv_err" ||
       pp_detail="$tag: missing train name before cross-cutting refusal; $argv_err"
     # shellcheck disable=SC2016 # literal backticks: the quoted command
-    grep -qF '(`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record last`)' <<<"$argv_err" ||
+    grep -qF '(`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`)' <<<"$argv_err" ||
       pp_detail="$tag: the refusal names no recordable full-suite run; $argv_err" ;;
   esac
   case $tag in cc-tier*)

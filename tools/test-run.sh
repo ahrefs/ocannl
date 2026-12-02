@@ -4994,7 +4994,7 @@ if [ "$sub" = prepush ]; then
   } >&2
   # The full-suite run both refusals send the caller to, in the form `tools/owed-run.sh record` accepts.
   # shellcheck disable=SC2016 # literal backticks: shell code quoted for the reader
-  pp_owed='`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record last`'
+  pp_owed='`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`'
   if [ "$pp_cross" = 1 ] && [ "$pp_tier" = 1 ]; then
     # Counts explain the refusal; only the validated verdict above decides it.
     pp_counts=$(sed -n 's/^affected: CROSS-CUTTING: \([0-9][0-9]*\) of the \([0-9][0-9]*\) per-test aliases rank first.*/\1 of \2 aliases/p' "$pp_dir/affected.err")

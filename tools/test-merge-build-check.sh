@@ -1610,9 +1610,9 @@ $probe
 EOF
     owed "$rt" record "$(rundir "$n" "$e" "$dty" "$be" "$c")"
     [ "$orc" = 2 ] && ! grep -q published "$TMP/owed-out" || bad+=" [$n: exit $orc: $(cat "$TMP/owed-out")]"
-    # The refusal of a run lacking the option names a run it would accept.
+    # The refusal of a run lacking the option names its own targets under the option.
     case $n in metal | nobackend)
-      grep -qF "'env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4', then 'tools/owed-run.sh record last'" "$TMP/owed-out" ||
+      grep -qF -- "--expect-backend cc <targets>' (this run's dune arguments: 'runtest -j 4'), then 'tools/owed-run.sh record <that run's directory>'" "$TMP/owed-out" ||
         bad+=" [$n: the refusal names no recordable command: $(cat "$TMP/owed-out")]" ;;
     esac
   done
