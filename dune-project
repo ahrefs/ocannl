@@ -93,8 +93,9 @@
   ;
   ; A ppxlib that selects a later AST does not break these subtly: they stop compiling, which is
   ; the loud failure and not the dangerous one -- but it stops them compiling in a solve nothing
-  ; warned about, which is what an upper bound is for. 0.39 is announced as the release that moves
-  ; the selection.
+  ; warned about, which is what an upper bound is for. 0.39.0, announced as the release that would
+  ; move the selection, still selects Ast_502 (its `ast/import.ml`: `Js = Versions.OCaml_502`), so
+  ; the bound moved past it with no source change. Check the selection again before the next raise.
   ;
   ; Deliberately NOT resolved by pinning `Astlib.Ast_502` directly and migrating into it: ppxlib
   ; generates `Ast_traverse` and metaquot for the SELECTED ast alone, so targeting a versioned one
@@ -103,7 +104,7 @@
   (ppxlib
    (and
     (>= 0.36.0)
-    (< 0.39.0)))
+    (< 0.40.0)))
   ppx_compare
   ppx_enumerate
   ppx_hash
@@ -119,7 +120,9 @@
   (mtime
    (>= 2.0.0))
   (metal
-   (= :os macos)))
+   (and
+    (>= 0.1.2)
+    (= :os macos))))
  (depopts
   (cudajit
    (>= 0.8.0))
@@ -184,7 +187,7 @@
   (ppxlib
    (and
     (>= 0.36.0)
-    (< 0.39.0)))
+    (< 0.40.0)))
   ppx_compare
   ppx_enumerate
   ppx_fields_conv
