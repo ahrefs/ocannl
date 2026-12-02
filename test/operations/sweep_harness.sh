@@ -4601,6 +4601,47 @@ for seed_kind in log manifest; do
   done
 done
 
+# The advance counts from ONE clock reading. Re-read per step, a second ticking
+# mid-scan skipped a free stamp -- T taken, T+2 chosen -- and the next run,
+# starting inside T+1, took T+1: older than its predecessor's, so the streak
+# checker read the two sweeps' reports out of order and a sweep that cleared a
+# streak no longer separated the hits around it. The shim makes every clock read one
+# second later than the last, the tick on every step rather than by chance, and
+# the run must take the earliest free stamp at or after its first reading. Its
+# own state, a day ahead, so no other case's stamps or rows are in reach.
+clock_bin=$tmp/clock-bin
+clock_reads=$tmp/clock.reads
+clock_state=$tmp/clock-state
+clock_start=$(($(date +%s) + 86400))
+mkdir -p "$clock_bin" "$clock_state/logs"
+: >"$clock_reads"
+cat >"$clock_bin/date" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  +%s | '-u +%Y%m%dT%H%M%SZ')
+    reads=\$(wc -l <"$clock_reads")
+    now=\$(($clock_start + reads))
+    echo "\$now" >>"$clock_reads"
+    if [ "\$1" = -u ]; then
+      perl -MPOSIX -e 'print strftime("%Y%m%dT%H%M%SZ", gmtime(\$ARGV[0])), "\n"' "\$now"
+    else
+      echo "\$now"
+    fi
+    ;;
+  *) exec "$(command -v date)" "\$@" ;;
+esac
+EOF
+chmod +x "$clock_bin/date"
+clock_utc() { perl -MPOSIX -e 'print strftime("%Y%m%dT%H%M%SZ", gmtime($ARGV[0]))' "$1"; }
+: >"$clock_state/logs/$(clock_utc "$clock_start")-seed.log"
+saved_state=$state
+state=$clock_state
+clock_advance=$(PATH=$clock_bin:$PATH run_sweep_args --target stamp-probe)
+state=$saved_state
+[ "$(head -1 "$clock_reads")" = "$clock_start" ]
+clock_record=$(sed -n 's/^run:  *//p' <<<"$clock_advance")
+[ "$(basename "$clock_record" -run.tsv)" = "$(clock_utc "$((clock_start + 1))")" ]
+
 # The collection reads the journal ACROSS boots. `journalctl -k` is the same
 # kernel match plus an implied `-b`, which truncates the answer at the current
 # boot -- and a window spanning a VM death is the one case this collection exists
