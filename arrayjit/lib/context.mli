@@ -837,8 +837,8 @@ val from_host : t -> Ir.Tnode.t -> Ir.Ndarray.t -> t
     for ndarray data, or is a parameter. For other fetch-defined nodes, only a write after the
     forward is compiled is refused: one from a context that does not descend from the forward's
     routine is a sibling's, or a seed, which a routine reading the node runs on until the forward
-    first runs. {!copy} is not refused: it moves a node's value between contexts, not a value of the
-    host's. *)
+    first runs. This host-write rule does not govern {!copy}, which moves a node's value between
+    contexts rather than a value of the host's, and has its own rule for fetch-defined nodes. *)
 
 val get_values : t -> Ir.Tnode.t -> float array
 (** Retrieves all (unpadded) values of the node via an on-demand device-to-host transfer. The host

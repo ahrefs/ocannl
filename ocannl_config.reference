@@ -1544,11 +1544,11 @@
 
 # At process exit, the HIP backend destroys each device's stream, so the ROCm runtime does not
 # report the stream's signals as leaked (`Resource leak detected by SharedSignalPool, 77 Signals
-# leaked.`, gh-ocannl-1036). This is the bound, in seconds, on waiting for a stream that still has
+# leaked.`, gh-ocannl-1036), and the CUDA backend destroys each device's cached graph execs and
+# then its stream (gh-ocannl-1048; the CUDA driver would reclaim them silently, so there this is
+# parity, not a leak fix). This is the bound, in seconds, on waiting for a stream that still has
 # work queued: past it the stream is left for the driver to reclaim and the process exits anyway,
-# so a hung device delays exit by at most this much. `0` turns the teardown off. The CUDA driver
-# reclaims streams silently and cudajit exposes no eager stream destruction, so the CUDA backend
-# does not consult it.
+# so a hung device delays exit by at most this much. `0` turns the teardown off.
 #exit_stream_teardown_timeout=2.0
 
 # Seconds a GPU backend (cuda, hip, metal) may spend in one device discovery, device query or
@@ -1600,8 +1600,9 @@
 # discrete CUDA devices (gh-ocannl-1854). On the second host-to-device transfer of the same
 # caller-owned host array at or above this size, the CUDA backend registers it with the driver so
 # repeated transfers (such as training-batch uploads) run at pinned DMA bandwidth instead of
-# copying through a driver staging buffer; the array's GC finalizer (or process-exit teardown once
-# streams are idle) calls `cuMemHostUnregister`. Single-shot uploads are never registered, and
+# copying through a driver staging buffer; the array's GC finalizer (or the process-exit teardown,
+# only once every CUDA stream is torn down: see exit_stream_teardown_timeout) calls
+# `cuMemHostUnregister`. Single-shot uploads are never registered, and
 # integrated devices are skipped. 0 disables automatic host-array registration.
 #cuda_host_register_min_bytes=4194304
 
@@ -1661,8 +1662,10 @@
 # parsed extra options, so appending `-ffp-contract=off` (or `-ffp-contract=fast`/`-ffast-math`)
 # updates both `Tile_mma` scalar-fallback fusion and the `mma-fallback-unfused` cache tag. Non-empty
 # parsed options are part of the HIP schedule cache's identity (`/hiprtc-extra:...`) and the
-# process-local kernel code cache key; empty leaves default keys unchanged. Unrecognized options
-# fail compilation with the effective `hiprtc options:` vector included in the error message.
+# process-local kernel code cache key; empty leaves default keys unchanged. An option hiprtc
+# rejects is a fatal configuration error (gh-ocannl-2503): when a trivial probe kernel fails with
+# the extra options and compiles without them, compilation raises a `Utils.User_error` naming
+# `hip_extra_compile_options` and carrying the probe's and the original compile's output.
 #hip_extra_compile_options=
 
 # Floating-point contraction policy for the Metal backend (gh-ocannl-2406): `auto` (default) or
@@ -2170,10 +2173,11 @@
 #   -- the strict cross-backend-uniform semantics (backprop's gradients included, with the
 #   exceptions bf16_arithmetic's entry lists, gh-ocannl-2362). HIP (gh-ocannl-789) and Metal (gh-ocannl-837)
 #   keep their uniform-f16 mma legs tensorized through an f32 accumulator fragment converted at
-#   the destination boundary; CUDA sm_80+ through an f32-accumulate inline-PTX arm per statement
-#   and wmma f32 fragments with a converted boundary in the persistent-fragment scope
-#   (gh-ocannl-925). CUDA below sm_80 has neither, so its uniform-f16 mma seeds are withheld --
-#   widening only the serial legs would make results depend on the schedule again
+#   the destination boundary; CUDA through an f32-accumulate inline-PTX arm per statement
+#   (m16n8k16 on sm_80+, m16n8k8 on sm_75-79, gh-ocannl-2284) and wmma f32 fragments with a
+#   converted boundary in the persistent-fragment scope (sm_70+, gh-ocannl-925, gh-ocannl-2251).
+#   CUDA sm_70-74 has no per-statement arm, so its per-statement uniform-f16 mma seeds are
+#   withheld -- widening only the serial legs would make results depend on the schedule again
 #   (gh-ocannl-663).
 # - "true": compute fp16 in fp16 on CPU targets with native 16-bit arithmetic (ARMv8.2-FP16,
 #   AVX512-FP16) -- the lane count doubles against f32, at fp16's 10-bit mantissa and 65504
@@ -2349,7 +2353,9 @@
 # reduced by `@^^` -- becomes one O(n) scan per row instead of the O(n^2) contraction. The mask
 # must be computable from index grids in the same routine (ranges, broadcasts, comparisons, `not`,
 # `where`) and be exactly `i <= o`, `i < o`, `i >= o` or `i > o`; the cumsum's backward (a suffix
-# sum) is recognized the same way. A suffix scan regroups the sum, and an infinite payload outside
+# sum) is recognized the same way, and the running max's or min's backward (the gradient gated
+# by `@^^`'s selection) becomes O(n) too, keeping its tie rule (gh-ocannl-1858). A suffix scan
+# regroups the sum, and an infinite payload outside
 # the triangle no longer turns the result into NaN (the selector form multiplies it by 0), so it is
 # a numerics gate: off by default, on in the `approximate` profile, pinned off in `reproducible`.
 # Programmatic override: `Ir.Prefix_scan.set_enabled`.

@@ -199,7 +199,11 @@ With no explicit transform, backend `compile` applies `Schedule.maybe_default_sc
   queries, so loops whose index pins a same-position static component of every access
   parallelize (the embedding-dim column of the gh-ocannl-466 scatter, `Split_reduce`'s block
   loop over partials rows), while loops driving the dynamic index are never proven confined and
-  stay serial — the deterministic no-atomics invariant, now per-loop instead of per-nest.
+  stay serial — the deterministic no-atomics invariant, now per-loop instead of per-nest. On CUDA
+  and HIP, the fission prelude first rewrites an eligible embedding scatter
+  (`Schedule.packetize_scatter`, gh-ocannl-2443): a word of selector matches per row and 16-position
+  packet, computed once for all channels, lets each static row/channel owner visit only its hits,
+  in the original position order, so the scatter parallelizes over owners without atomics.
 - **CPU preset** (`default_cpu`): per nest, one loop -- the first path loop that owns every
   materialized write (every scratch write, for a nest writing only scratch) -- proven
   independent over its own iterations by the same per-nest hazard analysis, is retyped `Grid`,
@@ -311,6 +315,13 @@ the retained procedural analyses alongside the affine engine and raises on diver
   leaves, at the search's `min_parallel:1` presets (gh-ocannl-1512). A segment's sketch enters a
   substitution when it strictly beats that preset. The substitution ships the configured presets on
   the segments it leaves unsketched, as the untuned pipeline it must strictly beat does.
+  Beside the roofline, the ranking score's compute leg carries terms that order schedules the
+  roofline prices alike, each at an advisory rate the backend publishes or a `model_*_rate` key
+  overrides (see `ocannl_config.reference`): the bytes operand staging copies into workgroup
+  memory (`model_staged_copy_rate`, gh-ocannl-1821), the bytes of workgroup lanes a partition
+  guard leaves idle during staging (`model_staged_idle_rate`, gh-ocannl-2280), shared-memory loads
+  beyond the calibration register tile's (`model_shared_load_rate`, gh-ocannl-2262), and explicit
+  workgroup barriers (`model_barrier_rate`, gh-ocannl-2516). `none` drops a term.
 - **Seeded default** (gh-ocannl-1324): with `model_default_schedule` off, those same recipe-level
   untuned compiles go through `Autotune.seeded_default` on CUDA and HIP. It schedules each
   default fission segment that is a matmul site (backprop's gradients included) and passes the
@@ -318,8 +329,12 @@ the retained procedural analyses alongside the affine engine and raises on diver
   `gpu_default_sketch_min_reduction`, defaults to `auto` (gh-ocannl-1253): a segment seeds where
   the cost model's ranking score puts the sketch strictly below the segment's preset, falling back
   to a reduction-extent threshold of 32 on a device that publishes no cache capacity or cache
-  bandwidth; an integer sets that threshold instead. The geometry is a fixed rule over the family
-  tree's own leaves, and nothing is timed. Each output's summation order is kept, so results are
+  bandwidth; an integer sets that threshold instead. The geometry is one of the eligible seed
+  geometries among the family tree's scalar-blocktile leaves, coalesced scalar blocktiles included
+  where the model ranks coalesced layouts (`Autotune.seeded_candidates_judged`); where the device's
+  rates resolve (an envelope and a launch fill), the cost model ranks them and the best-scored one
+  that validates is seeded (`Autotune.choose_seeded_candidate`, gh-ocannl-2516), otherwise the
+  first in a fixed preference order. Nothing is timed. Each output's summation order is kept, so results are
   bitwise those of the plain default. The search seeds this same plan as its first candidate
   (gh-ocannl-1388), with the plan's digest in its trajectory identity, and with
   `model_default_schedule` on, the model starts from it and ranks only numerics-preserving

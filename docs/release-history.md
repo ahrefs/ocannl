@@ -4,7 +4,7 @@ What each release set out to do, what it delivered and how the schedule moved al
 
 Release outcomes distinguish delivered work from unfinished goals; they do not imply that every issue in a released milestone is closed. Dates are **end of period** targets. Through v1.0 they were pinned to conference deadlines; after that they are project-internal and aspirational.
 
-The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 → 1.1 → 1.1.1 → 1.1.2 → 1.1.3 → 1.2`.
+The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 → 1.1 → 1.1.1 → 1.1.2 → 1.1.3 → 1.2 → 1.2.1 (in beta)`.
 
 ---
 
@@ -27,6 +27,7 @@ The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 
 | **1.1.2** | Oct 25, 2026 | **released** | **Performance beyond transformers**: a reduced ResNet-style leg, Winograd under `approximate`, CPU sketch economy, and a 5× faster untuned GPU training step at batch 256 |
 | **1.1.3** | Oct 29, 2026 | **released** | **The training experience a newcomer meets**: resumable checkpoints, persistent state declared by its update, virtual nodes readable by recomputation, plot legends, lineage composition checks, and a 2.2–3.65× faster untuned cc `cifar_resnet` step |
 | **1.2** | Nov 15, 2026 | **released** | **Shape inference: reusable, checked tensor programs**: shape schemes with checkpoint rollback, row-solver correctness and 8–34× faster inference on deep stacks, shape-error reporting, reclamation of dropped graphs, and refusals of silently wrong gradients |
+| **1.2.1** | Nov 30, 2026 | **beta** (Dec 2) | **Soundness and evidence**: silently wrong results fixed or refused across the shape solver, lowering, numerics and host writes; stated rounding points for narrow precision; GPU failures reported as errors; an exhaustive inliner oracle and a random shape-inference sweep; untuned Metal training 1.4× (GPT-2) to 6.5× (ResNet) faster |
 
 ---
 
@@ -82,6 +83,18 @@ The re-layering (#852) and the semiring recurrence (#952) moved from v1.2 to v1.
 ### November 3, 2026: rebalance
 
 v1.2 was refilled with eighteen shape-inference issues and renamed **"Shape inference: reusable, checked tensor programs"**: the row solver's correctness, scheme cost and coverage, shape-error reporting, and the edges around inference. Networked consumer hardware joined v1.4. A `dormant` milestone followed on November 4 for issues with no next step until a named trigger fires; it is not a release.
+
+### November 7, 2026: the post-1.2 ladder
+
+After v1.2 shipped, the patch-level ladder was re-cut to repeat the 1.1 order of consolidation, then performance, then consumers. **v1.2.1** became "Soundness and evidence": a compiled result, a green test and a measured number each mean what they claim. A new **v1.2.2** took performance, as a descendant of v1.1.2, and the consumers milestone was renamed **v1.2.3**. Two non-release buckets sit beside the ladder: `process` (November 6) for repository tooling that users of a release could not observe, and `nitpick` (November 13) for polish with no behaviour change.
+
+### November 28, 2026: a date for v1.2.1
+
+v1.2.1 was dated **November 30**, leaving room for one more issue wave before the satellite packages (cudajit, ocaml-metal and the others OCANNL pins) took the remaining time. A new **v1.3.1** milestone was opened as v1.2.1's spillover, with the same soundness-and-evidence charter, to receive what the cut left open.
+
+### December 2, 2026: the v1.2.1 beta
+
+v1.2.1 ships first as a beta and feature freeze: the final 1.2.1 waits for its satellite packages to reach the opam repository, and takes only dependency changes and regression fixes. The regressions are the ones the fleet's newest boxes found on December 2, an older NVIDIA GPU (an RTX 3050 Ti, sm_86) and native Windows: #2609, #2612, #2613 and #2614 joined v1.2.1 as the final release's gate. Seven open issues moved to v1.3.1. None of them was a silent-wrong-result defect in shipped code: two IR-hygiene refactors, a CUDA/HIP retry test leg, a module-initialization cleanup, toolchain provenance in the timing cache, a barrier-region legality analysis parked until a schedule needs it, and an `Assignments` leaf type. The pin-resolution issue (#1672) stays in v1.2.1 with them: its last step drops the `metal.dev` pin once ocaml-metal 0.1.2 is in opam.
 
 ---
 
@@ -577,6 +590,47 @@ Simply/NanoDO study (#435), inference plugins/binaries (#97), Polars (#219), krn
 memory policy (#565).
 
 ---
+
+## v1.2.1 — November 30, 2026 (beta December 2)
+**Theme: Soundness and evidence**
+
+A compiled result, a green test and a measured number each mean what they claim. The beta shipped
+December 2 as a feature freeze; the final 1.2.1 waits for its satellite packages (cudajit 0.9.0,
+hipjit, ocaml-metal 0.1.2 and dataprep) to reach opam and for fixes to the sm_86 and native-Windows
+regressions found that day (#2609, #2612, #2613, #2614), which stay in the milestone with the
+metal pin's removal (#1672). 637 issues were completed between the v1.2 tag and the beta, 345 of
+them in v1.2.1 and 208 in `process`.
+
+- [x] Silently wrong results in the shape solver and the syntax extensions: concatenations that
+  wrote zeros or the wrong operand (#2017, #2087), random draws that repeated values along axes
+  they should fill (#1961, #2180), and a gradient-free helper building gradients (#2363). Meaningless
+  concatenations, underspecified parameters and unsized padded kernels are refused when built.
+- [x] Writes a later run would undo are refused everywhere, not only in `sgd_update`: host writes,
+  copies and routine writes into fetch-defined nodes or literals, and steps on computed nodes
+  (#2022, #2027); `Context.set_values ~persist` opts a seed in (#2155).
+- [x] Lowering soundness: an exhaustive inliner oracle (#1964), compile gates for binders, guarded
+  reads and lane bounds (#1973, #2050, #2412), and compilation independent of evaluation and
+  creation order (#1974, #2052).
+- [x] Numerics: stated rounding points for narrow values in every placement (#1956, #1958, #2076),
+  wide accumulation of narrow gradients (#2362, #2423), the f16/bf16 `auto` policies resolved per
+  backend (#2195, #2233), a contraction pin on Metal (#1836, #2406), a family of integer
+  miscomputes (#2018, #2081, #2084, #2085), and a CUDA TF32 schedule the tuner could crown with
+  wrong cells (#2347).
+- [x] GPU failures are errors: failed Metal command buffers raise, tuner waits are bounded and a
+  device past its bound is `Device_wedged` (#2083, #2134, #2192); CUDA moves to cudajit 0.9.0
+  (#1048, #2515).
+- [x] Measurement honesty: a search that shipped the untuned default says so (#2365, #2416), HIP
+  timings lose a queue-phase bias on discrete RDNA3 (#2509), and the 1.2 tag was re-measured
+  (#2008).
+- **Beyond the milestone**: untuned Metal training sinks and splits its reductions, taking an M4
+  Max's `cifar_resnet` step from 356 to 54 ms over two paired windows and `gpt2_mini_train` f32
+  from 67 to 48 ms (#2505, #2506, #2507). Embedding backward scatters run with parallel owners on
+  CUDA and HIP (#2443).
+- **What did not land**: tensorized untuned seeding regressed every GPU and is not adopted (#2360).
+  Several solver fixes are pinned only on hand-built row stores. No benchmark was re-run at the
+  beta's head. Master's nightly CI has been red since November 16 (#2300), on test tooling, an
+  `explicit_library_deps` scan and a Cygwin packaging mismatch (#2613), with no diagnosed defect in
+  the library. Seven issues moved to v1.3.1 at the cut, listed under December 2 above.
 
 ## v1.2 — November 15, 2026 (released)
 **Theme: Shape inference: reusable, checked tensor programs**

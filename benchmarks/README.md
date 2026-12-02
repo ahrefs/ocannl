@@ -1640,7 +1640,16 @@ both `cifar_resnet` and `cifar_resnet_b1` absent from the store (gh-ocannl-1825)
   recorded no ship. `orchestrate.py` marks such a row's variant **`SHIPPED UNTUNED`** in the
   report and fails the sweep with a `SUBSTITUTION GATE` naming the cells (gh-ocannl-1613) — unlike
   the tensorization notice below, a substituted ship is never an expected optimizer decision on a
-  healthy run, and `gh728_protocol.py` / `gh834_session.py` reject it too. Each arm reports its crowned candidate's label, whether that
+  healthy run, and `gh728_protocol.py` / `gh834_session.py` reject it too. A tuned cell any of
+  whose placement arms, in the search pass or the timed pass, died (`terminal_failure`, or a
+  `search-died` / `pre-search-failure` state) or had refused timing windows (`timings_contended` /
+  `timings_unbatched` / `timings_unreadable`) fails the sweep the same way, with a
+  `SEARCH-HEALTH GATE` naming the cells and arms, and its report row is kept under a
+  **`SEARCH-HEALTH FAILURE`** note (gh-ocannl-2514): the search comparison was incomplete even
+  when pass 2 replayed cleanly. A search arm that hit its wall-clock budget (`budget_cut: true`
+  or `state: "searched-budget-fallback"`) is not a failure but a stated bound: the sweep prints a
+  `BUDGET NOTICE` naming the cells, and the report calls the row **budget-bounded**, not directly
+  comparable with an uncapped tuned row. Each arm reports its crowned candidate's label, whether that
   schedule tensorizes, how many of its `Tile_mma` statements were emitted and how many of those
   rendered as the lane-0 scalar fallback, the seeded/timed tensorized counts, and the best *timed*
   tensorized candidate's time.

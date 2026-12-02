@@ -15,9 +15,11 @@ the questions that recur everywhere.
 ### Shape inference
 
 Shape schemes make a tensor function reusable at different shapes and report a contradictory
-application at its call site. They settled as a check, not a registration path. The open question
-is how far the row solver can be trusted: reading it closely after that work raised suspected
-defects that are not all confirmed by execution yet. Reference:
+application at its call site. They settled as a check, not a registration path. The suspected
+solver defects a close reading raised are fixed or refused, and a random program sweep checks
+inference against an independent oracle. What remains is evidence at program level: several fixes
+are pinned only on hand-built row stores, the sweep generates no concatenations, windows or
+captures, and the concatenation basis rules are a short-term convention. Reference:
 [shape_inference.md](shape_inference.md).
 
 - Solver correctness: window and stride unification, concatenation, closing unresolved rows,
@@ -37,9 +39,10 @@ Reference: [syntax_extensions.md](syntax_extensions.md).
 
 ### Lineage and lifetime
 
-Routine composition is checked per lineage, and a virtual node reads by recomputation. What remains
-sits at the edges of those rules: when a reclaimed consumer's gradient zeroing comes back is the GC's
-to time, and what a host write means for a node the next forward pass recomputes. Reference:
+Routine composition is checked per lineage, and a virtual node reads by recomputation. A write that
+the next run would silently undo is refused, whether it comes from the host, a copy, a routine or an
+optimizer step, and a seed can opt into persisting. What remains sits at the edges: session-level heap
+growth on long-lived roots, and composing contexts. Reference:
 [tensors_and_contexts.md](tensors_and_contexts.md).
 
 - Ownership across contexts: fragments, gradient zeroing, reclaimed consumers
@@ -51,8 +54,10 @@ to time, and what a host write means for a node the next forward pass recomputes
 ### Numerics
 
 Numerics-changing work goes behind the `approximate` profile, with `reproducible` pinning the
-defaults. Mixed precision is the active front: some rounding defects are witnessed by execution and
-others found by reading. Reference: [precision_inference.md](precision_inference.md).
+defaults. Every narrow value now rounds at a stated point that placement, schedule and backend cannot
+move, and `reproducible` pins contraction off on every backend. The front has moved to coverage:
+fixes executed on some backends only, hardware the fleet lacks, and undefined corners such as
+non-finite literals at integer precision. Reference: [precision_inference.md](precision_inference.md).
 
 - Policy: profiles, what may change default results, placement neutrality
 - Mixed and integer precision: double rounding, collapses, folds vs C promotion, cast rendering
@@ -67,7 +72,7 @@ others found by reading. Reference: [precision_inference.md](precision_inference
 The pipeline is a fixed phase sequence, and a fact found late cannot feed an earlier opportunity.
 What makes the order rigid is the placement lattice, not the pass list; the loop that exists is one
 level up, in placement tuning. Splitting off arrayjit as a standalone loop-nest compiler is decided
-and follows the mid-November release. Reference: [compilation_manifesto.md](compilation_manifesto.md).
+and not yet started. Reference: [compilation_manifesto.md](compilation_manifesto.md).
 
 - Phase order vs feedback: the placement lattice and sealing
 - Layering: arrayjit below the cut, the Context tier above it
@@ -76,7 +81,8 @@ and follows the mid-November release. Reference: [compilation_manifesto.md](comp
 ### Lowering and virtualization soundness
 
 Value-changing passes need executed parity against a materialized run, not only structural tests.
-The next step is an exhaustive oracle for the inliner, so later changes run under it. References:
+The inliner runs under an exhaustive oracle over small programs, and compile gates check binders,
+guarded reads and lane bounds; compilation no longer depends on evaluation or creation order. References:
 [lowering_and_inlining.md](lowering_and_inlining.md),
 [virtualization notes](agent-notes/virtualization-and-inlining.md).
 
@@ -129,7 +135,8 @@ Reference: [schedules_and_autotuning.md](schedules_and_autotuning.md).
 ### Untuned defaults
 
 Most users never run a search, so the untuned path carries real weight. GPU training defaults now
-seed register-tiled plans on CUDA and HIP; Metal waits for its measurement. CPU thresholds are being
+seed register-tiled plans on CUDA and HIP, ranked by the cost model. Metal's default sinks and
+splits its reductions but is not seeded yet. CPU thresholds are being
 reconciled onto one work measure.
 
 - GPU seeded defaults
@@ -156,7 +163,9 @@ provenance: driver and runtime versions that can move timings are not all observ
 
 ### Backends
 
-All backends generate through a shared driver, with differences made explicit. Reference:
+All backends generate through a shared driver, with differences made explicit. A GPU failure is
+reported as an error, never as a hang or a silent success, though a Metal device cannot be recovered
+within a process after a hang. Reference:
 [anatomy_of_a_backend.md](anatomy_of_a_backend.md).
 
 - GPU execution model: lanes, all-reduce, tensor-core formats, async copy

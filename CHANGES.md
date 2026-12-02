@@ -7,6 +7,1384 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 
 ## [Unreleased]
 
+## [1.2.1~beta1] -- 2026-12-02
+
+> Soundness and evidence, as a beta and feature freeze. The final 1.2.1 waits for its satellite
+> packages to reach opam (cudajit 0.9.0, hipjit, ocaml-metal 0.1.2 and dataprep, which have no
+> opam release at these versions yet) and for fixes to the regressions an older NVIDIA GPU (sm_86)
+> and native Windows turned up on December 2 (gh-ocannl-2609, gh-ocannl-2612, gh-ocannl-2613,
+> gh-ocannl-2614); it takes nothing else. 637 issues were completed since 1.2, 208 of them in
+> repository tooling. Results that were silently wrong now compute or are refused: concatenations
+> that wrote zeros or the wrong operand, random draws that repeated values along axes they should
+> fill, host writes and optimizer steps a later run would silently undo, a CUDA TF32 schedule the
+> tuner could crown with 393 of 6,144 cells wrong, Metal miscompiling thread-private bf16 arrays,
+> and a family of integer and narrow-precision roundings that moved with placement. Every narrow
+> value now rounds at a stated point that placement, schedule and backend cannot move, and on
+> every GPU backend a failure is an error rather than a hang or a silent success. Behind the
+> compiler stand an exhaustive inliner oracle (823,764 programs by default, no findings since its
+> first run) and a 2,000-program random sweep of shape inference against an independent oracle.
+> On an M4 Max, the untuned Metal `cifar_resnet` step went from 356 to 54 ms over two paired
+> windows and `gpt2_mini_train` f32 from 67 to 48 ms, bitwise; bf16 `gpt2_mini_train` on CUDA
+> went from 8.86 to 6.93 ms. The nulls: no benchmark was re-run at this head (the 1.2 tag was
+> re-measured on November 20), tensorized untuned seeding regressed every GPU and is not adopted,
+> several solver fixes are pinned only on hand-built row stores, and master's nightly CI has been
+> red since November 16, on test tooling and a Cygwin packaging mismatch with no diagnosed library
+> defect. Existing code should expect new refusals (see `### Changed`), wide f16 accumulation on
+> CUDA and HIP and wide bf16 on Metal under `auto`, tuned-schedule caches searched again, and
+> `cudajit >= 0.9.0` and `metal >= 0.1.2`.
+
+### Dependencies
+
+- `cudajit` (CUDA backend): floor, `conflicts` bound and pin move from 0.8.0 to 0.9.0, whose new
+  APIs replace four private bindings and let CUDA destroy its streams at exit (gh-ocannl-1048,
+  gh-ocannl-2515).
+- `metal` (macOS): a new floor of 0.1.2, pinned to its tag instead of `main`; 0.1.2 releases the
+  runtime lock while waiting and reports command-buffer errors (gh-ocannl-2090, gh-ocannl-1672).
+- `ppxlib`: the ceiling moves from `< 0.39.0` to `< 0.40.0`, with no source change (gh-ocannl-695).
+- Still pinned to git rather than released on opam: `cudajit` 0.9.0, `hipjit` 0.2.0, `metal` 0.1.2
+  (waiting in ocaml/opam-repository#31374), `dataprep`, and `ppx_minidebug` and `notty-community`,
+  which follow their main branches although released versions meet the floors.
+
+### Added
+
+#### Shape inference and the syntax extensions
+
+- `%op` and `%cd` spell more of the DSL:
+  - `TDSL.O`/`NTDSL.O` bind the alphabetic binary names `add`, `sub`, `mul`, `div`, `lt`, `le`,
+    `eq` and `ne` (`mul` and `div` are pointwise), curried or uncurried, each taking `?label` like
+    its infix twin. Other alphabetic names stay ordinary OCaml calls, so a local integer `max` is
+    no longer handed a `?label` (gh-ocannl-2057).
+  - The ternary einsum is a named form: `TDSL.einsum3`, `NTDSL.einsum3` and their `O` forms, so
+    `einsum3 "ij; jk; km => im" a b c` works in `%op` and `%cd` (`lukstafi/ocannl-staging`
+    PR #1909).
+  - A `%cd` assignment takes a trailing capture list on a literal `~logic` einsum spec, at every
+    arity (gh-ocannl-2168).
+  - `{ w = !. x }` and `{ w = !.. n }` are constant inline declarations of inferred shape, as
+    `{ w = 5.0 }` is (`lukstafi/ocannl-staging` PR #2140).
+- `Tensor.ndarray`, `TDSL.ndarray`, `NTDSL.ndarray` and `Tensor.term_init` take `?prec`, fixing the
+  value precision at construction, so a `double` source above `limit_constant_fill_size` is no
+  longer ingested through single precision. A precision conflict on such a node names its
+  initialization data and the constructor remedy (gh-ocannl-2173).
+- `test/operations/shape_program_sweep`, a program-level random test of shape inference: 2000
+  seeded expression DAGs, most of them branching, over constants, literals, draws, parameters,
+  pointwise, unary, compose, `stretch` and `einsum1` specs, plus fixed programs, each node's shape
+  judged against an oracle sharing no code with `Row` or `Shape`. A sample of accepted programs is
+  executed on cc, and each draw must hold as many distinct values as its oracle shape has cells.
+  Known discrepancies are a named list, and an entry that stops occurring fails the test
+  (gh-ocannl-2181, gh-ocannl-2270). `test/operations/dropout_mask_varies` pins that
+  `Nn_blocks.dropout`'s mask and draws behind `+ 1`, `- 0.5` or `2 *.` vary per element
+  (gh-ocannl-2185).
+
+#### Lowering, lifetimes and host writes
+
+- `Context.set_values ~persist:true` declares that a host write should last. From then on
+  `Context.run` refuses, before launch, any routine of the lineage whose forward code would
+  recompute that buffer without reading it, whether that routine was compiled before or after the
+  write. The protection ends at the next non-persisting write from outside a run (`set_values`
+  without the flag, `from_host`, `set_value`, `copy`, and so a checkpoint restore) or when the
+  buffer is released (gh-ocannl-2155).
+- `Assignments.comp` has a `persists` field: the nodes whose writes are meant to last across runs.
+  `Train.sgd_one`, and so `sgd_update`, sets it. `Assignments.persisting nodes comp` marks a
+  hand-written `%cd` step (gh-ocannl-2027). The queries behind the new refusals are public too:
+  `Assignments.forward_recomputed`, `persists_undone`, `accumulates_from_zero` and
+  `collect_value_reads`, which lists a program's source-value reads, slice parents included
+  (gh-ocannl-1998, gh-ocannl-2013, gh-ocannl-2205).
+- `%cd` `{ x; zero_valid = true }` declares that allocation's zero is a correct starting value for
+  state a routine reads before writing it. Under `debug_fill_fresh_outputs`, which the test suite
+  turns on, an undeclared embedded node read before it is written now starts from the fill (NaN),
+  so a reduction that lost its init shows. The same goes for a liveness-aliased buffer. An
+  accumulation that opens with `=+`, `=-` or `=||` needs no declaration (gh-ocannl-1966,
+  gh-ocannl-2013).
+- Debug and soak keys:
+  - `debug_gc_backprop_roots` forces a full major GC where a reclaimed consumer can hand back
+    gradient zeroing (gh-ocannl-2062).
+  - `debug_check_retired_solver_vars` refuses any read of a row-solver variable older than the
+    last closure. It is on across the test suite (gh-ocannl-1859).
+- Inspection accessors:
+  - `Context.buffer_location` gives a node's `(pool_id, offset)` (gh-ocannl-2051).
+  - `Context.ledger_census` gives the per-table sizes of the execution ledger (gh-ocannl-2063).
+  - `Row.solver_census` gives the size of each solver table (gh-ocannl-1859).
+  - `Context.routine.render` is a per-routine census of how each loop and store rendered
+    (`C_syntax.render_summary`; gh-ocannl-724).
+- `Context.add_release_hook` checks that the context is live and registers the hook atomically
+  (gh-ocannl-2547).
+- One constructor for routine artifact names, `Utils.routine_artifact_path` /
+  `routine_artifact_name`, used by every `build_files/` writer and reader. There is also a CLI,
+  `tools/routine_artifact.exe`, that resolves or copies a routine's artifact without triggering
+  startup cleanup (gh-ocannl-2549).
+- Evidence for the inliner and the renderer:
+  - `test/operations/virtual_inliner_oracle` is an exhaustive parity oracle over small hand-built
+    programs. Each program runs through both arms of the real `optimize`. The results go to a
+    test-side IR interpreter and to an independent integer replay. Its strict mode bounds-checks
+    every address a discarded `Where` arm's scopes would touch. Its grammar now covers nested
+    virtual producers, read-initialized sources and initializer chains of depth 1 and 2. A
+    stratified set of compiled anchors also catches a planted transpose fault (gh-ocannl-1964,
+    gh-ocannl-2077, gh-ocannl-2146, gh-ocannl-2202, gh-ocannl-2249, gh-ocannl-2259).
+  - `test/operations/where_scope_generator` is a property-based `Where`/scope generator. It checks
+    the order in which scope definitions are emitted against the kernel text, and checks values
+    against a strict-interpreter twin (gh-ocannl-2250).
+
+#### Numerics and precision
+
+- `metal_fp_contract` (`auto` | `off`, default `auto`): `off` puts `#pragma STDC FP_CONTRACT OFF`
+  in the Metal kernel header, so `a * b + c` keeps two roundings and a `Tile_mma` scalar fallback
+  computes as the serial loop does. An explicit `fma` stays fused. `profile=reproducible` pins it
+  `off`, `approximate` states `auto`, and the `off` regime is part of Metal's schedule-cache
+  identity. With it, the reproducible profile pins contraction off on all four backends
+  (gh-ocannl-1836, gh-ocannl-2406). `fp_licence_values` now checks placement neutrality and
+  single rounding on cc, CUDA, HIP and Metal under those pins (gh-ocannl-2459).
+- CUDA tensorizes uniform-f16 contractions under the wide f16 policy on sm_70–79. Fragment
+  (`wmma`) kernels need sm_70, and per-statement code on sm_75–79 uses a new
+  `mma.sync…m16n8k8…f32.f16.f16.f32` arm (`Cuda_mma.M16n8k8_f16`), not scalar code. bf16, tf32
+  and m16n8k16 still need sm_80. Only rog's sm_120 executed the arm, through
+  `Cuda_mma.with_resolution_ceiling`, where it equals m16n8k16 and the serial loop bit for bit.
+  The floors come from the driver's PTX assembler, and no sm_70–79 device ran anything
+  (gh-ocannl-2251, gh-ocannl-2284).
+- Test ratchets for numeric claims, so a green numerics test means what it says (developer-facing):
+  - `exact_partials_ratchet` also recognizes any-order and short exactness premises
+    ("exact partials", "exact in any order", …). `premise_ratchet` (`Test_scan.Premise_scan`)
+    counts each `Ll_test.exact_partials` application and requires it to be checked against the
+    operands' own data and an executed reference. The 20 premises recorded before the rule, and
+    the 12 any-order premises the new reader found, are now derived (gh-ocannl-1826,
+    gh-ocannl-2227, gh-ocannl-2272, gh-ocannl-2194).
+  - `fp_contract_pin_scan` reads bitwise comparisons from code, including through claim-helper
+    parameters and `List`/`Array` callbacks, not only from claim wording. The 10 subjects it newly
+    found are pinned or marked (gh-ocannl-1851, gh-ocannl-2230).
+  - `verdict_ratchet` catches hand-rolled tolerances in loop-carried refs, piped or applied
+    `max_elt`/`reduce`/`fold_*` reductions, and `Ll_test.close`/`same`, which now report the
+    worst cell through `Verdict` (gh-ocannl-1837, gh-ocannl-2122).
+  - The `@policy-invariance` alias holds every test that names `Ir.Numerics` or a `Test_utils`
+    policy wrapper, and `env_var_deps` keeps the alias in step with that set. The daily sweep runs
+    it on cc and Metal under each non-default `fp16_arithmetic`/`bf16_arithmetic` mode. The first
+    run found three legs that did not pin the default policy, now fixed, and `reduction_forms`
+    joined the alias once its reference modelled narrow SIMD folds (gh-ocannl-1104,
+    gh-ocannl-2403, gh-ocannl-2457).
+  - Exact claims replace unmeasured rounding allowances. `coalesce_numerics` and
+    `schedule_strided_1x1` are bitwise on HIP with contraction off. Strided-1x1 segmentations are
+    bitwise on CUDA (RTX 5070 Ti Laptop), HIP and Metal (M4 Max). CUDA and Metal whole-routine
+    seeds keep the allowance (gh-ocannl-1835, gh-ocannl-2273).
+
+#### Backends and devices
+
+- A host-side bound on GPU waits, and a device that ran past it refuses further work
+  (gh-ocannl-2134, gh-ocannl-2192):
+  - `Context.await_within ctx ~seconds` is `sync` with a wall-time bound. It returns `false` when
+    the bound passes first. The device is then marked for the rest of the process: every later
+    `sync`, read or `release` on it raises `Ir.Backend_intf.Device_wedged` at once instead of
+    blocking behind the abandoned work.
+  - The mark sits below the transfer helpers, so device awaits, event syncs and queued cross-device
+    waits refuse too. Cleanup stops before freeing pools that the abandoned work may still write,
+    and leaks them on purpose.
+  - The autotuner bounds every timing wait at max(60 s, 20 × depth × the per-launch reference time).
+    An expiry is a typed decline (`Schedule_outcome.Wait_bound_expired`, stage `wait_bound`). As
+    with a reported GPU hang, the search counts it once and then ends. There is no device recovery
+    (gh-ocannl-2133, open). On cc a routine runs inside `run`, so cc has no wait to bound.
+- `Autotune.outcome` gains `Searched_untimed` (printed `searched-untimed`) for a search that
+  completed but timed nothing because every candidate and the serial baseline were refused. This
+  happened on Metal. The report no longer reads as an ordinary `Searched` with `best_ms = inf`. The
+  routine returned is still the plain untuned default (gh-ocannl-2310).
+- CUDA page-locks recurring host uploads. On its second host-to-device transfer, a caller-owned host
+  array of at least `cuda_host_register_min_bytes` (default 4 MiB, `0` disables) is registered with
+  the driver. It is unregistered by its GC finalizer, or at exit once every stream is torn down.
+  This applies only to discrete devices, never to one-shot uploads, and adds nothing to the schedule
+  cache's identity (gh-ocannl-1854; through cudajit's `Cu.Host_memory` since gh-ocannl-2515).
+- cc runs schedules that use workgroup-shared staging and `Workgroup_barrier` by fissioning them
+  serially at the barriers, instead of refusing them at compile. A hand-applied GPU schedule can now
+  be checked by value on a CPU-only box. Production cc schedules never emit these, so their code is
+  unchanged. The executed parity legs of about 20 GPU-sketch and staging tests now run on cc
+  (gh-ocannl-678, gh-ocannl-2524).
+
+#### Performance, search and measurement
+
+- Reporting-only matrix-unit ceilings for the benchmark report's `kernel %peak` column:
+  `hardware_limits` carries `mma_peak_f16`, `mma_peak_bf16`, `mma_peak_tf32` and `mma_peak_fp8`
+  with their provenance, overridable by `model_peak_mma_{f16,bf16,tf32,fp8}`. A partially
+  tensorized or mixed-format kernel reports no ceiling, and Metal's tensorized kernels use the
+  scalar `model_peak_flops`. They never feed ranking, pruning or the schedule cache (gh-ocannl-1092).
+- A routine's `compiled_kernels` field holds each linked kernel's static workgroup-shared bytes as
+  the Metal, CUDA or HIP driver reports them, rounded to the backend's
+  `workgroup_reporting_granule` (16 B on Metal, 1 B on CUDA and HIP).
+  `test/operations/compiled_workgroup_bytes` holds every proposed seed's compiled figure to at most
+  the schedule's charge: all 164 Metal and 84 CUDA kernels matched it exactly (gh-ocannl-1530,
+  gh-ocannl-2426, gh-ocannl-2515).
+- CUDA's `get_global_debug_info` reports `stream_pool_reserved_bytes` and
+  `graph_pool_reserved_bytes`, the driver's retained pool backing beside the slab bytes
+  `Context.get_used_memory` reports (gh-ocannl-2323).
+- Under `prefix_scan` (on in `approximate`), the cummax/cummin backward is one O(n) reverse scan
+  per row, keeping the tie rule (every position attaining an extremum takes its whole gradient),
+  and a triangular mask given as an `ndarray` literal is recognized. A mask built by `NTDSL.init`
+  stays declined, since its host data can change under the compiled routine (gh-ocannl-1858).
+- Measurement tools: `BENCH_OCANNL_TREE` lets the current benchmark driver time another tree's
+  runners in the same window (gh-ocannl-2008); a drift-control arm repeating geometry A in the
+  register-tile A/B (gh-ocannl-1261); whole-step select benchmarks `bench_cuda_select` and
+  `bench_metal_select` (gh-ocannl-2281, gh-ocannl-2326, gh-ocannl-2400, gh-ocannl-2499); and a
+  standalone Metal MMA tile probe, `metal_bf16_tile_probe` (gh-ocannl-2322, gh-ocannl-2373).
+- `OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE=1` makes every `Tile_mma` decline to the scalar
+  fallback, so each tensorization-census claim has a reproducible negative control. The schedule
+  cache's codegen tag changes only while it is on (gh-ocannl-1308).
+
+#### Testing and evidence
+
+- `Utils.state_config` (with `unstate_config`, `stated_config`, `with_stated_config`): a program
+  states a configuration key for its own process above the config file, the environment and any
+  profile, so a test that sets the key it tests can no longer be silently outranked by an ambient
+  `OCANNL_<KEY>`. It raises `Invalid_argument` when the command line sets the key to a different
+  value, and for keys read only while the library initializes, where a statement would change
+  nothing (gh-ocannl-2354, gh-ocannl-2395). `config_statement_scan` refuses the old
+  `Hashtbl.set Utils.config_file_args` idiom under the test trees.
+
+### Changed
+
+#### Shape inference and the syntax extensions
+
+- A concatenation spec with no meaning is refused when the operation is built, at any size and
+  before inference writes anything, so the session stays usable. Some of these computed silently
+  wrong values (see `### Fixed`); `docs/syntax_extensions.md` § "What a concatenated axis cannot
+  say" lists the forms (gh-ocannl-2017, gh-ocannl-2087, gh-ocannl-2167, gh-ocannl-2198):
+  - one tensor's axes needing two components of one concatenation (`p^q => p, q`, `a, b => a^b`),
+    also through a shared label (`a^b; a^c => b, c`);
+  - a result concatenation none of whose components an operand names (`a => 2^3`). To broadcast
+    the reduced operand, write a plain axis and size it: `x ++ "a => b" ["b"]`;
+  - `++^` operands out of segment order (`(x, y) ++^ "b; a => a^b"`);
+  - a concatenation listing one component twice (`a => a^a`): pass the tensor once per copy,
+    `(x, x) ++^ "a; b => a^b"`. Integer components may repeat;
+  - one tensor's concatenated axes sharing a component unless they are the same concatenation
+    (`a^b, a^c => a`, which computed an undocumented block diagonal). `a^b, a^b => a^b` stays
+    legal, as that axis's diagonal.
+- A block that cannot be filled from the operands it has gets its own refusal, naming the spec,
+  result, segment and missing operands and suggesting `(x, y) ++^` or `+* "a^b; a^b => a^b"`;
+  "Ambiguous indices in concatenation" now means only that two blocks fill one position
+  (gh-ocannl-2088).
+- Underspecified parameter shapes are refused whatever the initializer: an initializer fills a
+  parameter, it does not size one. Refused now: a parameter axis that only a fixed index sizes
+  (also under `uniform1`); a lone `{ p }` (it closed to `|1`), `neg { p }`, or a parameter beside a
+  constant; `[1;2] + ({ w } * { x })`, as a forgotten hidden dimension (it gave `w` two outputs and
+  `x` none); an unused parameter of unspecified shape, at closure. State the axes (`o = [1]` for a
+  one-value parameter) or add a use that sizes them; omitted batch and input rows may still close
+  empty (gh-ocannl-2236, gh-ocannl-2126).
+- A draw whose use site has a symbolic extent is refused, also through a chain, as a draw on a
+  symbolic axis already was. Before, a draw with a batch axis of 4 could fill a 6-extent axis by
+  repetition with no error. Use `uniform1` for such an axis (gh-ocannl-1961).
+- A padded window whose kernel nothing sizes is refused, naming the kernel and the spec: when the
+  spec and captures alone condemn it, at construction (at the definition under a scheme); when only
+  the result carries the kernel, at closure, at any stride. At stride 1 such a program used to run
+  as a 1-tap window. An explicit `Shape.set_dim k 1` stays a size (gh-ocannl-1983).
+- Further refusals that replaced crashes or silent drops: a concatenation with a symbolic-extent
+  component, by name at projection inference (it hit `assert false`; gh-ocannl-1971); an unsized
+  concatenation component at closing, "closure does not guess one" (gh-ocannl-2159,
+  gh-ocannl-2418); a row lower bound still joining a dimension variable with a symbolic dimension,
+  window or concatenation when rows close, "Row GLB cannot join a dimension variable with a ...",
+  where the solver kept the variable and dropped the bound (no test program reaches it;
+  gh-ocannl-2269); `set_equal` on two closed row capture references decides at the call, naming
+  both and writing nothing (gh-ocannl-1969).
+- New ppx-time refusals, each naming its fix:
+  - a literal capture label absent from its spec (`x ++ "ab => a" ["ab"]`), at the capture,
+    quoting the spec and the multichar repair; direct `Operation` calls keep the runtime check
+    (gh-ocannl-2163);
+  - an inline declaration field or initializer naming a binder of the `%op` body (`let`,
+    `match`/`function` case, `for`, exception or `let*` pattern), since the declaration is lifted
+    above it; and a body binder shadowing a parameter bound before `()`, which used to read the
+    parameter silently (gh-ocannl-2058, gh-ocannl-2166);
+  - an unlabelled parameter read by a named form's literal spec, or passed to `Float.of_int`,
+    `float_of_int` or `Int.to_float`: "Label it (~x)", joining 1.2's stride, `!.` and `**.` cases
+    (gh-ocannl-2060);
+  - `%cd ~logic` shortcuts: a capture list on `"."`, `"T"` or `"@"`, a unary `"@"`, and a binary or
+    ternary `"T"` (gh-ocannl-2168).
+- Rows close by role, not by hop count. A row's lower bound travels along every variable-to-variable
+  bound; a row that resolves at its use sites (a draw, a parameter, a `stretch`, a leaf) closes to
+  that bound with axes of its own, an operation result closes after its arguments, and a row solved
+  by an equation passes the role to the axes it absorbs. The guesses that fired only on a
+  re-processed bound are gone, so a solve no longer depends on whether a bound was stated twice.
+  Draws and parameters can take more axes than before, and printed schemes show relations the old
+  join dropped (gh-ocannl-2126, gh-ocannl-2141, gh-ocannl-2142, gh-ocannl-2180, gh-ocannl-2247).
+- Concatenation semantics:
+  - Segments correspond by label, so an assignment's slots may list them in other orders and
+    subsets: `a^b^c => a^c` drops a segment (zero gradient), `a^c => a^b^c` leaves one unwritten
+    (zero under `++`, prior contents under `%cd` `=:`). These died at lowering (gh-ocannl-2087).
+  - An operand-side concatenation no result component names is a reduction over all its cells
+    (`2^3 =>`, `p^q =>`), and every other access sees a plain axis of the summed size
+    (gh-ocannl-2017, gh-ocannl-2019).
+  - A concatenated axis takes its components' one named basis, else `default`; integer components
+    carry `default`, so `x_rgb ++ "2^3 => "` is refused while `2^a => a` is accepted with `a`
+    taking `rgb` (a documented short-term rule). The solver had dropped one side's claim in several
+    arms, so verdicts depended on constraint order; some hand-built stores it accepted are now
+    refused, no test-suite program changed outcome (gh-ocannl-2093, gh-ocannl-2191).
+  - A component may be sized 0 only where the spec lets it be empty: arithmetic and the
+    variables-only pairing never size another component to 0, a stated 0 for one is refused, and
+    closure guesses 0 only for `++^`/block components (gh-ocannl-2316, gh-ocannl-2368,
+    gh-ocannl-2418).
+- Shape errors say where, and quote what was written:
+  - a scheme refusal names its `%op` application site, `applying the shape scheme <f> to <args>
+    in the %op application at <file>:<line>: ...`, and so do trace, definition-check and
+    failed-rewind errors; `Tensor.Scheme.instantiate ?here` names a site too. An application in
+    plain OCaml, outside any `%op` application, still names none (gh-ocannl-2007, gh-ocannl-2164);
+  - refusals quote the einsum spec as written, not the ppx's re-rendering; a spec rebuilt at run
+    time is quoted as `"<source>" (evaluated as: "<exec>")` (gh-ocannl-2163);
+  - a size clash between differently tagged dimensions reports `different sizes`, not
+    `different bases` (gh-ocannl-2132); a multi-letter capture label meeting a single-char spec
+    gets a multichar hint (gh-ocannl-2092); the one-variable occurs check explains that einsum
+    does not broadcast an operand into its own slot (gh-ocannl-2036);
+  - two windows over one input whose strides divide neither way, with nothing sizing either, name
+    both windows and the widths that fit both, not a bare `mismatch` (gh-ocannl-2040); "exceeds
+    resolved padding" names the operand and the remedy for how its layout was committed, such as
+    `Nn_blocks.max_pool2d_copy` for a padded max-pool (gh-ocannl-2041); an undecidable total over a
+    concatenated or unpadded-window axis asks for its parts to be captured and sized
+    (gh-ocannl-2127); a fixed-index hidden-dimension refusal names its spec at any
+    `max_shape_error_origins` (gh-ocannl-2044), and that key no longer affects how the solver runs,
+    only error text (gh-ocannl-2000).
+- Held capture sizes are checked against each other before any basis is committed, so a numeric
+  contradiction through a capture is refused at the checked application (at the definition for a
+  fixed-width `set_dim`), not at closure (gh-ocannl-2204). `Shape.set_dim` claims a size only, so a
+  captured axis keeps its basis, and `Shape.set_equal` carries a solved dimension's basis
+  (gh-ocannl-2131).
+- `%op` labels: `~label` without `()` now reaches the result's label (it was accepted and ignored),
+  and with `()` the result takes the binding's name then the application's label (gh-ocannl-1987,
+  gh-ocannl-2059).
+- Printed schemes relate arguments that only an eliminated intermediate relates, print the
+  relations a lower bound's variables carry, and order relations on name-independent keys;
+  `cross_entropy_loss` and `cross_attention` print relations they lost, and printed schemes in
+  goldens move (gh-ocannl-1988).
+- An `init` leaf's node `dims` and `padding` are lazy over its shape, so forcing them on an open
+  `init` leaf closes the session, as for any other leaf (gh-ocannl-1982).
+
+#### Lowering, lifetimes and host writes
+
+- More writes that a later run would silently undo are refused. Each refusal names the node and
+  the routine before anything is written:
+  - `Context.from_host`, `set_values` and `set_value` refuse a node whose forward `Fetch` a routine
+    of the lineage carries. A seed written before the forward is compiled stays legal (gh-ocannl-1959).
+  - Host writes to a marked literal are refused at any size, including before compilation. Above
+    `limit_constant_fill_size`, a hoisted schedule used to keep reading the registered values: all
+    32 cells were wrong after an accepted write. For values a host or routine updates, build the
+    node data-backed or make it a parameter (gh-ocannl-2021).
+  - `Context.compile` refuses a computation whose non-`Fetch` writes reach a host-constant literal,
+    directly or through a slice view, in either compile order (gh-ocannl-2104).
+  - `Context.copy` into a node that the destination lineage fetch-defines is refused unless the
+    copy brings the fetch's own value: the source holds no buffer of the node, or its buffer was
+    last written by the source lineage's fetching routine (gh-ocannl-2022).
+  - An optimizer step on a computed node (or a view of one) that a forward recomputes is refused
+    everywhere, not only in `Train.sgd_update`:
+    - `Context.compile` refuses a routine that both steps and recomputes the node.
+    - `Context.run` refuses re-running a separate forward over a buffer that still holds a
+      persisting step's value.
+
+    A value the forward builds on keeps its steps: a running statistic, a `=+` node, or a node
+    computed once before the steps. Bare `sgd_one` steps and hand-written steps are covered
+    through `persists` (gh-ocannl-1998, gh-ocannl-2027).
+- An embedded node that a routine only reads and nothing wrote used to read allocation's zero. It
+  is now refused like any uninitialized input. The library's own random seed is the exception:
+  every forward handout and `Tensor.init_params` prepend the fetch of each registered seed literal
+  they read and do not write. This works whichever seed singleton is current, including seeds
+  captured under `with_saved_random_seed` or replaced by `set_random_seed`. Replaying an immutable
+  seed changes no draw (gh-ocannl-2023, gh-ocannl-2119, gh-ocannl-2157).
+- A reclaimed backprop root hands its leaves' gradient zeroing back, so a loss built after a
+  dropped forward-only consumer zeroes `w.grad` itself. The gh-ocannl-1744 rule now reads "the
+  first-constructed consumer that can still run". The outcome depends on GC timing: a consumer
+  dropped but not yet collected still causes the old refusal. `Gc.full_major ()` before building
+  the next loss settles it, and `Train.zero_params_grads` works in both states (gh-ocannl-1804).
+- New compile gates name a malformed program instead of failing in the backend compiler or reading
+  out of range:
+  - `Low_level.validate_local_binders` refuses access to a scope local that nothing binds, that
+    is not lexically visible, or that comes before its `Declare_local` in the same block. It runs
+    a second time after `collapse_exact_scopes`, which closes two false acceptances
+    (gh-ocannl-1973, gh-ocannl-2050, gh-ocannl-2100, gh-ocannl-2213).
+  - `Low_level.unbound_local_violation` refuses a scope local read outside its defining body.
+    `Low_level.validate_guarded_reads` refuses a read that provably leaves its buffer when only a
+    gate or a value condition protects it. It runs at `optimize_proc` entry and at the compile
+    exit (gh-ocannl-2258).
+  - `Low_level.validate_lane_bounds` (static, every backend, no key) refuses a packed-uniform
+    lane extract `Mod (_, K)` whose fixed `K` exceeds the rendered precision's lane count. Dynamic
+    lane operands stay with `debug_check_lane_bounds`, which is cc-only and now says so on stderr
+    once per process on CUDA, HIP and Metal (gh-ocannl-1990, gh-ocannl-2412).
+  - A materializing `Schedule.Unroll` treats a dead loop as a no-op. A live trip count above
+    `Schedule.max_unroll_copies` (4096) is refused with a typed error before any body is copied
+    (gh-ocannl-2031, gh-ocannl-2099).
+- Schedules over hand-built or `?prelowered` routines check scope purity:
+  - `Schedule.apply` and `schedule_legality` refuse a non-empty schedule whose entry program
+    hides a tensor write in a scope body, before the first op runs. On the base,
+    `[Privatize; Retype Grid]` applied cleanly to such a program and split its accumulation across
+    threads (gh-ocannl-2314).
+  - `Fuse_epilogue` refuses an impure scope body. The post-op gate now exempts only the kinds of
+    violation already present in the input, so a pre-existing hardware loop no longer masks a
+    hidden write added later (gh-ocannl-2266, gh-ocannl-2417).
+  - The single-op probes keep their exemption by decision (gh-ocannl-2367). No shipped schedule
+    chain reaches these shapes (gh-ocannl-2366).
+- Compilation no longer depends on OCaml evaluation order or node creation order:
+  - The passes that mint or deduplicate scopes walk operands left to right, conditions before
+    bodies. Scope numbering, the order of definitions and which CSE copy survives can change in
+    emitted text and in `.ll` logs. No logged value moved (gh-ocannl-1974, gh-ocannl-2052).
+  - Padding resets and schedule-cache digest companions follow program order (gh-ocannl-1974).
+  - The layout planners order each group by first access in the routine's raw code
+    (`Low_level.layout_order`) (gh-ocannl-2051).
+  - `Tensor.init_params` orders initializers by dependency, so parameter pool offsets match
+    across creation orders (gh-ocannl-2158).
+  - The inline fan-in guard condenses cycles and charges each one as a unit, so its result no
+    longer depends on traversal order (gh-ocannl-1962).
+- The inline fan-in guard charges what a cell can actually load, so some consumers that used to
+  be inlined are now materialized:
+  - every tied select arm is kept, so respelling a `where` no longer moves the charge
+    (gh-ocannl-2098);
+  - a consumer is charged the maximum over a dependency's alternatives, not just the widest tie.
+    The alternatives are kept as an antichain capped at `Low_level.max_fanin_alternatives` (8)
+    (gh-ocannl-2128);
+  - a read at k distinct sites pays for k alternatives (gh-ocannl-2196);
+  - a cell written by an init setter plus a read-modify-write chain counts the whole chain, and a
+    re-read already paid at an enclosing level is not charged again (gh-ocannl-2228);
+  - a footprint-scoped producer is charged as one load (gh-ocannl-2325).
+
+  With `log_level > 1` the guard prints a `fan-in alternatives:` line for each node.
+- `Tensor.random_seeds` now returns the distinct seeds in first-seen order: one integer per seed,
+  not one per call (gh-ocannl-1859).
+- Startup-only settings (`debug_backend`, the build/log cleanup flags, `device_init_deadline`,
+  ...) are refused by name when stated late with `Utils.state_config`, instead of being silently
+  ignored (gh-ocannl-2455).
+- `Fuse_epilogue` checks dependences over the enclosing loops before fusing, and fuses batched
+  k-splits at their last `Partition` segment. `Affine.pair_conflict` now chains equalities
+  across axes, so the inner loop of a transposed nested epilogue fuses; a real outer-loop
+  dependence is still refused (gh-ocannl-1844, gh-ocannl-2277).
+- Conv sites seed and pack at the rounded read's precision, not the master's storage precision.
+  An f32 master rounded to f16 packs the rounded values. GPU tile, memory and traffic judgments
+  now match the tiles that `Stage` actually builds. Unstaged GPU tiles at rounded virtual-twin
+  sites, which `Tensorize` could not compile, are no longer proposed (gh-ocannl-2078,
+  gh-ocannl-2080, gh-ocannl-2105).
+- Clearer diagnostics:
+  - A declared-virtual node refused at store time reports the store-time code and its virtual
+    provenance, not a placement collision (gh-ocannl-2048).
+  - `Train.to_routine` and `run_once` refuse a nameless computation up front, naming
+    `Train.forward t` or a `%cd` `~~("name"; ...)` comment as the fix (gh-ocannl-2314).
+  - A forward that a `%cd` reader compiled first has already embedded leads with the replay
+    remedy and names the embedding routine (gh-ocannl-2188).
+- Source compatibility: `Context.set_values` takes an optional argument now. A bare
+  `Context.set_values` passed as a function value needs eta-expansion (gh-ocannl-2155).
+
+#### Numerics and precision
+
+- Narrow accumulation is wide by default wherever a tensor unit would otherwise round at
+  different points than the serial loop. Each default now rounds a reduction once, at its store,
+  so a tuned schedule no longer changes its value:
+  - `fp16_arithmetic=auto` resolves wide on CUDA and HIP: f32 accumulators and the f32-accumulate
+    f16 arms. Their f16-accumulate units measured as rounding once per 16-deep block (sm_120) or
+    per ordered pair (gfx1151), where the serial loop rounds every step. Metal and cc are
+    unchanged. Seeding now takes sites whose accumulator is wider than their storage in every
+    profile, as their result stays bitwise. So the untuned f16 `gpt2_mini_train` step stays
+    within 1.5% of the narrow arm (10.55 against 10.39 ms on sm_120, 10.00 against 9.91 ms on
+    gfx1151). bf16 on CUDA and fp8 on CUDA and HIP are now seeded by default too.
+    `gpu_default_seed_narrow_storage` governs only the value-changing reduction sink
+    (`lukstafi/ocannl-staging` PR #2010, gh-ocannl-2151, gh-ocannl-2195).
+  - `bf16_arithmetic=auto` resolves wide on Metal: f32 serial accumulators, and an f32-accumulator
+    `simdgroup_matrix` tile over bfloat operands. On an M4 Max the bfloat-accumulator tile rounds
+    once per 8-deep k block, while the serial loop rounds every step. Every seeded bf16 tile now
+    equals the serial rendering bit for bit. `bf16_arithmetic=true`, which `approximate` sets,
+    keeps the narrow pair, and on Metal it is documented as changing values (gh-ocannl-2029,
+    gh-ocannl-2150).
+  - `fp16_arithmetic` gains the value `prefer_narrow`, which `performance` and `approximate` now
+    set instead of `true`. It resolves as `true` on CUDA, Metal and the CPU backends. HIP floors it
+    to its own wide `auto`, because there the f16-accumulate WMMA missed a whole-output checksum by
+    7.2% and 82% (gfx1151) and ran 3–5× slower (gfx1102). An explicit `fp16_arithmetic=true` still
+    selects HIP's narrow arm (gh-ocannl-2233).
+  - A gradient stored at bf16, or at f16 or fp8 where their policy resolves wide, accumulates at
+    the backend's accumulator precision across its whole reduction and narrows once, as the
+    `auto` policies promised. Before, it rounded every batch row. This covers the plain rendering
+    and privatized or seeded schedules. A new optimizer stage, `Low_level.sink_narrow_reduction_loops`,
+    moves the cell's loops above the reductions and keeps each cell's contribution order. Values move
+    towards the exact sum (gh-ocannl-2362).
+    - Convolution input gradients are covered too: one or more independent positive affine axes,
+      overlapping or disjoint windows, 1-D and 2-D, and single-term strided or padded axes (`a*i + c`,
+      `a > 0`). Each input cell visits its windows and channels in their original order and rounds
+      once. Coupled pairs, unproven bounds and more than 64 residue nests still round per step
+      (gh-ocannl-2423, gh-ocannl-2464, gh-ocannl-2479).
+    - A multi-hit f16/bf16 embedding scatter (`Set_dynamic`) accumulates in an `accum_prec` copy of
+      its table and stores back once, so repeated token hits round once. This costs one table-sized
+      buffer (about 154 MB for a 50257×768 f32 copy) and two full-table passes per step. fp8 tables,
+      and runs with `debug_log_from_routines`, keep per-hit rounding (gh-ocannl-2444).
+  - Coverage: the f16/bf16 policy and gradient-sink legs ran on cc, Metal (M4 Max), CUDA (sm_120)
+    and HIP (gfx1151, plus gfx1102 for the profile floor). The convolution legs ran on cc, Metal
+    and HIP, and on CUDA only for gh-ocannl-2423's first fixtures. The scatter legs ran on all
+    four backends.
+- HIP's default (`hip_fast_math=true`, also `performance` and `approximate`) adds
+  `-fno-reciprocal-math -fno-approx-func -ffp-contract=on -fhonor-nans` to `-ffast-math
+  -fno-associative-math -fhonor-infinities`. f32 and half division is now correctly rounded,
+  selections honor NaN, and f64 `pow` stays within 2 ulps on the tested grid. Both `fmod` wrappers
+  return NaN for a NaN divisor. The switches are part of HIP's schedule-cache identity, so old
+  default crowns are searched again (gh-ocannl-1909). The cost is in Measured below.
+- Integer constants a slot cannot hold are refused, not stored as an undefined conversion:
+  - `simplify_llc` raises the typed `Low_level.Unrepresentable_integer_constant { tn; scope; prec;
+    value }` for a non-finite constant, or one whose truncation falls outside the precision's range,
+    whatever `check_half_prec_constants_cutoff` says. This refuses, for example, a `where` filled
+    with `Nn_blocks.default_mask_fill` (`-inf`) at an integer precision (gh-ocannl-2085).
+  - Host fills, point writes, bulk writes and padding of integer nodes raise
+    `Ndarray.Unrepresentable_integer_value { prec; value }` under the same rule. Before, uint32
+    wrapped silently, int32 was unspecified and byte raised an untyped `Char.of_int_exn`.
+    Fractions in range still truncate toward zero (gh-ocannl-2144).
+- A narrow-float constant (f16, bf16, fp8) is rounded to its slot's precision once, from f64, while
+  lowering, so a literal reads the same on every backend and placement at no run-time cost. On cc
+  an off-grid narrow literal now computes with its rounded value, and one too small underflows,
+  as on the GPUs: an `eps` of `1e-8` at f16 is 0. The fp16 cutoff judges the literal and its
+  rounded value, so `16380`, which rounds onto 2^14, is refused (gh-ocannl-2046).
+- Precision inference promotes, and never narrows, to what a value feeds:
+  - An initializer's float nodes are at least as precise as their parameter. A `double` parameter
+    over the `single` default used to start from f32-representable values, whether its precision
+    was explicit, set by `Mixed_prec.with_master_weights ~master_prec`, or inferred from a consumer
+    (gh-ocannl-1967).
+  - A node no operand states a precision for (a free node) follows its float consumers. In
+    `x_double + (uniform () - 0.5)` the `sub` and the draw now compute at double, while
+    `x_half + noise` stays single. `Tensor.number` and `ndarray` drop their fp16-cutoff bump. Under
+    a half default the bump had turned the lowering check off, so `x_half - 70000.` gave a silent
+    `-inf`. Now such a literal at a ≤fp16 slot is refused under every default (gh-ocannl-2028,
+    gh-ocannl-2026).
+  - `Precision_policy.apply` no longer assigns a parameter's initializer. Under
+    `param_prec = Some half` the draw stays at the session default and rounds once. The initial
+    values equal those of a parameter made half by hand, all 4,096 cells compared, where they used
+    to be a different, coarser draw. Runs with `param_prec = None` (f32 masters) do not change
+    (gh-ocannl-2055).
+- At f32, cc spells the literals of `Recip`, `Recip_sqrt`, `Not` and the gates as floats, as Metal,
+  CUDA and HIP do. A one-statement composition such as `y * (1.0 / x)` now computes in f32, not
+  double, so raw cc f32 bits of such compositions can move. A relu-backward kernel timed neutral.
+  Metal's floating `Not` is numeric, and CUDA/HIP `Not` use f32 literals (gh-ocannl-2045).
+- A narrowing read of a plain load, a cast twin included, renders in-expression as an internal
+  `Ops.Round_prec` unop, not a kept scope, so the loop holding it vectorizes and seeds. On a tile
+  the pack rounds once per cell. Values are bitwise equal to a materialized twin on cc (arm64 and
+  x86), Metal, CUDA and HIP. Tuned cc f16 `mlp_wide` with virtual twins gets its matmul candidates
+  back (10 to 57–59), but its shipped step did not move on the two boxes measured (gh-ocannl-1975).
+  A link-time-packed panel can also round a NaN-free f32 master to half itself (gh-ocannl-2079).
+- `Operation.init` (and `TDSL.init`, `NTDSL.init`) marks its value host-constant by default, so
+  init-built masks qualify for constant-data proofs such as `prefix_scan`. A value that a host write
+  or routine updates needs `~mutable_:true`, or the write is refused. Parameters clear the mark, and
+  gradients stay writable (gh-ocannl-2283).
+- When two setters of a node tie on the inline fan-in charge, consumers are charged the union of
+  the tied sets, so swapping two setters no longer moves a consumer across
+  `virtualize_max_inline_fanin`. The node's own charge is unchanged (gh-ocannl-2047).
+
+#### Backends and devices
+
+- CUDA bounds its launch-time local-memory reservation (gh-ocannl-1872, gh-ocannl-2263,
+  gh-ocannl-2515):
+  - The driver backs a kernel's per-thread local frame for every resident thread, and keeps that
+    reservation afterwards. After a successful launch whose frame × resident threads passes 1/16 of
+    device memory, the backend now resets the stack limit. The resets are counted as
+    `local_memory_resets`.
+  - When a one-thread kernel's private `Local` arrays add up to more than 16 KiB, they move to a
+    stream-ordered device scratch buffer. That includes graph capture and replay. This needs
+    memory-pool support. Multi-thread launches keep their old placement.
+  - The frame size is read at link (`LOCAL_SIZE_BYTES`, JIT spills included), not parsed from the
+    PTX. Every CUDA link checks block size, static shared bytes and local bytes against the device.
+    A frame no device memory can back is now declined at link (`Thread_scratch`) instead of failing
+    as a launch `CUDA_ERROR_OUT_OF_MEMORY`.
+  - Graph instantiation goes through the out-of-memory back-off, on CUDA and HIP, and so does HIP's
+    kernel launch. A graph launch refused for memory is never retried on its cached exec: retrying
+    it faulted on CUDA. Its segments run plainly that once (`graph_launch_memory_drops`).
+- CUDA destroys its device streams, and their cached graph execs, at process exit, under the same
+  `exit_stream_teardown_timeout` bound HIP has used since gh-ocannl-1036. The CUDA driver reported
+  no leak, so this brings CUDA to parity with HIP rather than fixing one (gh-ocannl-1048).
+- No private CUDA driver bindings remain: kernel attributes, pool accounting and host registration
+  go through cudajit 0.9.0. `Context.compile` keeps each link's kernel census in a new routine
+  field, `compiled_kernels`. The census used to be armed only on request (gh-ocannl-2515).
+- HIP: an extra compile option that hiprtc rejects (`hip_extra_compile_options`, gh-ocannl-2344) is
+  now a fatal `Configuration` error at the first compile, found by compiling a trivial kernel with
+  and without the extra options. Before, the tuner declined every candidate as a compiler bug: 16
+  attempts in one search on ROCm 7.1 (gh-ocannl-2503).
+- Routine-derived file names (sources and IR dumps under `build_files/<exe>/`, cc translation units
+  and libraries) use a stem of at most 64 bytes: a readable UTF-8 prefix plus a digest of the full
+  name, separated by the reserved `~`. The mapping is the same on every OS. Files of long routines
+  are renamed accordingly. Read them through `Utils.routine_artifact_path` or
+  `Test_utils.Generated`, which take the full routine name (gh-ocannl-1307).
+- The host-capability record behind test reruns now includes the GPU driver identity: the NVIDIA
+  procfs version line, and the amdgpu module `version` and `srcversion`. It also includes the macOS
+  build and the Metal Toolchain version, so a driver, OS or toolchain update reruns the tests that
+  depend on it. No probe opens a GPU device (gh-ocannl-1471, gh-ocannl-1828).
+- Dependency bounds (details under Dependencies): cudajit ≥ 0.9.0 for the CUDA backend
+  (gh-ocannl-1048, gh-ocannl-2515), metal ≥ 0.1.2 on macOS, and ppxlib < 0.40.0. ppxlib 0.39.0
+  still selects `Ast_502`, so it needed no migration (gh-ocannl-695).
+
+#### Performance, search and measurement
+
+- The untuned Metal backward pass reduces in registers and in parallel:
+  - Metal sinks plain-cell reductions below their write loops, as CUDA and HIP do, independently
+    of sketch seeding. Overlapping-window writes keep their preset. Results are bitwise unchanged
+    (gh-ocannl-2507).
+  - Long, narrow reductions, such as bias and LayerNorm parameter gradients, split into a 32-block
+    partials pass and a combine on Metal, as on CUDA and HIP (`gpu_default_split_reduce_min_serial`,
+    default 1024). This reassociates the sum: bf16 `gpt2_mini_train` losses moved by up to 1.9e-4
+    over 6 steps. `profile=reproducible` sets the key to 0 and keeps them serial and bitwise
+    (gh-ocannl-2506, gh-ocannl-2505).
+  - Placement prices the replay loops an affine scatter would re-run at each read. A virtual
+    `relu.grad` that each one-thread bias-gradient kernel recomputed as a masked max-pool scan is
+    now materialized (gh-ocannl-2371).
+  - Single-threaded serial-loop kernels blend speculable float selects. Parallel kernels keep the
+    short-circuiting `?:` (gh-ocannl-2400).
+- Subtractive self-accumulations (`acc := acc - b`, as in `Operation.sub`'s backward and so in
+  LayerNorm's `mean.grad`) become `acc := acc + (-b)` before analysis, so they localize like sums.
+  Where storage is narrower than the accumulator they now accumulate wide. On Metal, bf16
+  `gpt2_mini_train` volatile read-modify-writes dropped from 11 to 1, and losses moved by up to
+  2.1e-4 over 6 steps (gh-ocannl-2542).
+- Metal's converted MMA result is staged through per-simdgroup threadgroup scratch instead of an
+  elementwise loop, with the same bits. Wide bf16 and f16 tiles no longer run at the f32 tile's
+  speed. With that, `Bf16_auto` stays wide and `Fp16_auto` stays narrow
+  (gh-ocannl-2322, gh-ocannl-2372, gh-ocannl-2321).
+- The ranking score's compute leg prices what the GPU tiles actually cost. Each term has a config
+  override, is `Untimed` and stays out of the schedule-cache key:
+  - staged-copy volume, with the launch tail (`model_staged_copy_rate`; 1e12 B/s on CUDA,
+    5e11 on discrete RDNA3 HIP) (gh-ocannl-1821);
+  - register reuse beyond a 4x4 tile (`model_shared_load_rate`; 2.5e12 loads/s on CUDA, 6.3e11
+    on discrete HIP) and sub-warp block fill (`model_fill_lane_width`) (gh-ocannl-2262);
+  - the idle half of a partition-guarded staged copy (`model_staged_idle_rate`; 3e11 B/s on
+    discrete HIP) (gh-ocannl-2280);
+  - explicit workgroup barriers (`model_barrier_rate`; 1.5e11 on CUDA, 2e10 on discrete HIP)
+    (gh-ocannl-2516).
+
+  Unified-memory HIP and Metal ship none of these rates, so their scores are unchanged. With them,
+  `model_default` admits coalesced layouts on CUDA and on discrete RDNA3 HIP (gh-ocannl-1821,
+  gh-ocannl-2280). The `auto` seeding gate prices both staged copies and direct global operand
+  loads (gh-ocannl-2279).
+- The untuned CUDA and HIP default ranks its eligible seed geometries, coalesced scalar
+  blocktiles included, by that score, instead of taking the first that passes. Multi-axis
+  contractions get a guard-free 3D workgroup copy partition (gh-ocannl-2516).
+- GPU staging copies walk the source's minor axis with the fastest lanes. They pad shared rows by
+  16 B with 16-byte alignment, and split shallow single-k blocktiles over a 3D workgroup
+  (gh-ocannl-1842). Where padding would cost a resident-workgroup tier, an unpadded `nopad` twin
+  competes, read from the per-device `workgroup_residency` (gh-ocannl-2518).
+- HIP marks a loop that carries both a workgroup barrier and an `If` guard `#pragma nounroll`.
+  hiprtc's unrolling of such a loop spilled 110 VGPRs at `gpt2_mini`'s batch-256 output
+  projection (gh-ocannl-2535).
+- Embedding gradients:
+  - CUDA and HIP parallelize an eligible embedding backward scatter by row. One kernel records
+    selector hits in 16-position masks, and the next gives each row and channel an owner that
+    applies the f32 updates in token order, so results are unchanged. Metal keeps one workgroup by
+    measurement (gh-ocannl-2443, gh-ocannl-2494).
+  - The one-hot gather and scatter are recognized through a precision cast. bf16
+    `gpt2_mini_train` no longer runs a dense 1024-term lookup and a dense backward contraction
+    (gh-ocannl-2374).
+- Value selects: HIP blends a speculable select only when its value arms load nothing (the
+  condition may load). CUDA keeps short-circuiting at every PTX target (gh-ocannl-2427,
+  gh-ocannl-2281, gh-ocannl-2326).
+- CPU seeds: every flavor's companions take the default preset's per-nest `Grid` geometry, gated
+  at `cpu_schedule_min_work`, and fork-join validation counts only a write's own dispatch slot
+  (gh-ocannl-1843). A plain packed `Grid` seed whose k has a full and an edge segment gives each
+  its own packed A tile and runs on the pool (gh-ocannl-2324).
+- The device-memory link floor charges buffers that aliasing makes live together. It also charges
+  the f32 GPU search's own tile sizes, and checks its premise before transforms move placement
+  (gh-ocannl-1615).
+- Timing:
+  - On discrete HIP gfx1102, `Autotune.time_routine` aligns the hardware queue's SIMD-pair phase
+    before each candidate. Winners timed on that device re-measure (gh-ocannl-2509,
+    gh-ocannl-2533).
+  - Queued calibration's rescue probe aims at 80% of the batch target, so a mild overshoot no
+    longer refuses a production window. A strictly superlinear confirmation keeps its measured
+    batch instead of settling unresolved (gh-ocannl-2061, gh-ocannl-2376).
+  - The benchmark's dominant-kernel instrument screens every kernel with one `isolated` call,
+    then re-screens the 24 slowest under the configured objective (gh-ocannl-1818). Metal
+    per-kernel tables from `autotune_timing=isolated` are labelled `screening-grade on Metal`
+    (gh-ocannl-2409).
+- `Autotune.outcome` has two new states, so exhaustive matches need new arms. See `### Fixed`
+  (gh-ocannl-2365, gh-ocannl-2416).
+
+#### Testing and evidence
+
+- **A self-judging test cannot pass vacuously because its gate is what it tests.** Every hand-kept
+  backend skip list became a `Verdict` leg (`Verdict.leg`, `in_leg`), and `verdict_ratchet` now
+  refuses a leg gated on the module under test or on the ambient numerics policy. It also follows
+  legs passed as parameters or built in another source; the remaining cases are counted
+  exemptions (`exempt_leg_gate_calls`) (gh-ocannl-1893, gh-ocannl-2434, gh-ocannl-2286,
+  gh-ocannl-2336, gh-ocannl-2435). With `OCANNL_TOOL_VERDICT_POPULATION` set, a passing quantified
+  claim reports on stderr how many items it covered, so a control can tell a full population from
+  a partial one (gh-ocannl-2390).
+- **Skipped and bypassed claims have an owner and a watcher.** An `Outside_sweep` claim names the
+  alias or CI step that evaluates it, and a scan checks that owner against the tree
+  (gh-ocannl-926). A claim skipped through its contention hatch leaves a BYPASS record, and the
+  sweep lists a hatched claim that no unit checked as `UNVERIFIED` (gh-ocannl-996). As a result,
+  a night on which every box was too loaded to judge `placement_store` is no longer a
+  skip-coverage FAIL. `tools/aggregate-skips.sh --summary` and `tools/aggregate-bypasses.sh
+  --summary` write versioned `.tsv` summaries. From those, `tools/sweep-streaks.sh` flags a claim
+  skipped on every box, or `UNVERIFIED`, and a unit at 100% bypass, once the same result has held
+  for three consecutive reports (gh-ocannl-2424, gh-ocannl-2553, gh-ocannl-2554).
+- **The merge gate demands a record of the runs it does not make itself.** Since 2026-11-13 a PR
+  is gated by a local build of the merged tree (`tools/merge-build-check.sh`: format, compile and
+  scans, the tests and shell harnesses the change reaches), and the full CI matrix runs nightly on
+  master. Some runs are owed before the merge: a CROSS-CUTTING change's full CPU suite, and every
+  `train-` alias a change reaches. The merge build refuses the change until
+  `tools/owed-run.sh record` publishes a clean run of that exact head as `refs/owed-runs/<sha>`.
+  Fleet legs can publish the record themselves (gh-ocannl-2218, gh-ocannl-2253, gh-ocannl-2359).
+  `tools/merge-build-check.sh --plan --base origin/master` tells a branch, before review, whether
+  it is cross-cutting and what it owes (gh-ocannl-2255, gh-ocannl-2358). A comment-only library
+  edit no longer reads as cross-cutting (gh-ocannl-2407, gh-ocannl-1996).
+- **Platform-specific reds are judged on the platform.** Shell harnesses are exercised under macOS's Bash 3.2, and
+  awk-reading ones under mawk (Debian and Ubuntu's awk) on macOS too (gh-ocannl-2110, gh-ocannl-2414). `tools/linux-shell-leg.sh` writes a receipt for a Linux run of
+  the reached harnesses, which the merge gate admits as an owed record. `tools/windows-leg.sh SHA
+  @ALIAS...` runs named aliases at an exact commit on a native-Windows host, replacing a prose
+  checklist (gh-ocannl-1315).
+- **A green harness or test run means its checks ran.** These now fail where they used to pass: a
+  shell harness that aborts on a syntax error, a leg that calls an undefined command, and a check
+  expecting a failure that gets an unrelated one (gh-ocannl-2116, gh-ocannl-2331, gh-ocannl-2071,
+  gh-ocannl-2109). Timeouts and cancellations kill the whole process group, so a benchmark cell no
+  longer outlives its launcher holding the GPU (gh-ocannl-2481, gh-ocannl-2497). `tools/test-run.sh`
+  refuses a tree with unmerged paths (`OCANNL_TOOL_TEST_UNMERGED=allow` for promotion), records
+  which test executables ran and for how long, and `prepush` reports scan reds before the long
+  tiers (gh-ocannl-1991, gh-ocannl-2305, gh-ocannl-2329). About a dozen flaky tests and harness
+  legs were fixed at the cause, not retried (e.g. gh-ocannl-2066, gh-ocannl-2140, gh-ocannl-2208,
+  gh-ocannl-2299, gh-ocannl-2529).
+- **New repository scans for how tests declare things.** `explicit_library_deps` refuses a
+  library a test uses only through a transitive dependency, and `unused_compiler_deps` refuses a
+  compiler-reaching library it never references (gh-ocannl-2234, gh-ocannl-2118). `markdown_links`
+  checks every relative Markdown link (gh-ocannl-2006, gh-ocannl-2107). `stanza_order` keeps
+  `test/operations/dune` sorted by test name, so independent test additions stop colliding
+  (gh-ocannl-2193). Tests take backend predicates from `Backend_intf.backend_facts` instead of
+  restating backend names (gh-ocannl-2448, gh-ocannl-2386). `cache_key_agreement` now also traces
+  GPU-only configuration keys from a cc run (gh-ocannl-2440).
+- **Benchmark tooling refuses rather than misreports.** `gh1600_txn_fit.py` and
+  `gh1821_geometry_fit.py` exit 2 on a cell with no admitted timing instead of counting it a pass
+  (gh-ocannl-2528). `bench_conv` refuses a non-f32 `BENCH_PRECISION` outside `orchestrate.py`
+  instead of silently running f32 (gh-ocannl-2519). The tf32 parity leg checks its fixture
+  against `benchmarks/fixtures/DIGESTS.txt` before judging (gh-ocannl-1855).
+  `benchmarks/test_orchestrate.py` discovers every test class, so none is silently skipped
+  (gh-ocannl-2555).
+
+### Retired API
+
+#### Shape inference and the syntax extensions
+
+- `Shape.Einsum`, `Shape.Permute`, `Shape.Einsum_tern` and `Block`'s `spec` carry a private
+  `Shape.einsum_spec`, not a `string`: build one with `Shape.einsum_spec ?source exec`, render it
+  with `Shape.spec_text`. The einsum operations, their `O` forms and `Tensor.blockop` gain
+  `?spec_source`; a local function shadowing a named form must accept and forward it, as
+  `Nn_blocks.max_pool2d`'s `tropical` does (gh-ocannl-2163).
+- `Assignments.Rev_sides`' `lhses` is a `buffer option array`: `None` keeps a segment's position
+  and writes no gradient. Hand-built scatters wrap their targets in `Some` (gh-ocannl-2190).
+
+#### Lowering, lifetimes and host writes
+
+- `Tnode.with_reserved_uids` is removed. Shape-scheme traces now take node uids from the session
+  counter. Printed tensor ids and shape variables still do not move, but node uids do. No compiler
+  decision reads uid gaps (gh-ocannl-2053).
+
+#### Numerics and precision
+
+- `Numerics.fp16_accum_wide` and `fp16_mode_accum_wide` take `~auto_wide` and `~narrow_floored`,
+  fed by each backend's `fp16_auto_wide` and `fp16_narrow_floored` constants. `Numerics.fp16_mode`
+  gains `Fp16_prefer_narrow` (`lukstafi/ocannl-staging` PR #2010, gh-ocannl-2233).
+- `Backends.lower_assignments` takes `~accum_prec`, and `Low_level.optimize`/`specialize_proc` take
+  `?accum_prec` (gh-ocannl-2444). `Cuda_mma.resolve_arm`, `mma_arm`, `operand_loads` and
+  `operand_fragments` take `~cc` (gh-ocannl-2284).
+
+#### Performance, search and measurement
+
+- Tuned schedules and placement decisions saved by 1.2 no longer replay:
+  `Schedule_cache.entry_version` went from 23 to 32 and the placement store's version from 2 to 4.
+  The first tuned run after upgrading searches again.
+
+### Fixed
+
+#### Shape inference and the syntax extensions
+
+- Concatenations that computed silently wrong values now compute or are refused (gh-ocannl-2017,
+  gh-ocannl-2087): a target with no iterated component wrote all zeros (`a +* "p^q; 2*p => p, q"
+  c`) or the reduced operand in every cell (`x ++ "a => 2^3"`); `(x, y) ++^ "a^b; c => a^b"`
+  filled a segment from the wrong operand; a component listed twice read or wrote one copy
+  (`a => a^a` gave `[0 0 1 2]`).
+- Random draws fill the axes their use sites size. Each of these had the right shape but repeated
+  one value, or one random block, along axes it should fill (gh-ocannl-1961, gh-ocannl-2180,
+  gh-ocannl-2224, gh-ocannl-2229, gh-ocannl-2247, gh-ocannl-2257, gh-ocannl-2271, gh-ocannl-2318,
+  gh-ocannl-2319, gh-ocannl-2370, gh-ocannl-2420, gh-ocannl-2463):
+  - a draw behind a literal: `(u + 1) *. c[5|3]` closes `u = 5|3` with 15 distinct values, not
+    `5|1`; `x *. normal ()` over an unbatched vector draws per element;
+  - a draw sized by a fixed index through a chain: `(u *. 2) *. 2` read through
+    `++ "...|3 => ...|0"` closes `u = 4|4`, not `4|1`, also behind a stretch or pointwise join;
+  - a draw read through an einsum spec, a transpose or a window: `(u ++ "ab => ba") *. c[|5,3]`
+    draws 15 values where it drew 1, and a draw behind a stride-2 window draws one per cell;
+  - two conversions of the same random bits whose use sites need the same number of blocks (9 and
+    12 cells) both fill, where each broadcast one value.
+- A non-tail pointwise power in an `NTDSL` `%extend_dsls` helper (`relu (x **. 2)`) used `TDSL`'s
+  head, so a gradient-free helper built gradients; `**.` now follows the active DSL, also as a
+  record-initializer or `%extend_dsls` tail (qualifying to `pointpow` exponent first), and a
+  whole-exponent `[%oc ...]` is unwrapped (gh-ocannl-2363, gh-ocannl-2274, gh-ocannl-2320).
+- Closed capture references mean what they say: a later row binding to a closed row reference was
+  only product-tied, so a `1x5` reuse passed after a `2^3` axis closed, and `Shape.set_scale`
+  accepted a closed row (gh-ocannl-1969).
+- Row-solver state that was dropped between calls, accepting a wrong total with no error. Each was
+  reproduced on hand-built row stores split as per-operation inference splits them, not through a
+  tensor program: a not-yet-factorable total over a concatenated or unpadded-window axis was
+  discarded (gh-ocannl-2127); a repeated divided-out variable made the constraint `Unconstrained`
+  (gh-ocannl-2034); a refused trial solve kept its inference marks (gh-ocannl-2129); chained
+  windows indexed a stale projection environment (gh-ocannl-1971).
+- Window shapes no longer depend on constraint order: a window's input basis has one forward rule
+  that reverse and kernel inference follow (gh-ocannl-1968), a non-identity stride derives
+  `default` from a claim-free extent (gh-ocannl-2245), and two windows over one input wait for one
+  solved output instead of equating their outputs at once (gh-ocannl-2038). Concatenation stores
+  likewise: a window whose kernel is a concatenation residual (gh-ocannl-2254) and shared-claim
+  concatenations with a zero residual, waiting-side use-site bounds, `default` or named closing
+  bounds now solve in every registration order (gh-ocannl-2223, gh-ocannl-2268, gh-ocannl-2317,
+  gh-ocannl-2369, gh-ocannl-2419).
+- Crashes: `++^` of a constant and a trainable operand raised "No-gradient tensor" (the constant
+  now gets no gradient; gh-ocannl-2190); an integer-only concatenated operand axis hit
+  `Assert_failure` in `Row.get_dim_padding` (gh-ocannl-2019); a product tie over a `Concat` or
+  `Affine` dimension died with `Failure "NOT IMPLEMENTED YET"` (gh-ocannl-2086, gh-ocannl-2159);
+  `Shape.of_spec ~deduced:Input_equals_output` hit `Assert_failure` on a deferred window
+  (gh-ocannl-2030, gh-ocannl-2156); a packed `uniform ()` draw closing to no axes crashed cc
+  codegen with `index out of bounds` (gh-ocannl-2153); the solver spun at stage 2 on a round-up
+  total (gh-ocannl-2032).
+- False refusals of satisfiable programs: strides 2 and 3 over one input under `check`
+  (gh-ocannl-1972); a capture product tie that closed `n` to 1 so a later size 5 was refused
+  (gh-ocannl-1960); a padded conv on an `NTDSL.init`/`TDSL.init` leaf, which now copies into a
+  padded buffer, while `wrap`, `wrap_param` and loaded nodes stay refused (gh-ocannl-1982); a
+  free or named captured dimension refused with `different bases` (gh-ocannl-2033); a
+  self-contraction then a pointwise use, "Number of axes mismatch" (gh-ocannl-2154); a broadcast
+  result with more axes than its operand's row, by the occurs check (gh-ocannl-2036); branching
+  draws `(u + v) *. c[5|3]` and `[1;2] + (({ w } + { v }) * [3;4;5])` (gh-ocannl-2024,
+  gh-ocannl-2126); a reshape total bounded by a smaller closed use site (gh-ocannl-2025);
+  row-level stores with a balanced mixed flank, a repeated bound or a rank-refuted lower bound
+  (gh-ocannl-1963, gh-ocannl-2037, gh-ocannl-2039, gh-ocannl-2035).
+- A refused operation no longer taints the session: spec-only einsum errors (operand count, name
+  clashes, missing capture labels, affine coefficients, unspecified padding, an empty concat
+  component) and the result-side padded-window refusal run before any write (gh-ocannl-2162,
+  gh-ocannl-2206, gh-ocannl-2042). A shape error names the held relation that failed, with its own
+  backtrace (gh-ocannl-2243).
+- `%op`/`%cd` translation gaps that failed to compile or left code untranslated:
+  - uncurried primitive forms `op (a, b)`, `op (a, b, c)` (gh-ocannl-1986);
+  - inline declarations under `try`, `lazy`, constructor payloads, binding operators and a type
+    constraint `(e : t)`, which classification now sees through (gh-ocannl-2166, gh-ocannl-2175,
+    gh-ocannl-2200);
+  - a named einsum form's capture list and `concat` operand array, translated as block tensors
+    (gh-ocannl-2172), and its spec identifiers (stride, dilation), never read, so the spec died
+    with `Invalid stride value` (gh-ocannl-2060);
+  - record initializers with unary `~-` (it named the nonexistent `NTDSL.num_neg`), binary
+    operators and named `add`/`relu`/`fma` (gh-ocannl-2201, gh-ocannl-2237); the initializer guard
+    follows object scope, `val`s and `inherit ... as parent` (gh-ocannl-2377, gh-ocannl-2421);
+  - DSL operators, named forms and piped heads are no longer wrapped in the application-site
+    frame, so `x |> relu` expands as `relu x` (gh-ocannl-2174);
+  - `%cd`: `{ x } =: x + 1` reads the tensor it declares, not `Unbound value x` (gh-ocannl-2056).
+
+#### Lowering, lifetimes and host writes
+
+- Silent wrong values and reads past a buffer:
+  - `Affine.common_layout` returned a multi-coordinate frame reversed. A zeroed node written at
+    `x[0; Sub_axis]` and read at `x[0; u]` then took no guard and replayed the write into cell 1.
+    The new inliner oracle found this on its first run (gh-ocannl-1964).
+  - A `Local_scope` in a `Where` arm the select discards ran unconditionally ahead of the
+    statement. An inlined reduction under a range guard read past its node: SIGBUS on cc at
+    `-O0`/`-O1`, and a silent read 128 MB past the buffer on Metal. Codegen now renders an arm's
+    scope definitions under the arm's condition, on every backend and for hand-built IR too
+    (gh-ocannl-2077, gh-ocannl-2145).
+  - A node labelled like a cc register-tile local (`tmma_b__`) read garbage: 111 of 114 cells
+    wrong. Labels spelled like a scope local, a vector temporary, an `n<id>` minted name, a loop
+    index (`i<n>`, `i<n>_chunk`) or a logging temporary failed compilation. The name minter
+    reserves all of them, and such a label takes the `n<id>_<label>` form (gh-ocannl-2012,
+    gh-ocannl-2102, gh-ocannl-2103).
+  - A slice reader whose parent is computed by a later-id sibling fragment copied the parent
+    before it was computed. It now runs after that fragment. Handing out a slice reader whose
+    parent's code an unconsumed root owns is refused (gh-ocannl-2205).
+  - `Context.get_values` on a virtual node that had been uploaded returned the uploaded bytes.
+    `Context.observability` follows the lineage's virtual placement now, so the read replays the
+    value. An immutable virtual literal stays `Host_init`. A mutable one with registered init data
+    reads `Not_computed` until its computation is stored (gh-ocannl-2475).
+  - A host read of an online-softmax intermediate kept non-virtual for inspection could return
+    values the block fold or backward fusion never wrote. Observed row state (row max, row sum,
+    probabilities) and observed gradient intermediates now keep their attention site composed.
+    An observed cleanup producer stays in place while the fold still applies. With
+    `log_level > 1` the decline names the node (gh-ocannl-1129, gh-ocannl-2545).
+  - In `%op`, an inline declaration's initializer that rebinds a late-bound name, as in
+    `{ w = uniform_at (let n = Int.succ n in n) }`, silently read the function's parameter. It is
+    now refused like any late-bound name (gh-ocannl-2355).
+  - `Fuse_epilogue` could relocate a fusion site past an earlier accumulator write inside a
+    multi-trip enclosing loop (pinned on hand-built IR) (gh-ocannl-1844).
+- Host readback of observable nodes in more placements:
+  - A virtual reader that is observable and depends on a visit-capped intermediate (which defaults
+    to `Local`) is now materialized. Before, `Context.observability` refused it as
+    `Unobservable_local` at default settings, with the fan-in cap off, and under an explicit
+    `Inline` (gh-ocannl-2364, gh-ocannl-2415).
+  - With `buffer_aliasing=true`, buffers that an observable virtual readback replays through are
+    no longer aliased, which removes the `Unobservable_aliased` refusal (gh-ocannl-2461).
+  - Host replay through a separately stored virtual component now works on cc and Metal, where
+    `Context.get_values` used to fail (gh-ocannl-2493).
+  - A shared-loop read of a virtual value fed by `Local` storage no longer aborts cc
+    (gh-ocannl-2510).
+  - Inner-loop candidates of a shared-loop capture are no longer committed `Never_virtual`
+    early. Locals cannot escape their blocks (`19:declare-local`), and an observable reader that
+    would need a free local is materialized (`Observed_reader_reads_local`) (gh-ocannl-2551).
+- Virtualization that used to be refused or lost:
+  - An extent-1 init-then-accumulate node virtualizes under forced intent. It used to be refused
+    as `9:sibling-escaping-read-index` (gh-ocannl-2149).
+  - A fully written vectorized `uint4x32_to_prec_uniform` initializer is no longer flagged
+    read-first, so it no longer forces the node on-device (gh-ocannl-2049).
+- Compile failures fixed:
+  - a gather whose static axis is indexed by a width-1 enclosing loop inlined an unbound loop
+    variable (gh-ocannl-1628);
+  - a `Get_merge_buffer` indexed by a hardware-loop symbol that barrier fission eliminated
+    (gh-ocannl-2536);
+  - a false "already forced" refusal from `Prec_cell.update_infer_prec` on `init` and `reshape`
+    leaves on GPU backends (gh-ocannl-2011);
+  - valid hand-built `Where` conditions that render alike were refused by the scope-order
+    consistency check (gh-ocannl-2241).
+- Routine logs: a `Local_scope` nested in a kept scope's value, or in a `Set`, `Set_dynamic`,
+  `Set_from_vec` value, dynamic row or `If` condition, ran but logged nothing. 96 lines are
+  restored across the four active logging goldens (gh-ocannl-2065, gh-ocannl-2111).
+  `debug_log_from_routines` now prints a one-time stderr notice when its lines go nowhere:
+  dropped because `debug_log_to_stream_files` is off (`Utils.routine_logs_dropped_notice`), or
+  inactive because `log_level <= 1` (gh-ocannl-1999, gh-ocannl-2064).
+- Memory retention:
+  - At closure, a session retires the row solver's per-variable tables, so live heap per
+    fresh-graph cycle no longer grows with every graph built (gh-ocannl-1859).
+  - Rewrite-tier tables are keyed weakly by their nodes (`Tnode.Weak_table`) (gh-ocannl-1859).
+  - Wrappers release every context they mint, on the raising path too. This covers
+    `tune_placements`, `Autotune.model_default`, and `Train.run_once`, `init_params` and
+    `compile_within_budget` (gh-ocannl-1859).
+  - A long-lived root's routine records retire with their last live release unit
+    (gh-ocannl-2063).
+  - A dropped consumer no longer keeps a shared unsettled operand's other nodes alive through
+    precision inference. A settled node keeps no dead ancestors (gh-ocannl-2169, gh-ocannl-2170).
+- `Backends.finalize`: concurrent `Context.release` retries no longer race on a context's release
+  hooks (gh-ocannl-2547).
+- Metal: `volatile_serial_accumulation` now also covers `Set_dynamic` read-modify-writes and the
+  `If` guards of serial RMWs, so embedding-backward scatters are protected from the AGX RMW
+  miscompile. This is preventive and pinned by emitted text (gh-ocannl-2474).
+- cc: SIMD no longer splats an RNG lane extract at the widened precision for a narrow store. This
+  was latent (gh-ocannl-2412).
+
+#### Numerics and precision
+
+- Wrong values with no error:
+  - CUDA with `tf32_matmuls=true`: the tuner could crown a fissioned matmul + ReLU schedule whose
+    second kernel loaded its WMMA accumulator from uninitialized workgroup-shared memory: 393 of
+    6,144 cells were wrong on master. Fission now keeps a written node that crosses launches on the
+    device, and the saved schedule matches the unscheduled reference in all 6,144 cells
+    (gh-ocannl-2347).
+  - Metal (M4 Max and M4 Pro) miscompiled thread-private `bfloat[N]` arrays as fp16 bits, so a
+    scatter that stored 258 read back 2^57. Thread-private bf16 cells are now two-byte structs with
+    explicit bit casts. Device and threadgroup bf16 keep the native type (gh-ocannl-2473).
+  - A guarded accumulator, whether a reduction sink's peeled scope or a widened `Schedule.Privatize`
+    tile, stored back cells that no iteration updated. On cc this turned an untouched E5M2 NaN byte
+    `0x7d` into `0x7f`. The store-back is now conditional on a touched flag. A `Privatize` that
+    cannot place the flag is refused with `privatize_guarded_scope` (apply `Privatize` before a
+    materializing `Unroll`/`Partition`). Executed on cc, and on Metal for `Privatize`
+    (gh-ocannl-2500, gh-ocannl-2546).
+  - cc's `Satur01_gate` passed the gradient at exactly 0, and its integer form leaked an int64
+    multiple of 2^32. It is now the strict `0 < x < 1` of the interpreter and the GPU dialects, so
+    `sat01`'s gradient is zero at both endpoints (gh-ocannl-1647).
+- Placement no longer changes a value at a conversion point:
+  - A virtual f64-to-fp8 cast rounded twice on cc's default (`1.125 + 2^-40` read 1.0 where the
+    materialized node holds 1.25). A virtual narrowing cast now renders at its storage precision
+    (gh-ocannl-1956).
+  - A narrowing initialization of an accumulator from a wider source started a virtual
+    accumulator unrounded. On every backend whose compute precision is wider than storage, fp8
+    everywhere included, a half sum from `1 + 2^-11 + 2^-40` read `0x1.002p+0` virtual against
+    `0x1.004p+0` materialized (gh-ocannl-2076).
+  - On cc at f32, a virtual `Recip`, `Recip_sqrt`, `Not` or gate read in arithmetic made that
+    arithmetic run in double, and two truths under `/` divided as C integers (gh-ocannl-1958).
+- Conversions agree across backends:
+  - f64 to half and f64 to bf16 round once on the host, cc and HIP, as CUDA did. Round-to-odd into
+    f32 then the f32 codec, `double_to_single_round_odd`. The old path misrounded 95,232 (half) and
+    98,256 (bf16) of 17.2e9 swept doubles (gh-ocannl-2075).
+  - Integer sources wider than 2^24 narrow to bf16 in one rounding on cc and HIP, 64-bit extremes
+    included (gh-ocannl-2147).
+  - HIP's bf16-to-fp8 conversion skipped the tiny-value guard, and 10 of 16 boundary inputs
+    disagreed with the host codec (gh-ocannl-2297).
+  - The byte uniform lane returned a signed byte for unsigned byte storage on every backend, so a
+    draw of 128 or more read negative inside an expression (gh-ocannl-2136).
+  - A half `Trunc` read in arithmetic rendered as a float `truncf` on CUDA and HIP, and failed to
+    compile on CUDA once collapsed. It is now bridged exactly (gh-ocannl-2117).
+- Integer values:
+  - A constant fold at an integer precision stored a value C leaves undefined. `0. - a` over an
+    unsigned node left the prefill on cc and Metal, `a + 3. - 5.` at uint32/uint64 did the same,
+    and uint32 `Neg 3 < 0` folded to 1. Constant arms now fire only where the result fits the slot
+    (`Ops.integer_leaf_holds`), and integer `Div` folds only on exact divisibility
+    (gh-ocannl-2018).
+  - Integer `Max`/`Min` reductions initialized at `∓inf`, which an integer slot cannot hold. On cc
+    clang dropped the accumulation at every integer precision. They now start from the ends of the
+    precision's range (`Ops.neutral_elem_at`) (gh-ocannl-2081).
+  - Metal parsed an integer constant as f32, so a value past 2^24 lost its low bits. Fractional
+    constants now truncate on the host, so `0.99999999` converts to 0 (gh-ocannl-2084).
+  - Unary `~-` over an unsigned tensor wraps, as `0 - t` does. It used to render an undefined
+    `-1.0` conversion. Metal parenthesizes the operand, so a nested negation no longer becomes a
+    pre-decrement (gh-ocannl-2143).
+  - Same-precision host relayouts (`Context.to_host`'s padded recompute, `Parallel` shard and
+    gather) copied integer nodes through float. int64/uint64 values above 2^53 lost bits, and
+    uint64 near the top was refused as 2^64. They now copy typed values, and a gather of mismatched
+    shapes or precisions is refused (gh-ocannl-2199).
+  - Interval analysis bounded an operator's result at storage width, not the width C computes in,
+    and the one-hot gather took an integer annotation as proof about a float index. Only
+    hand-built IR reached this (gh-ocannl-1957).
+- Refusals that were wrong, and precisions that were lost:
+  - A half node's index bound past 2^14, such as a `Stage` edge guard, was refused as an FP16
+    constant. The cutoff now reads each constant at the precision its slot evaluates
+    (gh-ocannl-2112).
+  - `Mixed_prec.with_master_weights ~master_prec` was ignored by `TDSL.param ~value`/`~values`, so
+    the master took the session default and its cast twin did nothing. A conflicting specified
+    precision, or conflicting nested requests, now raise `Utils.User_error` (gh-ocannl-2445).
+
+#### Backends and devices
+
+- Metal: a failed command buffer now raises instead of passing silently or hanging
+  (gh-ocannl-2083, gh-ocannl-2089, gh-ocannl-2209, gh-ocannl-2090):
+  - Before, `sync` ignored buffer status. The first GPU hang in a process returned success over
+    stale cells. From about the second, Metal ignored submissions and the wait never ended.
+  - Now every buffer is tracked to a final status. The failure raises with Metal's error text as a
+    typed `Ir.Metal_failure.Command_buffer_failed`, on the wait that covers it and on every later
+    use of the device in that process. One hang therefore ends Metal use for that process.
+  - A bounded wait raises an already-failed buffer at once, not at its deadline.
+  - The first report of a kernel buffer carrying the driver's `kIOGPUCommandBufferCallbackErrorHang`
+    code is a tuner decline (`gpu_hang`) attributed to that candidate. CUDA's launch timeout is
+    classified the same way. The search still ends.
+  - Waiting on Metal's shared event no longer holds the OCaml runtime lock (ocaml-metal 0.1.2).
+- Metal raises `Device_memory_exhausted` when a buffer allocation fails. The resource fault-injection
+  seams now reach Metal, CUDA and HIP: merge-slab growth, partial link batches, graph capture and
+  replay. A graph exec whose destruction failed is retried by a later `Context.release`
+  (gh-ocannl-778).
+- HIP under-charged workgroup memory for kernels with several `__shared__` arrays, because LLVM
+  aligns each array's start to 16 bytes. 17+15 and 17+17-byte pairs were charged 32 and 34 bytes but
+  compiled to 47 and 49. The charge is now the worst case over array orders. CUDA's odd-byte charges
+  are pinned exact (gh-ocannl-2465).
+- `debug_log_from_routines` no longer breaks nvrtc/hiprtc compiles of kernels that log `half`,
+  `bfloat16` or `fp8` values. Narrow logged values are widened to `float` on every backend
+  (gh-ocannl-2472).
+- HIP gated two ranking rates on "not every device is integrated". A host with both integrated and
+  discrete GPUs therefore got discrete-only rates. They now require every device to be discrete
+  RDNA wave32 (gh-ocannl-2532).
+- A routine named like one of the six enumerators CUDA 13.5 added failed to compile on 13.5. It now
+  gets a mangled name (`lukstafi/ocannl-staging` PR #1979).
+- On Windows, long routine names exceeded MAX_PATH (`File name too long` at the first lowering dump).
+  The bounded stem above fixes it. This was checked natively in Git Bash with
+  `LongPathsEnabled=0`, on routine labels of 313 and 714 bytes (gh-ocannl-1307).
+
+#### Performance, search and measurement
+
+- A search that shipped the untuned default says so:
+  - A budget cut after a timing reports `Searched_budget_fallback` (`searched-budget-fallback`)
+    (gh-ocannl-2365). A winner whose replay failed and was replaced by the default reports
+    `Searched_replay_fallback` to direct `Autotune.tune` callers (gh-ocannl-2416). Both clear the
+    crown's time and label and keep the census. Before, both read `Searched`.
+  - Finals count every classified recompile or run failure, a contained one included, and record a
+    `Writes_may_have_occurred` decline before poisoning the lineage (gh-ocannl-2135,
+    gh-ocannl-2197).
+  - A benchmark sweep fails on a substituted ship (`SUBSTITUTION GATE`) (gh-ocannl-1613). It also
+    fails on a placement arm that died, or on refused timing windows, in a two-pass sweep's
+    search pass (`SEARCH-HEALTH GATE`), which pass 2's replay used to hide. A budget cut gets a
+    `BUDGET NOTICE`, and the report marks the row budget-bounded (gh-ocannl-2514).
+- The ranking-archive readers (`gh1600_txn_fit.py`, `gh1821_geometry_fit.py`,
+  `gh1442_agreement.py`) no longer read profile rows as stock rows by label, or drop the
+  incumbent on preset sites. They refuse a truncated stock snapshot, and refuse a cell with fewer
+  than two candidates instead of passing it at 0% agreement (gh-ocannl-2456, gh-ocannl-2476,
+  gh-ocannl-2502).
+- CPU `Grid` seeds the gate admitted could render their loop serially and still be timed under a
+  `Grid` label. The work bound now matches the renderer for padded k segments (gh-ocannl-2275),
+  for the launch floor `cc_grid_min_updates` (gh-ocannl-1857), for fused sites (gh-ocannl-2285) and
+  for repeated-K fragment transfers (gh-ocannl-2352). Pad-masked fragments and `pad_scratch` tiles
+  are priced too (gh-ocannl-1856).
+- Seeding under-charged workgroup memory for unstaged tensorized geometries and for a fused
+  tensorized twin's fusion target (gh-ocannl-1530).
+- On x86, a second compile of the same graph missed the cc kernel cache when it numbered a loop
+  symbol 386: `i386` is a predefined C macro and escaped canonicalization. It is now spelled
+  `i0386` (gh-ocannl-1932).
+- clang 21 on aarch64 spilled vector accumulators in the k loop of f16 register tiles. Four fp16
+  A values now share one widened vector (gh-ocannl-1934). Not timed.
+- Autotune and cost-model claims that could not fail now can: the gh-533 scratch decline has a
+  fixture that reaches it (gh-ocannl-1494). `cost_model_fill`'s launch-fill leg runs wherever the
+  backend advertises its inputs (gh-ocannl-2477). `cache_key_agreement` compiles cold and so
+  reaches four `cc_backend` keys it missed (gh-ocannl-2478). A new gate at its default is pinned
+  to keep existing cache keys (gh-ocannl-2522). Windows-only claims get a CI-job owner instead of
+  a skip on every sweep box (gh-ocannl-2525). Timing-dependent search claims no longer flip under
+  load (gh-ocannl-1995). CPU conv seed counts derive from the vector file (gh-ocannl-1894).
+
+### Measured performance and limitations
+
+#### Shape inference and the syntax extensions
+
+**Row-constraint growth** (`scheme_payoff --stacks`, resnet build; shared box, allocation is the
+deterministic figure). At depth 32 a build went from 3,306 M words and 7.9 s to 145 M words and
+0.27 s; growth per doubling from 7.0× to 2.3× up to depth 32, then 2.5× and 2.9× to depth 128, so
+inference is not near-linear yet (gh-ocannl-1977). Later removals cut row-visit emissions at resnet
+depths 4/8/16 from 60/124/252 to 12/24/48 with no outcome changed; the remaining `value ⊑ operand`
+emission stays for allocation, not correctness (gh-ocannl-2182).
+
+**`shape_program_sweep`** (stderr counts from the PR records, cc, not re-run here). Of 2,030
+programs the solver accepts 1,362 and refuses 668; 1,579 agree with the oracle, 6 are known and
+none disagree, the rest fall outside the oracle's claims; about 150 are executed. When it landed
+the known list had 140 programs. The 6 left: 5 where a `stretch` above a fixed index takes the
+index's size-1 axis, and one repeated `normal` draw. By design it generates no concatenation,
+strides, windows, symbolic extents, captures, binary einsum, gradients or multiple roots.
+
+**Concatenation order independence** (`test/einsum/test_concat_order_independence`, exhaustive
+small hand-built stores solved in every order and in one batch). Only two stores' verdicts still
+depend on order, left to the open basis-algebra issue (gh-ocannl-2095, v1.3); no accepted answer is
+refused when stated up front, and no accepted run sizes a component to 0. These are hand-built
+stores, not real programs.
+
+**Schemes leave code unchanged on one step** (`test/operations/scheme_codegen`): a shared
+affine/ReLU layer applied twice, as a whole forward, backprop and SGD step on untuned cc, gives
+equal normalized source, placements and provenance under `op_shape_schemes=check` and `off`. One
+step, not a sweep (gh-ocannl-2165).
+
+**What remains open.** The four suspected row-solver defects 1.2 listed as open (gh-ocannl-1960,
+gh-ocannl-1961, gh-ocannl-1963, gh-ocannl-1968) are all closed. Still open:
+- Two conversions of one random-bits tensor needing different block counts (8 and 12 cells) still
+  each broadcast one value; `row_glb_reach_executed.expected` prints this rather than claiming it
+  (gh-ocannl-2370).
+- Several solver fixes are pinned only on hand-built row stores, with no tensor-program witness:
+  most row-level soundness and false-refusal fixes above, a draw's late open tail
+  (gh-ocannl-2224), the mixed-join refusal (gh-ocannl-2269), and the Stage 6b total re-emission
+  (gh-ocannl-2491 found a witness for Stage 6a only).
+- When only closure sizes the outputs of a window pair, they still close to matching sizes and
+  tags (gh-ocannl-2038). Of 25 stride-basis search stores, 5 holding both a `default` and a
+  `bcast_if_1` atom stay refused (gh-ocannl-2245).
+- `Tensor.Scheme.instantiate` derives no body projections, so projection-time refusals can be
+  missing from an explicit instance; automatic `%op` schemes are unaffected (gh-ocannl-2020).
+- An application in plain OCaml names no site; other non-tensor uses of an unlabelled `%op`
+  parameter remain plain type errors; scheme variables with identical relations are ordered by
+  pre-trace id, so a solver change can still rename them (gh-ocannl-2007, gh-ocannl-2060,
+  gh-ocannl-1988).
+
+#### Lowering, lifetimes and host writes
+
+**Inliner oracle** (`virtual_inliner_oracle`; cc, Metal, CUDA, HIP). The default census is
+823,764 programs. The widened census is 10,307,080 programs in four shards of 2,576,770, at
+290–326 s per shard on cc (mac-studio). Every run so far found nothing. A planted transpose fault
+in the virtual initializer links gives 60,308 findings. The `Where`/scope generator runs 5,196
+programs by default and 19,922 widened (217 s on cc), with no findings.
+
+**Session growth** (cc, mac-studio). Live words per fresh-graph build/run/release cycle fell from
+1,640–2,000 to 214–218 (257 on Metal), against a claimed bound of 400. The `Row` solver tables
+were about 96% of the growth (gh-ocannl-1859).
+
+**Materializing observable readers** (gh-ocannl-2415; M4 Max). Of 14 recorded training fixtures,
+only CIFAR ResNet at batch 1 changed emitted code. Its median paired step-time ratio was 0.995 on
+cc (0.968–1.036) and 1.000 on Metal, and all 24 parity losses matched.
+
+**GPU tiles at a rounded twin site** (gh-ocannl-2080). This is a 256³ f16 matmul over virtual f16
+twins of f32 masters, with seven alternating pairs. CUDA's tile wins every pair (median ratio
+0.900) and ships. HIP on minix unified memory is tied (1.006) and ships non-tile. On Metal the
+direction is not established, since the sweep reverses the paired order.
+
+**Batched epilogue fusion** (gh-ocannl-1844; `transformer_names`, cc, 5 alternating rounds). The
+fused twin is now offered and was crowned in 3 of 5 runs, at 1.170 vs 1.179 ms, within the
+search's spread. This is speed-neutral: gh-ocannl-1733's ~1.04× does not reproduce on cc.
+
+Limitations that remain:
+- The gradient-zeroing hand-back depends on GC timing (gh-ocannl-1804).
+- `debug_fill_fresh_outputs` fills only a liveness range's first occupant. A gradient that lost its
+  zero before the analysis stays unfilled (gh-ocannl-1966).
+- `Context.copy` refuses a source whose buffer a descendant's fetch run wrote, which is loud. It
+  does not check an aliased view whose parent is fetch-defined (gh-ocannl-2022).
+- Nested materializing unrolls multiply past the per-op budget, and there is no per-schedule
+  budget (gh-ocannl-2099).
+- The fan-in guard still over-charges a bridged setter group, setters under `If` guards and
+  sibling re-reads. All of these err toward materializing (gh-ocannl-2228).
+- `__mma_fragment_<uid>` and `recompute_<uid>` identifiers still spell node uids (gh-ocannl-2053).
+- A conv lowered with materialized twins seeds no conv tile through
+  `Autotune.sketch_seed_params` (gh-ocannl-2105).
+- Metal's manual `default_gpu` presets took 233–235 ms on the twin site, against about 0.09 ms
+  for the seeds. This is undiagnosed; see gh-ocannl-1404 (gh-ocannl-2080).
+- Two suspected renderer hazards turned out to be unreachable from user-level lowering, so
+  `validate_guarded_reads` is their backstop: a non-anywhere index guard dropped under a
+  local-reading condition, and a blended select over a mask-guarded shifted read
+  (gh-ocannl-2311, gh-ocannl-2312).
+
+#### Numerics and precision
+
+**HIP's exact default** (untuned `gpt2_mini_train`, 12 paired rounds, exclusive windows). f32 costs
+1.057× on gfx1102 (discrete) and gfx1151 (unified). The bf16 mixed-precision step on gfx1151 reads
+0.987×, no cost. The whole f32 cost is correctly rounded division: without `-fno-approx-func` it
+reads 1.006×, and with division rendered exactly in source that flag adds nothing (0.995×).
+`-fhip-fp32-correctly-rounded-divide-sqrt` alone did not make division exact. The explicit
+division rendering is an experiment and is not shipped. On gfx1151 every arm runs in a fast or a
+slow mode per process (gh-ocannl-2298, gh-ocannl-2327, gh-ocannl-1909).
+
+**Metal contraction pin** (M4 Max, GPU-clock medians of 21). `metal_fp_contract=off` costs 1.02×
+on a naive 1024³ f32 matmul and 1.69× on an ALU-bound multiply-add chain (gh-ocannl-1836).
+
+**Wide accumulation on Metal and HIP.** Metal bf16 stays wide by default (M4 Max, 16 rounds). The
+untuned bf16 `gpt2_mini_train` step pays nothing (0.990×), and the checksum error is 18–125×
+smaller than the narrow arm's. A crowned wide tile paid about 1.24× at n = 2048 until
+the destination boundary was staged (see the Metal MMA tiles under Performance below), and
+`bf16_arithmetic=true` restores the narrow tile (gh-ocannl-2150). On HIP gfx1151, sinking narrow
+gradients took the untuned bf16 `gpt2_mini_train` step from 31.66 to **13.37 ms**, one pass per arm,
+with 61 bf16 accumulator tiles removed. The f32 step held (16.13 to 16.31 ms, losses bitwise). On
+Metal an indicative bf16 step went from 75.2 to 48.8 ms (gh-ocannl-2362).
+
+**Tensor-unit narrowing points** (`mma_bf16_seed_parity`, f16 operands). CUDA sm_120 rounds once
+per 16-deep block. HIP gfx1151 rounds per ordered pair, with odd output rows exchanging the two
+8-term halves. Metal M4 Max rounds every k step, like the serial FMA. One unregistered M4 Pro run
+matched the per-step model. M1–M3 and gfx12 are unmeasured (gh-ocannl-2151).
+
+**Nulls.** Removing the narrow-only gate, so that f32 gradients are sunk too, cannot be one rule.
+On untuned cc it made the backward 1.24× slower on `gpt2_mini_train` and 1.91× on `cifar_resnet`.
+On Metal it made both faster, 0.71× and 0.64×. The overlapping-window part alone cost Metal
+`lenet` 1.29× over plain sinking. So f32 keeps the gate (M4 Max, 6 paired rounds,
+gh-ocannl-2422). Rendering narrowing reads in-expression recovered the tuner's candidates but
+moved no shipped step (gh-ocannl-1975). Freezing a half-rounded master into a hoisted panel has
+no timing at all (gh-ocannl-2079). Touched-flag store-backs read neutral on cc bf16 conv cells
+(`lenet` 0.974×, `cifar_resnet` b1 1.026×, p = 0.688, M4 Pro, gh-ocannl-2500).
+
+**Limits.** Placement still decides a value where nothing rounds. Virtual narrow arithmetic stays at
+its compute precision and a virtual accumulation at its accumulator precision, while a stored
+node rounds. `docs/precision_inference.md` § *Storage, compute and placement* states the
+contract, and `narrow_placement_contract` pins it per backend. On cc `mlp_small`/`mlp_wide`
+losses, the default and the materialized placement differ in 21–23 of 24 steps, by at most
+1.5e-4 (bf16). Neither is the more accurate one, and `narrow_compute_f32=false` removed the
+difference on those cells (gh-ocannl-1965).
+
+Unhandled cases:
+- Several narrow accumulations still round per step: concatenated cells, fp8 or multi-scatter
+  writes, nests that read another target cell, and fp8 embedding tables.
+- `gpu_default_seed_narrow_storage` no longer reaches any known site and is a candidate for
+  retirement (gh-ocannl-2362).
+- A user's non-finite literal at an integer precision outside these checks is still undefined
+  (gh-ocannl-2081).
+- The 2-D f16 conv-gradient legs and the conditional store-back have not run on CUDA.
+- A native AVX-512 FP16 host never ran the half SIMD FMA fixture; minix lacks `avx512_fp16`
+  (gh-ocannl-2457).
+- GCC 15.2 on x86 evaluates `_Float16` with excess precision. cc's explicit casts keep one rounding
+  per operator, which `cc_half_excess_precision` pins (gh-ocannl-2137).
+- `premise_ratchet` still records 44 unchecked `exact_partials` applications in 30 files, against 35
+  checked.
+
+#### Backends and devices
+
+**Host registration** (`bench_host_feed_step`, four reusable 24 MiB batches, RTX 5070 Ti Laptop GPU,
+12 interleaved rounds). The upload went from 1.477 to **0.694 ms** (paired median ratio 0.462, 12 of
+12 faster) and the whole step from 2.225 to **1.418 ms** (ratio 0.631, 12 of 12). Registration costs
+about 19 µs per MiB, once.
+
+**CUDA local memory** (same GPU, the `s11d_ref` one-thread kernel, 48 KiB frame). One launch took
+about 3.2–3.3 GiB of device memory and kept it. Resetting the stack limit gives it all back, for 1.5
+ms on an idle device, and the next large launch regrows it in about 4 ms. With the frame in device
+scratch, sampled process peaks fell from 3516 to 192 MiB (`schedule_strided_1x1`) and from 1468 to
+608 MiB (`tile_mma_narrow`). Large multi-thread frames are not covered. HIP's out-of-memory retry
+path ships unexercised: on a discrete RX 7700S, ROCm backed scratch on demand and never refused.
+
+**Metal hangs.** On macOS 27.2 and 27.2.1 the GPU watchdog did not kill a never-ending kernel on
+either test Mac (M4 Max, M4 Pro) within 120 s. It killed one once, on 2026-11-07. So a real hang
+usually goes unreported, and only the host bound ends it. On the M4 Max the tuner's first wait
+expired after 60.0 s, the search ended `Search_died` with one `wait_bound` decline, and the GPU was
+healthy for the next process. The path for a killed kernel is pinned by injecting a failed status
+into the real buffer reaping, but has not run on a real kill since 2026-11-07. Status tracking adds
+roughly 70 µs per `sync` on a loop of empty kernels. This was a rough reading on a shared GPU.
+
+**Metal LeNet runs are slow, not stalled.** `slow-mnist_conv` and `slow-cifar_conv` pass on an M4
+Pro, in 5272 s and 4101 s. A step takes 1.32 s and 2.05 s, the same on the M4 Max, against 12 ms on
+cc. The cost is a one-thread bias-gradient reduction that recomputes a virtual max-pool gradient
+for every cell. These are readings at the 2026-11-18 master; materializing that gradient later
+took the default MNIST and CIFAR LeNet steps to 56.7 and 75.1 ms (gh-ocannl-2371, under Performance
+below).
+
+**Branchless selects** (assembly censuses, floor vs native targets). At the native `sm_120` target,
+ptxas 13.4 emits a conditional branch in all four hand-built value-select kernels, so CUDA's
+branch-free claims are scoped to the floor PTX target. On Metal, AIR from Metal Toolchain 32023.922
+keeps one `br i1` on each select's line. These are AIR readings, not GPU machine code
+(gh-ocannl-1822, gh-ocannl-1828).
+
+**Hardware coverage of this theme.** Each claim above was run only on the hardware it names:
+- CUDA: an RTX 5070 Ti Laptop GPU (`sm_120`).
+- HIP: a discrete RX 7700S (gfx1102) and a unified-memory Radeon 8060S (gfx1151).
+- Metal: an M4 Max and an M4 Pro.
+- Native Windows: one box.
+- Extra fleet runs:
+  - the full Metal `@runtest` on the M4 Pro at `ulimit -n 256` (1099 s, no descriptor growth);
+  - every GPU route of `codegen_text_inventory`, 241 aliases, on CUDA and both HIP memory models;
+  - a full `-j 8` suite at CUDA's native PTX target;
+  - GPU tests under device-memory churn on CUDA and on discrete HIP;
+  - executed checks of the unfused `Tile_mma` scalar fallback under precise math, and of the
+    concurrent HIP metadata discovery under the device-init watchdog (gh-ocannl-1910,
+    gh-ocannl-2402, gh-ocannl-2438, gh-ocannl-1825, gh-ocannl-1834, gh-ocannl-2561).
+
+#### Performance, search and measurement
+
+**Untuned Metal training** (mac-studio, M4 Max; each step a paired same-window A/B, identical
+binary where noted). Reduction sinking alone, 6 paired rounds, f32 default profile, bitwise
+results: `gpt2_mini_train` 67.15 to **47.62 ms** (0.709×), LeNet 33.59 to 14.60 ms (0.435×),
+`cifar_resnet` 356.3 to 176.9 ms (0.497×). Under `performance` with model scheduling, GPT-2 is
+unchanged (1.004×) and LeNet gains as before (0.436×) (gh-ocannl-2507). Adding the split in the
+next window: untuned `cifar_resnet` 176.20 to **54.42 ms** (3.24×). bf16 `gpt2_mini_train` went
+47.49 (before the sink) to 45.58 to **39.83 ms** in one window (gh-ocannl-2506). The final-head
+check agrees: untuned `cifar_resnet` 174.85 to 54.37 ms, tuned 80.59 to 53.30 ms, and
+`cifar_conv` 202.07 to 59.82 ms with the split off and on in one binary. CUDA and unified HIP
+stayed within 0.31% (gh-ocannl-2505). Earlier, materializing the scanned `relu.grad` took the
+default MNIST LeNet step from 1323.1 to 56.7 ms and CIFAR LeNet from 2059.3 to 75.1 ms; forced
+materialization reads 38.9 and 48.9 ms (gh-ocannl-2371). The `cifar_resnet` figures chain two
+paired windows, not one end-to-end pair. At the 1.2 tag the benchmark harness read this cell at
+397 ms, 5.8× cc's, which is unpaired against today's.
+
+**Untuned CUDA and HIP.** Model-ordered seeding, exclusive ABBA, identical losses: untuned
+`gpt2_mini_train` 6.49 to 6.34 ms on CUDA (RTX 5070 Ti Laptop, −3.2%) and 16.09 to 14.48 ms on
+discrete HIP (RX 7700S, −9.9%), at 8–10% more compile time (gh-ocannl-2516). `#pragma nounroll`
+made the untuned plan at the batch-256 output projection 3.85× faster on discrete HIP and 1.59×
+on unified HIP, a site measurement (gh-ocannl-2535). Source-minor staging took CUDA's best `qkv`
+batch-8 leaf from 0.0230 to 0.0199 ms (gh-ocannl-1842). The `nopad` twin moved discrete HIP's
+batch-256 output-projection crown 0.981× (gh-ocannl-2518).
+
+**bf16 `gpt2_mini_train` on GPUs.** Recognizing the one-hot ops through the cast took the step
+from 8.86 to **6.93 ms** on CUDA (0.781×) and 13.57 to 12.20 ms on unified HIP (0.899×). Losses
+moved by at most 3.4e-5 (gh-ocannl-2374). The parallel scatter cut its region from 0.335 to
+0.045 ms on CUDA and 0.254 to 0.055 ms on unified HIP. The step gained 4.5% on CUDA (6.82 to
+6.51 ms) and nothing measurable on HIP (12.08 to 12.06 ms, inside the spread) (gh-ocannl-2443).
+On Metal the same partitioning cut the scatter region from 0.83 to 0.46 ms but moved the step
+0.995×, inside the spread, so Metal keeps one workgroup (gh-ocannl-2494). Before gh-ocannl-2362's
+f32 gradient accumulators, bf16 ran 2.0–2.1× f32 on unified HIP and 2.4–2.5× on discrete HIP, a reading taken with co-tenants
+(gh-ocannl-2328). No bf16-against-f32 pair was re-run afterwards.
+
+**Select policies.** HIP's load-free rule took approximate `gpt2_mini` inference on unified HIP
+from 5.674 to **4.595 ms** over six pairs with identical losses. That removes most of the 1.2
+tag's 1.29× regression; the step still reads 4.2% above October 30's, across windows. Its
+training control spans 0.932–1.049, unresolved (gh-ocannl-2427). On Metal, `?:` beats eager
+blending by 15.6–35.1% in parallel loaded-arm kernels, and blending wins 29.4–47.3% in serial
+loops. Untuned `cifar_conv` went from 533.30 to 430.08 ms (0.807×) (gh-ocannl-2400). On CUDA,
+blending cut max-pool backward by 34% (`sm_75`) and 22% (`sm_120`) but slowed sparse equality by
+about 4%. A whole `cifar_conv` step read 0.994× and 1.016× of short-circuiting, so nothing ships
+(gh-ocannl-2281, gh-ocannl-2326). With the kernel held fixed, moving its output buffer alone
+changes the select benchmark's ratio from 0.98–1.00 to 1.30–1.47. Select timings carry that
+placement confound (gh-ocannl-2499).
+
+**Metal MMA tiles** (M4 Max). With the scratch boundary, a wide bf16 tile at n = 2048 runs 0.924×
+narrow, where it was about 3.7× before. Wide f16 runs 0.238× narrow at `mma_pd1`. Tuned f16
+`gpt2_mini_train` reads 1.011× wide against narrow, inside the spread, so `Fp16_auto` stays narrow
+(gh-ocannl-2372). An f32 `simdgroup` fragment takes 12.70 ms at 2048³ with looped fragment
+indices against 1.71 ms with literal ones, because the loop spills. Production is unchanged and
+the specialization is open (gh-ocannl-2373).
+
+**Timing honesty.** On discrete HIP gfx1102, a candidate timed right after another read +21.5%
+slower without phase alignment and −0.04% with it, at queue depth 640. Its kernel medians read
++41.0% against +0.5%. Alignment costs about 43–52 µs a call after a 200 ms first call
+(gh-ocannl-2509). Over six `gpt2_mini` sites the decoder recognized 276 of 284 probes. The 8 it
+declined were cross-engine skews at batch 256 (gh-ocannl-2533). Metal's isolated screen refused
+44 and 111 of 195 windows as dispersed, while queued timing admitted all 780 calls
+(gh-ocannl-2409). The two-stage screen cut the dominant-kernel instrument on `gpt2_mini_train`
+from 465–480 s to about 106 s on unified HIP, and from 354–357 s to about 44 s on CUDA, naming
+the same kernel (gh-ocannl-1818).
+
+**Baselines at the 1.2 tag** (`benchmarks/report-tagline-gpt2-20261120.md`,
+`benchmarks/report-gh1161-resnet-20261120.md`; each box exclusive, with the October 30 tree as a
+same-window anchor). Tuned `gpt2_mini` f32 inference, exact: CUDA 3.279 to **2.151 ms** (1.52×;
+2.18× slower than `torch.compile`, 1.37× than tinygrad BEAM=2). Unified HIP 4.311 to 4.082 ms
+(1.06×; 1.29×, 1.27×). Metal 6.905 to 6.739 ms (1.02×; 2.73×, 3.30×). Discrete HIP was not run.
+gh-ocannl-1630 made the untuned exact cc `cifar_resnet` cells 1.25–1.84× faster on three boxes.
+Untuned GPU cells were flat on CUDA and Metal, and tuned cells flat everywhere (gh-ocannl-2008).
+The batch-8 `gpt2_mini_train` base move from 15.64 to 13.48 ms is three merges, gh-ocannl-1661
+(0.929), gh-ocannl-1777 (0.972) and gh-ocannl-1695 (0.977). Their product, 0.882, matches the
+observed 0.884 (gh-ocannl-2428). No tagline or ResNet benchmark was re-run at this release's
+head.
+
+**Nulls.** Tensorized seeding of the untuned default at f32-accumulating narrow sites regressed
+`gpt2_mini_train` on every GPU, 1.07–1.10× on CUDA and 1.51× for f16 on unified HIP, though an
+fp8 matmul ran 0.342×, so it is not adopted (gh-ocannl-2360). The sub-accumulation rewrite left
+Metal's bf16 step at 0.996×, within the spread (gh-ocannl-2542). A CUDA resident-block cap was
+refuted: going from 24 to 14 blocks per SM costs 1.002× (gh-ocannl-2350). The `auto` gate needs
+no register-reuse price: the staged sketch was 5.2–32× faster than the unstaged preset in all five
+CUDA cells (gh-ocannl-2349). Skipping the rescue probe after a depth-one fit would never have
+fired: 0 of 13 recorded rescues had a usable earlier batch (gh-ocannl-2548). On HIP, stream
+synchronize against the bounded poll moved readings −1.4% to +1.8%, so the bounded poll stays
+(gh-ocannl-2215). No GPU parallel scan was built: on CUDA the serial scan beats the composed form
+18× to 8000×, and a row-less n = 4096 scan takes 47 µs (gh-ocannl-1858). The NEON 4×5-against-4×6
+A/B resolved 3 of 84 comparisons, all for 4×5; 77 failed their A/A control on a quiet box, for
+reasons still unknown (gh-ocannl-1261). The twin-tile bench's presets, 2,400× slower than seeds,
+were an empty schedule in the bench, not a production path (gh-ocannl-2114).
+
+**Regressions and limits.** Fork-join companions gain 1.35–1.8× on x86 (Ryzen 7 7435HS) but cost
+2–6.5% on an M4 Max, where a 65,536-cell tail clears the 16384 floor without paying for its
+fork-join. Crowns did not move on either box (gh-ocannl-1843). Under `approximate`, untuned cc
+`cifar_resnet` on an AVX2 box reads 141.5–142.6 ms against 108.7–109.8 ms exact. Winograd's
+transformed contractions lose the sliding-window access that channel vectors need;
+`--ocannl_winograd_conv=false` restores 107.4–112.2 ms (gh-ocannl-2429). CUDA's graph allocator
+keeps 32 MiB of backing after every graph exec is released (gh-ocannl-2323). Metal still seeds
+no untuned matmul (`seeds_untuned_default=false`), and unified HIP and Metal have no fitted copy,
+reuse or barrier rates. Phase alignment covers only the measured 16-WGP gfx1102 topology. OCANNL
+remains slower than `torch.compile` and tinygrad BEAM=2 on every box measured.
+
 ## [1.2] -- 2026-11-06
 
 > Reusable, checked tensor programs. A `%op` function now gets a shape scheme, traced once and
