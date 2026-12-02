@@ -190,6 +190,7 @@ The phase table in test/operations/virtual_rejection_boundary.ml is held to thos
   Store -- arrayjit/lib/low_level.ml, check_and_store_virtual
   Consumption -- arrayjit/lib/low_level.ml, instantiate_computations
 Files citing a library tag -- as the tag, `Non_virtual N`, `provenance N` -- the checklist for a change to one:
+CHANGES.md -- 9 19
 arrayjit/lib/assignments.ml -- 27 34
 arrayjit/lib/backends.ml -- 42 43 45
 arrayjit/lib/c_syntax.ml -- 46 333 334 335 336 337 431 432 433 487 820 959
