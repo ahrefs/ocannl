@@ -2098,7 +2098,8 @@ files.
   process's GPU work completed. On a GPU backend every report also carries the baseline's
   `Not_dispatched_key` refusal, so a census claim about the one candidate decline filters it out.
   The mark lives in `Backends.With_device_wedge_guard`, below the transfer layer (gh-ocannl-2192):
-  device waits, bounded waits and event sync consult one atomic map. Events name their recording
+  device waits, bounded waits, event sync and host uploads (`from_host`, which awaits under the
+  seam's completion contract, so a link's `Host_inits` upload would block) consult one atomic map. Events name their recording
   device, so a marked device does not condemn another device's events. Queued cross-device waits
   check both the source event's owner and the destination before submitting anything: otherwise an
   unmarked destination could wait forever behind a marked source. `wait_bound_cross_device` pins

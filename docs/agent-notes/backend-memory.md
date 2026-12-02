@@ -1043,7 +1043,10 @@ files.
   transfers wait until host memory is consumed; `Cuda_backend.from_host` therefore wraps the copy
   in `Host_pinning.with_transfer` and synchronises `dst.device.runner` (pinning the source live via
   `Sys.opaque_identity`) whenever `~registered:true`, preserving the completion contract for callers
-  that do not await immediately (`Backends.allocate_delta`, immediate host buffer reuse). When
+  that do not await immediately (`Backends.allocate_delta`, immediate host buffer reuse). The
+  contract binds every backend's `from_host` seam: `multidev_cc` queues the copy on a worker
+  domain, so the CPU `Add_device.from_host` awaits the device before returning (its 16 MiB
+  poison check in `cuda_host_registration` failed intermittently on the sweeps before that). When
   `cuda_host_register_min_bytes=0` and nothing is pinned, `with_transfer` takes a zero-lock fast
   path; otherwise it briefly acquires the table mutex to check/update range coverage and record the
   active transfer range, releases the mutex before `memcpy_H_to_D` and `Cu.Stream.synchronize`, and

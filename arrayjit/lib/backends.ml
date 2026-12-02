@@ -1107,7 +1107,15 @@ struct
     let work () = host_to_buffer hosted ~dst:dst_ptr in
     schedule_task dst.device
       (Task.Task
-         { context_lifetime = dst; description = "from_host on " ^ get_name dst.device; work })
+         { context_lifetime = dst; description = "from_host on " ^ get_name dst.device; work });
+    (* The seam's completion contract (see [No_buffer_retrieval_or_syncing.from_host]): [hosted] has
+       been read when this returns. [Sync] ran [work] inline above, so this [await] is free there;
+       [Multidev] only queued it on the device's worker domain, and [Backends.allocate_delta] does
+       not await its [Host_inits] uploads, so the caller could overwrite [hosted] (the
+       [cuda_host_registration] poison check) before the copy ran. Awaiting the FIFO keeps the copy
+       ordered after the device's earlier work, as the queue would have. *)
+    await dst.device;
+    ignore (Stdlib.Sys.opaque_identity hosted)
 
   let to_host ~src ~src_loc hosted =
     let src_ptr = resolve_pool src.device src_loc in
@@ -1207,6 +1215,14 @@ module With_device_wedge_guard (Device : Lowered_backend) = struct
   let await device =
     check_wedged device;
     Device.await device
+
+  (* A host upload waits too: the seam's completion contract makes [multidev_cc]'s copy await its
+     queue, and CUDA's registered copy synchronizes its stream. [Backends.allocate_delta] reaches it
+     on a link, so a marked device refuses there rather than blocking behind the work the bound gave
+     up on. *)
+  let from_host ~(dst : context) ~dst_loc hosted =
+    check_wedged dst.device;
+    Device.from_host ~dst ~dst_loc hosted
 
   let align_timing_queue device ~await =
     check_wedged device;

@@ -378,7 +378,10 @@ module type No_buffer_retrieval_or_syncing = sig
 
   val from_host : dst:context -> dst_loc:Backend_intf.buffer_loc -> Ndarray.t -> unit
   (** Like {!Backend_intf.Backend.from_host}, but without synchronization and buffer retrieval; the
-      backend resolves [dst_loc] against [dst.device]'s private pool table. *)
+      backend resolves [dst_loc] against [dst.device]'s private pool table. Completion contract:
+      when it returns, [hosted] has been read (copied, or staged by the driver), so the caller may
+      overwrite or drop it at once — [Backends.allocate_delta] uploads [Host_inits] without
+      awaiting. The device-side write itself may still be pending. *)
 
   val to_host : src:context -> src_loc:Backend_intf.buffer_loc -> Ndarray.t -> unit
   (** Like {!Backend_intf.Backend.to_host}, but without synchronization events and buffer retrieval;
