@@ -33,6 +33,11 @@ module LL = Ir.Low_level
 module CM = Ir.Cost_model
 module BI = Ir.Backend_intf
 
+(* A rate an override probe printed with [%e], compared as a number: the C runtime picks the
+   exponent's width (msvcrt prints [7.000000e+011]). *)
+let probed_rate_is expected printed =
+  match Float.of_string_opt printed with Some v -> Float.equal v expected | None -> false
+
 let () =
   if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "idle-override" then (
     let advised = { BI.no_hardware_limits with staged_idle_rate = Some 3.0e11 } in
@@ -359,11 +364,11 @@ let () =
         ""
   in
   p "model_staged_idle_rate value beats the backend's advisory staged_idle_rate"
-    (String.equal (probe_override [ "--ocannl_model_staged_idle_rate=7e11" ]) "7.000000e+11");
+    (probed_rate_is 7e11 (probe_override [ "--ocannl_model_staged_idle_rate=7e11" ]));
   p "model_staged_idle_rate=none beats the backend's advisory staged_idle_rate"
     (String.equal (probe_override [ "--ocannl_model_staged_idle_rate=none" ]) "none");
   p "empty model_staged_idle_rate resolves to the backend's advisory staged_idle_rate"
-    (String.equal (probe_override [ "--ocannl_model_staged_idle_rate=" ]) "3.000000e+11")
+    (probed_rate_is 3e11 (probe_override [ "--ocannl_model_staged_idle_rate=" ]))
 
 let () =
   (* What is not a copy, and what lends a copy no context. *)
@@ -893,11 +898,11 @@ let () =
         ""
   in
   p "model_barrier_rate value beats the backend's advisory barrier_rate"
-    (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=5e10" ]) "5.000000e+10");
+    (probed_rate_is 5e10 (probe_bar_override [ "--ocannl_model_barrier_rate=5e10" ]));
   p "model_barrier_rate=none beats the backend's advisory barrier_rate"
     (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=none" ]) "none");
   p "empty model_barrier_rate resolves to the backend's advisory barrier_rate"
-    (String.equal (probe_bar_override [ "--ocannl_model_barrier_rate=" ]) "1.500000e+11");
+    (probed_rate_is 1.5e11 (probe_bar_override [ "--ocannl_model_barrier_rate=" ]));
   (* 8. Explicit model_workgroup_bytes_per_multiprocessor=none disables the residency saturation
      fallback too, while an unset CUDA-like default activates it (2x compute leg at 128/256
      fill). *)

@@ -5334,7 +5334,9 @@ let scan_shell_scripts () =
       let text = In_channel.read_all path in
       (if Harness_contract.member rel text then
          let sibling name =
-           let beside = Stdlib.Filename.concat (Stdlib.Filename.dirname rel) name in
+           (* [rel] and the [scripts] keys are '/'-separated on every host; [Filename.concat] would
+              join with '\' on Windows and find no sibling (gh-ocannl-2096). *)
+           let beside = Stdlib.Filename.dirname rel ^ "/" ^ name in
            List.Assoc.find scripts beside ~equal:String.equal |> Option.map ~f:In_channel.read_all
          in
          Verdict.pf "%s uses the shared harness contract" rel
