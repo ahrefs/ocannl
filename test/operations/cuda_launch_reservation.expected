@@ -1,5 +1,5 @@
-hopeless: the launch is declined as the driver's out-of-memory refusal, with no device writes: true
-hopeless: refused once, without a retry: true
+hopeless: the link declines the kernel's local frame as over what the device can back, from the driver's own figure, with no device writes: true
+hopeless: nothing was launched, so nothing was refused or retried: true
 hopeless: the context then runs a small-frame kernel correctly: true
 bound: a two-block kernel with a 48 KiB frame per thread computes the right values: true
 bound: the device's free memory after its launch is within half its reservation of before it: true
@@ -8,7 +8,7 @@ bound: a frame reserving a quarter more than the reset threshold resets, one a q
 graph: the two-segment routine runs as a captured graph: true
 graph: it computes the right values: true
 graph: the free memory after the graph launch is within half the reservation of before it, released once: true
-graph: a hopeless frame in a graph is refused at its instantiation, then as its plain launch, and declined as the driver's out-of-memory refusal, without a retry: true
+graph: a hopeless frame in a two-segment routine is declined at the same link, before any capture or instantiation: true
 serial scratch: CUDA reports backing for a stream allocation: true
 serial scratch: CUDA reports graph backing across routine release: true
 serial scratch: three private arrays compute the right values on both runs: true

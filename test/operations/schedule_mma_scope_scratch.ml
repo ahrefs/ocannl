@@ -523,20 +523,21 @@ let () =
              est := Sched.workgroup_memory_bytes ~capabilities:caps o;
              o
            in
-           let (ctx_m, rt_m), compiled =
-             Ir.Compiled_kernels.with_census (fun () ->
-                 Context.compile
-                   ~lowered_transform:(fun o -> [ transform o ])
-                   ctx_m
-                   (named "scratch_msg_mma" (Train.forward c_mma))
-                   Ir.Indexing.Empty)
+           let ctx_m, rt_m =
+             Context.compile
+               ~lowered_transform:(fun o -> [ transform o ])
+               ctx_m
+               (named "scratch_msg_mma" (Train.forward c_mma))
+               Ir.Indexing.Empty
            in
            let prefill = Array.init (ms_n * ms_n) ~f:(fun idx -> Float.of_int (-4096 - idx)) in
            let ctx_m = Context.run (Context.set_values ctx_m c_mma.Tensor.value prefill) rt_m in
            let mma_vals = Context.get_values ctx_m c_mma.Tensor.value in
            let census = List.map rt_m.Context.mma.Ir.C_syntax.renderings ~f:snd in
            let compiled_bytes =
-             match compiled with [ r ] -> r.Ir.Compiled_kernels.static_workgroup_bytes | _ -> -1
+             match rt_m.Context.compiled_kernels with
+             | [ r ] -> r.Ir.Compiled_kernels.static_workgroup_bytes
+             | _ -> -1
            in
            let src = Generated.read "scratch_msg_mma" in
            (ser_vals, mma_vals, census, !est, compiled_bytes, src)))

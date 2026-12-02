@@ -260,14 +260,7 @@
 (library
  (name cuda_pool_probe_arm)
  (modules cuda_pool_probe)
- (libraries
-  base
-  stdio
-  arrayjit.verdict
-  cudajit_stub
-  ctypes
-  ctypes.foreign
-  integers)
+ (libraries base stdio arrayjit.verdict cudajit_stub integers)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

@@ -14,21 +14,22 @@
    reset: HIP budgets scratch per work-item and declines an over-budget frame at link. Everything is
    forced through the real driver, with no injection.
 
-   The default run, on CUDA. Hopeless: a frame whose reservation exceeds the device is refused
-   without a retry, contained by [Schedule_outcome.protect] as the [No_device_writes] decline a
-   search continues past, and the context still runs a following kernel correctly; a refused
-   reservation holds nothing. Bound: an s11d_ref-sized frame runs, and the device's free memory
-   after it is back within half the reservation of where it was before (on the base it stayed a
-   whole reservation lower), while a small frame resets nothing, so ordinary launches stay
-   asynchronous. These depot witnesses launch two blocks, so their frame remains thread-private. The
-   serial witness uses three simultaneously live 16 KiB arrays and checks that its launch avoids the
-   old reservation, computes the right values on reuse, and works in a cached graph. Graph: the
-   two-block depot frame as one segment of a two-segment routine, which [sequence_segments] captures
-   as a CUDA graph, whose launch releases the reservation too. A hopeless frame in a graph is
-   refused at the graph's instantiation, where its kernels first reserve (measured on rog-nv), at
-   once, and then as the plain launch the routine falls back to. The default run, on HIP: the
-   scratch frame runs, and the back-off's counters are reported and untouched; the free memory
-   around it goes to stderr, for the record.
+   The default run, on CUDA. Hopeless: a frame whose reservation exceeds the device is declined at
+   link, before any launch, from the driver's own [CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES] for the
+   linked kernel (gh-ocannl-2515): a [Thread_scratch] [Resource_exceeded] the search continues past,
+   with no launch attempted and so no back-off, and the context still runs a following kernel
+   correctly. Bound: an s11d_ref-sized frame runs, and the device's free memory after it is back
+   within half the reservation of where it was before (on the base it stayed a whole reservation
+   lower), while a small frame resets nothing, so ordinary launches stay asynchronous. These depot
+   witnesses launch two blocks, so their frame remains thread-private. The serial witness uses three
+   simultaneously live 16 KiB arrays and checks that its launch avoids the old reservation, computes
+   the right values on reuse, and works in a cached graph. Graph: the two-block depot frame as one
+   segment of a two-segment routine, which [sequence_segments] captures as a CUDA graph, whose
+   launch releases the reservation too. A hopeless frame in a graph is declined at the same link,
+   before any capture or instantiation. (Before the link-time check it was refused at the graph's
+   instantiation, where its kernels first reserve, measured on rog-nv, and then as the plain launch
+   the routine fell back to.) The default run, on HIP: the scratch frame runs, and the back-off's
+   counters are reported and untouched; the free memory around it goes to stderr, for the record.
 
    [--contended] is the retried case, and it needs the device to itself, so no alias runs it: a
    child process (this executable, re-run with [--hold]) takes nearly all the free memory in device
@@ -326,17 +327,20 @@ let () =
   let contended_mode = match Sys.get_argv () with [| _; "--contended" |] -> true | _ -> false in
   let backoff = [ "launch_memory_retries"; "launch_memory_refusals" ] in
 
-  (* --- 1. Hopeless: refused at once, contained, and the context runs on. --- *)
-  let declined_oom = function
+  (* --- 1. Hopeless: declined at link, contained, and the context runs on. --- *)
+  let declined_at_link = function
     | Error
         (SO.Classified
            {
-             phase = SO.Launch;
-             cause = SO.Backend_rejected { stage = "CUDA_ERROR_OUT_OF_MEMORY"; _ };
+             phase = SO.Backend_link;
+             cause =
+               SO.Resource_exceeded
+                 { resource = SO.Thread_scratch; requested; limit = Some limit; _ };
              execution_effect = SO.No_device_writes;
              _;
            }) ->
-        true
+        (* The driver's per-thread frame holds at least the [Local] array. *)
+        requested >= hopeless_floats * 4 && requested > limit
     | _ -> false
   in
   let hopeless_gate =
@@ -350,18 +354,18 @@ let () =
   let hopeless_run ~graph ~first_id ~name =
     lazy
       (deltas ctx backoff (fun () ->
-           let linked, out =
-             link_program ~name ~graph
-               (frame_program ~first_id ~name ~graph ~multi:true hopeless_floats)
-           in
+           let o, _out = frame_program ~first_id ~name ~graph ~multi:true hopeless_floats in
            let r =
-             SO.protect ~classify_backend:(Context.failure_classifier ctx)
-               ~provenance:SO.User_schedule ~phase:SO.Launch (fun () ->
-                 Context.get_values (run_linked linked ~seed:[]) out)
+             if not graph then link_outcome ~name ~provenance:SO.User_schedule o
+             else
+               Context.compile_outcome ~name ~prelowered:o
+                 ~lowered_transform:(two_segments ~static_indices:[]) ~provenance:SO.User_schedule
+                 (Lazy.force base_ctx) Ir.Assignments.empty_comp Idx.Empty
            in
            (match r with
-           | Error (SO.Classified { cause = SO.Backend_rejected { detail; _ }; _ }) ->
-               Stdio.eprintf "%s: declined, %s (not part of the golden)\n%!" name detail
+           | Error (SO.Classified { cause; _ }) ->
+               Stdio.eprintf "%s: declined, %s (not part of the golden)\n%!" name
+                 (SO.detail_of_cause cause)
            | Error _ -> Stdio.eprintf "%s: failed otherwise (not part of the golden)\n%!" name
            | Ok _ -> ());
            r))
@@ -370,10 +374,11 @@ let () =
     let hopeless = Verdict.sub_leg cuda ~on:backend_name ~when_:hopeless_gate in
     let outcome = hopeless_run ~graph:false ~first_id:1773000 ~name:"clr_hopeless" in
     in_leg ~leg:hopeless
-      "hopeless: the launch is declined as the driver's out-of-memory refusal, with no device \
-       writes" (fun label -> p label (declined_oom (fst (Lazy.force outcome))));
-    in_leg ~leg:hopeless "hopeless: refused once, without a retry" (fun label ->
-        p label (List.equal Int.equal (snd (Lazy.force outcome)) [ 0; 1 ]));
+      "hopeless: the link declines the kernel's local frame as over what the device can back, from \
+       the driver's own figure, with no device writes" (fun label ->
+        p label (declined_at_link (fst (Lazy.force outcome))));
+    in_leg ~leg:hopeless "hopeless: nothing was launched, so nothing was refused or retried"
+      (fun label -> p label (List.equal Int.equal (snd (Lazy.force outcome)) [ 0; 0 ]));
     in_leg ~leg:hopeless "hopeless: the context then runs a small-frame kernel correctly"
       (fun label ->
         let n = 256 in
@@ -495,12 +500,10 @@ let () =
         p label (returned label r && List.equal Int.equal d [ 1 ]));
     let hopeless_graph = hopeless_run ~graph:true ~first_id:1773600 ~name:"clr_hopeless_graph" in
     in_leg ~leg:graph_hopeless
-      "graph: a hopeless frame in a graph is refused at its instantiation, then as its plain \
-       launch, and declined as the driver's out-of-memory refusal, without a retry" (fun label ->
-        (* Two refusals, no retry: the instantiation's back-off gives up at once and the routine
-           runs its segments plainly, where the kernel launch's gives up too. *)
+      "graph: a hopeless frame in a two-segment routine is declined at the same link, before any \
+       capture or instantiation" (fun label ->
         let r, d = Lazy.force hopeless_graph in
-        p label (declined_oom r && List.equal Int.equal d [ 0; 2 ]));
+        p label (declined_at_link r && List.equal Int.equal d [ 0; 0 ]));
 
     let serial_scratch =
       let supported =

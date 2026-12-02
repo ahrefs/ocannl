@@ -503,9 +503,13 @@ files.
   each exactly at `stack_threshold_in_bytes`), reserves 3.3 GiB, and under a second GPU batch
   `cu_launch_kernel` answered `CUDA_ERROR_OUT_OF_MEMORY` (the 2026-10-02 and 10-31 flakes). The
   kernel launch, and since gh-ocannl-1872 CUDA and HIP graph instantiation (where a graph's
-  kernels first reserve: a hopeless CUDA frame is refused there) and HIP's kernel launch, back off
-  over 15.5 s (`launch_with_memory_backoff`; a stderr line per refusal states the reservation),
-  CUDA at once re-raising when the reservation exceeds total memory. An instantiation refused
+  kernels first reserve) and HIP's kernel launch, back off over 15.5 s
+  (`launch_with_memory_backoff`; a stderr line per refusal states the reservation), CUDA at once
+  re-raising when the reservation exceeds total memory. Since gh-ocannl-2515 a CUDA frame that can
+  never fit is declined before that, at link: `check_linked_kernel` reads the linked kernel's
+  `CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES` (cudajit 0.9's `Cu.Module.get_function_attribute`) and
+  raises a `Thread_scratch` `Resource_exceeded` when frame x resident threads exceeds total memory,
+  beside Metal-style checks of `MAX_THREADS_PER_BLOCK` and `SHARED_SIZE_BYTES`. An instantiation refused
   memory runs the segments plainly that once. The exception stays the binding's own: the sweep's
   serial rerun keys on its text, and CUDA's `classify_failure` declines it `No_device_writes` in a
   search (HIP's does not classify it). The global debug info counts `launch_memory_retries` and
@@ -535,8 +539,9 @@ files.
   milliseconds buy gigabytes for every neighbour, while ordinary launches stay asynchronous. It runs
   outside the back-off's handler, so its failure is never retried as a refused launch. During a
   stream capture the kernel tasks only record their depot into a per-domain collector, and the
-  graph launch resets for them. The depot is a lower bound, so a frame that is all JIT spills is not
-  gated. Counted as `local_memory_resets`; the share itself is reported as
+  graph launch resets for them. The depot is the driver's `LOCAL_SIZE_BYTES` for the linked kernel,
+  JIT spills included (until gh-ocannl-2515 it was parsed from the PTX `__local_depot`, a lower
+  bound that missed a frame of JIT spills). Counted as `local_memory_resets`; the share itself is reported as
   `local_memory_reset_share`, which tests size their frames from. HIP has no counterpart: its scratch is budgeted per
   work-item at link (below), and `hipLimitStackSize` does not govern it.
 - **A one-thread CUDA kernel can put its private arrays in device scratch** (gh-ocannl-2263).
@@ -549,7 +554,7 @@ files.
   Plain scratch allocation has its own memory back-off before kernel submission. Capture records
   the allocation with no retry inside capture. The compiler enables this ABI on a device set with
   stream-ordered memory pools. The reset and
-  back-off still use the emitted PTX depot for multi-thread kernels and for other remaining local
+  back-off still use the kernel's local frame for multi-thread kernels and for other remaining local
   memory. Separate per-thread slices and total-size accounting would be needed for multi-thread
   scratch. The CUDA regression checks three live slices on repeat execution, with stale
   initialization distinguished by the captured replay. A one-thread array at the cutoff stays
@@ -578,7 +583,7 @@ files.
   gh-ocannl-2323. The two opt-in modes of `test/operations/cuda_launch_reservation` reproduce the
   workloads with the driver's current and high-water attributes alongside free memory.
 - Guard for the depot path: `test/operations/cuda_launch_reservation` declines a hopeless two-block
-  frame and returns the free memory after a two-block kernel with 48 KiB per thread, plainly and in
+  frame at link, plainly and as a graph segment, and returns the free memory after a two-block kernel with 48 KiB per thread, plainly and in
   a graph. It brackets the reset threshold and runs HIP's scratch frame.
   By hand, under an exclusive hold, `--contended` outwaits a child process holding the memory in device buffers (a frame reservation is now
   released at once) for a plain launch, a graph's first instantiation and a cached replay, whose
@@ -723,12 +728,12 @@ files.
   a 32x32 f32 routine-local product is 4 KiB). COMPILED <= GATE, per kernel on the device:
   `test/operations/compiled_workgroup_bytes.ml` compiles every whole-routine seed
   `Autotune.search_seeding` proposes under the device's own limits and compares the driver's
-  figure for each kernel with its segment's charge. The driver's figure comes from
-  `Ir.Compiled_kernels.with_census`, an opt-in, domain-local bracket the backends record into at
+  figure for each kernel with its segment's charge. The driver's figure is the routine's
+  `compiled_kernels` field, the `Ir.Compiled_kernels` census `Context.compile` collects around the
   link: Metal's `staticThreadgroupMemoryLength`, HIP's `HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES`, and
-  CUDA's `CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES` through `Cuda_backend.Function_attributes`, ctypes
-  bindings to the driver that load the PTX a second time, because cudajit's `Cu.Module.func` is
-  opaque (a cudajit attribute binding would supersede them). The claim is AT MOST: a device compiler
+  CUDA's `CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES` read from the linked kernel through cudajit 0.9's
+  `Cu.Module.get_function_attribute` (before gh-ocannl-2515 a private ctypes binding loaded the PTX
+  a second time, so the census was an opt-in bracket). The claim is AT MOST: a device compiler
   may drop an array it proves dead, and an over-charge only costs candidates. The comparison rounds
   the charge up to `codegen_capabilities.workgroup_reporting_granule` (gh-ocannl-2426), distinct
   from the per-array size and start alignments: Metal's `staticThreadgroupMemoryLength`
@@ -1023,16 +1028,16 @@ files.
 - Registration's one-off cost on rog is about 19 us per MiB (5.1 ms for 256 MiB, 7.3 ms with the
   unregister): about a third of one pageable transfer, so a node transferred every step repays it
   at once. HIP reported a size-independent 3 us on tuf and 1 us on minix, so treat
-  `hipHostRegister`'s cost as unmeasured there (likely deferred). cudajit 0.8.0 binds neither
-  `cuMemHostAlloc` nor `cuMemHostRegister`, so the registration route starts with bindings.
+  `hipHostRegister`'s cost as unmeasured there (likely deferred). cudajit 0.9.0 binds
+  `cuMemHostRegister_v2` as `Cu.Host_memory` (0.8.0 bound neither it nor `cuMemHostAlloc`).
 - **Automatic CUDA host-array registration** (gh-ocannl-1854): `Ir.Host_pinning` tracks recurring
   caller-owned host `Ndarray.t` values by byte range `[addr, addr + bytes)` and registers them on
   their second host-to-device transfer at or above `cuda_host_register_min_bytes` (default 4 MiB,
   `0` disables).
-  `Cuda_backend.Host_register` binds `cuMemHostRegister_v2` (not unversioned v1, which rejects
-  non-page-aligned `malloc` buffers) with `CU_MEMHOSTREGISTER_PORTABLE` (falling back to `0` on
-  `CUDA_ERROR_NOT_SUPPORTED`) and `cuMemHostUnregister` through `Driver_entry` (`libcuda.so.1` /
-  `nvcuda.dll`), gated on `attributes.host_register_supported && not attributes.integrated`.
+  `Cuda_backend.Host_register` registers through cudajit's `Cu.Host_memory.register_unsafe`
+  (`cuMemHostRegister_v2`, not unversioned v1, which rejects non-page-aligned `malloc` buffers) with
+  `PORTABLE` (falling back to no flags on `CUDA_ERROR_NOT_SUPPORTED`) and unregisters through
+  `unregister_unsafe` (`cuMemHostUnregister`), gated on `attributes.host_register_supported && not attributes.integrated`.
   Unregistration runs from a lock-free `Gc.finalise` callback on the underlying `Bigarray.Genarray`
   (atomic state transitions so `unregister` runs at most once on success; a failed `unregister`
   keeps the token, backing storage, and `live_bytes` accounting retryable on subsequent transfers

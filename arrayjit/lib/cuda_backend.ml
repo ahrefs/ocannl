@@ -44,6 +44,9 @@ module Device_config = struct
         (** Multiprocessors x threads per multiprocessor: every thread the device can keep resident,
             which the driver backs a kernel's local memory for (gh-ocannl-1773). *)
     total_memory : int;
+    max_shared_memory_per_block : int;
+        (** The device's per-block shared-memory limit, the backstop a linked kernel's static
+            allocation is checked against ({!check_linked_kernel}). *)
     stack_size_baseline : int;
         (** The primary context's [STACK_SIZE] limit when this device was set up, before any of our
             launches grew it: what {!bound_local_memory} restores (gh-ocannl-1872). *)
@@ -409,6 +412,7 @@ end = struct
           resident_threads =
             attributes.multiprocessor_count * attributes.max_threads_per_multiprocessor;
           total_memory = snd (Cu.Device.get_free_and_total_mem ());
+          max_shared_memory_per_block = attributes.max_shared_memory_per_block;
           stack_size_baseline = Cu.Context.get_limit Cu.Context.STACK_SIZE;
           host_register_eligible = attributes.host_register_supported && not attributes.integrated;
         }
@@ -449,39 +453,22 @@ end = struct
 
   let is_idle (device : device) = Cu.Stream.is_ready device.runner
 
-  (* Driver entry points cudajit does not bind, resolved lazily from the driver library: a query
-     whose entry point is missing answers [None], never an error. *)
-  module Driver_entry = struct
-    let library =
-      lazy
-        (let filename = if Stdlib.Sys.win32 then "nvcuda.dll" else "libcuda.so.1" in
-         try Some (Dl.dlopen ~filename ~flags:[ Dl.RTLD_NOW ]) with Dl.DL_error _ -> None)
-
-    let bind name signature =
-      lazy
-        (Option.bind (Lazy.force library) ~f:(fun from ->
-             try Some (Foreign.foreign ~from name signature) with Dl.DL_error _ -> None))
-  end
-
-  (* gh-ocannl-1854: page-lock recurring host arrays on discrete CUDA devices via
-     [cuMemHostRegister_v2] / [cuMemHostUnregister]. Bound through {!Driver_entry} because cudajit
-     0.8.0 binds neither entry point (a cudajit binding would supersede this module). Registration
-     happens on the SECOND host-to-device transfer of the same live array at or above
-     [cuda_host_register_min_bytes] (4 MiB default; 0 disables), so single-shot uploads never pay
-     registration cost; unregistration runs from the array's GC finaliser (or at process exit once
-     streams are idle). *)
+  (* gh-ocannl-1854: page-lock recurring host arrays on discrete CUDA devices via [Cu.Host_memory]
+     ([cuMemHostRegister_v2] / [cuMemHostUnregister]). Registration happens on the SECOND
+     host-to-device transfer of the same live array at or above [cuda_host_register_min_bytes] (4
+     MiB default; 0 disables), so single-shot uploads never pay registration cost; unregistration
+     runs from the array's GC finaliser (or at process exit once streams are idle). The registration
+     is by raw address ([register_unsafe]): {!Host_pinning} tracks arrays by address across their
+     element kinds, and owns their lifetime. *)
   module Host_register = struct
-    open Ctypes
-
-    let mem_host_register =
-      Driver_entry.bind "cuMemHostRegister_v2" (ptr void @-> size_t @-> uint @-> returning int)
-
-    let mem_host_unregister = Driver_entry.bind "cuMemHostUnregister" (ptr void @-> returning int)
-
-    (* CU_MEMHOSTREGISTER_PORTABLE = 0x01; fall back to 0 when CUDA_ERROR_NOT_SUPPORTED (801). *)
-    let flag_portable = Unsigned.UInt.of_int 0x01
-    let flag_default = Unsigned.UInt.zero
-    let cuda_error_not_supported = 801
+    (* Portable first; a driver that answers [CUDA_ERROR_NOT_SUPPORTED] to the flag gets the
+       default. *)
+    let is_not_supported = function
+      | Cu.Cuda_error { status; _ } -> (
+          match Cu.sexp_of_result status with
+          | Sexp.Atom "CUDA_ERROR_NOT_SUPPORTED" -> true
+          | _ -> false)
+      | _ -> false
 
     let min_bytes () =
       let raw = Utils.get_global_arg ~default:"4194304" ~arg_name:"cuda_host_register_min_bytes" in
@@ -498,34 +485,22 @@ end = struct
       Stdlib.Domain.DLS.new_key (fun () -> None)
 
     let register ~addr ~bytes : token option =
-      match
-        ( Stdlib.Domain.DLS.get active_context,
-          Lazy.force mem_host_register,
-          Lazy.force mem_host_unregister )
-      with
-      | Some primary_context, Some reg, Some _ -> (
+      match Stdlib.Domain.DLS.get active_context with
+      | None -> None
+      | Some primary_context -> (
+          let ptr = Ctypes.ptr_of_raw_address addr in
+          let register flags = Cu.Host_memory.register_unsafe ~flags ~ptr ~size_in_bytes:bytes () in
           try
-            let ptr = ptr_of_raw_address addr in
-            let size = Unsigned.Size_t.of_int bytes in
-            let status = reg ptr size flag_portable in
-            let status =
-              if status = cuda_error_not_supported then reg ptr size flag_default else status
-            in
-            if status = 0 then Some { addr; primary_context } else None
+            (try register [ Cu.Host_memory.PORTABLE ]
+             with exn when is_not_supported exn -> register []);
+            Some { addr; primary_context }
           with _ -> None)
-      | _ -> None
 
     let unregister { addr; primary_context } =
-      match Lazy.force mem_host_unregister with
-      | None -> failwith "cuMemHostUnregister unavailable"
-      | Some unreg ->
-          Cu.Context.push_current primary_context;
-          Exn.protect
-            ~finally:(fun () -> ignore (Cu.Context.pop_current () : Cu.Context.t))
-            ~f:(fun () ->
-              let status = unreg (ptr_of_raw_address addr) in
-              if status <> 0 then
-                failwith (Printf.sprintf "cuMemHostUnregister failed with status %d" status))
+      Cu.Context.push_current primary_context;
+      Exn.protect
+        ~finally:(fun () -> ignore (Cu.Context.pop_current () : Cu.Context.t))
+        ~f:(fun () -> Cu.Host_memory.unregister_unsafe ~ptr:(Ctypes.ptr_of_raw_address addr))
 
     let state : token Host_pinning.t = Host_pinning.create ~min_bytes ~register ~unregister
 
@@ -1488,40 +1463,13 @@ end = struct
         | _ -> false)
     | _ -> false
 
-  (* The local depot bytes [symbol]'s entry declares in [ptx] ([.local ... __local_depotN[bytes];]),
-     0 when it declares none. A lower bound on the per-thread local memory: the JIT's own spills and
-     callee frames are not in the PTX. *)
-  let ptx_local_depot_bytes ptx ~symbol =
-    let entry = ".entry " ^ symbol ^ "(" in
-    match String.substr_index ptx ~pattern:entry with
-    | None -> 0
-    | Some start ->
-        let body_start = start + String.length entry in
-        let stop =
-          Option.value ~default:(String.length ptx)
-            (String.substr_index ~pos:body_start ptx ~pattern:".entry ")
-        in
-        let body = String.sub ptx ~pos:body_start ~len:(stop - body_start) in
-        let depot = "__local_depot" in
-        List.sum
-          (module Int)
-          (String.substr_index_all body ~may_overlap:false ~pattern:depot)
-          ~f:(fun i ->
-            let rest = String.drop_prefix body (i + String.length depot) in
-            let rest = String.lstrip rest ~drop:Char.is_digit in
-            match String.chop_prefix rest ~prefix:"[" with
-            | None -> 0
-            | Some rest -> (
-                match String.lsplit2 rest ~on:']' with
-                | Some (n, _) -> Option.value ~default:0 (Int.of_string_opt n)
-                | None -> 0))
-
   type memory_reservation = Depot of int Lazy.t | Scratch of int
 
   (* Retry one driver call that can refuse memory before submitting work. A plain scratch allocation
-     precedes the kernel and has its own retry. For a launch or graph instantiation, the PTX depot
-     is a lower bound and is forced on refusal. Cleanup and the stack reset stay outside every retry
-     because they can surface a failure after successful submission. *)
+     precedes the kernel and has its own retry. For a launch or graph instantiation, the depot is
+     the kernel's [CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES], read at link ({!check_linked_kernel}).
+     Cleanup and the stack reset stay outside every retry because they can surface a failure after
+     successful submission. *)
   let launch_with_memory_backoff ?(verb = "launching") ~(device : device) ~name ~reservation call =
     let rec attempt pauses =
       try call ()
@@ -1572,8 +1520,8 @@ end = struct
      reservation, costing about 4 ms. Setting the limit to its current (grown) value frees nothing.
      So the reset is gated to reservations past a share of device memory -- the s11d_ref class, all
      but serial references -- where a host wait for the kernel and a few milliseconds per launch are
-     worth gigabytes returned to every neighbour; ordinary launches stay asynchronous. The estimate
-     is the PTX depot, a lower bound: a kernel whose growth is all JIT spills is not gated. *)
+     worth gigabytes returned to every neighbour; ordinary launches stay asynchronous. The frame is
+     the driver's own [CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES], JIT spills included. *)
   let local_memory_reset_share = 16
   let local_memory_resets = Atomic.make 0
 
@@ -1601,69 +1549,70 @@ end = struct
       Cu.Context.set_limit Cu.Context.STACK_SIZE device.dev.stack_size_baseline;
       Atomic.incr local_memory_resets)
 
-  (* gh-ocannl-1530: the compiled kernel's static [__shared__] bytes
-     ([CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES]), for an armed [Compiled_kernels] census. cudajit's
-     [Cu.Module.func] is opaque and [Cu.Module] binds no [cuFuncGetAttribute], so this loads the
-     kernel's PTX a second time, through the driver entry points directly, in the current context
-     (the link's), asks, and unloads. A second JIT per kernel: only an armed census pays it. A
-     cudajit function-attribute binding would supersede this module. [None] when the driver lacks an
-     entry point or a call fails, so the census records nothing rather than a wrong figure; and
-     [None] under runtime debugging, where the linked module was JIT-compiled with debug and
-     line-info options ([run_options]) this options-free reload would not reproduce. *)
-  module Function_attributes = struct
-    open Ctypes
+  let reject_link resource ~requested ~limit detail =
+    raise
+    @@ Schedule_outcome.Cause_at
+         ( Schedule_outcome.Backend_link,
+           Schedule_outcome.Resource_exceeded { resource; requested; limit = Some limit; detail } )
 
-    let module_load_data =
-      Driver_entry.bind "cuModuleLoadData" (ptr (ptr void) @-> string @-> returning int)
+  (* gh-ocannl-536, gh-ocannl-1530: what the linked kernel can be launched with, asked of the driver
+     ([cuFuncGetAttribute]) before the first launch, in the shape of Metal's post-link checks
+     (metal_backend.ml, [link_proc]). [Schedule.check_hardware_limits] judged the schedule against
+     DEVICE-wide limits; the compiled kernel can be stricter. Typed [Resource_exceeded] causes, so a
+     tuner candidate declines rather than ending the search, and a hand-written schedule gets the
+     [Utils.User_error] rendering at [Context.compile].
 
-    let module_get_function =
-      Driver_entry.bind "cuModuleGetFunction"
-        (ptr (ptr void) @-> ptr void @-> string @-> returning int)
+     - [MAX_THREADS_PER_BLOCK] drops below the device width under register pressure, exactly as
+     Metal's [maxTotalThreadsPerThreadgroup] does; a wider block would be refused at launch with
+     [CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES]. - [SHARED_SIZE_BYTES], the static [__shared__]
+     allocation, a backstop against the limit the schedule layer used (the JIT refuses a module over
+     the hardware's static limit at load), and the figure the routine's [Compiled_kernels] census
+     records. - [LOCAL_SIZE_BYTES], the per-thread local frame ([Local] arrays, spills, callee
+     frames), which the driver backs for every thread the device can keep resident whatever the
+     launch geometry (gh-ocannl-1773). A frame whose reservation exceeds the device's total memory
+     can never launch, so it is declined here instead of reaching the launch back-off's hopeless
+     refusal. Returned as well, for the launch's back-off and {!bound_local_memory}. *)
+  let check_linked_kernel ~(device : device) ~name ~symbol ~block_threads func =
+    let attribute = Cu.Module.get_function_attribute func in
+    let max_threads = attribute Cu.Module.MAX_THREADS_PER_BLOCK in
+    if block_threads > max_threads then
+      reject_link Schedule_outcome.Workgroup_threads ~requested:block_threads ~limit:max_threads
+        [%string
+          "CUDA: block size %{block_threads#Int} for %{name} exceeds the compiled kernel's \
+           CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK %{max_threads#Int}"];
+    let static_bytes = attribute Cu.Module.SHARED_SIZE_BYTES in
+    Compiled_kernels.record ~kernel:symbol ~static_workgroup_bytes:static_bytes;
+    let max_bytes = device.dev.max_shared_memory_per_block in
+    if static_bytes > max_bytes then
+      reject_link Schedule_outcome.Workgroup_memory ~requested:static_bytes ~limit:max_bytes
+        [%string
+          "CUDA: compiled kernel %{name} statically allocates %{static_bytes#Int} bytes of shared \
+           memory, exceeding the device limit of %{max_bytes#Int} bytes"];
+    let local_bytes = attribute Cu.Module.LOCAL_SIZE_BYTES in
+    let resident = device.dev.resident_threads in
+    (if resident > 0 && local_bytes * resident > device.dev.total_memory then
+       let limit = device.dev.total_memory / resident in
+       reject_link Schedule_outcome.Thread_scratch ~requested:local_bytes ~limit
+         [%string
+           "CUDA: kernel %{name} needs %{local_bytes#Int} bytes of local memory per thread, above \
+            the %{limit#Int} bytes the device's %{device.dev.total_memory#Int} B can back for its \
+            %{resident#Int} resident threads (gh-ocannl-1773)"]);
+    local_bytes
 
-    let func_get_attribute =
-      Driver_entry.bind "cuFuncGetAttribute" (ptr int @-> int @-> ptr void @-> returning int)
-
-    let module_unload = Driver_entry.bind "cuModuleUnload" (ptr void @-> returning int)
-
-    (* CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES *)
-    let shared_size_bytes = 1
-
-    let static_shared_bytes ~ptx ~symbol =
-      let ( let* ) o f = Option.bind o ~f in
-      let* () = Option.some_if (List.is_empty (run_options ())) () in
-      let* load = Lazy.force module_load_data in
-      let* get_function = Lazy.force module_get_function in
-      let* get_attribute = Lazy.force func_get_attribute in
-      let* unload = Lazy.force module_unload in
-      let module_out = allocate (ptr void) null in
-      if load module_out ptx <> 0 then None
-      else
-        let cu_module = !@module_out in
-        Exn.protect
-          ~finally:(fun () -> ignore (unload cu_module : int))
-          ~f:(fun () ->
-            let func_out = allocate (ptr void) null in
-            if get_function func_out cu_module symbol <> 0 then None
-            else
-              let bytes = allocate int 0 in
-              if get_attribute bytes shared_size_bytes !@func_out <> 0 then None else Some !@bytes)
-  end
-
-  let link_proc ~prior_context ~name ~symbol ~ptx ~(kparams : (string * kparam_source) list)
+  let link_proc ~prior_context ~name ~symbol ~(kparams : (string * kparam_source) list)
       ~(launch : Low_level.launch_dims) ~ctx_buffers lowered_bindings run_module =
     let func = Cu.Module.get_function run_module ~name:symbol in
-    if Compiled_kernels.armed () then
-      Option.iter
-        (Function_attributes.static_shared_bytes ~ptx:(Lazy.force ptx) ~symbol)
-        ~f:(fun static_workgroup_bytes ->
-          Compiled_kernels.record ~kernel:symbol ~static_workgroup_bytes);
+    let depot =
+      Lazy.from_val
+        (check_linked_kernel ~device:prior_context.device ~name ~symbol
+           ~block_threads:(Low_level.launch_block_threads launch)
+           func)
+    in
     let device = prior_context.device in
     let stream_name = get_name device in
     (* Pre-resolve slab bases to keep the owning [Deviceptr.t]'s alive for the lifetime of the task
        closure; region views ([Tensor_at]) are non-owning and must not outlive the slab base. *)
     let ctx_bases = Map.map ctx_buffers ~f:(Slab.resolve_pool device) in
-    (* Parsed once, at the first launch: the gate of [bound_local_memory] reads it on every one. *)
-    let depot = lazy (ptx_local_depot_bytes (Lazy.force ptx) ~symbol) in
     let scratch, params =
       List.partition_map kparams ~f:(function
         | _, Kparam_serial_scratch bytes -> First bytes
@@ -1796,9 +1745,8 @@ end = struct
       List.map idx_params ~f:(fun s -> (s, Indexing.fresh_launch_param ()))
     in
     let task =
-      link_proc ~prior_context ~name:code.name ~symbol:code.symbol
-        ~ptx:(lazy (Nvrtc.string_from_ptx code.code.ptx))
-        ~kparams:code.kparams ~launch:code.launch ~ctx_buffers lowered_bindings run_module
+      link_proc ~prior_context ~name:code.name ~symbol:code.symbol ~kparams:code.kparams
+        ~launch:code.launch ~ctx_buffers lowered_bindings run_module
     in
     (lowered_bindings, task)
 
@@ -1819,9 +1767,8 @@ end = struct
           let program, symbol = code_batch.programs.(i) in
           let run_module = module_of prior_context program in
           set_ctx ctx;
-          link_proc ~prior_context ~name ~symbol
-            ~ptx:(lazy (Nvrtc.string_from_ptx program.ptx))
-            ~kparams ~launch ~ctx_buffers lowered_bindings run_module)
+          link_proc ~prior_context ~name ~symbol ~kparams ~launch ~ctx_buffers lowered_bindings
+            run_module)
     in
     (lowered_bindings, procs)
 
@@ -2162,49 +2109,20 @@ end = struct
             },
           fun () -> destroy_graphs graphs )
 
-  (* cudajit exposes the async allocation calls but does not bind their accounting APIs. Resolve
-     these read-only queries lazily and leave the diagnostics available on drivers that lack them.
-     Graph allocation nodes have a separate allocator from the stream pool. *)
+  (* The stream-ordered allocator's and the graph allocator's reserved backing, summed over the
+     devices ([Cu.Mem_pool], [Cu.Graph.get_mem_attribute]). Graph allocation nodes have a separate
+     allocator from the stream pool. A device whose query fails makes the total ["unavailable"], so
+     the diagnostics stay readable on drivers that lack the accounting. *)
   module Async_memory_debug = struct
-    open Ctypes
-
-    let bind = Driver_entry.bind
-    let get_device = bind "cuDeviceGet" (ptr int @-> int @-> returning int)
-    let get_pool = bind "cuDeviceGetMemPool" (ptr (ptr void) @-> int @-> returning int)
-
-    let pool_attribute =
-      bind "cuMemPoolGetAttribute" (ptr void @-> int @-> ptr uint64_t @-> returning int)
-
-    let graph_attribute =
-      bind "cuDeviceGetGraphMemAttribute" (int @-> int @-> ptr uint64_t @-> returning int)
-
-    let read typ init call =
-      let result = allocate typ init in
-      if call result = 0 then Some !@result else None
-
-    let ( let* ) result f = Option.bind result ~f
-
     let stream_reserved device =
-      let* get_pool = Lazy.force get_pool in
-      let* attribute = Lazy.force pool_attribute in
-      let* pool = read (ptr void) null (fun out -> get_pool out device) in
-      (* CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT *)
-      read uint64_t Unsigned.UInt64.zero (attribute pool 5)
+      Cu.Mem_pool.get_attribute (Cu.Mem_pool.get_current device) Cu.Mem_pool.RESERVED_MEM_CURRENT
 
-    let graph_reserved device =
-      let* attribute = Lazy.force graph_attribute in
-      (* CU_GRAPH_MEM_ATTR_RESERVED_MEM_CURRENT *)
-      read uint64_t Unsigned.UInt64.zero (attribute device 2)
+    let graph_reserved device = Cu.Graph.get_mem_attribute device Cu.Graph.RESERVED_MEM_CURRENT
 
     let total query =
-      let* get_device = Lazy.force get_device in
-      let* readings =
-        List.init (num_devices ()) ~f:(fun ordinal ->
-            let* device = read int 0 (fun out -> get_device out ordinal) in
-            query device)
-        |> Option.all
-      in
-      Some (List.fold readings ~init:Unsigned.UInt64.zero ~f:Unsigned.UInt64.add)
+      Option.try_with (fun () ->
+          List.init (num_devices ()) ~f:(fun ordinal -> query (Cu.Device.get ~ordinal))
+          |> List.fold ~init:Unsigned.UInt64.zero ~f:Unsigned.UInt64.add)
 
     let field name query =
       ( name,
@@ -2587,24 +2505,17 @@ end = struct
      worked" report instead of an error. Same for a bare [CUDA_ERROR_INVALID_VALUE] outside
      [Launch], where it means API misuse rather than a rejected launch geometry.
 
-     {3 What is missing: the pre-launch launchability validator}
+     {3 The pre-launch launchability validator}
 
-     The other half of gh-ocannl-536 for this backend is a post-link check in the shape of Metal's
-     (metal_backend.ml, [link_proc]): ask the {e compiled} kernel what it can be launched with,
-     before launching it. CUDA's answer is [cuFuncGetAttribute] on the linked [CUfunction] —
-     [CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK] (which drops below the device width under register
-     pressure, exactly as Metal's [maxTotalThreadsPerThreadgroup] does),
-     [CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES], [CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES] — and cudajit binds
-     none of them: {!Cu.Module.get_function} returns an opaque handle and [Cu.Module] exposes no
-     attribute query, so there is no API-supported launchability condition to reject against here.
-     ([Function_attributes] above reaches [cuFuncGetAttribute] through the driver library directly,
-     by loading the PTX a second time: affordable for a test's armed [Compiled_kernels] census,
-     gh-ocannl-1530, not for every link.) Extending the bindings is the work, and note what it does
-     and does not buy on CUDA: a better message and a [Resource_exceeded] cause with populated
-     [requested]/[limit], not more containment, because the condition it would predict is already
-     contained above. (Per the proposal's rule, a cause that cannot populate those fields is
-     reported as [Backend_rejected] rather than as a [Resource_exceeded] with invented numbers —
-     which is why every case below is [Backend_rejected].) *)
+     The other half of gh-ocannl-536 for this backend is the post-link check in the shape of
+     Metal's, {!check_linked_kernel}: it asks the {e compiled} kernel ([cuFuncGetAttribute] through
+     cudajit's [Cu.Module.get_function_attribute]) what it can be launched with, before launching
+     it, and declines with a typed [Resource_exceeded] whose [requested]/[limit] are the driver's
+     own figures. Note what it does and does not buy on CUDA: a better message and a populated
+     cause, not more containment, because the conditions it predicts are already contained here. The
+     statuses below carry no such figures, so (per the proposal's rule, a cause that cannot populate
+     those fields is [Backend_rejected] rather than a [Resource_exceeded] with invented numbers)
+     every case below is [Backend_rejected]. *)
 
   let status_name sexp_of status =
     match sexp_of status with Sexp.Atom name -> name | sexp -> Sexp.to_string sexp
