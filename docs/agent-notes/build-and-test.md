@@ -7604,11 +7604,13 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   bisect <green sha> <this sha> <aliases>`, the aliases being exactly the failing stanzas the
   serial rerun maps (`rerun_aliases`, `(test)` golden diffs included), with any site no stanza is
   found for listed as left out. A green at the same commit prints `bisect: none` instead: nothing in the code moved. A failing
-  stanza nothing defined at the green commit (no `<name>.ml` module, no `(alias …)` in its
-  `dune`, or for an inline expectation none of its sources) is labeled `NEW-UNDER-CONFIG` and
-  kept out of the command (gh-ocannl-2607): the green never ran it, so its red is a first run
-  in that configuration, and a bisect would have no good end. With every failing stanza new, the
-  line says `bisect: none` and that the red is first runs. Standing identical reds stay quiet, which is the signal-to-noise property the
+  stanza nothing defined at the green commit (no `<name>.ml` module, and no `(alias …)`,
+  `(name …)` or `(names …)` declaring it in its `dune`, read whole) is labeled `NEW-UNDER-CONFIG`
+  and kept out of the command (gh-ocannl-2607): the green never ran it, so its red is a first run
+  in that configuration, and a bisect would have no good end. An inline expectation is judged by
+  its source, and an existing one is bisected by its module's alias where both ends define it,
+  since the directory's `runtest` would also run a new module beside it. A green commit the clone
+  cannot read judges nothing new. With every failing stanza new, the line says `bisect: none` and that the red is first runs. Standing identical reds stay quiet, which is the signal-to-noise property the
   cursor exists to preserve. The cursor key includes the requested logical ref, so an exploratory
   branch or historical run cannot become `origin/master`'s predecessor. Golden paths come from the
   full log: ordinary test diffs name their `.expected` file directly, while an explicit rule's
