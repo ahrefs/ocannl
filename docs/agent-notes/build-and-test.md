@@ -7604,8 +7604,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   bisect <green sha> <this sha> <aliases>`, the aliases being exactly the failing stanzas the
   serial rerun maps (`rerun_aliases`, `(test)` golden diffs included), with any site no stanza is
   found for listed as left out. A green at the same commit prints `bisect: none` instead: nothing in the code moved. A failing
-  stanza nothing defined at the green commit (no `<name>.ml` module, and no `(alias …)`,
-  `(name …)` or `(names …)` declaring it in its `dune`, read whole) is labeled `NEW-UNDER-CONFIG`
+  stanza its `dune` did not declare at the green commit (no `(alias …)`, `(name …)` or
+  `(names …)` naming it, the file read whole; a source file declares nothing, since an inline
+  module's predates its own alias) is labeled `NEW-UNDER-CONFIG`
   and kept out of the command (gh-ocannl-2607): the green never ran it, so its red is a first run
   in that configuration, and a bisect would have no good end. An inline expectation is judged by
   its source, and an existing one is bisected by its module's alias where both ends define it,

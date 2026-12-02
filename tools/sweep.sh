@@ -2130,21 +2130,18 @@ bisect_targets() { # log
     }'
 }
 
-# Whether something at <rev> defines <alias> (gh-ocannl-2607): the module `<dir>/<name>.ml` of
-# a `runtest-<name>`, or a declaration in `<dir>/dune` -- `(alias <alias>)`, or `(name <name>)`
-# or `(names ... <name> ...)` of a `runtest-<name>` -- read from the whole file, since a stanza's
-# module need not be checked in (a `select` generates one). Exit 1 only when the dune file is
-# absent at <rev> or read whole without such a declaration: an unreadable one counts as defining.
+# Whether <rev>'s `<dir>/dune` declares <alias> (gh-ocannl-2607): `(alias <alias>)`, or for a
+# `runtest-<name>` also `(name <name>)` or `(names ... <name> ...)`, read from the whole file. A
+# source file alone defines no alias: a stanza's module need not be checked in (a `select`
+# generates one), and an inline module's source long predates its own `runtest-<module>` rule.
+# Exit 1 only when the dune file is absent at <rev> or read whole without such a declaration: an
+# unreadable one counts as declaring.
 alias_defined_at() { # rev alias
   local rev=$1 alias=$2 dir name stem= blob
   dir=${alias#@}
   name=${dir##*/}
   dir=${dir%"$name"}
-  case $name in
-    runtest-*)
-      stem=${name#runtest-}
-      ! git -C "$MAIN" cat-file -e "$rev:$dir$stem.ml" 2>/dev/null || return 0 ;;
-  esac
+  case $name in runtest-*) stem=${name#runtest-} ;; esac
   git -C "$MAIN" cat-file -e "$rev:${dir}dune" 2>/dev/null || return 1
   blob=$(git -C "$MAIN" cat-file blob "$rev:${dir}dune" 2>/dev/null) || return 0
   awk -v alias="$name" -v stem="$stem" '
