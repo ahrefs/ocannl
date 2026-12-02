@@ -2111,15 +2111,53 @@ rerun_aliases() { # log
 
 # The targets of a regression's bisect (gh-ocannl-1375), one per line as `target <alias>`, each
 # once, or `unmapped <site>` for a failing site no stanza is found for: exactly the stanzas
-# rerun_aliases maps, an inline expectation's by its directory `runtest`.
+# rerun_aliases maps, an inline expectation's by its directory `runtest`. An inline target is
+# followed by a `source <alias>\t<path>` line per failing source it stands for, the file
+# alias_absent_at judges it by.
 bisect_targets() { # log
   rerun_aliases "$1" | awk '
     {
       line = $0
+      source = ""
       if ($0 ~ /^alias /) line = "target " substr($0, 7)
-      else if ($0 ~ /^inline /) { line = substr($0, 8); sub(/\t.*/, "", line); line = "target " line }
+      else if ($0 ~ /^inline /) {
+        line = substr($0, 8)
+        source = line
+        sub(/\t.*/, "", line)
+        alias = line
+        line = "target " line
+        sub(/^[^\t]*\tFile "/, "", source)
+        sub(/".*/, "", source)
+      }
       if (!(line in seen)) { seen[line] = 1; print line }
+      if (source != "" && !((alias, source) in sourced)) {
+        sourced[alias, source] = 1
+        print "source " alias "\t" source
+      }
     }'
+}
+
+# Whether <alias> has nothing defining it at <rev> (gh-ocannl-2607): `@<dir>/runtest-<name>` is
+# defined there by `<dir>/<name>.ml` -- a `(test)` stanza's module -- or by an `(alias <name>)`
+# in `<dir>/dune`, any other alias only by the latter, and an inline expectation's directory
+# `runtest` by any of its failing sources. Exit 0 only when every such definition is absent.
+alias_absent_at() { # rev alias [source...]
+  local rev=$1 alias=$2 dir name src
+  shift 2
+  if [ $# -gt 0 ]; then
+    for src in "$@"; do
+      ! git -C "$MAIN" cat-file -e "$rev:$src" 2>/dev/null || return 1
+    done
+    return 0
+  fi
+  dir=${alias#@}
+  name=${dir##*/}
+  dir=${dir%"$name"}
+  case $name in
+    runtest-*)
+      ! git -C "$MAIN" cat-file -e "$rev:$dir${name#runtest-}.ml" 2>/dev/null || return 1 ;;
+  esac
+  ! git -C "$MAIN" show "$rev:${dir}dune" 2>/dev/null | grep -qF "(alias $name)"
 }
 
 # The ready bisect of a unit red on this commit whose previous verdict on the same scope was green
@@ -2127,9 +2165,13 @@ bisect_targets() { # log
 # green commit, this one and the failing stanzas (bisect_targets), on the summary beside the
 # REGRESSION line, for the box the unit ran on -- a bisect runs where it is invoked. The command is
 # printed, never run: a bisect is hours of the box, and it first checks both ends hold there.
+# A failing stanza defined at this commit but not at the green one is NEW-UNDER-CONFIG
+# (gh-ocannl-2607): the green never ran it, so it is a first run in this configuration, not a
+# regression, and a bisect would have no good end -- it is named and left out of the command. A
+# stanza alias_absent_at cannot place at this commit either keeps the bisect: unjudged, not new.
 say_bisect() { # label where backend good log
-  local label=$1 where=$2 backend=$3 good=$4 log=$5 line shown more
-  local targets=() unmapped=()
+  local label=$1 where=$2 backend=$3 good=$4 log=$5 line shown more target src
+  local targets=() unmapped=() sources=() regressed=() fresh=()
   if [ "$good" = "$full_sha" ]; then
     say "  $label: bisect: none -- the previous pass was at this same commit, so the test or its environment changed, not the code"
     return 0
@@ -2137,11 +2179,31 @@ say_bisect() { # label where backend good log
   while IFS= read -r line; do
     case $line in
       "target "*) targets+=("${line#target }") ;;
+      "source "*) sources+=("${line#source }") ;;
       "unmapped "*) unmapped+=("${line#unmapped }") ;;
     esac
   done < <(bisect_targets "$log")
-  if [ ${#targets[@]} -gt 0 ]; then
-    say "  $label: bisect on $where: $(unit_dune_env "$backend") tools/test-run.sh bisect $good $full_sha ${targets[*]}"
+  for target in ${targets[@]+"${targets[@]}"}; do
+    local own=()
+    for src in ${sources[@]+"${sources[@]}"}; do
+      [ "${src%%$'\t'*}" != "$target" ] || own+=("${src#*$'\t'}")
+    done
+    if alias_absent_at "$good" "$target" ${own[@]+"${own[@]}"} &&
+       ! alias_absent_at "$full_sha" "$target" ${own[@]+"${own[@]}"}; then
+      fresh+=("$target")
+    else
+      regressed+=("$target")
+    fi
+  done
+  for target in ${fresh[@]+"${fresh[@]}"}; do
+    say "  $label: NEW-UNDER-CONFIG: $target -- absent at the previous pass $(printf '%s' "$good" | cut -c1-8), so this is its first run in this configuration, not a regression; no bisect range"
+  done
+  if [ ${#regressed[@]} -gt 0 ]; then
+    say "  $label: bisect on $where: $(unit_dune_env "$backend") tools/test-run.sh bisect $good $full_sha ${regressed[*]}"
+  elif [ ${#fresh[@]} -gt 0 ] && [ ${#unmapped[@]} -eq 0 ]; then
+    say "  $label: bisect: none -- every failing stanza is NEW-UNDER-CONFIG, so the red is first runs, not a regression since the previous pass"
+  elif [ ${#fresh[@]} -gt 0 ]; then
+    say "  $label: bisect: no command -- the mapped failing stanzas are NEW-UNDER-CONFIG"
   else
     say "  $label: bisect: no command -- no failing site names a stanza"
   fi

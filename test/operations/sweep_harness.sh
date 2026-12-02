@@ -1355,6 +1355,47 @@ grep -qxF "  m4-max/cc: bisect on m4-max: OCANNL_BACKEND=cc tools/test-run.sh bi
   <<<"$bisect_red"
 grep -qxF '  m4-max/cc: bisect: left out, no stanza found for: [File "test/bisect_elsewhere.ml", line 3]' \
   <<<"$bisect_red"
+absent 'NEW-UNDER-CONFIG' <<<"$bisect_red"
+
+# A stanza added after the green never ran there (gh-ocannl-2607): it is NEW-UNDER-CONFIG, a first
+# run in this configuration rather than a regression, and stays out of the bisect, whose good end
+# would lack it -- a `(test)` stanza by its module, an inline expectation by its source. Beside a
+# stanza the green did run (the mixed scope), only that one is bisected; with every failing stanza
+# new (the fresh scope), no bisect is offered at all.
+fresh_green=$(run_sweep_args --target fresh-probe)
+grep -q 'm4-max/cc: incremental-pass' <<<"$fresh_green"
+mixed_green=$(run_sweep_args --target fresh-mixed-probe)
+grep -q 'm4-max/cc: incremental-pass' <<<"$mixed_green"
+fresh_good=$(git -C "$main" rev-parse HEAD)
+fresh_good_short=$(printf '%s' "$fresh_good" | cut -c1-8)
+printf 'let () = print_endline "fresh"\n' >"$main/test/fresh_probe.ml"
+printf 'fresh\n' >"$main/test/fresh_probe.expected"
+printf 'let%%expect_test _ = print_endline "new" [%%expect {| new |}]\n' \
+  >"$main/test/fresh_inline.ml"
+git -C "$main" add test/fresh_probe.ml test/fresh_probe.expected test/fresh_inline.ml
+git -C "$main" commit -qm 'add tests the green never ran'
+git -C "$main" push -q origin master
+fresh_bad=$(git -C "$main" rev-parse HEAD)
+fresh_failure='File "test/fresh_probe.expected", line 1, characters 0-0:
+diff --git a/_build/default/test/fresh_probe.expected b/_build/default/test/fresh_probe.exe.output
+File "test/fresh_inline.ml", line 1, characters 0-0:
+diff --git a/test/fresh_inline.ml b/_build/default/test/fresh_inline.ml.corrected'
+fresh_red=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT=$fresh_failure \
+  run_sweep_args --target fresh-probe)
+grep -qxF "  m4-max/cc: NEW-UNDER-CONFIG: @test/runtest-fresh_probe -- absent at the previous pass $fresh_good_short, so this is its first run in this configuration, not a regression; no bisect range" \
+  <<<"$fresh_red"
+grep -qxF "  m4-max/cc: NEW-UNDER-CONFIG: @test/runtest -- absent at the previous pass $fresh_good_short, so this is its first run in this configuration, not a regression; no bisect range" \
+  <<<"$fresh_red"
+grep -qxF '  m4-max/cc: bisect: none -- every failing stanza is NEW-UNDER-CONFIG, so the red is first runs, not a regression since the previous pass' \
+  <<<"$fresh_red"
+absent 'tools/test-run.sh bisect' <<<"$fresh_red"
+mixed_red=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$state_failure
+$fresh_failure" run_sweep_args --target fresh-mixed-probe)
+grep -qxF "  m4-max/cc: NEW-UNDER-CONFIG: @test/runtest-fresh_probe -- absent at the previous pass $fresh_good_short, so this is its first run in this configuration, not a regression; no bisect range" \
+  <<<"$mixed_red"
+grep -qxF "  m4-max/cc: bisect on m4-max: OCANNL_BACKEND=cc tools/test-run.sh bisect $fresh_good $fresh_bad @test/runtest-state-probe" \
+  <<<"$mixed_red"
+absent 'runtest-fresh_probe' <<<"$(grep -F 'tools/test-run.sh bisect' <<<"$mixed_red")"
 
 # Two complete forced units expose only the INTERSECTION of their skip sets.
 # The three absent backends keep this a potential finding rather than a failure:
