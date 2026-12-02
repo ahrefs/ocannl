@@ -3474,7 +3474,10 @@ for probe in "cc|$pp_out|$pp_cc_err|--since base|2|is CROSS-CUTTING" \
     pp_detail="$tag: exit $argv_rc (want $want_rc); dune calls: ${argv_calls:-<none>}; out: $argv_out; stderr: $argv_err"
   case $tag in cc*)
     grep -qxF 'test-run: prepush: train: @b/train-z' <<<"$argv_err" ||
-      pp_detail="$tag: missing train name before cross-cutting refusal; $argv_err" ;;
+      pp_detail="$tag: missing train name before cross-cutting refusal; $argv_err"
+    # shellcheck disable=SC2016 # literal backticks: the quoted command
+    grep -qF '(`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record last`)' <<<"$argv_err" ||
+      pp_detail="$tag: the refusal names no recordable full-suite run; $argv_err" ;;
   esac
   case $tag in cc-tier*)
     for route in 'tests that exercise the change' 'applicable full-list slow- aliases' 'full dune runtest on a CPU-only box' 'all named in the PR body' 'then dune build @check'; do

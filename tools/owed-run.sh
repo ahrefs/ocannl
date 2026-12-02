@@ -582,7 +582,7 @@ record_run() {
       printf '%s\n' "$me: recorded nothing (ineligible leg: $run was not run with --expect-backend cc; expect-backend is '${exp_backend:-none}')"
       return 0
     fi
-    die "record: $run was not run with --expect-backend cc (its expect-backend: '$exp_backend')"
+    die "record: $run was not run with --expect-backend cc (its expect-backend: '$exp_backend'); re-run it with that option, e.g. 'env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4', then 'tools/owed-run.sh record last'"
   fi
   if [ -n "$leg_record" ]; then
     if [ ! -f "$run/fleet-leg-command" ]; then

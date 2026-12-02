@@ -4992,13 +4992,16 @@ if [ "$sub" = prepush ]; then
     fi
     [ ${#pp_train[@]} -eq 0 ] || printf 'test-run: prepush: train: %s\n' "${pp_train[@]}"
   } >&2
+  # The full-suite run both refusals send the caller to, in the form `tools/owed-run.sh record` accepts.
+  # shellcheck disable=SC2016 # literal backticks: shell code quoted for the reader
+  pp_owed='`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record last`'
   if [ "$pp_cross" = 1 ] && [ "$pp_tier" = 1 ]; then
     # Counts explain the refusal; only the validated verdict above decides it.
     pp_counts=$(sed -n 's/^affected: CROSS-CUTTING: \([0-9][0-9]*\) of the \([0-9][0-9]*\) per-test aliases rank first.*/\1 of \2 aliases/p' "$pp_dir/affected.err")
-    die "prepush: the first tier is itself cross-cutting (${pp_counts:-counts above}); no local tier run applies: run the tests that exercise the change and the applicable full-list slow- aliases, plus a full dune runtest on a CPU-only box before the merge, all named in the PR body; then dune build @check (AGENTS.md, gh-ocannl-2160); nothing run"
+    die "prepush: the first tier is itself cross-cutting (${pp_counts:-counts above}); no local tier run applies: run the tests that exercise the change and the applicable full-list slow- aliases, plus a full dune runtest on a CPU-only box before the merge ($pp_owed), all named in the PR body; then dune build @check (AGENTS.md, gh-ocannl-2160); nothing run"
   fi
   [ "$pp_cross" = 0 ] ||
-    die "prepush: this change is CROSS-CUTTING (above), so the pre-push run is not this list: a full-suite run on a CPU-only box before the merge owns it but its slow- aliases; run those and the tests that exercise the change, named in the PR body with that run, then dune build @check (AGENTS.md, gh-ocannl-1765); nothing run"
+    die "prepush: this change is CROSS-CUTTING (above), so the pre-push run is not this list: a full-suite run on a CPU-only box before the merge ($pp_owed) owns it but its slow- aliases; run those and the tests that exercise the change, named in the PR body with that run, then dune build @check (AGENTS.md, gh-ocannl-1765); nothing run"
   if [ "$pp_print" = 1 ]; then
     [ ${#pp_keep[@]} -eq 0 ] || printf '%s\n' "${pp_keep[@]}"
     [ "$pp_incomplete" = 0 ] ||
