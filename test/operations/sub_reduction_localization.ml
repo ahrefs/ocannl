@@ -574,19 +574,21 @@ let () =
   (* The LayerNorm backward runs twice: once under the ambient numerics policy, for the volatility
      claim (localization does not depend on the policy, and the sweep's narrow-policy runs exercise
      it there), and once pinned to wide bf16 accumulation, for the value claim, whose tolerance is
-     derived for that regime only (gh-ocannl-2607). Each run builds its own graph. *)
+     derived for that regime only (gh-ocannl-2607). Each run builds its own graph, labelled after
+     [name] so its parameter-initialization routine is named apart from the other run's. *)
   let run_ln ~name =
     let x =
-      Operation.init ~l:"srl_ln_x" ~prec:Ir.Ops.bfloat16 ~b:[ nb; ns ] ~o:[ nd ]
+      Operation.init ~l:(name ^ "_x") ~prec:Ir.Ops.bfloat16 ~b:[ nb; ns ] ~o:[ nd ]
         ~f:(function [| b; s; d |] -> x_vals.((((b * ns) + s) * nd) + d) | _ -> assert false)
         ~grad_spec:Tensor.Require_grad ()
     in
     let dy =
-      NTDSL.ndarray dy_vals ~label:[ "srl_ln_dy" ] ~batch_dims:[ nb; ns ] ~output_dims:[ nd ] ()
+      NTDSL.ndarray dy_vals ~label:[ name ^ "_dy" ] ~batch_dims:[ nb; ns ] ~output_dims:[ nd ] ()
     in
-    let ln = Nn_blocks.layer_norm ~label:[ "srl_ln" ] () in
+    let ln = Nn_blocks.layer_norm ~label:[ name ] () in
     let%op y = ln x in
-    let%op loss = (y *. dy) ++ "... => 0" in
+    let%op y_dy = y *. dy in
+    let loss = TDSL.O.einsum1 ~label:[ name ^ "_loss" ] "... => 0" y_dy in
     let is_ln tn =
       List.exists tn.Tn.label ~f:(fun l -> String.equal l "gamma" || String.equal l "beta")
     in
