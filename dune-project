@@ -120,7 +120,9 @@
   (mtime
    (>= 2.0.0))
   (metal
-   (= :os macos)))
+   (and
+    (>= 0.1.2)
+    (= :os macos))))
  (depopts
   (cudajit
    (>= 0.8.0))

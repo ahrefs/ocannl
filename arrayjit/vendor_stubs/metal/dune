@@ -12,8 +12,10 @@
 
 ; `metal.mli` is a verbatim copy, checked like cudajit's and hipjit's: a diff against the installed
 ; interface where `metal` is installed, regenerated there by `dune promote`, and a SKIPPED line
-; elsewhere. arrayjit pins `metal.dev` to ocaml-metal's `main`, so an interface change pushed there
-; turns this alias red on the next macOS build: promote it and commit the copy.
+; elsewhere. arrayjit floors `metal` at a release and pins `metal.dev` to that release's tag until
+; opam-repository carries it, so the copy moves with the pin: the PR that bumps the pin or floor
+; promotes it and commits the copy, and a box whose switch still holds the older metal reads red here
+; until it reinstalls.
 
 (rule
  (enabled_if %{lib-available:metal})
