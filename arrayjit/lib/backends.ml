@@ -1216,6 +1216,14 @@ module With_device_wedge_guard (Device : Lowered_backend) = struct
     check_wedged device;
     Device.await device
 
+  (* A host upload waits too: the seam's completion contract makes [multidev_cc]'s copy await its
+     queue, and CUDA's registered copy synchronizes its stream. [Backends.allocate_delta] reaches it
+     on a link, so a marked device refuses there rather than blocking behind the work the bound gave
+     up on. *)
+  let from_host ~(dst : context) ~dst_loc hosted =
+    check_wedged dst.device;
+    Device.from_host ~dst ~dst_loc hosted
+
   let align_timing_queue device ~await =
     check_wedged device;
     Device.align_timing_queue device ~await
