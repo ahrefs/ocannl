@@ -83,6 +83,18 @@ The re-layering (#852) and the semiring recurrence (#952) moved from v1.2 to v1.
 
 v1.2 was refilled with eighteen shape-inference issues and renamed **"Shape inference: reusable, checked tensor programs"**: the row solver's correctness, scheme cost and coverage, shape-error reporting, and the edges around inference. Networked consumer hardware joined v1.4. A `dormant` milestone followed on November 4 for issues with no next step until a named trigger fires; it is not a release.
 
+### November 7, 2026: the post-1.2 ladder
+
+After v1.2 shipped, the patch-level ladder was re-cut to repeat the 1.1 order of consolidation, then performance, then consumers. **v1.2.1** became "Soundness and evidence": a compiled result, a green test and a measured number each mean what they claim. A new **v1.2.2** took performance, as a descendant of v1.1.2, and the consumers milestone was renamed **v1.2.3**. Two non-release buckets sit beside the ladder: `process` (November 6) for repository tooling that users of a release could not observe, and `nitpick` (November 13) for polish with no behaviour change.
+
+### November 28, 2026: a date for v1.2.1
+
+v1.2.1 was dated **November 30**, leaving room for one more issue wave before the satellite packages (cudajit, ocaml-metal and the others OCANNL pins) took the remaining time. A new **v1.3.1** milestone was opened as v1.2.1's spillover, with the same soundness-and-evidence charter, to receive what the cut left open.
+
+### December 2, 2026: the v1.2.1 beta
+
+v1.2.1 ships first as a beta and feature freeze: the final 1.2.1 waits for its satellite packages to reach the opam repository, and takes only dependency changes and regression fixes. The regressions are the ones the fleet's newest boxes found on December 2, an older NVIDIA GPU (an RTX 3050 Ti, sm_86) and native Windows: #2609, #2612, #2613 and #2614 joined v1.2.1 as the final release's gate. Seven open issues moved to v1.3.1. None of them was a silent-wrong-result defect in shipped code: two IR-hygiene refactors, a CUDA/HIP retry test leg, a module-initialization cleanup, toolchain provenance in the timing cache, a barrier-region legality analysis parked until a schedule needs it, and an `Assignments` leaf type. The pin-resolution issue (#1672) stays in v1.2.1 with them: its last step drops the `metal.dev` pin once ocaml-metal 0.1.2 is in opam.
+
 ---
 
 ## Released: Foundation (through 0.6.3)
