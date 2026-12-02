@@ -15,6 +15,10 @@ exception Nvrtc_error of { status : result; message : string }
 
 val is_success : result -> bool
 
+val version : unit -> int * int
+(** The [(major, minor)] version of the NVRTC library the process loaded, see
+    {{:https://docs.nvidia.com/cuda/nvrtc/index.html#_CPPv412nvrtcVersionPiPi} nvrtcVersion}. *)
+
 type compile_to_ptx_result = {
   log : string option;
   ptx : (char Ctypes.ptr[@sexp.opaque]);
