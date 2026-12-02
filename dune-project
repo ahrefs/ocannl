@@ -127,12 +127,12 @@
   (cudajit
    (>= 0.9.0))
   (hipjit
-   (>= 0.2.0)))
+   (>= 0.3.0)))
  (conflicts
   (cudajit
    (< 0.9.0))
   (hipjit
-   (< 0.2.0)))
+   (< 0.3.0)))
  (tags
   (deeplearning array jit CUDA HIP Metal)))
 

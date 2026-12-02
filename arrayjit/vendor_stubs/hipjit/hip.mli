@@ -29,6 +29,26 @@ exception Hip_error of { status : result; message : string }
 exception Use_after_free of { func : string; arg : string }
 (** Raised when a {!Deviceptr.t} is used after {!Deviceptr.mem_free} / {!Stream.mem_free}. *)
 
+exception
+  Library_not_found of {
+    library : string;  (** E.g. ["the HIP runtime (amdhip64)"]. *)
+    built_against : string;  (** The HIP version hipjit was built against, e.g. ["7.1"]. *)
+    attempts : (string * string) list;
+        (** Each location tried, with why it did not work; in search order. *)
+  }
+(** hipjit does not link the HIP runtime: it loads it on the first call that needs it, so an
+    executable linking hipjit starts whether or not the runtime is installed. When it cannot be
+    found, that call raises [Library_not_found] (the same exception as
+    {!Hiprtc.Library_not_found}; it has a registered printer). Search order: on Windows the
+    system's DLL search first (the display driver installs the runtime in [System32]); then the
+    SDK named by [HIP_PATH] at run time, the SDK hipjit was built against, on Windows every
+    [%ProgramFiles%\AMD\ROCm\<version>], and the system's default search. Only a runtime of the
+    major HIP version hipjit was built against is accepted. See {!Hipjit_loader}. *)
+
+val library_available : unit -> bool
+(** Whether the HIP runtime library can be loaded (loading it if not loaded yet). Never raises.
+    Says nothing about devices: see {!init} and {!Device.get_count}. *)
+
 val is_success : result -> bool
 
 val error_name : result -> string
@@ -47,7 +67,9 @@ val init : ?flags:int -> unit -> unit
      hipInit}. *)
 
 val driver_get_version : unit -> int
-(** The HIP driver version (on AMD, of the HIP runtime). *)
+(** [hipDriverGetVersion]. NOTE: on AMD this returns [HIP_VERSION], i.e. the version of the HIP
+    runtime library -- {e not} the identity of the independently installed kernel / display
+    driver. For that, see {!Provenance.driver}. *)
 
 val runtime_get_version : unit -> int
 (** The HIP runtime version. *)
@@ -148,6 +170,71 @@ module Device : sig
 
   val get_attributes : t -> attributes
   (** The device's properties, from [hipGetDeviceProperties]. *)
+end
+
+(** Identity of the software, driver and firmware stack the process actually runs on, beyond what
+    the HIP version numbers convey. Intended for keying caches of measurements (e.g. kernel
+    timings) that an update of any of these inputs can invalidate: on AMD, {!driver_get_version}
+    reports the HIP runtime version, and the ROCm components (the runtime, hiprtc, comgr, LLVM, the
+    HSA runtime, the kernel driver and firmware) are often packaged and updated independently --
+    e.g. a distribution can update [libamd_comgr] or [libLLVM] without changing
+    [hipRuntimeGetVersion] or [hiprtcVersion]. For the header files a compilation read, see
+    {!Hiprtc.compile_to_code_with_includes}.
+
+    Contract for unavailable metadata: none of these functions raises; a query that is not
+    supported on the platform, or whose source is unreadable, contributes no entries (an empty
+    list in the worst case). Entries come in a deterministic order, so equal inputs yield equal
+    results. Callers that need content identity should fingerprint the returned file paths
+    themselves (e.g. size and mtime, or a hash). *)
+module Provenance : sig
+  type library = {
+    component : string;
+        (** One of ["amdhip64"], ["hiprtc"], ["hiprtc-builtins"], ["amd_comgr"], ["llvm"],
+            ["clang-cpp"], ["hsa-runtime64"], ["hsakmt"], ["drm_amdgpu"],
+            ["rocprofiler-register"]. *)
+    path : string;
+        (** The file the process actually mapped (e.g.
+            [/usr/lib/x86_64-linux-gnu/libamdhip64.so.7.1.52801]), suitable for fingerprinting:
+            on Linux it comes from [/proc/self/maps] (symlinks resolved) and is reported only
+            while that path still names the very file that is mapped -- same device and inode,
+            not deleted. A library an upgrade replaced after the process loaded it is therefore
+            omitted rather than reported under the new file's path. On Windows, the loaded
+            module's file name (Windows keeps loaded DLLs from being overwritten). *)
+  }
+
+  val sexp_of_library : library -> Sexplib0.Sexp.t
+
+  val loaded_libraries : unit -> library list
+  (** The HIP-stack shared objects currently mapped into the process (Linux: [dl_iterate_phdr];
+      Windows: [EnumProcessModules]), sorted by component. This reports what the loader selected,
+      not what a search path suggests.
+
+      hipjit loads the HIP runtime and hiprtc at their first use; this function first loads both
+      (when they can be found), so that they are reported whatever was called before.
+
+      NOTE: other components are loaded lazily too -- hiprtc loads comgr (and through it LLVM) on
+      the first compilation -- so query this after the first compilation to observe the full set. *)
+
+  val all_loaded_libraries : unit -> string list
+  (** All shared objects mapped into the process, unfiltered. *)
+
+  val driver : unit -> (string * string) list
+  (** Host-wide kernel / display driver identity.
+
+      - Linux: ["kernel_release"] and ["kernel_version"] (the in-tree [amdgpu] driver is versioned
+        with the kernel; the latter distinguishes rebuilds of the same release),
+        ["amdgpu_version"] (only present for an out-of-tree DKMS [amdgpu] driver), and
+        ["amdgpu_srcversion"] (the checksum of the loaded [amdgpu] module's sources).
+      - Windows: for each AMD display adapter driver in the registry (the display device class),
+        ["display/<subkey>/<field>"] for [<field>] among [DriverDesc], [DriverVersion],
+        [DriverDate], [RadeonSoftwareVersion], [MatchingDeviceId]. *)
+
+  val device_firmware : Device.t -> (string * string) list
+  (** Per-device firmware identity; no entries if the device's properties cannot be queried.
+      Linux, from the device's PCI sysfs directory:
+      ["vbios_version"] and ["fw_version/<block>"] (e.g. [fw_version/mec_fw_version]) for each
+      firmware block [amdgpu] exposes. Windows: no entries (the AMD display driver package bundles
+      the firmware, so {!driver}'s [DriverVersion] covers it). *)
 end
 
 (** All of HIP's context management functionality. Note that contexts are deprecated on the AMD

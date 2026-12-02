@@ -426,9 +426,9 @@ end = struct
     (* hiprtc targets the architecture of the current default device when no [--offload-arch] is
        given. On Linux hiprtc ships built-in HIP headers; on Windows (observed with ROCm 7.1)
        [#include <hip/hip_fp16.h>] is not found without an include path, so point at the SDK's
-       include directory ([hip_sdk_include_dir]: the no-spaces junction created by ocaml-hipjit,
-       falling back to HIP_PATH, /opt/rocm or /usr). The -I is only added when the directory exists,
-       so a Linux box with no SDK tree keeps hiprtc's built-in headers. *)
+       include directory ([hip_sdk_include_dir]: the no-spaces junction conf-hip-config creates for
+       hipjit, falling back to HIP_PATH, /opt/rocm or /usr). The -I is only added when the directory
+       exists, so a Linux box with no SDK tree keeps hiprtc's built-in headers. *)
     let hip_include_opt = hip_include_options () in
     (* rocWMMA include dir, only for tensor-core kernels ([rocwmma_include_dir] finds the dir
        holding [rocwmma/rocwmma.hpp]). *)
