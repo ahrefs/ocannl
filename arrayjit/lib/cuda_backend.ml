@@ -1915,8 +1915,11 @@ end = struct
      when a stream outlives the process, so this is parity, not a leak fix. *)
   let () =
     Stdlib.at_exit (fun () ->
+        (* [Lazy.is_val], as HIP's: [initialized] only says [Cu.init] succeeded, and forcing the
+           registry here would call the driver again after a discovery failure the program
+           handled. *)
         let devs =
-          if not !initialized then []
+          if not (Lazy.is_val devices) then []
           else Array.to_list !(Lazy.force devices) |> List.filter_map ~f:Fn.id
         in
         let outcomes =

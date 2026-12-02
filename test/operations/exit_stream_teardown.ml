@@ -18,7 +18,9 @@
    The CUDA backend destroys its streams at exit too (gh-ocannl-1048), but the CUDA driver reports
    nothing when one outlives the process. So on both, the child prints the outcome the backend's
    teardown reached for each device stream ([Utils.exit_teardown_observer]): torn down with the
-   teardown on, disabled with it off.
+   teardown on, disabled with it off. An outcome only says the teardown returned, so the child also
+   reads the driver's census of live streams before exit and once the teardown settled: none left
+   with it on, all of them with it off.
 
    The bound is the other property: a crashing or hung process must not be held at exit. On hip and
    cuda, a stream with seconds of work queued at exit holds the teardown for the bound and no longer
@@ -148,6 +150,32 @@ let device_arms () =
       p_all label (stream_outcomes on_out) ~f:(String.equal "torn_down"));
   in_leg ~leg:stream_leg "with a timeout of 0, the exit teardown leaves every device stream"
     (fun label -> p_all label (stream_outcomes off_out) ~f:(String.equal "disabled"));
+  (* The outcomes say the teardown returned; the driver's census says the streams are gone: with the
+     teardown, from at least one before exit to none once it settled, and without it, as many after
+     as before. *)
+  let census out prefix =
+    String.split_lines out
+    |> List.filter_map ~f:(String.chop_prefix ~prefix)
+    |> List.last |> Option.bind ~f:Int.of_string_opt
+  in
+  let before out = census out "live streams before exit: "
+  and after out = census out "live streams after exit teardown: " in
+  eprintf
+    "live streams before/after exit: %s/%s with the teardown, %s/%s without (not part of the golden)\n\
+     %!"
+    (Option.value_map (before on_out) ~default:"?" ~f:Int.to_string)
+    (Option.value_map (after on_out) ~default:"?" ~f:Int.to_string)
+    (Option.value_map (before off_out) ~default:"?" ~f:Int.to_string)
+    (Option.value_map (after off_out) ~default:"?" ~f:Int.to_string);
+  in_leg ~leg:stream_leg "the exit teardown leaves no live stream" (fun label ->
+      p label
+        (Option.exists (before on_out) ~f:(fun n -> n >= 1)
+        && Option.equal Int.equal (after on_out) (Some 0)));
+  in_leg ~leg:stream_leg "with a timeout of 0, every stream live before exit stays live"
+    (fun label ->
+      p label
+        (Option.exists (before off_out) ~f:(fun n -> n >= 1)
+        && Option.equal Int.equal (after off_out) (before off_out)));
   (* On hip with a ROCr build that reports leaks, both claims are made; elsewhere both are skipped
      by name, in the order they are made (gh-ocannl-1703). *)
   let leg =

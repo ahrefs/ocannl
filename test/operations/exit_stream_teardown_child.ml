@@ -47,6 +47,15 @@ let fissioned_chain () =
 
 let keep_alive : (Context.t * Context.routine) option ref = ref None
 
+(* One field of the backend's [Context.global_debug_info], when it reports it. *)
+let debug_field ctx name =
+  match Context.global_debug_info ctx with
+  | Sexp.List (_ :: fields) ->
+      List.find_map fields ~f:(function
+        | Sexp.List [ Sexp.Atom n; Sexp.Atom v ] when String.equal n name -> Some v
+        | _ -> None)
+  | _ -> None
+
 let outcome_name : Utils.exit_teardown_outcome -> string = function
   | Torn_down -> "torn_down"
   | Disabled -> "disabled"
@@ -81,17 +90,22 @@ let () =
          the backend's teardown must not have destroyed the stream under it. *)
       let read_at_exit = ref (fun () -> ()) in
       Stdlib.at_exit (fun () -> !read_at_exit ());
-      (* gh-ocannl-1048: nothing registered here runs after the backend's own teardown, so the
-         teardown reports each resource's outcome to the parent through the observer. *)
-      Utils.exit_teardown_observer :=
-        Some
-          (fun ~what outcome ->
-            Stdio.printf "exit teardown: %s: %s\n%!" what (outcome_name outcome));
       Tensor.unsafe_reinitialize ();
       let ctx = Context.auto () in
       let%op y = ({ hey = 7.0 } * ([ 2.0 ] : q)) + ([ 1.0 ] : p) in
       let ctx = Train.forward_once ctx y in
       Stdio.printf "backend: %s\n%!" (Context.backend_name ctx);
+      (* gh-ocannl-1048: nothing registered here runs after the backend's own teardown, so the
+         teardown reports each resource's outcome through the observer, with the driver's census of
+         live streams read before exit and again once the teardown settled: an outcome alone says
+         the teardown returned, the census that the stream is gone. *)
+      let live_streams () = Option.value (debug_field ctx "live_streams") ~default:"none" in
+      Stdio.printf "live streams before exit: %s\n%!" (live_streams ());
+      Utils.exit_teardown_observer :=
+        Some
+          (fun ~what outcome ->
+            Stdio.printf "exit teardown: %s: %s\n%!" what (outcome_name outcome);
+            Stdio.printf "live streams after exit teardown: %s\n%!" (live_streams ()));
       read_at_exit :=
         fun () -> Stdio.printf "read at exit: %g\n%!" (Context.get_values ctx y.Tensor.value).(0)
   | Some "device_busy" ->
@@ -142,14 +156,7 @@ let () =
       let ctx = Context.run ctx routine in
       let ctx = Context.run ctx routine in
       Context.sync ctx;
-      let cached =
-        match Context.global_debug_info ctx with
-        | Sexp.List (_ :: fields) ->
-            List.find_map fields ~f:(function
-              | Sexp.List [ Sexp.Atom "live_graph_execs"; Sexp.Atom n ] -> Some n
-              | _ -> None)
-        | _ -> None
-      in
+      let cached = debug_field ctx "live_graph_execs" in
       (* Rooted to the end of the process: the backend's registry holds the cache weakly, and a
          collection before its exit teardown would let the binding's finalizer destroy the graph
          instead, which the claim would then credit to the teardown. *)
