@@ -804,12 +804,14 @@ reads the lhs’s previous value: what an earlier statement of the same
 routine wrote, or else what the previous run of the routine left. A node
 read that way is read-before-write, and the compiler keeps it in a
 device buffer that persists between runs — never virtual, never inlined.
-This is how optimizer state is declared, with no extra annotation:
-<code>Train.sgd_update ~momentum</code> writes
-<code>{ sgd_momentum } =: (!.momentum *. sgd_momentum) + sgd_delta</code>,
-and the buffer carries the velocity from one step to the next. Forcing
-such a node virtual (e.g. <code>Train.set_virtual</code>) is refused at
-compilation.</p>
+This is how optimizer state is declared, with no annotation marking it
+persistent: <code>Train.sgd_update ~momentum</code> writes
+<code>{ sgd_momentum; zero_valid = true } =: (!.momentum *. sgd_momentum) + sgd_delta</code>
+(the first step reads allocation’s zero, which <code>zero_valid</code>
+declares correct; see <em><code>%cd</code> state that starts from
+zero</em> below), and the buffer carries the velocity from one step to
+the next. Forcing such a node virtual
+(e.g. <code>Train.set_virtual</code>) is refused at compilation.</p>
 <p>Advanced note: when a <code>~projections</code> parameter is in scope
 but no assignment-specific <code>~projections</code> argument is given –
 the typical case in <code>tensor/operation.ml</code> – the actual
@@ -1075,7 +1077,7 @@ them include the label of the param <code>p</code> in their labels:</p>
 <span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a>  [%cd</span>
 <span id="cb12-3"><a href="#cb12-3" aria-hidden="true" tabindex="-1"></a>    { sgd_delta } =: p.grad + (!.weight_decay *. p);</span>
 <span id="cb12-4"><a href="#cb12-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> Float.(momentum &gt; <span class="fl">0.0</span>) <span class="kw">then</span> (</span>
-<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a>      { sgd_momentum } =: (!.momentum *. sgd_momentum) + sgd_delta;</span>
+<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a>      { sgd_momentum; zero_valid = <span class="kw">true</span> } =: (!.momentum *. sgd_momentum) + sgd_delta;</span>
 <span id="cb12-6"><a href="#cb12-6" aria-hidden="true" tabindex="-1"></a>      <span class="kw">if</span> nesterov <span class="kw">then</span> sgd_delta =+ !.momentum *. sgd_momentum <span class="kw">else</span> sgd_delta =: sgd_momentum);</span>
 <span id="cb12-7"><a href="#cb12-7" aria-hidden="true" tabindex="-1"></a>    p =- learning_rate *. sgd_delta]</span></code></pre></div>
 <p>Because the scope of an inline declaration is the whole extension
