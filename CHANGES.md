@@ -10,8 +10,9 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 ## [1.2.1~beta1] -- 2026-12-02
 
 > Soundness and evidence, as a beta and feature freeze. The final 1.2.1 waits for its satellite
-> packages to reach opam (cudajit 0.9.0, hipjit, ocaml-metal 0.1.2 and dataprep, which have no
-> opam release at these versions yet) and for fixes to the regressions an older NVIDIA GPU (sm_86)
+> packages to reach opam (cudajit 0.9.0, hipjit 0.3.0 with its SDK-discovery packages, and
+> dataprep, which have no opam release at these versions yet; ocaml-metal 0.1.2 arrived on
+> December 2) and for fixes to the regressions an older NVIDIA GPU (sm_86)
 > and native Windows turned up on December 2 (gh-ocannl-2609, gh-ocannl-2612, gh-ocannl-2613,
 > gh-ocannl-2614); it takes nothing else. 637 issues were completed since 1.2, 208 of them in
 > repository tooling. Results that were silently wrong now compute or are refused: concatenations
@@ -31,19 +32,27 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 > red since November 16, on test tooling and a Cygwin packaging mismatch with no diagnosed library
 > defect. Existing code should expect new refusals (see `### Changed`), wide f16 accumulation on
 > CUDA and HIP and wide bf16 on Metal under `auto`, tuned-schedule caches searched again, and
-> `cudajit >= 0.9.0` and `metal >= 0.1.2`.
+> `cudajit >= 0.9.0`, `hipjit >= 0.3.0` and `metal >= 0.1.2`.
 
 ### Dependencies
 
 - `cudajit` (CUDA backend): floor, `conflicts` bound and pin move from 0.8.0 to 0.9.0, whose new
   APIs replace four private bindings and let CUDA destroy its streams at exit (gh-ocannl-1048,
   gh-ocannl-2515).
-- `metal` (macOS): a new floor of 0.1.2, pinned to its tag instead of `main`; 0.1.2 releases the
-  runtime lock while waiting and reports command-buffer errors (gh-ocannl-2090, gh-ocannl-1672).
+- `hipjit` (HIP backend): the depopt floor and `conflicts` bound move from 0.2.0 to 0.3.0, pinned
+  to its tag 0.3.0.2. hipjit 0.3.0 loads `libamdhip64` and `libhiprtc` at first use instead of
+  linking them, so an executable linking it starts on a machine without them (gh-ocannl-1349). It
+  depends on `conf-hip` and `conf-hip-config`, which are not in opam-repository yet; the README's
+  Usage section gives the commands that pin them (`lukstafi/ocannl-staging` PR #2504).
+- `metal` (macOS): a new floor of 0.1.2, released on opam on December 2 and no longer pinned;
+  0.1.2 releases the runtime lock while waiting and reports command-buffer errors (gh-ocannl-2090,
+  gh-ocannl-1672).
 - `ppxlib`: the ceiling moves from `< 0.39.0` to `< 0.40.0`, with no source change (gh-ocannl-695).
-- Still pinned to git rather than released on opam: `cudajit` 0.9.0, `hipjit` 0.2.0, `metal` 0.1.2
-  (waiting in ocaml/opam-repository#31374), `dataprep`, and `ppx_minidebug` and `notty-community`,
-  which follow their main branches although released versions meet the floors.
+- Still pinned to git rather than released on opam: `cudajit` 0.9.0 (submitted as
+  ocaml/opam-repository#31375), `hipjit` 0.3.0 (with `conf-hip` and `conf-hip-config`, submitted as
+  ocaml/opam-repository#31376), `dataprep`, and `ppx_minidebug` and `notty-community`, which follow
+  their main branches although released versions meet the floors (`ppx_minidebug` 3.2.0 is
+  submitted as ocaml/opam-repository#31356).
 
 ### Added
 
@@ -593,7 +602,8 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
   build and the Metal Toolchain version, so a driver, OS or toolchain update reruns the tests that
   depend on it. No probe opens a GPU device (gh-ocannl-1471, gh-ocannl-1828).
 - Dependency bounds (details under Dependencies): cudajit ≥ 0.9.0 for the CUDA backend
-  (gh-ocannl-1048, gh-ocannl-2515), metal ≥ 0.1.2 on macOS, and ppxlib < 0.40.0. ppxlib 0.39.0
+  (gh-ocannl-1048, gh-ocannl-2515), hipjit ≥ 0.3.0 for the HIP backend, metal ≥ 0.1.2 on macOS,
+  and ppxlib < 0.40.0. ppxlib 0.39.0
   still selects `Ast_502`, so it needed no migration (gh-ocannl-695).
 
 #### Performance, search and measurement
