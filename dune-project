@@ -122,12 +122,12 @@
    (= :os macos)))
  (depopts
   (cudajit
-   (>= 0.8.0))
+   (>= 0.9.0))
   (hipjit
    (>= 0.2.0)))
  (conflicts
   (cudajit
-   (< 0.8.0))
+   (< 0.9.0))
   (hipjit
    (< 0.2.0)))
  (tags
