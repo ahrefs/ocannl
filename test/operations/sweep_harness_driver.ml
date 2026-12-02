@@ -29,7 +29,10 @@ let missing_mawk_message =
   "sweep_harness_driver: macOS requires mawk to pin awk for Dune shell tests (macOS /usr/bin/awk \
    is BWK awk and hides Linux mawk defects; no fallback). Install it with: brew install mawk"
 
+(* Darwin's PATH, read with POSIX path rules whatever the host: the resolver's own controls run on
+   every platform, and the host's [Filename] would join with '\' on Windows. *)
 let mawk_candidates ~path_env ~fallbacks ~getcwd =
+  let join dir name = if String.ends_with ~suffix:"/" dir then dir ^ name else dir ^ "/" ^ name in
   let from_path =
     match path_env with
     | None -> []
@@ -38,10 +41,10 @@ let mawk_candidates ~path_env ~fallbacks ~getcwd =
         |> List.map (fun dir ->
             let abs_dir =
               if String.equal dir "" then getcwd ()
-              else if Filename.is_relative dir then Filename.concat (getcwd ()) dir
+              else if not (String.starts_with ~prefix:"/" dir) then join (getcwd ()) dir
               else dir
             in
-            Filename.concat abs_dir "mawk")
+            join abs_dir "mawk")
   in
   from_path @ fallbacks
 

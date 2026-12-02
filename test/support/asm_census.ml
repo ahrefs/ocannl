@@ -98,10 +98,15 @@ let flags t = if String.is_empty t.march then "" else "-march=" ^ t.march
 (* Compiler invocations go through the shell with output captured to a file, the way [Cc_backend]'s
    own probes do: the exit status is what decides, and the output is only wanted when it is nonzero.
    Paths are quoted -- these sit under the build directory or the system temp directory, either of
-   which can contain whitespace. *)
+   which can contain whitespace. On Windows [Sys.command] runs [cmd.exe /c], which strips the first
+   and last quote of a line that starts with one (a quoted tool path such as ["C:\Program
+   Files\...\ptxas.exe"]), so the whole line is wrapped in one more pair, as
+   [Filename.quote_command] does: the redirection keeps cmd from taking the line verbatim, so it
+   strips exactly that added pair. *)
 let run_capture cmdline =
   let log = Stdlib.Filename.temp_file "ocannl_census_" ".log" in
-  let rc = Stdlib.Sys.command (Printf.sprintf "%s > %s 2>&1" cmdline (Stdlib.Filename.quote log)) in
+  let line = Printf.sprintf "%s > %s 2>&1" cmdline (Stdlib.Filename.quote log) in
+  let rc = Stdlib.Sys.command (if Stdlib.Sys.win32 then "\"" ^ line ^ "\"" else line) in
   let out = try Stdio.In_channel.read_all log with _ -> "(unable to read compiler output)" in
   (try Stdlib.Sys.remove log with _ -> ());
   (rc, out)
@@ -1442,14 +1447,20 @@ let gpu_branch_sites p ~anchor =
       previous := Some g.g_text);
   (List.rev !sites, !instructions)
 
-(* The first of [candidates] that exists, else the first [name] the shell finds on [PATH]. *)
+(* A tool's file name on this host: Windows executables carry [.exe], which [Sys.file_exists] does
+   not supply. *)
+let executable_name n = if Stdlib.Sys.win32 then n ^ ".exe" else n
+
+(* The first of [candidates] that exists, else the first [name] the shell finds on [PATH] ([where]
+   on Windows, whose [cmd.exe] has no [command -v]; it may list several matches, the first wins). *)
 let find_tool ~candidates ~names =
   match List.find candidates ~f:Stdlib.Sys.file_exists with
   | Some p -> Some p
   | None ->
       List.find_map names ~f:(fun n ->
-          let rc, out = run_capture ("command -v " ^ Stdlib.Filename.quote n) in
-          let p = String.strip out in
+          let lookup = if Stdlib.Sys.win32 then "where " else "command -v " in
+          let rc, out = run_capture (lookup ^ Stdlib.Filename.quote n) in
+          let p = Option.value_map (List.hd (String.split_lines out)) ~default:"" ~f:String.strip in
           if rc = 0 && not (String.is_empty p) then Some p else None)
 
 let cuda_bin_dirs () =
@@ -1542,7 +1553,9 @@ let disassemble_gpu ?cuda_arch ?metal_options ?metal_toolchain dialect ~artifact
   | Sass -> (
       let bins = cuda_bin_dirs () in
       let tool n =
-        find_tool ~candidates:(List.map bins ~f:(fun d -> Stdlib.Filename.concat d n)) ~names:[ n ]
+        find_tool
+          ~candidates:(List.map bins ~f:(fun d -> Stdlib.Filename.concat d (executable_name n)))
+          ~names:[ n ]
       in
       match (tool "ptxas", tool "nvdisasm") with
       | None, _ | _, None -> Error "no ptxas / nvdisasm (CUDA_PATH/bin, /usr/local/cuda/bin, PATH)"
