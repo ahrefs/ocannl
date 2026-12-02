@@ -10,8 +10,6 @@ let census =
   in
   fun () -> Stdlib.Domain.DLS.get key
 
-let armed () = Option.is_some !(census ())
-
 let record ~kernel ~static_workgroup_bytes =
   Option.iter !(census ()) ~f:(fun r -> r := { kernel; static_workgroup_bytes } :: !r)
 

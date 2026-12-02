@@ -6,9 +6,9 @@
    ([workgroup_memory_accounting] holds the floors to it at both boundaries). Nothing else checks it
    against what a compiled kernel actually allocates, so an allocation a transform or a renderer
    adds without a term there surfaces only as a pipeline the driver refuses, or under the limit as
-   an occupancy misprediction. Here the driver answers: [Ir.Compiled_kernels] records, per linked
-   kernel, Metal's [staticThreadgroupMemoryLength], CUDA's and HIP's
-   [FUNC_ATTRIBUTE_SHARED_SIZE_BYTES].
+   an occupancy misprediction. Here the driver answers: the routine's [compiled_kernels] census
+   ([Ir.Compiled_kernels]) records, per linked kernel, Metal's [staticThreadgroupMemoryLength],
+   CUDA's and HIP's [FUNC_ATTRIBUTE_SHARED_SIZE_BYTES].
 
    Each backend's driver rounds that reported figure up to its own reporting granule
    ([Backend_intf.codegen_capabilities.workgroup_reporting_granule], gh-ocannl-2426): Metal rounds
@@ -118,18 +118,20 @@ let kernels_of ~capabilities ~no_scratch records segments =
 
 let compile_and_measure ~capabilities ~no_scratch ~candidate ~lowered_transform ctx fwd =
   match
-    Ir.Compiled_kernels.with_census (fun () ->
-        Context.compile_outcome ~provenance:Ir.Schedule_outcome.Candidate ~candidate
-          ~lowered_transform ctx fwd Ir.Indexing.Empty)
+    Context.compile_outcome ~provenance:Ir.Schedule_outcome.Candidate ~candidate ~lowered_transform
+      ctx fwd Ir.Indexing.Empty
   with
-  | Ok (cctx, routine), records ->
-      let outcome = kernels_of ~capabilities ~no_scratch records routine.Context.segments in
+  | Ok (cctx, routine) ->
+      let outcome =
+        kernels_of ~capabilities ~no_scratch routine.Context.compiled_kernels
+          routine.Context.segments
+      in
       (* Each candidate's working pools go back before the next links. *)
       Context.release cctx;
       outcome
-  | Error (Ir.Schedule_outcome.Classified c), _ ->
+  | Error (Ir.Schedule_outcome.Classified c) ->
       Refused (Ir.Schedule_outcome.detail_of_cause c.cause)
-  | Error (Ir.Schedule_outcome.Fatal f), _ -> Crashed (Exn.to_string f.exn)
+  | Error (Ir.Schedule_outcome.Fatal f) -> Crashed (Exn.to_string f.exn)
   | exception exn -> Crashed (Exn.to_string exn)
 
 let report ~granule ~tag ~label outcome =

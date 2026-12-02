@@ -16,75 +16,36 @@ type snapshot = {
   free : int;
 }
 
-(* cudajit binds allocation/free and free-device-memory queries, but lacks both allocators'
-   attributes. Keep this independent readout for checking the backend's reported gauges. *)
-module Driver = struct
-  open Ctypes
-
-  let lib =
-    lazy
-      (let filename = if Stdlib.Sys.win32 then "nvcuda.dll" else "libcuda.so.1" in
-       Dl.dlopen ~filename ~flags:[ Dl.RTLD_NOW ])
-
-  let binding name signature = lazy (Foreign.foreign ~from:(Lazy.force lib) name signature)
-  let current_device = binding "cuCtxGetDevice" (ptr int @-> returning int)
-  let get_pool = binding "cuDeviceGetMemPool" (ptr (ptr void) @-> int @-> returning int)
-  let get_default = binding "cuDeviceGetDefaultMemPool" (ptr (ptr void) @-> int @-> returning int)
-
-  let pool_attribute =
-    binding "cuMemPoolGetAttribute" (ptr void @-> int @-> ptr uint64_t @-> returning int)
-
-  let graph_attribute =
-    binding "cuDeviceGetGraphMemAttribute" (int @-> int @-> ptr uint64_t @-> returning int)
-
-  let get name typ init call =
-    let out = allocate typ init in
-    let status = call out in
-    if status <> 0 then failwith (Printf.sprintf "%s returned CUDA status %d" name status);
-    !@out
-
-  let device () = get "cuCtxGetDevice" int 0 (Lazy.force current_device)
-
-  let pool device =
-    get "cuDeviceGetMemPool" (ptr void) null (fun out -> (Lazy.force get_pool) out device)
-
-  let default device =
-    get "cuDeviceGetDefaultMemPool" (ptr void) null (fun out -> (Lazy.force get_default) out device)
-
-  let bytes name query = get name uint64_t Unsigned.UInt64.zero query
-  let pool_bytes pool attr = bytes "cuMemPoolGetAttribute" ((Lazy.force pool_attribute) pool attr)
-
-  let graph_bytes dev attr =
-    bytes "cuDeviceGetGraphMemAttribute" ((Lazy.force graph_attribute) dev attr)
-end
-
+(* An independent readout of both allocators, through cudajit's own accounting bindings
+   ([Cu.Mem_pool], [Cu.Graph.get_mem_attribute]), for checking the backend's reported gauges. *)
 let read () =
-  let device = Driver.device () in
-  let pool = Driver.pool device in
-  let stream_bytes = Driver.pool_bytes pool and graph_bytes = Driver.graph_bytes device in
-  (* CUmemPool_attribute: release threshold, then reserved and used (current/high).
-     CUgraphMem_attribute: used then reserved (current/high). Driver ABI enum values. *)
-  let threshold = stream_bytes 4 in
+  let device = Cu.Context.get_device () in
+  let pool = Cu.Mem_pool.get_current device in
+  let stream_bytes = Cu.Mem_pool.get_attribute pool
+  and graph_bytes = Cu.Graph.get_mem_attribute device in
   let stream =
     {
-      reserved = stream_bytes 5;
-      reserved_high = stream_bytes 6;
-      used = stream_bytes 7;
-      used_high = stream_bytes 8;
+      reserved = stream_bytes Cu.Mem_pool.RESERVED_MEM_CURRENT;
+      reserved_high = stream_bytes Cu.Mem_pool.RESERVED_MEM_HIGH;
+      used = stream_bytes Cu.Mem_pool.USED_MEM_CURRENT;
+      used_high = stream_bytes Cu.Mem_pool.USED_MEM_HIGH;
     }
   in
   let graph =
     {
-      reserved = graph_bytes 2;
-      reserved_high = graph_bytes 3;
-      used = graph_bytes 0;
-      used_high = graph_bytes 1;
+      reserved = graph_bytes Cu.Graph.RESERVED_MEM_CURRENT;
+      reserved_high = graph_bytes Cu.Graph.RESERVED_MEM_HIGH;
+      used = graph_bytes Cu.Graph.USED_MEM_CURRENT;
+      used_high = graph_bytes Cu.Graph.USED_MEM_HIGH;
     }
   in
   let free, _ = Cu.Device.get_free_and_total_mem () in
   {
-    is_default = Ctypes.ptr_compare pool (Driver.default device) = 0;
-    threshold;
+    (* Pool handles are raw pointers: their sexp is the address. *)
+    is_default =
+      Sexp.equal (Cu.Mem_pool.sexp_of_t pool)
+        (Cu.Mem_pool.sexp_of_t (Cu.Mem_pool.get_default device));
+    threshold = stream_bytes Cu.Mem_pool.RELEASE_THRESHOLD;
     stream;
     graph;
     free;

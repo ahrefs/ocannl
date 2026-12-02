@@ -166,6 +166,13 @@ type routine = private {
           report times each segment hermetically to find the kernel that dominates a step. Treat the
           records as read-only: they are the routine's own IR, and a caller that compiles one again
           copies it first. *)
+  compiled_kernels : Ir.Compiled_kernels.record list;
+      (** What the device compiler made of each kernel this compile linked, in link order: the
+          {!Ir.Compiled_kernels} census, collected by {!compile} itself around the link
+          (gh-ocannl-1530, gh-ocannl-2515). A field of the routine, beside {!mma}, now that no
+          backend's reading costs a second load. Empty on the C backends, which declare no workgroup
+          memory: "no answer", never "zero bytes". A routine from {!relink_outcome} carries the
+          census of the compile its code came from. *)
 }
 (** A compiled computational routine ready for execution. The record is [private]: only {!compile}
     constructs routines — the ledger's identity and dependency tracking rely on that — while every

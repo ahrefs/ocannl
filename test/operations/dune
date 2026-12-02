@@ -6992,13 +6992,7 @@
   (select
    cuda_pool_probe.ml
    from
-   (cudajit.cuda
-    cudajit.nvrtc
-    ctypes
-    ctypes.foreign
-    integers
-    ->
-    cuda_pool_probe.real.ml)
+   (cudajit.cuda cudajit.nvrtc integers -> cuda_pool_probe.real.ml)
    (-> cuda_pool_probe.missing.ml))
   arrayjit.verdict
   ll_test
