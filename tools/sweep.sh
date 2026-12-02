@@ -983,12 +983,19 @@ stamp_taken() { # stamp -- does anything of a previous run already use it?
   done
   awk -F '\t' -v s="$1" '$1 == s { found = 1; exit } END { exit !found }' "$HISTORY"
 }
-stamp=$(date -u +%Y%m%dT%H%M%SZ) || die "cannot read the clock"
+# The clock is read ONCE and the advance counts from that reading, so the stamp
+# is the earliest free second at or after this run's start. Re-reading it per
+# step let a second that ticked mid-scan skip a free stamp (taking T+2 for a
+# taken T); a run starting inside T+1 then took T+1 -- a stamp OLDER than its
+# predecessor's -- and every reader that orders runs by stamp (the streak
+# checker's report sequence above all) saw the two in the wrong order.
+stamp_clock=$(date +%s) || die "cannot read the clock"
+stamp=$(utc_of "$stamp_clock") || die "cannot read the clock"
 stamp_offset=0
 while stamp_taken "$stamp"; do
   stamp_offset=$((stamp_offset + 1))
   [ "$stamp_offset" -le 600 ] || die "no free run stamp near $stamp in $LOGS"
-  stamp=$(utc_of "$(( $(date +%s) + stamp_offset ))") || die "cannot advance the run stamp"
+  stamp=$(utc_of "$((stamp_clock + stamp_offset))") || die "cannot advance the run stamp"
 done
 # Resolve the ref to a commit ONCE, here, and pin every machine to that commit.
 # Letting each box resolve `origin/master` itself would have them testing
