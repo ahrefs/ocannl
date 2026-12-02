@@ -571,35 +571,47 @@ let () =
   in
   let x_vals = vals ~dims:[| nb; ns; nd |] ~weights:[| 389; 73; 19 |] in
   let dy_vals = vals ~dims:[| nb; ns; nd |] ~weights:[| 577; 41; 11 |] in
-  let x =
-    Operation.init ~l:"srl_ln_x" ~prec:Ir.Ops.bfloat16 ~b:[ nb; ns ] ~o:[ nd ]
-      ~f:(function [| b; s; d |] -> x_vals.((((b * ns) + s) * nd) + d) | _ -> assert false)
-      ~grad_spec:Tensor.Require_grad ()
+  (* The LayerNorm backward runs twice: once under the ambient numerics policy, for the volatility
+     claim (localization does not depend on the policy, and the sweep's narrow-policy runs exercise
+     it there), and once pinned to wide bf16 accumulation, for the value claim, whose tolerance is
+     derived for that regime only (gh-ocannl-2607). Each run builds its own graph. *)
+  let run_ln ~name =
+    let x =
+      Operation.init ~l:"srl_ln_x" ~prec:Ir.Ops.bfloat16 ~b:[ nb; ns ] ~o:[ nd ]
+        ~f:(function [| b; s; d |] -> x_vals.((((b * ns) + s) * nd) + d) | _ -> assert false)
+        ~grad_spec:Tensor.Require_grad ()
+    in
+    let dy =
+      NTDSL.ndarray dy_vals ~label:[ "srl_ln_dy" ] ~batch_dims:[ nb; ns ] ~output_dims:[ nd ] ()
+    in
+    let ln = Nn_blocks.layer_norm ~label:[ "srl_ln" ] () in
+    let%op y = ln x in
+    let%op loss = (y *. dy) ++ "... => 0" in
+    let is_ln tn =
+      List.exists tn.Tn.label ~f:(fun l -> String.equal l "gamma" || String.equal l "beta")
+    in
+    Precision_policy.apply ~except:is_ln
+      {
+        Precision_policy.param_prec = None;
+        activation_prec = Some Ir.Ops.bfloat16;
+        grad_prec = Some Ir.Ops.bfloat16;
+      }
+      loss;
+    let x_grad = (Option.value_exn ~here:[%here] x.Tensor.diff).Tensor.grad in
+    Train.set_materialized x_grad;
+    let comp = Train.grad_update loss in
+    let ctx = Train.init_params (Context.auto ()) Idx.Empty loss in
+    let ctx, routine = Autotune.seeded_default ~name ctx comp Idx.Empty in
+    let ctx = Context.run ctx routine in
+    Context.sync ctx;
+    (routine, Context.get_values ctx x_grad)
   in
-  let dy =
-    NTDSL.ndarray dy_vals ~label:[ "srl_ln_dy" ] ~batch_dims:[ nb; ns ] ~output_dims:[ nd ] ()
+  let routine, _ = run_ln ~name:"srl_ln_bwd" in
+  let _, got_dx =
+    Test_utils.with_policy
+      (fun pol -> { pol with Ir.Numerics.bf16_arithmetic = Ir.Numerics.Bf16_wide })
+      (fun () -> run_ln ~name:"srl_ln_bwd_wide")
   in
-  let ln = Nn_blocks.layer_norm ~label:[ "srl_ln" ] () in
-  let%op y = ln x in
-  let%op loss = (y *. dy) ++ "... => 0" in
-  let is_ln tn =
-    List.exists tn.Tn.label ~f:(fun l -> String.equal l "gamma" || String.equal l "beta")
-  in
-  Precision_policy.apply ~except:is_ln
-    {
-      Precision_policy.param_prec = None;
-      activation_prec = Some Ir.Ops.bfloat16;
-      grad_prec = Some Ir.Ops.bfloat16;
-    }
-    loss;
-  let x_grad = (Option.value_exn ~here:[%here] x.Tensor.diff).Tensor.grad in
-  Train.set_materialized x_grad;
-  let comp = Train.grad_update loss in
-  let ctx = Train.init_params (Context.auto ()) Idx.Empty loss in
-  let ctx, routine = Autotune.seeded_default ~name:"srl_ln_bwd" ctx comp Idx.Empty in
-  let ctx = Context.run ctx routine in
-  Context.sync ctx;
-  let got_dx = Context.get_values ctx x_grad in
   (* Independent f64 LayerNorm backward reference (gamma=1, beta=0, eps=1e-5). *)
   let ref_dx =
     let out = Array.create ~len:(nb * ns * nd) 0.0 in
@@ -636,8 +648,17 @@ let () =
   in
   p "end-to-end bf16 LayerNorm backward (incl. mean.grad) emits 0 volatile RMW reads"
     (routine.Context.volatility.volatile_rmw_reads = 0);
+  (* Tolerance, wide bf16 accumulation only. Every reduction accumulates in f32 and narrows once, so
+     the error is the bf16 storage rounding (u = 2^-8 relative) of the intermediates on dx's path,
+     scaled by their sensitivity: the dx store itself (half an ULP, 2^-7 at |dx| < 4) and the x -
+     mean, normalized and gradient stores, each about u * inv_std (~3.46) * |x_hat| (<= 1.73) ~
+     0.023 at the extreme cells, partly cancelling. Measured 0.036 on Metal. Under narrow (per-step
+     bf16) accumulation the 64-term sums alone contribute gamma_63 * sum|dy * x_hat| / n * |x_hat| *
+     inv_std ~ 0.3 worst case and ~0.05-0.1 in practice (0.0895 measured), which is why this claim
+     pins the wide policy (gh-ocannl-2607). *)
   p_close
-    "end-to-end bf16 LayerNorm x.grad matches f64 host reference within bf16 tolerance (<= 0.05)"
+    "end-to-end bf16 LayerNorm x.grad (wide bf16 accumulation) matches f64 host reference within \
+     bf16 tolerance (<= 0.05)"
     got_dx ref_dx ~tol:(fun _ -> 0.05);
 
   (* Cross-entropy loss backward (log.grad reduction over vocab). *)

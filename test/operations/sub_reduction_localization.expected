@@ -28,7 +28,7 @@ bf16 zero-initialized Sub (elision ON) is bitwise identical on second run from l
 bf16 zero-initialized Sub emits 0 volatile RMW reads under both elision settings: true
 bf16 zero-initialized Sub actually elides its covering zero segment on GPU: true
 end-to-end bf16 LayerNorm backward (incl. mean.grad) emits 0 volatile RMW reads: true
-end-to-end bf16 LayerNorm x.grad matches f64 host reference within bf16 tolerance (<= 0.05): true
+end-to-end bf16 LayerNorm x.grad (wide bf16 accumulation) matches f64 host reference within bf16 tolerance (<= 0.05): true
 end-to-end f32 cross_entropy_loss backward (incl. log.grad) emits 0 volatile RMW reads: true
 end-to-end f32 cross_entropy_loss logits.grad matches f64 reference within 1e-5: true
 sibling-observer hazard inside loop is refused by peel_accum_nest (never localized): true
