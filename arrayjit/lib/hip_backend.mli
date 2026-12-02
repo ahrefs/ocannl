@@ -13,7 +13,7 @@ end
 
 val hip_include_options : unit -> string list
 (** The [-I] options a hiprtc compile needs in order to find the HIP headers ([<hip/hip_fp16.h>],
-    [<hip/hip_fp8.h>]): the no-spaces junction ocaml-hipjit creates on Windows, HIP_PATH, then
+    [<hip/hip_fp8.h>]): the no-spaces junction conf-hip-config creates on Windows, HIP_PATH, then
     /opt/rocm and the distro tree /usr as the fallbacks; empty on a Linux box where hiprtc's
     built-in headers suffice. Separated out of the compile path so that other hiprtc callers agree
     with it rather than reimplementing a subset — tools/fp8_soak.ml's HIP arm is one, and the CUDA

@@ -6041,9 +6041,12 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   first Windows boot to stop at the recovery-key prompt -- rog showed it on 2026-11-06 when GRUB
   was reached by hand -- and report `NEEDS A PERSON` rather than retrying. tuf has no wired NIC,
   so the script refuses it. On a minix Windows boot `minix-amd-win`'s PATH names a
-  `hip_path_link` folder that no longer exists: with hipjit installed every test executable,
-  cc-only ones included, then fails to start with `0xc00004bc` (`hiprtc0701.dll` not found) unless the leg script prepends
-  `C:/Program Files/AMD/ROCm/*/bin` to PATH (ahrefs/ocannl#1349; staging#1120 did).
+  `hip_path_link` folder that no longer exists: with hipjit before 0.3.0.1 installed every test
+  executable, cc-only ones included, then fails to start with `0xc00004bc` (`hiprtc0701.dll` not
+  found) unless the leg script prepends `C:/Program Files/AMD/ROCm/*/bin` to PATH
+  (ahrefs/ocannl#1349; staging#1120 did). hipjit 0.3.0.1 and later (arrayjit requires 0.3.0.2) load
+  `amdhip64` and `hiprtc` at first use instead of linking them, so an executable starts without
+  them; a Windows switch still on 0.2.0 keeps the old failure until it is upgraded.
 - Telling the user that CI is taking the check withdraws the boot request. If a box becomes
   available after dispatch, let the run finish. Cancelling it leaves a no-verdict that blocks the merge.
   The fallback dispatches `ci.yml` on the chosen branch with
