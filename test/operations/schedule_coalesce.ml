@@ -1409,8 +1409,45 @@ let tensorized_leg ~tag ~prec =
         else synthetic_f32_tile
       in
       (* Synthetic seeds run on cc (via serial barrier fission); physical GPUs without the tile
-         retain the capability skip rather than running no-limits seeds past device memory caps. *)
-      let run_parity = (not on_gpu) || when_ in
+         retain the capability skip rather than running no-limits seeds past device memory caps. On
+         cc the parity gate is the seeder's own judgment under the stand-in tile, never the seed
+         list: its capability refutation, then its per-scope format judgment. The stand-in's limits
+         are fixed, so a withholding there is the run's configuration, never the backend's: routine
+         logging, or a wide-f16 precision policy ([fp16_arithmetic=false]), whose f32 accumulators
+         over f16 storage find no stand-in scope with a wide-accumulator lifetime. *)
+      let synth_withheld =
+        if on_gpu then None
+        else
+          let prec (tn : Ir.Tnode.t) = Lazy.force tn.Ir.Tnode.storage_prec in
+          let a_prec = prec w.Tensor.value
+          and b_prec = prec att.Tensor.value
+          and d_prec = prec cand.Tensor.value in
+          match
+            Autotune.tensorized_capability_refutation ~is_gpu:true ~is_cpu:false
+              ~limits:synth_limits ~a_prec ~b_prec ~d_prec
+          with
+          | Some why -> Some why
+          | None ->
+              let mma = Option.value_exn synth_limits.Ir.Backend_intf.mma in
+              let in_scope scope =
+                Option.is_some
+                  (Autotune.mma_tile_for_precisions_in_scope mma ~scope ~a_prec ~b_prec ~d_prec)
+              in
+              if List.exists Ir.Backend_intf.all_of_mma_emission_scope ~f:in_scope then None
+              else
+                Some
+                  (Printf.sprintf "fp16_arithmetic %s withholds the stand-in tile in every scope"
+                     (Sexp.to_string
+                        (Ir.Numerics.sexp_of_fp16_mode (Ir.Numerics.get ()).fp16_arithmetic)))
+      in
+      let run_parity = when_ || ((not on_gpu) && Option.is_none synth_withheld) in
+      let parity_aggregation, parity_on =
+        match synth_withheld with
+        | Some why when not when_ ->
+            ( Some `Environment,
+              Printf.sprintf "%s under the run's configuration (%s)" backend_name why )
+        | _ -> (aggregation, backend_name)
+      in
       let exec_seeds =
         if when_ then device_seeds
         else if not on_gpu then tensorized_contraction_seeds ~limits:synth_limits opt
@@ -1445,7 +1482,7 @@ let tensorized_leg ~tag ~prec =
                   (Exn.to_string exn);
                 None)
       in
-      gated_all ?aggregation ~min:1 ~when_:run_parity ~on:backend_name
+      gated_all ?aggregation:parity_aggregation ~min:1 ~when_:run_parity ~on:parity_on
         (tag ^ ": every tensorized contraction seed executes to the serial reference bitwise") runs
         ~f:(function
         | Some (ok, _) -> ok
