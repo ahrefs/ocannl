@@ -101,7 +101,7 @@
 # runs `@slow`, and no per-PR job runs either, so `prepush` names the `slow-`
 # ones and counts the `train-` ones for the caller to run those the change
 # exercises) -- unless the verdict, below, is `cross-cutting`: `prepush` then
-# refuses, a full-suite run on a CPU-only box before the merge owns the list
+# refuses, a full-suite run on a CPU-only box before the merge (one `tools/owed-run.sh record` accepts: `--expect-backend cc`) owns the list
 # but its `slow-` aliases, and the local run is those plus the tests
 # exercising the change (AGENTS.md). The graph is always the CURRENT worktree's, whatever
 # revisions were named.
@@ -6274,18 +6274,20 @@ my $n_harness = 0;
 }
 {
   # Compile and scans cover link-only reach for comment edits, including slow aliases.
+  # The owed run must be one `tools/owed-run.sh record` accepts: started with `--expect-backend cc`.
+  my $owed = q{ (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`)};
   my @slow = sort grep { m{(?:^\@|/)slow-[^/]*$} } keys %out, ($comment_only ? () : @link_only);
   my $slow = @slow ? sprintf(" but its %d slow- alias(es), which no CI job runs: run those locally too", scalar @slow) : "";
   if (!$verdict{"cross-cutting"}) {
   } elsif (first_tier_wide($n_first, $n_all)) {
     printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases rank first, so this change is cross-cutting:"
-      . " a full-suite run on a CPU-only box before the merge owns the full list%s; locally run the tests that exercise the change, named in"
-      . " the PR body with that run, and `dune build \@check`\n", $n_first, $n_all, $slow;
+      . " a full-suite run on a CPU-only box before the merge%s owns the full list%s; locally run the tests that exercise the change, named in"
+      . " the PR body with that run, and `dune build \@check`\n", $n_first, $n_all, $owed, $slow;
   } else {
     printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases are listed, %d of them link-only, so this change"
-      . " is cross-cutting by its list, though only %d rank first: a full-suite run on a CPU-only box before the merge owns the full list%s;"
+      . " is cross-cutting by its list, though only %d rank first: a full-suite run on a CPU-only box before the merge%s owns the full list%s;"
       . " locally run the tests that exercise the change, named in the PR body with that run -- the %d that rank first"
-      . " (--referenced-only) are where to start -- and `dune build \@check`\n", $n_listed, $n_all, scalar(@link_only), $n_first, $slow, $n_first;
+      . " (--referenced-only) are where to start -- and `dune build \@check`\n", $n_listed, $n_all, scalar(@link_only), $n_first, $owed, $slow, $n_first;
   }
 }
 printf STDERR "affected: %d alias(es) from %d changed path(s)%s%s%s\n", $n_listed,

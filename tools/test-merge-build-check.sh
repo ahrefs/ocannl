@@ -1610,6 +1610,11 @@ $probe
 EOF
     owed "$rt" record "$(rundir "$n" "$e" "$dty" "$be" "$c")"
     [ "$orc" = 2 ] && ! grep -q published "$TMP/owed-out" || bad+=" [$n: exit $orc: $(cat "$TMP/owed-out")]"
+    # The refusal of a run lacking the option names its own targets under the option.
+    case $n in metal | nobackend)
+      grep -qF -- "--expect-backend cc <targets>' (this run's dune arguments: 'runtest -j 4'), then 'tools/owed-run.sh record <that run's directory>'" "$TMP/owed-out" ||
+        bad+=" [$n: the refusal names no recordable command: $(cat "$TMP/owed-out")]" ;;
+    esac
   done
   if [ -z "$bad" ]; then
     report 0 'record refuses a failed, unfinished, dirty, non-cc or filtered run, publishing nothing'

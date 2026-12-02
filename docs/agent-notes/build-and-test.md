@@ -4597,10 +4597,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     (`tnode.ml`, `indexing.ml`, `ndarray.ml`, `assignments.ml`, `low_level.ml`): every owner it
     stopped counting also names the module itself, or is reached through `ppx_ocannl`'s sources,
     which name `Assignments`, `Indexing` and more for every `%cd`/`%op` user (the boundary above).
-    When the first tier still spans over half the suite, stderr says CROSS-CUTTING: the PR's CI
-    run owns the full list then, but for its `slow-` aliases, which no CI job runs (CI builds
-    `@train` or `@default @runtest @bin-smoke`; `@check` only compiles `@slow`), so the local run
-    is those plus the tests exercising the change (AGENTS.md).
+    When the first tier still spans over half the suite, stderr says CROSS-CUTTING: a full-suite
+    run on a CPU-only box before the merge, started with `--expect-backend cc` so the owed-run
+    record (below) accepts it, owns the full list then, but for its `slow-` aliases, which no CI
+    job runs (CI builds `@train` or `@default @runtest @bin-smoke`; `@check` only compiles
+    `@slow`), so the local run is those plus the tests exercising the change (AGENTS.md).
     A list spanning over half the suite is normally CROSS-CUTTING too, whatever its first tier
     (gh-ocannl-1996): link-level reach lists 815 of the 825 per-test aliases for any `arrayjit/lib`
     module (`low_level.ml`: 379 first, 436 link-only; `metal_backend.ml`: 27 first) and 631 to 636
