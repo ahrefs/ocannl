@@ -1375,8 +1375,9 @@ test_cmd() { # backend wt [jobs [host]]
 # hipjit from 0.3.0.1 links neither libamdhip64 nor libhiprtc: it dlopens exactly
 # `libhiprtc.so.<major>`, <major> being the HIP version it was built against, at
 # first use, from $HIP_PATH/lib{,64}, then from the SDK it was built against
-# (conf-hip-config's hip_path), then through the system's search -- the ldconfig
-# cache for a distribution ROCm under /usr. Where the stub names no hiprtc, the hip
+# (conf-hip-config's hip_path), then through the system's search -- LD_LIBRARY_PATH,
+# then the ldconfig cache for a distribution ROCm under /usr (glibc's default
+# directories after the cache are not walked). Where the stub names no hiprtc, the hip
 # arm walks that order for that one file name, reading <major> from the build SDK's
 # hip_version.h (the header hipjit's types were generated from); with no major to
 # read it says unresolved rather than guess. An `ldd` hit still wins, for a switch
@@ -1393,6 +1394,9 @@ loaded_rtc_cmd() {
     tmpl=$tmpl'if [ -n "$mj" ]; then '
     tmpl=$tmpl'for d in ${HIP_PATH:+"$HIP_PATH/lib" "$HIP_PATH/lib64"} "$hp/lib" "$hp/lib64"; do '
     tmpl=$tmpl'[ -e "$d/libRTC.so.$mj" ] && so=$d/libRTC.so.$mj && break; done; '
+    tmpl=$tmpl'if [ -z "$so" ] && [ -n "$LD_LIBRARY_PATH" ]; then oi=$IFS; IFS=:; '
+    tmpl=$tmpl'for d in $LD_LIBRARY_PATH; do [ -n "$d" ] && [ -e "$d/libRTC.so.$mj" ] && so=$d/libRTC.so.$mj && break; done; '
+    tmpl=$tmpl'IFS=$oi; fi; '
     tmpl=$tmpl'[ -n "$so" ] || so=$({ ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } '
     tmpl=$tmpl'| sed -n "s/^[[:space:]]*libRTC\.so\.$mj (.*=> *//p" | head -1); fi; fi; '
   fi
