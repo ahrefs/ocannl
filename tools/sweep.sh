@@ -2109,17 +2109,58 @@ rerun_aliases() { # log
   '
 }
 
-# The targets of a regression's bisect (gh-ocannl-1375), one per line as `target <alias>`, each
-# once, or `unmapped <site>` for a failing site no stanza is found for: exactly the stanzas
-# rerun_aliases maps, an inline expectation's by its directory `runtest`.
+# The targets of a regression's bisect (gh-ocannl-1375), one per line: `target <alias>` for a
+# stanza rerun_aliases maps, each once; `inline <dir-alias>\t<source>` for an inline expectation,
+# each source once, which say_bisect resolves to the module's own alias where it has one; or
+# `unmapped <site>` for a failing site no stanza is found for.
 bisect_targets() { # log
   rerun_aliases "$1" | awk '
     {
       line = $0
       if ($0 ~ /^alias /) line = "target " substr($0, 7)
-      else if ($0 ~ /^inline /) { line = substr($0, 8); sub(/\t.*/, "", line); line = "target " line }
+      else if ($0 ~ /^inline /) {
+        line = substr($0, 8)
+        source = line
+        sub(/\t.*/, "", line)
+        sub(/^[^\t]*\tFile "/, "", source)
+        sub(/".*/, "", source)
+        line = "inline " line "\t" source
+      }
       if (!(line in seen)) { seen[line] = 1; print line }
     }'
+}
+
+# Whether <rev>'s `<dir>/dune` declares <alias> (gh-ocannl-2607): `(alias <alias>)`, or for a
+# `runtest-<name>` also `(name <name>)` or `(names ... <name> ...)`, read from the whole file. A
+# source file alone defines no alias: a stanza's module need not be checked in (a `select`
+# generates one), and an inline module's source long predates its own `runtest-<module>` rule.
+# Exit 1 only when the dune file is absent at <rev> or read whole without such a declaration: an
+# unreadable one counts as declaring.
+alias_defined_at() { # rev alias
+  local rev=$1 alias=$2 dir name stem= blob
+  dir=${alias#@}
+  name=${dir##*/}
+  dir=${dir%"$name"}
+  case $name in runtest-*) stem=${name#runtest-} ;; esac
+  git -C "$MAIN" cat-file -e "$rev:${dir}dune" 2>/dev/null || return 1
+  blob=$(git -C "$MAIN" cat-file blob "$rev:${dir}dune" 2>/dev/null) || return 0
+  awk -v alias="$name" -v stem="$stem" '
+    {
+      sub(/;.*/, "")
+      gsub(/\(/, " ( ")
+      gsub(/\)/, " ) ")
+      for (i = 1; i <= NF; i++) {
+        t = $i
+        if (t == "(") { head = ""; want_head = 1; continue }
+        if (t == ")") { in_names = 0; head = ""; want_head = 0; continue }
+        if (want_head) { head = t; want_head = 0; in_names = (t == "names"); continue }
+        if (head == "alias" && t == alias) found = 1
+        if (head == "name" && (t == alias || (stem != "" && t == stem))) found = 1
+        if (in_names && stem != "" && t == stem) found = 1
+        head = ""
+      }
+    }
+    END { exit !found }' <<<"$blob"
 }
 
 # The ready bisect of a unit red on this commit whose previous verdict on the same scope was green
@@ -2127,21 +2168,63 @@ bisect_targets() { # log
 # green commit, this one and the failing stanzas (bisect_targets), on the summary beside the
 # REGRESSION line, for the box the unit ran on -- a bisect runs where it is invoked. The command is
 # printed, never run: a bisect is hours of the box, and it first checks both ends hold there.
+# A failing stanza nothing defined at the green commit but something defines now is
+# NEW-UNDER-CONFIG (gh-ocannl-2607): the green never ran it, so its red is a first run in this
+# configuration, not a regression, and a bisect would have no good end -- it is named and left out
+# of the command. An inline expectation is judged by its source, and an existing one is bisected by
+# its module's alias where both ends define it (gh-ocannl-1037), else by its directory's, which also
+# runs any new module beside it. A green commit this clone cannot read judges nothing new.
 say_bisect() { # label where backend good log
-  local label=$1 where=$2 backend=$3 good=$4 log=$5 line shown more
-  local targets=() unmapped=()
+  local label=$1 where=$2 backend=$3 good=$4 log=$5 line shown more target src module_alias
+  local targets=() unmapped=() inlines=() regressed=() fresh=() judge=1 good_short
   if [ "$good" = "$full_sha" ]; then
     say "  $label: bisect: none -- the previous pass was at this same commit, so the test or its environment changed, not the code"
     return 0
   fi
+  good_short=$(printf '%s' "$good" | cut -c1-8)
+  if ! git -C "$MAIN" cat-file -e "$good^{commit}" 2>/dev/null; then
+    judge=
+    say "  $label: NEW-UNDER-CONFIG not judged -- the previous pass $good_short is not readable here"
+  fi
   while IFS= read -r line; do
     case $line in
       "target "*) targets+=("${line#target }") ;;
+      "inline "*) inlines+=("${line#inline }") ;;
       "unmapped "*) unmapped+=("${line#unmapped }") ;;
     esac
   done < <(bisect_targets "$log")
-  if [ ${#targets[@]} -gt 0 ]; then
-    say "  $label: bisect on $where: $(unit_dune_env "$backend") tools/test-run.sh bisect $good $full_sha ${targets[*]}"
+  for target in ${targets[@]+"${targets[@]}"}; do
+    if [ -n "$judge" ] && ! alias_defined_at "$good" "$target" &&
+       alias_defined_at "$full_sha" "$target"; then
+      fresh+=("$target")
+    else
+      regressed+=("$target")
+    fi
+  done
+  for line in ${inlines[@]+"${inlines[@]}"}; do
+    target=${line%%$'\t'*}
+    src=${line#*$'\t'}
+    module_alias=${target%runtest}runtest-$(basename "$src" .ml)
+    if [ -n "$judge" ] && ! git -C "$MAIN" cat-file -e "$good:$src" 2>/dev/null &&
+       git -C "$MAIN" cat-file -e "$full_sha:$src" 2>/dev/null; then
+      fresh+=("$src (inline)")
+      continue
+    fi
+    if [ -n "$judge" ] && alias_defined_at "$good" "$module_alias" &&
+       alias_defined_at "$full_sha" "$module_alias"; then
+      target=$module_alias
+    fi
+    case " ${regressed[*]-} " in *" $target "*) ;; *) regressed+=("$target") ;; esac
+  done
+  for target in ${fresh[@]+"${fresh[@]}"}; do
+    say "  $label: NEW-UNDER-CONFIG: $target -- absent at the previous pass $good_short, so this is its first run in this configuration, not a regression; no bisect range"
+  done
+  if [ ${#regressed[@]} -gt 0 ]; then
+    say "  $label: bisect on $where: $(unit_dune_env "$backend") tools/test-run.sh bisect $good $full_sha ${regressed[*]}"
+  elif [ ${#fresh[@]} -gt 0 ] && [ ${#unmapped[@]} -eq 0 ]; then
+    say "  $label: bisect: none -- every failing stanza is NEW-UNDER-CONFIG, so the red is first runs, not a regression since the previous pass"
+  elif [ ${#fresh[@]} -gt 0 ]; then
+    say "  $label: bisect: no command -- the mapped failing stanzas are NEW-UNDER-CONFIG"
   else
     say "  $label: bisect: no command -- no failing site names a stanza"
   fi
