@@ -109,36 +109,49 @@ let retarget ptx ~sm =
       | _ -> line)
   |> String.concat ~sep:"\n"
 
+(* The JIT's error log, up to its first NUL. *)
+let log_text (buffer : Cu.bigstring) =
+  let text = String.init (Bigarray.Array1.dim buffer) ~f:(Bigarray.Array1.get buffer) in
+  Option.value_map (String.index text '\000') ~default:text ~f:(fun n -> String.prefix text n)
+
 (* Whether the driver's PTX assembler loads [ptx] into a module on the first device: [Ok ()], or
-   [Error status]. No kernel is launched. No JIT option is passed: under cudajit 0.8.0 an
-   [ERROR_LOG_BUFFER] made every load answer [CUDA_ERROR_INVALID_VALUE] on rog-nv, so a refusal is
-   told apart by its status, against the same text loading at the instruction's floor. *)
+   [Error (status, log)] with the JIT's error log ([ERROR_LOG_BUFFER], which cudajit 0.9.0 passes as
+   the driver expects; under 0.8.0 it made every load answer [CUDA_ERROR_INVALID_VALUE]). No kernel
+   is launched. *)
 let jit_load ptx =
   ignore (Context.auto ());
   Cu.Context.set_current (Cu.Context.get_primary (Cu.Device.get ~ordinal:0));
   (* The image the driver reads is a NUL-terminated string, as nvrtc's own PTX buffer is. *)
   let image = Ctypes.CArray.of_string (ptx ^ "\000") in
+  let error_log = Bigarray.Array1.create Bigarray.char Bigarray.c_layout 4096 in
+  Bigarray.Array1.fill error_log '\000';
   match
     Cu.Module.load_data_ex
       { Nvrtc.log = None; ptx = Ctypes.CArray.start image; ptx_length = String.length ptx }
-      []
+      [ Cu.Module.ERROR_LOG_BUFFER error_log ]
   with
   | (_ : Cu.Module.t) ->
       ignore (Stdlib.Sys.opaque_identity image);
       Ok ()
   | exception Cu.Cuda_error { status; message } ->
       ignore (Stdlib.Sys.opaque_identity image);
-      let status = Sexp.to_string (Cu.sexp_of_result status) in
-      Stdio.eprintf "driver JIT refusal: %s %s (not part of the golden)\n" message status;
-      Error status
+      let status = Sexp.to_string (Cu.sexp_of_result status) and log = log_text error_log in
+      Stdio.eprintf "driver JIT refusal: %s %s, log: %s (not part of the golden)\n" message status
+        log;
+      Error (status, log)
 
 let loads ptx = Result.is_ok (jit_load ptx)
 
-(* The assembler's refusal of an instruction its [.target] lacks. *)
-let refused ptx =
+(* The assembler's refusal of an instruction its [.target] lacks, as invalid PTX whose error log
+   names the rejected instruction's shape ([.m16n8k8]) and the target it requires ([sm_75]): ptxas
+   says [Feature '.m16n8k8' requires .target sm_75 or higher]. *)
+let refused ptx ~shape ~floor =
   match jit_load ptx with
   | Ok () -> false
-  | Error status -> String.equal status "CUDA_ERROR_INVALID_PTX"
+  | Error (status, log) ->
+      String.equal status "CUDA_ERROR_INVALID_PTX"
+      && has log ("'." ^ shape ^ "'")
+      && has log (".target sm_" ^ Int.to_string floor)
 
 (* The m16n8k16 f16 statement the base rendered per statement at every capability, from the shared
    emitter with no capability gate: one 16x8x16 tile over 16-bit operands at [__mma_ap] / [__mma_bp]
@@ -274,6 +287,10 @@ let () =
               (M.gpu_arch_options ~target:M.Floor ~device_cc:120 (Lazy.force k8_source))
               [ "--gpu-architecture=compute_" ^ Int.to_string k8_floor ]
         | K8_loads_at_75 -> loads (Lazy.force k8_ptx)
-        | K8_refused_at_70 -> refused (retarget (Lazy.force k8_ptx) ~sm:70)
+        | K8_refused_at_70 ->
+            refused ~shape:"m16n8k8" ~floor:k8_floor (retarget (Lazy.force k8_ptx) ~sm:70)
         | K16_loads_at_80 -> loads (Lazy.force k16_ptx)
-        | K16_refused_at_75 -> refused (retarget (Lazy.force k16_ptx) ~sm:k8_floor)))
+        | K16_refused_at_75 ->
+            refused ~shape:"m16n8k16"
+              ~floor:(M.arm_floor (M.Inline_ptx (M.M16n8k16 M.M16n8k16_f16)))
+              (retarget (Lazy.force k16_ptx) ~sm:k8_floor)))
