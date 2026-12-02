@@ -465,8 +465,8 @@ end = struct
 
   (* gh-ocannl-1854: page-lock recurring host arrays on discrete CUDA devices via
      [cuMemHostRegister_v2] / [cuMemHostUnregister]. Bound through {!Driver_entry} because cudajit
-     0.8.0 binds neither entry point (a cudajit binding would supersede this module). Registration
-     happens on the SECOND host-to-device transfer of the same live array at or above
+     before 0.9.0 bound neither entry point (0.9.0's [Host_memory] could now supersede this module).
+     Registration happens on the SECOND host-to-device transfer of the same live array at or above
      [cuda_host_register_min_bytes] (4 MiB default; 0 disables), so single-shot uploads never pay
      registration cost; unregistration runs from the array's GC finaliser (or at process exit once
      streams are idle). *)
@@ -1901,61 +1901,60 @@ end = struct
         |> List.map ~f:(fun g () -> destroy_graphs g)
         |> Backend_impl.attempt_each
 
-  (* gh-ocannl-1445: destroy every cached exec still alive at process exit, per device once its
-     stream is idle, under the one [exit_stream_teardown_timeout] bound HIP's stream teardown uses
-     ([Utils.bounded_exit_teardown]). Registered at module initialization for the same reason as
-     HIP's: [at_exit] handlers run most-recent first, so every program handler that might still run
-     a routine runs before this. The CUDA stream itself is not destroyed here (gh-ocannl-1048). *)
+  (* gh-ocannl-1048: destroy each opened device's stream at process exit, as HIP does
+     (gh-ocannl-1036), under the one [exit_stream_teardown_timeout] bound
+     ([Utils.bounded_exit_teardown]): [Cu.Stream.destroy] synchronizes unboundedly, so it is called
+     only once [is_ready] says there is nothing to wait for, and a hung device cannot hold the
+     process. The device's cached graph execs go first (gh-ocannl-1445): [destroy_graphs]
+     synchronizes the stream, which must still be alive then. Registered at module initialization
+     for the same reason as HIP's: [at_exit] handlers run most-recent first, so every program
+     handler that might still run a routine runs before this. The device records stay in [devices],
+     so no finalizer reaches a destroyed stream through [finalize_device], [Cu.Stream.destroy] is
+     idempotent (cudajit 0.9.0), and a buffer finalized later still frees: cudajit defers a
+     [mem_free] on a destroyed stream to [cuMemFree]. Unlike HIP's, the CUDA driver reports nothing
+     when a stream outlives the process, so this is parity, not a leak fix. *)
   let () =
     Stdlib.at_exit (fun () ->
-        (* Only caches holding graphs: an emptied one (a released routine still reachable, or a
-           capture that never succeeded) has nothing to wait for the stream for. *)
-        (match
-           Backend_impl.Weak_registry.live graph_caches
-           |> List.filter ~f:(fun g ->
-               Stdlib.Mutex.protect g.lock (fun () -> not (Hashtbl.is_empty g.cache)))
-         with
-        | [] -> ()
-        | live ->
-            let by_device =
-              List.fold live
-                ~init:(Map.empty (module Int))
-                ~f:(fun acc g -> Map.add_multi acc ~key:g.graphs_device.ordinal ~data:g)
-            in
-            ignore
-              (Utils.bounded_exit_teardown
-                 (Map.to_alist by_device
-                 |> List.map ~f:(fun (ordinal, gs) : Utils.exit_teardown_resource ->
-                     let device = (List.hd_exn gs).graphs_device in
-                     {
-                       what = [%string "the cached CUDA graphs of device %{ordinal#Int}"];
-                       is_idle =
-                         (fun () ->
-                           set_ctx device.dev.primary_context;
-                           Cu.Stream.is_ready device.runner);
-                       teardown =
-                         (fun () ->
-                           Backend_impl.attempt_each (List.map gs ~f:(fun g () -> destroy_graphs g)));
-                     }))
-                : Utils.exit_teardown_outcome list));
-        (* gh-ocannl-1854: unregister any still-live page-locked host arrays once all CUDA streams
-           are idle; if a stream is hung past [exit_stream_teardown_timeout], skip unregistration
-           and let the driver reclaim on process exit. *)
-        if (Host_register.stats ()).live_bytes > 0 then
-          let devs =
-            if not !initialized then []
-            else Array.to_list !(Lazy.force devices) |> List.filter_map ~f:Fn.id
-          in
+        let devs =
+          if not !initialized then []
+          else Array.to_list !(Lazy.force devices) |> List.filter_map ~f:Fn.id
+        in
+        let outcomes =
+          Utils.bounded_exit_teardown
+            (List.map devs ~f:(fun (device : device) : Utils.exit_teardown_resource ->
+                 {
+                   what = [%string "the CUDA stream of device %{device.ordinal#Int}"];
+                   is_idle =
+                     (fun () ->
+                       set_ctx device.dev.primary_context;
+                       Cu.Stream.is_ready device.runner);
+                   teardown =
+                     (fun () ->
+                       (* Every cache is attempted, and the stream is destroyed whatever they
+                          raise. *)
+                       Exn.protect
+                         ~f:(fun () ->
+                           Backend_impl.Weak_registry.live graph_caches
+                           |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
+                           |> List.map ~f:(fun g () -> destroy_graphs g)
+                           |> Backend_impl.attempt_each)
+                         ~finally:(fun () -> Cu.Stream.destroy device.runner));
+                 }))
+        in
+        (* gh-ocannl-1854: unregister any still-live page-locked host arrays once every CUDA stream
+           is drained and destroyed; if one was still busy past [exit_stream_teardown_timeout] (or
+           the teardown is disabled), skip unregistration and let the driver reclaim on process exit
+           -- a queued copy may still be reading the pages. *)
+        if
+          (Host_register.stats ()).live_bytes > 0
+          && List.for_all outcomes ~f:(function Utils.Torn_down -> true | _ -> false)
+        then
           ignore
             (Utils.bounded_exit_teardown
                [
                  {
                    what = "registered CUDA host arrays";
-                   is_idle =
-                     (fun () ->
-                       List.for_all devs ~f:(fun device ->
-                           set_ctx device.dev.primary_context;
-                           Cu.Stream.is_ready device.runner));
+                   is_idle = (fun () -> true);
                    teardown = (fun () -> Host_register.unregister_all ());
                  };
                ]

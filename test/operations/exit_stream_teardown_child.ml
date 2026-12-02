@@ -3,7 +3,9 @@
 
    [device] runs a small computation on the configured backend and exits normally. It prints the
    backend's name, so the parent reports which backend the run actually reached, and reads the
-   result back from an [at_exit] handler registered before the device opened.
+   result back from an [at_exit] handler registered before the device opened. Each outcome of the
+   backend's own exit teardown is printed as [exit teardown: <what>: <outcome>] through
+   [Utils.exit_teardown_observer] (gh-ocannl-1048).
 
    [device_busy] stages the hung case as far as real hardware can: seconds of work queued on the
    configured backend and never synced, then a normal exit. The backend's teardown reports how long
@@ -79,6 +81,12 @@ let () =
          the backend's teardown must not have destroyed the stream under it. *)
       let read_at_exit = ref (fun () -> ()) in
       Stdlib.at_exit (fun () -> !read_at_exit ());
+      (* gh-ocannl-1048: nothing registered here runs after the backend's own teardown, so the
+         teardown reports each resource's outcome to the parent through the observer. *)
+      Utils.exit_teardown_observer :=
+        Some
+          (fun ~what outcome ->
+            Stdio.printf "exit teardown: %s: %s\n%!" what (outcome_name outcome));
       Tensor.unsafe_reinitialize ();
       let ctx = Context.auto () in
       let%op y = ({ hey = 7.0 } * ([ 2.0 ] : q)) + ([ 1.0 ] : p) in
@@ -94,10 +102,15 @@ let () =
       let a = TDSL.range_of_shape ~output_dims:[ n ] ~input_dims:[ n ] () in
       let b = TDSL.range_of_shape ~output_dims:[ n ] ~input_dims:[ n ] () in
       let%op c = a * b in
-      (* Only on hip, the backend that tears its stream down at exit: elsewhere the driver skips the
-         claim, and a synchronous backend would spend the seconds below right here. *)
+      (* Only on hip and cuda, the backends that tear their streams down at exit: elsewhere the
+         driver skips the claim, and a synchronous backend would spend the seconds below right
+         here. *)
       let runs, one_run =
-        if not (String.equal (Context.backend_name ctx) "hip") then (0, 0.)
+        if
+          not
+            (List.mem Exit_stream_teardown_marker.stream_teardown_backends
+               (Context.backend_name ctx) ~equal:String.equal)
+        then (0, 0.)
         else
           let ctx, routine = Train.to_routine ctx Train.IDX.empty (Train.forward c) in
           let ctx = Context.run ctx routine in

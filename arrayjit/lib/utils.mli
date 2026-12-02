@@ -563,6 +563,11 @@ type exit_teardown_resource = { what : string; is_idle : unit -> bool; teardown 
 val bounded_exit_teardown : exit_teardown_resource list -> exit_teardown_outcome list
 (** Tears down each resource once idle, all under one exit timeout; never raises. *)
 
+val exit_teardown_observer : (what:string -> exit_teardown_outcome -> unit) option ref
+(** Test-only: when set, {!bounded_exit_teardown} tells it each resource's outcome, in order, once
+    all are settled. Nothing registered after a backend's exit teardown can run after it, so this is
+    how a test sees what that teardown did (gh-ocannl-1048). *)
+
 external device_init_deadline_supported : unit -> bool = "ocannl_device_init_deadline_supported"
 (** Whether this build can arm the device-init deadline at all (not on Windows). *)
 
