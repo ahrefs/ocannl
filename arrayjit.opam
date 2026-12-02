@@ -27,7 +27,7 @@ depends: [
   "sexplib"
   "num"
   "saturn_lockfree" {>= "0.5.0"}
-  "ppxlib" {>= "0.36.0" & < "0.39.0"}
+  "ppxlib" {>= "0.36.0" & < "0.40.0"}
   "ppx_compare"
   "ppx_enumerate"
   "ppx_hash"
@@ -39,7 +39,7 @@ depends: [
   "notty-community" {>= "2.4.0"}
   "ppx_minidebug" {>= "3.0.0"}
   "mtime" {>= "2.0.0"}
-  "metal" {os = "macos"}
+  "metal" {>= "0.1.2" & os = "macos"}
   "odoc" {with-doc}
 ]
 depopts: [
@@ -73,5 +73,5 @@ pin-depends: [
   ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#master"]
   ["cudajit.dev" "git+https://github.com/lukstafi/ocaml-cudajit.git#0.9.0"]
   ["hipjit.dev" "git+https://github.com/lukstafi/ocaml-hipjit.git#0.2.0"]
-  ["metal.dev" "git+https://github.com/lukstafi/ocaml-metal.git#main"]
+  ["metal.dev" "git+https://github.com/lukstafi/ocaml-metal.git#0.1.2"]
 ]

@@ -432,7 +432,15 @@ module Buffer : sig
     ?deallocator:(unit -> unit) ->
     ResourceOptions.t ->
     t
-  (** Creates a buffer that wraps existing memory without copying. *)
+  (** Creates a buffer that wraps existing memory without copying.
+
+      If [deallocator] is provided, Metal invokes it when the underlying [MTLBuffer] is deallocated,
+      which may occur on a thread Metal owns (entering the OCaml runtime from there, so it can stall
+      behind or deadlock with a host thread blocked in a Metal call that holds the runtime lock).
+      Because the deallocator closure is rooted until Metal invokes it, [deallocator] must not
+      retain the returned {!t} (even indirectly through a mutable cell or record) — capture only the
+      backing memory to be freed, otherwise the buffer can never become unreachable and both will
+      leak. *)
 
   val length : t -> int
   (** Gets the length of the buffer in bytes. *)
@@ -770,10 +778,22 @@ module CommandBuffer : sig
   (** Commits the command buffer for execution as soon as possible. *)
 
   val add_scheduled_handler : t -> (t -> unit) -> unit
-  (** Registers a block to be called when the buffer is scheduled. *)
+  (** Registers a block to be called when the buffer is scheduled.
+
+      The OCaml handler runs on a thread Metal owns, entering the OCaml runtime from there, so it
+      can stall behind (or deadlock with) a host thread blocked in a Metal call that holds the
+      runtime lock. Because this API uses a ctypes global-flagged block (native trampolines are
+      deferred), keep the command buffer value reachable past Metal's last use of the block,
+      including its internal release after invocation. *)
 
   val add_completed_handler : t -> (t -> unit) -> unit
-  (** Registers a block to be called when the buffer finishes execution. *)
+  (** Registers a block to be called when the buffer finishes execution.
+
+      The OCaml handler runs on a thread Metal owns, entering the OCaml runtime from there, so it
+      can stall behind (or deadlock with) a host thread blocked in a Metal call that holds the
+      runtime lock. Because this API uses a ctypes global-flagged block (native trampolines are
+      deferred), keep the command buffer value reachable past Metal's last use of the block,
+      including its internal release after invocation. *)
 
   val wait_until_scheduled : t -> unit
   (** Blocks the calling thread until the buffer is scheduled. *)
@@ -794,8 +814,56 @@ module CommandBuffer : sig
 
   val get_status : t -> Status.t
 
+  (** Structured error information from an [NSError] reported by a command buffer. See
+      {{:https://developer.apple.com/documentation/foundation/nserror} NSError} and
+      {{:https://developer.apple.com/documentation/metal/mtlcommandbuffererror}
+       MTLCommandBufferError}. *)
+  module Error : sig
+    (** Error codes defined by Metal for {!error_domain}. See
+        {{:https://developer.apple.com/documentation/metal/mtlcommandbuffererror}
+         MTLCommandBufferError}. *)
+    module Code : sig
+      type t =
+        | NoError
+        | Internal
+        | Timeout
+        | PageFault
+        | AccessRevoked
+        | NotPermitted
+        | OutOfMemory
+        | InvalidResource
+        | Memoryless
+        | DeviceRemoved
+        | StackOverflow
+        | Unknown of int64
+
+      val sexp_of_t : t -> Sexplib0.Sexp.t
+      val from_int64 : int64 -> t
+      val to_int64 : t -> int64
+    end
+
+    type t = { domain : string; code : int64; localized_description : string }
+
+    val sexp_of_t : t -> Sexplib0.Sexp.t
+
+    val error_domain : string
+    (** The Metal command buffer error domain ([MTLCommandBufferErrorDomain]). *)
+
+    val from_objc : Runtime.Objc.object_t -> t option
+    (** Extracts [domain], [code], and [localizedDescription] from an Objective-C [NSError] object,
+        or returns [None] when the pointer is [nil]. The non-nil pointer must be an [NSError]
+        instance. Preserves the full 64-bit [NSInteger] code and embedded NUL bytes in strings. *)
+  end
+
   val get_error : t -> string option
-  (** Gets the error object if the status is Error, otherwise None. *)
+  (** Gets the localized error description if the status is Error, otherwise None. See
+      {!get_error_info} to inspect the error's domain and code as well. *)
+
+  val get_error_info : t -> Error.t option
+  (** Gets the error's domain, code, and localized description if the status is Error, otherwise
+      None. See
+      {{:https://developer.apple.com/documentation/metal/mtlcommandbuffer/1443003-error}
+       MTLCommandBuffer.error}. *)
 
   val get_gpu_start_time : t -> float
   (** Gets the host time (seconds) when the GPU started executing the buffer. *)
@@ -1084,7 +1152,13 @@ module SharedEvent : sig
   (** Schedules a notification handler block to be called when the event's signaled value reaches or
       exceeds the specified value. See
       {{:https://developer.apple.com/documentation/metal/mtlsharedevent/notify(_:atvalue:block:)?language=objc}
-       notifyListener:atValue:block:}. *)
+       notifyListener:atValue:block:}.
+
+      The OCaml handler runs on the listener's dispatch queue thread, entering the OCaml runtime
+      from there, so it can stall behind (or deadlock with) a host thread blocked in a Metal call
+      that holds the runtime lock. Because this API uses a ctypes global-flagged block (native
+      trampolines are deferred), keep the shared event value reachable past Metal's last use of the
+      block, including its internal release after invocation. *)
 
   val new_shared_event_handle : t -> SharedEventHandle.t
   (** Creates a serializable handle for this shared event. See
