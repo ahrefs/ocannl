@@ -1,5 +1,9 @@
 both device children exit normally: true
 an at_exit handler registered before the device opened still reads it at exit: true
+the exit teardown destroys every opened device stream: true
+with a timeout of 0, the exit teardown leaves every device stream: true
+the exit teardown leaves no live stream: true
+with a timeout of 0, every stream live before exit stays live: true
 the exit teardown leaves no leaked-signal report: true
 without the teardown, the runtime reports leaked signals: true
 the graph-capturing device child exits normally: true

@@ -3215,6 +3215,8 @@ let default_exit_stream_teardown_timeout = 2.0
 type exit_teardown_resource = { what : string; is_idle : unit -> bool; teardown : unit -> unit }
 (** One resource for {!bounded_exit_teardown}: [what] names it in diagnostics. *)
 
+let exit_teardown_observer : (what:string -> exit_teardown_outcome -> unit) option ref = ref None
+
 (** Process-exit teardown of device resources (a GPU backend's streams), under ONE bound shared by
     all of them (gh-ocannl-1036). Meant to run from [Stdlib.at_exit]: polls every resource's
     [is_idle] in turn, calls a resource's [teardown] as soon as it is idle, and stops at
@@ -3228,7 +3230,8 @@ type exit_teardown_resource = { what : string; is_idle : unit -> bool; teardown 
     process that dies by a fatal signal never runs [at_exit] at all; one that ends on an uncaught
     exception does (the runtime runs [at_exit] before reporting it), which is why the bound, not an
     exit-status test, is what keeps a failing process from being held. *)
-let bounded_exit_teardown (resources : exit_teardown_resource list) : exit_teardown_outcome list =
+let bounded_exit_teardown_unobserved (resources : exit_teardown_resource list) :
+    exit_teardown_outcome list =
   let note fmt =
     Printf.ksprintf (fun line -> try Stdio.eprintf "OCANNL: %s\n%!" line with _ -> ()) fmt
   in
@@ -3288,6 +3291,15 @@ let bounded_exit_teardown (resources : exit_teardown_resource list) : exit_teard
     in
     poll ();
     Array.to_list outcomes |> List.map ~f:(Option.value ~default:Still_busy)
+
+(* The observer runs after every outcome is settled, and like the rest of the teardown nothing it
+   raises escapes. *)
+let bounded_exit_teardown resources =
+  let outcomes = bounded_exit_teardown_unobserved resources in
+  Option.iter !exit_teardown_observer ~f:(fun observe ->
+      List.iter2_exn resources outcomes ~f:(fun { what; _ } outcome ->
+          try observe ~what outcome with _ -> ()));
+  outcomes
 
 external device_init_deadline_supported : unit -> bool = "ocannl_device_init_deadline_supported"
 (** Whether this build can arm the device-init deadline at all (not on Windows, which has no

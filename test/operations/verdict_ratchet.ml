@@ -6231,6 +6231,10 @@ let exempt_leg_gate_calls : (string * int * string) list =
       2,
       "local bracket helper with_probe passes a Ctypes Dl.dlopen handle of a standalone host C \
        compiler probe, independent of OCANNL codegen" );
+    ( "test/operations/exit_stream_teardown.ml:Exit_stream_teardown_marker.stream_teardown_backends",
+      2,
+      "a literal list of backend names, shared with the child so it is spelled once; the \
+       teardown's outcomes are the claims, and the gate reads no value the teardown computes" );
     ( "test/operations/launch_predicate_parity.ml:Autotune.c_a",
       1,
       "reads the conv site's input precision node from the test fixture lowering for \

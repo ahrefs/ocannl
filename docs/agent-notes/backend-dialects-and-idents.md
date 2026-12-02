@@ -865,8 +865,12 @@ configuration.
   (stderr says `still busy`). An instantiated graph that outlives the process brings it back too
   (`seeded_default` on minix printed it with `gpu_graph_capture` on and not off, gh-ocannl-1370),
   so the same teardown first destroys the `hipGraphExec`s graph-captured routines still cache
-  (gh-ocannl-1445, backend-memory.md). CUDA stays without it: the driver reports nothing and cudajit
-  (0.8.0) exposes no eager `Stream.destroy`. `test/operations/exit_stream_teardown` pins both.
+  (gh-ocannl-1445, backend-memory.md). CUDA has the same teardown since gh-ocannl-1048 (cudajit
+  0.9.0's idempotent `Stream.destroy`): graphs, then the stream, per device under the one bound,
+  and only once every stream is torn down are registered host arrays unregistered. Its driver
+  reports nothing when a stream outlives the process, so `test/operations/exit_stream_teardown`
+  reads the teardown's own outcomes through the test-only `Utils.exit_teardown_observer` on both
+  backends, beside hip's leak-report claims.
 
 - A rank-zero packed uniform draw consumes lane zero of its full random block and stores it at
   flat offset zero, the same prefix as a singleton draw (gh-ocannl-2153). `Set_from_vec`'s indices

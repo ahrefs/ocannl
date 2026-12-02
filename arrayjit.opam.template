@@ -1,7 +1,7 @@
 pin-depends: [
   ["ppx_minidebug.dev" "git+https://github.com/lukstafi/ppx_minidebug.git#main"]
   ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#master"]
-  ["cudajit.dev" "git+https://github.com/lukstafi/ocaml-cudajit.git#0.8.0"]
+  ["cudajit.dev" "git+https://github.com/lukstafi/ocaml-cudajit.git#0.9.0"]
   ["hipjit.dev" "git+https://github.com/lukstafi/ocaml-hipjit.git#0.2.0"]
   ["metal.dev" "git+https://github.com/lukstafi/ocaml-metal.git#0.1.2"]
 ]

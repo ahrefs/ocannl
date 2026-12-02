@@ -15,9 +15,16 @@
    back either (gh-ocannl-1445): the teardown destroys the cached graphs before the stream, and the
    child reports how many there were, so the claim cannot pass over a run that captured none.
 
-   The bound is the other property: a crashing or hung process must not be held at exit. On hip, a
-   stream with seconds of work queued at exit holds the teardown for the bound and no longer (that
-   stream then goes undestroyed, and reported). On every backend, a stand-in stream that never
+   The CUDA backend destroys its streams at exit too (gh-ocannl-1048), but the CUDA driver reports
+   nothing when one outlives the process. So on both, the child prints the outcome the backend's
+   teardown reached for each device stream ([Utils.exit_teardown_observer]): torn down with the
+   teardown on, disabled with it off. An outcome only says the teardown returned, so the child also
+   reads the driver's census of live streams before exit and once the teardown settled: none left
+   with it on, all of them with it off.
+
+   The bound is the other property: a crashing or hung process must not be held at exit. On hip and
+   cuda, a stream with seconds of work queued at exit holds the teardown for the bound and no longer
+   (that stream then goes undestroyed, and reported). On every backend, a stand-in stream that never
    becomes idle, and whose teardown would hang for an hour, delays exit by the bound and no more, on
    a normal exit and on an uncaught exception alike, while an idle one is torn down and a timeout of
    0 tears nothing down. A hung GPU cannot be staged on demand, so the stand-in exercises the same
@@ -114,6 +121,61 @@ let device_arms () =
      the device (7 * 2 + 1), so the backend's teardown ran after it rather than under it. *)
   p "an at_exit handler registered before the device opened still reads it at exit"
     (String.is_substring on_out ~substring:"read at exit: 15\n");
+  (* gh-ocannl-1048: where the exit teardown destroys device streams, it reports every opened
+     device's stream torn down, and with the teardown off, disabled -- a direct reading, so it holds
+     on cuda, whose driver reports nothing when a stream outlives the process. *)
+  let stream_outcomes out =
+    String.split_lines out
+    |> List.filter_map ~f:(String.chop_prefix ~prefix:"exit teardown: ")
+    |> List.filter_map ~f:(fun line ->
+        match String.rsplit2 line ~on:':' with
+        | Some (what, outcome) when String.is_substring what ~substring:" stream of device " ->
+            Some (String.strip outcome)
+        | _ -> None)
+  in
+  eprintf
+    "device stream teardown outcomes: [%s] with the teardown, [%s] without (not part of the golden)\n\
+     %!"
+    (String.concat ~sep:"; " (stream_outcomes on_out))
+    (String.concat ~sep:"; " (stream_outcomes off_out));
+  let stream_leg =
+    Verdict.leg
+      ~when_:
+        (List.mem Exit_stream_teardown_marker.stream_teardown_backends (backend_of on_out)
+           ~equal:String.equal
+        && String.equal (backend_of on_out) (backend_of off_out))
+      ~on:(backend_of on_out) ()
+  in
+  in_leg ~leg:stream_leg "the exit teardown destroys every opened device stream" (fun label ->
+      p_all label (stream_outcomes on_out) ~f:(String.equal "torn_down"));
+  in_leg ~leg:stream_leg "with a timeout of 0, the exit teardown leaves every device stream"
+    (fun label -> p_all label (stream_outcomes off_out) ~f:(String.equal "disabled"));
+  (* The outcomes say the teardown returned; the driver's census says the streams are gone: with the
+     teardown, from at least one before exit to none once it settled, and without it, as many after
+     as before. *)
+  let census out prefix =
+    String.split_lines out
+    |> List.filter_map ~f:(String.chop_prefix ~prefix)
+    |> List.last |> Option.bind ~f:Int.of_string_opt
+  in
+  let before out = census out "live streams before exit: "
+  and after out = census out "live streams after exit teardown: " in
+  eprintf
+    "live streams before/after exit: %s/%s with the teardown, %s/%s without (not part of the golden)\n\
+     %!"
+    (Option.value_map (before on_out) ~default:"?" ~f:Int.to_string)
+    (Option.value_map (after on_out) ~default:"?" ~f:Int.to_string)
+    (Option.value_map (before off_out) ~default:"?" ~f:Int.to_string)
+    (Option.value_map (after off_out) ~default:"?" ~f:Int.to_string);
+  in_leg ~leg:stream_leg "the exit teardown leaves no live stream" (fun label ->
+      p label
+        (Option.exists (before on_out) ~f:(fun n -> n >= 1)
+        && Option.equal Int.equal (after on_out) (Some 0)));
+  in_leg ~leg:stream_leg "with a timeout of 0, every stream live before exit stays live"
+    (fun label ->
+      p label
+        (Option.exists (before off_out) ~f:(fun n -> n >= 1)
+        && Option.equal Int.equal (after off_out) (before off_out)));
   (* On hip with a ROCr build that reports leaks, both claims are made; elsewhere both are skipped
      by name, in the order they are made (gh-ocannl-1703). *)
   let leg =
@@ -197,12 +259,18 @@ let busy_device_arm () =
   |> List.filter ~f:(fun l ->
       String.is_substring l ~substring:"queued" || String.is_substring l ~substring:"still busy")
   |> List.iter ~f:(eprintf "device_busy child: %s\n");
-  let claim = "a device still busy at exit delays the teardown by the bound and no more" in
-  if not (String.equal backend "hip") then skipped ~backend claim
-  else
-    p claim
-      (code = 0
-      && Option.exists teardown_seconds ~f:(fun t -> Float.(t >= bound && t < bound +. 5.)))
+  in_leg
+    ~leg:
+      (Verdict.leg
+         ~when_:
+           (List.mem Exit_stream_teardown_marker.stream_teardown_backends backend
+              ~equal:String.equal)
+         ~on:backend ())
+    "a device still busy at exit delays the teardown by the bound and no more"
+    (fun label ->
+      p label
+        (code = 0
+        && Option.exists teardown_seconds ~f:(fun t -> Float.(t >= bound && t < bound +. 5.))))
 
 let stand_in_arms () =
   let busy mode ~expected_code ~label =
