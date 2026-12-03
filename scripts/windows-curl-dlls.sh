@@ -29,11 +29,13 @@ cygwin_dir=$1
 root=$cygwin_dir/root
 bin=$root/usr/x86_64-w64-mingw32/sys-root/mingw/bin
 objdump=$root/bin/x86_64-w64-mingw32-objdump.exe
+cygpath_bin=cygpath
+[ ! -x /usr/bin/cygpath ] || cygpath_bin=/usr/bin/cygpath
 
 dump() {
   local native_dll
   [ -f "$bin/$1" ] || { printf 'windows-curl-dlls: missing %s\n' "$bin/$1" >&2; return 2; }
-  native_dll=$(cygpath -am "$bin/$1") || return 2
+  native_dll=$("$cygpath_bin" -am "$bin/$1") || return 2
   "$objdump" -p "$native_dll" || { printf 'windows-curl-dlls: cannot inspect %s\n' "$bin/$1" >&2; return 2; }
 }
 
@@ -118,8 +120,8 @@ if [ "${2:-}" != --repair ]; then exit 1; fi
 # update unrelated packages. Healthy roots never need this pin.
 installer=$cygwin_dir/setup-x86_64.exe
 [ -x "$installer" ] || die "missing $installer"
-native_root=$(cygpath -aw "$root") || die "cannot resolve $root"
-native_cache=$(cygpath -aw "$cygwin_dir/cache") || die "cannot resolve $cygwin_dir/cache"
+native_root=$("$cygpath_bin" -aw "$root") || die "cannot resolve $root"
+native_cache=$("$cygpath_bin" -aw "$cygwin_dir/cache") || die "cannot resolve $cygwin_dir/cache"
 printf 'windows-curl-dlls: updating mingw64-x86_64-libidn2 in %s\n' "$root"
 MSYS2_ARG_CONV_EXCL='*' "$installer" --root "$native_root" --arch x86_64 \
   --quiet-mode noinput --no-admin --no-shortcuts --no-startmenu --no-desktop \

@@ -363,9 +363,12 @@ else
   ok "opam root $OPAM_ROOT_RAW"
 fi
 
-# opam prints a native path; the rest of this script needs a POSIX one.
-if command -v cygpath >/dev/null 2>&1 && [ -n "$OPAM_ROOT_RAW" ]; then
-  OPAM_ROOT="$(cygpath -u "$OPAM_ROOT_RAW")"
+# Use this shell's cygpath. The one on PATH can come from the opam switch and
+# return /cygdrive paths after the user has configured a Git Bash session.
+cygpath_bin=cygpath
+[ ! -x /usr/bin/cygpath ] || cygpath_bin=/usr/bin/cygpath
+if command -v "$cygpath_bin" >/dev/null 2>&1 && [ -n "$OPAM_ROOT_RAW" ]; then
+  OPAM_ROOT="$("$cygpath_bin" -u "$OPAM_ROOT_RAW")"
 else
   OPAM_ROOT="$OPAM_ROOT_RAW"
 fi
