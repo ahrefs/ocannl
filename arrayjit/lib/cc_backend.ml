@@ -2040,6 +2040,21 @@ struct
       | Ops.Single_prec _ | Ops.Double_prec _ -> Some (C_syntax.Blend_truth blend)
       | _ -> None
 
+  (* On native Windows (MSVCRT mingw-w64), [sin]/[cos]/[sinf]/[cosf] lose argument reduction past
+     ~2^22 (gh-ocannl-2614), so route [Sin]/[Cos] through [Builtins_cc]'s Payne-Hanek helpers there
+     while keeping non-Windows codegen byte-identical. *)
+  let cc_unop_c_syntax prec op =
+    if Sys.win32 then
+      match (op, prec) with
+      | Ops.Sin, (Ops.Single_prec _ | Ops.Half_prec _ | Ops.Bfloat16_prec _) ->
+          ("ocannl_cc_sinf(", ")")
+      | Ops.Cos, (Ops.Single_prec _ | Ops.Half_prec _ | Ops.Bfloat16_prec _) ->
+          ("ocannl_cc_cosf(", ")")
+      | Ops.Sin, _ -> ("ocannl_cc_sin(", ")")
+      | Ops.Cos, _ -> ("ocannl_cc_cos(", ")")
+      | _ -> Ops.unop_c_syntax prec op
+    else Ops.unop_c_syntax prec op
+
   let unop_syntax prec op v =
     match op with
     | Ops.Uint4x32_to_prec_uniform1 ->
@@ -2047,7 +2062,7 @@ struct
            per-precision float-bridging below must not wrap it (e.g. [fp8_to_single] on a uint4x32_t
            would not even compile); the builtin already returns the result precision's storage
            type. *)
-        let op_prefix, op_suffix = Ops.unop_c_syntax prec op in
+        let op_prefix, op_suffix = cc_unop_c_syntax prec op in
         let open PPrint in
         group (string op_prefix ^^ v ^^ string op_suffix)
     | _ -> (
@@ -2056,25 +2071,25 @@ struct
             (* For BFloat16, perform operations in float precision *)
             let open PPrint in
             let float_v = string "bfloat16_to_single(" ^^ v ^^ string ")" in
-            let op_prefix, op_suffix = Ops.unop_c_syntax Ops.single op in
+            let op_prefix, op_suffix = cc_unop_c_syntax Ops.single op in
             let float_result = group (string op_prefix ^^ float_v ^^ string op_suffix) in
             narrow_from_single prec float_result
         | Ops.Fp8_prec _ ->
             (* For FP8, perform operations in float precision *)
             let open PPrint in
             let float_v = string "fp8_to_single(" ^^ v ^^ string ")" in
-            let op_prefix, op_suffix = Ops.unop_c_syntax Ops.single op in
+            let op_prefix, op_suffix = cc_unop_c_syntax Ops.single op in
             let float_result = group (string op_prefix ^^ float_v ^^ string op_suffix) in
             narrow_from_single prec float_result
         | Ops.Half_prec _ ->
             (* For Half, perform operations in float precision on non-native systems *)
             let open PPrint in
             let float_v = string "HALF_TO_FP(" ^^ v ^^ string ")" in
-            let op_prefix, op_suffix = Ops.unop_c_syntax Ops.single op in
+            let op_prefix, op_suffix = cc_unop_c_syntax Ops.single op in
             let float_result = group (string op_prefix ^^ float_v ^^ string op_suffix) in
             string "FLOAT_TO_HALF(" ^^ float_result ^^ string ")"
         | _ ->
-            let op_prefix, op_suffix = Ops.unop_c_syntax prec op in
+            let op_prefix, op_suffix = cc_unop_c_syntax prec op in
             let open PPrint in
             group (string op_prefix ^^ v ^^ string op_suffix))
 end

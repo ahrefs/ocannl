@@ -368,6 +368,30 @@ CAMLprim double arrayjit_round_to_half_unboxed(double f)
   return (double)HALF_TO_FLOAT(double_to_half(f));
 }
 
+/* Host-side trig wrappers sharing Builtins_cc's MSVCRT mingw-w64 Payne-Hanek reduction
+   (gh-ocannl-2614); on POSIX and UCRT Windows ocannl_cc_sin/ocannl_cc_cos reduce to direct libm calls. */
+CAMLprim value arrayjit_ocannl_sin_ocaml(value v_float)
+{
+  CAMLparam1(v_float);
+  CAMLreturn(caml_copy_double(ocannl_cc_sin(Double_val(v_float))));
+}
+
+CAMLprim double arrayjit_ocannl_sin_unboxed(double x)
+{
+  return ocannl_cc_sin(x);
+}
+
+CAMLprim value arrayjit_ocannl_cos_ocaml(value v_float)
+{
+  CAMLparam1(v_float);
+  CAMLreturn(caml_copy_double(ocannl_cc_cos(Double_val(v_float))));
+}
+
+CAMLprim double arrayjit_ocannl_cos_unboxed(double x)
+{
+  return ocannl_cc_cos(x);
+}
+
 // TODO: a more efficient approach would involve computing strides once and using memcpy
 // for contiguous inner slices, but that adds complexity.
 CAMLprim value arrayjit_copy_with_padding(value v_source, value v_target, value v_padding)

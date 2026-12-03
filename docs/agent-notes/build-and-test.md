@@ -2547,6 +2547,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `benchmarks/cell_group.process_is_alive` is the portable form — a zero-timeout wait on a process
   handle, where `WAIT_TIMEOUT` means "still running". `signal.SIGKILL` does not exist there either;
   `os.kill` with any other signal is `TerminateProcess`.
+- MSVCRT mingw-w64 `Float.sin`/`Float.cos` (and `cc`'s libm `sinf`/`cosf`/`sin`/`cos`) lose
+  argument reduction past ~2^22 (gh-ocannl-2614): test-side f64 trig oracles must use
+  `Trig_reference` (`test/support/trig_reference.ml`), while Windows `cc` kernels and
+  `Ops.interpret_unop` share `Builtins_cc`'s guarded Payne–Hanek helpers (details in
+  `docs/agent-notes/backend-precision-and-simd.md`).
 
 ## Dune mechanics
 

@@ -3318,7 +3318,7 @@ files.
   (92 of 1048576 sampled results differ from `precise::` bitwise). Fast `tanh` returns 0 for x
   from about 43.7 and NaN from about 44.4 up (+inf included), +0 for -0, flushes |x| < 2^-26 to 0, and is 2050 ulps off
   around 2^-12 and 26 around 2^-5 -- the narrowed half form's 1024 half ulps came from here. So
-  `sin`/`cos` at every float precision render through `Builtins_metal`'s `ocannl_sin`/`ocannl_cos`
+  `sin`/`cos` at every float precision render through `Builtins_metal`'s `ocannl_cc_sin`/`ocannl_cc_cos`
   (`fabs(x) < 0x1p22f ? sin(x) : precise::sin(x)`: NaN fails the compare), and f32/bf16 `tanh` as
   `precise::tanh` (within 2 ulps everywhere, and bitwise the legacy policy's `tanh`, whose functions
   are the precise ones). Cost: 1.4x (guard) and 4x (`precise::tanh`) on 1024 back-to-back
@@ -3392,6 +3392,22 @@ files.
     backend.
   - `__tanhf`: 2^-10.987 relative. `__expf`: `2 + 1.173 |x|` ulps, exact at the overflow edge.
   - FTZ: f32 subnormals flush, as on Metal.
+
+- **Native Windows (MSVCRT mingw-w64) `sin`/`cos`/`sinf`/`cosf` lose argument reduction from ~2^22
+  onward, so both cc kernels and host folding use `Builtins_cc`'s Payne–Hanek reducer there**
+  (gh-ocannl-2614; measured on `elite-nv-win` with `x86_64-w64-mingw32-gcc`: `sin(2^22)` is off by
+  11 f64 ulps, `cos(0x1.e5p+23)` by 1.5e6 f64 ulps, f32 `sin(-2^100)` by 2.66e7 f32 ulps, and f32
+  `cos(0x1.2c4p+90)` by 2.23e11 f32 ulps, consistent with x87-style ~66-bit `pi` reduction, while
+  `|x| <= pi/4` stays within 1 f64 ulp). `Builtins_cc` defines `static inline` `ocannl_cc_rem_pio2`,
+  `ocannl_cc_sin`, `ocannl_cc_cos`, `ocannl_cc_sinf`, and `ocannl_cc_cosf` guarded by
+  `#if (defined(__MINGW32__) && !defined(_UCRT)) || defined(ARRAYJIT_FORCE_TRIG_REDUCTION)` (direct
+  libm calls elsewhere); `Cc_backend.CC_syntax_config.unop_syntax` routes `Sin`/`Cos` through them
+  only under `Sys.win32` (keeping non-Windows codegen byte-identical), and `Ops.interpret_unop`
+  reaches the same `ocannl_cc_sin`/`ocannl_cc_cos` via `builtins.c` so host constant folding agrees across
+  backends. Test-side f64 `sin`/`cos` oracles must use `Trig_reference` (`test/support/trig_reference.ml`),
+  never host `Float.sin`/`Float.cos`; `trig_reference_values` and `cc_trig_reduction` (compiling
+  `Builtins_cc.source` with `-DARRAYJIT_FORCE_TRIG_REDUCTION`) pin both implementations across all f64
+  exponents `0..1023`.
 
 - **`sqrt`, `rsqrt`, `pow` and `fmod` on the special values, audited** (gh-ocannl-1684; the same
   test, extended: the unary pair joins the op table, the binary pair runs over a grid of ±0, ±inf,

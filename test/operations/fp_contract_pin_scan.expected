@@ -89,6 +89,7 @@ test/operations/autotune_seeded_seed.ml -- not-cc: the value claims compare real
 test/operations/bf16_local_scratch.ml -- no-contraction: the kernel moves, converts and zeroes values, and the packed uniform conversion contains no multiply-add
 test/operations/bf16_subnormal_storage.ml -- no-contraction: the legs copy, convert, add or halve; no product feeds an add
 test/operations/branchless_select.ml -- exact-operands: selects, adds and a pool gradient multiplying dyadic weights by one
+test/operations/cc_trig_reduction.ml -- pinned off
 test/operations/cc_workgroup_shared_staging.ml -- exact-operands: dyadic small operands whose products and sums stay exact in f32
 test/operations/coalesce_numerics.ml -- pinned off
 test/operations/codegen_text_scan_cases.ml -- not-executed: the bitwise text is fixture prose a codegen-text scan classifies

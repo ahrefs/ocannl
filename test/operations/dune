@@ -5233,6 +5233,28 @@
    cc_toolchain_attribution-macro_label.expected
    cc_toolchain_attribution-macro_label.actual)))
 
+; gh-ocannl-2614: pin Builtins_cc's Payne-Hanek trig reduction (compiled under
+; -DARRAYJIT_FORCE_TRIG_REDUCTION on every OS), executed cc f64 sin/cos, host constant-folded
+; sin/cos, and non-Windows bit-identity of Ops.interpret_unop with Float.sin/Float.cos.
+
+(test
+ ; ocannl-backend: cc -- probes the configured host C compiler and executes cc trig kernels.
+ (name cc_trig_reduction)
+ (package neural_nets_lib)
+ (modules cc_trig_reduction)
+ (deps ocannl_config)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  ctypes
+  ctypes.foreign
+  arrayjit.verdict
+  ll_test
+  trig_reference
+  arrayjit.context))
+
 ; gh-ocannl-678: serial barrier-fission rendering of workgroup-shared staging on cc, with parity
 ; across backends and deterministic negative controls for missing/misplaced barriers and cross-nest
 ; grid misalignment.

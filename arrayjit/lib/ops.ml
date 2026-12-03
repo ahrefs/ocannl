@@ -814,34 +814,46 @@ let interpret_binop =
         invalid_arg
           "Ops.interpret_binop: Uint4x32_to_prec_uniform_lane argument outside the domain of float"
 
-let interpret_unop op v =
-  let open Float in
-  match op with
-  | Identity -> v
-  | Relu when v >= 0. -> v
-  | Relu -> 0.
-  | Satur01 when v <= 0. -> 0.
-  | Satur01 when v >= 1. -> 1.
-  | Satur01 -> v
-  | Exp -> exp v
-  | Log -> log v
-  | Exp2 -> 2. ** v
-  | Log2 -> log v / log 2.
-  | Sin -> sin v
-  | Cos -> cos v
-  | Sqrt -> sqrt v
-  | Recip -> 1. / v
-  | Recip_sqrt -> 1. / sqrt v
-  | Neg -> ~-.v
-  | Trunc -> round_towards_zero v
-  | Tanh_approx -> tanh v
-  | Not -> if v = 0. then 1. else 0.
-  | Round_prec ->
-      (* The target precision is the operand's annotation, which this table never sees. *)
-      invalid_arg "Ops.interpret_unop: Round_prec rounds to an annotation, outside this table"
-  | Uint4x32_to_prec_uniform1 ->
-      invalid_arg
-        "Ops.interpret_unop: Uint4x32_to_prec_uniform1 argument outside the domain of float"
+(* Kept private so [dead_export_scan] sees no unreferenced public wrappers: [interpret_unop] is
+   their sole consumer (gh-ocannl-2614). *)
+let interpret_unop =
+  let module Trig = struct
+    external sin : (float[@unboxed]) -> (float[@unboxed])
+      = "arrayjit_ocannl_sin_ocaml" "arrayjit_ocannl_sin_unboxed"
+    [@@noalloc]
+
+    external cos : (float[@unboxed]) -> (float[@unboxed])
+      = "arrayjit_ocannl_cos_ocaml" "arrayjit_ocannl_cos_unboxed"
+    [@@noalloc]
+  end in
+  fun op v ->
+    let open Float in
+    match op with
+    | Identity -> v
+    | Relu when v >= 0. -> v
+    | Relu -> 0.
+    | Satur01 when v <= 0. -> 0.
+    | Satur01 when v >= 1. -> 1.
+    | Satur01 -> v
+    | Exp -> exp v
+    | Log -> log v
+    | Exp2 -> 2. ** v
+    | Log2 -> log v / log 2.
+    | Sin -> Trig.sin v
+    | Cos -> Trig.cos v
+    | Sqrt -> sqrt v
+    | Recip -> 1. / v
+    | Recip_sqrt -> 1. / sqrt v
+    | Neg -> ~-.v
+    | Trunc -> round_towards_zero v
+    | Tanh_approx -> tanh v
+    | Not -> if v = 0. then 1. else 0.
+    | Round_prec ->
+        (* The target precision is the operand's annotation, which this table never sees. *)
+        invalid_arg "Ops.interpret_unop: Round_prec rounds to an annotation, outside this table"
+    | Uint4x32_to_prec_uniform1 ->
+        invalid_arg
+          "Ops.interpret_unop: Uint4x32_to_prec_uniform1 argument outside the domain of float"
 
 let interpret_ternop op v1 v2 v3 =
   let open Float in

@@ -2139,6 +2139,207 @@ ARRAYJIT_BUILTIN_LINKAGE uint64_t uint4x32_to_uint64_uniform_lane(uint4x32_t x, 
   ]
 
 let lane_precision_id, builtins =
+  (* Accurate Payne-Hanek trig reduction for native Windows MSVCRT mingw-w64 (gh-ocannl-2614).
+     MSVCRT mingw-w64's x87-style sin/cos/sinf/cosf lose reduction from ~2^22 onward, while staying
+     within 1 f64 ulp on |x| <= pi/4. On UCRT Windows and non-Windows hosts the helpers collapse to
+     direct libm calls; compiling with -DARRAYJIT_FORCE_TRIG_REDUCTION exercises the exact C reducer
+     on Linux and macOS. Non-OCANNL_ keys export into builtins_shared.h so host constant folding
+     (Ops.interpret_unop via builtins.c) shares one implementation with cc kernels. *)
+  let trig_builtins =
+    [
+      ( "ocannl_cc_rem_pio2",
+        {|
+#if (defined(__MINGW32__) && !defined(_UCRT)) || defined(ARRAYJIT_FORCE_TRIG_REDUCTION)
+static inline int ocannl_cc_rem_pio2(double ax, double *r_out) {
+  /* 38 uint32_t words = 1216 fractional bits of 2/pi (600-digit Python Decimal). */
+  static const uint32_t two_over_pi[38] = {
+    0xa2f9836eu, 0x4e441529u, 0xfc2757d1u, 0xf534ddc0u, 0xdb629599u, 0x3c439041u,
+    0xfe5163abu, 0xdebbc561u, 0xb7246e3au, 0x424dd2e0u, 0x06492eeau, 0x09d1921cu,
+    0xfe1deb1cu, 0xb129a73eu, 0xe88235f5u, 0x2ebb4484u, 0xe99c7026u, 0xb45f7e41u,
+    0x3991d639u, 0x835339f4u, 0x9c845f8bu, 0xbdf9283bu, 0x1ff897ffu, 0xde05980fu,
+    0xef2f118bu, 0x5a0a6d1fu, 0x6d367ecfu, 0x27cb09b7u, 0x4f463f66u, 0x9e5fea2du,
+    0x7527bac7u, 0xebe5f17bu, 0x3d0739f7u, 0x8a5292eau, 0x6bfb5fb1u, 0x1f8d5d08u,
+    0x56033046u, 0xfc7b6bacu
+  };
+  uint64_t abs_bits;
+  memcpy(&abs_bits, &ax, sizeof(abs_bits));
+  int exp = (int)(abs_bits >> 52) - 1023;
+  uint64_t m = (abs_bits & 0x000fffffffffffffull) | 0x0010000000000000ull;
+  int e = exp - 52;
+  int w0 = (e > 2) ? (e - 2) / 32 : 0;
+  uint64_t m_lo = m & 0xffffffffull;
+  uint64_t m_hi = m >> 32;
+  uint32_t u[9];
+  u[0] = 0u;
+  u[1] = 0u;
+  uint64_t carry = 0u;
+  for (int k = 6; k >= 0; --k) {
+    uint64_t p = (uint64_t)two_over_pi[w0 + k] * m_lo + carry;
+    u[k + 2] = (uint32_t)p;
+    carry = p >> 32;
+  }
+  u[1] = (uint32_t)carry;
+  carry = 0u;
+  for (int k = 6; k >= 0; --k) {
+    uint64_t p = (uint64_t)two_over_pi[w0 + k] * m_hi + (uint64_t)u[k + 1] + carry;
+    u[k + 1] = (uint32_t)p;
+    carry = p >> 32;
+  }
+  u[0] = (uint32_t)carry;
+  int frac_bits = 32 * (w0 + 7) - e;
+  int int_word = 8 - (frac_bits / 32);
+  int int_shift = frac_bits % 32;
+  uint32_t q_floor;
+  if (int_shift == 0) {
+    q_floor = u[int_word] & 3u;
+  } else if (int_shift <= 30) {
+    q_floor = (u[int_word] >> int_shift) & 3u;
+  } else {
+    q_floor = (u[int_word] >> 31) | ((u[int_word - 1] & 1u) << 1);
+  }
+  for (int j = 0; j < int_word; ++j) u[j] = 0u;
+  if (int_shift == 0) {
+    u[int_word] = 0u;
+  } else {
+    u[int_word] &= (1u << int_shift) - 1u;
+  }
+  int top_bit_idx = frac_bits - 1;
+  int top_word = 8 - (top_bit_idx / 32);
+  int top_shift = top_bit_idx % 32;
+  int neg_rem = (int)((u[top_word] >> top_shift) & 1u);
+  int quad = (int)((q_floor + (uint32_t)neg_rem) & 3u);
+  if (neg_rem) {
+    uint32_t c = 1u;
+    for (int j = 8; j > int_word; --j) {
+      uint64_t v = (uint64_t)(~u[j]) + (uint64_t)c;
+      u[j] = (uint32_t)v;
+      c = (uint32_t)(v >> 32);
+    }
+    if (int_shift > 0) {
+      uint32_t mask = (1u << int_shift) - 1u;
+      u[int_word] = ((~u[int_word]) + c) & mask;
+    }
+  }
+  int first = 0;
+  while (first < 9 && u[first] == 0u) ++first;
+  if (first == 9) {
+    *r_out = 0.0;
+    return quad;
+  }
+  int lz = 0;
+  uint32_t top = u[first];
+  while ((top & 0x80000000u) == 0u) {
+    top <<= 1;
+    ++lz;
+  }
+  uint32_t w_a = u[first];
+  uint32_t w_b = (first + 1 < 9) ? u[first + 1] : 0u;
+  uint32_t w_c = (first + 2 < 9) ? u[first + 2] : 0u;
+  uint64_t f64;
+  if (lz == 0) {
+    f64 = ((uint64_t)w_a << 32) | (uint64_t)w_b;
+  } else {
+    f64 = ((uint64_t)w_a << (32 + lz)) | ((uint64_t)w_b << lz) | ((uint64_t)w_c >> (32 - lz));
+  }
+  int msb = (8 - first) * 32 + (31 - lz);
+  int scale = msb - frac_bits - 63;
+  double f_hi = (double)(f64 >> 32) * 4294967296.0;
+  double f_lo = (double)(f64 & 0xffffffffull);
+  const double pio2_hi = 0x1.921fb54442d18p+0;
+  const double pio2_lo = 0x1.1a62633145c07p-54;
+  double r = ldexp(f_hi * pio2_hi + (f_hi * pio2_lo + f_lo * pio2_hi), scale);
+  *r_out = neg_rem ? -r : r;
+  return quad;
+}
+#endif
+|},
+        [] );
+      ( "ocannl_cc_sin",
+        {|
+static inline double ocannl_cc_sin(double x) {
+#if (defined(__MINGW32__) && !defined(_UCRT)) || defined(ARRAYJIT_FORCE_TRIG_REDUCTION)
+  uint64_t bits;
+  memcpy(&bits, &x, sizeof(bits));
+  uint64_t abs_bits = bits & 0x7fffffffffffffffull;
+  if (abs_bits <= 0x3fe921fb54442d18ull) return sin(x);
+  if (abs_bits >= 0x7ff0000000000000ull) return NAN;
+  double ax;
+  memcpy(&ax, &abs_bits, sizeof(ax));
+  double r;
+  int quad = ocannl_cc_rem_pio2(ax, &r);
+  double res;
+  switch (quad) {
+    case 0: res = sin(r); break;
+    case 1: res = cos(r); break;
+    case 2: res = -sin(r); break;
+    default: res = -cos(r); break;
+  }
+  return (bits >> 63) ? -res : res;
+#else
+  return sin(x);
+#endif
+}
+|},
+        [ "ocannl_cc_rem_pio2" ] );
+      ( "ocannl_cc_cos",
+        {|
+static inline double ocannl_cc_cos(double x) {
+#if (defined(__MINGW32__) && !defined(_UCRT)) || defined(ARRAYJIT_FORCE_TRIG_REDUCTION)
+  uint64_t bits;
+  memcpy(&bits, &x, sizeof(bits));
+  uint64_t abs_bits = bits & 0x7fffffffffffffffull;
+  if (abs_bits <= 0x3fe921fb54442d18ull) return cos(x);
+  if (abs_bits >= 0x7ff0000000000000ull) return NAN;
+  double ax;
+  memcpy(&ax, &abs_bits, sizeof(ax));
+  double r;
+  int quad = ocannl_cc_rem_pio2(ax, &r);
+  switch (quad) {
+    case 0: return cos(r);
+    case 1: return -sin(r);
+    case 2: return -cos(r);
+    default: return sin(r);
+  }
+#else
+  return cos(x);
+#endif
+}
+|},
+        [ "ocannl_cc_rem_pio2" ] );
+      ( "ocannl_cc_sinf",
+        {|
+static inline float ocannl_cc_sinf(float x) {
+#if (defined(__MINGW32__) && !defined(_UCRT)) || defined(ARRAYJIT_FORCE_TRIG_REDUCTION)
+  uint32_t bits;
+  memcpy(&bits, &x, sizeof(bits));
+  uint32_t abs_bits = bits & 0x7fffffffu;
+  if (abs_bits <= 0x3f490fdau) return sinf(x);
+  if (abs_bits >= 0x7f800000u) return (float)NAN;
+  return (float)ocannl_cc_sin((double)x);
+#else
+  return sinf(x);
+#endif
+}
+|},
+        [ "ocannl_cc_sin" ] );
+      ( "ocannl_cc_cosf",
+        {|
+static inline float ocannl_cc_cosf(float x) {
+#if (defined(__MINGW32__) && !defined(_UCRT)) || defined(ARRAYJIT_FORCE_TRIG_REDUCTION)
+  uint32_t bits;
+  memcpy(&bits, &x, sizeof(bits));
+  uint32_t abs_bits = bits & 0x7fffffffu;
+  if (abs_bits <= 0x3f490fdau) return cosf(x);
+  if (abs_bits >= 0x7f800000u) return (float)NAN;
+  return (float)ocannl_cc_cos((double)x);
+#else
+  return cosf(x);
+#endif
+}
+|},
+        [ "ocannl_cc_cos" ] );
+    ]
+  in
   (* The checked argument and the diagnostic table use the same ordinals. The lane extractors own
      the supported names. *)
   let prefix = "uint4x32_to_" and suffix = "_uniform_lane" in
@@ -2191,6 +2392,6 @@ ARRAYJIT_BUILTIN_LINKAGE int32_t OCANNL_CHECKED_LANE(int64_t lane, int32_t lanes
   ( lane_precision_id,
     integer_bfloat16_builtins ~dialect:`C
     @ integer_power_builtins ~prefix:"static inline" ~supports_double:true ~dialect:`C
-    @ builtins @ [ checked_lane ] )
+    @ trig_builtins @ builtins @ [ checked_lane ] )
 
 let source = includes ^ String.concat "" (List.map (fun (_, def, _) -> def) builtins)
