@@ -3407,7 +3407,11 @@ files.
   backends. Test-side f64 `sin`/`cos` oracles must use `Trig_reference` (`test/support/trig_reference.ml`),
   never host `Float.sin`/`Float.cos`; `trig_reference_values` and `cc_trig_reduction` (compiling
   `Builtins_cc.source` with `-DARRAYJIT_FORCE_TRIG_REDUCTION`) pin both implementations across all f64
-  exponents `0..1023`.
+  exponents `0..1023`. On non-MSVCRT toolchains, unforced cc kernels and `Ops.interpret_unop` delegate
+  to host libm by design (Linux glibc 2.43's `cos(0x1.6ac5b262ca1ffp+849)` is 7.96 f64 ulps from the
+  true value), so `cc_trig_reduction` holds executed cc and host folding to agreement with
+  `Ops.interpret_unop` everywhere, logs host-libm deviation from `Trig_reference` on stderr, and gates
+  its 2-ulp-against-`Trig_reference` executed/folded claims on MSVCRT mingw-w64 (gh-ocannl-2620).
 
 - **`sqrt`, `rsqrt`, `pow` and `fmod` on the special values, audited** (gh-ocannl-1684; the same
   test, extended: the unary pair joins the op table, the binary pair runs over a grid of ±0, ±inf,

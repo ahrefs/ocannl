@@ -1,6 +1,7 @@
 test/operations/cache_key_agreement.ml: plain-run:test/operations/runtest-cache_key_agreement:outranked -- @test/operations/runtest-cache_key_agreement runs the source without `outranked`
 test/operations/cc_backend_trace_name.ml: ci-step:ci.yml:test/operations/runtest-cc_backend_trace_name:Check non-default module log level and trace semantics -- step "Check non-default module log level and trace semantics" of .github/workflows/ci.yml builds @test/operations/runtest-cc_backend_trace_name with OCANNL_LOG_LEVEL_CC_BACKEND set
 test/operations/cc_temp_library_sweep.ml: ci-job:ci.yml:run:windows-latest:runtest:test/operations/runtest-cc_temp_library_sweep -- job "run" of .github/workflows/ci.yml runs on windows-latest and builds @runtest, which reaches @test/operations/runtest-cc_temp_library_sweep
+test/operations/cc_trig_reduction.ml: ci-job:ci.yml:run:windows-latest:runtest:test/operations/runtest-cc_trig_reduction -- job "run" of .github/workflows/ci.yml runs on windows-latest and builds @runtest, which reaches @test/operations/runtest-cc_trig_reduction
 test/operations/cuda_wmma_floor.missing.ml: plain-run:test/operations/runtest-cuda_wmma_floor:--forced -- @test/operations/runtest-cuda_wmma_floor runs the source without `--forced`
 the scan resolves the compiler-trace CI step owning cc_backend_trace_name: true
 the scan resolves the Windows CI job owning cc_temp_library_sweep: true

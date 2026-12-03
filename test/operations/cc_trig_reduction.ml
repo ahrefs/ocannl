@@ -1,11 +1,19 @@
-(* gh-ocannl-2614: pin [Builtins_cc]'s Payne-Hanek trig reduction ([ocannl_cc_sin], [ocannl_cc_cos],
-   [ocannl_cc_sinf], [ocannl_cc_cosf]), executed cc f64 [Sin]/[Cos] kernels, and host
-   constant-folded [Sin]/[Cos] ([Ops.interpret_unop] via [builtins.c]).
+(* gh-ocannl-2614, gh-ocannl-2620: pin [Builtins_cc]'s Payne-Hanek trig reduction ([ocannl_cc_sin],
+   [ocannl_cc_cos], [ocannl_cc_sinf], [ocannl_cc_cosf]), executed cc f64 [Sin]/[Cos] kernels, and
+   host constant-folded [Sin]/[Cos] ([Ops.interpret_unop] via [builtins.c]).
 
-   Compiles [Builtins_cc.source] with [-DARRAYJIT_FORCE_TRIG_REDUCTION] so the exact MSVCRT
-   mingw-w64 C reducer executes on Linux and macOS as well as native Windows, and checks on
-   non-Windows hosts that [Ops.interpret_unop] for [Sin]/[Cos] remains bitwise identical to
-   [Float.sin]/[Float.cos]. *)
+   On every OS, compiles [Builtins_cc.source] with [-DARRAYJIT_FORCE_TRIG_REDUCTION] so OCANNL's
+   exact C Payne-Hanek reducer is held to 2 f64 ulps / 1 f32 ulp against [Trig_reference]. Executed
+   cc f64 [Sin]/[Cos] are held everywhere to special-value bit-identity and agreement with host
+   [Ops.interpret_unop], and host constant-folded f32/f64 [Sin]/[Cos] to bit-identity with
+   [Ops.interpret_unop]; deviation from [Trig_reference] is logged on stderr.
+
+   Where the unforced build routes executed cc and host folding through OCANNL's reducer
+   ([Sys.win32] with [defined(__MINGW32__) && !defined(_UCRT)]), executed cc f64 and host-folded
+   f32/f64 are additionally held to 2 f64 ulps / 1 f32 ulp against [Trig_reference]. On other
+   toolchains they delegate to host libm by design (Linux glibc 2.43's [cos(0x1.6ac5b262ca1ffp+849)]
+   is 7.96 f64 ulps off). On non-Windows hosts, [Ops.interpret_unop] for [Sin]/[Cos] is held bitwise
+   identical to [Float.sin]/[Float.cos]. *)
 let () = Unix.putenv "OCANNL_BACKEND" "cc"
 let () = Unix.putenv "OCANNL_CC_BACKEND_FP_CONTRACT" "off"
 let () = Unix.putenv "OCANNL_CC_BACKEND_FAST_MATH" "false"
@@ -76,6 +84,70 @@ double probe_ocannl_cc_cosf(double x) { return (double)ocannl_cc_cosf((float)x);
 
 let max_ulp ~ulp got want =
   Array.fold2_exn got want ~init:0.0 ~f:(fun acc g w -> Float.max acc (Float.abs (g -. w) /. ulp w))
+
+let report_ref_deviation ~tag ~ulp ~bound ~inputs got want =
+  Stdio.eprintf "(not part of the golden) %s vs Trig_reference max ulps: %g\n" tag
+    (max_ulp ~ulp got want);
+  List.iteri inputs ~f:(fun i x ->
+      List.iter
+        [ ("sin", 0); ("cos", 1) ]
+        ~f:(fun (op_name, k) ->
+          let idx = (2 * i) + k in
+          let g = got.(idx) and w = want.(idx) in
+          let err = Float.abs (g -. w) /. ulp w in
+          if Float.(err > bound) then
+            Stdio.eprintf "(not part of the golden) %s %s(%h) = %h, Trig_reference %h (%g ulps)\n"
+              tag op_name x g w err))
+
+(* True when this build's unforced cc kernels and host folding run [Builtins_cc]'s Payne-Hanek
+   reducer rather than delegating to host libm: [Cc_backend] emits [ocannl_cc_*] under [Sys.win32],
+   and [Builtins_cc] enables the reducer under [defined(__MINGW32__) && !defined(_UCRT)]. Including
+   [<math.h>] pulls in mingw-w64's [_mingw.h], which is what defines [_UCRT] on UCRT toolchains. *)
+let cc_uses_msvcrt_trig_reducer =
+  if not Stdlib.Sys.win32 then false
+  else
+    let src = Stdlib.Filename.temp_file "ocannl_trig_guard_" ".c" in
+    let out = Stdlib.Filename.temp_file "ocannl_trig_guard_" ".i" in
+    let err = Stdlib.Filename.temp_file "ocannl_trig_guard_" ".err" in
+    let cleanup () =
+      List.iter [ src; out; err ] ~f:(fun p ->
+          try Stdlib.Sys.remove p with Stdlib.Sys_error _ -> ())
+    in
+    Exn.protect ~finally:cleanup ~f:(fun () ->
+        Stdio.Out_channel.with_file ~binary:true src ~f:(fun oc ->
+            Stdio.Out_channel.output_string oc
+              "#include <math.h>\n\
+               #if defined(__MINGW32__) && !defined(_UCRT)\n\
+               TRIG_REDUCER_MSVCRT_MINGW_ACTIVE\n\
+               #endif\n");
+        let command =
+          Printf.sprintf "%s -E %s >%s 2>%s" (Cc.compiler_command ()) (Stdlib.Filename.quote src)
+            (Stdlib.Filename.quote out) (Stdlib.Filename.quote err)
+        in
+        let code = Stdlib.Sys.command command in
+        if code <> 0 then (
+          let text = Stdio.In_channel.read_all err in
+          Stdio.eprintf "%s\n%!" text;
+          failwith ("cannot probe trig reduction guard: " ^ command));
+        let preprocessed = Stdio.In_channel.read_all out in
+        String.is_substring preprocessed ~substring:"TRIG_REDUCER_MSVCRT_MINGW_ACTIVE")
+
+(* Every declared fleet-sweep box is POSIX (macOS or Linux), where unforced cc and host folding
+   delegate to host libm by design. The MSVCRT mingw-w64 reducer execution is owned by the daily
+   scheduled Windows CI job (gh-ocannl-2525, gh-ocannl-2620). *)
+let msvcrt_reducer_leg =
+  Verdict.leg
+    ~aggregation:
+      (`Outside_sweep
+         (Verdict.Ci_job
+            {
+              workflow = "ci.yml";
+              job = "run";
+              os = "windows-latest";
+              target = "runtest";
+              alias = "test/operations/runtest-cc_trig_reduction";
+            }))
+    ~when_:cc_uses_msvcrt_trig_reducer ~on:"host libm (non-MSVCRT-mingw toolchain)" ()
 
 let run_forced_c_probe () =
   let src = Stdlib.Filename.temp_file "ocannl_trig_probe_" ".c" in
@@ -192,16 +264,29 @@ let run_cc_f64_kernel () =
     Array.of_list
       (List.concat_mapi pinned_f64 ~f:(fun i _ -> [ got.(n_spec + i); got.(n + n_spec + i) ]))
   in
+  let fin_host_op =
+    Array.of_list
+      (List.concat_map pinned_f64 ~f:(fun x ->
+           [ Ops.interpret_unop Ops.Sin x; Ops.interpret_unop Ops.Cos x ]))
+  in
   let fin_want =
     Array.of_list
       (List.concat_map pinned_f64 ~f:(fun x -> [ Trig_reference.sin x; Trig_reference.cos x ]))
   in
   p_close
+    "executed cc f64 sin and cos agree with host Ops.interpret_unop within 1 f64 ulp on finite \
+     inputs up to 2^1023"
+    fin_got fin_host_op ~tol:f64_ulp;
+  Stdio.eprintf
+    "(not part of the golden) executed cc f64 vs host Ops.interpret_unop max f64 ulps: %g\n"
+    (max_ulp ~ulp:f64_ulp fin_got fin_host_op);
+  report_ref_deviation ~tag:"executed cc f64" ~ulp:f64_ulp ~bound:2.0 ~inputs:pinned_f64 fin_got
+    fin_want;
+  in_leg ~leg:msvcrt_reducer_leg
     "executed cc f64 sin and cos match Trig_reference within 2 f64 ulps on finite inputs up to \
-     2^1023"
-    fin_got fin_want ~tol:f64_tol
+     2^1023" (fun label -> p_close label fin_got fin_want ~tol:f64_tol)
 
-let run_folded ~name ~prec ~first_id ~tol ~label inputs =
+let eval_folded ~name ~prec ~first_id ~narrow inputs =
   let pairs = List.concat_map inputs ~f:(fun x -> [ (Ops.Sin, x); (Ops.Cos, x) ]) in
   let n = List.length pairs in
   let out = Ll_test.node_factory ~prec ~first_id ~dims:[| n |] () (name ^ "_out") in
@@ -213,7 +298,10 @@ let run_folded ~name ~prec ~first_id ~tol ~label inputs =
   in
   let o = Ll_test.optimize ~name body in
   let got = List.hd_exn (Ll_test.execute ~name o ~seed:[ (out, Ll_test.blank n) ] ~read:[ out ]) in
-  let want =
+  let op_want =
+    Array.of_list (List.map pairs ~f:(fun (op, x) -> narrow (Ops.interpret_unop op x)))
+  in
+  let ref_want =
     Array.of_list
       (List.map pairs ~f:(fun (op, x) ->
            match op with
@@ -221,22 +309,36 @@ let run_folded ~name ~prec ~first_id ~tol ~label inputs =
            | Ops.Cos -> Trig_reference.cos x
            | _ -> assert false))
   in
-  p_close label got want ~tol
+  (got, op_want, ref_want)
 
 let () =
+  Stdio.eprintf "(not part of the golden) cc trig implementation: %s\n"
+    (if cc_uses_msvcrt_trig_reducer then "OCANNL Payne-Hanek reducer (MSVCRT mingw-w64)"
+     else "host libm");
   Verdict.case "forced C Payne-Hanek trig probe" run_forced_c_probe;
   Verdict.case "executed cc f64 sin/cos kernel" run_cc_f64_kernel;
   Verdict.case "host constant-folded sin/cos" (fun () ->
-      run_folded ~name:"cc_trig_fold_f32" ~prec:Ops.single ~first_id:24100 ~tol:f32_tol
-        ~label:
-          "host constant-folded f32 sin and cos match Trig_reference within 1 f32 ulp on huge \
-           inputs"
-        pinned_f32;
-      run_folded ~name:"cc_trig_fold_f64" ~prec:Ops.double ~first_id:24200 ~tol:f64_tol
-        ~label:
-          "host constant-folded f64 sin and cos match Trig_reference within 2 f64 ulps on huge \
-           inputs"
-        pinned_f64);
+      let f32_got, f32_op, f32_ref =
+        eval_folded ~name:"cc_trig_fold_f32" ~prec:Ops.single ~first_id:24100 ~narrow:f32 pinned_f32
+      in
+      p_all2 "host constant-folded f32 sin and cos match f32(Ops.interpret_unop) on huge inputs"
+        f32_got f32_op ~f:same_bits;
+      report_ref_deviation ~tag:"host constant-folded f32" ~ulp:f32_ulp ~bound:1.0
+        ~inputs:pinned_f32 f32_got f32_ref;
+      in_leg ~leg:msvcrt_reducer_leg
+        "host constant-folded f32 sin and cos match Trig_reference within 1 f32 ulp on huge inputs"
+        (fun label -> p_close label f32_got f32_ref ~tol:f32_tol);
+      let f64_got, f64_op, f64_ref =
+        eval_folded ~name:"cc_trig_fold_f64" ~prec:Ops.double ~first_id:24200 ~narrow:Fn.id
+          pinned_f64
+      in
+      p_all2 "host constant-folded f64 sin and cos match Ops.interpret_unop on huge inputs" f64_got
+        f64_op ~f:same_bits;
+      report_ref_deviation ~tag:"host constant-folded f64" ~ulp:f64_ulp ~bound:2.0
+        ~inputs:pinned_f64 f64_got f64_ref;
+      in_leg ~leg:msvcrt_reducer_leg
+        "host constant-folded f64 sin and cos match Trig_reference within 2 f64 ulps on huge inputs"
+        (fun label -> p_close label f64_got f64_ref ~tol:f64_tol));
   Verdict.case "non-Windows Ops.interpret_unop bit-identity" (fun () ->
       let posix_leg =
         Verdict.leg ~aggregation:`Environment ~when_:(not Stdlib.Sys.win32)
