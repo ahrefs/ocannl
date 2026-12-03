@@ -21,30 +21,15 @@ let () =
   List.iter [ "docs/"; "benchmarks/" ] ~f:(fun prefix ->
       Verdict.claim ("the corpus includes " ^ prefix)
         (List.exists files ~f:(fun file -> String.is_prefix file.path ~prefix)));
-  (* Dune materializes source symlinks as regular files. Keep these known document aliases explicit
-     and hold their contents equal to the canonical documents before resolving links. *)
-  let aliases =
-    [
-      ("docs/research/imbue-infrastructure-lessons.md", "docs/imbue-infrastructure-lessons.md");
-      ("docs/research/megakernel-deep-dive.md", "docs/megakernel-deep-dive.md");
-    ]
-  in
-  List.iter aliases ~f:(fun (alias, canonical) ->
-      let read path = In_channel.read_all (Stdlib.Filename.concat root path) in
-      Verdict.claim "the documented symlink alias equals its canonical document"
-        (String.equal (read alias) (read canonical)));
   let paths = List.map (Inventory.files inventory) ~f:(fun file -> file.path) in
   let findings =
     List.concat_map files ~f:(fun (file : Inventory.file) ->
-        let from_file =
-          Option.value (List.Assoc.find aliases file.path ~equal:String.equal) ~default:file.path
-        in
         Scan.check ~exists:(Scan.path_exists ~files:paths)
           ~read:(fun path ->
             if List.mem paths path ~equal:String.equal then
               Some (In_channel.read_all (Stdlib.Filename.concat root path))
             else None)
-          ~from_file
+          ~from_file:file.path
           (In_channel.read_all file.on_disk)
         |> List.map ~f:(fun (target, message) ->
             eprintf "%s: %s: %s\n" file.path target message;

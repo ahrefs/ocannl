@@ -9,6 +9,7 @@ branch on, and pins the digest's own verdict beside it: a metadata-only pair rea
 MISMATCH, so the case is the one the mode exists for and not a pair the digest already passes.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -113,7 +114,10 @@ class FixtureCompareTest(unittest.TestCase):
         self.assertEqual(fixture_digest.sha256_file(a), fixture_digest.sha256_file(b))
         proc = self.compare(a, b)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("metadata: identical (2 key(s))", proc.stdout.splitlines())
+        lines = proc.stdout.splitlines()
+        self.assertIn(f"A: {json.dumps(str(a))}", lines)
+        self.assertIn(f"B: {json.dumps(str(b))}", lines)
+        self.assertIn("metadata: identical (2 key(s))", lines)
 
     def test_payload_change_exits_1_and_names_the_tensor(self):
         a = self.fixture("a", metadata={"loss_scale": "1.0"}, tensors=TENSORS)
@@ -147,15 +151,21 @@ class FixtureCompareTest(unittest.TestCase):
         # The truncated file's reason is _read_layout's own: the payload no longer covers the
         # header's offsets.
         absent = self.dir / "absent.safetensors"
-        for b, why in ((truncated, "invalid data_offsets"), (absent, "No such")):
+        # `_read_layout` errors quote the path with `json.dumps`; an absent file surfaces the
+        # `OSError` message, which quotes `filename` with `repr`. Both double Windows backslashes.
+        for b, shown, why in (
+            (truncated, json.dumps(str(truncated)), "invalid data_offsets"),
+            (absent, repr(str(absent)), "No such"),
+        ):
             with self.subTest(b=b.name):
                 proc = self.compare(a, b)
                 self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
                 self.assertEqual(proc.stdout, "", "no verdict printed about an unreadable file")
                 self.assertIn("unreadable", proc.stderr)
-                self.assertIn(str(b), proc.stderr)
+                self.assertIn(shown, proc.stderr)
                 self.assertIn(why, proc.stderr)
 
+    @unittest.skipIf(os.name == "nt", "Windows forbids newlines and colons in file paths")
     def test_a_path_cannot_forge_a_report_line(self):
         a = self.fixture("a", tensors=TENSORS)
         forged = write_safetensors(
