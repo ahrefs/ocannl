@@ -101,8 +101,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   Markdown targets must name a supported ATX heading (gh-ocannl-2107). Unsupported heading syntax
   refuses the linked file; the header owns the ASCII-plus-em-dash dialect and duplicate-ID rule.
   Non-Markdown fragments, including source line links, are ignored; single-slash root-relative
-  destinations are refused. A new symlinked document must join `aliases` in `markdown_links.ml`,
-  since Dune materializes symlinks and its links otherwise resolve from the alias directory.
+  destinations are refused. Index documents in another directory with pointer stub files rather
+  than git symlinks (gh-ocannl-2612): symlinks break under Git for Windows' default
+  `core.symlinks=false` and Dune materializes them as copies whose relative links resolve from
+  the alias directory.
   Published-site exemptions are exact `(file, target)` pairs, not a blanket `.html` exemption.
 
 - A repository-wide scanning check (`config_dep_completeness`, `env_var_deps`, `cache_dir_ignores`)
@@ -2533,13 +2535,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   (`slot_kind_live` is the pattern). Leave that dependency out and the build does not fail where the
   mistake is: the action runs the bare executable before dune has built it, and `posix_spawn` fails
   with ENOENT naming `<name>.exe` (gh-ocannl-1748).
-- A Windows checkout with `core.symlinks=false` (git's default there without Developer Mode) writes
-  every git symlink as a small TEXT FILE holding the link target. `docs/research/` indexes two notes
-  at the `docs/` root that way, so any scan that reads documentation sees short stubs, and `config_usage_scan` reports an exemption count drifting to
-  zero. It is not a repository bug and must not be "fixed" in the exemption list: CI's Windows job
-  enables symlink evaluation (setup-ocaml runs `fsutil behavior set symlinkEvaluation`) and sees the
-  real files. On a hand-run Windows box, `git config core.symlinks true`, then delete and re-check-out
-  those paths (`git ls-files -s | awk '$1=="120000"'`) before trusting any doc-reading scan.
+- Do not commit git symlinks (mode `120000`): a Windows checkout with `core.symlinks=false`
+  (Git for Windows' default without Developer Mode) writes every symlink as a small plain-text
+  file holding the link target, breaking both Windows readers and doc-reading scans. The two
+  former `docs/research/` symlinks were replaced with pointer stub files (gh-ocannl-2612);
+  `git ls-files -s | awk '$1=="120000"'` stays empty.
 - `os.kill(pid, 0)` is not a liveness probe on Windows and must not be used as one. CPython
   implements `os.kill` there as `OpenProcess` followed by `TerminateProcess(handle, sig)`, so signal
   0 KILLS the process it was asked about, and a pid that already exited raises `OSError`

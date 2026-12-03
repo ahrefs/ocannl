@@ -7,8 +7,9 @@ Two kinds of entries:
 
 - **Regular files**: notes authored directly in this directory
   (e.g. `superoptimizers.md`, the #261 evidence base).
-- **Symlinks**: two older deep dives live at the `docs/` root and are indexed here
-  without moving them.
+- **Stub files**: two older deep dives live at the `docs/` root and are indexed here
+  by pointer stubs that link to them, without moving them (git symlinks break under
+  Git for Windows' default `core.symlinks=false`).
 
 | Entry | Points to | Topic |
 |---|---|---|
