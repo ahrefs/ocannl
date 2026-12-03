@@ -220,6 +220,21 @@
  (package neural_nets_lib)
  (modules integer_power_cases))
 
+; Host-independent double-precision sin/cos reference (gh-ocannl-2614): mingw-w64 libm loses
+; argument reduction at huge inputs, so trig tests cannot use host Float.sin/Float.cos as an oracle.
+
+(library
+ (name trig_reference)
+ (package neural_nets_lib)
+ (modules trig_reference)
+ (libraries base num))
+
+(library
+ (name trig_reference_cases)
+ (package neural_nets_lib)
+ (modules trig_reference_cases)
+ (libraries base))
+
 (library
  (name ll_builders)
  (public_name arrayjit.ll_builders)

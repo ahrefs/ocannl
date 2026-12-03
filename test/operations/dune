@@ -5233,6 +5233,29 @@
    cc_toolchain_attribution-macro_label.expected
    cc_toolchain_attribution-macro_label.actual)))
 
+; gh-ocannl-2614: pin Builtins_cc's Payne-Hanek trig reduction (compiled under
+; -DARRAYJIT_FORCE_TRIG_REDUCTION on every OS), executed cc f64 sin/cos, host constant-folded
+; sin/cos, and non-Windows bit-identity of Ops.interpret_unop with Float.sin/Float.cos.
+
+(test
+ ; ocannl-backend: cc -- probes the configured host C compiler and executes cc trig kernels.
+ (name cc_trig_reduction)
+ (package neural_nets_lib)
+ (modules cc_trig_reduction)
+ (deps ocannl_config)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  ctypes
+  ctypes.foreign
+  arrayjit.verdict
+  ll_test
+  trig_reference
+  trig_reference_cases
+  arrayjit.context))
+
 ; gh-ocannl-678: serial barrier-fission rendering of workgroup-shared staging on cc, with parity
 ; across backends and deterministic negative controls for missing/misplaced barriers and cross-nest
 ; grid misalignment.
@@ -19009,6 +19032,17 @@
  (action
   (diff transformer_test.expected transformer_test-origins_cap_0.actual)))
 
+; gh-ocannl-2614: host-independent Payne-Hanek f64 sin/cos reference pinned against 600-digit
+; constants and (on POSIX) swept against host libm across every f64 exponent 0..1023.
+
+(test
+ ; ocannl-backend: none -- pure OCaml Payne-Hanek trig reference; no backend compiled or run.
+ (name trig_reference_values)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules trig_reference_values)
+ (libraries base stdio arrayjit.verdict trig_reference trig_reference_cases))
+
 ; gh-ocannl-1480: arm A's crowned schedule ships as it was timed after arm B has searched -- cold,
 ; warm, placement store bypassed, forced, with a timing_ctx, and through Autotune.tune_deferred.
 
@@ -19369,6 +19403,7 @@
   arrayjit.verdict
   ll_test
   test_utils
+  trig_reference
   unix
   arrayjit.utils
   arrayjit.context))
