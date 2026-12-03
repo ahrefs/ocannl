@@ -15,6 +15,7 @@ AIR: a [switch] printed over several lines is one branch, at its closing line's 
 AIR: locations whose subprogram names another source attribute nothing to this one: true
 an empty listing has no markers and no instructions: true
 a PTX file's target is what ptxas assembles for: true
+a ptxas build line names its toolkit release: true
 compiler plans ignore probe paths and GCC's derived dump names: true
 compiler plan normalization retains SDK paths and effective flags: true
 the census models GCC/GAS and Clang assembly on x86-64 and aarch64: true

@@ -949,7 +949,13 @@ let gpu_probes () =
     (Poly.equal
        (Census.ptx_target "//\n.version 9.0\n.target sm_120\n.address_size 64\n")
        (Some "sm_120")
-    && Poly.equal (Census.ptx_target ".target sm_90a, debug\n") (Some "sm_90a"))
+    && Poly.equal (Census.ptx_target ".target sm_90a, debug\n") (Some "sm_90a"));
+  (* gh-ocannl-2609: the release a claim scoped to a toolchain reads, from the build lines the 13.1
+     and 13.2 toolkits print. *)
+  Verdict.p "a ptxas build line names its toolkit release"
+    (Poly.equal (Census.cuda_release "Build cuda_13.1.r13.1/compiler.37061995_0") (Some (13, 1))
+    && Poly.equal (Census.cuda_release "Build cuda_13.2.r13.2/compiler.37953736_0") (Some (13, 2))
+    && Poly.equal (Census.cuda_release "?") None)
 
 let () =
   branch_explanation_probe ();
