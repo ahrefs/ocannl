@@ -1578,7 +1578,7 @@ EOF
         DLL Name: other.dll
         0003     0001  DllMain
 EOF
-  cat >"$dll_dir/libintl-8.dll" <<'EOF'
+  cat >"$cygwin/libintl-without-dllmain" <<'EOF'
         DLL Name: other.dll
         0001     0001  DllMain
 
@@ -1590,6 +1590,15 @@ EOF
     env PATH="$fixture/bin:$PATH" FIXTURE_CYGWIN="$cygwin" FIXTURE_DLL_DIR="$dll_dir" \
       "$BASH_BIN" "$probe" "$cygwin" "$@" >"$log" 2>&1
   }
+  cp "$cygwin/broken" "$dll_dir/libidn2-0.dll"
+  cp "$cygwin/libintl-without-dllmain" "$dll_dir/libintl-8.dll"
+  printf '        [  1] +base[   2]  0001 DllMain\n' >>"$dll_dir/libintl-8.dll"
+  if run_curl_probe --repair && [ ! -s "$log" ] && [ ! -e "$cygwin/installer-args" ]; then
+    report 0 "curl DLLs: gettext that exports DllMain needs no repair"
+  else
+    report 1 "curl DLLs: gettext that exports DllMain needs no repair" "$(cat "$log")"
+  fi
+  cp "$cygwin/libintl-without-dllmain" "$dll_dir/libintl-8.dll"
   cp "$cygwin/broken" "$dll_dir/libidn2-0.dll"
   rc=0
   run_curl_probe || rc=$?

@@ -453,7 +453,10 @@ if [ -n "$CYGROOT" ] && [ -x "$CYGROOT/bin/cygcheck.exe" ]; then
     if [ "$MODE_DEPS" = 1 ]; then
       "${curl_dlls[@]}" --repair || { curl_dlls_ready=0; fail "Windows curl DLL check or repair failed"; }
     else
-      "${curl_dlls[@]}" || fail "Windows curl DLL check failed — re-run with --deps to repair the known incompatibility"
+      "${curl_dlls[@]}" || case $? in
+        1) fail "Windows curl DLL check failed — re-run with --deps to repair the known incompatibility" ;;
+        *) fail "could not inspect the Windows curl DLL chain — see above" ;;
+      esac
     fi
   fi
 fi
