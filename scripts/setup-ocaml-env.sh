@@ -2,7 +2,7 @@
 # Bring the OCANNL development environment up, incrementally.
 #
 #   scripts/setup-ocaml-env.sh          # check and self-heal; seconds, never compiles
-#   scripts/setup-ocaml-env.sh --deps   # additionally install/refresh opam dependencies
+#   scripts/setup-ocaml-env.sh --deps   # additionally install/refresh dependencies and repair the Windows curl DLL pair
 #   scripts/setup-ocaml-env.sh --switch # only repair the dune root and persist opam env
 #
 # Every step inspects the current state and acts only when something is missing
@@ -11,7 +11,7 @@
 #
 # This runs as a SessionStart hook (.claude/settings.json), which is why the
 # default mode is cheap: it queries opam, repairs the cygwin pkgconf breakage
-# described below, and reports what is left, but never builds anything. Pass
+# described below, checks the Windows curl DLL pair, and never builds anything. Pass
 # --deps when you actually want the (10-20 minute) dependency install.
 #
 # Steps that would install software are only taken automatically in Claude Code
@@ -363,9 +363,12 @@ else
   ok "opam root $OPAM_ROOT_RAW"
 fi
 
-# opam prints a native path; the rest of this script needs a POSIX one.
-if command -v cygpath >/dev/null 2>&1 && [ -n "$OPAM_ROOT_RAW" ]; then
-  OPAM_ROOT="$(cygpath -u "$OPAM_ROOT_RAW")"
+# Use this shell's cygpath. The one on PATH can come from the opam switch and
+# return /cygdrive paths after the user has configured a Git Bash session.
+cygpath_bin=cygpath
+[ ! -x /usr/bin/cygpath ] || cygpath_bin=/usr/bin/cygpath
+if command -v "$cygpath_bin" >/dev/null 2>&1 && [ -n "$OPAM_ROOT_RAW" ]; then
+  OPAM_ROOT="$("$cygpath_bin" -u "$OPAM_ROOT_RAW")"
 else
   OPAM_ROOT="$OPAM_ROOT_RAW"
 fi
@@ -440,6 +443,24 @@ if [ -n "${CYGROOT:-}" ] && [ -x "$CYGROOT/bin/pkgconf.exe" ]; then
   fi
 fi
 
+# --- Windows curl DLLs ----------------------------------------------------
+# Only an explicit dependency setup may upgrade this package on a workstation.
+# A SessionStart finding marks setup incomplete and leaves repair to --deps.
+curl_dlls_ready=1
+if [ -n "$CYGROOT" ] && [ -x "$CYGROOT/bin/cygcheck.exe" ]; then
+  curl_dlls=("$BASH" "$script_dir/windows-curl-dlls.sh" "$OPAM_ROOT/.cygwin")
+  if [ -f "$CYGROOT/usr/x86_64-w64-mingw32/sys-root/mingw/bin/libcurl-4.dll" ]; then
+    if [ "$MODE_DEPS" = 1 ]; then
+      "${curl_dlls[@]}" --repair || { curl_dlls_ready=0; fail "Windows curl DLL check or repair failed"; }
+    else
+      "${curl_dlls[@]}" || case $? in
+        1) fail "Windows curl DLL check failed — re-run with --deps to repair the known incompatibility" ;;
+        *) fail "could not inspect the Windows curl DLL chain — see above" ;;
+      esac
+    fi
+  fi
+fi
+
 # --- pins ----------------------------------------------------------------
 # Kept in step with .github/workflows/ci.yml; see the comments there for why each
 # one is pinned. `opam pin -n` is only invoked for pins that are actually absent,
@@ -479,8 +500,20 @@ done
 if [ -z "$missing" ] && [ -z "$dev_missing" ]; then
   ok "dependencies present"
 elif [ "$MODE_DEPS" = 1 ]; then
+  install_deps() {
+    [ "$curl_dlls_ready" = 1 ] || return 1
+    if [ "${curl_dlls+set}" = set ]; then
+      # On a fresh root depext brings in curl. Gate the subsequent opam build
+      # on the installed DLLs, as hosted CI does.
+      opam install . -y --deps-only --with-test --with-doc --with-dev-setup --depext-only &&
+        "${curl_dlls[@]}" --repair &&
+        opam install . -y --deps-only --with-test --with-doc --with-dev-setup --no-depexts
+    else
+      opam install . -y --deps-only --with-test --with-doc --with-dev-setup
+    fi
+  }
   echo "  ...   installing dependencies (this takes 10-20 minutes)"
-  if opam install . -y --deps-only --with-test --with-doc --with-dev-setup; then
+  if install_deps; then
     fixed "dependencies installed"
   else
     fail "opam install failed"

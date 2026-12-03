@@ -5980,6 +5980,15 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
 
 ### Windows CI
 
+- Cygwin mingw64 libidn2 2.3.8-1 imports `DllMain` from gettext's
+  `libintl-8.dll`, which gettext 0.26 stopped exporting (gh-ocannl-2613).
+  `scripts/windows-curl-dlls.sh` checks that import before libcurl users run.
+  Hosted CI checks both restored and fresh roots, and fleet setup repairs on
+  `--deps`. Repair requests libidn2 2.3.8-2 explicitly because an unversioned
+  Cygwin setup request may keep the installed package. The probe gates the
+  pin and rechecks the installed pair. The Windows v4 dependency cache retires
+  archives of the broken pair. A historical dispatch takes the helper from
+  the workflow revision and builds the requested checkout.
 - Windows CI runs independently on the daily schedule, together with an ubuntu job
   on the OCaml floor the opam files claim (`>= 5.3.0`, against 5.5 everywhere else).
   PR, push and ordinary `workflow_dispatch` runs use the Linux/macOS matrix.

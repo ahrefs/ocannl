@@ -84,6 +84,7 @@ scripts/test-setup-ocaml-env.sh	scripts/harness-support.sh
 scripts/test-setup-ocaml-env.sh	scripts/process-group.sh
 scripts/test-setup-ocaml-env.sh	scripts/setup-ocaml-env.sh
 scripts/test-setup-ocaml-env.sh	scripts/test-setup-ocaml-env.sh
+scripts/test-setup-ocaml-env.sh	scripts/windows-curl-dlls.sh
 scripts/test-setup-ocaml-env.sh	tools/opam-env.sh
 test/operations/apt_fallback.sh	.github/workflows/*.yml	declares	-
 test/operations/apt_fallback.sh	scripts/harness-support.sh

@@ -572,13 +572,14 @@ jobs:
     # over setup-ocaml's CA regular files. v2 cannot hit the old raw-tree key;
     # v3 retires v2's payloads, whose switch kept its symlinks and restored them
     # as Cygwin link files that dune cannot run (flexlink.exe; gh-ocannl-1271).
+    # v4 retires archives that can contain the incompatible curl DLL pair.
     - name: Restore opam dependency archives (Windows)
       id: windows-opam-cache
       if: runner.os == 'Windows'
       uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/ocannl-opam-cache
-        key: opam-deps-windows-v3-${{ matrix.os }}-${{ matrix.ocaml-compiler }}-${{ hashFiles('*.opam') }}-${{ steps.pins.outputs.solution-digest }}-${{ steps.pins.outputs.digest }}
+        key: opam-deps-windows-v4-${{ matrix.os }}-${{ matrix.ocaml-compiler }}-${{ hashFiles('*.opam') }}-${{ steps.pins.outputs.solution-digest }}-${{ steps.pins.outputs.digest }}
     - name: Unpack opam dependencies (Windows)
       if: runner.os == 'Windows' && steps.windows-opam-cache.outputs.cache-hit == 'true'
       shell: 'C:\Progra~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}'
@@ -624,6 +625,26 @@ jobs:
         if ($personality -notmatch 'Triplet: x86_64-w64-mingw32') {
           throw "pkgconf $version cannot load the mingw personality: $personality"
         }
+    # Warm archives can restore the old libidn2 even after the mirror has
+    # been fixed. The same check gates a cold depext install before compiling.
+    - name: Check mingw64 curl DLL compatibility (Windows)
+      if: runner.os == 'Windows'
+      shell: 'C:\Progra~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}'
+      run: |
+        export PATH="/usr/bin:/mingw64/bin:$PATH"
+        opam_root=$(opam var root)
+        cygwin_dir=$(/usr/bin/cygpath -u "$opam_root")/.cygwin
+        helper=scripts/windows-curl-dlls.sh
+        # An expected_sha dispatch can name a tree older than this helper.
+        # Keep the helper at the workflow revision without moving that tree.
+        if [ "$(git rev-parse HEAD)" != "$GITHUB_WORKFLOW_SHA" ]; then
+          git cat-file -e "$GITHUB_WORKFLOW_SHA:$helper" 2>/dev/null ||
+            git fetch --no-tags --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+          workflow_helper="$(/usr/bin/cygpath -u "$RUNNER_TEMP")/windows-curl-dlls.sh"
+          git show "$GITHUB_WORKFLOW_SHA:$helper" > "$workflow_helper"
+          helper=$workflow_helper
+        fi
+        /usr/bin/bash "$helper" "$cygwin_dir" --repair
     - name: Install opam dependencies (Windows)
       if: runner.os == 'Windows' && steps.windows-opam-cache.outputs.cache-hit != 'true'
       run: opam install . -y --deps-only --with-test --with-doc --no-depexts
