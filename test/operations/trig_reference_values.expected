@@ -1,0 +1,3 @@
+Trig_reference.sin and cos preserve signed zero and return NaN on +-inf and NaN: true
+Trig_reference.sin and cos match 600-digit pinned finite f64 values within 2 f64 ulps: true
+Trig_reference.sin and cos agree with POSIX host libm within 2 f64 ulps across all f64 exponents 0..1023: true

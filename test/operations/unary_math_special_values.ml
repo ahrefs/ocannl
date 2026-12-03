@@ -2,16 +2,18 @@
    of every backend, over the domains where fast math functions go wrong (gh-ocannl-1336,
    gh-ocannl-1684): large-argument [sin]/[cos], subnormal and near-zero [log], [exp]/[exp2] next to
    overflow and underflow, [log] next to 1, and the special values. Every result is compared with
-   the f64 function of the exact stored input: NaN where it is NaN, the signed zero or infinity
-   bitwise where it rounds to one, and otherwise within a bound -- the "stated ulps" of the result
-   precision (4 f32 ulps for [sin]/[cos]/[log], 3 for [tanh]/[log2], 2 for [exp2]/[rsqrt], 1 for
-   [sqrt], [2 + |x|] for [exp], one ulp of half or bfloat16), or a backend's own documented
-   contract. The binary [pow] and [fmod] (gh-ocannl-1684) run over a grid of special and dyadic
-   operands whose results are exact, against C's [pow] and [fmod] (2 f32 ulps for [pow], [fmod]
-   exactly), and [fmod] of constant operands once more, folded on the host before any backend sees
-   it. Before gh-ocannl-1684 that fold raised on a negative modulus and gave a nonnegative remainder
-   ([Base]'s float [%]), and cc's float [Mod] did not compile (C's [%] takes integers); half [fmod]
-   did not compile on HIP either (two [__half] operands make the call ambiguous).
+   the f64 function of the exact stored input ([sin]/[cos] through [Trig_reference], which owns
+   exact Payne-Hanek argument reduction so native Windows mingw-w64 libm's huge-argument error
+   cannot fault a backend, gh-ocannl-2614): NaN where it is NaN, the signed zero or infinity bitwise
+   where it rounds to one, and otherwise within a bound -- the "stated ulps" of the result precision
+   (4 f32 ulps for [sin]/[cos]/[log], 3 for [tanh]/[log2], 2 for [exp2]/[rsqrt], 1 for [sqrt], [2 +
+   |x|] for [exp], one ulp of half or bfloat16), or a backend's own documented contract. The binary
+   [pow] and [fmod] (gh-ocannl-1684) run over a grid of special and dyadic operands whose results
+   are exact, against C's [pow] and [fmod] (2 f32 ulps for [pow], [fmod] exactly), and [fmod] of
+   constant operands once more, folded on the host before any backend sees it. Before gh-ocannl-1684
+   that fold raised on a negative modulus and gave a nonnegative remainder ([Base]'s float [%]), and
+   cc's float [Mod] did not compile (C's [%] takes integers); half [fmod] did not compile on HIP
+   either (two [__half] operands make the call ambiguous).
 
    cc (libm) is the reference: the stated ulps hold with subnormals kept. So does HIP, whose
    [-ffast-math] keeps ROCm's precise library functions and AMDGPU's f32 denormals, measured on
@@ -142,8 +144,8 @@ let bf16 x = Ops.bfloat16_to_single (Ops.single_to_bfloat16 (f32 x))
    of [log]/[log2]/[sqrt]/[rsqrt], the results of [exp]/[exp2] (gh-ocannl-1515, gh-ocannl-1684). *)
 let ops : (Ops.unop * string * (float -> float) * bool) list =
   [
-    (Sin, "sin", Float.sin, false);
-    (Cos, "cos", Float.cos, false);
+    (Sin, "sin", Trig_reference.sin, false);
+    (Cos, "cos", Trig_reference.cos, false);
     (Tanh_approx, "tanh", Float.tanh, false);
     (Exp, "exp", Float.exp, true);
     (Log, "log", Float.log, true);

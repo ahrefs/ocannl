@@ -19009,6 +19009,17 @@
  (action
   (diff transformer_test.expected transformer_test-origins_cap_0.actual)))
 
+; gh-ocannl-2614: host-independent Payne-Hanek f64 sin/cos reference pinned against 600-digit
+; constants and (on POSIX) swept against host libm across every f64 exponent 0..1023.
+
+(test
+ ; ocannl-backend: none -- pure OCaml Payne-Hanek trig reference; no backend compiled or run.
+ (name trig_reference_values)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules trig_reference_values)
+ (libraries base stdio arrayjit.verdict trig_reference))
+
 ; gh-ocannl-1480: arm A's crowned schedule ships as it was timed after arm B has searched -- cold,
 ; warm, placement store bypassed, forced, with a timing_ctx, and through Autotune.tune_deferred.
 
@@ -19369,6 +19380,7 @@
   arrayjit.verdict
   ll_test
   test_utils
+  trig_reference
   unix
   arrayjit.utils
   arrayjit.context))
