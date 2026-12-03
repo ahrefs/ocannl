@@ -230,6 +230,12 @@
  (libraries base num))
 
 (library
+ (name trig_reference_cases)
+ (package neural_nets_lib)
+ (modules trig_reference_cases)
+ (libraries base))
+
+(library
  (name ll_builders)
  (public_name arrayjit.ll_builders)
  (modules ll_builders)

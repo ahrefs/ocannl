@@ -5253,6 +5253,7 @@
   arrayjit.verdict
   ll_test
   trig_reference
+  trig_reference_cases
   arrayjit.context))
 
 ; gh-ocannl-678: serial barrier-fission rendering of workgroup-shared staging on cc, with parity
@@ -19040,7 +19041,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules trig_reference_values)
- (libraries base stdio arrayjit.verdict trig_reference))
+ (libraries base stdio arrayjit.verdict trig_reference trig_reference_cases))
 
 ; gh-ocannl-1480: arm A's crowned schedule ships as it was timed after arm B has searched -- cold,
 ; warm, placement store bypassed, forced, with a timing_ctx, and through Autotune.tune_deferred.

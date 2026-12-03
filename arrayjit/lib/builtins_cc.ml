@@ -2147,10 +2147,10 @@ let lane_precision_id, builtins =
      (Ops.interpret_unop via builtins.c) shares one implementation with cc kernels. *)
   let trig_builtins =
     [
-      ( "ocannl_cc_rem_pio2",
+      ( "ocannl_cc_trig_reduced",
         {|
+static inline double ocannl_cc_trig_reduced(double ax, int want_cos) {
 #if (defined(__MINGW32__) && !defined(_UCRT)) || defined(ARRAYJIT_FORCE_TRIG_REDUCTION)
-static inline int ocannl_cc_rem_pio2(double ax, double *r_out) {
   /* 38 uint32_t words = 1216 fractional bits of 2/pi (600-digit Python Decimal). */
   static const uint32_t two_over_pi[38] = {
     0xa2f9836eu, 0x4e441529u, 0xfc2757d1u, 0xf534ddc0u, 0xdb629599u, 0x3c439041u,
@@ -2222,36 +2222,45 @@ static inline int ocannl_cc_rem_pio2(double ax, double *r_out) {
   }
   int first = 0;
   while (first < 9 && u[first] == 0u) ++first;
+  double r;
   if (first == 9) {
-    *r_out = 0.0;
-    return quad;
-  }
-  int lz = 0;
-  uint32_t top = u[first];
-  while ((top & 0x80000000u) == 0u) {
-    top <<= 1;
-    ++lz;
-  }
-  uint32_t w_a = u[first];
-  uint32_t w_b = (first + 1 < 9) ? u[first + 1] : 0u;
-  uint32_t w_c = (first + 2 < 9) ? u[first + 2] : 0u;
-  uint64_t f64;
-  if (lz == 0) {
-    f64 = ((uint64_t)w_a << 32) | (uint64_t)w_b;
+    r = 0.0;
   } else {
-    f64 = ((uint64_t)w_a << (32 + lz)) | ((uint64_t)w_b << lz) | ((uint64_t)w_c >> (32 - lz));
+    int lz = 0;
+    uint32_t top = u[first];
+    while ((top & 0x80000000u) == 0u) {
+      top <<= 1;
+      ++lz;
+    }
+    uint32_t w_a = u[first];
+    uint32_t w_b = (first + 1 < 9) ? u[first + 1] : 0u;
+    uint32_t w_c = (first + 2 < 9) ? u[first + 2] : 0u;
+    uint64_t f64;
+    if (lz == 0) {
+      f64 = ((uint64_t)w_a << 32) | (uint64_t)w_b;
+    } else {
+      f64 = ((uint64_t)w_a << (32 + lz)) | ((uint64_t)w_b << lz) | ((uint64_t)w_c >> (32 - lz));
+    }
+    int msb = (8 - first) * 32 + (31 - lz);
+    int scale = msb - frac_bits - 63;
+    double f_hi = (double)(f64 >> 32) * 4294967296.0;
+    double f_lo = (double)(f64 & 0xffffffffull);
+    const double pio2_hi = 0x1.921fb54442d18p+0;
+    const double pio2_lo = 0x1.1a62633145c07p-54;
+    double mag = ldexp(f_hi * pio2_hi + (f_hi * pio2_lo + f_lo * pio2_hi), scale);
+    r = neg_rem ? -mag : mag;
   }
-  int msb = (8 - first) * 32 + (31 - lz);
-  int scale = msb - frac_bits - 63;
-  double f_hi = (double)(f64 >> 32) * 4294967296.0;
-  double f_lo = (double)(f64 & 0xffffffffull);
-  const double pio2_hi = 0x1.921fb54442d18p+0;
-  const double pio2_lo = 0x1.1a62633145c07p-54;
-  double r = ldexp(f_hi * pio2_hi + (f_hi * pio2_lo + f_lo * pio2_hi), scale);
-  *r_out = neg_rem ? -r : r;
-  return quad;
-}
+  int eff_quad = (quad + (want_cos ? 1 : 0)) & 3;
+  switch (eff_quad) {
+    case 0: return sin(r);
+    case 1: return cos(r);
+    case 2: return -sin(r);
+    default: return -cos(r);
+  }
+#else
+  return want_cos ? cos(ax) : sin(ax);
 #endif
+}
 |},
         [] );
       ( "ocannl_cc_sin",
@@ -2265,22 +2274,14 @@ static inline double ocannl_cc_sin(double x) {
   if (abs_bits >= 0x7ff0000000000000ull) return NAN;
   double ax;
   memcpy(&ax, &abs_bits, sizeof(ax));
-  double r;
-  int quad = ocannl_cc_rem_pio2(ax, &r);
-  double res;
-  switch (quad) {
-    case 0: res = sin(r); break;
-    case 1: res = cos(r); break;
-    case 2: res = -sin(r); break;
-    default: res = -cos(r); break;
-  }
+  double res = ocannl_cc_trig_reduced(ax, 0);
   return (bits >> 63) ? -res : res;
 #else
   return sin(x);
 #endif
 }
 |},
-        [ "ocannl_cc_rem_pio2" ] );
+        [ "ocannl_cc_trig_reduced" ] );
       ( "ocannl_cc_cos",
         {|
 static inline double ocannl_cc_cos(double x) {
@@ -2292,20 +2293,13 @@ static inline double ocannl_cc_cos(double x) {
   if (abs_bits >= 0x7ff0000000000000ull) return NAN;
   double ax;
   memcpy(&ax, &abs_bits, sizeof(ax));
-  double r;
-  int quad = ocannl_cc_rem_pio2(ax, &r);
-  switch (quad) {
-    case 0: return cos(r);
-    case 1: return -sin(r);
-    case 2: return -cos(r);
-    default: return sin(r);
-  }
+  return ocannl_cc_trig_reduced(ax, 1);
 #else
   return cos(x);
 #endif
 }
 |},
-        [ "ocannl_cc_rem_pio2" ] );
+        [ "ocannl_cc_trig_reduced" ] );
       ( "ocannl_cc_sinf",
         {|
 static inline float ocannl_cc_sinf(float x) {

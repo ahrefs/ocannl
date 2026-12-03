@@ -31,27 +31,8 @@ let f32 x = Int32.float_of_bits (Int32.bits_of_float x)
 let same_bits a b =
   (Float.is_nan a && Float.is_nan b) || Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 
-let specials = [ -0.0; 0.0; Float.infinity; Float.neg_infinity; Float.nan ]
-
-let pinned_f64 =
-  [
-    0x1p-149;
-    -0x1p-140;
-    0.5;
-    -3.25;
-    100.;
-    0x1p22;
-    0x1.e5p+23;
-    0x1p30;
-    0x1p62;
-    0x1.2cp+90;
-    0x1.2c4p+90;
-    -0x1p100;
-    0x1.fffffep+127;
-    0x1.6ac5b262ca1ffp+849;
-    0x1p1023;
-    0x1.fffffffffffffp+1023;
-  ]
+let specials = List.map Trig_reference_cases.specials ~f:(fun (x, _, _) -> x)
+let pinned_f64 = List.map Trig_reference_cases.pinned_f64 ~f:(fun (x, _, _) -> x)
 
 let pinned_f32 =
   List.map ~f:f32
@@ -83,12 +64,7 @@ let pinned_f32 =
       0x1.fffffep+127;
     ]
 
-let sweep_f64 =
-  let mantissas = [ 1.0; 1.25; 0x1.921fb54442d18p+0; 0x1.fffffffffffffp+0 ] in
-  List.concat_map (List.init 1024 ~f:Fn.id) ~f:(fun exp ->
-      List.concat_map mantissas ~f:(fun m ->
-          let x = Float.ldexp m exp in
-          [ x; -.x ]))
+let sweep_f64 = Trig_reference_cases.sweep_f64
 
 let probe_c =
   {|
