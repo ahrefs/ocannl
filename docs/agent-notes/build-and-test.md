@@ -6020,6 +6020,13 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   last line is `exit: N` for the native driver. The script header gives the setup and
   recovery boundary. For a witness that needs its own preparation, use the custom
   script recipe below.
+- **DLL search order for a named alias set.** The `tools/windows-leg.sh` runner sources
+  `tools/opam-env.sh` again before launching Dune, putting the shared Cygwin sys-root's
+  `mingw/bin` ahead of a private DLL directory prepended by the witness. A libcurl user
+  can still exit `0xc0000139` after the private copy is repaired. For an isolated witness,
+  use a `BASH_ENV` hook scoped to `tools/dune-quiet.sh` to prepend the private directory
+  just before native Dune starts, then unset the hook. Verify which DLL directory comes
+  first at that hop before running the aliases (staging#2511, witnesses 2 and 3).
 - **Custom OCANNL witness scripts.** Start in the detached checkout at the pushed SHA.
   `execution windows-witness` stages it for a wave witness. For manual witnesses, stage it on
   the booted box using the rog ssh recipe below with the selected host's paths. Prepare any
@@ -6044,6 +6051,20 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   `git ls-files --eol -- test/support/verdict.ml | grep -Eq '^i/lf[[:space:]]+w/lf[[:space:]]'`
   from the checkout the witness will use. The check requires LF in the index and on disk
   before the script prepares fixtures or runs tests.
+- **Selecting a non-default opam switch.** Export `OPAMSWITCH=<switch>` before sourcing
+  `tools/opam-env.sh` or calling `tools/windows-leg.sh`. With the Git Bash PATH in place,
+  read any opam metadata the script needs, such as `opam var root`, before loading the
+  switch's PATH. Raw `eval "$(opam env --switch=... --set-switch)"` installs Cygwin-style
+  PATH entries in Git Bash and can leave even `opam: command not found` (staging#2511, witness 1).
+- **CUDA junctions in elevated ssh sessions.** OpenSSH on elite-nv-win gives the
+  Administrators-group account a High-integrity token. If cudajit's per-toolkit
+  `%LOCALAPPDATA%\cuda_path_link_*` junction was created without elevation, Windows
+  reports `The path cannot be traversed because it contains an untrusted mount point`.
+  Flexlink then reports `Cannot find file "nvrtc.lib"`, as it did for
+  `tools/host_caps.exe` (staging#2510, witness 1). Record the junction targets, then run
+  `rmdir` and `mklink /J` in elevated `cmd.exe` to recreate the junctions with those targets.
+  Return to Git Bash to run the witness.
+  [lukstafi/ocaml-cudajit#49](https://github.com/lukstafi/ocaml-cudajit/issues/49) tracks the fix.
 - `wake-lab.sh boot-windows` reached native Git Bash on rog in about 50 s on 2026-09-24, with
   nobody at the keyboard and no BitLocker prompt, and made another unattended round trip on
   2026-11-06 (ahrefs/ocannl#2004). Rog normally runs Ubuntu for the daily CUDA sweep and Linux
