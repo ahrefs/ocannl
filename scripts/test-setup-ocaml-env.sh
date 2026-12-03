@@ -51,6 +51,8 @@
 #      repository or from another repository it acts on the outer one.
 #   6. hook wiring — dispatch configured startup/resume, directory-change and
 #      worktree-tool hooks; switches persist env without fetching shared refs.
+#   7. curl DLLs — inspect the known missing import and test repair/re-probe
+#      against an isolated Cygwin directory with stub executables.
 
 set -u
 
@@ -1537,6 +1539,83 @@ else
 fi
 }
 harness_leg_run '6: configured hook dispatch' leg_6
+
+leg_7() {
+  local fixture="$TMP/curl fixture" cygwin probe dll_dir log rc
+  cygwin="$fixture/.cygwin"
+  probe="$HERE/windows-curl-dlls.sh"
+  dll_dir="$cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
+  log="$fixture/probe.log"
+  mkdir -p "$fixture/bin" "$cygwin/root/bin" "$dll_dir"
+  cat >"$fixture/bin/cygpath" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in -am|-aw) printf '%s\n' "$2" ;; *) exit 2 ;; esac
+EOF
+  cat >"$cygwin/root/bin/x86_64-w64-mingw32-objdump.exe" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = -p ] && cat "$2"
+EOF
+  cat >"$cygwin/setup-x86_64.exe" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[ "$1" = --root ] && [ "$2" = "$FIXTURE_CYGWIN/root" ] || exit 2
+printf '%s\n' "$@" >"$FIXTURE_CYGWIN/installer-args"
+[ "${*: -2}" = '--packages mingw64-x86_64-libidn2=2.3.8-2' ] || exit 2
+cp "$FIXTURE_CYGWIN/rebuilt" "$FIXTURE_DLL_DIR/libidn2-0.dll"
+EOF
+  chmod +x "$fixture/bin/cygpath" "$cygwin/root/bin/"*.exe "$cygwin/setup-x86_64.exe"
+  printf '\tDLL Name: LIBIDN2-0.DLL\r\n' >"$dll_dir/libcurl-4.dll"
+  cat >"$cygwin/broken" <<'EOF'
+        DLL Name: libintl-8.dll
+        vma:     Ordinal  Hint  Member-Name  Bound-To
+        0001     <none>    0001  DllMain
+        0002     <none>    0063  libintl_dgettext
+EOF
+  cat >"$cygwin/rebuilt" <<'EOF'
+        DLL Name: libintl-8.dll
+        0002     0063  libintl_dgettext
+
+        DLL Name: other.dll
+        0003     0001  DllMain
+EOF
+  cat >"$dll_dir/libintl-8.dll" <<'EOF'
+        DLL Name: other.dll
+        0001     0001  DllMain
+
+[Ordinal/Name Pointer] Table -- Ordinal Base 1
+                  Ordinal   Hint Name
+        [  0] +base[   1]  0000 libintl_dgettext
+EOF
+  run_curl_probe() {
+    env PATH="$fixture/bin:$PATH" FIXTURE_CYGWIN="$cygwin" FIXTURE_DLL_DIR="$dll_dir" \
+      "$BASH_BIN" "$probe" "$cygwin" "$@" >"$log" 2>&1
+  }
+  cp "$cygwin/broken" "$dll_dir/libidn2-0.dll"
+  rc=0
+  run_curl_probe || rc=$?
+  if [ "$rc" = 1 ] && [ ! -e "$cygwin/installer-args" ] &&
+     grep -Fq 'libidn2-0.dll imports DllMain from libintl-8.dll' "$log"; then
+    report 0 "curl DLLs: missing export names the import and leaves the root untouched"
+  else
+    report 1 "curl DLLs: missing export names the import and leaves the root untouched" "exit $rc: $(cat "$log")"
+  fi
+  if run_curl_probe --repair && [ -s "$cygwin/installer-args" ] &&
+     cmp -s "$cygwin/rebuilt" "$dll_dir/libidn2-0.dll" &&
+     run_curl_probe --repair && [ ! -s "$log" ]; then
+    report 0 "curl DLLs: repair selects libidn2, then the rebuilt pair is quiet"
+  else
+    report 1 "curl DLLs: repair selects libidn2, then the rebuilt pair is quiet" "$(cat "$log")"
+  fi
+  printf 'unknown import table\n' >"$dll_dir/libidn2-0.dll"
+  rc=0
+  run_curl_probe --repair || rc=$?
+  if [ "$rc" = 2 ] && grep -Fq 'could not inspect' "$log"; then
+    report 0 "curl DLLs: unreadable import table refuses repair"
+  else
+    report 1 "curl DLLs: unreadable import table refuses repair" "exit $rc: $(cat "$log")"
+  fi
+}
+harness_leg_run '7: Windows curl DLL probe and repair' leg_7
 
 # ---------------------------------------------------------------------------
 finish

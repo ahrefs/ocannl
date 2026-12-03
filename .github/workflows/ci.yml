@@ -624,6 +624,15 @@ jobs:
         if ($personality -notmatch 'Triplet: x86_64-w64-mingw32') {
           throw "pkgconf $version cannot load the mingw personality: $personality"
         }
+    # Warm archives can restore the old libidn2 even after the mirror has
+    # been fixed. The same check gates a cold depext install before compiling.
+    - name: Check mingw64 curl DLL compatibility (Windows)
+      if: runner.os == 'Windows'
+      shell: 'C:\Progra~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}'
+      run: |
+        export PATH="/usr/bin:/mingw64/bin:$PATH"
+        opam_root=$(opam var root)
+        /usr/bin/bash scripts/windows-curl-dlls.sh "$(cygpath -u "$opam_root")/.cygwin" --repair
     - name: Install opam dependencies (Windows)
       if: runner.os == 'Windows' && steps.windows-opam-cache.outputs.cache-hit != 'true'
       run: opam install . -y --deps-only --with-test --with-doc --no-depexts
