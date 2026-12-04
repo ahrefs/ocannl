@@ -28,6 +28,14 @@ OCANNL is sponsored by [Ahrefs](https://ocaml.org/success-stories/peta-byte-scal
 
 ## Usage
 
+OCANNL is not in the opam repository at this version: v1.3 is planned as the first release published there. Install a release from its tag, which pins `arrayjit` and `neural_nets_lib` together and, through their `pin-depends`, the satellite packages opam does not carry yet:
+
+```bash
+opam pin add -y git+https://github.com/ahrefs/ocannl.git#1.2.1
+```
+
+Use `#master` instead of a tag to follow development.
+
 The CUDA backend requires at least CUDA version 12.8. The Metal backend requires at least MSL version 3.1. The HIP backend (AMD GPUs) requires ROCm / the AMD HIP SDK, via the [hipjit](https://github.com/lukstafi/ocaml-hipjit) bindings (version 0.3.0 or newer, built from its tag `0.3.0.3`). Until opam-repository carries hipjit 0.3.0 and its SDK-discovery packages `conf-hip-config` and `conf-hip`, pin all three (installing `arrayjit` from this repository pins hipjit itself through its `pin-depends`), then `opam install hipjit`:
 
 ```bash

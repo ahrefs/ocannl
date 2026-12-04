@@ -895,4 +895,4 @@ Update this before release
 
 {pause .remark title="Thank You!"}
 OCANNL is available at [github.com/ahrefs/ocannl](https://github.com/ahrefs/ocannl)  
-and via `opam install neural_nets_lib`
+and installs with `opam pin add git+https://github.com/ahrefs/ocannl.git` (README, Usage)
