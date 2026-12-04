@@ -114,9 +114,9 @@
   ppx_variants_conv
   ppx_expect
   (notty-community
-   (>= 2.4.0))
+   (>= 0.2.4))
   (ppx_minidebug
-   (>= 3.0.0))
+   (>= 3.2.0))
   (mtime
    (>= 2.0.0))
   (metal
@@ -198,9 +198,9 @@
   ppx_variants_conv
   ppx_expect
   (notty-community
-   (>= 2.4.0))
+   (>= 0.2.4))
   (ppx_minidebug
-   (>= 3.0.0))
+   (>= 3.2.0))
   (odoc :with-doc)
   ; No slipshow: the slide decks are compiled by the prebuilt binary that
   ; gh-pages-docs.yml downloads, not by an opam-installed one, so the

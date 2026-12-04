@@ -5,8 +5,7 @@
 # so nothing else needs them. To install hipjit, pin them first (README.md, Usage, gives the
 # `opam pin add --subpath` commands). Drop this note once opam-repository merges them.
 pin-depends: [
-  ["ppx_minidebug.dev" "git+https://github.com/lukstafi/ppx_minidebug.git#main"]
-  ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#master"]
-  ["cudajit.dev" "git+https://github.com/lukstafi/ocaml-cudajit.git#0.9.0"]
-  ["hipjit.dev" "git+https://github.com/lukstafi/ocaml-hipjit.git#0.3.0.2"]
+  ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#cbaed607b574b7a990c6620fe6ca2ed743068588"]
+  ["cudajit.dev" "git+https://github.com/lukstafi/ocaml-cudajit.git#0.9.0.1"]
+  ["hipjit.dev" "git+https://github.com/lukstafi/ocaml-hipjit.git#0.3.0.3"]
 ]

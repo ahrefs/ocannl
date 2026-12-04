@@ -45,8 +45,8 @@ depends: [
   "ppx_string"
   "ppx_variants_conv"
   "ppx_expect"
-  "notty-community" {>= "2.4.0"}
-  "ppx_minidebug" {>= "3.0.0"}
+  "notty-community" {>= "0.2.4"}
+  "ppx_minidebug" {>= "3.2.0"}
   "odoc" {with-doc}
   "md2mld" {with-doc}
 ]
@@ -69,7 +69,6 @@ build: [
 dev-repo: "git+https://github.com/lukstafi/ocannl.git"
 x-maintenance-intent: ["(latest)"]
 pin-depends: [
-  ["ppx_minidebug.dev" "git+https://github.com/lukstafi/ppx_minidebug.git#main"]
-  ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#master"]
-  ["dataprep.dev" "git+https://github.com/lukstafi/ocaml-dataprep.git#main"]
+  ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#cbaed607b574b7a990c6620fe6ca2ed743068588"]
+  ["dataprep.dev" "git+https://github.com/lukstafi/ocaml-dataprep.git#f5b95d463d10d9d2a015598803982a2860b5de37"]
 ]
