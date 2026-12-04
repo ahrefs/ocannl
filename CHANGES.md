@@ -7,52 +7,58 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 
 ## [Unreleased]
 
-## [1.2.1~beta1] -- 2026-12-02
+## [1.2.1] -- 2026-12-04
 
-> Soundness and evidence, as a beta and feature freeze. The final 1.2.1 waits for its satellite
-> packages to reach opam (cudajit 0.9.0, hipjit 0.3.0 with its SDK-discovery packages, and
-> dataprep, which have no opam release at these versions yet; ocaml-metal 0.1.2 arrived on
-> December 2) and for fixes to the regressions an older NVIDIA GPU (sm_86)
-> and native Windows turned up on December 2 (gh-ocannl-2609, gh-ocannl-2612, gh-ocannl-2613,
-> gh-ocannl-2614); it takes nothing else. 637 issues were completed since 1.2, 208 of them in
-> repository tooling. Results that were silently wrong now compute or are refused: concatenations
-> that wrote zeros or the wrong operand, random draws that repeated values along axes they should
-> fill, host writes and optimizer steps a later run would silently undo, a CUDA TF32 schedule the
-> tuner could crown with 393 of 6,144 cells wrong, Metal miscompiling thread-private bf16 arrays,
-> and a family of integer and narrow-precision roundings that moved with placement. Every narrow
-> value now rounds at a stated point that placement, schedule and backend cannot move, and on
-> every GPU backend a failure is an error rather than a hang or a silent success. Behind the
-> compiler stand an exhaustive inliner oracle (823,764 programs by default, no findings since its
-> first run) and a 2,000-program random sweep of shape inference against an independent oracle.
-> On an M4 Max, the untuned Metal `cifar_resnet` step went from 356 to 54 ms over two paired
-> windows and `gpt2_mini_train` f32 from 67 to 48 ms, bitwise; bf16 `gpt2_mini_train` on CUDA
-> went from 8.86 to 6.93 ms. The nulls: no benchmark was re-run at this head (the 1.2 tag was
-> re-measured on November 20), tensorized untuned seeding regressed every GPU and is not adopted,
-> several solver fixes are pinned only on hand-built row stores, and master's nightly CI has been
-> red since November 16, on test tooling and a Cygwin packaging mismatch with no diagnosed library
-> defect. Existing code should expect new refusals (see `### Changed`), wide f16 accumulation on
-> CUDA and HIP and wide bf16 on Metal under `auto`, tuned-schedule caches searched again, and
-> `cudajit >= 0.9.0`, `hipjit >= 0.3.0` and `metal >= 0.1.2`.
+> Soundness and evidence. The December 2 beta (tag `1.2.1-beta`) was a feature freeze, and the final
+> release adds only dependency pins and regression fixes: the regressions an older NVIDIA GPU
+> (sm_86) and native Windows turned up on December 2 (gh-ocannl-2609, gh-ocannl-2612,
+> gh-ocannl-2613, gh-ocannl-2614), and a value setter that wrote the gradient (gh-ocannl-2650).
+> 1.2.1 does not wait for opam and is not submitted there: its satellite packages come from pinned
+> git tags, and v1.3 is planned as the first release in the opam repository. 637 issues were
+> completed between 1.2 and the beta, 208 of them in repository tooling. Results that were silently
+> wrong now compute or are refused: concatenations that wrote zeros or the wrong operand, random
+> draws that repeated values along axes they should fill, host writes and optimizer steps a later
+> run would silently undo, a CUDA TF32 schedule the tuner could crown with 393 of 6,144 cells wrong,
+> Metal miscompiling thread-private bf16 arrays, and a family of integer and narrow-precision
+> roundings that moved with placement. Every narrow value now rounds at a stated point that
+> placement, schedule and backend cannot move, and on every GPU backend a failure is an error rather
+> than a hang or a silent success. Behind the compiler stand an exhaustive inliner oracle (823,764
+> programs by default, no findings since its first run) and a 2,000-program random sweep of shape
+> inference against an independent oracle. On an M4 Max, the untuned Metal `cifar_resnet` step went
+> from 356 to 54 ms over two paired windows and `gpt2_mini_train` f32 from 67 to 48 ms, bitwise;
+> bf16 `gpt2_mini_train` on CUDA went from 8.86 to 6.93 ms. The nulls: no benchmark was re-run at
+> this head (the 1.2 tag was re-measured on November 20), tensorized untuned seeding regressed every
+> GPU and is not adopted, several solver fixes are pinned only on hand-built row stores, and
+> master's nightly CI has been red since November 16, on test tooling with no diagnosed library
+> defect (gh-ocannl-2300). Existing code should expect new refusals (see `### Changed`), wide f16
+> accumulation on CUDA and HIP and wide bf16 on Metal under `auto`, tuned-schedule caches searched
+> again, and `cudajit >= 0.9.0`, `hipjit >= 0.3.0` and `metal >= 0.1.2`.
 
 ### Dependencies
 
 - `cudajit` (CUDA backend): floor, `conflicts` bound and pin move from 0.8.0 to 0.9.0, whose new
   APIs replace four private bindings and let CUDA destroy its streams at exit (gh-ocannl-1048,
-  gh-ocannl-2515).
-- `hipjit` (HIP backend): the depopt floor and `conflicts` bound move from 0.2.0 to 0.3.0, pinned
-  to its tag 0.3.0.2. hipjit 0.3.0 loads `libamdhip64` and `libhiprtc` at first use instead of
-  linking them, so an executable linking it starts on a machine without them (gh-ocannl-1349). It
-  depends on `conf-hip` and `conf-hip-config`, which are not in opam-repository yet; the README's
-  Usage section gives the commands that pin them (`lukstafi/ocannl-staging` PR #2504).
+  gh-ocannl-2515). The pin is its tag 0.9.0.1, which no longer releases a context a stream still
+  uses on OCaml < 5.5, and links each Windows CUDA toolkit through its own junction.
+- `hipjit` (HIP backend): the depopt floor and `conflicts` bound move from 0.2.0 to 0.3.0, pinned to
+  its tag 0.3.0.3, which also builds against ROCm 6.3 and older and the Windows HIP SDK 6.4. hipjit
+  0.3.0 loads `libamdhip64` and `libhiprtc` at first use instead of linking them, so an executable
+  linking it starts on a machine without them (gh-ocannl-1349). It depends on `conf-hip` and
+  `conf-hip-config`, which are not in opam-repository yet; the README's Usage section gives the
+  commands that pin them (`lukstafi/ocannl-staging` PR #2504).
 - `metal` (macOS): a new floor of 0.1.2, released on opam on December 2 and no longer pinned;
   0.1.2 releases the runtime lock while waiting and reports command-buffer errors (gh-ocannl-2090,
   gh-ocannl-1672).
 - `ppxlib`: the ceiling moves from `< 0.39.0` to `< 0.40.0`, with no source change (gh-ocannl-695).
-- Still pinned to git rather than released on opam: `cudajit` 0.9.0 (submitted as
-  ocaml/opam-repository#31375), `hipjit` 0.3.0 (with `conf-hip` and `conf-hip-config`, submitted as
-  ocaml/opam-repository#31376), `dataprep`, and `ppx_minidebug` and `notty-community`, which follow
-  their main branches although released versions meet the floors (`ppx_minidebug` 3.2.0 is
-  submitted as ocaml/opam-repository#31356).
+- Installed through `pin-depends` on fixed git revisions, because opam does not carry them at
+  these versions: `cudajit` 0.9.0.1 (0.9.0 is submitted as ocaml/opam-repository#31375), `hipjit`
+  0.3.0.3 (0.3.0 with `conf-hip` and `conf-hip-config` is submitted as
+  ocaml/opam-repository#31376), `dataprep` at its new tag 0.1.0, and `notty-community` at a fork
+  commit carrying Windows console support (ocaml-community/notty-community#12).
+- `ppx_minidebug` is no longer pinned: its floor moves from 3.0.0 to 3.2.0, released on opam.
+  `notty-community`'s floor is corrected from 2.4.0, which no release has, to 0.2.4.
+- OCANNL itself is not on opam at 1.2.1. The README's Usage section gives the `opam pin add`
+  command that installs a release tag.
 
 ### Added
 
@@ -947,6 +953,9 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
   miscompile. This is preventive and pinned by emitted text (gh-ocannl-2474).
 - cc: SIMD no longer splats an RNG lane extract at the widened precision for a narrow store. This
   was latent (gh-ocannl-2412).
+- `At.((ctx, t).@[i] <- v)` wrote the gradient instead of the value: it raised `No-gradient tensor`
+  on a gradient-free tensor and overwrote a parameter's gradient. It now writes the value, as
+  `.@{}<-` does (gh-ocannl-2650).
 
 #### Numerics and precision
 
@@ -1052,6 +1061,11 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 - On Windows, long routine names exceeded MAX_PATH (`File name too long` at the first lowering dump).
   The bounded stem above fixes it. This was checked natively in Git Bash with
   `LongPathsEnabled=0`, on routine labels of 313 and 714 bytes (gh-ocannl-1307).
+- On native Windows with a mingw-w64 toolchain on the MSVCRT runtime, cc kernels and host
+  constant folding computed `sin` and `cos` wrongly from about 2^22 on (f32 and bf16 results off by
+  up to 10^11 ulps), because that runtime does not reduce huge arguments accurately. Both now use a
+  Payne-Hanek reduction there. Other platforms keep direct libm calls and byte-identical generated
+  code (gh-ocannl-2614).
 
 #### Performance, search and measurement
 

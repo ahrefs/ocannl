@@ -27,7 +27,7 @@ The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 
 | **1.1.2** | Oct 25, 2026 | **released** | **Performance beyond transformers**: a reduced ResNet-style leg, Winograd under `approximate`, CPU sketch economy, and a 5× faster untuned GPU training step at batch 256 |
 | **1.1.3** | Oct 29, 2026 | **released** | **The training experience a newcomer meets**: resumable checkpoints, persistent state declared by its update, virtual nodes readable by recomputation, plot legends, lineage composition checks, and a 2.2–3.65× faster untuned cc `cifar_resnet` step |
 | **1.2** | Nov 15, 2026 | **released** | **Shape inference: reusable, checked tensor programs**: shape schemes with checkpoint rollback, row-solver correctness and 8–34× faster inference on deep stacks, shape-error reporting, reclamation of dropped graphs, and refusals of silently wrong gradients |
-| **1.2.1** | Nov 30, 2026 | **beta** (Dec 2) | **Soundness and evidence**: silently wrong results fixed or refused across the shape solver, lowering, numerics and host writes; stated rounding points for narrow precision; GPU failures reported as errors; an exhaustive inliner oracle and a random shape-inference sweep; untuned Metal training 1.4× (GPT-2) to 6.5× (ResNet) faster |
+| **1.2.1** | Nov 30, 2026 | **released** (Dec 4; beta Dec 2) | **Soundness and evidence**: silently wrong results fixed or refused across the shape solver, lowering, numerics and host writes; stated rounding points for narrow precision; GPU failures reported as errors; an exhaustive inliner oracle and a random shape-inference sweep; untuned Metal training 1.4× (GPT-2) to 6.5× (ResNet) faster |
 
 ---
 
@@ -101,6 +101,10 @@ v1.2.1 ships first as a beta and feature freeze: the final 1.2.1 waits for its s
 With the v1.2.1 milestone closed on December 3, **v1.3** was moved up to follow it directly, ahead of performance and consumers. The library sources had grown by accretion through the autumn's issue waves (`low_level.ml` from 2,043 lines at the end of May to 18,357; `schedule.ml` and `autotune.ml`, which did not exist in May, to 11,111 and 13,582), and a read-only audit of them was started on December 3 to plan a behaviour-preserving refactoring arc. v1.3 takes that arc beside its architecture work, for two reasons: performance issues land in the files the arc restructures, and timings taken before the pipeline design (#1000) changes the generated code would be taken again. The patch-level ladder was re-cut under it in the usual order: **v1.3.1** soundness and evidence (already open), a new **v1.3.2** for performance and a new **v1.3.3** for consumers and explorations. **v1.2.2** and **v1.2.3** were closed with no release of those numbers: their 57 and 26 open issues moved on, and the 68 and 19 issues closed under them ship with 1.2.1. Three scheduling moves that wait on the pipeline design (#1461, #1306, #1123) went from v1.3 to v1.3.2 as performance work. The standalone ArrayJIT arc (#1755) came from consumers into v1.3, as what users see of the re-layering (#852). The two IR-hygiene refactors and the `Assignments` leaf type that had moved to v1.3.1 on December 2 (#2572, #2573, #818) joined v1.3 as the refactoring arc's first members.
 
 The audit landed the same day as [design/codebase-audit-2026-12.md](design/codebase-audit-2026-12.md): 358 classified findings and 45 suspected defects found by reading, filed as #2621 to #2664. It found no part that needs a rewrite, and its plan became the consolidation arc (#2666). Two decisions re-ordered that plan. Algorithmic invariants are to be carried by types, with no repository scan policing one (#2665), so the type work precedes the file splits, which no longer have path-keyed scans to re-point. And placement decisions become an open value within a compile and a sealed one on the lineage, with no reader that decides (the design comment of December 4 on #1000). To keep v1.3 bounded by that arc and the architecture work, its four feature-grade design issues moved to a new **v1.4**: the semiring recurrence (#952) with its associative-combine licence (#1122), the algebra of concatenation bases (#2095) and Context.join (#1742). The milestone for work beyond the single box, v1.4 since October 29, was renamed **v1.5**.
+
+### December 4, 2026: v1.2.1 ships on git pins
+
+The final 1.2.1 was to wait for its satellite packages to reach the opam repository. On December 4 it shipped without them. Its `pin-depends` now name fixed revisions instead of branches: cudajit 0.9.0.1, hipjit 0.3.0.3, dataprep 0.1.0 (tagged that day) and a notty-community fork commit. ppx_minidebug and ocaml-metal come from opam. OCANNL itself is not submitted to opam at 1.2.1: **v1.3** is planned as the first release published there, and its satellites are to be on opam by then. The README's Usage section gives the `opam pin add` command that installs a release tag.
 
 ---
 
@@ -597,15 +601,17 @@ memory policy (#565).
 
 ---
 
-## v1.2.1 — November 30, 2026 (beta December 2)
+## v1.2.1 — November 30, 2026 (released December 4; beta December 2)
 **Theme: Soundness and evidence**
 
 A compiled result, a green test and a measured number each mean what they claim. The beta shipped
-December 2 as a feature freeze; the final 1.2.1 waits for its satellite packages (cudajit 0.9.0,
-hipjit 0.3.0 and dataprep) to reach opam and for fixes to the sm_86 and native-Windows regressions
-found that day (#2609, #2612, #2613, #2614). ocaml-metal 0.1.2 reached opam the same day, and the
-`metal.dev` pin was dropped (#1672). 637 issues were completed between the v1.2 tag and the beta, 345 of
-them in v1.2.1 and 208 in `process`.
+December 2 as a feature freeze, and the release followed on December 4 with only regression fixes
+and dependency pins added: the sm_86 and native-Windows regressions found on December 2 (#2609,
+#2612, #2613, #2614) and a value setter that wrote the gradient (#2650). It did not wait for its
+satellite packages to reach opam, and it is not submitted there itself (see December 4 above).
+ocaml-metal 0.1.2 reached opam on December 2, and the `metal.dev` pin was dropped (#1672). 637
+issues were completed between the v1.2 tag and the beta, 345 of them in v1.2.1 and 208 in
+`process`.
 
 - [x] Silently wrong results in the shape solver and the syntax extensions: concatenations that
   wrote zeros or the wrong operand (#2017, #2087), random draws that repeated values along axes
@@ -628,15 +634,19 @@ them in v1.2.1 and 208 in `process`.
 - [x] Measurement honesty: a search that shipped the untuned default says so (#2365, #2416), HIP
   timings lose a queue-phase bias on discrete RDNA3 (#2509), and the 1.2 tag was re-measured
   (#2008).
+- [x] After the beta: the CUDA test claims that failed on sm_86 are scoped to the devices and
+  toolchains they hold on (#2609); native-Windows test tooling, the libcurl DLL chain and cc's
+  `sin`/`cos` at huge arguments are fixed (#2612, #2613, #2614); and `At.( .@[]<- )` writes the
+  value rather than the gradient (#2650, found by the December 3 audit).
 - **Beyond the milestone**: untuned Metal training sinks and splits its reductions, taking an M4
   Max's `cifar_resnet` step from 356 to 54 ms over two paired windows and `gpt2_mini_train` f32
   from 67 to 48 ms (#2505, #2506, #2507). Embedding backward scatters run with parallel owners on
   CUDA and HIP (#2443).
 - **What did not land**: tensorized untuned seeding regressed every GPU and is not adopted (#2360).
   Several solver fixes are pinned only on hand-built row stores. No benchmark was re-run at the
-  beta's head. Master's nightly CI has been red since November 16 (#2300), on test tooling, an
-  `explicit_library_deps` scan and a Cygwin packaging mismatch (#2613), with no diagnosed defect in
-  the library. Seven issues moved to v1.3.1 at the cut, listed under December 2 above.
+  release's head. Master's nightly CI has been red since November 16 (#2300), on test tooling and
+  an `explicit_library_deps` scan, with no diagnosed defect in the library; the Cygwin packaging
+  mismatch behind part of it (#2613) was worked around on December 3. Seven issues moved to v1.3.1 at the cut, listed under December 2 above.
 
 ## v1.2 — November 15, 2026 (released)
 **Theme: Shape inference: reusable, checked tensor programs**
