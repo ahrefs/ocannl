@@ -28,10 +28,11 @@ OCANNL is sponsored by [Ahrefs](https://ocaml.org/success-stories/peta-byte-scal
 
 ## Usage
 
-OCANNL is not in the opam repository at this version: v1.3 is planned as the first release published there. Install a release from its tag, which pins `arrayjit` and `neural_nets_lib` together and, through their `pin-depends`, the satellite packages opam does not carry yet:
+OCANNL is not in the opam repository at this version: v1.3 is planned as the first release published there. Pin a release from its tag without installing anything, then install `neural_nets_lib`. The pin covers `arrayjit` and `neural_nets_lib` together and, through their `pin-depends`, the satellite packages opam does not carry yet. Pinning with `-n` keeps the GPU bindings (`cudajit`, `hipjit`) optional: installing on pin would try to build them too.
 
 ```bash
-opam pin add -y git+https://github.com/ahrefs/ocannl.git#1.2.1
+opam pin add -n git+https://github.com/ahrefs/ocannl.git#1.2.1
+opam install neural_nets_lib
 ```
 
 Use `#master` instead of a tag to follow development.
