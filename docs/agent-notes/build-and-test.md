@@ -945,6 +945,37 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   [conventions.md](conventions.md), in the bullet after the "unfactored duplication" one
   (staging#837): a fact has one owning entry, and the others point there.
 
+### Types before scans
+
+- PROPOSE A TYPE, NOT A SCAN (gh-ocannl-2665, the maintainer's goal for the v1.3 consolidation arc,
+  gh-ocannl-2666): an invariant of the compiler's algorithms is carried by a type, so that a
+  violation fails `dune build @check` at the edit, and no repository scan polices one. A scan keyed
+  on a source path, or on the function that contains a site, also has to be re-pointed by every
+  file split, which is why the arc retires such scans before it splits files. The shapes that
+  replace a scan: a closed variant where an integer or a string was matched (provenance codes,
+  refusal causes, stage names); one typed registry from which digests, reference files and tables
+  are derived; an abstract type whose only constructor runs the check, taken by every function that
+  needs the invariant; a stage index on the program record; a capability value for an effect or a
+  licence; a surface restricted to what is safe (a display-only label, an `.mli` for every module).
+  gh-ocannl-2665 lists the scans to retire, with the type for each.
+
+- What a type cannot carry stays a runtime check behind a checking constructor, run once with its
+  result held as evidence: race freedom, index bounds, semantic equivalence. An executed-parity
+  test is a test, not a scan, and stays.
+
+- The goal names algorithmic invariants. A check whose subject is not an OCaml value is repository
+  hygiene and stays a scan: dune stanzas, Markdown, shell syntax, CI workflow files, the size of
+  `AGENTS.md`.
+
+- A check over TEST sources follows two rules (decided with gh-ocannl-2665). A pairing rule, that a
+  claim of some kind has its evidence beside it, belongs in the claim's constructor: a bitwise
+  claim takes a pinned-contraction value, a parity claim over a tensorized routine takes its census
+  judgment. A negative rule is kept only when it encodes understanding, a trap a careful author
+  still falls into (a printed boolean claim that `dune promote` can bless, a hand-rolled key that
+  is constant along an axis), and is dropped when it presumes evasion: an adoption ratchet with
+  per-path debt counts, a lint over the prose of comments, an interpreter of test code built to
+  close loopholes. Before proposing any new check, say what understanding it encodes.
+
 ### In-place markers
 
 - Where a check needs an EXEMPTION per site, prefer an in-place marker comment to a central list,
