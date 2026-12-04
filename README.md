@@ -28,12 +28,21 @@ OCANNL is sponsored by [Ahrefs](https://ocaml.org/success-stories/peta-byte-scal
 
 ## Usage
 
-The CUDA backend requires at least CUDA version 12.8. The Metal backend requires at least MSL version 3.1. The HIP backend (AMD GPUs) requires ROCm / the AMD HIP SDK, via the [hipjit](https://github.com/lukstafi/ocaml-hipjit) bindings (version 0.3.0 or newer, built from its tag `0.3.0.2`). Until opam-repository carries hipjit 0.3.0 and its SDK-discovery packages `conf-hip-config` and `conf-hip`, pin all three (installing `arrayjit` from this repository pins hipjit itself through its `pin-depends`), then `opam install hipjit`:
+OCANNL is not in the opam repository at this version: v1.3 is planned as the first release published there. Pin a release from its tag without installing anything, then install `neural_nets_lib`. The pin covers `arrayjit` and `neural_nets_lib` together and, through their `pin-depends`, the satellite packages opam does not carry yet. Pinning with `-n` keeps the GPU bindings (`cudajit`, `hipjit`) optional: installing on pin would try to build them too.
+
+```bash
+opam pin add -n git+https://github.com/ahrefs/ocannl.git#1.2.1
+opam install neural_nets_lib
+```
+
+Use `#master` instead of a tag to follow development.
+
+The CUDA backend requires at least CUDA version 12.8. The Metal backend requires at least MSL version 3.1. The HIP backend (AMD GPUs) requires ROCm / the AMD HIP SDK, via the [hipjit](https://github.com/lukstafi/ocaml-hipjit) bindings (version 0.3.0 or newer, built from its tag `0.3.0.3`). Until opam-repository carries hipjit 0.3.0 and its SDK-discovery packages `conf-hip-config` and `conf-hip`, pin all three (installing `arrayjit` from this repository pins hipjit itself through its `pin-depends`), then `opam install hipjit`:
 
 ```bash
 opam pin add -n --subpath packages/conf-hip-config/conf-hip-config.1 conf-hip-config.1 "git+https://github.com/lukstafi/opam-repository.git#hipjit-0.3.0"
 opam pin add -n --subpath packages/conf-hip/conf-hip.1 conf-hip.1 "git+https://github.com/lukstafi/opam-repository.git#hipjit-0.3.0"
-opam pin add -n hipjit.dev "git+https://github.com/lukstafi/ocaml-hipjit.git#0.3.0.2"
+opam pin add -n hipjit.dev "git+https://github.com/lukstafi/ocaml-hipjit.git#0.3.0.3"
 ```
 
 [API documentation entry point](https://ahrefs.github.io/ocannl/dev/).
@@ -122,11 +131,11 @@ NOTE: debug logging from CUDA or HIP in complex settings is a bit tricky, as it 
 
 For more details, see [CHANGES](CHANGES.md).
 
-* **1.2.1~beta1 (beta, December 2, 2026): Soundness and evidence.**
+* **1.2.1 (released December 4, 2026; beta December 2): Soundness and evidence.**
   * Results that were silently wrong now compute or are refused: concatenations that wrote zeros or the wrong operand ([gh-ocannl-2017](https://github.com/ahrefs/ocannl/issues/2017)), random draws that repeated values along axes they should fill ([gh-ocannl-1961](https://github.com/ahrefs/ocannl/issues/1961)), host writes and optimizer steps a later run would undo ([gh-ocannl-2022](https://github.com/ahrefs/ocannl/issues/2022), [gh-ocannl-2027](https://github.com/ahrefs/ocannl/issues/2027)), a CUDA TF32 schedule the tuner could crown with wrong cells ([gh-ocannl-2347](https://github.com/ahrefs/ocannl/issues/2347)), and narrow-precision roundings that moved with placement ([gh-ocannl-1956](https://github.com/ahrefs/ocannl/issues/1956)). Shape errors name the `%op` application line and quote the spec as written ([gh-ocannl-2164](https://github.com/ahrefs/ocannl/issues/2164), [gh-ocannl-2163](https://github.com/ahrefs/ocannl/issues/2163)).
   * Every narrow value rounds at a stated point: f16 accumulates wide under `auto` on CUDA and HIP and bf16 on Metal, narrow gradients accumulate wide and round once, and the `reproducible` profile pins floating-point contraction off on all four backends ([gh-ocannl-2195](https://github.com/ahrefs/ocannl/issues/2195), [gh-ocannl-2362](https://github.com/ahrefs/ocannl/issues/2362), [gh-ocannl-1836](https://github.com/ahrefs/ocannl/issues/1836)). On every GPU backend a failure is an error rather than a hang or a silent success ([gh-ocannl-2083](https://github.com/ahrefs/ocannl/issues/2083), [gh-ocannl-2134](https://github.com/ahrefs/ocannl/issues/2134)).
   * The untuned Metal training step got much faster on an M4 Max: `cifar_resnet` from 356 to 54 ms over two paired windows, `gpt2_mini_train` f32 from 67 to 48 ms ([gh-ocannl-2507](https://github.com/ahrefs/ocannl/issues/2507), [gh-ocannl-2506](https://github.com/ahrefs/ocannl/issues/2506)). A search that shipped the untuned default now says so ([gh-ocannl-2365](https://github.com/ahrefs/ocannl/issues/2365), [gh-ocannl-2416](https://github.com/ahrefs/ocannl/issues/2416)).
-  * Not yet: the satellite packages cudajit 0.9.0, hipjit 0.3.0 and dataprep are not on opam yet (ocaml-metal 0.1.2 is), and regressions on an sm_86 GPU and native Windows are open ([gh-ocannl-2609](https://github.com/ahrefs/ocannl/issues/2609), [gh-ocannl-2613](https://github.com/ahrefs/ocannl/issues/2613)). No benchmark was re-run at the beta's head.
+  * Since the beta: the regressions an sm_86 GPU and native Windows turned up are fixed ([gh-ocannl-2609](https://github.com/ahrefs/ocannl/issues/2609), [gh-ocannl-2614](https://github.com/ahrefs/ocannl/issues/2614)), and `At.( .@[]<- )` writes the value rather than the gradient ([gh-ocannl-2650](https://github.com/ahrefs/ocannl/issues/2650)). Not on opam: OCANNL and its satellite packages install from pinned git tags (see Usage); v1.3 is planned as the first release published there. No benchmark was re-run at the release's head.
 
 * **1.2 (released November 6, 2026): Reusable, checked tensor programs.**
   * A `%op` function gets a shape scheme, traced once and checked at every application: a contradictory application is refused before the body runs, naming the function and the argument (and, for an application written in `%op` code, its file and line: [gh-ocannl-2007](https://github.com/ahrefs/ocannl/issues/2007)), and an error no argument can fix is refused at the definition ([gh-ocannl-404](https://github.com/ahrefs/ocannl/issues/404), [gh-ocannl-1751](https://github.com/ahrefs/ocannl/issues/1751)). `Tensor.checkpoint` and `rewind` put back the open inference session, so a failed construction rewinds in a live session ([gh-ocannl-903](https://github.com/ahrefs/ocannl/issues/903)). Of the 14 refused programs in the error catalogue, 6 report earlier and none later.

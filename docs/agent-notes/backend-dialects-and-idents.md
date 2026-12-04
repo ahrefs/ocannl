@@ -855,9 +855,9 @@ configuration.
   loads it at first use, so it copied the detached stream and then freed it at exit, after the
   noise collapse had replaced it while OCANNL still used it. The result was glibc's `corrupted
   double-linked list` in a later destructor (libnuma's) in about a fifth of hip runs, worse under
-  load. hipjit 0.3.0.2, which arrayjit requires, loads the HIP libraries while `stdout`/`stderr`
-  are glibc's own streams. Any other library that copies `stderr` at load and is loaded after
-  either swap has the same exposure.
+  load. hipjit 0.3.0.2 and later (arrayjit pins 0.3.0.3) load the HIP libraries while
+  `stdout`/`stderr` are glibc's own streams. Any other library that copies `stderr` at load and is
+  loaded after either swap has the same exposure.
 - `Warning: Resource leak detected by SharedSignalPool, 77 Signals leaked.` on a hip run exit is
   the per-device HIP stream never being destroyed, not leaked events: the same pure-HIP probe
   reports exactly 77 whatever the iteration count when it skips `hipStreamDestroy`, and a count
