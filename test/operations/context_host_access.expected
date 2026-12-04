@@ -4,3 +4,9 @@ out = t + t computed on device: true
 set_values/get_values round-trip: true
 At get element 3: 103.0
 At set then get element 0: 42.0
+At .@[]<- writes the value of a gradient-free tensor: true
+the backprop step computed d(sum x^2)/dx[2] = 6: true
+At .@[]<- writes the value: true
+At .@[]<- leaves the gradient untouched: true
+At .@%[]<- writes the gradient: true
+At .@%[]<- leaves the value untouched: true

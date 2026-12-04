@@ -31,7 +31,7 @@ module At = struct
 
   (** Set the value at the given index for a single-axis shape tensor; returns the updated context.
   *)
-  let ( .@[]<- ) (ctx, t) indx v = Context.set_value ctx (grad t) [| indx |] v
+  let ( .@[]<- ) (ctx, t) indx v = Context.set_value ctx t.Tensor.value [| indx |] v
 
   let ( .@%[]<- ) (ctx, t) indx v = Context.set_value ctx (grad t) [| indx |] v
 end

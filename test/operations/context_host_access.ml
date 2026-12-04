@@ -46,4 +46,32 @@ let () =
   Stdio.printf "At get element 3: %.1f\n" Operation.At.((ctx, out).@[3]);
   let ctx = Operation.At.((ctx, out).@{[| 0 |]} <- 42.0) in
   Stdio.printf "At set then get element 0: %.1f\n" Operation.At.((ctx, out).@[0]);
+
+  (* --- the single-index setter writes the value, not the gradient (gh-ocannl-2650) --- [out] has
+     no gradient, so writing through the gradient would not reach the value it reads back. *)
+  let ctx = Operation.At.((ctx, out).@[1] <- 7.0) in
+  Verdict.p "At .@[]<- writes the value of a gradient-free tensor"
+    (Float.equal Operation.At.((ctx, out).@[1]) 7.0);
+  ignore (ctx : Context.t);
+
+  (* A parameter, so it has a gradient and accepts host writes: after one backprop step, [x]'s value
+     is [1; 2; 3; 4] and its gradient under [loss = sum (x *. x)] is [2; 4; 6; 8]. Each setter must
+     write its own node and leave the other one as the step left it. *)
+  let x = TDSL.param ~values:[| 1.; 2.; 3.; 4. |] "x" ~output_dims:[ 4 ] () in
+  let%op loss = (x *. x) ++ "...|...->... => 0" in
+  Train.set_materialized (Option.value_exn ~here:[%here] x.Tensor.diff).grad;
+  let update = Train.grad_update loss in
+  let ctx = Context.cpu () in
+  let ctx = Train.init_params ctx Train.IDX.empty loss in
+  let ctx, routine = Context.compile ctx update Train.IDX.empty in
+  let ctx = Context.run ctx routine in
+  Verdict.p "the backprop step computed d(sum x^2)/dx[2] = 6"
+    (Float.equal Operation.At.((ctx, x).@%[2]) 6.0);
+  let ctx = Operation.At.((ctx, x).@[2] <- 100.0) in
+  Verdict.p "At .@[]<- writes the value" (Float.equal Operation.At.((ctx, x).@[2]) 100.0);
+  Verdict.p "At .@[]<- leaves the gradient untouched"
+    (Float.equal Operation.At.((ctx, x).@%[2]) 6.0);
+  let ctx = Operation.At.((ctx, x).@%[0] <- -1.0) in
+  Verdict.p "At .@%[]<- writes the gradient" (Float.equal Operation.At.((ctx, x).@%[0]) (-1.0));
+  Verdict.p "At .@%[]<- leaves the value untouched" (Float.equal Operation.At.((ctx, x).@[0]) 1.0);
   ignore (ctx : Context.t)
