@@ -429,7 +429,21 @@ let () =
     "cold search (not part of the golden): timed %d failed %d refused %d, peak %d B above the start\n\
      %!"
     r1.Autotune.candidates_timed r1.Autotune.candidates_failed refused (!peak1 - start1);
-  p "the cold search completed" (Result.is_ok result && searched r1);
+  p "the cold search returned a routine" (Result.is_ok result);
+  (* A search whose every timing window was refused completes untimed (gh-ocannl-2310): on a loaded
+     host that is the measurement's departure, not this scenario's, so it is this claim's hatch,
+     recorded as a bypass (gh-ocannl-996). Contention alone opens it -- an unbatched or unreadable
+     window is not the host's load -- and the count claim below is skipped on the same departures,
+     while the memory claim still allows no decline for memory. On a quiet host an untimed search
+     fails here as before. *)
+  p_unless
+    ~unless:
+      [
+        ( "the search timed nothing, its windows refused for host contention",
+          outcome_is (function Autotune.Searched_untimed -> true | _ -> false) r1
+          && Autotune.contention_refusals r1 > 0 );
+      ]
+    "the cold search completed" (searched r1);
   (* An admitted-window count: a refused, hopeless or budget-stopped window moves it
      (gh-ocannl-1632). *)
   Tune_counts.claim ~count:`Admitted ~tag:"cold search" [ r1 ] "it timed more than one candidate"
