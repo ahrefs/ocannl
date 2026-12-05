@@ -3754,6 +3754,11 @@ la_check() { # WANT|FORM|ARGV: runs it under the fake fleet worker; la_detail is
   la_detail=
   # shellcheck disable=SC2086 # the probe's operands, split on purpose
   slot_probe "$tag" hold cuda cc $args
+  # A launch that got through (the mutant's) is drained before the fixture is
+  # reused, restored or removed: `start` returns with its supervisor running.
+  [ -z "$argv_dir" ] ||
+    OCANNL_TOOL_TEST_RUNS=$TMP/argv-runs-$tag "$repeat_root/tools/test-run.sh" wait --timeout 60 "$argv_dir" \
+      >/dev/null 2>&1
   { [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && [ ! -s "$TMP/$tag.fw" ] &&
     [ -z "$argv_dir" ] && [ -z "$(ls -A "$TMP/argv-runs-$tag")" ] &&
     grep -qF -- "$want" <<<"$argv_err" && grep -qF -- "$form" <<<"$argv_err"; } ||
@@ -3770,7 +3775,7 @@ la_ok_all=
 for args in "fresh @x/runtest-a" "repeat --direct 2 @x/runtest-a"; do
   # shellcheck disable=SC2086 # the probe's operands, split on purpose
   argv_probe la-ok $args
-  if [ -z "$argv_calls" ] || grep -qF "is an alias" <<<"$argv_err"; then
+  if ! grep -qE '^build( .*)? @x/runtest-a( |$)' <<<"$argv_calls" || grep -qF "is an alias" <<<"$argv_err"; then
     la_ok_all="$args: exit $argv_rc; dune calls: ${argv_calls:-<none>}; stderr: $argv_err"
     break
   fi
