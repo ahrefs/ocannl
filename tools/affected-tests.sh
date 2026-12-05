@@ -227,9 +227,9 @@
 #     gone from the tree; `--files` names paths, not a change) that no stanza
 #     owns is not that (gh-ocannl-2671): it reaches the stanza that lost it,
 #     in its directory or the nearest directory above holding any
-#     (`(include_subdirs ...)`) -- the one whose `modules` listed it by name
-#     in the old side's dune file, else every one there whose module set is
-#     not a literal list -- and is mapped; its directory stays open to
+#     (`(include_subdirs ...)`) -- the one whose `modules` was a literal
+#     list naming it in the old side's dune file, else every one there whose
+#     module set is not a literal list on either side -- and is mapped; its directory stays open to
 #     undumped actions, as for a data file. Where a stanza that may have held
 #     it is one this build does not compile, it stays UNMAPPED. A module file
 #     with no source of its name is generated: any changed path its rule
@@ -5032,9 +5032,10 @@ for my $p (@changed) {
       # it without naming it (an initializer with effects) is the stanza that lost it. That one
       # lies in its directory, or in the nearest directory above holding any (a library with
       # `(include_subdirs ...)` compiles the modules below it). Which stanza there: the one
-      # whose `modules` listed it by name on the old side, read from the old dune file; with no
-      # such listing, any whose module set is not a literal list (it may have held anything);
-      # and with the old file unread, any at all. Those are reached and the path is mapped --
+      # whose `modules` was a literal list naming it on the old side, read from the old dune
+      # file; with no such listing, any whose module set is not a literal list on either side
+      # (it may have held anything, and a name it mentions may as well be subtracted); and with
+      # the old file unread, any at all. Those are reached and the path is mapped --
       # unless one of them is a stanza this build does not compile (an optional backend): then
       # this build cannot run what the deletion reaches, and the path stays UNMAPPED, as a live
       # module of that stanza would be. A path still on disk is no deletion (removed from the
@@ -5047,19 +5048,21 @@ for my $p (@changed) {
         last if @here || $up eq ".";
         $up = $up =~ m{^(.*)/[^/]+$} ? $1 : ".";
       }
-      my $listers = old_listers($up, $mod);
+      my $old = old_owners($up, $mod);
       my (@cand, $which);
-      if ($listers && @$listers) {
-        my %n = map { $_ => 1 } @$listers;
+      if ($old && @{$old->{listed}}) {
+        my %n = map { $_ => 1 } @{$old->{listed}};
         @cand = grep { my $i = $_; grep { $n{$_} } @{$st[$i]{names}} } @here;
         $which = "the stanza that listed it";
       } else {
-        @cand = !defined $listers ? @here : grep {
-          my $ds = static_of($_);
+        my %open = map { $_ => 1 } @{$old ? $old->{open} : []};
+        @cand = !defined $old ? @here : grep {
+          my $i = $_;
+          my $ds = static_of($i);
           my $m = $ds && dfield($ds->{x}, "modules");
-          !$ds || !$m || grep { ref $_ || /^[:\\]|%\{/ } @$m
+          !$ds || !$m || grep({ ref $_ || /^[:\\]|%\{/ } @$m) || grep { $open{$_} } @{$st[$i]{names}}
         } @here;
-        $which = defined $listers ? "every stanza there whose modules are not a literal list" : "every stanza there (its old dune file is unread)";
+        $which = defined $old ? "every stanza there whose modules are or were not a literal list" : "every stanza there (its old dune file is unread)";
       }
       my $where = $up eq $d ? "its directory" : "$up, the nearest directory above it holding any";
       if (!@here) {
@@ -5387,21 +5390,25 @@ sub def_chunks {   # FILE -> [{ names => [NAME...] or undef (always counted), to
   };
 }
 sub dnames { my ($s) = @_; map { ref $_ ? () : $_ } map { @{dfield($s->{x}, $_) // []} } qw(name names public_name public_names) }
-# The names of the stanzas whose `modules` field listed MOD by name in DIR's dune file as the old
-# side had it (gh-ocannl-2671): the owner of a module deleted from an explicit module set. An
-# empty list when none did (or the old side had no dune file there), undef when the file cannot
-# be read as dune.
-sub old_listers {   # DIR MOD -> [NAME...] | undef
+# Who may have held MOD in DIR, by DIR's dune file as the old side had it (gh-ocannl-2671):
+# `listed`, the names of the stanzas whose `modules` field was a literal list naming it -- the
+# owner of a module deleted from an explicit module set, and the only one, since dune gives a
+# module to one stanza of a directory; `open`, the names of those whose module set was no literal
+# list (none given, `:standard`, a `\` subtraction, a nested or `%{...}` form), which may have
+# held anything -- a name such a field mentions is as likely subtracted as included. Both empty
+# when the old side had no dune file there; undef when the file cannot be read as dune.
+sub old_owners {   # DIR MOD -> { listed => [NAME...], open => [NAME...] } | undef
   my ($dir, $mod) = @_;
+  my %old = (listed => [], open => []);
   my $file = "$tmp/old-dune/$dir/dune";
-  return [] unless -f $file;
+  return \%old unless -f $file;
   my $items = eval { parse_dune(slurp($file), "the old $dir/dune") } or return undef;
-  my @names;
   for my $ds (grep { $_->{dir} eq $dir && $_->{kind} =~ /^(?:library|executables?|tests?)$/ } dune_stanzas($dir, $items)) {
-    my $m = dfield($ds->{x}, "modules") or next;
-    push @names, dnames($ds) if grep { !ref $_ && lcfirst($_) eq lcfirst($mod) } @$m;
+    my $m = dfield($ds->{x}, "modules");
+    if (!$m || grep { ref $_ || /^[:\\]|%\{/ } @$m) { push @{$old{open}}, dnames($ds); next }
+    push @{$old{listed}}, dnames($ds) if grep { lcfirst($_) eq lcfirst($mod) } @$m;
   }
-  return \@names;
+  return \%old;
 }
 sub static_of {   # the dune stanza an @st entry was read from, or undef
   my ($i) = @_;
