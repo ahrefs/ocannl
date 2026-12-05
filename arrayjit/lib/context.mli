@@ -389,7 +389,7 @@ val lower_outcome :
   Ir.Indexing.unit_bindings ->
   lowering Ir.Schedule_outcome.outcome
 (** Containment-aware form of {!lower}: a failure of the lowering itself is returned classified
-    (phase [Transform]); the admission refusals are raised. *)
+    (phase [Lowering]); the admission refusals are raised. *)
 
 val copy_lowering : lowering -> lowering
 (** A private copy of a lowering for one {!compile_lowered}: the same program, admission, name and

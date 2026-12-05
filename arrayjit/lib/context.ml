@@ -1493,7 +1493,9 @@ let compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx comp bin
   in
   match
     protect Ir.Schedule_outcome.Transform (fun () ->
-        compile_admitted ?lowered_transform ~provenance ctx (lower_admitted ?name ctx comp bindings))
+        compile_admitted ?lowered_transform ~provenance ctx
+          (Ir.Schedule_outcome.tag Ir.Schedule_outcome.Lowering (fun () ->
+               lower_admitted ?name ctx comp bindings)))
   with
   | Error failure -> Error failure
   | Ok code ->
@@ -1519,7 +1521,7 @@ let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
   check_live ~fn:"lower" ctx;
   admit ?name ctx comp;
   protect_stage ~classify_backend:(backend_classifier ctx) ~provenance ?candidate
-    Ir.Schedule_outcome.Transform (fun () -> lower_admitted ?name ctx comp bindings)
+    Ir.Schedule_outcome.Lowering (fun () -> lower_admitted ?name ctx comp bindings)
 
 let lower ?name ctx comp bindings =
   raise_failed (lower_outcome ?name ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings)
