@@ -159,11 +159,12 @@ let () =
   check_reference (Context.get_values ctx t.Tensor.value)
 |ocaml},
       true );
-    ( "a prelowered Context.compile cannot establish the Train.forward output",
+    ( "an as-written lowering of the Train.forward program cannot establish its output",
       {ocaml|
 let () =
   let t = build () in
-  let ctx, routine = Context.compile ~prelowered (Context.auto ()) (Train.forward t) () in
+  let lowering = Context.lowering_as_written ~name:"fwd" ~program:(Train.forward t) hand_built in
+  let ctx, routine = Context.link (Context.compile_lowered (Context.auto ()) lowering) in
   let ctx = Context.run ctx routine in
   check_reference (Context.get_values ctx t.Tensor.value)
 |ocaml},

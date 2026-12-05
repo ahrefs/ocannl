@@ -122,9 +122,11 @@ let compile_and_measure ~name segments =
   let ctx = Context.auto () in
   let first = List.hd_exn segments in
   let ctx, routine =
-    Context.compile ~name ~prelowered:first
-      ~lowered_transform:(fun _ -> segments)
-      ctx Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun _ -> segments)
+         ctx
+         (Context.lowering_as_written ~name first))
   in
   let ctx = Context.set_values ctx src src_values in
   let ctx = Context.set_values ctx bias_grad (Array.create ~len:n_out (-99.)) in
@@ -165,9 +167,11 @@ let measure_ambiguous segments =
   let ctx = Context.auto () in
   let first = List.hd_exn segments in
   let ctx, routine =
-    Context.compile ~name:"iki_ambiguous" ~prelowered:first
-      ~lowered_transform:(fun _ -> segments)
-      ctx Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun _ -> segments)
+         ctx
+         (Context.lowering_as_written ~name:"iki_ambiguous" first))
   in
   let ctx = Context.set_values ctx src src_values in
   let ctx = Context.set_values ctx dup_a (Array.create ~len:n_out (-99.)) in

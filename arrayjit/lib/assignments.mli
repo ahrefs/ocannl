@@ -146,7 +146,12 @@ val persisting : Tnode.t list -> comp -> comp
 val no_fragments : Set.M(Fragment).t
 val to_comp : t -> comp
 val empty_comp : comp
-val context_nodes : plc:Tnode.Placements.t -> t -> Tnode.t_set
+
+val context_candidates : t -> Tnode.t_set
+(** The nodes a routine of the code can need a context buffer for: every node its leaves write, read
+    or fetch, a slice view's parent included. A superset, decided from the code alone: which of them
+    a context holds is a question of settled placements ({!Tnode.Placements.is_in_context_force}),
+    asked by the compile after codegen. *)
 
 val guess_materialized : t -> Tnode.t_set
 (** The materialization guess: nodes written and not read elsewhere in a sequence, plus every

@@ -710,16 +710,18 @@ let execute_pipeline case =
   let limits = Context.hardware_limits ctx in
   let executed = ref [] in
   let ctx, routine =
-    Context.compile ~name:case.name ~prelowered:case.opt
-      ~lowered_transform:(fun o ->
-        let segments =
-          S.maybe_default_schedules
-            ~facts:(Context.backend_facts_of_name backend_name)
-            ~limits ~static_indices:[] o
-        in
-        executed := List.map segments ~f:(fun (seg : LL.optimized) -> LL.flat_lines [ seg.llc ]);
-        segments)
-      ctx Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun o ->
+           let segments =
+             S.maybe_default_schedules
+               ~facts:(Context.backend_facts_of_name backend_name)
+               ~limits ~static_indices:[] o
+           in
+           executed := List.map segments ~f:(fun (seg : LL.optimized) -> LL.flat_lines [ seg.llc ]);
+           segments)
+         ctx
+         (Context.lowering_as_written ~name:case.name case.opt))
   in
   let ctx = L.run_linked (ctx, routine) ~seed:case.seed in
   (List.map case.read ~f:(Context.get_values ctx), !executed)

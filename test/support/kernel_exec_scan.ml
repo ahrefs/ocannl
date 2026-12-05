@@ -16,9 +16,9 @@
       rendering tests that construct a dummy [Staged_compilation] node to test opacity without
       reaching any backend compiler or executor are excluded so they do not inflate GPU
       kernel-execution targets.
-    - {b a prelowered compile}: it hands [Context.compile] or [Context.compile_outcome] a lowering
-      of its own through the [?prelowered] seam (gh-ocannl-562) -- an IR shape the pipeline never
-      emits, compiled as written. [Context.link_delta]'s [~prelowered:true] links nothing and is not
+    - {b an as-written lowering}: it makes a lowering of its own with [Context.lowering_as_written]
+      (gh-ocannl-562) -- an IR shape the pipeline never emits, compiled as written by
+      [Context.compile_lowered]. [Context.link_delta]'s [~as_written:true] links nothing and is not
       the seam.
     - {b through a harness}: it calls a value of a support module that does either of the above,
       directly or through further values -- [Ll_test.execute] reaches [Ll_test.link]'s seam call,
@@ -43,28 +43,31 @@
     A file (or harness value) reaches backend compilation or execution iff its AST contains at least
     one of:
 
-    - a [Prelowered] seam call ({!seam_callees} with [~prelowered] or [?prelowered]);
+    - a call of a {!seam_callees} value, the constructor of an {!As_written} lowering, together with
+      an entry below that compiles it;
     - a direct backend compiler reference ({!compiler_entries});
     - an identifier matching {!compile_entries} (under lexical module-alias and [open]/[include]
       resolution, including functor applications such as [module A = Autotune.Make (D)] and
       [open Autotune; module Search = Make (D)]):
-      [Context.{compile, compile_outcome, relink_outcome, run}],
+      [Context.{compile, compile_outcome, relink_outcome, run, compile_lowered,
+       compile_lowered_outcome, link, link_outcome}],
       [Train.{to_routine, run, run_once, forward_once, update_once, init_params, tune_placements}],
       [Autotune.Context_driver.{compile, compile_outcome, relink_outcome, run}],
       [Autotune.{compile_advisory, model_default, seeded_default, untuned_compile, time_routine,
        tune, tune_deferred, compile_deferred}] (directly or via [Autotune.Make]),
       [Mixed_prec.{scaled_step, gated_step}],
-      [Calibrate.{stream, working_set, issue_sweep, launch_sweep}], or [<Backend>_b.{compile, link}]
-      for each backend in {!Rerun_aliases.backends} ([Cc_b], [Multidev_cc_b], [Cuda_b], [Hip_b],
-      [Metal_b]);
-    - a [compile] or [link] reference on an unpacked first-class backend module: one unpacked via
-      [let (module B) = ...], [let module B = (val ...)], [match ...], [open (val ...)], or a
-      parameter from [Backends.{backend_module, impl_of_backend, unwrap, pair_contexts}], from a
-      [.bi_module] field of a backend-impl carrier (or qualified [Backends.bi_module]), from a
-      packed named backend module, from a [Backends.{with_backend, query}] callback, or carrying an
+      [Calibrate.{stream, working_set, issue_sweep, launch_sweep}], or
+      [<Backend>_b.{compile_lowered, link}] for each backend in {!Rerun_aliases.backends} ([Cc_b],
+      [Multidev_cc_b], [Cuda_b], [Hip_b], [Metal_b]);
+    - a [compile_lowered] or [link] reference on an unpacked first-class backend module: one
+      unpacked via [let (module B) = ...], [let module B = (val ...)], [match ...],
+      [open (val ...)], or a parameter from
+      [Backends.{backend_module, impl_of_backend, unwrap, pair_contexts}], from a [.bi_module] field
+      of a backend-impl carrier (or qualified [Backends.bi_module]), from a packed named backend
+      module, from a [Backends.{with_backend, query}] callback, or carrying an
       [Ir.Backend_intf.Backend] / [Backends.backend_module] / [Backends.backend_impl] type
-      annotation (looking up or unpacking the backend module without reaching [compile] or [link],
-      or unpacking an unrelated record's bare [bi_module] field, does NOT qualify);
+      annotation (looking up or unpacking the backend module without reaching [compile_lowered] or
+      [link], or unpacking an unrelated record's bare [bi_module] field, does NOT qualify);
     - a reference to a support-library harness value whose derived closure reaches any of the above.
 
     {1 Deliberate boundaries}
@@ -101,7 +104,7 @@ module Longident = Ppxlib.Longident
 (** A route to self-built kernel text, as the inventory prints it. *)
 type route =
   | Staged  (** constructs a [Staged_compilation] *)
-  | Prelowered  (** passes [?prelowered] to [compile] / [compile_outcome] *)
+  | As_written  (** makes a lowering of its own with [lowering_as_written] *)
   | Compiles of string  (** references a {!compiler_entries} value of this backend *)
   | Through of string  (** references this harness value, as [Module.value] *)
 
@@ -109,17 +112,17 @@ let compare_route : route -> route -> int = Poly.compare
 
 let route_name = function
   | Staged -> "staged callback"
-  | Prelowered -> "prelowered compile"
+  | As_written -> "as-written lowering"
   | Compiles backend -> "calls " ^ backend ^ "'s compiler"
   | Through value -> "through " ^ value
 
 (** Whether a base route is a kernel built outside the pipeline (the gh-ocannl-1685 population). *)
-let builds_kernel_text = function Staged | Prelowered -> true | Compiles _ | Through _ -> false
+let builds_kernel_text = function Staged | As_written -> true | Compiles _ | Through _ -> false
 
 (** The backend whose compiler a base route calls (the gh-ocannl-1772 population). *)
 let compiler_of = function
   | Compiles backend -> Some backend
-  | Staged | Prelowered | Through _ -> None
+  | Staged | As_written | Through _ -> None
 
 type entry = { entry_backend : string; entry_path : string list }
 (** A value through which a test reaches [entry_backend]'s compiler with source of its own, spelled
@@ -145,10 +148,11 @@ let entry_name entry = String.concat ~sep:"." entry.entry_path
 let named_backend_modules =
   List.map Rerun_aliases.backends ~f:(fun backend -> String.capitalize backend ^ "_b")
 
-let backend_ops = [ "compile"; "link" ]
+let backend_ops = [ "compile_lowered"; "link" ]
 
 (** Values that select or unpack a first-class backend module or backend impl without compiling on
-    their own; a [compile] or [link] call on the resulting unpacked module qualifies [Staged]. *)
+    their own; a [compile_lowered] or [link] call on the resulting unpacked module qualifies
+    [Staged]. *)
 let backend_selector_entries =
   [
     [ "Backends"; "backend_module" ];
@@ -161,9 +165,9 @@ let backend_callback_entries = [ [ "Backends"; "with_backend" ]; [ "Backends"; "
 
 (** Closed list of backend compilation and execution entry points outside the scanned support roots.
     A [Staged_compilation] construction counts toward the GPU kernel-execution census only when its
-    file also reaches at least one of these, a {!Prelowered} seam call, a {!compiler_entries}
-    reference, a [compile]/[link] call on an unpacked first-class backend module, or a
-    support-library harness value closing onto one (gh-ocannl-2537). *)
+    file also reaches at least one of these, a {!compiler_entries} reference, a
+    [compile_lowered]/[link] call on an unpacked first-class backend module, or a support-library
+    harness value closing onto one (gh-ocannl-2537). *)
 let compile_entries : string list list =
   let autotune_make_fns =
     [
@@ -178,7 +182,8 @@ let compile_entries : string list list =
     ]
   in
   let driver_fns = [ "compile"; "compile_outcome"; "relink_outcome"; "run" ] in
-  List.map driver_fns ~f:(fun fn -> [ "Context"; fn ])
+  let stage_fns = [ "compile_lowered"; "compile_lowered_outcome"; "link"; "link_outcome" ] in
+  List.map (driver_fns @ stage_fns) ~f:(fun fn -> [ "Context"; fn ])
   @ List.map driver_fns ~f:(fun fn -> [ "Autotune"; "Context_driver"; fn ])
   @ [
       [ "Train"; "to_routine" ];
@@ -215,13 +220,11 @@ let known_library_exports : (string * string list) list =
     ("Ir", [ "Backend_intf" ]);
   ]
 
-(** The spellings the two direct routes are recognized by. The constructor and the label are
-    [Low_level.t]'s and [Context]'s own; the callee names keep [Context.link_delta]'s link-free
-    [~prelowered:true] out. *)
+(** The spellings the two direct routes are recognized by: [Low_level.t]'s constructor and
+    [Context]'s function making a lowering of hand-built code. *)
 let staged_constructor = "Staged_compilation"
 
-let seam_label = "prelowered"
-let seam_callees = [ "compile"; "compile_outcome" ]
+let seam_callees = [ "lowering_as_written" ]
 
 (** A source module's name: [ll_test.ml] is [Ll_test], and a [(select)] arm [x.real.ml] or
     [x.missing.ml] is the module [X] it stands for. *)
@@ -1434,16 +1437,11 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             when String.equal (Longident.last_exn txt) staged_constructor ->
               routes := Staged :: !routes;
               super#expression env e
+          | Pexp_ident { txt; _ }
+            when List.mem seam_callees (Longident.last_exn txt) ~equal:String.equal ->
+              routes := As_written :: !routes;
+              super#expression env e
           | Pexp_apply (({ pexp_desc = Pexp_ident { txt; _ }; _ } as callee), args) ->
-              if
-                List.mem seam_callees (Longident.last_exn txt) ~equal:String.equal
-                && List.exists args ~f:(fun (label, _) ->
-                    match label with
-                    | Asttypes.Labelled l | Asttypes.Optional l -> String.equal l seam_label
-                    | Asttypes.Nolabel -> false)
-              then (
-                routes := Prelowered :: !routes;
-                compiles := true);
               if self_obj#value_matches_entries env txt backend_callback_entries then (
                 ignore (self_obj#expression env callee : expression);
                 List.iter args ~f:(fun (_, arg) ->
@@ -1561,7 +1559,7 @@ let harness modules =
   close { empty_harness with modules = names }
 
 (** The routes [routes] reach once every [Through] is followed to the harness values it names:
-    [Staged], [Prelowered] and [Compiles], deduplicated. *)
+    [Staged], [As_written] and [Compiles], deduplicated. *)
 let base_routes harness routes =
   let rec go seen acc = function
     | [] -> acc
@@ -1595,8 +1593,8 @@ let classify harness ~contents =
       | Through _ as route ->
           List.exists (base_routes harness [ route ]) ~f:(function
             | Staged -> false
-            | Prelowered | Compiles _ | Through _ -> true)
-      | Prelowered | Compiles _ -> true)
+            | As_written | Compiles _ | Through _ -> true)
+      | As_written | Compiles _ -> true)
 
 (** [routes] restricted to those reaching a base route [keep] holds of: a direct route kept as it
     is, a [Through] kept when the value it names reaches one. How one population is printed without

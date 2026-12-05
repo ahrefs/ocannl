@@ -248,9 +248,12 @@ let row_unrolled () =
   p (name ^ ": the loop is gone") (not (binds_loop axis unrolled.LL.llc));
   every_read_bound name unrolled.LL.llc;
   let linked =
-    Context.compile ~name ~prelowered:o
-      ~lowered_transform:(fun o -> [ Sched.apply [ Sched.Unroll { axis; materialize = true } ] o ])
-      (Lazy.force base_ctx) Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun o ->
+           [ Sched.apply [ Sched.Unroll { axis; materialize = true } ] o ])
+         (Lazy.force base_ctx)
+         (Context.lowering_as_written ~name o))
   in
   let ctx = run_linked linked ~seed:((w, weights) :: List.map outs ~f:(fun o -> (o, blank n))) in
   let got = List.map outs ~f:(Context.get_values ctx) in

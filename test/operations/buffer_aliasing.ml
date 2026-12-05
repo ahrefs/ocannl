@@ -278,8 +278,9 @@ let () =
       List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun llc -> { o with LL.llc })
     in
     let ctx, routine =
-      Context.compile ~name ~prelowered:lowered ~lowered_transform (Context.auto ())
-        Asgns.empty_comp bindings
+      Context.link
+        (Context.compile_lowered ~lowered_transform (Context.auto ())
+           (Context.lowering_as_written ~name ~bindings lowered))
     in
     Option.iter launch ~f:(fun (k, offset) -> Idx.find_exn routine.Context.bindings k := offset);
     (* The test config prefills fresh outputs, including those that share bytes. *)
@@ -399,8 +400,9 @@ let () =
       List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun llc -> { o with LL.llc })
     in
     let ctx, routine =
-      Context.compile ~name ~prelowered:lowered ~lowered_transform (Context.auto ())
-        Asgns.empty_comp Idx.Empty
+      Context.link
+        (Context.compile_lowered ~lowered_transform (Context.auto ())
+           (Context.lowering_as_written ~name lowered))
     in
     (Context.run ctx routine, early, dep, tap, out, tap_at_read)
   in

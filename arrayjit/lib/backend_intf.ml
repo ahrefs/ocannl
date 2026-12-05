@@ -2443,50 +2443,69 @@ type link_floor = {
     what some schedule can keep off the device or replace, and under the liveness planner counting
     dedicated nodes plus a certified clique of eligible nodes per storage precision class. *)
 
+type prior_demand = {
+  pd_named : Set.M(Tnode).t;
+      (** The nodes the program's code can need a context buffer for, decided from the code alone
+          (before placements settle). *)
+  pd_embedded : Set.M(Tnode).t;  (** The nodes the program computes itself. *)
+  pd_mentioned : Set.M(Tnode).t;  (** Every node the program's code mentions. *)
+}
+[@@deriving sexp_of]
+(** What a program asks of the context its routine is linked on, as node sets taken from the program
+    before lowering: the frontend's half of a routine's prior-context demand. The compile narrows
+    [pd_named] by the placements codegen settles and by the final schedule's node registry, and adds
+    the inputs a spliced computation reads that the program never mentions. *)
+
+type lowering = {
+  lw_name : string;  (** Names the routine and its compilation artifacts. *)
+  lw_bindings : Indexing.unit_bindings;
+      (** The bindings the code was lowered under, and the routine's. *)
+  lw_lowered : Low_level.optimized;
+      (** The optimized code. Its [optimize_ctx] is the lineage state the routine's context gets at
+          link time: the fork a lowering made, or a hand-built record's own. *)
+  lw_demand : prior_demand option;
+      (** [None]: the routine demands nothing of a prior context -- an empty program, or hand-built
+          code whose inputs are supplied through the context after linking. *)
+  lw_as_written : bool;
+      (** Hand-built code compiled as written (gh-ocannl-562): exempt from the covering-zero elision
+          every other compile's kernel list goes through. *)
+}
+[@@deriving sexp_of]
+(** A lowering: the stage between a program and its compiled code. {!Backend.compile_lowered}
+    consumes it -- codegen settles placements in its lineage state, alias planning and fission write
+    its node registry -- so a caller compiling one lowering more than once hands each compile a
+    private copy ([Low_level.copy_traced_store], [Low_level.copy_optimize_ctx]). *)
+
 module type Backend = sig
   type code [@@deriving sexp_of]
 
   val empty_optimize_ctx : unit -> Low_level.optimize_ctx
 
-  val compile :
-    Low_level.optimize_ctx ->
-    ?name:string ->
+  val compile_lowered :
     ?lowered_transform:(Low_level.optimized -> Low_level.optimized list) ->
-    ?prelowered:Low_level.optimized ->
-    ?reuse:Lowering_reuse.t ->
     ?floor_domain:link_floor_domain ->
-    Indexing.unit_bindings ->
-    Assignments.comp ->
+    lowering ->
     code
-  (** [name] is used to derive names for compilation artifacts. If omitted, it's derived via
-      {!Assignments.get_name_exn}. [lowered_transform] is applied to the optimized lowered code
-      before backend compilation — the seam where schedule transforms (and hand-annotating tests)
-      rewrite loops with hardware axis types, barriers and shared placements
-      (docs/design/axis-types-for-loops.md). It returns the routine's KERNEL SEGMENTS: a
-      whole-routine transform returns a singleton ([fun o -> [ f o ]]), while a transform that
-      splits the routine into several kernels (fission, {!Schedule.fission_scheduled}) returns one
-      element per segment. The segments compile as one fissioned routine and run back-to-back on the
-      routine's stream with a device-side event chained at each boundary, exactly as
-      {!Schedule.maybe_default_schedules}' segments do. It must return a non-empty list.
+  (** Compiles a lowering: schedules it, renders and compiles its kernels, and settles what its
+      routine asks of a prior context. No lowering happens here and no program is consulted: a
+      backend names no frontend type.
 
-      [prelowered] (gh-ocannl-562, a test seam) replaces this compile's own lowering of [comp] with
-      the given optimized code: it drives codegen, I/O classification, liveness planning and
-      context-node settlement alike, so a hand-built {!Low_level.optimized} becomes executable
-      rather than only analyzable. [comp] is then consulted for nothing but the routine's name (when
-      [name] is omitted) and its context-node/embedded-node bookkeeping — {!Assignments.empty_comp}
-      with an explicit [name] is the usual choice; a caller that wants the routine's nodes settled
-      against a prior context supplies a comp naming them. The record's [optimize_ctx] becomes the
-      linked context's lineage state in place of the fork a real compile would make, so the caller
-      owns its provenance. Everything downstream of lowering is unchanged, including the default
-      schedule annotator — pass [~lowered_transform:(fun o -> [ o ])] to keep hand-built code
-      exactly as written. A [prelowered] routine is also exempt from the GPU backends'
-      post-transform zero elision ([gpu_elide_covered_zeros], {!Low_level.elide_covered_zeros}),
-      which every other compile's kernel list goes through.
+      [lowered_transform] is applied to the optimized lowered code before backend compilation — the
+      seam where schedule transforms (and hand-annotating tests) rewrite loops with hardware axis
+      types, barriers and shared placements (docs/design/axis-types-for-loops.md). It returns the
+      routine's KERNEL SEGMENTS: a whole-routine transform returns a singleton ([fun o -> [ f o ]]),
+      while a transform that splits the routine into several kernels (fission,
+      {!Schedule.fission_scheduled}) returns one element per segment. The segments compile as one
+      fissioned routine and run back-to-back on the routine's stream with a device-side event
+      chained at each boundary, exactly as {!Schedule.maybe_default_schedules}' segments do. It must
+      return a non-empty list. Without one the default schedule annotator runs — also on hand-built
+      code, which passes [~lowered_transform:(fun o -> [ o ])] to stay exactly as written.
 
-      [reuse] (gh-ocannl-1526) is a search's lowering cell ({!Lowering_reuse}): the first compile
-      handed it lowers and leaves a snapshot, later ones take a private copy of the snapshot in
-      place of lowering again; everything downstream of lowering runs as on a fresh lowering (unlike
-      [prelowered], which it excludes). *)
+      The lowering's code drives codegen, I/O classification, liveness planning and context-node
+      settlement alike, so a hand-built {!Low_level.optimized} is executable rather than only
+      analyzable (gh-ocannl-562). A lowering marked {!field-lw_as_written} keeps its zeros: it is
+      exempt from the GPU backends' post-transform zero elision ([gpu_elide_covered_zeros],
+      {!Low_level.elide_covered_zeros}), which every other compile's kernel list goes through. *)
 
   include Backend_device_common
 
@@ -2510,25 +2529,25 @@ module type Backend = sig
   val link_delta :
     context ->
     ?name:string ->
-    ?prelowered:bool ->
+    ?as_written:bool ->
     probe:bool ->
     Low_level.optimized ->
     Low_level.optimized list ->
     link_delta
   (** gh-ocannl-1493: [link_delta context ~probe lowered segments] is what {!link}ing, on [context],
-      a {!compile} whose [lowered_transform] received [lowered] and returned [segments] would
-      allocate on the device: the pools of the same allocation plan, planned without codegen or link
-      and without effect on [lowered], [segments] or [context]. With [~probe:true] those pools are
-      also allocated, in the order the link would allocate them and through the same seam, and freed
-      before returning on every path; a device that would refuse the link refuses the probe with
-      {!Schedule_outcome.Device_memory_exhausted}. Raises [Invalid_argument] for a probe on a
-      backend that cannot free a pool. [~prelowered:true] stands for a {!compile} given
-      [?prelowered], whose zeros are compiled as written (no covering-zero elision). *)
+      a {!compile_lowered} whose [lowered_transform] received [lowered] and returned [segments]
+      would allocate on the device: the pools of the same allocation plan, planned without codegen
+      or link and without effect on [lowered], [segments] or [context]. With [~probe:true] those
+      pools are also allocated, in the order the link would allocate them and through the same seam,
+      and freed before returning on every path; a device that would refuse the link refuses the
+      probe with {!Schedule_outcome.Device_memory_exhausted}. Raises [Invalid_argument] for a probe
+      on a backend that cannot free a pool. [~as_written:true] stands for a lowering marked
+      {!field-lw_as_written}, whose zeros are compiled as written (no covering-zero elision). *)
 
   val link_floor :
     context ->
     ?name:string ->
-    ?prelowered:bool ->
+    ?as_written:bool ->
     ?domain:link_floor_domain ->
     probe:bool ->
     Low_level.optimized ->

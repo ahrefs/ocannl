@@ -214,9 +214,11 @@ let () =
   folded_seed_claims ~tag:"zi_seed_" ~what:"folded qkv" ~pre ~out ~seed ~want
     ~matches:(Array.equal Float.equal);
   let ctx, routine =
-    Context.compile ~name:"zi_default" ~prelowered:opt
-      ~lowered_transform:(Ll_test.tuner_transform ~target:synthetic)
-      (Context.auto ()) Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(Ll_test.tuner_transform ~target:synthetic)
+         (Context.auto ())
+         (Context.lowering_as_written ~name:"zi_default" opt))
   in
   let ctx = Ll_test.run_linked (ctx, routine) ~seed in
   let got = Context.get_values ctx out.Tensor.value in
@@ -346,9 +348,11 @@ let () =
   p_all "sibling references differ from zero and the entry sentinel"
     (List.concat_map want ~f:Array.to_list) ~f:(fun v -> Float.(v > 0.));
   let ctx, routine =
-    Context.compile ~name:"zs_fission" ~prelowered:opt
-      ~lowered_transform:(Ll_test.tuner_transform ~target:synthetic)
-      (Context.auto ()) Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(Ll_test.tuner_transform ~target:synthetic)
+         (Context.auto ())
+         (Context.lowering_as_written ~name:"zs_fission" opt))
   in
   let ctx = Ll_test.run_linked (ctx, routine) ~seed in
   let got = List.map read ~f:(Context.get_values ctx) in

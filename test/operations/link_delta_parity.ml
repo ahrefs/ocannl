@@ -476,7 +476,7 @@ let straight_line () =
   in
   let opt = Ll_test.optimize ~name:"lf_clique" ~materialized:[ a; b; later ] code in
   let ctx = Context.auto () in
-  let floor = Context.link_floor ~prelowered:true ctx opt in
+  let floor = Context.link_floor ~as_written:true ctx opt in
   let linked, r = Ll_test.link ~ctx ~name:"lf_clique_link" opt in
   let values = Context.get_values (Context.run linked r) out in
   Context.release linked;
@@ -502,8 +502,10 @@ let straight_line () =
     in
     let result, hits =
       count_hits (fun () ->
-          Context.compile_outcome ~name ~lowered_transform ~prelowered:(Ll_test.hermetic_copy opt)
-            ~provenance:SO.Candidate ctx Asgns.empty_comp IDX.empty)
+          Result.bind
+            (Context.compile_lowered_outcome ~lowered_transform ~provenance:SO.Candidate ctx
+               (Context.lowering_as_written ~name (Ll_test.hermetic_copy opt)))
+            ~f:(Context.link_outcome ~provenance:SO.Candidate))
     in
     match result with
     | Error (SO.Fatal { exn = SO.Link_floor_violation msg; _ }) ->
@@ -528,9 +530,11 @@ let straight_line () =
       ~finally:(fun () -> Unix.putenv "OCANNL_BUFFER_ALIASING" "false")
       ~f:(fun () ->
         count_hits (fun () ->
-            Context.compile_outcome ~name:"lf_link_deficit" ~lowered_transform:enable_aliasing
-              ~prelowered:(Ll_test.hermetic_copy opt) ~provenance:SO.Cache_replay ctx
-              Asgns.empty_comp IDX.empty))
+            Result.bind
+              (Context.compile_lowered_outcome ~lowered_transform:enable_aliasing
+                 ~provenance:SO.Cache_replay ctx
+                 (Context.lowering_as_written ~name:"lf_link_deficit" (Ll_test.hermetic_copy opt)))
+              ~f:(Context.link_outcome ~provenance:SO.Cache_replay)))
   in
   p "a compiled byte deficit on replay fails before allocation"
     (match result with

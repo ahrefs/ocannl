@@ -4198,7 +4198,6 @@ module type Driver = sig
   val compile :
     ?name:string ->
     ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-    ?prelowered:Ir.Low_level.optimized ->
     ?reuse:reuse ->
     ctx ->
     program ->
@@ -4208,7 +4207,6 @@ module type Driver = sig
   val compile_outcome :
     ?name:string ->
     ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-    ?prelowered:Ir.Low_level.optimized ->
     ?reuse:reuse ->
     provenance:Ir.Schedule_outcome.provenance ->
     ?candidate:string ->
@@ -4238,7 +4236,7 @@ module type Driver = sig
 
   val probe_link_floor :
     ?name:string ->
-    ?prelowered:bool ->
+    ?as_written:bool ->
     ?domain:Ir.Backend_intf.link_floor_domain ->
     ctx ->
     Ir.Low_level.optimized ->

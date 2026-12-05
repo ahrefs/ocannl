@@ -255,7 +255,7 @@ ok: support alias rejection -- opening a support module's emitter alias by dotte
 ok: support alias rejection -- opening an emitter alias re-exported through a support module's include is refused
 ok: support alias rejection -- opening a reader alias imported from an opened support module is refused
 ok: support alias rejection -- opening a name hidden by a support module's .mli is not refused
-ok: population -- a value reaching the seam reaches a prelowered compile
+ok: population -- a value reaching the seam reaches an as-written lowering
 ok: population -- a value calling a compiler reaches that compiler alone
 ok: population -- the kernel-text population keeps only the routes reaching a built kernel
 ok: entry -- an entry spelled through an alias
@@ -278,7 +278,7 @@ ok: executing -- a staged callback compiled through a conditional Backends.backe
 ok: executing -- a dummy staged callback unpacking a conditional backend without compile or link is not a member
 ok: executing -- a staged callback linked through Backends.unwrap and bi_module is a member
 ok: executing -- a staged callback compiled inside Backends.with_backend is a member
-ok: executing -- a staged callback compiled through Autotune.Context_driver.compile without prelowered is a member
+ok: executing -- a staged callback compiled through Autotune.Context_driver.compile without an as-written lowering is a member
 ok: executing -- a staged callback compiled through Autotune.Context_driver.compile_outcome under open Autotune is a member
 ok: executing -- a staged callback compiled through a five-step module alias chain is a member
 ok: executing -- a dummy staged callback calling a locally shadowed Context module is not a member
@@ -333,7 +333,7 @@ ok: executing -- an include of a module opened from an anonymous struct forwards
 ok: executing -- the anonymously opened module itself is not exported
 ok: executing -- a staged callback compiled through a backend carrier exported by a support module is a member
 ok: executing -- a dummy staged callback unpacking a support module backend carrier without compile is not a member
-ok: executing -- calling a support module including Context without staged or prelowered is not a member
+ok: executing -- calling a support module including Context without staged or as-written is not a member
 ok: executing -- a staged callback compiled through a local module including Context is a member
 ok: executing -- a local module including Context then shadowing compile does not qualify a dummy staged callback
 ok: executing -- a staged callback beside Ll_test.execute keeps both routes
@@ -342,8 +342,9 @@ ok: executing -- a pure staged-building harness helper called alongside Context.
 ok: executing -- a compiling staged-building harness helper is a member through include
 ok: executing -- matching on the constructor builds nothing
 ok: executing -- a hand-held lowering through the seam is a member
-ok: executing -- the seam forwarded as an optional argument is one too
-ok: executing -- link_delta's ~prelowered:true links nothing
+ok: executing -- a lowering made here and compiled by its caller is one too
+ok: executing -- the lowering of a program compiled in stages is not
+ok: executing -- link_delta's ~as_written:true links nothing
 ok: executing -- a harness value reaching the seam, by its qualifier
 ok: executing -- a harness value reaching nothing is not
 ok: executing -- a harness value reached through an alias of its module

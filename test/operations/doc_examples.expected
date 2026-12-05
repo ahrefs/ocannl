@@ -1,6 +1,6 @@
 docs/agent-notes/syntax-extensions.md: checked note_dimension_capture
 docs/agent-notes/training-and-performance.md: checked note_training_context
-docs/agent-notes/virtualization-and-inlining.md: checked prelowered_transform
+docs/agent-notes/virtualization-and-inlining.md: checked as_written_transform
 docs/einops_comparison.md: checked layer_norm
 docs/migration_guide.md: adapted from lib/train.ml
 docs/migration_guide.md: adapted from lib/train.ml

@@ -45,11 +45,11 @@ let waits : (float * bool) list ref = ref []
 module Expiry_driver = struct
   include Autotune.Context_driver
 
-  let compile_outcome ?name ?lowered_transform ?prelowered ?reuse ~provenance ?candidate ?retain ctx
-      comp bindings =
+  let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp
+      bindings =
     let outcome =
-      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?prelowered ?reuse
-        ~provenance ?candidate ?retain ctx comp bindings
+      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate
+        ?retain ctx comp bindings
     in
     (match (outcome, candidate) with
     | Ok (_, routine), Some c ->
@@ -59,9 +59,9 @@ module Expiry_driver = struct
     | _ -> ());
     outcome
 
-  let compile ?name ?lowered_transform ?prelowered ?reuse ctx comp bindings =
+  let compile ?name ?lowered_transform ?reuse ctx comp bindings =
     let ((_, routine) as compiled) =
-      Autotune.Context_driver.compile ?name ?lowered_transform ?prelowered ?reuse ctx comp bindings
+      Autotune.Context_driver.compile ?name ?lowered_transform ?reuse ctx comp bindings
     in
     if !at_control && Option.is_none !target then (
       target := Some "untuned control";

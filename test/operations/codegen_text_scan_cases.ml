@@ -1992,7 +1992,7 @@ let exec_harness =
   Exec.harness
     [
       ( "Ll_test",
-        {|let link ~name o = Context.compile ~name ~prelowered:o ctx comp bindings
+        {|let link ~name o = Context.link (Context.compile_lowered ctx (Context.lowering_as_written ~name o))
 let run ~name o = Context.run (link ~name o)
 let execute ~name o ~seed ~read = ignore (seed, read); run ~name o
 let cycle x = x + 1|}
@@ -2075,7 +2075,7 @@ include C|}
       ("Backend_kit", {|let backend = Backends.backend_module Backends.Cuda|});
       ( "Bench_harness",
         {|let compile_shipped_kernel ~ctx seg =
-  let compile () = Context.compile_outcome ~prelowered:seg ctx in
+  let compile () = Context.compile_lowered_outcome ctx (Context.lowering_as_written ~name:"k" seg) in
   compile
 let time_shipped_kernels routines = List.map routines ~f:(fun r -> compile_shipped_kernel ~ctx r)
 let run_train_step routines ctx_ref ~step = ignore step; ctx_ref := Context.run !ctx_ref routines
@@ -2088,20 +2088,20 @@ let compile_staged ctx comp bindings =
   Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings
 let local_module_compile o ctx comp bindings =
   let module M = struct
-    let compiled = Context.compile ~prelowered:o ctx comp bindings
+    let compiled = Context.link (Context.compile_lowered ctx (Context.lowering_as_written ~name:"m" o))
   end in
   M.compiled|}
       );
       ("Ast_wrap", {|include Ast_kit|});
       ( "Kit",
         {|module Inner = struct
-  let run ~name o = Context.compile ~name ~prelowered:o ctx comp bindings
+  let run ~name o = Context.link (Context.compile_lowered ctx (Context.lowering_as_written ~name o))
 end
 module Pure = struct
-  let run ~name o = Context.compile ~name ~prelowered:o ctx comp bindings
+  let run ~name o = Context.link (Context.compile_lowered ctx (Context.lowering_as_written ~name o))
 end|}
       );
-      ("Pure", {|let delta ctx o = Context.link_delta ~prelowered:true ctx o [ o ]|});
+      ("Pure", {|let delta ctx o = Context.link_delta ~as_written:true ctx o [ o ]|});
       ( "Asm_kit",
         {|let compile ~src = Sys.command (Context.Cc_backend.compiler_command () ^ " " ^ src)|} );
     ]
@@ -2110,14 +2110,14 @@ let exec_frontier_expected =
   "Anon_open_export.Saved.execute [through Ll_test.execute]; Anon_open_export.execute [through \
    Ll_test.execute]; Anon_open_shadow.execute [through Ll_test.execute]; Asm_kit.compile [calls \
    cc's compiler]; Ast_kit.compile_staged [through Ast_kit.dummy_staged]; Ast_kit.dummy_staged \
-   [staged callback]; Ast_kit.local_module_compile [prelowered compile]; Ast_wrap.compile_staged \
+   [staged callback]; Ast_kit.local_module_compile [as-written lowering]; Ast_wrap.compile_staged \
    [through Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through Ast_kit.dummy_staged]; \
    Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
-   Bench_harness.compile_shipped_kernel [prelowered compile]; Bench_harness.time_shipped_kernels \
+   Bench_harness.compile_shipped_kernel [as-written lowering]; Bench_harness.time_shipped_kernels \
    [through Bench_harness.compile_shipped_kernel]; Bridge.Ll_test.execute [through \
    Ll_test.execute]; Bridge.Ll_test.link [through Ll_test.link]; Bridge.Ll_test.run [through \
-   Ll_test.run]; Kit.Inner.run [prelowered compile]; Kit.Pure.run [prelowered compile]; \
-   Ll_test.execute [through Ll_test.run]; Ll_test.link [prelowered compile]; Ll_test.run [through \
+   Ll_test.run]; Kit.Inner.run [as-written lowering]; Kit.Pure.run [as-written lowering]; \
+   Ll_test.execute [through Ll_test.run]; Ll_test.link [as-written lowering]; Ll_test.run [through \
    Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
    Ll_wrap.run [through Ll_test.run]; Mod_harness_alias.Saved.execute [through Ll_test.execute]; \
    Mod_harness_alias.Saved.link [through Ll_test.link]; Mod_harness_alias.Saved.run [through \
@@ -2169,7 +2169,7 @@ let _ = Search.compile_advisory ctx comp bindings|},
       "staged callback" );
     ( "a staged callback compiled through a named backend module is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
-let _ = Backends.Cuda_b.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+let _ = Backends.Cuda_b.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering|},
       "staged callback" );
     ( "a dummy staged callback beside Backends.backend_module lookup alone is not a member",
       {|let _ = LL.Staged_compilation (fun () -> assert false)
@@ -2196,7 +2196,7 @@ let _ = Backends.with_backend ctx { f = (fun (module B) raw -> (raw, B.name)) }|
 let () =
   let backend = Backends.backend_module (Backends.get_backend ~backend_name:"cuda" ()) in
   let module Backend = (val backend : Ir.Backend_intf.Backend) in
-  ignore (Backend.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp)|},
+  ignore (Backend.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering)|},
       "staged callback" );
     ( "a staged callback compiled through a conditional Backends.backend_module is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
@@ -2206,7 +2206,7 @@ let () =
     else Backends.backend_module Backends.Cc
   in
   let module B = (val backend) in
-  ignore (B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp)|},
+  ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering)|},
       "staged callback" );
     ( "a dummy staged callback unpacking a conditional backend without compile or link is not a \
        member",
@@ -2232,11 +2232,11 @@ let _ =
     {
       f =
         (fun (module B) raw ->
-          (raw, B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp));
+          (raw, B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
     }|},
       "staged callback" );
-    ( "a staged callback compiled through Autotune.Context_driver.compile without prelowered is a \
-       member",
+    ( "a staged callback compiled through Autotune.Context_driver.compile without an as-written \
+       lowering is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Autotune.Context_driver.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
       "staged callback" );
@@ -2266,7 +2266,7 @@ let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|},
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let run_with (backend : ('d, 'r, 'e) Backends.backend_module) =
   let (module B) = backend in
-  B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+  B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering|},
       "staged callback" );
     ( "a staged callback compiled through a let binding annotated with Ir.Backend_intf.Backend is \
        a member",
@@ -2274,7 +2274,7 @@ let run_with (backend : ('d, 'r, 'e) Backends.backend_module) =
 let () =
   let b : (module Ir.Backend_intf.Backend) = Option.get selected in
   let module B = (val b) in
-  ignore (B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp)|},
+  ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering)|},
       "staged callback" );
     ( "a dummy staged callback unpacking a let binding annotated with Ir.Backend_intf.Backend \
        without compile or link is not a member",
@@ -2330,16 +2330,16 @@ let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|},
       {|type renderer = { bi_module : (module S) }
 let r = { bi_module = (module Pure_renderer) }
 let (module B) = r.bi_module
-let _ = B.compile (LL.Staged_compilation (fun () -> assert false))|},
+let _ = B.compile_lowered (LL.Staged_compilation (fun () -> assert false))|},
       "none" );
     ( "an unrelated record pattern matching a bare bi_module field is not a member",
       {|let render_it { bi_module = (module B) } =
-  B.compile (LL.Staged_compilation (fun () -> assert false))|},
+  B.compile_lowered (LL.Staged_compilation (fun () -> assert false))|},
       "none" );
     ( "a qualified Backends.bi_module record pattern unpacking and compiling is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let run { Backends.bi_module = (module B); _ } =
-  B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+  B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering|},
       "staged callback" );
     ( "open Ocannl does not override a local Context = Train alias",
       {|module Context = Train
@@ -2363,14 +2363,14 @@ let _ =
         | (module B) ->
             fun raw ->
               ( raw,
-                B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp ));
+                B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering ));
     }|},
       "staged callback" );
     ( "a shadowed with_backend under open Backends does not qualify a pure renderer",
       {|open Backends
 let with_backend renderer visitor = visitor.f renderer
 let dummy = LL.Staged_compilation (fun () -> assert false)
-let _ = with_backend renderer { f = (function (module R) -> R.compile dummy) }|},
+let _ = with_backend renderer { f = (function (module R) -> R.compile_lowered dummy) }|},
       "none" );
     ( "a later open Backends overrides an earlier local with_backend",
       {|let with_backend renderer visitor = visitor.f renderer
@@ -2384,7 +2384,7 @@ let _ =
         | (module B) ->
             fun raw ->
               ( raw,
-                B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp ));
+                B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering ));
     }|},
       "staged callback" );
     ( "opening a local renderer module after open Backends shadows with_backend",
@@ -2394,7 +2394,7 @@ end
 open Backends
 open Renderer
 let dummy = LL.Staged_compilation (fun () -> assert false)
-let _ = with_backend renderer { f = (function (module R) -> R.compile dummy) }|},
+let _ = with_backend renderer { f = (function (module R) -> R.compile_lowered dummy) }|},
       "none" );
     ( "opening Backends after a local renderer module overrides its with_backend",
       {|module Renderer = struct
@@ -2411,7 +2411,7 @@ let _ =
         | (module B) ->
             fun raw ->
               ( raw,
-                B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp ));
+                B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering ));
     }|},
       "staged callback" );
     ( "a staged callback compiled through a local module unpacking a backend binding is a member",
@@ -2420,7 +2420,7 @@ let _ =
   module B = (val backend)
 end
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
-let _ = M.B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+let _ = M.B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering|},
       "staged callback" );
     ( "a staged callback compiled through a support module including Context is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
@@ -2520,7 +2520,7 @@ let _ = Inline_include.execute ~lowered_transform:(fun o -> [ { o with llc } ]) 
     ( "a staged callback compiled through a backend carrier exported by a support module is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let (module B) = Backend_kit.backend
-let _ = B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindings comp|},
+let _ = B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering|},
       "staged callback" );
     ( "a dummy staged callback unpacking a support module backend carrier without compile is not a \
        member",
@@ -2528,7 +2528,7 @@ let _ = B.compile opt_ctx ~lowered_transform:(fun o -> [ { o with llc } ]) bindi
 let (module B) = Backend_kit.backend
 let _ = B.num_devices ()|},
       "none" );
-    ( "calling a support module including Context without staged or prelowered is not a member",
+    ( "calling a support module including Context without staged or as-written is not a member",
       {|let _ = Ctx_wrap.compile ctx comp bindings|},
       "none" );
     ( "a staged callback compiled through a local module including Context is a member",
@@ -2564,13 +2564,16 @@ let _ = Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx com
       {|let opaque = function LL.Staged_compilation _ -> true | _ -> false|},
       "none" );
     ( "a hand-held lowering through the seam is a member",
-      {|let _ = Context.compile ~name ~prelowered:o ctx Ir.Assignments.empty_comp bindings|},
-      "prelowered compile" );
-    ( "the seam forwarded as an optional argument is one too",
-      {|let compile ?prelowered ctx = Context.compile_outcome ?prelowered ctx comp bindings|},
-      "prelowered compile" );
-    ( "link_delta's ~prelowered:true links nothing",
-      {|let _ = Context.link_delta ~prelowered:true ctx o [ o ]|},
+      {|let _ = Context.link (Context.compile_lowered ctx (Context.lowering_as_written ~name o))|},
+      "as-written lowering" );
+    ( "a lowering made here and compiled by its caller is one too",
+      {|let hand_built ~name o = Context.lowering_as_written ~name o|},
+      "as-written lowering" );
+    ( "the lowering of a program compiled in stages is not",
+      {|let _ = Context.link (Context.compile_lowered ctx (Context.lower ctx comp bindings))|},
+      "none" );
+    ( "link_delta's ~as_written:true links nothing",
+      {|let _ = Context.link_delta ~as_written:true ctx o [ o ]|},
       "none" );
     ( "a harness value reaching the seam, by its qualifier",
       {|let got = Ll_test.execute ~name o ~seed ~read|},
@@ -2596,7 +2599,7 @@ let got = execute 1|},
       "through Ll_wrap.run" );
     ("a link-free harness value is not", {|let d = Pure.delta ctx o|}, "none");
     ( "a comment or a string naming the routes is not",
-      {|(* Context.compile ~prelowered:o *)
+      {|(* Context.lowering_as_written ~name o *)
 let note = "LL.Staged_compilation"|},
       "none" );
     (* gh-ocannl-1772's negative control: a test compiling a literal source through cc's compiler
@@ -2635,9 +2638,9 @@ let library = Me.Library.on_device device ~source options|},
     entry is still spelled (gh-ocannl-1772). *)
 let population_cases =
   [
-    ( "a value reaching the seam reaches a prelowered compile",
+    ( "a value reaching the seam reaches an as-written lowering",
       (fun () -> Exec.base_routes exec_harness [ Exec.Through "Ll_wrap.execute" ]),
-      "prelowered compile" );
+      "as-written lowering" );
     ( "a value calling a compiler reaches that compiler alone",
       (fun () -> Exec.base_routes exec_harness [ Exec.Through "Asm_kit.compile" ]),
       "calls cc's compiler" );

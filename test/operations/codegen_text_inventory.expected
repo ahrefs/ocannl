@@ -849,7 +849,7 @@ metal:
 
 == tests compiling or executing kernel text they built themselves ==
 They pin nothing, and a codegen change breaks them all the same (gh-ocannl-1685): a staged
-callback's text is emitted verbatim and renamed by nothing, a [?prelowered] lowering is an IR
+callback's text is emitted verbatim and renamed by nothing, an as-written lowering is an IR
 shape the pipeline never emits, a shipped kernel compiled alone loses the batch around it. Run
 them on every GPU backend. The rules are stated in test/support/kernel_exec_scan.ml.
 support values reaching such text, derived from the sources:
@@ -863,7 +863,7 @@ Bench_gpt_model.H.dominant_kernel [through Bench_harness.dominant_kernel]
 Bench_gpt_model.H.run_self_test [through Bench_harness.run_self_test]
 Bench_gpt_model.H.time_shipped_kernels [through Bench_harness.time_shipped_kernels]
 Bench_gpt_model.H.time_shipped_segments [through Bench_harness.time_shipped_segments]
-Bench_harness.compile_shipped_kernel [prelowered compile]
+Bench_harness.compile_shipped_kernel [as-written lowering]
 Bench_harness.dominant_kernel [through Bench_harness.time_shipped_kernels]
 Bench_harness.run_self_test [through Bench_harness.dominant_kernel]
 Bench_harness.time_shipped_kernels [through Bench_harness.compile_shipped_kernel]
@@ -873,12 +873,13 @@ Bench_mlp_model.H.dominant_kernel [through Bench_harness.dominant_kernel]
 Bench_mlp_model.H.run_self_test [through Bench_harness.run_self_test]
 Bench_mlp_model.H.time_shipped_kernels [through Bench_harness.time_shipped_kernels]
 Bench_mlp_model.H.time_shipped_segments [through Bench_harness.time_shipped_segments]
+Doc_examples.Example_2_as_written_transform.compile [as-written lowering]
 Ll_test.execute [through Ll_test.execute_with_census]
 Ll_test.execute_fp8 [through Ll_test.link]
 Ll_test.execute_with_census [through Ll_test.run_routine]
 Ll_test.link [through Ll_test.link_outcome]
 Ll_test.link_finalized [through Ll_test.link]
-Ll_test.link_outcome [prelowered compile]
+Ll_test.link_outcome [as-written lowering]
 Ll_test.optimize_and_execute [through Ll_test.execute]
 Ll_test.run [through Ll_test.run_routine]
 Ll_test.run_routine [through Ll_test.link]
@@ -896,28 +897,28 @@ roots scanned: test
 test/operations/accum_max_one_extent.ml [through Ll_test.execute; run by @test/operations/runtest-accum_max_one_extent]
 test/operations/accum_width.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-accum_width]
 test/operations/autotune_grid_record.ml [through Ll_test.link; run by @test/operations/runtest-autotune_grid_record]
-test/operations/autotune_nothing_timed.ml [prelowered compile; run by @test/operations/runtest-autotune_nothing_timed]
 test/operations/autotune_timing_modes.ml [through Ll_test.link; run by @test/operations/runtest-autotune_timing_modes]
-test/operations/back_to_back_runs.ml [prelowered compile; run by @test/operations/runtest-back_to_back_runs]
+test/operations/back_to_back_runs.ml [as-written lowering; run by @test/operations/runtest-back_to_back_runs]
 test/operations/bench_line_samples.ml [through Bench_harness.dominant_kernel; run by @test/operations/runtest-bench_line_readers]
 test/operations/bench_self_test.ml [through Bench_harness.run_self_test; through Bench_harness.time_shipped_segments; run by @test/operations/runtest-bench_self_test]
 test/operations/bf16_local_scratch.ml [through Ll_test.execute; run by @test/operations/runtest-bf16_local_scratch]
 test/operations/bf16_subnormal_storage.ml [through Ll_test.execute; run by @test/operations/runtest-bf16_subnormal_storage, @test/operations/runtest-bf16_subnormal_storage-reproducible]
 test/operations/branchless_select.ml [through Ll_test.execute; through Ll_test.optimize_and_execute; run by @test/operations/runtest-branchless_select, @test/operations/runtest-branchless_select-no_hip_fast_math, @test/operations/runtest-branchless_select-outlined]
-test/operations/buffer_aliasing.ml [prelowered compile; run by @test/operations/runtest-buffer_aliasing]
+test/operations/buffer_aliasing.ml [as-written lowering; run by @test/operations/runtest-buffer_aliasing]
 test/operations/byte_uniform_unsigned.ml [through Ll_test.execute; run by @test/operations/runtest-byte_uniform_unsigned]
 test/operations/capture_pass_side_effects.ml [through Ll_test.execute; through Ll_test.run; run by @test/operations/runtest-capture_pass_side_effects]
 test/operations/cc_half_excess_precision.ml [through Ll_test.execute; run by @test/operations/runtest-cc_half_excess_precision]
 test/operations/cc_kernel_outline.ml [through Ll_test.execute; run by @test/operations/runtest-cc_kernel_outline]
 test/operations/cc_march_census.ml [through Ll_test.link; run by @test/operations/runtest-cc_march_census-emission, @test/operations/runtest-cc_march_census-emission-outlined, @test/operations/runtest-cc_march_census-w16_native_foreign, @test/operations/runtest-cc_march_census-w16_native_host, @test/operations/runtest-cc_march_census-w16_wide_foreign, @test/operations/runtest-cc_march_census-w16_wide_host, @test/operations/runtest-cc_march_census-w32_native_foreign, @test/operations/runtest-cc_march_census-w32_native_host, @test/operations/runtest-cc_march_census-w32_wide_foreign, @test/operations/runtest-cc_march_census-w32_wide_host, @test/operations/runtest-cc_march_census-w64_native_foreign, @test/operations/runtest-cc_march_census-w64_native_host, @test/operations/runtest-cc_march_census-w64_wide_foreign, @test/operations/runtest-cc_march_census-w64_wide_host]
 test/operations/cc_trig_reduction.ml [through Ll_test.execute; run by @test/operations/runtest-cc_trig_reduction]
-test/operations/cc_workgroup_shared_staging.ml [prelowered compile; run by @test/operations/runtest-cc_workgroup_shared_staging]
+test/operations/cc_workgroup_shared_staging.ml [as-written lowering; run by @test/operations/runtest-cc_workgroup_shared_staging]
 test/operations/codegen_fma_precision.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-codegen_fma_precision]
-test/operations/compile_failure_declines.ml [staged callback; prelowered compile; run by @test/operations/runtest-compile_failure_declines]
+test/operations/compile_failure_declines.ml [staged callback; as-written lowering; run by @test/operations/runtest-compile_failure_declines]
+test/operations/compile_stages.ml [as-written lowering; run by @test/operations/runtest-compile_stages]
 test/operations/context_handle_refusals.ml [through Ll_test.link; run by @test/operations/runtest-context_handle_refusals]
 test/operations/cost_model_template.ml [through Ll_test.execute; run by @test/operations/runtest-cost_model_template]
-test/operations/cpu_fork_join_chains.ml [prelowered compile; through Ll_test.execute; run by @test/operations/runtest-cpu_fork_join_chains]
-test/operations/cuda_launch_reservation.ml [prelowered compile; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-cuda_launch_reservation]
+test/operations/cpu_fork_join_chains.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-cpu_fork_join_chains]
+test/operations/cuda_launch_reservation.ml [as-written lowering; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-cuda_launch_reservation]
 test/operations/declared_temporaries.ml [through Ll_test.link; run by @test/operations/runtest-declared_temporaries-logged, @test/operations/runtest-declared_temporaries-plain]
 test/operations/default_prefill.ml [through Ll_test.link; run by @test/operations/runtest-default_prefill]
 test/operations/division_special_values.ml [through Ll_test.execute; run by @test/operations/runtest-division_special_values, @test/operations/runtest-division_special_values-reproducible]
@@ -928,68 +929,66 @@ test/operations/flip_order_minting.ml [through Ll_test.execute; run by @test/ope
 test/operations/float_literal_forms.ml [through Ll_test.execute; run by @test/operations/runtest-float_literal_forms]
 test/operations/footprint_materialization.ml [through Ll_test.execute; run by @test/operations/runtest-footprint_materialization]
 test/operations/fp_licence_values.ml [through Ll_test.execute; run by @test/operations/runtest-fp_licence_values]
-test/operations/fresh_output_fill.ml [prelowered compile; through Ll_test.link; run by @test/operations/runtest-fresh_output_fill]
+test/operations/fresh_output_fill.ml [as-written lowering; through Ll_test.link; run by @test/operations/runtest-fresh_output_fill]
 test/operations/gather_table_placement.ml [through Ll_test.execute; run by @test/operations/runtest-gather_table_placement]
 test/operations/gpu_lane_reduction.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-gpu_lane_reduction]
 test/operations/gpu_packed_prec.ml [through Ll_test.execute; run by @test/operations/runtest-gpu_packed_prec]
 test/operations/gpu_parallel_prefix.ml [through Ll_test.execute; run by @test/operations/runtest-gpu_parallel_prefix]
-test/operations/gpu_resource_fault_injection.ml [prelowered compile; run by @test/operations/runtest-gpu_resource_fault_injection]
-test/operations/gpu_serial_lanes.ml [prelowered compile; through Ll_test.execute; run by @test/operations/runtest-gpu_serial_lanes]
+test/operations/gpu_resource_fault_injection.ml [as-written lowering; run by @test/operations/runtest-gpu_resource_fault_injection]
+test/operations/gpu_serial_lanes.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-gpu_serial_lanes]
 test/operations/gpu_small_leading_axis.ml [through Ll_test.execute; run by @test/operations/runtest-gpu_small_leading_axis]
 test/operations/half_float_power.ml [through Ll_test.execute; run by @test/operations/runtest-half_float_power]
 test/operations/half_index_bound_constant.ml [through Ll_test.execute; run by @test/operations/runtest-half_index_bound_constant]
 test/operations/half_unary_math.ml [through Ll_test.execute; run by @test/operations/runtest-half_unary_math, @test/operations/runtest-half_unary_math-reproducible]
-test/operations/hardware_warp_shuffle.ml [prelowered compile; through Ll_test.execute; run by @test/operations/runtest-hardware_warp_shuffle]
+test/operations/hardware_warp_shuffle.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-hardware_warp_shuffle]
 test/operations/heap_local_arrays.ml [through Ll_test.execute; run by @test/operations/runtest-heap_local_arrays, @test/operations/runtest-heap_local_arrays-outlined]
 test/operations/hip_extra_compile_options.ml [through Ll_test.execute; through Ll_test.link_outcome; run by @test/operations/runtest-hip_extra_compile_options]
 test/operations/hip_half_load.ml [through Ll_test.link; run by @test/operations/runtest-hip_half_load]
 test/operations/hip_half_masked_gradient.ml [through Ll_test.link; run by @test/operations/runtest-hip_half_masked_gradient]
-test/operations/hip_scratch_tune_survives.ml [prelowered compile; run by @test/operations/slow-hip_scratch_tune_survives]
 test/operations/integer_bf16_narrowing.ml [through Ll_test.execute; run by @test/operations/runtest-integer_bf16_narrowing]
 test/operations/integer_host_relayout.ml [through Ll_test.link; run by @test/operations/runtest-integer_host_relayout]
 test/operations/integer_power_domain.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-integer_power_domain]
 test/operations/integer_promotion_folds.ml [through Ll_test.execute; run by @test/operations/runtest-integer_promotion_folds]
 test/operations/integer_scope_collapse.ml [through Ll_test.execute; run by @test/operations/runtest-integer_scope_collapse]
-test/operations/isolated_kernel_identity.ml [prelowered compile; through Bench_harness.dominant_kernel; run by @test/operations/runtest-isolated_kernel_identity]
+test/operations/isolated_kernel_identity.ml [as-written lowering; through Bench_harness.dominant_kernel; run by @test/operations/runtest-isolated_kernel_identity]
 test/operations/lane_bounds_check.ml [through Ll_test.execute; run by @test/operations/runtest-lane_bounds_check]
-test/operations/lane_bounds_static.ml [prelowered compile; through Ll_test.execute; run by @test/operations/runtest-lane_bounds_static]
+test/operations/lane_bounds_static.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-lane_bounds_static]
 test/operations/launch_predicate_parity.ml [through Ll_test.execute; through Ll_test.execute_with_census; run by @test/operations/runtest-launch_predicate_parity, @test/operations/runtest-launch_predicate_parity-tf32]
 test/operations/lineage_template_supersession.ml [through Ll_test.execute; through Ll_test.run; run by @test/operations/runtest-lineage_template_supersession]
-test/operations/link_delta_parity.ml [prelowered compile; through Ll_test.link; run by @test/operations/runtest-link_delta_parity]
+test/operations/link_delta_parity.ml [as-written lowering; through Ll_test.link; run by @test/operations/runtest-link_delta_parity]
 test/operations/ll_test_execute_stored.ml [through Ll_test.execute; through Ll_test.execute_with_census; through Ll_test.optimize_and_execute; through Ll_test.run; run by @test/operations/runtest-ll_test_execute_stored]
 test/operations/local_binder_gate.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-local_binder_gate]
-test/operations/local_scope_sibling_reads.ml [prelowered compile; through Ll_test.execute; run by @test/operations/runtest-local_scope_sibling_reads]
+test/operations/local_scope_sibling_reads.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-local_scope_sibling_reads]
 test/operations/matmul_interchange.ml [through Ll_test.execute_with_census; run by @test/operations/runtest-matmul_interchange, @test/operations/runtest-matmul_interchange-tf32]
 test/operations/metal_bounded_failure.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_bounded_failure]
 test/operations/metal_fp_contract.ml [through Ll_test.execute; run by @test/operations/runtest-metal_fp_contract]
 test/operations/metal_gpu_hang_failure.ml [through Ll_test.run_routine; run by @test/operations/slow-metal_gpu_hang_failure]
-test/operations/metal_hang_declines.ml [prelowered compile; run by @test/operations/runtest-metal_hang_declines]
 test/operations/metal_reap_failure.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_reap_failure]
 test/operations/metal_routine_log_delivery.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_routine_log_delivery]
 test/operations/minted_name_labels.ml [through Ll_test.run_routine; run by @test/operations/runtest-minted_name_labels-logged, @test/operations/runtest-minted_name_labels-plain]
 test/operations/narrow_constant_rounding.ml [through Ll_test.execute; run by @test/operations/runtest-narrow_constant_rounding]
 test/operations/narrow_conv_grad_residency.ml [through Ll_test.execute_fp8; run by @test/operations/runtest-narrow_conv_grad_residency]
-test/operations/narrow_scatter_residency.ml [prelowered compile; run by @test/operations/runtest-narrow_scatter_residency]
+test/operations/narrow_scatter_residency.ml [as-written lowering; run by @test/operations/runtest-narrow_scatter_residency]
 test/operations/narrow_storage_compute.ml [through Ll_test.link; run by @test/operations/runtest-narrow_storage_compute]
 test/operations/narrow_uniform_bound.ml [through Ll_test.execute; run by @test/operations/runtest-narrow_uniform_bound]
 test/operations/observability_query.ml [through Ll_test.link; run by @test/operations/runtest-observability_query]
 test/operations/one_hot_cast_twin.ml [through Ll_test.execute; run by @test/operations/runtest-one_hot_cast_twin]
 test/operations/online_softmax.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-online_softmax, @test/operations/runtest-online_softmax_fast_math, @test/operations/runtest-online_softmax_fp_licences]
-test/operations/online_softmax_block.ml [prelowered compile; run by @test/operations/runtest-online_softmax_block, @test/operations/runtest-online_softmax_block_fast_math]
-test/operations/op_table_compile.ml [prelowered compile; through Ll_test.execute; run by @test/operations/runtest-op_table_compile]
+test/operations/online_softmax_block.ml [as-written lowering; run by @test/operations/runtest-online_softmax_block, @test/operations/runtest-online_softmax_block_fast_math]
+test/operations/op_table_compile.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-op_table_compile]
 test/operations/operand_precision_annotation.ml [through Ll_test.link; run by @test/operations/runtest-operand_precision_annotation]
 test/operations/operand_walk_order.ml [through Ll_test.execute; run by @test/operations/runtest-operand_walk_order]
 test/operations/padded_conv_cache.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-padded_conv_cache]
-test/operations/peel_census.ml [prelowered compile; run by @test/operations/runtest-peel_census]
+test/operations/peel_census.ml [as-written lowering; run by @test/operations/runtest-peel_census]
 test/operations/peel_dead_level.ml [through Ll_test.execute; run by @test/operations/runtest-peel_dead_level]
 test/operations/prefix_scan.ml [staged callback; through Ll_test.optimize_and_execute; run by @test/operations/runtest-prefix_scan, @test/operations/runtest-prefix_scan_fp_licences]
-test/operations/prelowered_seam.ml [staged callback; prelowered compile; through Ll_test.link; through Ll_test.optimize_and_execute; run by @test/operations/runtest-prelowered_seam]
+test/operations/prelowered_seam.ml [staged callback; as-written lowering; through Ll_test.link; through Ll_test.optimize_and_execute; run by @test/operations/runtest-prelowered_seam]
 test/operations/privatize_guarded_fp8.ml [through Ll_test.execute_fp8; run by @test/operations/runtest-privatize_guarded_fp8]
 test/operations/privatize_recheck.ml [through Ll_test.execute; run by @test/operations/runtest-privatize_recheck]
 test/operations/proj_window_verify.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-proj_window_verify]
-test/operations/qkv_zero_init.ml [prelowered compile; through Ll_test.execute; through Ll_test.link_outcome; run by @test/operations/runtest-qkv_zero_init, @test/operations/runtest-qkv_zero_init-approximate]
-test/operations/reduction_accumulator_residency.ml [prelowered compile; through Ll_test.link; run by @test/operations/runtest-reduction_accumulator_residency]
-test/operations/reduction_forms.ml [prelowered compile; run by @test/operations/runtest-reduction_forms]
+test/operations/qkv_zero_init.ml [as-written lowering; through Ll_test.execute; through Ll_test.link_outcome; run by @test/operations/runtest-qkv_zero_init, @test/operations/runtest-qkv_zero_init-approximate]
+test/operations/reduction_accumulator_residency.ml [as-written lowering; through Ll_test.link; run by @test/operations/runtest-reduction_accumulator_residency]
+test/operations/reduction_forms.ml [as-written lowering; run by @test/operations/runtest-reduction_forms]
 test/operations/rev_sides_padded_target.ml [through Ll_test.link; run by @test/operations/runtest-rev_sides_padded_target]
 test/operations/rev_sides_width1_store.ml [through Ll_test.link; run by @test/operations/runtest-rev_sides_width1_store]
 test/operations/rng_operand_precision.ml [through Ll_test.execute; run by @test/operations/runtest-rng_operand_precision]
@@ -999,7 +998,7 @@ test/operations/routine_log_nested_scopes.ml [through Ll_test.run; run by @test/
 test/operations/routine_log_stream_files.ml [through Ll_test.run_routine; run by @test/operations/runtest-routine_log_stream_files]
 test/operations/runtime_integer_power.ml [through Ll_test.execute; run by @test/operations/runtest-runtime_integer_power]
 test/operations/scan_loop.ml [staged callback; through Ll_test.execute; through Ll_test.link; through Ll_test.optimize_and_execute; run by @test/operations/runtest-scan_loop]
-test/operations/schedule_coalesce.ml [prelowered compile; through Ll_test.execute; run by @test/operations/runtest-schedule_coalesce]
+test/operations/schedule_coalesce.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-schedule_coalesce]
 test/operations/scope_collapse_rounding.ml [through Ll_test.execute; run by @test/operations/runtest-scope_collapse_rounding]
 test/operations/scope_over_materialized.ml [through Ll_test.execute; run by @test/operations/runtest-scope_over_materialized]
 test/operations/shipped_kernels_alone.ml [staged callback; through Bench_harness.time_shipped_kernels; through Ll_test.execute; run by @test/operations/runtest-shipped_kernels_alone]
@@ -1009,7 +1008,7 @@ test/operations/simplify_rng_operands.ml [through Ll_test.execute; run by @test/
 test/operations/splice_semantics.ml [through Ll_test.execute; through Ll_test.link_finalized; through Ll_test.run; run by @test/operations/runtest-splice_semantics]
 test/operations/stage_scope_anchor.ml [through Ll_test.execute; run by @test/operations/runtest-stage_scope_anchor]
 test/operations/stored_template_elision.ml [through Ll_test.execute; through Ll_test.link_finalized; through Ll_test.run; run by @test/operations/runtest-stored_template_elision]
-test/operations/sub_reduction_localization.ml [prelowered compile; run by @test/operations/runtest-sub_reduction_localization]
+test/operations/sub_reduction_localization.ml [as-written lowering; run by @test/operations/runtest-sub_reduction_localization]
 test/operations/symbolic_extent_backward.ml [through Ll_test.execute; run by @test/operations/runtest-symbolic_extent_backward]
 test/operations/symbolic_extent_contract.ml [through Ll_test.link; run by @test/operations/runtest-symbolic_extent_contract]
 test/operations/thread_private_gate.ml [through Ll_test.link; run by @test/operations/runtest-thread_private_gate, @test/operations/runtest-thread_private_gate-outlined]
@@ -1024,13 +1023,12 @@ test/operations/virtual_rejection_boundary.ml [through Ll_test.execute; through 
 test/operations/virtual_shared_loop.ml [through Ll_test.execute; run by @test/operations/runtest-virtual_shared_loop]
 test/operations/virtual_shared_loop_replay.ml [through Ll_test.execute; through Ll_test.run; run by @test/operations/runtest-virtual_shared_loop_replay]
 test/operations/virtual_uncaptured_loop.ml [through Ll_test.execute; run by @test/operations/runtest-virtual_uncaptured_loop]
-test/operations/wait_bound_declines.ml [prelowered compile; run by @test/operations/runtest-wait_bound_declines]
 test/operations/where_arm_scopes.ml [through Ll_test.execute; through Ll_test.link; through Ll_test.optimize_and_execute; run by @test/operations/runtest-where_arm_scopes]
 test/operations/where_scope_generator.ml [through Ll_test.execute; run by @test/operations/runtest-where_scope_generator, @test/operations/slow-where_scope_generator-widen]
 test/operations/winograd_conv.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-winograd_conv]
 test/operations/zero_elision.ml [through Ll_test.link; run by @test/operations/runtest-zero_elision]
 test/operations/zero_out_local_decl.ml [through Ll_test.execute; run by @test/operations/runtest-zero_out_local_decl, @test/operations/runtest-zero_out_local_decl-extension, @test/operations/runtest-zero_out_local_decl-unoptimized]
-test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations/runtest-zero_run_reorder]
+test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operations/runtest-zero_run_reorder]
 
 == the aliases a codegen change runs on every GPU backend ==
 # This section lists the kernel-execution routes only, not the whole acceptance set. On each
@@ -1041,7 +1039,6 @@ test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations
 @test/operations/runtest-accum_max_one_extent
 @test/operations/runtest-accum_width
 @test/operations/runtest-autotune_grid_record
-@test/operations/runtest-autotune_nothing_timed
 @test/operations/runtest-autotune_timing_modes
 @test/operations/runtest-back_to_back_runs
 @test/operations/runtest-bench_line_readers
@@ -1075,6 +1072,7 @@ test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations
 @test/operations/runtest-cc_workgroup_shared_staging
 @test/operations/runtest-codegen_fma_precision
 @test/operations/runtest-compile_failure_declines
+@test/operations/runtest-compile_stages
 @test/operations/runtest-context_handle_refusals
 @test/operations/runtest-cost_model_template
 @test/operations/runtest-cpu_fork_join_chains
@@ -1129,7 +1127,6 @@ test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations
 @test/operations/runtest-matmul_interchange-tf32
 @test/operations/runtest-metal_bounded_failure
 @test/operations/runtest-metal_fp_contract
-@test/operations/runtest-metal_hang_declines
 @test/operations/runtest-metal_reap_failure
 @test/operations/runtest-metal_routine_log_delivery
 @test/operations/runtest-minted_name_labels-logged
@@ -1200,7 +1197,6 @@ test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations
 @test/operations/runtest-virtual_shared_loop
 @test/operations/runtest-virtual_shared_loop_replay
 @test/operations/runtest-virtual_uncaptured_loop
-@test/operations/runtest-wait_bound_declines
 @test/operations/runtest-where_arm_scopes
 @test/operations/runtest-where_scope_generator
 @test/operations/runtest-winograd_conv
@@ -1209,7 +1205,6 @@ test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations
 @test/operations/runtest-zero_out_local_decl-extension
 @test/operations/runtest-zero_out_local_decl-unoptimized
 @test/operations/runtest-zero_run_reorder
-@test/operations/slow-hip_scratch_tune_survives
 @test/operations/slow-metal_gpu_hang_failure
 @test/operations/slow-virtual_inliner_oracle-plant-transpose
 @test/operations/slow-virtual_inliner_oracle-widen-0
@@ -1222,7 +1217,6 @@ test/operations/zero_run_reorder.ml [prelowered compile; run by @test/operations
 Run each command as its own batch on minix-amd-linux (unified memory). Omit these aliases
 from combined HIP batches. The comments estimate test action time. Allow extra time for
 compilation and slot acquisition. Each runner invocation has its own cap.
-env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-hip_scratch_tune_survives -j 4 # about thirty seconds
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-virtual_inliner_oracle-widen-0 -j 4 # about four to five minutes
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-virtual_inliner_oracle-widen-1 -j 4 # about four to five minutes
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-virtual_inliner_oracle-widen-2 -j 4 # about four to five minutes

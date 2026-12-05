@@ -60,7 +60,7 @@
 
     A second population breaks on a codegen change without pinning anything: tests compiling or
     executing kernel text that did not come out of the [Assignments] pipeline -- a staged callback's
-    verbatim text, a hand-built lowering through the [?prelowered] seam, a shipped kernel compiled
+    verbatim text, a hand-built lowering through the as-written seam, a shipped kernel compiled
     alone. gh-ocannl-1338 ran every text pin on CUDA and HIP and master still went red on one of
     these (gh-ocannl-1685). They are listed in a section of their own, with the support values that
     reach such text DERIVED from the sources ({!Test_scan.Kernel_exec_scan}) and their own closing
@@ -172,7 +172,6 @@ let check_hip_batch_coverage ~fail:(module F : Refusals.FAIL) ~aliases ~estimate
 let print_hip_slow_batches ~stanzas ~aliases =
   let estimates =
     [
-      ("slow-hip_scratch_tune_survives", "about thirty seconds");
       ("slow-virtual_inliner_oracle-widen-0", "about four to five minutes");
       ("slow-virtual_inliner_oracle-widen-1", "about four to five minutes");
       ("slow-virtual_inliner_oracle-widen-2", "about four to five minutes");
@@ -1116,7 +1115,7 @@ let () =
     "\n\
      == tests compiling or executing kernel text they built themselves ==\n\
      They pin nothing, and a codegen change breaks them all the same (gh-ocannl-1685): a staged\n\
-     callback's text is emitted verbatim and renamed by nothing, a [?prelowered] lowering is an IR\n\
+     callback's text is emitted verbatim and renamed by nothing, an as-written lowering is an IR\n\
      shape the pipeline never emits, a shipped kernel compiled alone loses the batch around it. Run\n\
      them on every GPU backend. The rules are stated in test/support/kernel_exec_scan.ml.\n";
   printf "support values reaching such text, derived from the sources:\n";

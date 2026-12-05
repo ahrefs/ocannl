@@ -8,8 +8,8 @@
     [Assignments] — yet they are exactly the shapes the virtualizer's guards exist for. Such a case
     is built as an {!Ir.Low_level.t}, run through {!optimize} (the same
     [analyze_proc]/[specialize_proc] pipeline the backends use), asserted on structurally, and then
-    EXECUTED through the [?prelowered] seam (gh-ocannl-562) — because virtualization rewrites what
-    value a cell holds, which no structural pin can reach.
+    EXECUTED as written, through [Context.lowering_as_written] (gh-ocannl-562) — because
+    virtualization rewrites what value a cell holds, which no structural pin can reach.
 
     Five doctrines are built into the helpers here, each learned from a leg that passed for the
     wrong reason:
@@ -480,7 +480,7 @@ let cuda_arm_leg leg arm =
 
     [~materialized] pre-decides those nodes' placement in the lineage state the optimization reads,
     which is what {!Context.decide_materialized} does for the [Assignments] pipeline — and the only
-    way to do it for this path, since the [?prelowered] seam replaces the context's lineage with the
+    way to do it for this path, since an as-written lowering replaces the context's lineage with the
     optimized record's own [optimize_ctx], so a decision recorded on a context never reaches the
     optimization. Re-specializing the SAME [LL.t] with a virtualization candidate materialized gives
     a case its differential arm: the inlined and materialized readings of one program must agree
@@ -521,7 +521,7 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ~na
     [Unroll] / [Partition] mints and [C_syntax.try_localize_serial_reduce] produce. [raw] is a twin
     spelling the same nodes, reads and writes WITHOUT the scope: optimizing it builds the traced
     store and the placements the record needs, and [scoped] then replaces the schedule wholesale,
-    reaching the backend through the [?prelowered] seam.
+    reaching the backend as an as-written lowering.
 
     [raw] need not be the unscoped twin of [scoped]: the two-statement program that computes the
     node into its materialized cell and then reads it serves as well, and is the only option when
@@ -621,11 +621,14 @@ let backend_contraction_off () =
     compile failure. *)
 let link_outcome ?ctx ?(bindings = Idx.Empty) ~name ~provenance ?candidate (o : LL.optimized) =
   let ctx = match ctx with Some ctx -> ctx | None -> Lazy.force base_ctx in
-  Context.compile_outcome ~name ~prelowered:o
-    ~lowered_transform:(fun x -> [ x ])
-    ~provenance ?candidate ctx Ir.Assignments.empty_comp bindings
+  Result.bind
+    (Context.compile_lowered_outcome
+       ~lowered_transform:(fun x -> [ x ])
+       ~provenance ?candidate ctx
+       (Context.lowering_as_written ~name ~bindings o))
+    ~f:(Context.link_outcome ~provenance ?candidate)
 
-(** [link ~name o] compiles the optimized record AS WRITTEN through the [?prelowered] seam,
+(** [link ~name o] compiles the optimized record AS WRITTEN ([Context.lowering_as_written]),
     returning the advanced context and the compiled routine — so a test can assert on the
     [inputs]/[outputs] the link actually computed, read straight off the routine record, instead of
     re-deriving them via [input_and_output_nodes] (gh-ocannl-590).

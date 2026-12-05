@@ -354,10 +354,12 @@ let canonical src =
 let compile ~root ~blend work =
   let (ctx, routine), sources =
     Metal_backend.with_select_rendering ~blend (fun () ->
-        Context.compile ~name:work.name
-          ~prelowered:(Bench_harness.scratch_segment work.segment)
-          ~lowered_transform:(fun segment -> [ segment ])
-          root Ir.Assignments.empty_comp Ir.Indexing.Empty)
+        Context.link
+          (Context.compile_lowered
+             ~lowered_transform:(fun segment -> [ segment ])
+             root
+             (Context.lowering_as_written ~name:work.name
+                (Bench_harness.scratch_segment work.segment))))
   in
   match sources with
   | [ source ] -> ((ctx, routine), source)
@@ -895,10 +897,12 @@ let compare_step ~dry ~step_segments ~calls step =
                       let compile_one ctx ~blend seg =
                         let (c, r), srcs =
                           Metal_backend.with_select_rendering ~blend (fun () ->
-                              Context.compile ~name:seg_name
-                                ~prelowered:(Bench_harness.scratch_segment seg)
-                                ~lowered_transform:(fun s -> [ s ])
-                                ctx Ir.Assignments.empty_comp Ir.Indexing.Empty)
+                              Context.link
+                                (Context.compile_lowered
+                                   ~lowered_transform:(fun s -> [ s ])
+                                   ctx
+                                   (Context.lowering_as_written ~name:seg_name
+                                      (Bench_harness.scratch_segment seg))))
                         in
                         ((c, r), String.concat ~sep:"\n" srcs)
                       in

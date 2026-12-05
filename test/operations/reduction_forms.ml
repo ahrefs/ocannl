@@ -1072,10 +1072,11 @@ let execute ~name ~(prog : prog) ~(sched : Sched.schedule) =
      cited op to an observable effect. *)
   let before = ref None and after = ref None and per_op = ref [] in
   let ctx, routine =
-    Context.compile ~name ~prelowered:o
-      ~lowered_transform:(fun opt ->
-        before := Some opt.LL.llc;
-        (* EVERY op, not just the schedule as a whole (Codex P2, round 11). Comparing only the two
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun opt ->
+           before := Some opt.LL.llc;
+           (* EVERY op, not just the schedule as a whole (Codex P2, round 11). Comparing only the two
            ends credits a composition to all of its ops: in [split-then-swap] the [Split] alone
            makes the whole-schedule comparison true, so a [Swap] that became a no-op would leave the
            member's form, value and site checks passing and the sole [Swap] coverage entry green
@@ -1083,24 +1084,25 @@ let execute ~name ~(prog : prog) ~(sched : Sched.schedule) =
            for it -- [Sched.apply] simplifies and re-runs CSE at the end of the fold, so applying
            the ops one at a time would not produce the same IR, and only the whole-schedule result
            is compiled. *)
-        (* Only for a COMPOSITION of loop rewrites: with one op the whole-schedule comparison
+           (* Only for a COMPOSITION of loop rewrites: with one op the whole-schedule comparison
            already is the per-op one, and a node-minting op cannot be applied twice. *)
-        (if List.length sched > 1 && List.for_all sched ~f:is_loop_rewrite then
-           per_op :=
-             let rec step acc state = function
-               | [] -> List.rev acc
-               | op :: rest ->
-                   let next = Sched.apply ~static_indices [ op ] state in
-                   let moved =
-                     not (Sexp.equal (LL.sexp_of_t state.LL.llc) (LL.sexp_of_t next.LL.llc))
-                   in
-                   step (moved :: acc) next rest
-             in
-             step [] opt sched);
-        let result = Sched.apply ~static_indices sched opt in
-        after := Some result.LL.llc;
-        [ result ])
-      (Lazy.force base_ctx) Ir.Assignments.empty_comp prog.bindings
+           (if List.length sched > 1 && List.for_all sched ~f:is_loop_rewrite then
+              per_op :=
+                let rec step acc state = function
+                  | [] -> List.rev acc
+                  | op :: rest ->
+                      let next = Sched.apply ~static_indices [ op ] state in
+                      let moved =
+                        not (Sexp.equal (LL.sexp_of_t state.LL.llc) (LL.sexp_of_t next.LL.llc))
+                      in
+                      step (moved :: acc) next rest
+                in
+                step [] opt sched);
+           let result = Sched.apply ~static_indices sched opt in
+           after := Some result.LL.llc;
+           [ result ])
+         (Lazy.force base_ctx)
+         (Context.lowering_as_written ~name ~bindings:prog.bindings o))
   in
   prog.bind routine.Context.bindings;
   (* Run TWICE, re-seeding before each run, and read after the second: every program node is seeded,

@@ -215,7 +215,7 @@ let () =
             let before_live = count ctx0 "live_pools" in
             let got_oom =
               match
-                Context.probe_link_delta ~name:"grfi_metal_huge" ~prelowered:true ctx0 huge_ll
+                Context.probe_link_delta ~name:"grfi_metal_huge" ~as_written:true ctx0 huge_ll
                   [ huge_ll ]
               with
               | _ -> false
@@ -673,9 +673,11 @@ let () =
       let compile_uncached () =
         Ir.Kernel_code_cache.with_cold_caches (fun () ->
             let ctx, routine =
-              Context.compile ~name:"grfi_td_two_execs" ~prelowered:pre
-                ~lowered_transform:(two_segments ~static_indices:[ idx_sym ])
-                (Context.auto ()) Ir.Assignments.empty_comp bindings
+              Context.link
+                (Context.compile_lowered
+                   ~lowered_transform:(two_segments ~static_indices:[ idx_sym ])
+                   (Context.auto ())
+                   (Context.lowering_as_written ~name:"grfi_td_two_execs" ~bindings pre))
             in
             (ctx, ref (Some routine)))
       in

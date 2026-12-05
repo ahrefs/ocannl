@@ -4029,9 +4029,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `Test_scan.Kernel_exec_scan` names three routes: CONSTRUCTING a `Staged_compilation` in a file
   that also reaches backend compilation or execution (gh-ocannl-2537: a pattern matching it builds
   nothing, and a pure AST / in-memory render test constructing a dummy opacity probe without
-  reaching compilation or execution stays out); passing `?prelowered` to `Context.compile`/`compile_outcome`, which
-  compiles a hand-held lowering as written (`link_delta`'s `~prelowered:true` links nothing and is
-  not the seam); and calling a support value that reaches either, directly or through other values.
+  reaching compilation or execution stays out); making a lowering of its own with
+  `Context.lowering_as_written`, which `Context.compile_lowered` compiles as written (`link_delta`'s
+  `~as_written:true` links nothing and is not the seam); and calling a support value that reaches either, directly or through other values.
   That third route is how `Ll_test.execute` and `Bench_harness.time_shipped_kernels` (each shipped
   kernel compiled alone) are found. The support values are derived, not listed: every module some
   `(library)` stanza owns, in the test roots and in `benchmarks/runners/ocannl` (whose sources and
@@ -4062,15 +4062,13 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   handles aliases Dune disables on the execution host.
 - **On minix-amd-linux, run the inventory's slow HIP batches one at a time** (gh-ocannl-2343).
   The `slow HIP batches on minix-amd-linux` section gives one backend-pinned command per widened
-  oracle shard, the widened scope generator and HIP scratch tuning. Omit those aliases from
+  oracle shard and the widened scope generator. Omit those aliases from
   combined HIP batches. They remain in the inventory report. Use its estimates to budget test
   action time, plus build and slot acquisition. The oracle shards serialize on the training lock, and the combined 900 s
   batch in staging#2105 stopped after three shards. Each recipe sets its own runner cap.
 - **Count compiles with `Context.backend_compiles`, not a wrapper around `Context.compile`**
-  (gh-ocannl-1882). A test-local function that shadows or wraps `Context.compile` and forwards
-  `?prelowered` is read as the second route above, so the census lists its file as a prelowered
-  compile site, which it is not. Such a wrapper also misses compiles made outside it, such as those
-  by the `Ll_test` helpers and Metal's link-time device compiles. `Context.backend_compiles ()` is
+  (gh-ocannl-1882). A test-local function that shadows or wraps `Context.compile` misses compiles
+  made outside it, such as those by the `Ll_test` helpers and Metal's link-time device compiles. `Context.backend_compiles ()` is
   the library's own per-domain counter, and it counts both.
 - **Then the tests that call a backend's compiler themselves** (gh-ocannl-1772): a change to a
   backend's builtins prelude, its compiler flags or how its compiler is resolved breaks them, and

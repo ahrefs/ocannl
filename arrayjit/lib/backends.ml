@@ -253,7 +253,7 @@ let maybe_sink_zeros (lowered : Low_level.optimized) : Low_level.optimized =
    transforms nor the search ever see the rewritten accumulations, and a tuned candidate is timed in
    the form it ships in. Value-identical by construction, so no numerics gate: the key is the
    kill-switch, read per call like the aliasing gates. CPU backends keep their zero segments, which
-   render as [memset], and so does a hand-built [?prelowered] routine (see [compile]). *)
+   render as [memset], and so does a hand-built as-written routine (see [compile_lowered]). *)
 let elide_covered_zeros () = Utils.get_global_flag ~default:true ~arg_name:"gpu_elide_covered_zeros"
 
 let maybe_elide_zeros ~(facts : backend_facts) (segments : Low_level.optimized list) :
@@ -925,6 +925,49 @@ let%track6_sexp lower_assignments ~(facts : backend_facts) ~limits ~accum_prec o
       ~accum_prec optim_ctx ~unoptim_ll_source ~ll_source ~cd_source ~name
       (Indexing.bound_symbols bindings) asgns )
 
+(* What [comp] asks of the context its routine is linked on, read off the program alone
+   ([Raise_backend.compile_lowered] narrows it once placements are settled). [from_prior_context] is
+   an assignments-layer promise, so an empty program promises nothing. *)
+let prior_demand (comp : Assignments.comp) : prior_demand option =
+  match comp.asgns with
+  | Assignments.Noop -> None
+  | asgns ->
+      Some
+        {
+          pd_named = Assignments.context_candidates asgns;
+          pd_embedded = comp.embedded_nodes;
+          pd_mentioned = Assignments.collect_mentioned asgns;
+        }
+
+(* The first compile stage, on the frontend's side of the backend interface: a program in, a
+   lowering out, for [Backend.compile_lowered]. *)
+let lower (module B : Backend) optim_ctx ?name ?reuse bindings (comp : Assignments.comp) : lowering
+    =
+  let lw_name, lw_lowered =
+    Compile_cost.time_lower (fun () ->
+        let lower () =
+          lower_assignments
+            ~facts:(Backend_intf.effective_facts B.backend_facts)
+            ~limits:(B.hardware_limits ()) ~accum_prec:(B.codegen_capabilities ()).accum_prec
+            optim_ctx ?name bindings comp.asgns
+        in
+        (* gh-ocannl-1526: a search's later compiles take a private copy of its first compile's
+           lowering instead of lowering again (see [Lowering_reuse]); the copy is still lowering
+           cost, so it stays inside this timer. *)
+        match reuse with
+        | None -> lower ()
+        | Some cell ->
+            Lowering_reuse.lower_or_reuse cell ~lineage:optim_ctx ~asgns:comp.asgns ~bindings ~name
+              ~lower)
+  in
+  {
+    lw_name;
+    lw_bindings = bindings;
+    lw_lowered;
+    lw_demand = prior_demand comp;
+    lw_as_written = false;
+  }
+
 (* A node the code needs from a prior context that the linked context does not hold. Structured, so
    that [Context] -- the one caller of [link] -- can name the node in its lineage's terms
    (gh-ocannl-1724) before turning it into the public [Utils.User_error]. *)
@@ -1293,7 +1336,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     in
     Option.value (Option.all (List.map (Low_level.flat_lines [ llc ]) ~f:store)) ~default:[]
 
-  let floor_nodes ~domain ~prelowered (lowered : Low_level.optimized) =
+  let floor_nodes ~domain ~as_written (lowered : Low_level.optimized) =
     let lowered =
       {
         lowered with
@@ -1301,9 +1344,9 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
         optimize_ctx = Low_level.copy_optimize_ctx lowered.Low_level.optimize_ctx;
       }
     in
-    (* As in [compile] and [link_delta]: a [?prelowered] routine's zeros are compiled as written. *)
+    (* As in [compile_lowered] and [link_delta]: an as-written routine keeps its zeros. *)
     let lowered =
-      if prelowered then lowered
+      if as_written then lowered
       else
         match maybe_elide_zeros ~facts:(device_facts ()) [ lowered ] with
         | [ single ] -> single
@@ -1380,45 +1423,26 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
 
   let empty_optimize_ctx = Low_level.empty_optimize_ctx
 
-  let%debug3_sexp compile optim_ctx ?name ?lowered_transform ?prelowered ?reuse ?floor_domain
-      bindings (comp : Assignments.comp) : code =
+  let%debug3_sexp compile_lowered ?lowered_transform ?floor_domain (lowering : lowering) : code =
     warn_unchecked_lane_bounds ~facts:(device_facts ()) ~backend:Device.name;
-    let (name : string), (lowered : Low_level.optimized) =
-      match prelowered with
-      | None ->
-          Compile_cost.time_lower (fun () ->
-              let lower () =
-                lower_assignments ~facts:(device_facts ()) ~limits:(Device.hardware_limits ())
-                  ~accum_prec:(Device.codegen_capabilities ()).accum_prec optim_ctx ?name bindings
-                  comp.asgns
-              in
-              (* gh-ocannl-1526: a search's later compiles take a private copy of its first
-                 compile's lowering instead of lowering again (see [Lowering_reuse]); the copy is
-                 still lowering cost, so it stays inside this timer. *)
-              match reuse with
-              | None -> lower ()
-              | Some cell ->
-                  Lowering_reuse.lower_or_reuse cell ~lineage:optim_ctx ~asgns:comp.asgns ~bindings
-                    ~name ~lower)
-      | Some _ when Option.is_some reuse ->
-          invalid_arg "Backend.compile: ?prelowered and ?reuse are exclusive"
-      | Some (lowered : Low_level.optimized) ->
-          (* gh-ocannl-562 test seam: the caller supplies the lowering. Substituting only the
-             codegen input ([lowered_transform]) is not enough to execute hand-built IR — the
-             compile's own [code.lowered] is what drives I/O classification, liveness planning and
-             the context-buffer delta, so the two would disagree. Here the supplied record IS
-             [code.lowered], hence the analysis layer and the kernels see one and the same IR. The
-             incoming lineage [optim_ctx] is deliberately unused: the record carries its own
-             [optimize_ctx] (the caller's fork), which reaches the child context at link time. *)
-          ( Option.value_or_thunk name ~default:(fun () -> Assignments.get_name_exn comp.asgns),
-            lowered )
+    (* The lowering IS [code.lowered] (gh-ocannl-562): it drives codegen, I/O classification,
+       liveness planning and the context-buffer delta alike, so the analysis layer and the kernels
+       see one and the same IR, and its [optimize_ctx] -- the fork a lowering made, or a hand-built
+       record's own -- reaches the child context at link time. *)
+    let {
+      lw_name = name;
+      lw_bindings = bindings;
+      lw_lowered = lowered;
+      lw_demand = demand;
+      lw_as_written = as_written;
+    } =
+      lowering
     in
     let lowered = maybe_sink_zeros lowered in
     let limits = Device.hardware_limits () in
     let capabilities = Device.codegen_capabilities () in
     let floor =
-      Option.map floor_domain ~f:(fun domain ->
-          floor_nodes ~domain ~prelowered:(Option.is_some prelowered) lowered)
+      Option.map floor_domain ~f:(fun domain -> floor_nodes ~domain ~as_written lowered)
     in
     let lowereds =
       Compile_cost.time_transform @@ fun () ->
@@ -1439,11 +1463,10 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
               Schedule.maybe_default_schedules ~facts:(device_facts ()) ~limits
                 ~static_indices:(Indexing.bound_symbols bindings) lowered)
     in
-    (* A [?prelowered] routine is hand-built IR compiled as written (the gh-ocannl-562 test seam):
-       its zeros are what the test is about, so they are not elided. *)
+    (* An as-written routine is hand-built IR (the gh-ocannl-562 test seam): its zeros are what the
+       test is about, so they are not elided. *)
     let lowereds =
-      if Option.is_some prelowered then lowereds
-      else maybe_elide_zeros ~facts:(device_facts ()) lowereds
+      if as_written then lowereds else maybe_elide_zeros ~facts:(device_facts ()) lowereds
     in
     record_segments lowereds;
     (* Per-compile launch-geometry trace (config [schedule_log_launches]): one line per segment with
@@ -1498,36 +1521,38 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           (Either.Second { batch; count = List.length segments }, lowered)
     in
     Option.iter floor ~f:(fun f -> check_floor_nodes ~name f lowered);
-    (* Placements of all context nodes are settled by codegen (the [compile] just above), so this
+    (* Placements of all context nodes are settled by codegen (the [compile] just above), so the
        query resolves against the code's own lineage fork. The raw assignments over-approximate what
        the RESIDUAL schedule needs — a deferral-only routine reads nothing at run time, so linking
        it on a fresh context must not demand its deferred computations' leaves (gh-ocannl-611,
        review round 3). The reconciled traced store is exactly the final schedule's node registry,
        so it is the filter. *)
     let from_prior_context : Tn.t_set =
-      let raw =
-        Set.diff
-          (Assignments.context_nodes ~plc:lowered.Low_level.optimize_ctx.placements comp.asgns)
-          comp.embedded_nodes
-        |> Set.filter ~f:(Hashtbl.mem lowered.Low_level.traced_store)
-      in
-      (* Splicing reconciles in the OTHER direction too (round 5): leaves reaching the routine only
-         through an inlined cross-routine computation are absent from the raw assignments, yet their
-         entry values are required — without them, [verify_prior_context] would accept a context
-         where [allocate_delta] zero-fills the spliced inputs and the consumer silently computes
-         with zeros. The reconciled interface's inputs are exactly the entry-value-matters nodes.
-         Two deliberate bounds on the union: only inputs the raw assignments never MENTION are added
-         — a mentioned node's prior-context status is already curated by [context_nodes]' exclusions
-         (the random-seed and threefry nodes of init comps are mentioned yet deliberately not
-         demanded) — and only for a routine CARRYING an assignments program, since
-         [from_prior_context] is an assignments-layer promise: a hand-built [?prelowered] routine
-         (empty comp) supplies its inputs through the context API after linking (the ll_test
-         seed-then-run pattern). *)
-      match comp.asgns with
-      | Assignments.Noop -> raw
-      | _ ->
+      match demand with
+      | None ->
+          (* [from_prior_context] is the program's promise: an empty program makes none, and a
+             hand-built routine without one supplies its inputs through the context API after
+             linking (the ll_test seed-then-run pattern). *)
+          Set.empty (module Tn)
+      | Some { pd_named; pd_embedded; pd_mentioned } ->
+          let plc = lowered.Low_level.optimize_ctx.placements in
+          let raw =
+            Set.diff
+              (Set.filter pd_named ~f:(fun tn ->
+                   Tn.Placements.is_in_context_force plc tn (Site "34:context-nodes")))
+              pd_embedded
+            |> Set.filter ~f:(Hashtbl.mem lowered.Low_level.traced_store)
+          in
+          (* Splicing reconciles in the OTHER direction too (round 5): leaves reaching the routine
+             only through an inlined cross-routine computation are absent from the program, yet
+             their entry values are required — without them, [verify_prior_context] would accept a
+             context where [allocate_delta] zero-fills the spliced inputs and the consumer silently
+             computes with zeros. The reconciled interface's inputs are exactly the
+             entry-value-matters nodes. One deliberate bound on the union: only inputs the program
+             never MENTIONS are added — a mentioned node's prior-context status is already curated
+             by the candidate set's exclusions (the random-seed and threefry nodes of init comps are
+             mentioned yet deliberately not demanded). *)
           let (inputs, _), _ = Low_level.input_and_output_nodes lowered in
-          let mentioned = Assignments.collect_mentioned comp.asgns in
           (* A RECONCILE-FLIPPED read-before-write input overrides the mention filter (round 6): a
              comp that writes a node AFTER consuming an inherited computation reading it mentions
              the node only as a write, yet the splice needs its entry value. The key is
@@ -1536,7 +1561,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
              ndarray-literal and seed-node flows across the suite. *)
           let demanded =
             Set.filter inputs ~f:(fun tn ->
-                (not (Set.mem mentioned tn)) || Set.mem lowered.Low_level.spliced_rbw tn)
+                (not (Set.mem pd_mentioned tn)) || Set.mem lowered.Low_level.spliced_rbw tn)
           in
           Set.union raw demanded
     in
@@ -1960,15 +1985,15 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
 
   (* gh-ocannl-1493: what linking, on [context], a compile whose [lowered_transform] received
      [lowered] and returned [segments] would allocate -- planned without codegen or link, by the
-     post-transform layout steps [compile] runs (the GPU covering-zero elision, the liveness spans)
-     and the plan [allocate_delta] runs. Hermetic: it works on copies, since forcing the open
+     post-transform layout steps [compile_lowered] runs (the GPU covering-zero elision, the liveness
+     spans) and the plan [allocate_delta] runs. Hermetic: it works on copies, since forcing the open
      placements and folding the segment stores back both mutate.
 
      With [~probe], the planned pools are also allocated, through the seam the link allocates
      through, and freed again before returning, on every path: the device answers the question the
      link would put to it -- [Schedule_outcome.Device_memory_exhausted] where the link would be
      refused -- without memset, uploads, constant-cache inserts, codegen or link. *)
-  let link_delta (context : context) ?(name = "link_delta") ?(prelowered = false) ~probe
+  let link_delta (context : context) ?(name = "link_delta") ?(as_written = false) ~probe
       (lowered : Low_level.optimized) (segments : Low_level.optimized list) : link_delta =
     let ctx' = Low_level.copy_optimize_ctx lowered.Low_level.optimize_ctx in
     let store' = Hashtbl.copy lowered.Low_level.traced_store in
@@ -1985,16 +2010,16 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     in
     let lowered = copy lowered in
     let segments = List.map segments ~f:copy in
-    (* As in [compile]: a [?prelowered] routine's zeros are compiled as written. *)
+    (* As in [compile_lowered]: an as-written routine keeps its zeros. *)
     let segments =
-      if prelowered then segments else maybe_elide_zeros ~facts:(device_facts ()) segments
+      if as_written then segments else maybe_elide_zeros ~facts:(device_facts ()) segments
     in
     if List.is_empty segments then invalid_arg "Backends.link_delta: no segments";
     let alias_spans =
       plan_alias_spans ~name ~limits:(Device.hardware_limits ()) ~lowered ~segments
     in
-    (* As in [compile]: a single kernel allocates from its own segment, a fissioned routine from the
-       whole-routine code with the segment-added store entries folded back. *)
+    (* As in [compile_lowered]: a single kernel allocates from its own segment, a fissioned routine
+       from the whole-routine code with the segment-added store entries folded back. *)
     let lowered =
       match segments with
       | [ single ] -> single
@@ -2024,9 +2049,9 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
         (List.map groups ~f:(fun gl -> (gl.gl_constant, gl.gl_pools)));
     summary
 
-  let link_floor (context : context) ?(name = "link_floor") ?(prelowered = false)
+  let link_floor (context : context) ?(name = "link_floor") ?(as_written = false)
       ?(domain = Every_schedule) ~probe lowered =
-    let floor = floor_nodes ~domain ~prelowered lowered in
+    let floor = floor_nodes ~domain ~as_written lowered in
     let summary, groups = floor_layout context floor in
     if probe then trial_allocate context ~fn:"Backends.link_floor" ~name groups;
     summary

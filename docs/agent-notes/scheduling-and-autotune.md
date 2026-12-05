@@ -1393,7 +1393,7 @@ files.
   presence of each violation kind independently, so a pre-existing hardware loop no longer
   exempts a new impure body, and a pre-existing impure body cannot mask a new hardware loop in
   the single-op oracle.
-  An IMPURE entry (only a hand-built `?prelowered` routine can bring one) is refused before any op
+  An IMPURE entry (only a hand-built as-written routine can bring one) is refused before any op
   runs, by `apply_typed` and `schedule_legality` on a non-empty schedule
   (`check_entry_scope_purity`, gh-ocannl-2314):
   ops such as `privatized_tile_split`'s `writes` and `Fuse_epilogue`'s plain-write sites read
@@ -3619,13 +3619,12 @@ files.
   through `Autotune.on_candidate_measured`, which reproduced the old failure deterministically.
 - **A search lowers its routine once; every candidate compile reuses that lowering**
   (gh-ocannl-1526). `tune` creates one `Ir.Lowering_reuse` cell and hands it (`?reuse`, through
-  `Context.compile_outcome` to `Backend.compile`) to the base compile, every candidate compile and
+  `Context.compile_outcome` to its lowering stage, `Backends.lower`) to the base compile, every candidate compile and
   a winner compiled into `search_ctx` itself. The first compile lowers and keeps a snapshot taken
   right after `lower_assignments` (before `maybe_sink_zeros`); each later compile gets a private
   copy instead of lowering -- `copy_traced_store` (the mutable `traced_array` records) plus
   `copy_optimize_ctx` -- and everything downstream (sink, transform, zero elision, alias planning,
-  codegen, `from_prior_context`, link) runs as on a fresh lowering, unlike `?prelowered`, which it
-  excludes. Its traps:
+  codegen, `from_prior_context`, link) runs as on a fresh lowering. Its traps:
   - Never hand the snapshot out uncopied: codegen forces placements into the fork it gets,
     `plan_alias_spans` adds `alias_candidates`, fission folds segment stores back. The negative
     control (snapshot shared) fails `autotune_lowering_reuse`'s audit and isolation claims;
@@ -3732,7 +3731,7 @@ files.
   with uncapped `exact`, which `orchestrate.py`'s `report.md` notes on any `budget_cut` row.
 - **A deferred cache hit ships its validated code relinked** (gh-ocannl-1440).
   `Context.compile_outcome ?retain` keeps a successful compile's code, censuses and pre-link
-  context (`Context.retained`, no working pools: those are a link's), and
+  context (`Context.retained`, a `Context.code` with no working pools: those are a link's), and
   `Context.relink_outcome` links it again on that context with a fresh delta and routine id. The
   deferred hit releases the validating replay's context and relinks at `compile_deferred`, so the
   cached schedule compiles once; a relink the device refuses ships the untuned default, as the

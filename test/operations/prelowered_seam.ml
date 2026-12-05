@@ -1,7 +1,7 @@
-(* gh-ocannl-562: the [?prelowered] test seam — compiling and LINKING a hand-built
-   [Ir.Low_level.optimized], so that IR shapes the [Assignments] pipeline never emits can be pinned
-   by executed values and not only by structural assertions. This is where the seam is worked out;
-   the [Ll_test] support library (gh-ocannl-600) packages it for the tests that use it.
+(* gh-ocannl-562: the as-written seam — compiling and LINKING a hand-built [Ir.Low_level.optimized],
+   so that IR shapes the [Assignments] pipeline never emits can be pinned by executed values and not
+   only by structural assertions. This is where the seam is worked out; the [Ll_test] support
+   library (gh-ocannl-600) packages it for the tests that use it.
 
    Before the seam, backend [compile] always re-lowered from [Assignments]: [?lowered_transform]
    substitutes the codegen input only, while [code.lowered] — which drives I/O classification
@@ -192,9 +192,11 @@ let phase3 () =
   p "phase3: compiling the out-of-contract routine is rejected"
     (rejected (fun () ->
          ignore
-           (Context.compile ~name:"pls_impure_scope" ~prelowered:opt
-              ~lowered_transform:(fun o -> [ o ])
-              (Context.auto ()) Ir.Assignments.empty_comp Ir.Indexing.Empty)))
+           (Context.link
+              (Context.compile_lowered
+                 ~lowered_transform:(fun o -> [ o ])
+                 (Context.auto ())
+                 (Context.lowering_as_written ~name:"pls_impure_scope" opt)))))
 
 (* The other three ways a body can reach outside itself. Each would make the placement of a scope
    body observable, which is the one thing purity buys: a [Set_local] of a sibling's local mutates
@@ -354,9 +356,11 @@ let phase6 () =
   p "phase6: compiling the specialized routine is still rejected"
     (rejected (fun () ->
          ignore
-           (Context.compile ~name:"pls_impure_siblings" ~prelowered:opt
-              ~lowered_transform:(fun o -> [ o ])
-              (Context.auto ()) Ir.Assignments.empty_comp Ir.Indexing.Empty)))
+           (Context.link
+              (Context.compile_lowered
+                 ~lowered_transform:(fun o -> [ o ])
+                 (Context.auto ())
+                 (Context.lowering_as_written ~name:"pls_impure_siblings" opt)))))
 
 (* gh-ocannl-1877: the frontend must report the first source node the validity hook refuses. Reverse
    the source while retaining the same registry and optimized code. *)
@@ -383,7 +387,8 @@ let frontend_refusal_order () =
           let source = program first second in
           let prelowered = { opt with LL.source } in
           match
-            Context.compile ~name ~prelowered ctx Ir.Assignments.empty_comp Ir.Indexing.Empty
+            Context.link
+              (Context.compile_lowered ctx (Context.lowering_as_written ~name prelowered))
           with
           | _ -> false
           | exception Refused tn -> Ir.Tnode.equal tn first))

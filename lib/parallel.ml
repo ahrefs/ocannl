@@ -140,6 +140,11 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
   if n_shards <= 0 then invalid_arg "Parallel.data_parallel: n_shards must be > 0";
   let backend = Backends.backend_module (Backends.get_backend ?backend_name ()) in
   let module Backend = (val backend : Ir.Backend_intf.Backend) in
+  (* The two stages before [Backend.link]: lowering, on the frontend's side of the backend
+     interface, then the backend's compile of the lowering. *)
+  let compile optimize_ctx ?name bindings comp =
+    Backend.compile_lowered (Backends.lower (module Backend) optimize_ctx ?name bindings comp)
+  in
   let num_devices = Backend.num_devices () in
   let xs = shard_along ~axis:0 ~n_shards inputs in
   let ys = shard_along ~axis:0 ~n_shards targets in
@@ -210,7 +215,7 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
     Array.init n_shards ~f:(fun i ->
         let opt = Backend.empty_optimize_ctx () in
         let ctx = Backend.make_context ~optimize_ctx:opt streams.(i) in
-        let init_routine = Backend.link ctx (Backend.compile opt bindings init_comps.(i)) in
+        let init_routine = Backend.link ctx (compile opt bindings init_comps.(i)) in
         schedule init_routine;
         Backend.await streams.(i);
         let ctx = init_routine.Ir.Backend_intf.context in
@@ -225,7 +230,7 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
         let ctx = init_literal ctx xs.(i) in
         let ctx = init_literal ctx ys.(i) in
         Backend.await streams.(i);
-        Backend.link ctx (Backend.compile ctx.optimize_ctx bindings updates.(i)))
+        Backend.link ctx (compile ctx.optimize_ctx bindings updates.(i)))
   in
   let shard_ctx = Array.map grad_routines ~f:(fun r -> r.Ir.Backend_intf.context) in
   let owner_ctx = shard_ctx.(0) in
@@ -246,7 +251,7 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
         Array.init n_params ~f:(fun k ->
             let dst_p = params.(i).(k) and owner_p = params.(0).(k) in
             let code = [%cd dst_p =: owner_p.merge] in
-            Backend.compile shard_ctx.(i).optimize_ctx
+            compile shard_ctx.(i).optimize_ctx
               ~name:(Printf.sprintf "param_bcast_%d_%d" i k)
               bindings code))
   in
@@ -269,7 +274,7 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
         Array.init n_grad_params ~f:(fun k ->
             let owner_p = grad_params.(0).(k) and src_p = grad_params.(i).(k) in
             let code = [%cd owner_p.grad =+ src_p.grad.merge] in
-            Backend.compile owner_ctx.optimize_ctx
+            compile owner_ctx.optimize_ctx
               ~name:(Printf.sprintf "grad_allreduce_%d_%d" i k)
               bindings code))
   in
@@ -282,8 +287,7 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
           (Array.init n_grad_params ~f:(fun k ->
                let owner_p = grad_params.(0).(k) in
                let code = [%cd owner_p.grad =* !.inv_n] in
-               Backend.compile owner_ctx.optimize_ctx ~name:(Printf.sprintf "grad_mean_%d" k)
-                 bindings code))
+               compile owner_ctx.optimize_ctx ~name:(Printf.sprintf "grad_mean_%d" k) bindings code))
   in
   let grad_of p = (Option.value_exn ~here:[%here] p.Tensor.diff).Tensor.grad in
   let grad_sync () =
@@ -337,14 +341,12 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
      [Constant] fetch runs on-device), rather than uploading a host array. *)
   let owner_ctx =
     let init_comp = Ocannl_tensor.Tensor.init_params learning_rate in
-    let r = Backend.link owner_ctx (Backend.compile owner_ctx.optimize_ctx bindings init_comp) in
+    let r = Backend.link owner_ctx (compile owner_ctx.optimize_ctx bindings init_comp) in
     schedule r;
     Backend.await owner_stream;
     r.Ir.Backend_intf.context
   in
-  let sgd_routine =
-    Backend.link owner_ctx (Backend.compile owner_ctx.optimize_ctx bindings sgd_comp)
-  in
+  let sgd_routine = Backend.link owner_ctx (compile owner_ctx.optimize_ctx bindings sgd_comp) in
   let step () =
     Array.iter grad_routines ~f:schedule;
     Array.iter streams ~f:Backend.await;

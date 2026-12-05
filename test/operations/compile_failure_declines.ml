@@ -42,10 +42,12 @@ let compile_staged ~id ~name staged =
       (Ir.Low_level.Staged_compilation (fun () -> staged))
   in
   let outcome =
-    Context.compile_outcome ~name ~prelowered:o
-      ~lowered_transform:(fun x -> [ x ])
-      ~provenance:Outcome.User_schedule (Lazy.force Ll_test.base_ctx) Ir.Assignments.empty_comp
-      Ir.Indexing.Empty
+    Result.bind
+      (Context.compile_lowered_outcome
+         ~lowered_transform:(fun x -> [ x ])
+         ~provenance:Outcome.User_schedule (Lazy.force Ll_test.base_ctx)
+         (Context.lowering_as_written ~name o))
+      ~f:(Context.link_outcome ~provenance:Outcome.User_schedule)
   in
   Stdio.eprintf "%s: %s (not part of the golden)\n%!" name (describe outcome);
   outcome

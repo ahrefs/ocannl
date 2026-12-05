@@ -259,8 +259,9 @@ let () =
   let d_prefill = Array.init (hh * ee) ~f:(fun c -> Float.of_int (1000 + c)) in
   let run name o transform =
     let ctx, routine =
-      Context.compile ~name ~prelowered:o ~lowered_transform:transform (Context.auto ())
-        Ir.Assignments.empty_comp Ir.Indexing.Empty
+      Context.link
+        (Context.compile_lowered ~lowered_transform:transform (Context.auto ())
+           (Context.lowering_as_written ~name o))
     in
     let ctx =
       List.fold ((d, d_prefill) :: seed) ~init:ctx ~f:(fun ctx (tn, vs) ->
@@ -609,8 +610,9 @@ let () =
   let d_prefill = Array.init jj ~f:(fun c -> Float.of_int (1000 + c)) in
   let run name o transform =
     let ctx, routine =
-      Context.compile ~name ~prelowered:o ~lowered_transform:transform (Context.auto ())
-        Ir.Assignments.empty_comp Ir.Indexing.Empty
+      Context.link
+        (Context.compile_lowered ~lowered_transform:transform (Context.auto ())
+           (Context.lowering_as_written ~name o))
     in
     let ctx =
       List.fold ((d, d_prefill) :: seed) ~init:ctx ~f:(fun ctx (tn, vs) ->
