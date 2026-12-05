@@ -20,7 +20,7 @@
 
    Since gh-ocannl-1402, [Low_level.optimize] refuses a routine whose loops share a binder (the
    loop-binder lint, pinned by [loop_binder_lint]), so the shared shape can no longer arrive through
-   it. It can still arrive past it -- a schedule rewrite or [?prelowered] IR is not linted -- and
+   it. It can still arrive past it -- a schedule rewrite or as-written IR is not linted -- and
    [aligned_chains] must stay sound there. Every case therefore optimizes the fresh-symbol program
    and, for the shared variants, renames the second binder onto the first in the OPTIMIZED code
    ([share]): the same program the query used to be handed, built without lying to the lint. *)

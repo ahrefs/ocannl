@@ -2,8 +2,8 @@
 
    A local nothing binds renders as an identifier nothing declares, and before the gate the first to
    say so was the backend's compiler, about a kernel the user never wrote. Each refused row here is
-   such a routine, hand-built in the post-optimize form and compiled through the [?prelowered] seam,
-   so the refusal is [C_syntax.compile_proc]'s own; beside it runs the same routine with its binder,
+   such a routine, hand-built in the post-optimize form and compiled through the as-written seam, so
+   the refusal is [C_syntax.compile_proc]'s own; beside it runs the same routine with its binder,
    executed, since the gate is only worth having if it leaves valid code alone.
 
    The gate checks lexical visibility for explicit declarations and scan state, and that an explicit

@@ -296,7 +296,7 @@ files.
   `single` (a `single` flag local), use `cmp_at single` (gh-ocannl-1741).
   `test/operations/ll_builder_precisions` pins each builder under `single`, `half` and `bfloat16`
   stores. `C_syntax.compile_proc` repeats the check on the way out (gh-ocannl-1739), so a
-  `?prelowered` routine, which skips `optimize`, meets it there. The optimizer's own rewrites leave
+  as-written routine, which skips `optimize`, meets it there. The optimizer's own rewrites leave
   stale annotations (a widening scope over a load collapsed into its reader leaves the scope's
   precision on the load; constant folding; the elided operands), so `post_virtualization_pipeline`
   ends in `describe_operand_precisions`, which rewrites each

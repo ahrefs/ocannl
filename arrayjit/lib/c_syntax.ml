@@ -10934,13 +10934,13 @@ module C_syntax (B : C_syntax_config) = struct
     Low_level.validate_local_binders ~site:"C_syntax.compile_proc" llc;
     Low_level.validate_scan_loops optimize_ctx.Low_level.placements llc;
     (* gh-ocannl-1485: the exit gate of the slice-alias invariant ([optimize_proc] holds the entry
-       one), for what a schedule transform constructs and for a [?prelowered] routine that never
-       went through [optimize]. Covers every access, not only the kernel parameters below, which
-       noticed a [Zero_out] of a view only where the view became a parameter (gh-ocannl-1475). *)
+       one), for what a schedule transform constructs and for an as-written routine that never went
+       through [optimize]. Covers every access, not only the kernel parameters below, which noticed
+       a [Zero_out] of a view only where the view became a parameter (gh-ocannl-1475). *)
     Low_level.validate_no_slice_aliases ~site:"C_syntax.compile_proc" llc;
     (* gh-ocannl-1739: the exit gate of the operand-precision invariant ([optimize_proc] holds the
        entry one, gh-ocannl-1709), for the optimizer's own output, what a schedule transform
-       constructs, and a [?prelowered] routine that never went through [optimize]. *)
+       constructs, and an as-written routine that never went through [optimize]. *)
     Low_level.validate_operand_precisions ~site:"C_syntax.compile_proc" llc;
     (* gh-ocannl-1238: with this backend's shuffle width, so the validator sees the barriers the
        warp-shuffle and lane all-reduce renderings insert, not only the IR's own. Under

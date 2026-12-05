@@ -3,11 +3,11 @@
    Scope purity (gh-ocannl-584) bans tensor writes in a [Local_scope] body, and several schedule
    ops' scanners rely on it: they read writes at statement level and never look inside a scalar.
    [Low_level.optimize] validates purity on the way in, and every op is refused when it leaves an
-   impure body its input did not hold. A hand-built [?prelowered] routine skips the first gate, and
-   the per-op check exempts a violation already present before the op, so such a routine used to
-   reach every op of its schedule with the hidden write intact, to be refused only at codegen's exit
-   gate after the ops had misread it. [Schedule.apply_typed] and [Schedule.schedule_legality] now
-   refuse an impure entry, naming it, before the first op runs.
+   impure body its input did not hold. A hand-built as-written routine skips the first gate, and the
+   per-op check exempts a violation already present before the op, so such a routine used to reach
+   every op of its schedule with the hidden write intact, to be refused only at codegen's exit gate
+   after the ops had misread it. [Schedule.apply_typed] and [Schedule.schedule_legality] now refuse
+   an impure entry, naming it, before the first op runs.
 
    The gap: [r { i { sink[r, i] = scope { acc[i] += x[r, i]; loop once { local := 1 } } } }],
    scheduled [Privatize acc over r; Retype i Grid]. [Privatize]'s scan descends the scope body and

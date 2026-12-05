@@ -375,8 +375,8 @@ let () =
   in
   (* gh-ocannl-1485: codegen's exit gate refuses any access of a view, a write and the
      gh-ocannl-1475 [Zero_out] alike, ahead of the parameter list. These records never went through
-     [Low_level.optimize] (as a [?prelowered] routine need not), so the exit gate is the one that
-     sees them. *)
+     [Low_level.optimize] (as an as-written routine need not), so the exit gate is the one that sees
+     them. *)
   let write_msg =
     refusal ~name:"alias_kernel" (make_optimized (vec_loop ~axis:LL.Serial view) [ view ])
   in

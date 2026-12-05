@@ -27,10 +27,10 @@
    [next] read before its write, an empty range, a written [prev], a materialized or undeclared
    state node, a shared id, an init reading carried state or the scan index, and a pair over two
    nodes are each refused by name -- by [optimize] on the way in, and by backend codegen when the
-   malformed scan is handed straight through the [?prelowered] seam. 7. Schedule opacity: an op
-   naming the scan's own index, or a loop nested inside its body, declines with the usual
-   no-such-loop refusal. 8. Digest identity: the canonical rendering tells [Forward] from [Backward]
-   and a swapped carried pair from the original, while a fresh lowering of the same program renders
+   malformed scan is handed straight through the as-written seam. 7. Schedule opacity: an op naming
+   the scan's own index, or a loop nested inside its body, declines with the usual no-such-loop
+   refusal. 8. Digest identity: the canonical rendering tells [Forward] from [Backward] and a
+   swapped carried pair from the original, while a fresh lowering of the same program renders
    identically -- the schedule cache's replay key sees the recurrence and only the recurrence. *)
 
 open Base

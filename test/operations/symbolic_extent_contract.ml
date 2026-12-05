@@ -9,8 +9,8 @@
    inference produced: as emitted (initializing, [=:+]) and with [initialize_neutral] cleared (the
    non-initializing [=+] every backprop accumulation is) -- same projections, so the two flavours
    differ only in the initialization the contract is about. They are lowered through
-   [Assignments.to_low_level ~static_indices] and executed through [Ll_test]'s [?prelowered] seam
-   (the gh-817/gh-878 pattern), which keeps the default schedule out of the nest: this file pins the
+   [Assignments.to_low_level ~static_indices] and executed through [Ll_test]'s as-written seam (the
+   gh-817/gh-878 pattern), which keeps the default schedule out of the nest: this file pins the
    lowering's contract, and the real-graph leg at the end plus [symbolic_extent_backward.ml] run it
    through the backends' own schedules.
 

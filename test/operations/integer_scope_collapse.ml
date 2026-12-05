@@ -5,13 +5,13 @@
    promotion computes as 300 is read as 300 where the node holds 44, and a byte [a / b] read in a
    float product divides in float. The materialized run is the oracle.
 
-   Each shape runs in four forms: the producer materialized; the scoped form through the
-   [?prelowered] seam as written, the uncollapsed oracle; the producer virtualized and inlined by
-   [optimize], whose own simplify decides the collapse; and the scoped form through a schedule,
-   whose trailing simplify decides it. Each compares with a value worked out by hand, and the last
-   two claim whether the scope survived, both ways: a rule keeping every scope is as wrong as one
-   collapsing them all, since the gh-343 gather rewrite recognizes a one-hot comparison only after
-   its scope collapsed.
+   Each shape runs in four forms: the producer materialized; the scoped form through the as-written
+   seam as written, the uncollapsed oracle; the producer virtualized and inlined by [optimize],
+   whose own simplify decides the collapse; and the scoped form through a schedule, whose trailing
+   simplify decides it. Each compares with a value worked out by hand, and the last two claim
+   whether the scope survived, both ways: a rule keeping every scope is as wrong as one collapsing
+   them all, since the gh-343 gather rewrite recognizes a one-hot comparison only after its scope
+   collapsed.
 
    A setter's own nested arithmetic has no node and no oracle, and stays C-promoted:
    [op_table_compile] pins [Min(a + b, c) = 250].

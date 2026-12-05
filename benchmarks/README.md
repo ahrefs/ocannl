@@ -1548,7 +1548,7 @@ both `cifar_resnet` and `cifar_resnet_b1` absent from the store (gh-ocannl-1825)
   column), `Bench_harness.dominant_kernel` compiles every kernel the step **shipped** — the
   routine's own `Context.routine.segments`, so a tuned cell's searched winner is what gets timed,
   not the default pipeline a re-lowering would produce — as a routine of its own through the
-  `?prelowered` seam, screens each with one `isolated` timing call (no batch-depth calibration;
+  as-written seam, screens each with one `isolated` timing call (no batch-depth calibration;
   gh-ocannl-1818) and re-screens the 24 slowest with one call each under the configured
   `autotune_timing`, re-times the candidates -- those within 2x of the slowest admitted
   re-screened reading, at most eight, plus any with no reading -- together as

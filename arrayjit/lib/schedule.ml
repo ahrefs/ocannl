@@ -4810,10 +4810,10 @@ let apply_tensorize op (opt : Low_level.optimized) : Low_level.optimized =
     — a write textually before the site runs again after it in the next iteration. Writes are read
     from [affine_relations] (scalar-scope bodies and [Tile_mma] fallbacks included) and judged with
     [Affine.pair_conflict]; an undecided one refuses. A routine holding an impure scope body (e.g. a
-    tensor write inside a [Local_scope], which only a [?prelowered] routine can bring here) is
-    refused first, since the plain-write sites' scanners do not look inside scope bodies
-    (gh-ocannl-2266). Nodes related by buffer aliasing ([Tnode.alias_of]) are not analyzed —
-    sole-consumption is judged by node identity. *)
+    tensor write inside a [Local_scope], which only an as-written routine can bring here) is refused
+    first, since the plain-write sites' scanners do not look inside scope bodies (gh-ocannl-2266).
+    Nodes related by buffer aliasing ([Tnode.alias_of]) are not analyzed — sole-consumption is
+    judged by node identity. *)
 let settled_on_device plc tn =
   match Tn.Placements.get plc tn with Some (Tn.On_device, _) -> true | _ -> false
 
@@ -4864,7 +4864,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
 
      (5) [C_syntax.compile_proc] checks it again on exit.
 
-     The one input that skips the entry gate is a [?prelowered] routine: hand-built IR, compiled as
+     The one input that skips the entry gate is an as-written routine: hand-built IR, compiled as
      written. A schedule refuses its impure body at the schedule's own entry, before any op runs
      ({!check_entry_scope_purity}, gh-ocannl-2314), so through {!apply_typed} or
      {!schedule_legality} it no longer reaches this op. The op's probes do not enter either chain
@@ -4872,7 +4872,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
      already held), so the op still refuses an impure body itself, first (above), rather than
      missing its writes. In a chain, the entry check and {!scope_grammar_added} guarantee purity at
      each op, even if the entry has a hardware loop in a scope ([schedule_op_scope_purity],
-     gh-ocannl-2417). A probe handed a [?prelowered] routine sees no entry gate, so this check still
+     gh-ocannl-2417). A probe handed an as-written routine sees no entry gate, so this check still
      protects the probe ([epilogue_fusion_scope_purity]). With it, [writes_tn] and
      [affine_relations] agree on every tensor write; [target_writes] also counts an opaque
      [Staged_compilation] as a possible write. Pinned by
@@ -6098,9 +6098,9 @@ let scope_grammar_message ~op = function
    plain-write sites of [Fuse_epilogue]); that is complete only under scope purity
    ({!Low_level.scope_purity_violation}, gh-ocannl-584). The pipeline validates it on the way in
    ([Low_level.optimize_proc]) and every op is refused when it ADDS an impure body
-   ({!apply_opt_op}); a hand-built [?prelowered] routine skips the first gate, and used to reach
-   every op with its hidden writes intact, refused only by codegen's exit gate after the ops had
-   misread it. So the chain entry points ({!apply_typed}, {!schedule_legality}) check it once, on a
+   ({!apply_opt_op}); a hand-built as-written routine skips the first gate, and used to reach every
+   op with its hidden writes intact, refused only by codegen's exit gate after the ops had misread
+   it. So the chain entry points ({!apply_typed}, {!schedule_legality}) check it once, on a
    non-empty schedule, before the first op: one walk of the entry, the cost of one of the two
    grammar walks each op already pays on the program it leaves.
 
@@ -6117,12 +6117,12 @@ let scope_grammar_message ~op = function
 let check_entry_scope_purity ~caller (llc : Low_level.t) =
   Option.iter (Low_level.scope_purity_violation llc) ~f:(fun msg ->
       (* invariant: the pipeline validates scope purity before any schedule (optimize_proc's
-         validate_scope_bodies) and every op refuses one it adds; only hand-built ?prelowered IR
+         validate_scope_bodies) and every op refuses one it adds; only hand-built as-written IR
          reaches here impure, and that is the caller's error, not a property of the candidate. *)
       invalid_arg
         (caller
        ^ ": the program entering the schedule holds an impure scope body (gh-ocannl-584, \
-          gh-ocannl-2314), which only hand-built ?prelowered IR can bring here; it is refused \
+          gh-ocannl-2314), which only hand-built as-written IR can bring here; it is refused \
           before any op runs, since the ops' statement-level scanners do not look inside scope \
           bodies: " ^ msg))
 
@@ -6365,7 +6365,7 @@ let apply_typed ?(static_indices = []) (sched : schedule) (opt : Low_level.optim
        precision annotations descriptive ([Privatize]'s widened tile evaluates at [acc_prec]; a
        re-run simplify collapses a scope of another precision into its reader). When the program the
        schedule starts from passes the check, none of its annotations is a request, so the result is
-       re-described wholesale; otherwise ([?prelowered] code carrying one) it is left for codegen's
+       re-described wholesale; otherwise (as-written code carrying one) it is left for codegen's
        exit gate to refuse. *)
     let describe = Option.is_none (Low_level.operand_precision_violation opt.Low_level.llc) in
     let opt =

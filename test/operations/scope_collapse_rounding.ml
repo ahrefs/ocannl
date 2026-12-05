@@ -13,12 +13,12 @@
    [narrow_compute_f32=false]. (Under cc's default [narrow_compute_f32=true] the local is single
    anyway, so the collapse happened to be exact there.)
 
-   Each shape is executed in four forms: the scoped form through the [?prelowered] seam, its
-   assignment under an always-true guard (the uncollapsed oracle: see {!kept_scope}); the scope
-   through a schedule whose trailing [simplify] decides the collapse; a virtual node read in the
-   sum, inlined by [optimize], whose own [simplify] decides it; and the value written straight into
-   the sum, which shows that the oracle's rounding is observable where the claim needs it to be. A
-   cast also runs as a materialized node, the value every form of it has to give. All run under each
+   Each shape is executed in four forms: the scoped form through the as-written seam, its assignment
+   under an always-true guard (the uncollapsed oracle: see {!kept_scope}); the scope through a
+   schedule whose trailing [simplify] decides the collapse; a virtual node read in the sum, inlined
+   by [optimize], whose own [simplify] decides it; and the value written straight into the sum,
+   which shows that the oracle's rounding is observable where the claim needs it to be. A cast also
+   runs as a materialized node, the value every form of it has to give. All run under each
    narrow-compute policy ([Ir.Numerics.set_policy] in-process, distinct routine names per policy).
    The single inputs and their squares lie off the bfloat16 grid; the bfloat16 inputs lie on it, so
    seeding them is exact.
@@ -82,7 +82,7 @@ let bf_inputs extent = Array.init extent ~f:(fun k -> 1. +. (Float.of_int (k + 1
 
 (* The assignment sits under an always-true guard: outside the single-assignment shape both
    [simplify] and {!Ir.C_syntax}'s render-time collapse act on, so the local is really declared. A
-   plain [?prelowered] scope no longer shows that, whichever way the claims around it read: the
+   plain as-written scope no longer shows that, whichever way the claims around it read: the
    render-time collapse would compare the collapse with itself. [`Oracle] is checked to hold the
    local in its emitted kernel. *)
 let kept_scope ~orig_indices tn v =

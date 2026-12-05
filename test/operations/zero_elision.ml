@@ -274,7 +274,7 @@ let () =
    cell's accumulator wide across [s] and narrowing once per [(r, i)], so the elided form must keep
    that localization (a scope whose opening is the cell, guarded by [r]'s first iteration) rather
    than guard the per-step read, which would narrow on every [s] step. Hand-built, the pass applied
-   explicitly; the reference is the same program with its zero ([?prelowered] compiles keep their
+   explicitly; the reference is the same program with its zero (as-written compiles keep their
    zeros). [Ll_test.drift] inputs are bf16-exact while their 16-term partial sums are not, so where
    the backend widens bf16 accumulators (the CPU backends, CUDA, HIP) a per-step narrowing changes
    the result; on Metal, which keeps bf16 residency by design, the two agree either way. Both
@@ -340,9 +340,9 @@ let () =
    prefill of [out] that differs from its result in every cell, so a zero dropped wrongly leaves the
    prefill (or the prefill plus the sum) where the routine should have cleared it -- fresh buffers
    are already zero, and would hide that. The reference is the same program with its zero
-   ([?prelowered] compiles keep their zeros), pinned by a closed form. Hand-built and compiled as
-   built ([Ll_test.optimize_scoped], so no simplification narrows the guarded loop), the pass
-   applied explicitly, on every backend.
+   (as-written compiles keep their zeros), pinned by a closed form. Hand-built and compiled as built
+   ([Ll_test.optimize_scoped], so no simplification narrows the guarded loop), the pass applied
+   explicitly, on every backend.
 
    - Guarded zero: [if i < 7 then out[i] = 0] over 8 cells, then [out[i] += src[i]] over all 8. The
    guard trims the zero to cells 0..6, so [Low_level.zero_fill_target] must not take it for a

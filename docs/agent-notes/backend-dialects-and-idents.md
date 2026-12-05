@@ -283,7 +283,7 @@ files.
   `Byte_prec, Void_prec`. When adding a precision, audit every `unop_syntax`/`binop_syntax`
   catch-all arm.
 - That audit is mechanized: `test/operations/op_table_compile` compiles every in-domain
-  (operator, compute precision) arm of the selected backend through the `?prelowered` seam, under
+  (operator, compute precision) arm of the selected backend through the as-written seam, under
   every numerics policy's compute precision, and holds refusals to the C reference's (gh-ocannl-1731).
   Run it on each backend's box after touching a table. Its first sweep found arms no value test
   reached: MSL integer math (`exp(int)`, `fmax(int, int)`, `clamp(int, 0.0, 1.0)` are ambiguous,
