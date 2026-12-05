@@ -19,7 +19,7 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 #
-# Groups: #group-alive (1, 2-3, 4, 5), #stop (6-8, 67, 101), #queries (39), #options (26-28, 37, 89, 120, 107, 103, 94, 119, 95, 96, 98, 125, 126), #hermetic (70).
+# Groups: #group-alive (1, 2-3, 4, 5), #stop (6-8, 67, 101), #queries (39), #options (26-28, 37, 89, 120, 107, 103, 94, 119, 95, 96, 98, 125, 126, 127), #hermetic (70).
 #
 # Legs:
 # 107. capped single-test builds retain stderr before timeout, with plan boundaries.
@@ -55,6 +55,11 @@
 #      required.
 # 126. unset or empty LANG/LC_ALL exports LANG=C to child Dune processes while
 #      preserving LC_CTYPE and caller-supplied LANG/LC_ALL (gh-ocannl-2484).
+# 127. a leading alias, dune's `build` forgotten, is refused naming the verb by
+#      run, start, plan and repeat, with no dune call, no slot (nor its probe)
+#      and no run directory; fresh and repeat --direct, whose operands are
+#      aliases, still reach dune; a mutant cutting the arm turns every refusal
+#      probe red (gh-ocannl-2668).
 #  39. read-only paths and lock-status: absent state, invalid input, physical
 #      paths, recorded and legacy paths, held/released and uninspectable locks.
 #  89-90 sit after leg 79 (gh-ocannl-1448).
@@ -3719,5 +3724,78 @@ EOF
   fi
 }
 harness_leg_run '126: unset locale exports LANG=C without clobbering caller locale #options' leg_126
+
+# ---------------------------------------------------------------------------
+# Leg 127: a leading alias is refused before the slot (gh-ocannl-2668)
+# ---------------------------------------------------------------------------
+# `run @test/operations/runtest-x`, dune's `build` forgotten, held a fleet slot
+# (as --gpu: the batch's backends unread) before dune answered `unknown
+# command`, and the run's exit 1 read as a red test. Leg 96's refusal of a
+# leading dash word left the leading `@` through. Each launcher, and repeat
+# without --direct, refuses it naming the verb, with no dune call, no slot
+# asked (not even its probe) and no run directory; `fresh` and `repeat
+# --direct`, whose operands are aliases, still reach dune. A mutant cutting
+# the refusal's arm turns every refusal probe red.
+leg_127() {
+shared_through slot
+la_label="leading alias: run, start, plan and repeat refuse it naming dune's build, before dune, the slot and the run directory"
+la_ok_label="leading alias: fresh and repeat --direct, whose operands are aliases, still reach dune"
+la_nc_label="negative control: with the leading-alias arm cut, every refusal probe goes red"
+unset OCANNL_BACKEND
+la_probes=("run: @x/runtest-a is an alias|tools/test-run.sh run [OPTIONS...] build @TARGET...|run @x/runtest-a"
+           "start: @x/runtest-a is an alias|tools/test-run.sh start [OPTIONS...] build @TARGET...|start --cap 900 @x/runtest-a"
+           "plan: @@x/runtest-a is an alias|tools/test-run.sh plan [OPTIONS...] build @TARGET...|plan @@x/runtest-a"
+           "repeat: @x/runtest-a is an alias|tools/test-run.sh repeat [OPTIONS...] N build @TARGET...|repeat 2 @x/runtest-a")
+la_n=0
+la_check() { # WANT|FORM|ARGV: runs it under the fake fleet worker; la_detail is empty iff it holds
+  local want=${1%%|*} rest=${1#*|} form args tag
+  form=${rest%%|*} args=${rest#*|}
+  la_n=$((la_n + 1)) tag=la-$la_n
+  la_detail=
+  # shellcheck disable=SC2086 # the probe's operands, split on purpose
+  slot_probe "$tag" hold cuda cc $args
+  # A launch that got through (the mutant's) is drained before the fixture is
+  # reused, restored or removed: `start` returns with its supervisor running.
+  [ -z "$argv_dir" ] ||
+    OCANNL_TOOL_TEST_RUNS=$TMP/argv-runs-$tag "$repeat_root/tools/test-run.sh" wait --timeout 60 "$argv_dir" \
+      >/dev/null 2>&1
+  { [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && [ ! -s "$TMP/$tag.fw" ] &&
+    [ -z "$argv_dir" ] && [ -z "$(ls -A "$TMP/argv-runs-$tag")" ] &&
+    grep -qF -- "$want" <<<"$argv_err" && grep -qF -- "$form" <<<"$argv_err"; } ||
+    la_detail="$args: exit $argv_rc (want 2); dune calls: ${argv_calls:-<none>}; fleet-worker calls: $(cat "$TMP/$tag.fw"); runs: $(ls -A "$TMP/argv-runs-$tag"); stderr: $argv_err"
+}
+la_all=
+for probe in "${la_probes[@]}"; do
+  la_check "$probe"
+  [ -z "$la_detail" ] || { la_all=$la_detail; break; }
+done
+if [ -z "$la_all" ]; then report 0 "$la_label"; else report 1 "$la_label" "$la_all"; fi
+
+la_ok_all=
+for args in "fresh @x/runtest-a" "repeat --direct 2 @x/runtest-a"; do
+  # shellcheck disable=SC2086 # the probe's operands, split on purpose
+  argv_probe la-ok $args
+  if ! grep -qE '^build( .*)? @x/runtest-a( |$)' <<<"$argv_calls" || grep -qF "is an alias" <<<"$argv_err"; then
+    la_ok_all="$args: exit $argv_rc; dune calls: ${argv_calls:-<none>}; stderr: $argv_err"
+    break
+  fi
+done
+if [ -z "$la_ok_all" ]; then report 0 "$la_ok_label"; else report 1 "$la_ok_label" "$la_ok_all"; fi
+
+perl -0pe 's/\n    \@\*\) die "\$sub: \$1 is an alias/\n    --cut-alias-arm) die "\$sub: \$1 is an alias/' \
+  "$SRC" >"$repeat_root/tools/test-run.sh"
+if cmp -s "$SRC" "$repeat_root/tools/test-run.sh" || ! bash -n "$repeat_root/tools/test-run.sh"; then
+  report 1 "$la_nc_label" "the mutant was not made"
+else
+  la_survivors=
+  for probe in "${la_probes[@]}"; do
+    la_check "$probe"
+    [ -n "$la_detail" ] || la_survivors="$la_survivors [${probe##*|}]"
+  done
+  if [ -z "$la_survivors" ]; then report 0 "$la_nc_label"; else report 1 "$la_nc_label" "held under the mutant:$la_survivors"; fi
+fi
+cp "$SRC" "$repeat_root/tools/test-run.sh"
+}
+harness_leg_run '127: a leading alias is refused before the slot #options' leg_127
 
 test_run_close
