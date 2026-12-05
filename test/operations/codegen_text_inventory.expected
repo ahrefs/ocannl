@@ -974,7 +974,7 @@ test/operations/narrow_uniform_bound.ml [through Ll_test.execute; run by @test/o
 test/operations/observability_query.ml [through Ll_test.link; run by @test/operations/runtest-observability_query]
 test/operations/one_hot_cast_twin.ml [through Ll_test.execute; run by @test/operations/runtest-one_hot_cast_twin]
 test/operations/online_softmax.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-online_softmax, @test/operations/runtest-online_softmax_fast_math, @test/operations/runtest-online_softmax_fp_licences]
-test/operations/online_softmax_block.ml [as-written lowering; run by @test/operations/runtest-online_softmax_block, @test/operations/runtest-online_softmax_block_fast_math]
+test/operations/online_softmax_block.ml [through Ll_test.link; run by @test/operations/runtest-online_softmax_block, @test/operations/runtest-online_softmax_block_fast_math]
 test/operations/op_table_compile.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-op_table_compile]
 test/operations/operand_precision_annotation.ml [through Ll_test.link; run by @test/operations/runtest-operand_precision_annotation]
 test/operations/operand_walk_order.ml [through Ll_test.execute; run by @test/operations/runtest-operand_walk_order]
