@@ -1,5 +1,6 @@
 audited: the search compiled at least three candidates: true
 audited: the search lowered its routine once: true
+audited: the base stage's record times its lowering and its preparation: true
 audited: every candidate compile was handed a copy of that lowering, and the audit saw every one: true
 audited: every copy equals a fresh lowering of the routine, section by section: true
 audited: the search holds its lowering: true

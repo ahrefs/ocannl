@@ -227,6 +227,14 @@ let () =
   let candidates = compiled_candidates records in
   p "audited: the search compiled at least three candidates" (List.length candidates >= 3);
   p "audited: the search lowered its routine once" (List.length o.lowerings = 1);
+  (* The base stage's record keeps both halves of its cost: the lowering, and the preparation of the
+     base (its canonical form, the dispatch check), which was a compile's transform before the stage
+     was a lowering. Counted as present, never compared. *)
+  p_exists "audited: the base stage's record times its lowering and its preparation" records
+    ~f:(fun (r : Autotune.compile_record) ->
+      String.equal r.compile_stage "base_compile"
+      && Float.(r.compile_cost.Ir.Compile_cost.lower_s > 0.)
+      && Float.(r.compile_cost.Ir.Compile_cost.transform_s > 0.));
   p
     "audited: every candidate compile was handed a copy of that lowering, and the audit saw every \
      one"

@@ -9599,21 +9599,25 @@ module Make (D : Driver) = struct
         with
         | Error failure -> Error failure
         | Ok held ->
-            (* Classified like the lowering itself (phase [Transform], provenance [Candidate]), so a
-               fault injected at the baseline's attempt hook reaches [raise_pre_search] below with a
-               real phase and a report -- rather than escaping the whole call unreported, which
-               would break the exactly-once contract for direct [tune] callers. *)
+            (* Classified as a candidate's transform is (phase [Transform], provenance [Candidate]),
+               so a fault injected at the baseline's attempt hook reaches [raise_pre_search] below
+               with a real phase and a report -- rather than escaping the whole call unreported,
+               which would break the exactly-once contract for direct [tune] callers. *)
             Outcome.protect ~classify_backend:(D.failure_classifier search_ctx)
               ~provenance:Outcome.Candidate ~phase:Outcome.Transform ~candidate:"baseline"
               (fun () ->
-                Seam.get on_candidate_attempt "baseline";
-                if Option.is_some budget && Option.is_none !base_compile_from then
-                  base_compile_from := Some (budget_clock ());
+                (* The copy is lowering cost and times itself as such. The rest is the work the base
+                   compile's transform did, and stays in the transform bucket of the stage's cost
+                   and of [report.compile_cost]. *)
                 let opt = D.lowered_transform_input (D.lowered (D.copy_lowering held)) in
-                let canon = SC.canonicalize ~static_indices opt in
-                if is_gpu then base_pristine := Some (scratch_of opt);
-                if not (dispatchable ~is_gpu [ opt ]) then base_undispatched := true;
-                (held, opt, canon))
+                Ir.Compile_cost.time_transform (fun () ->
+                    Seam.get on_candidate_attempt "baseline";
+                    if Option.is_some budget && Option.is_none !base_compile_from then
+                      base_compile_from := Some (budget_clock ());
+                    let canon = SC.canonicalize ~static_indices opt in
+                    if is_gpu then base_pristine := Some (scratch_of opt);
+                    if not (dispatchable ~is_gpu [ opt ]) then base_undispatched := true;
+                    (held, opt, canon)))
       in
       (* gh-ocannl-1604: the base stage's cost on [budget_clock], from after the baseline's attempt
          hook (as a candidate's span starts after its own hook) to its return: the search's first
