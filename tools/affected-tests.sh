@@ -223,10 +223,12 @@
 #     stanzas, the one named after it or else every one there, since dune does
 #     not describe their modules; failing that, the stanzas of its directory
 #     this build does not compile, and the path is UNMAPPED. A module the
-#     change DELETED (a revision form's `git diff --diff-filter=D`; `--files`
-#     names paths, not a change) that no stanza owns is not that: it reaches
-#     every stanza of its directory, the one that lost it among them, and is
-#     mapped (gh-ocannl-2671). A module file
+#     change DELETED (a revision form's `git diff --diff-filter=D`, the path
+#     gone from the tree; `--files` names paths, not a change) that no stanza
+#     owns is not that: it reaches every stanza of its directory, or of the
+#     nearest directory above holding any (`(include_subdirs ...)`), the one
+#     that lost it among them, and is mapped (gh-ocannl-2671); its directory
+#     stays open to undumped actions, as for a data file. A module file
 #     with no source of its name is generated: any changed path its rule
 #     reads (a `.mll`, a `.mly`, a `(select)` choice) reaches its stanza, and
 #     so does the executable the rule runs. A changed path a stub object's rule
@@ -5006,16 +5008,29 @@ for my $p (@changed) {
       push @parts, "stanzas disabled on system $system: " . join(", ", map {
         join(" ", $_->{kind}, dnames($_))
       } @disabled);
-    } elsif (!@ix && !@gen && $deleted{$p}) {
-      # The change deleted it (gh-ocannl-2671): no stanza can own a module that is gone, and
-      # nothing about it is unknown. What named it changed with it, and is mapped on its own, or
-      # no longer compiles; what linked it without naming it (an implicit module set, an
-      # initializer with effects) is a stanza of its directory. So it reaches those, the one
-      # that lost it among them whichever it was, and the path is mapped.
-      $gone = 1;
-      @ix = grep { $st[$_]{dir} eq $d } 0 .. $#st;
-      $how = "deleted module $mod, which no stanza owns any more; reaching every stanza of its directory:";
-      push @parts, "deleted module $mod; its directory holds no stanza any more" unless @ix;
+    } elsif (!@ix && !@gen && $deleted{$p} && !-e $p && !-l $p) {
+      # The change deleted it (gh-ocannl-2671): no stanza can own a module that is gone. What
+      # named it changed with it, and is mapped on its own, or no longer compiles; what linked
+      # it without naming it (an implicit module set, an initializer with effects) is the stanza
+      # that lost it. That one lies in its directory, or in the nearest directory above holding
+      # any (a library with `(include_subdirs ...)` compiles the modules below it): every stanza
+      # there is reached, the loser among them whichever it was, and the path is mapped. A path
+      # still on disk is no deletion (removed from the index, live in the tree), and with no
+      # stanza anywhere above nothing says what compiled it: both stay UNMAPPED, below.
+      my $up = $d;
+      while (1) {
+        @ix = grep { $st[$_]{dir} eq $up } 0 .. $#st;
+        last if @ix || $up eq ".";
+        $up = $up =~ m{^(.*)/[^/]+$} ? $1 : ".";
+      }
+      if (@ix) {
+        $gone = 1;
+        $how = "deleted module $mod, which no stanza owns any more; reaching every stanza of "
+          . ($up eq $d ? "its directory" : "$up, the nearest directory above it holding any") . ":";
+      } else {
+        $unmapped = 1;
+        $unmapped_mod{$p} = [$d, $mod];
+      }
     } elsif (!@ix && !@gen) {
       # No stanza of this build owns it. One that dune lists but does not
       # compile here (an optional backend) may: those are reached, unknown
@@ -5057,7 +5072,8 @@ for my $p (@changed) {
   }
   # Any path but a module source a stanza owns may be an input of an alias
   # action dune does not dump (see `opaque` below).
-  unless ($b =~ /\.mli?$/ && @ix && !$unmapped) { for ($d, @{$copies{$p} // []}) { $data_dirs{$_} = 1; $data_why{$_} //= $p } }
+  # A module the change deleted is none: an undumped action that read it reads the change.
+  unless ($b =~ /\.mli?$/ && @ix && !$unmapped && !$gone) { for ($d, @{$copies{$p} // []}) { $data_dirs{$_} = 1; $data_why{$_} //= $p } }
   # A path no compiler or dune reads as a build input (a script, a config, a
   # golden, a note) may be any opaque action's `(deps)`, wherever it lies.
   unless ($b =~ /\.(?:mli?|mll|mly|c|h|cc|cpp|cxx|hh|hpp)$/ || $b =~ /^dune(?:-project|-workspace)?$/) { $any_data = 1; $any_data_why //= $p }

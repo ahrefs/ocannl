@@ -730,28 +730,50 @@ fi
 
 if harness_leg 'deleted module'; then
   # gh-ocannl-2671: a module the change deleted has no stanza to own it, and is not UNMAPPED for
-  # that -- nothing about a file that is gone is unknown. It reaches the stanzas of its directory,
-  # the one that lost it among them. `core` loses `helper` as a real deletion does: its dune
-  # listing and the module naming it are edited with it.
-  rm -f "$repo/lib/helper.ml" || exit 2
-  printf 'let () = ()\n' >"$repo/lib/core.ml"
-  (cd "$repo/lib" && sed 's/(modules core helper lx)/(modules core lx)/' dune >dune.edited && mv dune.edited dune) || exit 2
+  # that. It reaches the stanzas of the directory that lost it. Each case deletes from an
+  # IMPLICIT module set, so no dune file changes with it and the deletion alone reaches the
+  # alias expected: `imp` loses a module of its own directory, `inc` (include_subdirs) one from
+  # the directory below it.
+  deleted_base=$(git_q rev-parse HEAD) || exit 2
+  mkdir -p "$repo/imp" "$repo/timp" "$repo/inc/sub" "$repo/tinc" || exit 2
+  printf '(library (name imp))\n' >"$repo/imp/dune"
+  printf '(test (name t_imp) (modules t_imp) (libraries imp))\n' >"$repo/timp/dune"
+  printf '(include_subdirs unqualified)\n(library (name inc))\n' >"$repo/inc/dune"
+  printf '(test (name t_inc) (modules t_inc) (libraries inc))\n' >"$repo/tinc/dune"
+  for f in imp/imp_a.ml imp/imp_b.ml timp/t_imp.ml inc/inc_a.ml inc/sub/inc_b.ml tinc/t_inc.ml lib/stray.ml; do
+    printf 'let () = ()\n' >"$repo/$f"
+  done
+  git_q add imp timp inc tinc lib/stray.ml && git_q commit -qm 'deleted-module fixture' || exit 2
+  rm -f "$repo/imp/imp_b.ml" || exit 2
   affected HEAD
-  deleted_verdict=$(sed -n 's/^affected: verdict=//p' "$err" | tail -n 1)
-  case ,$deleted_verdict, in *,incomplete,*) deleted_complete=0 ;; *) deleted_complete=1 ;; esac
-  if [ "$rc" != 3 ] && [ "$deleted_complete" = 1 ] && ! grep -q 'UNMAPPED' "$err" &&
-    grep -q 'lib/helper.ml: deleted module Helper, which no stanza owns any more' "$err" &&
-    grep -qx @t1/runtest-t_core "$out" && grep -qx @t1/runtest-t_leaf "$out"; then
-    report 0 'a module the change deleted is mapped: it reaches the stanzas of its directory, the list complete'
-  else report 1 'a module the change deleted is mapped: it reaches the stanzas of its directory, the list complete' "exit $rc, verdict $deleted_verdict; $(tr '\n' '|' <"$err")"; fi
+  expect 'a module the change deleted reaches the stanzas of its directory, the list complete' 0 @timp/runtest-t_imp
+  grep -q 'imp/imp_b.ml: deleted module Imp_b, which no stanza owns any more; reaching every stanza of its directory' "$err" ||
+    report 1 'the mapping names the deletion' "$(tr '\n' '|' <"$err")"
   # The mutant must report the deleted module as UNMAPPED, rather than fail for another reason.
   deleted_label='negative control: reading the deletion is what keeps a deleted module from UNMAPPED'
-  if run_affected_mutant "$deleted_label" '} elsif (!@ix && !@gen && $deleted{$p}) {' '} elsif (0) {' HEAD; then
-    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: lib/helper.ml' "$err"; then report_mutant 0 "$deleted_label"
-    else report_mutant 1 "$deleted_label" "mutant exit $rc; $(tr '\n' '|' <"$err")"; fi
+  if run_affected_mutant "$deleted_label" '} elsif (!@ix && !@gen && $deleted{$p} && !-e $p && !-l $p) {' '} elsif (0) {' HEAD; then
+    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: imp/imp_b.ml' "$err" && ! grep -qx @timp/runtest-t_imp "$out"; then report_mutant 0 "$deleted_label"
+    else report_mutant 1 "$deleted_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   fi
-  git_q checkout -q -- lib || exit 2
-  # A path that was never there is not a deletion: `--files` names paths, not a change.
+  git_q checkout -q -- imp || exit 2
+  rm -f "$repo/inc/sub/inc_b.ml" || exit 2
+  affected HEAD
+  expect 'one compiled from the directory above (include_subdirs) reaches the stanzas there' 0 @tinc/runtest-t_inc
+  above_label='negative control: the walk to the directory above is what maps a module compiled from there'
+  if run_affected_mutant "$above_label" '        last if @ix || $up eq ".";' '        last;' HEAD; then
+    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: inc/sub/inc_b.ml' "$err"; then report_mutant 0 "$above_label"
+    else report_mutant 1 "$above_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  fi
+  git_q checkout -q -- inc || exit 2
+  # Removed from the index and still on disk: git reports the deletion, the tree holds a live
+  # module no stanza owns. That is UNMAPPED, not a deletion.
+  git_q rm -q --cached lib/stray.ml || exit 2
+  affected HEAD
+  if [ "$rc" = 3 ] && grep -q 'UNMAPPED: lib/stray.ml' "$err"; then
+    report 0 'a path git calls deleted that is still on disk stays UNMAPPED'
+  else report 1 'a path git calls deleted that is still on disk stays UNMAPPED' "exit $rc; $(tr '\n' '|' <"$err")"; fi
+  git_q reset -q --hard "$deleted_base" && rm -rf "${repo:?}/imp" "${repo:?}/timp" "${repo:?}/inc" "${repo:?}/tinc" "${repo:?}/lib/stray.ml" || exit 2
+  # A path that was never there is not a deletion either: `--files` names paths, not a change.
   affected --files lib/never_was.ml
   if [ "$rc" = 3 ] && grep -q 'UNMAPPED: lib/never_was.ml' "$err"; then
     report 0 'a named path that does not exist stays UNMAPPED'
