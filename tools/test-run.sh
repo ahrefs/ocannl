@@ -608,6 +608,19 @@ refuse_slot_option() { # OPTION, as written
   die "$1 is not an option of tools/test-run.sh but of the fleet's run-time slot: $takes; to choose the kind, wrap the launch: fleet-worker.sh execution slot ${1%%=*} -- tools/test-run.sh $sub ..."
 }
 
+# Dune reads its first word as the subcommand, so a leading alias is `build`
+# forgotten (gh-ocannl-2668): handed on, `run @x/runtest-a` took the lock, the
+# readers and the slot (as --gpu: the batch's backends unread) before dune
+# answered `unknown command`, and the run's exit 1 read as a red test. Not
+# for `fresh` or `repeat --direct`, whose operands are aliases.
+refuse_leading_alias() { # FORM DUNE-ARGS...: FORM is the usage up to the verb
+  local form=$1
+  shift
+  case ${1-} in
+    @*) die "$sub: $1 is an alias, and dune reads its first word as the subcommand: write dune's build before it, tools/test-run.sh $form build @TARGET..." ;;
+  esac
+}
+
 reject_misplaced_options() {
   # dune has no `--cap`, `--test-cap`, `--alone` or `--direct`, so any of them among the arguments
   # FORWARDED to dune is this script's options written on the wrong side of the
@@ -5316,6 +5329,7 @@ case $sub in
     repeats=$(( 10#$repeats ))
     [ "$repeats" -ge 2 ] || die "repeat count must be at least 2"
     reject_misplaced_options "$@"
+    [ "$direct" = 1 ] || refuse_leading_alias "repeat [OPTIONS...] N" "$@"
     # The listed targets join the argv after the count, as `run` splices them
     # (gh-ocannl-1797): `--direct` then validates them as `fresh`'s operands,
     # and a plain repeat holds them to dune's build, the only verb taking aliases.
@@ -6399,6 +6413,7 @@ case $sub in
     normalize_cap
     [ -z "$test_cap" ] || normalize_cap test_cap --test-cap
     reject_misplaced_options "$@"
+    [ "$sub" = fresh ] || refuse_leading_alias "$sub [OPTIONS...]" "$@"
     # The listed targets join the dune argv here, so everything after the
     # intake -- the recorded command, the alias check, the backends' resolution,
     # `fresh`'s operands -- sees them as if written on the command line.
