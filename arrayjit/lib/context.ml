@@ -656,10 +656,13 @@ type lowering = {
   lw_program : Asgns.comp;
       (** The program: lowered into [lw_stage] by [lower], or the one a hand-built lowering carries
           for its demand and lineage metadata ([Asgns.empty_comp] when it carries none). *)
-  lw_lineage : Ir.Low_level.optimize_ctx option;
-      (** The lineage state [lower] forked, which admitted the program: [compile_lowered] takes the
-          lowering on that lineage only. [None] for a hand-built lowering, which owns its provenance
-          and is admitted where it is compiled. *)
+  lw_admitted : (Ir.Low_level.optimize_ctx * compile_frontier) option;
+      (** Where [lower] admitted the program: the lineage state it forked, and the compilation
+          frontier the lineage rules were decided against. [compile_lowered] takes the lowering on
+          that lineage only, and admits the program again where the frontier is another one (a
+          hand-built lowering's link keeps its record's lineage state, so one lineage state can
+          stand under several frontiers). [None] for a hand-built lowering, which owns its
+          provenance and is admitted where it is compiled. *)
   lw_stage : BI.lowering;
 }
 
@@ -1397,7 +1400,7 @@ let lower_admitted ?name ?reuse ctx comp bindings =
       let lineage = bctx.BI.optimize_ctx in
       {
         lw_program = comp;
-        lw_lineage = Some lineage;
+        lw_admitted = Some (lineage, ctx.frontier);
         lw_stage = Backends.lower (module Backend) lineage ?name ?reuse bindings comp;
       }
 
@@ -1569,7 +1572,7 @@ let lower ?name ctx comp bindings =
 let lowering_as_written ~name ?(program = Asgns.empty_comp) ?(bindings = Idx.Empty) lowered =
   {
     lw_program = program;
-    lw_lineage = None;
+    lw_admitted = None;
     lw_stage =
       {
         BI.lw_name = name;
@@ -1584,14 +1587,20 @@ let lowered (lowering : lowering) = lowering.lw_stage.BI.lw_lowered
 
 let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx (lowering : lowering) =
   check_live ~fn:"compile_lowered" ctx;
-  (match lowering.lw_lineage with
-  | Some lineage ->
+  (match lowering.lw_admitted with
+  | Some (lineage, frontier) ->
       if not (phys_equal lineage (lineage_state ctx)) then
         invalid_arg
           "Context.compile_lowered: the lowering was made from another context's compilation \
            lineage (compile it on the context it was lowered on)";
-      (* Admitted by [lower]; the gate again, as a link passes it again. *)
-      frontend_gate lowering.lw_program
+      if phys_equal frontier ctx.frontier then
+        (* Admitted by [lower] against this very frontier; the gate again, as a link passes it
+           again. *)
+        frontend_gate lowering.lw_program
+      else
+        (* The same lineage state under another frontier: what [lower] decided is not about the
+           routines this context's lineage has since linked. *)
+        admit ~name:lowering.lw_stage.BI.lw_name ctx lowering.lw_program
   | None ->
       admit ~name:lowering.lw_stage.BI.lw_name ~as_written:lowering.lw_stage.BI.lw_lowered ctx
         lowering.lw_program);

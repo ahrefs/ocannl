@@ -301,6 +301,7 @@
   (alias runtest-cache_key_agreement)
   (alias runtest-cache_key_agreement-outranked)
   (alias runtest-cc_backend_trace_name)
+  (alias runtest-compile_stages)
   (alias runtest-declared_temporaries-logged)
   (alias runtest-digest_identity_flips)
   (alias runtest-env_spelling_gate)

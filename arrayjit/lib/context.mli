@@ -351,9 +351,10 @@ val compile_lowered :
   code
 (** The second stage: schedules the lowering ([lowered_transform] as for {!compile}), renders and
     compiles its kernels. A lowering made by {!lower} is compiled on the context it was lowered on
-    ([Invalid_argument] on another compilation lineage); a hand-built one is admitted here, to the
-    context given. Refuses a {!release}d context like {!compile}, and passes the frontend gate
-    again. Nothing is allocated on the device: that is the link's. *)
+    ([Invalid_argument] on another compilation lineage; admitted again where that lineage has since
+    linked other routines); a hand-built one is admitted here, to the context given. Refuses a
+    {!release}d context like {!compile}, and passes the frontend gate again. Nothing is allocated on
+    the device: that is the link's. *)
 
 val link : code -> t * routine
 (** The third stage: links the code on the context it was compiled from. Returns the updated context
