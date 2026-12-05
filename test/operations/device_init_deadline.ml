@@ -310,25 +310,41 @@ let () =
   let full_stderr_throttled = full_stderr_case [ "full-stderr"; "cuda"; "throttled" ] in
   (* The throttled case's timing rests on its record, so a run that left the record too thin to read
      is bypassed, not false: under PRIO_DARWIN_BG a host loaded far past its cores may not run the
-     child at all (m4-max's 2026-11-22 sweep, load ~63, gh-ocannl-2003). The hatch is taken for the
-     two shapes seen there, and nothing else: a child SIGKILLed at the cap before its stall began
-     (no line at all on one unit), and an otherwise valid backstop death -- SIGALRM, not survived,
-     at least 1.5 s into the stall -- whose record holds fewer than [min_probe_naps] naps after it
-     (one, on another). A crash, an exit, a survival or an early death still evaluates, and fails. A
-     backstop counting naps keeps the process alive longer and so leaves MORE naps, not fewer, and a
-     child hanging for good with its probe running fills the cap with them, so both still evaluate.
-     A regression that froze the probe too would be read as starved here, but the unthrottled case
-     above, which has no hatch, catches it. Load is no capability of the box, so this is a run-time
+     child at all (m4-max's 2026-11-22 sweep, load ~63, gh-ocannl-2003). The hatch is taken for
+     three shapes a correct deadline leaves on such a host, and nothing else: a child SIGKILLed at
+     the cap before its stall began (no line at all, 2026-11-22); an otherwise valid backstop death
+     -- SIGALRM, not survived, at least 1.5 s into the stall -- whose record holds fewer than
+     [min_probe_naps] naps after it (one, 2026-11-22); and a survival -- exited 0, [survived], the
+     stall began -- whose record holds fewer than [min_probe_naps] naps after it (one nap in 37 s,
+     m4-max's 2026-12-05 sweep, gh-ocannl-2588). In the survival the whole process went unscheduled
+     until after its 30 s stall had run out, and when it was run again its main thread beat the
+     watchdog to the lock, so its region returned and disarmed before the watchdog read the due
+     time. A wedged driver never returns, so there the watchdog still gets its turn: the survival
+     comes from the test's finite stall, not from a hole in the deadline. A crash, any other exit or
+     an early death still evaluates, and fails. A backstop counting naps keeps the process alive
+     longer and so leaves MORE naps, not fewer. A child hanging for good with its probe running
+     fills the cap with them, and a deadline broken under the throttle survives with its probe
+     running all through the 30 s stall: all three still evaluate. A regression that froze the probe
+     too would be read as starved here, but the unthrottled case above, which has no hatch, catches
+     it. Both shapes with a record also need [throttled true]: a throttle that did not apply is a
+     failed fixture, whatever the record. Load is no capability of the box, so this is a run-time
      hatch beside the platform gate, never a skip (gh-ocannl-996). *)
   let starved =
     Option.value_map full_stderr_throttled ~default:false ~f:(fun (o, capped) ->
         if capped then not (stalled o)
         else
-          by_sigalrm o
-          && (not (says o "survived"))
-          && stalled o
-          && within 1.5 Float.infinity (since o "stall-began")
-          && probed_naps o "stall-began" < min_probe_naps)
+          (* The throttle applied: the hatch excuses a record too thin to read, never a fixture that
+             failed to set up. *)
+          let thin =
+            says o "throttled true" && stalled o && probed_naps o "stall-began" < min_probe_naps
+          in
+          let backstop_shaped =
+            by_sigalrm o
+            && (not (says o "survived"))
+            && within 1.5 Float.infinity (since o "stall-began")
+          in
+          let survival_shaped = exited_0 o && says o "survived" in
+          thin && (backstop_shaped || survival_shaped))
   in
   gated ~when_ ~on ~aggregation:`Environment
     ~unless:[ ("a starved host (the throttled child's nap record too thin to read)", starved) ]
