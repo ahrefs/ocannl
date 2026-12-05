@@ -222,7 +222,11 @@
 #     `foo.cudajit.ml` are `Foo`); failing that, in a directory with `tests`
 #     stanzas, the one named after it or else every one there, since dune does
 #     not describe their modules; failing that, the stanzas of its directory
-#     this build does not compile, and the path is UNMAPPED. A module file
+#     this build does not compile, and the path is UNMAPPED. A module the
+#     change DELETED (a revision form's `git diff --diff-filter=D`; `--files`
+#     names paths, not a change) that no stanza owns is not that: it reaches
+#     every stanza of its directory, the one that lost it among them, and is
+#     mapped (gh-ocannl-2671). A module file
 #     with no source of its name is generated: any changed path its rule
 #     reads (a `.mll`, a `.mly`, a `(select)` choice) reaches its stanza, and
 #     so does the executable the rule runs. A changed path a stub object's rule
@@ -665,6 +669,10 @@ else
     *) git ls-files --others --exclude-standard -- ${paths[@]+"${paths[@]}"} >>"$tmp/changed" ||
          die "git ls-files failed" ;;
   esac
+  # The paths among them the change deleted (gh-ocannl-2671): a module that is gone has no
+  # stanza to own it, which is not the same as a module nothing here compiles.
+  git diff --name-only --no-renames --diff-filter=D "${revs[0]}" -- ${paths[@]+"${paths[@]}"} >"$tmp/deleted" ||
+    die "git diff ${revs[0]} failed"
   # Both sides of each changed `.ml` and `.mli` file: a module edit is ranked by
   # the definitions it touched (the hunks, below). OLD is the revision compared
   # with; NEW the right-hand revision of a range, else the worktree.
@@ -4001,6 +4009,9 @@ for my $d (sort keys %$aliases) {
 # The rules of those targets: what they run and what they read.
 # dune's own build directory is never a source, even where git does not ignore it.
 my @changed = grep { $_ ne "" && !m{^_build(?:/|$)} } map { s{^\./}{}r } split /\n/, slurp("$tmp/changed");
+# The paths the change deleted (the revision forms; `--files` names paths, not a change).
+my %deleted;
+if (-f "$tmp/deleted") { $deleted{s{^\./}{}r} = 1 for grep { $_ ne "" } split /\n/, slurp("$tmp/deleted") }
 # C-family stubs: the objects dune compiles (`X.o`) and the libraries' stub
 # archives (`libNAME_stubs.a`) that bundle them, in every directory: an
 # object's inputs can be generated elsewhere (a header a generator writes).
@@ -4934,7 +4945,7 @@ for my $p (@changed) {
     for my $t (@{$a->{own}}) { if (reads($t, $p, $d, $b)) { $read_by{$p}{$a->{name}} = 1; $read_via{$p}{$a->{name}} //= $t; last } }
   }
   my $n_read = keys %{$read_by{$p} // {}};
-  my (@ix, @parts, $unmapped, $by_module);
+  my (@ix, @parts, $unmapped, $by_module, $gone);
   my @gen = grep { reads($_, $p, $d, $b) } sort keys %generated;
   if (@gen) {
     my %seen_g;
@@ -4995,6 +5006,16 @@ for my $p (@changed) {
       push @parts, "stanzas disabled on system $system: " . join(", ", map {
         join(" ", $_->{kind}, dnames($_))
       } @disabled);
+    } elsif (!@ix && !@gen && $deleted{$p}) {
+      # The change deleted it (gh-ocannl-2671): no stanza can own a module that is gone, and
+      # nothing about it is unknown. What named it changed with it, and is mapped on its own, or
+      # no longer compiles; what linked it without naming it (an implicit module set, an
+      # initializer with effects) is a stanza of its directory. So it reaches those, the one
+      # that lost it among them whichever it was, and the path is mapped.
+      $gone = 1;
+      @ix = grep { $st[$_]{dir} eq $d } 0 .. $#st;
+      $how = "deleted module $mod, which no stanza owns any more; reaching every stanza of its directory:";
+      push @parts, "deleted module $mod; its directory holds no stanza any more" unless @ix;
     } elsif (!@ix && !@gen) {
       # No stanza of this build owns it. One that dune lists but does not
       # compile here (an optional backend) may: those are reached, unknown
@@ -5013,6 +5034,7 @@ for my $p (@changed) {
   $hit{$_} = 1 for @ix;
   unless (@frag_of || $b =~ /^dune(?:-project|-workspace)?$/) {
     hit_reason($_, $p, "$p (" . (defined $by_module ? "its module $by_module" : $unmapped ? "a module no stanza of this build owns"
+      : $gone ? "a module the change deleted from its directory"
       : "a module of a tests stanza of its directory") . ")") for @ix;
   }
   if (defined $by_module) { $mod_hit{$_}{$by_module} = 1 for @ix; $mod_paths{$by_module}{$p} = 1 } else { $whole_hit{$_} = 1 for @ix }

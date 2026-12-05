@@ -728,6 +728,36 @@ if harness_leg 'unmapped'; then
   else report 1 'an .ml no stanza owns and no rule reads is UNMAPPED, exit 3' "exit $rc; $(cat "$out" "$err")"; fi
 fi
 
+if harness_leg 'deleted module'; then
+  # gh-ocannl-2671: a module the change deleted has no stanza to own it, and is not UNMAPPED for
+  # that -- nothing about a file that is gone is unknown. It reaches the stanzas of its directory,
+  # the one that lost it among them. `core` loses `helper` as a real deletion does: its dune
+  # listing and the module naming it are edited with it.
+  rm -f "$repo/lib/helper.ml" || exit 2
+  printf 'let () = ()\n' >"$repo/lib/core.ml"
+  (cd "$repo/lib" && sed 's/(modules core helper lx)/(modules core lx)/' dune >dune.edited && mv dune.edited dune) || exit 2
+  affected HEAD
+  deleted_verdict=$(sed -n 's/^affected: verdict=//p' "$err" | tail -n 1)
+  case ,$deleted_verdict, in *,incomplete,*) deleted_complete=0 ;; *) deleted_complete=1 ;; esac
+  if [ "$rc" != 3 ] && [ "$deleted_complete" = 1 ] && ! grep -q 'UNMAPPED' "$err" &&
+    grep -q 'lib/helper.ml: deleted module Helper, which no stanza owns any more' "$err" &&
+    grep -qx @t1/runtest-t_core "$out" && grep -qx @t1/runtest-t_leaf "$out"; then
+    report 0 'a module the change deleted is mapped: it reaches the stanzas of its directory, the list complete'
+  else report 1 'a module the change deleted is mapped: it reaches the stanzas of its directory, the list complete' "exit $rc, verdict $deleted_verdict; $(tr '\n' '|' <"$err")"; fi
+  # The mutant must report the deleted module as UNMAPPED, rather than fail for another reason.
+  deleted_label='negative control: reading the deletion is what keeps a deleted module from UNMAPPED'
+  if run_affected_mutant "$deleted_label" '} elsif (!@ix && !@gen && $deleted{$p}) {' '} elsif (0) {' HEAD; then
+    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: lib/helper.ml' "$err"; then report_mutant 0 "$deleted_label"
+    else report_mutant 1 "$deleted_label" "mutant exit $rc; $(tr '\n' '|' <"$err")"; fi
+  fi
+  git_q checkout -q -- lib || exit 2
+  # A path that was never there is not a deletion: `--files` names paths, not a change.
+  affected --files lib/never_was.ml
+  if [ "$rc" = 3 ] && grep -q 'UNMAPPED: lib/never_was.ml' "$err"; then
+    report 0 'a named path that does not exist stays UNMAPPED'
+  else report 1 'a named path that does not exist stays UNMAPPED' "exit $rc; $(tr '\n' '|' <"$err")"; fi
+fi
+
 if harness_leg 'verdict trailer'; then
   # The machine-readable verdict (gh-ocannl-1921): the last line of stderr, one
   # of four, whenever the list is printed; `tools/test-run.sh prepush` reads it.
