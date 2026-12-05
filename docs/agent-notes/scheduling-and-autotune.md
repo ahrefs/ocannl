@@ -2252,20 +2252,20 @@ files.
   paid for and thrown away", charge each `on_candidate_attempt` the `Link_after_delta` hits and
   `on_candidate_preflight` runs that follow it, under `tune_deferred` so the shipping compile falls
   after the report (`autotune_serial_baseline`).
-- **The base compile lowers only; the serial baseline is compiled where it is timed**
-  (gh-ocannl-1666). The base compile's transform captures the lowering and unwinds before codegen
-  on every backend: on GPU as the gh-1340 refusal, on CPU as a deferral (`base_deferred`). Its
-  record is `base_compile`, verdict `refused`, no kernel. The search compiles the baseline at stage
+- **The base stage lowers only; the serial baseline is compiled where it is timed**
+  (gh-ocannl-1666). The base stage is the lowering stage called as such (`D.lower_outcome`,
+  gh-ocannl-852): nothing is rendered on any backend. Its record is `base_compile`, verdict
+  `lowered`, no kernel. The search compiles the baseline at stage
   `baseline_compile` (attempt `baseline`) and then times it. So a cache hit, a refused lineage, a
   search-less call and a replayed abandonment compile no baseline. Before, a cc hit compiled the
   whole serial routine and released it unrun, ~10 s of C compile per `gpt2_mini_train` arm.
-  What it costs: the search lowers once more for the baseline, as it does for every candidate,
-  until gh-ocannl-1526 removes that. Three things moved with the compile. The gh-533 decline is
+  Three things moved with the compile. The gh-533 decline is
   recorded in the search (`baseline_declined_so_far`). The first CPU memory evidence is the
   baseline's own link, with the floor probed only if that link is refused; there is no probe before
   the cache on CPU, since on a hit the replay's link answers. And the budget's first compile
   evidence is `base_compile_s` beside the baseline compile's span. The `"baseline"` attempt hook
-  still fires once per call, at the base compile, so tests that count searches by it are unchanged
+  still fires once per call, at the base stage after its lowering, so tests that count searches by
+  it are unchanged
   (`deferred_hit_compiles` pins the hit's `compiles = replay_compiles`).
 - **The serial baseline's timing window is bounded** (gh-ocannl-1666). On cc every window takes at
   least 16 samples, a floor set for sub-millisecond kernels. A seconds-long serial baseline paid
@@ -3617,34 +3617,35 @@ files.
   lineage that inlines a computation the caller holds materialized (`flip_twins`' inheriting
   lineage) runs fine but is refused too. `placement_store` run 6 ranks fissioned candidates first
   through `Autotune.on_candidate_measured`, which reproduced the old failure deterministically.
-- **A search lowers its routine once; every candidate compile reuses that lowering**
-  (gh-ocannl-1526). `tune` creates one `Ir.Lowering_reuse` cell and hands it (`?reuse`, through
-  `Context.compile_outcome` to its lowering stage, `Backends.lower`) to the base compile, every candidate compile and
-  a winner compiled into `search_ctx` itself. The first compile lowers and keeps a snapshot taken
-  right after `lower_assignments` (before `maybe_sink_zeros`); each later compile gets a private
-  copy instead of lowering -- `copy_traced_store` (the mutable `traced_array` records) plus
-  `copy_optimize_ctx` -- and everything downstream (sink, transform, zero elision, alias planning,
-  codegen, `from_prior_context`, link) runs as on a fresh lowering. Its traps:
-  - Never hand the snapshot out uncopied: codegen forces placements into the fork it gets,
-    `plan_alias_spans` adds `alias_candidates`, fission folds segment stores back. The negative
-    control (snapshot shared) fails `autotune_lowering_reuse`'s audit and isolation claims;
-    `rebase`'s traced store is record-copied for the same reason.
-  - Ownership is physical (the source lineage table, `comp.asgns`, the `bindings` value, `name`):
-    a compile naming another owner raises rather than re-lowering, since re-lowering and then
-    rebasing is the inconsistent graft of the next item. A winner compiled into another lineage
-    (the caller's, after a `?timing_ctx` search) is never handed the cell and lowers afresh behind
-    `Lineage_refused`. The owner check does not detect a lineage table mutated in place; nothing in
-    a search does that (every compile forks it).
+- **A search lowers its routine once; every candidate compiles a copy of that lowering**
+  (gh-ocannl-1526, staged by gh-ocannl-852). `tune` calls `D.lower_outcome` once and holds the
+  `lowering`; the base the candidates derive their code from, every candidate compile and a winner
+  compiled into `search_ctx` itself each take `D.copy_lowering` of it -- `copy_traced_store` (the
+  mutable `traced_array` records) plus `copy_optimize_ctx` -- and everything downstream (sink,
+  transform, zero elision, alias planning, codegen, `from_prior_context`, link) runs as on a fresh
+  lowering. Its traps:
+  - Never hand the held lowering to a compile uncopied: codegen forces placements into the fork it
+    gets, `plan_alias_spans` adds `alias_candidates`, fission folds segment stores back.
+    `autotune_lowering_reuse` pins that the held lowering fingerprints the same at the end of a
+    search as after the base stage; `rebase`'s traced store is record-copied for the same reason.
+  - A lowering belongs to the context that admitted it: `Context.compile_lowered` refuses another
+    compilation lineage, and admits the program again under another frontier of the same lineage
+    state (a hand-built lowering's link keeps its record's table). A winner compiled into another
+    lineage (the caller's, after a `?timing_ctx` search) is never handed the search's lowering and
+    lowers for itself behind `Lineage_refused`.
   - Bounds drift is deliberately not an invalidation input: a link proposing an index tensor's
     bounds makes a later fresh lowering fold guards the base kept, and before gh-ocannl-1526 every
-    later candidate grafted that drifted lineage fork onto the base's code. Reuse keeps the fork the
-    base code was decided under; the contract is equality with a fresh lowering under the base's
-    inputs (`autotune_lowering_reuse_drift`). When `blind_rebase` swaps in the bounds-blind base
-    (gh-ocannl-1614), `Lowering_reuse.reseed` swaps the snapshot with it, code and state together.
-  - Test seams: `with_audit` (each reuse also lowers fresh, compared through
-    `test/support/lowering_fingerprint`), `with_disabled` (the pre-1526 path) and
-    `with_created_observer`. A fingerprint comparing two separate compiles must rename
-    schedule-minted nodes (privatized partials and tiles get a fresh `uid` per compile: `~known`).
+    later candidate grafted that drifted lineage fork onto the base's code. A copy keeps the fork
+    the base code was decided under; the contract is equality with a fresh lowering under the
+    base's inputs (`autotune_lowering_reuse_drift`). When `blind_rebase` swaps in the bounds-blind
+    base (gh-ocannl-1614), the search lowers again under `LL.without_node_bounds` and holds that
+    lowering instead, code and state together.
+  - Observing it is the test's job, through the driver: `autotune_lowering_reuse` runs its
+    searches over `Autotune.Make` of a driver that records `lower_outcome`, counts
+    `copy_lowering`, audits what each `compile_lowered_outcome` is handed against a fresh lowering
+    (`test/support/lowering_fingerprint`), and as its control makes every copy a fresh lowering. A
+    fingerprint comparing two separate compiles must rename schedule-minted nodes (privatized
+    partials and tiles get a fresh `uid` per compile: `~known`).
 - **A budget-cut crown is stored, but only a budgeted call replays it** (gh-ocannl-1409). With
   `autotune_budget_seconds`, `Autotune.tune` checks the budget as each attempt and each beam round
   starts (`budget_allows`), skips everything later except the untuned floors (the seeded plan and
@@ -3729,11 +3730,12 @@ files.
   headroom under `--cell-timeout 3600` (with 336 s measured non-search overhead, up to 600 s for
   the dominant-kernel cap); the budgeted row is therefore **budget-bounded** and not comparable
   with uncapped `exact`, which `orchestrate.py`'s `report.md` notes on any `budget_cut` row.
-- **A deferred cache hit ships its validated code relinked** (gh-ocannl-1440).
-  `Context.compile_outcome ?retain` keeps a successful compile's code, censuses and pre-link
-  context (`Context.retained`, a `Context.code` with no working pools: those are a link's), and
-  `Context.relink_outcome` links it again on that context with a fresh delta and routine id. The
-  deferred hit releases the validating replay's context and relinks at `compile_deferred`, so the
+- **A deferred cache hit ships its validated code linked again** (gh-ocannl-1440).
+  A candidate's compile and its link are separate stages (`D.compile_lowered_outcome`, then
+  `D.link_outcome`), and the code between them holds the compile's censuses and no working pools
+  (`Context.code`: those are a link's). The search keeps the validating replay's code, and
+  `D.link_outcome` links it again on that context with a fresh delta and routine id. The
+  deferred hit releases the validating replay's context and links again at `compile_deferred`, so the
   cached schedule compiles once; a relink the device refuses ships the untuned default, as the
   second compile's failure did. Metal compiles its library at LINK, so a relink alone would compile
   the source again: the library is memoized on the code value (`Metal_backend`'s `library_memo`),
@@ -3951,8 +3953,12 @@ files.
 - **Two driver members are not plain aliases of a `Context` function**: `program_name`, the name a
   nameless compile derives (`get_name_exn`; `None` where it raises), read lazily as a diagnostic
   label; and `program_nodes`, which gates the bounds-blind cache rebase (gh-ocannl-1614) -- cache
-  replay behaviour, not a diagnostic. `reuse` is the driver's because `Ir.Lowering_reuse` keys its
-  cell on the program (`lower_or_reuse ~asgns`).
+  replay behaviour, not a diagnostic.
+- **A test that intercepts a candidate's compile wraps two driver members.** The search compiles
+  with `D.compile_lowered_outcome` (where a transform is injected, an attempt traced, a compile
+  fault raised) and links with `D.link_outcome` (where the candidate's routine first exists, and
+  where a link-time decline such as HIP's scratch validator arrives). `hip_scratch_tune_survives`,
+  `metal_hang_declines`, `wait_bound_declines` and `autotune_nothing_timed` are the patterns.
 - **The boundary check, until gh-ocannl-852 makes it structural**: drop `context` from the
   autotune stanza's `(libraries ...)` and cut both files at their production-instantiation
   section; `dune build @arrayjit/lib/check` must still pass, and a `Context.ordinal` inside `Make`

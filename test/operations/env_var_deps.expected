@@ -101,8 +101,8 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test autotune_grid_record (Autotune.tune): pinned: autotune_grid_record.ml calls `Fissioned_chain.small_menu_envelope` at initialization, before any search
   test/operations/dune, test autotune_hopeless_window (Autotune.tune): independent, by its marker
   test/operations/dune, test autotune_labels (Autotune.tune, Scripted_search.search): independent, by its marker
-  test/operations/dune, test autotune_lowering_reuse (Autotune.tune): independent, by its marker
-  test/operations/dune, test autotune_lowering_reuse_drift (Scripted_search.search): independent, by its marker
+  test/operations/dune, test autotune_lowering_reuse (Autotune.Make(_).tune): independent, by its marker
+  test/operations/dune, test autotune_lowering_reuse_drift (Autotune.Make(_).tune): independent, by its marker
   test/operations/dune, test autotune_measured_refusal (Autotune.tune): independent, by its marker
   test/operations/dune, test autotune_nothing_timed (Autotune.Make(_).tune): independent, by its marker
   test/operations/dune, test autotune_progress (Train.tune_placements): independent, by its marker

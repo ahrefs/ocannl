@@ -3752,11 +3752,12 @@ type compile_record = {
       (** [candidate] for a search attempt; otherwise the progress stage the compile ran in:
           [base_compile], [cache_replay], [cache_replay_compile], [baseline_compile],
           [untuned_default_compile], [untuned_control], [winner_compile]. *)
-  compile_attempt : string;  (** The candidate's label; [baseline] for the base compile. *)
+  compile_attempt : string;  (** The candidate's label; [baseline] for the base stage. *)
   compile_verdict : string;
-      (** [compiled] (it reached link), [dedup] (a candidate the search already compiled, answered
-          before codegen), [refused] (the typed [Not_dispatched] refusal before codegen), [failed]
-          (any other failure, or an exception). *)
+      (** [compiled] (it reached link), [lowered] (the base stage, which only lowers), [dedup] (a
+          candidate the search already compiled, answered before codegen), [refused] (the typed
+          [Not_dispatched] refusal before codegen), [failed] (any other failure, or an exception).
+      *)
   compile_wall_s : float;  (** The whole compile's host wall, link included. *)
   compile_cost : Ir.Compile_cost.t;  (** Its phases, which sum to at most [compile_wall_s]. *)
 }
@@ -4161,12 +4162,13 @@ module type Driver = sig
   (** What a compile compiles ({!Ir.Assignments.comp}). The autotuner never inspects one: it hands
       it to the compiles and asks the two questions below. *)
 
-  type retained
-  (** Compiled code kept for a later {!relink_outcome} ({!Context.retained}). *)
+  type lowering
+  (** A program lowered for a [ctx], not yet compiled ({!Context.lowering}). A search lowers its
+      program once and holds the result; every candidate compiles a {!copy_lowering} of it. *)
 
-  type reuse
-  (** A lowering cell shared by one search's compiles ({!Ir.Lowering_reuse.t}): the cell itself is
-      the driver's, since what it is keyed on is the driver's program. *)
+  type code
+  (** Compiled code, not yet linked ({!Context.code}). It holds no device memory; a link allocates
+      the routine's. *)
 
   val routine_name : routine -> string
   val routine_id : routine -> int
@@ -4190,15 +4192,9 @@ module type Driver = sig
   (** Every node the program reads or writes; gates the bounds-blind cache rebase (gh-ocannl-1614),
       so it is cache-replay behaviour, not a diagnostic. *)
 
-  val reuse_create : unit -> reuse
-
-  val reuse_reseed : reuse -> Ir.Low_level.optimized -> unit
-  (** {!Ir.Lowering_reuse.create} and {!Ir.Lowering_reuse.reseed}. *)
-
   val compile :
     ?name:string ->
     ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-    ?reuse:reuse ->
     ctx ->
     program ->
     Ir.Indexing.unit_bindings ->
@@ -4207,16 +4203,46 @@ module type Driver = sig
   val compile_outcome :
     ?name:string ->
     ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-    ?reuse:reuse ->
     provenance:Ir.Schedule_outcome.provenance ->
     ?candidate:string ->
-    ?retain:(retained -> unit) ->
     ctx ->
     program ->
     Ir.Indexing.unit_bindings ->
     (ctx * routine) Ir.Schedule_outcome.outcome
+  (** The three stages below composed: {!Context.compile} and {!Context.compile_outcome}. *)
 
-  val relink_outcome : retained -> (ctx * routine) Ir.Schedule_outcome.outcome
+  val lower_outcome :
+    ?name:string ->
+    provenance:Ir.Schedule_outcome.provenance ->
+    ?candidate:string ->
+    ctx ->
+    program ->
+    Ir.Indexing.unit_bindings ->
+    lowering Ir.Schedule_outcome.outcome
+
+  val copy_lowering : lowering -> lowering
+
+  val lowered : lowering -> Ir.Low_level.optimized
+  (** The lowering's code, shared with it: what a search derives its base from goes through a
+      {!copy_lowering} first. *)
+
+  val compile_lowered_outcome :
+    ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+    provenance:Ir.Schedule_outcome.provenance ->
+    ?candidate:string ->
+    ctx ->
+    lowering ->
+    code Ir.Schedule_outcome.outcome
+
+  val link_outcome :
+    provenance:Ir.Schedule_outcome.provenance ->
+    ?candidate:string ->
+    code ->
+    (ctx * routine) Ir.Schedule_outcome.outcome
+  (** The compile stages, with {!Context}'s own signatures: {!Context.lower_outcome},
+      {!Context.copy_lowering}, {!Context.lowered}, {!Context.compile_lowered_outcome} and
+      {!Context.link_outcome}. *)
+
   val backend_compiles : unit -> int
 
   val lowered_for_decisions :
@@ -4883,9 +4909,9 @@ module Make (D : Driver) : sig
       shipped that, and for a cache hit the entry's replay. A cache hit compiles that replay once
       (gh-ocannl-1440): the replay that tells a stale entry from a sound one, and supplies the
       report's emission census, is released but its compiled code is kept, and {!compile_deferred}
-      links it again on [ctx] ({!Context.relink_outcome}) -- a link, not a compile. A searched
-      winner is still compiled again from its saved form, since its candidate was compiled in the
-      search lineage.
+      links it again on [ctx] ({!Context.link_outcome}) -- a link, not a compile. A searched winner
+      is still compiled again from its saved form, since its candidate was compiled in the search
+      lineage.
 
       [call_budget] (gh-ocannl-1440) is this search's share of an enclosing call's wall-clock
       budget, [Train.tune_placements]' [tune_call_budget_seconds]: the search is cut at the tighter
@@ -4925,8 +4951,8 @@ module Context_driver :
     with type ctx = Context.t
      and type routine = Context.routine
      and type program = Ir.Assignments.comp
-     and type retained = Context.retained
-     and type reuse = Ir.Lowering_reuse.t
+     and type lowering = Context.lowering
+     and type code = Context.code
 
 include module type of Make (Context_driver)
 (** The autotuner over {!Context}. *)

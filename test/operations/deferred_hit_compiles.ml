@@ -5,7 +5,7 @@
    releases it, so a caller running several searches holds nothing resident (gh-ocannl-1408). The
    routine it ships used to be compiled a second time, from the same entry. Now the validating
    compile's code is kept (it holds no working pools) and the shipped routine is that code linked
-   again ([Context.relink_outcome]).
+   again ([Context.link_outcome]).
 
    Counted, never timed: [Context.backend_compiles] counts completed backend compiles, each report
    carries the compiles its search completed ([compiles], of which [replay_compiles] are a cached
@@ -21,10 +21,14 @@
    the output.
 
    gh-ocannl-1666: a hit compiles nothing but its schedule. The serial baseline used to be compiled
-   by every search before the cache lookup and released unrun on a hit; now the base compile lowers
+   by every search before the cache lookup and released unrun on a hit; now the base stage lowers
    only, and the baseline is compiled where a search times it. Counted by the reports ([compiles]
    against [replay_compiles]) and by the compile records ([Autotune.install_compile_observer]): on a
-   hit the baseline's only record is the base compile's, which rendered no kernel. *)
+   hit the baseline's only record is the base stage's, which lowered and rendered no kernel.
+
+   The mechanism underneath: compiled code holds no working memory until it is linked
+   ([Context.compile_lowered], then [Context.link]), which is why keeping it costs a search nothing
+   resident. *)
 
 open Base
 open Ocannl
@@ -140,12 +144,12 @@ let compiled_only_its_replay (r : Autotune.report) =
   r.Autotune.compiles = r.Autotune.replay_compiles
 
 (* ... and its baseline was lowered, never rendered: every record of attempt [baseline] is the base
-   compile's, refused before codegen with no kernel, and there is one per search. *)
+   stage's, a lowering with no kernel, and there is one per search. *)
 let baseline_only_lowered c =
   List.length c.baseline_records = List.length c.reports
   && List.for_all c.baseline_records ~f:(fun r ->
       String.equal r.Autotune.compile_stage "base_compile"
-      && String.equal r.Autotune.compile_verdict "refused"
+      && String.equal r.Autotune.compile_verdict "lowered"
       && r.Autotune.compile_cost.Ir.Compile_cost.kernels = 0)
 
 let accounted tag c =
@@ -301,22 +305,17 @@ let () =
   p_all2 "refused relink: the untuned default computes the cold output bit for bit"
     (run_routine shipped) cold.output ~f:Float.equal
 
-(* --- A [retain] callback that raises (review round 1): the routine linked before it ran is
-   released, so the caller, who receives no context, leaks nothing. --- *)
+(* --- Compiled code holds no working memory: a link allocates the routine's, so the code a deferred
+   hit keeps leaves nothing resident. --- *)
 
 let () =
   let live () = (Ir.Alloc_census.snapshot ()).Ir.Alloc_census.live_working_bytes in
+  let ctx = Context.auto () in
   let before = live () in
-  let raised =
-    match
-      Context.compile_outcome ~provenance:Ir.Schedule_outcome.User_schedule
-        ~retain:(fun _ -> raise Stdlib.Exit)
-        (Context.auto ()) comp Ir.Indexing.Empty
-    with
-    | _ -> false
-    | exception Stdlib.Exit -> true
-  in
-  p "retain raising: its exception propagates" raised;
-  p "retain raising: the routine linked before it holds no working bytes" (live () = before)
+  let code = Context.compile_lowered ctx (Context.lower ctx comp Ir.Indexing.Empty) in
+  p "compiled code: it holds no working bytes before its link" (live () = before);
+  let linked, _ = Context.link code in
+  Context.release linked;
+  p "compiled code: nor after its routine is released" (live () = before)
 
 let () = Stdio.printf "deferred_hit_compiles: done\n"

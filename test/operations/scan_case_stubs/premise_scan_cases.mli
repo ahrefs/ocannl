@@ -54,10 +54,11 @@ module Context : sig
   type hand_built
   type lowering
   type code
-  type reuse
   type observability = Stored | Recomputable
 
-  val compile : ?reuse:reuse -> t -> unit -> unit -> t * routine
+  val compile : t -> unit -> unit -> t * routine
+  val lower : t -> unit -> unit -> lowering
+  val copy_lowering : lowering -> lowering
   val lowering_as_written : name:string -> ?program:unit -> hand_built -> lowering
   val compile_lowered : t -> lowering -> code
   val link : code -> t * routine
@@ -69,7 +70,6 @@ module Context : sig
 end
 
 val hand_built : Context.hand_built
-val reuse : Context.reuse
 val opaque_compile : Context.t -> node -> Context.t * Context.routine
 
 (* gh-ocannl-2334: the support module the cross-module snippets call, a same-typed stand-in for a

@@ -142,7 +142,7 @@ let () =
         | None -> None
       in
       List.mem
-        [ "compiled"; "dedup"; "refused"; "failed" ]
+        [ "compiled"; "lowered"; "dedup"; "refused"; "failed" ]
         (Option.value (field f "verdict") ~default:"")
         ~equal:String.equal
       &&
@@ -162,10 +162,10 @@ let () =
           c >= 0 && c <= k
           && ((not (Option.equal String.equal (field f "verdict") (Some "compiled"))) || k >= 1)
       | _ -> false);
-  p_all "a candidate decided before codegen (dedup or refused) rendered no kernel" all_compiled
-    ~f:(fun (_, f) ->
+  p_all "a stage that stops before codegen (lowered, dedup or refused) rendered no kernel"
+    all_compiled ~f:(fun (_, f) ->
       (not
-         (List.mem [ "dedup"; "refused" ]
+         (List.mem [ "lowered"; "dedup"; "refused" ]
             (Option.value (field f "verdict") ~default:"")
             ~equal:String.equal))
       || Option.equal Int.equal (int_field f "kernels") (Some 0));

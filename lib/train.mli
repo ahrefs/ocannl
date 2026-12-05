@@ -548,9 +548,9 @@ type shipped = {
           compiling what it returned, a shipping compile that failed or was substituted before it
           included (gh-ocannl-1440). 0 when the shipped schedule was a schedule-cache hit: the
           routine is the code the search's validating replay compiled, linked again
-          ({!Context.relink_outcome}). One compile's count for a searched winner, recompiled from
-          its saved form in the caller's lineage (1, or 2 on Metal, whose device compile is counted
-          at link). *)
+          ({!Context.link_outcome}). One compile's count for a searched winner, recompiled from its
+          saved form in the caller's lineage (1, or 2 on Metal, whose device compile is counted at
+          link). *)
   ship_substituted : bool;
       (** No measured schedule shipped: the shipping compile substituted the untuned default for the
           crown [ship_report] names ({!Autotune.shipped_substitute}) with nothing left to fall back

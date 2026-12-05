@@ -3,21 +3,24 @@
 
    Every candidate of [Autotune.tune] builds its code from the one base lowering the search
    captured; the fresh lowering each candidate compile used to make contributed only a fork of the
-   lineage state, at the price of a whole lowering per candidate. The search now hands its compiles
-   one [Ir.Lowering_reuse] cell: the base compile fills it, every later compile from the search's
-   context takes a private copy. What this test holds that to:
+   lineage state, at the price of a whole lowering per candidate. The search now lowers once
+   ([Context.lower_outcome]) and holds the lowering: every compile from the search's context
+   compiles a private copy of it ([Context.copy_lowering]). The searches here run over a driver that
+   observes those calls ([Observed]: what the search lowered, how often it copied, what each compile
+   was handed). What this test holds that to:
 
-   1. Equivalence: under [Lowering_reuse.with_audit], every reuse also lowers fresh, and the two
-   agree in every section of [Lowering_fingerprint] -- the code, the traced store, every placement,
-   the stored computations, the preference and alias sets, the companions. The fingerprint is
-   checked to be non-vacuous (the lineage carries a virtual node, an inherited computation and an
-   inline preference) and discriminating (a flipped placement, a dropped preference and a toggled
-   traced flag each change it). 2. Isolation: the cell's snapshot fingerprints the same at the end
-   of the search as right after the base compile, codegen, links, refusals and duplicates of every
-   candidate in between. 3. The saving: a search makes fewer analysis-cache lookups (one per fresh
-   lowering) than it has compiled candidates; the same search with reuse disabled makes at least as
-   many, so the counter discriminates. 4. Executed parity: scripted measurements crown, in turn,
-   each of several compiled candidates; the routine each such search ships takes the reference step.
+   1. Equivalence: audited, every copy a compile is handed is compared with a fresh lowering of the
+   routine, and the two agree in every section of [Lowering_fingerprint] -- the code, the traced
+   store, every placement, the stored computations, the preference and alias sets, the companions.
+   The fingerprint is checked to be non-vacuous (the lineage carries a virtual node, an inherited
+   computation and an inline preference) and discriminating (a flipped placement, a dropped
+   preference and a toggled traced flag each change it). 2. Isolation: the held lowering
+   fingerprints the same at the end of the search as right after the base stage, codegen, links,
+   refusals and duplicates of every candidate in between. 3. The saving: a search makes fewer
+   analysis-cache lookups (one per fresh lowering) than it has compiled candidates; the same search
+   over a driver whose copies lower afresh makes at least as many, so the counter discriminates. 4.
+   Executed parity: scripted measurements crown, in turn, each of several compiled candidates; the
+   routine each such search ships takes the reference step.
 
    The step is [autotune_timing_state_restore]'s SGD step with momentum over a matmul, warmed by one
    step so that its lineage holds stored computations, then given an inline preference. Every value
@@ -30,8 +33,61 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module IDX = Train.IDX
 module LL = Ir.Low_level
-module LR = Ir.Lowering_reuse
 module FP = Lowering_fingerprint
+
+(* What the search in progress asked of its driver. *)
+type observed = {
+  mutable lowerings : Context.lowering list;  (** Every lowering it made, newest first. *)
+  mutable copies : int;  (** How many copies it took. *)
+  mutable compiles : int;  (** How many compiles it handed a lowering. *)
+}
+
+let observing : observed option ref = ref None
+
+(* The audit: called with a compile's context and the code it is handed, before the compile touches
+   it. *)
+let audit_hook : (Context.t -> LL.optimized -> unit) option ref = ref None
+
+(* The control: a copy is a fresh lowering instead, as every compile's was before gh-ocannl-1526. *)
+let relower = ref false
+
+module Observed = struct
+  include Autotune.Context_driver
+
+  (* The lowering a copy stands for, lowered again. *)
+  let again : (unit -> Context.lowering Ir.Schedule_outcome.outcome) ref =
+    ref (fun () -> failwith "no lowering yet")
+
+  let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
+    let lower () =
+      Autotune.Context_driver.lower_outcome ?name ~provenance ?candidate ctx comp bindings
+    in
+    let outcome = lower () in
+    (match (outcome, !observing) with
+    | Ok lowering, Some o ->
+        o.lowerings <- lowering :: o.lowerings;
+        again := lower
+    | _ -> ());
+    outcome
+
+  let copy_lowering lowering =
+    Option.iter !observing ~f:(fun o -> o.copies <- o.copies + 1);
+    if !relower then
+      match !again () with
+      | Ok fresh ->
+          Option.iter !observing ~f:(fun o -> o.lowerings <- fresh :: o.lowerings);
+          fresh
+      | Error _ -> failwith "the control's fresh lowering failed"
+    else Autotune.Context_driver.copy_lowering lowering
+
+  let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =
+    Option.iter !observing ~f:(fun o -> o.compiles <- o.compiles + 1);
+    Option.iter !audit_hook ~f:(fun audit -> audit ctx (Context.lowered lowering));
+    Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
+      lowering
+end
+
+module Search = Autotune.Make (Observed)
 
 let n = 16
 
@@ -102,36 +158,40 @@ let () =
   Stdio.eprintf "backend: %s (not part of the golden)\n%!" (Context.backend_name (Context.auto ()));
   (* One search on a fresh lineage, its windows scripted by [measure]; what it did and shipped. *)
   let search ?(audit = false) ?(disabled = false) ?timing_ctx ~measure tag =
-    let records = ref [] and cells = ref [] and audits = ref [] and report = ref None in
+    let records = ref [] and audits = ref [] and report = ref None in
+    let o = { lowerings = []; copies = 0; compiles = 0 } in
     let at_base = ref None in
     current_records := Some records;
     (on_base_compile :=
        fun () ->
-         Option.iter (List.hd !cells) ~f:(fun cell ->
-             at_base := Option.map (LR.snapshot cell) ~f:FP.sections));
+         at_base := Option.map (List.last o.lowerings) ~f:(fun l -> FP.sections (Context.lowered l)));
     let ctx = lineage () in
-    let lookups0 = lookups () and reused0, lowered0 = LR.stats () in
+    let lookups0 = lookups () in
     let tune () =
-      Autotune.tune ~search:true ~beam_width:2 ~rounds:0 ~repeats:1 ~timing:Autotune.Isolated
+      Search.tune ~search:true ~beam_width:2 ~rounds:0 ~repeats:1 ~timing:Autotune.Isolated
         ~cache_dir:""
         ~report:(fun r -> report := Some r)
         ?timing_ctx ctx comp IDX.empty
     in
-    let tune () =
-      if audit then
-        LR.with_audit
-          (fun ~reused ~fresh -> audits := (FP.sections reused, FP.sections fresh) :: !audits)
-          tune
-      else tune ()
-    in
+    observing := Some o;
+    relower := disabled;
+    (* Each compile's lowering as it is handed over, against a lowering of the routine made then and
+       there on the compile's context. *)
+    if audit then
+      audit_hook :=
+        Some
+          (fun ctx handed ->
+            let fresh = Context.lowered_for_decisions ctx comp IDX.empty in
+            audits := (FP.sections handed, FP.sections fresh) :: !audits);
     let (shipped_ctx, routine), _ =
-      Scripted_search.scripted ~measure (fun () ->
-          LR.with_created_observer
-            (fun cell -> cells := cell :: !cells)
-            (fun () -> if disabled then LR.with_disabled tune else tune ()))
+      Exn.protect
+        ~f:(fun () -> Scripted_search.scripted ~measure tune)
+        ~finally:(fun () ->
+          observing := None;
+          audit_hook := None;
+          relower := false)
     in
     let lookups = lookups () - lookups0 in
-    let reused1, lowered1 = LR.stats () in
     current_records := None;
     (on_base_compile := fun () -> ());
     let step = read (Context.run shipped_ctx routine) in
@@ -144,42 +204,46 @@ let () =
          (List.map records ~f:(fun (r : Autotune.compile_record) ->
               r.compile_stage ^ "/" ^ r.compile_verdict)));
     Stdio.eprintf
-      "%s: %d compile records, %d compiled candidates, %d analysis-cache lookups, %d reused, %d \
-       lowered into a cell (not part of the golden)\n\
+      "%s: %d compile records, %d compiled candidates, %d analysis-cache lookups, %d lowering(s), \
+       %d copies, %d compiles handed one (not part of the golden)\n\
        %!"
       tag (List.length records)
       (List.length (compiled_candidates records))
-      lookups (reused1 - reused0) (lowered1 - lowered0);
+      lookups (List.length o.lowerings) o.copies o.compiles;
     ( records,
-      List.rev !cells,
+      o,
       List.rev !audits,
       !at_base,
       Option.value_exn ~here:[%here] !report,
       step,
       lookups,
-      (reused1 - reused0, lowered1 - lowered0),
       shipped )
   in
   let by_ordinal (w : Scripted_search.window) = Float.of_int w.ordinal in
   (* 1, 2. The audited search. *)
-  let records, cells, audits, at_base, _, step, _, (reused, lowered), _ =
+  let records, o, audits, at_base, _, step, _, _ =
     search ~audit:true ~measure:by_ordinal "audited"
   in
   let candidates = compiled_candidates records in
   p "audited: the search compiled at least three candidates" (List.length candidates >= 3);
-  p "audited: the search made one cell and filled it once" (List.length cells = 1 && lowered = 1);
-  p "audited: every candidate compile reused the lowering, and the audit saw every reuse"
-    (reused >= List.length candidates && List.length audits = reused);
-  p_all "audited: every reuse equals a fresh lowering of the routine, section by section" audits
+  p "audited: the search lowered its routine once" (List.length o.lowerings = 1);
+  p
+    "audited: every candidate compile was handed a copy of that lowering, and the audit saw every \
+     one"
+    (o.compiles >= List.length candidates
+    && o.copies = o.compiles + 1
+    && List.length audits = o.compiles);
+  p_all "audited: every copy equals a fresh lowering of the routine, section by section" audits
     ~f:(fun (r, f) ->
       let differing = FP.differing r f in
       if not (List.is_empty differing) then
         Stdio.eprintf "reuse differs from a fresh lowering in: %s\n%!"
           (String.concat ~sep:", " differing);
       List.is_empty differing);
-  let snapshot = Option.bind (List.hd cells) ~f:LR.snapshot in
-  p "audited: the cell holds a snapshot" (Option.is_some snapshot);
-  Option.iter snapshot ~f:(fun snapshot ->
+  let held = List.hd o.lowerings in
+  p "audited: the search holds its lowering" (Option.is_some held);
+  Option.iter held ~f:(fun held ->
+      let snapshot = Context.lowered held in
       let plc = snapshot.LL.optimize_ctx.LL.placements.Ir.Tnode.Placements.table in
       p "the fingerprint is non-vacuous: the lineage places a node virtual"
         (Hashtbl.exists plc ~f:(fun (mode, _) -> Poly.equal mode Ir.Tnode.Virtual));
@@ -189,7 +253,7 @@ let () =
         (Hash_set.length snapshot.LL.optimize_ctx.LL.inline_preferences > 0);
       let base = FP.sections snapshot in
       let perturbed section mutate =
-        let copy = LR.private_copy snapshot in
+        let copy = Context.lowered (Context.copy_lowering held) in
         mutate copy;
         List.equal String.equal (FP.differing base (FP.sections copy)) [ section ]
       in
@@ -211,28 +275,31 @@ let () =
              match Hashtbl.data copy.LL.traced_store with
              | [] -> ()
              | t :: _ -> t.LL.read_only <- not t.LL.read_only));
-      p "isolation: the snapshot is unchanged from the base compile to the end of the search"
+      p "isolation: the held lowering is unchanged from the base stage to the end of the search"
         (Option.exists at_base ~f:(fun at_base -> List.is_empty (FP.differing at_base base))));
   p "audited: the shipped routine takes the reference step" (Poly.equal step stepped_once);
   (* 3. The saving, and its control. *)
-  let records, _, _, _, _, step, lookups, (reused, _), _ = search ~measure:by_ordinal "reusing" in
+  let records, o, _, _, _, step, lookups, _ = search ~measure:by_ordinal "reusing" in
   let candidates = compiled_candidates records in
   let has_winner_compile records =
     List.exists records ~f:(fun (r : Autotune.compile_record) ->
         String.equal r.compile_stage "winner_compile")
   in
   p
-    "reusing: every compile but the base's reused the lowering, the winner's into the search's own \
-     context included"
-    (has_winner_compile records && reused = List.length records - 1);
+    "reusing: every compile was handed a copy of the one lowering, the winner's into the search's \
+     own context included"
+    (has_winner_compile records
+    && List.length o.lowerings = 1
+    && o.compiles = List.length records - 1
+    && o.copies = List.length records);
   p "reusing: fewer fresh lowerings (analysis-cache lookups) than compiled candidates"
     (List.length candidates >= 3 && lookups < List.length candidates);
   p "reusing: the shipped routine takes the reference step" (Poly.equal step stepped_once);
-  let control_records, _, _, _, _, control_step, control_lookups, (control_reused, _), _ =
+  let control_records, control, _, _, _, control_step, control_lookups, _ =
     search ~disabled:true ~measure:by_ordinal "disabled"
   in
-  p "control: with reuse disabled, a fresh lowering per compiled candidate"
-    (control_reused = 0
+  p "control: with copies lowering afresh, a fresh lowering per compiled candidate"
+    (List.length control.lowerings = control.copies + 1
     && control_lookups >= List.length (compiled_candidates control_records)
     && not (List.is_empty (compiled_candidates control_records)));
   p "control: the shipped routine takes the reference step" (Poly.equal control_step stepped_once);
@@ -244,15 +311,15 @@ let () =
   let crowned = List.take labels 4 in
   Stdio.eprintf "crowning in turn: %s (not part of the golden)\n%!" (String.concat ~sep:" " crowned);
   p "parity: at least three distinct candidates to crown" (List.length crowned >= 3);
-  (* Each crowned twice, with reuse and without: the kernels shipped must be the same segments --
-     covering-zero elision included on a GPU backend, which a compile through the as-written seam
-     would skip. *)
+  (* Each crowned twice, from copies and from fresh lowerings: the kernels shipped must be the same
+     segments -- covering-zero elision included on a GPU backend, which a compile through the
+     as-written seam would skip. *)
   p_all
-    "parity: each crowned candidate ships the segments reuse-disabled ships, and takes the \
-     reference step"
+    "parity: each crowned candidate ships the segments the fresh-lowering control ships, and takes \
+     the reference step"
     crowned ~f:(fun label ->
       let crown ~disabled =
-        let _, _, _, _, report, step, _, _, shipped =
+        let _, _, _, _, report, step, _, shipped =
           search ~disabled
             ~measure:(fun (w : Scripted_search.window) ->
               if String.equal w.label label then 0.5 else 10. +. Float.of_int w.ordinal)
@@ -268,7 +335,8 @@ let () =
             List.is_empty (FP.differing a b))
       in
       if not same_segments then
-        Stdio.eprintf "%s: %d shipped segment(s) with reuse, %d without; differing: %s\n%!" label
+        Stdio.eprintf
+          "%s: %d shipped segment(s) from copies, %d from fresh lowerings; differing: %s\n%!" label
           (List.length shipped) (List.length control_shipped)
           (String.concat ~sep:" | "
              (match List.zip shipped control_shipped with
@@ -278,24 +346,27 @@ let () =
       crowned && control_crowned && same_segments && Poly.equal step stepped_once
       && Poly.equal control_step stepped_once);
 
-  (* 5. Ownership: a cell serves the context, computation and bindings that filled it; a compile
-     handing it another context is refused, and a search on a [timing_ctx] compiles its winner into
-     the caller's lineage without the cell (that lineage lowers afresh, behind
-     [Lineage_refused]). *)
-  let cell = LR.create () and mine = lineage () and other = lineage () in
+  (* 5. Ownership: copies of one lowering serve the context it was lowered on; a compile handing one
+     to another context is refused, and a search on a [timing_ctx] compiles its winner into the
+     caller's lineage from a lowering of its own (behind [Lineage_refused]). *)
+  let mine = lineage () and other = lineage () in
+  let lowering = Context.lower mine comp IDX.empty in
   let refused ctx =
-    match Context.compile ~reuse:cell ctx comp IDX.empty with
+    match Context.compile_lowered ctx (Context.copy_lowering lowering) with
     | _ -> false
-    | exception exn -> String.is_substring (Exn.to_string exn) ~substring:"Lowering_reuse"
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:"compilation lineage"
   in
-  p "ownership: the cell serves the context that filled it"
+  p "ownership: copies of a lowering serve the context it was lowered on"
     ((not (refused mine)) && not (refused mine));
   p "ownership: a compile from another context is refused" (refused other);
-  let records, _, _, _, _, step, _, (reused, _), _ =
+  let records, o, _, _, _, step, _, _ =
     search ~timing_ctx:(lineage ()) ~measure:by_ordinal "timing_ctx"
   in
   p
-    "timing_ctx: the candidates reused the lowering, the winner compiled into the caller's lineage \
-     did not"
-    (has_winner_compile records && reused = List.length records - 2);
+    "timing_ctx: the candidates compiled copies of the search's lowering, the winner compiled into \
+     the caller's lineage a lowering of its own"
+    (has_winner_compile records
+    && List.length o.lowerings = 2
+    && o.copies = List.length records - 1
+    && o.compiles = List.length records - 1);
   p "timing_ctx: the shipped routine takes the reference step" (Poly.equal step stepped_once)

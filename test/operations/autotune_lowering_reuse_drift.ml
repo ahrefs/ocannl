@@ -1,32 +1,68 @@
 (* gh-ocannl-1526: under node-bounds drift, a search's candidates get the lineage state of the code
    they are rebased on -- the base's -- not that of a lowering taken after the drift.
 
-   A search lowers its routine once ([Ir.Lowering_reuse]) and every candidate compile takes a copy.
-   The one way the inputs of that lowering change during a search is a link proposing node value
-   bounds: [Host_inits] uploads an index tensor and records its scanned range, and a lowering taken
-   after that folds the gather's in-range guard the base kept (gh-ocannl-1614's drift). Every
-   candidate's CODE is the base's either way; before gh-ocannl-1526 its lineage fork came from a
-   fresh lowering taken after the drift -- decided under other code. Reuse keeps the base's.
+   A search lowers its routine once ([Context.lower_outcome]) and every candidate compiles a copy of
+   that lowering ([Context.copy_lowering]). The one way the inputs of that lowering change during a
+   search is a link proposing node value bounds: [Host_inits] uploads an index tensor and records
+   its scanned range, and a lowering taken after that folds the gather's in-range guard the base
+   kept (gh-ocannl-1614's drift). Every candidate's CODE is the base's either way; before
+   gh-ocannl-1526 its lineage fork came from a fresh lowering taken after the drift -- decided under
+   other code. A copy keeps the base's.
 
    The fixture is [tune_warm_cache_key]'s embedding gather, tuned first in the process so that
-   nothing has uploaded the ids before the cold search. The cold leg runs under
-   [Lowering_reuse.with_audit], so every reuse is also compared with the fresh lowering the compile
-   would have made: some such comparison differing is the precondition that makes the leg
-   non-vacuous (the drift happened mid-search). The cold search's snapshot is the routine as lowered
-   before the search (its base's inputs), not the program a lowering after the drift gives, and the
-   routine it ships computes the host reference. A second, warm search then lowers its base AFTER
-   the drift; a winner is stored for the blind lowering, so the call rebases on that
-   (gh-ocannl-1614), and its cell must be reseeded with it: the warm cell's snapshot is the blind
-   lowering too, and the replayed routine computes the reference. Every value is a multiple of 1/4
-   small enough that any summation order computes it exactly, so outputs are compared bit for
-   bit. *)
+   nothing has uploaded the ids before the cold search. The searches run over a driver that observes
+   the search's lowerings and what each compile is handed ([Observed]). The cold leg is audited:
+   every copy a compile is handed is also compared with the lowering that compile would have made
+   then and there, and some such comparison differing is the precondition that makes the leg
+   non-vacuous (the drift happened mid-search). What every cold compile is handed is the routine as
+   lowered before the search (its base's inputs), not the program a lowering after the drift gives,
+   and the routine it ships computes the host reference. A second, warm search then lowers its base
+   AFTER the drift; a winner is stored for the blind lowering, so the call rebases on that
+   (gh-ocannl-1614) and must hold the blind lowering from then on: what the warm replay's compile is
+   handed is the blind lowering too, and the replayed routine computes the reference. Every value is
+   a multiple of 1/4 small enough that any summation order computes it exactly, so outputs are
+   compared bit for bit. *)
 
 open Base
 open Ocannl
 open Ocannl.Nn_blocks.DSL_modules
 open Verdict.Claims
-module LR = Ir.Lowering_reuse
 module FP = Lowering_fingerprint
+
+(* What the search in progress asked of its driver: the lowerings it made, newest first, and the
+   code each compile was handed, as handed. *)
+type observed = {
+  mutable lowerings : Context.lowering list;
+  mutable handed : (string * string) list list;  (** [FP.sections] of each, newest first. *)
+}
+
+let observing : observed option ref = ref None
+
+(* The audit: called with a compile's context and the code it is handed, before the compile touches
+   it. *)
+let audit_hook : (Context.t -> Ir.Low_level.optimized -> unit) option ref = ref None
+
+module Observed = struct
+  include Autotune.Context_driver
+
+  let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
+    let outcome =
+      Autotune.Context_driver.lower_outcome ?name ~provenance ?candidate ctx comp bindings
+    in
+    (match (outcome, !observing) with
+    | Ok lowering, Some o -> o.lowerings <- lowering :: o.lowerings
+    | _ -> ());
+    outcome
+
+  let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =
+    let handed = Context.lowered lowering in
+    Option.iter !observing ~f:(fun o -> o.handed <- FP.sections handed :: o.handed);
+    Option.iter !audit_hook ~f:(fun audit -> audit ctx handed);
+    Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
+      lowering
+end
+
+module Search = Autotune.Make (Observed)
 
 let tokens = 2048
 let vocab = 16
@@ -60,36 +96,56 @@ let () = Scripted_search.clear_cache_dir cache_dir
 let measure (w : Scripted_search.window) =
   if String.is_prefix w.label ~prefix:"F_" then 1. +. (Float.of_int w.ordinal /. 64.) else 50.
 
-(* One search, observing the cells it makes and (with [~audit]) each reuse beside the fresh lowering
-   it replaced. *)
+type searched = { report : Autotune.report; output : float array }
+
+(* One search, observing its lowerings and what each compile is handed; with [~audit], each handed
+   copy beside the lowering that compile would have made then and there. *)
 let search ?(audit = false) tag =
-  let cells = ref [] and audits = ref [] in
-  let run () =
-    Scripted_search.search ~ctx:(Context.auto ()) ~output:lrd_out ~cache_dir ~beam_width:1 ~tag
-      ~measure gather
+  let o = { lowerings = []; handed = [] } and audits = ref [] and report = ref None in
+  observing := Some o;
+  if audit then
+    audit_hook :=
+      Some
+        (fun ctx handed ->
+          let fresh = Context.lowered_for_decisions ctx gather Ir.Indexing.Empty in
+          audits := FP.differing (FP.sections handed) (FP.sections fresh) :: !audits);
+  let output, _ =
+    Exn.protect
+      ~f:(fun () ->
+        Scripted_search.scripted ~measure (fun () ->
+            let ctx, routine =
+              Search.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                ~report:(fun r -> report := Some r)
+                (Context.auto ()) gather Ir.Indexing.Empty
+            in
+            let ctx = Context.run ctx routine in
+            let values = Context.get_values ctx lrd_out.Tensor.value in
+            Context.release ctx;
+            values))
+      ~finally:(fun () ->
+        observing := None;
+        audit_hook := None)
   in
-  let run () =
-    if audit then
-      LR.with_audit
-        (fun ~reused ~fresh ->
-          audits := FP.differing (FP.sections reused) (FP.sections fresh) :: !audits)
-        run
-    else run ()
+  let report =
+    match !report with Some r -> r | None -> failwith (tag ^ ": the search delivered no report")
   in
-  let o = LR.with_created_observer (fun c -> cells := c :: !cells) run in
-  Stdio.eprintf "%s (not part of the golden): %s, crowned %S, %d cell(s), %d audited reuse(s)\n%!"
+  Stdio.eprintf
+    "%s (not part of the golden): %s, crowned %S, %d lowering(s), %d compile(s) handed one, %d \
+     audited\n\
+     %!"
     tag
-    (Autotune.outcome_name o.report.Autotune.outcome)
-    o.report.Autotune.best_label (List.length !cells) (List.length !audits);
-  (o, List.rev !cells, List.rev !audits)
+    (Autotune.outcome_name report.Autotune.outcome)
+    report.Autotune.best_label (List.length o.lowerings) (List.length o.handed)
+    (List.length !audits);
+  ({ report; output }, o, List.rev !audits)
 
 (* The routine as a fresh compile would lower it now, with the node bounds read or not. *)
 let lowered_now ~blind =
   let lower () = Context.lowered_for_decisions (Context.auto ()) gather Ir.Indexing.Empty in
   FP.sections (if blind then Ir.Low_level.without_node_bounds lower else lower ())
 
-let snapshot_sections cells =
-  match cells with [ cell ] -> Option.map (LR.snapshot cell) ~f:FP.sections | _ -> None
+(* What the search's first compile was handed. *)
+let first_handed (o : observed) = List.last o.handed
 
 let () =
   Stdio.eprintf "backend: %s (not part of the golden)\n%!" (Context.backend_name (Context.auto ()));
@@ -97,18 +153,19 @@ let () =
     (Option.is_none (Ir.Tnode.bounds_candidate ids.Tensor.value));
   (* The routine lowered under the base's inputs: before anything of the search linked. *)
   let before = lowered_now ~blind:false in
-  let cold, cells, audits = search ~audit:true "cold" in
+  let cold, observed, audits = search ~audit:true "cold" in
   p "cold: the call searched"
     (match cold.report.Autotune.outcome with Autotune.Searched -> true | _ -> false);
   p "cold: a link proposed the ids' bounds during the search"
     (Option.is_some (Ir.Tnode.bounds_candidate ids.Tensor.value));
   p_exists
-    "cold: the drift happened mid-search -- a reuse differs from the fresh lowering it replaced"
+    "cold: the drift happened mid-search -- a copy differs from the lowering its compile would \
+     have made"
     audits ~f:(fun differing -> not (List.is_empty differing));
   let blind = lowered_now ~blind:true and bounded = lowered_now ~blind:false in
-  Option.iter (snapshot_sections cells) ~f:(fun snap ->
+  Option.iter (first_handed observed) ~f:(fun snap ->
       Stdio.eprintf
-        "cold snapshot vs the lowering before the search: [%s]; vs the bounded one now: [%s] (not \
+        "cold lowering vs the lowering before the search: [%s]; vs the bounded one now: [%s] (not \
          part of the golden)\n\
          %!"
         (String.concat ~sep:"," (FP.differing snap before))
@@ -118,17 +175,17 @@ let () =
   (* Against a lowering taken BEFORE the search, not a blind one taken now: a link also changes
      inputs of the flip pricing ([Host_inits] membership among them), so a lowering taken after the
      search differs from the base in [flip_candidates] even blind to bounds (seen on HIP). *)
-  p "cold: the candidates' lowering is the base's, the routine as lowered before the search"
-    (Option.exists (snapshot_sections cells) ~f:(fun s -> List.is_empty (FP.differing s before)));
-  p "cold: ... and not the program a lowering after the drift gives"
-    (Option.exists (snapshot_sections cells) ~f:(fun s ->
-         List.mem (FP.differing s bounded) "llc" ~equal:String.equal));
+  p_all
+    "cold: every compile was handed the base's lowering, the routine as lowered before the search"
+    observed.handed ~f:(fun s -> List.is_empty (FP.differing s before));
+  p_all "cold: ... and not the program a lowering after the drift gives" observed.handed
+    ~f:(fun s -> List.mem (FP.differing s bounded) "llc" ~equal:String.equal);
   p "cold: the shipped routine computes the host reference bit for bit"
     (Array.equal Float.equal cold.output reference);
-  let warm, cells, _ = search "warm" in
+  let warm, observed, _ = search "warm" in
   p "warm: the call replayed the cold winner"
     (match warm.report.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false);
-  p "warm: its base was lowered after the drift, yet its cell holds the blind lowering (reseeded)"
-    (Option.exists (snapshot_sections cells) ~f:(fun s -> List.is_empty (FP.differing s blind)));
+  p_all "warm: every compile was handed the blind lowering, not the base lowered after the drift"
+    observed.handed ~f:(fun s -> List.is_empty (FP.differing s blind));
   p "warm: the shipped routine computes the host reference bit for bit"
     (Array.equal Float.equal warm.output reference)

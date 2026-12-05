@@ -171,8 +171,8 @@ type routine = private {
           {!Ir.Compiled_kernels} census, collected by {!compile} itself around the link
           (gh-ocannl-1530, gh-ocannl-2515). A field of the routine, beside {!mma}, now that no
           backend's reading costs a second load. Empty on the C backends, which declare no workgroup
-          memory: "no answer", never "zero bytes". A routine from {!relink_outcome} carries the
-          census of the compile its code came from. *)
+          memory: "no answer", never "zero bytes". Every {!link} of one code carries the census of
+          its compile and first link. *)
 }
 (** A compiled computational routine ready for execution. The record is [private]: only {!compile}
     constructs routines — the ledger's identity and dependency tracking rely on that — while every
@@ -211,7 +211,6 @@ val advances_to_next_backend : exn -> bool
 val compile :
   ?name:string ->
   ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-  ?reuse:Ir.Lowering_reuse.t ->
   t ->
   Ir.Assignments.comp ->
   Ir.Indexing.unit_bindings ->
@@ -234,13 +233,6 @@ val compile :
     through zero elision ([gpu_elide_covered_zeros], gh-ocannl-1257): a covering zero whose node an
     accumulation next covers is dropped, and the accumulation opens from zero itself, with values
     unchanged.
-
-    [reuse] (gh-ocannl-1526) is a lowering cell ({!Ir.Lowering_reuse}) shared by the compiles of one
-    search: the first compile handed it lowers [comp] and leaves a snapshot, every later one takes a
-    private copy of that snapshot instead of lowering again, and everything downstream of lowering
-    (the transform, zero elision, analysis, codegen, link) runs as on a fresh lowering. Every
-    compile given one cell must name the same context, [comp], bindings and [name]; another raises
-    [Invalid_argument].
 
     Refuses a {!release}d context with {!Ir.Utils.User_error}, raised rather than returned as an
     outcome by {!compile_outcome} as well. Likewise refuses, before lowering anything, a [comp]
@@ -305,7 +297,8 @@ type lowering
 (** A lowering: the optimized code of one routine, its name and bindings, and what its program asks
     of the context the routine is linked on. {!compile_lowered} consumes it -- codegen settles
     placements in its lineage state, alias planning and fission write its node registry -- so each
-    lowering is compiled once. *)
+    lowering is compiled once; compiling one program's lowering several times means compiling
+    {!copy_lowering}s of it. *)
 
 type code
 (** Compiled code, not yet linked: the backend's code and the rendering censuses its codegen
@@ -383,45 +376,47 @@ val link_outcome :
   code ->
   (t * routine) Ir.Schedule_outcome.outcome
 (** Containment-aware form of {!link}: a link the device refuses is returned classified (phase
-    [Backend_link]). *)
+    [Backend_link]). Linking code again is how a search that validated a cached schedule by
+    compiling it, then released the routine, ships it without compiling it twice (gh-ocannl-1440).
+*)
 
-type retained
-(** The code of a successful {!compile_outcome}, as handed to its [retain] callback: kept for one
-    later link ({!relink_outcome}) classified like that compile (gh-ocannl-1440). *)
+val lower_outcome :
+  ?name:string ->
+  provenance:Ir.Schedule_outcome.provenance ->
+  ?candidate:string ->
+  t ->
+  Ir.Assignments.comp ->
+  Ir.Indexing.unit_bindings ->
+  lowering Ir.Schedule_outcome.outcome
+(** Containment-aware form of {!lower}: a failure of the lowering itself is returned classified
+    (phase [Transform]); the admission refusals are raised. *)
+
+val copy_lowering : lowering -> lowering
+(** A private copy of a lowering for one {!compile_lowered}: the same program, admission, name and
+    bindings, and a copy of the code's mutable parts (the node registry's records and the lineage
+    fork), so that nothing a compile of the copy settles reaches the lowering copied from or another
+    copy. How a search compiles its one lowering for every candidate (gh-ocannl-1526); the copy is
+    timed as lowering cost ({!Ir.Compile_cost.time_lower}). *)
 
 val compile_outcome :
   ?name:string ->
   ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-  ?reuse:Ir.Lowering_reuse.t ->
   provenance:Ir.Schedule_outcome.provenance ->
   ?candidate:string ->
-  ?retain:(retained -> unit) ->
   t ->
   Ir.Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   (t * routine) Ir.Schedule_outcome.outcome
 (** Internal containment-aware form of {!compile}. The caller supplies the schedule provenance;
-    public user code should continue to use {!compile}. [retain], called once on success before the
-    result is returned, receives the compiled code for a later {!relink_outcome} (gh-ocannl-1440);
-    an exception it raises propagates after the routine just linked has been released. *)
-
-val relink_outcome : retained -> (t * routine) Ir.Schedule_outcome.outcome
-(** Links retained code again on the context it was compiled from: {!link_outcome} of that code,
-    with a link failure classified like the compile's own (phase [Backend_link]). No codegen and no
-    device compile: this is how a search that validated a cached schedule by compiling it, then
-    released the compile, ships it without compiling it twice. It passes the compile's frontend gate
-    again (gh-ocannl-1301: a tainted session or a discarded node refuses it). At most once per
-    retained value ([Invalid_argument] on a second call); refuses a {!release}d source context like
-    {!compile}. A backend-level code cache composes with it: the relink is the backend's own [link].
-*)
+    public user code should continue to use {!compile}. *)
 
 val backend_compiles : unit -> int
 (** How many backend compiles have completed on the calling domain (gh-ocannl-1440): each code
     generation a {!compile} or {!compile_outcome} completes -- lowering through codegen, and the
     device compile where the backend does it then (cc, CUDA, HIP) -- and each device compile a
     backend defers to link time (Metal's library compile, done at a code value's first link and
-    reused by a {!relink_outcome}). A compile refused inside its transform, before codegen, is not
-    counted. Monotone; read it as a difference around the work in question. *)
+    reused by every later {!link} of it). A compile refused inside its transform, before codegen, is
+    not counted. Monotone; read it as a difference around the work in question. *)
 
 val lowered_for_decisions :
   ?name:string ->

@@ -75,8 +75,13 @@ let contained_cause stage =
 module Hang_driver = struct
   include Autotune.Context_driver
 
-  let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp
-      bindings =
+  (* What the candidate compile in progress is aimed at, for its link. *)
+  let aimed_compile = ref None
+
+  (* A candidate's compile and its link are two driver calls (gh-ocannl-852): the compile is where
+     the attempt is traced and a [Recompile] fault is injected, the link where its routine
+     exists. *)
+  let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =
     Option.iter candidate ~f:(fun label ->
         compile_trace := (!windows_completed, label) :: !compile_trace);
     let aimed =
@@ -86,25 +91,28 @@ module Hang_driver = struct
           Some mode
       | _ -> None
     in
+    aimed_compile := aimed;
     contained_routine := None;
-    let outcome =
-      match aimed with
-      | Some Recompile ->
-          Int.incr contained_attempts;
-          Error
-            (SO.Classified
-               {
-                 phase = SO.Backend_compile;
-                 cause = contained_cause "finals_compile";
-                 execution_effect = SO.No_device_writes;
-               })
-      | Some Run | None ->
-          Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?reuse ~provenance
-            ?candidate ?retain ctx comp bindings
-    in
-    (match (aimed, outcome) with
+    match aimed with
+    | Some Recompile ->
+        Int.incr contained_attempts;
+        Error
+          (SO.Classified
+             {
+               phase = SO.Backend_compile;
+               cause = contained_cause "finals_compile";
+               execution_effect = SO.No_device_writes;
+             })
+    | Some Run | None ->
+        Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate
+          ctx lowering
+
+  let link_outcome ~provenance ?candidate code =
+    let outcome = Autotune.Context_driver.link_outcome ~provenance ?candidate code in
+    (match (!aimed_compile, outcome) with
     | Some Run, Ok (_, routine) -> contained_routine := Some (routine_id routine)
     | _ -> ());
+    aimed_compile := None;
     (match (outcome, candidate) with
     | Ok (_, routine), Some c ->
         Hashtbl.set compiled ~key:c ~data:(routine_id routine);

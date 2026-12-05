@@ -7226,8 +7226,8 @@ module type Driver = sig
   type ctx
   type routine
   type program
-  type retained
-  type reuse
+  type lowering
+  type code
 
   val routine_name : routine -> string
   val routine_id : routine -> int
@@ -7237,13 +7237,10 @@ module type Driver = sig
   val routine_mma : routine -> Ir.C_syntax.mma_summary
   val program_name : program -> string option
   val program_nodes : program -> Set.M(Ir.Tnode).t
-  val reuse_create : unit -> reuse
-  val reuse_reseed : reuse -> Ir.Low_level.optimized -> unit
 
   val compile :
     ?name:string ->
     ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-    ?reuse:reuse ->
     ctx ->
     program ->
     Ir.Indexing.unit_bindings ->
@@ -7252,16 +7249,39 @@ module type Driver = sig
   val compile_outcome :
     ?name:string ->
     ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-    ?reuse:reuse ->
     provenance:Ir.Schedule_outcome.provenance ->
     ?candidate:string ->
-    ?retain:(retained -> unit) ->
     ctx ->
     program ->
     Ir.Indexing.unit_bindings ->
     (ctx * routine) Ir.Schedule_outcome.outcome
 
-  val relink_outcome : retained -> (ctx * routine) Ir.Schedule_outcome.outcome
+  val lower_outcome :
+    ?name:string ->
+    provenance:Ir.Schedule_outcome.provenance ->
+    ?candidate:string ->
+    ctx ->
+    program ->
+    Ir.Indexing.unit_bindings ->
+    lowering Ir.Schedule_outcome.outcome
+
+  val copy_lowering : lowering -> lowering
+  val lowered : lowering -> Ir.Low_level.optimized
+
+  val compile_lowered_outcome :
+    ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+    provenance:Ir.Schedule_outcome.provenance ->
+    ?candidate:string ->
+    ctx ->
+    lowering ->
+    code Ir.Schedule_outcome.outcome
+
+  val link_outcome :
+    provenance:Ir.Schedule_outcome.provenance ->
+    ?candidate:string ->
+    code ->
+    (ctx * routine) Ir.Schedule_outcome.outcome
+
   val backend_compiles : unit -> int
 
   val lowered_for_decisions :
@@ -7539,12 +7559,11 @@ module Make (D : Driver) = struct
      lineage table anew. The traced store is record-copied from the base (schedule ops register
      their tiles in it, and write through its records).
 
-     gh-ocannl-1526: that "fresh" lowering is no longer one. The search's compiles share one
-     [Ir.Lowering_reuse] cell: the base compile lowers and keeps a snapshot, and every later compile
-     from [search_ctx] takes a private copy of it. So the fork a candidate keeps is the very one the
-     base code was decided under, where a re-lowering after a link had proposed node bounds would
-     have handed it a fork decided under drifted code. A compile into another lineage never gets the
-     cell.
+     gh-ocannl-1526: that "fresh" lowering is no longer one. The search lowers its program once
+     ([D.lower_outcome]) and holds the lowering; every compile from [search_ctx] compiles a private
+     copy of it ([D.copy_lowering]). So the fork a candidate keeps is the very one the base code was
+     decided under, where a re-lowering after a link had proposed node bounds would have handed it a
+     fork decided under drifted code. A compile into another lineage lowers for itself.
 
      gh-ocannl-1421: that is sound only while the fresh lowering is the base's program up to that
      drift. Within the lineage the base was lowered in it is. A compile into ANOTHER lineage -- the
@@ -7567,9 +7586,9 @@ module Make (D : Driver) = struct
      the transform), so the callers keep their post-codegen check, on [routine.segments]. *)
   type gated_compile = Compiled of compiled | Duplicate of string | Failed of Outcome.failure
 
-  let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ()) ?retain ?reuse
-      ~static_indices ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec :
-      gated_compile =
+  let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ())
+      ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_opt ~canon ~limits
+      ~is_gpu ~is_cpu ~provenance ctx comp bindings spec : gated_compile =
     let scatter_packets = Sched.scatter_packets_enabled ~facts:(D.backend_facts ctx) in
     let candidate = match label with Some l -> l | None -> spec_label spec in
     let duplicate = ref None in
@@ -7622,6 +7641,27 @@ module Make (D : Driver) = struct
       | Outcome.Cache_replay | Outcome.Advisory | Outcome.User_schedule -> false
     in
     let pristine = ref None in
+    (* The candidate's three stages. Its lowering is a private copy of the search's one ([lowering],
+       gh-ocannl-1526), or a lowering of its own for a compile into a lineage the search did not
+       lower for. [keep_code] sees the code before its link: a caller that links it again later
+       (gh-ocannl-1440) keeps it. *)
+    let staged lowered_transform =
+      let lowering =
+        match lowering with
+        | Some held -> Ok (D.copy_lowering held)
+        | None -> D.lower_outcome ?name ~provenance ~candidate ctx comp bindings
+      in
+      match lowering with
+      | Error failure -> Error failure
+      | Ok lowering -> (
+          match
+            D.compile_lowered_outcome ~lowered_transform ~provenance ~candidate ctx lowering
+          with
+          | Error failure -> Error failure
+          | Ok code ->
+              keep_code code;
+              D.link_outcome ~provenance ~candidate code)
+    in
     let compile_ctx () =
       match spec with
       | Whole flavor ->
@@ -7652,8 +7692,7 @@ module Make (D : Driver) = struct
             gate ~digest_after [ opt' ];
             [ opt' ]
           in
-          D.compile_outcome ?name ~lowered_transform:transform ?reuse ~provenance ~candidate ?retain
-            ctx comp bindings
+          staged transform
       | Fiss flavor ->
           let transforms fresh =
             if strict_replay then pristine := Some (LL.copy_optimize_ctx fresh.LL.optimize_ctx);
@@ -7780,8 +7819,7 @@ module Make (D : Driver) = struct
             gate ~digest_after posts;
             posts
           in
-          D.compile_outcome ?name ~lowered_transform:transforms ?reuse ~provenance ~candidate
-            ?retain ctx comp bindings
+          staged transforms
     in
     (* The [Tile_mma] rendering census travels on the routine ([Context.routine.mma],
        gh-ocannl-626): [Context.compile] collects it around this candidate's kernel compiles,
@@ -7831,10 +7869,11 @@ module Make (D : Driver) = struct
 
   (* The callers that do not deduplicate: a refused form arrives as the typed [Not_dispatched]
      failure, which each of them already handles as a failed or degenerate compile. *)
-  let compile_candidate ?name ?label ?on_privatize_drops ?retain ?reuse ~static_indices ~base_opt
-      ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec : compiled Outcome.outcome =
+  let compile_candidate ?name ?label ?on_privatize_drops ?keep_code ?lowering ~static_indices
+      ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec :
+      compiled Outcome.outcome =
     match
-      compile_candidate_gated ?name ?label ?on_privatize_drops ?retain ?reuse ~static_indices
+      compile_candidate_gated ?name ?label ?on_privatize_drops ?keep_code ?lowering ~static_indices
         ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec
     with
     | Compiled c -> Ok c
@@ -9203,6 +9242,8 @@ module Make (D : Driver) = struct
       | Error failure when is_not_dispatched failure -> "refused"
       | Error _ -> "failed"
     in
+    (* The base stage's: it lowers and compiles nothing. *)
+    let lowering_verdict = function Ok _ -> "lowered" | Error _ -> "failed" in
     progress_line "search_start"
       (let opt = Option.value_map ~default:"none" ~f:(Printf.sprintf "%g") in
        Printf.sprintf
@@ -9498,128 +9539,101 @@ module Make (D : Driver) = struct
       let capabilities = D.codegen_capabilities ctx in
       let accum_prec = capabilities.Ir.Backend_intf.accum_prec in
       let search_ctx = Option.value timing_ctx ~default:ctx in
-      (* The base compile: identity transform (= the serial baseline candidate), capturing the
+      (* The base stage: the search lowers its program once, and reads off that lowering the
          optimized code every candidate derives from (see [compile_candidate]) and its canonical
-         form. Canonicalize INSIDE the transform: after the transform returns, codegen forces the
-         remaining undecided placements into the very placements table the captured [opt]
-         references, and placement classes enter the digest (Schedule_cache.canonicalize) — the
-         disk-cache key must be the deterministic transform-time form so that storing and replaying
+         form. The canonical form is taken here, from a lowering no codegen has touched: codegen
+         forces the remaining undecided placements into the placements table of the code it
+         compiles, and placement classes enter the digest (Schedule_cache.canonicalize) — the
+         disk-cache key must be this deterministic pre-codegen form so that storing and replaying
          processes agree.
 
-         The baseline is a candidate, so its compile is protected like every other candidate's
-         (gh-ocannl-533): a typed rejection — the HIP scratch validator declining the unscheduled
-         serial form at [Backend_link] is the case that motivated this — declines the baseline and
-         lets the search proceed with the scheduled candidates, instead of killing the run before a
-         single candidate has been tried. This is sound because the capture happens INSIDE the
-         transform, which runs before codegen and link: [base_opt] survives the rejection, so every
-         candidate still derives from the same base lowering. Only the timing of the serial form is
-         lost, and on a GPU backend it was never going to be timed anyway ([dispatchable] below).
-         Unclassified failures stay fatal: provenance [Candidate] under strict classification.
+         The stage LOWERS ONLY, on every backend (gh-ocannl-1340, gh-ocannl-1666): the serial
+         baseline's own codegen, compile and link happen only where it is timed -- the search
+         below ([baseline_compile]) -- so a cache replay, a refused lineage, a search-less call and
+         a replayed abandonment pay for none of it. A cc cache replay used to compile the whole
+         serial routine (a C compile of ~10 s per [gpt2_mini_train] arm after gh-ocannl-1603's
+         outlining) only to release it unrun. Since gh-ocannl-852 the stage is the lowering stage
+         called as such; it used to be a compile whose transform captured the lowering and then
+         unwound before codegen.
 
-         gh-ocannl-552 settled whether this base compile should instead be the default-annotated
-         pipeline (the shared cause behind gh-ocannl-532 and gh-ocannl-533): it cannot be. The
-         default form is [maybe_default_schedules] — fission, then per-segment annotation — so in
-         general it is several kernels, not one [optimized] to rebase candidates on; every candidate
-         family (presets, the sketch detectors, fission enumeration, beam menu moves) assumes the
-         serial zero point; and annotation consults [hardware_limits], which would bake per-device
+         The baseline is a candidate, so its compile -- where the search makes one -- is protected
+         like every other candidate's (gh-ocannl-533): a typed rejection — the HIP scratch
+         validator declining the unscheduled serial form at [Backend_link] is the case that
+         motivated this — declines the baseline and lets the search proceed with the scheduled
+         candidates, instead of killing the run before a single candidate has been tried. Every
+         candidate derives from the base lowering whatever becomes of the baseline. Unclassified
+         failures stay fatal: provenance [Candidate] under strict classification.
+
+         gh-ocannl-552 settled whether the base should instead be the default-annotated pipeline
+         (the shared cause behind gh-ocannl-532 and gh-ocannl-533): it cannot be. The default form
+         is [maybe_default_schedules] — fission, then per-segment annotation — so in general it is
+         several kernels, not one [optimized] to rebase candidates on; every candidate family
+         (presets, the sketch detectors, fission enumeration, beam menu moves) assumes the serial
+         zero point; and annotation consults [hardware_limits], which would bake per-device
          decisions into [source_digest]. The consequences that motivated the question are each
-         handled where they arise: the scratch hazard by this compile's candidate-grade protection
-         (gh-ocannl-533), the GPU dispatch hazard by [dispatchable] (gh-ocannl-532), and the missing
-         "did tuning beat the default?" reference by [report.default_ms] — the [config_thresholds]
-         seed's measurement, not a new baseline.
-
-         gh-ocannl-1666: the base compile LOWERS ONLY, on every backend. Its transform captures and
-         then unwinds before codegen: on a GPU backend as the gh-ocannl-1340 refusal, on a CPU one
-         as a deferral ([base_deferred]). The serial baseline's own codegen, compile and link happen
-         only where it is timed -- the search below ([baseline_compile]) -- so a cache replay, a
-         refused lineage, a search-less call and a replayed abandonment pay for none of it. A cc
-         cache replay used to compile the whole serial routine (a C compile of ~10 s per
-         [gpt2_mini_train] arm after gh-ocannl-1603's outlining) only to release it unrun. The
-         gh-ocannl-533 protection moves with the compile: a typed rejection there declines the
-         baseline exactly as it did here. What the search pays instead: its baseline compile lowers
-         once more, as every candidate compile does. *)
-      let base_capture = ref None in
-      (* gh-ocannl-1388: the base lowering as the transform received it, for deriving the seeded
-         untuned plan exactly as the untuned compile derives it inside its own transform: codegen
-         later forces the undecided placements into the table the captured [opt] references, and the
-         plan's decisions key on placement-sensitive digests. GPU only: the plan is CUDA/HIP's. *)
+         handled where they arise: the scratch hazard by the baseline compile's candidate-grade
+         protection (gh-ocannl-533), the GPU dispatch hazard by [dispatchable] (gh-ocannl-532), and
+         the missing "did tuning beat the default?" reference by [report.default_ms] — the
+         [config_thresholds] seed's measurement, not a new baseline. *)
+      (* gh-ocannl-1388: the base lowering as a compile's transform receives it, for deriving the
+         seeded untuned plan exactly as the untuned compile derives it inside its own transform:
+         the plan's decisions key on placement-sensitive digests, and nothing has forced a
+         placement in this copy. GPU only: the plan is CUDA/HIP's. *)
       let base_pristine = ref None in
+      (* gh-ocannl-1340: on a GPU backend the serial baseline binds no hardware dimension, so it is
+         never compiled nor timed; the search records the refusal ([Not_dispatched_key
+         "baseline"]). *)
       let base_undispatched = ref false in
-      (* gh-ocannl-1666: the base compile unwound before codegen on a dispatchable baseline, which
-         the search compiles where it times it ([baseline_compile]). *)
-      let base_deferred = ref false in
-      (* gh-ocannl-1526: the search's one lowering. The base compile below fills it; every candidate
-         compile from [search_ctx] (and a winner compiled into [search_ctx] itself) takes a private
-         copy instead of lowering again -- the lineage state its rebased code was decided under. *)
-      let reuse = D.reuse_create () in
       progress_stage "base_compile";
       let base_compile_from = ref None in
-      let base_outcome =
-        costed ~stage:"base_compile" ~attempt:"baseline" ~verdict_of:outcome_verdict @@ fun () ->
-        D.compile_outcome ?name
-          ~lowered_transform:(fun opt ->
-            (* Inside the transform, so an injected fault is classified by the ordinary machinery
-               (phase [Transform], provenance [Candidate]) and reaches [raise_pre_search] below with
-               a real phase and a report — rather than escaping the whole call unreported, which
+      (* gh-ocannl-1526: the search's one lowering. Every candidate compile from [search_ctx] (and a
+         winner compiled into [search_ctx] itself) compiles a private copy of it -- the lineage
+         state its rebased code was decided under -- instead of lowering again. The base the
+         candidates derive their code from is read off another copy, so nothing reaches the held
+         one. *)
+      let base_lowered =
+        costed ~stage:"base_compile" ~attempt:"baseline" ~verdict_of:lowering_verdict @@ fun () ->
+        match
+          D.lower_outcome ?name ~provenance:Outcome.Candidate ~candidate:"baseline" search_ctx comp
+            bindings
+        with
+        | Error failure -> Error failure
+        | Ok held ->
+            (* Classified like the lowering itself (phase [Transform], provenance [Candidate]), so a
+               fault injected at the baseline's attempt hook reaches [raise_pre_search] below with a
+               real phase and a report -- rather than escaping the whole call unreported, which
                would break the exactly-once contract for direct [tune] callers. *)
-            Seam.get on_candidate_attempt "baseline";
-            if Option.is_some budget && Option.is_none !base_compile_from then
-              base_compile_from := Some (budget_clock ());
-            base_capture := Some (opt, SC.canonicalize ~static_indices opt);
-
-            if is_gpu then base_pristine := Some (scratch_of opt);
-            (* gh-ocannl-1340: an undispatchable baseline is refused here, before codegen, like any
-               candidate ([compile_candidate_gated]): it is never timed, so its codegen, device
-               compile and link were pure cost -- minutes of hiprtc per call on HIP. *)
-            if not (dispatchable ~is_gpu [ opt ]) then (
-              base_undispatched := true;
-              raise
-                (Outcome.Cause_at
-                   ( Outcome.Transform,
-                     Outcome.Not_dispatched
-                       {
-                         origin = "baseline";
-                         detail =
-                           Printf.sprintf
-                             "the serial baseline binds no hardware dimension on %s (gh-ocannl-532)"
-                             backend;
-                       } )));
-            (* gh-ocannl-1666: a dispatchable baseline is compiled where it is timed, not here. The
-               typed unwind is the gh-ocannl-1340 one, so nothing is counted, rendered or linked;
-               the [Error] arm below drops it by [base_deferred], like the refusal above by
-               [base_undispatched]. *)
-            base_deferred := true;
-            raise
-              (Outcome.Cause_at
-                 ( Outcome.Transform,
-                   Outcome.Not_dispatched
-                     {
-                       origin = "baseline";
-                       detail =
-                         "the serial baseline is compiled only where it is timed (gh-ocannl-1666)";
-                     } )))
-          ~reuse ~provenance:Outcome.Candidate ~candidate:"baseline" search_ctx comp bindings
+            Outcome.protect ~classify_backend:(D.failure_classifier search_ctx)
+              ~provenance:Outcome.Candidate ~phase:Outcome.Transform ~candidate:"baseline"
+              (fun () ->
+                Seam.get on_candidate_attempt "baseline";
+                if Option.is_some budget && Option.is_none !base_compile_from then
+                  base_compile_from := Some (budget_clock ());
+                let opt = D.lowered_transform_input (D.lowered (D.copy_lowering held)) in
+                let canon = SC.canonicalize ~static_indices opt in
+                if is_gpu then base_pristine := Some (scratch_of opt);
+                if not (dispatchable ~is_gpu [ opt ]) then base_undispatched := true;
+                (held, opt, canon))
       in
-      (* gh-ocannl-1604: the base compile's cost on [budget_clock], from the transform's start
-         (after the baseline's attempt hook, as a candidate's span starts after its own hook) to its
-         return: the search's first compile evidence, so its first candidate compile is projected
-         too. The base compile unwinds before codegen on every backend (gh-ocannl-1340,
-         gh-ocannl-1666), so this is its lowering's transform alone; on a CPU backend the search's
-         [baseline_compile] joins it as evidence, and on a GPU one the first candidate's cold
-         compile is the evidence that counts. Recorded only under a budget. It renders no kernel, so
-         it reuses none: it is evidence only until a compile reuses one
+      (* gh-ocannl-1604: the base stage's cost on [budget_clock], from after the baseline's attempt
+         hook (as a candidate's span starts after its own hook) to its return: the search's first
+         compile evidence, so its first candidate compile is projected too. The base stage only
+         lowers (gh-ocannl-1340, gh-ocannl-1666), so this is the reading of its lowering alone; on a
+         CPU backend the search's [baseline_compile] joins it as evidence, and on a GPU one the
+         first candidate's cold compile is the evidence that counts. Recorded only under a budget.
+         It renders no kernel, so it reuses none: it is evidence only until a compile reuses one
          ([record_compile_evidence]). *)
       Option.iter !base_compile_from ~f:(fun c0 ->
           record_compile_evidence
             ~span_s:(Float.max 0. (budget_clock () -. c0))
             Ir.Compile_cost.empty);
-      let base_opt, canon =
-        match (!base_capture, base_outcome) with
-        | Some oc, _ -> oc
-        (* Failed before reaching the transform: there is no base lowering, hence no search. *)
-        | None, Error failure -> raise_pre_search failure
-        | None, Ok _ -> failwith "Autotune.tune: backend compile did not invoke lowered_transform"
+      let held, base_opt, canon =
+        match base_lowered with
+        | Ok lowered -> lowered
+        (* No base lowering, hence no search. *)
+        | Error failure -> raise_pre_search failure
       in
+      let held = ref held in
       (* gh-ocannl-1621: every timing window starts from the state the search lineage held before
          the search's first dispatch. The snapshot is taken at the first window -- after the base
          compile, before any routine of this search has run, since [time_routine] is a search's only
@@ -9725,16 +9739,9 @@ module Make (D : Driver) = struct
         String.is_prefix stored ~prefix:search_shape_settings
         && String.equal stored (Lazy.force search_shape)
       in
-      let baseline_linked, baseline_decline =
-        match base_outcome with
-        | Ok (bctx, broutine) -> (Some (bctx, broutine), None)
-        (* Refused before codegen, not declined: the search records the refusal where it always has,
-           as [Not_dispatched_key "baseline"], and the two accounts stay exclusive. *)
-        | Error failure when (!base_undispatched || !base_deferred) && is_not_dispatched failure ->
-            (None, None)
-        | Error (Outcome.Classified classified) -> (None, Some classified)
-        | Error (Outcome.Fatal _ as failure) -> raise_pre_search ~base:base_report failure
-      in
+      (* The base stage links nothing and declines nothing: the search compiles the baseline where
+         it times it ([baseline_compile]), and records its decline there. *)
+      let baseline_linked, baseline_decline = (None, None) in
       (* gh-ocannl-550: a linked baseline is device memory the pool table roots, invisible to the
          GC, so whatever path the call takes releases it -- on the search path once it is timed,
          like any candidate. Since gh-ocannl-1666 only the search links one ([baseline_compile]),
@@ -9806,34 +9813,44 @@ module Make (D : Driver) = struct
           || stored ~digest:base_digest canon
         then None
         else
+          let failed detail =
+            logf "blind base lowering failed, keeping the bounded base: %s" detail;
+            None
+          in
           match
             LL.without_node_bounds (fun () ->
-                D.lowered_for_decisions ?name search_ctx comp bindings)
+                D.lower_outcome ?name ~provenance:Outcome.Candidate ~candidate:"baseline" search_ctx
+                  comp bindings)
           with
-          | exception exn when not (process_fatal_exn exn) ->
-              logf "blind base lowering failed, keeping the bounded base: %s" (Exn.to_string exn);
-              None
-          | blind_opt ->
+          | exception exn when not (process_fatal_exn exn) -> failed (Exn.to_string exn)
+          | Error (Outcome.Fatal { exn; backtrace; _ }) when process_fatal_exn exn ->
+              Stdlib.Printexc.raise_with_backtrace exn backtrace
+          | Error (Outcome.Fatal { exn; _ }) -> failed (Exn.to_string exn)
+          | Error (Outcome.Classified classified) ->
+              failed (Outcome.detail_of_cause classified.cause)
+          | Ok blind ->
+              (* The lowering itself, not what a transform receives: the key a cold call stored its
+                 winner under names this form. *)
+              let blind_opt = D.lowered (D.copy_lowering blind) in
               let blind_canon = SC.canonicalize ~static_indices blind_opt in
               let blind_digest = SC.digest blind_canon in
               if String.equal blind_digest base_digest || not (SC.complete blind_canon) then None
               else if stored ~digest:blind_digest blind_canon then
-                Some (blind_opt, blind_canon, blind_digest)
+                Some (blind, blind_opt, blind_canon, blind_digest)
               else None
       in
       let base_opt, canon, base_digest, base_report =
         match blind_rebase with
         | None -> (base_opt, canon, base_digest, base_report)
-        | Some (blind_opt, blind_canon, blind_digest) ->
+        | Some (blind, blind_opt, blind_canon, blind_digest) ->
             logf
               "base lowered after a link (digest %s); a winner is stored for its bounds-blind \
                lowering (digest %s), which this call rebases on (gh-ocannl-1614)"
               (dshort base_digest) (dshort blind_digest);
             if is_gpu then base_pristine := Some (scratch_of blind_opt);
             (* The candidates' lineage state comes from the code they are rebased on: the blind
-               lowering's, not the bounded base compile's (gh-ocannl-1526). [blind_opt] is
-               [lower_assignments]' result, as the cell's snapshot is. *)
-            D.reuse_reseed reuse blind_opt;
+               lowering's, not the bounded one's (gh-ocannl-1526). *)
+            held := blind;
             (blind_opt, blind_canon, blind_digest, { base_report with source_digest = blind_digest })
       in
       let key = key_of canon in
@@ -9873,18 +9890,20 @@ module Make (D : Driver) = struct
       in
       let compile_spec spec =
         costed ~attempt:(spec_label spec) ~verdict_of:outcome_verdict (fun () ->
-            compile_candidate ?name ~on_privatize_drops ~reuse ~static_indices ~base_opt ~canon
-              ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate search_ctx comp bindings spec)
+            compile_candidate ?name ~on_privatize_drops ~lowering:!held ~static_indices ~base_opt
+              ~canon ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate search_ctx comp bindings
+              spec)
       in
       (* The search's own candidate compiles, deduplicated against [seen] before codegen. *)
       let compile_spec_deduped ~seen =
-        compile_candidate_gated ?name ~seen ~on_privatize_drops ~reuse ~static_indices ~base_opt
-          ~canon ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate search_ctx comp bindings
+        compile_candidate_gated ?name ~seen ~on_privatize_drops ~lowering:!held ~static_indices
+          ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate search_ctx comp
+          bindings
       in
       (* Winner (and cache-hit) compiles target the caller's context; they replay against the same
          base lowering as the search's candidates, the caller's lineage lowering to it
          ([Lineage_refused] below). *)
-      let compile_spec_real ?label ?retain provenance spec =
+      let compile_spec_real ?label ?keep_code provenance spec =
         costed
           ~attempt:(Option.value label ~default:(spec_label spec))
           ~verdict_of:outcome_verdict
@@ -9892,9 +9911,9 @@ module Make (D : Driver) = struct
             (* The search's lowering serves a compile into [search_ctx] itself; another lineage (the
                caller's, after a search on a [timing_ctx]) lowers afresh, behind
                [Lineage_refused]. *)
-            let reuse = Option.some_if (phys_equal ctx search_ctx) reuse in
-            compile_candidate ?name ?label ?retain ?reuse ~static_indices ~base_opt ~canon ~limits
-              ~is_gpu ~is_cpu ~provenance ctx comp bindings spec)
+            let lowering = Option.some_if (phys_equal ctx search_ctx) !held in
+            compile_candidate ?name ?label ?keep_code ?lowering ~static_indices ~base_opt ~canon
+              ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec)
       in
       let flat_schedule = function
         | Whole_saved saved -> saved
@@ -10128,15 +10147,14 @@ module Make (D : Driver) = struct
                  refused replay (gh-ocannl-1340). This arm is the post-codegen check on what was
                  shipped.
 
-                 gh-ocannl-1440: a deferred call keeps the compiled code ([retained]), so the
-                 routine it ships is this compile's code linked again rather than a second
-                 compile. *)
-              let retained = ref None in
-              let retain = if defer then Some (fun rt -> retained := Some rt) else None in
+                 gh-ocannl-1440: a deferred call keeps the compiled code, so the routine it ships is
+                 this compile's code linked again rather than a second compile. *)
+              let kept_code = ref None in
+              let keep_code = if defer then Some (fun code -> kept_code := Some code) else None in
               (* Counted as the backend compiles the replay completed, a replay whose link then
                  failed included (review round 2). *)
               let before = D.backend_compiles () in
-              let replay_compile = compile_spec_real ?retain Outcome.Cache_replay spec in
+              let replay_compile = compile_spec_real ?keep_code Outcome.Cache_replay spec in
               replay_compiles := !replay_compiles + (D.backend_compiles () - before);
               match replay_compile with
               | Ok c when not (shipped_dispatchable ~is_gpu c) ->
@@ -10322,19 +10340,21 @@ module Make (D : Driver) = struct
                        the report carries. Its routine is not kept: a deferred call leaves nothing
                        resident. gh-ocannl-1440: its compiled code is, holding no working pools, and
                        the routine the caller asks for is that code linked again on [ctx]
-                       ({!Context.relink_outcome}) -- the census the report carries is the shipped
-                       code's, and the schedule compiles once. A link that fails anyway ships the
-                       untuned default rather than a search, which has already been reported as not
+                       ([D.link_outcome]) -- the census the report carries is the shipped code's,
+                       and the schedule compiles once. A link that fails anyway ships the untuned
+                       default rather than a search, which has already been reported as not
                        needed. *)
                     release_quietly ~what:"the validating cache replay of a deferred call" c.cctx;
                     emit_report hit_report;
-                    let retained = !retained in
+                    let kept_code = !kept_code in
                     Some
                       (deferred_compile (fun () ->
                            progress_stage "cache_replay_relink";
                            match
-                             match retained with
-                             | Some rt -> D.relink_outcome rt
+                             match kept_code with
+                             | Some code ->
+                                 D.link_outcome ~provenance:Outcome.Cache_replay
+                                   ~candidate:(spec_label spec) code
                              | None ->
                                  failwith
                                    "Autotune: a deferred cache replay compiled without retaining \
@@ -10467,7 +10487,7 @@ module Make (D : Driver) = struct
               let compiled =
                 budget_compile @@ fun () ->
                 costed ~attempt:"baseline" ~verdict_of:outcome_verdict (fun () ->
-                    compile_candidate ?name ~label:"baseline" ~on_privatize_drops ~reuse
+                    compile_candidate ?name ~label:"baseline" ~on_privatize_drops ~lowering:!held
                       ~static_indices ~base_opt ~canon ~limits ~is_gpu ~is_cpu
                       ~provenance:Outcome.Candidate search_ctx comp bindings
                       (Whole (W_saved ([], None))))
@@ -13560,7 +13580,6 @@ module Context_driver = struct
 
   type ctx = Context.t
   type program = Ir.Assignments.comp
-  type reuse = Ir.Lowering_reuse.t
 
   let routine_name (r : routine) = r.name
   let routine_id (r : routine) = r.routine_id
@@ -13573,8 +13592,6 @@ module Context_driver = struct
      derives, for the compile itself to refuse. *)
   let program_name (comp : program) = Ir.Assignments.derived_name comp.asgns
   let program_nodes (comp : program) = Ir.Assignments.collect_mentioned comp.asgns
-  let reuse_create = Ir.Lowering_reuse.create
-  let reuse_reseed = Ir.Lowering_reuse.reseed
 end
 
 include Make (Context_driver)

@@ -136,7 +136,6 @@ val lower :
   (module Ir.Backend_intf.Backend) ->
   Ir.Low_level.optimize_ctx ->
   ?name:string ->
-  ?reuse:Ir.Lowering_reuse.t ->
   Ir.Indexing.unit_bindings ->
   Ir.Assignments.comp ->
   Ir.Backend_intf.lowering
@@ -144,9 +143,7 @@ val lower :
     backend's own facts, limits and accumulation precision, timed as lowering cost
     ({!Ir.Compile_cost.time_lower}), together with the program's {!prior_demand} -- what
     {!Ir.Backend_intf.Backend.compile_lowered} takes. [name] names the routine; if omitted, it is
-    derived via {!Ir.Assignments.get_name_exn}. [reuse] (gh-ocannl-1526) is a search's lowering cell
-    ({!Ir.Lowering_reuse}): the first lowering handed it leaves a snapshot, later ones take a
-    private copy of the snapshot in place of lowering again. *)
+    derived via {!Ir.Assignments.get_name_exn}. *)
 
 val unchecked_lane_bounds_notice :
   facts:Ir.Backend_intf.backend_facts -> requested:bool -> backend:string -> string option
