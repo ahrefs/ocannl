@@ -326,13 +326,18 @@ let () =
      fills the cap with them, and a deadline broken under the throttle survives with its probe
      running all through the 30 s stall: all three still evaluate. A regression that froze the probe
      too would be read as starved here, but the unthrottled case above, which has no hatch, catches
-     it. Load is no capability of the box, so this is a run-time hatch beside the platform gate,
-     never a skip (gh-ocannl-996). *)
+     it. Both shapes with a record also need [throttled true]: a throttle that did not apply is a
+     failed fixture, whatever the record. Load is no capability of the box, so this is a run-time
+     hatch beside the platform gate, never a skip (gh-ocannl-996). *)
   let starved =
     Option.value_map full_stderr_throttled ~default:false ~f:(fun (o, capped) ->
         if capped then not (stalled o)
         else
-          let thin = stalled o && probed_naps o "stall-began" < min_probe_naps in
+          (* The throttle applied: the hatch excuses a record too thin to read, never a fixture that
+             failed to set up. *)
+          let thin =
+            says o "throttled true" && stalled o && probed_naps o "stall-began" < min_probe_naps
+          in
           let backstop_shaped =
             by_sigalrm o
             && (not (says o "survived"))
