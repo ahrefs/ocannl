@@ -3,7 +3,7 @@
    value test happened to run: float [Mod] on cc rendered C's [%], which does not compile on floats,
    and half [Mod] on CUDA/HIP was an ambiguous [fmod] call.
 
-   The sweep goes through the backend's real pipeline, the [?prelowered] seam of
+   The sweep goes through the backend's real pipeline, the as-written seam of
    {!Context.compile_outcome}: one hand-built routine per storage precision applies every in-domain
    operator to that precision's operands and stores each result in a cell of its own, and the
    backend renders and compiles it. Nothing runs. The code reaching the backend is the hand-built
@@ -136,10 +136,12 @@ let try_compile ~policy ~name o arms =
              else Failed detail)
       | optimized -> (
           match
-            Context.compile_outcome ~name ~provenance:Outcome.Candidate
-              ~prelowered:{ optimized with LL.llc }
-              ~lowered_transform:(fun x -> [ x ])
-              base_ctx Ir.Assignments.empty_comp Idx.Empty
+            Result.bind
+              (Context.compile_lowered_outcome
+                 ~lowered_transform:(fun x -> [ x ])
+                 ~provenance:Outcome.Candidate base_ctx
+                 (Context.lowering_as_written ~name { optimized with LL.llc }))
+              ~f:(Context.link_outcome ~provenance:Outcome.Candidate)
           with
           | Ok (_ctx, _routine) ->
               compiled ();

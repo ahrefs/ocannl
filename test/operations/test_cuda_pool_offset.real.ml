@@ -43,7 +43,9 @@ let () =
     p =: a + b;
     q =: a *. b
   in
-  let code = Backend.compile root.BI.optimize_ctx Idx.Empty combo in
+  let code =
+    Backend.compile_lowered (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty combo)
+  in
   let routine = Backend.link root code in
   let ctx = routine.BI.context in
   let loc name =

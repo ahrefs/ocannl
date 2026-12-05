@@ -46,8 +46,8 @@ let lane_extract lane = LL.Binop (Ops.Uint4x32_to_prec_uniform_lane, (bits, u4),
 
 let compile_outcome ?lowered_transform ~name (o : LL.optimized) =
   match
-    Context.compile ~name ?lowered_transform ~prelowered:o base_ctx Ir.Assignments.empty_comp
-      Idx.Empty
+    Context.link
+      (Context.compile_lowered ?lowered_transform base_ctx (Context.lowering_as_written ~name o))
   with
   | _ -> `Accepted
   | exception Invalid_argument msg -> `Refused msg

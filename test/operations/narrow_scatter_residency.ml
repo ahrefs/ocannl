@@ -1233,8 +1233,9 @@ let () =
               optimize_scoped ~name ~materialized:[ table; ids; grad ] ~raw scatter
             in
             let pair =
-              Context.compile ~name ~prelowered ?lowered_transform ctx Ir.Assignments.empty_comp
-                Idx.Empty
+              Context.link
+                (Context.compile_lowered ?lowered_transform ctx
+                   (Context.lowering_as_written ~name prelowered))
             in
             Context.get_values (run_linked pair ~seed) table
           in

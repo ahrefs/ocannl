@@ -245,8 +245,8 @@ let () =
   Stdio.eprintf "crowning in turn: %s (not part of the golden)\n%!" (String.concat ~sep:" " crowned);
   p "parity: at least three distinct candidates to crown" (List.length crowned >= 3);
   (* Each crowned twice, with reuse and without: the kernels shipped must be the same segments --
-     covering-zero elision included on a GPU backend, which a compile through the [?prelowered] test
-     seam would skip. *)
+     covering-zero elision included on a GPU backend, which a compile through the as-written seam
+     would skip. *)
   p_all
     "parity: each crowned candidate ships the segments reuse-disabled ships, and takes the \
      reference step"

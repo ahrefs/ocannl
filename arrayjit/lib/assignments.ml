@@ -233,18 +233,16 @@ let can_skip_accumulation ~projections =
   (* We can skip accumulation (use = instead of +=) only if the projection is injective *)
   Affine.is_injective projections
 
-(** Returns materialized nodes in the sense of {!Tnode.Placements.is_in_context_force}, resolved
-    against the given compilation lineage's placements. NOTE: it must be called after compilation
-    (when the placements of all involved nodes are settled); otherwise, it will disrupt memory mode
-    inference. *)
-let%debug3_sexp context_nodes ~(plc : Tn.Placements.t) (asgns : t) : Tn.t_set =
+(** The nodes a routine of [asgns] can need a context buffer for: every node its leaves write, read
+    or fetch, a slice-alias view's parent included (it backs the view). A superset: the compile that
+    owns the lowering keeps those its settled placements put in a context
+    ({!Tnode.Placements.is_in_context_force}), which it can only ask after codegen -- asking earlier
+    disrupts memory mode inference. That filter also drops the alias views themselves (gh-ocannl-293
+    293a). *)
+let%debug3_sexp context_candidates (asgns : t) : Tn.t_set =
   let open Utils.Set_O in
   let empty = Set.empty (module Tn) in
-  let one tn =
-    if Tn.Placements.is_in_context_force plc tn (Site "34:context-nodes") then
-      Set.singleton (module Tn) tn
-    else empty
-  in
+  let one tn = Set.singleton (module Tn) tn in
   let of_node = function Node rhs -> one rhs | Merge_buffer _ -> empty in
   fold_leaves asgns ~init:empty ~f:(fun acc leaf ->
       match leaf with
@@ -253,8 +251,6 @@ let%debug3_sexp context_nodes ~(plc : Tn.Placements.t) (asgns : t) : Tn.t_set =
             (module Tn)
             (acc :: one lhs :: List.map (buffers_of_accum_rhs rhs) ~f:of_node)
       | Set_vec_unop { lhs; rhs; _ } -> acc + one lhs + of_node rhs
-      (* A slice-alias view's parent must be in context too (it backs the view); the alias itself is
-         dropped by [one] via [is_in_context_force] (gh-ocannl-293 293a). *)
       | Fetch { array; fetch_op = Slice { sliced; _ }; _ } -> acc + one array + one sliced
       | Fetch { array; _ } -> acc + one array
       | Noop | Seq _ | Block_comment _ -> acc)

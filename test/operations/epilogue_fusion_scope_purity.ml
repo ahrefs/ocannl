@@ -6,8 +6,8 @@
    the op runs: scope purity (gh-ocannl-584) bans [Set], [Zero_out], [Set_dynamic], [Set_from_vec]
    and [Tile_mma] in a scope body, [Low_level.optimize] checks it on the way in, and every schedule
    op is refused when it leaves an impure body behind. The one input reaching a schedule without the
-   entry gate is a [?prelowered] routine, hand-built IR, which a schedule now refuses at its own
-   entry (gh-ocannl-2314); the op's probe enters no schedule, so [Fuse_epilogue] still checks purity
+   entry gate is an as-written routine, hand-built IR, which a schedule now refuses at its own entry
+   (gh-ocannl-2314); the op's probe enters no schedule, so [Fuse_epilogue] still checks purity
    itself, first, rather than misreading its writes.
 
    The program: [acc] reduced over [k] inside an output loop [i], then, in the same [i] iteration
@@ -17,9 +17,9 @@
    semantics (a scope body runs where its scope is read):
 
    The claims. First, the entry gate: [optimize] refuses the program, naming
-   [validate_scope_bodies]. Second, past [optimize] (the [?prelowered] form), [Fuse_epilogue]'s
-   probe refuses it, naming scope purity and the [Set] of [acc], and [Schedule.apply] refuses it at
-   the schedule's entry, before the op runs (gh-ocannl-2314); on the base it fused, the
+   [validate_scope_bodies]. Second, past [optimize] (the as-written form), [Fuse_epilogue]'s probe
+   refuses it, naming scope purity and the [Set] of [acc], and [Schedule.apply] refuses it at the
+   schedule's entry, before the op runs (gh-ocannl-2314); on the base it fused, the
    accumulation-nest site putting the tail right after the reduction loop, before the scope body's
    write. Third, the premise: that relocation, built by hand and interpreted, computes different
    values from the unfused program. Fourth, the control: the same program with a pure scope body

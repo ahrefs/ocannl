@@ -16,10 +16,10 @@
 
    Structural pins say what the optimizer BUILT; virtualization rewrites what value a cell holds, so
    every case also has an EXECUTED leg (gh-ocannl-589): the very same [optimized] record is compiled
-   through the [?prelowered] seam (gh-ocannl-562, worked out in [prelowered_seam.ml]), seeded, run,
-   and its outputs checked against an OCaml reference. Where the case has a virtualization
-   candidate, a second arm re-specializes the same code with that candidate's placement pre-decided
-   [On_device] — the materialized reading of the same program — and the two arms must agree. *)
+   through the as-written seam (gh-ocannl-562, worked out in [prelowered_seam.ml]), seeded, run, and
+   its outputs checked against an OCaml reference. Where the case has a virtualization candidate, a
+   second arm re-specializes the same code with that candidate's placement pre-decided [On_device] —
+   the materialized reading of the same program — and the two arms must agree. *)
 
 open Base
 open Ll_test

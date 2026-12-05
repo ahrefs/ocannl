@@ -111,8 +111,9 @@ let original_order = zero_order (LL.flat_lines [ program () ])
 let execute ~name ~transform =
   let o = L.optimize ~name (program ()) in
   let ctx, routine =
-    Context.compile ~name ~prelowered:o ~lowered_transform:transform (Lazy.force L.base_ctx)
-      Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered ~lowered_transform:transform (Lazy.force L.base_ctx)
+         (Context.lowering_as_written ~name o))
   in
   let ctx = L.run_linked (ctx, routine) ~seed:prefill in
   (o, List.map nodes ~f:(Context.get_values ctx))

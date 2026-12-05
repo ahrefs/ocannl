@@ -485,7 +485,7 @@ type optop =
           before the site runs again after it in the next iteration. An undecided write (whole-node,
           opaque staged code, an index the engine cannot separate) refuses. A routine holding an
           impure scope body ({!Low_level.scope_purity_violation}, e.g. a tensor write inside a
-          [Local_scope], which only a [?prelowered] routine brings past [optimize]'s entry gate) is
+          [Local_scope], which only an as-written routine brings past [optimize]'s entry gate) is
           refused before any write is read (gh-ocannl-2266). The store-back of [target] itself is
           kept. Elementwise tails never reorder the reduction, so on the C backends the fused values
           are bitwise equal to the two-kernel form. Apply after [Tensorize]/[Privatize].
@@ -765,7 +765,7 @@ val apply :
     hardware-annotated loop ({!Low_level.scope_hardware_loop}) nor an effect beyond its own locals
     ({!Low_level.scope_purity_violation}) — e.g. a hardware [Retype] of a loop inside the scope a
     materializing [Unroll] minted, or a [Stage] whose loads land there. Only a violation the op
-    added is refused. An entry program already breaking it (only hand-built [?prelowered] IR can) is
+    added is refused. An entry program already breaking it (only hand-built as-written IR can) is
     the program's fault: an impure scope body is refused before any op runs, by a non-empty schedule
     (gh-ocannl-2314), since the ops' statement-level scanners would misread its hidden writes. That
     refusal is an untyped [Invalid_argument] naming the schedule's entry, so {!apply_classified}

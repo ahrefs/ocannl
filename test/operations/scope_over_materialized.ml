@@ -14,7 +14,7 @@
    The legs below are the contract. Materialized-accumulator localization belongs to codegen's
    accumulator peel (gh-ocannl-693), which this rejection makes the ONE route: until it lands, the
    only way to hand a backend the post-optimize scope form is past the optimizer, through the
-   [?prelowered] seam that {!Ll_test.optimize_scoped} wraps -- leg 4. *)
+   as-written seam that {!Ll_test.optimize_scoped} wraps -- leg 4. *)
 
 open Base
 module LL = Ir.Low_level

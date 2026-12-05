@@ -118,7 +118,7 @@ val lower_assignments :
   'a Ir.Indexing.bindings ->
   Ir.Assignments.t ->
   string * Ir.Low_level.optimized
-(** The shared lowering front half of backend [compile]: forks the lineage state
+(** The lowering itself, as {!lower} runs it: forks the lineage state
     ([Low_level.copy_optimize_ctx], so the compile's decisions stay hermetic), derives the routine
     name, wires the debug-file callbacks, and runs [Assignments.lower]. Exposed for analyze-only
     consumers (gh-560: {!Context.decision_surface}) that read the optimized code's decision surface
@@ -126,6 +126,27 @@ val lower_assignments :
     lowering resolves device-dependent rewrites, the inline fan-in guard's charge of a value select
     ([select_blend_policy], gh-ocannl-1775), and narrow-scatter accumulation residency
     (gh-ocannl-2444) from the same facts as compilation. *)
+
+val prior_demand : Ir.Assignments.comp -> Ir.Backend_intf.prior_demand option
+(** What a program asks of the context its routine is linked on, read off the program alone: the
+    node sets {!Ir.Backend_intf.Backend.compile_lowered} narrows once codegen has settled
+    placements. [None] for an empty program, which promises nothing. *)
+
+val lower :
+  (module Ir.Backend_intf.Backend) ->
+  Ir.Low_level.optimize_ctx ->
+  ?name:string ->
+  ?reuse:Ir.Lowering_reuse.t ->
+  Ir.Indexing.unit_bindings ->
+  Ir.Assignments.comp ->
+  Ir.Backend_intf.lowering
+(** The first compile stage, for a backend used without a {!Context}: {!lower_assignments} from the
+    backend's own facts, limits and accumulation precision, timed as lowering cost
+    ({!Ir.Compile_cost.time_lower}), together with the program's {!prior_demand} -- what
+    {!Ir.Backend_intf.Backend.compile_lowered} takes. [name] names the routine; if omitted, it is
+    derived via {!Ir.Assignments.get_name_exn}. [reuse] (gh-ocannl-1526) is a search's lowering cell
+    ({!Ir.Lowering_reuse}): the first lowering handed it leaves a snapshot, later ones take a
+    private copy of the snapshot in place of lowering again. *)
 
 val unchecked_lane_bounds_notice :
   facts:Ir.Backend_intf.backend_facts -> requested:bool -> backend:string -> string option

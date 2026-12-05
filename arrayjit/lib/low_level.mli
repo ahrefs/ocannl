@@ -258,7 +258,7 @@ and scalar_t =
           legal and means the opposite: [Schedule]'s materializing [Unroll] and [Partition] mints
           and [C_syntax.try_localize_serial_reduce] localize a materialized accumulator this way,
           and codegen renders it. Localization is codegen's business alone (gh-ocannl-693); IR
-          already in that form reaches a backend through [Context.compile ?prelowered], never
+          already in that form reaches a backend through [Context.lowering_as_written], never
           through [optimize]. Only a scope [optimize] MINTED may be retracted to a [Get], and only
           by itself, when a later refusal materializes the node it had inlined — which happens
           (gh-ocannl-704): the virtualization walk is in source order, so a statement reached after
@@ -1325,7 +1325,7 @@ val validate_local_binders : ?site:string -> ?emission:Access_fold.emission -> t
     rule second-guessing it rejects valid pipeline output (gh-ocannl-584 review rounds 4-5). A
     projection's discarded operand is skipped on both sides, as the renderer skips it. Applied by
     [C_syntax.compile_proc] on the way out, where every pass and schedule transform has run and a
-    [?prelowered] routine arrives too. *)
+    as-written routine arrives too. *)
 
 val unguarded_read_violation :
   ?inline_single_assignments:bool ->
@@ -1396,7 +1396,7 @@ val validate_no_slice_aliases : ?site:string -> t -> unit
     Applied at three points: per assignment in [Assignments.to_low_level] (naming the assignment
     whose lowering produced the access), by {!optimize} on the way in (covering the rewrite tier and
     hand-built IR), and in [C_syntax.compile_proc] on the way out (covering schedule transforms and
-    a [?prelowered] routine that skipped {!optimize}). *)
+    an as-written routine that skipped {!optimize}). *)
 
 val operand_precision_violation : t -> string option
 (** gh-ocannl-1709: the predicate form of {!validate_operand_precisions} — [None] when every
@@ -1419,7 +1419,7 @@ val validate_operand_precisions : ?site:string -> t -> unit
     operators' operands) keep their annotation and are not checked against anything. Applied at two
     points: by {!optimize} on the way in (covering the assignments lowering, the rewrite tier and
     hand-built IR routed through {!optimize}), and in [C_syntax.compile_proc] on the way out
-    (gh-ocannl-1739: covering the optimizer's own output, schedule transforms and a [?prelowered]
+    (gh-ocannl-1739: covering the optimizer's own output, schedule transforms and an as-written
     routine that skipped {!optimize}). *)
 
 val describe_operand_precisions : t -> t
@@ -1430,7 +1430,7 @@ val describe_operand_precisions : t -> t
     Sound only over code whose builder's annotations already passed the check, so that nothing it
     rewrites is a request: the optimizer applies it to its output (its input passed the entry gate),
     and [Schedule.apply] to a schedule's result when the program the schedule started from passes
-    the check -- a [?prelowered] routine carrying a request is left for the exit gate to refuse. *)
+    the check -- an as-written routine carrying a request is left for the exit gate to refuse. *)
 
 val lane_bounds_violation : ?comp_prec:(Ops.prec -> Ops.prec) -> t -> string option
 (** gh-ocannl-2412: the predicate form of {!validate_lane_bounds} — [None] when no
@@ -1707,8 +1707,8 @@ val decide_materialized : ?provenance:Tnode.provenance -> optimize_ctx -> Tnode.
     [Context.decide_materialized] is the context-level form (it forks the lineage first) and is what
     ordinary [Assignments] callers want. This raw form serves the paths holding an [optimize_ctx]
     directly: the analyze-only entry points, and hand-built [optimize] calls in tests — for which no
-    context-level form can work, since the [?prelowered] seam replaces the context's lineage state
-    with the optimized record's own [optimize_ctx]. *)
+    context-level form can work, since the as-written seam replaces the context's lineage state with
+    the optimized record's own [optimize_ctx]. *)
 
 val prefer_inline : optimize_ctx -> Tnode.t list -> unit
 (** Records the [Inline] preference (gh-555) for the nodes, withdrawing any [Footprint] preference
@@ -2252,7 +2252,7 @@ val simplify_llc : Indexing.static_symbol list -> t -> t
     (gh-ocannl-1884): such a load, the same unpromoted type with no truth in it, or machine values
     that agree at the scope's precision and at the slot's, so a sum C's integer promotion would
     carry past its storage width stays a scope. A leaf it does not rewrite keeps its annotation, so
-    a [?prelowered] routine's request on a load still reaches {!validate_operand_precisions} at
+    an as-written routine's request on a load still reaches {!validate_operand_precisions} at
     codegen. The licensed floating-point algebra runs once, on the raw lowering, in the rewrite tier
     member [Fp_algebra] (gh-ocannl-998), so neither this pass nor the schedule transforms that rerun
     it can contract or reassociate across an inlining boundary.

@@ -1,0 +1,156 @@
+(* gh-ocannl-852: a compile is three explicit stages -- [Context.lower], [Context.compile_lowered],
+   [Context.link] -- and [Context.compile] is their composition. Pinned here on the selected
+   backend, in this order.
+
+   The stages called one by one compute what the composition computes. Code is linked as often as
+   wanted: each link is a routine of its own, on buffers of its own, and only the first can compile
+   anything. A lowering belongs to the compilation lineage it was lowered from. The lineage's
+   refusals are decided where a program enters: at [lower]; for a hand-built lowering carrying a
+   program ([Context.lowering_as_written ~program]) at [compile_lowered]; and again at
+   [compile_lowered] for a lowering whose lineage state has linked routines since. Code is compiled
+   under the settings it was rendered under, whatever they are by its link.
+
+   The routine is [persistent_state]'s carried accumulator, [acc <- acc / 2 + x]: its two runs from
+   a seed are exact by construction, and tell a routine's own buffer from a sibling's. *)
+
+open Base
+open Ocannl.Operation.DSL_modules
+open Verdict.Claims
+module Asgns = Ir.Assignments
+module Tn = Ir.Tnode
+
+let dims = 4
+let empty = Ir.Indexing.Empty
+
+let input () =
+  NTDSL.init ~l:"x" ~prec:Ir.Ops.single ~o:[ dims ]
+    ~f:(function [| i |] -> Float.of_int (i + 1) | _ -> assert false)
+    ()
+
+let carry () =
+  Tensor.unsafe_reinitialize ();
+  let x = input () in
+  Ocannl.Train.set_materialized x.Tensor.value;
+  let comp = [%cd { acc } =: (!.0.5 *. acc) + x] in
+  let acc =
+    Set.find_exn comp.Asgns.embedded_nodes ~f:(fun tn ->
+        match tn.Tn.label with "acc" :: _ -> true | _ -> false)
+  in
+  (comp, acc)
+
+(* Two runs of acc <- acc / 2 + x from [scale * seed]: scale * seed / 4 + 3x / 2, in dyadic
+   arithmetic over small integers. *)
+let seed ~scale = Array.init dims ~f:(fun i -> scale *. 16. *. Float.of_int (i + 1))
+
+let expected ~scale =
+  Array.init dims ~f:(fun i ->
+      (scale *. 4. *. Float.of_int (i + 1)) +. (1.5 *. Float.of_int (i + 1)))
+
+let two_runs ~scale (ctx, routine) acc =
+  let ctx = Context.set_values ctx acc (seed ~scale) in
+  let ctx = Context.run ctx routine in
+  Context.run ctx routine
+
+let refused_as ~f thunk = match thunk () with _ -> false | exception exn -> f exn
+
+let () =
+  let comp, acc = carry () in
+  let composed = Context.compile ~name:"cst_composed" (Context.auto ()) comp empty in
+  p_all2 "the composition runs the carried accumulator"
+    (Context.get_values (two_runs ~scale:1. composed acc) acc)
+    (expected ~scale:1.) ~f:Float.equal;
+
+  let comp, acc = carry () in
+  let root = Context.auto () in
+  let lowering = Context.lower ~name:"cst_staged" root comp empty in
+  let code = Context.compile_lowered root lowering in
+  let first = Context.link code in
+  let compiles = Context.backend_compiles () in
+  let second = Context.link code in
+  p "a second link of the same code compiles nothing" (Context.backend_compiles () = compiles);
+  p "and gives a routine of its own"
+    ((snd first).Context.routine_id <> (snd second).Context.routine_id);
+  let ctx1 = two_runs ~scale:1. first acc in
+  let ctx2 = two_runs ~scale:2. second acc in
+  p_all2 "the stages called one by one compute what the composition computes"
+    (Context.get_values ctx1 acc) (expected ~scale:1.) ~f:Float.equal;
+  p_all2 "the second link's routine ran on buffers of its own" (Context.get_values ctx2 acc)
+    (expected ~scale:2.) ~f:Float.equal;
+  p_all2 "and left the first link's as they were" (Context.get_values ctx1 acc) (expected ~scale:1.)
+    ~f:Float.equal;
+
+  let comp, _ = carry () in
+  let lowering = Context.lower ~name:"cst_foreign" (Context.auto ()) comp empty in
+  p "a lowering is compiled on the compilation lineage it was lowered from"
+    (refused_as
+       ~f:(function
+         | Invalid_argument msg -> String.is_substring msg ~substring:"compilation lineage"
+         | _ -> false)
+       (fun () -> Context.compile_lowered (Context.auto ()) lowering));
+
+  Tensor.unsafe_reinitialize ();
+  let x = input () in
+  let%op y = x + x in
+  let forward = Ocannl.Train.forward y in
+  let root = Context.auto () in
+  let sibling = Context.lower ~name:"cst_fwd_sibling" root forward empty in
+  let owner, _ = Context.compile ~name:"cst_fwd" root forward empty in
+  let user_error = function Utils.User_error _ -> true | _ -> false in
+  p "lower refuses a program whose fragment the lineage already owns"
+    (refused_as ~f:user_error (fun () -> Context.lower ~name:"cst_fwd_again" owner forward empty));
+  p "a hand-built lowering carrying that program is refused where it is compiled"
+    (refused_as ~f:user_error (fun () ->
+         Context.compile_lowered owner
+           (Context.lowering_as_written ~name:"cst_fwd_as_written" ~program:forward
+              (Context.lowered sibling))));
+  p_all2 "the sibling lowering of it, made before the owner linked, still compiles and runs"
+    (let ctx, routine = Context.link (Context.compile_lowered root sibling) in
+     Context.get_values (Context.run ctx routine) y.Tensor.value)
+    (Array.init dims ~f:(fun i -> 2. *. Float.of_int (i + 1)))
+    ~f:Float.equal;
+
+  (* One lineage state under two frontiers: a hand-built lowering's link keeps its record's lineage
+     state, so the contexts of two such links share it. A lowering admitted on the first must not
+     ride that identity past the fragments the second has linked. *)
+  Tensor.unsafe_reinitialize ();
+  let x = input () in
+  let%op z = x + x in
+  let forward = Ocannl.Train.forward z in
+  let record = Context.lowered (Context.lower ~name:"cst_shared" (Context.auto ()) forward empty) in
+  let as_written ?program name =
+    Context.lowering_as_written ~name ?program
+      { record with Ir.Low_level.traced_store = Ir.Low_level.copy_traced_store record.traced_store }
+  in
+  let link_as_written ctx lowering =
+    fst (Context.link (Context.compile_lowered ~lowered_transform:(fun o -> [ o ]) ctx lowering))
+  in
+  let first = link_as_written (Context.auto ()) (as_written "cst_shared_a") in
+  let lowering = Context.lower ~name:"cst_shared_lowered" first forward empty in
+  let second = link_as_written first (as_written ~program:forward "cst_shared_b") in
+  p "a lowering is admitted again where its lineage state has since linked the program"
+    (refused_as ~f:user_error (fun () -> Context.compile_lowered second lowering));
+
+  (* A link is a stage of its own, so a setting can change between a compile and its link. A backend
+     that compiles at link time (Metal) compiles the source under what it was rendered under:
+     routine logging here, on while the code is compiled and off by its link. Nothing is run, so no
+     log line is produced on any backend. *)
+  let comp, _ = carry () in
+  let root = Context.auto () in
+  let lowering = Context.lower ~name:"cst_logged" root comp empty in
+  let saved_log = Utils.settings.debug_log_from_routines in
+  let saved_level = Utils.settings.log_level in
+  Utils.settings.debug_log_from_routines <- true;
+  Utils.settings.log_level <- Int.max 2 saved_level;
+  let code =
+    Exn.protect
+      ~f:(fun () -> Context.compile_lowered root lowering)
+      ~finally:(fun () ->
+        Utils.settings.debug_log_from_routines <- saved_log;
+        Utils.settings.log_level <- saved_level)
+  in
+  p "code rendered with routine logging links once the setting is off again"
+    (match Context.link code with
+    | _ -> true
+    | exception exn ->
+        Stdio.eprintf "link failed: %s (not part of the golden)\n" (Exn.to_string exn);
+        false)

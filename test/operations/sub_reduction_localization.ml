@@ -306,9 +306,11 @@ let () =
         ~name llc
     in
     let ctx, routine =
-      Context.compile ~name ~prelowered:opt
-        ~lowered_transform:(fun o -> [ o ])
-        (Context.auto ()) Ir.Assignments.empty_comp Idx.Empty
+      Context.link
+        (Context.compile_lowered
+           ~lowered_transform:(fun o -> [ o ])
+           (Context.auto ())
+           (Context.lowering_as_written ~name opt))
     in
     let ctx = Context.set_values ctx src src_vals in
     let ctx = if virtualize_acc then ctx else Context.set_values ctx acc [| seed |] in
@@ -420,9 +422,11 @@ let () =
         ~name llc
     in
     let ctx, routine =
-      Context.compile ~name ~prelowered:opt
-        ~lowered_transform:(fun o -> [ o ])
-        (Context.auto ()) Ir.Assignments.empty_comp Idx.Empty
+      Context.link
+        (Context.compile_lowered
+           ~lowered_transform:(fun o -> [ o ])
+           (Context.auto ())
+           (Context.lowering_as_written ~name opt))
     in
     let ctx = Context.set_values ctx src [| 257.0; 0.0 |] in
     let ctx = if virtualize_acc then ctx else Context.set_values ctx acc [| 256.0 |] in
@@ -751,9 +755,11 @@ let () =
     Ll_test.optimize ~materialized:[ sib_acc; sib_x; sib_obs ] ~name:"srl_sib_hazard" sib_llc
   in
   let sib_ctx, sib_routine =
-    Context.compile ~name:"srl_sib_hazard" ~prelowered:sib_opt
-      ~lowered_transform:(fun o -> [ o ])
-      (Context.auto ()) Ir.Assignments.empty_comp Idx.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun o -> [ o ])
+         (Context.auto ())
+         (Context.lowering_as_written ~name:"srl_sib_hazard" sib_opt))
   in
   let x1_vals = [| 1.25; 2.5; 0.75; 4.0; 3.5; 1.0 |] in
   let sib_ctx =
@@ -787,9 +793,11 @@ let () =
   in
   let alt_opt = Ll_test.optimize ~materialized:[ alt_acc; alt_x ] ~name:"srl_alt_sub" alt_llc in
   let alt_ctx, alt_routine =
-    Context.compile ~name:"srl_alt_sub" ~prelowered:alt_opt
-      ~lowered_transform:(fun o -> [ o ])
-      (Context.auto ()) Ir.Assignments.empty_comp Idx.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun o -> [ o ])
+         (Context.auto ())
+         (Context.lowering_as_written ~name:"srl_alt_sub" alt_opt))
   in
   let alt_ctx =
     Context.set_values alt_ctx alt_acc [| 5.0 |] |> fun c -> Context.set_values c alt_x x1_vals
@@ -817,9 +825,11 @@ let () =
   in
   let i_opt = Ll_test.optimize ~materialized:[ i_acc; i_x ] ~name:"srl_i32_sub" i_llc in
   let i_ctx, i_routine =
-    Context.compile ~name:"srl_i32_sub" ~prelowered:i_opt
-      ~lowered_transform:(fun o -> [ o ])
-      (Context.auto ()) Ir.Assignments.empty_comp Idx.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun o -> [ o ])
+         (Context.auto ())
+         (Context.lowering_as_written ~name:"srl_i32_sub" i_opt))
   in
   let min_i32 = Int32.to_float Int32.min_value in
   let i_ctx =

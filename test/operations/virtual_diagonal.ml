@@ -18,11 +18,11 @@
 
    Structural pins say what the optimizer BUILT; virtualization rewrites what value a cell holds, so
    every case also has an EXECUTED leg (gh-ocannl-589): the very same [optimized] record is compiled
-   through the [?prelowered] seam (gh-ocannl-562, worked out in [prelowered_seam.ml]), seeded, run,
-   and its outputs checked against an OCaml reference, plus against a second arm that re-specializes
-   the same code with the producer's placement pre-decided [On_device]. That second arm is what pins
-   the guarded inline to the materialized reading of the same program: the guard must reproduce,
-   cell by cell, what the producer's buffer would have held. *)
+   through the as-written seam (gh-ocannl-562, worked out in [prelowered_seam.ml]), seeded, run, and
+   its outputs checked against an OCaml reference, plus against a second arm that re-specializes the
+   same code with the producer's placement pre-decided [On_device]. That second arm is what pins the
+   guarded inline to the materialized reading of the same program: the guard must reproduce, cell by
+   cell, what the producer's buffer would have held. *)
 
 open Base
 open Ll_test

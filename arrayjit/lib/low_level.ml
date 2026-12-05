@@ -1441,7 +1441,7 @@ let copy_optimize_ctx
     {!Context.decide_materialized} is the context-level form (it forks the lineage first), and is
     what ordinary [Assignments] callers want. This raw form serves the two paths that hold an
     [optimize_ctx] directly: the analyze-only entry points, and hand-built {!optimize} calls in
-    tests — for which no context-level form can work, since the [?prelowered] seam replaces the
+    tests — for which no context-level form can work, since the as-written seam replaces the
     context's lineage state with the optimized record's own [optimize_ctx]. *)
 let decide_materialized ?(provenance = Tn.Site "31:decide-materialized") (optim_ctx : optimize_ctx)
     tns =
@@ -6459,7 +6459,7 @@ let validate_virtualization_decision_coverage ?retractable_observable_scopes (pl
     [optimize] a program was on. This is the statement of which side: localizing a materialized
     accumulator is codegen's accumulator peel (gh-ocannl-693), and rejecting here is what keeps that
     the ONE route. IR already in the scope form reaches a backend past the optimizer, through
-    [Context.compile ?prelowered] ([Ll_test.optimize_scoped]).
+    [Context.lowering_as_written] ([Ll_test.optimize_scoped]).
 
     The optimizer's OWN scopes are exempt, and only they — the exemption is a retraction of its own
     decision, not of the caller's program. [virtual_llc] mints a scope at a [Get] of a node still
@@ -6487,7 +6487,7 @@ let scope_target_rejection (id : scope_id) : string =
      Note that a node with no setter at all is decided non-virtual, so a scope over a freshly \
      created node lands here too -- declare such a scope's node virtual. Localizing a MATERIALIZED \
      accumulator is codegen's accumulator peel (gh-ocannl-693), not the virtualizer's business: \
-     hand that form to a backend past the optimizer, through the Context.compile ?prelowered seam \
+     hand that form to a backend past the optimizer, through the Context.lowering_as_written seam \
      (Ll_test.optimize_scoped)."]
 
 (** The [Local_scope] ids occurring anywhere in [llc], at any depth: the scopes the optimization was
@@ -6722,8 +6722,8 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
   in
   (* gh-611: a routine whose every statement virtualizes away is legal, not a crash — its runtime
      schedule is empty while its stored computations and placements persist in the lineage, awaiting
-     consumption by later routines (the incremental flows: [Context.decide_inline], the
-     [?prelowered] seam, the documented cross-routine computation sharing). *)
+     consumption by later routines (the incremental flows: [Context.decide_inline], the as-written
+     seam, the documented cross-routine computation sharing). *)
   Option.value ~default:Noop @@ loop_proc ~balanced:false ~env_dom:static_indices llc
 
 let rec substitute_float ~var ~value llsc =
@@ -8119,7 +8119,7 @@ let simplify_llc static_indices llc =
     | Constant _ -> (llsc, prec)
     | Constant_bits _ -> (llsc, prec)
     (* gh-ocannl-1788: a leaf keeps its annotation. Re-annotating a load at its storage precision
-       erased a request a [?prelowered] routine carried before codegen's exit gate could judge it
+       erased a request an as-written routine carried before codegen's exit gate could judge it
        ({!validate_operand_precisions}), and in a heterogeneous slot -- where the annotation is the
        evaluation precision -- it changed what the renderer computes. *)
     | Get _ -> (llsc, prec)
@@ -16482,10 +16482,10 @@ let validate_loop_binders static_indices (llc : t) : unit =
    that forgets the redirect fails silently or far from the cause: a [Zero_out] of a view wrote
    nothing and left the parent's cells as they were (gh-ocannl-1475), and the one check that could
    notice, [C_syntax.compile_proc]'s kernel-parameter refusal, fires only where the view becomes a
-   parameter -- loud on the cc path, silent on the [?prelowered] one. This walk covers every
-   construct that addresses a node's buffer instead. Scope ids ([Set_local], [Get_local],
-   [Declare_local], a [Local_scope]'s or a scan's carried id) are not checked: a local is a
-   register, and addresses no buffer. *)
+   parameter -- loud on the cc path, silent on the as-written one. This walk covers every construct
+   that addresses a node's buffer instead. Scope ids ([Set_local], [Get_local], [Declare_local], a
+   [Local_scope]'s or a scan's carried id) are not checked: a local is a register, and addresses no
+   buffer. *)
 let slice_alias_violation (root : t) : string option =
   let exception Malformed of string in
   let check ~what tn =

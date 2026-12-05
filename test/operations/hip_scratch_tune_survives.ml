@@ -108,8 +108,8 @@ let injected_rejection : (SO.phase * SO.cause) option ref = ref None
 module Injecting_driver = struct
   include Autotune.Context_driver
 
-  let compile_outcome ?name ?lowered_transform ?prelowered ?reuse ~provenance ?candidate ?retain ctx
-      comp bindings =
+  let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp
+      bindings =
     let lowered_transform =
       match (lowered_transform, provenance, candidate, !inject, !injected) with
       | Some transform, SO.Candidate, Some c, Some (src, col_sums), None ->
@@ -129,8 +129,8 @@ module Injecting_driver = struct
     in
     let was_injected = Option.is_some !injected in
     let outcome =
-      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?prelowered ?reuse
-        ~provenance ?candidate ?retain ctx comp bindings
+      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate
+        ?retain ctx comp bindings
     in
     (if (not was_injected) && Option.is_some !injected then
        match outcome with

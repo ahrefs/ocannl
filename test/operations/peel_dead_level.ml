@@ -252,7 +252,7 @@ let () =
    on a negative length rather than answering the empty list. Zero repetitions is exactly a dead
    level's access-free meaning, so the count is clamped at zero.
 
-   Driven through the [?prelowered] seam, which is the supported route for post-optimize IR
+   Driven through the as-written seam, which is the supported route for post-optimize IR
    ([LL.optimize] drops dead loops, so nothing else can deliver one to codegen) and is also how the
    schedule mints' output reaches a backend. The claim is that compiling succeeds at all: before the
    clamp this raised [Invalid_argument] out of code generation. The accumulator is seeded and read

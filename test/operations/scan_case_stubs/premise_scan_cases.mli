@@ -51,11 +51,16 @@ val ignore_comparison : string -> 'a array -> 'b array -> f:('a -> 'b -> bool) -
 module Context : sig
   type t
   type routine
-  type prelowered
+  type hand_built
+  type lowering
+  type code
   type reuse
   type observability = Stored | Recomputable
 
-  val compile : ?prelowered:prelowered -> ?reuse:reuse -> t -> unit -> unit -> t * routine
+  val compile : ?reuse:reuse -> t -> unit -> unit -> t * routine
+  val lowering_as_written : name:string -> ?program:unit -> hand_built -> lowering
+  val compile_lowered : t -> lowering -> code
+  val link : code -> t * routine
   val run : t -> routine -> t
   val observability : t -> node -> observability
   val get_values : t -> node -> float array
@@ -63,7 +68,7 @@ module Context : sig
   val auto : unit -> t
 end
 
-val prelowered : Context.prelowered
+val hand_built : Context.hand_built
 val reuse : Context.reuse
 val opaque_compile : Context.t -> node -> Context.t * Context.routine
 

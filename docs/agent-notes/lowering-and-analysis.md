@@ -227,9 +227,9 @@ files.
   fresh context) and, for routines carrying an assignments program, unioned with the reconciled
   interface's inputs the raw asgns never MENTION (raw also UNDER-approximates: a consumer whose
   asgns read only the virtual node would otherwise zero-fill its spliced leaves silently). Both
-  bounds on the union are load-bearing: mentioned nodes keep `context_nodes`' curated exclusions
+  bounds on the union are load-bearing: mentioned nodes keep `context_candidates`' curated exclusions
   (init comps' random-seed/threefry nodes are mentioned yet deliberately not demanded — the
-  unbounded union broke `Train.init_params` across the suite), and hand-built `?prelowered`
+  unbounded union broke `Train.init_params` across the suite), and hand-built as-written
   routines (empty comp) are exempt entirely — their inputs arrive via `Context.set_values` after
   linking, the ll_test seed-then-run pattern. Reconcile-FLIPPED read-before-write nodes
   (`optimized.spliced_rbw`) override the mention filter — a consumer that overwrites a spliced
@@ -634,7 +634,7 @@ files.
   executed in `test/operations/test_slice_alias.ml`). `Low_level.validate_no_slice_aliases` holds
   that invariant at three gates (gh-ocannl-1485): per assignment in `to_low_level` (naming the
   assignment), at `optimize_proc` entry, and in `C_syntax.compile_proc` (schedule output, a
-  `?prelowered` routine). A new access path that forgets `resolve_alias` fails there, loudly; a
+  as-written routine). A new access path that forgets `resolve_alias` fails there, loudly; a
   merge-buffer read of a view is refused outright, since there is no buffer to transfer.
 - `Ops.promote_prec` is ordered `Uint4x32_prec` first, then the floats widest-first, then the
   integers: the RNG state precision dominates EVERYTHING (a join of uint4x32 with double is

@@ -13,12 +13,13 @@ files.
   `embedded_nodes`, force the output materialized, seed inputs with `Context.set_values`, then
   compile→run→`get_values`. When the shape under test is NOT reachable through `Assignments` at
   all (the optimizer never emits it), build the `Low_level.optimized` directly — `LL.optimize` over
-  a hand-written `LL.t`, or `analyze_proc`+`specialize_proc` — and pass it as
-  `Context.compile ?prelowered` with `~name` and `Ir.Assignments.empty_comp` (gh-ocannl-562).
-  It replaces the compile's lowering wholesale, so the analysis layer and the kernels see one IR;
-  add `~lowered_transform:(fun o -> [ o ])` to keep the default schedule annotator off hand-built
-  code.
-  Doc-check `prelowered_transform`: `let compile = let open Ocannl.Nn_blocks.DSL_modules in Context.compile ~lowered_transform:(fun o -> [ o ])`.
+  a hand-written `LL.t`, or `analyze_proc`+`specialize_proc` — and enter the compile at its second
+  stage: `Context.lowering_as_written ~name`, then `Context.compile_lowered` and `Context.link`
+  (gh-ocannl-562). The record stands where a compile's own lowering would, so the analysis layer
+  and the kernels see one IR; give `compile_lowered` `~lowered_transform:(fun o -> [ o ])` to keep
+  the default schedule annotator off hand-built code. A rewritten lowering of a real program keeps
+  that program's prior-context demand with `~program` (gh-ocannl-2598).
+  Doc-check `as_written_transform`: `let compile ctx ~name o = let open Ocannl.Nn_blocks.DSL_modules in Context.link (Context.compile_lowered ~lowered_transform:(fun o -> [ o ]) ctx (Context.lowering_as_written ~name o))`.
   See `test/operations/prelowered_seam.ml`, and mind the scope-purity contract below.
 - Do not re-derive that harness: `test/support/ll_test.ml` (library `ll_test`, links `ocannl`) holds
   the LL builders, ONE exhaustive `Low_level.t`/`scalar_t` traversal with the counters derived from
@@ -30,8 +31,8 @@ files.
   `Context.decide_materialized` records for the `Assignments` pipeline; `Ll_test.optimize
   ~materialized` wraps it) and re-specialize the SAME `LL.t`. The inlined and materialized readings
   of one program must agree cell for cell, which is what pins a virtualization guard;
-  `Context.decide_materialized` on the context itself cannot do this, because `?prelowered` replaces
-  the lineage state with the record's own `optimize_ctx`.
+  `Context.decide_materialized` on the context itself cannot do this, because an as-written lowering
+  replaces the lineage state with the record's own `optimize_ctx`.
   Three traps: (a) `known_non_virtual` does NOT mean "has a context buffer" — a node written and read
   within one routine and never observed is placed `Local`, routine-scoped scratch whose values never
   reach a context buffer. Host access to a node this lineage placed `Local` raises in BOTH
@@ -138,7 +139,7 @@ files.
   occurrence impure), so it guards its own precondition with `scope_purity_violation` and declines
   to hoist an impure body, instead of every public door into `specialize_proc` needing a gate. That
   is what keeps the raw analysis probes usable: an impure body reaching the pass would otherwise be
-  laundered to a top-level `Declare_local` + body, and `Context.compile ?prelowered` would compile a
+  laundered to a top-level `Declare_local` + body, and `Context.lowering_as_written` would compile a
   silently changed routine. Rejected, never rewritten — pinned by `prelowered_seam` phase 6.
   The contract governs a body's EFFECTS only; it deliberately says nothing about the ORDER of its
   reads of other locals. A rule for that was written and reverted (gh-ocannl-584 review rounds 4-5):
@@ -203,7 +204,7 @@ files.
   cc under `narrow_compute_f32=false`. cc's default declares it f32, which is why nothing on the
   default CPU path noticed. A wide scope over arithmetic collapsed into a narrow slot computed the
   arithmetic narrow. `test/operations/scope_collapse_rounding` executes each shape against the
-  uncollapsed `?prelowered` form under both policies; `top_down_prec`'s goldens show it end to end
+  uncollapsed as-written form under both policies; `top_down_prec`'s goldens show it end to end
   (a half sum read in a bfloat16 product was computed at bfloat16 on Metal). A kept scope is what
   the schedule's recognizers then see; the renderer can still drop it, next entry.
 - **Agreeing precisions are not a typed value** (gh-ocannl-1958, gh-ocannl-2045). A scope of the
@@ -252,7 +253,7 @@ files.
   `Vectorized` comes from retypes, so the default schedule gains only `has_accumulation`'s pragma
   arm. Exact means bitwise under the compile's contraction licence,
   like every same-precision collapse; a test comparing the two forms pins it off or uses products
-  exact in f32, which contraction cannot move. Since a plain `?prelowered` scope now collapses too, a
+  exact in f32, which contraction cannot move. Since a plain as-written scope now collapses too, a
   kept oracle needs its assignment outside the single-assignment shape, as
   `scope_collapse_rounding`'s `kept_scope` does, and proof from the emitted kernel that its local
   survived.
@@ -326,7 +327,7 @@ files.
   lowering now produces this shape at f32 routinely; `test/operations/reduction_accumulator_residency.ml`
   pins it. Hand-built IR in that form still reaches a backend past the optimizer via
   `Ll_test.optimize_scoped` (optimize a scope-free raw twin for the traced store and placements,
-  then swap in the scoped `llc`) and `Context.compile ?prelowered`. Pinned by
+  then swap in the scoped `llc`) and `Context.lowering_as_written`. Pinned by
   `test/operations/scope_over_materialized.ml`.
   Since gh-ocannl-687 the node also RECORDS which side it came from — `Local_scope`'s `mint` field,
   `Inlined_computation` vs `Schedule_minted` — but that flag is deliberately not what decides this
@@ -369,7 +370,7 @@ files.
   on the final kernel list, after the transform that produced it. So schedule transforms, sketch
   site detection and the schedule cache never see the rewritten accumulations. A pre-fission rewrite
   would hide every gradient contraction from the sketches, and would change the unit lists that
-  recorded segmentations replay onto. `?prelowered` compiles are exempt. The forms are
+  recorded segmentations replay onto. as-written compiles are exempt. The forms are
   value-identical, because the opening is `Constant 0.`, which is what `Zero_out` stores. The sign
   of a zero is kept only where the backend compiler honours signed zeros: never fold `0 + x` to
   `x` in OCANNL's own passes, but a compiler under a no-signed-zeros licence (HIP's
@@ -1089,7 +1090,7 @@ files.
   the eager or short-circuit policy for one backend's record on the calling domain, and both readers take it
   through `effective_facts`: `Backends.lower_assignments` (so the guard charges the union exactly
   where the renderer blends) and the cc/CUDA/HIP renderers. `Cuda_backend.with_select_rendering`
-  wraps it for `bench_cuda_select`. A `~prelowered` segment keeps the placements it was lowered
+  wraps it for `bench_cuda_select`. An as-written segment keeps the placements it was lowered
   with, so over one segment the arms differ in rendering only. Not in the schedule cache's
   identity: time under it with the cache bypassed. Pin: `select_blend_override`.
 - **A node passes downstream its ALTERNATIVES, and a consumer is charged the maximum over them

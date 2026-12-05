@@ -640,17 +640,57 @@ type census =
   * Ir.Low_level.optimized list
   * Ir.Compiled_kernels.record list
 
-(* gh-ocannl-1440: compiled code kept for a later link on the context it was compiled from. The
-   closure holds the backend's code and the pre-link backend context, typed inside the dispatch that
-   produced them; neither holds working pools, which a link allocates. *)
+(* What a compile's codegen collects, before any link: [census] less the device compiler's
+   per-kernel figures, which a backend may only have at link time. *)
+type render_census =
+  Ir.C_syntax.mma_summary
+  * Ir.C_syntax.peel_summary
+  * Ir.C_syntax.render_summary
+  * Ir.C_syntax.volatility_summary
+  * Ir.C_syntax.grid_summary
+  * Ir.Low_level.optimized list
+
+(* The stage between a program and its compiled code: the backend's lowering together with what the
+   lineage needs of the program it came from. *)
+type lowering = {
+  lw_program : Asgns.comp;
+      (** The program: lowered into [lw_stage] by [lower], or the one a hand-built lowering carries
+          for its demand and lineage metadata ([Asgns.empty_comp] when it carries none). *)
+  lw_admitted : (Ir.Low_level.optimize_ctx * compile_frontier) option;
+      (** Where [lower] admitted the program: the lineage state it forked, and the compilation
+          frontier the lineage rules were decided against. [compile_lowered] takes the lowering on
+          that lineage only, and admits the program again where the frontier is another one (a
+          hand-built lowering's link keeps its record's lineage state, so one lineage state can
+          stand under several frontiers). [None] for a hand-built lowering, which owns its
+          provenance and is admitted where it is compiled. *)
+  lw_stage : BI.lowering;
+}
+
+(* Compiled code, not yet linked: the closure holds the backend's code and the pre-link backend
+   context, typed inside the dispatch that produced them; neither holds working pools, which a link
+   allocates (gh-ocannl-1440). *)
+type code = {
+  cd_ctx : t;
+  cd_program : Asgns.comp;
+  cd_render : render_census;
+  cd_compile_kernels : Ir.Compiled_kernels.record list;
+  cd_kernels : Ir.Compiled_kernels.record list option Atomic.t;
+      (** The per-kernel figures of the compile and the first link (gh-ocannl-1530), which every
+          later link of this code reports too: a backend that compiles at link time does so once per
+          code value. *)
+  cd_link : unit -> Backends.wrapped_context * link_payload;
+  cd_classify : Ir.Schedule_outcome.phase -> exn -> Ir.Schedule_outcome.classified_cause option;
+  cd_gate : unit -> unit;
+      (** The compile's frontend gate (gh-ocannl-1301), which a later link passes again: the session
+          or a node may have been discarded since the code was compiled. *)
+}
+
+(* gh-ocannl-1440: the code of a successful [compile_outcome], kept for one later link on the
+   context it was compiled from, classified like the compile's own. *)
 type retained = {
-  rt_ctx : t;
-  rt_comp : Asgns.comp;
-  rt_census : census;
-  rt_link : unit -> (Backends.wrapped_context * link_payload) Ir.Schedule_outcome.outcome;
-  rt_gate : unit -> unit;
-      (** The compile's frontend gate (gh-ocannl-1301), which a relink passes again: the session or
-          a node may have been discarded since the code was compiled. *)
+  rt_code : code;
+  rt_provenance : Ir.Schedule_outcome.provenance;
+  rt_candidate : string option;
   rt_relinked : bool Atomic.t;
 }
 
@@ -925,7 +965,7 @@ let payload_of (r : _ BI.routine) =
    lowers a program: a tainted inference session lowers nothing, and no program is lowered over a
    node the frontend discarded -- lowering forces the nodes' dims, which for a discarded node would
    fail as an unrelated shape error rather than name the rewind (gh-ocannl-1505). *)
-let frontend_gate ?prelowered comp =
+let frontend_gate ?as_written comp =
   !Tn.session_gate ();
   Option.iter !Tn.validity_check ~f:(fun check ->
       let mentioned = Ir.Assignments.collect_mentioned comp.Ir.Assignments.asgns in
@@ -946,8 +986,8 @@ let frontend_gate ?prelowered comp =
              comp.Asgns.accumulates;
            ])
         ~f:check;
-      (* A prelowered program replaces the comp's lowering: its nodes are the ones that run. *)
-      Option.iter prelowered ~f:(fun (p : Ir.Low_level.optimized) ->
+      (* A hand-built lowering stands in for the comp's: its nodes are the ones that run. *)
+      Option.iter as_written ~f:(fun (p : Ir.Low_level.optimized) ->
           Hashtbl.keys p.traced_store
           |> List.sort ~compare:(Ir.Low_level.layout_order p)
           |> List.iter ~f:check))
@@ -1323,48 +1363,77 @@ let lacks_node_error ctx (comp : Asgns.comp) tn =
          base (Tn.debug_name tn) outside)
   else Utils.User_error base
 
-let compile_outcome ?name ?lowered_transform ?prelowered ?reuse ~provenance ?candidate ?retain ctx
-    comp bindings =
-  (* Raised, not returned as an outcome: a dead handle is the caller's error, not a property of any
-     candidate, and no search over it can succeed. *)
-  check_live ~fn:"compile" ctx;
-  frontend_gate ?prelowered comp;
-  (* Likewise lineage-wide, and after the gate, so a discarded node is reported as such. *)
+(* {2 The compile stages}
+
+   A compile is three stages -- [lower], [compile_lowered], [link] -- and [compile_outcome] is their
+   composition. Each stage has an inner form that assumes the program was admitted and returns or
+   raises raw, for the composition to classify once; the public forms admit, classify and gate on
+   their own. *)
+
+let lineage_state ctx = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx) }
+
+let backend_classifier ctx =
+  Backends.query ctx.wrapped
+    {
+      q =
+        (fun (type d r e) ((module Backend) : (d, r, e) Backends.backend_module) _ ->
+          Backend.classify_failure);
+    }
+
+(* What every program passes before it becomes a routine of [ctx]'s lineage: the frontend gate, then
+   the lineage-wide rules, after the gate so that a discarded node is reported as such. Raised, not
+   returned as an outcome: these are the caller's errors, not a property of any candidate, and no
+   search over the program can succeed. Decided over the whole program, before anything is
+   lowered. *)
+let admit ?name ?as_written ctx comp =
+  frontend_gate ?as_written comp;
   check_no_duplicate_fragments ?name ctx comp;
   check_shared_gradient_reset ?name ctx comp;
   check_no_literal_write ?name comp;
   check_no_fetch_overwrite ?name ctx comp;
-  check_persists_kept ?name comp;
-  (* Compile and link on the backend context; only backend-independent routine components (and the
-     rewrapped context) escape the dispatch. Unwrapped rather than through [Backends.with_backend]
-     so that a [retain]ed link (gh-ocannl-1440) can rewrap the context it links later. *)
+  check_persists_kept ?name comp
+
+let lower_admitted ?name ?reuse ctx comp bindings =
   match Backends.unwrap ctx.wrapped with
-  | Backends.Unwrapped (impl, bctx) -> (
+  | Backends.Unwrapped (impl, bctx) ->
       let module Backend = (val impl.Backends.bi_module) in
-      let link code () =
-        let r =
-          try Ir.Compile_cost.time_link (fun () -> Backend.link bctx code)
-          with Backends.Prior_context_lacks tn ->
-            let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-            Stdlib.Printexc.raise_with_backtrace (lacks_node_error ctx comp tn) backtrace
-        in
-        (impl.Backends.bi_wrap r.BI.context, payload_of r)
+      let lineage = bctx.BI.optimize_ctx in
+      {
+        lw_program = comp;
+        lw_admitted = Some (lineage, ctx.frontier);
+        lw_stage = Backends.lower (module Backend) lineage ?name ?reuse bindings comp;
+      }
+
+(* Compile on the backend context; only backend-independent components escape the dispatch.
+   Unwrapped rather than through [Backends.with_backend] so that the code's link can rewrap the
+   context it links, at any later time (gh-ocannl-1440). *)
+let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) =
+  match Backends.unwrap ctx.wrapped with
+  | Backends.Unwrapped (impl, bctx) ->
+      let module Backend = (val impl.Backends.bi_module) in
+      (* A user transform can intentionally extract just one kernel for timing. Its subprogram does
+         not owe the whole routine's storage. *)
+      let floor_domain =
+        match provenance with
+        | Ir.Schedule_outcome.Candidate -> Some BI.Seeded_search
+        | Cache_replay | Advisory -> Some BI.Every_schedule
+        | User_schedule -> Option.some_if (Option.is_none lowered_transform) BI.Every_schedule
       in
       (* The [Tile_mma] rendering census is collected HERE, once, around this routine's codegen
          (gh-ocannl-626): whether a routine tensorized is a property of the compiled routine, not of
          whichever timing harness remembered to bracket the global. Fissioned segments compile
-         inside this bracket, so their kernels land in the same summary. *)
-      let ((((((outcome, mma), peel), render), volatility), grid), segments), compiled_kernels =
-        (* And the reduction peel's own census (gh-ocannl-733), bracketed the same way and for the
-           same reason: which decision produced a kernel is a property of the compiled routine, not
-           of whichever test remembered to collect it. Beside it, the per-level rendering census
-           (gh-ocannl-724): which codegen arm emitted each loop level and memory store. Likewise the
-           volatility census (gh-ocannl-782): which of this routine's serial accumulations the Metal
-           compiler-bug workaround pinned to memory, and therefore which of them are not
-           register-resident. And the shipped kernel segments themselves (gh-ocannl-1006). And the
-           Grid census (gh-ocannl-1668): which outermost [Grid] loops rendered on the CPU pool, and
-           why each other one stayed serial. And the device compiler's per-kernel figures, read at
-           the link (gh-ocannl-1530). *)
+         inside this bracket, so their kernels land in the same summary. And the reduction peel's
+         own census (gh-ocannl-733), bracketed the same way and for the same reason: which decision
+         produced a kernel is a property of the compiled routine, not of whichever test remembered
+         to collect it. Beside it, the per-level rendering census (gh-ocannl-724): which codegen arm
+         emitted each loop level and memory store. Likewise the volatility census (gh-ocannl-782):
+         which of this routine's serial accumulations the Metal compiler-bug workaround pinned to
+         memory, and therefore which of them are not register-resident. And the shipped kernel
+         segments themselves (gh-ocannl-1006). And the Grid census (gh-ocannl-1668): which outermost
+         [Grid] loops rendered on the CPU pool, and why each other one stayed serial. And the device
+         compiler's per-kernel figures (gh-ocannl-1530), where the backend compiles here; a link
+         adds the ones it compiles ([link_code]). *)
+      let ((((((backend_code, mma), peel), render), volatility), grid), segments), compile_kernels =
         Ir.Compiled_kernels.with_census @@ fun () ->
         Backends.with_segments_census @@ fun () ->
         Ir.C_syntax.with_grid_census @@ fun () ->
@@ -1372,28 +1441,76 @@ let compile_outcome ?name ?lowered_transform ?prelowered ?reuse ~provenance ?can
         Ir.C_syntax.with_render_census @@ fun () ->
         Ir.C_syntax.with_peel_census @@ fun () ->
         Ir.C_syntax.with_census (fun () ->
-            Ir.Schedule_outcome.protect ~classify_backend:Backend.classify_failure ~provenance
-              ~phase:Ir.Schedule_outcome.Transform ?candidate (fun () ->
-                (* A user transform can intentionally extract just one kernel for timing. Its
-                   subprogram does not owe the whole routine's storage. *)
-                let floor_domain =
-                  match provenance with
-                  | Ir.Schedule_outcome.Candidate -> Some BI.Seeded_search
-                  | Cache_replay | Advisory -> Some BI.Every_schedule
-                  | User_schedule ->
-                      Option.some_if (Option.is_none lowered_transform) BI.Every_schedule
-                in
-                let code =
-                  Backend.compile ?name ?lowered_transform ?prelowered ?reuse ?floor_domain
-                    bctx.BI.optimize_ctx bindings comp
-                in
-                Utils.count_backend_compile ();
-                (code, Ir.Schedule_outcome.tag Ir.Schedule_outcome.Backend_link (link code))))
+            let code = Backend.compile_lowered ?lowered_transform ?floor_domain lowering.lw_stage in
+            Utils.count_backend_compile ();
+            code)
       in
-      match outcome with
+      let comp = lowering.lw_program in
+      let as_written =
+        Option.some_if lowering.lw_stage.BI.lw_as_written lowering.lw_stage.BI.lw_lowered
+      in
+      {
+        cd_ctx = ctx;
+        cd_program = comp;
+        cd_render = (mma, peel, render, volatility, grid, segments);
+        cd_compile_kernels = compile_kernels;
+        cd_kernels = Atomic.make None;
+        cd_link =
+          (fun () ->
+            let r =
+              try Ir.Compile_cost.time_link (fun () -> Backend.link bctx backend_code)
+              with Backends.Prior_context_lacks tn ->
+                let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                Stdlib.Printexc.raise_with_backtrace (lacks_node_error ctx comp tn) backtrace
+            in
+            (impl.Backends.bi_wrap r.BI.context, payload_of r));
+        cd_classify = Backend.classify_failure;
+        cd_gate = (fun () -> frontend_gate ?as_written comp);
+      }
+
+(* The backend half of a link: the working pools allocated and the context rewrapped, with the
+   census the routine reports. Every link of one code reports the kernels of its first. *)
+let link_code (code : code) =
+  let (wrapped, payload), link_kernels = Ir.Compiled_kernels.with_census code.cd_link in
+  let kernels =
+    match Atomic.get code.cd_kernels with
+    | Some kernels -> kernels
+    | None ->
+        let kernels = code.cd_compile_kernels @ link_kernels in
+        Atomic.set code.cd_kernels (Some kernels);
+        kernels
+  in
+  let mma, peel, render, volatility, grid, segments = code.cd_render in
+  (wrapped, payload, ((mma, peel, render, volatility, grid, segments, kernels) : census))
+
+let protect_stage ~classify_backend ~provenance ?candidate phase f =
+  Ir.Schedule_outcome.protect ~classify_backend ~provenance ~phase ?candidate f
+
+(* The ledger half of a link, outside the classified region: its failures are the lineage's own. *)
+let finish_code_link (code : code) = function
+  | Error failure -> Error failure
+  | Ok (wrapped, payload, census) ->
+      Ok (finish_link code.cd_ctx code.cd_program wrapped payload census)
+
+let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp bindings
+    =
+  (* Raised, not returned as an outcome: a dead handle is the caller's error, not a property of any
+     candidate, and no search over it can succeed. *)
+  check_live ~fn:"compile" ctx;
+  admit ?name ctx comp;
+  let protect phase f =
+    protect_stage ~classify_backend:(backend_classifier ctx) ~provenance ?candidate phase f
+  in
+  match
+    protect Ir.Schedule_outcome.Transform (fun () ->
+        compile_admitted ?lowered_transform ~provenance ctx
+          (lower_admitted ?name ?reuse ctx comp bindings))
+  with
+  | Error failure -> Error failure
+  | Ok code -> (
+      match protect Ir.Schedule_outcome.Backend_link (fun () -> link_code code) with
       | Error failure -> Error failure
-      | Ok (code, (wrapped, payload)) ->
-          let census = (mma, peel, render, volatility, grid, segments, compiled_kernels) in
+      | Ok (wrapped, payload, census) ->
           (* After the link, which has allocated the routine's working pools: a [retain] that raises
              leaves the caller no context to release them through, so they are freed here before its
              exception propagates (review round 1). *)
@@ -1409,14 +1526,9 @@ let compile_outcome ?name ?lowered_transform ?prelowered ?reuse ~provenance ?can
               try
                 keep
                   {
-                    rt_ctx = ctx;
-                    rt_comp = comp;
-                    rt_census = census;
-                    rt_link =
-                      (fun () ->
-                        Ir.Schedule_outcome.protect ~classify_backend:Backend.classify_failure
-                          ~provenance ~phase:Ir.Schedule_outcome.Backend_link ?candidate (link code));
-                    rt_gate = (fun () -> frontend_gate ?prelowered comp);
+                    rt_code = code;
+                    rt_provenance = provenance;
+                    rt_candidate = candidate;
                     rt_relinked = Atomic.make false;
                   }
               with exn ->
@@ -1425,22 +1537,86 @@ let compile_outcome ?name ?lowered_transform ?prelowered ?reuse ~provenance ?can
                 Stdlib.Printexc.raise_with_backtrace exn backtrace);
           Ok (finish_link ctx comp wrapped payload census))
 
-let relink_outcome rt =
-  check_live ~fn:"relink" rt.rt_ctx;
-  rt.rt_gate ();
-  if not (Atomic.compare_and_set rt.rt_relinked false true) then
-    invalid_arg "Context.relink_outcome: this retained code was already relinked";
-  match rt.rt_link () with
-  | Error failure -> Error failure
-  | Ok (wrapped, payload) -> Ok (finish_link rt.rt_ctx rt.rt_comp wrapped payload rt.rt_census)
+let link_outcome_as ~fn ~provenance ?candidate ?(before_link = fun () -> ()) (code : code) =
+  check_live ~fn code.cd_ctx;
+  code.cd_gate ();
+  before_link ();
+  finish_code_link code
+    (protect_stage ~classify_backend:code.cd_classify ~provenance ?candidate
+       Ir.Schedule_outcome.Backend_link (fun () -> link_code code))
 
-let compile ?name ?lowered_transform ?prelowered ?reuse ctx comp bindings =
-  match
-    compile_outcome ?name ?lowered_transform ?prelowered ?reuse
-      ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings
-  with
+let relink_outcome rt =
+  link_outcome_as ~fn:"relink" ~provenance:rt.rt_provenance ?candidate:rt.rt_candidate
+    ~before_link:(fun () ->
+      if not (Atomic.compare_and_set rt.rt_relinked false true) then
+        invalid_arg "Context.relink_outcome: this retained code was already relinked")
+    rt.rt_code
+
+let raise_failed = function
   | Ok result -> result
   | Error failure -> Ir.Schedule_outcome.raise_failure failure
+
+let compile ?name ?lowered_transform ?reuse ctx comp bindings =
+  raise_failed
+    (compile_outcome ?name ?lowered_transform ?reuse ~provenance:Ir.Schedule_outcome.User_schedule
+       ctx comp bindings)
+
+let lower ?name ctx comp bindings =
+  check_live ~fn:"lower" ctx;
+  admit ?name ctx comp;
+  raise_failed
+    (protect_stage ~classify_backend:(backend_classifier ctx)
+       ~provenance:Ir.Schedule_outcome.User_schedule Ir.Schedule_outcome.Transform (fun () ->
+         lower_admitted ?name ctx comp bindings))
+
+let lowering_as_written ~name ?(program = Asgns.empty_comp) ?(bindings = Idx.Empty) lowered =
+  {
+    lw_program = program;
+    lw_admitted = None;
+    lw_stage =
+      {
+        BI.lw_name = name;
+        lw_bindings = bindings;
+        lw_lowered = lowered;
+        lw_demand = Backends.prior_demand program;
+        lw_as_written = true;
+      };
+  }
+
+let lowered (lowering : lowering) = lowering.lw_stage.BI.lw_lowered
+
+let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx (lowering : lowering) =
+  check_live ~fn:"compile_lowered" ctx;
+  (match lowering.lw_admitted with
+  | Some (lineage, frontier) ->
+      if not (phys_equal lineage (lineage_state ctx)) then
+        invalid_arg
+          "Context.compile_lowered: the lowering was made from another context's compilation \
+           lineage (compile it on the context it was lowered on)";
+      if phys_equal frontier ctx.frontier then
+        (* Admitted by [lower] against this very frontier; the gate again, as a link passes it
+           again. *)
+        frontend_gate lowering.lw_program
+      else
+        (* The same lineage state under another frontier: what [lower] decided is not about the
+           routines this context's lineage has since linked. *)
+        admit ~name:lowering.lw_stage.BI.lw_name ctx lowering.lw_program
+  | None ->
+      admit ~name:lowering.lw_stage.BI.lw_name ~as_written:lowering.lw_stage.BI.lw_lowered ctx
+        lowering.lw_program);
+  protect_stage ~classify_backend:(backend_classifier ctx) ~provenance ?candidate
+    Ir.Schedule_outcome.Transform (fun () ->
+      compile_admitted ?lowered_transform ~provenance ctx lowering)
+
+let compile_lowered ?lowered_transform ctx lowering =
+  raise_failed
+    (compile_lowered_outcome ?lowered_transform ~provenance:Ir.Schedule_outcome.User_schedule ctx
+       lowering)
+
+let link_outcome ~provenance ?candidate code =
+  link_outcome_as ~fn:"link" ~provenance ?candidate code
+
+let link code = raise_failed (link_outcome ~provenance:Ir.Schedule_outcome.User_schedule code)
 
 (* {2 Failure classification at the launch/sync boundary (gh-ocannl-536)}
 
@@ -3261,20 +3437,20 @@ type link_delta = Ir.Backend_intf.link_delta = {
 }
 [@@deriving sexp_of, equal]
 
-let link_delta_impl ~fn ~probe ?name ?prelowered ctx lowered segments =
+let link_delta_impl ~fn ~probe ?name ?as_written ctx lowered segments =
   check_live ~fn ctx;
   Backends.query ctx.wrapped
     {
       q =
         (fun (type d r e) ((module Backend) : (d, r, e) Backends.backend_module) c ->
-          Backend.link_delta c ?name ?prelowered ~probe lowered segments);
+          Backend.link_delta c ?name ?as_written ~probe lowered segments);
     }
 
-let link_delta ?name ?prelowered ctx lowered segments =
-  link_delta_impl ~fn:"link_delta" ~probe:false ?name ?prelowered ctx lowered segments
+let link_delta ?name ?as_written ctx lowered segments =
+  link_delta_impl ~fn:"link_delta" ~probe:false ?name ?as_written ctx lowered segments
 
-let probe_link_delta ?name ?prelowered ctx lowered segments =
-  link_delta_impl ~fn:"probe_link_delta" ~probe:true ?name ?prelowered ctx lowered segments
+let probe_link_delta ?name ?as_written ctx lowered segments =
+  link_delta_impl ~fn:"probe_link_delta" ~probe:true ?name ?as_written ctx lowered segments
 
 type link_floor = Ir.Backend_intf.link_floor = {
   lf_working_bytes : int;
@@ -3286,20 +3462,20 @@ type link_floor = Ir.Backend_intf.link_floor = {
 }
 [@@deriving sexp_of, equal]
 
-let link_floor_impl ~fn ~probe ?name ?prelowered ?domain ctx lowered =
+let link_floor_impl ~fn ~probe ?name ?as_written ?domain ctx lowered =
   check_live ~fn ctx;
   Backends.query ctx.wrapped
     {
       q =
         (fun (type d r e) ((module Backend) : (d, r, e) Backends.backend_module) c ->
-          Backend.link_floor c ?name ?prelowered ?domain ~probe lowered);
+          Backend.link_floor c ?name ?as_written ?domain ~probe lowered);
     }
 
-let link_floor ?name ?prelowered ?domain ctx lowered =
-  link_floor_impl ~fn:"link_floor" ~probe:false ?name ?prelowered ?domain ctx lowered
+let link_floor ?name ?as_written ?domain ctx lowered =
+  link_floor_impl ~fn:"link_floor" ~probe:false ?name ?as_written ?domain ctx lowered
 
-let probe_link_floor ?name ?prelowered ?domain ctx lowered =
-  link_floor_impl ~fn:"probe_link_floor" ~probe:true ?name ?prelowered ?domain ctx lowered
+let probe_link_floor ?name ?as_written ?domain ctx lowered =
+  link_floor_impl ~fn:"probe_link_floor" ~probe:true ?name ?as_written ?domain ctx lowered
 
 let global_debug_info ctx =
   Backends.query ctx.wrapped

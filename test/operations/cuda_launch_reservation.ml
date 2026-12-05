@@ -162,8 +162,9 @@ let link_program ?ctx ?(bindings = Idx.Empty) ~name ~graph (o, out) =
     else
       let ctx = match ctx with Some ctx -> ctx | None -> Lazy.force base_ctx in
       let static_indices = Idx.bound_symbols bindings in
-      Context.compile ~name ~prelowered:o ~lowered_transform:(two_segments ~static_indices) ctx
-        Ir.Assignments.empty_comp bindings
+      Context.link
+        (Context.compile_lowered ~lowered_transform:(two_segments ~static_indices) ctx
+           (Context.lowering_as_written ~name ~bindings o))
   in
   (linked, out)
 
@@ -358,9 +359,12 @@ let () =
            let r =
              if not graph then link_outcome ~name ~provenance:SO.User_schedule o
              else
-               Context.compile_outcome ~name ~prelowered:o
-                 ~lowered_transform:(two_segments ~static_indices:[]) ~provenance:SO.User_schedule
-                 (Lazy.force base_ctx) Ir.Assignments.empty_comp Idx.Empty
+               Result.bind
+                 (Context.compile_lowered_outcome
+                    ~lowered_transform:(two_segments ~static_indices:[])
+                    ~provenance:SO.User_schedule (Lazy.force base_ctx)
+                    (Context.lowering_as_written ~name o))
+                 ~f:(Context.link_outcome ~provenance:SO.User_schedule)
            in
            (match r with
            | Error (SO.Classified { cause; _ }) ->

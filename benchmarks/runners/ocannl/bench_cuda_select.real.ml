@@ -180,10 +180,12 @@ let compile ~root ~target ~blend work =
   let ((ctx, routine), sources), ptx =
     Mma.with_ptx_target target (fun () ->
         Cuda_backend.with_select_rendering ~blend (fun () ->
-            Context.compile ~name:work.name
-              ~prelowered:(Bench_harness.scratch_segment work.segment)
-              ~lowered_transform:(fun segment -> [ segment ])
-              root Ir.Assignments.empty_comp Ir.Indexing.Empty))
+            Context.link
+              (Context.compile_lowered
+                 ~lowered_transform:(fun segment -> [ segment ])
+                 root
+                 (Context.lowering_as_written ~name:work.name
+                    (Bench_harness.scratch_segment work.segment)))))
   in
   match (sources, ptx) with
   | [ source ], [ { Mma.device_cc; target = Some arch } ] ->

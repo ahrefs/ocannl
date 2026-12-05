@@ -222,8 +222,9 @@ let compile_and_run ~name shape =
   let ((ctx, routine), bracketed), bracketed_render =
     Cs.with_render_census (fun () ->
         Cs.with_peel_census (fun () ->
-            Context.compile ~name ~prelowered:o (Lazy.force base_ctx) Ir.Assignments.empty_comp
-              prog.bindings))
+            Context.link
+              (Context.compile_lowered (Lazy.force base_ctx)
+                 (Context.lowering_as_written ~name ~bindings:prog.bindings o))))
   in
   prog.bind routine.Context.bindings;
   (* Every shape accumulates into [out] read-before-write, from zero: seeded, since allocation-time

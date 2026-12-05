@@ -69,9 +69,11 @@ let bump_routine state ~name =
       (L.loop ~upto:3 i (L.set_at state (L.iter i) (L.add (L.get state [| L.iter i |]) (L.c 1.))))
   in
   let comp = { Asgns.empty_comp with embedded_nodes = Set.singleton (module Tn) state } in
-  Context.compile ~name ~prelowered:bump
-    ~lowered_transform:(fun o -> [ o ])
-    (Context.auto ()) comp Ir.Indexing.Empty
+  Context.link
+    (Context.compile_lowered
+       ~lowered_transform:(fun o -> [ o ])
+       (Context.auto ())
+       (Context.lowering_as_written ~name ~program:comp bump))
 
 (* Hex, so the parent's claim is on the bits the child read rather than on a rounded rendering. *)
 let child () =

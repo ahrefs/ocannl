@@ -92,8 +92,8 @@ module Refusing_driver = struct
                detail = c ^ " refused by the test's driver (gh-ocannl-2310)";
              } ))
 
-  let compile_outcome ?name ?lowered_transform ?prelowered ?reuse ~provenance ?candidate ?retain ctx
-      comp bindings =
+  let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp
+      bindings =
     let lowered_transform =
       match (lowered_transform, candidate, !allow) with
       | Some transform, Some c, Some k ->
@@ -110,8 +110,8 @@ module Refusing_driver = struct
       | transform, _, _ -> transform
     in
     let outcome =
-      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?prelowered ?reuse
-        ~provenance ?candidate ?retain ctx comp bindings
+      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate
+        ?retain ctx comp bindings
     in
     (match outcome with
     | Ok (_, routine) -> compiles := (routine_id routine, provenance, candidate) :: !compiles

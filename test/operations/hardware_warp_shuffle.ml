@@ -501,10 +501,12 @@ let () =
     ~f:(fun ic -> not ic.LL.ic_uniform);
   Generated.arm name;
   let outcome =
-    Context.compile_outcome ~name ~prelowered:o
-      ~lowered_transform:(fun x -> [ x ])
-      ~provenance:Ir.Schedule_outcome.Candidate (Lazy.force L.base_ctx) Asgns.empty_comp
-      Ir.Indexing.Empty
+    Result.bind
+      (Context.compile_lowered_outcome
+         ~lowered_transform:(fun x -> [ x ])
+         ~provenance:Ir.Schedule_outcome.Candidate (Lazy.force L.base_ctx)
+         (Context.lowering_as_written ~name o))
+      ~f:(Context.link_outcome ~provenance:Ir.Schedule_outcome.Candidate)
   in
   let refused =
     match outcome with
@@ -649,10 +651,12 @@ let () =
     | None -> false);
   Generated.arm name;
   let outcome =
-    Context.compile_outcome ~name ~prelowered:o
-      ~lowered_transform:(fun x -> [ x ])
-      ~provenance:Ir.Schedule_outcome.Candidate (Lazy.force L.base_ctx) Asgns.empty_comp
-      Ir.Indexing.Empty
+    Result.bind
+      (Context.compile_lowered_outcome
+         ~lowered_transform:(fun x -> [ x ])
+         ~provenance:Ir.Schedule_outcome.Candidate (Lazy.force L.base_ctx)
+         (Context.lowering_as_written ~name o))
+      ~f:(Context.link_outcome ~provenance:Ir.Schedule_outcome.Candidate)
   in
   let refused =
     match outcome with

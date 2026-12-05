@@ -1519,11 +1519,14 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
           ~f:(fun v -> cell := !v))
   in
   let compile () =
-    Context.compile_outcome
-      ~name:(Printf.sprintf "%s__kernel%d" shipped.Context.name i)
-      ~prelowered:(scratch_segment seg)
-      ~lowered_transform:(fun o -> [ o ])
-      ~provenance:Ir.Schedule_outcome.User_schedule ctx Ir.Assignments.empty_comp bindings
+    Result.bind
+      (Context.compile_lowered_outcome
+         ~lowered_transform:(fun o -> [ o ])
+         ~provenance:Ir.Schedule_outcome.User_schedule ctx
+         (Context.lowering_as_written
+            ~name:(Printf.sprintf "%s__kernel%d" shipped.Context.name i)
+            ~bindings (scratch_segment seg)))
+      ~f:(Context.link_outcome ~provenance:Ir.Schedule_outcome.User_schedule)
   in
   (bind, compile)
 

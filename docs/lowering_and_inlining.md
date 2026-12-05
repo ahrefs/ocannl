@@ -573,7 +573,7 @@ computation is evaluated at each consumption site, with whatever its materialize
 that moment. Within a single routine's lowering the distinction rarely surfaces — high-level code
 is effectively single-assignment per step — but cross-routine sharing (a later routine consuming a
 computation an earlier routine committed **Virtual**) and hand-built incremental flows
-(`Context.decide_inline`, the `?prelowered` seam) make it observable: when something writes one of
+(`Context.decide_inline`, the as-written seam) make it observable: when something writes one of
 the computation's leaves between the deferring routine and the consuming read, the consumer
 observes the *new* value, whereas the materialized reading of the same program text snapshots the
 leaf as of the deferring routine's execution point.

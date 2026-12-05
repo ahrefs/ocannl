@@ -16,9 +16,9 @@
 
    Structural pins say what the optimizer BUILT; virtualization rewrites what value a cell holds, so
    every case also has an EXECUTED leg (gh-ocannl-589): the very same [optimized] record is compiled
-   through the [?prelowered] seam (gh-ocannl-562, worked out in [prelowered_seam.ml]), seeded, run,
-   and its outputs checked against an OCaml reference, plus — where the producer virtualizes —
-   against a second arm that re-specializes the same code with the producer's placement pre-decided
+   through the as-written seam (gh-ocannl-562, worked out in [prelowered_seam.ml]), seeded, run, and
+   its outputs checked against an OCaml reference, plus — where the producer virtualizes — against a
+   second arm that re-specializes the same code with the producer's placement pre-decided
    [On_device]. That second arm is what pins the solved index and its range guard to the
    materialized reading of the same program: exactly the cells the scatter would have written must
    carry the scattered value, and the rest the init value. *)

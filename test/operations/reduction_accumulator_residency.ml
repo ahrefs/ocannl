@@ -295,9 +295,11 @@ let () =
   let program = seq init reduction in
   let opt = optimize_scoped ~materialized:[ src; out ] ~name:"res_expanded" ~raw:program program in
   let ref_ctx, ref_r =
-    Context.compile ~name:"res_expanded_reference" ~prelowered:opt
-      ~lowered_transform:(fun o -> [ { o with LL.llc = init }; { o with LL.llc = reduction } ])
-      (Context.auto ()) Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun o -> [ { o with LL.llc = init }; { o with LL.llc = reduction } ])
+         (Context.auto ())
+         (Context.lowering_as_written ~name:"res_expanded_reference" opt))
   in
   let seed = [ (src, Array.init 8 ~f:(fun n -> elem (n / 4) (n % 4))); (out, [| -7.; -9. |]) ] in
   let ref_ctx = run_linked (ref_ctx, ref_r) ~seed in
@@ -454,9 +456,11 @@ let () =
       ~name:"res_extent" program
   in
   let ctx, routine =
-    Context.compile ~name:"res_extent" ~prelowered:optimized
-      ~lowered_transform:(fun x -> [ x ])
-      (Context.auto ()) Ir.Assignments.empty_comp bindings
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun x -> [ x ])
+         (Context.auto ())
+         (Context.lowering_as_written ~name:"res_extent" ~bindings optimized))
   in
   Idx.find_exn routine.Context.bindings extent := 1;
   let ctx =

@@ -10,13 +10,13 @@
    store built that way is accepted. Heterogeneous slots (a [Where] condition) keep their
    annotation, unchecked.
 
-   gh-ocannl-1739: [C_syntax.compile_proc] runs the same check on the way out. A [?prelowered]
-   routine skips [optimize], so the exit gate is the only one it meets. The optimizer's own output
-   passes it because the optimizer re-describes the annotations its rewrites leave stale (a
-   collapsed scope of another precision, an elided arm) -- its input passed the entry gate, so none
-   of them is a builder's request; [Low_level.describe_operand_precisions] does it. [Schedule.apply]
-   applies it to a schedule's result when the program the schedule started from passes the check, so
-   a [?prelowered] request still reaches the gate through a schedule.
+   gh-ocannl-1739: [C_syntax.compile_proc] runs the same check on the way out. An as-written routine
+   skips [optimize], so the exit gate is the only one it meets. The optimizer's own output passes it
+   because the optimizer re-describes the annotations its rewrites leave stale (a collapsed scope of
+   another precision, an elided arm) -- its input passed the entry gate, so none of them is a
+   builder's request; [Low_level.describe_operand_precisions] does it. [Schedule.apply] applies it
+   to a schedule's result when the program the schedule started from passes the check, so an
+   as-written request still reaches the gate through a schedule.
 
    gh-ocannl-1788: that includes a request on a load. [simplify] used to re-annotate every load at
    its storage precision, which erased such a request before the gate could judge it (and, in a
@@ -60,7 +60,7 @@ let link_outcome name o =
   | exception Invalid_argument msg -> (Error msg, "")
 
 (* A bfloat store of a bfloat sum whose operands are annotated [annotate], reaching code generation
-   through the [?prelowered] seam: the optimizer sees only the descriptive twin. *)
+   through the as-written seam: the optimizer sees only the descriptive twin. *)
 let prelowered ?(scheduled = false) ?(value = fun ~x p -> LL.Binop (Ops.Add, (x, p), (x, p))) name
     ~annotate =
   let s = Ll_test.sym () in
@@ -111,7 +111,7 @@ let stale_nested () =
   let product = LL.Binop (Ops.Mul, (sum, bf), x) in
   Ll_test.loop_n s n (Ll_test.set out_f i (LL.Binop (Ops.Add, x, (product, bf))))
 
-(* A [?prelowered] bfloat sum whose second operand is a single scope over a bfloat load, annotated
+(* An as-written bfloat sum whose second operand is a single scope over a bfloat load, annotated
    single: the scope's own precision, so descriptive as written. A schedule's trailing simplify
    collapses the scope into the sum (exactly: the widening loses nothing), leaving the load
    annotated single. *)
@@ -128,7 +128,7 @@ let scheduled_collapse name =
   let o = Ir.Schedule.apply [ Ir.Schedule.Retype { axis = s; ty = LL.Serial } ] o in
   (o, Ll_test.count_scopes o.LL.llc)
 
-(* A [?prelowered] bfloat store selecting on a bfloat load whose condition slot -- a heterogeneous
+(* An as-written bfloat store selecting on a bfloat load whose condition slot -- a heterogeneous
    one, evaluated at its own annotation -- is annotated half, through a schedule. Returns the
    condition annotations left in the scheduled program. *)
 let scheduled_condition name =
@@ -197,12 +197,12 @@ let () =
                LL.Ternop (Ops.Where, (get in_bf, half), (get in_bf, bf), (LL.Constant 0., bf)) ))));
   Verdict.case "the exit gate (gh-ocannl-1739)" (fun () ->
       refused
-        "a ?prelowered routine carrying the old leg's form is refused at codegen's exit gate, \
+        "an as-written routine carrying the old leg's form is refused at codegen's exit gate, \
          naming the destination, both precisions and the remedy"
         ~needles:
           [ "C_syntax.compile_proc"; "Operand 1 of Add"; "annotated single"; "here bfloat16" ]
         (prelowered "opx_req" ~annotate:f32);
-      accepted "the same ?prelowered routine annotated bfloat16 compiles"
+      accepted "the same as-written routine annotated bfloat16 compiles"
         (prelowered "opx_ok" ~annotate:bf);
       refused
         "a load's request reaches the exit gate through a schedule too: simplification keeps a \
@@ -232,7 +232,7 @@ let () =
       accepted "the optimized routine compiles through the exit gate" (link_outcome "opx_col" o);
       let o, scopes = scheduled_collapse "opx_sch" in
       p
-        "a descriptive ?prelowered routine stays descriptive through a schedule whose simplify \
+        "a descriptive as-written routine stays descriptive through a schedule whose simplify \
          collapses a single scope"
         (scopes = 0 && Option.is_none (LL.operand_precision_violation o.LL.llc));
       accepted "the scheduled routine compiles through the exit gate" (link_outcome "opx_sch" o);

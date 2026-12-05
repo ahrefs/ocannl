@@ -145,8 +145,14 @@ let () =
      and then accumulated into the owner. *)
   let%cd copy_merge = tmp =: owner_g.merge in
   let%cd add_temp = owner_g =+ tmp in
-  let copy_code = Backend.compile (Backend.empty_optimize_ctx ()) Idx.Empty copy_merge in
-  let add_code = Backend.compile (Backend.empty_optimize_ctx ()) Idx.Empty add_temp in
+  let copy_code =
+    Backend.compile_lowered
+      (Backends.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty copy_merge)
+  in
+  let add_code =
+    Backend.compile_lowered
+      (Backends.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty add_temp)
+  in
   (match
      Backend.device_to_device owner_g.Tensor.value ~into_merge_buffer:Copy ~dst:ctx0 ~src:ctx1
    with

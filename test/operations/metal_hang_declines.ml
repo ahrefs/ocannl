@@ -75,8 +75,8 @@ let contained_cause stage =
 module Hang_driver = struct
   include Autotune.Context_driver
 
-  let compile_outcome ?name ?lowered_transform ?prelowered ?reuse ~provenance ?candidate ?retain ctx
-      comp bindings =
+  let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp
+      bindings =
     Option.iter candidate ~f:(fun label ->
         compile_trace := (!windows_completed, label) :: !compile_trace);
     let aimed =
@@ -99,8 +99,8 @@ module Hang_driver = struct
                  execution_effect = SO.No_device_writes;
                })
       | Some Run | None ->
-          Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?prelowered ?reuse
-            ~provenance ?candidate ?retain ctx comp bindings
+          Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?reuse ~provenance
+            ?candidate ?retain ctx comp bindings
     in
     (match (aimed, outcome) with
     | Some Run, Ok (_, routine) -> contained_routine := Some (routine_id routine)

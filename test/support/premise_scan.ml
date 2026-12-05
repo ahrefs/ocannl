@@ -38,14 +38,14 @@
    followed by a read of a stored node. For Context.get_values the run must be Train.forward_once,
    Train.update_once (both positional arguments supplied), or Context.run (two positional arguments)
    using the context and routine from the same Context.compile (three positional arguments, no
-   ~/?prelowered or ~/?reuse), or rerunning that routine on the returned context. The read must name
-   the [.value] or [.Tensor.value] of the same tensor binding passed to the _once call or to
-   Train.forward directly in the compile's assignments slot. Those calls materialize that tensor.
-   Otherwise an explicit [Train.set_materialized node] statement must precede the _once call or
-   compile in its scope. The statement and read must name the same node expression (printed AST:
-   identifiers, field projections and one-argument applications of identifiers), with each name
-   resolving to the same binding. All Train paths also accept Ocannl. For opaque routine
-   construction (including prelowered code and reused lowering), a read can check storage at
+   ~/?reuse), or rerunning that routine on the returned context. The read must name the [.value] or
+   [.Tensor.value] of the same tensor binding passed to the _once call or to Train.forward directly
+   in the compile's assignments slot. Those calls materialize that tensor. Otherwise an explicit
+   [Train.set_materialized node] statement must precede the _once call or compile in its scope. The
+   statement and read must name the same node expression (printed AST: identifiers, field
+   projections and one-argument applications of identifiers), with each name resolving to the same
+   binding. All Train paths also accept Ocannl. For opaque routine construction (including the
+   staged compile of an as-written lowering, and a reused lowering), a read can check storage at
    runtime: match Context.observability ctx node with Context.Stored -> Context.get_values ctx node,
    with the same two identifiers and a nonreturning wildcard fallback. A Virtual node can be
    recomputed on read (gh-ocannl-777), so an unchecked read confers nothing. Local wrappers,
@@ -371,8 +371,7 @@ let rec value fuel env e =
           | [ _; comp; _ ] ->
               let opaque =
                 List.exists args ~f:(function
-                  | (Labelled ("prelowered" | "reuse") | Optional ("prelowered" | "reuse")), _ ->
-                      true
+                  | (Labelled "reuse" | Optional "reuse"), _ -> true
                   | _ -> false)
               in
               (* These facts share this call's result even when another compile in the same lexical

@@ -917,6 +917,11 @@ module Impl = struct
             them (gh-ocannl-707). *)
     assemble : (int list -> string[@sexp.opaque]);
     key_text : (int -> string[@sexp.opaque]);
+    routine_logging : bool;
+        (** Whether the source was rendered with routine logging ([Utils.debug_log_from_routines]):
+            the compile option that has to agree with the text. Read when the source is rendered,
+            since a link is a stage of its own (gh-ocannl-852) and the setting can have changed by
+            then. *)
     resolved : resolved_memo;
   }
   [@@deriving sexp_of]
@@ -1982,9 +1987,15 @@ module Impl = struct
     List.exists (String.substr_index_all msg ~may_overlap:false ~pattern:prefix) ~f:(fun i ->
         diagnosed_at (i + String.length prefix))
 
-  (* The compile options a link compiles under, computed once per link: what the kernel code cache
-     keys on is what [compile_metal_source] applies. *)
+  (* The compile options of a compile made now, under the current routine-logging setting. *)
   let metal_option_state () = Compiler_options.metal_of_run ~math_api:(Lazy.force runtime_math_api)
+
+  (* The compile options a link compiles [k] under, computed once per link: what the kernel code
+     cache keys on is what [compile_metal_source] applies. The routine-logging part is the one the
+     source was rendered under, not the setting at link time. *)
+  let kernels_option_state (k : kernels) =
+    Compiler_options.metal ~routine_logging:k.routine_logging
+      ~math_api:(Lazy.force runtime_math_api)
 
   (* Writes [source] as the [<name>.metal] build artifact when debug files are on: the extension is
      the backend's stated [source_extension] fact, which test-side readers are held equal to. *)
@@ -2148,6 +2159,7 @@ module Impl = struct
         given_names = names;
         assemble = r.assemble;
         key_text = r.key_text;
+        routine_logging = Utils.debug_log_from_routines ();
         resolved = ref None;
       } )
 
@@ -2230,7 +2242,7 @@ module Impl = struct
   let resolve_kernels_afresh (device : device) (k : kernels) =
     let n = Array.length k.symbols in
     let all = List.init n ~f:Fn.id in
-    let option_state = metal_option_state () in
+    let option_state = kernels_option_state k in
     (* The routine's full source is its [.metal] artifact whatever is compiled: the debug view of
        what codegen emitted (and what tests read) does not depend on what the cache held. *)
     let metal_file = write_source_artifact ~name:k.artifact_name k.source in

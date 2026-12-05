@@ -211,45 +211,36 @@ val advances_to_next_backend : exn -> bool
 val compile :
   ?name:string ->
   ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-  ?prelowered:Ir.Low_level.optimized ->
   ?reuse:Ir.Lowering_reuse.t ->
   t ->
   Ir.Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   t * routine
-(** Compile assignments into an executable routine. Returns updated context and the compiled
-    routine. The returned context carries the updated compilation frontier for dependency tracking;
-    the input context is unchanged (see {!section:execution_deps}). [name] names the routine and its
-    compilation artifacts (generated source files, kernel functions); if omitted, the name is
-    derived from the comp's {!Ir.Assignments.Block_comment} labels via
-    {!Ir.Assignments.get_name_exn}, which raises if the comp contains no block comment.
-    [lowered_transform] rewrites the optimized lowered code before backend compilation — the seam
-    for schedule transforms and for hand-annotating hardware axis types in tests
-    (docs/design/axis-types-for-loops.md). It returns the routine's kernel segments, so a
-    whole-routine transform returns a singleton ([fun o -> [ f o ]]) and a transform that splits the
-    routine into several kernels (fission) returns one element per segment; the segments run
-    back-to-back on the routine's stream with device-side events at the boundaries, like
+(** Compile assignments into an executable routine: the composition of the three stages {!lower},
+    {!compile_lowered} and {!link} (see {!section:stages}), admitting the program once. Returns
+    updated context and the compiled routine. The returned context carries the updated compilation
+    frontier for dependency tracking; the input context is unchanged (see
+    {!section:execution_deps}). [name] names the routine and its compilation artifacts (generated
+    source files, kernel functions); if omitted, the name is derived from the comp's
+    {!Ir.Assignments.Block_comment} labels via {!Ir.Assignments.get_name_exn}, which raises if the
+    comp contains no block comment. [lowered_transform] rewrites the optimized lowered code before
+    backend compilation — the seam for schedule transforms and for hand-annotating hardware axis
+    types in tests (docs/design/axis-types-for-loops.md). It returns the routine's kernel segments,
+    so a whole-routine transform returns a singleton ([fun o -> [ f o ]]) and a transform that
+    splits the routine into several kernels (fission) returns one element per segment; the segments
+    run back-to-back on the routine's stream with device-side events at the boundaries, like
     {!Ir.Schedule.maybe_default_schedules}' segments. It must return a non-empty list. On a GPU
     backend the kernel list -- the transform's, or the default schedules' without one -- then goes
     through zero elision ([gpu_elide_covered_zeros], gh-ocannl-1257): a covering zero whose node an
     accumulation next covers is dropped, and the accumulation opens from zero itself, with values
     unchanged.
 
-    [prelowered] (gh-ocannl-562) is a test seam, exempt from that elision: it replaces this
-    compile's lowering of [comp] with the given optimized code, which then drives codegen AND the
-    analysis layer (I/O classification, liveness planning, the context-buffer delta) alike — so a
-    hand-built {!Ir.Low_level.optimized} can be seeded with {!set_values}, run, and read back with
-    {!get_values}, rather than only analyzed. Pass [~name] and {!Ir.Assignments.empty_comp} unless
-    the routine's nodes must settle against a prior context. The record's [optimize_ctx] becomes the
-    returned context's lineage state, so the caller owns its provenance; production code should not
-    use this parameter.
-
     [reuse] (gh-ocannl-1526) is a lowering cell ({!Ir.Lowering_reuse}) shared by the compiles of one
     search: the first compile handed it lowers [comp] and leaves a snapshot, every later one takes a
     private copy of that snapshot instead of lowering again, and everything downstream of lowering
     (the transform, zero elision, analysis, codegen, link) runs as on a fresh lowering. Every
     compile given one cell must name the same context, [comp], bindings and [name]; another raises
-    [Invalid_argument]. Exclusive with [prelowered].
+    [Invalid_argument].
 
     Refuses a {!release}d context with {!Ir.Utils.User_error}, raised rather than returned as an
     outcome by {!compile_outcome} as well. Likewise refuses, before lowering anything, a [comp]
@@ -302,16 +293,105 @@ val compile :
     has its initial values as data, so a fetch into it is refused too. The host-side twin is
     {!from_host}'s gh-ocannl-2021 refusal. *)
 
+(** {2:stages The compile stages}
+
+    A compile is three stages, each a function of its own, and {!compile} is their composition:
+    {!lower} turns a program into a {!type-lowering}, {!compile_lowered} turns a lowering into
+    {!type-code}, and {!link} turns code into a routine of a new context. No stage is skipped by a
+    flag: code that has its own lowering -- hand-built IR -- enters at the second stage, through
+    {!lowering_as_written}. *)
+
+type lowering
+(** A lowering: the optimized code of one routine, its name and bindings, and what its program asks
+    of the context the routine is linked on. {!compile_lowered} consumes it -- codegen settles
+    placements in its lineage state, alias planning and fission write its node registry -- so each
+    lowering is compiled once. *)
+
+type code
+(** Compiled code, not yet linked: the backend's code and the rendering censuses its codegen
+    collected, together with the context it was compiled from (gh-ocannl-1440). It holds no working
+    pools -- those are allocated by a link -- and its code module is reclaimed with it. *)
+
+val lower : ?name:string -> t -> Ir.Assignments.comp -> Ir.Indexing.unit_bindings -> lowering
+(** The first stage: admits the program to the context's compilation lineage -- every refusal
+    {!compile} documents, decided before anything is lowered -- and lowers it, forking the lineage
+    state so that the compile's decisions stay out of the argument context. [name] as for
+    {!compile}. A failure of the lowering itself is raised as {!compile} raises it. *)
+
+val lowering_as_written :
+  name:string ->
+  ?program:Ir.Assignments.comp ->
+  ?bindings:Ir.Indexing.unit_bindings ->
+  Ir.Low_level.optimized ->
+  lowering
+(** A hand-built lowering (gh-ocannl-562, a test seam): the given optimized code stands where
+    {!lower}'s would, and then drives codegen AND the analysis layer (I/O classification, liveness
+    planning, the context-buffer delta) alike -- so a hand-built {!Ir.Low_level.optimized} can be
+    compiled, linked, seeded with {!set_values}, run, and read back with {!get_values}, rather than
+    only analyzed. Compiled as written: exempt from the zero elision {!compile} documents, though
+    not from the default schedule annotator -- pass {!compile_lowered}
+    [~lowered_transform:(fun o -> [ o ])] to keep the code exactly as built. The record's
+    [optimize_ctx] becomes the linked context's lineage state, so the caller owns its provenance;
+    production code should not use this function.
+
+    [program] is the program the routine stands for, when it has one (gh-ocannl-2598: a rewritten
+    lowering of a real computation): its nodes then settle against the prior context as a compile of
+    it would have them, and it is admitted to the lineage where the lowering is compiled. Without
+    one the routine demands nothing of a prior context and owns no fragment; its inputs are supplied
+    through the context after linking. [bindings] defaults to {!Ir.Indexing.Empty}. *)
+
+val lowered : lowering -> Ir.Low_level.optimized
+(** The optimized code of a lowering, as {!compile_lowered} receives it (before the zero sinking of
+    {!lowered_transform_input}). Shared with the lowering, not a copy. *)
+
+val compile_lowered :
+  ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+  t ->
+  lowering ->
+  code
+(** The second stage: schedules the lowering ([lowered_transform] as for {!compile}), renders and
+    compiles its kernels. A lowering made by {!lower} is compiled on the context it was lowered on
+    ([Invalid_argument] on another compilation lineage; admitted again where that lineage has since
+    linked other routines); a hand-built one is admitted here, to the context given. Refuses a
+    {!release}d context like {!compile}, and passes the frontend gate again. Nothing is allocated on
+    the device: that is the link's. *)
+
+val link : code -> t * routine
+(** The third stage: links the code on the context it was compiled from. Returns the updated context
+    and the routine, as {!compile} does. Each link of one code is a fresh link: a new working-pool
+    delta, a new routine id and execution frontier, and the same [mma], [peel], [volatility],
+    [segments] and per-kernel figures -- no codegen and no device compile after the first. The
+    routines of several links are alternatives, as sibling compiles are; their contexts share the
+    lineage state the code was compiled under. Passes the frontend gate again (gh-ocannl-1301: a
+    tainted session or a discarded node refuses it), and refuses a {!release}d source context like
+    {!compile}. *)
+
+val compile_lowered_outcome :
+  ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+  provenance:Ir.Schedule_outcome.provenance ->
+  ?candidate:string ->
+  t ->
+  lowering ->
+  code Ir.Schedule_outcome.outcome
+(** Containment-aware form of {!compile_lowered}, as {!compile_outcome} is of {!compile}: a failure
+    of scheduling, codegen or the device compile is returned classified (phase [Transform] unless
+    raised under a later one); the admission refusals are raised. *)
+
+val link_outcome :
+  provenance:Ir.Schedule_outcome.provenance ->
+  ?candidate:string ->
+  code ->
+  (t * routine) Ir.Schedule_outcome.outcome
+(** Containment-aware form of {!link}: a link the device refuses is returned classified (phase
+    [Backend_link]). *)
+
 type retained
-(** Compiled code that a successful {!compile_outcome} handed to its [retain] callback: the
-    backend's code and the rendering censuses its codegen collected, together with the context it
-    was compiled from (gh-ocannl-1440). It holds no working pools -- those are allocated by a link
-    -- and its code module is reclaimed with it. *)
+(** The code of a successful {!compile_outcome}, as handed to its [retain] callback: kept for one
+    later link ({!relink_outcome}) classified like that compile (gh-ocannl-1440). *)
 
 val compile_outcome :
   ?name:string ->
   ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
-  ?prelowered:Ir.Low_level.optimized ->
   ?reuse:Ir.Lowering_reuse.t ->
   provenance:Ir.Schedule_outcome.provenance ->
   ?candidate:string ->
@@ -326,15 +406,14 @@ val compile_outcome :
     an exception it raises propagates after the routine just linked has been released. *)
 
 val relink_outcome : retained -> (t * routine) Ir.Schedule_outcome.outcome
-(** Links retained code again on the context it was compiled from, as a fresh link of the same code:
-    a new working-pool delta, a new routine id and execution frontier, the same [mma], [peel],
-    [volatility] and [segments] as the compile that produced it, and a link failure classified like
-    the compile's own (phase [Backend_link]). No codegen and no device compile: this is how a search
-    that validated a cached schedule by compiling it, then released the compile, ships it without
-    compiling it twice. It passes the compile's frontend gate again (gh-ocannl-1301: a tainted
-    session or a discarded node refuses it). At most once per retained value ([Invalid_argument] on
-    a second call); refuses a {!release}d source context like {!compile}. A backend-level code cache
-    composes with it: the relink is the backend's own [link]. *)
+(** Links retained code again on the context it was compiled from: {!link_outcome} of that code,
+    with a link failure classified like the compile's own (phase [Backend_link]). No codegen and no
+    device compile: this is how a search that validated a cached schedule by compiling it, then
+    released the compile, ships it without compiling it twice. It passes the compile's frontend gate
+    again (gh-ocannl-1301: a tainted session or a discarded node refuses it). At most once per
+    retained value ([Invalid_argument] on a second call); refuses a {!release}d source context like
+    {!compile}. A backend-level code cache composes with it: the relink is the backend's own [link].
+*)
 
 val backend_compiles : unit -> int
 (** How many backend compiles have completed on the calling domain (gh-ocannl-1440): each code
@@ -927,7 +1006,7 @@ type link_delta = Ir.Backend_intf.link_delta = {
 
 val link_delta :
   ?name:string ->
-  ?prelowered:bool ->
+  ?as_written:bool ->
   t ->
   Ir.Low_level.optimized ->
   Ir.Low_level.optimized list ->
@@ -939,8 +1018,8 @@ val link_delta :
     routine's footprint: nodes [ctx] already holds and constants the device already caches are left
     out, exactly as the link's own allocator leaves them out, by the same plan. Link-free and
     hermetic: no codegen, no allocation, no pool id minted, and no effect on [lowered], [segments]
-    or [ctx] (placement forcing and store fold-back run on copies). Pass [~prelowered:true] for a
-    compile given [?prelowered], whose zeros are compiled as written.
+    or [ctx] (placement forcing and store fold-back run on copies). Pass [~as_written:true] for a
+    lowering made by {!lowering_as_written}, whose zeros are compiled as written.
 
     It predicts the bytes the link REQUESTS, pool by pool; the driver's page rounding, and memory
     the driver allocates for itself (loaded code, kernel local memory), come on top. Contrast
@@ -948,7 +1027,7 @@ val link_delta :
 
 val probe_link_delta :
   ?name:string ->
-  ?prelowered:bool ->
+  ?as_written:bool ->
   t ->
   Ir.Low_level.optimized ->
   Ir.Low_level.optimized list ->
@@ -974,7 +1053,7 @@ type link_floor = Ir.Backend_intf.link_floor = {
 
 val link_floor :
   ?name:string ->
-  ?prelowered:bool ->
+  ?as_written:bool ->
   ?domain:Ir.Backend_intf.link_floor_domain ->
   t ->
   Ir.Low_level.optimized ->
@@ -1002,7 +1081,7 @@ val lowered_transform_input : Ir.Low_level.optimized -> Ir.Low_level.optimized
 
 val probe_link_floor :
   ?name:string ->
-  ?prelowered:bool ->
+  ?as_written:bool ->
   ?domain:Ir.Backend_intf.link_floor_domain ->
   t ->
   Ir.Low_level.optimized ->

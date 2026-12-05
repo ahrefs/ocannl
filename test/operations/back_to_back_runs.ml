@@ -93,7 +93,9 @@ let llc =
 let compile ~name =
   let o = Ll_test.optimize ~materialized:[ counter; ones; steps ] ~name llc in
   let ctx = Context.auto () in
-  let ctx, routine = Context.compile ~name ~prelowered:o ctx Ir.Assignments.empty_comp Idx.Empty in
+  let ctx, routine =
+    Context.link (Context.compile_lowered ctx (Context.lowering_as_written ~name o))
+  in
   let ctx = Context.set_values ctx ones ones_values in
   let ctx = Context.set_values ctx steps step_values in
   let ctx = Context.set_values ctx counter [| 0. |] in

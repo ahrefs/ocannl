@@ -85,9 +85,11 @@ let exec_handbuilt ~name ~shared ~inputs ~out ?(prefill = true) (llc : LL.t) : f
   in
   let ctx = Context.auto () in
   let ctx, routine =
-    Context.compile ~name ~prelowered:opt
-      ~lowered_transform:(fun x -> [ x ])
-      ctx Asgns.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun x -> [ x ])
+         ctx
+         (Context.lowering_as_written ~name opt))
   in
   let ctx = List.fold inputs ~init:ctx ~f:(fun ctx (tn, vals) -> Context.set_values ctx tn vals) in
   let ctx =
@@ -824,9 +826,11 @@ let () =
     }
   in
   let src_ctx, _ =
-    Context.compile ~name:"s678_mg_seed" ~prelowered:src_opt
-      ~lowered_transform:(fun x -> [ x ])
-      (Context.auto ()) Asgns.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun x -> [ x ])
+         (Context.auto ())
+         (Context.lowering_as_written ~name:"s678_mg_seed" src_opt))
   in
   let src_ctx = Context.set_values src_ctx msrc mvals in
   let traced_store = Hashtbl.create (module Tn) in
@@ -851,9 +855,11 @@ let () =
   in
   let dst_ctx = Context.copy ~into_merge_buffer:Copy ~src:src_ctx ~dst:(Context.auto ()) msrc in
   let dst_ctx, routine =
-    Context.compile ~name:"s678_mg_staged" ~prelowered:opt
-      ~lowered_transform:(fun x -> [ x ])
-      dst_ctx Asgns.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun x -> [ x ])
+         dst_ctx
+         (Context.lowering_as_written ~name:"s678_mg_staged" opt))
   in
   let prefill = Array.init n ~f:(fun i -> Float.of_int (9000 + i)) in
   let dst_ctx = Context.set_values dst_ctx out prefill in

@@ -276,16 +276,18 @@ let () =
   let o = Ll_test.optimize ~materialized ~name llc in
   let segments = ref [] in
   let ctx, routine =
-    Context.compile ~name ~prelowered:o
-      ~lowered_transform:(fun opt ->
-        let segs =
-          Sched.maybe_default_schedules
-            ~facts:(Context.backend_facts_of_name backend_name)
-            ~static_indices:[] opt
-        in
-        segments := segs;
-        segs)
-      (Context.cpu ()) Ir.Assignments.empty_comp Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered
+         ~lowered_transform:(fun opt ->
+           let segs =
+             Sched.maybe_default_schedules
+               ~facts:(Context.backend_facts_of_name backend_name)
+               ~static_indices:[] opt
+           in
+           segments := segs;
+           segs)
+         (Context.cpu ())
+         (Context.lowering_as_written ~name o))
   in
   let ctx = Ll_test.run_linked (ctx, routine) ~seed:(seed_of seed) in
   let read = [ cheap; costly; copy; f; h ] in
