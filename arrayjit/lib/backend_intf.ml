@@ -1384,8 +1384,8 @@ let select_blend_override :
     under [Blend_speculable] when [blend] is true and [No_blend] otherwise. The fan-in guard
     ([Backends.lower_assignments], through {!effective_facts}) and the renderers that have a blend
     (cc, CUDA, HIP, Metal) read the same policy. Not part of the schedule cache's identity, nor of a
-    [Lowering_reuse] cell's: a timing run under it compiles with the cache bypassed, and compiles
-    under different overrides share no reuse cell. *)
+    lowering's: a timing run under it compiles with the cache bypassed, and compiles under different
+    overrides lower separately. *)
 let with_select_blend ~facts ~blend f =
   let saved = Stdlib.Domain.DLS.get select_blend_override in
   let policy = if blend then Blend_speculable else No_blend in

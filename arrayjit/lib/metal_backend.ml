@@ -898,10 +898,10 @@ module Impl = struct
     { library; pipelines = Hashtbl.create (module String); pipelines_lock = Stdlib.Mutex.create () }
 
   (* gh-ocannl-1440: the programs a code value's first link resolved its kernels to, on the device
-     it linked for, each with the symbol its kernel is looked up by. A relink of retained code
-     ([Context.relink_outcome]) reuses them: Metal's device compile happens at link, so without this
-     a relink would compile the source a second time. Per code value, so it lives exactly as long as
-     the code (a retained one, or a linked routine's), whatever the kernel code cache evicts. *)
+     it linked for, each with the symbol its kernel is looked up by. A later link of the same code
+     ([Context.link]) reuses them: Metal's device compile happens at link, so without this a second
+     link would compile the source a second time. Per code value, so it lives exactly as long as the
+     code (one a search keeps, or a linked routine's), whatever the kernel code cache evicts. *)
   type resolved_memo = (Me.Device.t * (program * string) array) option ref
 
   let sexp_of_resolved_memo _ = Sexp.Atom "<resolved kernels>"

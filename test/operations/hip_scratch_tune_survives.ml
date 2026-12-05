@@ -108,8 +108,17 @@ let injected_rejection : (SO.phase * SO.cause) option ref = ref None
 module Injecting_driver = struct
   include Autotune.Context_driver
 
-  let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp
-      bindings =
+  (* Whether the compile in progress is the one that got the scratch kernel, for its link. *)
+  let judging = ref false
+
+  let judge outcome =
+    match outcome with
+    | Error (SO.Classified { phase; cause; _ }) -> injected_rejection := Some (phase, cause)
+    | Error (SO.Fatal _) | Ok _ -> ()
+
+  (* A candidate's compile and its link are two driver calls (gh-ocannl-852), and the decline can
+     come from either: the frame gate before codegen, or the scratch validator at the link. *)
+  let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =
     let lowered_transform =
       match (lowered_transform, provenance, candidate, !inject, !injected) with
       | Some transform, SO.Candidate, Some c, Some (src, col_sums), None ->
@@ -129,24 +138,31 @@ module Injecting_driver = struct
     in
     let was_injected = Option.is_some !injected in
     let outcome =
-      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate
-        ?retain ctx comp bindings
+      Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
+        lowering
     in
-    (if (not was_injected) && Option.is_some !injected then
-       match outcome with
-       | Error (SO.Classified { phase; cause; _ }) -> injected_rejection := Some (phase, cause)
-       | Error (SO.Fatal _) -> ()
-       | Ok _ ->
-           (* The leg is open only where the device's limits guarantee the decline, so a link that
-              succeeds is the validator regressing -- and returning the routine would have the
-              search launch an over-budget kernel, which on WSL aborts the HSA queue rather than
-              failing (gh-ocannl-533). Stop the search here, before any timing. *)
-           failwith
-             (Printf.sprintf
-                "scratch/tune: the over-budget candidate %s LINKED: the HIP scratch validator \
-                 accepted a %d-byte frame the device's limits put over budget"
-                (Option.value !injected ~default:"?")
-                scratch_bytes));
+    judging := (not was_injected) && Option.is_some !injected;
+    if !judging then judge outcome;
+    outcome
+
+  let link_outcome ~provenance ?candidate code =
+    let outcome = Autotune.Context_driver.link_outcome ~provenance ?candidate code in
+    if !judging then (
+      judging := false;
+      judge outcome;
+      match outcome with
+      | Error _ -> ()
+      | Ok _ ->
+          (* The leg is open only where the device's limits guarantee the decline, so a link that
+             succeeds is the validator regressing -- and returning the routine would have the search
+             launch an over-budget kernel, which on WSL aborts the HSA queue rather than failing
+             (gh-ocannl-533). Stop the search here, before any timing. *)
+          failwith
+            (Printf.sprintf
+               "scratch/tune: the over-budget candidate %s LINKED: the HIP scratch validator \
+                accepted a %d-byte frame the device's limits put over budget"
+               (Option.value !injected ~default:"?")
+               scratch_bytes));
     outcome
 end
 

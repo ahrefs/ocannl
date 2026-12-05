@@ -941,24 +941,13 @@ let prior_demand (comp : Assignments.comp) : prior_demand option =
 
 (* The first compile stage, on the frontend's side of the backend interface: a program in, a
    lowering out, for [Backend.compile_lowered]. *)
-let lower (module B : Backend) optim_ctx ?name ?reuse bindings (comp : Assignments.comp) : lowering
-    =
+let lower (module B : Backend) optim_ctx ?name bindings (comp : Assignments.comp) : lowering =
   let lw_name, lw_lowered =
     Compile_cost.time_lower (fun () ->
-        let lower () =
-          lower_assignments
-            ~facts:(Backend_intf.effective_facts B.backend_facts)
-            ~limits:(B.hardware_limits ()) ~accum_prec:(B.codegen_capabilities ()).accum_prec
-            optim_ctx ?name bindings comp.asgns
-        in
-        (* gh-ocannl-1526: a search's later compiles take a private copy of its first compile's
-           lowering instead of lowering again (see [Lowering_reuse]); the copy is still lowering
-           cost, so it stays inside this timer. *)
-        match reuse with
-        | None -> lower ()
-        | Some cell ->
-            Lowering_reuse.lower_or_reuse cell ~lineage:optim_ctx ~asgns:comp.asgns ~bindings ~name
-              ~lower)
+        lower_assignments
+          ~facts:(Backend_intf.effective_facts B.backend_facts)
+          ~limits:(B.hardware_limits ()) ~accum_prec:(B.codegen_capabilities ()).accum_prec
+          optim_ctx ?name bindings comp.asgns)
   in
   {
     lw_name;

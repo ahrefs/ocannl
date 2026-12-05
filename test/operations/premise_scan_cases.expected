@@ -17,7 +17,7 @@ materializing after Context.compile confers nothing: true
 a Context.run read at a rebound node confers nothing: true
 compiling Train.forward preserves its own output as an executed reference: true
 an as-written lowering of the Train.forward program cannot establish its output: true
-a reused lowering cannot establish the compile's placement: true
+a copy of a lowering cannot establish the compile's placement: true
 a sibling context confers nothing: true
 a runtime storage check validates a read from an opaque routine: true
 a storage check that reads another node confers nothing: true

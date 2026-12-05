@@ -1,6 +1,7 @@
 open Base
 
 type phase =
+  | Lowering
   | Transform
   | Hardware_limits
   | Backend_codegen
@@ -154,7 +155,8 @@ let must_propagate exn =
   is_process_fatal exn || match exn with Utils.Invalid_config_value _ -> true | _ -> false
 
 let is_compile_side = function
-  | Transform | Hardware_limits | Backend_codegen | Backend_compile | Backend_link -> true
+  | Lowering | Transform | Hardware_limits | Backend_codegen | Backend_compile | Backend_link ->
+      true
   | Preflight | Launch | Sync -> false
 
 (* gh-ocannl-564: this phase precedes the dispatch, so its failures prove the device did nothing —
@@ -162,8 +164,8 @@ let is_compile_side = function
    not. *)
 let is_pre_dispatch = function
   | Preflight -> true
-  | Transform | Hardware_limits | Backend_codegen | Backend_compile | Backend_link | Launch | Sync
-    ->
+  | Lowering | Transform | Hardware_limits | Backend_codegen | Backend_compile | Backend_link
+  | Launch | Sync ->
       false
 
 let unclassified phase exn =

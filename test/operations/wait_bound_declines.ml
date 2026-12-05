@@ -45,12 +45,9 @@ let waits : (float * bool) list ref = ref []
 module Expiry_driver = struct
   include Autotune.Context_driver
 
-  let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp
-      bindings =
-    let outcome =
-      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate
-        ?retain ctx comp bindings
-    in
+  (* A candidate's routine exists once its code is linked. *)
+  let link_outcome ~provenance ?candidate code =
+    let outcome = Autotune.Context_driver.link_outcome ~provenance ?candidate code in
     (match (outcome, candidate) with
     | Ok (_, routine), Some c ->
         Hashtbl.set compiled ~key:c ~data:(routine_id routine);
@@ -59,9 +56,9 @@ module Expiry_driver = struct
     | _ -> ());
     outcome
 
-  let compile ?name ?lowered_transform ?reuse ctx comp bindings =
+  let compile ?name ?lowered_transform ctx comp bindings =
     let ((_, routine) as compiled) =
-      Autotune.Context_driver.compile ?name ?lowered_transform ?reuse ctx comp bindings
+      Autotune.Context_driver.compile ?name ?lowered_transform ctx comp bindings
     in
     if !at_control && Option.is_none !target then (
       target := Some "untuned control";

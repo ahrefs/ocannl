@@ -10,3 +10,5 @@ a hand-built lowering carrying that program is refused where it is compiled: tru
 the sibling lowering of it, made before the owner linked, still compiles and runs: true
 a lowering is admitted again where its lineage state has since linked the program: true
 code rendered with routine logging links once the setting is off again: true
+a lowering that fails is reported at the lowering phase by its stage: true
+... and by the composition: true

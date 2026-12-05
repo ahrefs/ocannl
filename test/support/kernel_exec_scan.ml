@@ -49,10 +49,11 @@
     - an identifier matching {!compile_entries} (under lexical module-alias and [open]/[include]
       resolution, including functor applications such as [module A = Autotune.Make (D)] and
       [open Autotune; module Search = Make (D)]):
-      [Context.{compile, compile_outcome, relink_outcome, run, compile_lowered,
-       compile_lowered_outcome, link, link_outcome}],
+      [Context.{compile, compile_outcome, run, compile_lowered, compile_lowered_outcome, link,
+       link_outcome}],
       [Train.{to_routine, run, run_once, forward_once, update_once, init_params, tune_placements}],
-      [Autotune.Context_driver.{compile, compile_outcome, relink_outcome, run}],
+      [Autotune.Context_driver.{compile, compile_outcome, run, compile_lowered_outcome,
+       link_outcome}],
       [Autotune.{compile_advisory, model_default, seeded_default, untuned_compile, time_routine,
        tune, tune_deferred, compile_deferred}] (directly or via [Autotune.Make]),
       [Mixed_prec.{scaled_step, gated_step}],
@@ -181,10 +182,11 @@ let compile_entries : string list list =
       "compile_deferred";
     ]
   in
-  let driver_fns = [ "compile"; "compile_outcome"; "relink_outcome"; "run" ] in
-  let stage_fns = [ "compile_lowered"; "compile_lowered_outcome"; "link"; "link_outcome" ] in
+  let driver_fns = [ "compile"; "compile_outcome"; "run" ] in
+  let driver_stage_fns = [ "compile_lowered_outcome"; "link_outcome" ] in
+  let stage_fns = [ "compile_lowered"; "link" ] @ driver_stage_fns in
   List.map (driver_fns @ stage_fns) ~f:(fun fn -> [ "Context"; fn ])
-  @ List.map driver_fns ~f:(fun fn -> [ "Autotune"; "Context_driver"; fn ])
+  @ List.map (driver_fns @ driver_stage_fns) ~f:(fun fn -> [ "Autotune"; "Context_driver"; fn ])
   @ [
       [ "Train"; "to_routine" ];
       [ "Train"; "run" ];

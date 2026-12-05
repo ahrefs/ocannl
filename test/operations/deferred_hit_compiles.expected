@@ -27,6 +27,6 @@ deferred: it computes the cold output bit for bit: true
 refused relink: the device refused the relink's allocation once: true
 refused relink: the untuned default shipped in the schedule's place: true
 refused relink: the untuned default computes the cold output bit for bit: true
-retain raising: its exception propagates: true
-retain raising: the routine linked before it holds no working bytes: true
+compiled code: it holds no working bytes before its link: true
+compiled code: nor after its routine is released: true
 deferred_hit_compiles: done

@@ -685,15 +685,6 @@ type code = {
           or a node may have been discarded since the code was compiled. *)
 }
 
-(* gh-ocannl-1440: the code of a successful [compile_outcome], kept for one later link on the
-   context it was compiled from, classified like the compile's own. *)
-type retained = {
-  rt_code : code;
-  rt_provenance : Ir.Schedule_outcome.provenance;
-  rt_candidate : string option;
-  rt_relinked : bool Atomic.t;
-}
-
 (* gh-ocannl-1440: [Utils.backend_compiles], counted here for code generation and by a backend for a
    device compile it defers to link time. *)
 let backend_compiles = Utils.backend_compiles
@@ -749,7 +740,7 @@ let record_persist_roles ctx id (comp : Asgns.comp) =
   if not (List.is_empty pr_persists && List.is_empty pr_recomputes) then
     Hashtbl.set ctx.ledger.persist_roles ~key:id ~data:{ pr_persists; pr_recomputes }
 
-(* The ledger, frontier and routine record of a link, shared by a compile and a relink. *)
+(* The ledger, frontier and routine record of a link. *)
 let finish_link ctx comp wrapped
     {
       lp_task = task;
@@ -1393,7 +1384,7 @@ let admit ?name ?as_written ctx comp =
   check_no_fetch_overwrite ?name ctx comp;
   check_persists_kept ?name comp
 
-let lower_admitted ?name ?reuse ctx comp bindings =
+let lower_admitted ?name ctx comp bindings =
   match Backends.unwrap ctx.wrapped with
   | Backends.Unwrapped (impl, bctx) ->
       let module Backend = (val impl.Backends.bi_module) in
@@ -1401,7 +1392,7 @@ let lower_admitted ?name ?reuse ctx comp bindings =
       {
         lw_program = comp;
         lw_admitted = Some (lineage, ctx.frontier);
-        lw_stage = Backends.lower (module Backend) lineage ?name ?reuse bindings comp;
+        lw_stage = Backends.lower (module Backend) lineage ?name bindings comp;
       }
 
 (* Compile on the backend context; only backend-independent components escape the dispatch.
@@ -1492,8 +1483,7 @@ let finish_code_link (code : code) = function
   | Ok (wrapped, payload, census) ->
       Ok (finish_link code.cd_ctx code.cd_program wrapped payload census)
 
-let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp bindings
-    =
+let compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx comp bindings =
   (* Raised, not returned as an outcome: a dead handle is the caller's error, not a property of any
      candidate, and no search over it can succeed. *)
   check_live ~fn:"compile" ctx;
@@ -1504,70 +1494,53 @@ let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?reta
   match
     protect Ir.Schedule_outcome.Transform (fun () ->
         compile_admitted ?lowered_transform ~provenance ctx
-          (lower_admitted ?name ?reuse ctx comp bindings))
+          (Ir.Schedule_outcome.tag Ir.Schedule_outcome.Lowering (fun () ->
+               lower_admitted ?name ctx comp bindings)))
   with
   | Error failure -> Error failure
-  | Ok code -> (
-      match protect Ir.Schedule_outcome.Backend_link (fun () -> link_code code) with
-      | Error failure -> Error failure
-      | Ok (wrapped, payload, census) ->
-          (* After the link, which has allocated the routine's working pools: a [retain] that raises
-             leaves the caller no context to release them through, so they are freed here before its
-             exception propagates (review round 1). *)
-          let release_linked () =
-            Backends.query wrapped
-              {
-                q =
-                  (fun (type d r e) ((module B) : (d, r, e) Backends.backend_module) c ->
-                    Backends.finalize (module B) c);
-              }
-          in
-          Option.iter retain ~f:(fun keep ->
-              try
-                keep
-                  {
-                    rt_code = code;
-                    rt_provenance = provenance;
-                    rt_candidate = candidate;
-                    rt_relinked = Atomic.make false;
-                  }
-              with exn ->
-                let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                (try release_linked () with _ -> ());
-                Stdlib.Printexc.raise_with_backtrace exn backtrace);
-          Ok (finish_link ctx comp wrapped payload census))
+  | Ok code ->
+      finish_code_link code (protect Ir.Schedule_outcome.Backend_link (fun () -> link_code code))
 
-let link_outcome_as ~fn ~provenance ?candidate ?(before_link = fun () -> ()) (code : code) =
-  check_live ~fn code.cd_ctx;
+let link_outcome ~provenance ?candidate (code : code) =
+  check_live ~fn:"link" code.cd_ctx;
   code.cd_gate ();
-  before_link ();
   finish_code_link code
     (protect_stage ~classify_backend:code.cd_classify ~provenance ?candidate
        Ir.Schedule_outcome.Backend_link (fun () -> link_code code))
-
-let relink_outcome rt =
-  link_outcome_as ~fn:"relink" ~provenance:rt.rt_provenance ?candidate:rt.rt_candidate
-    ~before_link:(fun () ->
-      if not (Atomic.compare_and_set rt.rt_relinked false true) then
-        invalid_arg "Context.relink_outcome: this retained code was already relinked")
-    rt.rt_code
 
 let raise_failed = function
   | Ok result -> result
   | Error failure -> Ir.Schedule_outcome.raise_failure failure
 
-let compile ?name ?lowered_transform ?reuse ctx comp bindings =
+let compile ?name ?lowered_transform ctx comp bindings =
   raise_failed
-    (compile_outcome ?name ?lowered_transform ?reuse ~provenance:Ir.Schedule_outcome.User_schedule
-       ctx comp bindings)
+    (compile_outcome ?name ?lowered_transform ~provenance:Ir.Schedule_outcome.User_schedule ctx comp
+       bindings)
 
-let lower ?name ctx comp bindings =
+let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
   check_live ~fn:"lower" ctx;
   admit ?name ctx comp;
-  raise_failed
-    (protect_stage ~classify_backend:(backend_classifier ctx)
-       ~provenance:Ir.Schedule_outcome.User_schedule Ir.Schedule_outcome.Transform (fun () ->
-         lower_admitted ?name ctx comp bindings))
+  protect_stage ~classify_backend:(backend_classifier ctx) ~provenance ?candidate
+    Ir.Schedule_outcome.Lowering (fun () -> lower_admitted ?name ctx comp bindings)
+
+let lower ?name ctx comp bindings =
+  raise_failed (lower_outcome ?name ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings)
+
+(* A private copy for one compile: the mutable halves of the code -- the node registry's records and
+   the lineage fork -- copied, so that codegen's forced placements, alias planning and fission's
+   store fold-back stay out of the lowering copied from and out of every sibling copy. The copy is
+   still lowering cost (gh-ocannl-1526), so it is timed as such. *)
+let copy_lowering (lowering : lowering) =
+  let o = lowering.lw_stage.BI.lw_lowered in
+  let lw_lowered =
+    Ir.Compile_cost.time_lower (fun () ->
+        {
+          o with
+          Ir.Low_level.traced_store = Ir.Low_level.copy_traced_store o.Ir.Low_level.traced_store;
+          optimize_ctx = Ir.Low_level.copy_optimize_ctx o.Ir.Low_level.optimize_ctx;
+        })
+  in
+  { lowering with lw_stage = { lowering.lw_stage with BI.lw_lowered } }
 
 let lowering_as_written ~name ?(program = Asgns.empty_comp) ?(bindings = Idx.Empty) lowered =
   {
@@ -1612,9 +1585,6 @@ let compile_lowered ?lowered_transform ctx lowering =
   raise_failed
     (compile_lowered_outcome ?lowered_transform ~provenance:Ir.Schedule_outcome.User_schedule ctx
        lowering)
-
-let link_outcome ~provenance ?candidate code =
-  link_outcome_as ~fn:"link" ~provenance ?candidate code
 
 let link code = raise_failed (link_outcome ~provenance:Ir.Schedule_outcome.User_schedule code)
 

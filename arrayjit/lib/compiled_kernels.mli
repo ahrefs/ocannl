@@ -14,8 +14,8 @@
     creates at link), CUDA ([CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES] of the linked function) and HIP
     ([HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES]), each read from the kernel the link already holds, at
     no extra load. The C backends declare no workgroup memory and record nothing, so an empty census
-    is "no answer", never "zero bytes". A relink of retained code ([Context.relink_outcome]) records
-    nothing; its routine carries the census of the compile its code came from. *)
+    is "no answer", never "zero bytes". A later link of the same code ([Context.link]) may record
+    nothing; its routine carries the census of the code's compile and first link. *)
 
 type record = {
   kernel : string;  (** The kernel's name, as the backend links it. *)

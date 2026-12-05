@@ -8,7 +8,8 @@
    refusals are decided where a program enters: at [lower]; for a hand-built lowering carrying a
    program ([Context.lowering_as_written ~program]) at [compile_lowered]; and again at
    [compile_lowered] for a lowering whose lineage state has linked routines since. Code is compiled
-   under the settings it was rendered under, whatever they are by its link.
+   under the settings it was rendered under, whatever they are by its link. A failure of the
+   lowering itself is reported at the lowering phase, by the stage and by the composition alike.
 
    The routine is [persistent_state]'s carried accumulator, [acc <- acc / 2 + x]: its two runs from
    a seed are exact by construction, and tell a routine's own buffer from a sibling's. *)
@@ -153,4 +154,29 @@ let () =
     | _ -> true
     | exception exn ->
         Stdio.eprintf "link failed: %s (not part of the golden)\n" (Exn.to_string exn);
-        false)
+        false);
+
+  (* A lowering that fails -- [persistent_state]'s accumulator forced virtual, which has no buffer
+     to carry its state in -- is reported at the lowering phase, whichever entry lowered it. *)
+  let comp, acc = carry () in
+  Ocannl.Train.set_virtual acc;
+  let module SO = Ir.Schedule_outcome in
+  let failed_at outcome =
+    match outcome () with
+    | Ok _ -> None
+    | Error (SO.Classified { phase; _ }) | Error (SO.Fatal { phase; _ }) -> Some phase
+    | exception exn ->
+        Stdio.eprintf "raised, not returned: %s (not part of the golden)\n" (Exn.to_string exn);
+        None
+  in
+  let at_lowering phase = Option.equal SO.equal_phase phase (Some SO.Lowering) in
+  p "a lowering that fails is reported at the lowering phase by its stage"
+    (at_lowering
+       (failed_at (fun () ->
+            Context.lower_outcome ~name:"cst_unlowerable" ~provenance:SO.Candidate (Context.auto ())
+              comp empty)));
+  p "... and by the composition"
+    (at_lowering
+       (failed_at (fun () ->
+            Context.compile_outcome ~name:"cst_unlowerable_composed" ~provenance:SO.Candidate
+              (Context.auto ()) comp empty)))

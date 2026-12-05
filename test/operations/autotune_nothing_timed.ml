@@ -92,13 +92,12 @@ module Refusing_driver = struct
                detail = c ^ " refused by the test's driver (gh-ocannl-2310)";
              } ))
 
-  let compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate ?retain ctx comp
-      bindings =
+  let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =
     let lowered_transform =
       match (lowered_transform, candidate, !allow) with
       | Some transform, Some c, Some k ->
-          (* After the inner transform, so the search's own gate (and the base compile's unwind)
-             decides first, as on a GPU backend. *)
+          (* After the inner transform, so the search's own gate decides first, as on a GPU
+             backend. *)
           Some
             (fun opt ->
               let forms = transform opt in
@@ -109,14 +108,24 @@ module Refusing_driver = struct
               else refuse c)
       | transform, _, _ -> transform
     in
-    let outcome =
-      Autotune.Context_driver.compile_outcome ?name ?lowered_transform ?reuse ~provenance ?candidate
-        ?retain ctx comp bindings
-    in
+    Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
+      lowering
+
+  let record ~provenance ?candidate outcome =
     (match outcome with
     | Ok (_, routine) -> compiles := (routine_id routine, provenance, candidate) :: !compiles
     | Error _ -> ());
     outcome
+
+  (* A candidate's routine exists once its code is linked; the search's other compiles (the untuned
+     default's among them) are whole compiles. *)
+  let link_outcome ~provenance ?candidate code =
+    record ~provenance ?candidate (Autotune.Context_driver.link_outcome ~provenance ?candidate code)
+
+  let compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx comp bindings =
+    record ~provenance ?candidate
+      (Autotune.Context_driver.compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx
+         comp bindings)
 end
 
 module Refusing = Autotune.Make (Refusing_driver)

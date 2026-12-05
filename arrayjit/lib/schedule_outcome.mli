@@ -1,4 +1,8 @@
 type phase =
+  | Lowering
+      (** The first compile stage (gh-ocannl-852): a program lowered and optimized, before any
+          schedule transform sees it. Compile-side, like [Transform], which is where its failures
+          were reported while the stages were one call. *)
   | Transform
   | Hardware_limits
   | Backend_codegen

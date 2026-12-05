@@ -37,20 +37,20 @@
    from Ll_test.execute's result list (List.hd_exn or list-pattern extraction), or from a run
    followed by a read of a stored node. For Context.get_values the run must be Train.forward_once,
    Train.update_once (both positional arguments supplied), or Context.run (two positional arguments)
-   using the context and routine from the same Context.compile (three positional arguments, no
-   ~/?reuse), or rerunning that routine on the returned context. The read must name the [.value] or
+   using the context and routine from the same Context.compile (three positional arguments), or
+   rerunning that routine on the returned context. The read must name the [.value] or
    [.Tensor.value] of the same tensor binding passed to the _once call or to Train.forward directly
    in the compile's assignments slot. Those calls materialize that tensor. Otherwise an explicit
    [Train.set_materialized node] statement must precede the _once call or compile in its scope. The
    statement and read must name the same node expression (printed AST: identifiers, field
    projections and one-argument applications of identifiers), with each name resolving to the same
-   binding. All Train paths also accept Ocannl. For opaque routine construction (including the
-   staged compile of an as-written lowering, and a reused lowering), a read can check storage at
-   runtime: match Context.observability ctx node with Context.Stored -> Context.get_values ctx node,
-   with the same two identifiers and a nonreturning wildcard fallback. A Virtual node can be
-   recomputed on read (gh-ocannl-777), so an unchecked read confers nothing. Local wrappers,
-   tuples/fst/snd, lazy/force preserve that provenance. Compile, get_values without run, and host
-   sums alone never establish an executed reference.
+   binding. All Train paths also accept Ocannl. For opaque routine construction (the staged compile
+   of an as-written lowering, or of a copy of one), a read can check storage at runtime: match
+   Context.observability ctx node with Context.Stored -> Context.get_values ctx node, with the same
+   two identifiers and a nonreturning wildcard fallback. A Virtual node can be recomputed on read
+   (gh-ocannl-777), so an unchecked read confers nothing. Local wrappers, tuples/fst/snd, lazy/force
+   preserve that provenance. Compile, get_values without run, and host sums alone never establish an
+   executed reference.
 
    Inline List.iter over a literal collection joins the elements' tuple fields before walking its
    callback. ALL dispatched products must be checked and compared; an unknown arm grants nothing.
@@ -369,14 +369,9 @@ let rec value fuel env e =
       | _, [ _; _; _ ] when named env f [ "Context.compile" ] -> (
           match pos with
           | [ _; comp; _ ] ->
-              let opaque =
-                List.exists args ~f:(function
-                  | (Labelled "reuse" | Optional "reuse"), _ -> true
-                  | _ -> false)
-              in
               (* These facts share this call's result even when another compile in the same lexical
                  scope takes the same arguments. *)
-              let placement = if opaque then None else Some (forward_tensor env comp, env) in
+              let placement = Some (forward_tensor env comp, env) in
               let compile = { identity = ref (); placement } in
               Tuple [ Compiled_context compile; Compiled compile ]
           | _ -> Unknown)

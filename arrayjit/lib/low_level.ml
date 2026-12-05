@@ -15276,7 +15276,7 @@ let loop_over_dims dims ~body =
 
 (* gh-ocannl-2444: widened accumulator nodes for narrow-float [Set_dynamic] add-scatters live in
    their own namespace (mirroring [footprint_namespace]), memoized weakly per [(target, acc_prec)]
-   so sibling specializations and [Lowering_reuse] copies name one stable node without retaining
+   so sibling specializations and a search's lowering copies name one stable node without retaining
    dropped graphs (gh-ocannl-1859). *)
 let scatter_accum_namespace = "scatter_acc"
 
@@ -15303,8 +15303,8 @@ let scatter_accum_node ~(target : Tn.t) (acc_prec : Ops.prec) : Tn.t =
           ~padding:(lazy None)
           ()
       in
-      (* Declared intent on the node rather than a lineage-table entry (gh-ocannl-1481), so
-         [Lowering_reuse] rebases keep it. [On_device] (like [Schedule.Split_reduce]'s partials)
+      (* Declared intent on the node rather than a lineage-table entry (gh-ocannl-1481), so a
+         search's lowering copies keep it. [On_device] (like [Schedule.Split_reduce]'s partials)
          keeps vocab-sized tables off C stacks and per-thread GPU local memory while remaining
          [alias_eligible] in the working arena. *)
       Tn.update_memory_mode tn On_device (Site "2444:scatter-accum");
