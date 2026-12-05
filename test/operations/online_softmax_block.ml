@@ -1120,9 +1120,7 @@ let () =
      (List.length l_sq_stmts = 1);
    let run_prelowered ~ctx ~name opt =
      let run_ctx, routine =
-       Context.link
-         (Context.compile_lowered ctx
-            (Context.lowering_as_written ~name ~program:(Ll_test.unowned_copy comp) opt))
+       Ll_test.link ~ctx ~program:(Ll_test.unowned_copy comp) ~default_schedule:true ~name opt
      in
      let run_ctx = Context.run run_ctx routine in
      Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx l_sq)
@@ -1212,9 +1210,7 @@ let () =
      (List.length sr_acc_stmts = 1);
    let run_fwd ~ctx ~name opt =
      let run_ctx, routine =
-       Context.link
-         (Context.compile_lowered ctx
-            (Context.lowering_as_written ~name ~program:(Ll_test.unowned_copy comp) opt))
+       Ll_test.link ~ctx ~program:(Ll_test.unowned_copy comp) ~default_schedule:true ~name opt
      in
      let run_ctx = Context.run run_ctx routine in
      ( Context.get_values run_ctx y.Tensor.value,
@@ -1273,9 +1269,7 @@ let () =
    let pre_init = LL.unflat_lines (to_move @ without_moved) in
    let run_bwd ~ctx ~name opt =
      let run_ctx, routine =
-       Context.link
-         (Context.compile_lowered ctx
-            (Context.lowering_as_written ~name ~program:(Ll_test.unowned_copy comp) opt))
+       Ll_test.link ~ctx ~program:(Ll_test.unowned_copy comp) ~default_schedule:true ~name opt
      in
      let run_ctx = Context.set_values run_ctx l (Array.create ~len:(Tn.num_elems l) 1.) in
      let run_ctx = Context.run run_ctx routine in
@@ -1361,9 +1355,7 @@ let () =
    in
    let run_sub ~ctx ~name opt =
      let run_ctx, routine =
-       Context.link
-         (Context.compile_lowered ctx
-            (Context.lowering_as_written ~name ~program:(Ll_test.unowned_copy comp) opt))
+       Ll_test.link ~ctx ~program:(Ll_test.unowned_copy comp) ~default_schedule:true ~name opt
      in
      let run_ctx = Context.run run_ctx routine in
      let grads =
@@ -1429,9 +1421,7 @@ let () =
        in
        let run_byte ~ctx ~name opt =
          let run_ctx, routine =
-           Context.link
-             (Context.compile_lowered ctx
-                (Context.lowering_as_written ~name ~program:(Ll_test.unowned_copy comp) opt))
+           Ll_test.link ~ctx ~program:(Ll_test.unowned_copy comp) ~default_schedule:true ~name opt
          in
          let run_ctx = Context.set_values run_ctx byte_zero [| 7. |] in
          let run_ctx = Context.run run_ctx routine in

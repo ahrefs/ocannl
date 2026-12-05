@@ -619,13 +619,13 @@ let backend_contraction_off () =
 
 (** The typed form of {!link}, for probes that distinguish a candidate rejection from a fatal
     compile failure. *)
-let link_outcome ?ctx ?(bindings = Idx.Empty) ~name ~provenance ?candidate (o : LL.optimized) =
+let link_outcome ?ctx ?program ?(bindings = Idx.Empty) ?(default_schedule = false) ~name ~provenance
+    ?candidate (o : LL.optimized) =
   let ctx = match ctx with Some ctx -> ctx | None -> Lazy.force base_ctx in
+  let lowered_transform = if default_schedule then None else Some (fun x -> [ x ]) in
   Result.bind
-    (Context.compile_lowered_outcome
-       ~lowered_transform:(fun x -> [ x ])
-       ~provenance ?candidate ctx
-       (Context.lowering_as_written ~name ~bindings o))
+    (Context.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
+       (Context.lowering_as_written ~name ?program ~bindings o))
     ~f:(Context.link_outcome ~provenance ?candidate)
 
 (** [link ~name o] compiles the optimized record AS WRITTEN ([Context.lowering_as_written]),
@@ -635,7 +635,16 @@ let link_outcome ?ctx ?(bindings = Idx.Empty) ~name ~provenance ?candidate (o : 
 
     The identity [lowered_transform] takes the place of the default schedule annotator, which would
     otherwise parallelize or fission the hand-built loop nest — the point of the case is usually the
-    nest's exact shape.
+    nest's exact shape. [~default_schedule:true] leaves that annotator on, for code that is to be
+    scheduled as a compile of its program would schedule it; only {!link_outcome} and [link] take
+    it, the wrappers that also run the routine always keep the nest.
+
+    [~program] is the program the code stands for, when it is a rewritten lowering of a real
+    computation rather than a nest built from nothing (gh-ocannl-2598): the routine then carries
+    that program's prior-context demand (its [embedded_nodes] included) and is admitted to the
+    lineage where it is compiled, as [Context.lowering_as_written ~program] documents. Without one
+    the routine demands nothing of a prior context and owns no fragment. A program this lineage
+    compiles more than once is passed as its {!unowned_copy}.
 
     [~bindings] are the routine's launch parameters, for code that mentions a symbol no loop binds:
     a gh-490 symbolic extent, a batch-slice index. Pass the same [unit_bindings] whose bound symbols
@@ -644,8 +653,11 @@ let link_outcome ?ctx ?(bindings = Idx.Empty) ~name ~provenance ?candidate (o : 
     before {!run_linked}; the unit bindings themselves carry no cell to write. ({!run} and
     {!execute}, which return no routine, take those values as [~launch] instead.) Empty by default,
     which is right for every nest whose indices are all loop indices. *)
-let link ?ctx ?bindings ~name o =
-  match link_outcome ?ctx ?bindings ~name ~provenance:Ir.Schedule_outcome.User_schedule o with
+let link ?ctx ?program ?bindings ?default_schedule ~name o =
+  match
+    link_outcome ?ctx ?program ?bindings ?default_schedule ~name
+      ~provenance:Ir.Schedule_outcome.User_schedule o
+  with
   | Ok linked -> linked
   | Error failure -> Ir.Schedule_outcome.raise_failure failure
 
@@ -659,8 +671,8 @@ let link ?ctx ?bindings ~name o =
     This deliberately does not seed the placements table by hand: overwriting a committed entry
     would bypass the provenance/conflict checks whose behavior the lineage test is meant to cover.
 *)
-let link_finalized ?ctx ~placements ~name (o : LL.optimized) =
-  let linked = link ?ctx ~name o in
+let link_finalized ?ctx ?program ~placements ~name (o : LL.optimized) =
+  let linked = link ?ctx ?program ~name o in
   List.iter placements ~f:(fun tn ->
       if Tn.Placements.mode_is_unspecified o.LL.optimize_ctx.placements tn then
         raise
@@ -833,24 +845,24 @@ let check_launch ~bindings ~launch =
          Option.some_if (not (List.mem bound sym ~equal:Idx.equal_static_symbol)) sym))
 
 (* {!run}, keeping the routine for the census {!execute_with_census} returns. *)
-let run_routine ?ctx ?(bindings = Idx.Empty) ?(launch = []) ?fresh_zero ~name (o : LL.optimized)
-    ~seed =
+let run_routine ?ctx ?program ?(bindings = Idx.Empty) ?(launch = []) ?fresh_zero ~name
+    (o : LL.optimized) ~seed =
   check_launch ~bindings ~launch;
-  let ctx, routine = link ?ctx ~bindings ~name o in
+  let ctx, routine = link ?ctx ?program ~bindings ~name o in
   List.iter launch ~f:(fun (sym, v) -> Idx.find_exn routine.Context.bindings sym := v);
   (run_linked ?fresh_zero (ctx, routine) ~seed, routine)
 
 (** [run ~name o ~seed] is {!link} followed by {!run_linked}, for the tests that have no use for the
     routine itself. Same materialization requirement on [seed], and the same default prefill, with
-    its [~fresh_zero] opt-out.
+    its [~fresh_zero] opt-out. [~program] is {!link}'s.
 
     [~launch] carries what a {!link} caller would write into the returned routine's
     [Context.bindings]: these wrappers never hand the routine back, so it is their only way to set a
     launch parameter, and {!check_launch} requires it to give each of [~bindings]' bound symbols
     exactly one value. A case that also needs [~static_indices] on the optimization, or the routine
     itself, calls {!link} directly. *)
-let run ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed =
-  fst (run_routine ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed)
+let run ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed =
+  fst (run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed)
 
 (** {!execute}, also returning the compiled routine's mma census ([Context.routine.mma],
     gh-ocannl-1283). A schedule that requests tensorization and declines at codegen renders its
@@ -861,9 +873,9 @@ let run ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed =
     Every node in [read] must be [Context.Stored] in the executed context (gh-ocannl-2452).
     [Recomputable] and [Host_init] raise [Invalid_argument]. Unobservable and missing outcomes
     ([Local], aliased, slice view, etc.) keep [Context.get_values]'s [User_error] diagnostics. *)
-let execute_with_census ?ctx ?bindings ?launch ?fresh_zero ~name (o : LL.optimized) ~seed
+let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : LL.optimized) ~seed
     ~(read : Tn.t list) =
-  let ctx, routine = run_routine ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed in
+  let ctx, routine = run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed in
   let check_stored tn =
     let obs = Context.observability ctx tn in
     match obs with
@@ -901,8 +913,8 @@ let execute_with_census ?ctx ?bindings ?launch ?fresh_zero ~name (o : LL.optimiz
     enforced on [read] by {!execute_with_census}, which refuses [Virtual] and [Host_init] nodes
     instead of recomputing or copying host-init data. The routine, and with it the mma census, is
     discarded: a test executing a tensorized candidate calls {!execute_with_census} instead. *)
-let execute ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed ~read =
-  fst (execute_with_census ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed ~read)
+let execute ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read =
+  fst (execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read)
 
 (** Whether a compile's mma census records at least one real tensor-core / SIMD-register-tile
     emission ([Ir.C_syntax.Tensorized]) — not a wholly declined [Tile_mma] ([Scalar_fallback]), nor

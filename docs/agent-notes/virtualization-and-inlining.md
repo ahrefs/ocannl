@@ -18,7 +18,9 @@ files.
   (gh-ocannl-562). The record stands where a compile's own lowering would, so the analysis layer
   and the kernels see one IR; give `compile_lowered` `~lowered_transform:(fun o -> [ o ])` to keep
   the default schedule annotator off hand-built code. A rewritten lowering of a real program keeps
-  that program's prior-context demand with `~program` (gh-ocannl-2598).
+  that program's prior-context demand with `~program` (gh-ocannl-2598), which `Ll_test.link`,
+  `run` and `execute` take too: `Ll_test.link ~ctx ~program ~name o`, plus `~default_schedule:true`
+  where the rewritten code is to be scheduled as the program's own compile would schedule it.
   Doc-check `as_written_transform`: `let compile ctx ~name o = let open Ocannl.Nn_blocks.DSL_modules in Context.link (Context.compile_lowered ~lowered_transform:(fun o -> [ o ]) ctx (Context.lowering_as_written ~name o))`.
   See `test/operations/prelowered_seam.ml`, and mind the scope-purity contract below.
 - Do not re-derive that harness: `test/support/ll_test.ml` (library `ll_test`, links `ocannl`) holds
