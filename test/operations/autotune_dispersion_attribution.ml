@@ -549,6 +549,11 @@ let () =
     "quiet: the second call replays it, with the stored spread"
     (Poly.equal r2.outcome Autotune.Cache_replay
     && Option.equal Float.equal r2.best_spread (Some 4.));
+  (* A second cold quiet search into the same, emptied directory: with the first, the two schedule
+     stores the store-refusal claim below judges, on any host -- the real-counter search stores only
+     where every window is quiet, which a loaded suite box never sees. *)
+  fresh_dir cache_dir;
+  let _, ios1b, _, _ = search ~tag:"quiet, cold again" ~foreign:0.125 comp in
   (* A co-tenant: the same windows are refused, and nothing is stored. *)
   fresh_dir cache_dir;
   let r3, ios3, _, _ = search ~tag:"co-tenant" ~foreign:4. comp in
@@ -651,6 +656,6 @@ let () =
     && r_real1.timings_dispersed = r_real1.candidates_timed
     && List.exists (schedule_stores ios_real1) ~f:(Fn.non Cache_plant.refused)
     && Poly.equal r_real2.outcome Autotune.Cache_replay);
-  Cache_plant.not_every_store_refused
-    ~expected:(identity && real_identity && all_quiet)
-    "not every attempted schedule store was refused" (ios1 @ ios_real1)
+  Cache_plant.not_every_store_refused ~expected:identity
+    "not every attempted schedule store was refused"
+    (ios1 @ ios1b @ ios_real1)

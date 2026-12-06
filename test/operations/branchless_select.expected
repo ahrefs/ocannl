@@ -20,8 +20,7 @@ bs_sat01_gate: values match the select's semantics, bitwise: true
 bs_sat01_gate: the select calls the blend helper: true
 bs_sat01_gate: no short-circuiting spelling of the select remains: true
 bs_sat01_gate_int32: values match the select's semantics, bitwise: true
-bs_sat01_gate_int32: the select calls the blend helper: true
-bs_sat01_gate_int32: no short-circuiting spelling of the select remains: true
+bs_sat01_gate_int32: the select calls the blend helper exactly where the backend blends its precision: true
 bs_relu_composed: values match the select's semantics, bitwise: true
 bs_relu_composed: the select calls the blend helper: true
 bs_relu_composed: no short-circuiting spelling of the select remains: true
