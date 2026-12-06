@@ -19,26 +19,27 @@
    at f32, f64, a half-precision condition beside an f32 result, and bf16 storage computing at f32;
    and, on cc, a gate and a [Where] composed into further arithmetic, whose rounding follows the
    [?:] spelling's C type (a gate's [0.0f] literal and a [Where] of floats both stay float). -
-   Emission, on cc: those legs call the blend and keep no [?:] spelling of their select. Count the
-   condition-buffer reads in the generated statements for the two [Satur01_gate] fixtures. The count
-   covers the direct and volatile-cast subscript spellings of the condition buffer. Guards, on cc:
-   an index-guarded out-of-range read and a value-guarded [Get_dynamic] gather (its index runs far
-   out of range on the inactive lanes) keep [?:]; a value select over an index guard blends outside
-   and keeps the inner guard. Executed with the hazardous reads inactive. - Assembly, on cc's own
-   compiler and kernel flags: no conditional branch is attributed to a select's source lines, and
-   those lines carry instructions, the realistic leg's included (gh-ocannl-1660); on CUDA
-   (gh-ocannl-1695), the same claim of the code object the run compiled (SASS through [ptxas] and
-   [nvdisasm]), on the arch and ptxas pairs it was established on (gh-ocannl-2609). HIP keeps loaded
-   arms conditional and blends the register-only gate (gh-ocannl-2427), whose AMDGPU code object is
-   read through [llvm-objdump]. On Metal (gh-ocannl-1828, gh-ocannl-2400), the AIR the Metal
-   Toolchain compiles the run's [.metal] artifact to under the run's own compile options, which
-   keeps the short-circuit's branch on parallel loaded-arm legs (pinned as counted on the toolchain
-   version counted, the zero-branch claim skipping there), compiles the parallel register-only gate
-   branch-free (0 conditional branches and a [select] instruction), and blends single-threaded
-   serial-loop selects branch-free under [Blend_serial_loop]. - The realistic composition: a ReLU
-   feeding a 2x2 max pool, backward through the default placements (the selects inlined into their
-   consumers) — the gradient emits the blend and equals, bitwise, both an OCaml reference and the
-   same program with inlining off. *)
+   Emission, on cc: those legs call the blend and keep no [?:] spelling of their select; the integer
+   gate, which no backend blends, calls the blend exactly where its backend says it blends that
+   precision. Count the condition-buffer reads in the generated statements for the two
+   [Satur01_gate] fixtures. The count covers the direct and volatile-cast subscript spellings of the
+   condition buffer. Guards, on cc: an index-guarded out-of-range read and a value-guarded
+   [Get_dynamic] gather (its index runs far out of range on the inactive lanes) keep [?:]; a value
+   select over an index guard blends outside and keeps the inner guard. Executed with the hazardous
+   reads inactive. - Assembly, on cc's own compiler and kernel flags: no conditional branch is
+   attributed to a select's source lines, and those lines carry instructions, the realistic leg's
+   included (gh-ocannl-1660); on CUDA (gh-ocannl-1695), the same claim of the code object the run
+   compiled (SASS through [ptxas] and [nvdisasm]), on the arch and ptxas pairs it was established on
+   (gh-ocannl-2609). HIP keeps loaded arms conditional and blends the register-only gate
+   (gh-ocannl-2427), whose AMDGPU code object is read through [llvm-objdump]. On Metal
+   (gh-ocannl-1828, gh-ocannl-2400), the AIR the Metal Toolchain compiles the run's [.metal]
+   artifact to under the run's own compile options, which keeps the short-circuit's branch on
+   parallel loaded-arm legs (pinned as counted on the toolchain version counted, the zero-branch
+   claim skipping there), compiles the parallel register-only gate branch-free (0 conditional
+   branches and a [select] instruction), and blends single-threaded serial-loop selects branch-free
+   under [Blend_serial_loop]. - The realistic composition: a ReLU feeding a 2x2 max pool, backward
+   through the default placements (the selects inlined into their consumers) — the gradient emits
+   the blend and equals, bitwise, both an OCaml reference and the same program with inlining off. *)
 
 (* cc-fp-contract: exact-operands -- selects, adds and a pool gradient multiplying dyadic weights by
    one *)
@@ -751,11 +752,20 @@ let () =
          let got = execute_leg ~name:leg.name ~seed:leg.seed ~out:leg.out leg.llc in
          p_all2 claim got leg.want ~f:same_bits);
       let text = lazy (kernel_text leg.name) in
-      let leg' = blend_leg ~cpu_only:leg.cpu_only ~prec:leg.prec in
-      in_legf ~leg:leg' "%s: the select calls the blend helper" leg.name (fun label ->
-          p label (has (Lazy.force text) blend_marker));
-      in_legf ~leg:leg' "%s: no short-circuiting spelling of the select remains" leg.name
-        (fun label -> no_short_circuit_claim ~prec:leg.prec label (Lazy.force text)))
+      if Ops.is_integer leg.prec then
+        (* No backend's [select_blend_syntax] blends an integer select (cc blends f32/f64 only, the
+           GPU dialects their float precisions only), so the blend claims below would skip on every
+           backend. Claim instead, on every backend, that the emitted text agrees with the backend's
+           own answer at this precision. *)
+        pf "%s: the select calls the blend helper exactly where the backend blends its precision"
+          leg.name
+          (Bool.equal (has (Lazy.force text) blend_marker) (blends_at leg.prec))
+      else
+        let leg' = blend_leg ~cpu_only:leg.cpu_only ~prec:leg.prec in
+        in_legf ~leg:leg' "%s: the select calls the blend helper" leg.name (fun label ->
+            p label (has (Lazy.force text) blend_marker));
+        in_legf ~leg:leg' "%s: no short-circuiting spelling of the select remains" leg.name
+          (fun label -> no_short_circuit_claim ~prec:leg.prec label (Lazy.force text)))
 
 (* The causal fill selects a scaled score when admitted. Loading the score on discarded lanes is the
    unified-memory HIP regression in gh-ocannl-2427. *)
