@@ -57,3 +57,43 @@ let claim ~(count : count) ~tag reports label ok =
       Stdio.eprintf "%s: the count claim is skipped, its search's windows departed: %s\n%!" tag
         (String.concat ~sep:" " ds));
   Verdict.gated ~aggregation:`Environment ~when_:(List.is_empty moved) ~on:skipped_on label ok
+
+(* --- The untimed-search hatch (gh-ocannl-2586) ---
+
+   A physical search whose every timing window was refused completes [Searched_untimed]
+   (gh-ocannl-2310): it ran, compiled its candidates and returns the baseline, but ranked nothing.
+   On a loaded host (minix/multidev_cc's worker domains, a sweep's neighbours) that is the
+   instrument's report about THIS run, not the scenario's outcome, so a claim that the search ran --
+   the outcome is [Searched], it timed a candidate -- takes it as a hatch, recorded as a bypass
+   (gh-ocannl-996), never as a gate: load is no capability of the box. Contention alone opens it: an
+   unbatched or unreadable window is the clock's or the calibration's departure, not the host's
+   load, and an untimed search with no contention refusal (every candidate declined) still fails.
+   The claims the scenario makes beside it -- replay, values, refusals the test injected -- stay
+   plain. *)
+
+(** The hatch's name, as [p_unless] records it. *)
+let untimed_hatch = "the search timed nothing, its windows refused for host contention"
+
+(** Whether [r] is a search left untimed by host contention: [Searched_untimed] with no admitted
+    window and at least one window refused for contention ({!Autotune.contention_refusals}). *)
+let untimed_by_contention (r : Autotune.report) =
+  (match r.outcome with
+    | Searched_untimed -> true
+    | Searched | Searched_budget_fallback | Searched_replay_fallback | Search_died _ | Cache_replay
+    | Abandonment_replay _ | Search_disabled | Pre_search_failure _ | Abandoned _
+    | Lineage_refused _ ->
+        false)
+  && r.candidates_timed = 0
+  && Autotune.contention_refusals r > 0
+
+(** The [~unless] argument of a claim that [r]'s search ran and timed: the one hatch
+    {!untimed_hatch}, taken where {!untimed_by_contention}. A claim with no report to read (the call
+    raised) declares the hatch untaken. *)
+let unless_untimed (r : Autotune.report option) =
+  [ (untimed_hatch, Option.exists r ~f:untimed_by_contention) ]
+
+(** [searched label r] claims that [r]'s outcome is [Searched], bypassed where host contention left
+    the search untimed ({!unless_untimed}). *)
+let searched label (r : Autotune.report) =
+  Verdict.p_unless ~unless:(unless_untimed (Some r)) label
+    (match r.outcome with Searched -> true | _ -> false)

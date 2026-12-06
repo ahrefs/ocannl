@@ -119,7 +119,7 @@ let cache_available = Option.is_some key
 
 (* Each leg records its I/O, and a claim resting on the replay is waived where the plant's store or
    the call's lookup was refused ([Cache_plant.unless_unkeyed_or_refused]). *)
-let replay_claim = Cache_plant.unless_unkeyed_or_refused ~identity:cache_available
+let replay_claim ?unless = Cache_plant.unless_unkeyed_or_refused ?unless ~identity:cache_available
 
 (* Every planted store, for the one claim no refusal waives: a deterministic refusal (a rejected
    filename, a commit that always fails) would otherwise turn every claim above into a permanent
@@ -224,7 +224,9 @@ let () =
   let ios, values, r = re_search 1 in
   replay_claim ios "the corrupt winner's replay is refused with a typed cause"
     (refused_by ~check:"Schedule_cache.of_saved" r);
-  replay_claim ios "the refused replay re-searches" (outcome_is "searched" r);
+  replay_claim
+    ~unless:(Tune_counts.unless_untimed (Some r))
+    ios "the refused replay re-searches" (outcome_is "searched" r);
   (* gh-ocannl-1326: the baseline is released before a replay compile, so that the two are never
      resident together; the re-search a refused replay leads to relinks it, and on cc, where it is
      dispatched, times it. *)
@@ -245,7 +247,9 @@ let () =
   let ios = planted_io @ lookups in
   replay_claim ios "the corrupt split-reduce prelude's replay is refused with a typed cause"
     (refused_by ~check:"Schedule_cache.tn_of_ref" r);
-  replay_claim ios "the refused prelude re-searches" (outcome_is "searched" r);
+  replay_claim
+    ~unless:(Tune_counts.unless_untimed (Some r))
+    ios "the refused prelude re-searches" (outcome_is "searched" r);
   p_close "the routine re-searched past the refused prelude computes the right values" values
     expected ~tol:approx_tol;
   (* --- 3. gh-ocannl-1326: the baseline a replay released is relinked when the replay is refused,

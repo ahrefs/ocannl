@@ -13,11 +13,11 @@
    feeding a second one): its padded nodes are really padded, every loop binder in it is distinct,
    and its canonical form is complete; - executed: [Autotune.tune] over that step searches in pass 1
    and replays in pass 2 (a fresh context, the same cache directory), and both passes' gradients
-   match the untuned compile's; - contention gating (gh-ocannl-2530): a pass-1 [Searched_untimed]
-   outcome caused by refused timing windows closes the ["pass 1 searched"] gate as an environment
-   skip, while any other non-[Searched] outcome still fails, pinned via
-   [Autotune.with_contended_test_windows] and negative controls in child processes so forced skips
-   do not pollute this action's sweep verdict records. *)
+   match the untuned compile's; - the contention hatch (gh-ocannl-2530, gh-ocannl-2586): a pass-1
+   [Searched_untimed] outcome caused by windows refused for host contention takes the ["pass 1
+   searched"] claim's hatch, recorded as a bypass, while any other non-[Searched] outcome still
+   fails, pinned via [Autotune.with_contended_test_windows] and negative controls in child processes
+   so forced bypasses do not pollute this action's sweep verdict records. *)
 
 open Base
 open Ocannl
@@ -33,20 +33,6 @@ let distinct_binders label llc =
     (List.map (Ll_test.loop_sites llc) ~f:(fun s -> s.Ll_test.ls_index))
     ~equal:Ir.Indexing.equal_symbol ~to_string:Ir.Indexing.symbol_ident
 
-(* gh-ocannl-2530: a search whose every timing window was refused reports [Searched_untimed]
-   (gh-ocannl-2310). When that happens because timing windows were refused ([timings_contended > 0]
-   and zero admitted timings), closing the ["pass 1 searched"] gate as an environment skip avoids a
-   load-triggered false red; any other non-[Searched] outcome (declined candidates with zero refused
-   windows, [Search_disabled], [Cache_replay], [Search_died], fallbacks, ...) still fails. *)
-let untimed_from_refusals (r : Autotune.report) =
-  match r.Autotune.outcome with
-  | Autotune.Searched_untimed -> r.Autotune.timings_contended > 0 && r.Autotune.candidates_timed = 0
-  | Autotune.Searched | Autotune.Searched_budget_fallback | Autotune.Searched_replay_fallback
-  | Autotune.Search_died _ | Autotune.Cache_replay | Autotune.Abandonment_replay _
-  | Autotune.Search_disabled | Autotune.Pre_search_failure _ | Autotune.Abandoned _
-  | Autotune.Lineage_refused _ ->
-      false
-
 let pass1_refused_on (r : Autotune.report) =
   if Autotune.contention_refusals r > 0 then "a contended pass 1"
   else if r.Autotune.timings_unbatched > 0 then
@@ -57,11 +43,12 @@ let pass1_refused_on (r : Autotune.report) =
 
 let pass1_searched_label = "pass 1 searched"
 
-let claim_pass1_searched (r : Autotune.report) =
-  gated ~aggregation:`Environment
-    ~when_:(not (untimed_from_refusals r))
-    ~on:(pass1_refused_on r) pass1_searched_label
-    (match r.Autotune.outcome with Autotune.Searched -> true | _ -> false)
+(* gh-ocannl-2530, gh-ocannl-2586: a search whose every timing window was refused for host
+   contention reports [Searched_untimed] (gh-ocannl-2310); the ["pass 1 searched"] claim takes that
+   as its run-time hatch, recorded as a bypass, rather than a load-triggered false red. Any other
+   non-[Searched] outcome (declined candidates with zero refused windows, refusals that are not
+   contention, [Search_disabled], [Cache_replay], [Search_died], fallbacks, ...) still fails. *)
+let claim_pass1_searched (r : Autotune.report) = Tune_counts.searched pass1_searched_label r
 
 let clean_search (r : Autotune.report) =
   (match r.Autotune.outcome with Autotune.Searched -> true | _ -> false)
@@ -249,9 +236,9 @@ let run_main () =
   p_close "pass 2's gradients match the untuned compile" tuned2 reference ~tol:approx_tol;
   (* A search whose timings were refused for contention is not stored, by design
      ([Autotune.search_measurements_cacheable]), and when every window is refused it reports
-     [Searched_untimed] (gh-ocannl-2310); that is not this issue's question, so both ["pass 1
-     searched"] and the cache claims close their gates rather than failing or passing vacuously. The
-     device-identity gate and the refusal waiver are [Cache_plant]'s. *)
+     [Searched_untimed] (gh-ocannl-2310); that is not this issue's question, so ["pass 1 searched"]
+     takes its contention hatch and the cache claims close their gates rather than failing or
+     passing vacuously. The device-identity gate and the refusal waiver are [Cache_plant]'s. *)
   claim_pass1_searched r1;
   let clean = clean_search r1 in
   Stdio.eprintf
@@ -280,7 +267,7 @@ let run_main () =
   Cache_plant.not_every_store_refused
     ~expected:(identity1 && clean && Option.exists fwd_report ~f:clean_search)
     "not every schedule store pass 1 attempted was refused" ios1;
-  (* --- Leg 4 (gh-ocannl-2530): contention gating of ["pass 1 searched"]. --- *)
+  (* --- Leg 4 (gh-ocannl-2530, gh-ocannl-2586): the contention hatch of ["pass 1 searched"]. --- *)
   let base = Autotune.no_search_report ~timing:Autotune.Isolated in
   let fatal : Autotune.terminal_failure =
     { phase = Ir.Schedule_outcome.Backend_link; candidate = None; detail = "fatal" }
@@ -290,7 +277,7 @@ let run_main () =
   in
   let gate_cases =
     [
-      ( "Searched_untimed with contention refusal closes the gate",
+      ( "Searched_untimed with contention refusal takes the hatch",
         {
           base with
           outcome = Autotune.Searched_untimed;
@@ -298,7 +285,7 @@ let run_main () =
           candidates_timed = 0;
         },
         true );
-      ( "Searched_untimed with unbatched refusal closes the gate",
+      ( "Searched_untimed with only an unbatched refusal is still checked",
         {
           base with
           outcome = Autotune.Searched_untimed;
@@ -306,8 +293,8 @@ let run_main () =
           timings_unbatched = 1;
           candidates_timed = 0;
         },
-        true );
-      ( "Searched_untimed with unreadable clock closes the gate",
+        false );
+      ( "Searched_untimed with only an unreadable clock is still checked",
         {
           base with
           outcome = Autotune.Searched_untimed;
@@ -315,38 +302,38 @@ let run_main () =
           timings_unreadable = 1;
           candidates_timed = 0;
         },
-        true );
-      ( "Searched_untimed with zero refused timings keeps the gate open",
+        false );
+      ( "Searched_untimed with zero refused timings is still checked",
         synthetic_report "untimed-declined",
         false );
-      ( "Searched with partial contention keeps the gate open",
+      ( "Searched with partial contention is still checked",
         synthetic_report "searched-partial-contention",
         false );
-      ( "Search_disabled keeps the gate open",
+      ( "Search_disabled is still checked",
         { base with outcome = Autotune.Search_disabled; timings_contended = 0 },
         false );
-      ( "Cache_replay keeps the gate open",
+      ( "Cache_replay is still checked",
         { base with outcome = Autotune.Cache_replay; timings_contended = 0 },
         false );
-      ( "Search_died even after a refused timing keeps the gate open",
+      ( "Search_died even after a refused timing is still checked",
         synthetic_report "search-died-contended",
         false );
-      ( "Searched_budget_fallback even after a refused timing keeps the gate open",
+      ( "Searched_budget_fallback even after a refused timing is still checked",
         { base with outcome = Autotune.Searched_budget_fallback; timings_contended = 1 },
         false );
-      ( "Searched_replay_fallback even after a refused timing keeps the gate open",
+      ( "Searched_replay_fallback even after a refused timing is still checked",
         { base with outcome = Autotune.Searched_replay_fallback; timings_contended = 1 },
         false );
-      ( "Pre_search_failure keeps the gate open",
+      ( "Pre_search_failure is still checked",
         { base with outcome = Autotune.Pre_search_failure fatal; timings_contended = 1 },
         false );
-      ( "Abandoned keeps the gate open",
+      ( "Abandoned is still checked",
         { base with outcome = Autotune.Abandoned ab; timings_contended = 1 },
         false );
-      ( "Abandonment_replay keeps the gate open",
+      ( "Abandonment_replay is still checked",
         { base with outcome = Autotune.Abandonment_replay ab; timings_contended = 0 },
         false );
-      ( "Lineage_refused keeps the gate open",
+      ( "Lineage_refused is still checked",
         {
           base with
           outcome = Autotune.Lineage_refused { caller_digest = "a"; timing_digest = "b" };
@@ -355,16 +342,17 @@ let run_main () =
         false );
     ]
   in
-  p_all "only Searched_untimed with refused timings closes the pass 1 searched gate" gate_cases
+  p_all "only Searched_untimed with contention refusals takes the pass 1 searched hatch" gate_cases
     ~f:(fun (what, r, want) ->
-      let got = untimed_from_refusals r in
+      let got = Tune_counts.untimed_by_contention r in
       if not (Bool.equal got want) then
-        Stdio.eprintf "%s (not part of the golden): untimed_from_refusals=%b, want %b\n%!" what got
+        Stdio.eprintf "%s (not part of the golden): untimed_by_contention=%b, want %b\n%!" what got
           want;
       Bool.equal got want);
   let exe = Stdlib.Filename.basename Stdlib.Sys.executable_name in
-  let skip_record =
-    String.concat ~sep:"\t" [ "OCANNL_TOOL_VERDICT_SKIP"; "environment"; exe; pass1_searched_label ]
+  let bypass_record =
+    String.concat ~sep:"\t"
+      [ "OCANNL_TOOL_VERDICT_BYPASS"; Tune_counts.untimed_hatch; exe; pass1_searched_label ]
   in
   let ((c_status, c_out, c_err) as contended_child) = Fresh_process.run [ contended_child_mode ] in
   let contended_ok =
@@ -373,11 +361,11 @@ let run_main () =
          ~substring:"forced contention produced Searched_untimed with refused timings: true"
     && String.is_substring c_out ~substring:(pass1_searched_label ^ ": true")
     && String.is_substring c_err
-         ~substring:("SKIPPED on a contended pass 1 (vacuous): " ^ pass1_searched_label)
-    && String.is_substring c_err ~substring:skip_record
+         ~substring:("BYPASSED (" ^ Tune_counts.untimed_hatch ^ "): " ^ pass1_searched_label)
+    && String.is_substring c_err ~substring:bypass_record
   in
   if not contended_ok then Fresh_process.report ~label:"forced-contention child" contended_child;
-  p "forced contention closes the pass 1 searched gate as a recorded environment skip" contended_ok;
+  p "forced contention takes the pass 1 searched hatch as a recorded bypass" contended_ok;
   let must_fail_child ?extra_out ~label args =
     let ((status, out, err) as child) = Fresh_process.run args in
     let extra_ok =
@@ -388,8 +376,8 @@ let run_main () =
       && extra_ok
       && String.is_substring out ~substring:(pass1_searched_label ^ ": false")
       && String.is_substring err ~substring:("FAIL: " ^ pass1_searched_label ^ ": false")
-      && (not (String.is_substring err ~substring:"SKIPPED on"))
-      && not (String.is_substring err ~substring:"OCANNL_TOOL_VERDICT_SKIP")
+      && (not (String.is_substring err ~substring:"BYPASSED ("))
+      && not (String.is_substring err ~substring:"OCANNL_TOOL_VERDICT_BYPASS")
     in
     if not ok then Fresh_process.report ~label child;
     ok
@@ -408,11 +396,11 @@ let run_main () =
   let partial_ok =
     Poly.equal p_status (Unix.WEXITED 0)
     && String.is_substring p_out ~substring:(pass1_searched_label ^ ": true")
-    && (not (String.is_substring p_err ~substring:"SKIPPED on"))
-    && not (String.is_substring p_err ~substring:"OCANNL_TOOL_VERDICT_SKIP")
+    && (not (String.is_substring p_err ~substring:"BYPASSED ("))
+    && not (String.is_substring p_err ~substring:"OCANNL_TOOL_VERDICT_BYPASS")
   in
   if not partial_ok then Fresh_process.report ~label:"partial-contention child" partial_child;
-  p "a Searched pass 1 with partial contention evaluates and passes without skipping" partial_ok
+  p "a Searched pass 1 with partial contention evaluates and passes without a bypass" partial_ok
 
 let () =
   match Array.to_list (Sys.get_argv ()) with

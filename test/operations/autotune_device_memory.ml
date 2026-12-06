@@ -205,7 +205,10 @@ let floor_scenarios ~backend_name ~on_gpu ~baseline_links ~check_values comp =
       with_capacity ~capacity:(start + default_fp) (fun () ->
           tune_with ~cache_dir:cache_dir_6b ~report:(fun r -> report := Some r) chain_comp)
   in
+  (* The values claim below fails a raised search, so this one may take the untimed-search hatch
+     (gh-ocannl-2586). *)
   Verdict.gated ~when_:smaller ~on:backend_name
+    ~unless:(Tune_counts.unless_untimed !report)
     "aliasing on, room for a smaller candidate but not the unscheduled delta: the search runs and \
      times a candidate"
     (Result.is_ok result
@@ -358,9 +361,13 @@ let floor_scenarios ~backend_name ~on_gpu ~baseline_links ~check_values comp =
               tune_with ~cache_dir:cache_dir_6d ~report:(fun r -> report := Some r) comp))
   in
   Verdict.gated ~when_:baseline_links ~on:backend_name
-    "a refused base link alone, with room for the floor, declines the baseline and the search runs"
+    "a refused base link alone, with room for the floor, declines the baseline"
     (!refused = 1 && Result.is_ok result
-    && Option.exists !report ~f:(fun r -> searched r && r.Autotune.baseline_declined));
+    && Option.exists !report ~f:(fun r -> r.Autotune.baseline_declined));
+  Verdict.gated ~when_:baseline_links ~on:backend_name
+    ~unless:(Tune_counts.unless_untimed !report)
+    "past the refused base link the search runs"
+    (Option.exists !report ~f:searched);
   Verdict.gated ~when_:baseline_links ~on:backend_name
     "the step searched past its refused base link computes the right values"
     (match result with
@@ -432,18 +439,11 @@ let () =
   p "the cold search returned a routine" (Result.is_ok result);
   (* A search whose every timing window was refused completes untimed (gh-ocannl-2310): on a loaded
      host that is the measurement's departure, not this scenario's, so it is this claim's hatch,
-     recorded as a bypass (gh-ocannl-996). Contention alone opens it -- an unbatched or unreadable
-     window is not the host's load -- and the count claim below is skipped on the same departures,
-     while the memory claim still allows no decline for memory. On a quiet host an untimed search
-     fails here as before. *)
-  p_unless
-    ~unless:
-      [
-        ( "the search timed nothing, its windows refused for host contention",
-          outcome_is (function Autotune.Searched_untimed -> true | _ -> false) r1
-          && Autotune.contention_refusals r1 > 0 );
-      ]
-    "the cold search completed" (searched r1);
+     recorded as a bypass (gh-ocannl-996, [Tune_counts.searched]). Contention alone opens it -- an
+     unbatched or unreadable window is not the host's load -- and the count claim below is skipped
+     on the same departures, while the memory claim still allows no decline for memory. On a quiet
+     host an untimed search fails here as before. *)
+  Tune_counts.searched "the cold search completed" r1;
   (* An admitted-window count: a refused, hopeless or budget-stopped window moves it
      (gh-ocannl-1632). *)
   Tune_counts.claim ~count:`Admitted ~tag:"cold search" [ r1 ] "it timed more than one candidate"
@@ -547,9 +547,11 @@ let () =
     (Option.value_map !report3b ~default:0 ~f:memory_declines)
     !refused;
   p "the first candidate to reach link was refused" (!first_link_refused = 1);
-  p "a step whose unscheduled form fits is searched, not refused"
-    (Result.is_ok result
-    && Option.exists !report3b ~f:(fun r -> searched r && r.Autotune.candidates_timed >= 1));
+  p "a step whose unscheduled form fits is not refused" (Result.is_ok result);
+  p_unless
+    ~unless:(Tune_counts.unless_untimed !report3b)
+    "a step whose unscheduled form fits is searched"
+    (Option.exists !report3b ~f:(fun r -> searched r && r.Autotune.candidates_timed >= 1));
   Result.iter result
     ~f:(check_values "the step searched in room for its base computes the right values");
 
@@ -618,10 +620,13 @@ let () =
     (Option.exists a_resident ~f:(fun a -> a <= 0));
   p "both arms reported, in position" (List.length reports = 2);
   let arm_a = List.nth reports 0 and arm_b = List.nth reports 1 in
-  arm_holds "arm A searched without a device-memory decline" arm_a ~f:(fun a ->
-      searched a && memory_declines a = 0);
-  arm_holds "arm B searched too, without a device-memory decline" arm_b ~f:(fun b ->
-      searched b && memory_declines b = 0);
+  let arm_searched what report =
+    p_unless ~unless:(Tune_counts.unless_untimed report) what (Option.exists report ~f:searched)
+  in
+  arm_searched "arm A searched" arm_a;
+  arm_holds "arm A had no device-memory decline" arm_a ~f:(fun a -> memory_declines a = 0);
+  arm_searched "arm B searched too" arm_b;
+  arm_holds "arm B had no device-memory decline" arm_b ~f:(fun b -> memory_declines b = 0);
   p "nothing was refused for device memory" (refused = 0);
   p "exactly one arm shipped" (match shipped with [ ("A" | "B") ] -> true | _ -> false);
   Result.iter result ~f:(check_values "the shipped arm computes the right values");
@@ -681,9 +686,14 @@ let () =
     "substitution (not part of the golden): measured winner %s, shipped %s, %d refused\n%!"
     (Option.value measured_winner ~default:"-")
     (String.concat ~sep:"," shipped) refused;
-  p "both arms searched, and the device refused exactly one allocation after they reported"
-    (Option.is_some measured_winner && refused = 1);
-  p "the arm whose shipping compile was substituted did not ship: the other arm did"
+  (* An arm left untimed by host contention measured no winner to substitute (gh-ocannl-2586). *)
+  let untimed_arm =
+    [ (Tune_counts.untimed_hatch, List.exists reports ~f:Tune_counts.untimed_by_contention) ]
+  in
+  p "the device refused exactly one allocation after the arms reported" (refused = 1);
+  p_unless ~unless:untimed_arm "both arms searched" (Option.is_some measured_winner);
+  p_unless ~unless:untimed_arm
+    "the arm whose shipping compile was substituted did not ship: the other arm did"
     (match (measured_winner, shipped) with Some w, [ s ] -> not (String.equal w s) | _ -> false);
   Result.iter result ~f:(check_values "the arm shipped instead computes the right values");
   let _, reports, _, _ = run5 ~arm:false in

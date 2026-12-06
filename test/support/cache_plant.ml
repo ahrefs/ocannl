@@ -93,9 +93,12 @@ let refused_in ios label =
   not (List.is_empty refusals)
 
 (** [unless_refused ios label b] claims [b] where none of [ios] was refused, and skips [label] as an
-    environment skip ({!refused_on}) where one was. *)
-let unless_refused ios label b =
-  Verdict.gated ~aggregation:`Environment ~when_:(not (refused_in ios label)) ~on:refused_on label b
+    environment skip ({!refused_on}) where one was. [?unless] is {!Verdict.gated}'s run-time hatch,
+    judged where the gate is open. *)
+let unless_refused ?unless ios label b =
+  Verdict.gated ~aggregation:`Environment ?unless
+    ~when_:(not (refused_in ios label))
+    ~on:refused_on label b
 
 (** {2 The claim no refusal waives}
 
@@ -157,15 +160,15 @@ let announced_unkeyed = ref false
 (** [unless_unkeyed ~identity label b] claims [b] where [identity] (whether the context the claim's
     cache operations key on has a concrete timing identity), and skips [label] as an environment
     skip ({!unkeyed_on}) where it is [false]. *)
-let unless_unkeyed ~identity label b =
+let unless_unkeyed ?unless ~identity label b =
   if (not identity) && not !announced_unkeyed then (
     announced_unkeyed := true;
     Stdio.eprintf
       "timed-cache reuse unavailable (not part of the golden): concrete device identity missing\n%!");
-  Verdict.gated ~aggregation:`Environment ~when_:identity ~on:unkeyed_on label b
+  Verdict.gated ~aggregation:`Environment ?unless ~when_:identity ~on:unkeyed_on label b
 
 (** [unless_unkeyed_or_refused ~identity ios label b] is {!unless_unkeyed} where [identity] is
     [false], and {!unless_refused} [ios] where it is [true]: a claim resting on the cache operations
     [ios] of a keyed run. *)
-let unless_unkeyed_or_refused ~identity ios label b =
-  if identity then unless_refused ios label b else unless_unkeyed ~identity label b
+let unless_unkeyed_or_refused ?unless ~identity ios label b =
+  if identity then unless_refused ?unless ios label b else unless_unkeyed ?unless ~identity label b
