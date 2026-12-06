@@ -2,6 +2,7 @@ the cache key is stable within one numerics regime: true
 the cache key separates the tf32 regime from the default one: true
 a policy difference in any other field separates the key too: true
 the key still carries the source digest and the backend: true
+the cold call did not replay: true
 the cold call ran a search rather than replaying: true
 the cold search computes correct values: true
 the search stores exactly when it timed a complete candidate set: true

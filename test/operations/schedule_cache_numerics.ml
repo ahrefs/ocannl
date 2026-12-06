@@ -41,9 +41,6 @@ open Verdict.Claims
 let replayed (r : Autotune.report) =
   match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false
 
-let completed (r : Autotune.report) =
-  match r.Autotune.outcome with Autotune.Searched -> true | _ -> false
-
 let approx_tol _ = 1e-4
 
 let named name (comp : Asgns.comp) : Asgns.comp =
@@ -136,7 +133,11 @@ let () =
   in
   Numerics.set_policy policy_a;
   let r, got = tune () in
-  p "the cold call ran a search rather than replaying" (completed r);
+  (* On a loaded host every timing window may be refused, leaving the search untimed
+     (gh-ocannl-2586): that bypasses the claims that a search ran and timed, never the replay and
+     value claims ([Tune_counts.searched]). *)
+  p "the cold call did not replay" (not (replayed r));
+  Tune_counts.searched "the cold call ran a search rather than replaying" r;
   p_close "the cold search computes correct values" got mm_expected ~tol:approx_tol;
   (* A search that timed nothing (gh-ocannl-532), or refused any window for contention
      (gh-ocannl-855), stores nothing, so the replay assertions are conditioned on an entry actually
@@ -154,7 +155,9 @@ let () =
   Numerics.set_policy policy_b;
   let r, got = tune () in
   p "the entry does NOT replay under a different policy (gh-ocannl-568)" (not (replayed r));
-  p "the cross-policy run searches instead of replaying"
+  p_unless
+    ~unless:(Tune_counts.unless_untimed (Some r))
+    "the cross-policy run searches instead of replaying"
     ((not stored_a) || r.Autotune.candidates_timed >= 1);
   p_close "the cross-policy run computes correct values" got mm_expected ~tol:approx_tol;
 
