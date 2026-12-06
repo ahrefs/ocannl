@@ -31,7 +31,8 @@ nothing was refused for device memory in the next call: true
 it shipped the recorded arm: true
 the replayed arm computes the right values: true
 the device refused exactly one allocation after the arms reported: true
-both arms searched: true
+arm A searched in the substitution: true
+arm B searched in the substitution: true
 the arm whose shipping compile was substituted did not ship: the other arm did: true
 the arm shipped instead computes the right values: true
 nothing was recorded: the next call compares both arms again: true

@@ -377,7 +377,9 @@ let run_main () =
       && String.is_substring out ~substring:(pass1_searched_label ^ ": false")
       && String.is_substring err ~substring:("FAIL: " ^ pass1_searched_label ^ ": false")
       && (not (String.is_substring err ~substring:"BYPASSED ("))
-      && not (String.is_substring err ~substring:"OCANNL_TOOL_VERDICT_BYPASS")
+      && (not (String.is_substring err ~substring:"OCANNL_TOOL_VERDICT_BYPASS"))
+      && (not (String.is_substring err ~substring:"SKIPPED on"))
+      && not (String.is_substring err ~substring:"OCANNL_TOOL_VERDICT_SKIP")
     in
     if not ok then Fresh_process.report ~label child;
     ok
@@ -397,10 +399,13 @@ let run_main () =
     Poly.equal p_status (Unix.WEXITED 0)
     && String.is_substring p_out ~substring:(pass1_searched_label ^ ": true")
     && (not (String.is_substring p_err ~substring:"BYPASSED ("))
-    && not (String.is_substring p_err ~substring:"OCANNL_TOOL_VERDICT_BYPASS")
+    && (not (String.is_substring p_err ~substring:"OCANNL_TOOL_VERDICT_BYPASS"))
+    && (not (String.is_substring p_err ~substring:"SKIPPED on"))
+    && not (String.is_substring p_err ~substring:"OCANNL_TOOL_VERDICT_SKIP")
   in
   if not partial_ok then Fresh_process.report ~label:"partial-contention child" partial_child;
-  p "a Searched pass 1 with partial contention evaluates and passes without a bypass" partial_ok
+  p "a Searched pass 1 with partial contention evaluates and passes without a bypass or a skip"
+    partial_ok
 
 let () =
   match Array.to_list (Sys.get_argv ()) with

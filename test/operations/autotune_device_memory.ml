@@ -686,13 +686,22 @@ let () =
     "substitution (not part of the golden): measured winner %s, shipped %s, %d refused\n%!"
     (Option.value measured_winner ~default:"-")
     (String.concat ~sep:"," shipped) refused;
-  (* An arm left untimed by host contention measured no winner to substitute (gh-ocannl-2586). *)
-  let untimed_arm =
-    [ (Tune_counts.untimed_hatch, List.exists reports ~f:Tune_counts.untimed_by_contention) ]
-  in
+  (* Each arm's search claim takes its own untimed-search hatch (gh-ocannl-2586). The substitution
+     claim needs a winner measured over BOTH arms, so an arm left untimed by contention bypasses it:
+     how the A/B ranks a timed arm against an untimed one is not this scenario's question. *)
+  let arm_report i = List.nth reports i in
   p "the device refused exactly one allocation after the arms reported" (refused = 1);
-  p_unless ~unless:untimed_arm "both arms searched" (Option.is_some measured_winner);
-  p_unless ~unless:untimed_arm
+  p_unless
+    ~unless:(Tune_counts.unless_untimed (arm_report 0))
+    "arm A searched in the substitution"
+    (Option.exists (arm_report 0) ~f:searched);
+  p_unless
+    ~unless:(Tune_counts.unless_untimed (arm_report 1))
+    "arm B searched in the substitution"
+    (Option.exists (arm_report 1) ~f:searched);
+  p_unless
+    ~unless:
+      [ (Tune_counts.untimed_hatch, List.exists reports ~f:Tune_counts.untimed_by_contention) ]
     "the arm whose shipping compile was substituted did not ship: the other arm did"
     (match (measured_winner, shipped) with Some w, [ s ] -> not (String.equal w s) | _ -> false);
   Result.iter result ~f:(check_values "the arm shipped instead computes the right values");

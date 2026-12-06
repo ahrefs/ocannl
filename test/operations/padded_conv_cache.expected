@@ -16,4 +16,4 @@ forced contention takes the pass 1 searched hatch as a recorded bypass: true
 a real Search_disabled pass 1 still fails the pass 1 searched claim: true
 a Searched_untimed pass 1 with zero refused timings still fails the pass 1 searched claim: true
 a Search_died pass 1 after refused timings still fails the pass 1 searched claim: true
-a Searched pass 1 with partial contention evaluates and passes without a bypass: true
+a Searched pass 1 with partial contention evaluates and passes without a bypass or a skip: true
