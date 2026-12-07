@@ -49,7 +49,7 @@ let reading (r : LL.traced_array) =
 
 let records (store : LL.traced_store) =
   Hashtbl.to_alist store
-  |> List.map ~f:(fun (tn, r) -> (tn.Ir.Tnode.id, reading r))
+  |> List.map ~f:(fun (tn, r) -> (tn.Ir.Tnode.uid, reading r))
   |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
 
 let is_partials (tn : Ir.Tnode.t) = List.mem tn.Ir.Tnode.label "partials" ~equal:String.equal
