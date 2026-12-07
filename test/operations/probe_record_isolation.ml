@@ -4,19 +4,23 @@
    one it minted in the same application -- the invariant stated beside [hermetic_copy] in
    low_level.mli.
 
-   Two legs, each over code captured from a real lowering, each snapshotting every traced record
-   before its probes and reading them again after: - The search's split-reduce probes over a bias
-   gradient [for b, s, o: g[o] += dy[b,s,o]]: [Autotune.split_reduce_sites] (which runs the split
-   and its interchanges on hermetic copies), then [Sched.schedule_legality] and [Sched.op_legality]
-   over the site's prelude, and the prelude applied to a hermetic copy, which mints the partials'
-   record in the copy only. - The probes of a [Split_reduce] of an embedding gradient's scatter (the
-   gh-466 form), the transform that WRITES a record: [Sched.split_reduce_hoist],
-   [Sched.op_legality], [Sched.schedule_legality], and the op applied to a hermetic copy, where the
-   partials it minted are written [zeroed_out]. Discriminating: each leg's applied copy holds a
-   minted node the captured code does not. Isolation: after the probes, the captured code's store
-   holds the same nodes and every record reads as before them; a transform writing an existing
+   Two legs, each over code lowered as a compile would hand it to its transform, each snapshotting
+   every traced record before its probes and reading them again after. The first runs the
+   split-reduce search's probes over a bias gradient [for b, s, o: g[o] += dy[b,s,o]]:
+   [Autotune.split_reduce_sites] (which runs the split and its interchanges on hermetic copies),
+   then [Sched.schedule_legality] and [Sched.op_legality] over the site's prelude, and the prelude
+   applied to a hermetic copy, which mints the partials' record in the copy only. The second runs
+   the probes of a [Split_reduce] of an embedding gradient's scatter (the gh-466 form), which WRITES
+   the record of the partials it mints ([zeroed_out]): [Sched.split_reduce_hoist],
+   [Sched.op_legality], [Sched.schedule_legality], and the op applied to a hermetic copy.
+
+   Discriminating: each leg's applied copy holds the partials' minted record, which the probed code
+   does not, and the second leg's reads [zeroed_out]. Isolation: after the probes, the probed code's
+   store holds the same nodes and every record reads as before them; a transform writing an existing
    node's record would move one, through whichever copy it wrote. The verdicts the probes return are
-   not this test's business. Structural only: nothing here runs. *)
+   not this test's business. Not covered: the other two record-writing transforms, [Stage]'s packed
+   tile ([read_only]) and the scatter-mask rewrite -- the invariant holds there by reading.
+   Structural only: nothing here runs. *)
 
 open Base
 open Ocannl
@@ -28,17 +32,9 @@ open Verdict.Claims
 let named name (comp : Ir.Assignments.comp) : Ir.Assignments.comp =
   { comp with asgns = Ir.Assignments.Block_comment (name, comp.asgns) }
 
-(* The lowered code [comp] compiles from, as [Context.compile] hands it to a transform. *)
+(* The lowered code of [comp] as a compile hands it to its transform, without linking anything. *)
 let capture ?(ctx = Context.auto ()) comp =
-  let stash = ref None in
-  let _ctx, _routine =
-    Context.compile
-      ~lowered_transform:(fun opt ->
-        stash := Some opt;
-        [ opt ])
-      ctx comp Ir.Indexing.Empty
-  in
-  Option.value_exn ~here:[%here] !stash
+  Context.lowered_transform_input (Context.lowered (Context.lower ctx comp Ir.Indexing.Empty))
 
 (* A record as it reads, its node left out: every copy shares the node, record-level copies
    included, so the node is not what the invariant is about. *)
@@ -162,6 +158,7 @@ let () =
   let grad = (Option.value_exn ~here:[%here] c.Tensor.diff).Tensor.grad in
   let ctx = Train.init_params (Context.auto ()) Train.IDX.empty loss in
   let opt = capture ~ctx (named "pri_embedding" (Train.grad_update loss)) in
+  Context.release ctx;
   leg ~name:"embedding scatter"
     ~minted_ok:(fun r -> r.LL.zeroed_out)
     opt
