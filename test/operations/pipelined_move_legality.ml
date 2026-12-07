@@ -133,12 +133,7 @@ let inner_move s =
   let op, _, _ = Sched.split ~axis:s.j ~factor:2 ~outer:LL.Serial ~inner:LL.Serial in
   op
 
-let hermetic (opt : LL.optimized) : LL.optimized =
-  {
-    opt with
-    LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-    optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-  }
+let hermetic (opt : LL.optimized) : LL.optimized = LL.hermetic_copy opt
 
 let violation_matches expect (v : Sched.pipeline_violation option) =
   match (expect, v) with

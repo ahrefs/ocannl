@@ -13896,6 +13896,26 @@
   test_utils
   arrayjit.ir))
 
+; gh-ocannl-2625: the split-reduce probes, run on Low_level.hermetic_copy, leave the probed
+; code's traced records as they were.
+
+(test
+ (name probe_record_isolation)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules probe_record_isolation)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  ll_test
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-1960: a row tied by product to a dimension it holds: the variable cancels and stays
 ; free, instead of being set to the quotient; the rest of the product is what gets checked.
 

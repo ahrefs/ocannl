@@ -684,13 +684,7 @@ let () =
   let lowered =
     Context.lowered_for_decisions ~name:"scc_outproj" ctx (Train.forward d) Ir.Indexing.Empty
   in
-  let hermetic (o : LL.optimized) =
-    {
-      o with
-      LL.traced_store = Hashtbl.copy o.LL.traced_store;
-      LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-    }
-  in
+  let hermetic (o : LL.optimized) = LL.hermetic_copy o in
   let capabilities = BI.no_codegen_capabilities in
   let leaves =
     (match Autotune.matmul_sketch_tree ~is_gpu:true ~is_cpu:false ~limits:stand_in lowered with

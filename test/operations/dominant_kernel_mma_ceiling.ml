@@ -552,13 +552,7 @@ let () =
         |> List.filter ~f:(fun (s : Autotune.sketch_params) -> s.sk_mma)
       in
       let try_seed (s : Autotune.sketch_params) =
-        let copy =
-          {
-            opt with
-            Ir.Low_level.traced_store = Hashtbl.copy opt.Ir.Low_level.traced_store;
-            optimize_ctx = Ir.Low_level.copy_optimize_ctx opt.Ir.Low_level.optimize_ctx;
-          }
-        in
+        let copy = Ir.Low_level.hermetic_copy opt in
         try
           let sched = Autotune.sketch_schedule ~accum_prec:Fn.id ~p:s copy in
           let out = Ir.Schedule.apply sched copy in

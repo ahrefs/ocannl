@@ -38,13 +38,7 @@ let () =
 
 let () = Generated.init ~backend_name
 let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
-
-let scratch (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let scratch (o : LL.optimized) = LL.hermetic_copy o
 
 (* The workgroup-shared bytes of the [wred_partials_*] arrays a generated kernel declares. An
    element type other than float/double reads as an impossible count, so the claim fails. *)

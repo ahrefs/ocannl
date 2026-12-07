@@ -198,13 +198,7 @@ let () =
         Some (p, rank)
     | _ -> None
   in
-  let hermetic (o : LL.optimized) =
-    {
-      o with
-      LL.traced_store = Hashtbl.copy o.LL.traced_store;
-      LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-    }
-  in
+  let hermetic (o : LL.optimized) = LL.hermetic_copy o in
   (* Every coalesced leaf's rank, for the record. *)
   List.iter
     (Autotune.coalesced_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits:minix_like base)
@@ -341,17 +335,8 @@ let () =
     | Some sp ->
         let post =
           Ir.Schedule.apply
-            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp
-               {
-                 base with
-                 LL.traced_store = Hashtbl.copy base.LL.traced_store;
-                 LL.optimize_ctx = LL.copy_optimize_ctx base.LL.optimize_ctx;
-               })
-            {
-              base with
-              LL.traced_store = Hashtbl.copy base.LL.traced_store;
-              LL.optimize_ctx = LL.copy_optimize_ctx base.LL.optimize_ctx;
-            }
+            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (LL.hermetic_copy base))
+            (LL.hermetic_copy base)
         in
         let dims = LL.launch_dims post.LL.llc in
         let is_staged tn =

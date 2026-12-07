@@ -224,12 +224,7 @@ let fwd_build () =
                       (Ll_test.get w [| it o; it i |])
                       (Ll_test.get y [| it b; it s; it o |])))))))
 
-let hermetic (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let hermetic (o : LL.optimized) = LL.hermetic_copy o
 
 (* A synthetic f32 mma capability makes the tensorized GPU branch seedable machine-independently, as
    in schedule_contraction_nest: interchanged sites reach [mma_eligible_sites] and the tensorized

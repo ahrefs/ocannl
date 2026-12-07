@@ -368,13 +368,7 @@ let () =
     |> List.filter ~f:(fun q -> q.Autotune.sk_gpu && q.Autotune.sk_conv)
   in
   let apply_conv pre q =
-    Sched.apply
-      (Autotune.sketch_schedule ~accum_prec ~p:q pre)
-      {
-        pre with
-        LL.traced_store = Hashtbl.copy pre.LL.traced_store;
-        optimize_ctx = LL.copy_optimize_ctx pre.LL.optimize_ctx;
-      }
+    Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q pre) (LL.hermetic_copy pre)
   in
   let valid_conv pre q =
     match apply_conv pre q with

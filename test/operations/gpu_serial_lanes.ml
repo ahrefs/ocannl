@@ -424,12 +424,7 @@ let () =
 let train_seq = 64
 
 (* A hermetic copy: fission promotes placements of the record it is given. *)
-let copy (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let copy (o : LL.optimized) = LL.hermetic_copy o
 
 let train_step ~bwd =
   Tensor.unsafe_reinitialize ();

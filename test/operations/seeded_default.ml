@@ -830,7 +830,7 @@ let () =
         let post =
           Ir.Schedule.apply
             (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp wg_base)
-            { wg_base with Ir.Low_level.traced_store = Hashtbl.copy wg_base.traced_store }
+            (Ir.Low_level.hermetic_copy ~optimize_ctx:wg_base.optimize_ctx wg_base)
         in
         let is_staged tn =
           Set.mem post.workgroup_shared tn

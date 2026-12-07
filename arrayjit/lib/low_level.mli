@@ -1626,7 +1626,7 @@ type traced_store = (Tnode.t, traced_array) Base.Hashtbl.t [@@deriving sexp_of]
 val copy_traced_store : traced_store -> traced_store
 (** A private copy of a traced store: the table AND its [traced_array] records (whose fields are
     mutable), so writes through the copy never reach the original or a sibling copy. [Hashtbl.copy]
-    alone shares the records. *)
+    alone shares the records, as {!hermetic_copy} does under the invariant stated there. *)
 
 type optimize_ctx = {
   computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;
@@ -1947,6 +1947,25 @@ type optimized = {
           decision inlined is still visible — in [llc] it is not. *)
 }
 [@@deriving sexp_of]
+
+val hermetic_copy : ?optimize_ctx:optimize_ctx -> optimized -> optimized
+(** The copy a schedule probe, a legality check or a tuner exploration runs transforms on, so that
+    [opt] is left as it was: a fresh traced-store TABLE and a fork of the lineage state
+    ({!copy_optimize_ctx}). [~optimize_ctx] replaces the fork by the context given, shared, for a
+    caller that holds its own fork or wants the transform's placement writes.
+
+    {b The invariant (gh-ocannl-2625).} The [traced_array] RECORDS stay shared with [opt] (unlike
+    {!copy_traced_store}, which copies them). This is sound because a schedule transform writes the
+    traced record of no node except one it minted in the same application (the [Stage] packed tile,
+    the [Split_reduce] partials, the scatter mask): {!get_node} is a find-or-add, so that record is
+    created in this copy's own table and neither [opt] nor a sibling copy sees it. The writers of an
+    existing node's record -- the analysis walk and [specialize_proc]'s placement decisions
+    ([read_only], [read_before_write]) -- are reached by candidate compiles, which take
+    {!copy_traced_store}, and by no schedule transform. No type enforces this;
+    [test/operations/probe_record_isolation] pins it for the transforms that write records. A
+    transform that must update an existing node's record breaks the invariant, and its probes must
+    take {!copy_traced_store} instead. Row Y5 of gh-ocannl-2666 (immutable analysis records) retires
+    both copies and the question. *)
 
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)

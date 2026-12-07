@@ -55,12 +55,7 @@ let comp = named "smn" (Train.forward out)
 let nest_path (llc : LL.t) : Idx.symbol list =
   List.find_exn (Ll_test.nest_paths llc) ~f:(fun p -> List.length p = 5)
 
-let hermetic (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let hermetic (o : LL.optimized) = LL.hermetic_copy o
 
 (* Synthetic CPU limits: a vector width so Vectorized retypes are proposed. *)
 let limits =

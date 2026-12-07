@@ -26,13 +26,7 @@ open Verdict.Claims
 module LL = Ir.Low_level
 module Sched = Ir.Schedule
 
-let scratch (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
-
+let scratch (o : LL.optimized) = LL.hermetic_copy o
 let gpu_limits = Ll_test.f32_mma_limits
 
 (* A device whose only tile takes f16 operands: an f32 site has no tile. *)

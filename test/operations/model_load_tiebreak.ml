@@ -194,13 +194,7 @@ let stand_in =
   }
 
 let base = Ll_test.optimize ~name:"mlt_mm" (matmul ())
-
-let hermetic (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let hermetic (o : LL.optimized) = LL.hermetic_copy o
 
 (* The tile-MMA work the backend's hook accepts: what the score prices at the matrix units' rate
    (gh-ocannl-1442), the rest at the scalar issue rate. *)

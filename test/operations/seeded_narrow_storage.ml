@@ -84,12 +84,7 @@ let () =
 
 (* {2 2. The seeding rule} *)
 
-let scratch (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let scratch (o : LL.optimized) = LL.hermetic_copy o
 
 (* [accum_prec] widening [prec] to f32, as CUDA's resolution does. *)
 let widen_of prec p = if Ir.Ops.equal_prec p prec then Ir.Ops.single else p

@@ -76,14 +76,7 @@ let resident = 8192
 (* The within-capacity tier: a cache 10x faster than DRAM, as the HIP boxes measured. *)
 let cache = 10. *. peak_memory_bandwidth
 let base = Ll_test.optimize ~name:"cmr_wgrad" (wgrad ())
-
-let hermetic (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
-
+let hermetic (o : LL.optimized) = LL.hermetic_copy o
 let scheduled sched = Sched.apply sched (hermetic base)
 let untiled = scheduled (Sched.default_gpu ~limits (hermetic base))
 

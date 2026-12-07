@@ -271,13 +271,7 @@ let () =
   List.iter perms ~f:(fun (label, i, j, k) ->
       let op = fst (Sched.tensorize ~i ~j ~k ~simd_width:1 ()) in
       let verdict = Sched.op_legality mm_opt op in
-      let hermetic =
-        {
-          mm_opt with
-          LL.traced_store = Hashtbl.copy mm_opt.LL.traced_store;
-          optimize_ctx = LL.copy_optimize_ctx mm_opt.LL.optimize_ctx;
-        }
-      in
+      let hermetic = LL.hermetic_copy mm_opt in
       let applies =
         match Sched.apply [ op ] hermetic with
         | (_ : LL.optimized) -> true
