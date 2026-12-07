@@ -471,6 +471,12 @@ val log_files_dir : unit -> String.t
 val diagn_log_file : String.t -> String.t
 (** The path of a log in {!log_files_dir}; shields this process's logs from sibling cleanups. *)
 
+val require_artifact_dir : String.t -> unit
+(** [require_artifact_dir file] raises [Sys_error] naming the directory of the artifact [file] when
+    that directory does not exist. {!build_files_dir} and {!log_files_dir} create theirs best
+    effort, since many callers only need a path; a writer that cannot report a failed open itself --
+    a cc kernel's C-side [fopen] of its log -- calls this first. *)
+
 val get_local_debug_runtime : unit -> (module Minidebug_runtime.Debug_runtime)
 (** The ppx_minidebug runtime, configured from the debug-logging settings. *)
 

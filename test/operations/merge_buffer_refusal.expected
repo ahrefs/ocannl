@@ -1,0 +1,4 @@
+a routine reading one node's merge buffer is analyzed: true
+a routine reading two nodes' merge buffers is refused: true
+the refusal names the function raising it: true
+the refusal names both nodes: true

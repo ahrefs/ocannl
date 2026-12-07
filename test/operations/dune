@@ -322,7 +322,8 @@
   (alias runtest-routine_log_stream_files)
   (alias runtest-schedule_cache_key_continuity)
   (alias runtest-test_log_stmt_format)
-  (alias runtest-uniform_rank_zero-logged)))
+  (alias runtest-uniform_rank_zero-logged)
+  (alias runtest-utils_error_paths)))
 
 ; The numerics-mode matrix (gh-ocannl-1104): every test whose own modules name the numerics policy
 ; -- `Ir.Numerics`, or a `Test_utils` value reaching it -- which the daily sweep's `cc-policy-*` and
@@ -11542,6 +11543,23 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; A routine reading two nodes' merge buffers is refused, naming the function that raises
+; (ahrefs/ocannl#2666 row A2).
+
+(test
+ ; ocannl-backend: none -- pure Low_level analysis, no execution.
+ (name merge_buffer_refusal)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules merge_buffer_refusal)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.ll_builders
+  arrayjit.verdict))
+
 (test
  ; ocannl-backend: cc -- names its backend, `Backends.get_backend ~backend_name:"cc"`, and then
  ; compiles, links and device_to_devices on it.
@@ -19600,6 +19618,17 @@
  (deps ocannl_config)
  (modules upload_arena_self_check)
  (libraries base arrayjit.ir arrayjit.verdict ll_test))
+
+; The stdout-capture window's failure reports and the artifacts directories' creation and refusal
+; (ahrefs/ocannl#2649).
+
+(test
+ ; ocannl-backend: none -- exercises host-side Utils paths only; compiles and runs no routine.
+ (name utils_error_paths)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules utils_error_paths)
+ (libraries base stdio unix stderr_capture arrayjit.utils arrayjit.verdict))
 
 ; gh-ocannl-2205: Assignments.collect_value_reads, the source-value dependencies of a program, beside
 ; the unchanged materialization guess guess_materialized.

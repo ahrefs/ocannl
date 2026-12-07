@@ -8357,9 +8357,8 @@ module Make (D : Driver) = struct
                               Option.iter configured ~f:(fun cs ->
                                   if Float.(cs < bs) then
                                     logf
-                                      "model_default: segment %s priced at its configured \
-                                       preset                                      (%.6f ms, \
-                                       search preset %.6f ms)"
+                                      "model_default: segment %s priced at its configured preset \
+                                       (%.6f ms, search preset %.6f ms)"
                                       (seg_key_tag key) (cs *. 1e3) (bs *. 1e3));
                               (* The segment's family tree searched with that price as incumbent,
                                  anchored at the seeded plan's own sketch on the segment under
@@ -8685,7 +8684,7 @@ module Make (D : Driver) = struct
               let on_unrecovered (classified : Outcome.classified_cause) =
                 logf
                   "model_default: compiling under the picked placements FAILED (%s); recompiling \
-                   from                the default placements"
+                   from the default placements"
                   (Exn.to_string (Outcome.exception_of_cause classified.cause));
                 picked := false;
                 applied_pick := false;
@@ -11392,9 +11391,9 @@ module Make (D : Driver) = struct
                           if spec_expects_mma spec then Int.incr n_mma_timed;
                           depart c.digest_after;
                           logf
-                            "%s: NOT RANKED, hopeless: its first %d samples read %.4f ms, over \
-                             the                            %.4f ms (%gx what it would have to \
-                             beat) that ends the window (digest                            %s)"
+                            "%s: NOT RANKED, hopeless: its first %d samples read %.4f ms, over the \
+                             %.4f ms (%gx what it would have to beat) that ends the window (digest \
+                             %s)"
                             (spec_label spec) h.hopeless_samples h.hopeless_ms
                             h.hopeless_threshold_ms
                             (Option.value ratio ~default:hopeless_ratio)

@@ -2298,6 +2298,8 @@ let%track3_sexp link_compiled ?lowered_bindings ~merge_buffer ~resolve ~runner_l
         | Bind (_, bs), Static_idx s :: ps -> Param_idx (idx_ref s, link bs ps Ctypes.(int @-> cs))
         | Empty, Static_idx _ :: _ -> invalid_arg "Cc_backend.link: too many static index params"
         | bs, Log_file_name :: ps ->
+            (* The kernel opens its log with C's [fopen], whose failure it skips silently. *)
+            Utils.require_artifact_dir log_file_name;
             Param_1 (ref (Some log_file_name), link bs ps Ctypes.(string @-> cs))
         | bs, Merge_buffer :: ps ->
             (* The device's merge buffer is a [buffer_loc] set (lazily) by a transfer routine;

@@ -2475,7 +2475,7 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
               raise
               @@ Utils.User_error
                    [%string
-                     "Low_evel.optimize_proc: currently only one merge buffer per routine is \
+                     "Low_level.trace_node_facts: currently only one merge buffer per routine is \
                       allowed, found nodes %{Tn.debug_name source} and %{Tn.debug_name merge_node}"]);
         merge_node_ref := Some source
     | _ -> ());
