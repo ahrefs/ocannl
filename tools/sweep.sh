@@ -23,8 +23,8 @@
 #
 # tuf, a Wi-Fi-only laptop, is the exception: nothing the caller runs can wake it
 # (its own RTC timer does, or a person), so its lane is GATED -- it runs only when
-# `wake-lab.sh status tuf` reaches its Linux, records `gate` rather than `skip`
-# when it does not, and ends by putting the box back to sleep (see run_lane).
+# `wake-lab.sh status tuf` reaches its Linux, and records `gate` rather than `skip`
+# when it does not. The sweep never puts it to sleep.
 #
 # Deliberately does NOT exit non-zero on test failures: the point is to record
 # every unit's outcome, including the ones after a failing one. Only a usable
@@ -63,7 +63,7 @@
 #                                      # endpoint map names every GPU box's ssh aliases (a run with
 #                                      # a remote unit refuses without it), its lock paths are
 #                                      # checked at startup, and it is asked whether tuf is up
-#                                      # before its lane, and to sleep it after
+#                                      # before its lane
 #   OCANNL_TOOL_SWEEP_TEST_CAP=0 tools/sweep.sh  # lift the per-test cap on GPU units (default:
 #                                      # tools/per-test-cap.sh's 1500s; see test_cap_start_cmd)
 #   OCANNL_TOOL_SWEEP_DEVICE_PROBE=none tools/sweep.sh  # skip the device probe a GPU unit and
@@ -271,19 +271,15 @@ LAB_HOSTS=${WAKE_LAB_HOSTS:-$HOME/.config/wake-lab/hosts.sh}
 
 # The box the sweep cannot wake (gh-ocannl-1035). tuf is a Wi-Fi-only laptop: WoL cannot reach it,
 # so it is up because its own RTC timer woke it for the sweep (self-improve's Linux bootstrap
-# installs that timer) or because a person did. Two things follow, and both are keyed here rather
-# than spelled per call site:
-#   - its lane is GATED: it runs only when `wake-lab.sh status <box>` reaches the box's Linux, and
-#     a box that is asleep or unreachable records `gate` -- a condition outside this run, like a
-#     skip, but one the caller was never expected to fix, so it must not read as a failed wake;
-#   - its lane ENDS BY SLEEPING the box (`wake-lab.sh sleep <box>`), or a timer-woken laptop stays
-#     up all day. wake-lab's sleep is inhibitor-aware, so a box someone else is holding refuses,
-#     and that refusal is reported, never a failure of the sweep.
+# installs that timer) or because a person did. So its lane is GATED: it runs only when
+# `wake-lab.sh status <box>` reaches the box's Linux, and a box that is asleep or unreachable records
+# `gate` -- a condition outside this run, like a skip, but one the caller was never expected to fix,
+# so it must not read as a failed wake. The lane leaves the box up when it is done.
 lab_box_gated() { # box
   case $1 in tuf) return 0 ;; *) return 1 ;; esac
 }
 
-# The lab's power script, for exactly those two acts -- and, at startup, for the two read-only
+# The lab's power script, for that one question -- and, at startup, for the two read-only
 # answers the sweep takes from it: the endpoint map (lab_map) and the lock paths the contract check
 # compares against (lab_contract_check). The lock itself is still deliberately a directory, not a
 # command: no lane calls this to take one.
@@ -906,8 +902,7 @@ relay() {
   local pid running live=
   # Stop taking further INT/TERM once cancellation is underway: on a group
   # signal a lane receives TERM both from the group and from the top level's
-  # relay, so without this a second TERM re-enters `relay` during `wait` or
-  # interrupts `lane_exit` (before it requests a gated box's sleep).
+  # relay, so without this a second TERM re-enters `relay` during `wait`.
   trap '' INT TERM
   running=" $(jobs -rp | tr '\n' ' ') "
   for pid in $UNIT_PID $LANE_PIDS; do
@@ -2639,15 +2634,11 @@ run_unit() { # machine backend host
     # it; deriving it later by subtracting a locally measured duration assumes the
     # remote clock advanced continuously meanwhile, which is the assumption a WSL
     # VM breaks when it resynchronises after a host resume.
-    # Armed BEFORE the probe, for a gated box: a cancellation landing while it connects must still
-    # leave the EXIT path owing the box its sleep (LANE_DIALLING, sleep_gated_box_after_early_exit).
-    LANE_DIALLING=1
     if ! remote_probe=$(capped 60 ssh -o BatchMode=yes -o ConnectTimeout=8 \
          -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
          "$host" 'printf "%s\n%s\n%s\n" "$HOME" "$(date +%s)" \
            "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"' 2>/dev/null) ||
        [ -z "$remote_probe" ]; then
-      LANE_DIALLING=0
       say "  $machine/$backend: $unreachable (unreachable)"
       record "$machine" "$backend" "$unreachable" 0
       sweep_state_update "$machine" "$backend" "$unreachable"
@@ -2661,8 +2652,6 @@ run_unit() { # machine backend host
     # -- and the window it then reports spans both boots. Read on the same round
     # trip as the clock, and compared against the same reading at collection time.
     remote_boot=$(printf '%s\n' "$remote_probe" | sed -n 3p)
-    LANE_REACHED=1
-    LANE_DIALLING=0
     [ -n "$remote_home" ] || {
       say "  $machine/$backend: $unreachable (unreachable)"
       record "$machine" "$backend" "$unreachable" 0
@@ -3074,22 +3063,6 @@ flush_lane_output() {
   : >"$LANE_OUT"
 }
 
-# The lane's EXIT trap. bash 3.2 runs a subshell's EXIT trap only on an explicit
-# `exit`, which is why run_lane ends with one.
-#
-# It prints NOTHING. A lane that dies or is cancelled mid-unit leaves what its unit
-# had said in its buffer, and the top level prints that once the lane has exited
-# (publish_lane_buffers): a trap runs with the stdout of whatever it interrupted,
-# and mid-unit that is the unit's LOG -- `run_capped ... >"$log"` holds that
-# redirection while it waits, and the relay's `exit` runs the trap inside it. So
-# a cancelled lane's last lines, the gated box's early-sleep line among them, went
-# into the unit's log and never reached the sweep's output (gh-ocannl-1039; read
-# at first as the top level not waiting for its lanes under bash 3.2, which it
-# does).
-lane_exit() {
-  sleep_gated_box_after_early_exit
-}
-
 # What the lanes buffered and did not publish themselves, printed by the top level
 # in table order once every lane has exited: on the normal path that is a lane that
 # stopped on its own `die`, and on a cancellation every lane that was mid-unit. Onto
@@ -3103,39 +3076,6 @@ publish_lane_buffers() {
     cat "$buffer" 2>/dev/null || cat "$buffer" >&2
     : >"$buffer"
   done
-}
-
-# The early-exit half of the gated box's sleep (run_lane has the normal one). A lane that reached
-# its gated box and then stopped -- cancelled (relay reaps the unit's supervisor before it exits),
-# or dead of its own `die` -- would otherwise leave a timer-woken laptop up all day. Not run in the
-# lane's foreground: a cancellation must not wait out wake-lab's confirm-down, so the request is
-# DETACHED -- its own session, so the group TERM that cancelled the run does not take it too, and
-# without the run's locks, so it holds neither the worktree nor the box -- and BOUNDED, under the
-# same group-reaping supervisor and 600 s budget as the normal path's request, since nothing waits
-# for it. Owed from the moment the lane dials the box (LANE_DIALLING), not only once the probe has
-# answered: a cancellation can land inside the probe. The lane's box reservation
-# goes first, or the sleep would be refused by the lane that asked for it. Its output lands beside
-# the run's logs, since the lanes' coordination directory is removed when the run ends.
-sleep_gated_box_after_early_exit() {
-  local box=${LANE_GATED_BOX:-} out
-  [ -n "$box" ] && [ "${LANE_SLEPT:-0}" = 0 ] || return 0
-  [ "${LANE_REACHED:-0}" = 1 ] || [ "${LANE_DIALLING:-0}" = 1 ] || return 0
-  LANE_SLEPT=1
-  exec 8>&-
-  out=$LOGS/$stamp-$box-sleep.log
-  (exec 9>&- </dev/null >"$out" 2>&1
-   exec perl -e 'use POSIX (); POSIX::setsid(); exec @ARGV or exit 127' -- \
-     perl -e "$capped_perl" -- 600 "$WAKE_LAB" sleep "$box") &
-  early_say "  $box: the lane stopped early, so its sleep was requested in the background (wake-lab.sh sleep $box; output in $out)"
-}
-
-# `say` for a lane on its way out, which must not `die` over a buffer that is gone. The top level
-# waits for its lanes before it removes the coordination directory the buffer lives in, and prints
-# the buffer after the lane exits (publish_lane_buffers), so the line normally reaches the sweep's
-# output; should the buffer be gone after all, it goes onto stderr, and the durable record of the
-# early sleep is its own log beside the run's either way.
-early_say() {
-  printf '%s\n' "$*" 2>/dev/null >>"$LANE_OUT" || printf '%s\n' "$*" >&2
 }
 
 # Whether a gated box is up, by the lab's own reading of it: `wake-lab.sh status <box>` reaching the
@@ -3155,29 +3095,6 @@ lab_box_up() { # box
   return 1
 }
 
-# Put a gated box back to sleep, and say what happened. Never a failure of the sweep: the units'
-# rows are already written, and a box that stays awake costs power, not coverage. A refusal is the
-# interlock working -- a block inhibitor (another run on the box) or a lab lock (another session
-# here) -- and names its holder; anything else is a WARNING for the operator.
-sleep_gated_box() { # box
-  local box=$1 out rc line holder
-  out=$LANE_DIR/sleep.$box
-  run_capped 600 "$WAKE_LAB" sleep "$box" >"$out" 2>&1
-  rc=$?
-  if [ "$rc" -eq 0 ]; then
-    say "  $box: put back to sleep (wake-lab.sh sleep $box)"
-    return 0
-  fi
-  line=$(grep -m 1 'REFUSED' "$out" 2>/dev/null | sed 's/^ *//')
-  if [ -n "$line" ]; then
-    holder=$(grep -m 1 'Operation inhibited by' "$out" 2>/dev/null | sed 's/^ *//')
-    say "  $box: left awake, not a failure -- $line${holder:+ ($holder)}"
-  else
-    say "  $box: WARNING -- wake-lab.sh sleep $box exited $rc: $(tail -1 "$out" 2>/dev/null | sed 's/^ *//')"
-  fi
-  return 0
-}
-
 # One machine's units, in table order, one at a time: the local units run under fd 9's lock,
 # a remote box's units each under its own worktree's far-side flock (one worktree per
 # environment, unit_worktree_name), and on every box they compete for the same CPU or GPU. Run as a
@@ -3192,19 +3109,12 @@ sleep_gated_box() { # box
 run_lane() { # machine -- only ever as a background job: it ends in `exit`
   local lane=$1 unit machine backend host lane_host= lab_box= lab_lock_rc lane_names
   LANE_PIDS=
-  LANE_REACHED=0
   LANE_BOX_CHECKED=0
-  LANE_DIALLING=0
-  # The gated box this lane holds, once it holds one; the EXIT trap puts it to sleep if the lane
-  # stops before the normal path does (sleep_gated_box_after_early_exit).
-  LANE_GATED_BOX=
-  LANE_SLEPT=0
   IN_LANE=1
   UNIT_PID=
   LANE_OUT=$LANE_DIR/output.$lane
   trap 'relay 130' INT
   trap 'relay 143' TERM
-  trap lane_exit EXIT
   # Reserve the box before the first unit touches it. A lane is one machine, so one reservation
   # covers all of its units, and it is held for the whole lane rather than per unit: the gap
   # between two units of the same lane is exactly when a restart would land, and a box handed back
@@ -3235,7 +3145,6 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
       exit 0
     fi
     take_lab_lock "$lab_box"; lab_lock_rc=$?
-    [ "$lab_lock_rc" = 0 ] && lab_box_gated "$lab_box" && LANE_GATED_BOX=$lab_box
     # A harness that cannot lock at all fails the lane rather than reporting contention it did not
     # observe: `skip (box ... reserved by ...)` over a read-only state directory is a local fault
     # wearing the costume of a legitimate one.
@@ -3292,18 +3201,6 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
     run_unit "$machine" "$backend" "$host"
     flush_lane_output || die "cannot publish the $machine/$backend summary to stdout"
   done
-  # A gated box goes back to sleep once its lane is done with it -- only if a unit reached it,
-  # since one that never answered has nothing to put down. The lane's own reservation goes first:
-  # wake-lab's sleep takes the box's lane lock like every destroyer, and would otherwise be refused
-  # by the very lane asking for it.
-  if [ -n "$lane_host" ] && [ "$LANE_REACHED" = 1 ] && lab_box_gated "$lab_box"; then
-    exec 8>&-
-    sleep_gated_box "$lab_box"
-    # Only once the request has RETURNED: a cancellation that interrupts it (relay reaps its
-    # supervisor) must leave the EXIT path to issue the detached request instead.
-    LANE_SLEPT=1
-    flush_lane_output || die "cannot publish the $lab_box sleep summary to stdout"
-  fi
   # The lane's completion marker, published as its last act: the run record
   # reads its absence as a lane that stopped before finishing, so nothing may
   # come between this and the `exit` -- and a lane that dies or is signalled

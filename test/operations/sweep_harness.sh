@@ -78,8 +78,8 @@ on_error() {
     map_renamed_override map_stale_override contract_lock_path contract_scope \
     lane_lock_linux lane_lock_wsl res_measured res_windows res_renamed res_tuf_wsl res_local res_local_other res_between \
     res_unreadable res_garbled res_off res_absent \
-    tuf_asleep tuf_up tuf_unreachable tuf_inhibited tuf_sleep_fails \
-    tuf_unguarded tuf_unguarded_prep tuf_unguarded_box tuf_unguarded_wsl tuf_self_refusal tuf_cancelled \
+    tuf_asleep tuf_up tuf_unreachable \
+    tuf_unguarded tuf_unguarded_prep tuf_unguarded_box tuf_unguarded_wsl tuf_cancelled \
     guard_held guard_refused guard_stalled \
     guard_absent \
     after_cancel prune_raced local_remote local_replaced local_busy local_prep_error local_control \
@@ -161,7 +161,7 @@ unset SWEEP_TEST_CALLS SWEEP_TEST_ENV_CALLS SWEEP_TEST_WAIT_PREFIX SWEEP_TEST_OP
   SWEEP_TEST_SSH_MODE SWEEP_TEST_OWN_GROUP SWEEP_TEST_WAIT_TICKS \
   SWEEP_TEST_HOSTS SWEEP_TEST_DEST_ROG SWEEP_TEST_DEST_MINIX \
   SWEEP_TEST_KERNEL_LINES SWEEP_TEST_BOOT_ID SWEEP_TEST_DEST_TUF SWEEP_TEST_WAKE_LAB \
-  SWEEP_TEST_WAKE_LAB_CALLS SWEEP_TEST_TUF_STATUS SWEEP_TEST_TUF_SLEEP SWEEP_TEST_HOLD_DENIED \
+  SWEEP_TEST_WAKE_LAB_CALLS SWEEP_TEST_TUF_STATUS SWEEP_TEST_HOLD_DENIED \
   SWEEP_TEST_PREP_OK SWEEP_TEST_ENDPOINT_MAP SWEEP_TEST_LOCK_PATH_DIR SWEEP_TEST_LAB_LOCK_WAIT \
   SWEEP_TEST_FLEET_WORKER SWEEP_TEST_FLEET_CALLS SWEEP_TEST_FLEET_BOX SWEEP_TEST_REGISTRY \
   SWEEP_TEST_REGISTRY_FROM SWEEP_TEST_REMOTE_DRIVER SWEEP_TEST_REMOTE_ROOT \
@@ -643,19 +643,6 @@ case ${SWEEP_TEST_SSH_MODE:-} in
       *boot_id*) printf '%s\n' "$SWEEP_TEST_BOOT_ID"; exit 0 ;;
     esac
     ;;
-  hang-probe)
-    # The reachability probe itself never answers, so a cancellation lands inside it.
-    case $* in
-      *'"$HOME"'*)
-        : >"$SWEEP_TEST_WAIT_PREFIX.probing"
-        waited=0
-        while [ "$waited" -lt "$SWEEP_TEST_WAIT_TICKS" ]; do
-          sleep 0.05
-          waited=$((waited + 1))
-        done
-        ;;
-    esac
-    ;;
   release)
     waited=0
     while [ ! -e "$SWEEP_TEST_WAIT_PREFIX.ready" ]; do
@@ -692,11 +679,8 @@ EOF
 chmod +x "$fake_bin/ssh"
 
 # The lab's power script, as the sweep uses it for its one gated box (gh-ocannl-1035): `status tuf`,
-# answered as the real script prints a box that is asleep (the default) or up at its Linux, and
-# `sleep tuf`, which -- as the real one does before any power verb -- first takes the box's LANE lock
-# and is refused while another holder has it. So a lane that asked for its own box's sleep while
-# still holding its reservation is refused by itself here, exactly as it would be in the lab. The
-# sleep's other outcomes are the real script's lines: done, refused by a block inhibitor, failed.
+# answered as the real script prints a box that is asleep (the default) or up at its Linux. Any
+# other power verb is refused with exit 2 and logged, so a sweep that asked to sleep the box shows.
 #
 # It also answers the two verbs the sweep asks at startup, which need no site table:
 # `endpoint-map`, the lab's map as the real script prints it on 2026-09-27 and the ONLY table of
@@ -736,37 +720,6 @@ case $1 in
     esac
     echo
     echo 'sleep-blocks counts a native Linux box logind block inhibitors on sleep (listed under it):'
-    ;;
-  sleep)
-    mkdir -p "$WAKE_LAB_LOCK_DIR"
-    if ! perl -e 'use Fcntl ":flock"; open(my $h, ">>", $ARGV[0]) or exit 1;
-        exit(flock($h, LOCK_EX | LOCK_NB) ? 0 : 1)' "$WAKE_LAB_LOCK_DIR/$2.lock"; then
-      echo "  sleep REFUSED on $2: $(head -1 "$WAKE_LAB_LOCK_DIR/$2.lock")"
-      echo "sleep REFUSED on: $2 (a lab lock is held; wait for the holder, or --force to take the box anyway)"
-      exit 1
-    fi
-    echo "$2: sleep"
-    # `hang-once`: the FIRST request sits in its confirm-down until killed (a cancellation lands
-    # there), and any later one completes.
-    if [ "${SWEEP_TEST_TUF_SLEEP:-ok}" = hang-once ] && [ ! -e "$SWEEP_TEST_WAIT_PREFIX.slept-once" ]; then
-      : >"$SWEEP_TEST_WAIT_PREFIX.slept-once"
-      echo 'confirming...'
-      waited=0
-      while [ "$waited" -lt "$SWEEP_TEST_WAIT_TICKS" ]; do
-        sleep 0.05
-        waited=$((waited + 1))
-      done
-      exit 1
-    fi
-    case ${SWEEP_TEST_TUF_SLEEP:-ok} in
-      ok | hang-once) echo 'confirming...'; echo "$2=DOWN (07:00:00)" ;;
-      inhibited)
-        echo '  Operation inhibited by "fleet-worker" (PID 4242 "python3", user lukstafi), reason is "a correctness slot".'
-        echo "  sleep REFUSED on $2 by a block inhibitor (a run there holds it; see status)"
-        exit 1
-        ;;
-      *) echo "  sleep FAILED on $2 (command exited 5)"; exit 1 ;;
-    esac
     ;;
   *) exit 2 ;;
 esac
@@ -1004,7 +957,6 @@ run_sweep_args() {
     "OCANNL_TOOL_SWEEP_WAKE_LAB=${SWEEP_TEST_WAKE_LAB-$fake_bin/wake-lab.sh}" \
     "SWEEP_TEST_WAKE_LAB_CALLS=$wake_lab_calls" \
     "SWEEP_TEST_TUF_STATUS=${SWEEP_TEST_TUF_STATUS:-down}" \
-    "SWEEP_TEST_TUF_SLEEP=${SWEEP_TEST_TUF_SLEEP:-ok}" \
     "SWEEP_TEST_HOLD_DENIED=${SWEEP_TEST_HOLD_DENIED:-}" \
     "SWEEP_TEST_PREP_OK=${SWEEP_TEST_PREP_OK:-}" \
     "PATH=$fake_bin:$PATH" \
@@ -5307,9 +5259,9 @@ grep -q 'serial rerun' <<<"$hip_launch_oom_run"
 
 
 # ---- The gated tuf lane and the sleep guard (gh-ocannl-1035). tuf is the fleet's discrete-memory
-# hip box, a Wi-Fi laptop nothing the caller runs can wake: its lane runs only when `wake-lab.sh
+# hip box, a laptop nothing the caller runs can wake: its lane runs only when `wake-lab.sh
 # status tuf` reaches its Linux, records `gate` -- never `skip`, never `error` -- when it does not,
-# and ends by asking wake-lab to sleep the box again. The fake wake-lab above answers both verbs.
+# and leaves the box up when it is done. The fake wake-lab above answers the status verb.
 #
 # Asleep (the fake's default): a gate for its unit, with the status reading as the reason, and
 # nothing else -- no ssh to the box, no reservation, no sleep. minix's hip unit beside it is the
@@ -5333,38 +5285,22 @@ tuf_asleep_record=$(sed -n 's/^run:  *//p' <<<"$tuf_asleep")
   'gate:0' ]
 # Up: the unit is dialled at tuf's Linux alias, its window is the native kind by that alias alone,
 # its record carries the memory model, every work leg carries the guard -- and when the lane is
-# done the box is put back to sleep, which the fake grants only once the lane has let go of its
-# own reservation.
+# done the box is left up: status is the only thing wake-lab is asked.
 : >"$ssh_calls"
 : >"$wake_lab_calls"
 tuf_up=$(SWEEP_TEST_TUF_STATUS=up SWEEP_TEST_SSH_MODE=window SWEEP_TEST_KERNEL_LINES=$native_quiet \
   run_sweep_args --only hip --target tuf-up-probe)
 grep -q '^  tuf/hip: error (cannot pin tuf-amd-linux' <<<"$tuf_up"
-grep -q '^  tuf: put back to sleep (wake-lab.sh sleep tuf)$' <<<"$tuf_up"
-# The sleep comes after the lane's unit, never between units.
-[ "$(grep -n '^  tuf/hip: ' <<<"$tuf_up" | head -1 | cut -d: -f1)" -lt \
-  "$(grep -n '^  tuf: put back' <<<"$tuf_up" | cut -d: -f1)" ]
-[ "$(cat "$wake_lab_calls")" = "$(printf 'status tuf\nsleep tuf')" ]
+absent '^  tuf: ' <<<"$tuf_up"
+[ "$(cat "$wake_lab_calls")" = 'status tuf' ]
 grep -q '^ocannl sweep ' "$tmp/lab-locks/tuf.lock"
 grep -qE -- "-- --hold 'ocannl sweep [0-9]{8}T[0-9]{6}Z tuf/hip prep' 600 sh -c " "$ssh_calls"
 tuf_up_record=$(sed -n 's/^run:  *//p' <<<"$tuf_up")
 [ "$(awk -F '\t' '$1 == "unit" && $2 == "tuf" { print $3 ":" $4 ":" $10 ":" $11 }' \
   "$tuf_up_record")" = 'hip:error:native:discrete/gfx1102' ]
-# The fake's refusal is real, so the grant above means something: with the box's lane lock held,
-# as the lane held it until just before asking, the same call is refused.
-exec 6>>"$tmp/lab-locks/tuf.lock"
-perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <&6
-set +e
-tuf_self_refusal=$(SWEEP_TEST_WAKE_LAB_CALLS=$wake_lab_calls WAKE_LAB_LOCK_DIR=$tmp/lab-locks \
-  "$fake_bin/wake-lab.sh" sleep tuf)
-tuf_self_refusal_rc=$?
-set -e
-exec 6>&-
-[ "$tuf_self_refusal_rc" -eq 1 ]
-grep -q '^  sleep REFUSED on tuf: ' <<<"$tuf_self_refusal"
 
 # Up at the status check but not answering the unit (its Wi-Fi dropped, it slept again): still a
-# gate, not the `skip` that asks why a wake failed -- and no sleep, since nothing reached it.
+# gate, not the `skip` that asks why a wake failed.
 : >"$wake_lab_calls"
 tuf_unreachable=$(SWEEP_TEST_TUF_STATUS=up run_sweep_args --only hip --target tuf-up-probe)
 grep -q '^  tuf/hip: gate (unreachable)$' <<<"$tuf_unreachable"
@@ -5372,21 +5308,6 @@ grep -q '^  minix/hip: skip (unreachable)$' <<<"$tuf_unreachable"
 absent '^  tuf: ' <<<"$tuf_unreachable"
 [ "$(cat "$wake_lab_calls")" = 'status tuf' ]
 
-# A sleep the box refuses -- a block inhibitor, another run there -- is the interlock working: the
-# box stays up, the holder is named, and the run is as complete as it was.
-tuf_inhibited=$(SWEEP_TEST_TUF_STATUS=up SWEEP_TEST_TUF_SLEEP=inhibited SWEEP_TEST_SSH_MODE=window \
-  run_sweep_args --only hip --target tuf-up-probe)
-grep -qF '  tuf: left awake, not a failure -- sleep REFUSED on tuf by a block inhibitor (a run there holds it; see status) (Operation inhibited by "fleet-worker" (PID 4242 "python3", user lukstafi), reason is "a correctness slot".)' \
-  <<<"$tuf_inhibited"
-[ "$(awk -F '\t' '$1 == "run" { print $8 }' "$(sed -n 's/^run:  *//p' <<<"$tuf_inhibited")")" = \
-  complete ]
-# ...and one that fails outright is a WARNING for the operator, still not a sweep failure.
-tuf_sleep_fails=$(SWEEP_TEST_TUF_STATUS=up SWEEP_TEST_TUF_SLEEP=fail SWEEP_TEST_SSH_MODE=window \
-  run_sweep_args --only hip --target tuf-up-probe)
-grep -qF '  tuf: WARNING -- wake-lab.sh sleep tuf exited 1: sleep FAILED on tuf (command exited 5)' \
-  <<<"$tuf_sleep_fails"
-[ "$(awk -F '\t' '$1 == "run" { print $8 }' "$(sed -n 's/^run:  *//p' <<<"$tuf_sleep_fails")")" = \
-  complete ]
 
 # A native unit whose far side could not take the guard (no polkit grant) ran anyway, and says so
 # on its summary line -- for each native unit, and for no WSL one, whose legs never ask.
@@ -5418,10 +5339,9 @@ tuf_unguarded_wsl=$(SWEEP_TEST_HOLD_DENIED=1 SWEEP_TEST_SSH_MODE=window \
 absent 'sleep guard' <<<"$tuf_unguarded_wsl"
 
 
-# A lane that reached tuf and was then CANCELLED still asks for tuf's sleep -- detached, so the
-# group TERM that cancelled the run does not take the request with it, and with the lane's box
-# reservation already released, so the fake's lock check grants it. Both lanes are held in their
-# preparation ssh (the `hang` fake) and the whole group is signalled, as a scheduler cancel does.
+# A lane that reached tuf and was then CANCELLED leaves the box as it is, too. Both lanes are held
+# in their preparation ssh (the `hang` fake) and the whole group is signalled, as a scheduler
+# cancel does.
 tuf_cancel_prefix=$tmp/tuf-cancel
 wait_prefix=$tuf_cancel_prefix
 : >"$wake_lab_calls"
@@ -5448,124 +5368,16 @@ holder_pid=
 wait_prefix=
 [ "$tuf_cancel_rc" -eq 143 ]
 # The top level outlived its lanes (gh-ocannl-1039): nothing of the sweep's process group -- its
-# lanes, their supervisors -- is left once it has exited. The early sleep request is detached into
-# a session of its own, so it is not counted here.
+# lanes, their supervisors -- is left once it has exited.
 if group_alive "$tuf_cancel_pid"; then
   printf 'sweep_harness: the cancelled sweep exited before its process group did\n' >&2
   ps -A -o pid=,pgid=,stat=,command= | awk -v g="$tuf_cancel_pid" '$2 == g' >&2 || true
   exit 1
 fi
-waited=0
-until grep -q '^sleep tuf$' "$wake_lab_calls"; do
-  [ "$waited" -lt "$wait_ticks" ] || break
-  sleep 0.05
-  waited=$((waited + 1))
-done
 tuf_cancelled=$(cat "$tuf_cancel_prefix.out" "$tuf_cancel_prefix.err")
-[ "$(cat "$wake_lab_calls")" = "$(printf 'status tuf\nsleep tuf')" ]
-# The request's durable record is its own log beside the run's, named for the run's stamp, and the
-# lane's line saying so reaches the sweep's OUTPUT, printed by the top level after the lane exited
-# (publish_lane_buffers) -- never the unit's log, the stdout the lane's EXIT trap ran with while
-# its preparation leg was redirected there, which is where it went before (gh-ocannl-1039).
-tuf_cancel_stamp=$(sed -n 's/^sweep \([0-9TZ]*\) .*/\1/p' "$tuf_cancel_prefix.out")
-tuf_cancel_sleep_log=$state/logs/$tuf_cancel_stamp-tuf-sleep.log
-grep -qxF "  tuf: the lane stopped early, so its sleep was requested in the background (wake-lab.sh sleep tuf; output in $tuf_cancel_sleep_log)" \
-  "$tuf_cancel_prefix.out"
-absent 'the lane stopped early' "$state/logs/$tuf_cancel_stamp-tuf-hip.log"
-# ...ahead of the record's locator, which is the cancelled run's last line.
+[ "$(cat "$wake_lab_calls")" = 'status tuf' ]
+# The record's locator is the cancelled run's last line.
 [ "$(tail -1 "$tuf_cancel_prefix.out" | cut -c1-5)" = 'run: ' ]
-waited=0
-until grep -q '^tuf=DOWN' "$tuf_cancel_sleep_log" 2>/dev/null; do
-  [ "$waited" -lt "$wait_ticks" ] || break
-  sleep 0.05
-  waited=$((waited + 1))
-done
-grep -q '^tuf=DOWN' "$tuf_cancel_sleep_log"
-
-
-# ...and one cancelled DURING the lane's own foreground sleep request (the fake's first request
-# sits in its confirm-down) is not counted as slept: the EXIT path issues the detached request.
-tuf_cancel_prefix=$tmp/tuf-cancel-sleep
-wait_prefix=$tuf_cancel_prefix
-: >"$wake_lab_calls"
-SWEEP_TEST_OWN_GROUP=1 SWEEP_TEST_WAIT_PREFIX=$tuf_cancel_prefix SWEEP_TEST_SSH_MODE=window \
-  SWEEP_TEST_TUF_STATUS=up SWEEP_TEST_TUF_SLEEP=hang-once run_sweep_args --only hip \
-  --target tuf-cancel-probe >"$tuf_cancel_prefix.out" 2>"$tuf_cancel_prefix.err" &
-tuf_cancel_pid=$!
-holder_pid=$tuf_cancel_pid
-waited=0
-until [ -e "$tuf_cancel_prefix.slept-once" ]; do
-  [ "$waited" -lt "$wait_ticks" ] || break
-  sleep 0.05
-  waited=$((waited + 1))
-done
-[ -e "$tuf_cancel_prefix.slept-once" ]
-kill -TERM -- "-$tuf_cancel_pid"
-set +e
-wait "$tuf_cancel_pid"
-tuf_cancel_rc=$?
-set -e
-holder_pid=
-wait_prefix=
-[ "$tuf_cancel_rc" -eq 143 ]
-tuf_cancel_stamp=$(sed -n 's/^sweep \([0-9TZ]*\) .*/\1/p' "$tuf_cancel_prefix.out")
-tuf_cancel_sleep_log=$state/logs/$tuf_cancel_stamp-tuf-sleep.log
-waited=0
-until grep -q '^tuf=DOWN' "$tuf_cancel_sleep_log" 2>/dev/null; do
-  [ "$waited" -lt "$wait_ticks" ] || break
-  sleep 0.05
-  waited=$((waited + 1))
-done
-grep -q '^tuf=DOWN' "$tuf_cancel_sleep_log"
-[ "$(cat "$wake_lab_calls")" = "$(printf 'status tuf\nsleep tuf\nsleep tuf')" ]
-
-
-# ...and one cancelled while the lane is still DIALLING tuf -- inside its reachability probe --
-# owes the box its sleep just the same: the box was up at its status check, and a probe cut short
-# says nothing to the contrary.
-tuf_cancel_prefix=$tmp/tuf-cancel-probe
-wait_prefix=$tuf_cancel_prefix
-: >"$wake_lab_calls"
-: >"$ssh_calls"
-SWEEP_TEST_OWN_GROUP=1 SWEEP_TEST_WAIT_PREFIX=$tuf_cancel_prefix SWEEP_TEST_SSH_MODE=hang-probe \
-  SWEEP_TEST_TUF_STATUS=up run_sweep_args --only hip --target tuf-cancel-probe \
-  >"$tuf_cancel_prefix.out" 2>"$tuf_cancel_prefix.err" &
-tuf_cancel_pid=$!
-holder_pid=$tuf_cancel_pid
-waited=0
-until [ -e "$tuf_cancel_prefix.probing" ] && grep -q '^status tuf$' "$wake_lab_calls"; do
-  [ "$waited" -lt "$wait_ticks" ] || break
-  sleep 0.05
-  waited=$((waited + 1))
-done
-[ -e "$tuf_cancel_prefix.probing" ]
-# The tuf lane's own probe, not only minix's: its status check comes first, so wait for a probe
-# issued after it -- two lanes probing means both are inside the probe.
-waited=0
-until [ "$(grep -c 'kernel/random/boot_id' "$ssh_calls")" -ge 2 ]; do
-  [ "$waited" -lt "$wait_ticks" ] || break
-  sleep 0.05
-  waited=$((waited + 1))
-done
-[ "$(grep -c 'kernel/random/boot_id' "$ssh_calls")" -ge 2 ]
-kill -TERM -- "-$tuf_cancel_pid"
-set +e
-wait "$tuf_cancel_pid"
-tuf_cancel_rc=$?
-set -e
-holder_pid=
-wait_prefix=
-[ "$tuf_cancel_rc" -eq 143 ]
-tuf_cancel_stamp=$(sed -n 's/^sweep \([0-9TZ]*\) .*/\1/p' "$tuf_cancel_prefix.out")
-tuf_cancel_sleep_log=$state/logs/$tuf_cancel_stamp-tuf-sleep.log
-waited=0
-until grep -q '^tuf=DOWN' "$tuf_cancel_sleep_log" 2>/dev/null; do
-  [ "$waited" -lt "$wait_ticks" ] || break
-  sleep 0.05
-  waited=$((waited + 1))
-done
-grep -q '^tuf=DOWN' "$tuf_cancel_sleep_log"
-[ "$(cat "$wake_lab_calls")" = "$(printf 'status tuf\nsleep tuf')" ]
 
 # The guard itself: the far-side supervisor's `--hold`, run here against fake inhibitors. The
 # program is the sweep's own, from the helper the sweep sources (gh-ocannl-1380), asserted to be
