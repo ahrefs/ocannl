@@ -5376,6 +5376,9 @@ if group_alive "$tuf_cancel_pid"; then
 fi
 tuf_cancelled=$(cat "$tuf_cancel_prefix.out" "$tuf_cancel_prefix.err")
 [ "$(cat "$wake_lab_calls")" = 'status tuf' ]
+# A sleep request detached into its own session could reach the fake after the check above; the
+# sweep side of one, the `<stamp>-tuf-sleep.log` it opened before detaching, would already exist.
+[ -z "$(ls "$state/logs" 2>/dev/null | grep -e '-tuf-sleep\.log$' || true)" ]
 # The record's locator is the cancelled run's last line.
 [ "$(tail -1 "$tuf_cancel_prefix.out" | cut -c1-5)" = 'run: ' ]
 
