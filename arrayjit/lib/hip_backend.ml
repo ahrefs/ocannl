@@ -80,7 +80,7 @@ module Slab = struct
   let pools : (int * int, buffer_ptr * int) Hashtbl.Poly.t = Hashtbl.Poly.create ()
   let on_invalidate_merge_slab : (device -> unit) ref = ref (fun _ -> ())
 
-  let alloc_pool ?mode:_ (device : device) ~pool_id ~size_in_bytes ~alignment:_ =
+  let alloc_pool (device : device) ~pool_id ~size_in_bytes =
     set_ctx device.dev.primary_context;
     let key = (device.device_id, pool_id) in
     let size_in_bytes = max 1 size_in_bytes in
@@ -368,7 +368,7 @@ end = struct
      it in place when a larger node arrives ([Slab.alloc_pool] overwrites the reserved entry). *)
   let opt_alloc_merge_buffer ~size_in_bytes (device : device) : unit =
     if device.merge_buffer_capacity < size_in_bytes || Option.is_none !(device.merge_buffer) then
-      Slab.alloc_pool device ~pool_id:merge_buffer_pool_id ~size_in_bytes ~alignment:1
+      Slab.alloc_pool device ~pool_id:merge_buffer_pool_id ~size_in_bytes
 
   let%track4_sexp finalize_device (device : device) =
     H.Context.set_current device.dev.primary_context;

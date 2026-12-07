@@ -32,7 +32,7 @@ struct
   let sexp_of_context _context =
     failwith @@ "Backend " ^ Config.name ^ " missing -- install the corresponding library"
 
-  let alloc_pool ?mode:_ _device ~pool_id:_ ~size_in_bytes:_ ~alignment:_ =
+  let alloc_pool _device ~pool_id:_ ~size_in_bytes:_ =
     failwith @@ "Backend " ^ Config.name ^ " missing -- install the corresponding library"
 
   let free_pool = None

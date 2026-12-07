@@ -303,7 +303,7 @@ module Slab = struct
   let pools_allocated = Atomic.make 0
   let pools_freed = Atomic.make 0
 
-  let alloc_pool ?mode:_ (device : device) ~pool_id ~size_in_bytes ~alignment:_ =
+  let alloc_pool (device : device) ~pool_id ~size_in_bytes =
     let key = (device.device_id, pool_id) in
     let size_in_bytes = max 1 size_in_bytes in
     (* Free-first replacement avoids holding old and new merge slabs simultaneously. Invalidate the
@@ -380,14 +380,9 @@ module Slab = struct
        the byte [offset] is NOT folded into the handle here; callers apply it via blit
        source/destination offsets, or fold it into a GPU address for the kernel pointer table. *)
     Hashtbl.find_exn pools (device.device_id, pool_id)
-
-  let storage_mode_of_pool (device : device) ~pool_id =
-    Me.Resource.get_storage_mode
-      (Me.Buffer.super (Hashtbl.find_exn pools (device.device_id, pool_id)))
 end
 
-(* Module defining the backend. The exact public signature (Lowered_backend + storage_mode_of_pool)
-   is sealed by metal_backend.mli. *)
+(* Module defining the backend. The exact public signature is sealed by metal_backend.mli. *)
 module Impl = struct
   (* Include the device setup with types and allocation *)
   include Backend_impl.Device (Device_stream) (Slab)
@@ -395,8 +390,6 @@ module Impl = struct
   (* The concrete [buffer_ptr]/[buffer] + sexps for the impl-facing interface (no longer carried by
      the shared [Device_config_common]). *)
   include Backend_buffer
-
-  let storage_mode_of_pool = Slab.storage_mode_of_pool
 
   (* gh-ocannl-2089: replaces the [None] [Backend_impl.Device] gives every backend. Only a failed
      command buffer's first report of a GPU hang is classified; see [Metal_failure]. *)
@@ -839,11 +832,10 @@ module Impl = struct
       Ctypes_memory_stubs.memcpy ~dst:host_fatptr ~src:src_fatptr ~size:size_in_bytes
 
   (* The merge buffer is the device's reserved single-tenant pool (id [merge_buffer_pool_id]); grow
-     it in place when a larger node arrives ([Slab.alloc_pool] overwrites the reserved entry). The
-     merge buffer holds a copy of [tn], so it inherits [tn]'s storage-mode classification. *)
-  let opt_alloc_merge_buffer ?mode ~size_in_bytes (device : device) : unit =
+     it in place when a larger node arrives ([Slab.alloc_pool] overwrites the reserved entry). *)
+  let opt_alloc_merge_buffer ~size_in_bytes (device : device) : unit =
     if device.merge_buffer_capacity < size_in_bytes || Option.is_none !(device.merge_buffer) then
-      Slab.alloc_pool ?mode device ~pool_id:merge_buffer_pool_id ~size_in_bytes ~alignment:1
+      Slab.alloc_pool device ~pool_id:merge_buffer_pool_id ~size_in_bytes
 
   let device_to_device tn ~into_merge_buffer ~dst_loc ~dst ~src_loc ~src =
     let size_in_bytes = Lazy.force tn.Tn.size_in_bytes in
@@ -867,9 +859,7 @@ module Impl = struct
     | No, Some dst_loc ->
         memcpy ~dst_ptr:(Slab.resolve_pool dst.device dst_loc) ~dst_offset:dst_loc.offset
     | Copy, _ ->
-        opt_alloc_merge_buffer
-          ?mode:(Option.map tn.Tn.memory_mode_intent ~f:fst)
-          ~size_in_bytes dst.device;
+        opt_alloc_merge_buffer ~size_in_bytes dst.device;
         let loc = Option.value_exn ~here:[%here] !(dst.device.merge_buffer) in
         memcpy ~dst_ptr:(Slab.resolve_pool dst.device loc) ~dst_offset:loc.offset
 

@@ -87,9 +87,9 @@ let loc pool_id : Backend_intf.buffer_loc = { pool_id; offset = 0 }
 let () =
   let device = Mock_dev.make_device () () ~ordinal:0 in
   (* Reserved merge pool (id 0): allocate, then grow it in place (re-allocate the same key). *)
-  Mock_slab.alloc_pool device ~pool_id:0 ~size_in_bytes:16 ~alignment:1;
+  Mock_slab.alloc_pool device ~pool_id:0 ~size_in_bytes:16;
   let p1 = Mock_slab.resolve_pool device (loc 0) in
-  Mock_slab.alloc_pool device ~pool_id:0 ~size_in_bytes:32 ~alignment:1;
+  Mock_slab.alloc_pool device ~pool_id:0 ~size_in_bytes:32;
   let p2 = Mock_slab.resolve_pool device (loc 0) in
   Verdict.p "grow freed the old pool" (List.mem !Mock_raw.freed p1 ~equal:Int.equal);
   Verdict.p "grow installed a new pool"
@@ -111,7 +111,7 @@ let () =
   device.updating_for_merge_buffer <- Some (stale_writer, None);
   Mock_raw.fail_next_alloc := true;
   let grow_failed =
-    match Mock_slab.alloc_pool device ~pool_id:0 ~size_in_bytes:64 ~alignment:1 with
+    match Mock_slab.alloc_pool device ~pool_id:0 ~size_in_bytes:64 with
     | () -> false
     | exception Failure msg -> String.is_substring msg ~substring:"injected"
   in
@@ -126,7 +126,7 @@ let () =
     && Option.is_none !(device.merge_buffer)
     && device.merge_buffer_capacity = 0
     && Option.is_none device.updating_for_merge_buffer);
-  Mock_slab.alloc_pool device ~pool_id:0 ~size_in_bytes:64 ~alignment:1;
+  Mock_slab.alloc_pool device ~pool_id:0 ~size_in_bytes:64;
   let p3 = Mock_slab.resolve_pool device (loc 0) in
   Verdict.p "grow retry installs a fresh pool without another free"
     ((not (p2 = p3))
@@ -135,7 +135,7 @@ let () =
     && device.merge_buffer_capacity = 64
     && Option.is_none device.updating_for_merge_buffer);
   (* A unique tnode pool id never pre-exists, so allocating it frees nothing. *)
-  Mock_slab.alloc_pool device ~pool_id:1 ~size_in_bytes:16 ~alignment:1;
+  Mock_slab.alloc_pool device ~pool_id:1 ~size_in_bytes:16;
   Stdio.printf "freed count after unique-id alloc = %d\n" (List.length !Mock_raw.freed);
 
   (* Pooled addressing: resolving { pool_id; offset } must advance the slab base by [offset] bytes
@@ -152,7 +152,7 @@ let () =
      None), so the strong reference is released and the buffer can be reclaimed. If free_pool were
      [None] (the bug), [finalize] would never remove these entries. *)
   let gc_device = Mock_gc_dev.make_device () () ~ordinal:0 in
-  Mock_gc_slab.alloc_pool gc_device ~pool_id:7 ~size_in_bytes:16 ~alignment:1;
+  Mock_gc_slab.alloc_pool gc_device ~pool_id:7 ~size_in_bytes:16;
   Verdict.p "gc backend exposes free_pool (not None)" (Option.is_some Mock_gc_slab.free_pool);
   let present_before =
     try

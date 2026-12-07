@@ -1,6 +1,7 @@
-(* Off-platform stub — see test_metal_storage_mode.missing.ml. Selected wherever the macOS-only
-   `metal` / `arrayjit.metal_backend` libraries are unavailable; reproduces the golden so the test
-   passes; real paths run only on macOS. *)
+(* Off-platform stub. The Metal backend (`metal` / `arrayjit.metal_backend`) is macOS-only, so
+   dune's `select` (in this test's `libraries`) picks this module wherever those libraries are
+   unavailable. It reproduces the recorded golden output so the test passes trivially; the real
+   Metal paths run only on macOS, where `test_metal_alloc.real.ml` is selected instead. *)
 (* Binary mode keeps the echo byte-identical on Windows, where text-mode stdout would rewrite the
    CRLF line endings git's autocrlf checkout puts in the .expected file. *)
 let () =

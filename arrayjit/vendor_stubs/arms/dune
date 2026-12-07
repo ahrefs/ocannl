@@ -80,24 +80,7 @@
   arrayjit.ir
   arrayjit.context))
 
-; arrayjit/test: test_metal_storage_mode, test_metal_alloc
-
-(rule
- (action
-  (copy#
-   ../../test/test_metal_storage_mode.real.ml
-   test_metal_storage_mode.ml)))
-
-(library
- (name test_metal_storage_mode_arm)
- (modules test_metal_storage_mode)
- (libraries
-  base
-  stdio
-  metal_stub
-  metal_backend_stub_check
-  arrayjit.ir
-  arrayjit.utils))
+; arrayjit/test: test_metal_alloc
 
 (rule
  (action

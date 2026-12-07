@@ -1845,11 +1845,11 @@ let simd_reduce_lanes_for ~vector_bytes ~elt_bytes ~extent =
 module type Slab_alloc = sig
   type device
 
-  val alloc_pool :
-    ?mode:Tnode.memory_mode -> device -> pool_id:int -> size_in_bytes:int -> alignment:int -> unit
-  (** Allocates the slab for [pool_id] on [device]. The optional [?mode] carries the tnode's memory
-      mode so backends can pick a storage mode (Metal private vs. shared); backends that do not care
-      ignore it. *)
+  val alloc_pool : device -> pool_id:int -> size_in_bytes:int -> unit
+  (** Allocates the slab for [pool_id] on [device]. The base is aligned by the backend's own
+      allocator ([Ops.buffer_alignment] on the CPU backends, the driver's allocation granule on the
+      GPU ones), which covers every element precision; every slab of a backend has the same storage
+      mode. *)
 
   val free_pool : (device -> pool_id:int -> unit) option
   (** Frees the slab for [pool_id] and drops its table entry. [None] for backends that rely on GC.

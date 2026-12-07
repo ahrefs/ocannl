@@ -18,7 +18,6 @@ Vendor-gated select arms, each with the stand-in copy that compiles it:
   arrayjit/test/test_hip_compile_failure_options.real.ml -> arrayjit/vendor_stubs/arms/test_hip_compile_failure_options.ml
   arrayjit/test/test_hip_driver_init_deadline.real.ml -> arrayjit/vendor_stubs/arms/test_hip_driver_init_deadline.ml
   arrayjit/test/test_metal_alloc.real.ml -> arrayjit/vendor_stubs/arms/test_metal_alloc.ml
-  arrayjit/test/test_metal_storage_mode.real.ml -> arrayjit/vendor_stubs/arms/test_metal_storage_mode.ml
   benchmarks/runners/ocannl/bench_cuda_select.real.ml -> arrayjit/vendor_stubs/arms/bench_cuda_select.ml
   benchmarks/runners/ocannl/bench_metal_select.real.ml -> arrayjit/vendor_stubs/arms/bench_metal_select.ml
   test/operations/cuda_pool_probe.real.ml -> arrayjit/vendor_stubs/arms/cuda_pool_probe.ml
@@ -88,8 +87,6 @@ Stand-in libraries, each copied module with the genuine stanza it is held to:
     test_metal_pool_bindings <- (test test_metal_pool_bindings) of test/operations/dune
   test_metal_pool_slot_width_arm
     test_metal_pool_slot_width <- (test test_metal_pool_slot_width) of test/operations/dune
-  test_metal_storage_mode_arm
-    test_metal_storage_mode <- (test test_metal_storage_mode) of arrayjit/test/dune
   vendor_idents_cuda_arm
     vendor_idents_arm_cuda <- (executable vendor_idents) of tools/dune
   vendor_idents_hip_arm
