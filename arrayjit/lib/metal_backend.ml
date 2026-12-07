@@ -812,15 +812,6 @@ module Impl = struct
         ("events_signaled", [%sexp_of: int] @@ Atomic.get events_signaled);
       ]
 
-  let get_debug_info device =
-    (* The captured shader logs wait C-side until [await] drains them; counting them would drain
-       them, so this reports only whether capture is on. *)
-    Sexp.message "Metal device debug info"
-      [
-        ("device_id", sexp_of_int device.device_id);
-        ("shader_log_capture", sexp_of_bool (Hashtbl.mem stream_logs device.device_id));
-      ]
-
   (* --- Copy Operations --- (transfers take {!Backend_intf.buffer_loc} and resolve to the concrete
      [Metal.Buffer.t] here, against the device's private pool table.) *)
   let offset_contents buffer ~offset =

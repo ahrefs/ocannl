@@ -2329,10 +2329,6 @@ module type Backend_device_common = sig
   val get_global_debug_info : unit -> Sexp.t
   (** Global debug information; backend-specific and might evolve independently on the backends. *)
 
-  val get_debug_info : device -> Sexp.t
-  (** Per-device debug information; backend-specific and might evolve independently on the backends
-  *)
-
   val await : device -> unit
   (** Blocks till the device becomes idle, i.e. synchronizes the device's runner. *)
 

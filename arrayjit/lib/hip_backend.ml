@@ -2320,10 +2320,4 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               }
         | _ -> None)
     | _ -> None
-
-  let get_debug_info (device : device) =
-    let tot, unr, unf = H.Stream.total_unreleased_unfinished_delimited_events device.runner in
-    let i2s = [%sexp_of: int] in
-    Sexp.message "hip_stream_debug"
-      [ ("total_events", i2s tot); ("unreleased_events", i2s unr); ("unfinished_events", i2s unf) ]
 end

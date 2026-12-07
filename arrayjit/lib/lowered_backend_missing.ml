@@ -102,9 +102,6 @@ struct
   let bounded_await = None
   let align_timing_queue _device ~await:_ = None
 
-  let get_debug_info _device =
-    failwith @@ "Backend " ^ Config.name ^ " missing -- install the corresponding library"
-
   let await _device =
     failwith @@ "Backend " ^ Config.name ^ " missing -- install the corresponding library"
 

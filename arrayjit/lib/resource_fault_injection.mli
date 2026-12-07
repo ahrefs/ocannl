@@ -84,11 +84,6 @@ type event = { point : point; phase : ownership_phase; artifact : artifact }
 val phase_of_point : point -> ownership_phase
 (** Exhaustive ownership-phase classification for every fault-injection point. *)
 
-val is_async_sync_point : point -> bool
-(** [true] for asynchronous synchronization/await boundaries where persistent worker or stream
-    errors are sticky by default ([From_host_before_await], [Init_from_device_before_await],
-    [Transfer_cleanup_before_await], [Finalize_before_await]). *)
-
 exception Simulated_capture_error of string
 (** Test-only exception injected at CUDA/HIP graph-capture points to exercise the same fallback path
     as a non-OOM driver capture error without linking vendor driver bindings into tests. *)
@@ -108,13 +103,16 @@ val with_callback : (point -> unit) -> f:(unit -> 'a) -> 'a
 
 type sticky_fault
 (** Domain-local sticky asynchronous fault handle. Once latched by its trigger point, every
-    subsequent {!is_async_sync_point} hit raises the same persistent exception until
-    {!clear_sticky_fault} is called. *)
+    subsequent hit of an asynchronous synchronization/await boundary -- where persistent worker or
+    stream errors are sticky by default: [From_host_before_await], [Init_from_device_before_await],
+    [Transfer_cleanup_before_await], [Finalize_before_await] -- raises the same persistent exception
+    until {!clear_sticky_fault} is called. *)
 
 val with_sticky_async_fault : trigger:point -> ?exn:exn -> (sticky_fault -> 'a) -> 'a
 (** Installs a domain-local sticky asynchronous fault callback for [f]. When [trigger] fires, the
-    fault latches and raises [exn] on [trigger] and on every subsequent {!is_async_sync_point} hit
-    until {!clear_sticky_fault} is called. Restores the prior callback even when [f] raises. *)
+    fault latches and raises [exn] on [trigger] and on every subsequent await-boundary hit (see
+    {!sticky_fault}) until {!clear_sticky_fault} is called. Restores the prior callback even when
+    [f] raises. *)
 
 val sticky_fault_hits : sticky_fault -> event list
 (** Every {!event} observed while [sticky_fault] was installed, in occurrence order. *)

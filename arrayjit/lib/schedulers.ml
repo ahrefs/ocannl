@@ -305,7 +305,6 @@ module Multidev (Backend : For_add_scheduler) :
   let hardware_limits () = cpu_mma_limits ()
   let backend_facts = Ir.Backend_intf.cc_facts
   let get_global_debug_info () = Sexp.message "global_debug" []
-  let get_debug_info (device : device) = sexp_of_runner device.runner
 end
 
 (** A minimalistic wrapper creating backends where all calls run synchronously on the main thread.
@@ -373,5 +372,4 @@ module Sync (Backend : For_add_scheduler) = struct
   (* let global_run_no = ref 0 *)
   let schedule_task _device task = Ir.Task.run task
   let get_global_debug_info () = Sexp.message "global_debug" []
-  let get_debug_info (device : device) = sexp_of_runner device.runner
 end

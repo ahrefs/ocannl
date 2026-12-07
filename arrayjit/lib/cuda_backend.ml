@@ -2591,12 +2591,6 @@ end = struct
                  %{message}"]
         | _ -> None)
     | _ -> None
-
-  let get_debug_info (device : device) =
-    let tot, unr, unf = Cu.Stream.total_unreleased_unfinished_delimited_events device.runner in
-    let i2s = [%sexp_of: int] in
-    Sexp.message "cuda_stream_debug"
-      [ ("total_events", i2s tot); ("unreleased_events", i2s unr); ("unfinished_events", i2s unf) ]
 end
 
 (* Compute capability and device limits require a device query. The running driver identifies itself
