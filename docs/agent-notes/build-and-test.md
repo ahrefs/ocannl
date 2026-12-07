@@ -5061,7 +5061,8 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   jobs, `Promotion harnesses (Dune floor)` and `Benchmark tests (CPU torch)`, which are what a
   developer box does not have; the first also solves the opam files against released versions
   with their `pin-depends` dropped (a `dev` pin meets any `>=` floor), failing on a floor no
-  release meets and listing the satellites still awaiting a release (gh-ocannl-2667); `ci-env.yml`'s clean room runs per PR only when an opam file, an
+  release meets unless its `AWAITING_RELEASE` declares the atom, and listing those declared
+  satellites still awaiting a release (gh-ocannl-2667); `ci-env.yml`'s clean room runs per PR only when an opam file, an
   opam template, `dune-project` or that workflow changed. `Build` (every shard, `train`
   included), `Formatting`, `Shell harnesses` and `Shell harnesses (real dune)` run on the daily
   schedule and by dispatch, and the CI-red triage routine owns their reds.
