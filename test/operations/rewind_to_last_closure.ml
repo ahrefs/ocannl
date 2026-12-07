@@ -149,7 +149,7 @@ let scenario () =
         (refused_with (fun () -> Context.get_values ctx t.value) ~substrings:[ discarded ]);
       pf "discarded %s: printed, refused" name
         (refused_with
-           (fun () -> Tensor.print ~force:false ~with_code:false ~with_grad:false `Inline t)
+           (fun () -> Tensor.print ~with_code:false ~with_grad:false `Inline t)
            ~substrings:[ discarded ]));
   p "a program that only writes a discarded node: compiled, refused"
     (refused_with

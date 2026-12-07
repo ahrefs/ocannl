@@ -889,9 +889,6 @@ let lazy_to_dims shape = lazy (Shape.to_dims shape)
 let fetch_zeros array shape =
   Asgns.Fetch { array; fetch_op = Constant 0.; dims = lazy_to_dims shape }
 
-let max_sublabel_length = ref 25
-[@@mutation_serial.exempt "user configuration of label printing, not inference state"]
-
 (** Creates the shape update step of an operation, complete, and registers it with shape inference
     (propagating shapes eagerly). A step carries the neutral element of its operation's accumulation
     from birth: {!Shape.derive_projections} reads it, so there is no window in which a derivation
@@ -2728,21 +2725,6 @@ let%track5_sexp unsafe_reinitialize ?(namespace = Tn.default_namespace) () : uni
   record_checkpoint ()
 [@@mutation_serial.boundary "the session reset: it discards all state and clears the taint"]
 
-let header t =
-  let v_dims_s = Tn.dims_to_string t.value in
-  let g_dims_s =
-    match t.diff with None -> "<no-grad>" | Some diff -> Tn.dims_to_string diff.grad
-  in
-  let dims_s =
-    if String.equal v_dims_s g_dims_s then "dims " ^ v_dims_s
-    else "dims val " ^ v_dims_s ^ " grad " ^ g_dims_s
-  in
-  "#" ^ Int.to_string t.value.id ^ " " ^ Tn.label t.value ^ " " ^ dims_s ^ " ["
-  ^ String.concat ~sep:","
-      (List.map t.children ~f:(fun { subtensor; _ } -> Int.to_string subtensor.value.id))
-  ^ "]"
-(*^" "^PrintBox_text.to_string (PrintBox.Simple.to_box v.label)*)
-
 (* On-demand value retrieval for printing (gh-ocannl-333). Values live only on devices; rendering
    them requires an explicit context, off by default for [Tensor.print] and on for [Train.printf].
    gh-ocannl-777: whether the node can be read is asked first ({!Context.observability}); a readable
@@ -2777,24 +2759,23 @@ type array_print_style =
   [ `Default | `Inline | `Label_layout of (string * int) list | `N5_layout of string ]
 [@@deriving sexp_of]
 
-let%debug5_sexp to_dag ?(single_node = false) ?(embedded_only = false) ?entries_per_axis ?ctx
-    ~with_shape ~with_id ~with_value ~with_grad t =
+let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~with_grad t =
   check_not_discarded ~what:"Tensor printing" t;
   (* First scan to identify which tensors appear embedded anywhere *)
   let tensors_with_embedded_occurrence = Hash_set.create (module Int) in
   let rec scan_for_embedded { subtensor = t; embedded } =
     if embedded then Hash_set.add tensors_with_embedded_occurrence t.value.id;
-    if not single_node then List.iter ~f:scan_for_embedded t.children
+    List.iter ~f:scan_for_embedded t.children
   in
-  if not embedded_only then scan_for_embedded { subtensor = t; embedded = true };
+  scan_for_embedded { subtensor = t; embedded = true };
 
   (* gh-ocannl-1737: the dag is rendered twice when values are read -- a first pass only records the
      nodes it shows, so that the second reads all of them at once. *)
   let retrieve = ref (retrieve_all_for_print []) in
-  let visited = if embedded_only then None else Some (Hash_set.create (module Int)) in
+  let visited = Hash_set.create (module Int) in
   let rec to_dag { subtensor = t; embedded } : PrintBox_utils.dag =
     let id = Int.to_string t.value.id in
-    let children = if single_node then [] else List.map ~f:to_dag t.children in
+    let children = List.map ~f:to_dag t.children in
     let indices = Shape.default_display_indices t.shape in
     (* Reserved (claim-free) tags ([default] / [bcast_if_1]) are not user-meaningful axis names;
        display them as blank, as the old [None] basis was displayed. *)
@@ -2820,20 +2801,15 @@ let%debug5_sexp to_dag ?(single_node = false) ?(embedded_only = false) ?entries_
       else `Vlist (false, nodes)
     in
     let should_elide =
-      if embedded_only then not embedded
+      (* If this tensor appears embedded anywhere, use embedded logic for consistency *)
+      if Hash_set.mem tensors_with_embedded_occurrence t.value.id then not embedded
       else if
-        (* If this tensor appears embedded anywhere, use embedded logic for consistency *)
-        Hash_set.mem tensors_with_embedded_occurrence t.value.id
-      then not embedded
-      else
         (* Only use visited tracking for tensors that are never embedded anywhere *)
-        match visited with
-        | None -> not embedded
-        | Some visited_set ->
-            if Hash_set.mem visited_set t.value.id then true
-            else (
-              Hash_set.add visited_set t.value.id;
-              false)
+        Hash_set.mem visited t.value.id
+      then true
+      else (
+        Hash_set.add visited t.value.id;
+        false)
     in
     let txt = txt ^ if (not should_elide) && not embedded then " non-emb" else "" in
     match (should_elide, with_value, with_grad, t.diff) with
@@ -2890,38 +2866,17 @@ let%debug5_sexp to_dag ?(single_node = false) ?(embedded_only = false) ?entries_
            shown := tn :: !shown;
            Second "");
       ignore (to_dag root : PrintBox_utils.dag);
-      Option.iter visited ~f:Hash_set.clear;
+      Hash_set.clear visited;
       retrieve := retrieve_all_for_print ?ctx !shown);
   to_dag root
 
-let to_printbox ?single_node ?embedded_only ?entries_per_axis ?(with_id = false) ?(force = false)
-    ?ctx ?(with_shape = false) ?(with_value = true) ~with_grad ~depth t =
-  ignore force;
-  to_dag ?single_node ?embedded_only ?entries_per_axis ?ctx ~with_id ~with_shape ~with_value
-    ~with_grad t
+let to_printbox ?entries_per_axis ?(with_id = false) ?ctx ?(with_shape = false) ?(with_value = true)
+    ~with_grad ~depth t =
+  to_dag ?entries_per_axis ?ctx ~with_id ~with_shape ~with_value ~with_grad t
   |> PrintBox_utils.reformat_dag depth
 
-let%debug_sexp log_debug_info ~from_log_level t =
-  [%diagn_sexp
-    let%diagn_sexp log_child { subtensor = _subtensor; embedded = _embedded } =
-      [%logN_block
-        from_log_level
-          ((if _embedded then "Embedded " else "Non-embedded ")
-          ^ (Tn.debug_name _subtensor.value [@message_only "a debug-log block's title"]));
-        Tn.log_debug_info ~from_log_level _subtensor.value]
-    in
-    [%logN_block
-      from_log_level ("Tensor " ^ Tn.dims_to_string t.value);
-      Tn.log_debug_info ~from_log_level t.value;
-      Option.iter t.diff ~f:(fun diff ->
-          [%log_block
-            "Gradient";
-            Tn.log_debug_info ~from_log_level diff.grad]);
-      List.iter ~f:log_child t.children]]
-
-let%debug5_sexp to_doc ?ctx ~force ~with_grad ~with_code ?(with_low_level = false)
+let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
     (style : array_print_style) t =
-  ignore force;
   let sh = t.shape in
   let label = Tn.label t.value in
   let prefix_str =
@@ -3070,22 +3025,17 @@ let%debug5_sexp to_doc ?ctx ~force ~with_grad ~with_code ?(with_low_level = fals
     ^^ (if is_empty value_doc && is_empty grad_doc then empty else hardline)
     ^^ code_doc ^^ low_level_doc)
 
-let print ?here ?(force = false) ?ctx ~with_grad ~with_code ?(with_low_level = false)
-    (style : array_print_style) t =
+let print ?here ?ctx ~with_grad ~with_code ?(with_low_level = false) (style : array_print_style) t =
   Option.iter here ~f:(fun here ->
       Stdio.printf "HERE: %s\n%!" (Source_code_position.to_string here));
   check_not_discarded ~what:"Tensor.print" t;
-  let doc = to_doc ?ctx ~force ~with_grad ~with_code ~with_low_level style t in
+  let doc = to_doc ?ctx ~with_grad ~with_code ~with_low_level style t in
   PPrint.ToChannel.pretty 0.7 100 Stdio.stdout doc;
   Stdio.Out_channel.flush Stdio.stdout
 
-let print_tree ?here ?(force = false) ?ctx ?entries_per_axis ?(with_backend_info = false)
-    ?(with_id = true) ?(with_shape = false) ?(with_value = true) ?embedded_only ~with_grad ~depth t
-    =
-  ignore force;
+let print_tree ?here ?ctx ?entries_per_axis ?(with_id = true) ?(with_shape = false)
+    ?(with_value = true) ~with_grad ~depth t =
   Option.iter here ~f:(fun here ->
       Stdio.printf "HERE: %s\n%!" (Source_code_position.to_string here));
-  (* FIXME: print backend info *)
-  ignore with_backend_info;
   PrintBox_text.output Stdio.stdout @@ PrintBox_utils.dag_to_box @@ PrintBox_utils.boxify depth
-  @@ to_dag ?entries_per_axis ?embedded_only ?ctx ~with_id ~with_shape ~with_value ~with_grad t
+  @@ to_dag ?entries_per_axis ?ctx ~with_id ~with_shape ~with_value ~with_grad t

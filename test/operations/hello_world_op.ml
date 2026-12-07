@@ -75,8 +75,8 @@ let%expect_test "Print tensor too early" =
 
   let%op a = [| 1.; 2.; 3.; 4. |] in
   let%op b = [| 2.; 3.; 4.; 5. |] in
-  Tensor.print ~here:[%here] ~force:false ~with_code:false ~with_grad:false `Inline a;
-  Tensor.print ~here:[%here] ~force:false ~with_code:false ~with_grad:false `Inline b;
+  Tensor.print ~here:[%here] ~with_code:false ~with_grad:false `Inline a;
+  Tensor.print ~here:[%here] ~with_code:false ~with_grad:false `Inline b;
   [%expect
     {|
     HERE: test/operations/hello_world_op.ml:78:21

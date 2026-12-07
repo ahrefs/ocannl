@@ -2212,7 +2212,7 @@ let update_once ?output_cd_file ?(skip_init = false) ?reinit_all ?(bindings = ID
 
 let%debug7_sexp printf ?here ?(with_grad = true) ?(with_code = false) ?(with_low_level = false)
     ?(style = `Default) (ctx : Context.t) (t : Tensor.t) : unit =
-  Tensor.print ?here ~force:true ~ctx ~with_grad ~with_code ~with_low_level style t
+  Tensor.print ?here ~ctx ~with_grad ~with_code ~with_low_level style t
 
 let printf_tree ?here ?with_value ?(with_grad = true) ?(depth = 9) (ctx : Context.t) t =
-  Tensor.print_tree ?here ~force:true ~ctx ?with_value ~with_grad ~depth t
+  Tensor.print_tree ?here ~ctx ?with_value ~with_grad ~depth t

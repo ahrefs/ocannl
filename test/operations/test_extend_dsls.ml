@@ -45,7 +45,7 @@ let () =
   let open! DSL_modules.TDSL.O in
   let x = uniform () in
   let result = my_complex_op (my_tensor x) (my_random_op ()) x in
-  Tensor.print ~here:[%here] ~force:false ~with_code:false ~with_grad:true `Inline result
+  Tensor.print ~here:[%here] ~with_code:false ~with_grad:true `Inline result
 
 let () =
   let open! DSL_modules.NTDSL.O in
@@ -53,7 +53,7 @@ let () =
   let result = my_complex_op (my_tensor x) (my_random_op ()) x in
   if Set.exists result.Tensor.params ~f:(fun p -> Option.is_some p.Tensor.diff) then
     failwith "NTDSL %%extend_dsls helper unexpectedly created gradient-bearing inline params";
-  Tensor.print ~here:[%here] ~force:false ~with_code:false ~with_grad:true `Inline result
+  Tensor.print ~here:[%here] ~with_code:false ~with_grad:true `Inline result
 
 let () =
   let open Verdict.Claims in

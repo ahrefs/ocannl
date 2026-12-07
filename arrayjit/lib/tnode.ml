@@ -634,20 +634,6 @@ let debug_memory_mode = function
         | On_device -> "On-dev")
       ^ "/" ^ provenance_to_string prov
 
-let log_debug_info ~from_log_level tn =
-  [%debug_sexp
-    [%logN_block
-      from_log_level (debug_name tn);
-      [%log
-        "id:",
-        (tn.id : int),
-        "label:",
-        (tn.label : string list),
-        "mem:",
-        debug_memory_mode tn.memory_mode_intent,
-        "backends:",
-        (tn.backend_info : Sexp.t)]]]
-
 (** The mode [Never_virtual] resolves to when defaulted: [Local] if the node fits the stack
     threshold, [On_device] otherwise. *)
 let most_local_materialized_mode tn =
