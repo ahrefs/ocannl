@@ -6482,17 +6482,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   its lane is **gated** (`lab_box_gated`): it asks `wake-lab.sh status tuf` (`OCANNL_TOOL_SWEEP_WAKE_LAB`
   moves the script) before reserving or dialling anything, and a box not at `linux=UP` — or one
   that answered status and then not the unit — records outcome `gate`, not `skip`: nothing tested,
-  and nothing the caller was expected to repair. A lane that reached tuf ends with
-  `wake-lab.sh sleep tuf`, AFTER closing its own lane lock (wake-lab's power verbs take the box's
-  lane lock and would be refused by the lane asking); a refusal (an inhibitor, another session's
-  lock) is reported as `left awake, not a failure`. A lane that reached tuf and then stopped early
-  (cancelled, or its own `die`) asks from its EXIT trap instead, detached (`setsid`, so the group
-  TERM that cancelled the run does not take it) into `logs/<stamp>-tuf-sleep.log`; the relay stops
-  taking signals once the unit is reaped, since the top level's own relayed TERM would otherwise
-  end the lane inside that trap. The lane's line saying so reaches the sweep's output: a lane's EXIT
-  trap prints nothing (it runs with the stdout of the leg it interrupted, the unit's log, where such
-  lines used to land), and the top level, which waits for every lane before it removes their
-  coordination directory, prints what each one buffered (gh-ocannl-1039). Its unit is uncapped:
+  and nothing the caller was expected to repair. The lane leaves tuf up when it is done: the
+  sweep never puts it to sleep. Its unit is uncapped:
   lukstafi/ludics-lite#344's ladder ran it green at dune's default (16) and at `-j 8`, 1046 s
   against 1105 s, with no GPU kernel line (it had run at a placeholder `-j 2` until then). Its boot kind comes from
   the site table's `kind_of tuf` like every box's (wake-lab.sh requires one too): the lab's map lists
