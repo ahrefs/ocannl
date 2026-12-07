@@ -115,10 +115,6 @@ val arm_tile : arm -> int * int * int
 (** The intrinsic tile [(m, n, k)]: 16x8x32 for fp8, 16x8x16 for m16n8k16, 16x8x8 for m16n8k8,
     16x16x8 for tf32 and 16x16x16 for the other wmma arms. *)
 
-val arm_accumulator : arm -> Ops.prec
-(** The precision the arm's accumulator resides at: f32 for every inline-PTX instruction whatever
-    the storage, the fragment's for wmma. *)
-
 val arm_ldmatrix_operands : arm -> ta:bool -> tb:bool -> a:bool -> b:bool -> bool * bool
 (** Which operands the arm loads with the warp-cooperative [ldmatrix], given whether each is
     eligible at all (shared memory in the swizzled 16-byte-unit layout) and stored transposed. fp8
@@ -149,11 +145,6 @@ val operand_loads :
     reads (gh-ocannl-1254) — both answer with the emission's own rule. [(false, false)] for a triple
     with no arm. *)
 
-val arm_reloads_operands : arm -> bool
-(** Whether the arm's emission reloads each operand's intrinsic fragment for every tile of the other
-    operand's free axis: the inline-PTX bodies load both fragments inside their [m x n x k] tile
-    loops, wmma loads each fragment once per reduction step and reuses it. *)
-
 val operand_fragments :
   cc:int ->
   a_prec:Ops.prec ->
@@ -163,10 +154,12 @@ val operand_fragments :
   Backend_intf.mma_fragments option
 (** The scope's arm ({!resolve_arm}) as its emission loads operands: {!arm_tile} — the arm's own
     tile, not the descriptor's (uniform f16 under [Fp16_wide] emits m16n8k16, or below its floor
-    m16n8k8, per statement under an advertised 16x16x16) — and {!arm_reloads_operands}; [None] with
-    no arm. The backend's [C_syntax_config.mma_operand_fragments], published as
-    {!Backend_intf.codegen_capabilities.mma_operand_fragments} for the cost model's operand-load
-    count (gh-ocannl-1254). *)
+    m16n8k8, per statement under an advertised 16x16x16) — and whether it reloads each operand's
+    fragment for every tile of the other operand's free axis (the inline-PTX bodies load both
+    fragments inside their [m x n x k] tile loops; wmma loads each fragment once per reduction step
+    and reuses it); [None] with no arm. The backend's [C_syntax_config.mma_operand_fragments],
+    published as {!Backend_intf.codegen_capabilities.mma_operand_fragments} for the cost model's
+    operand-load count (gh-ocannl-1254). *)
 
 (** {1 Per-arm rendering data} *)
 
@@ -229,16 +222,6 @@ val wmma_k_loop_lines :
     ([col_major] for transposed storage, [ta] / [tb]; tf32 then converts each element) and
     [mma_sync] into the [mt x nt] accumulator array [acc]. {!operand_fragments} describes its loads,
     which [test/operations/mma_format_arm_tables] counts. *)
-
-type m16n8k16_spelling = {
-  ms_elt_typ : string;  (** The C element type. *)
-  ms_as_ushort : string;  (** The bits-as-ushort intrinsic. *)
-  ms_widen : string;  (** Element to [float]. *)
-  ms_narrow : string;  (** [float] to element. *)
-  ms_infix : string;  (** The instruction's element infix ([bf16], [f16]). *)
-}
-
-val m16n8k16_spelling : m16n8k16_kind -> m16n8k16_spelling
 
 val inline_ptx_d_storage : inline_ptx -> string * (string * string) option
 (** An inline-PTX arm's destination element type and its [(widen, narrow)] boundary conversions
@@ -372,13 +355,10 @@ val with_ptx_target : ptx_target -> (unit -> 'a) -> 'a * ptx_compile list
     CUDA kernel code cache keys on the complete option list, so a kernel compiled at one target is
     never reused at the other (a cache hit compiles nothing, so records nothing). *)
 
-val configured_ptx_target : unit -> ptx_target
-(** The [cuda_ptx_target] setting: [floor] (the default) or [native] (gh-ocannl-1705), which reruns
-    every compile of a process -- a whole suite -- at the native target. Raises [Invalid_argument]
-    on any other value. *)
-
 val current_ptx_target : unit -> ptx_target
-(** The innermost {!with_ptx_target}'s target; outside every extent, {!configured_ptx_target}. *)
+(** The innermost {!with_ptx_target}'s target; outside every extent, the [cuda_ptx_target] setting:
+    [floor] (the default) or [native] (gh-ocannl-1705), which reruns every compile of a process -- a
+    whole suite -- at the native target. Raises [Invalid_argument] on any other value. *)
 
 val ptx_target_directive : string -> string option
 (** The arch of a PTX module's [.target] directive, without its [, debug] suffix. *)

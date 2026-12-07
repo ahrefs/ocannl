@@ -10,9 +10,6 @@ val is_rdna_wave32 : gcn_arch_name:string -> warp_size:int -> bool
 (** Whether a single HIP device is an RDNA3/RDNA3.5+ (gfx11/gfx12) wave32 part. Shared with
     [Hip_backend]'s [tile_mma_eligible] and [all_rdna_wave32] gates. *)
 
-val all_rdna_wave32 : device_summary array -> bool
-(** Whether the host has at least one device and every device satisfies {!is_rdna_wave32}. *)
-
 type ranking_rates = {
   cache_capacity : int option;
   cache_rate : float option;
