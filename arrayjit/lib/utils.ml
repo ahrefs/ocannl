@@ -2378,21 +2378,30 @@ let artifacts_subdir () =
   | "." -> None
   | prefix -> Some (clean_filename prefix)
 
+let is_directory d = try Stdlib.Sys.is_directory d with Stdlib.Sys_error _ -> false
+
 (* Creates [base], then [base/subdir], when missing. Best effort: a failed [mkdir] is ignored. It
    tolerates mkdir races between concurrently running tests, and a caller that only needs the path
    ([Cc_backend] resolves its log file for every routine, [--print-routine-artifact] names an
-   artifact before it exists) must not fail on it; a caller that writes meets the failure as the
-   [Sys_error] of its own open. The checks are explicit: an [assert] here would be skipped, and
-   nothing created, under [-noassert]. *)
+   artifact before it exists) must not fail on it. A writer meets the failure as the [Sys_error] of
+   its own open, or, when it cannot see one, through {!require_artifact_dir}. The checks are
+   explicit: an [assert] here would be skipped, and nothing created, under [-noassert]. *)
 let ensure_artifacts_dir base subdir =
   let dir = match subdir with None -> base | Some p -> filename_concat base p in
-  let is_directory d = try Stdlib.Sys.is_directory d with Stdlib.Sys_error _ -> false in
   let ensure d =
     if not (is_directory d) then try Stdlib.Sys.mkdir d 0o777 with Stdlib.Sys_error _ -> ()
   in
   ensure base;
   ensure dir;
   dir
+
+let require_artifact_dir file =
+  let dir = Stdlib.Filename.dirname file in
+  if not (is_directory dir) then
+    raise
+      (Stdlib.Sys_error
+         ("cannot create the artifacts directory " ^ dir ^ " that " ^ file
+        ^ " is to be written in: a path along it is not a directory, or not writable"))
 
 external os_process_id : unit -> int = "ocannl_os_process_id"
 (** The operating system's id of this process. Not [Unix.getpid], which on Windows answers a

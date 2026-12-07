@@ -12,10 +12,12 @@
    alone when only the prefix's directory is missing, by explicit checks: they were [assert]s used
    as control flow, which [-noassert] skips, creating nothing. Creation stays best effort: a
    directory that cannot be made (a regular file in the way) still answers its path, since callers
-   resolve paths they never write. [Utils.build_files_dir] shares the helper; a test leaves that one
-   to generated-code reads ([Test_utils.Generated]). Each leg runs in a fresh directory below the
-   test's own, so the configuration is still found up the tree, with a prefix stated so that the two
-   levels differ whatever [build_files_prefix] the run was given. *)
+   resolve paths they never write. A writer that cannot see its own open fail (a cc kernel's [fopen]
+   of its log) asks [Utils.require_artifact_dir], which refuses that directory with a [Sys_error]
+   naming it. [Utils.build_files_dir] shares the helper; a test leaves that one to generated-code
+   reads ([Test_utils.Generated]). Each leg runs in a fresh directory below the test's own, so the
+   configuration is still found up the tree, with a prefix stated so that the two levels differ
+   whatever [build_files_prefix] the run was given. *)
 
 open Base
 open Verdict.Claims
@@ -47,11 +49,11 @@ let failing_window ~body_raises =
       (* The window captures only while routine logging is on. *)
       Utils.settings.debug_log_from_routines <- true;
       Utils.settings.log_level <- 2;
-      (* Not echoed: the expected reports would read as failures in a green build's output. A failed
-         claim below prints them instead. *)
       (* Capture can be turned off; this is about the capture, so it is on here. *)
       Utils.with_stated_config [ ("never_capture_stdout", "false") ] @@ fun () ->
-      Stderr_capture.lines ~echo:false (fun () ->
+      (* Not echoed: the expected reports would read as failures in a green build's output. A failed
+         claim below prints them instead. *)
+      Stderr_capture.capture ~echo:false (fun () ->
           with_unwritable_stdout (fun () ->
               match
                 Utils.capture_stdout_logs (fun () ->
@@ -67,9 +69,11 @@ let () =
   List.iter
     [ (false, "arg succeeded"); (true, "arg failed") ]
     ~f:(fun (body_raises, path) ->
-      let raised, lines = failing_window ~body_raises in
+      let raised, text = failing_window ~body_raises in
+      let lines = String.split_lines text in
       let failed_before = List.length (Verdict.failed_checks ()) in
       pf "%s: the window raises" path raised;
+      pf "%s: the last report ends its line" path (String.is_suffix text ~suffix:"\n");
       let label = Printf.sprintf "%s: %s" path in
       p_exists
         (label "the reader's report starts a line")
@@ -110,7 +114,13 @@ let in_fresh_dir f =
 
 let is_directory d = try Stdlib.Sys.is_directory d with Sys_error _ -> false
 let prefix = "utils_error_paths_prefix"
-let prefixed = Stdlib.Filename.concat "log_files" prefix
+
+(* [Utils] joins paths with [/] on every platform. *)
+let prefixed = "log_files/" ^ prefix
+let log_in dir = dir ^ "/routine.log"
+
+let required file =
+  match Utils.require_artifact_dir file with () -> None | exception Sys_error msg -> Some msg
 
 let () =
   Utils.with_stated_config [ ("build_files_prefix", prefix) ] @@ fun () ->
@@ -118,14 +128,21 @@ let () =
       let dir = Utils.log_files_dir () in
       p "the log directory is log_files/<prefix>" (String.equal dir prefixed);
       p "a missing log directory is created, with its parent"
-        (is_directory "log_files" && is_directory prefixed));
+        (is_directory "log_files" && is_directory prefixed);
+      p "a writer's log directory, once created, is required without error"
+        (Option.is_none (required (log_in dir))));
   in_fresh_dir (fun () ->
       Stdlib.Sys.mkdir "log_files" 0o777;
       ignore (Utils.log_files_dir () : string);
       p "a missing prefix directory is created under an existing base" (is_directory prefixed));
   in_fresh_dir (fun () ->
       Stdio.Out_channel.write_all "log_files" ~data:"";
-      let answered =
-        match Utils.log_files_dir () with dir -> String.equal dir prefixed | exception _ -> false
-      in
-      p "a log directory that cannot be created still answers its path" answered)
+      let answered = match Utils.log_files_dir () with dir -> Some dir | exception _ -> None in
+      p "a log directory that cannot be created still answers its path"
+        (Option.equal String.equal answered (Some prefixed));
+      match required (log_in prefixed) with
+      | None -> p "a writer requiring that directory is refused" false
+      | Some msg ->
+          p "a writer requiring that directory is refused" true;
+          p "the refusal names the directory"
+            (String.is_prefix msg ~prefix:("cannot create the artifacts directory " ^ prefixed)))
