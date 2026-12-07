@@ -30,9 +30,6 @@ let () =
             _message;
             if not @@ H.is_success _status then [%log (_status : H.result)]]])
 
-let _suspended () =
-  H.hip_call_hook := Some (fun ~message ~status:_ -> Stdlib.Printf.printf "HIP %s\n" message)
-
 module Backend_buffer = struct
   type buffer_ptr = H.Deviceptr.t
 
@@ -45,7 +42,6 @@ module Device_config = struct
   type dev = {
     dev : H.Device.t;
     primary_context : H.Context.t;
-    set_builtins_in : H.Module.t -> unit;
     timing_phase_probe : (timing_phase_probe option Lazy.t[@sexp.opaque]);
     timing_phase_lock : (Stdlib.Mutex.t[@sexp.opaque]);
   }
@@ -193,10 +189,6 @@ let fp8_guard_source () =
               ^ " -- Builtins_hip and this list have drifted apart"))
   |> String.concat ~sep:"\n"
 
-(* The bf16-residency predicate behind [accum_prec] and the mma combination table, device-free in
-   [Hip_mma] beside them (gh-ocannl-1246). *)
-let bf16_accum_wide = Hip_mma.bf16_accum_wide
-
 (* A directory containing a COMPLETE rocWMMA header tree, if any: [ROCWMMA_PATH] variants, a clone
    under [%LOCALAPPDATA%/rocwmma], or the HIP include tree (rocWMMA installs there on Linux).
    rocWMMA is header-only and is NOT in the ROCm Windows SDK, hence the extra search paths.
@@ -262,8 +254,6 @@ let host_capabilities () =
       ]
       ~f:(fun (key, path) -> Option.map (Utils.capability_file path) ~f:(fun value -> (key, value)))
 
-(* [initialized_devices] never forgets its entries. *)
-let initialized_devices = Hash_set.create (module Int)
 let initialized = ref false
 
 module Impl : sig
@@ -698,9 +688,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                     (get_name device)));
             Some { Hip_timing_phase.ids; padding })
 
-  (* No runtime linking needed since Threefry is included directly in each kernel *)
-  let set_builtins_for_device ~primary_context:_ _kernel_module = assert !initialized
-
   (* gh-ocannl-1445: a graph-captured routine's instantiated graphs, by capture key, in FIFO order
      for eviction (see [sequence_segments]). Destroyed when the routine's context is released
      ([destroy_graphs], one of its [release_hooks]) and at process exit, before the device's stream
@@ -852,7 +839,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     let default () =
       let dev = H.Device.get ~ordinal in
       let primary_context : H.Context.t = H.Context.get_primary dev in
-      let set_builtins_in = set_builtins_for_device ~primary_context in
       let timing_phase_probe =
         lazy
           (let attrs = device_attributes ~ordinal dev in
@@ -860,12 +846,11 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
              primary_context)
       in
       let timing_phase_lock = Stdlib.Mutex.create () in
-      let dev = { dev; primary_context; set_builtins_in; timing_phase_probe; timing_phase_lock } in
+      let dev = { dev; primary_context; timing_phase_probe; timing_phase_lock } in
       set_ctx primary_context;
-      if Utils.debug_log_from_routines () && not (Hash_set.mem initialized_devices ordinal) then
+      if Utils.debug_log_from_routines () then
         Int.of_string_opt @@ Utils.get_global_arg ~arg_name:"hip_printf_fifo_size" ~default:""
         |> Option.iter ~f:H.Context.(set_limit PRINTF_FIFO_SIZE);
-      Hash_set.add initialized_devices ordinal;
       (* gh-ocannl-1370: an assertions-enabled ROCr prints one [time stamps may be invalid.] per
          recorded event, and events need a device and its stream, so the C stderr is replaced by the
          collapsing stream here, once a HIP device is confirmed -- never in a process that probed
@@ -983,7 +968,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           include Cuda_like_config.Hip
 
           let builtins = Builtins_hip.builtins
-          let extra_blacklist = []
         end)
         (Input)
 
@@ -1006,28 +990,25 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
        [Numerics.Bf16_wide] does the same for bf16 (gh-ocannl-838) — the uniform-bf16 arm swaps to
        an f32 accumulator fragment — which is what takes the uniform-bf16 legs off gfx11's
        bf16-accumulate WMMA, whose result is not exactly rounded. Since gh-ocannl-1051 [Bf16_auto]
-       resolves wide here too ([bf16_accum_wide] above); only [Bf16_narrow] keeps bf16 storage
+       resolves wide here too ([Hip_mma.bf16_accum_wide]); only [Bf16_narrow] keeps bf16 storage
        residency. Likewise [Fp16_auto] since gh-ocannl-2195 and [Fp16_prefer_narrow] since
        gh-ocannl-2233 ([Hip_mma.fp16_accum_wide]); only an explicit [Fp16_narrow] keeps f16 storage
        residency and the f16-accumulate WMMA. *)
     let accum_prec prec =
       match prec with
       | Ops.Half_prec _ when Hip_mma.fp16_accum_wide () -> Ops.single
-      | Ops.Bfloat16_prec _ when bf16_accum_wide () -> Ops.single
+      | Ops.Bfloat16_prec _ when Hip_mma.bf16_accum_wide () -> Ops.single
       | Ops.Fp8_prec _ when (Numerics.get ()).Numerics.narrow_compute_f32 -> Ops.single
       | _ -> prec
 
     (* --- Shared rocWMMA tile-MMA vocabulary, used by both [mma_syntax] and [mma_fragment_syntax].
        The combination table lived in both hooks verbatim before gh-ocannl-789 added an arm to it;
        one copy is what keeps a new arm from reaching only half the emission (the two hooks' guards
-       are required to accept together). *)
-    let mma_tile = Hip_mma.tile
-    let mma_frag_typ = Hip_mma.frag_typ
-
-    (* The combination table both hooks consult, device-free in [Hip_mma] beside the descriptor it
-       must correspond to (gh-ocannl-1246): per storage triple, the accumulator fragment's precision
-       and the wmma leading-dimension multiples for a/b and for d. *)
-    let mma_accumulator = Hip_mma.mma_accumulator
+       are required to accept together). The tile, the fragment types and the combination table both
+       hooks consult ([Hip_mma.tile], [Hip_mma.frag_typ], [Hip_mma.mma_accumulator]: per storage
+       triple, the accumulator fragment's precision and the wmma leading-dimension multiples for a/b
+       and for d) are device-free in [Hip_mma], beside the descriptor they must correspond to
+       (gh-ocannl-1246). *)
 
     (* rocWMMA's element type for a precision. It need not be textually identical to the node's own
        C type ([__half] / [__hip_bfloat16]), so the operand pointers are [reinterpret_cast] to it at
@@ -1039,9 +1020,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
       | prec -> invalid_arg ("Hip_backend.rocwmma_elt: " ^ Ops.prec_string prec)
 
     (* (a/b fragment element type, accumulator fragment element type, [d] STORAGE element type) of
-       [mma_accumulator]'s arm. Whether a call renders at all is [rocwmma_accepts]'. *)
+       [Hip_mma.mma_accumulator]'s arm. Whether a call renders at all is [rocwmma_accepts]'. *)
     let mma_combo ~a_prec ~b_prec ~d_prec =
-      Option.map (mma_accumulator ~a_prec ~b_prec ~d_prec) ~f:(fun (acc_prec, _, _) ->
+      Option.map (Hip_mma.mma_accumulator ~a_prec ~b_prec ~d_prec) ~f:(fun (acc_prec, _, _) ->
           (rocwmma_elt a_prec, rocwmma_elt acc_prec, rocwmma_elt d_prec))
 
     (* The one acceptance predicate of the three rocWMMA sites below ([Hip_mma.accepts],
@@ -1106,7 +1087,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         @ [ "  }"; "}" ]
       in
       if String.equal acc_typ d_typ then
-        let ptr = Printf.sprintf "__mma_dp + __mi * %d * %d + __ni * %d" mma_tile ldd mma_tile in
+        let ptr =
+          Printf.sprintf "__mma_dp + __mi * %d * %d + __ni * %d" Hip_mma.tile ldd Hip_mma.tile
+        in
         let blk = acc ^ "[__mi][__ni]" in
         nest
           [
@@ -1121,12 +1104,12 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
       else
         let cell =
           Printf.sprintf "__mma_dp[(__mi * %d + (__rc >> 4)) * %d + __ni * %d + (__rc & 15)]"
-            mma_tile ldd mma_tile
+            Hip_mma.tile ldd Hip_mma.tile
         in
         let elt = Printf.sprintf "%s[__mi][__ni].x[__ei]" acc in
         [
           "{ /* rocwmma converted d boundary: coordinates from ocannl_wmma_rc16 */";
-          Printf.sprintf "  %s __mma_rc;" (mma_frag_typ "accumulator" acc_typ None);
+          Printf.sprintf "  %s __mma_rc;" (Hip_mma.frag_typ "accumulator" acc_typ None);
           "  rocwmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, rocwmma::mem_row_major);";
         ]
         @ List.map
@@ -1179,7 +1162,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           ~a:(lda, a_space, a_layout)
           ~b:(ldb, b_space, b_layout)
         ->
-          let tile = mma_tile in
+          let tile = Hip_mma.tile in
           let combo = mma_combo ~a_prec ~b_prec ~d_prec in
           (* Asked only where the triple has an arm, as the device gate always was. *)
           let accepted () =
@@ -1230,7 +1213,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               | Some (ab_typ, acc_typ, d_typ) when accepted () ->
                   let open PPrint in
                   let mt = m / tile and nt = n / tile in
-                  let frag = mma_frag_typ in
+                  let frag = Hip_mma.frag_typ in
                   (* [reinterpret_cast] bridges the node's C element type to the rocWMMA fragment
                      type. *)
                   let ptr_decl name typ ptr =
@@ -1284,7 +1267,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           ~b:(ldb, b_space, b_layout)
           ~body
         ->
-          let tile = mma_tile in
+          let tile = Hip_mma.tile in
           match mma_combo ~a_prec ~b_prec ~d_prec with
           | Some (_ab_typ, acc_typ, d_typ)
             when (match d_space with `Fragment _ -> false | `Device | `Shared | `Thread -> true)
@@ -1293,7 +1276,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                       ~b:(ldb, b_space, b_layout) ->
               let open PPrint in
               let mt = m / tile and nt = n / tile in
-              let frag = mma_frag_typ in
+              let frag = Hip_mma.frag_typ in
               let ptr_decl name typ ptr =
                 string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
                 ^^ ptr ^^ string ");"
@@ -1790,7 +1773,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     let ctx = ctx_of prior_context in
     set_ctx ctx;
     let run_module = load_module ~options:(run_options ()) code.code.code in
-    prior_context.device.dev.set_builtins_in run_module;
     let idx_params = Indexing.bound_symbols code.bindings in
     let lowered_bindings : Indexing.lowered_bindings =
       List.map idx_params ~f:(fun s -> (s, Indexing.fresh_launch_param ()))
@@ -1814,7 +1796,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     let module_of (program : program) =
       Hashtbl.find_or_add modules program.program_id ~default:(fun () ->
           let run_module = load_module ~options:(run_options ()) program.code in
-          prior_context.device.dev.set_builtins_in run_module;
           run_module)
     in
     let count = Array.length code_batch.kparams_and_names in

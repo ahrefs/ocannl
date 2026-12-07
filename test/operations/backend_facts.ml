@@ -146,7 +146,6 @@ let () =
 
             let backend_facts = facts
             let builtins = []
-            let extra_blacklist = []
           end)
           (struct
             let procs = [||]

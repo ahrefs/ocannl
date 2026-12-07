@@ -1936,7 +1936,6 @@ end) =
       include Ir.Cuda_like_config.Cuda
 
       let builtins = []
-      let extra_blacklist = []
     end)
     (Input)
 

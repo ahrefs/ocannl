@@ -274,7 +274,6 @@ let () =
         include CLC.Cuda
 
         let builtins = []
-        let extra_blacklist = []
       end)
       (Input)
   in
@@ -284,7 +283,6 @@ let () =
         include CLC.Hip
 
         let builtins = []
-        let extra_blacklist = []
       end)
       (Input)
   in

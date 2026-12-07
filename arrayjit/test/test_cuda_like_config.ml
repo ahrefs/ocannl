@@ -13,7 +13,6 @@ module Cuda =
       include Ir.Cuda_like_config.Cuda
 
       let builtins = []
-      let extra_blacklist = []
     end)
     (Input)
 
@@ -23,7 +22,6 @@ module Hip =
       include Ir.Cuda_like_config.Hip
 
       let builtins = []
-      let extra_blacklist = []
     end)
     (Input)
 

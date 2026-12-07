@@ -24,9 +24,6 @@ let () =
             _message;
             if not @@ Cu.is_success _status then [%log (_status : Cu.result)]]])
 
-let _suspended () =
-  Cu.cuda_call_hook := Some (fun ~message ~status:_ -> Stdlib.Printf.printf "CUDA %s\n" message)
-
 module Backend_buffer = struct
   type buffer_ptr = Cu.Deviceptr.t
 
@@ -39,7 +36,6 @@ module Device_config = struct
   type dev = {
     dev : Cu.Device.t;
     primary_context : Cu.Context.t;
-    set_builtins_in : Cu.Module.t -> unit;
     resident_threads : int;
         (** Multiprocessors x threads per multiprocessor: every thread the device can keep resident,
             which the driver backs a kernel's local memory for (gh-ocannl-1773). *)
@@ -150,8 +146,6 @@ module Slab = struct
             device.runner)
 end
 
-(* [initialized_devices] never forgets its entries. *)
-let initialized_devices = Hash_set.create (module Int)
 let initialized = ref false
 
 (* The [-I] nvrtc needs to find <cuda_fp8.h> and friends, discovered from the environment: CUDA_PATH
@@ -378,9 +372,6 @@ end = struct
     Stdlib.Gc.finalise (fun _ -> Alloc_census.count_module_unloaded ()) m;
     m
 
-  (* No longer need runtime linking since Threefry is included directly in each kernel *)
-  let set_builtins_for_device ~primary_context:_ _kernel_module = assert !initialized
-
   let%track3_sexp get_device ~(ordinal : int) : device =
     let n = num_devices () in
     (* No devices at all is "this backend is not available here" ([Context.auto] moves on); asking
@@ -400,7 +391,6 @@ end = struct
     let default () =
       let dev = Cu.Device.get ~ordinal in
       let primary_context : Cu.Context.t = Cu.Context.get_primary dev in
-      let set_builtins_in = set_builtins_for_device ~primary_context in
       let attributes = Cu.Device.get_attributes dev in
       (* The memory query and the limit read below answer for the current context. *)
       set_ctx primary_context;
@@ -408,7 +398,6 @@ end = struct
         {
           dev;
           primary_context;
-          set_builtins_in;
           resident_threads =
             attributes.multiprocessor_count * attributes.max_threads_per_multiprocessor;
           total_memory = snd (Cu.Device.get_free_and_total_mem ());
@@ -417,10 +406,9 @@ end = struct
           host_register_eligible = attributes.host_register_supported && not attributes.integrated;
         }
       in
-      if Utils.debug_log_from_routines () && not (Hash_set.mem initialized_devices ordinal) then
+      if Utils.debug_log_from_routines () then
         Int.of_string_opt @@ Utils.get_global_arg ~arg_name:"cuda_printf_fifo_size" ~default:""
         |> Option.iter ~f:Cu.Context.(set_limit PRINTF_FIFO_SIZE);
-      Hash_set.add initialized_devices ordinal;
       (* With one compute stream per device, the runner (CUDA stream) is created with the device. *)
       let cu_stream = Cu.Stream.create ~non_blocking:true () in
       let result = make_device dev cu_stream ~ordinal in
@@ -429,20 +417,6 @@ end = struct
       result
     in
     Option.value_or_thunk !devices.(ordinal) ~default
-
-  let _cuda_properties =
-    let cache =
-      let%debug2_sexp f (ordinal : int) =
-        let dev = get_device ~ordinal in
-        lazy (Cu.Device.get_attributes dev.dev.dev)
-      in
-      lazy (Array.init (num_devices ()) ~f)
-    in
-    let%debug2_sexp get_props (device : device) : Cu.Device.attributes =
-      let cache = Lazy.force cache in
-      Lazy.force cache.(device.ordinal)
-    in
-    get_props
 
   let await (device : device) : unit =
     set_ctx device.dev.primary_context;
@@ -647,7 +621,6 @@ end = struct
           include Cuda_like_config.Cuda
 
           let builtins = Builtins_cuda.builtins
-          let extra_blacklist = []
         end)
         (Input)
 
@@ -1433,7 +1406,6 @@ end = struct
         | None ->
             set_ctx ctx;
             let run_module = load_module program.ptx in
-            prior_context.device.dev.set_builtins_in run_module;
             program.modules <- (ctx, run_module) :: program.modules;
             run_module)
 
