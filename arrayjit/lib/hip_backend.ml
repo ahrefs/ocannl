@@ -254,6 +254,11 @@ let host_capabilities () =
       ]
       ~f:(fun (key, path) -> Option.map (Utils.capability_file path) ~f:(fun value -> (key, value)))
 
+(* [initialized_devices] never forgets its entries. An ordinal is marked before its device is
+   cached, so the printf FIFO limit is set once per ordinal even when two domains open it at once
+   (CUDA refuses the limit once a printf kernel has launched) or a failed open is retried (the retry
+   keeps the limit the first attempt set). *)
+let initialized_devices = Hash_set.create (module Int)
 let initialized = ref false
 
 module Impl : sig
@@ -848,9 +853,10 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
       let timing_phase_lock = Stdlib.Mutex.create () in
       let dev = { dev; primary_context; timing_phase_probe; timing_phase_lock } in
       set_ctx primary_context;
-      if Utils.debug_log_from_routines () then
+      if Utils.debug_log_from_routines () && not (Hash_set.mem initialized_devices ordinal) then
         Int.of_string_opt @@ Utils.get_global_arg ~arg_name:"hip_printf_fifo_size" ~default:""
         |> Option.iter ~f:H.Context.(set_limit PRINTF_FIFO_SIZE);
+      Hash_set.add initialized_devices ordinal;
       (* gh-ocannl-1370: an assertions-enabled ROCr prints one [time stamps may be invalid.] per
          recorded event, and events need a device and its stream, so the C stderr is replaced by the
          collapsing stream here, once a HIP device is confirmed -- never in a process that probed

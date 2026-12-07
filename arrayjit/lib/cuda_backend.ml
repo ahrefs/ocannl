@@ -146,6 +146,11 @@ module Slab = struct
             device.runner)
 end
 
+(* [initialized_devices] never forgets its entries. An ordinal is marked before its device is
+   cached, so the printf FIFO limit is set once per ordinal even when two domains open it at once
+   (CUDA refuses the limit once a printf kernel has launched) or a failed open is retried (the retry
+   keeps the limit the first attempt set). *)
+let initialized_devices = Hash_set.create (module Int)
 let initialized = ref false
 
 (* The [-I] nvrtc needs to find <cuda_fp8.h> and friends, discovered from the environment: CUDA_PATH
@@ -406,9 +411,10 @@ end = struct
           host_register_eligible = attributes.host_register_supported && not attributes.integrated;
         }
       in
-      if Utils.debug_log_from_routines () then
+      if Utils.debug_log_from_routines () && not (Hash_set.mem initialized_devices ordinal) then
         Int.of_string_opt @@ Utils.get_global_arg ~arg_name:"cuda_printf_fifo_size" ~default:""
         |> Option.iter ~f:Cu.Context.(set_limit PRINTF_FIFO_SIZE);
+      Hash_set.add initialized_devices ordinal;
       (* With one compute stream per device, the runner (CUDA stream) is created with the device. *)
       let cu_stream = Cu.Stream.create ~non_blocking:true () in
       let result = make_device dev cu_stream ~ordinal in

@@ -31,8 +31,8 @@ type upload_tenant = {
 type upload_arena = {
   arena_pool_id : int;
   arena_mode : Tnode.memory_mode option;
-      (** The residency hint the arena's slab was allocated with; only nodes with the same hint
-          share it. *)
+      (** The packing key: only nodes with this residency hint share the arena. The slab itself is
+          allocated by size alone. *)
   capacity : int;
   mutable tenants : upload_tenant list;
       (** Newest first. Retirement trims the tail until it reaches a tenant still held by a
