@@ -30,11 +30,25 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
     let label_p =
       { pparam_loc = loc; pparam_desc = Pparam_val (Optional "label", None, [%pat? label]) }
     in
-    let f = function
-      | { pparam_desc = Pparam_val (label, _, pat); _ } -> (label, pat2expr pat)
-      | _ -> assert false
+    (* A locally abstract type [(type a)] binds no value: the wrapper re-binds it among its own
+       parameters, which [params] are, and passes no argument for it (gh-ocannl-2653). The forwarded
+       value drops its pattern's type annotations: the wrapper's parameter already carries them, and
+       repeated in the body a name in one could mean a later [(type a)] instead of the type it named
+       at the parameter. *)
+    let strip_constraints =
+      object (self)
+        inherit Ast_traverse.map as super
+
+        method! pattern p =
+          match p.ppat_desc with Ppat_constraint (p', _) -> self#pattern p' | _ -> super#pattern p
+      end
     in
-    let args = List.map params ~f in
+    let f = function
+      | { pparam_desc = Pparam_val (label, _, pat); _ } ->
+          Some (label, pat2expr (strip_constraints#pattern pat))
+      | { pparam_desc = Pparam_newtype _; _ } -> None
+    in
+    let args = List.filter_map params ~f in
     let body =
       Ast_helper.Exp.apply ~loc (pat2expr binding.pvb_pat)
         (args @ [ (Optional "label", [%expr label]); (Nolabel, [%expr ()]) ])
