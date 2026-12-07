@@ -11543,6 +11543,23 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; A routine reading two nodes' merge buffers is refused, naming the function that raises
+; (ahrefs/ocannl#2666 row A2).
+
+(test
+ ; ocannl-backend: none -- pure Low_level analysis, no execution.
+ (name merge_buffer_refusal)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules merge_buffer_refusal)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.ll_builders
+  arrayjit.verdict))
+
 (test
  ; ocannl-backend: cc -- names its backend, `Backends.get_backend ~backend_name:"cc"`, and then
  ; compiles, links and device_to_devices on it.
