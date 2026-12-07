@@ -78,9 +78,16 @@ let () =
   (match read_metadata (write_checkpoint ~len:50_000_000 ~text ~padded_to:size) with
   | Ok _ -> fail "a 50,000,000-byte header length in a small file was accepted"
   | Error msg ->
-      Stdio.printf "%s\n" msg;
-      p "is refused as an invalid header length"
-        (String.is_substring msg ~substring:"invalid header length 50000000"));
+      (* The byte count is the fixture's own, measured above, not the writer's serialization. *)
+      let names_both =
+        String.is_substring msg
+          ~substring:
+            [%string
+              "invalid header length 50000000: the file has %{size#Int} bytes after the length \
+               field"]
+      in
+      if not names_both then Stdio.eprintf "refused with: %s\n" msg;
+      p "is refused, naming the claimed length and the remaining byte count" names_both);
 
   Stdio.printf "=== A negative length field ===\n";
   (match read_metadata (write_checkpoint ~len:(-1) ~text ~padded_to:size) with

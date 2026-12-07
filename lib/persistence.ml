@@ -233,8 +233,9 @@ let read_header ic =
       [%string
         "read_header: invalid header length %{len#Int}: the file has %{remaining#Int} bytes after \
          the length field"];
-  (* One buffer of [len] bytes: a corrupt length that still fits the file (the payloads count toward
-     it) costs this allocation, up to the field's 2 GiB, before the parse rejects it. *)
+  (* Read straight into a string, with no [Bytes] buffer copied into one afterwards. A corrupt
+     length that still fits the file (the payloads count toward it) is still read in full, up to the
+     field's 2 GiB, and [String.strip] may copy it again, before the parse rejects it. *)
   let header_str =
     try String.strip (Stdlib.really_input_string ic len)
     with End_of_file -> failwith "read_header: unexpected end of file (header data)"

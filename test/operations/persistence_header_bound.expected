@@ -3,8 +3,7 @@ is accepted, its metadata read back: true
 === A length field one byte past the end of the file ===
 is refused, naming the remaining byte count: true
 === A corrupt length field far past the end of the file ===
-read_header: invalid header length 50000000: the file has 74 bytes after the length field
-is refused as an invalid header length: true
+is refused, naming the claimed length and the remaining byte count: true
 === A negative length field ===
 is refused, naming the negative length: true
 === A header of 100,000,001 bytes ===
