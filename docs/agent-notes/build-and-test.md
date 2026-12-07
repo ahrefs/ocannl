@@ -5059,7 +5059,9 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   tests the change reaches and the shell harnesses it reaches, in about three minutes, where
   every head move of wave-20261111 waited 25 to 40 on the remote matrix. Per PR `ci.yml` runs two
   jobs, `Promotion harnesses (Dune floor)` and `Benchmark tests (CPU torch)`, which are what a
-  developer box does not have; `ci-env.yml`'s clean room runs per PR only when an opam file, an
+  developer box does not have; the first also solves the opam files against released versions
+  with their `pin-depends` dropped (a `dev` pin meets any `>=` floor), failing on a floor no
+  release meets and listing the satellites still awaiting a release (gh-ocannl-2667); `ci-env.yml`'s clean room runs per PR only when an opam file, an
   opam template, `dune-project` or that workflow changed. `Build` (every shard, `train`
   included), `Formatting`, `Shell harnesses` and `Shell harnesses (real dune)` run on the daily
   schedule and by dispatch, and the CI-red triage routine owns their reds.
