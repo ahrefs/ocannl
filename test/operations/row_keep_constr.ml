@@ -15,11 +15,7 @@ let dim d = Row.get_default_dim ~d ()
 let closed dims : Row.t =
   { beg_dims = []; dims; bcast = Broadcastable; prov = Row.empty_provenance }
 
-let stage_name : Row.stage -> string = function
-  | Stage1 -> "Stage1"
-  | Stage3 -> "Stage3"
-  | Stage5 -> "Stage5"
-  | _ -> assert false
+let stage_name stage = Sexp.to_string (Row.sexp_of_stage stage)
 
 (* Each variable gets a distinct size, so a variable solved from another's equation, or left at a
    default, cannot pass. *)
