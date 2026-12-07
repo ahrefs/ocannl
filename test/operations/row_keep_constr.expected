@@ -1,0 +1,12 @@
+exact at Stage1: every variable takes its own size: true
+exact at Stage1: the constraint leaves no residual: true
+unit total at Stage1: every variable takes its own size: true
+unit total at Stage1: the constraint leaves no residual: true
+exact at Stage3: every variable takes its own size: true
+exact at Stage3: the constraint leaves no residual: true
+unit total at Stage3: every variable takes its own size: true
+unit total at Stage3: the constraint leaves no residual: true
+exact at Stage5: every variable takes its own size: true
+exact at Stage5: the constraint leaves no residual: true
+unit total at Stage5: every variable takes its own size: true
+unit total at Stage5: the constraint leaves no residual: true

@@ -15314,6 +15314,18 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2627: eliminating a rows constraint keeps every equation it derives, one per variable.
+
+(test
+ (name row_keep_constr)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ ; ocannl-backend: none -- solver-only constraints, no execution backend.
+ (modules row_keep_constr)
+ (libraries base ocannl stdio arrayjit.verdict)
+ (preprocess
+  (pps ppx_compare)))
+
 ; gh-ocannl-2127: totals over unresolved sums and valid windows remain pending.
 
 (test
