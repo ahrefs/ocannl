@@ -438,7 +438,7 @@ a +* "ij; jk => ik" b
 {#debugging .remark title="Debugging Shapes"}
 > When shapes don't match:
 > 
-> * Print tensor shapes (values need a context: `Tensor.print ~ctx tensor`, or `Train.printf ctx tensor`)  
+> * Print tensor shapes (``Tensor.print ~with_code:false ~with_grad:false `Default tensor``; values need a context: `Train.printf ctx tensor`)  
 >   [but not before all relevant tensor expressions are constructed]{.unrevealed #premature-inference-finalize}
 > * Check axis kinds are correctly specified
 > * Verify broadcasting assumptions
