@@ -2378,15 +2378,20 @@ let artifacts_subdir () =
   | "." -> None
   | prefix -> Some (clean_filename prefix)
 
-(* Tolerates mkdir races between concurrently running tests. *)
+(* Creates [base], then [base/subdir], when missing. Best effort: a failed [mkdir] is ignored. It
+   tolerates mkdir races between concurrently running tests, and a caller that only needs the path
+   ([Cc_backend] resolves its log file for every routine, [--print-routine-artifact] names an
+   artifact before it exists) must not fail on it; a caller that writes meets the failure as the
+   [Sys_error] of its own open. The checks are explicit: an [assert] here would be skipped, and
+   nothing created, under [-noassert]. *)
 let ensure_artifacts_dir base subdir =
   let dir = match subdir with None -> base | Some p -> filename_concat base p in
-  (try assert (Stdlib.Sys.is_directory dir)
-   with Stdlib.Sys_error _ | Assert_failure _ -> (
-     (try assert (Stdlib.Sys.is_directory base)
-      with Stdlib.Sys_error _ | Assert_failure _ -> (
-        try Stdlib.Sys.mkdir base 0o777 with Stdlib.Sys_error _ -> ()));
-     if Option.is_some subdir then try Stdlib.Sys.mkdir dir 0o777 with Stdlib.Sys_error _ -> ()));
+  let is_directory d = try Stdlib.Sys.is_directory d with Stdlib.Sys_error _ -> false in
+  let ensure d =
+    if not (is_directory d) then try Stdlib.Sys.mkdir d 0o777 with Stdlib.Sys_error _ -> ()
+  in
+  ensure base;
+  ensure dir;
   dir
 
 external os_process_id : unit -> int = "ocannl_os_process_id"
@@ -3745,7 +3750,7 @@ let capture_stdout_logs_window arg =
       | exn ->
           Stdlib.close_out_noerr orig_out;
           Atomic.set reader_domain_failed true;
-          Stdio.eprintf "Exception in stdout reader domain: %s\\nBacktrace:\\n%s\\n%!"
+          Stdio.eprintf "Exception in stdout reader domain: %s\nBacktrace:\n%s\n%!"
             (Exn.to_string exn)
             (Stdlib.Printexc.get_backtrace ());
           Stdlib.close_in_noerr in_channel (* This closes pipe_read_fd *);
@@ -3775,7 +3780,7 @@ let capture_stdout_logs_window arg =
            to finish. *)
         (try Domain.join reader_domain
          with e ->
-           Stdio.eprintf "Exception while joining reader domain (arg failed): %s\\n%!"
+           Stdio.eprintf "Exception while joining reader domain (arg failed): %s\n%!"
              (Exn.to_string e));
 
         (if not (Atomic.get reader_domain_failed) then
@@ -3806,7 +3811,7 @@ let capture_stdout_logs_window arg =
 
     (try Domain.join reader_domain
      with e ->
-       Stdio.eprintf "Exception while joining reader domain (arg succeeded): %s\\n%!"
+       Stdio.eprintf "Exception while joining reader domain (arg succeeded): %s\n%!"
          (Exn.to_string e);
        if Atomic.get reader_domain_failed then
          Stdlib.Printexc.raise_with_backtrace e (Stdlib.Printexc.get_raw_backtrace ()));
