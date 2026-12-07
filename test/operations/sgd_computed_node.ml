@@ -32,7 +32,9 @@ module Tn = Ir.Tnode
 let projections = lazy (failwith "the classification forces no projections")
 
 let accum ~initialize_neutral ?(op = Ir.Ops.Add) lhs rhs =
-  Asgns.Accum_op { initialize_neutral; accum = op; lhs; rhs; projections; projections_debug = "" }
+  Asgns.Leaf
+    (Asgns.Accum_op
+       { initialize_neutral; accum = op; lhs; rhs; projections; projections_debug = "" })
 
 let copy rhs = Asgns.Unop { op = Ir.Ops.Identity; rhs = Asgns.Node rhs }
 
@@ -47,12 +49,13 @@ let binary ?(op = Ir.Ops.Add) lhs rhs1 rhs2 =
 
 let slice array sliced =
   let batch_idx, _ = IDX.get_static_symbol ~static_range:2 IDX.empty in
-  Asgns.Fetch
-    {
-      array;
-      fetch_op = Slice { batch_idx; sliced };
-      dims = lazy (failwith "the classification forces no dims");
-    }
+  Asgns.Leaf
+    (Asgns.Fetch
+       {
+         array;
+         fetch_op = Slice { batch_idx; sliced };
+         dims = lazy (failwith "the classification forces no dims");
+       })
 
 let node label = (TDSL.term ~label:[ label ] ()).Tensor.value
 
@@ -69,7 +72,7 @@ let classification () =
   classified "=+ builds on the old value" [ accumulate s x ] ~recomputed:[];
   classified "=: reading itself builds on the old value" [ binary s s x ] ~recomputed:[];
   classified "a fetch recomputes"
-    [ Asgns.Fetch { array = s; fetch_op = Constant 0.; dims = lazy [||] } ]
+    [ Asgns.Leaf (Asgns.Fetch { array = s; fetch_op = Constant 0.; dims = lazy [||] }) ]
     ~recomputed:[ s ];
   classified "a read after the write uses the new value"
     [ assign s x; assign y s ]
@@ -95,14 +98,15 @@ let classification () =
     ~recomputed:[];
   classified "a set_vec_unop writes from its rhs"
     [
-      Asgns.Set_vec_unop
-        {
-          op = Ir.Ops.Uint4x32_to_prec_uniform;
-          lhs = s;
-          rhs = Node x;
-          projections;
-          projections_debug = "";
-        };
+      Asgns.Leaf
+        (Asgns.Set_vec_unop
+           {
+             op = Ir.Ops.Uint4x32_to_prec_uniform;
+             lhs = s;
+             rhs = Node x;
+             projections;
+             projections_debug = "";
+           });
     ]
     ~recomputed:[ s ];
   classified "a merge buffer is no read of the node"

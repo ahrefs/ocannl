@@ -86,7 +86,8 @@ let reduction ~label ~outer =
         Asgns.Accum_op { a with projections = Lazy.from_val p }
     | _ -> failwith "expected the reduction's forward code to be one Accum_op"
   in
-  (Asgns.comp ~embedded:fwd.Asgns.embedded_nodes (Asgns.Block_comment (label, patched)), y)
+  ( Asgns.comp ~embedded:fwd.Asgns.embedded_nodes (Asgns.Block_comment (label, Asgns.Leaf patched)),
+    y )
 
 (* Every bounded wait of the current search: its bound, the production wait's answer and how long it
    took. *)

@@ -355,7 +355,7 @@ let () =
     (List.zip_exn actual reference) ~f:(fun (a, b) -> Array.equal Float.equal a b);
   let writes =
     Ir.Assignments.fold_leaves together.asgns ~init:[] ~f:(fun acc leaf ->
-        Set.to_list (Ir.Assignments.collect_written leaf) @ acc)
+        Set.to_list (Ir.Assignments.collect_written (Leaf leaf)) @ acc)
     |> List.rev
   in
   let position node = fst (List.findi_exn writes ~f:(fun _ n -> Tn.equal n node)) in

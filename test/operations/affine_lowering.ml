@@ -42,15 +42,16 @@ let scatter_proj s1 s2 ~n1 ~n2 ~c1 ~c2 ~lhs_dim : Idx.projections =
   }
 
 let scatter_asgn ~dst ~src proj =
-  Asgns.Accum_op
-    {
-      initialize_neutral = true;
-      accum = Ops.Add;
-      lhs = dst;
-      rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
-      projections = lazy proj;
-      projections_debug = "scatter";
-    }
+  Asgns.Leaf
+    (Asgns.Accum_op
+       {
+         initialize_neutral = true;
+         accum = Ops.Add;
+         lhs = dst;
+         rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
+         projections = lazy proj;
+         projections_debug = "scatter";
+       })
 
 (* --- AC4: inspect the lowered Low_level.t --- *)
 let count_zero_out (llc : LL.t) tn =
@@ -136,15 +137,16 @@ let copy_proj t ~n : Idx.projections =
   }
 
 let copy_asgn ~dst ~src proj =
-  Asgns.Accum_op
-    {
-      initialize_neutral = true;
-      accum = Ops.Add;
-      lhs = dst;
-      rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
-      projections = lazy proj;
-      projections_debug = "copy";
-    }
+  Asgns.Leaf
+    (Asgns.Accum_op
+       {
+         initialize_neutral = true;
+         accum = Ops.Add;
+         lhs = dst;
+         rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
+         projections = lazy proj;
+         projections_debug = "copy";
+       })
 
 (* Returns (out values, dst known_virtual). [materialize_dst] forces the intermediate to a
    buffer. *)

@@ -19,15 +19,16 @@ let unforced what = lazy (failwith (what ^ " forced"))
 let set = Set.of_list (module Tn)
 
 let accum lhs rhs =
-  Asgns.Accum_op
-    {
-      initialize_neutral = false;
-      accum = Ir.Ops.Add;
-      lhs;
-      rhs;
-      projections = unforced "projections";
-      projections_debug = "";
-    }
+  Asgns.Leaf
+    (Asgns.Accum_op
+       {
+         initialize_neutral = false;
+         accum = Ir.Ops.Add;
+         lhs;
+         rhs;
+         projections = unforced "projections";
+         projections_debug = "";
+       })
 
 let rec seq = function [] -> Asgns.Noop | [ c ] -> c | c :: cs -> Asgns.Seq (c, seq cs)
 
@@ -40,27 +41,29 @@ let () =
   let code =
     seq
       [
-        Asgns.Fetch { array = const; fetch_op = Constant 1.; dims = unforced "dims" };
+        Asgns.Leaf (Asgns.Fetch { array = const; fetch_op = Constant 1.; dims = unforced "dims" });
         accum dst (Binop { op = Add; rhs1 = Node const; rhs2 = Merge_buffer merged });
         (* Absent targets retain positions but contribute no read or materialization output. *)
         Block_comment
           ( "reversed",
             accum rev_src
               (Rev_sides { op = Identity; lhses = [| None; Some (Node rev_dst); None |] }) );
-        Set_vec_unop
-          {
-            op = Uint4x32_to_prec_uniform;
-            lhs = vec_dst;
-            rhs = Node vec_src;
-            projections = unforced "projections";
-            projections_debug = "";
-          };
-        Fetch
-          {
-            array = view;
-            fetch_op = Slice { batch_idx = index; sliced = parent };
-            dims = unforced "dims";
-          };
+        Leaf
+          (Set_vec_unop
+             {
+               op = Uint4x32_to_prec_uniform;
+               lhs = vec_dst;
+               rhs = Node vec_src;
+               projections = unforced "projections";
+               projections_debug = "";
+             });
+        Leaf
+          (Fetch
+             {
+               array = view;
+               fetch_op = Slice { batch_idx = index; sliced = parent };
+               dims = unforced "dims";
+             });
       ]
   in
   match Asgns.collect_value_reads code with
@@ -81,12 +84,13 @@ let () =
   let index, _bindings = Ir.Indexing.get_static_symbol ~static_range:2 Ir.Indexing.Empty in
   let parent = node "vrq_m_parent" and view = node "vrq_m_view" and dst = node "vrq_m_dst" in
   let slice =
-    Asgns.Fetch
-      {
-        array = view;
-        fetch_op = Slice { batch_idx = index; sliced = parent };
-        dims = unforced "dims";
-      }
+    Asgns.Leaf
+      (Asgns.Fetch
+         {
+           array = view;
+           fetch_op = Slice { batch_idx = index; sliced = parent };
+           dims = unforced "dims";
+         })
   in
   let outputs = Asgns.guess_materialized slice in
   p "an unread slice parent is materialized with its view"
@@ -113,3 +117,48 @@ let () =
   p "one slice aliases its parent and the other copies it" (eligible alias && not (eligible copy));
   p_all "each slice's forward code reads the parent" [ alias; copy ] ~f:(fun t ->
       Set.mem (Asgns.collect_value_reads t.Tensor.forward.asgns) data.Tensor.value)
+
+(* gh-ocannl-818: [find_map_leaves] answers the FIRST statement in execution order -- one nested
+   under [Block_comment]s included -- and calls [f] on no statement after it; an eager fold over
+   [Option.first_some], the finders' idiom it replaced, is the control: same answer, but it visits
+   the later statement too. *)
+let () =
+  let skipped = node "vrq_find_skipped" and first = node "vrq_find_first" in
+  let later = node "vrq_find_later" and src = node "vrq_find_src" in
+  let fetch array = Asgns.Leaf (Fetch { array; fetch_op = Constant 0.; dims = unforced "dims" }) in
+  let copy lhs = accum lhs (Unop { op = Ir.Ops.Identity; rhs = Node src }) in
+  let code =
+    Asgns.Seq
+      (Block_comment ("outer", Seq (fetch skipped, Block_comment ("inner", copy first))), copy later)
+  in
+  let visited = ref [] in
+  let target leaf =
+    match leaf with
+    | Asgns.Accum_op { lhs; _ } ->
+        visited := lhs :: !visited;
+        Some lhs
+    | Set_vec_unop { lhs; _ } ->
+        visited := lhs :: !visited;
+        None
+    | Fetch { array; _ } ->
+        visited := array :: !visited;
+        None
+  in
+  let found = Asgns.find_map_leaves code ~f:target in
+  let visits = List.rev !visited in
+  visited := [];
+  let folded =
+    Asgns.fold_leaves code ~init:None ~f:(fun acc leaf -> Option.first_some acc (target leaf))
+  in
+  let fold_visits = List.rev !visited in
+  claim "find_map_leaves: the first statement found is the one nested under Block_comments"
+    (Option.equal Tn.equal found (Some first));
+  claim "find_map_leaves: f is called on the statements up to the first hit, and on none after it"
+    (List.equal Tn.equal visits [ skipped; first ]);
+  claim "the eager fold control: same answer, but it visits the later statement"
+    (Option.equal Tn.equal folded (Some first)
+    && List.equal Tn.equal fold_visits [ skipped; first; later ]);
+  claim "find_map_leaves: a program with no statement answers None"
+    (Option.is_none (Asgns.find_map_leaves (Block_comment ("empty", Noop)) ~f:(fun _ -> Some ())));
+  claim "find_map_leaves: a program where every statement maps to None answers None"
+    (Option.is_none (Asgns.find_map_leaves code ~f:(fun _ -> None)))

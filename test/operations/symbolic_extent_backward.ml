@@ -33,11 +33,10 @@ module Tn = Ir.Tnode
 open Verdict.Claims
 
 let find_accum ~f asgns =
-  Asgns.fold_leaves asgns ~init:None ~f:(fun found leaf ->
+  Asgns.find_map_leaves asgns ~f:(fun leaf ->
       match leaf with
-      | Asgns.Accum_op { rhs; _ } when f rhs -> Option.first_some found (Some leaf)
-      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> found
-      | Asgns.Noop | Asgns.Seq _ | Asgns.Block_comment _ -> found)
+      | Asgns.Accum_op { rhs; _ } when f rhs -> Some leaf
+      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
 
 let rejection f = match f () with () -> None | exception Utils.User_error msg -> Some msg
 
@@ -209,7 +208,7 @@ let () =
   let block = Option.value_exn ~here:[%here] (find_accum ~f:is_block micro.Asgns.asgns) in
   let rev_sides = Option.value_exn ~here:[%here] (find_accum ~f:is_rev_sides micro.Asgns.asgns) in
   let refused accum =
-    rejection (fun () -> ignore (Asgns.to_low_level ~static_indices accum : LL.t))
+    rejection (fun () -> ignore (Asgns.to_low_level ~static_indices (Leaf accum) : LL.t))
   in
   let block_refusal = refused block and rev_refusal = refused rev_sides in
   Option.iter rev_refusal ~f:(fun msg ->
@@ -229,7 +228,7 @@ let () =
   let gu = grad_of u and gcat = grad_of cat in
   let gv = grad_of v in
   List.iter [ gu; gv; gcat ] ~f:Ll_test.materialize;
-  let legacy = Asgns.to_low_level rev_sides in
+  let legacy = Asgns.to_low_level (Leaf rev_sides) in
   let optimized =
     Ll_test.optimize ~materialized:[ gu; gv; gcat ] ~name:"sym_backward_rev_preboundary" legacy
   in

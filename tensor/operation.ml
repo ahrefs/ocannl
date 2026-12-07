@@ -621,15 +621,16 @@ let concat_sum ?(capture_dims = []) ?(negated = false) ?spec_source spec ?grad_s
   let op_asn ~t ~projections =
     let rhses = Array.map rhses ~f:(fun rhs -> Asgns.Node rhs.Tensor.value) in
     Asgns.to_comp
-    @@ Asgns.Accum_op
-         {
-           initialize_neutral = true;
-           accum = Ir.Ops.Add;
-           lhs = t.Tensor.value;
-           rhs = Asgns.Block { op; rhses };
-           projections = projections.Tensor.projections;
-           projections_debug = projections.Tensor.projections_debug;
-         }
+    @@ Asgns.Leaf
+         (Asgns.Accum_op
+            {
+              initialize_neutral = true;
+              accum = Ir.Ops.Add;
+              lhs = t.Tensor.value;
+              rhs = Asgns.Block { op; rhses };
+              projections = projections.Tensor.projections;
+              projections_debug = projections.Tensor.projections_debug;
+            })
   in
   let grad_asn ~t:_ ~g ~projections =
     let lhses =
@@ -637,15 +638,16 @@ let concat_sum ?(capture_dims = []) ?(negated = false) ?spec_source spec ?grad_s
           Option.map rhs.Tensor.diff ~f:(fun diff -> Asgns.Node diff.Tensor.grad))
     in
     Asgns.to_comp
-    @@ Asgns.Accum_op
-         {
-           initialize_neutral = false;
-           accum = Ir.Ops.Add;
-           lhs = g;
-           rhs = Asgns.Rev_sides { op; lhses };
-           projections = projections.Tensor.projections;
-           projections_debug = projections.Tensor.projections_debug;
-         }
+    @@ Asgns.Leaf
+         (Asgns.Accum_op
+            {
+              initialize_neutral = false;
+              accum = Ir.Ops.Add;
+              lhs = g;
+              rhs = Asgns.Rev_sides { op; lhses };
+              projections = projections.Tensor.projections;
+              projections_debug = projections.Tensor.projections_debug;
+            })
   in
   Tensor.blockop ~op_label:"++^" ~spec ?spec_source ~delayed_vars:capture_dims ~op_asn ~grad_asn
     ?grad_spec rhses
@@ -851,12 +853,13 @@ let slice (batch_idx : Idx.static_symbol) =
        a detached buffer that the later alias redirect orphans (gh-ocannl-293 293a). *)
     Tn.set_slice_of t.Tensor.value ~parent:t1.Tensor.value ~batch_idx;
     Asgns.to_comp
-    @@ Fetch
-         {
-           array = t.Tensor.value;
-           fetch_op = Slice { batch_idx; sliced = t1.Tensor.value };
-           dims = lazy (Lazy.force projections.Tensor.projections).Idx.lhs_dims;
-         }
+    @@ Asgns.Leaf
+         (Fetch
+            {
+              array = t.Tensor.value;
+              fetch_op = Slice { batch_idx; sliced = t1.Tensor.value };
+              dims = lazy (Lazy.force projections.Tensor.projections).Idx.lhs_dims;
+            })
   in
   let%cd grad_asn ~t:_ ~g ~t1 ~projections = g1 =+ g in
 

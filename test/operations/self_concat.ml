@@ -32,11 +32,10 @@ open Verdict.Claims
 
 (* The first [Accum_op] of [asgns] whose right-hand side satisfies [f]. *)
 let find_accum ~f asgns =
-  Asgns.fold_leaves asgns ~init:None ~f:(fun found leaf ->
+  Asgns.find_map_leaves asgns ~f:(fun leaf ->
       match leaf with
-      | Asgns.Accum_op { rhs; _ } when f rhs -> Option.first_some found (Some leaf)
-      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> found
-      | Asgns.Noop | Asgns.Seq _ | Asgns.Block_comment _ -> found)
+      | Asgns.Accum_op { rhs; _ } when f rhs -> Some leaf
+      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
 
 let ndarray ~grad dims values =
   Tensor.ndarray
@@ -115,7 +114,7 @@ let concat_case ~label ~segments ~operands ~make =
   (* The lowering behind the gradient: the scatter writes each operand's gradient once per segment
      naming it, each time accumulating (reading the cell it writes) -- a node named by two segments
      is never attributed a plain store, which would keep only the later contribution. *)
-  let scatter_llc = Asgns.to_low_level scatter in
+  let scatter_llc = Asgns.to_low_level (Leaf scatter) in
   Array.iteri tensors ~f:(fun k t ->
       let g = grad_of t in
       let stores ~reads =

@@ -70,10 +70,7 @@ type accum_rhs =
           concatenation. *)
 [@@deriving sexp_of, equal]
 
-type t =
-  | Noop
-  | Seq of t * t
-  | Block_comment of string * t  (** Same as the given code, with a comment. *)
+type leaf =
   | Accum_op of {
       initialize_neutral : bool;
       accum : Ops.binop;
@@ -91,6 +88,20 @@ type t =
     }
   | Fetch of { array : Tn.t; fetch_op : fetch_op; dims : int array Lazy.t }
 [@@deriving sexp_of]
+
+type t =
+  | Noop
+  | Seq of t * t
+  | Block_comment of string * t  (** Same as the given code, with a comment. *)
+  | Leaf of leaf
+
+(* Written by hand so a leaf prints as it did before [leaf] was split out of [t] (gh-ocannl-818):
+   [Leaf] adds no layer to the diagnostics and traces that print a computation. *)
+let rec sexp_of_t : t -> Sexp.t = function
+  | Noop -> Sexp.Atom "Noop"
+  | Seq (t1, t2) -> Sexp.List [ Atom "Seq"; sexp_of_t t1; sexp_of_t t2 ]
+  | Block_comment (s, t) -> Sexp.List [ Atom "Block_comment"; sexp_of_string s; sexp_of_t t ]
+  | Leaf leaf -> sexp_of_leaf leaf
 
 type side = Fwd | Bprop [@@deriving sexp, compare, equal]
 
@@ -185,11 +196,18 @@ let fold_leaves (asgns : t) ~init ~f =
     | Noop -> acc
     | Seq (t1, t2) -> loop (loop acc t1) t2
     | Block_comment (_, t) -> loop acc t
-    | (Accum_op _ | Set_vec_unop _ | Fetch _) as leaf -> f acc leaf
+    | Leaf leaf -> f acc leaf
   in
   loop init asgns
 
 let iter_leaves (asgns : t) ~f = fold_leaves asgns ~init:() ~f:(fun () leaf -> f leaf)
+
+(* Documented in the interface: an early return out of the one walk, not a second recursion. *)
+let find_map_leaves (asgns : t) ~f =
+  With_return.with_return (fun r ->
+      iter_leaves asgns ~f:(fun leaf ->
+          Option.iter (f leaf) ~f:(fun found -> r.return (Some found)));
+      None)
 
 (* A slice falls back to the materializing copy loop unless ALL hold: - leading-axis,
    rank-drop-by-one (the only shape [Slice] produces): parent rank = child rank + 1 and the trailing
@@ -227,7 +245,8 @@ let forward_fetched ?(fetched_elsewhere = fun _ -> false)
           ->
             acc
         | _ -> Set.add acc array)
-    | _ -> acc)
+    (* Exhaustive on purpose: a new leaf kind must say whether it carries a node's forward code. *)
+    | Fetch _ | Accum_op _ | Set_vec_unop _ -> acc)
 
 let can_skip_accumulation ~projections =
   (* We can skip accumulation (use = instead of +=) only if the projection is injective *)
@@ -252,8 +271,7 @@ let%debug3_sexp context_candidates (asgns : t) : Tn.t_set =
             (acc :: one lhs :: List.map (buffers_of_accum_rhs rhs) ~f:of_node)
       | Set_vec_unop { lhs; rhs; _ } -> acc + one lhs + of_node rhs
       | Fetch { array; fetch_op = Slice { sliced; _ }; _ } -> acc + one array + one sliced
-      | Fetch { array; _ } -> acc + one array
-      | Noop | Seq _ | Block_comment _ -> acc)
+      | Fetch { array; _ } -> acc + one array)
 
 (** The subtraction term is private: unlike value reads it excludes slice parents, which the
     materialization guess retains to back potential alias views. Keep the original recursive
@@ -263,13 +281,7 @@ let%debug3_sexp guess_materialized (asgns : t) : Tn.t_set =
   let empty = Set.empty (module Tn) in
   let one = Set.singleton (module Tn) in
   let of_node = function Node rhs -> one rhs | Merge_buffer _ -> empty in
-  let rec loop = function
-    | Noop -> (empty, empty)
-    | Seq (t1, t2) ->
-        let i1, o1 = loop t1 in
-        let i2, o2 = loop t2 in
-        (i1 + i2, o1 + o2 - (i1 + i2))
-    | Block_comment (_, t) -> loop t
+  let leaf_io = function
     | Accum_op { lhs; rhs; _ } ->
         let buffers =
           List.fold (buffers_of_accum_rhs rhs) ~init:empty ~f:(fun acc buf -> acc + of_node buf)
@@ -283,6 +295,15 @@ let%debug3_sexp guess_materialized (asgns : t) : Tn.t_set =
     | Fetch { array; fetch_op = Slice { sliced; _ }; _ } ->
         (empty, Set.of_list (module Tn) [ array; sliced ])
     | Fetch { array; _ } -> (empty, one array)
+  in
+  let rec loop = function
+    | Noop -> (empty, empty)
+    | Seq (t1, t2) ->
+        let i1, o1 = loop t1 in
+        let i2, o2 = loop t2 in
+        (i1 + i2, o1 + o2 - (i1 + i2))
+    | Block_comment (_, t) -> loop t
+    | Leaf leaf -> leaf_io leaf
   in
   snd (loop asgns)
 
@@ -299,7 +320,7 @@ let collect_value_reads (asgns : t) : Tn.t_set =
       | Set_vec_unop { rhs; _ } -> of_node acc rhs
       (* A copying slice reads its parent's cells; an alias view reads them where it is read. *)
       | Fetch { fetch_op = Slice { sliced; _ }; _ } -> Set.add acc sliced
-      | Fetch _ | Noop | Seq _ | Block_comment _ -> acc)
+      | Fetch _ -> acc)
 
 (** All nodes that any assignment writes to (unlike {!guess_materialized}, nodes also read within
     [asgns] are included). *)
@@ -314,8 +335,7 @@ let collect_written (asgns : t) : Tn.t_set =
       | Accum_op { rhs = Rev_sides _ as rhs; _ } ->
           List.fold (buffers_of_accum_rhs rhs) ~init:acc ~f:(fun acc buf -> acc + of_node buf)
       | Accum_op { lhs; _ } | Set_vec_unop { lhs; _ } -> acc + one lhs
-      | Fetch { array; _ } -> acc + one array
-      | Noop | Seq _ | Block_comment _ -> acc)
+      | Fetch { array; _ } -> acc + one array)
 
 (** Every mentioned node, including slice parents and views, but excluding merge buffers. *)
 let collect_mentioned asgns = Set.union (collect_value_reads asgns) (collect_written asgns)
@@ -330,21 +350,20 @@ let accumulates_from_zero (comp : comp) =
     | Set_vec_unop { lhs; rhs; _ } -> lhs :: nodes [ rhs ]
     | Fetch { array; fetch_op = Slice { sliced; _ }; _ } -> [ array; sliced ]
     | Fetch { array; _ } -> [ array ]
-    | Noop | Seq _ | Block_comment _ -> []
   in
   fst
   @@ fold_leaves comp.asgns ~init:(no_nodes, no_nodes) ~f:(fun (from_zero, touched) leaf ->
       let touches = touched_by leaf in
-      let opens_from_zero =
+      let opened_from_zero =
         match leaf with
         | Accum_op { initialize_neutral = false; accum = Add | Sub | Or; lhs; rhs; _ }
-          when not (is_rev_sides rhs) ->
-            (not (Set.mem touched lhs)) && not (List.mem (List.tl_exn touches) lhs ~equal:Tn.equal)
-        | _ -> false
+          when (not (is_rev_sides rhs))
+               && (not (Set.mem touched lhs))
+               && not (List.mem (List.tl_exn touches) lhs ~equal:Tn.equal) ->
+            Some lhs
+        | Accum_op _ | Set_vec_unop _ | Fetch _ -> None
       in
-      ( (if opens_from_zero then
-           match leaf with Accum_op { lhs; _ } -> Set.add from_zero lhs | _ -> from_zero
-         else from_zero),
+      ( Option.fold opened_from_zero ~init:from_zero ~f:Set.add,
         List.fold touches ~init:touched ~f:Set.add ))
 
 (* A view's storage: a [Slice] is taken on trust as an alias of its parent, as [forward_fetched]
@@ -363,7 +382,8 @@ let forward_recomputed (comp : comp) =
       ~f:(fun parents -> function
         | Fetch { array; fetch_op = Slice { sliced; _ }; _ } ->
             Map.set parents ~key:array ~data:sliced
-        | _ -> parents)
+        (* Exhaustive on purpose: a new leaf kind must say whether it makes a view. *)
+        | Fetch _ | Accum_op _ | Set_vec_unop _ -> parents)
   in
   let storage = slice_storage parents in
   let written = Set.map (module Tn) (collect_written comp.asgns) ~f:storage in
@@ -412,7 +432,6 @@ let forward_recomputed (comp : comp) =
     | Set_vec_unop { lhs; rhs; _ } -> write built_from lhs (current_of [ rhs ])
     | Fetch { fetch_op = Slice _; _ } -> built_from
     | Fetch { array; _ } -> write built_from array no_nodes
-    | Noop | Seq _ | Block_comment _ -> built_from
   in
   let recomputed =
     Map.fold
@@ -510,12 +529,12 @@ let collect_neutral_elem (asgns : t) : float option =
             | Some (Some v) when Float.( = ) v neutral -> acc
             | Some (Some _) -> Some None
             | Some None -> acc)
-        | Set_vec_unop _ | Fetch _ | Noop | Seq _ | Block_comment _ -> acc)
+        | Set_vec_unop _ | Fetch _ -> acc)
   in
   match folded with None -> None | Some v -> v
 
 (* The assignment named by [to_low_level]'s slice-alias refusal (gh-ocannl-1485). *)
-let describe_leaf : t -> string = function
+let describe_leaf : leaf -> string = function
   | Accum_op { lhs; rhs; _ } ->
       let form =
         match rhs with
@@ -540,9 +559,6 @@ let describe_leaf : t -> string = function
         | Embed_dim _ -> "Embed_dim"
       in
       "Fetch (" ^ op ^ ") into " ^ Tn.debug_name array
-  | Noop -> "Noop"
-  | Seq _ -> "Seq"
-  | Block_comment (s, _) -> "Block_comment " ^ s
 
 let%track4_sexp to_low_level ?(static_indices = []) code =
   let open Indexing in
@@ -1253,7 +1269,7 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
           ~first:(fun c -> Constant c)
           ~second:(fun bits -> Constant_bits bits)
       in
-      loop (Fetch { array = tn; fetch_op; dims })
+      lower_leaf (Fetch { array = tn; fetch_op; dims })
     else
       let rec init_loop rev_idcs = function
         | [] -> set tn (Array.of_list_rev rev_idcs) (Low_level.neutral_scalar prec accum)
@@ -1470,20 +1486,26 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
     if List.is_empty init_ops then for_loops_with_resets
     else Low_level.unflat_lines (init_ops @ [ for_loops_with_resets ])
   and loop (code : t) : Low_level.t =
-    let llc = lower_code code in
+    match code with
+    | Noop -> Low_level.Noop
+    | Block_comment (s, c) -> Low_level.unflat_lines [ Comment s; loop c; Comment "end" ]
+    | Seq (c1, c2) ->
+        let c1 = loop c1 in
+        let c2 = loop c2 in
+        Low_level.Seq (c1, c2)
+    | Leaf leaf -> lower_leaf leaf
+  and lower_leaf (leaf : leaf) : Low_level.t =
+    let llc = lower_leaf_unchecked leaf in
     (* gh-ocannl-1485: each assignment's lowering is held to the slice-alias invariant where it is
        produced, so a write or read path that forgets [resolve_alias] is refused naming the
        assignment, rather than lowering to an access of a bufferless view (gh-ocannl-1475).
        [Low_level.optimize_proc] repeats the check on the whole routine for code built elsewhere. *)
-    (match code with
-    | Accum_op _ | Set_vec_unop _ | Fetch _ ->
-        Option.iter (Low_level.slice_alias_violation llc) ~f:(fun msg ->
-            invalid_arg
-              ("Assignments.to_low_level: in the lowering of " ^ describe_leaf code ^ ", " ^ msg))
-    | Noop | Seq _ | Block_comment _ -> ());
+    Option.iter (Low_level.slice_alias_violation llc) ~f:(fun msg ->
+        invalid_arg
+          ("Assignments.to_low_level: in the lowering of " ^ describe_leaf leaf ^ ", " ^ msg));
     llc
-  and lower_code (code : t) : Low_level.t =
-    match code with
+  and lower_leaf_unchecked (leaf : leaf) : Low_level.t =
+    match leaf with
     | Accum_op { initialize_neutral; accum; lhs; rhs; projections; _ } -> (
         match rhs with
         | Rev_sides { op; lhses } ->
@@ -1676,12 +1698,6 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
           ~tail:(rem <> 0 && total_elems <= full_length)
           [] []
           (List.mapi ~f:(fun i comp -> (i, comp)) (Array.to_list projections.components))
-    | Noop -> Low_level.Noop
-    | Block_comment (s, c) -> Low_level.unflat_lines [ Comment s; loop c; Comment "end" ]
-    | Seq (c1, c2) ->
-        let c1 = loop c1 in
-        let c2 = loop c2 in
-        Low_level.Seq (c1, c2)
     | Fetch { array; fetch_op = Constant 0.0; dims = _ } when not (Tn.is_alias array) ->
         (* [Zero_out] covers the whole buffer including the margins, so a nonzero committed neutral
            element must be re-established after it (a zero neutral is already correct). A
@@ -1777,7 +1793,7 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
                recorded by [collect_value_reads], whether the slice aliases or copies. *)
             Tn.update_memory_mode sliced On_device (Site "27:slice-alias-parent");
             Tn.set_alias_of array ~parent:sliced ~batch_idx)
-      | Fetch _ | Accum_op _ | Set_vec_unop _ | Noop | Seq _ | Block_comment _ -> ())
+      | Fetch _ | Accum_op _ | Set_vec_unop _ -> ())
   in
   mark_aliases code;
   loop code
@@ -1802,8 +1818,7 @@ let get_ident_within_code ?no_dots c =
     | Accum_op { lhs; rhs; _ } ->
         List.iter ~f:visit (lhs :: List.map (buffers_of_accum_rhs rhs) ~f:tn)
     | Set_vec_unop { lhs; rhs; _ } -> List.iter ~f:visit [ lhs; tn rhs ]
-    | Fetch { array; _ } -> visit array
-    | Noop | Seq _ | Block_comment _ -> ());
+    | Fetch { array; _ } -> visit array);
   let repeating_nograd_idents =
     Hashtbl.filter nograd_idents ~f:(fun ids -> List.length (Set.to_list ids) > 1)
   in
@@ -1843,6 +1858,8 @@ let to_doc ?name ?static_indices () c =
     | Seq (c1, c2) -> doc_of_code c1 ^^ doc_of_code c2
     | Block_comment (s, Noop) -> string ("# \"" ^ s ^ "\";") ^^ break 1
     | Block_comment (s, c) -> string ("# \"" ^ s ^ "\";") ^^ break 1 ^^ doc_of_code c
+    | Leaf leaf -> doc_of_leaf leaf
+  and doc_of_leaf = function
     | Accum_op { initialize_neutral; accum; lhs; rhs; projections_debug; _ } -> (
         let proj_spec = projections_debug in
         match rhs with
@@ -1966,7 +1983,7 @@ let derived_name asgns =
         let suffix = String.common_suffix2_length n1 n2 in
         if String.is_empty n1 || String.is_empty n2 then n1 ^ n2
         else String.drop_suffix n1 suffix ^ "_then_" ^ String.drop_prefix n2 prefix
-    | _ -> ""
+    | Noop | Leaf _ -> ""
   in
   let result = loop asgns in
   Option.some_if (not (String.is_empty result)) result

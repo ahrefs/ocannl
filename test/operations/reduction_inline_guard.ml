@@ -40,15 +40,16 @@ let reduce_proj i k ~n ~kdim : Idx.projections =
   }
 
 let reduce_asgn ~dst ~src proj =
-  Asgns.Accum_op
-    {
-      initialize_neutral = true;
-      accum = Ops.Add;
-      lhs = dst;
-      rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
-      projections = lazy proj;
-      projections_debug = "row_sum";
-    }
+  Asgns.Leaf
+    (Asgns.Accum_op
+       {
+         initialize_neutral = true;
+         accum = Ops.Add;
+         lhs = dst;
+         rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
+         projections = lazy proj;
+         projections_debug = "row_sum";
+       })
 
 (* Same-cell consumer: out[i] = prod[i]. Reading only the assigned cell keeps the producer under the
    visit cap, so before the recompute-cost guard it was always virtualized. *)
@@ -64,15 +65,16 @@ let copy_proj t ~n : Idx.projections =
   }
 
 let copy_asgn ~dst ~src proj =
-  Asgns.Accum_op
-    {
-      initialize_neutral = true;
-      accum = Ops.Add;
-      lhs = dst;
-      rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
-      projections = lazy proj;
-      projections_debug = "copy";
-    }
+  Asgns.Leaf
+    (Asgns.Accum_op
+       {
+         initialize_neutral = true;
+         accum = Ops.Add;
+         lhs = dst;
+         rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
+         projections = lazy proj;
+         projections_debug = "copy";
+       })
 
 let n = 2
 

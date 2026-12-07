@@ -25,11 +25,8 @@ module Tn = Ir.Tnode
 open Verdict.Claims
 
 let find_accum asgns =
-  Asgns.fold_leaves asgns ~init:None ~f:(fun found leaf ->
-      match leaf with
-      | Asgns.Accum_op _ -> Option.first_some found (Some leaf)
-      | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> found
-      | Asgns.Noop | Asgns.Seq _ | Asgns.Block_comment _ -> found)
+  Asgns.find_map_leaves asgns ~f:(fun leaf ->
+      match leaf with Asgns.Accum_op _ -> Some leaf | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
 
 let rejection f = match f () with () -> None | exception Utils.User_error msg -> Some msg
 
@@ -47,7 +44,7 @@ type case = {
   x : Tensor.t;
   y : Tensor.t;
   fwd : Asgns.comp;
-  accum : Asgns.t;
+  accum : Asgns.leaf;
   projections : Idx.projections;
 }
 
@@ -112,7 +109,7 @@ let () =
 
   (* {1 The boundary: bound lowering of that assignment is refused.} *)
   let refusal =
-    rejection (fun () -> ignore (Asgns.to_low_level ~static_indices:bound1 one.accum : LL.t))
+    rejection (fun () -> ignore (Asgns.to_low_level ~static_indices:bound1 (Leaf one.accum) : LL.t))
   in
   Option.iter refusal ~f:(fun msg ->
       Stdlib.prerr_endline ("gh-878 refusal (not part of the golden): " ^ msg));
@@ -125,7 +122,7 @@ let () =
             let ctx = Train.init_params (Context.auto ()) one.bindings one.y in
             ignore (Train.to_routine ctx one.bindings one.fwd : Context.t * Context.routine))));
   p "the same extent left unbound still lowers, retaining maximum-shape semantics"
-    (Option.is_none (rejection (fun () -> ignore (Asgns.to_low_level one.accum : LL.t))));
+    (Option.is_none (rejection (fun () -> ignore (Asgns.to_low_level (Leaf one.accum) : LL.t))));
 
   (* {1 What the boundary prevents, executed.} *)
   let legacy = Asgns.to_low_level one.fwd.Asgns.asgns in

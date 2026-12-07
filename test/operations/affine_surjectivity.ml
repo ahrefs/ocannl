@@ -169,23 +169,25 @@ let execute_case ?make_projection ?(reverse = false) name ~n ~m ~dims ~indices ~
     in
     let projection = match make_projection with None -> projection | Some f -> f () in
     let scatter =
-      A.Accum_op
-        {
-          initialize_neutral = not explicit_init;
-          accum = Ir.Ops.Add;
-          lhs = (if reverse then src else dst);
-          rhs =
-            (if reverse then A.Rev_sides { op = Ir.Ops.Identity; lhses = [| Some (A.Node dst) |] }
-             else if Array.exists projection.components ~f:(fun comp -> List.length comp > 1) then
-               A.Block { op = Ir.Ops.Identity; rhses = [| A.Node src |] }
-             else A.Unop { op = Ir.Ops.Identity; rhs = A.Node src });
-          projections = lazy projection;
-          projections_debug = name;
-        }
+      A.Leaf
+        (A.Accum_op
+           {
+             initialize_neutral = not explicit_init;
+             accum = Ir.Ops.Add;
+             lhs = (if reverse then src else dst);
+             rhs =
+               (if reverse then
+                  A.Rev_sides { op = Ir.Ops.Identity; lhses = [| Some (A.Node dst) |] }
+                else if Array.exists projection.components ~f:(fun comp -> List.length comp > 1)
+                then A.Block { op = Ir.Ops.Identity; rhses = [| A.Node src |] }
+                else A.Unop { op = Ir.Ops.Identity; rhs = A.Node src });
+             projections = lazy projection;
+             projections_debug = name;
+           })
     in
     let asgns =
       if explicit_init then
-        A.Seq (A.Fetch { array = dst; fetch_op = Constant 0.; dims = lazy dims }, scatter)
+        A.Seq (A.Leaf (A.Fetch { array = dst; fetch_op = Constant 0.; dims = lazy dims }), scatter)
       else scatter
     in
     let llc = A.to_low_level asgns in
@@ -271,15 +273,16 @@ let () =
     try
       ignore
         (A.to_low_level
-           (A.Accum_op
-              {
-                initialize_neutral = true;
-                accum = Ir.Ops.Add;
-                lhs = dst;
-                rhs = A.Unop { op = Ir.Ops.Identity; rhs = A.Node src };
-                projections = lazy projection;
-                projections_debug = "padded_flat";
-              })
+           (A.Leaf
+              (A.Accum_op
+                 {
+                   initialize_neutral = true;
+                   accum = Ir.Ops.Add;
+                   lhs = dst;
+                   rhs = A.Unop { op = Ir.Ops.Identity; rhs = A.Node src };
+                   projections = lazy projection;
+                   projections_debug = "padded_flat";
+                 }))
           : LL.t);
       false
     with Utils.User_error message -> String.is_substring message ~substring:"Flattened Sub_axis"
@@ -328,22 +331,24 @@ let () =
       }
     in
     let scatter =
-      A.Accum_op
-        {
-          initialize_neutral = not explicit_init;
-          accum = Ir.Ops.Add;
-          lhs = src;
-          rhs =
-            A.Rev_sides
-              { op = Ir.Ops.Identity; lhses = Array.map dsts ~f:(fun n -> Some (A.Node n)) };
-          projections = lazy projection;
-          projections_debug = name;
-        }
+      A.Leaf
+        (A.Accum_op
+           {
+             initialize_neutral = not explicit_init;
+             accum = Ir.Ops.Add;
+             lhs = src;
+             rhs =
+               A.Rev_sides
+                 { op = Ir.Ops.Identity; lhses = Array.map dsts ~f:(fun n -> Some (A.Node n)) };
+             projections = lazy projection;
+             projections_debug = name;
+           })
     in
     let asgns =
       if explicit_init then
         Array.fold dsts ~init:scatter ~f:(fun rest dst ->
-            A.Seq (A.Fetch { array = dst; fetch_op = Constant 0.; dims = lazy [| 2 |] }, rest))
+            A.Seq
+              (A.Leaf (A.Fetch { array = dst; fetch_op = Constant 0.; dims = lazy [| 2 |] }), rest))
       else scatter
     in
     let zeros = ref 0 in

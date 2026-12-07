@@ -34,10 +34,9 @@ type accum_rhs =
           projection. Skipped targets are neither read nor written, including initialization. *)
 [@@deriving sexp_of, equal]
 
-type t =
-  | Noop
-  | Seq of t * t
-  | Block_comment of string * t
+(** A statement: what a program executes, as opposed to the {!t} scaffolding that sequences and
+    labels statements. *)
+type leaf =
   | Accum_op of {
       initialize_neutral : bool;
       accum : Ops.binop;
@@ -56,16 +55,22 @@ type t =
   | Fetch of { array : Tnode.t; fetch_op : fetch_op; dims : int array Utils.Lazy.t }
 [@@deriving sexp_of]
 
-val fold_leaves : t -> init:'a -> f:('a -> t -> 'a) -> 'a
-(** Folds [f] over the LEAF statements ([Accum_op], [Set_vec_unop], [Fetch]) in execution order,
-    skipping the [Noop] / [Seq] / [Block_comment] scaffolding. Descending is what this module's
-    queries and the tests' finders used to each write for themselves, and forgetting to descend
-    through a [Block_comment] loses statements silently -- so the recursion is written once. [f]
-    still matches on {!t} (the leaf kinds mean different things to different queries), and its
-    scaffolding arm is unreachable (gh-ocannl-818 would give the leaves a type of their own). *)
+(** A program: statements sequenced and labelled. [Leaf] is the one way a statement enters a
+    program, so a query over statements takes a {!leaf} and never sees this scaffolding, and a new
+    statement kind is an exhaustiveness error exactly at the queries over statements
+    (gh-ocannl-818). [sexp_of_t] prints a [Leaf] as its statement alone. *)
+type t = Noop | Seq of t * t | Block_comment of string * t | Leaf of leaf [@@deriving sexp_of]
 
-val iter_leaves : t -> f:(t -> unit) -> unit
-(** {!fold_leaves} for a [f] that only has effects. *)
+val fold_leaves : t -> init:'a -> f:('a -> leaf -> 'a) -> 'a
+(** Folds [f] over the statements in execution order, descending through the [Seq] / [Block_comment]
+    scaffolding. Descending is what this module's queries and the tests' finders used to each write
+    for themselves, and forgetting to descend through a [Block_comment] loses statements silently --
+    so the recursion is written once. *)
+
+val find_map_leaves : t -> f:(leaf -> 'a option) -> 'a option
+(** The first [Some] [f] returns over the statements in execution order, as {!fold_leaves} visits
+    them; [f] is not called on any statement after it. [None] when every statement maps to [None] or
+    there is none. *)
 
 type side = Fwd | Bprop [@@deriving sexp, compare, equal]
 

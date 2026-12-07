@@ -62,7 +62,8 @@ let single_output label =
         Asgns.Accum_op { a with projections = Lazy.from_val p }
     | _ -> failwith "expected the reduction's forward code to be one Accum_op"
   in
-  (Asgns.comp ~embedded:fwd.Asgns.embedded_nodes (Asgns.Block_comment (label, patched)), y)
+  ( Asgns.comp ~embedded:fwd.Asgns.embedded_nodes (Asgns.Block_comment (label, Asgns.Leaf patched)),
+    y )
 
 (* The control's [m]-output reduction. *)
 let m_outputs label =

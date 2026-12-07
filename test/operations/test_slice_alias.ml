@@ -154,7 +154,9 @@ let () =
      hand-built. Discriminating: every parent cell is nonzero before the fill (row 0 holds 99s from
      the write-through, row 1 its initial 4 5 6), and the fill must reach exactly one row. --- *)
   let fill_view c =
-    Ir.Assignments.Fetch { array = bv.value; fetch_op = Constant c; dims = bv.value.Ir.Tnode.dims }
+    Ir.Assignments.Leaf
+      (Ir.Assignments.Fetch
+         { array = bv.value; fetch_op = Constant c; dims = bv.value.Ir.Tnode.dims })
   in
   let zero_llc = Ir.Assignments.to_low_level (fill_view 0.) in
   Verdict.p "zero fill of the view: 0 writes to the view itself"
