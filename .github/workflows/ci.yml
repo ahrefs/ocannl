@@ -1369,6 +1369,9 @@ jobs:
         # Its output is parsed below, so its format is frozen at CLI 2.1 (build-and-test.md,
         # "opam and caches in CI").
         opam() { command opam --cli=2.1 "$@"; }
+        # Plain text: the solver's explanation becomes an annotation, where colour codes
+        # would show as escape sequences.
+        export OPAMCOLOR=never
         summary=${GITHUB_STEP_SUMMARY:-/dev/null}
         work=$RUNNER_TEMP/released-version-solve
         rm -rf "$work" && mkdir -p "$work" || exit 1
