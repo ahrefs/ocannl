@@ -4679,42 +4679,14 @@ let instantiate_computations ?(active_components : Set.M(Int).t ref option)
       | If _ | Workgroup_barrier | Tile_mma _ | Set_dynamic _ -> assert false
     and loop_scalar env llsc : scalar_t =
       match llsc with
-      | Constant _ | Constant_bits _ -> llsc
       | Get (tn, indices) when Tn.equal tn self ->
           assert ([%equal: Indexing.axis_index array option] (Some indices) def_args);
           Get_local id
-      | Get (tn, indices) -> Get (tn, Array.map ~f:(subst env) indices)
-      | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
-          (* gh-343: defensive -- [Get_dynamic] is produced after virtualization. *)
-          Get_dynamic
-            {
-              tn;
-              idcs = Array.map ~f:(subst env) idcs;
-              dyn_axis;
-              dyn_value = (loop_scalar env v, prec);
-            }
-      | Local_scope { id; body; orig_indices; mint } ->
-          Local_scope
-            {
-              id;
-              body = Option.value_exn ~here:[%here] @@ loop env body;
-              orig_indices = Array.map ~f:(subst env) orig_indices;
-              mint;
-            }
-      | Get_local _ -> llsc
-      | Get_merge_buffer (tn, indices) -> Get_merge_buffer (tn, Array.map ~f:(subst env) indices)
-      | Embed_index idx -> Embed_index (subst env idx)
-      | Ternop (op, (llv1, prec1), (llv2, prec2), (llv3, prec3)) ->
-          (* gh-ocannl-2052: freshen nested scopes left to right, in program order. *)
-          let v1 = loop_scalar env llv1 in
-          let v2 = loop_scalar env llv2 in
-          let v3 = loop_scalar env llv3 in
-          Ternop (op, (v1, prec1), (v2, prec2), (v3, prec3))
-      | Binop (op, (llv1, prec1), (llv2, prec2)) ->
-          let v1 = loop_scalar env llv1 in
-          let v2 = loop_scalar env llv2 in
-          Binop (op, (v1, prec1), (v2, prec2))
-      | Unop (op, (llsc, prec)) -> Unop (op, (loop_scalar env llsc, prec))
+      | _ ->
+          (* gh-ocannl-2052: the map freshens nested scopes left to right, in program order. *)
+          map_scalar_children
+            ~stmt:(fun body -> Option.value_exn ~here:[%here] @@ loop env body)
+            ~scalar:(loop_scalar env) ~idx:(subst env) llsc
     in
     match loop env def with
     | Some body ->
