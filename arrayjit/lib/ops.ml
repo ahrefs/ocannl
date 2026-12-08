@@ -561,9 +561,7 @@ type binop =
   | Cmple
   | Cmpeq
   | Cmpne
-  (* Waiting till we have a use-case to see how to sensibly introduce bitwise operations. *)
-  (* | Shl *)
-  (* | Shr *)
+  (* No bitwise shifts yet: waiting for a use-case to see how to sensibly introduce them. *)
   | Or
   | And
   | Threefry4x32_crypto
@@ -683,7 +681,7 @@ let binop_conditionality = function
   | Arg2 -> Only_second
   | Relu_gate | Satur01_gate | Or | And -> Gated_second
   | Add | Sub | Mul | Div | ToPowOf | Max | Min | Mod | Cmplt | Cmple | Cmpeq | Cmpne
-  | Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane (* | Shl | Shr *) ->
+  | Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane ->
       Both_operands
 
 let ternop_conditionality = function Where -> Cond_and_one_arm | FMA | Mul3 -> All_three
@@ -709,7 +707,7 @@ let neutral_elem = function
   | And -> 1.
   | Or -> 0.
   | Arg2 | Arg1 | Mod | Cmplt | Cmple | Cmpeq | Cmpne | Threefry4x32_crypto | Threefry4x32_light
-  | Uint4x32_to_prec_uniform_lane (* | Shl | Shr *) ->
+  | Uint4x32_to_prec_uniform_lane ->
       0.
 
 (** {!neutral_elem} as a slot of [prec] holds it, for lowering, where the node's precision is known.
@@ -774,8 +772,6 @@ let interpret_binop =
     | Cmple -> if v1 <= v2 then 1. else 0.
     | Cmpeq -> if v1 = v2 then 1. else 0.
     | Cmpne -> if v1 <> v2 then 1. else 0.
-    (* | Shl -> v1 * (int_pow 2. @@ to_int v2) *)
-    (* | Shr -> v1 / (int_pow 2. @@ to_int v2) *)
     | Or -> if v1 <> 0. || v2 <> 0. then 1. else 0.
     | And -> if v1 <> 0. && v2 <> 0. then 1. else 0.
     | Threefry4x32_crypto | Threefry4x32_light ->
@@ -858,8 +854,6 @@ let binop_cd_syntax = function
   | Threefry4x32_crypto -> "^^^^"
   | Threefry4x32_light -> "^^"
   | Uint4x32_to_prec_uniform_lane -> "^^."
-(* | Shl -> "lsl" *)
-(* | Shr -> "lsr" *)
 
 (** In the %cd syntax, we support uncurried notation for binary ops in addition to the infix
     notation. *)
@@ -885,9 +879,6 @@ let binop_cd_fallback_syntax = function
   | Threefry4x32_crypto -> "threefry4x32_crypto"
   | Threefry4x32_light -> "threefry4x32_light"
   | Uint4x32_to_prec_uniform_lane -> "uint4x32_to_prec_uniform_lane"
-
-(* | Shl -> "shlf" *)
-(* | Shr -> "shrf" *)
 
 (* cc bridges narrow arithmetic through [single] before narrowing the result. Keep the literal in
    that arithmetic type too, including in the value-select blend. *)
@@ -946,10 +937,6 @@ let binop_c_syntax prec v =
   | Cmple, _ -> ("(", " <=", ")")
   | Cmpeq, _ -> ("(", " ==", ")")
   | Cmpne, _ -> ("(", " !=", ")")
-  (* | Shl, Byte_prec _ -> ("(", " <<", ")") *)
-  (* | Shl, _ -> ("((", ") * exp2(", "))") *)
-  (* | Shr, Byte_prec _ -> ("(", " >>", ")") *)
-  (* | Shr, _ -> ("((", ") / exp2(", "))") *)
   | Or, _ -> ("(", " ||", ")")
   | And, _ -> ("(", " &&", ")")
   | Threefry4x32_crypto, _ ->
@@ -985,9 +972,8 @@ let assign_op_cd_syntax ~initialize_neutral = function
   | Min -> "=@-"
   | Or -> "=||"
   | And -> "=&&"
-  | Arg1 | Mod | Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane
-  (* | Shl | Shr *)
-  | Cmplt | Cmple | Cmpeq | Cmpne ->
+  | Arg1 | Mod | Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane | Cmplt
+  | Cmple | Cmpeq | Cmpne ->
       invalid_arg "Ops.assign_op_cd_syntax: not an assignment op"
 
 (** Note: currently we do not support unary prefix symbols. *)
