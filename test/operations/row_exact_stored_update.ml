@@ -9,14 +9,17 @@ open Verdict.Claims
    conjunction, a constraint on [v], against the row [r]. The open-row [Exact] arm read it as a
    constraint on [r] and asserted [not stored] whenever the conjunction was no longer than [r]'s
    flanks: [v] holds [Exact [x]], and [r = { dims = [a]; ..v.. }] receives [Exact [3; 5]], whose
-   reduction [Exact [3]] replaces [Exact [x]]. Stage1 and Stage2 reach that arm
-   ([apply_rows_constraint]); from Stage3 on, elimination stores no conjunction there, so those
-   stages are controls. Controls at every stage: the same constraint after [x] is solved to 3 (the
-   issue suspected the store phase's comparison with the unsubstituted stored constraint, but a
-   dimension solution re-substitutes [v]'s entry, so the conjunction equals it), on a fresh [v] (the
-   plain store), and a stored constraint longer than the flanks, which the arm's length guard always
-   kept out. [a]'s own equation with 5 is not claimed here: that is gh-ocannl-2633. These are solver
-   tests, with no backend. *)
+   reduction [Exact [3]] replaces [Exact [x]]. A [Rows_constr] reaches that arm at Stage1 and Stage2
+   ([apply_rows_constraint]); from Stage3 on, elimination stores no conjunction there. Two more
+   routes reach the same state: a row equation, whose [unify_row] hands the solved variable's
+   constraint straight to [apply_row_constraint] at every stage, and a single [Exact] meeting a
+   stored [Total_elems] (as [Shape.set_dim] on a captured row stores), at Stage1 and Stage2.
+   Controls at every stage: the same constraint after [x] is solved to 3 (the issue suspected the
+   store phase's comparison with the unsubstituted stored constraint, but a dimension solution
+   re-substitutes [v]'s entry, so the conjunction equals it), on a fresh [v] (the plain store), and
+   a stored constraint longer than the flanks, which the arm's length guard always kept out. [a]'s
+   own equation with 5 is not claimed here: that is gh-ocannl-2633. These are solver tests, with no
+   backend. *)
 
 type outcome = Solved of Row.environment | Other of string
 
@@ -103,6 +106,68 @@ let check ~label ~stage ~stored ~solve_first ~flank ~incoming ~expect_v ~expect_
           pf "%s: the stored variable is %d" label n
             (Option.equal Int.equal (Row.get_dim_val env x) (Some n)))
 
+(* Two more routes to the same state, each with one solver call at Stage1 and one at [stage]:
+   [first] stores on bare row variables, [second] brings [v] its conjunction. *)
+let check_steps ~label ~stage ~first ~second ~v ~expect_v ~expect_vars =
+  let label = label ^ " at " ^ stage_name stage in
+  let run () =
+    let _, env = Row.solve_inequalities ~stage:Stage1 first Row.empty_env in
+    snd @@ Row.solve_inequalities ~stage second env
+  in
+  let got = outcome run in
+  Stdio.printf "%s: %s\n" label (describe got);
+  p (label ^ ": solves") (match got with Solved _ -> true | Other _ -> false);
+  match got with
+  | Other _ -> ()
+  | Solved env ->
+      pf "%s: v admits exactly %s" label
+        (String.concat ~sep:"x" (List.map expect_v ~f:Int.to_string))
+        (admits_exactly env v expect_v);
+      List.iter expect_vars ~f:(fun (x, n) ->
+          pf "%s: the stored variable is %d" label n
+            (Option.equal Int.equal (Row.get_dim_val env x) (Some n)))
+
+(* A row equation: [w] holds [Exact [3; 5]], [v] holds [Exact [x]], then [w = { dims = [5]; ..v..
+   }]. [unify_row] hands [w]'s constraint to [apply_row_constraint] over the row [w] is solved to,
+   whose store phase conjoins the reduced [Exact [3]] with [Exact [x]] -- at every stage, since this
+   route bypasses elimination. *)
+let check_row_eq ~stage =
+  Row.reset_transient ();
+  let v = Row.get_row_var () and w = Row.get_row_var () and x = Row.get_var () in
+  check_steps ~label:"w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. }"
+    ~stage
+    ~first:
+      [
+        Row.Rows_constr { r = [ open_row w ]; constr = exact [ dim 3; dim 5 ]; origin };
+        Row.Rows_constr { r = [ open_row v ]; constr = exact [ Var x ]; origin };
+      ]
+    ~second:[ Row.Row_eq { r1 = open_row w; r2 = open_row ~dims:[ dim 5 ] v; origin } ]
+    ~v ~expect_v:[ 3 ]
+    ~expect_vars:[ (x, 3) ]
+
+(* One [Exact] suffices: [Shape.set_dim] on a captured row stores [Total_elems 3] on [v], then a
+   data terminal's [Exact [3; 5]] arrives over [{ dims = [5]; ..v.. }]. The conjunction of the
+   reduced [Exact [3]] with the total is [Exact [3]], replacing the total. *)
+let check_total ~stage =
+  Row.reset_transient ();
+  let v = Row.get_row_var () in
+  check_steps ~label:"v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5]" ~stage
+    ~first:
+      [
+        Row.Rows_constr
+          {
+            r = [ open_row v ];
+            constr = Total_elems { numerator = Num_elems 3; divided_by = []; keep_axis = false };
+            origin;
+          };
+      ]
+    ~second:
+      [
+        Row.Rows_constr
+          { r = [ open_row ~dims:[ dim 5 ] v ]; constr = exact [ dim 3; dim 5 ]; origin };
+      ]
+    ~v ~expect_v:[ 3 ] ~expect_vars:[]
+
 let () =
   List.iter [ Row.Stage1; Stage2; Stage3; Stage5 ] ~f:(fun stage ->
       Verdict.case
@@ -126,4 +191,6 @@ let () =
           check
             ~label:"{ dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control)"
             ~stage ~stored:[ (); () ] ~solve_first:false ~flank:true ~incoming:[ 3; 5; 7 ]
-            ~expect_v:[ 3; 5 ] ~expect_vars:[ 3; 5 ]))
+            ~expect_v:[ 3; 5 ] ~expect_vars:[ 3; 5 ];
+          check_row_eq ~stage;
+          check_total ~stage))

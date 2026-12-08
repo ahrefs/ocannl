@@ -14,6 +14,13 @@
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage1: v admits exactly 3x5: true
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage1: the stored variable is 3: true
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage1: the stored variable is 5: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage1: solved
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage1: solves: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage1: v admits exactly 3: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage1: the stored variable is 3: true
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage1: solved
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage1: solves: true
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage1: v admits exactly 3: true
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage2: solved
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage2: solves: true
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage2: v admits exactly 3: true
@@ -30,6 +37,13 @@
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage2: v admits exactly 3x5: true
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage2: the stored variable is 3: true
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage2: the stored variable is 5: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage2: solved
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage2: solves: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage2: v admits exactly 3: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage2: the stored variable is 3: true
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage2: solved
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage2: solves: true
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage2: v admits exactly 3: true
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage3: solved
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage3: solves: true
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage3: v admits exactly 3: true
@@ -46,6 +60,13 @@
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage3: v admits exactly 3x5: true
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage3: the stored variable is 3: true
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage3: the stored variable is 5: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage3: solved
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage3: solves: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage3: v admits exactly 3: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage3: the stored variable is 3: true
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage3: solved
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage3: solves: true
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage3: v admits exactly 3: true
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage5: solved
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage5: solves: true
 { dims = [a]; ..v.. }, v holds Exact [x], then Exact [3; 5] at Stage5: v admits exactly 3: true
@@ -62,3 +83,10 @@
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage5: v admits exactly 3x5: true
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage5: the stored variable is 3: true
 { dims = [a]; ..v.. }, v holds Exact [x; y], then Exact [3; 5; 7] (control) at Stage5: the stored variable is 5: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage5: solved
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage5: solves: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage5: v admits exactly 3: true
+w holds Exact [3; 5], v holds Exact [x], then w = { dims = [5]; ..v.. } at Stage5: the stored variable is 3: true
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage5: solved
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage5: solves: true
+v holds Total_elems 3, then { dims = [5]; ..v.. } gets Exact [3; 5] at Stage5: v admits exactly 3: true
