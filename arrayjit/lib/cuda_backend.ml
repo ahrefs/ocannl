@@ -146,10 +146,11 @@ module Slab = struct
             device.runner)
 end
 
-(* [initialized_devices] never forgets its entries. An ordinal is marked before its device is
-   cached, so the printf FIFO limit is set once per ordinal even when two domains open it at once
-   (CUDA refuses the limit once a printf kernel has launched) or a failed open is retried (the retry
-   keeps the limit the first attempt set). *)
+(* [initialized_devices] never forgets its entries. An ordinal is marked before its stream is
+   created, so a later open that observes the mark -- a retry after stream creation failed, or an
+   open after another domain's -- skips the printf FIFO setup (CUDA refuses the limit once a printf
+   kernel has launched). Check and mark are not atomic: two domains opening the same ordinal at once
+   can both set the limit. *)
 let initialized_devices = Hash_set.create (module Int)
 let initialized = ref false
 
