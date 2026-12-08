@@ -2,5 +2,8 @@ a denominator dividing the coefficient, (4*v)/2: x indexes with stride 2 over v'
 a divided-by dimension dividing the coefficient, (4*v)/w with w = 2: x indexes with stride 2 over v's iterator: true
 both, (12*v)/2 over w = 3: x indexes with stride 2 over v's iterator: true
 a denominator not dividing the coefficient, (3*v)/2: the refusal names (3*v)/2 and 3/2: true
+a denominator not dividing the coefficient, (3*v)/2: the refusal's trace holds the rows [x]: true
 a divided-by dimension not dividing the coefficient, (3*v)/w with w = 2: the refusal names 3*v / $ and :w and 3/2: true
+a divided-by dimension not dividing the coefficient, (3*v)/w with w = 2: the refusal's trace holds the rows [x]: true
 a product neither factor refutes alone, (6*v)/2 over w = 2: the refusal names (6*v)/2 / $ and :w and 6/4: true
+a product neither factor refutes alone, (6*v)/2 over w = 2: the refusal's trace holds the rows [x]: true

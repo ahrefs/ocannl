@@ -84,13 +84,19 @@ let refuses label ~coeff ~denom ~solved ~names =
       | eqs ->
           Stdio.eprintf "%s: %d equations\n" label (List.length eqs);
           pf "%s: refused" label false
-      | exception Row.Shape_error (msg, _) ->
+      | exception Row.Shape_error (msg, trace) ->
           (* The message names variables by id, which any earlier allocation shifts. *)
           Stdio.eprintf "%s: Shape_error: %s (not part of the golden)\n" label msg;
           p_all
             (Printf.sprintf "%s: the refusal names %s" label (String.concat ~sep:" and " names))
             names
-            ~f:(fun name -> String.is_substring msg ~substring:name))
+            ~f:(fun name -> String.is_substring msg ~substring:name);
+          (* The shape the refusal is about: the constrained rows, [x] alone. *)
+          p_exists (Printf.sprintf "%s: the refusal's trace holds the rows [x]" label) trace
+            ~f:(function
+            | Row.Row_mismatch [ { dims; beg_dims = []; _ } ] ->
+                List.equal Row.equal_dim dims [ x_dim ]
+            | _ -> false))
 
 let () =
   (* The negative controls: divisible pairs, whose stride drops a divisor if the code does. *)
