@@ -1102,7 +1102,8 @@ let () =
       [ C_seq; C_scan_loop; C_if; C_set; C_set_dynamic; C_set_from_vec; C_tile_mma ]
   in
   let multi_child_scalars =
-    List.map ~f:scalar_sample [ C_binop; C_ternop; C_get; C_get_dynamic; C_local_scope ]
+    List.map ~f:scalar_sample
+      [ C_binop; C_ternop; C_get; C_get_dynamic; C_get_merge_buffer; C_local_scope ]
   in
   p_all "every child-map sample has the constructor it stands for" all_of_stmt_ctor ~f:(fun ctor ->
       Poly.equal (ctor_of_t (stmt_sample ctor)) ctor);
