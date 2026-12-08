@@ -1444,29 +1444,14 @@ let remap_reads ?(writes = false) ?(rounded = false) ~source ~from_idcs ~tile ~t
   let open Low_level in
   let rec code llc =
     match llc with
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
-        llc
     (* Unreachable: [collect_source_accesses] / Privatize's scan reject [Tile_mma] first. *)
     | Tile_mma _ -> llc
-    | Seq (a, b) -> Seq (code a, code b)
-    | For_loop fc -> For_loop { fc with body = code fc.body }
-    | Scan_loop sc ->
-        Scan_loop
-          {
-            sc with
-            carried = List.map sc.carried ~f:(fun c -> { c with init = scalar c.init });
-            body = code sc.body;
-          }
-    | Set { tn; idcs; llsc; debug }
+    (* Only an exact plain store moves: a dynamically-indexed write never matches [from_idcs], so it
+       stays in place with its operands remapped. *)
+    | Set ({ tn; idcs; _ } as set)
       when writes && Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
-        Set { tn = tile; idcs = tile_idcs; llsc = scalar llsc; debug }
-    | Set { tn; idcs; llsc; debug } -> Set { tn; idcs; llsc = scalar llsc; debug }
-    (* A dynamically-indexed write never matches the exact [from_idcs]; leave it in place. *)
-    | Set_dynamic ({ dyn_value = v, p; llsc; _ } as sd) ->
-        Set_dynamic { sd with dyn_value = (scalar v, p); llsc = scalar llsc }
-    | Set_from_vec ({ arg = a, p; _ } as sv) -> Set_from_vec { sv with arg = (scalar a, p) }
-    | Set_local (id, llsc) -> Set_local (id, scalar llsc)
-    | If { cond = c, p; body } -> If { cond = (scalar c, p); body = code body }
+        map_stmt_children ~stmt:code ~scalar (Set { set with tn = tile; idcs = tile_idcs })
+    | _ -> map_stmt_children ~stmt:code ~scalar llc
   and scalar (llsc : scalar_t) : scalar_t =
     match llsc with
     | Unop (Ops.Round_prec, (Get (tn, idcs), _))
@@ -1475,15 +1460,7 @@ let remap_reads ?(writes = false) ?(rounded = false) ~source ~from_idcs ~tile ~t
     | Get (tn, idcs) when Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs
       ->
         Get (tile, tile_idcs)
-    | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-        llsc
-    | Local_scope ({ body; _ } as ls) -> Local_scope { ls with body = code body }
-    | Get_dynamic ({ dyn_value = v, p; _ } as gd) ->
-        Get_dynamic { gd with dyn_value = (scalar v, p) }
-    | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-        Ternop (op, (scalar a, pa), (scalar b, pb), (scalar c, pc))
-    | Binop (op, (a, pa), (b, pb)) -> Binop (op, (scalar a, pa), (scalar b, pb))
-    | Unop (op, (a, pa)) -> Unop (op, (scalar a, pa))
+    | _ -> map_scalar_children ~stmt:code ~scalar llsc
   in
   code llc
 
