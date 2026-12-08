@@ -1,0 +1,30 @@
+Stage6a, same pass: the part closes to 1: true
+Stage6a, same pass: the counter is the stride: true
+Stage6a, same pass: the open row closes to the total as one axis: true
+Stage6a, same pass: the row-mentioned variable takes its size: true
+Stage6a, same pass: nothing is left pending: true
+Stage6a, next pass: the part closes to 1: true
+Stage6a, next pass: the counter is the stride: true
+Stage6a, next pass: the open row closes to the total as one axis: true
+Stage6a, next pass: the row-mentioned variable takes its size: true
+Stage6a, next pass: nothing is left pending: true
+Stage6b, same pass: the part closes to 1: true
+Stage6b, same pass: the counter is the stride: true
+Stage6b, same pass: the open row closes to the total as one axis: true
+Stage6b, same pass: the row-mentioned variable takes its size: true
+Stage6b, same pass: nothing is left pending: true
+Stage6b, next pass: the part closes to 1: true
+Stage6b, next pass: the counter is the stride: true
+Stage6b, next pass: the open row closes to the total as one axis: true
+Stage6b, next pass: the row-mentioned variable takes its size: true
+Stage6b, next pass: nothing is left pending: true
+Stage7, same pass: the part closes to 1: true
+Stage7, same pass: the counter is the stride: true
+Stage7, same pass: the open row closes to the total as one axis: true
+Stage7, same pass: the row-mentioned variable takes its size: true
+Stage7, same pass: nothing is left pending: true
+Stage7, next pass: the part closes to 1: true
+Stage7, next pass: the counter is the stride: true
+Stage7, next pass: the open row closes to the total as one axis: true
+Stage7, next pass: the row-mentioned variable takes its size: true
+Stage7, next pass: nothing is left pending: true
