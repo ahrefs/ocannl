@@ -261,13 +261,7 @@ let () =
   ignore
     (forward
        ~lowered_transform:(fun o ->
-         captured :=
-           Some
-             {
-               o with
-               LL.traced_store = Hashtbl.copy o.LL.traced_store;
-               optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-             };
+         captured := Some (LL.hermetic_copy o);
          [ o ])
        ~execute:false ~name:"osbm_cap_capture" ~on:true ~block ~seq ~d_k ()
       : run);

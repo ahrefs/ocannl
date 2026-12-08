@@ -62,13 +62,7 @@ let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name 
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let hermetic (opt : LL.optimized) : LL.optimized =
-  {
-    opt with
-    LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-    optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-  }
-
+let hermetic (opt : LL.optimized) : LL.optimized = LL.hermetic_copy opt
 let n = 64
 let bm = 16
 let simd_width = 32

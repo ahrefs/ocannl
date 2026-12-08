@@ -165,13 +165,7 @@ let () =
       | _ -> p "both preludes leave a first pass of two or more loops" false);
       (* The lanes, under this device's default GPU preset. *)
       let lanes ?preset s =
-        let scratch =
-          {
-            opt with
-            LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-            optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-          }
-        in
+        let scratch = LL.hermetic_copy opt in
         List.find_map (split_segments ?preset scratch s) ~f:(fun post -> first_pass post.LL.llc)
         |> Option.map ~f:(fun (loops, idcs) ->
             (List.filter loops ~f:(fun (_, ty) -> LL.equal_axis_type ty LL.Workgroup), idcs))

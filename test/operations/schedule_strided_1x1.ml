@@ -241,13 +241,7 @@ let fission ?(target = device_target) ~arity_cuts ~preset opt =
 (* The keyed segments of one segmentation, on a hermetic copy of the lowering; [None] when the
    routine does not fission (the tuner then runs no per-segment flavor). *)
 let segment_seeds ?target ~seeds_of ~arity_cuts (opt : LL.optimized) =
-  let scratch =
-    {
-      opt with
-      LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-      LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-    }
-  in
+  let scratch = LL.hermetic_copy opt in
   match fission ?target ~arity_cuts ~preset:(default_preset ?target) scratch with
   | [] | [ _ ] -> None
   | tuples ->

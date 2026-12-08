@@ -2625,14 +2625,7 @@ let on_privatize_proposal : (target:Ir.Tnode.t -> over:Idx.symbol -> unit) Seam.
     schedule to the real segment. *)
 let privatize_extension ~accum_prec ~static_indices sched (seg : LL.optimized) :
     Sched.schedule * privatize_drop list =
-  let scratch () =
-    {
-      seg with
-      LL.traced_store = Hashtbl.copy seg.LL.traced_store;
-      LL.optimize_ctx = LL.copy_optimize_ctx seg.LL.optimize_ctx;
-    }
-  in
-  match Sched.apply_classified ~static_indices sched (scratch ()) with
+  match Sched.apply_classified ~static_indices sched (LL.hermetic_copy seg) with
   | exception Outcome.Cause_at _ -> (sched, [])
   | post ->
       let sched, drops =
@@ -2641,7 +2634,7 @@ let privatize_extension ~accum_prec ~static_indices sched (seg : LL.optimized) :
             let acc' = acc @ [ Sched.privatize ~accum_prec ~target ~over ] in
             match
               (Seam.get on_privatize_proposal) ~target ~over;
-              Sched.apply_classified ~static_indices acc' (scratch ())
+              Sched.apply_classified ~static_indices acc' (LL.hermetic_copy seg)
             with
             | (_ : LL.optimized) -> (acc', drops)
             | exception Outcome.Cause_at (_, cause) ->
@@ -2778,14 +2771,6 @@ let sr_hoist_swaps ~path ~axis ~needed : (Idx.symbol * Idx.symbol) list option =
               done);
           Some (List.rev !swaps))
 
-(* A copy whose traced store and optimize context a probe may extend freely. *)
-let sr_hermetic (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
-
 (* One site's prelude up to and including its split: the enabling interchange, the coalescing of its
    reduction pair (re-minting the merged loop under [axis]), then [split], the [Sched.Split_reduce]
    op. *)
@@ -2828,7 +2813,7 @@ let sr_block_hoist ~static_indices (opt : LL.optimized) ~axis ~tn ~swaps ~coales
   match
     Sched.apply_classified ~static_indices
       (sr_split_ops ~swaps ~coalesce ~axis split)
-      (sr_hermetic opt)
+      (LL.hermetic_copy opt)
   with
   | exception Outcome.Cause_at _ -> []
   | split_opt -> (
@@ -2850,7 +2835,6 @@ let sr_block_hoist ~static_indices (opt : LL.optimized) ~axis ~tn ~swaps ~coales
 
 let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site list =
   let acc = ref [] in
-  let hermetic = sr_hermetic in
   (* Each loop's body, by its index: a site's split runs this body inside its block loop. *)
   let loop_body = Hashtbl.create (module Idx.Symbol) in
   (* The interchanged code, once every [Swap] of the chain is confirmed [Op_legal] against the code
@@ -2865,7 +2849,7 @@ let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site lis
       || not (List.for_all verdicts ~f:(fun (_, v) -> Sched.equal_op_verdict v Sched.Op_legal))
     then None
     else
-      match Sched.apply_classified ~static_indices ops (hermetic opt) with
+      match Sched.apply_classified ~static_indices ops (LL.hermetic_copy opt) with
       | opt' -> Some opt'
       | exception Outcome.Cause_at _ -> None
   in
@@ -3047,13 +3031,6 @@ let split_reduce_prelude (sites : (sr_site * int) list) : Sched.schedule =
 
 module CM = Ir.Cost_model
 
-let scratch_of (opt : LL.optimized) =
-  {
-    opt with
-    LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-  }
-
 (* Fission can expose new sketch sites without adding a kernel: GPU zero expansion makes a covering
    initializer a per-cell companion even when the routine stays in one segment. Only an unchanged
    singleton is already covered by whole-routine sketches. *)
@@ -3095,7 +3072,7 @@ let sketch_segmentation ?arity_cuts ?(scatter_packets = false) ~presets ~is_gpu 
     ~static_indices opt =
   tuner_fission ?arity_cuts ~fold_zeros:true ~scatter_packets ~is_gpu ~limits
     ~preset:(segment_preset ~presets ~is_gpu ~is_cpu ~limits)
-    ~static_indices (scratch_of opt)
+    ~static_indices (LL.hermetic_copy opt)
 
 (* Per-machine calibrated envelope constants from the config beat the backend's class-level advisory
    constants ([Backend_intf.hardware_limits]'s [peak_flops] / [peak_memory_bandwidth]) — fitting
@@ -3839,7 +3816,7 @@ let ranking_legs_ms ?capabilities ~limits segs =
 let model_score ~static_indices ~limits (opt : LL.optimized) (sched : Sched.schedule) : float option
     =
   let peak_flops, peak_memory_bandwidth = envelope ~limits in
-  match Sched.apply_classified ~static_indices sched (scratch_of opt) with
+  match Sched.apply_classified ~static_indices sched (LL.hermetic_copy opt) with
   | exception Outcome.Cause_at _ -> None
   | post -> summaries_roofline ~peak_flops ~peak_memory_bandwidth [ CM.analyze post.LL.llc ]
 
@@ -4447,7 +4424,7 @@ let model_segments ?arity_cuts ~scatter_packets ~is_gpu ~is_cpu ~limits ~static_
    the preset fails to apply. One derivation for [model_explain]'s [xs_configured] row and
    [model_default]'s threshold, so the explained row is the price. *)
 let configured_segment ~is_gpu ~is_cpu ~limits ~static_indices (pre : LL.optimized) =
-  let seg = scratch_of pre in
+  let seg = LL.hermetic_copy pre in
   match
     Sched.apply_classified ~static_indices
       (segment_preset ~presets:`Config ~is_gpu ~is_cpu ~limits seg)
@@ -4714,7 +4691,7 @@ let seeded_sunk_schedule ~limits ~accum_prec ~admit_narrow ~static_indices seg =
   match reduction_sink ~admit_narrow ~accum_prec seg with
   | [] -> None
   | swaps -> (
-      match Sched.apply_classified ~static_indices swaps (scratch_of seg) with
+      match Sched.apply_classified ~static_indices swaps (LL.hermetic_copy seg) with
       | exception Outcome.Cause_at _ -> None
       | swapped -> Some (List.length swaps, swaps @ seeded_preset ~limits swapped))
 
@@ -4795,7 +4772,9 @@ let seeded_single_seeds ?census ?(scatter_packets = false) ~capabilities ~is_gpu
   | Some (segmentation, _) -> (
       match
         let opt =
-          apply_before_fission ~static_indices (split_reduce_prelude plan.sp_split) (scratch_of opt)
+          apply_before_fission ~static_indices
+            (split_reduce_prelude plan.sp_split)
+            (LL.hermetic_copy opt)
         in
         Sched.fission_segmented ~scatter_packets ~promote_locals:true
           ~replay:(segmentation, fun _ _ -> None)
@@ -4865,13 +4844,7 @@ let strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gp
   match form with
   | Whole_saved _ -> None
   | Fiss_saved segs | Split_saved (_, segs) -> (
-      let opt =
-        {
-          base_opt with
-          LL.traced_store = Hashtbl.copy base_opt.LL.traced_store;
-          LL.optimize_ctx = pristine;
-        }
-      in
+      let opt = LL.hermetic_copy ~optimize_ctx:pristine base_opt in
       match
         let opt =
           match form with
@@ -5268,7 +5241,7 @@ let mma_eligible_sites ~is_gpu ~(limits : Ir.Backend_intf.hardware_limits) ~stat
             ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu ~limits)
             ~preset:(fun _ -> [])
             ~zero_sched:(fun _ -> [])
-            ~static_indices (scratch_of opt)
+            ~static_indices (LL.hermetic_copy opt)
         with
         | tuples ->
             List.filter_map tuples ~f:(fun (kind, pre, _sched, _post) ->
@@ -5744,7 +5717,7 @@ let model_family_search ?(on_rejected = fun () -> ()) ?(admit = fun _ -> true)
         match
           Sched.apply_classified ~static_indices
             (sketch_schedule ~accum_prec ~p base_opt)
-            (scratch_of base_opt)
+            (LL.hermetic_copy base_opt)
         with
         | exception Outcome.Cause_at _ -> None
         | post -> Some post
@@ -6162,7 +6135,7 @@ let choose_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score ~v
           let post =
             Sched.apply_classified ~static_indices
               (sketch_schedule ~accum_prec ~p pre)
-              (scratch_of pre)
+              (LL.hermetic_copy pre)
           in
           let post =
             if eager_validate && validate then
@@ -6419,7 +6392,7 @@ let seeded_split ~facts ~min_serial ~static_indices (opt : LL.optimized) =
         (* Blind to node bounds, as the search's prelude is (gh-ocannl-1480): the plan's seeded
            digests are taken on these segments, and an [F_seeded] candidate replays the prelude. *)
         apply_before_fission ~static_indices (split_reduce_prelude sites)
-          { opt with LL.traced_store = Hashtbl.copy opt.LL.traced_store }
+          (LL.hermetic_copy ~optimize_ctx:opt.LL.optimize_ctx opt)
       with
       | split_opt ->
           logf "seeded_default: %d reduction(s) split: %s" (List.length sites)
@@ -6469,7 +6442,8 @@ let seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices ~capacity ~c
     lazy
       (Ir.Indexing.discarding_symbols (fun () ->
            match
-             Sched.apply_classified ~static_indices (seeded_preset ~limits pre) (scratch_of pre)
+             Sched.apply_classified ~static_indices (seeded_preset ~limits pre)
+               (LL.hermetic_copy pre)
            with
            | exception Outcome.Cause_at _ -> None
            | preset_post -> score preset_post))
@@ -6653,7 +6627,7 @@ let seeded_decisions ?memo ?(census = true) ~facts ~scatter_packets ~capabilitie
         | Some (n_swaps, sched) -> (
             match
               validate_segments_for_model ~limits
-                [ Sched.apply_classified ~static_indices sched (scratch_of pre) ]
+                [ Sched.apply_classified ~static_indices sched (LL.hermetic_copy pre) ]
             with
             | _ -> Some n_swaps
             | exception Outcome.Cause_at _ ->
@@ -6665,7 +6639,7 @@ let seeded_decisions ?memo ?(census = true) ~facts ~scatter_packets ~capabilitie
   let derive ~arity_cuts =
     match
       Sched.fission_segmented ~scatter_packets ~promote_locals:true ?keep_mapping ~arity_cuts
-        ~preset ~zero_sched ~static_indices (scratch_of opt)
+        ~preset ~zero_sched ~static_indices (LL.hermetic_copy opt)
     with
     | exception Outcome.Cause_at _ -> None
     | plan, tuples ->
@@ -6775,7 +6749,7 @@ let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narr
       (* Hermetic, prelude included: deriving the plan must leave the caller's lowering as it
          was. *)
       let scatter_packets = Sched.scatter_packets_enabled ~facts in
-      let opt, split = seeded_split ~facts ~min_serial ~static_indices (scratch_of opt) in
+      let opt, split = seeded_split ~facts ~min_serial ~static_indices (LL.hermetic_copy opt) in
       let ranked_below = seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices in
       let report_plan label =
         if log_seeding_enabled () then
@@ -6871,7 +6845,7 @@ let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narr
                 (fun memo split opt ->
                   match
                     apply_before_fission ~static_indices (split_reduce_prelude split)
-                      (scratch_of opt)
+                      (LL.hermetic_copy opt)
                   with
                   | exception Outcome.Cause_at _ -> None
                   | split_opt ->
@@ -7005,7 +6979,7 @@ let model_seeded_anchors ~limits ~accum_prec ~static_indices ~(seeded : sketch_p
           [
             Sched.apply_classified ~static_indices
               (sketch_schedule ~accum_prec ~p prog)
-              (scratch_of prog);
+              (LL.hermetic_copy prog);
           ]
       with
       | segs -> Some (p, segs)
@@ -8267,7 +8241,7 @@ module Make (D : Driver) = struct
         | Some (_, min_serial, _, _) ->
             fst
               (seeded_split ~facts ~min_serial ~static_indices
-                 (if hermetic then scratch_of opt else opt))
+                 (if hermetic then LL.hermetic_copy opt else opt))
         | None -> opt
       in
       let select (opt : LL.optimized) =
@@ -8279,7 +8253,9 @@ module Make (D : Driver) = struct
             match Lazy.force untuned_here with
             | Some seeding ->
                 let segs =
-                  seeded_segs ~on_choice:(fun c -> incumbent_choice := c) seeding (scratch_of opt)
+                  seeded_segs
+                    ~on_choice:(fun c -> incumbent_choice := c)
+                    seeding (LL.hermetic_copy opt)
                 in
                 if uses_seeded_incumbent ~facts !incumbent_choice then
                   ("seeded", `Seeded seeding, segs)
@@ -8287,7 +8263,8 @@ module Make (D : Driver) = struct
             | None ->
                 ( "default",
                   `Default,
-                  Sched.maybe_default_schedules ~facts ~limits ~static_indices (scratch_of opt) )
+                  Sched.maybe_default_schedules ~facts ~limits ~static_indices
+                    (LL.hermetic_copy opt) )
           in
           (* gh-ocannl-1477: what the incumbent plan seeded, by first unit -- the anchors'
              source. *)
@@ -8392,7 +8369,7 @@ module Make (D : Driver) = struct
                     else
                       (* Score the substituted pipeline whole, so it competes on the same footing as
                          the other candidates. *)
-                      match apply_fiss ~plan ~entries (scratch_of base) with
+                      match apply_fiss ~plan ~entries (LL.hermetic_copy base) with
                       | exception Outcome.Cause_at _ ->
                           Int.incr n_rejected;
                           None
@@ -8810,7 +8787,8 @@ module Make (D : Driver) = struct
           [
             ( "default",
               explain
-                (Sched.maybe_default_schedules ~facts ~limits ~static_indices (scratch_of opt)) );
+                (Sched.maybe_default_schedules ~facts ~limits ~static_indices (LL.hermetic_copy opt))
+            );
           ];
         x_segments = [];
       }
@@ -8826,18 +8804,18 @@ module Make (D : Driver) = struct
               seeded_apply
                 ~on_choice:(fun c -> record := c)
                 ~capabilities:caps ~facts ~limits ~accum_prec ~static_indices ~gate ~min_serial
-                ~sink_enabled ~admit_narrow (scratch_of opt)
+                ~sink_enabled ~admit_narrow (LL.hermetic_copy opt)
             in
             let label = if uses_seeded_incumbent ~facts !record then "seeded" else "default" in
             (label, segs)
         | None ->
             ( "default",
-              Sched.maybe_default_schedules ~facts ~limits ~static_indices (scratch_of opt) )
+              Sched.maybe_default_schedules ~facts ~limits ~static_indices (LL.hermetic_copy opt) )
       in
       let base =
         match untuned with
         | Some (_, min_serial, _, _) ->
-            fst (seeded_split ~facts ~min_serial ~static_indices (scratch_of opt))
+            fst (seeded_split ~facts ~min_serial ~static_indices (LL.hermetic_copy opt))
         | None -> opt
       in
       (* The sketch leaves [model_default]'s family search visits on [prog] (a whole routine or one
@@ -8850,7 +8828,7 @@ module Make (D : Driver) = struct
                 [
                   Sched.apply_classified ~static_indices
                     (sketch_schedule ~accum_prec ~p prog)
-                    (scratch_of prog);
+                    (LL.hermetic_copy prog);
                 ]
             with
             | exception Outcome.Cause_at _ -> None
@@ -9614,7 +9592,7 @@ module Make (D : Driver) = struct
                     if Option.is_some budget && Option.is_none !base_compile_from then
                       base_compile_from := Some (budget_clock ());
                     let canon = SC.canonicalize ~static_indices opt in
-                    if is_gpu then base_pristine := Some (scratch_of opt);
+                    if is_gpu then base_pristine := Some (LL.hermetic_copy opt);
                     if not (dispatchable ~is_gpu [ opt ]) then base_undispatched := true;
                     (held, opt, canon)))
       in
@@ -9850,7 +9828,7 @@ module Make (D : Driver) = struct
               "base lowered after a link (digest %s); a winner is stored for its bounds-blind \
                lowering (digest %s), which this call rebases on (gh-ocannl-1614)"
               (dshort base_digest) (dshort blind_digest);
-            if is_gpu then base_pristine := Some (scratch_of blind_opt);
+            if is_gpu then base_pristine := Some (LL.hermetic_copy blind_opt);
             (* The candidates' lineage state comes from the code they are rebased on: the blind
                lowering's, not the bounded one's (gh-ocannl-1526). *)
             held := blind;

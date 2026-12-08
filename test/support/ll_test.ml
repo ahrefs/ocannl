@@ -1758,12 +1758,7 @@ let tuner_segments_unfolded ?target ?(static_indices = []) o =
   Autotune.tuner_fission ~fold_zeros:false ~is_gpu:t.is_gpu ~limits:t.limits
     ~preset:
       (Autotune.segment_preset ~presets:`Search ~is_gpu:t.is_gpu ~is_cpu:t.is_cpu ~limits:t.limits)
-    ~static_indices
-    {
-      o with
-      LL.traced_store = Hashtbl.copy o.LL.traced_store;
-      optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-    }
+    ~static_indices (LL.hermetic_copy o)
 
 (** [tuner_replay ~plan ~schedule o]: [plan] applied to [o] in place as a per-segment sketch
     candidate compiles it ({!Autotune.tuner_fission} with [plan] as its replay): the [i]th segment
@@ -1811,12 +1806,7 @@ let seeded_census (plan : Autotune.seeded_plan option) =
 
 (** A hermetic copy of [o]: its traced store and optimize context copied, so a fission or a schedule
     applied to the copy leaves [o]'s placements as they were. *)
-let hermetic_copy (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let hermetic_copy (o : LL.optimized) = LL.hermetic_copy o
 
 (** [captured_lowering comp]: a hermetic copy of the optimized lowering a compile of [comp] on a
     fresh context hands its [lowered_transform], before any schedule -- what a structural leg

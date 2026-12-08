@@ -211,13 +211,7 @@ let () =
       let saved, _ = SC.to_saved (SC.base_registry canon) prelude in
       let replayed, _ = SC.of_saved canon saved in
       let key sched =
-        let scratch =
-          {
-            opt with
-            LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-            LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-          }
-        in
+        let scratch = LL.hermetic_copy opt in
         SC.digest (SC.canonicalize (Sched.apply sched scratch))
       in
       p "the coalesced prelude round-trips through the cache's saved form"

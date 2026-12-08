@@ -100,13 +100,7 @@ let () =
   p "base lowerings agree across sibling roots"
     (String.equal (SC.digest canon_ctx) (SC.digest canon_scratch));
   let limits = Context.hardware_limits ctx in
-  let copy (opt : LL.optimized) =
-    {
-      opt with
-      LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-      LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-    }
-  in
+  let copy (opt : LL.optimized) = LL.hermetic_copy opt in
   let untuned opt =
     Sched.maybe_default_schedules
       ~facts:(Context.backend_facts_of_name backend_name)

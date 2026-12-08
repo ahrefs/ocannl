@@ -92,13 +92,7 @@ let canon =
   let _ctx, _routine =
     Context.compile
       ~lowered_transform:(fun opt ->
-        captured :=
-          Some
-            {
-              opt with
-              LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-              LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-            };
+        captured := Some (LL.hermetic_copy opt);
         [ opt ])
       (Context.cpu ()) comp Ir.Indexing.Empty
   in

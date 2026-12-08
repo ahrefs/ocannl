@@ -442,13 +442,7 @@ let () =
   let segments ?(fold_zeros = true) ~arity_cuts opt =
     (* A hermetic copy per query: [promote_locals] mutates the lowering's placements, and the modes
        must not observe each other's surviving promotions. *)
-    let scratch =
-      {
-        opt with
-        LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-        LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-      }
-    in
+    let scratch = LL.hermetic_copy opt in
     let limits = Ir.Backend_intf.no_hardware_limits in
     Sched.fission_scheduled ~promote_locals:true ~arity_cuts ~fold_zeros
       ~preset:(Sched.default_gpu ~min_parallel:1 ~limits)

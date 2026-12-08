@@ -103,13 +103,7 @@ let census tag ~m ~n ~k =
      remaining gate before a tuner would time it is the backend compile itself. *)
   let n_ok =
     List.count ep_params ~f:(fun q ->
-        let scratch =
-          {
-            opt with
-            LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-            LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-          }
-        in
+        let scratch = LL.hermetic_copy opt in
         match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q scratch) scratch with
         | post -> (
             match
@@ -175,13 +169,7 @@ let census tag ~m ~n ~k =
       | _ -> true)
   in
   let scheduled q =
-    let scratch =
-      {
-        opt with
-        LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-        LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-      }
-    in
+    let scratch = LL.hermetic_copy opt in
     match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q scratch) scratch with
     | post -> (
         match
@@ -276,13 +264,7 @@ let ksplit_tail () =
         else None)
   in
   let fuse_refused q =
-    let scratch =
-      {
-        opt with
-        LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-        LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-      }
-    in
+    let scratch = LL.hermetic_copy opt in
     match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q scratch) scratch with
     | _ -> false
     | exception Invalid_argument msg -> String.is_prefix msg ~prefix:"Schedule.Fuse_epilogue"

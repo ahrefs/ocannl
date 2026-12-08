@@ -1625,7 +1625,7 @@ type traced_store = (Tnode.t, traced_array) Base.Hashtbl.t [@@deriving sexp_of]
 val copy_traced_store : traced_store -> traced_store
 (** A private copy of a traced store: the table AND its [traced_array] records (whose fields are
     mutable), so writes through the copy never reach the original or a sibling copy. [Hashtbl.copy]
-    alone shares the records. *)
+    alone shares the records, as {!hermetic_copy} does under the invariant stated there. *)
 
 type optimize_ctx = {
   computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;
@@ -1946,6 +1946,27 @@ type optimized = {
           decision inlined is still visible — in [llc] it is not. *)
 }
 [@@deriving sexp_of]
+
+val hermetic_copy : ?optimize_ctx:optimize_ctx -> optimized -> optimized
+(** The copy a schedule probe, a legality check or a tuner exploration runs transforms on, so that
+    [opt] is left as it was: a fresh traced-store TABLE and a fork of the lineage state
+    ({!copy_optimize_ctx}). [~optimize_ctx] replaces the fork by the context given, shared, for a
+    caller that holds its own fork or wants the transform's placement writes.
+
+    {b The invariant (gh-ocannl-2625).} The [traced_array] RECORDS stay shared with [opt] (unlike
+    {!copy_traced_store}, which copies them). This is sound because a schedule transform writes the
+    traced record of no node except one it minted in the same application (the [Stage] packed tile,
+    the partials of a scatter's [Split_reduce], the scatter mask): {!get_node} is a find-or-add, so
+    that record is created in this copy's own table and neither [opt] nor a sibling copy sees it.
+    The lowering pipeline does write existing nodes' records -- the analysis walk, on the store it
+    builds, and the passes of [specialize_proc] (placement decisions, reconciliation, hosted
+    constant inits, among others) -- but [specialize_proc] takes its own {!copy_traced_store} at
+    entry, so those writes stay in its private copy whoever calls it; no schedule transform calls
+    it. No type enforces this; [test/operations/probe_record_isolation] pins it for [Split_reduce]
+    under the split-reduce probes, the scatter form included; for the packed tile and the scatter
+    mask it is held by reading. A transform that must update an existing node's record breaks the
+    invariant, and its probes must take {!copy_traced_store} instead. Row Y5 of gh-ocannl-2666
+    (immutable analysis records) retires both copies and the question. *)
 
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)

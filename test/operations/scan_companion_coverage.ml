@@ -45,13 +45,7 @@ let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name 
 
 (* The backend's accumulator residency, which a [Privatize] tile is minted at (gh-ocannl-1116). *)
 let accum_prec = Ll_test.backend_accum_prec
-
-let scratch (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let scratch (o : LL.optimized) = LL.hermetic_copy o
 
 (* Synthetic GPU limits, so the structural legs are backend-independent: the shared stand-in
    ({!Ll_test.f32_mma_limits}, 8x8x8 f32 tiles, for the attention's scores) with one more format,

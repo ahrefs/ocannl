@@ -71,13 +71,7 @@ let cpu_limits =
     simd_vector = { Ir.Vector_file.bytes = 32; registers = 16 };
   }
 
-let scratch (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
-
+let scratch (o : LL.optimized) = LL.hermetic_copy o
 let seeding opt = Autotune.family_seeding ~is_gpu:false ~is_cpu:true ~limits:cpu_limits opt
 let seeds opt = snd (seeding opt)
 

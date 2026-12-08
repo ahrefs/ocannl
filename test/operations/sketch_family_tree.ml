@@ -336,12 +336,7 @@ let traffic_pins name ~limits ~elt_bytes ~m_extent ~n_extent tree opt =
    minted nodes (staged tiles, the accumulator fragment) carry at least the path's increment, and at
    every prefix of the path, the root included, the schedule-invariant floor plus the prefix's
    increment stays within the leaf's analyzed bytes. *)
-let scratch (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let scratch (o : LL.optimized) = LL.hermetic_copy o
 
 let soundness_pins name ~limits tree (opt : LL.optimized) =
   let inc = Autotune.sketch_path_traffic_floor ~limits opt in

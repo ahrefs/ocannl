@@ -1615,6 +1615,15 @@ type optimized = {
 }
 [@@deriving sexp_of]
 
+(* The records stay shared: sound only under the invariant the interface states (gh-ocannl-2625). *)
+let hermetic_copy ?optimize_ctx (opt : optimized) : optimized =
+  {
+    opt with
+    traced_store = Hashtbl.copy opt.traced_store;
+    optimize_ctx =
+      Option.value_or_thunk optimize_ctx ~default:(fun () -> copy_optimize_ctx opt.optimize_ctx);
+  }
+
 type footprint = {
   fp_total : int;
   fp_working : int;

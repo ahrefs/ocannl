@@ -52,13 +52,7 @@ let gpu_capable =
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let scratch (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
-
+let scratch (o : LL.optimized) = LL.hermetic_copy o
 let rows = 8
 let oc = 64
 

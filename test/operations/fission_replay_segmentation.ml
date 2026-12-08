@@ -96,12 +96,7 @@ let alpha_normalize src =
   Buffer.contents buf
 
 (* A hermetic copy: fission promotes placements of the record it is given. *)
-let copy (o : LL.optimized) =
-  {
-    o with
-    LL.traced_store = Hashtbl.copy o.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-  }
+let copy (o : LL.optimized) = LL.hermetic_copy o
 
 (* A routine under test: its base lowering (what [Autotune.tune] replays against) and the context
    facts its cache key is made of. *)

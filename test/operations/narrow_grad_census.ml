@@ -151,13 +151,7 @@ let () =
 
 (* The tiles: the privatized preset over the whole routine, applied to a hermetic copy. *)
 let () =
-  let scratch =
-    {
-      opt with
-      LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-      LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-    }
-  in
+  let scratch = LL.hermetic_copy opt in
   let sched = Autotune.extend_with_privatize ~accum_prec ~static_indices:[] [] scratch in
   let applied = Sched.apply sched scratch in
   let written = Hash_set.create (module Tn) in

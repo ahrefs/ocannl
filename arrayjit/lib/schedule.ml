@@ -6211,13 +6211,7 @@ let probe_opt_op (opt : Low_level.optimized) (op : optop) : Low_level.optimized 
 let split_reduce_hoist (opt : Low_level.optimized) (op : optop) : Indexing.symbol list =
   match op with
   | Split_reduce { axis; target; num_blocks; block_index; inner_index; combine_indices } -> (
-      let hermetic =
-        {
-          opt with
-          Low_level.traced_store = Hashtbl.copy opt.Low_level.traced_store;
-          optimize_ctx = Low_level.copy_optimize_ctx opt.Low_level.optimize_ctx;
-        }
-      in
+      let hermetic = Low_level.hermetic_copy opt in
       match
         apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
           hermetic
@@ -6786,13 +6780,7 @@ let stage_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
   let shared, hoisted =
     match op with Stage { shared; hoisted; _ } -> (shared, hoisted) | _ -> assert false
   in
-  let hermetic =
-    {
-      opt with
-      Low_level.traced_store = Hashtbl.copy opt.Low_level.traced_store;
-      optimize_ctx = Low_level.copy_optimize_ctx opt.Low_level.optimize_ctx;
-    }
-  in
+  let hermetic = Low_level.hermetic_copy opt in
   match probe_opt_op hermetic op with
   | exception Schedule_outcome.Cause_at (_, cause) ->
       Op_illegal (Schedule_outcome.detail_of_cause cause)
@@ -7088,11 +7076,7 @@ let scope_verdict (opt : Low_level.optimized) (op : optop) : op_verdict option =
       | Split _ | Swap _ | Retype _ | Unroll _ | Partition _ | Pad _ | Coalesce _ | Expand_zero _ ->
           opt
       | Stage _ | Privatize _ | Tensorize _ | Fold_mma _ | Fuse_epilogue _ | Split_reduce _ ->
-          {
-            opt with
-            Low_level.traced_store = Hashtbl.copy opt.Low_level.traced_store;
-            optimize_ctx = Low_level.copy_optimize_ctx opt.Low_level.optimize_ctx;
-          }
+          Low_level.hermetic_copy opt
     in
     match apply_opt_op_unchecked ~app:(start_application opt.Low_level.llc) probe op with
     | exception Schedule_outcome.Cause_at _ -> None
@@ -7229,13 +7213,7 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
          of accumulations): it mints no hardware annotation itself — the block loop's later
          annotation is race-free by construction (its index pins the partials row) and is checked as
          its own op — and the combine order is a fixed function of the schedule. *)
-      let hermetic =
-        {
-          opt with
-          Low_level.traced_store = Hashtbl.copy opt.Low_level.traced_store;
-          optimize_ctx = Low_level.copy_optimize_ctx opt.Low_level.optimize_ctx;
-        }
-      in
+      let hermetic = Low_level.hermetic_copy opt in
       match probe_opt_op hermetic op with
       | exception Schedule_outcome.Cause_at (_, cause) ->
           Op_illegal (Schedule_outcome.detail_of_cause cause)
@@ -7253,13 +7231,7 @@ let op_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
     a failing application; an op whose application is refused reports [Op_illegal] with the refusal
     (any other exception propagates: it is a transform bug, gh-ocannl-1323). *)
 let schedule_legality (opt : Low_level.optimized) (sched : schedule) : (optop * op_verdict) list =
-  let opt =
-    {
-      opt with
-      Low_level.traced_store = Hashtbl.copy opt.Low_level.traced_store;
-      optimize_ctx = Low_level.copy_optimize_ctx opt.Low_level.optimize_ctx;
-    }
-  in
+  let opt = Low_level.hermetic_copy opt in
   (* Applied the way {!apply_typed} applies it: an impure entry is refused before any op is probed
      (gh-ocannl-2314; untyped, so it propagates as the routine's fault rather than charging the
      first op with an [Op_illegal]), and every op sees the program the schedule started from as its
@@ -8756,13 +8728,7 @@ let fold_mma_schedule ~(limits : Backend_intf.hardware_limits) (opt : Low_level.
      lane-dependent, say -- keeps the scalar presets rather than failing the compile. The launch the
      rewritten nest requests (every row loop a [Grid] axis) is read against the device's caps here,
      for the same reason: a fold the driver would refuse is not a schedule to select. *)
-  let hermetic =
-    {
-      opt with
-      Low_level.traced_store = Hashtbl.copy opt.Low_level.traced_store;
-      optimize_ctx = Low_level.copy_optimize_ctx opt.Low_level.optimize_ctx;
-    }
-  in
+  let hermetic = Low_level.hermetic_copy opt in
   match apply_fold_mma ~query:site.fs_query ~lane ~block ~width hermetic with
   | exception Schedule_outcome.Cause_at _ -> None
   | folded ->
@@ -9148,13 +9114,7 @@ let channel_vectors ~(base : schedule) (opt : Low_level.optimized) : schedule =
   let written = written_nodes opt.llc in
   (* On a scratch copy: [Stage] registers its tile in the traced store. *)
   let applies sched =
-    let scratch =
-      {
-        opt with
-        Low_level.traced_store = Hashtbl.copy opt.Low_level.traced_store;
-        optimize_ctx = Low_level.copy_optimize_ctx opt.optimize_ctx;
-      }
-    in
+    let scratch = Low_level.hermetic_copy opt in
     (* Only an op's typed refusal is a decline; anything else a transform raises is a bug and
        propagates (gh-ocannl-1323). *)
     match apply_classified sched scratch with

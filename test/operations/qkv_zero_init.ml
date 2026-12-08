@@ -58,13 +58,7 @@ let gpu_seeds ~limits pre =
 
 (* Schedule application registers scratch nodes and placements. Each prototype owns a copy, so
    another prototype's scratch cannot leak into its interface or declarations. *)
-let apply schedule opt =
-  Sched.apply schedule
-    {
-      opt with
-      LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-      optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-    }
+let apply schedule opt = Sched.apply schedule (LL.hermetic_copy opt)
 
 (* Every sketch the host GPU would seed for [pre], executed against the materialized run [want]
    under [matches]. Seeding reads the backend's tensor-unit formats and the numerics policy, so the
@@ -458,14 +452,7 @@ let () =
     (* Replayed as a per-segment sketch candidate compiles: the derived plan, every segment
        sketched. *)
     let schedule _ seg = Some (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q seg) in
-    match
-      Ll_test.tuner_replay ~target ~plan ~schedule
-        {
-          opt with
-          LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-          optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-        }
-    with
+    match Ll_test.tuner_replay ~target ~plan ~schedule (LL.hermetic_copy opt) with
     | _ -> `Applied
     | exception Ir.Schedule_outcome.Cause_at _ -> `Declined
     | exception exn ->

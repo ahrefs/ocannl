@@ -30,13 +30,7 @@ module Ll = Ll_test
 open Verdict.Claims
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
-
-let scratch (seg : LL.optimized) =
-  {
-    seg with
-    LL.traced_store = Hashtbl.copy seg.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx seg.LL.optimize_ctx;
-  }
+let scratch (seg : LL.optimized) = LL.hermetic_copy seg
 
 let privatize_targets (sched : Sched.schedule) =
   List.filter_map sched ~f:(function Sched.Privatize { target; _ } -> Some target | _ -> None)

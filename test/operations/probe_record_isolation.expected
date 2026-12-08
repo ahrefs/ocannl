@@ -1,0 +1,7 @@
+the bias gradient is a split-reduce site: true
+bias gradient: the applied copy holds the partials' record, minted there: true
+bias gradient: the probed code's store holds the same nodes after the probes: true
+bias gradient: every record of the probed code reads as it did before the probes: true
+embedding scatter: the applied copy holds the partials' record, minted there: true
+embedding scatter: the probed code's store holds the same nodes after the probes: true
+embedding scatter: every record of the probed code reads as it did before the probes: true

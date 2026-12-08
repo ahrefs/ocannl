@@ -395,13 +395,7 @@ let () =
   (* The fission segmentation, exactly as the autotuner's seed enumeration runs it (GPU pipeline;
      hermetic copy per query — [promote_locals] mutates placements). *)
   let segments ~arity_cuts opt =
-    let scratch =
-      {
-        opt with
-        LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-        LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-      }
-    in
+    let scratch = LL.hermetic_copy opt in
     Sched.fission_scheduled ~promote_locals:true ~arity_cuts
       ~preset:(Sched.default_gpu ~min_parallel:1 ~limits)
       ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)

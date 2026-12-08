@@ -101,12 +101,7 @@ let save_file ~path fixture =
   Out_channel.with_file ~binary:true path ~f:(fun oc ->
       Out_channel.output_string oc (to_sexp_string fixture))
 
-let hermetic_copy (opt : LL.optimized) : LL.optimized =
-  {
-    opt with
-    LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-    optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-  }
+let hermetic_copy (opt : LL.optimized) : LL.optimized = LL.hermetic_copy opt
 
 let saved_optop_name : SC.saved_optop -> string = function
   | SC.Split _ -> "Split"

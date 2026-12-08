@@ -132,13 +132,7 @@ let () =
   p_empty "structural control: min_serial=0 splits none of the LayerNorm reduction sites on Metal"
     ~over:candidates
     (split_sites ~facts:metal_facts ~min_serial:0);
-  let copy_opt (o : LL.optimized) =
-    {
-      o with
-      LL.traced_store = Hashtbl.copy o.LL.traced_store;
-      optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-    }
-  in
+  let copy_opt (o : LL.optimized) = LL.hermetic_copy o in
   let metal_plan =
     Autotune.seeded_plan ~min_serial:1024 ~reduction_sink:true ~facts:metal_facts
       ~limits:no_hardware_limits ~accum_prec:Fn.id ~static_indices:[] opt

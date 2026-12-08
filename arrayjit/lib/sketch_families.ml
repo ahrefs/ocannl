@@ -1404,19 +1404,12 @@ let matmul_interchange (opt : LL.optimized) : (Sched.schedule * LL.optimized * m
     List.length verdicts = List.length ops
     && List.for_all verdicts ~f:(fun (_, v) -> Sched.equal_op_verdict v Sched.Op_legal)
   in
-  let hermetic (o : LL.optimized) =
-    {
-      o with
-      LL.traced_store = Hashtbl.copy o.LL.traced_store;
-      LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-    }
-  in
   List.find_map
     (strip_stmts (LL.flat_lines [ opt.LL.llc ]))
     ~f:(fun stmt ->
       match candidate stmt with
       | Some ops when legal ops -> (
-          match Sched.apply_classified ops (hermetic opt) with
+          match Sched.apply_classified ops (LL.hermetic_copy opt) with
           | swapped ->
               Option.map (detect_matmul swapped.LL.llc) ~f:(fun site -> (ops, swapped, site))
           | exception Outcome.Cause_at _ -> None)
@@ -3582,13 +3575,7 @@ let coalesce_reduction_pair ?(static_indices = []) (opt : LL.optimized) ~outer ~
   match Sched.op_legality opt op with
   | Sched.Op_illegal _ | Sched.Op_unknown _ -> None
   | Sched.Op_legal -> (
-      let hermetic =
-        {
-          opt with
-          LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-          LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-        }
-      in
+      let hermetic = LL.hermetic_copy opt in
       match Sched.apply_classified ~static_indices [ op ] hermetic with
       | coalesced -> Some (merged, coalesced)
       | exception Outcome.Cause_at _ -> None)
@@ -3645,13 +3632,7 @@ let coalesced ~(layout : coalesce_layout) (opt : LL.optimized) :
                       | _ -> [])
               in
               let prefix = zero_ops @ [ fst (Sched.coalesce ~outer:h ~inner:site.m_j) ] in
-              let hermetic =
-                {
-                  opt with
-                  LL.traced_store = Hashtbl.copy opt.LL.traced_store;
-                  LL.optimize_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx;
-                }
-              in
+              let hermetic = LL.hermetic_copy opt in
               match Sched.apply_classified prefix hermetic with
               | exception Outcome.Cause_at _ -> None
               | prepared -> Some (prefix, prepared))))
