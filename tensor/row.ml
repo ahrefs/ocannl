@@ -4073,25 +4073,15 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                   raise @@ Shape_error (s, Row_mismatch orig_rows :: trace)
               in
               let dims = drop_from_end r2.dims dims1_l in
-              if equal_row_var v v2 then
-                if List.is_empty dims && l beg_dims2 = l beg_dims1 then
-                  let value : row = { beg_dims = []; dims; bcast = Row_var v; prov } in
-                  ( true,
-                    unify_suffix result (List.rev beg_dims1) (List.rev beg_dims2) @@ l beg_dims2,
-                    value )
-                else
-                  raise
-                  @@ self_reference_error ~rows:orig_rows
-                       ~surplus:(abs (l beg_dims2 + l r2.dims - (l beg_dims1 + dims1_l)))
-                       ~what:"a row would have to equal itself with more axes" ()
-              else
-                let result =
-                  unify_suffix result (List.rev beg_dims1) (List.rev beg_dims2) beg_dims_l
-                in
-                let value : row =
-                  { beg_dims = List.drop beg_dims2 beg_dims_l; dims; bcast = Row_var v2; prov }
-                in
-                (beg_dims_l = l beg_dims1, result, value)
+              (* [v2] is not [v]: the arm above takes every pair of open rows over one variable, and
+                 the swap re-enters from the top. *)
+              let result =
+                unify_suffix result (List.rev beg_dims1) (List.rev beg_dims2) beg_dims_l
+              in
+              let value : row =
+                { beg_dims = List.drop beg_dims2 beg_dims_l; dims; bcast = Row_var v2; prov }
+              in
+              (beg_dims_l = l beg_dims1, result, value)
           | Broadcastable ->
               (* r2 is closed with structural flanks beg_dims2/dims2. We match r1.beg_dims1
                  outer-left and r1.dims1 outer-right against r2's flat axis list. The middle (axes
@@ -4100,30 +4090,27 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                  flanks may spill over into r2's other flank if r1's flank length exceeds r2's
                  matching flank length — handled below. *)
               let r2_flat = r2.beg_dims @ r2.dims in
-              let r2_l = beg_dims2_l + dims2_l in
-              if dims1_l + beg_dims1_l > r2_l then
-                raise @@ Shape_error ("Number of axes mismatch", [ Row_mismatch [ r1; r2 ] ])
-              else
-                let beg_overlap = min beg_dims1_l beg_dims2_l in
-                let end_overlap = min dims1_l dims2_l in
-                let beg_spill = beg_dims1_l - beg_overlap in
-                let end_spill = dims1_l - end_overlap in
-                let value_beg_dims =
-                  r2.beg_dims |> Fn.flip List.drop beg_overlap |> Fn.flip drop_from_end end_spill
-                in
-                let value_dims =
-                  r2.dims |> Fn.flip List.drop beg_spill |> Fn.flip drop_from_end end_overlap
-                in
-                let result =
-                  List.zip_exn beg_dims1 (List.take r2_flat beg_dims1_l)
-                  @ List.zip_exn dims1 (take_from_end r2_flat dims1_l)
-                  |> List.fold ~init:([], env) ~f:(fun acc (d1, d2) ->
-                      solve acc (Dim_eq { d1; d2; origin }))
-                in
-                let value : row =
-                  { beg_dims = value_beg_dims; dims = value_dims; bcast = Broadcastable; prov }
-                in
-                (true, result, value)
+              (* The axis-count check above raised for a closed [r2] too short for [r1]'s flanks. *)
+              let beg_overlap = min beg_dims1_l beg_dims2_l in
+              let end_overlap = min dims1_l dims2_l in
+              let beg_spill = beg_dims1_l - beg_overlap in
+              let end_spill = dims1_l - end_overlap in
+              let value_beg_dims =
+                r2.beg_dims |> Fn.flip List.drop beg_overlap |> Fn.flip drop_from_end end_spill
+              in
+              let value_dims =
+                r2.dims |> Fn.flip List.drop beg_spill |> Fn.flip drop_from_end end_overlap
+              in
+              let result =
+                List.zip_exn beg_dims1 (List.take r2_flat beg_dims1_l)
+                @ List.zip_exn dims1 (take_from_end r2_flat dims1_l)
+                |> List.fold ~init:([], env) ~f:(fun acc (d1, d2) ->
+                    solve acc (Dim_eq { d1; d2; origin }))
+              in
+              let value : row =
+                { beg_dims = value_beg_dims; dims = value_dims; bcast = Broadcastable; prov }
+              in
+              (true, result, value)
         in
         (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
         let r2 : row = value in
