@@ -683,7 +683,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
         in
         let pool_id = device.next_pool_id in
         device.next_pool_id <- pool_id + 1;
-        Backend.alloc_pool ?mode device ~pool_id ~size_in_bytes:capacity ~alignment:align;
+        Backend.alloc_pool device ~pool_id ~size_in_bytes:capacity;
         (* A transfer destination is a working buffer, just like [allocate_delta]'s working
            slabs. *)
         Alloc_census.record_pool ~device_id:device.device_id ~pool_id ~constant:false
@@ -1173,10 +1173,7 @@ struct
              in-flight task reads the old slab before free-first replacement. *)
           if s.merge_buffer_capacity < size_in_bytes || Option.is_none !(s.merge_buffer) then (
             await s;
-            alloc_pool
-              ?mode:(Option.map tn.Tnode.memory_mode_intent ~f:fst)
-              s ~pool_id:merge_buffer_pool_id ~size_in_bytes
-              ~alignment:(Ops.prec_in_bytes (Lazy.force tn.Tnode.storage_prec)));
+            alloc_pool s ~pool_id:merge_buffer_pool_id ~size_in_bytes);
           let loc = { pool_id = merge_buffer_pool_id; offset = 0 } in
           let dst_ptr = resolve_pool s loc in
           fun () -> buffer_to_buffer ~dst:dst_ptr ~src:src_ptr ~size_in_bytes
@@ -1568,12 +1565,12 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
      the pools it asks the device for, in allocation order, and where each node lands. The plan is
      pure (no pool id minted, no device touched), so the link ([allocate_delta]) and the link-free
      probe ([link_delta]) run the SAME plan: the probe asks the device for exactly the pools the
-     link would, in the same order, sized and aligned alike. *)
+     link would, in the same order, sized alike. *)
   type group_layout = {
     gl_group : (Tn.t * Low_level.traced_array) list;
         (** Program order ([partition_layout_groups]). *)
     gl_constant : bool;
-    gl_pools : (int * int) list;  (** [(size_in_bytes, alignment)] per pool, in allocation order. *)
+    gl_pools : int list;  (** [size_in_bytes] per pool, in allocation order. *)
     gl_places : (int * int) list;
         (** Per node of [gl_group]: the index of its pool in [gl_pools], and its byte offset. *)
     gl_arena : bool;
@@ -1595,8 +1592,9 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
 
   (* Lay a group out into pools. With a liveness plan (the working group under [buffer_aliasing]),
      the group is one arena where liveness-disjoint same-precision nodes overlap; it falls back to
-     bump packing when the arena would exceed the per-pool cap. Bump packing segments at the cap,
-     each segment's slab aligned to the largest element precision it holds. *)
+     bump packing when the arena would exceed the per-pool cap. Bump packing segments at the cap;
+     each node's offset is aligned to its element precision, and the slab's base by the backend's
+     allocator ({!Backend_intf.Slab_alloc.alloc_pool}). *)
   let plan_group ?arena ~cap ~constant (group : (Tn.t * Low_level.traced_array) list) :
       group_layout option =
     if List.is_empty group then None
@@ -1606,15 +1604,11 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       in
       match arena_layout with
       | Some (offsets, total) ->
-          let alignment =
-            List.fold group ~init:1 ~f:(fun a (key, _) ->
-                max a (Ops.prec_in_bytes (Lazy.force key.Tn.storage_prec)))
-          in
           Some
             {
               gl_group = group;
               gl_constant = constant;
-              gl_pools = [ (total, alignment) ];
+              gl_pools = [ total ];
               gl_places = List.map offsets ~f:(fun offset -> (0, offset));
               gl_arena = true;
             }
@@ -1627,15 +1621,11 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
                  [@message_only "names a pool member in the segment planner's log"]))
               (layout_items group)
           in
-          let seg_align = Array.of_list_map segment_sizes ~f:(fun _ -> 1) in
-          List.iter2_exn group assignments ~f:(fun (key, _) (seg, _) ->
-              seg_align.(seg) <-
-                max seg_align.(seg) (Ops.prec_in_bytes (Lazy.force key.Tn.storage_prec)));
           Some
             {
               gl_group = group;
               gl_constant = constant;
-              gl_pools = List.mapi segment_sizes ~f:(fun i size -> (size, seg_align.(i)));
+              gl_pools = segment_sizes;
               gl_places = assignments;
               gl_arena = false;
             }
@@ -1691,7 +1681,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
 
   (* Mints a pool id per planned pool up front, then allocates each; returns the ids in [pools]
      order. [~constant] is the group's class, for the census and the refusal's detail. *)
-  let allocate_pools tx device ~constant (pools : (int * int) list) : int array =
+  let allocate_pools tx device ~constant (pools : int list) : int array =
     let pool_ids =
       Array.of_list_map pools ~f:(fun _ ->
           let pool_id = device.next_pool_id in
@@ -1699,14 +1689,14 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           pool_id)
     in
     let count = Array.length pool_ids in
-    let group_bytes = List.sum (module Int) pools ~f:fst in
-    List.iteri pools ~f:(fun index (size_in_bytes, alignment) ->
+    let group_bytes = List.sum (module Int) pools ~f:Fn.id in
+    List.iteri pools ~f:(fun index size_in_bytes ->
         let pool_id = pool_ids.(index) in
         (try
            Resource_fault_injection.hit
              ~artifact:(Pool { device_id = device.device_id; pool_id; constant = Some constant })
              Delta_pool_before_allocate;
-           alloc_pool device ~pool_id ~size_in_bytes ~alignment
+           alloc_pool device ~pool_id ~size_in_bytes
          with Schedule_outcome.Device_memory_exhausted r when count > 1 || !(tx.held) > 0 ->
            let backtrace = Stdlib.Printexc.get_raw_backtrace () in
            Stdlib.Printexc.raise_with_backtrace
@@ -1774,25 +1764,16 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
        requests' page-rounded total is the floor's rounded up, never above the rounded total of a
        candidate's pools, which hold at least the floor's bytes. *)
     let cap = pool_cap () in
-    let alignment items =
-      List.fold items ~init:1 ~f:(fun a key ->
-          max a (Ops.prec_in_bytes (Lazy.force key.Tn.storage_prec)))
-    in
-    let pools ~items bytes =
+    let pools bytes =
       let rec cut rest acc =
         if rest <= 0 then List.rev acc
         else
           let piece = min rest cap in
-          cut (rest - piece) ((piece, alignment items) :: acc)
+          cut (rest - piece) (piece :: acc)
       in
       cut bytes []
     in
-    let groups =
-      [
-        (false, pools ~items:(dedicated @ eligible) working_bytes);
-        (true, pools ~items:kept constant_bytes);
-      ]
-    in
+    let groups = [ (false, pools working_bytes); (true, pools constant_bytes) ] in
     ( {
         lf_working_bytes = working_bytes;
         lf_constant_bytes = constant_bytes;
@@ -1818,7 +1799,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     Option.iter floor ~f:(fun floor ->
         let f, _ = floor_layout context floor in
         let bytes =
-          Option.value_map ~default:0 ~f:(fun gl -> List.sum (module Int) gl.gl_pools ~f:fst)
+          Option.value_map ~default:0 ~f:(fun gl -> List.sum (module Int) gl.gl_pools ~f:Fn.id)
         in
         let working = bytes plan.dp_working
         and constants = bytes plan.dp_new_constants + bytes plan.dp_new_root_constants in
@@ -1899,7 +1880,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
             (layout_items gl.gl_group)
         in
         let dedicated = List.fold bump_sizes ~init:0 ~f:( + ) in
-        let total = List.sum (module Int) gl.gl_pools ~f:fst in
+        let total = List.sum (module Int) gl.gl_pools ~f:Fn.id in
         let planned =
           Option.value_map alias_spans ~default:0 ~f:(fun spans ->
               List.count gl.gl_group ~f:(fun (key, _) -> Hashtbl.mem spans key))
@@ -1954,7 +1935,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
      device answers the question a link would put to it without memset, uploads, constant-cache
      inserts, codegen or link. The pools are given back by [free_pools_continuing]: every one is
      freed even when one free fails, and the first failure is re-raised once all were tried. *)
-  let trial_allocate (context : context) ~fn ~name (groups : (bool * (int * int) list) list) =
+  let trial_allocate (context : context) ~fn ~name (groups : (bool * int list) list) =
     match free_pool with
     | None -> invalid_arg (fn ^ ": " ^ Device.name ^ " cannot free a probe's pools")
     | Some free_pool ->
@@ -2020,7 +2001,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let groups =
       List.filter_opt [ plan.dp_working; plan.dp_new_constants; plan.dp_new_root_constants ]
     in
-    let bytes gl = List.sum (module Int) gl.gl_pools ~f:fst in
+    let bytes gl = List.sum (module Int) gl.gl_pools ~f:Fn.id in
     let summary =
       {
         ld_working_bytes = Option.value_map plan.dp_working ~default:0 ~f:bytes;

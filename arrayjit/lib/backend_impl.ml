@@ -153,7 +153,7 @@ module Make_slab (Device_types : Device_types) (Raw : No_device_buffer_and_copyi
   let pools_mutex = Stdlib.Mutex.create ()
   let with_pools f = Stdlib.Mutex.protect pools_mutex f
 
-  let alloc_pool ?mode:_ device ~pool_id ~size_in_bytes ~alignment:_ =
+  let alloc_pool device ~pool_id ~size_in_bytes =
     let key = (device.device_id, pool_id) in
     let old =
       with_pools (fun () ->

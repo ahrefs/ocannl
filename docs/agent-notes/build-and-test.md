@@ -8255,8 +8255,7 @@ box.
 - `cc_backend.ml`: `cc_backend_arch_flags`, `cc_backend_compiler_command`,
   `cc_backend_probe_cache`, `cc_backend_simd_flags`, `cc_kernel_cache_mib`, `cc_parallel_grid`,
   `cc_pool_core_class`.
-- `cuda_backend.ml`: `cuda_kernel_cache_mib`, `cuda_printf_fifo_size`, `debug_log_from_routines`,
-  `log_level`.
+- `cuda_backend.ml`: `cuda_kernel_cache_mib`.
 - `hip_backend.ml`: `hip_kernel_cache_mib`, `hip_scratch_validation`.
 - `metal_backend.ml`: `metal_kernel_cache_mib`.
 - `persistence.ml`: `checkpoint_load_mmap`.

@@ -32,7 +32,7 @@ struct
   let sexp_of_context _context =
     failwith @@ "Backend " ^ Config.name ^ " missing -- install the corresponding library"
 
-  let alloc_pool ?mode:_ _device ~pool_id:_ ~size_in_bytes:_ ~alignment:_ =
+  let alloc_pool _device ~pool_id:_ ~size_in_bytes:_ =
     failwith @@ "Backend " ^ Config.name ^ " missing -- install the corresponding library"
 
   let free_pool = None
@@ -101,9 +101,6 @@ struct
   let classify_failure _phase _exn = None
   let bounded_await = None
   let align_timing_queue _device ~await:_ = None
-
-  let get_debug_info _device =
-    failwith @@ "Backend " ^ Config.name ^ " missing -- install the corresponding library"
 
   let await _device =
     failwith @@ "Backend " ^ Config.name ^ " missing -- install the corresponding library"

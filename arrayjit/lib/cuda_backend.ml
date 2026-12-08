@@ -24,9 +24,6 @@ let () =
             _message;
             if not @@ Cu.is_success _status then [%log (_status : Cu.result)]]])
 
-let _suspended () =
-  Cu.cuda_call_hook := Some (fun ~message ~status:_ -> Stdlib.Printf.printf "CUDA %s\n" message)
-
 module Backend_buffer = struct
   type buffer_ptr = Cu.Deviceptr.t
 
@@ -39,7 +36,6 @@ module Device_config = struct
   type dev = {
     dev : Cu.Device.t;
     primary_context : Cu.Context.t;
-    set_builtins_in : Cu.Module.t -> unit;
     resident_threads : int;
         (** Multiprocessors x threads per multiprocessor: every thread the device can keep resident,
             which the driver backs a kernel's local memory for (gh-ocannl-1773). *)
@@ -82,7 +78,7 @@ module Slab = struct
   let pools : (int * int, buffer_ptr * int) Hashtbl.Poly.t = Hashtbl.Poly.create ()
   let on_invalidate_merge_slab : (device -> unit) ref = ref (fun _ -> ())
 
-  let alloc_pool ?mode:_ (device : device) ~pool_id ~size_in_bytes ~alignment:_ =
+  let alloc_pool (device : device) ~pool_id ~size_in_bytes =
     set_ctx device.dev.primary_context;
     let key = (device.device_id, pool_id) in
     let size_in_bytes = max 1 size_in_bytes in
@@ -150,7 +146,11 @@ module Slab = struct
             device.runner)
 end
 
-(* [initialized_devices] never forgets its entries. *)
+(* [initialized_devices] never forgets its entries. An ordinal is marked before its stream is
+   created, so a later open that observes the mark -- a retry after stream creation failed, or an
+   open after another domain's -- skips the printf FIFO setup (CUDA refuses the limit once a printf
+   kernel has launched). Check and mark are not atomic: two domains opening the same ordinal at once
+   can both set the limit. *)
 let initialized_devices = Hash_set.create (module Int)
 let initialized = ref false
 
@@ -266,7 +266,7 @@ end = struct
      it in place when a larger node arrives ([Slab.alloc_pool] overwrites the reserved entry). *)
   let opt_alloc_merge_buffer ~size_in_bytes (device : device) : unit =
     if device.merge_buffer_capacity < size_in_bytes || Option.is_none !(device.merge_buffer) then
-      Slab.alloc_pool device ~pool_id:merge_buffer_pool_id ~size_in_bytes ~alignment:1
+      Slab.alloc_pool device ~pool_id:merge_buffer_pool_id ~size_in_bytes
 
   let%track4_sexp finalize_device (device : device) =
     Cu.Context.set_current device.dev.primary_context;
@@ -378,9 +378,6 @@ end = struct
     Stdlib.Gc.finalise (fun _ -> Alloc_census.count_module_unloaded ()) m;
     m
 
-  (* No longer need runtime linking since Threefry is included directly in each kernel *)
-  let set_builtins_for_device ~primary_context:_ _kernel_module = assert !initialized
-
   let%track3_sexp get_device ~(ordinal : int) : device =
     let n = num_devices () in
     (* No devices at all is "this backend is not available here" ([Context.auto] moves on); asking
@@ -400,7 +397,6 @@ end = struct
     let default () =
       let dev = Cu.Device.get ~ordinal in
       let primary_context : Cu.Context.t = Cu.Context.get_primary dev in
-      let set_builtins_in = set_builtins_for_device ~primary_context in
       let attributes = Cu.Device.get_attributes dev in
       (* The memory query and the limit read below answer for the current context. *)
       set_ctx primary_context;
@@ -408,7 +404,6 @@ end = struct
         {
           dev;
           primary_context;
-          set_builtins_in;
           resident_threads =
             attributes.multiprocessor_count * attributes.max_threads_per_multiprocessor;
           total_memory = snd (Cu.Device.get_free_and_total_mem ());
@@ -429,20 +424,6 @@ end = struct
       result
     in
     Option.value_or_thunk !devices.(ordinal) ~default
-
-  let _cuda_properties =
-    let cache =
-      let%debug2_sexp f (ordinal : int) =
-        let dev = get_device ~ordinal in
-        lazy (Cu.Device.get_attributes dev.dev.dev)
-      in
-      lazy (Array.init (num_devices ()) ~f)
-    in
-    let%debug2_sexp get_props (device : device) : Cu.Device.attributes =
-      let cache = Lazy.force cache in
-      Lazy.force cache.(device.ordinal)
-    in
-    get_props
 
   let await (device : device) : unit =
     set_ctx device.dev.primary_context;
@@ -647,7 +628,6 @@ end = struct
           include Cuda_like_config.Cuda
 
           let builtins = Builtins_cuda.builtins
-          let extra_blacklist = []
         end)
         (Input)
 
@@ -1433,7 +1413,6 @@ end = struct
         | None ->
             set_ctx ctx;
             let run_module = load_module program.ptx in
-            prior_context.device.dev.set_builtins_in run_module;
             program.modules <- (ctx, run_module) :: program.modules;
             run_module)
 
@@ -2591,12 +2570,6 @@ end = struct
                  %{message}"]
         | _ -> None)
     | _ -> None
-
-  let get_debug_info (device : device) =
-    let tot, unr, unf = Cu.Stream.total_unreleased_unfinished_delimited_events device.runner in
-    let i2s = [%sexp_of: int] in
-    Sexp.message "cuda_stream_debug"
-      [ ("total_events", i2s tot); ("unreleased_events", i2s unr); ("unfinished_events", i2s unf) ]
 end
 
 (* Compute capability and device limits require a device query. The running driver identifies itself

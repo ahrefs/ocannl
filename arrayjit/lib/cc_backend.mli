@@ -149,9 +149,6 @@ type split_settings = { part_weight : int; jobs : int; unit_min_bytes : int }
     units, by concurrent compiler processes, linked into one library ([cc_compile_jobs]; always 1
     off Unix). [unit_min_bytes]: the least source a unit holds ([cc_compile_unit_min_bytes]). *)
 
-val split_settings : unit -> split_settings
-(** The settings in force: the configuration, or {!with_split_settings}'s. *)
-
 val with_split_settings : split_settings -> (unit -> 'a) -> 'a
 (** Runs [f] with these settings instead of the configured ones, then restores the previous ones:
     for a test comparing a split compile with a whole one in one process. Not domain-local. *)
@@ -180,9 +177,6 @@ val classify_load_refusal : library_present:bool -> string -> load_refusal
 val load_refusal_severity : load_refusal -> Ir.Schedule_outcome.severity
 (** The severity of the [dlopen]-stage rejection each class raises: [Compiler_bug] for
     [Load_defect], [Environment] for the other two. *)
-
-val signing_retry_pause : float
-(** Seconds {!load_retrying_signing_refusal}'s caller in the backend pauses before its one retry. *)
 
 type 'lib load_outcome =
   | Loaded of 'lib

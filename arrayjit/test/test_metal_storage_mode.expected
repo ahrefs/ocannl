@@ -1,6 +1,0 @@
-Local                  -> Shared
-On_device              -> Shared
-Effectively_constant   -> Shared
-Never_virtual          -> Shared
-Virtual                -> Shared
-None                   -> Shared

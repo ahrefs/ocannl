@@ -213,11 +213,10 @@ val backend_facts : backend -> Ir.Backend_intf.backend_facts
 
 (** {2 Contexts wrapped with their backend}
 
-    A closed disjunction over the implemented backends' context types: matching two values on the
-    same constructor recovers type equality directly, which is what lets [Context.copy] fall onto
-    the backend-specific [device_to_device] when both contexts come from the same backend. Matching
-    it by hand is rarely necessary — {!unwrap}, {!pair_contexts}, {!query} and {!with_backend}
-    dispatch through the one match each direction needs. *)
+    A backend context together with which backend it comes from. Two wrapped contexts from the same
+    backend have equal type components, which is what lets [Context.copy] fall onto the
+    backend-specific [device_to_device]: {!unwrap}, {!pair_contexts}, {!query} and {!with_backend}
+    recover those components. *)
 
 type ('dev, 'runner, 'event) backend_module =
   (module Ir.Backend_intf.Backend
@@ -228,22 +227,19 @@ type ('dev, 'runner, 'event) backend_module =
     dispatchers here are written against, and the annotation a [ctx_op]/[ctx_query] closure needs to
     unpack its module argument. *)
 
-type wrapped_context =
-  | Cc_ctx of Cc_b.context
-  | Multidev_cc_ctx of Multidev_cc_b.context
-  | Cuda_ctx of Cuda_b.context
-  | Hip_ctx of Hip_b.context
-  | Metal_ctx of Metal_b.context
+type wrapped_context
+(** A closed disjunction over the backends' context types, one case per backend, kept abstract:
+    {!unwrap} and {!pair_contexts} recover what a value holds. *)
 
 type ('dev, 'runner, 'event) backend_impl = {
   bi_backend : backend;
   bi_module : ('dev, 'runner, 'event) backend_module;
   bi_wrap : ('dev, 'runner, 'event) Ir.Backend_intf.context -> wrapped_context;
 }
-(** Everything a {!wrapped_context} constructor statically implies: which backend it is, its
-    singleton module at that constructor's type components, and the constructor itself (to rebuild
-    the wrapper around a derived context). One record per backend, so the correspondence
-    [Cc_ctx <-> Cc <-> Cc_b] is written once rather than once per dispatcher. *)
+(** Everything a {!wrapped_context}'s backend statically implies: which backend it is, its singleton
+    module at that backend's type components, and the wrapping (to rebuild the wrapper around a
+    derived context). One record per backend, so the correspondence between a backend, its singleton
+    module and its wrapping is written once rather than once per dispatcher. *)
 
 type packed_impl = Packed_impl : ('dev, 'runner, 'event) backend_impl -> packed_impl
 

@@ -31,8 +31,8 @@ type upload_tenant = {
 type upload_arena = {
   arena_pool_id : int;
   arena_mode : Tnode.memory_mode option;
-      (** The residency hint the arena's slab was allocated with; only nodes with the same hint
-          share it. *)
+      (** The packing key: only nodes with this residency hint share the arena. The slab itself is
+          allocated by size alone. *)
   capacity : int;
   mutable tenants : upload_tenant list;
       (** Newest first. Retirement trims the tail until it reaches a tenant still held by a
@@ -1845,11 +1845,11 @@ let simd_reduce_lanes_for ~vector_bytes ~elt_bytes ~extent =
 module type Slab_alloc = sig
   type device
 
-  val alloc_pool :
-    ?mode:Tnode.memory_mode -> device -> pool_id:int -> size_in_bytes:int -> alignment:int -> unit
-  (** Allocates the slab for [pool_id] on [device]. The optional [?mode] carries the tnode's memory
-      mode so backends can pick a storage mode (Metal private vs. shared); backends that do not care
-      ignore it. *)
+  val alloc_pool : device -> pool_id:int -> size_in_bytes:int -> unit
+  (** Allocates the slab for [pool_id] on [device]. The base is aligned by the backend's own
+      allocator ([Ops.buffer_alignment] on the CPU backends, the driver's allocation granule on the
+      GPU ones), which covers every element precision; every slab of a backend has the same storage
+      mode. *)
 
   val free_pool : (device -> pool_id:int -> unit) option
   (** Frees the slab for [pool_id] and drops its table entry. [None] for backends that rely on GC.
@@ -2328,10 +2328,6 @@ module type Backend_device_common = sig
 
   val get_global_debug_info : unit -> Sexp.t
   (** Global debug information; backend-specific and might evolve independently on the backends. *)
-
-  val get_debug_info : device -> Sexp.t
-  (** Per-device debug information; backend-specific and might evolve independently on the backends
-  *)
 
   val await : device -> unit
   (** Blocks till the device becomes idle, i.e. synchronizes the device's runner. *)

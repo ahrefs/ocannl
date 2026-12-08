@@ -408,7 +408,6 @@ module Make (Dialect : sig
   val bf16_typ : string
   val fp8_typ : string
   val builtins : (string * string * string list) list
-  val extra_blacklist : string list
   val bf16_arithmetic_intrinsics : bool
   val bf16_relu : string * string
   val tanh_approx : unit -> string
@@ -457,7 +456,6 @@ struct
     ident_blacklist @ C_syntax.cpp_keywords
     @ C_syntax.builtin_idents Dialect.builtins
     @ [ "threadIdx"; "blockIdx"; "blockDim"; "gridDim"; "warpSize" ]
-    @ Dialect.extra_blacklist
 
   (* Qualified: [include C_syntax.Pure_C_config] above brings its own empty [vendor_routine_idents]
      into scope, which an unqualified reference here would pick up. *)

@@ -37,7 +37,6 @@ module Cuda_config =
       include Ir.Cuda_like_config.Cuda
 
       let builtins = Builtins_cuda.builtins
-      let extra_blacklist = []
     end)
     (struct
       let procs = [||]
@@ -49,7 +48,6 @@ module Hip_config =
       include Ir.Cuda_like_config.Hip
 
       let builtins = Builtins_hip.builtins
-      let extra_blacklist = []
     end)
     (struct
       let procs = [||]
