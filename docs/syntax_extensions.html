@@ -1289,9 +1289,12 @@ spec without a program around it.</li>
 <ul>
 <li>Depending on the mode, either a alphabetic character or an
 alphanumeric identifier provides an axis variable.</li>
-<li>Dhe underscore <code>_</code> is a placeholder to align other axes,
-but does not specify anything for the given axis (it is not a
-variable).</li>
+<li>The underscore <code>_</code> is a placeholder to align other axes,
+but does not specify anything for the given axis (it is not a variable):
+each <code>_</code> is an axis of its own, which no other axis of the
+spec names, so <code>x ++ &quot;__ =&gt; 0&quot;</code> sums a 2x3 <code>x</code>,
+and a result-side <code>_</code> is not an operand’s <code>_</code>. A
+placeholder cannot be captured (gh-ocannl-2637).</li>
 <li>A number specifies the particular dimension within the axis,</li>
 <li>A <code>+</code> sign specifies a convolution input axis with the
 output on the left of <code>+</code> and the kernel on the right of
