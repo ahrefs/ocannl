@@ -13502,6 +13502,19 @@
  (modules peel_dead_level)
  (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.ir))
 
+; persistence_header_bound pins gh-ocannl-2654: a checkpoint header is bounded by the file
+; it sits in, not by a fixed byte count; it writes one ~100 MB checkpoint to the temp directory.
+
+(test
+ ; ocannl-backend: cc -- the only context is an explicit Context.cpu (), and nothing is compiled.
+ (name persistence_header_bound)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules persistence_header_bound)
+ (libraries base ocannl stdio arrayjit.verdict arrayjit.ir arrayjit.context)
+ (preprocess
+  (pps ppx_string)))
+
 ; persistent_state pins gh-ocannl-793 on a plain %cd accumulator: an =: whose right-hand side names
 ; its lhs persists across runs with no materialization call, and forcing it virtual is refused with
 ; a message naming the node, its placement and the remedy.

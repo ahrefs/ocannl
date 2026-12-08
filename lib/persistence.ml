@@ -218,17 +218,28 @@ let write_header oc header =
   Stdlib.output_string oc header_str;
   Stdlib.output_string oc (String.make (padded_len - len) ' ')
 
+(* The only bound on the header is the file it sits in (gh-ocannl-2654): a length field claiming
+   more bytes than follow it is corrupt, and is refused before a buffer of that size is allocated.
+   The field itself is a signed 32-bit count, so no header past 2^31 - 1 bytes can be expressed at
+   all. *)
 let read_header ic =
   let len =
     try Stdlib.input_binary_int ic
     with End_of_file -> failwith "read_header: unexpected end of file (header length)"
   in
-  if len < 0 || len > 100_000_000 then
-    failwith ("read_header: invalid header length: " ^ Int.to_string len);
-  let buf = Bytes.create len in
-  (try Stdlib.really_input ic buf 0 len
-   with End_of_file -> failwith "read_header: unexpected end of file (header data)");
-  let header_str = String.strip (Bytes.to_string buf) in
+  let remaining = Stdlib.in_channel_length ic - Stdlib.pos_in ic in
+  if len < 0 || len > remaining then
+    failwith
+      [%string
+        "read_header: invalid header length %{len#Int}: the file has %{remaining#Int} bytes after \
+         the length field"];
+  (* Read straight into a string, with no [Bytes] buffer copied into one afterwards. A corrupt
+     length that still fits the file (the payloads count toward it) is still read in full, up to the
+     field's 2 GiB, and [String.strip] may copy it again, before the parse rejects it. *)
+  let header_str =
+    try String.strip (Stdlib.really_input_string ic len)
+    with End_of_file -> failwith "read_header: unexpected end of file (header data)"
+  in
   let sexp = Sexplib.Sexp.of_string header_str in
   checkpoint_header_of_sexp sexp
 
