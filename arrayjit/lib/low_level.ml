@@ -8386,16 +8386,15 @@ let simplify_llc static_indices llc =
       round_float ~tn:(Some tn) ~scope:None ~eval:(Lazy.force tn.Tn.storage_prec) llsc
     in
     match llc with
-    | Seq (c1, c2) ->
-        let c1 = loop c1 in
-        Seq (c1, loop c2)
-    | For_loop ({ body; _ } as for_config) -> For_loop { for_config with body = loop body }
+    (* No scalar child: the map only walks the statement children, in order. *)
+    | Seq _ | For_loop _ | Tile_mma _ | Zero_out _ | Declare_local _ | Noop | Comment _
+    | Staged_compilation _ | Workgroup_barrier ->
+        map_stmt_bodies ~stmt:loop llc
     | Scan_loop ({ carried; body; _ } as scan_config) ->
         let carried =
           List.map carried ~f:(fun c -> { c with init = at_storage c.prev.tn c.init })
         in
         Scan_loop { scan_config with carried; body = loop body }
-    | Zero_out _ -> llc
     | Set ({ tn; llsc; _ } as set) -> Set { set with llsc = at_storage tn llsc }
     | Set_dynamic ({ tn; dyn_value = v, p; llsc; _ } as set) ->
         let v = round_float ~tn:(Some tn) ~scope:None ~eval:p v in
@@ -8416,13 +8415,10 @@ let simplify_llc static_indices llc =
                   ~eval:(Lazy.force id.tn.Tn.storage_prec)
                   llsc )
         | None -> Set_local (id, at_storage id.tn llsc))
-    | If { cond = v, p; body } ->
-        (* A guard feeds no node: the fp16 check passes it, and it is rounded at its own
-           precision. *)
-        let v = round_float ~tn:None ~scope:None ~eval:p v in
-        If { cond = (v, p); body = loop body }
-    | Tile_mma ({ fallback; _ } as tm) -> Tile_mma { tm with fallback = loop fallback }
-    | Declare_local _ | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier -> llc
+    | If { cond = _, p; _ } ->
+        (* A guard feeds no node: the fp16 check passes it, and it is rounded at its own precision,
+           before the body. *)
+        map_stmt_children ~stmt:loop ~scalar:(round_float ~tn:None ~scope:None ~eval:p) llc
   and round_float ~tn ~scope ~eval llsc =
     let loop = round_float ~tn ~scope ~eval in
     let own (v, p) = (round_float ~tn ~scope ~eval:p v, p) in
