@@ -17175,6 +17175,15 @@
   arrayjit.ir
   arrayjit.utils))
 
+(test
+ ; ocannl-backend: none -- builds Row constraints by hand and solves their projection equations with
+ ; Row.solve_proj_equations; there is no lowering and no context in the run.
+ (name site_tag_projection)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules site_tag_projection)
+ (libraries base ocannl stdio arrayjit.verdict))
+
 ; The matmul sketch family as a refinement tree (gh-ocannl-514 phase 1): golden of the seed
 ; enumeration under synthetic limits (pure in the lowering, so GPU legs need no GPU).
 

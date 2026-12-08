@@ -901,6 +901,15 @@ files.
   `join_dim` in `solve_row_ineq`'s GLB merge (whose wildcards keep a side instead of demoting to the
   top) each need a hand-written arm; that audit is the checklist a new dim constructor comes with
   (learned adding `Row.Sym`, gh-ocannl-490).
+- A solver site that mints a dimension tags it with `~site:N` (`Row.site_tag`, printed `s<N>` by
+  `Projection_and_size`), never `~proj_id:N`: projection inference reads any present `proj_id` as a
+  projection, and `populate_dim_proj_in_solved` fills only absent ones, so a literal id minted in
+  `derive_projections`' local solve would merge the classes of two axes closed at one site, or pin
+  the genuine projection of that number (gh-ocannl-2630; `test/operations/site_tag_projection.ml`,
+  whose census saw no tag in the local environment `populate_dim_proj_in_solved` receives, nor in
+  any dimension `get_proj_equations` reads or substitutes, before the split). `Proj_id.t` is
+  private: only `Proj_id.fresh` mints one, and `Row.For_testing.default_dim_with_proj_id` gives
+  tests that hand-build projection equations a literal id.
 - Projection ids live on the `Dim`s of a shape's rows, and `fresh_proj_ids` freshens a shape IN
   PLACE, so one tensor that is several operands of one step (`(w, w) ++^ ...`, `m +* "a, b; b, c
   => a, c" m`, `m * m`) used to give every occurrence the same ids: the solver equated the axes the

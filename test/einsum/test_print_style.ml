@@ -3,7 +3,7 @@ let test_print_styles () =
   Stdio.printf "Testing print_style functionality:\n\n";
 
   (* Create a solved dimension with all possible attributes *)
-  let solved_dim_full = { d = 28; basis = "height"; proj_id = None } in
+  let solved_dim_full = { d = 28; basis = "height"; proj_id = None; site = None } in
 
   (* Create a dimension with projection by using fresh_row_proj *)
   let row_with_dim =
@@ -21,11 +21,11 @@ let test_print_styles () =
 
   (* Create a solved dimension with minimal attributes (the unannotated [default] tag, the totality
      analog of the old [None]). *)
-  let solved_dim_minimal = { d = 64; basis = default_basis; proj_id = None } in
+  let solved_dim_minimal = { d = 64; basis = default_basis; proj_id = None; site = None } in
 
   (* The reserved broadcast-top tag is visible in Only_bases but prints bare (no prefix) in
      size-oriented styles, like the unannotated [default]. *)
-  let solved_dim_bcast = { d = 1; basis = bcast_if_1; proj_id = None } in
+  let solved_dim_bcast = { d = 1; basis = bcast_if_1; proj_id = None; site = None } in
 
   (* Create a variable dimension *)
   let var_dim_named = get_var ~name:"channels" () in

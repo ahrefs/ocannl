@@ -15,9 +15,11 @@ A tensor shape in OCANNL is composed of three rows of axes: batch, input and out
 A row is a sequence of axes of a single kind: batch, input, or output. The shape type incorporates information relevant to inference, in particular shape variables: both for individual axes (`dim` variables), and for extending a row with more axes (`row` variables). Currently, all rows are (independently) broadcastable: can be broadcasted to a larger number of axes. However, in OCANNL the broadcasting can happen "in the middle", with not only the given trailing axes fixed, but also with the given leading axes fixed. (TODO: clarify here the precise logic as it is implemented, I'm not sure this description is correct.)
 
 ```ocaml
-type solved_dim = { d : int; basis : string; proj_id : proj_id option }
+type solved_dim = { d : int; basis : string; proj_id : proj_id option; site : site_tag option }
 (** A single axis in a shape. [basis] is total: unannotated user axes carry the reserved
-    ["default"] tag, and the claim-free broadcast top carries the reserved ["bcast_if_1"] tag. *)
+    ["default"] tag, and the claim-free broadcast top carries the reserved ["bcast_if_1"] tag.
+    [proj_id] is for projection inference only; [site] tags the solver site that minted the axis,
+    for reading traces, and is never a projection id (gh-ocannl-2630). *)
 
 type convolution = { dilation : int; kernel : dim; use_padding : bool }
 (** Convolution parameters. *)

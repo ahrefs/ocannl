@@ -24,7 +24,7 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
 
-let x_dim = Row.get_default_dim ~d:5 ~proj_id:1_790_001 ()
+let x_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_790_001
 let var name : Row.dim = Var (Row.get_var ~name ())
 let eq d1 d2 : Row.constraint_ = Dim_eq { d1; d2; origin = [] }
 let strided over : Row.dim = Affine { stride = 2; over; conv = None; stride_offset = 0 }

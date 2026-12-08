@@ -31,7 +31,21 @@ type dim_cmp = Dim_var.comparator_witness
 type dim_var_set = Set.M(Dim_var).t [@@deriving equal, hash, compare, sexp]
 type 'a dim_map = 'a Map.M(Dim_var).t [@@deriving equal, sexp]
 
-module Proj_id = struct
+(* A projection id is minted only by [fresh], or by [For_testing.literal] for tests that hand-build
+   projection equations: the type is private, so no solver site can write a literal one
+   (gh-ocannl-2630). *)
+module Proj_id : sig
+  type t = private Proj_id of int [@@deriving equal, hash, compare, sexp]
+
+  val to_string : t -> string
+  val fresh : unit -> t
+
+  include Comparator.S with type t := t
+
+  module For_testing : sig
+    val literal : int -> t
+  end
+end = struct
   type t = Proj_id of int [@@deriving equal, hash, compare, sexp]
 
   let to_string (Proj_id i) = Int.to_string i
@@ -50,6 +64,10 @@ module Proj_id = struct
     let compare = compare
     let sexp_of_t = sexp_of_t
   end)
+
+  module For_testing = struct
+    let literal i = Proj_id i
+  end
 end
 
 type proj_id = Proj_id.t [@@deriving equal, hash, compare, sexp]
@@ -66,7 +84,18 @@ let bcast_if_1 = "bcast_if_1"
    It is an ordinary atom, incompatible with other named bases (including [bcast_if_1]). *)
 let default_basis = "default"
 
-type solved_dim = { d : int; basis : string; proj_id : proj_id option }
+(* Which minting site of the solver produced a dimension: provenance for reading solver traces,
+   printed as [s<n>] by [Projection_and_size]. A type of its own, never a projection id, so no site
+   can reach projection inference: [populate_dim_proj_in_solved] gives a site-tagged dimension a
+   fresh [proj_id] like any other (gh-ocannl-2630). *)
+type site_tag = Site of int [@@deriving equal, hash, compare, sexp]
+
+type solved_dim = {
+  d : int;
+  basis : string;
+  proj_id : proj_id option;
+  site : site_tag option; [@sexp.option]
+}
 [@@deriving equal, hash, compare, sexp]
 
 type convolution = { dilation : int; kernel : dim; use_padding : bool }
@@ -82,12 +111,13 @@ and dim =
 and sym_dim = { sym : Ir.Indexing.static_symbol; sym_basis : string; sym_proj_id : proj_id option }
 [@@deriving equal, hash, compare, sexp]
 
-(* Two solved or symbolic dimensions are equal whatever projection ids they carry, at the top
-   constructor only: under an [Affine] or a [Concat] the derived equality compares the ids, and
+(* Two solved or symbolic dimensions are equal whatever projection ids and site tags they carry, at
+   the top constructor only: under an [Affine] or a [Concat] the derived equality compares them, and
    [compare_dim] and [hash_dim] always see them. *)
 let equal_dim d1 d2 =
   match (d1, d2) with
-  | Dim { d = d1; basis = b1; proj_id = _ }, Dim { d = d2; basis = b2; proj_id = _ } ->
+  | ( Dim { d = d1; basis = b1; proj_id = _; site = _ },
+      Dim { d = d2; basis = b2; proj_id = _; site = _ } ) ->
       d1 = d2 && String.equal b1 b2
   | ( Sym { sym = s1; sym_basis = b1; sym_proj_id = _ },
       Sym { sym = s2; sym_basis = b2; sym_proj_id = _ } ) ->
@@ -151,15 +181,15 @@ let get_var ?name () : dim_var =
    surfaces every construction site and forces a provenance decision. Use [get_bcast_dim] for the
    broadcast top (scalars, rank-broadening) and [get_default_dim] for unannotated user/derived
    atoms. *)
-let get_dim ~d ~basis ?proj_id () =
-  let proj_id = Option.map ~f:(fun p -> Proj_id.Proj_id p) proj_id in
-  Dim { d; basis; proj_id }
+let get_dim ~d ~basis ?site () =
+  let site = Option.map ~f:(fun n -> Site n) site in
+  Dim { d; basis; proj_id = None; site }
 
 (* Mint the claim-free broadcast top (or, at sizes > 1, an inert [bcast_if_1] atom). *)
-let get_bcast_dim ~d ?proj_id () = get_dim ~d ~basis:bcast_if_1 ?proj_id ()
+let get_bcast_dim ~d ?site () = get_dim ~d ~basis:bcast_if_1 ?site ()
 
 (* Mint an unannotated user/derived atom. *)
-let get_default_dim ~d ?proj_id () = get_dim ~d ~basis:default_basis ?proj_id ()
+let get_default_dim ~d ?site () = get_dim ~d ~basis:default_basis ?site ()
 
 (* The maximum extent of a symbolic dimension: the declared range of its static symbol. Symbolic
    dimensions are materialized at this extent (Tnode dims, projections product space) until
@@ -180,7 +210,7 @@ let sym_dim_extent_exn { sym; _ } =
    projection / Tnode boundary: until launch-time extent binding lands, symbolic axes iterate and
    allocate at their declared range. *)
 let solved_dim_of_sym ({ sym = _; sym_basis; sym_proj_id } as sdim) =
-  { d = sym_dim_extent_exn sdim; basis = sym_basis; proj_id = sym_proj_id }
+  { d = sym_dim_extent_exn sdim; basis = sym_basis; proj_id = sym_proj_id; site = None }
 
 (* {2 Session bookkeeping (gh-ocannl-1301)}
 
@@ -232,9 +262,8 @@ let drop_symbol_roles () = pending_roles := []
 
 (* Mint a symbolic dimension from a static-indexing symbol: a rigid constant equal only to itself
    during shape inference. Requires a declared [static_range >= 1] (checked eagerly). *)
-let get_sym_dim ?(basis = default_basis) ?proj_id sym =
-  let proj_id = Option.map ~f:(fun p -> Proj_id.Proj_id p) proj_id in
-  let sdim = { sym; sym_basis = basis; sym_proj_id = proj_id } in
+let get_sym_dim ?(basis = default_basis) sym =
+  let sdim = { sym; sym_basis = basis; sym_proj_id = None } in
   let extent = sym_dim_extent_exn sdim in
   if extent < 1 then
     raise
@@ -302,7 +331,7 @@ let window_input_basis ~(extent : solved_dim) ~(kernel : solved_dim) =
    window with it cannot contradict another one over the same output. *)
 let window_bases ~size ~tags ~derives =
   List.dedup_and_sort ~compare:String.compare (default_basis :: bcast_if_1 :: tags)
-  |> List.filter ~f:(fun basis -> derives { d = size; basis; proj_id = None })
+  |> List.filter ~f:(fun basis -> derives { d = size; basis; proj_id = None; site = None })
 
 let window_output_bases ~size ~(input : solved_dim) ~(kernel : solved_dim) =
   window_bases ~size ~tags:[ input.basis; kernel.basis ] ~derives:(fun extent ->
@@ -359,14 +388,15 @@ type print_style = Only_bases | Axis_size | Axis_number_and_size | Projection_an
    the common shape display readable; only user-meaningful named tags print their [tag=] prefix. *)
 let basis_size_prefix basis = if is_reserved_basis basis then "" else basis ^ "="
 
-let solved_dim_to_string style { d; basis; proj_id } =
+let solved_dim_to_string style { d; basis; proj_id; site } =
   match style with
   | Only_bases -> basis
   | Axis_size | Axis_number_and_size -> basis_size_prefix basis ^ Int.to_string d
   | Projection_and_size ->
       let size_part = Int.to_string d in
       let proj_part = match proj_id with None -> "" | Some pid -> "p" ^ Proj_id.to_string pid in
-      basis_size_prefix basis ^ size_part ^ proj_part
+      let site_part = match site with None -> "" | Some (Site n) -> "s" ^ Int.to_string n in
+      basis_size_prefix basis ^ size_part ^ proj_part ^ site_part
 
 let sym_dim_to_string style { sym; sym_basis; sym_proj_id } =
   let ident = Ir.Indexing.symbol_ident sym.Ir.Indexing.static_symbol in
@@ -885,7 +915,7 @@ let sum_solved_components (solved_dims : solved_dim list) =
              ( "concat: conflicting dimension bases",
                [ Dim_mismatch (List.map solved_dims ~f:(fun s -> Dim s)) ] )
   in
-  { d = total_d; basis; proj_id = None }
+  { d = total_d; basis; proj_id = None; site = None }
 
 let derived_window_basis (s : solved_dim) (k : solved_dim) =
   match window_input_basis ~extent:s ~kernel:k with
@@ -929,20 +959,21 @@ let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
             raise
             @@ Shape_error
                  ("solved dimensions for axis: incompatible stride", [ Dim_mismatch [ result ] ]);
-          Dim { d; basis; proj_id = None }
+          Dim { d; basis; proj_id = None; site = None }
       (* A padded extent is the stride's alone, whatever the kernel, as [unify_dim]'s padded arms
          and a stride-1 padded window have it (gh-ocannl-1968). *)
       | Affine
           { stride; over = Dim s; conv = None | Some { use_padding = true; _ }; stride_offset = _ }
         ->
-          Dim { d = s.d * stride; basis = stride_input_basis ~stride s; proj_id = None }
+          Dim
+            { d = s.d * stride; basis = stride_input_basis ~stride s; proj_id = None; site = None }
       | res -> res)
   | Concat dims -> (
       let dims = List.map dims ~f:(fun d -> s_dim_one ~keep_affine v ~value ~in_:d) in
       (* Filter out zero-dimension components *)
       let dims = List.filter dims ~f:(function Dim { d = 0; _ } -> false | _ -> true) in
       match dims with
-      | [] -> Dim { d = 0; basis = default_basis; proj_id = None }
+      | [] -> Dim { d = 0; basis = default_basis; proj_id = None; site = None }
       | [ single ] -> single
       | res when keep_affine -> Concat res
       | _ ->
@@ -1243,7 +1274,7 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
           else if quotient = 1 && Option.is_none num_var then
             (* The difference variables must all be 1 *)
             List.map diff_vars ~f:(fun v ->
-                Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~proj_id:42 (); origin })
+                Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:42 (); origin })
           else
             (* The product of difference variables equals the quotient *)
             let r =
@@ -1389,11 +1420,11 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
                   (* reminder is 1: equate all variables on both sides to 1 *)
                   let divided_by_eqs =
                     List.map divided_by ~f:(fun v ->
-                        Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~proj_id:43 (); origin })
+                        Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:43 (); origin })
                   in
                   let exact_vars_eqs =
                     List.map vars ~f:(fun v ->
-                        Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~proj_id:44 (); origin })
+                        Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:44 (); origin })
                   in
                   Some (divided_by_eqs @ exact_vars_eqs, Exact dims)
                 else if List.is_empty divided_by && List.length vars = 1 && reminder > 0 then
@@ -2137,7 +2168,7 @@ let%track5_sexp rec apply_rows_constraint ~stage origin (rows : row list) (const
                 (* Equate all product vars to d=1 and add Total_elems 1 for each row var *)
                 let var_eqs =
                   List.map all_product_vars ~f:(fun v ->
-                      Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~proj_id:45 (); origin })
+                      Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:45 (); origin })
                 in
                 (* The identity-reshape preference survives only if no axes were consumed, and goes
                    to a single row variable: the sole one, or the last output-kind one (mirroring
@@ -2382,8 +2413,7 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
               (Dim_eq { d1 = Var v; d2 = get_default_dim ~d:n (); origin } :: extras, env)
           | Num_elems 1, vs1, vs2 ->
               ( List.map
-                  ~f:(fun v ->
-                    Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~proj_id:46 (); origin })
+                  ~f:(fun v -> Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:46 (); origin })
                   (vs1 @ vs2)
                 @ extras,
                 env )
@@ -3450,7 +3480,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
           let with_residual rest sum basis =
             let r = sum - common in
             let claims = not (String.equal basis default_basis) in
-            let res = { d = r; basis; proj_id = None } in
+            let res = { d = r; basis; proj_id = None; site = None } in
             if claims && (r = 0 || Option.is_none (concat_claim res)) then None
             else if r = 0 then Some (Concat rest)
             else Some (Concat (rest @ [ Dim res ]))
@@ -3500,7 +3530,9 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
         && String.equal solved_basis default_basis
         && (residual = 0
            || Option.is_none
-                (concat_claim { d = residual; basis = Lazy.force residual_basis; proj_id = None }))
+                (concat_claim
+                   { d = residual; basis = Lazy.force residual_basis; proj_id = None; site = None })
+           )
       in
       match rest with
       | [ _ ] when lost_claim () -> conflict ()
@@ -4478,7 +4510,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
           (* Demote the bound to the broadcast top 1_(bcast_if_1): the two bounds are incompatible,
              so these axes broadcast. *)
           let demote () =
-            let glb = get_bcast_dim ~d:1 ~proj_id:47 () in
+            let glb = get_bcast_dim ~d:1 ~site:47 () in
             commit ~glb ~extra:[ Dim_eq { d1 = opnd; d2 = glb; origin } ] env
           in
           (* Equality-attempt-first GLB merge for non-[Dim] bounds (AC1): try to unify the incoming
@@ -4831,7 +4863,7 @@ let add_marks rn m =
 
 let equal_modulo_proj (r1 : t) (r2 : t) =
   let rec erase = function
-    | Dim d -> Dim { d with proj_id = None }
+    | Dim d -> Dim { d with proj_id = None; site = None }
     | Sym s -> Sym { s with sym_proj_id = None }
     | Var _ as d -> d
     | Affine { stride; over; conv; stride_offset } ->
@@ -5158,10 +5190,9 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
             | Var _, Var _ -> d1
             | Dim { d = 1; basis; _ }, _ when String.equal basis bcast_if_1 -> d1
             | _, Dim { d = 1; basis; _ } when String.equal basis bcast_if_1 -> d2
-            | Dim { d = n1; _ }, Dim { d = n2; _ } when n1 <> n2 ->
-                get_bcast_dim ~d:1 ~proj_id:48 ()
+            | Dim { d = n1; _ }, Dim { d = n2; _ } when n1 <> n2 -> get_bcast_dim ~d:1 ~site:48 ()
             | Dim { basis = b1; _ }, Dim { basis = b2; _ } when not (String.equal b1 b2) ->
-                get_bcast_dim ~d:1 ~proj_id:63 ()
+                get_bcast_dim ~d:1 ~site:63 ()
             | ( Affine
                   {
                     stride;
@@ -5179,7 +5210,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                     stride_offset = _;
                   } )
               when stride * s.d <> s'.d ->
-                get_bcast_dim ~d:1 ~proj_id:49 ()
+                get_bcast_dim ~d:1 ~site:49 ()
             | ( Affine
                   {
                     stride;
@@ -5190,7 +5221,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                 Dim s' )
               when (stride * (s.d - 1)) + effective_kernel_span ~dilation ~kernel_size:k.d <> s'.d
               ->
-                get_bcast_dim ~d:1 ~proj_id:50 ()
+                get_bcast_dim ~d:1 ~site:50 ()
             | ( Dim s',
                 Affine
                   {
@@ -5201,7 +5232,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                   } )
               when (stride * (s.d - 1)) + effective_kernel_span ~dilation ~kernel_size:k.d <> s'.d
               ->
-                get_bcast_dim ~d:1 ~proj_id:50 ()
+                get_bcast_dim ~d:1 ~site:50 ()
             | ( Affine
                   {
                     stride = stride1;
@@ -5217,7 +5248,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                     stride_offset = _;
                   } )
               when stride1 * s1.d <> stride2 * s2.d ->
-                get_bcast_dim ~d:1 ~proj_id:51 ()
+                get_bcast_dim ~d:1 ~site:51 ()
             | ( Affine
                   {
                     stride = stride1;
@@ -5236,13 +5267,13 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                    + effective_kernel_span ~dilation:dilation1 ~kernel_size:k1.d
                    <> (stride2 * (s2.d - 1))
                       + effective_kernel_span ~dilation:dilation2 ~kernel_size:k2.d ->
-                get_bcast_dim ~d:1 ~proj_id:52 ()
+                get_bcast_dim ~d:1 ~site:52 ()
             | Sym _, Sym _ when equal_dim d1 d2 -> d1
             | Sym _, Sym _ | Sym _, Dim _ | Dim _, Sym _ ->
                 (* A symbolic dimension is a rigid atom: incompatible with a different rigid bound,
                    so the join generalizes to the broadcast top (mirroring the differing-[Dim]
                    arms). [Sym] vs. [Affine]/[Concat] falls to the deferring wildcards below. *)
-                get_bcast_dim ~d:1 ~proj_id:64 ()
+                get_bcast_dim ~d:1 ~site:64 ()
             | Var _, Dim _ ->
                 hold_incoming := true;
                 d2
@@ -5442,7 +5473,7 @@ let%debug5_sexp rec close_dim_terminal ~deferred_dims ~(stage : stage) ~is_param
           else (
             refuse_concat_component_guess env v;
             let guess_d = if closure_guesses_empty env v then 0 else 1 in
-            [ Dim_eq { d1 = dim; d2 = get_bcast_dim ~d:guess_d ~proj_id:53 (); origin } ])
+            [ Dim_eq { d1 = dim; d2 = get_bcast_dim ~d:guess_d ~site:53 (); origin } ])
       | _ when not (is_stage6_up stage) -> [ Terminal_dim (is_param, dim, origin) ]
       | _ -> [])
   | Affine _ ->
@@ -5911,7 +5942,7 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
                       r2 =
                         {
                           beg_dims = [];
-                          dims = [ get_default_dim ~d:1 ~proj_id:60 () ];
+                          dims = [ get_default_dim ~d:1 ~site:60 () ];
                           bcast = Broadcastable;
                           prov;
                         };
@@ -5922,11 +5953,11 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
           | Num_elems 1, vs, _ when is_stage5_up stage ->
               ( no_further_axes ~guess:false ()
                 :: List.map vs ~f:(fun v ->
-                    let d2 = get_bcast_dim ~d:1 ~proj_id:54 () in
+                    let d2 = get_bcast_dim ~d:1 ~site:54 () in
                     Dim_eq { d1 = Var v; d2; origin }),
                 env )
           | Num_elems d, [], None when d <> 1 && is_stage3_up stage ->
-              let dim = get_default_dim ~d ~proj_id:55 () in
+              let dim = get_default_dim ~d ~site:55 () in
               ( [
                   Row_eq
                     {
@@ -5937,7 +5968,7 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
                 ],
                 env )
           | Num_elems d, [], Some { dims; _ } when d <> 1 && last_dim_is dims (( = ) d) ->
-              let dim = get_default_dim ~d ~proj_id:56 () in
+              let dim = get_default_dim ~d ~site:56 () in
               ( [
                   Row_eq
                     {
@@ -6224,8 +6255,8 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
 let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr =
   let guess_dim () =
     refuse_concat_component_guess env v;
-    if closure_guesses_empty env v then get_default_dim ~d:0 ~proj_id:56 ()
-    else get_bcast_dim ~d:1 ~proj_id:59 ()
+    if closure_guesses_empty env v then get_default_dim ~d:0 ~site:56 ()
+    else get_bcast_dim ~d:1 ~site:59 ()
   in
   match (glb, constr) with
   | Some (Dim { d; _ } as glb), At_least_dim { d_min = d2; _ } when d2 > d ->
@@ -6237,7 +6268,7 @@ let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr 
       (* Direct access at 0 is a strong heuristic for dimension 1 axis (e.g. result of a
          reduction). *)
       if is_stage7 stage && not defer_guess then
-        Some (Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~proj_id:57 (); origin })
+        Some (Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:57 (); origin })
       else None
   | Some glb, At_least_dim _ when is_stage6_up stage ->
       (* Direct indexing is a dim-carrying use: meet the use sites regardless of marking. *)
@@ -6254,7 +6285,7 @@ let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr 
       Some (Dim_eq { d1 = Var v; d2 = guess_dim (); origin })
   | Some _, Unconstrained_dim when is_stage6_up stage -> None
   | None, At_least_dim { d_min = d; _ } when is_stage7 stage && not defer_guess ->
-      Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d ~proj_id:58 (); origin })
+      Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d ~site:58 (); origin })
   | None, _ when is_stage7 stage && not defer_guess ->
       Some (Dim_eq { d1 = Var v; d2 = guess_dim (); origin })
   | _ -> None
@@ -6301,8 +6332,8 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
         let defer_guess = Set.mem deferred_dims v in
         let guess_dim () =
           refuse_concat_component_guess env v;
-          if closure_guesses_empty env v then get_default_dim ~d:0 ~proj_id:61 ()
-          else get_bcast_dim ~d:1 ~proj_id:62 ()
+          if closure_guesses_empty env v then get_default_dim ~d:0 ~site:61 ()
+          else get_bcast_dim ~d:1 ~site:62 ()
         in
         match find_dim env.dim_env v with
         | Some (Bounds_dim { is_in_param = true; _ }) when final ->
@@ -7453,7 +7484,7 @@ let rec row_to_bases env =
 
 let fresh_row_proj r =
   let rec fresh_dim = function
-    | Dim { d; basis; proj_id = _ } -> Dim { d; basis; proj_id = Some (Proj_id.fresh ()) }
+    | Dim sd -> Dim { sd with proj_id = Some (Proj_id.fresh ()) }
     | Sym s -> Sym { s with sym_proj_id = Some (Proj_id.fresh ()) }
     | Var _ as d -> d
     | Affine { stride; over; conv; stride_offset } ->
@@ -7468,7 +7499,7 @@ let fresh_row_proj r =
 
 let populate_dim_proj_in_solved env =
   let rec fresh_dim = function
-    | Dim { d; basis; proj_id = None } -> Dim { d; basis; proj_id = Some (Proj_id.fresh ()) }
+    | Dim ({ proj_id = None; _ } as sd) -> Dim { sd with proj_id = Some (Proj_id.fresh ()) }
     | Sym ({ sym_proj_id = None; _ } as s) -> Sym { s with sym_proj_id = Some (Proj_id.fresh ()) }
     | (Dim _ | Sym _ | Var _) as d -> d
     | Affine { stride; over; conv; stride_offset } ->
@@ -7614,10 +7645,10 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
     | Var v when Map.mem proj_axis_env v -> Solved (Map.find_exn proj_axis_env v)
     | Dim { d = 0; _ } -> Solved (Fixed_idx 0)
     | Dim ({ proj_id = Some proj_id; _ } as solved_dim) -> Proj (proj_id, solved_dim)
-    | Dim { d = 1; basis = _; proj_id = None } ->
+    | Dim { d = 1; proj_id = None; _ } ->
         (* d=1 dims created during constraint solving don't need iteration *)
         Solved (Fixed_idx 0)
-    | Dim { d; basis; proj_id = None } ->
+    | Dim { d; basis; proj_id = None; _ } ->
         raise
         @@ Shape_error
              ("to_proj: Dim without proj_id (d=" ^ Int.to_string d ^ ", basis=" ^ basis ^ ")", [])
@@ -7667,10 +7698,10 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
         match subst_dim ~keep_affine:true env d with
         | Dim { d = 0; _ } -> Solved (Fixed_idx 0)
         | Dim ({ proj_id = Some proj_id; _ } as solved_dim) -> Proj (proj_id, solved_dim)
-        | Dim { d = 1; basis = _; proj_id = None } ->
+        | Dim { d = 1; proj_id = None; _ } ->
             (* d=1 dims created during constraint solving don't need iteration *)
             Solved (Fixed_idx 0)
-        | Dim { d; basis; proj_id = None } ->
+        | Dim { d; basis; proj_id = None; _ } ->
             raise
             @@ Shape_error
                  ( "to_proj (subst): Dim without proj_id (d=" ^ Int.to_string d ^ ", basis=" ^ basis
@@ -7687,9 +7718,9 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
               List.map dims ~f:(fun d ->
                   match subst_dim ~keep_affine:true env d with
                   | Dim ({ proj_id = Some proj_id; _ } as solved_dim) -> (proj_id, solved_dim)
-                  | Dim { d; basis; proj_id = None } ->
+                  | Dim ({ proj_id = None; _ } as sd) ->
                       let proj_id = Proj_id.fresh () in
-                      (proj_id, { d; basis; proj_id = Some proj_id })
+                      (proj_id, { sd with proj_id = Some proj_id })
                   | Sym _ as dim -> raise @@ symbolic_concat_error dim
                   | _ ->
                       raise
@@ -8000,9 +8031,9 @@ let rec dim_to_proj proj_env : dim -> proj = function
         List.map dims ~f:(fun d ->
             match d with
             | Dim ({ proj_id = Some proj_id; _ } as solved_dim) -> (proj_id, solved_dim)
-            | Dim { d; basis; proj_id = None } ->
+            | Dim ({ proj_id = None; _ } as sd) ->
                 let proj_id = Proj_id.fresh () in
-                (proj_id, { d; basis; proj_id = Some proj_id })
+                (proj_id, { sd with proj_id = Some proj_id })
             | Sym ({ sym_proj_id = Some proj_id; _ } as s) -> (proj_id, solved_dim_of_sym s)
             | Sym ({ sym_proj_id = None; _ } as s) ->
                 let proj_id = Proj_id.fresh () in
@@ -8020,7 +8051,7 @@ let get_dim_index proj_env =
         (* Symbolic axes index like their materialized (maximum-extent) dimension. *)
         loop (Dim (solved_dim_of_sym s))
     | Dim { d; _ } when not @@ Idx.iterated d -> Idx.Fixed_idx 0
-    | Dim { d; basis; proj_id = None } as dim ->
+    | Dim { d; basis; proj_id = None; _ } as dim ->
         (* gh-ocannl-1790: every route through [Shape] freshens the projection ids of the step's
            shapes ([Shape.fresh_proj_ids]) before deriving the equations and indexing those dims, so
            only a direct caller indexing some other dim reaches this. *)
@@ -8560,3 +8591,21 @@ let product_dim_iterators proj_env =
       match Map.find proj_env.proj_to_index p with
       | Some (Idx.Iterator s) -> Some (p, d, s)
       | _ -> None)
+
+module For_testing = struct
+  let zero_pinned eqs =
+    List.filter_map eqs ~f:(function
+      | Proj_eq (Proj (p, _), Solved (Idx.Fixed_idx 0))
+      | Proj_eq (Solved (Idx.Fixed_idx 0), Proj (p, _)) ->
+          Some p
+      | _ -> None)
+
+  let default_dim_with_proj_id ~d ~proj_id =
+    Dim
+      {
+        d;
+        basis = default_basis;
+        proj_id = Some (Proj_id.For_testing.literal proj_id);
+        site = None;
+      }
+end

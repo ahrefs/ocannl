@@ -28,12 +28,17 @@ val is_reserved_basis : string -> bool
 (** Whether a basis tag is one of the reserved (claim-free) tags [default_basis] / [bcast_if_1],
     i.e. carries no user-meaningful naming claim. *)
 
-type solved_dim = { d : int; basis : string; proj_id : proj_id option }
+(** Which minting site of the solver produced a dimension: provenance for reading solver traces. A
+    type of its own, so a site never reaches projection inference as a projection id
+    (gh-ocannl-2630). *)
+type site_tag = Site of int [@@deriving equal, hash, compare, sexp]
+
+type solved_dim = { d : int; basis : string; proj_id : proj_id option; site : site_tag option }
 [@@deriving equal, hash, compare, sexp]
 (** A single axis in a shape. [basis] is the (total) semantic annotation on the dimension (e.g.
     ["rgb"] on a size-3 axis); two dimensions that must agree in size must also agree on [basis].
     Unannotated user axes carry [default_basis]; the broadcast top carries [bcast_if_1]. [proj_id]
-    is used for projection inference, and abused for provenance tracking during shape inference. *)
+    is used for projection inference only; [site] records provenance during shape inference. *)
 
 type convolution = { dilation : int; kernel : dim; use_padding : bool }
 [@@deriving equal, hash, compare, sexp]
@@ -63,17 +68,18 @@ and dim =
 and sym_dim = { sym : Ir.Indexing.static_symbol; sym_basis : string; sym_proj_id : proj_id option }
 [@@deriving equal, hash, compare, sexp]
 
-val get_dim : d:int -> basis:string -> ?proj_id:int -> unit -> dim
-(** Mint a dimension with an explicit (required) basis tag. *)
+val get_dim : d:int -> basis:string -> ?site:int -> unit -> dim
+(** Mint a dimension with an explicit (required) basis tag and no projection id: projection
+    inference mints its own. [site] tags the minting site (see {!site_tag}). *)
 
-val get_bcast_dim : d:int -> ?proj_id:int -> unit -> dim
+val get_bcast_dim : d:int -> ?site:int -> unit -> dim
 (** Mint the claim-free broadcast top [d_(bcast_if_1)] (at [d = 1] the top of the broadcast order;
     at sizes > 1 an inert atom). Use at scalar / rank-broadening / GLB-demotion sites. *)
 
-val get_default_dim : d:int -> ?proj_id:int -> unit -> dim
+val get_default_dim : d:int -> ?site:int -> unit -> dim
 (** Mint an unannotated user/derived atom [d_(default)]. *)
 
-val get_sym_dim : ?basis:string -> ?proj_id:int -> Ir.Indexing.static_symbol -> dim
+val get_sym_dim : ?basis:string -> Ir.Indexing.static_symbol -> dim
 (** Mint a symbolic dimension from a static-indexing symbol. The symbol must have a declared
     [static_range] (raises {!Utils.User_error} otherwise): the range is the maximum extent, used to
     size allocations and projections until launch-time extent binding lands. *)
@@ -420,8 +426,9 @@ type proj_env [@@deriving sexp_of]
 val fresh_row_proj : t -> t
 
 val equal_modulo_proj : t -> t -> bool
-(** Row equality ignoring projection ids: they are scratch metadata each projection derivation
-    re-mints ({!fresh_row_proj}), not part of a row's committed content. *)
+(** Row equality ignoring projection ids and site tags: the ids are scratch metadata each projection
+    derivation re-mints ({!fresh_row_proj}), and the tags provenance; neither is part of a row's
+    committed content. *)
 
 val populate_dim_proj_in_solved : environment -> environment
 
@@ -585,3 +592,14 @@ val with_substitution_cross_check : (unit -> 'a) -> 'a
 
 val substitution_cross_checked : unit -> bool
 (** Whether solutions are cross-checked now: by the setting or {!with_substitution_cross_check}. *)
+
+module For_testing : sig
+  val zero_pinned : proj_equation list -> proj_id list
+  (** The projections the equations equate directly to [Fixed_idx 0]. *)
+
+  val default_dim_with_proj_id : d:int -> proj_id:int -> dim
+  (** An unannotated dimension carrying the literal projection id [proj_id], for tests that
+      hand-build projection equations. Literal ids share the namespace projection inference mints
+      from 1, so keep them away from the ids a test's own projections mint. No solver site can mint
+      one: they tag dimensions with a {!site_tag} instead (gh-ocannl-2630). *)
+end
