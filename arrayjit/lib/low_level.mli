@@ -457,7 +457,16 @@ val map_stmt_children :
     gh-ocannl-2666): [Seq]'s first statement before its second, a [Scan_loop]'s carried initializers
     (in list order) before its body, an [If]'s condition before its body, a write's indices before
     its operands, a [Tile_mma]'s [d], [a], [b] indices before its [fallback]. An effectful callback
-    (one minting symbols, scopes or nodes) can rely on it. *)
+    (one minting symbols, scopes or nodes) can rely on it.
+
+    Without [idx], a node with no mapped child (a leaf, a [Get], a [Get_merge_buffer]) is returned
+    as it is, and a [Tile_mma] keeps its operand pairs. *)
+
+val map_stmt_bodies : stmt:(t -> t) -> t -> t
+(** The statement-position half of {!map_stmt_children} (row D3 of gh-ocannl-2666): maps only the
+    sub-statements ([Seq]'s two, a loop's, a scan's or a guard's body, a [Tile_mma]'s [fallback]),
+    left to right, and copies every scalar operand, carried initializer and index. A statement with
+    no sub-statement is returned as it is. For walks that never enter scalar positions. *)
 
 val map_scalar_children :
   stmt:(t -> t) ->

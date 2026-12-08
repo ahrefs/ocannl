@@ -117,3 +117,11 @@ map_stmt_children maps every statement's children left to right, in declaration 
 map_scalar_children maps every scalar's children left to right, in declaration order: true
 fold_stmt_children visits exactly the children map_stmt_children maps, in its order: true
 fold_scalar_children visits exactly the children map_scalar_children maps, in its order: true
+map_stmt_bodies visits exactly the sub-statements map_stmt_children maps, in its order: true
+map_stmt_bodies builds what map_stmt_children builds with every scalar kept: true
+map_stmt_bodies keeps a scan's carried list physically while it rebuilds the body: true
+map_stmt_bodies keeps a Tile_mma's operand pairs physically: true
+without ~idx, map_stmt_children keeps a Tile_mma's operand pairs physically: true
+map_stmt_bodies returns a statement with no sub-statement physically: true
+without ~idx, map_stmt_children returns a statement it maps no child of physically: true
+without ~idx, map_scalar_children returns a scalar it maps no child of physically: true

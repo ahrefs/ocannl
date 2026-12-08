@@ -673,6 +673,8 @@ let map_stmt_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (c 
       let v = scalar v in
       Set_from_vec { sv with idcs; arg = (v, vp) }
   | Set_local (id, llsc) -> Set_local (id, scalar llsc)
+  | Tile_mma ({ fallback; _ } as tm) when Option.is_none idx ->
+      Tile_mma { tm with fallback = stmt fallback }
   | Tile_mma ({ d = dt, di; a = at, ai; b = bt, bi; fallback; _ } as tm) ->
       let di = map_idcs di in
       let ai = map_idcs ai in
@@ -680,18 +682,36 @@ let map_stmt_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (c 
       let fallback = stmt fallback in
       Tile_mma { tm with d = (dt, di); a = (at, ai); b = (bt, bi); fallback }
 
+(** The statement-position half of {!map_stmt_children}: maps only the sub-statements, left to
+    right, and keeps every scalar operand and index where it is, so a statement with no
+    sub-statement is returned as it is. *)
+let map_stmt_bodies ~(stmt : t -> t) (c : t) : t =
+  match c with
+  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
+  | Set _ | Set_dynamic _ | Set_from_vec _ | Set_local _ ->
+      c
+  | Seq (a, b) ->
+      let a = stmt a in
+      let b = stmt b in
+      Seq (a, b)
+  | For_loop fc -> For_loop { fc with body = stmt fc.body }
+  | Scan_loop sc -> Scan_loop { sc with body = stmt sc.body }
+  | If i -> If { i with body = stmt i.body }
+  | Tile_mma tm -> Tile_mma { tm with fallback = stmt tm.fallback }
+
 let map_scalar_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (sc : scalar_t) :
     scalar_t =
   let map_idcs i = match idx with None -> i | Some f -> Array.map i ~f in
   match sc with
   | Constant _ | Constant_bits _ | Get_local _ -> sc
   | Embed_index i -> ( match idx with None -> sc | Some f -> Embed_index (f i))
-  | Get (tn, idcs) -> Get (tn, map_idcs idcs)
+  | Get (tn, idcs) -> ( match idx with None -> sc | Some _ -> Get (tn, map_idcs idcs))
   | Get_dynamic ({ idcs; dyn_value = v, vp; _ } as gd) ->
       let idcs = map_idcs idcs in
       let v = scalar v in
       Get_dynamic { gd with idcs; dyn_value = (v, vp) }
-  | Get_merge_buffer (tn, idcs) -> Get_merge_buffer (tn, map_idcs idcs)
+  | Get_merge_buffer (tn, idcs) -> (
+      match idx with None -> sc | Some _ -> Get_merge_buffer (tn, map_idcs idcs))
   | Local_scope ({ body; orig_indices; _ } as ls) ->
       let body = stmt body in
       let orig_indices = map_idcs orig_indices in
