@@ -2237,16 +2237,6 @@ let resolve_alternatives ~blends ~expand (c : read_charge) : Set.M(Tn).t list =
 let resolve_charge ~blends ~expand (c : read_charge) : Set.M(Tn).t list =
   widest_alternatives (resolve_alternatives ~blends ~expand:(fun acc q -> [ expand acc q ]) c)
 
-(** The contributors of one evaluation of [llsc], each charged as itself: {!resolve_charge} of
-    {!read_charge}, every tied widest alternative. *)
-let evaluation_reads ~blends ~(self : Tn.t) (llsc : scalar_t) : Set.M(Tn).t list =
-  resolve_charge ~blends ~expand:Set.add (read_charge ~self llsc)
-
-(** {!evaluation_reads} of a statement: the contributors of one replay of [code], a stored
-    computation of [self]. *)
-let evaluation_reads_of_proc ~blends ~(self : Tn.t) (code : t) : Set.M(Tn).t list =
-  resolve_charge ~blends ~expand:Set.add (read_charge_of_proc ~self code)
-
 (* Inclusive value bounds of a static symbol, matching the runtime validation of static bindings
    ([Indexing]): a symbol [used_as_extent] takes values in [0, r] (extents size buffers), while a
    plain static is a strict index in [0, r) — universalizing a read over the impossible cell [r]

@@ -523,7 +523,7 @@ val resolve_charge :
   read_charge ->
   Set.M(Tnode).t list
 (** gh-ocannl-1874: a charge's contributors, each load folded in by [expand] (the transitive guard
-    expands a virtual dependency into its own fan-in; {!evaluation_reads} adds the node itself).
+    expands a virtual dependency into its own fan-in; charging each load as itself is [Set.add]).
     With [blends] (when the backend charges an arm union, gh-ocannl-1775) an admitted select is
     charged the union of its arms: the blend evaluates both. Any other select evaluates one arm per
     visit and is charged one: the arm whose EXPANDED reads, joined with what the evaluation was
@@ -557,18 +557,11 @@ val resolve_alternatives :
     that cell's alternative. A re-read in a sibling select or a sibling arm still is (a path carries
     one arm), the materializing direction. *)
 
-val evaluation_reads : blends:bool -> self:Tnode.t -> scalar_t -> Set.M(Tnode).t list
-(** {!resolve_charge} of {!read_charge}, each load charged as itself: a [Where] charges its
-    condition and its wider arm (both alternatives on a tie), or with [blends] the union of its arms
-    when {!speculable_select} admits it. *)
-
-val evaluation_reads_of_proc : blends:bool -> self:Tnode.t -> t -> Set.M(Tnode).t list
-(** {!evaluation_reads} of a statement: one replay of a stored computation of [self]. *)
-
 type replay_facts = {
   replay_reads : Set.M(Tnode).t;
       (** Every tensor node one replay may load, [self] excluded — all operands, not the cost
-          collector's wider arm ({!evaluation_reads_of_proc} answers a cost question). *)
+          collector's wider arm ({!resolve_charge} of {!read_charge_of_proc} answers a cost
+          question). *)
   replay_merge_reads : bool;
       (** The replay reads a merge buffer (the inliner's own taint predicate, or a merge read in
           [self]'s setters). *)

@@ -61,7 +61,8 @@ let has_partials grad segments =
              ~f:(fun partials ->
                List.exists rest ~f:(fun seg ->
                    writes grad seg
-                   && List.exists (LL.evaluation_reads_of_proc ~blends:false ~self:grad seg.llc)
+                   && List.exists
+                        (Read_charges.evaluation_reads_of_proc ~blends:false ~self:grad seg.llc)
                         ~f:(fun reads -> Set.mem reads partials)))
         || precedes_combine rest
   in

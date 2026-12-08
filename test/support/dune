@@ -323,6 +323,15 @@
  (modules scripted_search)
  (libraries base ocannl arrayjit.utils arrayjit.autotune arrayjit.context))
 
+; The per-node charge of one evaluation, composed from [Low_level]'s read-charge seams the way the
+; fan-in tests read it (audit LL-33): the library resolves charges through its own path.
+
+(library
+ (name read_charges)
+ (package neural_nets_lib)
+ (modules read_charges)
+ (libraries base arrayjit.ir))
+
 ; gh-ocannl-1526: the structural fingerprint of a lowered routine the lowering-reuse tests compare
 ; a search's reused lowering with a fresh one by.
 

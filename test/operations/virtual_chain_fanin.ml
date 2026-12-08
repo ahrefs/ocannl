@@ -428,8 +428,8 @@ let phase1c () =
        [ Array.init dim ~f:(fun i -> if i < 2 then arm_ref then_ks i else arm_ref else_ks i) ]);
   (* Across routines: routine A only defines the select's producer, which it commits [Virtual]
      (gh-ocannl-611); routine B copies it through [z] into [out]. [z]'s fan-in is the stored
-     computation's, replayed through [LL.evaluation_reads_of_proc] under the same reading: 9
-     blended, so [z] is materialized; 6 short-circuiting, so it stays virtual. *)
+     computation's, replayed through [Read_charges.evaluation_reads_of_proc] under the same reading:
+     9 blended, so [z] is materialized; 6 short-circuiting, so it stays virtual. *)
   let then_ks = [ 0; 1; 2 ] and else_ks = [ 3; 4; 5; 6; 7 ] in
   let cross blends =
     let tag = if blends then "blend" else "branch" in

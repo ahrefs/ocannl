@@ -1274,8 +1274,8 @@ files.
   replays** (gh-ocannl-777). `Context.observability` walks the lineage's stored computations without
   compiling, through `Low_level.replay_facts ~self`: it keeps exactly the statements
   `instantiate_computations`' `loop_proc` keeps (dead loops and a shared-loop body's sibling setters
-  dropped) and visits every operand -- never `evaluation_reads_of_proc`, the cost collector, which
-  skips merge reads and charges one `Where` arm. A new statement or scalar constructor, or a change to
+  dropped) and visits every operand -- never `read_charge_of_proc`, the cost collector, which
+  skips merge reads and, resolved, charges one `Where` arm. A new statement or scalar constructor, or a change to
   what instantiation keeps, must update `replay_facts` too: its match arms are exhaustive for that
   reason. A shared-loop capture can retain an ordinary read of a later candidate (gh-ocannl-2493,
   gh-ocannl-2510). `virtual_llc` serves these retained reads at the substituted indices at every
