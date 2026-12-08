@@ -4805,12 +4805,6 @@ module C_syntax (B : C_syntax_config) = struct
       | _ -> scalar ~slot:(slot_of sc) sc
     and stmt (c : Low_level.t) : Low_level.t =
       match c with
-      | Seq (a, b) ->
-          let a = stmt a in
-          Seq (a, stmt b)
-      | For_loop ({ body; _ } as loop) -> For_loop { loop with body = stmt body }
-      | Scan_loop ({ body; _ } as loop) -> Scan_loop { loop with body = stmt body }
-      | If ({ body; _ } as guarded) -> If { guarded with body = stmt body }
       | Set ({ tn; idcs; llsc; _ } as set) ->
           let store_prec = Lazy.force tn.Tn.storage_prec in
           (* A recognized update can render at the accumulator's residency instead
@@ -4830,9 +4824,11 @@ module C_syntax (B : C_syntax_config) = struct
       | Set_local (id, value) ->
           let scope_prec = scope_prec_in ~accum_scope_ids id in
           Set_local (id, scalar ~slot:(set_local_value_prec ~scope_prec id value) value)
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-      | Set_dynamic _ | Set_from_vec _ | Tile_mma _ ->
-          c
+      | Set_dynamic _ | Set_from_vec _ | Tile_mma _ -> c
+      (* Statement bodies only: a scan's carried inits and a guard's condition are kept. *)
+      | Seq _ | For_loop _ | Scan_loop _ | If _ | Noop | Comment _ | Staged_compilation _
+      | Zero_out _ | Declare_local _ | Workgroup_barrier ->
+          Low_level.map_stmt_bodies ~stmt c
     in
     stmt llc
 
