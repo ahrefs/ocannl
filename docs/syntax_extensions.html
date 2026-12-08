@@ -1915,13 +1915,14 @@ concatenation operator <code>++^</code> accept an optional list of
 strings argument after the specification string. When passed, the
 strings should be some of the identifiers used in the specification.
 Both dimension variable and row variable labels are supported. This will
-introduce bindings for <code>Indexing.variable_ref</code> objects per
-call: at the top of the innermost function body enclosing the operation,
-or, outside of any function, at the same point as the inline parameter
-definition bindings. The ppx passes these objects with the
-<code>~capture_dims</code> argument to <code>einsum</code>,
-<code>einsum1</code>, resp. <code>concat</code>. The bound objects can
-be used to add shape constraints via <code>Shape.set_dim</code> and
+introduce bindings for <code>Shape.delayed_var_ref</code> objects (made
+by <code>Shape.get_variable_ref</code>) per call: at the top of the
+innermost function body enclosing the operation, or, outside of any
+function, at the same point as the inline parameter definition bindings.
+The ppx passes these objects with the <code>~capture_dims</code>
+argument to <code>einsum</code>, <code>einsum1</code>, resp.
+<code>concat</code>. The bound objects can be used to add shape
+constraints via <code>Shape.set_dim</code> and
 <code>Shape.set_equal</code>, or with <code>Operation.embed_dim</code>
 or its alias <code>Operation.TDSL.O.dim</code> to embed the solved
 dimension of the corresponding variable (as a number) into a tensor
