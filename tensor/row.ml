@@ -6205,7 +6205,7 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
                         |> List.filter ~f:(function Dim_eq _ -> true | _ -> false)
                     | _ -> []
                   in
-                  if not (List.is_empty part_eqs) then
+                  if not (List.is_empty part_eqs) then (
                     (* Apply both moves before the next shape in this pass can close: merely
                        emitting the equations lets a consumer see the still-open row. *)
                     let apply_equations eqs env =
@@ -6220,12 +6220,17 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
                     in
                     let pending, env = apply_equations part_eqs env in
                     let constr = subst_row_constraint stage env constr in
+                    (* The substitution raises the reapply flag once the parts make the counter
+                       concrete; the elimination below is that reapplication, and the arms that
+                       answer it directly never reach [apply_row_constraint] to clear the flag
+                       (gh-ocannl-2628). *)
+                    reapply_rows_constr := false;
                     let more, env =
                       eliminate_row_constraint ~deferred_dims ~depth:(depth + 1) stage origin
                         ~terminal ~glb:None (subst_row env r) constr env
                     in
                     let more, env = apply_equations more env in
-                    (pending @ more, env)
+                    (pending @ more, env))
                   else if
                     is_stage7 stage
                     && not (Set.is_empty (Set.inter deferred_dims (vars_of_dim dim)))
