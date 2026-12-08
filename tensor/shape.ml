@@ -721,11 +721,11 @@ let get_update_id () =
   Int.incr update_uid;
   Update_id.Update_id !update_uid
 
-(** Data required for a shape inference update step. Ideally, an update should be performed at least
-    twice, the second time after all the other relevant updates have been performed for the first
-    time. In OCANNL, this is achieved by performing updates both as the tensors are constructed, and
-    via lazy callbacks as the corresponding [Ir.Indexing] dimensions and projections are first
-    accessed.
+(** Data required for a shape inference update step. {!propagate_shapes} generates the step's
+    constraints as the tensor is constructed and solves them eagerly (the first solver stage). The
+    constraints stay active until the closure: [finish_inference], forced when dimensions or
+    projections are first needed, re-solves every active constraint through the later stages,
+    applies the final solution to every active step and derives the steps' projections.
 
     Private (gh-ocannl-1573): read and matched freely; built only by [make] and [with_logic], and
     its projections published only by [set_projections], which refuses to replace a result. *)
@@ -906,9 +906,9 @@ let axis_map_to_dims_bio (type a) ?(default : a option) (idcs : a axis_map) =
     let out, beg_out = make_row out_axes in
     ((bch, inp, out), (beg_bch, beg_inp, beg_out))
 
-(** Converts an axes-keyed map into an array of values using the [force_to_dims] semantics of axes.
-    If the map is incomplete and the [~default] is not given, the result might be invalid: gaps in
-    the array are filled with an arbitrary one of the provided values. *)
+(** Converts an axes-keyed map into an array of values in the axis order of {!to_dims} (batch,
+    output, input). If the map is incomplete and the [~default] is not given, the result might be
+    invalid: gaps in the array are filled with an arbitrary one of the provided values. *)
 let axis_map_to_dims_index (type a) ?(default : a option) (idcs : a axis_map) : a array =
   let (bch, inp, out), (beg_bch, beg_inp, beg_out) = axis_map_to_dims_bio ?default idcs in
   Array.concat [ beg_bch; bch; beg_out; out; beg_inp; inp ]
@@ -999,10 +999,11 @@ let render_affine_axis = function
 (** Refuses an affine axis whose constant offset reaches past the axis's extent (gh-ocannl-1618), in
     any slot of an einsum spec. Shape inference sizes an affine axis without its offset
     ([stride * n] without a window, [stride * (n - 1) +] the dilated kernel extent for an unpadded
-    window), so the offset is in bounds only below the stride and without an unpadded window. Before
-    this, such a spec ran: on the result side the out-of-extent cells were silently dropped, on an
-    operand they were read past the extent, and a stride-1 offset died with an internal projection
-    error. A padded ([=+]) operand window keeps its offset: the padding absorbs it. *)
+    window), so the offset is in bounds only below the stride and without an unpadded window.
+    Unrefused, such a spec would run: on the result side the out-of-extent cells would be silently
+    dropped, on an operand they would be read past the extent, and a stride-1 offset would die with
+    an internal projection error. A padded ([=+]) operand window keeps its offset: the padding
+    absorbs it. *)
 let refuse_out_of_extent_offset ~spec ~stride ~stride_offset ~(conv : bool option) ~axis =
   let refuse reason =
     raise
@@ -1027,9 +1028,9 @@ let refuse_out_of_extent_offset ~spec ~stride ~stride_offset ~(conv : bool optio
   | None | Some _ -> ()
 
 (** Refuses a stride or a dilation below 1 (gh-ocannl-1657), invariants [Row.Affine] documents.
-    Before this, a zero dilation ran ([o=+0*k] multiplied one cell by every kernel tap) or died in
-    the dimension solver ([o<+0*k], an [Invalid_argument] dividing by zero). Integer literals in the
-    grammar are nonnegative, but a stride or a dilation spelled by an identifier under [%op] and
+    Unrefused, a zero dilation would run ([o=+0*k] multiplies one cell by every kernel tap) or die
+    in the dimension solver ([o<+0*k], an [Invalid_argument] dividing by zero). Integer literals in
+    the grammar are nonnegative, but a stride or a dilation spelled by an identifier under [%op] and
     [%cd] takes its runtime value. *)
 let refuse_nonpositive_coefficient ~spec ~axis ~what value =
   if value < 1 then
@@ -3900,7 +3901,7 @@ let fresh_proj_ids update =
      (if any) as inferred. [locked = Some (arr_opt, _, _)]: the tnode's padding lazy is forced, so
      the buffer layout is committed — register the TNODE's padding (zeros when unpadded) as resolved
      for every axis, so that [Row.solve_proj_equations] rejects later demands exceeding it (a
-     forced-at-[None] node used to register nothing, silently losing the halo; see
+     forced-at-[None] node registering nothing would silently lose the halo; see
      [check_and_update_padding]), together with the node's name and whether it committed at
      creation, so the refusal names the operand and the remedy that applies (gh-ocannl-2041).
      [offset] is the axis position within the tnode's padding array (axis order batch;output;input,
@@ -3948,8 +3949,8 @@ let fresh_proj_ids update =
                already-padded layout (e.g. [wrap_padded]) commit their [padded_value] at creation
                while the shape's [padding_elem] starts unknown — without this, a later
                margin-reading consumer with a different neutral would commit its own neutral at the
-               shape level unchecked and silently read the buffer's halo values (Codex P1 on PR
-               #173). [update_padding_elem] then rejects conflicting consumers. *)
+               shape level unchecked and silently read the buffer's halo values.
+               [update_padding_elem] then rejects conflicting consumers. *)
             (match p with
             | Some (_, v) -> (
                 match sh.padding_elem with
@@ -4511,7 +4512,21 @@ let compute_row_product env (row : Row.t) : int option =
   in
   row_product 100 row
 
-(** Publishes into each capture reference of [update_step] the solution [env] has reached for the
+(** The row a capture reference bound to [row_var] carries past the closure (see
+    {!publish_ref_solutions}): the axes of its solution in [env], without projection ids, when that
+    solution is closed and every axis is a [Dim] or a [Sym]; [None] otherwise. *)
+let carried_row_of env row_var =
+  let row = Row.subst_row env (Row.get_row_for_var Row.empty_provenance row_var) in
+  let carried = function
+    | Row.Dim d -> Some (Row.Dim { d with proj_id = None })
+    | Row.Sym s -> Some (Row.Sym { s with sym_proj_id = None })
+    | Row.Var _ | Row.Affine _ | Row.Concat _ -> None
+  in
+  match row.bcast with
+  | Row.Row_var _ -> None
+  | Row.Broadcastable -> Option.all (List.map (row.beg_dims @ row.dims) ~f:carried)
+
+(** Publishes into each capture reference of [var_refs] the solution [env] has reached for the
     variable the reference is bound to: a dimension variable's solution of either kind -- a concrete
     [Dim] as [solved_dim], a symbolic [Sym] as [solved_sym] (gh-ocannl-1616) -- and a row variable's
     numeric product as [solved_dim]. A row holding a symbolic extent has no product and records
@@ -4537,17 +4552,6 @@ let compute_row_product env (row : Row.t) : int option =
     inference a row captured after a dimension binding is tied to it by product, whatever row an
     earlier binding had, and publishing a row as it resolved would make the carried value depend on
     whether it resolved at a registration's Stage1 or at the closure. *)
-let carried_row_of env row_var =
-  let row = Row.subst_row env (Row.get_row_for_var Row.empty_provenance row_var) in
-  let carried = function
-    | Row.Dim d -> Some (Row.Dim { d with proj_id = None })
-    | Row.Sym s -> Some (Row.Sym { s with sym_proj_id = None })
-    | Row.Var _ | Row.Affine _ | Row.Concat _ -> None
-  in
-  match row.bcast with
-  | Row.Row_var _ -> None
-  | Row.Broadcastable -> Option.all (List.map (row.beg_dims @ row.dims) ~f:carried)
-
 let publish_ref_solutions ~closure env var_refs =
   List.iter var_refs ~f:(fun (delayed_ref : delayed_var_ref) ->
       let unsolved =
@@ -4803,14 +4807,14 @@ let refuse_unsized_kernels (update_step : update_step) =
       gh-ocannl-2198): concatenations sharing labels form connected components across the whole
       spec, so [b] and [c] cannot be selected together either.
     - A result concatenation no component of which an operand names: nothing says what its segments
-      hold. It was iterated like a plain axis, every cell taking the reduced operand, against what
-      the components say everywhere else ([2^b => 2^b] skips the [2]). An operand concatenation no
+      hold. Iterated like a plain axis, every cell would take the reduced operand, against what the
+      components say everywhere else ([2^b => 2^b] skips the [2]). An operand concatenation no
       component of which the result names is a reduction over every cell, and stays.
     - A concatenation listing one component twice ([a => a^a], [a^b^a => a^b]): a segment is one
       range of positions with one index, so lowering would read or write one copy only, at the last
-      copy's offset -- it did, silently (gh-ocannl-2087). A tensor repeated along an axis is that
-      tensor passed once per copy, under distinct components. Integer components are distinct
-      skipped segments, and may repeat.
+      copy's offset, silently (gh-ocannl-2087). A tensor repeated along an axis is that tensor
+      passed once per copy, under distinct components. Integer components are distinct skipped
+      segments, and may repeat.
     - One tensor's concatenated axes sharing a component but not the same concatenation
       ([a^b, a^c => a], [a^b, b^a => a^b], gh-ocannl-2167): the shared symbol fuses the two
       concatenations into one product component of alternatives, so lowering reaches only the blocks
@@ -5467,12 +5471,12 @@ let make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_ax
     ?(deduced = Not_constrained) ~debug_name ~id () =
   let open Row in
   let f _kind d =
-    (* Provenance split at construction (brief §Technical-issue-1, AC#4): an unannotated user axis
-       is a [default] atom at every size, INCLUDING size 1 — an explicit user [1] does not stretch
-       (it flags a forgotten/hidden dimension rather than silently broadcasting). Only scalar
-       helpers, internal broadcast fill (e.g. [embed_self_id]), and rank-broadening synthesizers
-       mint the claim-free broadcast top [1_(bcast_if_1)], and they do so explicitly via [~*_axes] /
-       [get_bcast_dim], not through this default path. *)
+    (* Provenance split at construction: an unannotated user axis is a [default] atom at every size,
+       INCLUDING size 1 — an explicit user [1] does not stretch (it flags a forgotten/hidden
+       dimension rather than silently broadcasting). Only scalar helpers, internal broadcast fill
+       (e.g. [embed_self_id]), and rank-broadening synthesizers mint the claim-free broadcast top
+       [1_(bcast_if_1)], and they do so explicitly via [~*_axes] / [get_bcast_dim], not through this
+       default path. *)
     get_default_dim ~d ()
   in
   let make_dims kind ds =
@@ -5579,8 +5583,8 @@ let to_string_hum ?(style = Row.Axis_size) (sh : t) =
   else if String.is_empty input_dims then batch_dims ^ "|" ^ output_dims
   else batch_dims ^ "|" ^ input_dims ^ "->" ^ output_dims
 
-(** Given a fully-inferred shape, maps axes to their corresponding positions in an index using the
-    [force_to_dims] semantics. *)
+(** Given a fully-inferred shape, maps axes to their corresponding positions in an index in the axis
+    order of {!to_dims} (batch, output, input). *)
 let axis_keys_to_idcs (sh : t) : int axis_map =
   if
     not

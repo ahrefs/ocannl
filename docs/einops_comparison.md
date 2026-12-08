@@ -8,7 +8,7 @@ This document helps two audiences:
 1. **Python ML practitioners** familiar with einops who are evaluating OCANNL -- OCANNL's notation is not alien, just an extended version of familiar concepts.
 2. **OCANNL users** who encounter einops discussions online -- translate einops examples into OCANNL.
 
-See also: [syntax extensions documentation](syntax_extensions.md#using-ocannls-generalized-einsum-notation), [shapes and einsum slides](https://ahrefs.github.io/ocannl/docs/shapes_and_einsum.html), and [shape.mli](../tensor/shape.mli) for the formal grammar.
+See also: [syntax extensions documentation](syntax_extensions.md#using-ocannls-generalized-einsum-notation), [shapes and einsum slides](https://ahrefs.github.io/ocannl/docs/shapes_and_einsum.html), and [parser.mly](../tensor/parser.mly) for the formal grammar.
 
 ## Operation-by-operation comparison
 

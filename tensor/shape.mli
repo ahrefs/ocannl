@@ -2,81 +2,12 @@
 
 (** {2 Labels specifications and einsum notation.}
 
-    Definition and properties of the syntax of labels specifications and einsum notation:
-    - Whitespace-insensitive except that whitespace separates identifiers.
-    - Comes in two variants: single-character and multicharacter;
-    - if there is one of [',', '+', '*', '^'] anywhere in the initial text, the multicharacter
-      version is used,
-    - otherwise the single character version is used.
-    - Currently, the only non-whitespace, non-alphanumeric characters that make sense / are allowed
-      in a spec are: ['>', '|', '-', ',', '=', ';', '+', '*', '_', '^'].
-    - The lexer handles whitespace.
-    - identifier: single alphanum character or '_' in single-char mode, a sequence of alphanum
-      characters or '_' otherwise
-    - axes_spec_single_char: identifier+
-    - axes_spec_multichar: (axis_spec comma)* axis_spec
-    - axis_spec: identifier <|> conv_expr <|> concat_expr
-    - conv_expr: term '<' '+' term <|> term '=' '+' term -- syntax extensions allow omitting
-      ['<' | '='] when [use_padding] is in scope.
-    - term: (coeff '*')? identifier
-    - coeff: integer -- syntax extensions will splice in the value of an OCaml identifier
-    - concat_expr: identifier '^' identifier ('^' identifier)*
-    - ellipsis_spec: '...' <|> '..' identifier '..'
-    - row_spec: axes_spec <|> ellipsis_spec axes_spec <|> axes_spec ellipsis_spec axes_spec
-    - labels_spec: row_spec <|> row_spec '|' row_spec <|> row_spec '->' row_spec <|> row_spec '|'
-      row_spec '->' row_spec.
-    - permute_spec: labels_spec '=>' labels_spec
-    - einsum_spec: labels_spec ';' labels_spec '=>' labels_spec
-
-    If labels_spec does not contain ["|"] nor ["->"], each label is of the kind [Output]. If the
-    spec doesn't contain ["|"], labels to the left of ["->"] are [Input] and to the right [Output].
-    Labels to the left of ["|"] are [Batch], and between ["|"] and ["->"] are [Input].
-
-    A row whose kind separator is omitted altogether reads as the context ellipsis ["..."]: [x] is
-    equivalent to [...|...->x], so batch and input axes broadcast through terse specs by default.
-    Writing the separator with an empty row spec closes the row: [| ->x] means no batch and no input
-    axes, [|x] means no batch axes, [->x] means no input axes. In einsum specs the distinction
-    matters wherever another row of the same kind is written ["..."]: an omitted row shares the
-    context row variable with it. On the result side of [=>] this means those axes pass through
-    (write e.g. [=> |->0] to reduce over them instead), and across operands it forces the rows equal
-    (close the row, e.g. a [|]-prefixed kernel slot, when an operand must not receive the broadcast
-    axes).
-
-    The labels [".."ident".."], ["..."] (where [ident] does not contain any of the special
-    characters) are only allowed once for a kind. They are used to enable (in-the-middle)
-    broadcasting for the axis kind in the einsum-related shape inference (like the ellipsis ["..."]
-    in [numpy.einsum]), and are translated to row variables. The ellipsis ["..."] is context
-    dependent: it stands for a reserved row variable specific to the kind of the row it appears in
-    (batch, input or output), shared by every ["..."] of that kind within one einsum spec. The
-    reserved variables cannot be referred to by name, so identifiers such as [batch] remain
-    available as ordinary dimension labels and ["..batch.."] is an ordinary user row variable. When
-    the same row variable is used in multiple rows, the corresponding broadcasted axes are matched
-    pointwise in the resulting operation.
-
-    The label ["_"] is a place-holder: it is not output to the resulting map but aligns the axes of
-    other labels.
-
-    Conv expressions have the form [stride*output< + dilation*kernel + stride_offset] or with [=] in
-    place of [<], where stride and dilation are optional integer coefficients (defaulting to 1),
-    output/kernel are axis labels, and stride_offset is an optional integer offset that's smaller
-    than stride. This syntax enables convolution-style indexing where input_dimension = stride *
-    output_iterator + dilation * kernel_iterator. Conv expressions automatically trigger multichar
-    mode. Under syntax extensions [%cd] and [%op], the integer coefficients can be spliced-in OCaml
-    identifiers and the specifier [<] vs. [=] can be omitted if [use_padding] is in scope.
-
-    Adding [<] after the output label (e.g., [stride*output<+kernel]) indicates no-padding mode,
-    where indices must stay within the input bounds. In this mode, the input dimension must satisfy:
-    [(input - effective_kernel_span) mod stride = 0], where
-    [effective_kernel_span = 1 + (kernel - 1) * dilation]. With [=] instead, padding is applied for
-    the kernel needs, and the constraint is simply [input mod stride = 0].
-
-    Concat expressions have the form [label1 ^ label2 ^ ...], indicating that multiple axes are
-    concatenated into a single axis. Concat expressions automatically trigger multichar mode.
-
-    Note: currently, OCANNL shapes always allow broadcasting. Row variables track the broadcasted
-    axes -- if there is no row variable, broadcasted axes are not tracked. In the notation case
-    `row_spec` = `axes_spec`, the axes are the rightmost axes (broadcasting to the left). In the
-    past, we supported preventing broadcasting, but removed that to reduce complexity. *)
+    The syntax of labels specifications and einsum specs is defined by the grammar in
+    [tensor/parser.mly], whose lexer ([tensor/lexer.mll]) selects the single-character or the
+    multicharacter mode. The user-facing reference, with the semantics of rows, row variables, the
+    context ellipsis, affine (convolution) axes and concatenation, is the section "Syntax of the
+    generalized einsum notation" of [docs/syntax_extensions.md]; [docs/shape_inference.md] covers
+    how a spec turns into shape and projection constraints. *)
 
 (** {2 User-ish API.} *)
 
@@ -255,7 +186,7 @@ type compose_type =
   | Einsum of einsum_spec * delayed_var_ref list
       (** The binary "einsum" syntax: RHS1;RHS2=>LHS, where RHSi, LHS are labels specifications.
           OCANNL's extended einsum notation supports both axis variables and row variables. The
-          [axis_labels] use pseudo-labels local to the notation, to line up the axes and row
+          spec's labels are pseudo-labels local to the notation, to line up the axes and row
           variables. The symmetric difference / disjunctive union of RHS1 and RHS2's pseudo-labels
           should be equal to LHS pseudo-labels.
 
@@ -263,7 +194,7 @@ type compose_type =
           inequalities), so they do NOT permit broadcasting. This makes einsum more restrictive but
           also more precise for operations where exact shape matching is required.
 
-          The optional {!Ir.Indexing.variable_ref}s will capture the solutions of the dimensions
+          The optional {!delayed_var_ref}s will capture the solutions of the dimensions
           corresponding to the specification labels equal to [ref_label] of a reference.
 
           Note: The "right-hand-side" is on the left! I.e. the syntax is "rhs=>lhs",
@@ -282,7 +213,7 @@ type transpose_type =
           do NOT permit broadcasting. This makes permute more restrictive but also more precise for
           operations where exact shape matching is required.
 
-          The optional {!Ir.Indexing.variable_ref}s will capture the solutions of the dimensions
+          The optional {!delayed_var_ref}s will capture the solutions of the dimensions
           corresponding to the specification labels equal to [ref_label] of a reference. *)
   | Batch_slice of Ir.Indexing.static_symbol  (** Removes the leftmost batch axis. *)
   | Uint4x32_to_prec of Ir.Ops.prec Lazy.t
@@ -357,9 +288,9 @@ type logic =
   | Broadcast of compose_type * t * t
       (** Matches the shapes for a binary operation.
 
-          For [Broadcast (Einsum (ls1, ls2, ls3), s1, s2)], the labels of [s1] and [s2] must match
-          according to the [ls1], [ls2] lineup, and the resulting shape inherits the labels
-          according to the [ls3] lineup. *)
+          For [Broadcast (Einsum (spec, _), s1, s2)], the axes of [s1] and [s2] must match according
+          to the lineup of the spec's two operand slots, and the resulting shape inherits them
+          according to the lineup of its result slot. *)
   | Transpose of transpose_type * t
       (** Permutes the axes of a shape. One case of [Transpose] is to swap inputs with outputs of
           [s1], hence the name. *)
@@ -395,11 +326,11 @@ type update_step = private {
           refuses (gh-ocannl-1789); left out of sexps. *)
 }
 [@@deriving sexp_of]
-(** Data required for a shape inference update step. Ideally, an update should be performed at least
-    twice, the second time after all the other relevant updates have been performed for the first
-    time. In OCANNL, this is achieved by performing updates both as the tensors are constructed, and
-    via lazy callbacks as the corresponding [Ir.Indexing] dimensions and projections are first
-    accessed.
+(** Data required for a shape inference update step. {!propagate_shapes} generates the step's
+    constraints as the tensor is constructed and solves them eagerly (the first solver stage). The
+    constraints stay active until the closure: [finish_inference], forced when dimensions or
+    projections are first needed, re-solves every active constraint through the later stages,
+    applies the final solution to every active step and derives the steps' projections.
 
     Private (gh-ocannl-1573): read and matched freely; built only by {!make_update_step}, and only
     [Shape]'s projection derivation publishes [unsafe_projections], once. *)
@@ -612,13 +543,12 @@ val closure_checkpoint : id_mark:int -> Checkpoint.t
 (** The last closure's checkpoint (empty frontier), which stays valid until the next closure. *)
 
 val discarded_registry_sizes : unit -> (string * int) list
+(** The records the session holds of what rewinds discarded, by kind: a diagnostic for tests. *)
 
 val with_memoized_draw_coefficient : (unit -> 'a) -> 'a
 (** A negative control for tests (gh-ocannl-1890): while [f] runs, every packed uint4x32 conversion
     reuses the first coefficient registered, instead of a lazy over its own result node's precision.
 *)
-
-(** The records the session holds of what rewinds discarded, by kind: a diagnostic for tests. *)
 
 val get_projections : update_step -> Ir.Indexing.projections
 (** Returns the projections for this update step, computing them if not already done. This triggers
