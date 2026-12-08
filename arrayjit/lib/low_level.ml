@@ -12308,10 +12308,8 @@ let fuse_tile_fallback ~(d : Tn.t) (fallback : t) : t =
     match c with
     | Set ({ tn; idcs; llsc; _ } as set) when Tn.equal tn d ->
         Set { set with llsc = Option.value (fused_accumulation ~d ~di:idcs llsc) ~default:llsc }
-    | For_loop fc -> For_loop { fc with body = go fc.body }
-    | If ({ body; _ } as guard) -> If { guard with body = go body }
-    | Seq (c1, c2) -> Seq (go c1, go c2)
-    | c -> c
+    | Scan_loop _ | Tile_mma _ -> c
+    | _ -> map_stmt_bodies ~stmt:go c
   in
   go fallback
 
