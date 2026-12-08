@@ -13,8 +13,9 @@ run-name: ${{ inputs.expected_sha && format('ci at {0}', inputs.expected_sha) ||
 # compile and the repository scans, the tests the change reaches and the shell
 # harnesses it reaches, in about three minutes, where this matrix took 25 to
 # 40 behind every head move of a wave. What runs here per PR is what a
-# developer box does not have: the Dune floor (`promotion-floor`) and a torch
-# install (`torch-runner`). The jobs that left `pull_request` -- `run`, `fmt`,
+# developer box does not have: the Dune floor (`promotion-floor`, which also
+# solves the opam files against released versions) and a torch install
+# (`torch-runner`). The jobs that left `pull_request` -- `run`, `fmt`,
 # `harnesses`, `harness-real-dune` -- read on the schedule what the local gate
 # read at the merge, on a clean runner, and the CI-red triage routine owns
 # their reds.
@@ -1291,7 +1292,9 @@ jobs:
   # `dune-project`'s `(lang dune X.Y)` -- the declaration the opam files'
   # `"dune" {>= ...}` is generated from -- and the newest X.Y.z is installed
   # and checked. OCaml is the declared 5.3 floor too: a Dune release predating
-  # the current compiler need not build with it.
+  # the current compiler need not build with it. That pin-free switch at the
+  # OCaml floor is also where the opam files' released-version solve runs, the
+  # job's last step (gh-ocannl-2667).
   promotion-floor:
     if: github.event_name != 'workflow_dispatch' || !inputs.windows_only && inputs.ocaml_compiler == '5.5.x'
     name: Promotion harnesses (Dune floor)
@@ -1324,6 +1327,290 @@ jobs:
       env:
         OCANNL_TOOL_HARNESS_STRICT: 1
       run: tools/test-harnesses.sh --promotion --timings
+    # The released-version solve (gh-ocannl-2667). Every satellite the opam
+    # files pin through `pin-depends` installs as version `dev`, which sorts
+    # above every release and so meets any `>=` floor: no other build asks
+    # whether a RELEASE does. This one asks opam, with the pins dropped, to
+    # install both packages, tests and docs included, from today's
+    # opam-repository on this job's OCaml floor, for each platform in a fixed
+    # list (linux natively, macos through OPAMVAR_os, which brings Metal's
+    # dependency in), and then, natively, with each depopt added. Here and not
+    # in the merge build: it needs the network and opam's default repository,
+    # which the time-bounded merge build should not wait on.
+    #
+    # Boundary. Reads the generated `*.opam` files at the root, through `opam
+    # show --just-file --cli=2.1` (depends, depopts, pin-depends), and
+    # opam-repository; not `dune-project` or the templates (every dune build
+    # regenerates the opam files from them), and no pin's revision. A depends
+    # or depopts must be a flat list of atoms, and each atom's braces must be
+    # terms joined by ` & `, every term of one of the recognised forms below;
+    # anything else refuses, naming the file and the atom, rather than being
+    # interpreted.
+    #
+    # Recognised forms (closed):
+    #   - a version constraint: `>=`, `<=`, `>`, `<` or `=` then a quoted
+    #     version, or `= version`;
+    #   - a bare install flag: with-test, with-doc, build, post (active here),
+    #     with-dev-setup (inactive: a developer's tooling, not an opam user's,
+    #     so its atom is skipped);
+    #   - `os = "<value>"` with <value> one of the solved platforms.
+    #
+    # Fails: a dependency absent from opam-repository, or a depopt no release
+    # can join, unless AWAITING_RELEASE declares its atom exactly as the opam
+    # file states it (a floor typed differently refuses); a solve with no
+    # solution -- a floor no release meets, or releases that cannot coexist on
+    # this compiler -- annotated with opam's explanation, which names the
+    # package and the constraint; any other opam failure. Warns: each declared
+    # atom still awaiting a release (the job summary lists them: the v1.3
+    # upstreaming checklist), and a declaration nothing awaits any more (drop
+    # it). AWAITING_RELEASE is a judgment, not derived: which satellite release
+    # is pending is the maintainer's to say. v1.3's release prep empties it.
+    - name: Solve the opam files against released versions
+      if: ${{ !cancelled() }}
+      timeout-minutes: 5
+      shell: bash
+      env:
+        # One atom per line, as `opam show --cli=2.1 --field=<field>` prints it.
+        AWAITING_RELEASE: |
+          "dataprep" {>= "0.1.0"}
+          "cudajit" {>= "0.9.0"}
+          "hipjit" {>= "0.3.0"}
+      run: |
+        # GitHub runs `shell: bash` with -e; every status here is read explicitly.
+        set +e -uo pipefail
+        # Its output is parsed below, so its format is frozen at CLI 2.1 (build-and-test.md,
+        # "opam and caches in CI").
+        opam() { command opam --cli=2.1 "$@"; }
+        # Plain text: the solver's explanation becomes an annotation, where colour codes
+        # would show as escape sequences.
+        export OPAMCOLOR=never
+        summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+        work=$RUNNER_TEMP/released-version-solve
+        rm -rf "$work" && mkdir -p "$work" || exit 1
+        # opam annotations take one line: fold a multi-line message with GitHub's escape.
+        fold() { sed 's/%/%25/g' | awk 'NR > 1 { printf "%%0A" } { printf "%s", $0 }'; }
+        # To stderr, so a refusal inside a redirect or a command substitution still
+        # reaches the log.
+        die() {
+          echo "::error title=Released-version solve::$*" >&2
+          exit 1
+        }
+        # Today's opam-repository: the root setup-ocaml restored may carry an older index.
+        if ! opam update --repositories >"$work/update.log" 2>&1; then
+          cat "$work/update.log"
+          die "opam update failed, so no released version was read; re-run the job"
+        fi
+        # The platforms solved, a fixed list; the native one solves without an override.
+        platforms="linux macos"
+        native=$(opam var os)
+        [ $? -eq 0 ] && [ -n "$native" ] || die "opam var os named no platform, so the native solve has none"
+        case " $platforms " in *" $native "*) ;; *) die "this runner's os $native is not one of the solved platforms: $platforms" ;; esac
+        # The declared satellites awaiting a release, one atom per line, spaces squeezed.
+        printf '%s\n' "$AWAITING_RELEASE" | sed 's/^ *//; s/ *$//' | tr -s ' ' | grep -v '^$' >"$work/declared"
+        # One field's atoms, one per line as `"<name>"` or `"<name>" {<filter>}`, spaces
+        # squeezed. Only a flat list of atoms is read: anything else left over (an `|`
+        # or a parenthesis between atoms) refuses. Runs in a subshell, so its caller
+        # checks the status.
+        atoms() {
+          local text rest
+          text=$(opam show --just-file "$1" --field="$2")
+          [ $? -eq 0 ] || die "opam show could not read $1's $2"
+          text=$(printf '%s' "$text" | tr '\n\t' '  ')
+          rest=$(printf '%s' "$text" | sed 's/{[^}]*}//g; s/"[^"]*"//g' | tr -d ' ')
+          [ -z "$rest" ] || die "$1's $2 is not a flat list of package atoms (left over: $rest); this step reads only flat lists"
+          printf '%s' "$text" | perl -ne 'while (/("[^"]*")\s*(\{[^}]*\})?/g) { print defined $2 ? "$1 $2\n" : "$1\n" }' | tr -s ' '
+        }
+        # Is an atom active for this install (tests and docs, no with-dev-setup)? Its
+        # braces are read against a closed list of forms, terms joined by ` & `: a
+        # version constraint (`>=`, `<=`, `>`, `<` or `=`, then a quoted version, or
+        # `= version`); a bare install flag (with-test, with-doc, with-dev-setup,
+        # build, post); `os = "<value>"` naming a solved platform. Any other text
+        # refuses, naming the file and the atom: no grammar past that list is guessed.
+        active() {
+          local filter term inactive=0
+          case $1 in
+            *\"" {"*"}") filter=${1#*\" \{}; filter=${filter%\}} ;;
+            *) return 0 ;;
+          esac
+          while [ -n "$filter" ]; do
+            case $filter in
+              *" & "*) term=${filter%% & *}; filter=${filter#* & } ;;
+              *) term=$filter; filter= ;;
+            esac
+            if printf '%s' "$term" | grep -qxE '(>=|<=|>|<|=) "[A-Za-z0-9.+~_-]+"|= version|with-test|with-doc|build|post'; then
+              continue
+            elif [ "$term" = with-dev-setup ]; then
+              inactive=1
+            elif printf '%s' "$term" | grep -qxE 'os = "[a-z0-9_-]+"'; then
+              term=${term#os = \"}
+              term=${term%\"}
+              case " $platforms " in *" $term "*) ;; *) die "$2: $1 names os $term, which is not one of the solved platforms ($platforms)" ;; esac
+            else
+              die "$2: $1 has a filter term outside this step's recognised forms: $term"
+            fi
+          done
+          return "$inactive"
+        }
+        # Present in opam-repository (0) or absent (1); any other opam failure stops.
+        present() {
+          opam show "$1" --field=name >/dev/null 2>"$work/show.err"
+          case $? in
+            0) return 0 ;;
+            5) return 1 ;;
+            *)
+              cat "$work/show.err"
+              die "opam show $1 failed, so its releases were not read"
+              ;;
+          esac
+        }
+        files=(./*.opam)
+        own=" "
+        for f in "${files[@]}"; do own="$own$(basename "$f" .opam) "; done
+        # Every active dependency that is not one of ours, as "<file> <field> <atom>".
+        : >"$work/deps"
+        for f in "${files[@]}"; do
+          for field in depends depopts; do
+            atoms "$f" "$field" >"$work/atoms" || exit 1
+            while IFS= read -r atom; do
+              name=${atom#\"}
+              name=${name%%\"*}
+              active "$atom" "$f" || continue
+              case $own in *" $name "*) continue ;; esac
+              echo "$f $field $atom" >>"$work/deps"
+            done <"$work/atoms"
+          done
+        done
+        # An absent dependency may only be one AWAITING_RELEASE declares, atom for
+        # atom: a floor typed differently from the declaration refuses.
+        awaiting= absent_required= absent= used=
+        while read -r f field atom; do
+          name=${atom#\"}
+          name=${name%%\"*}
+          present "$name" && continue
+          absent="$absent $name"
+          if grep -qxF -- "$atom" "$work/declared"; then
+            used="$used$atom"$'\n'
+            awaiting="$awaiting- \`$atom\` ($field of $(basename "$f")): no release in opam-repository"$'\n'
+            [ "$field" = depends ] && absent_required="$absent_required $name"
+          else
+            die "$f: $field $atom: no release in opam-repository, and AWAITING_RELEASE does not declare that atom"
+          fi
+        done <"$work/deps"
+        # The opam files as published: no pin-depends, and without the absent
+        # dependencies, so the solve reads every other floor. Checked against the
+        # copies' own fields, so a line this filter missed refuses.
+        copies=()
+        for f in "${files[@]}"; do
+          copy="$work/$(basename "$f")"
+          awk -v drop=" $absent_required " '
+            /^pin-depends: *\[/ { skipping = 1 }
+            skipping { if (/^\]/) skipping = 0; next }
+            /^depends: *\[/ { in_depends = 1 }
+            in_depends && /^\]/ { in_depends = 0 }
+            in_depends { name = $1; gsub(/"/, "", name); if (index(drop, " " name " ")) next }
+            { print }' "$f" >"$copy" || exit 1
+          want=$(atoms "$f" depends) || exit 1
+          have=$(atoms "$copy" depends) || exit 1
+          pins=$(opam show --just-file "$copy" --field=pin-depends) || die "opam show could not read $copy's pin-depends"
+          for name in $absent_required; do want=$(printf '%s\n' "$want" | grep -v "^\"$name\""); done
+          if [ "$want" != "$have" ] || [ -n "$(printf '%s' "$pins" | tr -d ' \n')" ]; then
+            diff <(printf '%s\n' "$want") <(printf '%s\n' "$have")
+            die "the published copy of $f does not have the expected depends and an empty pin-depends: this step's filter no longer matches the generated layout"
+          fi
+          copies+=("$copy")
+        done
+        # Each solve: install both packages, tests and docs included, from releases
+        # alone.
+        solve() {
+          local log=$1
+          shift
+          opam install -y --dry-run --no-depexts --ignore-pin-depends --with-test --with-doc "$@" >"$log" 2>&1
+        }
+        explain() { grep -v '^  - \|^=== \|^The following actions\|^Installing \|^-> installed\|^Done\.\|^# \|^<><>\|^$' "$1"; }
+        failed=
+        {
+          echo "### Released-version solve (OCaml $(opam var ocaml:version))"
+          echo
+        } >>"$summary"
+        for os in "$native" $(printf '%s\n' $platforms | grep -vxF "$native"); do
+          log="$work/solve-$os.log"
+          if [ "$os" = "$native" ]; then
+            label="os=$os"
+            solve "$log" "${copies[@]}"
+          else
+            label="os=$os (OPAMVAR_os)"
+            OPAMVAR_os=$os solve "$log" "${copies[@]}"
+          fi
+          rc=$?
+          echo "::group::Solve at $label: exit $rc"
+          cat "$log"
+          echo "::endgroup::"
+          if [ "$rc" -eq 0 ]; then
+            echo "- $label: solved from releases" >>"$summary"
+          else
+            failed="$failed $os"
+            echo "::error title=Released-version solve at $label::$(explain "$log" | fold)"
+            echo "- $label: **no solution** (exit $rc)" >>"$summary"
+          fi
+        done
+        # Each depopt with a release, added to the native solve (CUDA and HIP are not
+        # macOS packages). One no release can join fails unless AWAITING_RELEASE
+        # declares its atom; a declared one that now joins is reported for removal.
+        case $failed in
+          *" $native"*)
+            echo "- depopts: not solved, the solve without them failed" >>"$summary"
+            # Unchecked, not stale: the declarations below stay quiet about them.
+            used="$used$(grep -F -x -f "$work/declared" <(while read -r f field atom; do echo "$atom"; done <"$work/deps"))"$'\n'
+            ;;
+          *)
+            while read -r f field atom; do
+              [ "$field" = depopts ] || continue
+              name=${atom#\"}
+              name=${name%%\"*}
+              case "$absent " in *" $name "*) continue ;; esac
+              log="$work/solve-depopt-$name.log"
+              solve "$log" "${copies[@]}" "$name"
+              rc=$?
+              echo "::group::Solve with depopt $name: exit $rc"
+              cat "$log"
+              echo "::endgroup::"
+              grep -qxF -- "$atom" "$work/declared" && declared=yes || declared=no
+              if [ "$rc" -eq 20 ]; then
+                newest=$(opam show "$name" --field=version)
+                [ $? -eq 0 ] && [ -n "$newest" ] || die "opam show $name named no newest release"
+              fi
+              [ "$declared" = yes ] && used="$used$atom"$'\n'
+              if [ "$rc" -eq 20 ] && [ "$declared" = yes ]; then
+                awaiting="$awaiting- \`$atom\` (depopts of $(basename "$f")): no release can join; newest release $newest"$'\n'
+              elif [ "$rc" -eq 20 ]; then
+                failed="$failed depopt-$name"
+                echo "::error title=Released-version solve with depopt $name::$f: depopts $atom: no release can join (newest release $newest), and AWAITING_RELEASE does not declare that atom%0A$(explain "$log" | fold)"
+              elif [ "$rc" -ne 0 ]; then
+                # 20 is opam's "no solution"; anything else is not an answer about releases.
+                failed="$failed depopt-$name"
+                echo "::error title=Released-version solve with depopt $name::opam exited $rc, not with no solution (20): $(explain "$log" | fold)"
+              elif [ "$declared" = yes ]; then
+                echo "::warning title=Released-version solve::AWAITING_RELEASE declares $atom, which a release now meets: drop it from the list"
+              fi
+            done <"$work/deps"
+            ;;
+        esac
+        # A declaration nothing matched: its dependency left the opam files, or a
+        # release now meets it.
+        while IFS= read -r atom; do
+          printf '%s' "$used" | grep -qxF -- "$atom" ||
+            echo "::warning title=Released-version solve::AWAITING_RELEASE declares $atom, which no opam file's active dependencies await: drop it from the list"
+        done <"$work/declared"
+        if [ -n "$awaiting" ]; then
+          {
+            echo
+            echo "Satellites awaiting an opam release (AWAITING_RELEASE; the v1.3 upstreaming checklist):"
+            echo
+            printf '%s' "$awaiting"
+          } >>"$summary"
+          echo "::warning title=Satellites awaiting an opam release::$(printf '%s' "$awaiting" | fold)"
+        fi
+        [ -z "$failed" ]
 
   # The shell harnesses that sit outside dune, on a job of their own: none of
   # them needs a toolchain, so they answer in minutes beside the build matrix

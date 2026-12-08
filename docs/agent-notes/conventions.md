@@ -19,6 +19,10 @@ files.
 - Release prep also writes the release's outcome section in `docs/release-history.md`, including
   what did not land, and re-reads each branch's status in `docs/concerns.md`, which promises that
   review. GitHub milestones own what comes next, so neither file carries a forward plan.
+- Release prep for an opam-published release cites the `Solve the opam files against released
+  versions` step of `ci.yml`'s `promotion-floor` job: its job summary lists the satellites still
+  awaiting an opam release, the atoms its `AWAITING_RELEASE` declares. The release publishes with
+  that declaration empty and the step green (gh-ocannl-2667).
 - The changelog is written in editorial passes, never in feature PRs (gh-ocannl-807): at release
   prep, or an explicitly-requested batch catch-up, derive `CHANGES.md` entries from the records the
   work already left — merge commits (`git log --first-parent`), PR bodies, issue closing comments.
