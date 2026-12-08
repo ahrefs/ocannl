@@ -68,19 +68,18 @@ and dim =
 and sym_dim = { sym : Ir.Indexing.static_symbol; sym_basis : string; sym_proj_id : proj_id option }
 [@@deriving equal, hash, compare, sexp]
 
-val get_dim : d:int -> basis:string -> ?proj_id:int -> ?site:int -> unit -> dim
-(** Mint a dimension with an explicit (required) basis tag. [proj_id] is a literal projection id,
-    for tests that hand-build projection equations; projection inference otherwise mints its own
-    ids. [site] tags the minting site (see {!site_tag}). *)
+val get_dim : d:int -> basis:string -> ?site:int -> unit -> dim
+(** Mint a dimension with an explicit (required) basis tag and no projection id: projection
+    inference mints its own. [site] tags the minting site (see {!site_tag}). *)
 
 val get_bcast_dim : d:int -> ?site:int -> unit -> dim
 (** Mint the claim-free broadcast top [d_(bcast_if_1)] (at [d = 1] the top of the broadcast order;
     at sizes > 1 an inert atom). Use at scalar / rank-broadening / GLB-demotion sites. *)
 
-val get_default_dim : d:int -> ?proj_id:int -> ?site:int -> unit -> dim
+val get_default_dim : d:int -> ?site:int -> unit -> dim
 (** Mint an unannotated user/derived atom [d_(default)]. *)
 
-val get_sym_dim : ?basis:string -> ?proj_id:int -> Ir.Indexing.static_symbol -> dim
+val get_sym_dim : ?basis:string -> Ir.Indexing.static_symbol -> dim
 (** Mint a symbolic dimension from a static-indexing symbol. The symbol must have a declared
     [static_range] (raises {!Utils.User_error} otherwise): the range is the maximum extent, used to
     size allocations and projections until launch-time extent binding lands. *)
@@ -593,3 +592,11 @@ val with_substitution_cross_check : (unit -> 'a) -> 'a
 
 val substitution_cross_checked : unit -> bool
 (** Whether solutions are cross-checked now: by the setting or {!with_substitution_cross_check}. *)
+
+module For_testing : sig
+  val default_dim_with_proj_id : d:int -> proj_id:int -> dim
+  (** An unannotated dimension carrying the literal projection id [proj_id], for tests that
+      hand-build projection equations. Literal ids share the namespace projection inference mints
+      from 1, so keep them away from the ids a test's own projections mint. No solver site can mint
+      one: they tag dimensions with a {!site_tag} instead (gh-ocannl-2630). *)
+end

@@ -31,7 +31,21 @@ type dim_cmp = Dim_var.comparator_witness
 type dim_var_set = Set.M(Dim_var).t [@@deriving equal, hash, compare, sexp]
 type 'a dim_map = 'a Map.M(Dim_var).t [@@deriving equal, sexp]
 
-module Proj_id = struct
+(* A projection id is minted only by [fresh], or by [For_testing.literal] for tests that hand-build
+   projection equations: the type is private, so no solver site can write a literal one
+   (gh-ocannl-2630). *)
+module Proj_id : sig
+  type t = private Proj_id of int [@@deriving equal, hash, compare, sexp]
+
+  val to_string : t -> string
+  val fresh : unit -> t
+
+  include Comparator.S with type t := t
+
+  module For_testing : sig
+    val literal : int -> t
+  end
+end = struct
   type t = Proj_id of int [@@deriving equal, hash, compare, sexp]
 
   let to_string (Proj_id i) = Int.to_string i
@@ -50,6 +64,10 @@ module Proj_id = struct
     let compare = compare
     let sexp_of_t = sexp_of_t
   end)
+
+  module For_testing = struct
+    let literal i = Proj_id i
+  end
 end
 
 type proj_id = Proj_id.t [@@deriving equal, hash, compare, sexp]
@@ -163,16 +181,15 @@ let get_var ?name () : dim_var =
    surfaces every construction site and forces a provenance decision. Use [get_bcast_dim] for the
    broadcast top (scalars, rank-broadening) and [get_default_dim] for unannotated user/derived
    atoms. *)
-let get_dim ~d ~basis ?proj_id ?site () =
-  let proj_id = Option.map ~f:(fun p -> Proj_id.Proj_id p) proj_id in
+let get_dim ~d ~basis ?site () =
   let site = Option.map ~f:(fun n -> Site n) site in
-  Dim { d; basis; proj_id; site }
+  Dim { d; basis; proj_id = None; site }
 
 (* Mint the claim-free broadcast top (or, at sizes > 1, an inert [bcast_if_1] atom). *)
 let get_bcast_dim ~d ?site () = get_dim ~d ~basis:bcast_if_1 ?site ()
 
 (* Mint an unannotated user/derived atom. *)
-let get_default_dim ~d ?proj_id ?site () = get_dim ~d ~basis:default_basis ?proj_id ?site ()
+let get_default_dim ~d ?site () = get_dim ~d ~basis:default_basis ?site ()
 
 (* The maximum extent of a symbolic dimension: the declared range of its static symbol. Symbolic
    dimensions are materialized at this extent (Tnode dims, projections product space) until
@@ -245,9 +262,8 @@ let drop_symbol_roles () = pending_roles := []
 
 (* Mint a symbolic dimension from a static-indexing symbol: a rigid constant equal only to itself
    during shape inference. Requires a declared [static_range >= 1] (checked eagerly). *)
-let get_sym_dim ?(basis = default_basis) ?proj_id sym =
-  let proj_id = Option.map ~f:(fun p -> Proj_id.Proj_id p) proj_id in
-  let sdim = { sym; sym_basis = basis; sym_proj_id = proj_id } in
+let get_sym_dim ?(basis = default_basis) sym =
+  let sdim = { sym; sym_basis = basis; sym_proj_id = None } in
   let extent = sym_dim_extent_exn sdim in
   if extent < 1 then
     raise
@@ -8575,3 +8591,14 @@ let product_dim_iterators proj_env =
       match Map.find proj_env.proj_to_index p with
       | Some (Idx.Iterator s) -> Some (p, d, s)
       | _ -> None)
+
+module For_testing = struct
+  let default_dim_with_proj_id ~d ~proj_id =
+    Dim
+      {
+        d;
+        basis = default_basis;
+        proj_id = Some (Proj_id.For_testing.literal proj_id);
+        site = None;
+      }
+end

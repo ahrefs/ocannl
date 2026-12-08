@@ -33,11 +33,11 @@ open Verdict.Claims
 module Idx = Ir.Indexing
 module B = Ll_test
 
-let x_dim = Row.get_default_dim ~d:5 ~proj_id:1_889_001 ()
-let one_dim = Row.get_default_dim ~d:1 ~proj_id:1_889_002 ()
-let target_dim = Row.get_default_dim ~d:5 ~proj_id:1_889_003 ()
-let outer_dim = Row.get_default_dim ~d:5 ~proj_id:1_889_004 ()
-let outermost_dim = Row.get_default_dim ~d:5 ~proj_id:1_889_005 ()
+let x_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_889_001
+let one_dim = Row.For_testing.default_dim_with_proj_id ~d:1 ~proj_id:1_889_002
+let target_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_889_003
+let outer_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_889_004
+let outermost_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_889_005
 let var name = Row.get_var ~name ()
 let eq d1 d2 : Row.constraint_ = Dim_eq { d1; d2; origin = [] }
 
@@ -218,7 +218,7 @@ let () =
      ~axes:[ (outer_dim, fun x -> 2 + (3 * x)) ]);
   (* Extent 1 is what a stale read did not refuse: [u] read [t] as index 0, not as the index its
      window gives it. *)
-  (let y_one = Row.get_default_dim ~d:1 ~proj_id:1_889_006 () in
+  (let y_one = Row.For_testing.default_dim_with_proj_id ~d:1 ~proj_id:1_889_006 in
    chain "a chain over a target of extent 1, u = 2*t with t = 1*y + 3"
      [ eq one_dim (window ~offset:3 1 y_one); eq outer_dim (window 2 one_dim) ]
      ~axes:[ (outer_dim, Fn.const 6) ]);

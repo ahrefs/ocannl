@@ -77,7 +77,7 @@ let () =
      pins the size-1 axis's projection at 0; had the site been projection id 54, the pin would have
      reached [x] too. *)
   case "a size-1 axis tagged 54 beside projection id 54" (fun () ->
-      let x = Row.get_default_dim ~d:5 ~proj_id:54 () in
+      let x = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:54 in
       let e = Row.get_var ~name:"e" () and c = Row.get_var ~name:"c" () in
       let unsolved, solved, proj_env =
         derive ~terminals:[ x ] [ e; c ]

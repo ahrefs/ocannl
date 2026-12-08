@@ -17,8 +17,8 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
 
-let over_dim = Row.get_default_dim ~d:5 ~proj_id:1_734_001 ()
-let kernel_dim = Row.get_default_dim ~d:4 ~proj_id:1_734_002 ()
+let over_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_734_001
+let kernel_dim = Row.For_testing.default_dim_with_proj_id ~d:4 ~proj_id:1_734_002
 let k = Row.get_var ~name:"k" ()
 
 let window ~use_padding kernel : Row.dim =

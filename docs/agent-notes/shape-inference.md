@@ -906,8 +906,9 @@ files.
   projection, and `populate_dim_proj_in_solved` fills only absent ones, so a literal id minted in
   `derive_projections`' local solve would merge the classes of two axes closed at one site, or pin
   the genuine projection of that number (gh-ocannl-2630; `test/operations/site_tag_projection.ml`,
-  whose census found no tag reaching `get_proj_equations` before the split). `get_dim ?proj_id` is
-  for tests that hand-build projection equations.
+  whose census found no tag reaching `get_proj_equations` before the split). `Proj_id.t` is
+  private: only `Proj_id.fresh` mints one, and `Row.For_testing.default_dim_with_proj_id` gives
+  tests that hand-build projection equations a literal id.
 - Projection ids live on the `Dim`s of a shape's rows, and `fresh_proj_ids` freshens a shape IN
   PLACE, so one tensor that is several operands of one step (`(w, w) ++^ ...`, `m +* "a, b; b, c
   => a, c" m`, `m * m`) used to give every occurrence the same ids: the solver equated the axes the
