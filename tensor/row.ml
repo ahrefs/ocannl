@@ -2413,9 +2413,22 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
             env (* Wait for more shape inference. *) )
     | { beg_dims; dims; bcast = Broadcastable; _ }, Exact exact_dims ->
         assert (not stored);
-        ( List.map2_exn exact_dims (beg_dims @ dims) ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin })
-          @ extras,
-          env )
+        let row_dims = beg_dims @ dims in
+        let row_len = List.length row_dims and exact_len = List.length exact_dims in
+        (* A closed row takes exactly the constraint's axes: no row variable absorbs a surplus. *)
+        if row_len <> exact_len then
+          raise
+          @@ Shape_error
+               ( [%string
+                   "apply_row_constraint: Exact constraint failed, the closed row has \
+                    %{row_len#Int} axes but the constraint has %{exact_len#Int} axes"],
+                 [
+                   Row_mismatch
+                     [
+                       r; { beg_dims = []; dims = exact_dims; bcast = Broadcastable; prov = r.prov };
+                     ];
+                 ] );
+        (List.map2_exn exact_dims row_dims ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin }) @ extras, env)
 
 let rec dim_var_occurs_in_dim (v : dim_var) (d : dim) : bool =
   match d with
