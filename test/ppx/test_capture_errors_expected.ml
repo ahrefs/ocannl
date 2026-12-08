@@ -64,6 +64,30 @@ let missing =
     fun x ->
       Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
         (fun () -> __ocannl_body x)
+let placeholder =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["placeholder"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"_\" is a placeholder in einsum spec \"__ => 0\", not a variable: each _ is an axis of its own"]]
+        "__ => 0" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"placeholder" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let cd_placeholder =
+  let open! NTDSL.O in
+    fun x ->
+      Tensor.consume_forward_code
+        (einsum1
+           ~capture_dims:[[%ocaml.error
+                            "ppx_ocannl: capture label \"_\" is a placeholder in einsum spec \"__ => 0\", not a variable: each _ is an axis of its own"]]
+           "__ => 0" x)
 let binary =
   let open! TDSL.O in
     let __ocannl_body x y =

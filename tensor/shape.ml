@@ -653,70 +653,6 @@ type ternary_type =
   | Einsum_tern of einsum_spec * delayed_var_ref list
 [@@deriving sexp_of, equal]
 
-(** A name {!anonymize_placeholders} gives a placeholder: [_] followed by digits. No lexed label has
-    this form -- a multichar identifier starts with a letter, a single-char label is one character
-    -- so it never meets a user-written label, and a capture naming it is refused
-    ({!check_capture_labels}). *)
-let is_placeholder_name name =
-  String.length name > 1
-  && Char.equal name.[0] '_'
-  && String.for_all (String.drop_prefix name 1) ~f:Char.is_digit
-
-(** The placeholder [_] is not a variable (gh-ocannl-2637): each occurrence is an axis no other axis
-    names, so [x ++ "__ => 0"] sums a 2x3 tensor. The parser reads it as [Label "_"], which every
-    elaborator keys by name, so all of a spec's placeholders would share one dimension variable.
-    Renaming each occurrence to a label of its own ([_1], [_2], ... in slot order; see
-    {!is_placeholder_name}) before any elaboration gives it a fresh variable in every environment
-    keyed by label -- the constraint elaboration, the projection elaboration and the product-space
-    proxy alike, and identically on each re-parse of the spec. The [given_] lists are rebuilt from
-    the renamed [labels] map at the [AxisKey] positions the parser gives them (see
-    {!Einsum_types.parsed_axis_labels}), so the two stay one view of the slot. *)
-let anonymize_placeholders (slots : parsed_axis_labels list) =
-  let counter = ref 0 in
-  let anonymize (slot : parsed_axis_labels) =
-    if not (Map.exists slot.labels ~f:(function Label "_" -> true | _ -> false)) then slot
-    else
-      let labels =
-        Map.map slot.labels ~f:(function
-          | Label "_" ->
-              Int.incr counter;
-              Label ("_" ^ Int.to_string !counter)
-          | axis -> axis)
-      in
-      let given in_axes ~from_end specs =
-        let n = List.length specs in
-        List.mapi specs ~f:(fun i _ ->
-            Map.find_exn labels
-              { AxisKey.in_axes; from_end; pos = (if from_end then n - i else i + 1) })
-      in
-      {
-        slot with
-        labels;
-        given_batch = given `Batch ~from_end:true slot.given_batch;
-        given_input = given `Input ~from_end:true slot.given_input;
-        given_output = given `Output ~from_end:true slot.given_output;
-        given_beg_batch = given `Batch ~from_end:false slot.given_beg_batch;
-        given_beg_input = given `Input ~from_end:false slot.given_beg_input;
-        given_beg_output = given `Output ~from_end:false slot.given_beg_output;
-      }
-  in
-  List.map slots ~f:anonymize
-
-let einsum_of_spec ?text spec =
-  let rhses, lhs =
-    try Einsum_parser.einsum_of_spec spec
-    with Einsum_parser.Parse_error msg ->
-      let shown =
-        match text with
-        | Some text when not (String.equal text spec) -> text ^ " (evaluated as: " ^ spec ^ ")"
-        | _ -> spec
-      in
-      raise @@ Utils.User_error ("Shape.einsum_of_spec: while parsing: " ^ shown ^ " error: " ^ msg)
-  in
-  match List.rev (anonymize_placeholders (rhses @ [ lhs ])) with
-  | lhs :: rev_rhses -> (List.rev rev_rhses, lhs)
-  | [] -> assert false
-
 type logic =
   | Broadcast of compose_type * t * t
   | Transpose of transpose_type * t
@@ -954,6 +890,67 @@ let axis_map_to_dims_bio (type a) (idcs : a axis_map) =
     let inp, beg_inp = make_row inp_axes in
     let out, beg_out = make_row out_axes in
     ((bch, inp, out), (beg_bch, beg_inp, beg_out))
+
+(** A name {!anonymize_placeholders} gives a placeholder: [_] followed by digits. No lexed label has
+    this form -- a multichar identifier starts with a letter, a single-char label is one character
+    -- so it never meets a user-written label, and a capture naming it is refused
+    ({!check_capture_labels}). *)
+let is_placeholder_name name =
+  String.length name > 1
+  && Char.equal name.[0] '_'
+  && String.for_all (String.drop_prefix name 1) ~f:Char.is_digit
+
+(** The placeholder [_] is not a variable (gh-ocannl-2637): each occurrence is an axis no other axis
+    names, so [x ++ "__ => 0"] sums a 2x3 tensor. The parser reads it as [Label "_"], which every
+    elaborator keys by name, so all of a spec's placeholders would share one dimension variable.
+    Renaming each occurrence to a label of its own ([_1], [_2], ... in slot order; see
+    {!is_placeholder_name}) before any elaboration gives it a fresh variable in every environment
+    keyed by label -- the constraint elaboration, the projection elaboration and the product-space
+    proxy alike, and identically on each re-parse of the spec. The [given_] lists are rebuilt from
+    the renamed [labels] map by {!axis_map_to_dims_bio}, the ordering elaboration itself reads, so
+    the two stay one view of the slot. *)
+let anonymize_placeholders (slots : parsed_axis_labels list) =
+  let counter = ref 0 in
+  let anonymize (slot : parsed_axis_labels) =
+    if not (Map.exists slot.labels ~f:(function Label "_" -> true | _ -> false)) then slot
+    else
+      let labels =
+        Map.map slot.labels ~f:(function
+          | Label "_" ->
+              Int.incr counter;
+              Label ("_" ^ Int.to_string !counter)
+          | axis -> axis)
+      in
+      let (batch, input, output), (beg_batch, beg_input, beg_output) =
+        axis_map_to_dims_bio labels
+      in
+      {
+        slot with
+        labels;
+        given_batch = Array.to_list batch;
+        given_input = Array.to_list input;
+        given_output = Array.to_list output;
+        given_beg_batch = Array.to_list beg_batch;
+        given_beg_input = Array.to_list beg_input;
+        given_beg_output = Array.to_list beg_output;
+      }
+  in
+  List.map slots ~f:anonymize
+
+let einsum_of_spec ?text spec =
+  let rhses, lhs =
+    try Einsum_parser.einsum_of_spec spec
+    with Einsum_parser.Parse_error msg ->
+      let shown =
+        match text with
+        | Some text when not (String.equal text spec) -> text ^ " (evaluated as: " ^ spec ^ ")"
+        | _ -> spec
+      in
+      raise @@ Utils.User_error ("Shape.einsum_of_spec: while parsing: " ^ shown ^ " error: " ^ msg)
+  in
+  match List.rev (anonymize_placeholders (rhses @ [ lhs ])) with
+  | lhs :: rev_rhses -> (List.rev rev_rhses, lhs)
+  | [] -> assert false
 
 (** Converts an axes-keyed map into an array of values in the axis order of {!to_dims} (batch,
     output, input). If the map is incomplete, the result might be invalid: gaps in the array are

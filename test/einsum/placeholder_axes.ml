@@ -7,8 +7,9 @@
    of ["_"] was accepted.
 
    Operands hold distinct values, so a reduction that visited only some cells, or a cell twice, is
-   told from the full one; every value is a small integer, so equality is exact. Claims are about
-   shape inference and projection derivation: every execution context is [Context.cpu ()]. *)
+   told from the full one; every value is a small integer, so equality is exact on every backend.
+   Every execution context is [Context.auto ()], so the reductions and the gradient run on the
+   backend [OCANNL_BACKEND] selects. *)
 
 open Base
 open Ocannl
@@ -25,7 +26,7 @@ let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
 
 let values t =
   Train.set_materialized t.Tensor.value;
-  Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
+  Context.get_values (Train.forward_once (Context.auto ()) t) t.Tensor.value
 
 let show_dims ds = String.concat ~sep:"x" (List.map ds ~f:Int.to_string)
 
@@ -104,7 +105,7 @@ let () =
       let y = TDSL.einmax1 "__ => 0" x () in
       let grad = (Option.value_exn ~here:[%here] x.Tensor.diff).Tensor.grad in
       Train.set_materialized grad;
-      let ctx = Train.update_once ~output_cd_file:false (Context.cpu ()) y in
+      let ctx = Train.update_once ~output_cd_file:false (Context.auto ()) y in
       pf_close "einmax1 \"__ => 0\" backward: only the maximum of x(2x3) receives the gradient"
         (Context.get_values ctx grad)
         (Array.map cells ~f:(fun c -> if Float.equal c 5. then 1. else 0.))

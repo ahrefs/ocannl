@@ -704,11 +704,11 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
- ; ocannl-backend: cc -- every execution context is an explicit Context.cpu (): the claims are about
- ; shape inference and projection derivation.
  (name placeholder_axes)
  (package neural_nets_lib)
- (deps ocannl_config)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
  (modules placeholder_axes)
  (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
  (preprocess

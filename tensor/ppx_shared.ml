@@ -768,13 +768,14 @@ include (
         (lifted @ markers, let_opt ~loc captures body)
 
     (* Match the environments Shape builds: dimension labels (also inside windows and concats) and
-       named row variables, never coefficients or fixed indices. Parse the source text before
+       named row variables, never coefficients, fixed indices or the placeholder [_], which Shape
+       gives a variable of its own per occurrence (gh-ocannl-2637). Parse the source text before
        identifier substitution, so the refusal can distinguish single-char and multichar specs. *)
     let capture_labels_in_spec spec =
       let open Einsum_parser in
       let axis_labels = function
+        | Label "_" | Fixed_index _ -> []
         | Label name -> [ name ]
-        | Fixed_index _ -> []
         | Affine_spec { over_label; conv; _ } ->
             over_label :: Option.to_list (Option.map conv ~f:(fun c -> c.kernel_label))
         | Concat_spec components ->
@@ -818,6 +819,20 @@ include (
       (* In the order written (gh-ocannl-1869): the references are minted, and passed on, first
          capture first. *)
       let capture_labels = List.rev capture_labels in
+      (* A placeholder is refused here, before anything binds the label: [_] names no OCaml
+         variable, so it gets no binder and no reference, only the error at its literal. *)
+      let placeholder_errors, capture_labels =
+        List.partition_map capture_labels ~f:(fun ((loc, label) as arg) ->
+            if String.equal label "_" then
+              Either.First
+                (Ast_builder.Default.pexp_extension ~loc
+                @@ Location.error_extensionf ~loc
+                     "ppx_ocannl: capture label \"_\" is a placeholder in einsum spec %S, not a \
+                      variable: each _ is an axis of its own"
+                     spec)
+            else Either.Second arg)
+      in
+      let errors = placeholder_errors @ errors in
       let capture_refs, capture_bindings =
         List.map capture_labels ~f:(fun (loc, label) ->
             let ref_expr =
