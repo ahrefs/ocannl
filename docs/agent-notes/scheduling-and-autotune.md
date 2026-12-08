@@ -973,7 +973,7 @@ files.
   to 0.3-1.1 ms. The plan digest counts each site's hoisted loops (`hoist<n>`), so a search crowned
   under an unhoisted seed is a different trajectory.
 - **A two-loop reduction band neither of whose loops splits alone is split as a pair**
-  (gh-ocannl-1414, `Autotune.coalesce_reduction_pair`, field `sr_coalesce`). At b8 a parameter
+  (gh-ocannl-1414, `Sketch_families.coalesce_reduction_pair`, field `sr_coalesce`). At b8 a parameter
   gradient `for b, s, o: g[o] += dy[b,s,o]` has `b` below `sr_red_min`, and `s` fails the split's
   pinning rule because `b`, a reduction loop, encloses it. So where no single loop of a site
   splits, `split_reduce_sites` hoists the cell loops above the two outermost reduction loops,
@@ -3597,7 +3597,7 @@ files.
   on cc, an unclassified `Failure` on Metal) and a fissioned one raised
   `promote_local_to_device: … is virtual`, fatal under strict classification. Before the cache and
   the search, `tune` lowers the routine analysis-only (`Context.lowered_for_decisions`) in BOTH the
-  caller's and the timing context and compares their `Autotune.lineage_identity`: the code with
+  caller's and the timing context and compares their `lineage_identity` (autotune.ml): the code with
   loop binders canonically numbered and every tensor node anchored to its actual id
   (`Schedule_cache.canonicalize_code` with an id `node_tag`). The canonical form alone
   alpha-renames nodes (`u := x` against `u := y`, `x - y` against `y - x`), and an access set

@@ -3778,9 +3778,6 @@ module Family_decision = struct
   (** Two decisions are the same commitment. *)
   let equal (a : t) (b : t) = Poly.equal a b
 
-  (** Total order on decisions, for keying and sorting. *)
-  let compare (a : t) (b : t) = Poly.compare a b
-
   (** The level a decision belongs to — the name {!Ir.Schedule_space.Choice} carries. Derived, so
       the tree cannot mint a node whose level disagrees with its children's decisions. *)
   let level = function
@@ -5718,6 +5715,8 @@ let no_matmul_site_witness =
 let no_conv_site_witness =
   "no conv site: no accumulation nest carries the implicit-GEMM convolution fingerprint"
 
+(* The combined view's refutation of the conv family on a site both detectors claim: matmul keeps
+   its precedence, so a lowering seeds one family. *)
 let matmul_precedence_witness =
   "a conv site, but the matmul family claims the lowering first: a lowering seeds one family"
 
@@ -5783,6 +5782,8 @@ type coalesced_verdict = {
   cv_refusal : string option;
 }
 
+(* [coalesced_seed_params] per layout, columns then contraction, refusals named; empty off GPU.
+   Hermetic like it. *)
 let coalesced_seeding ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
     (opt : LL.optimized) : coalesced_verdict list =
   if not is_gpu then []

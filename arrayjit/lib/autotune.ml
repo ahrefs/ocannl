@@ -3417,22 +3417,41 @@ let ranking_dram_bandwidth ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve dram_bandwidth_override u.dram_rate
 
+(* The ranking score's tile-MMA rate, in operations/s (gh-ocannl-1495): config [model_mma_rate]
+   ([none]: accepted tile-MMA work priced at the envelope's [peak_flops]) over the backend's
+   advisory [mma_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_mma_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve mma_rate_override u.matrix_rate
 
+(* The ranking score's device-gather rate, in per-lane gathers/s (gh-ocannl-1495,
+   {!Ir.Cost_model.device_operand_gathers}): config [model_device_gather_rate] ([none]: no gather
+   term) over the backend's advisory [device_gather_rate]. An [Untimed] reading, like
+   {!ranking_capacity}. *)
 let ranking_device_gather_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve device_gather_rate_override u.gather_rate
 
+(* The ranking score's memory-transaction rate, in excess 32-byte sectors/s (gh-ocannl-1600,
+   {!Ir.Cost_model.memory_transactions}): config [model_transaction_rate] ([none]: no transaction
+   term, and no coalesced leaves in {!model_default}) over the backend's advisory
+   [transaction_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_transaction_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve transaction_rate_override u.sector_rate
 
+(* The ranking score's occupancy capacity, in workgroup bytes per multiprocessor (gh-ocannl-1600,
+   {!Ir.Cost_model.occupancy}): config [model_workgroup_bytes_per_multiprocessor] ([none]: no
+   occupancy factor, and no coalesced leaves in {!model_default}) over the backend's advisory
+   [workgroup_bytes_per_multiprocessor]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_workgroup_capacity ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve workgroup_capacity_override u.workgroup_capacity
 
+(* The ranking score's staged-copy rate, in bytes/s (gh-ocannl-1821,
+   {!Ir.Cost_model.staged_copies}): config [model_staged_copy_rate] ([none]: no staged-copy term, a
+   continuous launch fill, and no coalesced leaves admitted through it in {!model_default}) over the
+   backend's advisory [staged_copy_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_staged_copy_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve staged_copy_rate_override u.copy_rate
@@ -5780,6 +5799,8 @@ type seeded_choice = {
 let seeded_choice_changed c =
   not (List.is_empty c.sd_seeded && List.is_empty c.sd_split && List.is_empty c.sd_sunk)
 
+(* A matmul site's reduction extent: its innermost contraction loop's extent times every enclosing
+   contraction loop's — for a backprop weight gradient, the batch-and-sequence product. *)
 let site_reduction_extent (site : matmul_site) =
   List.fold site.m_ko ~init:site.m_nk ~f:(fun acc (_, n) -> acc * n)
 
@@ -7282,7 +7303,6 @@ module type Driver = sig
     Ir.Backend_intf.link_floor
 
   val run : ?timing:bool -> ctx -> routine -> ctx
-  val sync : ctx -> unit
   val await_within : ctx -> seconds:float -> bool
   val align_timing_queue : ctx -> await:(unit -> unit) -> Ir.Hip_timing_phase.probe_event option
   val release : ctx -> unit

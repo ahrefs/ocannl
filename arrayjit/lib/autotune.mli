@@ -666,7 +666,6 @@ module Family_decision : sig
       display name; the decision is the identity. *)
 
   val equal : t -> t -> bool
-  val compare : t -> t -> int
 
   val level : t -> string
   (** The level a decision belongs to — the name {!Ir.Schedule_space.Choice} carries. Derived from
@@ -721,8 +720,8 @@ val sketch_family_tree :
     family claims the lowering ({!matmul_sketch_tree} where a matmul site is detected, else
     {!conv_sketch_tree}), unforced below that family's root; [None] when neither does. Each family
     is judged on the site's own shape, so the family choice is a decision with a witness: the other
-    child is refuted with {!no_matmul_site_witness} or {!no_conv_site_witness}, or with
-    {!matmul_precedence_witness} should both detectors claim the site. {!sketch_seed_params} is its
+    child is refuted with {!no_matmul_site_witness} or {!no_conv_site_witness}, or with the
+    matmul-precedence witness should both detectors claim the site. {!sketch_seed_params} is its
     leaves, and {!model_family_search} walks it. *)
 
 val no_matmul_site_witness : string
@@ -730,10 +729,6 @@ val no_matmul_site_witness : string
 
 val no_conv_site_witness : string
 (** The combined view's refutation of the conv family on a lowering with no conv site. *)
-
-val matmul_precedence_witness : string
-(** The combined view's refutation of the conv family on a site both detectors claim: matmul keeps
-    its precedence, so a lowering seeds one family. *)
 
 (** {2 The seeding census (gh-ocannl-1407)}
 
@@ -774,14 +769,6 @@ type coalesced_verdict = {
   cv_seeds : sketch_params list;
   cv_refusal : string option;
 }
-
-val coalesced_seeding :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
-  is_gpu:bool ->
-  is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  Ir.Low_level.optimized ->
-  coalesced_verdict list
 
 type seeding_census = {
   sc_stmts : int;
@@ -1059,8 +1046,8 @@ type sr_site = {
   sr_coalesce : (Ir.Indexing.symbol * Ir.Indexing.symbol) option;
       (** gh-ocannl-1414: the reduction pair [(outer, inner)] that a
           {!Ir.Schedule.constructor-Coalesce}, applied after [sr_swaps] and before the split, merges
-          into the loop [sr_axis] names (see {!coalesce_reduction_pair}); [None] when [sr_axis] is a
-          loop of the lowering. *)
+          into the loop [sr_axis] names (see {!Sketch_families.coalesce_reduction_pair}); [None]
+          when [sr_axis] is a loop of the lowering. *)
   sr_block_hoist : Ir.Indexing.symbol list;
       (** gh-ocannl-1412: the accumulation-cell loops enclosing [sr_axis] once [sr_swaps] and
           [sr_coalesce] are applied, outermost first. The prelude interchanges the split's block
@@ -1080,21 +1067,6 @@ val split_sites_label : ?staff:(sr_site * int) list -> (sr_site * int) list -> s
     the coalesced reduction pair ([coalesce:o*i]) and the cell loops the block loop is hoisted above
     ([hoist:c+c]) — so two sites that differ in any one field never share a label (gh-ocannl-1230).
     Entries are separated by [','], which no entry contains. *)
-
-val coalesce_reduction_pair :
-  ?static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  outer:Ir.Indexing.symbol ->
-  inner:Ir.Indexing.symbol ->
-  (Ir.Indexing.symbol * Ir.Low_level.optimized) option
-(** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.constructor-Coalesce},
-    as the merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None]
-    where the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does
-    not read it as two adjacent plain iterators over unpadded axes. {!split_reduce_sites} prepares a
-    two-loop reduction band with it, and a site it prepares records the pair in [sr_coalesce], so
-    the candidate's prelude replays the same op (under the same merged symbol) before the split.
-    Exposed so that a caller preparing its own reduction pair, such as a contraction over two axes,
-    reaches the split through the same preparation. *)
 
 val split_reduce_sites :
   ?static_indices:Ir.Indexing.static_symbol list -> Ir.Low_level.optimized -> sr_site list
@@ -1121,10 +1093,10 @@ val split_reduce_sites :
     A site no single loop splits — a small-batch parameter gradient [for b, s, o: g[o] += dy[b,s,o]]
     with [b] too short to split and [s] enclosed by [b], which pins no component of the cell — is
     re-probed with its two outermost reduction loops merged (gh-ocannl-1414): the cell loops below
-    the outer one are hoisted as above, the pair is merged by {!coalesce_reduction_pair}, and the
-    split is probed on the merged loop, whose extent is [sr_red]. A site one loop already splits
-    keeps that split. [static_indices] only reaches the interchange and coalescing probes'
-    [Sched.apply]. Exposed for tests. *)
+    the outer one are hoisted as above, the pair is merged by
+    {!Sketch_families.coalesce_reduction_pair}, and the split is probed on the merged loop, whose
+    extent is [sr_red]. A site one loop already splits keeps that split. [static_indices] only
+    reaches the interchange and coalescing probes' [Sched.apply]. Exposed for tests. *)
 
 val same_split_site : sr_site -> sr_site -> bool
 (** Whether two {!split_reduce_sites} enumerations' sites are one site (gh-ocannl-1697): the same
@@ -1281,7 +1253,7 @@ type outcome =
           clean measured prefixes are cached for a later {!Abandonment_replay}. *)
   | Lineage_refused of { caller_digest : string; timing_digest : string }
       (** gh-ocannl-1421: the [timing_ctx] lowers this routine to another program than the caller's
-          context does -- the {!lineage_identity} digests of the two lowerings, taken together and
+          context does -- the [lineage_identity] digests of the two lowerings, taken together and
           carried here, differ, as when the timing lineage materializes a node the caller's leaves
           virtual. Every candidate derives from the timing lineage's base lowering, so no schedule
           tuned or cached there can be compiled into the caller: nothing is searched or replayed,
@@ -2111,9 +2083,9 @@ type report = {
           the beam finals swapped the crown, a tensorized contender they ranked behind it can sit
           below [best_ms] by up to the finals' margin, [best_ms] being the crown's SEARCH reading
           ({!finals_outranked}, gh-ocannl-1716). Callers reading the margin as a profitability ratio
-          ({!family_profit_of_report}) are unaffected — a ratio just under 1.0 means the family tied
-          the winner inside the beam's own tolerance — but a caller asserting the strict inequality
-          is asserting a coin toss, which is how it reached a CI failure.
+          ({!family_profit_of_reports}) are unaffected — a ratio just under 1.0 means the family
+          tied the winner inside the beam's own tolerance — but a caller asserting the strict
+          inequality is asserting a coin toss, which is how it reached a CI failure.
 
           Its population is {e structural} — timed candidates whose schedule contains a
           [Schedule.Tensorize] — and therefore differs from [mma_timed]'s label-promised one, in
@@ -2435,35 +2407,6 @@ val ranking_issue_rate : limits:Ir.Backend_intf.hardware_limits -> float option
     [model_issue_rate] ([none]: scalar work priced at the envelope's [peak_flops]) over the
     backend's advisory [issue_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 
-val ranking_mma_rate : limits:Ir.Backend_intf.hardware_limits -> float option
-(** The ranking score's tile-MMA rate, in operations/s (gh-ocannl-1495): config [model_mma_rate]
-    ([none]: accepted tile-MMA work priced at the envelope's [peak_flops]) over the backend's
-    advisory [mma_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
-
-val ranking_device_gather_rate : limits:Ir.Backend_intf.hardware_limits -> float option
-(** The ranking score's device-gather rate, in per-lane gathers/s (gh-ocannl-1495,
-    {!Ir.Cost_model.device_operand_gathers}): config [model_device_gather_rate] ([none]: no gather
-    term) over the backend's advisory [device_gather_rate]. An [Untimed] reading, like
-    {!ranking_capacity}. *)
-
-val ranking_transaction_rate : limits:Ir.Backend_intf.hardware_limits -> float option
-(** The ranking score's memory-transaction rate, in excess 32-byte sectors/s (gh-ocannl-1600,
-    {!Ir.Cost_model.memory_transactions}): config [model_transaction_rate] ([none]: no transaction
-    term, and no coalesced leaves in {!model_default}) over the backend's advisory
-    [transaction_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
-
-val ranking_workgroup_capacity : limits:Ir.Backend_intf.hardware_limits -> int option
-(** The ranking score's occupancy capacity, in workgroup bytes per multiprocessor (gh-ocannl-1600,
-    {!Ir.Cost_model.occupancy}): config [model_workgroup_bytes_per_multiprocessor] ([none]: no
-    occupancy factor, and no coalesced leaves in {!model_default}) over the backend's advisory
-    [workgroup_bytes_per_multiprocessor]. An [Untimed] reading, like {!ranking_capacity}. *)
-
-val ranking_staged_copy_rate : limits:Ir.Backend_intf.hardware_limits -> float option
-(** The ranking score's staged-copy rate, in bytes/s (gh-ocannl-1821,
-    {!Ir.Cost_model.staged_copies}): config [model_staged_copy_rate] ([none]: no staged-copy term, a
-    continuous launch fill, and no coalesced leaves admitted through it in {!model_default}) over
-    the backend's advisory [staged_copy_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
-
 val ranking_staged_idle_rate : limits:Ir.Backend_intf.hardware_limits -> float option
 (** The ranking score's staged-idle rate, in refused bytes/s (gh-ocannl-2280,
     {!Ir.Cost_model.staged_idle_copies}): config [model_staged_idle_rate] ([none]: no staged-idle
@@ -2631,8 +2574,6 @@ val flip_abandon_ratio : ?margin:float -> unit -> float
     granted to catch up. That separates gh-719's hopeless flips (2.0x, 1.7x at equal depth) from arm
     B's 1.07x with room on both sides. [margin] overrides the configured one; a malformed configured
     value raises {!Utils.User_error} as {!flip_profit_margin_of_string} does. *)
-
-val family_profit_of_report : ?margin:float -> report -> family_profit
 
 val family_profit_of_reports : ?margin:float -> report list -> family_profit
 (** What completed searches measured about the tensorized family's profitability on this device
@@ -2872,12 +2813,11 @@ val model_family_search :
 
 val model_ranks_coalesced : limits:Ir.Backend_intf.hardware_limits -> bool
 (** gh-ocannl-1600: whether {!model_default} ranks the coalesced layouts -- where the terms that
-    tell them from their uncoalesced twins are priced: {!ranking_transaction_rate} resolves, the
+    tell them from their uncoalesced twins are priced: [ranking_transaction_rate] resolves, the
     backend states its [simdgroup_width], and a geometry term is priced: the occupancy factor
-    ({!ranking_workgroup_capacity}, the device residency and {!ranking_fill_model} all resolve) or,
-    since gh-ocannl-1821, the staged-copy term ({!ranking_staged_copy_rate} and
-    {!ranking_fill_model} resolve). Its numerics-preserving set then also admits a coalesced scalar
-    blocktile. *)
+    ([ranking_workgroup_capacity], the device residency and {!ranking_fill_model} all resolve) or,
+    since gh-ocannl-1821, the staged-copy term ([ranking_staged_copy_rate] and {!ranking_fill_model}
+    resolve). Its numerics-preserving set then also admits a coalesced scalar blocktile. *)
 
 type seeded_choice = {
   sd_seeded : (int * sketch_params) list;
@@ -2902,10 +2842,6 @@ type seeded_choice = {
 }
 (** What {!seeded_default} did to one compile. *)
 
-val site_reduction_extent : matmul_site -> int
-(** A matmul site's reduction extent: its innermost contraction loop's extent times every enclosing
-    contraction loop's — for a backprop weight gradient, the batch-and-sequence product. *)
-
 val seeded_params :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
   limits:Ir.Backend_intf.hardware_limits ->
@@ -2914,29 +2850,21 @@ val seeded_params :
   sketch_params option
 (** The parameters {!seeded_default} seeds into one fission segment (gh-ocannl-1324): [None] unless
     the segment is a matmul site ({!detect_matmul_canonical}, so backprop's contractions count) with
-    a {!site_reduction_extent} of at least [min_reduction]. The output's storage precision does not
-    enter (gh-ocannl-2195): a site whose accumulator precision widens its storage is seeded too,
-    since [Privatize] mints its tile wide only where the default's serial rendering widens
-    (gh-ocannl-1151), so the seeded sketch keeps the default's narrowing points; see
-    {!seeded_default}. Otherwise one leaf of the segment's own GPU {!matmul_sketch_tree} — so every
-    refutation the search applies applies here — restricted to the unfused scalar blocktile pipeline
-    without twin flavors: batch loops as grid blocks on a batched site where the device admits them,
-    and the first geometry of a fixed preference list (64x64x8/4x4, 32x32x8/4x4, 32x32x16/2x2,
-    16x16x8/2x2, 16x16x8/4x4) whose launch has 128 blocks, else the one putting the most threads on
-    the output — among the geometries padding the output by at most an eighth, where there are any.
-    [capabilities] as for {!matmul_sketch_tree}: the compiling context's
-    {!Context.codegen_capabilities}, so the tree's workgroup-memory refutation charges the staged
-    tiles exactly as the gate judging the seeded kernel does; every caller holding a context passes
-    them, the seeded plan's decision rule included. Exposed for tests. *)
-
-val seeded_params_judged :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  min_reduction:int ->
-  Ir.Low_level.optimized ->
-  (sketch_params, string) Result.t
-(** {!seeded_params} with the refusing gate named (gh-ocannl-1407): [Ok] exactly where
-    {!seeded_params} is [Some]. *)
+    a reduction extent (its innermost contraction loop's extent times every enclosing contraction
+    loop's — for a backprop weight gradient, the batch-and-sequence product) of at least
+    [min_reduction]. The output's storage precision does not enter (gh-ocannl-2195): a site whose
+    accumulator precision widens its storage is seeded too, since [Privatize] mints its tile wide
+    only where the default's serial rendering widens (gh-ocannl-1151), so the seeded sketch keeps
+    the default's narrowing points; see {!seeded_default}. Otherwise one leaf of the segment's own
+    GPU {!matmul_sketch_tree} — so every refutation the search applies applies here — restricted to
+    the unfused scalar blocktile pipeline without twin flavors: batch loops as grid blocks on a
+    batched site where the device admits them, and the first geometry of a fixed preference list
+    (64x64x8/4x4, 32x32x8/4x4, 32x32x16/2x2, 16x16x8/2x2, 16x16x8/4x4) whose launch has 128 blocks,
+    else the one putting the most threads on the output — among the geometries padding the output by
+    at most an eighth, where there are any. [capabilities] as for {!matmul_sketch_tree}: the
+    compiling context's {!Context.codegen_capabilities}, so the tree's workgroup-memory refutation
+    charges the staged tiles exactly as the gate judging the seeded kernel does; every caller
+    holding a context passes them, the seeded plan's decision rule included. Exposed for tests. *)
 
 val seeded_default_backend : Ir.Backend_intf.backend_facts -> bool
 (** Whether {!seeded_default} seeds on a backend with these facts: its [seeds_untuned_default] (CUDA
@@ -2986,8 +2914,8 @@ val seeded_split_sites :
 
 type seed_gate =
   | Min_reduction of int
-      (** gh-ocannl-1324's threshold: a site whose {!site_reduction_extent} is at least this; [0]
-          disables the seeding. *)
+      (** gh-ocannl-1324's threshold: a site whose reduction extent (see {!seeded_params}) is at
+          least this; [0] disables the seeding. *)
   | Ranked of {
       capacity : int option;
       cache_rate : float option;
@@ -3006,15 +2934,15 @@ type seed_gate =
           bandwidth (bytes/s; [None]: re-reads within capacity uncharged), and the score's own
           scalar issue rate and DRAM rate ({!ranking_issue_rate}, {!ranking_dram_bandwidth}; [None]:
           the envelope's ceilings, gh-ocannl-1442), its tile-MMA and device-gather rates
-          ({!ranking_mma_rate}, {!ranking_device_gather_rate}; [None]: the [peak_flops] ceiling and
-          no gather term, gh-ocannl-1495), and its launch fill ({!ranking_fill_model}; [None]: no
-          launch fill, gh-ocannl-1479), and its memory-transaction rate
-          ({!ranking_transaction_rate}; [None]: no transaction term, gh-ocannl-1600) and its
-          occupancy factor's capacity ({!ranking_workgroup_capacity}; [None]: no occupancy factor).
-          The delivery rate ({!ranking_staged_copy_rate}) prices both the staged copies and the
-          direct global operand reads on either schedule (gh-ocannl-2279). [None] omits that term
-          and uses continuous launch fill. The geometry and the numerics-preserving candidate set
-          are {!seeded_params}' either way. *)
+          ([ranking_mma_rate], [ranking_device_gather_rate]; [None]: the [peak_flops] ceiling and no
+          gather term, gh-ocannl-1495), and its launch fill ({!ranking_fill_model}; [None]: no
+          launch fill, gh-ocannl-1479), and its memory-transaction rate ([ranking_transaction_rate];
+          [None]: no transaction term, gh-ocannl-1600) and its occupancy factor's capacity
+          ([ranking_workgroup_capacity]; [None]: no occupancy factor). The delivery rate
+          ([ranking_staged_copy_rate]) prices both the staged copies and the direct global operand
+          reads on either schedule (gh-ocannl-2279). [None] omits that term and uses continuous
+          launch fill. The geometry and the numerics-preserving candidate set are {!seeded_params}'
+          either way. *)
 
 val seed_gate_setting : unit -> [ `Auto of [ `Delivery | `Legacy ] | `Threshold of int ]
 (** The configured [gpu_default_sketch_min_reduction], unresolved: [`Auto] (either pricing) or a
@@ -3992,17 +3920,6 @@ type call_budget = { cb_total_s : float; cb_share_s : float }
     call's budget, [cb_share_s] what the search may spend, which may be zero or less once the call's
     budget is spent. *)
 
-val lineage_identity :
-  static_indices:Ir.Indexing.static_symbol list -> Ir.Low_level.optimized -> string
-(** gh-ocannl-1421: what a lowering of the routine in one lineage must share with one in another for
-    a schedule tuned on the first to apply to the second: its code, loop binders canonically
-    numbered and every tensor node anchored to its actual identity (the canonical form alone
-    alpha-renames nodes, so [u := x - y] and [u := y - x] would match). Process-local, by node ids:
-    {!tune} compares the caller's and the timing context's lowerings, taken together so they see the
-    same tensor-node value bounds -- a lowering taken after a compile has settled an index tensor's
-    bounds folds a gather guard an earlier one kept -- and refuses on a difference
-    ({!Lineage_refused}). *)
-
 val lineage_accesses : Ir.Low_level.optimized -> Ir.Tnode.t -> string
 (** How the lowering's code accesses the node: ["r"], ["w"], ["rw"], or ["-"] for not at all. Stable
     under the bounds drift, and per node, so [Train.placement_problem] tags each node with it inside
@@ -4269,7 +4186,6 @@ module type Driver = sig
     Ir.Backend_intf.link_floor
 
   val run : ?timing:bool -> ctx -> routine -> ctx
-  val sync : ctx -> unit
   val await_within : ctx -> seconds:float -> bool
   val align_timing_queue : ctx -> await:(unit -> unit) -> Ir.Hip_timing_phase.probe_event option
   val release : ctx -> unit
