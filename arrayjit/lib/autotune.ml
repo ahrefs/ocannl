@@ -655,10 +655,9 @@ let terminal_failure (r : report) =
   | Abandonment_replay _ | Search_disabled | Abandoned _ | Lineage_refused _ ->
       None
 
-(* gh-ocannl-1718 (moved from the test-support [Tune_crown], gh-ocannl-1498): what a call crowned
-   and how the beam finals decided it, as one line of fields. One renderer, so the
-   [autotune_log=crown] line, a test's stderr line and a bench's line spell the same report the same
-   way. *)
+(* gh-ocannl-1718: what a call crowned and how the beam finals decided it, as one line of fields.
+   One renderer, so the [autotune_log=crown] line, a test's stderr line and a bench's line spell the
+   same report the same way. *)
 let finals_fields (r : report) =
   Printf.sprintf "finals=%s finals_contenders=%d"
     (String.substr_replace_all ~pattern:" " ~with_:"_" (finals_outcome_name r.finals_outcome))
@@ -6210,11 +6209,12 @@ let seeded_params ?capabilities ~limits ~min_reduction seg =
    scattered loads. *)
 let seeded_split_backend (facts : Ir.Backend_intf.backend_facts) = facts.splits_untuned_reductions
 
-(* gh-ocannl-1331: whether a search on [backend] can read the [Search_shaping] key [key]: the seeded
-   plan's keys where {!seeded_settings} resolves them (its backend tests come first, so another
-   backend never reads them), the seeded-singles setting where the backend seeds sketches, the
-   register-tile twin gate where the matmul family's CPU branch reads it ([matmul_flavor_tree]'s
-   [is_cpu] arm), and the default pipeline's keys per {!Sched.search_shaping_key_read}. *)
+(* gh-ocannl-1331: whether a search on a backend with [facts] can read the [Search_shaping] key
+   [key]: the seeded plan's keys where {!seeded_settings} resolves them (its backend tests come
+   first, so another backend never reads them), the seeded-singles setting where the backend seeds
+   sketches, the register-tile twin gate where the matmul family's CPU branch reads it
+   ([matmul_flavor_tree]'s [is_cpu] arm), and the default pipeline's keys per
+   {!Sched.search_shaping_key_read}. *)
 let search_shaping_key_read ~facts key =
   match key with
   | "autotune_register_tile_rm_twin" -> Ir.Backend_intf.renders_on_host_pool facts
@@ -7389,10 +7389,10 @@ module Make (D : Driver) = struct
         (* The runs' pre-dispatch validation, in its own phase so an unattributed failure of it is
          contained rather than condemning the lineage (gh-ocannl-564). Here and once: what it checks
          (lineage, initialized nodes, dependencies, the bindings just written) is settled before the
-         warmup and only becomes more satisfied as the loop dispatches. [Context.run] re-validates
+         warmup and only becomes more satisfied as the loop dispatches. [D.run] re-validates
          per iteration inside the [Launch] tag, where it can no longer fail. *)
         (* Only the PER-CANDIDATE half of the pre-dispatch validation is contained here. The
-         lineage-wide half ({!Context.check_lineage_runnable}) is run by the callers below, outside
+         lineage-wide half ([D.check_lineage_runnable]) is run by the callers below, outside
          their failure boundaries, because it fails every candidate of every arm identically —
          see the comments at those two sites (gh-ocannl-569). *)
         if tag_failures then
@@ -7771,10 +7771,10 @@ module Make (D : Driver) = struct
           in
           staged transforms
     in
-    (* The [Tile_mma] rendering census travels on the routine ([Context.routine.mma],
-       gh-ocannl-626): [Context.compile] collects it around this candidate's kernel compiles,
-       fissioned segments included, so no bracket is needed here and a candidate cannot be timed
-       without it. *)
+    (* The [Tile_mma] rendering census travels on the routine ([D.routine_mma], gh-ocannl-626):
+       [D.compile_lowered_outcome] collects it around this candidate's kernel compiles, fissioned
+       segments included, so no bracket is needed here and a candidate cannot be timed without
+       it. *)
     match compile_ctx () with
     | Error _ when Option.is_some !duplicate -> Duplicate (Option.value_exn !duplicate)
     | Error failure -> Failed failure
@@ -7949,8 +7949,8 @@ module Make (D : Driver) = struct
         (* Typed compiler rejection is the advisory fallback boundary. Fatal failures are propagated
            above without paying for a second compile. *)
         Option.iter on_fallback ~f:(fun f -> f (Outcome.exception_of_cause classified.cause));
-        (* [Context.compile], spelled out so that a classified failure of the fallback itself also
-           reaches [on_unrecovered]: there is then nothing left to fall back to here either. *)
+        (* [D.compile], spelled out so that a classified failure of the fallback itself also reaches
+           [on_unrecovered]: there is then nothing left to fall back to here either. *)
         match D.compile_outcome ?name ~provenance:Outcome.User_schedule ctx comp bindings with
         | Ok result -> result
         | Error (Outcome.Classified classified) when Option.is_some on_unrecovered ->
@@ -9361,8 +9361,8 @@ module Make (D : Driver) = struct
        {!seeded_settings} admits the plan (gh-ocannl-1441) -- the plan derived inside this compile's
        own transform, on [ctx]'s lowering -- and the plain default pipeline elsewhere. As in
        {!seeded_default}, a classified failure of a compile that seeded, split or sank something
-       recompiles the plain default; any other failure goes to [raise_pre_search]. [Context.compile]
-       is the plain form plus [raise_failure], which is what [raise_pre_search] ends with, so the
+       recompiles the plain default; any other failure goes to [raise_pre_search]. [D.compile] is
+       the plain form plus [raise_failure], which is what [raise_pre_search] ends with, so the
        caller sees the same exception either way. Every call lies in a [not search] branch or, on a
        path that tests no flag, carries [[@searchless "<why it does not search>"]]:
        [test/operations/limits_field_classes] refuses any other caller, since this compile reads
@@ -9926,10 +9926,10 @@ module Make (D : Driver) = struct
          compile died of the same cause), before attempting any cache replay. A [Pre_search_failure]
          is no search and no replay, which is how {!Train.tune_placements}' other arm still ships
          and how a benchmark harness tells this from a search. What "must allocate" means is the
-         floor ({!Context.probe_link_floor}, gh-ocannl-1554, [probe_floor] below): not the base
-         link's delta, which bounds no candidate from below under the liveness planner or on-chip
-         fusion; and not the first search candidate to reach link (gh-ocannl-1493), which can be
-         larger than the base. *)
+         floor ([D.probe_link_floor], gh-ocannl-1554, [probe_floor] below): not the base link's
+         delta, which bounds no candidate from below under the liveness planner or on-chip fusion;
+         and not the first search candidate to reach link (gh-ocannl-1493), which can be larger than
+         the base. *)
       let is_device_memory = function
         | { Outcome.cause = Outcome.Resource_exceeded { resource = Outcome.Device_memory; _ }; _ }
           ->
@@ -9982,16 +9982,15 @@ module Make (D : Driver) = struct
       in
       (* gh-ocannl-1554: the footprint question every search-wide device-memory refusal asks -- does
          the device admit the FLOOR under every schedule of the base lowering
-         ({!Context.probe_link_floor})? Not the base link's own delta, which bounds no candidate
-         from below under the liveness planner (the serial base is one kernel, one GPU planner
-         position, so it overlaps nothing a fissioned candidate's segments separate: 954 KB against
-         791 KB on [link_delta_parity]'s training step) nor under on-chip fusion (a shared epilogue
-         placement keeps its target off the device), nor on the CPU under aliasing (a [Split_reduce]
-         candidate refines the base's statement-grained spans). Asked in the same place for every
-         path: after the lineage check (a refused timing lineage says nothing of the caller's
-         routine) and before attempting a replay, which the bound must also admit. A floor the
-         device admits answers nothing about any candidate, which is that candidate's own decline at
-         link.
+         ([D.probe_link_floor])? Not the base link's own delta, which bounds no candidate from below
+         under the liveness planner (the serial base is one kernel, one GPU planner position, so it
+         overlaps nothing a fissioned candidate's segments separate: 954 KB against 791 KB on
+         [link_delta_parity]'s training step) nor under on-chip fusion (a shared epilogue placement
+         keeps its target off the device), nor on the CPU under aliasing (a [Split_reduce] candidate
+         refines the base's statement-grained spans). Asked in the same place for every path: after
+         the lineage check (a refused timing lineage says nothing of the caller's routine) and
+         before attempting a replay, which the bound must also admit. A floor the device admits
+         answers nothing about any candidate, which is that candidate's own decline at link.
 
          [~account]: where the baseline has no account in the census yet (it was refused before
          codegen, gh-ocannl-1340), a refused floor is its one account -- declined at [Backend_link]
@@ -10453,11 +10452,11 @@ module Make (D : Driver) = struct
                 })
           in
           (* Baseline timing failures are the user's bug (e.g. uninitialized inputs) and propagate
-             as the exception [Context.run] would give — reported first, with the phase they carry,
-             so the arm still occupies its slot (gh-ocannl-550). On a GPU backend the baseline is
-             the unscheduled serial form and is not dispatched at all (see [dispatchable]);
-             [infinity] is its rank, so every timed candidate beats it and the search never returns
-             it (see the fallback at the end), and a declined baseline ranks the same way. *)
+             as the exception [D.run] would give — reported first, with the phase they carry, so the
+             arm still occupies its slot (gh-ocannl-550). On a GPU backend the baseline is the
+             unscheduled serial form and is not dispatched at all (see [dispatchable]); [infinity]
+             is its rank, so every timed candidate beats it and the search never returns it (see the
+             fallback at the end), and a declined baseline ranks the same way. *)
           let baseline_dispatched = Option.is_some baseline && dispatchable ~is_gpu [ base_opt ] in
           (* The baseline's refused window, by its cause (gh-ocannl-1517); [None] when it was
              admitted, or never ran one. *)
@@ -10472,9 +10471,9 @@ module Make (D : Driver) = struct
             match baseline with
             | Some b when baseline_dispatched -> (
                 (* Still uncaught in the sense that matters — the caller sees the same exception
-                   [Context.run] would raise, unwrapped and with its own backtrace. The tagging is
-                   only so the report can name the phase (pre-dispatch validation vs. launch vs.
-                   sync) before it propagates.
+                   [D.run] would raise, unwrapped and with its own backtrace. The tagging is only so
+                   the report can name the phase (pre-dispatch validation vs. launch vs. sync)
+                   before it propagates.
 
                    The lineage effect is NOT optional, though, and it is why this consults the
                    backend's classifier like the candidate timing below (gh-ocannl-550): a baseline
@@ -10777,8 +10776,8 @@ module Make (D : Driver) = struct
             if Option.exists !pending ~f:(phys_equal c) then pending := None;
             (* Best-effort: a failure to free must not replace the candidate's own outcome, and this
                runs on failure paths too, where the device may already be refusing work.
-               Process-fatal conditions still propagate. Idempotent ({!Context.release}), so a
-               ranked candidate released at its timing can meet this again harmlessly. A released
+               Process-fatal conditions still propagate. Idempotent ([D.release]), so a ranked
+               candidate released at its timing can meet this again harmlessly. A released
                candidate's digest deliberately STAYS in [seen]: it must keep deduplicating, and
                dedup cannot resurrect an artifact, since [seen], [timed_ms_by_digest] and
                [label_by_digest] hold strings and floats and never a [compiled]. *)
@@ -10970,8 +10969,8 @@ module Make (D : Driver) = struct
              failed or degenerated). Through the containment-aware form, so a failure here reports
              the phase it carries — the outer catch-all would otherwise record every one of them as
              [Transform], which for a link failure is simply wrong. The exception the caller sees is
-             unchanged: [emit_partial_and_raise] ends in [raise_failure], exactly as
-             [Context.compile] does. *)
+             unchanged: [emit_partial_and_raise] ends in [raise_failure], exactly as [D.compile]
+             does. *)
           let plain_default_or_raise () =
             match
               costed ~attempt:"untuned default" ~verdict_of:outcome_verdict (fun () ->
@@ -11015,9 +11014,9 @@ module Make (D : Driver) = struct
             (* gh-ocannl-521: tensorized candidates are counted where they are TIMED, not where they
          are enumerated — a family can be seeded in bulk and rejected in bulk at candidate
          compile, and the enumerated count alone reads as coverage it does not have. Both
-         counters are taken HERE rather than off [seed_specs], so they cover the same population
+         counters are taken HERE rather than off the enumerated seed lists, so they cover the same population
          by construction: the cross-segment recombination composite and the beam-expansion
-         candidates also reach [try_spec] without appearing in the seed list, and counting only
+         candidates also reach [try_spec] without appearing in a seed list, and counting only
          seeds in the denominator would let [mma_timed] exceed [mma_candidates] on a
          multi-segment routine. *)
             (* gh-ocannl-1138: how the last attempt that returned no timing ended, for the staffed
@@ -11481,10 +11480,10 @@ module Make (D : Driver) = struct
                           match classified.execution_effect with
                           | Outcome.No_device_writes ->
                               last_attempt := `Declined;
-                              (* [Context.run] marks a routine executed before the later [sync] can
-                                 report an asynchronous failure. A rejection the backend proved
-                                 wrote nothing withdraws that claim, so the next candidate compiled
-                                 in this lineage does not wait on a routine that never completed. A
+                              (* [D.run] marks a routine executed before the later [sync] can report
+                                 an asynchronous failure. A rejection the backend proved wrote
+                                 nothing withdraws that claim, so the next candidate compiled in
+                                 this lineage does not wait on a routine that never completed. A
                                  no-op for a [Preflight] decline, which precedes the dispatch that
                                  makes the claim. *)
                               D.rollback_execution c.cctx (D.routine_id c.routine);

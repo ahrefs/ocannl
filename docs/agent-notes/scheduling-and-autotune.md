@@ -3868,10 +3868,10 @@ files.
   refutations grouped by witness, or each conv leg's seed count or EVERY failing gate (companion
   coverage, no mma tile, the vector file, launch caps, workgroup memory), and the
   lowering's conv nests whatever family claimed it. The conv gates record their own reasons
-  (`Sketch_families.conv_seed_judgment`), so the census cannot drift from the seeder. Use it
-  before citing a seeding gate as evidence: the decline census can never show a seeding refusal,
-  and on real training graphs the binding conv gate is usually the matmul family claiming the
-  whole routine first, not the gate an issue names.
+  (refutations in `Sketch_families.conv_sketch_tree`, which the census reads), so the census
+  cannot drift from the seeder. Use it before citing a seeding gate as evidence: the decline
+  census can never show a seeding refusal, and on real training graphs the binding conv gate is
+  usually the matmul family claiming the whole routine first, not the gate an issue names.
 - **A driver takes the search's seeds from `Autotune.search_seeding`, never from a re-derived
   segmentation** (gh-ocannl-1490): it is the enumeration `tune` itself runs — whole routine, coarse
   keyed segments, the GPU's finer segments and which of them are new — with a `?census` hook taking
