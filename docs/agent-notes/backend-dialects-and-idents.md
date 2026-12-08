@@ -723,16 +723,22 @@ configuration.
   program name so diagnostic and line-table filenames match the saved source. Pass the full routine
   name (and optional `~suffix`) to `Generated` and look inside the source for the full symbol. The
   checkout and directory prefix spend part of the path budget.
-- The startup cleanup of `build_files/<exe>/` and `log_files/<exe>/` cannot tell a running sibling's
+- The startup cleanup of `build_files/<exe>/` and `log_files/<exe>/` runs once per process and tree,
+  at its first write there (gh-ocannl-2570; `artifacts_tree_gate` in `arrayjit/lib/utils.ml`, inside
+  `build_files_dir`/`build_file`/`log_files_dir`/`diagn_log_file` and every writer built on them),
+  never while `Utils` initializes: a read-only lookup computes its path with
+  `Utils.routine_artifact_lookup`/`log_file_lookup` and touches neither tree, with no argv
+  allowlist. Its settings are still read at initialization (startup settings `state_config`
+  refuses; the eager-config census needs the reads there). It cannot tell a running sibling's
   ownerless artifacts (debug sources, logs) from a finished run's, so it asks a lock
   (gh-ocannl-1335): a process takes a SHARED `Unix.lockf` on `<base>/<exe>.ocannl-lock` the first
-  time it names a path to write there (`Utils.build_file`, `Utils.diagn_log_file`, so in practice
-  every process holds the `log_files` one), for its lifetime -- one per lock file's absolute path,
-  so a process that changes directory holds each directory's -- and a starting process tries it
-  EXCLUSIVELY without waiting. Held means a sibling runs, and the cleanup then removes NOTHING: it
+  time it names a path to write there (`Utils.build_file`, `Utils.diagn_log_file`; the debug
+  runtime only when first asked for, cc's routine log only for a kernel that logs), for its
+  lifetime -- one per lock file's absolute path, so a process that changes directory holds each
+  directory's -- and a process about to write there first tries it EXCLUSIVELY without waiting. Held means a sibling runs, and the cleanup then removes NOTHING: it
   cannot tell the sibling's ownerless artifacts from a finished run's, and not even a gone-looking
   owner-named one is safe, since the lock reaches across PID namespaces where liveness
-  (`Utils.process_alive`) does not; the stale ones go at the next startup that finds no sibling.
+  (`Utils.process_alive`) does not; the stale ones go at the next cleanup that finds no sibling.
   Without a sibling, the kept libraries of a RUNNING process (`Utils.parse_kept_library_name`; a
   source copy is never read for an owner, since a routine may be NAMED owner-shaped) still stay, and the root is emptied, never
   removed, since a sibling may hold a path inside it it has yet to write. A lock dies with its

@@ -211,10 +211,11 @@ let () =
                split_exts ~f:(fun ext ->
                  not (String.is_empty (Generated.read ~suffix:".part0" ~ext batch))));
          ctx));
-  (* gh-ocannl-2549: read-only lookup tools (tools/routine_artifact.exe and any producer invoked
-     with --print-routine-artifact) must intrinsically preserve both build_files/ and log_files/ at
-     startup even when clean_up_build_files_on_startup and clean_up_log_files_on_startup are both
-     enabled and no producer holds the directory lock. *)
+  (* gh-ocannl-2549, gh-ocannl-2570: read-only lookups (tools/routine_artifact.exe and any producer
+     invoked with --print-routine-artifact) write and delete nothing in build_files/ and log_files/,
+     even when clean_up_build_files_on_startup and clean_up_log_files_on_startup are both enabled
+     and no producer holds the directory lock: the cleanup runs at a process's first write, and a
+     lookup writes nothing -- no artifact directory, no lock file. *)
   let scratch_root =
     let base = Stdlib.Filename.temp_file "ocannl_gh2549_lookup_" "" in
     Stdlib.Sys.remove base;
@@ -254,6 +255,10 @@ let () =
             "--ocannl-build-files-prefix=" ^ prefix;
             "--ocannl_clean_up_build_files_on_startup=true";
             "--ocannl-clean-up-log-files-on-startup=true";
+            (* A file-backed debug runtime at a writing level: in a build with tracing compiled in
+               (OCANNL_LOG_LEVEL_UTILS), a lookup must still prepare no log (gh-ocannl-2570). *)
+            "--ocannl_log_level=2";
+            "--ocannl_debug_backend=text";
             "--routine";
             near_batch;
             "--suffix";
@@ -283,6 +288,10 @@ let () =
             "--ocannl-build-files-prefix=" ^ prefix;
             "--ocannl_clean_up_build_files_on_startup=true";
             "--ocannl-clean-up-log-files-on-startup=true";
+            (* A file-backed debug runtime at a writing level: in a build with tracing compiled in
+               (OCANNL_LOG_LEVEL_UTILS), a lookup must still prepare no log (gh-ocannl-2570). *)
+            "--ocannl_log_level=2";
+            "--ocannl_debug_backend=text";
             "--ocannl_suppress_welcome_message=true";
             "--routine";
             near_batch;
@@ -305,4 +314,47 @@ let () =
         (print_ok && Stdlib.Sys.file_exists src_path
         && String.equal (Stdio.In_channel.read_all src_path) src_body
         && Stdlib.Sys.file_exists log_path
-        && String.equal (Stdio.In_channel.read_all log_path) log_body))
+        && String.equal (Stdio.In_channel.read_all log_path) log_body);
+      let entries dir =
+        List.sort ~compare:String.compare (Array.to_list (Stdlib.Sys.readdir dir))
+      in
+      p_all "the lookups created nothing in either artifact tree: no lock file, no new entry"
+        [
+          (bf_root, [ prefix ]);
+          (lf_root, [ prefix ]);
+          (bf_dir, [ expected_name ]);
+          (lf_dir, [ "sibling.log" ]);
+        ]
+        ~f:(fun (dir, planted) -> List.equal String.equal (entries dir) planted);
+      (* Where no artifact tree exists yet, a lookup names the path and creates none. *)
+      let empty = Stdlib.Filename.concat scratch_root "empty" in
+      Unix.mkdir empty 0o755;
+      let lookup_args =
+        [
+          "--ocannl-build-files-prefix=" ^ prefix;
+          "--ocannl_clean_up_build_files_on_startup=true";
+          "--ocannl-clean-up-log-files-on-startup=true";
+          "--ocannl_log_level=2";
+          "--ocannl_debug_backend=text";
+          "--ocannl_suppress_welcome_message=true";
+          "--routine";
+          near_batch;
+          "--suffix";
+          ".part0";
+          "--ext";
+          ".cu";
+        ]
+      in
+      let printed res =
+        match res with
+        | Unix.WEXITED 0, stdout, _ -> String.equal (String.strip stdout) expected_rel
+        | _ ->
+            Fresh_process.report ~label:"lookup in an empty directory" res;
+            false
+      in
+      p_all "in an empty directory, both lookups print the path and create no artifact tree"
+        [
+          Fresh_process.run ~exe:"../../tools/routine_artifact.exe" ~cwd:empty lookup_args;
+          Fresh_process.run ~cwd:empty ("--print-routine-artifact" :: lookup_args);
+        ]
+        ~f:(fun res -> printed res && List.is_empty (entries empty)))

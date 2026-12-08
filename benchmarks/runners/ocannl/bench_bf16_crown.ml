@@ -319,19 +319,20 @@ let () =
           built := Some s;
           s
     in
-    let dir = Utils.build_files_dir () in
+    (* Prepared for writing (gh-ocannl-2570) only when sources are captured. *)
+    let dir = lazy (Utils.build_files_dir ()) in
     let prev = Utils.settings.output_debug_files_in_build_directory in
     let sources = ref [] in
     let ctx, routine =
       Exn.protect
         ~f:(fun () ->
           if capture then (
-            clear_sources ~dir ~prefix:source_prefix ~ext;
+            clear_sources ~dir:(Lazy.force dir) ~prefix:source_prefix ~ext;
             Utils.settings.output_debug_files_in_build_directory <- true);
           let res =
             Context.compile ~lowered_transform:(fun o -> [ transform o ]) ctx comp Ir.Indexing.Empty
           in
-          if capture then sources := read_sources ~dir ~prefix:source_prefix ~ext;
+          if capture then sources := read_sources ~dir:(Lazy.force dir) ~prefix:source_prefix ~ext;
           res)
         ~finally:(fun () -> Utils.settings.output_debug_files_in_build_directory <- prev)
     in

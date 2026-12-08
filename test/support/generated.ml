@@ -182,7 +182,12 @@ let init ~backend_name =
           resolving through it would create and delete files outside the artifact tree"
          root)
   else
-    let dir = Utils.build_files_dir () in
+    (* The scoped directory as a path only. [Utils.build_files_dir] prepares a write: it creates the
+       directory and, on its first call, runs this process's artifact cleanup (gh-ocannl-2570),
+       which would unlink a symlinked directory -- after which a fresh one would pass this check --
+       or empty a configured prefix's directory before it is refused below. So both refusals come
+       before it. *)
+    let dir = Stdlib.Filename.dirname (Utils.routine_artifact_lookup ~extension:"" "_") in
     if is_symlink dir then
       (* Refused rather than skipped, and aborted rather than merely recorded: following the link
          would delete files that are not this test's -- strictly worse than any stale artifact --
@@ -195,6 +200,7 @@ let init ~backend_name =
     else
       match scoping () with
       | Private_to_this_exe ->
+          let dir = Utils.build_files_dir () in
           (* Derived from this executable's own name, so nothing else writes here: emptying it makes
              existence mean "written by this run" for every routine at once.
 

@@ -11,6 +11,13 @@
    [force_clean_up_artifacts_on_startup]: a starting process's cleanup of a held directory leaves it
    alone, unless forced, when it empties the directory and names the holder on stderr.
 
+   gh-ocannl-2570: that cleanup runs at a process's first write into each artifact tree, not while
+   [Utils] initializes. A process that writes nothing removes nothing and creates no lock file; the
+   first write into a tree empties that tree's directory and leaves the other tree alone; no later
+   write cleans again, whatever appeared there since; and with [clean_up_*_on_startup] off the first
+   write removes nothing. Each is observed by a child started in a directory where this process
+   planted stale artifacts, which reports its observations in a file.
+
    The probes and the starting processes are this executable, re-run in a mode named by its first
    argument. Coverage of existing behavior (fork, chdir) and of the new key (force). *)
 
@@ -30,12 +37,56 @@ let probe_mode path =
       | () -> Stdlib.exit 0
       | exception Unix.Unix_error _ -> Stdlib.exit 1)
 
+let build_dir = Stdlib.Filename.concat "build_files" prefix
+let log_dir = Stdlib.Filename.concat "log_files" prefix
+let lock_file base = Stdlib.Filename.concat base (prefix ^ ".ocannl-lock")
+let in_dir dir name = Stdlib.Sys.file_exists (Stdlib.Filename.concat dir name)
+let write path = Stdio.Out_channel.write_all path ~data:"artifact\n"
+
+(* Mode [first-write <report>], started where the parent planted [stale.c] in this executable's
+   [build_files/] directory and [stale.log] in its [log_files/] one: writes two logs, then two build
+   artifacts, through [Utils]'s writers, planting a marker directly between the first and the second
+   write into each tree, and records what it saw as [key=bool] lines in [report]. *)
+let first_write_mode report =
+  let seen = ref [] in
+  let observe key value = seen := (key, value) :: !seen in
+  observe "init_kept_stale" (in_dir build_dir "stale.c" && in_dir log_dir "stale.log");
+  observe "init_no_lock"
+    (not
+       (Stdlib.Sys.file_exists (lock_file "build_files")
+       || Stdlib.Sys.file_exists (lock_file "log_files")));
+  write (Utils.diagn_log_file "first.log");
+  observe "log_write_cleaned_logs" (not (in_dir log_dir "stale.log"));
+  observe "log_write_kept_build" (in_dir build_dir "stale.c");
+  write (Stdlib.Filename.concat log_dir "marker.log");
+  write (Utils.diagn_log_file "second.log");
+  observe "second_log_write_kept"
+    (List.for_all [ "first.log"; "marker.log"; "second.log" ] ~f:(in_dir log_dir));
+  (* A build write as a compile's: the owner-recording artifact a kept library is. *)
+  let first_build = Utils.owned_artifact_file ~run_id:1 ~extension:".c" "first" in
+  write first_build;
+  observe "build_write_cleaned_build" (not (in_dir build_dir "stale.c"));
+  write (Stdlib.Filename.concat build_dir "marker.c");
+  let second_build = Utils.owned_artifact_file ~run_id:2 ~extension:".c" "second" in
+  write second_build;
+  observe "second_build_write_kept"
+    (List.for_all
+       [ first_build; Stdlib.Filename.concat build_dir "marker.c"; second_build ]
+       ~f:Stdlib.Sys.file_exists);
+  observe "stale_kept_after_writes" (in_dir build_dir "stale.c" && in_dir log_dir "stale.log");
+  Stdio.Out_channel.write_lines report
+    (List.rev_map !seen ~f:(fun (key, value) -> key ^ "=" ^ Bool.to_string value));
+  Stdlib.exit 0
+
 let () =
   match Array.to_list Stdlib.Sys.argv with
   | _ :: "probe" :: path :: _ -> probe_mode path
   | _ :: "startup" :: _ ->
-      (* The startup cleanup ran while this module's dependencies initialized. *)
+      (* The cleanup runs at the first write into a tree (gh-ocannl-2570): a starting process that
+         is about to write a log. *)
+      ignore (Utils.diagn_log_file "starter.log" : string);
       Stdlib.exit 0
+  | _ :: "first-write" :: report :: _ -> first_write_mode report
   | _ -> ()
 
 let wait_status pid = match snd (Unix.waitpid [] pid) with Unix.WEXITED n -> n | _ -> -1
@@ -201,5 +252,59 @@ let () =
   pf "force: the lock file itself stays"
     (Stdlib.Sys.file_exists
        (Stdlib.Filename.concat dir (Printf.sprintf "log_files/%s.ocannl-lock" prefix)))
+
+let () =
+  Verdict.case "first write" @@ fun () ->
+  (* A child of this executable started in a fresh directory holding stale artifacts in both trees,
+     with the cleanup settings given; answers the observations it reported, [None] if it failed. *)
+  let run_child ~clean tag =
+    let dir = fresh_dir tag in
+    List.iter [ "build_files"; "log_files" ] ~f:(fun base ->
+        let base = Stdlib.Filename.concat dir base in
+        Unix.mkdir base 0o777;
+        Unix.mkdir (Stdlib.Filename.concat base prefix) 0o777);
+    write (Stdlib.Filename.concat dir (Stdlib.Filename.concat build_dir "stale.c"));
+    write (Stdlib.Filename.concat dir (Stdlib.Filename.concat log_dir "stale.log"));
+    let report = Stdlib.Filename.concat dir "first_write.report" in
+    let flag key = "--ocannl_" ^ key ^ "=" ^ Bool.to_string clean in
+    Stdlib.Sys.chdir dir;
+    let status =
+      Exn.protect
+        ~f:(fun () ->
+          run_self
+            [
+              "first-write";
+              report;
+              flag "clean_up_build_files_on_startup";
+              flag "clean_up_log_files_on_startup";
+            ])
+        ~finally:(fun () -> Stdlib.Sys.chdir home)
+    in
+    if status <> 0 then None
+    else
+      Some
+        (List.filter_map (Stdio.In_channel.read_lines report) ~f:(fun line ->
+             Option.map (String.lsplit2 line ~on:'=') ~f:(fun (key, value) ->
+                 (key, String.equal value "true"))))
+  in
+  let observed seen key =
+    Option.value ~default:false
+      (Option.bind seen ~f:(fun seen -> List.Assoc.find seen key ~equal:String.equal))
+  in
+  let seen = run_child ~clean:true "first_write" in
+  pf "first write: the child ran and reported" (Option.is_some seen);
+  pf "first write: initialization removed nothing" (observed seen "init_kept_stale");
+  pf "first write: initialization created no lock file" (observed seen "init_no_lock");
+  pf "first write: the first log write emptied the log directory"
+    (observed seen "log_write_cleaned_logs");
+  pf "first write: it left the build directory alone" (observed seen "log_write_kept_build");
+  pf "first write: the second log write removed nothing" (observed seen "second_log_write_kept");
+  pf "first write: the first build write emptied the build directory"
+    (observed seen "build_write_cleaned_build");
+  pf "first write: the second build write removed nothing" (observed seen "second_build_write_kept");
+  let seen = run_child ~clean:false "first_write_off" in
+  pf "first write: with the cleanup off, the child ran and reported" (Option.is_some seen);
+  pf "first write: with the cleanup off, the writes removed nothing"
+    (observed seen "stale_kept_after_writes")
 
 let () = List.iter !made_dirs ~f:remove_tree

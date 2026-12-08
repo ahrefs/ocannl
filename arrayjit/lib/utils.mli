@@ -376,17 +376,20 @@ val get_global_flag : default:bool -> arg_name:String.t -> bool
 external os_process_id : unit -> int = "ocannl_os_process_id"
 (** The operating system's id of this process (unlike [Unix.getpid] on Windows). *)
 
-(** The advisory lock that keeps a sibling's startup cleanup off this process's artifacts. *)
+(** The advisory lock that keeps a sibling's artifact cleanup off this process's artifacts. *)
 module Artifacts_lock : sig
   val path : string -> string
 end
 
 val build_files_dir : unit -> String.t
-(** The debug-artifact directory [build_files/<prefix>/], created if missing. *)
+(** The debug-artifact directory [build_files/<prefix>/], created if missing. The first call in this
+    process (of this, {!build_file} or any writer built on it) empties the directory first when
+    [clean_up_build_files_on_startup] is set; no later call does. *)
 
 val build_file : String.t -> String.t
-(** The path of an artifact in {!build_files_dir}; shields this process's artifacts from cleanups.
-    Routine artifacts go through {!routine_artifact_path} rather than calling this directly. *)
+(** The path of an artifact in {!build_files_dir}, prepared for a write as that is; shields this
+    process's artifacts from cleanups. Routine artifacts go through {!routine_artifact_path} rather
+    than calling this directly. *)
 
 val dynamic_library_extension : string
 (** The file extension of a dynamically loaded library on this platform. *)
@@ -423,14 +426,22 @@ val routine_artifact_path : ?suffix:String.t -> extension:String.t -> String.t -
 (** [routine_artifact_path ?suffix ~extension name] is {!build_file} of
     {!routine_artifact_name}[ ?suffix ~extension name]. All writers and readers of routine artifacts
     under [build_files/<exe>/] go through this constructor (directly, or via
-    {!output_to_build_file}, {!open_build_file}, or [Test_utils.Generated]). *)
+    {!output_to_build_file}, {!open_build_file}, or [Test_utils.Generated]); a program that only
+    names an artifact for another uses {!routine_artifact_lookup}. *)
+
+val routine_artifact_lookup : ?suffix:String.t -> extension:String.t -> String.t -> String.t
+(** The same path as {!routine_artifact_path}, computed only: it creates, locks and deletes nothing,
+    so a read-only lookup -- [tools/routine_artifact.exe], {!maybe_print_routine_artifact} -- leaves
+    both artifact trees as it found them. *)
+
+val log_file_lookup : String.t -> String.t
+(** The same path as {!diagn_log_file}, computed only, as {!routine_artifact_lookup}'s is. *)
 
 val maybe_print_routine_artifact : unit -> unit
 (** If [--print-routine-artifact] is present on [Sys.argv], prints
-    {!routine_artifact_path}[ ?suffix ~extension routine] parsed from [--routine <name>], optional
-    [--suffix <s>], and [--ext <ext>] and exits [0]. [Utils] initialization detects this flag (and
-    the [routine_artifact] tool executable) before running startup cleanup, so read-only artifact
-    lookups intrinsically preserve both [build_files/] and [log_files/]. *)
+    {!routine_artifact_lookup}[ ?suffix ~extension routine] parsed from [--routine <name>], optional
+    [--suffix <s>], and [--ext <ext>] and exits [0]. Nothing in either artifact tree is created or
+    removed: their cleanup runs at a process's first write, not while [Utils] initializes. *)
 
 val kept_library_name : pid:int -> nonce:string -> run_id:int -> String.t -> string
 (** The owner- and run-recording file name of a library kept in the build directory. *)
@@ -466,10 +477,12 @@ val kept_library_file : run_id:int -> String.t -> String.t
 (** Where this process keeps the library of a kernel's compile [run_id]. *)
 
 val log_files_dir : unit -> String.t
-(** The log directory [log_files/<prefix>/], created if missing, prefixed as {!build_files_dir}. *)
+(** The log directory [log_files/<prefix>/], created if missing, prefixed as {!build_files_dir}; its
+    first call empties it first when [clean_up_log_files_on_startup] is set, as there. *)
 
 val diagn_log_file : String.t -> String.t
-(** The path of a log in {!log_files_dir}; shields this process's logs from sibling cleanups. *)
+(** The path of a log in {!log_files_dir}, prepared for a write as that is; shields this process's
+    logs from sibling cleanups. *)
 
 val require_artifact_dir : String.t -> unit
 (** [require_artifact_dir file] raises [Sys_error] naming the directory of the artifact [file] when

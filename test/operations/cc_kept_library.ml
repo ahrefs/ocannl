@@ -11,19 +11,20 @@
    digest of the whole name: the test compiles a routine whose name alone nearly fills a file-name
    component, and reads a cut through two-byte characters off the naming function itself.
 
-   Processes of one executable share that directory, and each one's startup empties it
+   Processes of one executable share that directory, and each one's startup cleanup empties it
    ([clean_up_build_files_on_startup] and [clean_up_log_files_on_startup], on by default, off in the
-   test config, on in the children here). A running process holds a lock that tells a starting one
-   it is there, and then the starting one removes nothing: it cannot tell the running process's
-   ownerless artifacts from a finished run's, nor trust a gone-looking owner (the lock reaches
-   across PID namespaces, liveness does not). So the test first plants the library of a process that
-   is gone (an OS id no process has) and runs two children while it holds nothing: one compiles
-   under debug files and exits, and the next one's startup removes both the debug source it left and
-   the planted library. Then the test compiles (taking the lock), writes a log, plants another gone
-   process's library, and relaunches itself as a child that compiles the same routine name. The
-   child keeps a library of its own, under a name apart from this process's; its startup spares this
-   process's library, log and (under debug files) debug source -- this process could be between
-   linking that library and loading it, or still writing to that log -- and the planted library too.
+   test config, on in the children here) -- at the process's first write there, not while it
+   initializes (gh-ocannl-2570). A running process holds a lock that tells a starting one it is
+   there, and then the starting one removes nothing: it cannot tell the running process's ownerless
+   artifacts from a finished run's, nor trust a gone-looking owner (the lock reaches across PID
+   namespaces, liveness does not). So the test first plants the library of a process that is gone
+   (an OS id no process has) and runs two children while it holds nothing: one compiles under debug
+   files and exits, and the next one's startup removes both the debug source it left and the planted
+   library. Then the test compiles (taking the lock), writes a log, plants another gone process's
+   library, and relaunches itself as a child that compiles the same routine name. The child keeps a
+   library of its own, under a name apart from this process's; its startup spares this process's
+   library, log and (under debug files) debug source -- this process could be between linking that
+   library and loading it, or still writing to that log -- and the planted library too.
 
    The libraries are read through [Test_utils.Generated.kept_libraries], which parses names with the
    backend's own [Utils.parse_kept_library_name], after [Generated.init] emptied this executable's
@@ -38,6 +39,7 @@ open Verdict.Claims
 module Generated = Test_utils.Generated
 
 let routine = "gh1247_kept"
+let child_log = "gh1335_child.log"
 let stale_routine = "gh1335_stale"
 
 (* Nearly a file-name component on its own: on top of it, the owner and compile fields of an uncut
@@ -153,6 +155,10 @@ let parent () =
   let departed_during = Generated.plant_kept_library ~run_id:2 ~pid:departed_pid routine in
   p "this process is seen as running" (Utils.process_alive (Utils.os_process_id ()));
   p "the stale library's process is seen as gone" (not (Utils.process_alive departed_pid));
+  (* A child log an earlier run left (the two rules share this directory, and the test config keeps
+     logs) would answer for this child's: gone before the spawn, so only this child can write it. *)
+  (try Unix.unlink (Utils.log_file_lookup child_log)
+   with Unix.Unix_error (Unix.ENOENT, _, _) -> ());
   p "the child process compiled and ran the same routine name"
     (run_child "child" clean_up_on_startup);
   let own = Generated.kept_libraries routine in
@@ -172,6 +178,8 @@ let parent () =
   p_all "each compiled library holds the routine's symbol" compiled ~min:2 ~f:(fun path ->
       String.is_substring (Stdio.In_channel.read_all path) ~substring:routine);
   p "this process's log stays through the child's startup cleanup" (Stdlib.Sys.file_exists log);
+  p "the child wrote its own log beside it, after its log cleanup"
+    (Stdlib.Sys.file_exists (Utils.log_file_lookup child_log));
   if debug then
     p "this process's debug source stays through the child's startup cleanup"
       (Stdlib.Sys.file_exists (Generated.path long_routine))
@@ -182,11 +190,17 @@ let () =
   match mode with
   | "child" ->
       let _backend, values = compile_and_run routine in
-      computes_3x_plus_1 "the child's routine computes 3x + 1 from its kept library" values
+      computes_3x_plus_1 "the child's routine computes 3x + 1 from its kept library" values;
+      (* A log of its own too, so that its startup cleanup of log_files/ runs (gh-ocannl-2570: at
+         the first log write) while the parent holds that tree's lock. *)
+      Stdio.Out_channel.write_all (Utils.diagn_log_file child_log) ~data:"written by the child\n"
   | "stale" ->
       let _backend, values = compile_and_run stale_routine in
       computes_3x_plus_1 "the stale child's routine computes 3x + 1" values;
       p "the stale child's debug source is in place"
         (Stdlib.Sys.file_exists (Generated.path ~ext:".c" stale_routine))
-  | "sweep" -> ()
+  | "sweep" ->
+      (* A process about to keep a compiled library: its startup cleanup runs here, at its first
+         write (gh-ocannl-2570). *)
+      ignore (Utils.kept_library_file ~run_id:1 "gh1335_sweep" : string)
   | _ -> parent ()

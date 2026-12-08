@@ -349,13 +349,15 @@ let qualifier_of path =
   match List.rev path with _last :: qualifier :: _ -> Some qualifier | _ -> None
 
 (** Reads of [build_files/] that do not go through {!Test_utils.Generated}, and so are unchecked for
-    freshness: [Utils.build_files_dir], [Utils.build_file], [Utils.routine_artifact_path].
+    freshness: [Utils.build_files_dir], [Utils.build_file], [Utils.routine_artifact_path],
+    [Utils.routine_artifact_lookup] (the same path, computed without preparing a write).
 
     The module qualifier is required, and that is the whole point: [build_file] is an ordinary name
     a test may bind for itself ([test_safetensors] writes its safetensors fixtures through one),
     while [Utils.build_file] is a read of the artifact directory. Keying on the last component alone
     read the first as the second. Aliases of [Utils] resolve like aliases of [Generated]. *)
-let direct_artifact_names = [ "build_files_dir"; "build_file"; "routine_artifact_path" ]
+let direct_artifact_names =
+  [ "build_files_dir"; "build_file"; "routine_artifact_path"; "routine_artifact_lookup" ]
 
 let direct_artifact_module = "Utils"
 

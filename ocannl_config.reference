@@ -209,16 +209,21 @@
 #build_files_prefix=
 
 # If true, the build_files/<prefix>/ subdirectory of this process (see build_files_prefix)
-# is emptied on startup; the whole build_files/ directory when the prefix is ".". The
-# directory itself stays, as do the artifacts whose names record a process that is still
-# running (kept libraries, `<kernel>_pid<P>_...`). While another process that writes there
-# is running (it holds the lock file build_files/<prefix>.ocannl-lock), nothing is removed:
-# its debug sources are indistinguishable from stale ones.
+# is emptied once, just before the process first writes there (gh-ocannl-2570: not while it
+# starts); the whole build_files/ directory when the prefix is ".". A process that writes
+# nothing there removes nothing: a read-only lookup (tools/routine_artifact.exe,
+# --print-routine-artifact), and a run without debug files or kept libraries, which so leaves
+# an earlier debug run's files in place. The directory itself stays, as do the artifacts whose
+# names record a process that is still running (kept libraries, `<kernel>_pid<P>_...`). While
+# another process that writes there is running (it holds the lock file
+# build_files/<prefix>.ocannl-lock), nothing is removed: its debug sources are
+# indistinguishable from stale ones.
 #clean_up_build_files_on_startup=true
 
 # If true, the log_files/<prefix>/ subdirectory of this process (see build_files_prefix)
-# is emptied on startup; the whole log_files/ directory when the prefix is ".". As for
-# clean_up_build_files_on_startup, the logs stay while another process writing there runs.
+# is emptied once, just before the process first writes a log there; the whole log_files/
+# directory when the prefix is ".". As for clean_up_build_files_on_startup, a process that
+# writes no log removes nothing, and the logs stay while another process writing there runs.
 #clean_up_log_files_on_startup=true
 
 # gh-ocannl-1462: if true, a startup cleanup above that finds its directory's lock held (another

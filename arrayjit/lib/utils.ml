@@ -1101,14 +1101,15 @@ let unread_env_vars () =
 
    Placed HERE, immediately after the walk it consumes and before every configuration-driven effect
    this file performs, rather than at the foot of the file where it started (Codex P2 on PR #389). A
-   run that is going to abort must abort before it has DONE anything: the startup cleanup below
-   deletes `log_files/` and `build_files/`, and it reads whether to do so through the ordinary
-   config path -- so a rejected `ocannl_clean_up_build_files_on_startup=false` was ignored in favour
-   of the default, the artifacts the user asked to keep were deleted, and only then did the run stop
-   to say the spelling was wrong. The check needs nothing but the environment and the key set, so
-   nothing forced it to be late. The commandline's unknown-argument warning stays at the foot: it is
-   not fatal and destroys nothing, so its only cost is that the two warnings no longer share a
-   neighbourhood in the output. *)
+   run that is going to abort must abort before it has DONE anything: the artifact cleanup (run at
+   the first write since gh-ocannl-2570, at startup before it) deletes `log_files/` and
+   `build_files/`, and it reads whether to do so through the ordinary config path -- so a rejected
+   `ocannl_clean_up_build_files_on_startup=false` was ignored in favour of the default, the
+   artifacts the user asked to keep were deleted, and only then did the run stop to say the spelling
+   was wrong. The check needs nothing but the environment and the key set, so nothing forced it to
+   be late. The commandline's unknown-argument warning stays at the foot: it is not fatal and
+   destroys nothing, so its only cost is that the two warnings no longer share a neighbourhood in
+   the output. *)
 let () =
   let fatal = ref false in
   List.iter (unread_env_vars ()) ~f:(fun (name, is_fatal, reason) ->
@@ -2357,7 +2358,7 @@ let clean_filename fname =
       fname
   in
   (* Reject bare "."/".." (and the empty string): otherwise filename_concat "build_files" cleaned
-     can resolve to build_files/.. and the startup cleanup (clean_up_build_files_on_startup=true)
+     can resolve to build_files/.. and the artifact cleanup (clean_up_build_files_on_startup=true)
      would recursively delete the parent directory. *)
   match fname with
   | "" | "." | ".." -> "_"
@@ -2378,14 +2379,29 @@ let artifacts_subdir () =
 
 let is_directory d = try Stdlib.Sys.is_directory d with Stdlib.Sys_error _ -> false
 
-(* Creates [base], then [base/subdir], when missing. Best effort: a failed [mkdir] is ignored. It
-   tolerates mkdir races between concurrently running tests, and a caller that only needs the path
-   ([Cc_backend] resolves its log file for every routine, [--print-routine-artifact] names an
-   artifact before it exists) must not fail on it. A writer meets the failure as the [Sys_error] of
-   its own open, or, when it cannot see one, through {!require_artifact_dir}. The checks are
-   explicit: an [assert] here would be skipped, and nothing created, under [-noassert]. *)
-let ensure_artifacts_dir base subdir =
-  let dir = match subdir with None -> base | Some p -> filename_concat base p in
+(* The artifact tree [base]'s directory in the [scope] an {!artifacts_subdir} answer names,
+   [base/<prefix>] (or [base] itself under the flat layout), as a path only: nothing is created,
+   locked or removed. The functions below take the scope resolved once, so that a caller that
+   resolved a path earlier -- the debug runtime, at initialization -- prepares that path's directory
+   even after a stated [build_files_prefix] moved this process's current one. *)
+let artifacts_dir_path ~scope base =
+  match scope with None -> base | Some p -> filename_concat base p
+
+(** [artifact_lookup base fname] is where the artifact [fname] of the tree [base] is, computed and
+    nothing more: the path {!build_file} and {!diagn_log_file} answer for it, without their
+    preparation for a write. A read-only caller -- a lookup that names an artifact for another
+    program, or resolves one it may never write -- uses this, so it creates, locks and deletes
+    nothing (gh-ocannl-2570). *)
+let artifact_lookup base fname =
+  filename_concat (artifacts_dir_path ~scope:(artifacts_subdir ()) base) @@ clean_filename fname
+
+(* Creates [base], then its directory for this process, when missing. Best effort: a failed [mkdir]
+   is ignored. It tolerates mkdir races between concurrently running tests, and a caller that only
+   needs the path must not fail on it. A writer meets the failure as the [Sys_error] of its own
+   open, or, when it cannot see one, through {!require_artifact_dir}. The checks are explicit: an
+   [assert] here would be skipped, and nothing created, under [-noassert]. *)
+let ensure_artifacts_dir ~scope base =
+  let dir = artifacts_dir_path ~scope base in
   let ensure d =
     if not (is_directory d) then try Stdlib.Sys.mkdir d 0o777 with Stdlib.Sys_error _ -> ()
   in
@@ -2406,13 +2422,14 @@ external os_process_id : unit -> int = "ocannl_os_process_id"
     process-local handle that need not differ between two processes. *)
 
 (* Concurrently running processes of one executable share its artifact subdirectories, and each
-   process's startup empties them (the cleanup block below). So a process that writes into one first
-   takes a SHARED advisory lock on a lock file beside it, held until the process ends, and the
-   startup cleanup tries the lock EXCLUSIVELY, without waiting, for its own duration. When that
-   fails a sibling is running, and the cleanup removes only the artifacts whose names record an
-   owner that is gone (gh-ocannl-1335). The operating system releases a lock when its process ends,
-   killed or not, so a crashed sibling never holds a later cleanup back -- which is why this is a
-   lock and not a marker file.
+   process empties them just before it first writes there ([remove_scoped_artifacts_dir] below,
+   gh-ocannl-2570). So a process that writes into one first takes a SHARED advisory lock on a lock
+   file beside it, held until the process ends, and the cleanup -- which comes before that -- tries
+   the lock EXCLUSIVELY, without waiting, for its own duration. When that fails a sibling is
+   running, and the cleanup removes only the artifacts whose names record an owner that is gone
+   (gh-ocannl-1335). The operating system releases a lock when its process ends, killed or not, so a
+   crashed sibling never holds a later cleanup back -- which is why this is a lock and not a marker
+   file.
 
    The lock file sits beside the subdirectory, [build_files/<prefix>.ocannl-lock], not in it, so
    nothing that lists or empties the subdirectory meets it; under the flat layout it is
@@ -2424,30 +2441,33 @@ module Artifacts_lock = struct
 
   (* Absolute, so that a process that changes its working directory between writes holds the lock of
      each directory it writes in, not only the first one's. *)
-  let path base =
+  let path_in ~scope base =
     let path =
-      match artifacts_subdir () with
+      match scope with
       | Some p -> filename_concat base (p ^ suffix)
       | None -> filename_concat base suffix
     in
     if Stdlib.Filename.is_relative path then Stdlib.Filename.concat (Stdlib.Sys.getcwd ()) path
     else path
 
+  let path base = path_in ~scope:(artifacts_subdir ()) base
+
   (* World-writable before the umask: every account that writes artifacts here needs to open it. *)
-  let open_ base = Unix.openfile (path base) [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o666
+  let open_ ~scope base =
+    Unix.openfile (path_in ~scope base) [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o666
 
   (* Best effort: where the lock cannot be taken (a file system without locks) the process goes
-     unprotected, as every process did before gh-ocannl-1335. Blocking: a starting sibling holds the
-     lock exclusively only while it empties the directory, and what this process is about to write
-     there must not land in the middle of that. The descriptors are kept, not just the fact: an
-     unreachable descriptor would be free to close. *)
+     unprotected, as every process did before gh-ocannl-1335. Blocking: a sibling about to write
+     holds the lock exclusively only while it empties the directory, and what this process is about
+     to write there must not land in the middle of that. The descriptors are kept, not just the
+     fact: an unreachable descriptor would be free to close. *)
   let hold =
     let mutex = Stdlib.Mutex.create () in
     let holds : (string, Unix.file_descr option) Hashtbl.t = Hashtbl.create (module String) in
-    fun base ->
+    fun ~scope base ->
       (* With this process's id: POSIX does not carry record locks across [fork], so a forked child,
          inheriting the table, takes the lock afresh. *)
-      let key = Printf.sprintf "%d:%s" (os_process_id ()) (path base) in
+      let key = Printf.sprintf "%d:%s" (os_process_id ()) (path_in ~scope base) in
       Stdlib.Mutex.protect mutex (fun () ->
           if not (Hashtbl.mem holds key) then
             let fd =
@@ -2455,9 +2475,9 @@ module Artifacts_lock = struct
                 let fd =
                   (* A shared lock needs only read access: an account that cannot write another's
                      lock file still holds it. *)
-                  try open_ base
+                  try open_ ~scope base
                   with Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) ->
-                    Unix.openfile (path base) [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0
+                    Unix.openfile (path_in ~scope base) [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0
                 in
                 try
                   Unix.lockf fd Unix.F_RLOCK 0;
@@ -2469,18 +2489,6 @@ module Artifacts_lock = struct
             in
             Hashtbl.set holds ~key ~data:fd)
 end
-
-(** The directory generated-code debug files are written to (created if missing):
-    [build_files/<prefix>/], where the prefix defaults to the executable's base name. *)
-let build_files_dir () = ensure_artifacts_dir "build_files" (artifacts_subdir ())
-
-(** [build_file fname] is the path of the artifact [fname] in {!build_files_dir}. Asking for it
-    declares that this process writes there: from then on, the startup cleanup of a concurrently
-    starting process of the same executable leaves this process's artifacts alone. *)
-let build_file fname =
-  let dir = build_files_dir () in
-  Artifacts_lock.hold "build_files";
-  filename_concat dir @@ clean_filename fname
 
 (** The file extension of a dynamically loaded library on this platform. *)
 let dynamic_library_extension = if Sys.win32 then ".dll" else ".so"
@@ -2543,18 +2551,10 @@ let routine_artifact_stem name =
 let routine_artifact_name ?(suffix = "") ~extension name =
   clean_filename (routine_artifact_stem name ^ suffix ^ extension)
 
-let routine_artifact_path ?suffix ~extension name =
-  build_file (routine_artifact_name ?suffix ~extension name)
+let routine_artifact_lookup ?suffix ~extension name =
+  artifact_lookup "build_files" (routine_artifact_name ?suffix ~extension name)
 
-(* Read-only routine-artifact lookup (tools/routine_artifact.exe, or any OCANNL binary invoked with
-   [--print-routine-artifact]): intrinsically preserve both [build_files/] and [log_files/] at
-   startup regardless of [clean_up_*_on_startup] settings (gh-ocannl-2549). *)
-let is_read_only_artifact_lookup =
-  let exe =
-    Stdlib.Filename.remove_extension (Stdlib.Filename.basename Stdlib.Sys.executable_name)
-  in
-  String.equal exe "routine_artifact"
-  || Array.exists Stdlib.Sys.argv ~f:(String.equal "--print-routine-artifact")
+let log_file_lookup fname = artifact_lookup "log_files" fname
 
 let maybe_print_routine_artifact () =
   if Array.exists Stdlib.Sys.argv ~f:(String.equal "--print-routine-artifact") then (
@@ -2588,14 +2588,14 @@ let maybe_print_routine_artifact () =
     let extension =
       Option.value_exn ~message:"Utils.maybe_print_routine_artifact: missing --ext" !ext
     in
-    Stdio.print_endline (routine_artifact_path ~suffix:!suffix ~extension routine);
+    Stdio.print_endline (routine_artifact_lookup ~suffix:!suffix ~extension routine);
     Stdlib.exit 0)
 
 (** [owned_artifact_name ~pid ~nonce ~run_id ~extension base_name] is the file name of an artifact
     of the kernel [base_name]'s compile [run_id] that the process [pid] (with {!process_nonce}
     [nonce]) keeps in {!build_files_dir}. The pid and the nonce keep apart the processes that share
     that directory -- concurrently running ones of one executable, and those in other PID namespaces
-    -- and the pid is what the startup cleanup asks about; the run id keeps the compiles of one
+    -- and the pid is what the artifact cleanup asks about; the run id keeps the compiles of one
     process apart. *)
 let owned_artifact_name ~pid ~nonce ~run_id ~extension base_name =
   Printf.sprintf "%s_pid%d_n%s_run%d%s" (library_kernel_name base_name) pid nonce run_id extension
@@ -2697,45 +2697,40 @@ let parse_kept_library_name, parse_temp_library_name =
   in
   (kept, temp)
 
-(** [owned_artifact_file ~run_id ~extension base_name] is where this process keeps an artifact of
-    [base_name]'s compile number [run_id]: beside [base_name]'s debug source, under the
-    {!owned_artifact_name} no other compile, in this process or a concurrent one, uses. *)
-let owned_artifact_file ~run_id ~extension base_name =
-  build_file
-    (owned_artifact_name ~pid:(os_process_id ()) ~nonce:(process_nonce ()) ~run_id ~extension
-       base_name)
+(* The artifact cleanup's settings. They are startup settings ([state_config] refuses them), read
+   here, during initialization; what they ask for happens later, at the first write into each tree
+   ({!artifacts_tree_gate}, gh-ocannl-2570). *)
+let clean_up_log_files_on_startup =
+  get_global_flag ~default:true ~arg_name:"clean_up_log_files_on_startup"
 
-(** [kept_library_file ~run_id base_name] is where this process keeps the library of [base_name]'s
-    compile number [run_id] under [output_dlls_in_build_directory] or
-    [output_debug_files_in_build_directory]. *)
-let kept_library_file ~run_id base_name =
-  owned_artifact_file ~run_id ~extension:dynamic_library_extension base_name
+let clean_up_build_files_on_startup =
+  get_global_flag ~default:true ~arg_name:"clean_up_build_files_on_startup"
 
-(** The directory diagnostic and routine-debug logs are written to (created if missing):
-    [log_files/<prefix>/], sharing the prefix resolution of {!build_files_dir}. *)
-let log_files_dir () = ensure_artifacts_dir "log_files" (artifacts_subdir ())
+(* gh-ocannl-1462: [force_clean_up_artifacts_on_startup] empties a held directory anyway -- for a
+   long-running process that would otherwise hold every later cleanup back -- and names a holder on
+   stderr. It overrides the lock's gate only: the lock file stays (removing it would let later
+   processes lock different files), and so do the owner-named artifacts of running owners, as in an
+   unlocked cleanup. *)
+let force_clean_up_artifacts_on_startup =
+  get_global_flag ~default:false ~arg_name:"force_clean_up_artifacts_on_startup"
 
-(** [diagn_log_file fname] is the path of the log [fname] in {!log_files_dir}; like {!build_file},
-    asking for it protects this process's logs from a concurrently starting sibling's cleanup. *)
-let diagn_log_file fname =
-  let dir = log_files_dir () in
-  Artifacts_lock.hold "log_files";
-  filename_concat dir @@ clean_filename fname
+(* Use Unix.lstat to distinguish symlinks from real directories: Sys.is_directory follows symlinks,
+   so a symlink inside build_files/log_files pointing outside the tree would cause recursion to
+   delete unrelated files. We unlink the link itself instead of descending. *)
+let lstat_kind path = try Some (Unix.lstat path).st_kind with Unix.Unix_error _ -> None
 
-let () =
-  (* Cleanup needs to happen before get_local_debug_runtime (or any other code is run). *)
-  (* Use Unix.lstat to distinguish symlinks from real directories: Sys.is_directory
-     follows symlinks, so a symlink inside build_files/log_files pointing outside
-     the tree would cause recursion to delete unrelated files. We unlink the link
-     itself instead of descending. *)
-  let lstat_kind path = try Some (Unix.lstat path).st_kind with Unix.Unix_error _ -> None in
-  (* An artifact whose name records its owner (a kept library, gh-ocannl-1247) goes by that owner's
-     liveness: another process that is still running may be between choosing the path and linking or
-     loading it, or a profiler may still need it. At startup, one under this process's own OS id was
-     left by a predecessor that had the id. *)
-  let library_owner_running { owner_pid; _ } =
-    owner_pid <> os_process_id () && process_alive owner_pid
-  in
+(* An artifact whose name records its owner (a kept library, gh-ocannl-1247) goes by that owner's
+   liveness: another process that is still running may be between choosing the path and linking or
+   loading it, or a profiler may still need it. One under this process's own OS id was left by a
+   predecessor that had the id: the cleanup of a tree comes before this process's first write there,
+   and the temporary-library sweep runs at startup. *)
+let library_owner_running { owner_pid; _ } =
+  owner_pid <> os_process_id () && process_alive owner_pid
+
+(* [remove_scoped_artifacts_dir base] empties this process's directory of the artifact tree [base]
+   (gh-ocannl-1335's lock permitting). Called once per process and tree, by {!artifacts_tree_gate},
+   when the matching [clean_up_*_on_startup] is set. *)
+let remove_scoped_artifacts_dir =
   let owner_running fname =
     Option.exists (parse_kept_library_name fname) ~f:library_owner_running
   in
@@ -2784,18 +2779,11 @@ let () =
      cleanup cannot tell the sibling's ownerless artifacts -- debug sources, logs -- from a finished
      run's, and not even an owner-named artifact whose owner looks gone is safe, since the lock
      reaches across PID namespaces (containers sharing the directory) where liveness does not. The
-     stale ones go at the next startup that finds no sibling. A lock that cannot be taken at all --
+     stale ones go at the next cleanup that finds no sibling. A lock that cannot be taken at all --
      no lock file can be created, or the file system has no locks -- leaves the cleanup as it was
      before: owner-named artifacts of running owners stay, everything else goes. *)
-  (* gh-ocannl-1462: [force_clean_up_artifacts_on_startup] empties a held directory anyway -- for a
-     long-running process that would otherwise hold every later cleanup back -- and names a holder
-     on stderr. It overrides the lock's gate only: the lock file stays (removing it would let later
-     processes lock different files), and so do the owner-named artifacts of running owners, as in
-     an unlocked cleanup. *)
-  let force_clean_up =
-    get_global_flag ~default:false ~arg_name:"force_clean_up_artifacts_on_startup"
-  in
-  let remove_root ~base root =
+  let force_clean_up = force_clean_up_artifacts_on_startup in
+  let remove_root ~scope ~base root =
     (* Tried whenever [base] is a directory, [root] or not: a root absent now may be created, and
        written into under its lock, by a sibling before the removal below reads it. *)
     let lock =
@@ -2804,7 +2792,7 @@ let () =
           (* Nothing to remove; whatever appears here from now on is a sibling's. *)
           `Absent
       | Some Unix.S_DIR -> (
-          match Artifacts_lock.open_ base with
+          match Artifacts_lock.open_ ~scope base with
           | exception Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) ->
               (* A lock file another account created, which this one cannot open for writing:
                  whoever shares the directory may hold it, so take it as held. *)
@@ -2830,7 +2818,8 @@ let () =
               "OCANNL: force_clean_up_artifacts_on_startup: emptying %s although a running process \
                holds its lock %s (%s); that process's artifacts there are removed.\n\
                %!"
-              root (Artifacts_lock.path base)
+              root
+              (Artifacts_lock.path_in ~scope base)
               (if holder > 0 then
                  Printf.sprintf "held by pid %d, one of possibly several holders" holder
                else "holder pid unknown");
@@ -2846,24 +2835,96 @@ let () =
      test cannot delete the in-flight artifacts of a concurrently running one. If the artifact root
      itself is a symlink, skip the scoped cleanup rather than follow it: appending the subdirectory
      would resolve through the link, deleting files outside the working tree. *)
-  let remove_scoped_dir base =
-    match artifacts_subdir () with
-    | None -> remove_root ~base base
+  fun ~scope base ->
+    match scope with
+    | None -> remove_root ~scope ~base base
     | Some p -> (
         match lstat_kind base with
-        | Some Unix.S_DIR -> remove_root ~base (filename_concat base p)
+        | Some Unix.S_DIR -> remove_root ~scope ~base (filename_concat base p)
         | Some _ | None -> ())
-  in
-  let clean_up_log_files_on_startup =
-    get_global_flag ~default:true ~arg_name:"clean_up_log_files_on_startup"
-  in
-  if (not is_read_only_artifact_lookup) && clean_up_log_files_on_startup then
-    remove_scoped_dir "log_files";
-  let clean_up_build_files_on_startup =
-    get_global_flag ~default:true ~arg_name:"clean_up_build_files_on_startup"
-  in
-  if (not is_read_only_artifact_lookup) && clean_up_build_files_on_startup then
-    remove_scoped_dir "build_files";
+
+(* [artifacts_tree_gate ~clean base] answers the preparation that every write into the artifact tree
+   [base] goes through: the first call in this process empties this process's directory of the tree
+   when [clean] (the [clean_up_*_on_startup] setting), and no later call does -- not after a
+   [chdir], nor after a stated [build_files_prefix], which a cleanup at startup never met either. A
+   cleanup the lock held back (a sibling is running) or that failed counts as the attempt: a retry
+   at a later write could remove what this process wrote in between. Deferred to here rather than
+   run while [Utils] initializes, so that a process that writes no artifacts -- a read-only lookup
+   such as [tools/routine_artifact.exe] -- removes nothing, with no list of such programs
+   (gh-ocannl-2570). Domains wait on the mutex while the first call cleans, so nothing is written
+   into the directory as it is emptied; the flag is not keyed by the process id, so a forked child
+   never empties the directory its parent is writing in. *)
+let artifacts_tree_gate ~clean base =
+  let mutex = Stdlib.Mutex.create () in
+  let attempted = Atomic.make false in
+  fun ~scope ->
+    if not (Atomic.get attempted) then
+      Stdlib.Mutex.protect mutex (fun () ->
+          if not (Atomic.get attempted) then
+            Exn.protect
+              ~f:(fun () -> if clean then remove_scoped_artifacts_dir ~scope base)
+              ~finally:(fun () -> Atomic.set attempted true))
+
+let prepare_build_files = artifacts_tree_gate ~clean:clean_up_build_files_on_startup "build_files"
+let prepare_log_files = artifacts_tree_gate ~clean:clean_up_log_files_on_startup "log_files"
+
+(** The directory generated-code debug files are written to (created if missing):
+    [build_files/<prefix>/], where the prefix defaults to the executable's base name. The first
+    call, of this and of every writer below, runs the tree's cleanup ({!artifacts_tree_gate}). *)
+let build_files_dir () =
+  let scope = artifacts_subdir () in
+  prepare_build_files ~scope;
+  ensure_artifacts_dir ~scope "build_files"
+
+(** [build_file fname] is the path of the artifact [fname] in {!build_files_dir}, the same string as
+    {!artifact_lookup}[ "build_files" fname]. Asking for it declares that this process writes there:
+    from then on, the cleanup of a concurrently running process of the same executable leaves this
+    process's artifacts alone. *)
+let build_file fname =
+  let scope = artifacts_subdir () in
+  prepare_build_files ~scope;
+  let dir = ensure_artifacts_dir ~scope "build_files" in
+  Artifacts_lock.hold ~scope "build_files";
+  filename_concat dir @@ clean_filename fname
+
+let routine_artifact_path ?suffix ~extension name =
+  build_file (routine_artifact_name ?suffix ~extension name)
+
+(** [owned_artifact_file ~run_id ~extension base_name] is where this process keeps an artifact of
+    [base_name]'s compile number [run_id]: beside [base_name]'s debug source, under the
+    {!owned_artifact_name} no other compile, in this process or a concurrent one, uses. *)
+let owned_artifact_file ~run_id ~extension base_name =
+  build_file
+    (owned_artifact_name ~pid:(os_process_id ()) ~nonce:(process_nonce ()) ~run_id ~extension
+       base_name)
+
+(** [kept_library_file ~run_id base_name] is where this process keeps the library of [base_name]'s
+    compile number [run_id] under [output_dlls_in_build_directory] or
+    [output_debug_files_in_build_directory]. *)
+let kept_library_file ~run_id base_name =
+  owned_artifact_file ~run_id ~extension:dynamic_library_extension base_name
+
+(** The directory diagnostic and routine-debug logs are written to (created if missing):
+    [log_files/<prefix>/], sharing the prefix resolution of {!build_files_dir}; its first call runs
+    the tree's cleanup, as {!build_files_dir}'s does. *)
+let log_files_dir () =
+  let scope = artifacts_subdir () in
+  prepare_log_files ~scope;
+  ensure_artifacts_dir ~scope "log_files"
+
+(* [diagn_log_file], in the given scope. *)
+let log_file_in ~scope fname =
+  prepare_log_files ~scope;
+  let dir = ensure_artifacts_dir ~scope "log_files" in
+  Artifacts_lock.hold ~scope "log_files";
+  filename_concat dir @@ clean_filename fname
+
+(** [diagn_log_file fname] is the path of the log [fname] in {!log_files_dir}, the same string as
+    {!log_file_lookup}[ fname]; like {!build_file}, asking for it protects this process's logs from
+    a concurrently running sibling's cleanup. *)
+let diagn_log_file fname = log_file_in ~scope:(artifacts_subdir ()) fname
+
+let () =
   (* Temporary libraries of processes that are gone (gh-ocannl-1268). A cc compile removes its
      temporary library once it is loaded, but Windows refuses to delete a loaded DLL, so the library
      of a routine alive at exit stays behind (POSIX has already removed it, so this finds none
@@ -2886,6 +2947,18 @@ let () =
           | Some owner when (not (library_owner_running owner)) && past_load_window path -> (
               try Stdlib.Sys.remove path with Stdlib.Sys_error _ -> ())
           | Some _ | None -> ())
+
+(* The debug log's stem and the scope its path was resolved in, when the runtime writes a file; set
+   once, while [get_local_debug_runtime] below initializes. *)
+let debug_log_file : (string * string option) option ref = ref None
+let debug_log_prepared = Atomic.make false
+
+(* Prepares the debug log for writing -- its tree cleaned once, its directory created, its lock held
+   -- in the scope its path was resolved in, the first time it is called. *)
+let prepare_debug_log () =
+  if not (Atomic.get debug_log_prepared) then (
+    Option.iter !debug_log_file ~f:(fun (stem, scope) -> ignore (log_file_in ~scope stem : string));
+    Atomic.set debug_log_prepared true)
 
 let get_local_debug_runtime =
   let snapshot_every_sec =
@@ -2949,10 +3022,12 @@ let get_local_debug_runtime =
     if log_main_domain_to_stdout then None
     else Some (get_global_arg ~default:"debug" ~arg_name:"log_file_stem")
   in
-  let filename = Option.map file_stem ~f:diagn_log_file in
+  (* Paths only: the log tree is prepared for writing when the runtime is first asked for (the end
+     of this definition), not while [Utils] initializes (gh-ocannl-2570). *)
+  let filename = Option.map file_stem ~f:log_file_lookup in
   let prev_run_file =
     let prefix = str_nonempty ~f:Fn.id @@ get_global_arg ~default:"" ~arg_name:"prev_run_prefix" in
-    Option.map2 prefix file_stem ~f:(fun prefix stem -> diagn_log_file @@ prefix ^ stem ^ ".raw")
+    Option.map2 prefix file_stem ~f:(fun prefix stem -> log_file_lookup @@ prefix ^ stem ^ ".raw")
   in
   let toc_entry_minimal_depth =
     let arg = get_global_arg ~default:"" ~arg_name:"toc_entry_minimal_depth" in
@@ -3018,36 +3093,63 @@ let get_local_debug_runtime =
     if String.is_empty arg then None else Some (Int.of_string arg)
   in
   let name = get_global_arg ~default:"debug" ~arg_name:"log_file_stem" in
-  match (backend, filename) with
-  | `Flushing, None ->
-      Minidebug_runtime.prefixed_runtime_flushing ~time_tagged ~elapsed_times ~location_format
-        ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~for_append:false
-        ~log_level:original_log_level ()
-  | `Flushing, Some filename ->
-      Minidebug_runtime.local_runtime_flushing ~time_tagged ~elapsed_times ~location_format
-        ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~for_append:false
-        ~log_level:original_log_level filename
-  | `Printbox, None ->
-      Minidebug_runtime.prefixed_runtime ~time_tagged ~elapsed_times ~location_format
-        ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~toc_entry
-        ~toc_specific_hyperlink:"" ~highlight_terms ?truncate_children
-        ~exclude_on_path:Re.(str "env")
-        ~log_level:original_log_level ?snapshot_every_sec ()
-  | `Printbox, Some filename ->
-      Minidebug_runtime.local_runtime ~time_tagged ~elapsed_times ~location_format ~print_scope_ids
-        ~verbose_scope_ids ~global_prefix:name ~toc_flame_graph ~flame_graph_separation:50
-        ~toc_entry ~for_append:false ~max_inline_sexp_length:120 ~hyperlink
-        ~toc_specific_hyperlink:"" ~highlight_terms ?truncate_children
-        ~exclude_on_path:Re.(str "env")
-        ?prune_upto ~backend:printbox_backend ~log_level:original_log_level ?snapshot_every_sec
-        ?prev_run_file ?diff_ignore_pattern ?max_distance_factor ~scope_id_pairs filename
-  | `Db, _ ->
-      let filename = Option.value ~default:(diagn_log_file name) filename in
-      let db =
-        Minidebug_db.debug_db_file ~time_tagged ~elapsed_times ~print_scope_ids ~verbose_scope_ids
-          ~run_name:name ~log_level:original_log_level filename
-      in
-      fun () -> db
+  (* The log a file-backed runtime writes: the database backend writes one even when the main domain
+     logs to stdout. *)
+  let log_stem = match (backend, file_stem) with `Db, None -> Some name | _, stem -> stem in
+  debug_log_file := Option.map log_stem ~f:(fun stem -> (stem, artifacts_subdir ()));
+  let runtime =
+    match (backend, filename) with
+    | `Flushing, None ->
+        Minidebug_runtime.prefixed_runtime_flushing ~time_tagged ~elapsed_times ~location_format
+          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~for_append:false
+          ~log_level:original_log_level ()
+    | `Flushing, Some filename ->
+        Minidebug_runtime.local_runtime_flushing ~time_tagged ~elapsed_times ~location_format
+          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~for_append:false
+          ~log_level:original_log_level filename
+    | `Printbox, None ->
+        Minidebug_runtime.prefixed_runtime ~time_tagged ~elapsed_times ~location_format
+          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~toc_entry
+          ~toc_specific_hyperlink:"" ~highlight_terms ?truncate_children
+          ~exclude_on_path:Re.(str "env")
+          ~log_level:original_log_level ?snapshot_every_sec ()
+    | `Printbox, Some filename ->
+        Minidebug_runtime.local_runtime ~time_tagged ~elapsed_times ~location_format
+          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~toc_flame_graph
+          ~flame_graph_separation:50 ~toc_entry ~for_append:false ~max_inline_sexp_length:120
+          ~hyperlink ~toc_specific_hyperlink:"" ~highlight_terms ?truncate_children
+          ~exclude_on_path:Re.(str "env")
+          ?prune_upto ~backend:printbox_backend ~log_level:original_log_level ?snapshot_every_sec
+          ?prev_run_file ?diff_ignore_pattern ?max_distance_factor ~scope_id_pairs filename
+    | `Db, _ ->
+        let filename = Option.value ~default:(log_file_lookup name) filename in
+        let db =
+          Minidebug_db.debug_db_file ~time_tagged ~elapsed_times ~print_scope_ids ~verbose_scope_ids
+            ~run_name:name ~log_level:original_log_level filename
+        in
+        fun () -> db
+  in
+  match log_stem with
+  | None -> runtime
+  | Some _ ->
+      (* The log is prepared before ppx_minidebug can open a file, and no earlier. The printbox
+         runtime opens its [.raw] companion when a thread first asks for it, so it is prepared at
+         that request. The database and flushing runtimes open their files only at a log level above
+         0 (the flushing one when a thread first asks for it, the database one at its first entry),
+         so they are prepared at the first request that finds the level above 0 -- the configured
+         level, at the first request, or one [set_log_level] raised since: a build with tracing
+         compiled in asks for the runtime while [Utils] initializes ([restore_settings]), and at
+         level 0 that prepares nothing, so a read-only lookup still removes nothing. [set_log_level]
+         prepares the log before raising the level from 0. *)
+      let opens_on_request = match backend with `Printbox -> true | `Flushing | `Db -> false in
+      fun () ->
+        (* Before the first request the runtime's level is the configured one. *)
+        if opens_on_request || original_log_level > 0 then prepare_debug_log ();
+        let rt = runtime () in
+        (if not (Atomic.get debug_log_prepared) then
+           let module D = (val rt) in
+           if !D.log_level > 0 then prepare_debug_log ());
+        rt
 
 let _get_local_debug_runtime = get_local_debug_runtime
 
@@ -3058,11 +3160,18 @@ let _get_local_debug_runtime = get_local_debug_runtime
 
 (* [%%global_debug_interrupts { max_nesting_depth = 100; max_num_children = 1000 }] *)
 
+(* Whether a [set_log_level] call left the debug runtime at a level other than the configured one,
+   which the runtime is created at. *)
+let runtime_log_level_moved = Atomic.make false
+
 let%diagn_sexp set_log_level level =
   settings.log_level <- level;
+  Atomic.set runtime_log_level_moved (level <> original_log_level);
   [%log
     "Set log_level to",
-    (Debug_runtime.log_level := level;
+    (* A level above 0 lets the runtime write: its log is prepared first (gh-ocannl-2570). *)
+    (if level > 0 then prepare_debug_log ();
+     Debug_runtime.log_level := level;
      level
       : int)]
 
@@ -3075,7 +3184,11 @@ let routine_log_level_notice =
    Utils.set_log_level / Train.CDSL.enable_all_debugs. This notice is printed once."
 
 let restore_settings () =
-  set_log_level original_log_level;
+  (* The traced [set_log_level] asks for the debug runtime, which can prepare its log for writing
+     (gh-ocannl-2570); the runtime is created at the configured level, so it is called only when the
+     level was moved since. *)
+  if settings.log_level <> original_log_level || Atomic.get runtime_log_level_moved then
+    set_log_level original_log_level;
   settings.debug_log_from_routines <-
     get_global_flag ~default:false ~arg_name:"debug_log_from_routines";
   if
@@ -3104,7 +3217,12 @@ let restore_settings () =
      | _, From_default -> big_models
      | value, _ -> bool_of_config_string ~arg_name:"large_models" value)
 
-let () = restore_settings ()
+(* At initialization the runtime is at the configured level already: restoring it asks for no
+   runtime, so a process that never logs -- a read-only lookup -- prepares no log, in a build with
+   tracing compiled in too. *)
+let () =
+  settings.log_level <- original_log_level;
+  restore_settings ()
 
 (* An argument that ADDRESSES OCANNL -- it carries the prefix -- and that no known key would be read
    from. Only the qualified spellings are eligible: a prefix-free `--verbose` belongs to the host

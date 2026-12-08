@@ -653,6 +653,9 @@ let () =
     ( "the qualified Utils.routine_artifact_path is a read of the artifact directory",
       {ocaml|let () = p "wrote" (Stdlib.Sys.file_exists (Utils.routine_artifact_path ~extension:".c" "k"))|ocaml},
       "+direct" );
+    ( "the qualified Utils.routine_artifact_lookup is a read of the artifact directory",
+      {ocaml|let () = p "wrote" (Stdlib.Sys.file_exists (Utils.routine_artifact_lookup ~extension:".c" "k"))|ocaml},
+      "+direct" );
     (* Module aliases. A conventional short alias is ordinary OCaml, and a scan matching the literal
        component would not merely mis-attribute such a file -- it would drop it from the inventory
        entirely, which is the silent direction (Codex P2, round 1). *)
