@@ -2536,7 +2536,8 @@ files.
   B vectors exceed NEON's 32 registers. Empty fences still spill; one packed `fcvtl`
   supplies four FMA lane operands instead. `OCANNL_VEC_WIDEN_HALF_ROWS_X4` selects that
   form only for clang on aarch64 with native half and convertvector support; gcc and
-  x86 retain their per-row form. Keep the reader and resident claim unchanged.
+  x86 retain their per-row form (fp16 widens with one `fcvt`, which aarch64 gcc schedules
+  without the spill). Keep the reader and resident claim unchanged.
   `tile_bf16_row_groups` covers both formats: all 65536 codes and a padded last
   group against serial execution and an independent exact-value/NaN oracle. On an
   arm64 clang host it executes the new fp16 packed arm.

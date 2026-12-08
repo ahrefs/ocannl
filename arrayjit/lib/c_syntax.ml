@@ -1323,11 +1323,8 @@ module type C_syntax_config = sig
       accumulator is a scope local and the node is stored once, and the same pass corrupts THAT form
       instead — by a data-independent additive constant. Standalone repro and one-factor-at-a-time
       matrix: [benchmarks/runners/ocannl/bench_metal_bug_local.ml], whose findings are why the rule
-      keys on statement shape rather than on anything finer. Neither the pooled slot table nor
-      [__restrict] nor the placement of the preceding device store is the trigger: dropping every
-      dynamic load (pointers built from literal offsets straight off a kernel parameter) miscompiles
-      identically, and so does moving the preceding store to an unrelated cell. What does remove it,
-      besides the qualifier, is having the accumulating loop read no device pointer at all.
+      keys on statement shape rather than on anything finer (what the matrix refuted:
+      docs/agent-notes/backend-dialects-and-idents.md, the Metal serial-accumulation bullets).
 
       When [true]: device reads in reduction-shaped scope-local updates, in [Set] statements that
       read the written node at an index invariant across at least one enclosing serial [for] loop,
@@ -1338,11 +1335,9 @@ module type C_syntax_config = sig
       paths and MMA reads stay plain. Pointwise updates and non-accumulator locals stay untouched.
       Both decisions are reported per routine by the volatility census ({!volatility_summary}).
 
-      The form matters: qualifying the accumulator itself cost 1.06x on a memory-bound per-thread
-      reduction, 2.15x on an accumulator-bound dependency chain and 4.1x on a long single-threaded
-      scalar-loss reduction on an M4 Max. The confined volatile-read form measured 1.03x on that
-      loss shape while keeping the standalone reproducer matrix correct row-for-row
-      ([bench_metal_bug_local], gh-ocannl-820). *)
+      The form matters: the confined volatile-read form costs far less than qualifying the
+      accumulator itself, while keeping the standalone reproducer matrix correct row-for-row
+      ([bench_metal_bug_local], gh-ocannl-820; the measurements are in the same note). *)
 
   val restrict_keyword : string
   (** No-alias qualifier for kernel pointer parameters and, in the pooled style, for the derived
@@ -2592,16 +2587,11 @@ let minted_derivations =
 
     bf16 and fp16 storage under 4 lanes of f32, i.e. the 16-byte vector NEON has. There the packed
     column costs nothing: NEON's [fmla] takes its multiplier from a vector LANE ([v6.s[r]]), so the
-    rows' splats share one register. Per-row scalar widenings ([ldrh], [fmov], [shl]) are what
-    aarch64 gcc's -O3 pre-RA scheduler hoisted above the FMAs, holding all four live at once: a 4x6
-    tile's 24 accumulators, 6 B vectors and 4 widened A scalars are 34 of NEON's 32 registers, and
-    two accumulators spilled on every k step. x86 has no by-element FMA, so packing there adds a
-    shuffle per row (and a stack spill at some widths). The x86 arms of these builtins therefore
-    reduce to exactly the per-row rendering. fp16 storage widens with one [fcvt], which gcc
-    schedules without the spill. clang 21 hoists four such values and spills two accumulators
-    (gh-ocannl-1934), so its aarch64 arm packs the fp16 column too; gcc keeps the per-row form.
-    aarch64 gcc 13's scheduler hoists the rows' A loads even with nothing to widen, which the tile's
-    [OCANNL_TILE_FENCE] between rows answers instead (gh-ocannl-1158). *)
+    rows' splats share one register, where per-row scalar widenings spill accumulators. x86 has no
+    by-element FMA, so the x86 arms of these builtins reduce to exactly the per-row rendering; the
+    fp16 column packs only in clang's aarch64 arm, gcc keeping the per-row form (gh-ocannl-1934).
+    The spills measured, and the scheduler behaviour behind them: section "Assembly census and
+    compiler differences" of docs/agent-notes/backend-precision-and-simd.md. *)
 let vec_widen_rows_macros ~store_prec ~prec ~lanes =
   match (store_prec, prec, lanes) with
   | Ops.Bfloat16_prec _, Ops.Single_prec _, 4 ->
@@ -3339,8 +3329,10 @@ struct
   let node_ident_prefix = ""
   let ptr_param_style = `Per_param
 
-  (* Plain C backends bind no hardware axes: annotated loops fall back to serial [for] loops (sound
-     absent barriers), and barriers / shared placements are compile-time errors. *)
+  (* Plain C backends bind no hardware axes: annotated loops fall back to serial [for] loops, and
+     with no barrier statement and no shared declarations, [compile_proc] lowers explicit barriers
+     and workgroup-shared staging to serial barrier-fission
+     ({!Low_level.serialize_workgroup_barriers}) instead of emitting them. *)
   let hardware_index ~kind:_ ~slot:_ = None
   let barrier_syntax = None
   let async_copy = None
@@ -3690,10 +3682,6 @@ module C_syntax (B : C_syntax_config) = struct
             Ops.ternop_conditionality:\n"
           ^ String.concat ~sep:"\n" violations)
 
-  (* Identifiers a tensor node's code name must not take: what the backend declares reserved (the
-     language's keywords, its builtins, its intrinsic globals) plus what its own operator rendering
-     actually emits -- see {!op_syntax_idents} for why the second half has to be derived from [B]
-     and not from the C spellings. *)
   (* gh-ocannl-1669: the lines declaring a heap [Local] array of [elems] [typ]s under [ident] (over-
      allocate by the alignment, round the pointer up), and the one freeing it. Ahead of
      [ident_blacklist], which reserves what they emit ({!heap_local_idents}). *)
@@ -3732,6 +3720,10 @@ module C_syntax (B : C_syntax_config) = struct
 
   let shared_poison_idents = extract_idents (shared_poison_line ~ident:"?" ~total_bytes:0)
 
+  (* Identifiers a tensor node's code name must not take: what the backend declares reserved (the
+     language's keywords, its builtins, its intrinsic globals) plus what its own operator rendering
+     actually emits -- see {!op_syntax_idents} for why the second half has to be derived from [B]
+     and not from the C spellings. *)
   let ident_blacklist =
     B.ident_blacklist
     @ op_syntax_idents ~ternop_syntax:B.ternop_syntax ~binop_syntax:B.binop_syntax
@@ -3780,6 +3772,18 @@ module C_syntax (B : C_syntax_config) = struct
      table applies here and not to node names because a routine definition takes FILE scope, where
      [void exp(...)] after [<math.h>] is a conflicting declaration, while a parameter or local named
      [exp] merely shadows it and is well-formed C (gh-ocannl-686 review round 1). *)
+  let routine_ident_blacklist =
+    (* [ident_blacklist] holds {!system_macro_idents} already. *)
+    ident_blacklist @ c_stdlib_idents @ B.vendor_routine_idents
+
+  let routine_ident_table = Hash_set.of_list (module String) routine_ident_blacklist
+
+  (* For {!routine_name_probe}: the kernel-name harvest compiles a definition of this shape. *)
+  let probe_kernel_definition name =
+    B.main_kernel_prefix ^ " void " ^ name ^ "(" ^ B.buffer_prefix ^ "float *ocannl_probe_param"
+    ^ B.buffer_suffix ~pos:0 ^ ") {}"
+
+  let routine_floor_idents = ident_blacklist @ c_stdlib_idents
 
   (** [kernel_ident name] is [name] made safe to emit as a kernel function's C identifier
       (gh-ocannl-686).
@@ -3832,19 +3836,6 @@ module C_syntax (B : C_syntax_config) = struct
       fails in the vendor compiler, and {!Compile_driver} (or Metal's link-time compile) reports
       that failure as the NAME's, through {!attribute_routine_name_failure} -- not as the "bug in
       OCANNL" gh-ocannl-686 was about. *)
-  let routine_ident_blacklist =
-    (* [ident_blacklist] holds {!system_macro_idents} already. *)
-    ident_blacklist @ c_stdlib_idents @ B.vendor_routine_idents
-
-  let routine_ident_table = Hash_set.of_list (module String) routine_ident_blacklist
-
-  (* For {!routine_name_probe}: the kernel-name harvest compiles a definition of this shape. *)
-  let probe_kernel_definition name =
-    B.main_kernel_prefix ^ " void " ^ name ^ "(" ^ B.buffer_prefix ^ "float *ocannl_probe_param"
-    ^ B.buffer_suffix ~pos:0 ^ ") {}"
-
-  let routine_floor_idents = ident_blacklist @ c_stdlib_idents
-
   let kernel_ident name =
     let sanitized =
       String.map name ~f:(fun c -> if Char.is_alphanum c || Char.equal c '_' then c else '_')
@@ -3927,12 +3918,6 @@ module C_syntax (B : C_syntax_config) = struct
     let prefix, suffix = B.convert_precision ~from:pow_prec ~to_:prec in
     group (string prefix ^^ call ^^ string suffix)
 
-  (* The operator arms of [pp_scalar], shared with the packed path's per-lane renderer
-     ([try_vectorize]'s [lane_expr], gh-ocannl-1295) so that a packed lane cannot render an operator
-     differently from the serial loop around it: [operand p v] renders an operand [v] at precision
-     [p], returning its local definitions with its value expression. [pp_scalar] passes itself;
-     [lane_expr] passes a renderer of pack lanes, after declining the operators whose operands it
-     cannot render per lane. *)
   (* Whether an operand's own expression -- not a hoisted [Local_scope] body, which renders as
      statements of its own -- holds a NaN [Constant]. *)
   let rec holds_nan_literal (s : Low_level.scalar_t) =
@@ -4297,7 +4282,12 @@ module C_syntax (B : C_syntax_config) = struct
     | Constant_bits _ | Embed_index _ ->
         invalid_arg "C_syntax.pp_scalar_op: not an operator node"
 
-  (* The operator arms of [pp_scalar]: at an integer compute precision through {!integer_op},
+  (* The operator arms of [pp_scalar], shared with the packed path's per-lane renderer
+     ([try_vectorize]'s [lane_expr], gh-ocannl-1295) so that a packed lane cannot render an operator
+     differently from the serial loop around it: [operand p v] renders an operand [v] at precision
+     [p], returning its local definitions with its value expression. [pp_scalar] passes itself;
+     [lane_expr] passes a renderer of pack lanes, after declining the operators whose operands it
+     cannot render per lane. At an integer compute precision the arms go through {!integer_op},
      converting a float-valued result to the precision once, here. *)
   let pp_scalar_op ~serial_loop_kernel ?(capture_reads = fun f -> (f (), [])) ~operand
       (prec : Ops.prec) (vcomp : Low_level.scalar_t) : local_def list * PPrint.document =
@@ -4321,17 +4311,6 @@ module C_syntax (B : C_syntax_config) = struct
                (Ops.prec_string (acc_prec p))
                (Ops.prec_string (comp_prec p))
                (Ops.prec_string p)))
-
-  (* gh-ocannl-682's storage pin — an RNG-bearing update keeps a storage-width accumulator in every
-     rendering of its level — is one of the shared decision's declines
-     ([Low_level.decide_accum_width]'s [Skip_accum_pinned], gh-ocannl-1151). An RNG conversion picks
-     both its result type and which random bits it consumes from the precision it renders at
-     (gh-ocannl-517), so the serial rendering accumulates such an update directly in the narrow
-     cell, narrowing on EVERY iteration; a rendering that instead accumulated the whole reduction at
-     [accum_prec] and narrowed once would change the accumulator's WIDTH, not merely the
-     association, which is why the warp-shuffle rendering refuses such a body wherever the residency
-     is wider than storage. Where the two coincide (f32/f64 storage, and every backend that does not
-     widen) there is no divergence to guard against. *)
 
   (* The precision a [Set]/[Set_dynamic] value expression renders at, and the conversion wrapping it
      back to the target's storage precision (empty when they coincide). *)
@@ -4591,12 +4570,12 @@ module C_syntax (B : C_syntax_config) = struct
     mma_emitted_census : emitted_mma list ref;
     mma_census_enabled : bool ref;
     current_placements : Tn.Placements.t;
-        (** Set by [compile_proc]: the per-compilation-lineage placement resolution
+        (** Set by [create_render_ctx]: the per-compilation-lineage placement resolution
             (docs/design/context-scoped-memory-modes.md). Codegen both consults and settles
             placements here -- never on the tnode. *)
     current_traced_store : Low_level.traced_store;
-        (** Set by [compile_proc] so that [pp_ll] can consult per-node tracing info (e.g. to elide a
-            [Zero_out] loop that the declaration's [= {0}] already covers). *)
+        (** Set by [create_render_ctx] so that [pp_ll] can consult per-node tracing info (e.g. to
+            elide a [Zero_out] loop that the declaration's [= {0}] already covers). *)
     current_kernel_name : string;
     serial_loop_kernel : bool;
     volatile_accumulation_reads : bool ref;
@@ -4614,9 +4593,9 @@ module C_syntax (B : C_syntax_config) = struct
             that update. Keeping one event stream preserves their order relative to device-memory
             RMW sites in both forms. *)
     current_hardware_axes : Low_level.hardware_axis_info list ref;
-        (** Set by [compile_proc]: the kernel's hardware-annotated loops with their positional slots
-            (docs/design/axis-types-for-loops.md §1/§5), consulted by [pp_ll]'s [For_loop] case to
-            render hardware index bindings. *)
+        (** Set by [create_render_ctx]: the kernel's hardware-annotated loops with their positional
+            slots (docs/design/axis-types-for-loops.md §1/§5), consulted by [pp_ll]'s [For_loop]
+            case to render hardware index bindings. *)
     current_loop_ranges : Affine.Loop_ranges.t ref;
         (** Every symbol bound by a loop in the routine, with the hull of its iteration ranges. The
             accumulator peel needs the COMPLEMENT: a guard symbol outside this set is bound outside
@@ -4627,12 +4606,12 @@ module C_syntax (B : C_syntax_config) = struct
     dominating_accum_guards : Low_level.scalar_arg list;
         (** Guards that still enclose both transfers when a reduction is localized. *)
     current_workgroup_shared : Set.M(Tn).t ref;
-        (** Set by [compile_proc]: nodes placed in workgroup-shared memory. Their declarations carry
-            [shared_decl_prefix] and cannot use [= {0}] (not allowed for
+        (** Set by [create_render_ctx]: nodes placed in workgroup-shared memory. Their declarations
+            carry [shared_decl_prefix] and cannot use [= {0}] (not allowed for
             [__shared__]/[threadgroup]), so their [Zero_out] is never elided. *)
     current_thread_axes : (Indexing.symbol * Low_level.thread_slot) list ref;
         (** gh-ocannl-959: the legality of every binding this renderer emits, asked of the cells the
-            bound threads write ([Low_level.unseparated_thread_write]). Set by [compile_proc]:
+            bound threads write ([Low_level.unseparated_thread_write]). Set by [create_render_ctx]:
             [current_active_slots] is the launch's thread identity — the slots register-bound loops
             of extent above one occupy; [current_thread_axes] is every bound loop with its slot:
             those, plus the outermost Grid loops cc renders as pool chunks (a per-loop binding, so a
@@ -4664,7 +4643,7 @@ module C_syntax (B : C_syntax_config) = struct
             this kernel (gh-ocannl-1255): what [compile_proc] hands [mma_kernel_prologue], so the
             kernel declares the scratch only an emitted scope reads. *)
     current_swizzled : Low_level.swizzle_kind Map.M(Tn).t ref;
-        (** Set by [compile_proc]: nodes stored XOR-swizzled ([Schedule.Stage ~swizzle], see
+        (** Set by [create_render_ctx]: nodes stored XOR-swizzled ([Schedule.Stage ~swizzle], see
             {!Low_level.optimized.swizzled}). Scalar element accesses go through [pp_tn_offset]
             below; renderings that assume row-major storage (contiguous vector loads/stores,
             [Tile_mma] intrinsic / register-tiled / fragment paths) must decline these nodes. *)
@@ -4672,29 +4651,34 @@ module C_syntax (B : C_syntax_config) = struct
         (** The widest GNU C vector a rendering that did not decline declared, in bytes: a kernel
             past 32 carries [OCANNL_WIDE_VECTOR_KERNEL] (gh-ocannl-1103, [Builtins_cc] says why). *)
     current_pipelined : Low_level.pipelined_tile Map.M(Tn).t ref;
-        (** Set by [compile_proc]: software-pipelined staged tiles
+        (** Set by [create_render_ctx]: software-pipelined staged tiles
             ([Schedule.Stage ~pipeline_depth], see {!Low_level.optimized.pipelined}), allocated as
             [pt_depth] rotating copies with every element access offset by a buffer-selection term
             ([pp_pipelined_rotation] below). Renderings that assume single-copy storage (contiguous
             vector loads/stores, the register-tiled [Tile_mma] path) must decline these nodes; the
             intrinsic [Tile_mma] arms are fine — their operand pointers carry the rotation term. *)
     current_async_tiles : Set.M(Tn).t ref;
+        (** gh-487 phase 2: the pipelined tiles whose staging copies render asynchronously this proc
+            ([B.async_copy] provided, no kernel logging, element size the hardware can copy).
+            Decided once by [create_render_ctx]; membership drives both the [Set] case's copy
+            emission and the rotor loop's wait+barrier prefix, so the two can never disagree about
+            whether a wait is needed. *)
     active_mma_accumulator : active_mma_accumulator option ref;
     current_parallel_grid : Set.M(Indexing.Symbol).t ref;
-        (** Set by [compile_proc]: outermost [Grid] loops eligible for pool-backed parallel
+        (** Set by [create_render_ctx]: outermost [Grid] loops eligible for pool-backed parallel
             rendering (docs/design/gh-ocannl-164.md), identified by index symbol. Empty unless
             [B.parallel_grid_syntax] renders in parallel. *)
     current_grid_private : Tn.t list Map.M(Indexing.Symbol).t ref;
-        (** Set by [compile_proc] alongside [current_parallel_grid]: per eligible [Grid] symbol, the
-            [Local]-placement tnodes privatized to per-chunk block-scope declarations inside the
-            outermost [Grid] loops binding that symbol (gh-ocannl-469, gh-ocannl-2324: in-kernel
-            packed operand tiles and masked fragments, including across sibling segments of a
-            [Schedule.Partition] or [full_block_split]). Each loop declares only the subset its own
-            body accesses; all of them are excluded from [compile_proc]'s function-scope
+        (** Set by [create_render_ctx] alongside [current_parallel_grid]: per eligible [Grid]
+            symbol, the [Local]-placement tnodes privatized to per-chunk block-scope declarations
+            inside the outermost [Grid] loops binding that symbol (gh-ocannl-469, gh-ocannl-2324:
+            in-kernel packed operand tiles and masked fragments, including across sibling segments
+            of a [Schedule.Partition] or [full_block_split]). Each loop declares only the subset its
+            own body accesses; all of them are excluded from [compile_proc]'s function-scope
             [local_decls]. *)
     current_local_ptr_alias : Set.M(Tn).t ref;
-        (** Set by [compile_proc] alongside [current_parallel_grid]: [Local]-placement tnodes kept
-            at function scope but accessed inside a pool-parallel Grid loop rendered as a
+        (** Set by [create_render_ctx] alongside [current_parallel_grid]: [Local]-placement tnodes
+            kept at function scope but accessed inside a pool-parallel Grid loop rendered as a
             blocks-extension [dispatch_apply] ([`Dispatch]). Blocks cannot refer to a declaration
             with an array type, but they capture pointers by value, so [local_decls] declares these
             behind a [const] pointer alias. Always empty for [`Openmp]/[`None]. *)
@@ -4706,6 +4690,10 @@ module C_syntax (B : C_syntax_config) = struct
             loop. Cleared per [compile_proc]. *)
     current_localized_zero_seed : localized_zero_seed option ref;
     serial_loop_stack : Indexing.symbol list ref;
+        (** Symbols of the serial [for] loops enclosing the current [pp_ll] rendering point
+            (innermost first): maintained by the serial loop renderings ([serial_loop]), consulted
+            by the [Set] case's [volatile_serial_accumulation] rule and by [pp_pipelined_rotation].
+        *)
     accum_scope_ids : int Hash_set.t;
   }
   (** One rendering owns every mutable traversal cell. Backend/procedure-family analyses above are
@@ -5238,28 +5226,10 @@ module C_syntax (B : C_syntax_config) = struct
         [ styled_log_arg (guarded widened) ]
     | _ -> [ styled_log_arg (guarded doc) ]
 
-  (* The definitions run by ascending [scope_id], except that a definition follows the sibling
-     definitions its body reads (gh-ocannl-1895). The scalar CSE replaces a copy nested in a body
-     with a read of the statement's own scope, whose id can be the higher one: a gradient chain's
-     [v25_d.grad] reads [v27_rw_x]. Scope purity leaves that dependency as the only thing the order
-     can change, and ascending ids are kept wherever they already respect it, so such a kernel is
-     the only one whose text moves. A cycle needs hand-built IR, and renders as it reads: a C
-     compiler's undeclared identifier. *)
-  (* gh-ocannl-2145: a definition from a short-circuiting [Where]'s arm runs under that arm's
-     condition. Each runs under the disjunction of the conditions of its occurrences, of the reads of
-     its local at operand position and (to a fixpoint) of the definitions reading it
-     ({!normalize_guards}) -- what each of them implies, so no read meets a local its body did not
-     set, and a scope both arms need runs unconditionally, as either arm would run it. The
-     unconditional definitions render as they always did; then the conditional ones'
-     zero-initialized declarations; then the conditional bodies in one dependency order, each run of
-     them under the same conditions in an [if] over those conditions. A condition reads no scope
-     local ({!guard_arms}), so the bodies' reads are the only order to keep. The order is
-     {!Low_level.Scope_order.plan}'s (gh-ocannl-2213), which [Access_fold]'s [Emitted] mode walks
-     too; this renders it. *)
-  (* gh-ocannl-2213: the backend facts the scope emission order reads, for [Access_fold]'s
-     [Emitted] mode ({!Low_level.Scope_order.emission}): this functor's own select decision and
-     precisions, and the precision each rendering unit's scalars render at in [pp_ll] -- before
-     rendering, with the procedure family's accumulator census. *)
+  (* gh-ocannl-2213: the backend facts the scope emission order reads, for [Access_fold]'s [Emitted]
+     mode ({!Low_level.Scope_order.emission}): this functor's own select decision and precisions,
+     and the precision each rendering unit's scalars render at in [pp_ll] -- before rendering, with
+     the procedure family's accumulator census. *)
   let scope_order_oracle ~serial_loop_kernel : Low_level.Scope_order.oracle =
     let store llsc (tn : Tn.t) = fst (store_precs ~store_prec:(Lazy.force tn.storage_prec) llsc) in
     {
@@ -5309,6 +5279,24 @@ module C_syntax (B : C_syntax_config) = struct
               "C_syntax.pp_local_defs: scope_order_oracle's root precisions differ from the ones \
                rendered (gh-ocannl-2213)"))
 
+  (* The definitions run by ascending [scope_id], except that a definition follows the sibling
+     definitions its body reads (gh-ocannl-1895). The scalar CSE replaces a copy nested in a body
+     with a read of the statement's own scope, whose id can be the higher one: a gradient chain's
+     [v25_d.grad] reads [v27_rw_x]. Scope purity leaves that dependency as the only thing the order
+     can change, and ascending ids are kept wherever they already respect it, so such a kernel is
+     the only one whose text moves. A cycle needs hand-built IR, and renders as it reads: a C
+     compiler's undeclared identifier. *)
+  (* gh-ocannl-2145: a definition from a short-circuiting [Where]'s arm runs under that arm's
+     condition. Each runs under the disjunction of the conditions of its occurrences, of the reads of
+     its local at operand position and (to a fixpoint) of the definitions reading it
+     ({!normalize_guards}) -- what each of them implies, so no read meets a local its body did not
+     set, and a scope both arms need runs unconditionally, as either arm would run it. The
+     unconditional definitions render as they always did; then the conditional ones'
+     zero-initialized declarations; then the conditional bodies in one dependency order, each run of
+     them under the same conditions in an [if] over those conditions. A condition reads no scope
+     local ({!guard_arms}), so the bodies' reads are the only order to keep. The order is
+     {!Low_level.Scope_order.plan}'s (gh-ocannl-2213), which [Access_fold]'s [Emitted] mode walks
+     too; this renders it. *)
   let pp_local_defs ctx ?check (local_defs : local_def list) =
     let open PPrint in
     let plan =
@@ -5657,56 +5645,6 @@ module C_syntax (B : C_syntax_config) = struct
     Array.init rows ~f:(fun r ->
         Array.init cols ~f:(fun c -> Printf.sprintf "%s_%d_%d__" prefix r c))
 
-  (* [dst = op(dst, src)] on whole vector registers ([src] must also name a register): vector infix
-     arithmetic for the ring operators, a COMPARE-AND-SELECT for [Max]/[Min].
-
-     [Max]/[Min] have no vector infix and no builtin with the right semantics -- the ISA's
-     [__builtin_ia32_maxps] family and clang's [__builtin_elementwise_max] return their second
-     operand when either is NaN, where [fmaxf] returns the non-NaN one -- so the rendering used to
-     be a fixed-trip per-lane loop calling the scalar [fmaxf]/[fminf], relying on SLP to reassemble
-     it. gh-ocannl-649 measured that, and SLP never gets the chance: gcc will not contract
-     [fmax]/[fmaxf] into [maxsd]/[maxss] without [-ffinite-math-only] (those instructions have the
-     wrong NaN behaviour), so with the default numerics each lane compiled to a LIBRARY CALL --- at
-     every [-march] from [x86-64] to [x86-64-v4] and at both optimization levels, as
-     [test/operations/cc_march_census] measures. At -O3 the loop was not merely calling out but
-     fully scalarized besides: at [x86-64-v3], 64-byte width, f32, its innermost loop censused 259
-     instructions, 0 vector operations, 190 scalar ones, 64 libm calls and 126 stack references,
-     against the FMA accumulator loop's 20 / 16 / 0 / 0 / 0 in the same kernel. That is worse than
-     the scalarization gh-ocannl-614/gh-ocannl-621 found for the FMA update (which at least stayed
-     in registers), and the register-pressure argument this comment used to make against a
-     whole-vector form was beside the point: an opaque call cannot be vectorized at any grid size,
-     so look for CALLS before reasoning about allocation.
-
-     The faithful whole-vector form is the C definition of [fmax] written out: [fmax(a, b)] is [a]
-     when [a >= b] or when [b] is NaN, and [b] otherwise. GNU C vector comparisons yield an
-     all-ones/all-zeros integer vector of the element width, so the select is a mask blend, spelled
-     through [__typeof__] so that no auxiliary typedef has to be registered. It implements what C
-     specifies of [fmax]/[fmin]: the larger (smaller) operand, the non-NaN one when exactly one is
-     NaN, a NaN when both are. Compared against glibc over every ordered pair of {0, -0, +-1,
-     +-inf, +-NaN, +-denormal, ...} at f32 and f64, the two agree bitwise everywhere except the two
-     cases C leaves UNSPECIFIED: which of [+0]/[-0] a tie returns, and which payload a both-NaN pair
-     returns. Both are order-dependent under a [Vectorized] retype regardless -- splitting the fold
-     into [chains * lanes] independent chains already changes which of several equal-comparing
-     operands reaches the final combine -- so neither is a behaviour this could preserve if it tried.
-
-     Two deviations that ARE real, and are accepted rather than unnoticed. A SIGNALING NaN differs
-     in both value and flag: glibc's [fmax] propagates it, this selects the numeric operand. It is
-     reachable, contrary to what this comment claimed until gh-ocannl-649 review round 1 -- an OCaml
-     float carries whatever payload it was built with and [Ndarray.set_from_float] stores it into a
-     [Float64] bigarray unnarrowed, so no conversion quiets it on the way to an f64 kernel. And
-     [>=]/[<=] are SIGNALING comparisons (C's relational operators are, unlike [!=]), so a quiet NaN
-     raises [FE_INVALID] here where [fmax] would not. Neither is chased because GNU C has no quiet
-     whole-vector comparison to chase them with -- x86's quiet predicate is reachable only through
-     per-width [__builtin_ia32_cmp*] arms carrying an [_CMP_*_OQ] immediate, and the aarch64 arm
-     above sidesteps the question entirely since [FMAXNM] does not signal -- and because a kernel
-     runs with FP traps disabled, where a raised flag nothing reads costs nothing. A build that
-     enables invalid-operation trapping and feeds NaNs to a [Max] reduction is the case this would
-     hurt; it does not exist here, and this note is what makes it findable if it comes to.
-
-     Only float precisions reach here at all ([vector_prec_ok]: f32, f64, and fp16 where the target
-     has native 16-bit arithmetic), so the blend never has to mean anything on an integer vector.
-     [test/operations/cpu_simd_reduction] executes the NaN case, which no structural check can
-     see. *)
   (* The target builtins spelling a WHOLE-VECTOR [fmax]/[fmin] for this (compute precision, lane
      count), in the shape and with the guard discipline of {!vec_fma_builtin} next door: an arm here
      is preferred over the portable mask blend below, and a compiler that spells it differently
@@ -5724,10 +5662,10 @@ module C_syntax (B : C_syntax_config) = struct
      The fp16 arm exists at every [-march]: [__has_builtin(__builtin_aarch64_fmaxv8hf)] is 1 even
      under plain [armv8-a], where the instruction is unavailable, so it takes the same
      [__ARM_FEATURE_FP16_VECTOR_ARITHMETIC] guard the fp16 FMA arm does. It is also the arm that
-     MATTERS: gcc scalarizes a 16-bit vector COMPARISON on aarch64 whatever type it is spelled in
-     ([_Float16] and [__fp16] alike, at -O2 and -O3), widening every lane to float, so the blend
-     that costs three vector instructions at f32/f64 costs 172 scalar ones at fp16 -- which is the
-     one cell of [test/operations/cc_march_census]'s matrix this arm exists to close. *)
+     MATTERS: gcc scalarizes a 16-bit vector COMPARISON on aarch64, so the blend that costs three
+     vector instructions at f32/f64 is scalar code at fp16 (measured in section "Min-max and FMA
+     lowering diagnostics" of docs/agent-notes/backend-precision-and-simd.md) -- the one cell of
+     [test/operations/cc_march_census]'s matrix this arm exists to close. *)
   let vec_minmax_builtin ~prec ~lanes ~op : (string * (dst:string -> src:string -> string)) list =
     let name = match op with Ops.Max -> "fmax" | _ -> "fmin" in
     let builtin suffix = Printf.sprintf "__builtin_aarch64_%s%s" name suffix in
@@ -5777,6 +5715,44 @@ module C_syntax (B : C_syntax_config) = struct
        (__typeof__(ocannl_m__))%s) | (~ocannl_m__ & (__typeof__(ocannl_m__))%s)); }"
       dst cmp src dst cmp src nan dst dst dst src
 
+  (* [dst = op(dst, src)] on whole vector registers ([src] must also name a register): vector infix
+     arithmetic for the ring operators, a COMPARE-AND-SELECT for [Max]/[Min] -- never a per-lane
+     loop calling the scalar [fmaxf]/[fminf], which compiles to a libm call per lane (gh-ocannl-649;
+     the census: section "Min-max and FMA lowering diagnostics" of
+     docs/agent-notes/backend-precision-and-simd.md). Look for CALLS before reasoning about
+     allocation: an opaque call cannot be vectorized at any grid size.
+
+     The faithful whole-vector form is the C definition of [fmax] written out: [fmax(a, b)] is [a]
+     when [a >= b] or when [b] is NaN, and [b] otherwise. GNU C vector comparisons yield an
+     all-ones/all-zeros integer vector of the element width, so the select is a mask blend
+     ({!vec_minmax_blend}), spelled through [__typeof__] so that no auxiliary typedef has to be
+     registered, preceded by a target builtin arm where one exists ({!vec_minmax_builtin}). It
+     implements what C specifies of [fmax]/[fmin]: the larger (smaller) operand, the non-NaN one
+     when exactly one is NaN, a NaN when both are. It agrees with glibc bitwise everywhere except
+     the two cases C leaves UNSPECIFIED: which of [+0]/[-0] a tie returns, and which payload a
+     both-NaN pair returns. Both are order-dependent under a [Vectorized] retype regardless --
+     splitting the fold into [chains * lanes] independent chains already changes which of several
+     equal-comparing operands reaches the final combine -- so neither is a behaviour this could
+     preserve if it tried.
+
+     Two deviations that ARE real, and are accepted rather than unnoticed. A SIGNALING NaN differs
+     in both value and flag: glibc's [fmax] propagates it, this selects the numeric operand. It is
+     reachable, contrary to what this comment claimed until gh-ocannl-649 review round 1 -- an OCaml
+     float carries whatever payload it was built with and [Ndarray.set_from_float] stores it into a
+     [Float64] bigarray unnarrowed, so no conversion quiets it on the way to an f64 kernel. And
+     [>=]/[<=] are SIGNALING comparisons (C's relational operators are, unlike [!=]), so a quiet NaN
+     raises [FE_INVALID] here where [fmax] would not. Neither is chased because GNU C has no quiet
+     whole-vector comparison to chase them with -- x86's quiet predicate is reachable only through
+     per-width [__builtin_ia32_cmp*] arms carrying an [_CMP_*_OQ] immediate, and the aarch64 arm
+     above sidesteps the question entirely since [FMAXNM] does not signal -- and because a kernel
+     runs with FP traps disabled, where a raised flag nothing reads costs nothing. A build that
+     enables invalid-operation trapping and feeds NaNs to a [Max] reduction is the case this would
+     hurt; it does not exist here, and this note is what makes it findable if it comes to.
+
+     Only float precisions reach here at all ([vector_prec_ok]: f32, f64, and fp16 where the target
+     has native 16-bit arithmetic), so the blend never has to mean anything on an integer vector.
+     [test/operations/cpu_simd_reduction] executes the NaN case, which no structural check can
+     see. *)
   let vec_acc_combine ~prec ~lanes ~op ~dst ~src =
     match op with
     | Ops.Add | Ops.Sub | Ops.Mul | Ops.Div ->
@@ -5807,21 +5783,13 @@ module C_syntax (B : C_syntax_config) = struct
 
      Why this table exists at all: gcc has no generic vector [fma] builtin (clang's
      [__builtin_elementwise_fma], the first arm of [vec_acc_fma], is a clang extension), so on gcc
-     the accumulator update falls to the per-lane loop — which gcc mis-compiles in two distinct
-     ways, both measured per width on the emitted micro-kernel (gh-ocannl-614, gh-ocannl-621):
-
-     - it SPILLS. -O3 unrolls the k-loop and puts the C-tile in memory: at f32/8 lanes, 18
-     instructions / 8 vector FMAs / 0 stack references per k step become 200 / 4 vector + 48 scalar
-     / 8, which [bin/narrow_gebp_bench] measures as 12.6 GFLOP/s against 128 (gh-ocannl-614). The
-     cause is the lane subscripting itself — straight-line lane stores, a lane-indexed scratch
-     array, a [(vtyp){...}] constructor of per-lane [fmaf] calls and [#pragma GCC unroll 1] all
-     spill the same way, while ANY form reaching gcc as one vector operation costs the -O2
-     instruction count at -O3. Worst at f32/4 lanes on aarch64: 294 instructions / 8 vector + 48
-     scalar FMAs / 58 stack references against the builtin's 26 / 16 / 0. - or it SCALARIZES. SLP
-     does not reassemble the lane loop at all, so one lanes-wide FMA becomes [lanes] scalar ones — a
-     lane-count arithmetic loss with no spill to give it away. gcc does this to f64/2 lanes on x86
-     AND aarch64 at both -O2 and -O3, so [cc_backend_optimization_level=2] does not diagnose it the
-     way it diagnoses a spill, and to f64/8 lanes under AVX-512 at -O3.
+     the accumulator update falls to the per-lane loop, which gcc mis-compiles in two distinct ways
+     (gh-ocannl-614, gh-ocannl-621): it SPILLS the C-tile at -O3, the lane subscripting itself being
+     the cause, while ANY form reaching gcc as one vector operation costs the -O2 instruction count
+     at -O3; or it SCALARIZES, SLP not reassembling the lane loop, so one lanes-wide FMA becomes
+     [lanes] scalar ones with no spill to give it away. The per-width census and the throughput it
+     costs: section "SIMD operations and rounding" of
+     docs/agent-notes/backend-precision-and-simd.md.
 
      Which is why these are builtins and not the obvious [dst = a * b + dst]: that reaches gcc as
      one vector operation too, and allocates perfectly, but it is only MAYBE contracted into an FMA
@@ -5844,22 +5812,14 @@ module C_syntax (B : C_syntax_config) = struct
      [_mm512_fmadd_pd], [_mm_fmadd_ph], [_mm256_fmadd_ph] and [_mm512_fmadd_ph] expand to, so their
      semantics are the ISA's rather than something inferred here.
 
-     The AVX-512, AVX512-FP16 and aarch64 rows could not be RUN on the machine they were added from
-     (an Arrow Lake-HX part, where AVX-512 is fused off entirely; QEMU's TCG implements neither
-     AVX-512 nor AVX512-FP16), so they carry a second guard the AVX/AVX2 rows do not:
-     [__has_builtin], which on gcc tracks the enabled target features exactly.
-
-     It cannot catch a wrong signature — that is what the compile checks are for — but it turns
-     "this compiler spells it differently" into a fall-through to the per-lane arm rather than a
-     failed kernel compile. The cost is that a gcc older than 10, which has no [__has_builtin],
-     takes the per-lane arm at those widths (the prelude shims the macro to 0).
-
-     The AVX-512 f32 x 16 row has since been executed, on Zen 5 (gcc 15, which has no
-     [__builtin_elementwise_fma], so the chain reaches this arm): correct to the bit against the
-     32-byte rendering, and 225.7 against 130.5 GFLOP/s on the packed f32 GEBP once
-     [cc_vector_bytes] stopped capping the width at 32. The AVX512-FP16 rows remain unexecuted and
-     will stay that way here — no AMD part implements AVX512-FP16, and this fleet's only native-fp16
-     target is ARM, which takes the NEON rows instead. *)
+     The AVX-512, AVX512-FP16 and aarch64 rows carry a second guard the AVX/AVX2 rows do not:
+     [__has_builtin], which on gcc tracks the enabled target features exactly. It cannot catch a
+     wrong signature — that is what the compile checks are for — but it turns "this compiler spells
+     it differently" into a fall-through to the per-lane arm rather than a failed kernel compile.
+     The cost is that a gcc older than 10, which has no [__has_builtin], takes the per-lane arm at
+     those widths (the prelude shims the macro to 0). Which rows have run on which hardware, and
+     what checks the rest: sections "Assembly census and compiler differences" and "SIMD widths and
+     narrow-storage performance" of the same note. *)
   let vec_fma_builtin ~prec ~lanes : (string * (dst:string -> a:string -> b:string -> string)) list
       =
     let call name extra ~dst ~a ~b =
@@ -6065,11 +6025,6 @@ module C_syntax (B : C_syntax_config) = struct
   let swizzle_of ctx tn = Map.find !(ctx.current_swizzled) tn
   let is_swizzled ctx tn = Option.is_some ((swizzle_of ctx) tn)
   let is_pipelined ctx tn = Map.mem !(ctx.current_pipelined) tn
-
-  (* gh-487 phase 2: the pipelined tiles whose staging copies render asynchronously this proc
-     ([B.async_copy] provided, no kernel logging, element size the hardware can copy). Decided once
-     by [compile_proc]; membership drives both the [Set] case's copy emission and the rotor loop's
-     wait+barrier prefix, so the two can never disagree about whether a wait is needed. *)
 
   (* Elements per 16-byte unit for [Low_level.Swizzle_b128]: [u] and its log, with [units] the
      (power-of-two, checked by [Schedule.Stage]) count of units in one row of [c] elements. *)
@@ -6743,7 +6698,6 @@ module C_syntax (B : C_syntax_config) = struct
      marks the seed consumed only after the localization itself has succeeded. Keeping those two
      decisions separate is load-bearing: a vector/SIMD rendering or any localizer refusal still
      needs the original initializer and opening node read. *)
-
   let localized_zero_seed_candidate tn next =
     Option.map (Low_level.zero_seed_candidate tn next) ~f:(fun (write, repeated) ->
         {
@@ -6764,10 +6718,6 @@ module C_syntax (B : C_syntax_config) = struct
         in
         (first, Some rest)
     | statement -> (statement, None)
-
-  (* Symbols of the serial [for] loops enclosing the current [pp_ll] rendering point (innermost
-     first): maintained by [serial_loop] below, consulted by the [Set] case's
-     [volatile_serial_accumulation] rule and by [pp_pipelined_rotation]. *)
 
   (* gh-487: the buffer-selection term of a software-pipelined tile, prepended to the intra-copy
      offset ([pp_tn_offset] / [pp_array_offset]) at every access site. Reads select the copy the
@@ -7149,6 +7099,8 @@ module C_syntax (B : C_syntax_config) = struct
     | _ -> None
 
   exception Vectorization_declined
+  (** Eligibility bail-out of the explicit-SIMD renderings ([try_vectorize] /
+      [try_vectorize_reduce]) back to the pragma/serial fallbacks. *)
 
   let rec pp_ll ctx ?(in_loop = false) (c : Low_level.t) : PPrint.document =
     let open PPrint in
@@ -7156,11 +7108,11 @@ module C_syntax (B : C_syntax_config) = struct
     | Low_level.Noop -> empty
     | Seq (c1, c2) -> (
         (* Note (gh-ocannl-639): a MATERIALIZED unroll of a reduction never reaches this arm as a
-           run of adjacent same-cell [Set]s — [Sched.Unroll ~materialize:true] rewrites a recognized
-           accumulation nest into the scope-local form at unroll time, where the provenance lives. A
-           codegen-side run collapse here was tried and rejected: it could not tell unrolled copies
-           of one source assignment from two user-authored adjacent accumulations, whose separate
-           stores (and separate narrowings) are their semantics. *)
+           run of adjacent same-cell [Set]s — [Schedule.Unroll ~materialize:true] rewrites a
+           recognized accumulation nest into the scope-local form at unroll time, where the
+           provenance lives. A codegen-side run collapse here was tried and rejected: it could not
+           tell unrolled copies of one source assignment from two user-authored adjacent
+           accumulations, whose separate stores (and separate narrowings) are their semantics. *)
         match (try_mma_fragment_scope ctx) ~render:(fun body -> (pp_ll ctx) ~in_loop body) c with
         | Some doc -> doc
         | None ->
@@ -8897,8 +8849,6 @@ module C_syntax (B : C_syntax_config) = struct
     match sa.sa_pinned with
     | None -> Peel_ceded sa.sa_verdict
     | Some skip -> Peel_not_attempted skip
-  (* Eligibility bail-out of the explicit-SIMD renderings ([try_vectorize] / [try_vectorize_reduce])
-     back to the pragma/serial fallbacks. *)
 
   and scalar_mentions loop (llsc : Low_level.scalar_t) =
     match llsc with
@@ -9908,10 +9858,17 @@ module C_syntax (B : C_syntax_config) = struct
                     storage to %s)"
                    (Ops.prec_string store_prec) (Ops.prec_string prec)));
           (* gh-ocannl-754: the shuffle may widen only where the serial rendering widens, and the
-             shared decision is what says so. A storage-pinned statement (an RNG-bearing
-             contribution, gh-ocannl-682) is refused only where the residency is actually wider: at
-             f32/f64 storage the two coincide, and such a reduction shuffles exactly as it did
-             before gh-ocannl-682. *)
+             shared decision is what says so. gh-ocannl-682's storage pin — an RNG-bearing update
+             keeps a storage-width accumulator in every rendering of its level — is one of the
+             shared decision's declines ([Low_level.decide_accum_width]'s [Skip_accum_pinned],
+             gh-ocannl-1151). An RNG conversion picks both its result type and which random bits it
+             consumes from the precision it renders at (gh-ocannl-517), so the serial rendering
+             accumulates such an update directly in the narrow cell, narrowing on EVERY iteration; a
+             rendering that instead accumulated the whole reduction at [accum_prec] and narrowed
+             once would change the accumulator's WIDTH, not merely the association. So a
+             storage-pinned statement is refused only where the residency is actually wider: at
+             f32/f64 storage, and on every backend that does not widen, the two coincide, and such a
+             reduction shuffles exactly as it did before gh-ocannl-682. *)
           (match sa.sa_pinned with
           | None -> ()
           | Some Skip_debug_logging -> fail "debug_log_from_routines to be disabled"
@@ -10197,7 +10154,7 @@ module C_syntax (B : C_syntax_config) = struct
                     Hash_set.add ctx.accum_scope_ids id.Low_level.scope_id;
                     (id, Low_level.Set_local (id, Low_level.subst_accum_read ~tn ~idcs ~id llsc))
                 | `Scope (id, rest) ->
-                    (* The scope-form base [Sched.Unroll ~materialize:true] minted (or a previous
+                    (* The scope-form base [Schedule.Unroll ~materialize:true] minted (or a previous
                        level of this very rewrite): hoist it through the enclosing reduction levels
                        by moving its init above them and keeping its updates inside — otherwise a
                        partially materialized nest would store and narrow the accumulator once per
@@ -10440,13 +10397,15 @@ module C_syntax (B : C_syntax_config) = struct
        and arguments follow its precision ([log_value_spec], [log_value_args]): the [uint4x32]
        operand of a [Uint4x32_to_prec_uniform_lane] prints as its four lanes.
 
-       [guard] (task-9658aac9): when [Some cond_c] (a real C boolean expression), any array
-       dereference produced here is only safe when [cond_c] holds, so its printf value argument is
-       short-circuited as [(cond_c ? read : 0)]. This mirrors the runtime [Where] ternary's
-       short-circuiting and closes the only debug-logging path that would otherwise dereference a
-       conditionally-evaluated branch (e.g. the Stage B unit-solve then-branch producer read) out of
-       bounds -- the same hazard gh-343 fixed for the sibling [Get_dynamic] gather. Only the
-       dereferencing argument is gated; the displayed expression doc is unchanged. *)
+       [guard] (archive/docs/proposals/stage-b-where-debug-oob-guard.md; regression test
+       arrayjit/test/test_stage_b_where_debug.ml): when [Some cond_c] (a real C boolean expression),
+       any array dereference produced here is only safe when [cond_c] holds, so its printf value
+       argument is short-circuited as [(cond_c ? read : 0)]. This mirrors the runtime [Where]
+       ternary's short-circuiting and closes the only debug-logging path that would otherwise
+       dereference a conditionally-evaluated branch (e.g. the Stage B unit-solve then-branch
+       producer read) out of bounds -- the same hazard gh-343 fixed for the sibling [Get_dynamic]
+       gather. Only the dereferencing argument is gated; the displayed expression doc is
+       unchanged. *)
     let open PPrint in
     let value_conv prec = braces (string ("=" ^ log_conversion (log_value_spec prec))) in
     match value with
@@ -10532,10 +10491,10 @@ module C_syntax (B : C_syntax_config) = struct
         let v1_doc, idcs1, v2_doc, idcs2, v3_doc, idcs3 =
           match op with
           | Ops.Where ->
-              (* task-9658aac9: short-circuit array-read leaves on the live [Where] condition so
-                 debug value-logging never dereferences a conditionally-evaluated branch out of
-                 bounds (the Stage B unit-solve then-branch producer read; gh-343's hazard class for
-                 the sibling [Get_dynamic]). The displayed ternary is unchanged -- only the
+              (* Short-circuit array-read leaves on the live [Where] condition so debug
+                 value-logging never dereferences a conditionally-evaluated branch out of bounds
+                 (the Stage B unit-solve then-branch producer read; gh-343's hazard class for the
+                 sibling [Get_dynamic]). The displayed ternary is unchanged -- only the
                  dereferencing printf arguments are gated: then-reads under [cond], else-reads under
                  [!cond], each AND-composed with any enclosing [guard] so nested/triangular range
                  guards compose. [cond_c] is rendered twice -- via [pp_scalar] for the real C guard
