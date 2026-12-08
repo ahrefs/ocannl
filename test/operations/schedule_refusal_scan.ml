@@ -11,16 +11,16 @@
    application can reach in [arrayjit/lib/schedule.ml] carries its own [(* invariant: ... *)]
    comment, saying why reaching it is a bug rather than a property of the candidate.
 
-   What "can reach" means here: everything bound before [apply_typed], the body of both [apply] and
-   [apply_classified]. OCaml's definition order makes that the whole of what application calls
-   inside this file; what it calls in other modules ([Low_level.simplify_llc] and the like) is out
-   of scope and stays fatal, which is the intent. An untyped raise is a [Pexp_ident] whose last
-   component is [invalid_arg], [invalid_argf], [failwith], [failwithf] or [failwiths], however
-   qualified, or a [Pexp_construct] of [Invalid_argument] or [Failure] -- read on the parse tree, so
-   a comment or string naming them is not a site. The marker is the one textual part: a comment
-   opening with the [marker] text on the site's line or within the [marker_window] lines above it,
-   and each marker answers for one site only, so one comment cannot vouch for a neighbour it was not
-   written about.
+   What "can reach" means here: everything bound before [apply_classified], the body of both
+   [apply_classified] and [apply], which calls it. OCaml's definition order makes that the whole of
+   what application calls inside this file; what it calls in other modules ([Low_level.simplify_llc]
+   and the like) is out of scope and stays fatal, which is the intent. An untyped raise is a
+   [Pexp_ident] whose last component is [invalid_arg], [invalid_argf], [failwith], [failwithf] or
+   [failwiths], however qualified, or a [Pexp_construct] of [Invalid_argument] or [Failure] -- read
+   on the parse tree, so a comment or string naming them is not a site. The marker is the one
+   textual part: a comment opening with the [marker] text on the site's line or within the
+   [marker_window] lines above it, and each marker answers for one site only, so one comment cannot
+   vouch for a neighbour it was not written about.
 
    gh-ocannl-1390 lifts the same rule one level up, to the sketch builder: [Sketch_families]'
    applicability preconditions refuse typed through its own [refuse] (an [Illegal_schedule] at check
@@ -82,7 +82,7 @@ let untyped_sites structure =
 
 (* [Ok sites_in_region] when the bound is found, each site paired with whether a marker of its own
    answers for it; markers are consumed nearest-first, in source order. *)
-let classify ?(bound = "apply_typed") content =
+let classify ?(bound = "apply_classified") content =
   let structure = Read.structure_of content in
   match binding_line structure bound with
   | None -> Error ("the source binds no " ^ bound)
@@ -106,14 +106,14 @@ let classify ?(bound = "apply_typed") content =
              | [] -> (site, false)))
 
 let unmarked content =
-  match classify ~bound:"apply_typed" content with
+  match classify ~bound:"apply_classified" content with
   | Error e -> Error e
   | Ok sites -> Ok (List.filter_map sites ~f:(fun (s, ok) -> Option.some_if (not ok) s))
 
 (* Synthetic controls, each a source whose verdict is known: every spelling the reader catches, the
    marker's reach and its one-site budget, and the region bound. *)
 let control_cases =
-  let tail = "\nlet apply_typed x = x\n" in
+  let tail = "\nlet apply_classified x = x\n" in
   [
     ("a bare invalid_arg before the bound", "let f () = invalid_arg \"x\"" ^ tail, 1);
     ("a qualified Stdlib.invalid_arg", "let f () = Stdlib.invalid_arg \"x\"" ^ tail, 1);
@@ -129,7 +129,7 @@ let control_cases =
     ( "a marker beyond the window",
       "(* invariant: too far. *)\n\n\n\n\n\nlet f () = invalid_arg \"x\"" ^ tail,
       1 );
-    ("a site after the bound", "let apply_typed x = x\nlet f () = invalid_arg \"x\"\n", 0);
+    ("a site after the bound", "let apply_classified x = x\nlet f () = invalid_arg \"x\"\n", 0);
     ("a comment naming invalid_arg", "(* invalid_arg \"x\" *)\nlet f () = ()" ^ tail, 0);
   ]
 

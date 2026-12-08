@@ -4,9 +4,6 @@
 
 open Base
 
-type t = PPrint.document
-(** A rendered C-family source document. *)
-
 val main_logic_marker : string
 (** The comment opening every kernel's main logic: its statements, or an outlined kernel's part
     calls. *)
@@ -41,10 +38,6 @@ val default_grid_min_updates : int
 val grid_min_updates : unit -> Int.t
 (** The resolved [cc_grid_min_updates]: a launch estimated below it renders serially; [0] admits
     all. *)
-
-val tile_mma_macs_per_update : int
-(** How many [Tile_mma] multiply-accumulates count as one scalar update ({!Cost_model}'s constant).
-*)
 
 val grid_update_count : ?cap:int -> Low_level.t -> int
 (** Estimated scalar updates of one launch of a [Grid] body, saturating at [cap]. *)
@@ -207,35 +200,6 @@ type peel_summary = {
 }
 [@@deriving sexp_of]
 (** What a compile's {!peel_census} says about the routine it produced. *)
-
-(** How one reduction level's accumulator is held, decided once for every rendering of that level.
-*)
-type accum_width =
-  | Accum_not_a_nest of Low_level.peel_refusal
-      (** {!Low_level.peel_accum_nest} reached no accumulation base under the level. *)
-  | Accum_base of {
-      tn : Tnode.t;
-      idcs : Indexing.axis_index array;
-      base : [ `Update of Low_level.scalar_t | `Scope of Low_level.scope_id * Low_level.t list ];
-      debug : string;
-      rebuild : Low_level.t -> Low_level.t;
-      verdict : peel_verdict;
-          (** What the peel decided, the level being rendered counted in ([levels >= 1]). *)
-      pinned : peel_skip option;
-          (** [Some why]: the serial rendering keeps the accumulator in its storage cell, narrowing
-              every step, so no rendering may hold it wider. [None]: the serial rendering localizes
-              it at the residency, and so may any other. *)
-    }
-
-type statement_accum = {
-  sa_tn : Tnode.t;
-  sa_idcs : Indexing.axis_index array;
-  sa_op : Ops.binop;
-  sa_contrib : Low_level.scalar_t;
-  sa_verdict : peel_verdict;
-  sa_pinned : peel_skip option;
-}
-(** An {!accum_width} base that is a single accumulation statement at the level itself. *)
 
 val peel_summary_string : peel_summary -> string
 (** The one-line peel census: how many sites localized, ceded or declined, and the distinct
@@ -538,7 +502,6 @@ module type C_syntax_config = sig
       {!Low_level.optimized} record. *)
 
   val main_kernel_prefix : string
-  val kernel_prep_line : string
 
   val outline_part_weight : unit -> int option
   (** gh-ocannl-1603: [Some w] when a kernel whose top-level statements weigh more than [16 * w]
@@ -602,20 +565,19 @@ module type C_syntax_config = sig
       This collapses O(num_nodes) buffer bindings to [n] + 1, which Metal needs to stay under its
       ~31 argument-buffer binding limit. *)
 
-  val float_log_style : string
-  (** Format specifier for printing floating point numbers in debug logs. *)
-
-  val styled_log_arg : PPrint.document -> PPrint.document
-  (** Function to convert potentially floating-point numeric values for logging. [log_value_args]
-      widens narrow-float values ([Half_prec], [Bfloat16_prec], [Fp8_prec]) to [Ops.single] through
-      {!convert_precision} before guarding and calling this, so implementations only see wide
-      floating-point or integer expressions. *)
+  val full_printf_support : bool
+  (** Whether the dialect's [printf] prints a float with [%g]. Without it a routine log prints a
+      float as an integer, scaled by 1000 ([%de-3]). [log_value_args] widens narrow-float values
+      ([Half_prec], [Bfloat16_prec], [Fp8_prec]) to [Ops.single] through {!convert_precision} before
+      guarding and formatting them, so only wide floating-point or integer expressions are
+      formatted. *)
 
   val uint4x32_log_lane : PPrint.document -> int -> PPrint.document
   (** Lane [i] (0 to 3) of a [uint4x32] value, as a [%u] routine-log argument. A [uint4x32] value is
-      a struct ([uint4x32_t], C/CUDA/HIP) or a vector ([uint4], Metal), never a number, so neither
-      {!float_log_style} nor {!styled_log_arg} applies to it: a log statement prints its four lanes
-      as unsigned integers instead. Coupled to [typ_of_prec]'s spelling of [Uint4x32_prec]. *)
+      a struct ([uint4x32_t], C/CUDA/HIP) or a vector ([uint4], Metal), never a number, so the float
+      formatting {!full_printf_support} selects does not apply to it: a log statement prints its
+      four lanes as unsigned integers instead. Coupled to [typ_of_prec]'s spelling of
+      [Uint4x32_prec]. *)
 
   val log_index_arg : PPrint.document -> string * PPrint.document
   (** How a value of {!loop_index_type} is passed to a log statement: the printf conversion
@@ -839,13 +801,13 @@ module type C_syntax_config = sig
       loss shape while keeping the standalone reproducer matrix correct row-for-row
       ([bench_metal_bug_local], gh-ocannl-820). *)
 
-  val restrict_keyword : string option
+  val restrict_keyword : string
   (** No-alias qualifier for kernel pointer parameters and, in the pooled style, for the derived
-      per-node pointers ([restrict] / [__restrict__] / [__restrict]); [None] emits no qualifier.
-      Sound because kernel parameters are buffer-owning roots addressing disjoint (sub-)ranges:
-      alias views are rewritten to parent accesses at assignments lowering and never reach
-      [compile_proc]'s parameter list (asserted there; gh-ocannl-164). The merge buffer stays
-      unqualified — a streaming merge mode could point it at a live same-device buffer. *)
+      per-node pointers ([restrict] / [__restrict__] / [__restrict]). Sound because kernel
+      parameters are buffer-owning roots addressing disjoint (sub-)ranges: alias views are rewritten
+      to parent accesses at assignments lowering and never reach [compile_proc]'s parameter list
+      (asserted there; gh-ocannl-164). The merge buffer stays unqualified — a streaming merge mode
+      could point it at a live same-device buffer. *)
 
   val vectorize_pragma : string list
   (** Lines emitted verbatim before a [Vectorized]-typed loop's [for] statement (gh-ocannl-164),
@@ -1153,10 +1115,6 @@ val log_set_local_temporary : string
 val vec_result_temporary : string
 (** The vector temporary a [Set_from_vec] computes its lanes into. *)
 
-val fixed_temporaries : string list
-(** The three above: the fixed-name temporaries outside every reserved namespace, which the
-    node-name minter reserves by name (gh-ocannl-2103). *)
-
 val derived_name : String.t * String.t -> String.t -> String.t
 (** The identifier [prefix ^ base ^ suffix] a derivation template spells from [base]. *)
 
@@ -1329,11 +1287,6 @@ module Param_guards : sig
       and that the guards catch it. A test seam: kernels are never guarded outside it. An override
       naming a key the table lacks fails the prelude's assembly. *)
 
-  val active : unit -> (bool * (string * string) list) option
-  (** [Some (guard, overrides)] inside {!with_guards}, [None] outside it. *)
-
-  val note_emitted : int -> unit
-
   val emitted : unit -> int
   (** How many guards the preludes assembled in this process carried: zero where no backend declares
       a dialect, which is how a test sees that its guards were never emitted. *)
@@ -1357,8 +1310,6 @@ module Result_type_probes : sig
   (** [with_probes ?claim f] runs [f] with every kernel rendered in it probed wherever [claim]
       (default {!Low_level.typed_at}) holds. A test seam: kernels are never probed outside it. A
       test passes another [claim] to show that a probe fails on a type it does not hold. *)
-
-  val active : unit -> claim option
 
   val emitted : unit -> int
   (** How many probes the kernels rendered in this process carried. *)
@@ -1430,12 +1381,6 @@ module C_syntax (_ : C_syntax_config) : sig
     prec:Ops.prec -> lanes:int -> dst:string -> a:string -> b:string -> PPrint.document
   (** Render [dst = fma(a, b, dst)] over [lanes]-lane vectors, rounding once as the scalar path
       does. *)
-
-  val vec_acc_muladd :
-    prec:Ops.prec -> lanes:int -> dst:string -> a:string -> b:string -> PPrint.document
-  (** Render [dst = dst + a * b] over [lanes]-lane vectors, unfused: the register tile's update
-      under a contraction-off compile ({!C_syntax_config.compiler_contraction_off}, gh-ocannl-1457).
-  *)
 
   val compile_main : render_ctx -> Low_level.t -> PPrint.document
   (** Render a statement under the given rendering context. *)
@@ -1517,21 +1462,6 @@ module Compile_driver
       (gh-ocannl-1780): a dialect that binds hardware registers, such as {!Cuda_like_config},
       answers the question on any host. *)
 
-  val drive :
-    batch:bool ->
-    names:string array ->
-    'a Indexing.bindings ->
-    Low_level.optimized array ->
-    includes:string ->
-    builtins:(string * string * string list) list ->
-    ?conditional_includes:(string * string) list ->
-    ?compiles_source:bool ->
-    compile_source:(name:string -> string -> 'b) ->
-    unit ->
-    'b * ((string * Backend_intf.kparam_source) list * string * Low_level.launch_dims) array
-  (** Render kernels into one source and compile it, attributing name-caused failures to the name.
-  *)
-
   val compile :
     name:string ->
     'a Indexing.bindings ->
@@ -1543,8 +1473,8 @@ module Compile_driver
     compile_source:(name:string -> string -> 'b) ->
     unit ->
     'b * (string * Backend_intf.kparam_source) list * string * Low_level.launch_dims
-  (** {!drive} for one routine: the compile's result, its parameters, emitted name and launch
-      geometry. *)
+  (** Render one routine into a source and compile it, attributing name-caused failures to the name:
+      the compile's result, its parameters, emitted name and launch geometry. *)
 
   val compile_batch :
     names:string array ->
@@ -1557,5 +1487,5 @@ module Compile_driver
     compile_source:(name:string -> string -> 'b) ->
     unit ->
     'b * ((string * Backend_intf.kparam_source) list * string * Low_level.launch_dims) array
-  (** {!drive} for a batch, compiled as one source named by the routines' common prefix. *)
+  (** {!compile} for a batch, rendered into one source named by the routines' common prefix. *)
 end

@@ -1115,7 +1115,7 @@ let codegen_tag_with ?probed_compiler ?probed_target_fp ?probed_arch ?probed_sim
             Int.to_string parallel_chunks;
             Int.to_string (Lazy.force C_syntax.per_chunk_private_bytes_cap);
             "grid-min-updates=" ^ Int.to_string (C_syntax.grid_min_updates ());
-            "mma-macs-per-update=" ^ Int.to_string C_syntax.tile_mma_macs_per_update;
+            "mma-macs-per-update=" ^ Int.to_string Cost_model.tile_mma_macs_per_update;
           ]
   in
   (* gh-ocannl-1457: a contraction-off compile renders a plain-add [Tile_mma] fallback, and its

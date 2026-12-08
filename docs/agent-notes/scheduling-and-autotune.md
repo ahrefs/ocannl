@@ -1394,7 +1394,7 @@ files.
   exempts a new impure body, and a pre-existing impure body cannot mask a new hardware loop in
   the single-op oracle.
   An IMPURE entry (only a hand-built as-written routine can bring one) is refused before any op
-  runs, by `apply_typed` and `schedule_legality` on a non-empty schedule
+  runs, by `apply_classified` and `schedule_legality` on a non-empty schedule
   (`check_entry_scope_purity`, gh-ocannl-2314):
   ops such as `privatized_tile_split`'s `writes` and `Fuse_epilogue`'s plain-write sites read
   writes at statement level, so they misread a hidden one (the base applied `[Privatize; Retype
@@ -2183,7 +2183,7 @@ files.
   `fuse_epilogue_witness`, the hermetic swap/coalesce probes) catch the typed cause, not
   `Invalid_argument`. A new precondition written as a bare `invalid_arg` ends a strict search, on
   GPU-only paths only on a GPU sweep: `schedule_refusal_scan` requires every untyped raise bound
-  before `apply_typed` to carry its own `(* invariant: ... *)` comment.
+  before `apply_classified` to carry its own `(* invariant: ... *)` comment.
   `Schedule.with_transform_fault` injects one for tests (`schedule_refusal_classification`).
 - **Materializing `Unroll` drops a dead loop before inspecting its body** (gh-ocannl-2031).
   Compare `to_ < from_` before computing the trip count: subtraction can wrap, and even a

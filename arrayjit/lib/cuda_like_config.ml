@@ -474,10 +474,6 @@ struct
   let builtin_param_guards = Some C_syntax.Cxx_guards
   let result_type_probes = C_syntax.Cxx_probes "__device__ __forceinline__"
 
-  (* An all-Serial kernel launches 1x1x1, so no single-thread guard is needed; annotated kernels
-     need every thread (axis-types proposal §4). *)
-  let kernel_prep_line = ""
-
   (* Use native types for loop indices and arguments instead of stdint.h types. Signed index
      arithmetic (docs/design/signed-index-precision.md). *)
   let loop_index_type = if Utils.settings.large_models then "long long " else "int "
@@ -498,7 +494,7 @@ struct
   let shared_decl_prefix = Some "__shared__ "
   let workgroup_start_alignment = Dialect.workgroup_start_alignment
   let workgroup_reporting_granule = Dialect.workgroup_reporting_granule
-  let restrict_keyword = Some "__restrict__"
+  let restrict_keyword = "__restrict__"
 
   (* Warp-shuffle rendering of [Workgroup_reduce] accumulation loops (gh-ocannl-462):
      [ocannl_shfl_xor] wraps [__shfl_xor] with an explicit width of 32 (builtins_hip.ml). RDNA GPUs

@@ -282,7 +282,7 @@ type matmul_site = {
           normalizes it. A transposed A never declines (its feeds are scalar splats either way), so
           it is not tracked. *)
   m_fma : bool;
-      (** The accumulation can be rendered by the register tile ({!Ir.Schedule.fused_accumulation}:
+      (** The accumulation can be rendered by the register tile ({!Ir.Low_level.fused_accumulation}:
           an [Ops.FMA], or a floating plain add of the product, gh-ocannl-998): fused where the
           backend's compile leaves contraction to the compiler, unfused where it pins it off
           (gh-ocannl-1457) -- either way the form its vector twin promises bitwise equality for.
@@ -524,7 +524,7 @@ let detect_matmul_procedural (llc : LL.t) : matmul_site option =
           let d_reads, others = List.partition_tf gets ~f:is_d_read in
           match (d_reads, others) with
           | _ :: _, [ o1; o2 ] ->
-              let fma = Option.is_some (Ir.Schedule.fused_accumulation ~d ~di llsc) in
+              let fma = Option.is_some (Ir.Low_level.fused_accumulation ~d ~di llsc) in
               classify_matmul ~loops ~d ~di ~o1 ~o2
                 ~zeroed:(List.exists zeroed ~f:(phys_equal d))
                 ~fma ~max_guard_depth
@@ -588,14 +588,14 @@ let rec max_guard_depth_along ~depth (llc : LL.t) (path : A.path_comp list) : in
   | _, [ (A.Rhs | A.Write) ] -> -1
   | _ -> -1
 
-(* The accumulation form (fused, or fusable at render: {!Ir.Schedule.fused_accumulation}) is scalar
+(* The accumulation form (fused, or fusable at render: {!Ir.Low_level.fused_accumulation}) is scalar
    structure the access records do not carry; probe the recognized write's own statement
    directly. *)
 let fma_form (llc : LL.t) ~stmt_path ~d ~(di : Idx.axis_index array) : bool =
   let is_d_read tn idcs = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
   match stmt_at llc stmt_path with
   | Some (LL.Set { tn; idcs; llsc; _ }) ->
-      is_d_read tn idcs && Option.is_some (Ir.Schedule.fused_accumulation ~d ~di llsc)
+      is_d_read tn idcs && Option.is_some (Ir.Low_level.fused_accumulation ~d ~di llsc)
   | _ -> false
 
 (* The perfect all-serial from-0 accumulation statement, as the relations express it: a single
@@ -1085,7 +1085,7 @@ let detect_conv_procedural (llc : LL.t) : conv_site option =
                               let axes = Option.all (List.map a_axes ~f:with_extents) in
                               let loop_syms = List.map loops ~f:fst in
                               let m_fma =
-                                Option.is_some (Ir.Schedule.fused_accumulation ~d ~di llsc)
+                                Option.is_some (Ir.Low_level.fused_accumulation ~d ~di llsc)
                               in
                               let is_kernel s = List.mem kernel_syms s ~equal:Idx.equal_symbol in
                               let outer =

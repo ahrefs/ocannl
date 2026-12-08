@@ -10,7 +10,6 @@
     no re-virtualization. *)
 
 open Base
-module Tn = Tnode
 
 type pad_role = Pad_row | Pad_column | Pad_reduction
 
@@ -118,7 +117,7 @@ type optop =
           both loops — the q/k/v projections' head axis merged into the column role, so a 64-wide
           column tile covers two 32-wide heads of useful columns. *)
   | Stage of {
-      source : Tn.t;
+      source : Tnode.t;
       tile_loops : Indexing.symbol list;
       shared : bool;
       cooperative : int option;
@@ -305,7 +304,7 @@ type optop =
           and [Some p] may widen that. Staged reads must agree on the rounding. A [hoisted] panel
           performs verified NaN-free f32-to-half rounding on the host, before widening into the
           panel; other rounded reads remain refused. See {!hoisted_read_rounding}. *)
-  | Privatize of { target : Tn.t; over : Indexing.symbol; acc_prec : Ops.prec }
+  | Privatize of { target : Tnode.t; over : Indexing.symbol; acc_prec : Ops.prec }
       (** Accumulator privatization: contract the read-modify-write accumulation of the materialized
           [target] across the (Serial) [over] loop's whole subtree into a per-thread [Local]
           accumulator tile — initialized from [target] before the loop, accumulated in place, stored
@@ -405,7 +404,7 @@ type optop =
           [over] included, gh-ocannl-1467). Any other admissible value is an explicit numerics
           choice of the schedule, e.g. the storage precision reproduces per-step narrowing. Part of
           the schedule's identity (the cache saves it). *)
-  | Expand_zero of { tn : Tn.t; indices : Indexing.symbol list }
+  | Expand_zero of { tn : Tnode.t; indices : Indexing.symbol list }
       (** Expand the unique [Zero_out tn] statement into an ordinary loop nest over the supplied
           symbols (one per axis of [tn]'s padded dims; see {!expand_zero}). Whole-node [Zero_out] of
           a materialized node is rejected by [Low_level.validate_parallel] in multi-threaded kernels
@@ -455,7 +454,7 @@ type optop =
           everything else per lane. GPU-only (a [Workgroup] loop enclosing barriers has no serial
           rendering); the query count must be a multiple of [width], and the fold must have no key
           tail. Emitted by {!default_gpu}; see [apply_fold_mma]. *)
-  | Fuse_epilogue of { target : Tn.t; shared : bool }
+  | Fuse_epilogue of { target : Tnode.t; shared : bool }
       (** Epilogue fusion (gh-ocannl-486): fold the sole-consumer, index-space-compatible
           elementwise tail that re-reads [target] — the typical bias add / activation / residual
           after a reduction — into [target]'s store-back site, eliminating the tail's separate
@@ -497,7 +496,7 @@ type optop =
           fragment path fires against threadgroup memory. CPU backends reject shared placement. *)
   | Split_reduce of {
       axis : Indexing.symbol;  (** The Serial reduction loop to split, by its index symbol. *)
-      target : Tn.t;  (** The accumulated node whose reduction over [axis] is split. *)
+      target : Tnode.t;  (** The accumulated node whose reduction over [axis] is split. *)
       num_blocks : int;  (** Number of per-block partials (the new block loop's extent). *)
       block_index : Indexing.symbol;  (** Fresh symbol for the block loop; see {!split_reduce}. *)
       inner_index : Indexing.symbol;
@@ -628,11 +627,11 @@ val fold_mma : query:Indexing.symbol -> width:int -> optop * Indexing.symbol * I
 val coalesce : outer:Indexing.symbol -> inner:Indexing.symbol -> optop * Indexing.symbol
 (** [coalesce ~outer ~inner] mints the merged loop's symbol of a {!constructor-Coalesce}. *)
 
-val expand_zero : tn:Tn.t -> optop * Indexing.symbol list
+val expand_zero : tn:Tnode.t -> optop * Indexing.symbol list
 (** Builds an {!constructor-Expand_zero} with one fresh symbol per axis of [tn] (forcing [tn]'s
     dims) and returns the symbols for subsequent [Split]/[Retype] ops. *)
 
-val privatize : accum_prec:(Ops.prec -> Ops.prec) -> target:Tn.t -> over:Indexing.symbol -> optop
+val privatize : accum_prec:(Ops.prec -> Ops.prec) -> target:Tnode.t -> over:Indexing.symbol -> optop
 (** Builds a {!constructor-Privatize} whose tile resides at [accum_prec] of [target]'s storage
     precision (forcing it). Pass the rendering backend's resolution,
     [(Context.codegen_capabilities ctx).accum_prec] — the same function its code generation widens
@@ -642,7 +641,7 @@ val privatize : accum_prec:(Ops.prec -> Ops.prec) -> target:Tn.t -> over:Indexin
 val is_privatize_index_vectors_refusal : Schedule_outcome.rejection_key -> bool
 (** Identifies the two-index-vector refusal independently of the sampled diagnostic details. *)
 
-val privatize_index_vectors_refusal : Tn.t -> string
+val privatize_index_vectors_refusal : Tnode.t -> string
 (** The detail of [Privatize]'s v1 refusal of [target]: under the accumulation loop it is accessed
     at more than one index vector. Unlike [Stage]'s (gh-ocannl-1147), this refusal is not relaxed:
     the target is written under the loop, so a second accessor at another vector would read a stale
@@ -653,21 +652,13 @@ val privatize_index_vectors_refusal : Tn.t -> string
 
 val split_reduce :
   axis:Indexing.symbol ->
-  target:Tn.t ->
+  target:Tnode.t ->
   num_blocks:int ->
   optop * Indexing.symbol * Indexing.symbol * Indexing.symbol list
 (** Builds a {!constructor-Split_reduce} with fresh block and inner index symbols plus one fresh
     combine symbol per axis of [target] (forcing [target]'s dims), and returns them
     ([op, block, inner, combine]) so subsequent ops can annotate the pass-1 block loop and the
     combine nest's loops. *)
-
-val fused_accumulation :
-  d:Tnode.t -> di:Indexing.axis_index array -> Low_level.scalar_t -> Low_level.scalar_t option
-(** {!Low_level.fused_accumulation}: the fused form of a [Tile_mma] fallback's accumulation into
-    [d[di]], [None] for an integer accumulation (gh-ocannl-824) or no product accumulated into
-    [d[di]]. [Tensorize] no longer writes its fallback through it (gh-ocannl-1457): the renderer
-    fuses the fallback unless the backend's compile pins contraction off. The sketch seeding asks it
-    whether the register tile can render a site. *)
 
 val tensorize :
   ?tile:Register_tile.t ->
@@ -703,11 +694,11 @@ val split_reduce_hoist : Low_level.optimized -> optop -> Indexing.symbol list
     pins no component, an unrecognized accumulation form). *)
 
 val fuse_epilogue_result :
-  target:Tn.t -> Low_level.optimized -> (Low_level.optimized, string) Result.t
+  target:Tnode.t -> Low_level.optimized -> (Low_level.optimized, string) Result.t
 (** Probe {!constructor-Fuse_epilogue} with no change to placement. On success the returned IR
     includes the relocated store. On refusal the error carries the recognizer's own message. *)
 
-val fuse_epilogue_witness : target:Tn.t -> Low_level.optimized -> string option
+val fuse_epilogue_witness : target:Tnode.t -> Low_level.optimized -> string option
 (** Why {!constructor-Fuse_epilogue} on [target] would fail on this code — the recognizer's own
     refusal message, probed hermetically like {!split_reduce_hoist} — or [None] when an eligible
     elementwise tail immediately follows the reduction over [target] and the fusion applies. The
@@ -716,31 +707,28 @@ val fuse_epilogue_witness : target:Tn.t -> Low_level.optimized -> string option
     the recognizer's reason as a construction-time refutation rather than silently minting no twins.
 *)
 
-val can_fuse_epilogue : target:Tn.t -> Low_level.optimized -> bool
+val can_fuse_epilogue : target:Tnode.t -> Low_level.optimized -> bool
 (** [Option.is_none (fuse_epilogue_witness ~target opt)]: whether the fusion applies. *)
 
-val hoisted_read_rounding : source:Tn.t -> round_prec:Ops.prec -> (float -> float) option
+val hoisted_read_rounding : source:Tnode.t -> round_prec:Ops.prec -> (float -> float) option
 (** Host conversion for a rounded hoisted read, before exact panel widening. Only NaN-free f32 to
     half is admitted; other conversions retain their in-kernel pack. *)
 
-val hoistable_constant : Tn.t -> bool
+val hoistable_constant : Tnode.t -> bool
 (** Whether the node is eligible as a [hoisted] {!constructor-Stage} source: declared value-constant
     ([Tnode.known_host_constant]), unpadded, and with registered host-init data to pack from. Shared
     by the autotune sketch and by [Schedule_cache.canonicalize], which renders it per tensor node so
     that same-shape programs differing in hoisting eligibility do not share cached schedules. *)
 
-val hoist_known_constant : Tn.Placements.t -> Tn.t -> bool
-(** The constancy half of a [hoisted] {!constructor-Stage}'s source preconditions:
-    [Tnode.known_host_constant], or a [known_constant] placement in the lineage. *)
-
-val may_replace_by_packed_tile : Tn.Placements.t -> Tn.t -> bool
+val may_replace_by_packed_tile : Tnode.Placements.t -> Tnode.t -> bool
 (** gh-ocannl-1554: whether some schedule can take every read of the node off it — a [hoisted]
     {!constructor-Stage} reads a host-packed tile instead and emits no load nest, so a candidate
     whose store is filtered to its code footprint holds the tile, sized by the staged accesses, and
     not the node. Exactly the hoisted-source preconditions {!apply} checks on the node itself
-    (unpadded, registered host-init data, and {!hoist_known_constant}). *)
+    (unpadded, registered host-init data, and a known constant: [Tnode.known_host_constant], or a
+    [known_constant] placement in the lineage). *)
 
-val settled_on_device : Tn.Placements.t -> Tn.t -> bool
+val settled_on_device : Tnode.Placements.t -> Tnode.t -> bool
 (** Whether the node's placement is settled [On_device] in this lineage: the one placement the
     shared epilogue placement of {!constructor-Fuse_epilogue} leaves alone. *)
 
@@ -799,7 +787,7 @@ val apply_classified :
     (gh-ocannl-1323); so does the refusal of an impure entry program, which is the routine's fault
     rather than the candidate's (see {!apply}, gh-ocannl-2314). *)
 
-val privatized_tile_widens : tile:Tn.t -> Low_level.t -> bool
+val privatized_tile_widens : tile:Tnode.t -> Low_level.t -> bool
 (** The re-check of a [Privatize] tile minted at the accumulator residency (gh-ocannl-1151): every
     write of [tile] in the program is either a transfer (it does not read the tile) or a
     self-accumulating update whose base {!Low_level.accum_base_widens} — a [Tile_mma]'s scalar
@@ -820,11 +808,11 @@ type op_verdict = Op_legal | Op_illegal of string | Op_unknown of string
     ({!Low_level.pipelined_tile}) — the two positional facts the renderer's buffer rotation needs.
 *)
 type pipeline_violation =
-  | Read_outside_rotor of { tile : Tn.t; rotor : Indexing.symbol }
+  | Read_outside_rotor of { tile : Tnode.t; rotor : Indexing.symbol }
       (** A read of [tile] has no loop binding [rotor] around it: there is no rotor value to select
           the copy with (writes outside the rotor loop are the prologue load, which fills copy 0). A
           [Split] or a materializing [Unroll] of the rotor loop removes its binder. *)
-  | Rotor_not_serial of { tile : Tn.t; rotor : Indexing.symbol; axis : Low_level.axis_type }
+  | Rotor_not_serial of { tile : Tnode.t; rotor : Indexing.symbol; axis : Low_level.axis_type }
       (** A loop binding [rotor] is no longer [Serial] (an [Unroll] in place, a retype): the
           rotation renders off the serial counter. *)
 [@@deriving sexp_of, variants]
@@ -852,14 +840,14 @@ val pipeline_violation_cause : site:string -> pipeline_violation -> Schedule_out
 (** How a [Tile_mma] into a marked fragment falls outside every scope the renderer recognizes —
     rendered, then, as the lane-0 scalar fallback. *)
 type fragment_scope_violation =
-  | Tile_replicated of { fragment : Tn.t; tiles : int }
+  | Tile_replicated of { fragment : Tnode.t; tiles : int }
       (** The fragment's load and store-back bracket [tiles > 1] statements into it: a materializing
           [Unroll] or a [Partition] of a loop inside the scope. *)
-  | Scope_not_leading of { fragment : Tn.t }
+  | Scope_not_leading of { fragment : Tnode.t }
       (** The bracket holds the one statement, but the scope does not lead the statement sequence
           the renderer tries it in: after another recognized scope (a materializing [Unroll] of a
           loop around the scope). *)
-  | Tile_unbracketed of { fragment : Tn.t }
+  | Tile_unbracketed of { fragment : Tnode.t }
       (** No load/store-back pair of the fragment encloses the statement among its siblings. *)
 [@@deriving sexp_of, variants]
 
@@ -934,7 +922,7 @@ val schedule_legality : Low_level.optimized -> schedule -> (optop * op_verdict) 
 
 val aligned_chains :
   ?max_chain:int ->
-  ?expanded_zeros:Tn.t list ->
+  ?expanded_zeros:Tnode.t list ->
   Low_level.optimized ->
   (Low_level.t * (Indexing.symbol * int) list) list option
 (** The cross-nest analysis behind {!default_gpu} (the CPU preset proves nests separately), as data:
@@ -981,19 +969,12 @@ val aligned_chains :
 type lane_preamble_reduction = Preamble_refused | Preamble_duplicated | Preamble_cooperative
 [@@deriving sexp_of, equal]
 
-val gpu_lane_preamble_reduction : unit -> lane_preamble_reduction option
-(** Config [gpu_lane_preamble_reduction] ([auto], the default, is [None] | [refused] | [duplicated]
-    | [cooperative]). *)
-
 val lane_preamble_reduction_for : Backend_intf.hardware_limits -> lane_preamble_reduction
 (** The treatment {!default_gpu} applies at [limits] absent an explicit [?preamble_reduction]: the
     configured mode, or under [auto] the device's economics — [Preamble_cooperative] where
     {!Backend_intf.hardware_limits}' [lane_scalar_recompute_cheap] holds (measured: Metal, CUDA),
     [Preamble_refused] otherwise (HIP, the C backends, anything unmeasured), since the lanes
     recompute each pair's scalar preamble once per lane (gh-ocannl-1124). *)
-
-val gpu_lane_all_reduce_simdgroups : unit -> int option
-(** Config [gpu_lane_all_reduce_simdgroups] ([auto], the default, is [None] | a positive count). *)
 
 val lane_all_reduce_simdgroups_for : Backend_intf.hardware_limits -> int
 (** The most simdgroups a [Preamble_cooperative] reduction may span at [limits] absent an explicit
@@ -1141,28 +1122,28 @@ val channel_vectors : base:schedule -> Low_level.optimized -> schedule
 
 val cpu_preset : ?min_work:int -> Low_level.optimized -> schedule
 (** The default CPU preset: {!default_cpu}, followed, under config [cpu_schedule_channel_vectors]
-    (default true), by {!channel_vectors} over it. What {!maybe_default_schedule} and
-    {!maybe_default_schedules} apply on CPU backends, and the tuner's segment presets. *)
+    (default true), by {!channel_vectors} over it. What {!maybe_default_schedules} applies on CPU
+    backends, and the tuner's segment presets. *)
 
 val log_launches : bool Lazy.t
 (** Config [schedule_log_launches]: backend [compile] logs one stderr line per compiled segment with
     its launch grid/block dims and statement count — for diffing what two compiles of nominally
     identical code actually emit. *)
 
-val code_footprint : Low_level.t -> Set.M(Tn).t * bool
+val code_footprint : Low_level.t -> Set.M(Tnode).t * bool
 (** All tensor nodes the code references (scope ids' backing nodes included) — the set a fission
     segment's traced store is filtered to — and whether it reads the merge buffer. *)
 
 val seedable_shared_target :
-  limits:Backend_intf.hardware_limits -> Low_level.optimized -> Tn.t -> bool
+  limits:Backend_intf.hardware_limits -> Low_level.optimized -> Tnode.t -> bool
 (** Whether the GPU families could seed a shared twin at this destination precision. *)
 
 val may_keep_off_device :
-  ?shared_target:(Tn.t -> bool) ->
+  ?shared_target:(Tnode.t -> bool) ->
   facts:Backend_intf.backend_facts ->
   limits:Backend_intf.hardware_limits ->
-  Tn.Placements.t ->
-  Tn.t ->
+  Tnode.Placements.t ->
+  Tnode.t ->
   Low_level.traced_array ->
   bool
 (** gh-ocannl-1554: whether some schedule can keep this existing node off the device, the premise on
@@ -1183,16 +1164,16 @@ val search_shaping_key_read : facts:Backend_intf.backend_facts -> string -> bool
     [Autotune.search_shaping_key_read] adds the seeded plan's keys. *)
 
 val automatic_schedule_active : facts:Backend_intf.backend_facts -> bool
-(** Whether {!maybe_default_schedule} (and {!maybe_default_schedules}) would apply a default preset
-    on this backend rather than the identity: the backend binds Grid loops, the corresponding config
-    gate ([automatic_gpu_schedule] / [automatic_cpu_schedule]) is on, and runtime kernel logging
-    ([debug_log_from_routines]) is off. Callers that substitute their own default-schedule choice
-    (e.g. the cost-model default selection of gh-ocannl-491) must respect this gate. *)
+(** Whether {!maybe_default_schedules} would apply a default preset on this backend rather than the
+    identity: the backend binds Grid loops, the corresponding config gate ([automatic_gpu_schedule]
+    / [automatic_cpu_schedule]) is on, and runtime kernel logging ([debug_log_from_routines]) is
+    off. Callers that substitute their own default-schedule choice (e.g. the cost-model default
+    selection of gh-ocannl-491) must respect this gate. *)
 
 val default_pipeline_fissions : unit -> bool
 (** The config [schedule_fission] gate consulted by {!maybe_default_schedules}: whether the untuned
     default pipeline fissions into per-segment kernels (subject to {!automatic_schedule_active}), or
-    applies the whole-routine {!maybe_default_schedule} instead. *)
+    applies the whole-routine default schedule instead. *)
 
 val scatter_packets_enabled : facts:Backend_intf.backend_facts -> bool
 (** Whether the automatic fission pipeline uses row-owned packets for eligible scatters. *)
@@ -1206,20 +1187,6 @@ val default_schedule_fingerprint : facts:Backend_intf.backend_facts -> string
     recorded against one default pipeline (e.g. the autotuner's [default_ms], gh-ocannl-552) compare
     fingerprints to detect that a config change redefined the default (Codex P2 on PR #279). Does
     not cover per-device hardware limits — cache consumers already key per backend. *)
-
-val maybe_default_schedule :
-  facts:Backend_intf.backend_facts ->
-  ?limits:Backend_intf.hardware_limits ->
-  static_indices:Indexing.static_symbol list ->
-  Low_level.optimized ->
-  Low_level.optimized
-(** The implicit transform applied by backend [compile] when the caller passes no
-    [?lowered_transform]: {!apply} of {!default_gpu} on GPU backends, of {!default_cpu} on CPU
-    backends, the identity otherwise. [limits] (default {!Backend_intf.no_hardware_limits}) should
-    be the compiling backend's {!Backend_intf.Backend_device_common.hardware_limits}. Disabled by
-    config [automatic_gpu_schedule=false] / [automatic_cpu_schedule=false] respectively, and skipped
-    when runtime kernel logging ([debug_log_from_routines]) is active, to keep logs serial and
-    deterministic. *)
 
 val zero_expansion :
   ?block_size:int ->
@@ -1403,23 +1370,30 @@ val maybe_default_schedules :
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   Low_level.optimized list
-(** Like {!maybe_default_schedule}, but with kernel fission: the routine's top-level statements are
-    partitioned into segments at the cross-workgroup dependency edges the default annotator's
-    interference analysis would otherwise reject wholesale — materialized producer/consumer (and
-    WAW/WAR) pairs of sibling statements, bare materialized writes, materialized whole-node
-    [Zero_out]s, statements opaque to the analysis — and each segment receives the default schedule
-    independently, on its own launch geometry. The caller compiles each returned [optimized] as its
-    own kernel and runs them in order on the routine's stream, chaining a device-side event at each
-    boundary — that event supplies the grid-wide synchronization at each cut (queue FIFO alone does
-    not order overlapping command buffers over Metal's untracked resources). Scalar scope-locals
-    hoisted across statements are replicated into consuming segments when provably value-preserving
-    (segments merge back and run serially otherwise); [Local]-placed scratch whose live range
-    crosses a cut is promoted to [On_device] in the compile's placement fork. On GPU, segments
-    consisting of materialized [Zero_out]s are expanded ({!expand_zero}) and annotated like ordinary
-    nests. Adjacent segments that end up unannotated are coalesced, so an all-serial routine stays a
-    single kernel. Returns a singleton equal to {!maybe_default_schedule}'s result when fission does
-    not apply (non-GPU/CPU backend, automatic scheduling disabled, config [schedule_fission=false],
-    kernel logging active, or nothing to split). *)
+(** The implicit transform applied by backend [compile] when the caller passes no
+    [?lowered_transform]: {!apply_classified} (op refusals stay typed) of {!default_gpu} on GPU
+    backends, of {!cpu_preset} ({!default_cpu}, plus {!channel_vectors} under its gate) on CPU
+    backends, the identity otherwise. [limits] (default {!Backend_intf.no_hardware_limits}) should
+    be the compiling backend's {!Backend_intf.Backend_device_common.hardware_limits}. Disabled by
+    config [automatic_gpu_schedule=false] / [automatic_cpu_schedule=false] respectively, and skipped
+    when runtime kernel logging ([debug_log_from_routines]) is active, to keep logs serial and
+    deterministic. With kernel fission: the routine's top-level statements are partitioned into
+    segments at the cross-workgroup dependency edges the default annotator's interference analysis
+    would otherwise reject wholesale — materialized producer/consumer (and WAW/WAR) pairs of sibling
+    statements, bare materialized writes, materialized whole-node [Zero_out]s, statements opaque to
+    the analysis — and each segment receives the default schedule independently, on its own launch
+    geometry. The caller compiles each returned [optimized] as its own kernel and runs them in order
+    on the routine's stream, chaining a device-side event at each boundary — that event supplies the
+    grid-wide synchronization at each cut (queue FIFO alone does not order overlapping command
+    buffers over Metal's untracked resources). Scalar scope-locals hoisted across statements are
+    replicated into consuming segments when provably value-preserving (segments merge back and run
+    serially otherwise); [Local]-placed scratch whose live range crosses a cut is promoted to
+    [On_device] in the compile's placement fork. On GPU, segments consisting of materialized
+    [Zero_out]s are expanded ({!expand_zero}) and annotated like ordinary nests. Adjacent segments
+    that end up unannotated are coalesced, so an all-serial routine stays a single kernel. Returns a
+    singleton, the whole-routine default schedule, when fission does not apply (non-GPU/CPU backend,
+    automatic scheduling disabled, config [schedule_fission=false], kernel logging active, or
+    nothing to split). *)
 
 type launch_geometry = {
   lg_grid_y : int option;
