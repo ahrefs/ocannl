@@ -224,6 +224,31 @@ let review_cases stage =
         ~vars:[ ("a", a, 1) ]
         (solve ~stage [ total_c r; exact_c r ])
        : string option list));
+  (* The flank variable also sits in the exact dims' middle (Codex review): [v] holds [Total_elems
+     1], then [{ ..v.., a }] gets [Exact [a; 1]], reduced to [Exact [a]] on [v]. *)
+  (let v = fresh () in
+   let a = Row.get_var () in
+   ignore
+     (check_solved
+        ("v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1]" ^ at)
+        ~v ~expect_v:[ 1 ]
+        ~vars:[ ("a", a, 1) ]
+        (solve ~stage
+           ~first:
+             [
+               Row.Rows_constr
+                 {
+                   r = [ row v ];
+                   constr =
+                     Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = false };
+                   origin;
+                 };
+             ]
+           [
+             Row.Rows_constr
+               { r = [ row ~dims:[ Var a ] v ]; constr = Exact [ Var a; dim 1 ]; origin };
+           ])
+       : string option list));
   (* A later alias: the total sizes [a], the exact dims [b], then an einsum slot equates them. *)
   let v = fresh () in
   let a = Row.get_var () and b = Row.get_var () in

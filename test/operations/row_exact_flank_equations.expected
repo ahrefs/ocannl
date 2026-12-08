@@ -154,6 +154,11 @@ batch and stored at Stage1: the axes take one basis: true
 { ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage1: v admits exactly 3: true
 { ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage1: a = 1: true
 { ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage1: a has basis bcast_if_1
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage1: solved
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage1: solves: true
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage1: v admits exactly 1: true
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage1: a = 1: true
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage1: a has basis bcast_if_1
 { ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: solved
 { ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: solves: true
 { ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: v admits exactly 3: true
@@ -190,6 +195,11 @@ batch and stored at Stage2: the axes take one basis: true
 { ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage2: v admits exactly 3: true
 { ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage2: a = 1: true
 { ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage2: a has basis bcast_if_1
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage2: solved
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage2: solves: true
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage2: v admits exactly 1: true
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage2: a = 1: true
+v holds Total_elems 1, then { ..v.., a } gets Exact [a; 1] at Stage2: a has basis bcast_if_1
 { ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: solved
 { ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: solves: true
 { ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: v admits exactly 3: true
