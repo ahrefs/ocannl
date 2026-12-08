@@ -15400,6 +15400,14 @@
  (libraries base ocannl stdio arrayjit.verdict shape_test))
 
 (test
+ (name row_exact_flank_equations)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ ; ocannl-backend: none -- solver-only constraints and tensor construction, no execution backend.
+ (modules row_exact_flank_equations)
+ (libraries base ocannl stdio arrayjit.verdict shape_test))
+
+(test
  (name row_exact_stored_update)
  (package neural_nets_lib)
  (deps ocannl_config)
