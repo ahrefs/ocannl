@@ -17993,8 +17993,6 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
      ones into explicit per-iteration copies. *)
   let rec expand_loop_cond_sync (c : t) : t =
     match c with
-    | Seq (a, b) -> Seq (expand_loop_cond_sync a, expand_loop_cond_sync b)
-    | If i -> If { i with body = expand_loop_cond_sync i.body }
     | For_loop ({ index; from_; to_; body; _ } as fc) -> (
         let body = expand_loop_cond_sync body in
         if not (has_conditional_sync body) then For_loop { fc with body }
@@ -18034,7 +18032,9 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
                 (List.init
                    (to_ - from_ + 1)
                    ~f:(fun step -> subst_symbol_const ~sym:index ~value:(from_ + step) body)))
-    | other -> other
+    | Scan_loop _ | Tile_mma _ -> c
+    (* Scalars are kept physically: [specialize_if] finds a guard by its condition's identity. *)
+    | _ -> map_stmt_bodies ~stmt:expand_loop_cond_sync c
   in
   (* Exact monoid split for statements with NO conditional sync. *)
   let rec split_plain (c : t) : barrier_split =
