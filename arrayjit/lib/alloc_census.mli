@@ -10,8 +10,8 @@
     Counting sites, and therefore the exact coverage:
 
     - Pools: both shared allocation sites — [Backends.allocate_delta] (a compile's in-context delta)
-      and the [allocate] used when a [from_host] or [copy] destination is not in the context yet —
-      against the context [finalize] that frees either. The link-free probe
+      and [Backends]' [upload_slot], used when a [from_host] or [copy] destination is not in the
+      context yet — against the context [finalize] that frees either. The link-free probe
       ([Backends.link_delta ~probe], gh-ocannl-1493) allocates through the first site's pool loop
       and frees what it allocated before returning, so it counts as allocated and freed pools and
       can raise the peak, but never leaves a pool live. A device's reserved merge-buffer pool is NOT
@@ -20,15 +20,18 @@
       device's [merge_buffer_capacity] for that one.
     - Contexts: [Backend_impl.Device.make_context] / [make_child], shared by every backend, against
       the context [finalize].
-    - Modules: per-backend link sites. Instrumented on [cc] and [cuda] (the backends the
-      gh-ocannl-550 measurements and its regression test use); [hip] and [metal] leave the counters
-      at zero rather than reporting a wrong number.
+    - Modules: per-backend load sites, on every backend: [cc]'s loaded shared library, [cuda]'s and
+      [hip]'s loaded module, [metal]'s compiled library, each counted unloaded by a GC finaliser on
+      the loaded value. On [cc] that finaliser closes the library ([Dl.dlclose]) before counting; a
+      library built for OpenMP is never closed, so it stays live. On [cuda], [hip] and [metal] the
+      census's finaliser only counts: the count says the loaded value was finalised, not that the
+      driver has released the code.
 
     Consequently [live_*] is exact for what it covers and is not a device-memory total: use
     [Context.get_used_memory] for the backend's own view. Note also which counters are {e live} and
-    which are not: pools and modules are (a pool is in the table or it is not; a module's unload is
-    counted by the finalizer that performs it), whereas contexts are only ever decremented by an
-    explicit release — see {!unreleased_contexts}. *)
+    which are not: pools and modules are (a pool is in the table or it is not; a module is counted
+    unloaded when its loaded value is finalised, as the module coverage above says), whereas
+    contexts are only ever decremented by an explicit release — see {!unreleased_contexts}. *)
 
 val record_pool : device_id:int -> pool_id:int -> constant:bool -> size_in_bytes:int -> unit
 (** Records a pool as live. Replacing an existing [(device_id, pool_id)] entry replaces its size (a
@@ -99,8 +102,8 @@ val unreleased_contexts : t -> int
     already — nothing on the device depends on the record's liveness. What the number tracks is
     contexts whose pools were never explicitly freed, which is the useful signal precisely because
     those pools ARE rooted. Compare {!live_pools}, {!live_modules}: those two are genuinely live,
-    the former because the table is the authority and the latter because unloads are counted from
-    the GC finalizer that performs them. *)
+    the former because the table is the authority and the latter because unloads are counted from GC
+    finalisers (the module coverage in this module's header says what each one proves). *)
 
 val live_modules : t -> int
 val to_string : t -> string

@@ -411,7 +411,7 @@ val conv_sketch_tree :
     own preconditions; below it the [conv-leg] (CPU, then GPU, the other refuted), the CPU
     [conv-shape] menu, and the GPU [conv-staging] then [conv-rows] menus with the pipelined
     geometries' depth [twin]s. Every leaf is judged against the launch caps
-    ({!launch_geometry_refutation}'s witness). [capabilities] as for {!matmul_sketch_tree}. *)
+    ([launch_geometry_refutation]'s witness). [capabilities] as for {!matmul_sketch_tree}. *)
 
 val sketch_family_tree :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->

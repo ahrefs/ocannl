@@ -1132,21 +1132,21 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                ])
         @ [ "}" ]
 
-    (* DRAFT (tensorize-mma T3, HIP counterpart of the CUDA wmma draft): cooperative tile-MMA
-       emission for [Low_level.Tile_mma] via rocWMMA -- ROCm's header-compatible analogue of
-       nvcuda::wmma, so the fragment/load/mma/store shape mirrors cuda_backend.ml almost verbatim.
-       The extent-32 lane loop binds threadIdx.x, so the 32 consecutive .x threads reaching the
-       statement form the cooperating RDNA wavefront (wave32); 16x16x16 fragment blocks stay
-       resident across the whole [k] extent. Supported combinations on RDNA3 / RDNA3.5 WMMA: f16 x
-       f16 -> f32 (flagship), f16 x f16 -> f16, bf16 x bf16 -> f32, bf16 x bf16 -> bf16. RDNA WMMA
-       has no f32-input (tf32-like) shape, so uniform f32 stays on the scalar path -- unlike Metal
-       [simdgroup_matrix], which does f32. Declines (the barrier-bracketed lane-0 fallback renders
-       instead) on: other precision combinations, extents not multiples of 16, leading dimensions
-       violating the 16-element-tile stride constraint, and thread-space operands (per-thread stacks
-       are not a jointly-owned tile). Also declines (via [mma_supported] in the guard below) when
-       the target is not RDNA3+/wave32 or rocWMMA headers are absent: a manual [Sched.tensorize]
-       reaches this hook even where [hardware_limits.mma] is [None], so the capability check cannot
-       live in [hardware_limits] alone. Verified on gfx1151 (Radeon 8060S, RDNA3.5) under hiprtc via
+    (* Tensorize-mma T3, HIP counterpart of the CUDA wmma rendering: cooperative tile-MMA emission
+       for [Low_level.Tile_mma] via rocWMMA -- ROCm's header-compatible analogue of nvcuda::wmma, so
+       the fragment/load/mma/store shape mirrors cuda_backend.ml almost verbatim. The extent-32 lane
+       loop binds threadIdx.x, so the 32 consecutive .x threads reaching the statement form the
+       cooperating RDNA wavefront (wave32); 16x16x16 fragment blocks stay resident across the whole
+       [k] extent. Supported combinations on RDNA3 / RDNA3.5 WMMA: f16 x f16 -> f32 (flagship), f16
+       x f16 -> f16, bf16 x bf16 -> f32, bf16 x bf16 -> bf16. RDNA WMMA has no f32-input (tf32-like)
+       shape, so uniform f32 stays on the scalar path -- unlike Metal [simdgroup_matrix], which does
+       f32. Declines (the barrier-bracketed lane-0 fallback renders instead) on: other precision
+       combinations, extents not multiples of 16, leading dimensions violating the 16-element-tile
+       stride constraint, and thread-space operands (per-thread stacks are not a jointly-owned
+       tile). Also declines (via [mma_supported] in the guard below) when the target is not
+       RDNA3+/wave32 or rocWMMA headers are absent: a manual [Sched.tensorize] reaches this hook
+       even where [hardware_limits.mma] is [None], so the capability check cannot live in
+       [hardware_limits] alone. Verified on gfx1151 (Radeon 8060S, RDNA3.5) under hiprtc via
        schedule_mma_matmul: the f16 -> f16 combination compiles and executes and matches the serial
        twin bitwise (on same-sign products only: gfx11's WMMA instruction itself leaves a residue of
        about 2^-24 where products cancel, so a signed exact-zero cell comes back as a subnormal,

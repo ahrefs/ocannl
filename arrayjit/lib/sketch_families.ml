@@ -4,9 +4,10 @@
     {!Autotune}'s search harness: recognizing a matmul or convolution micro-kernel in a lowering,
     the composed schedule pipelines those sites parameterize ({!sketch_params}), and the refinement
     trees ({!Ir.Schedule_space.tree}) whose leaves {e are} the seed lists. Nothing here times,
-    compiles, caches, or classifies failures — the construction depends only on the site types,
-    {!Ir.Schedule_space} and a handful of {!Ir.Schedule} helpers, so it is reviewable, and
-    extensible, in isolation from the beam search that consumes it.
+    compiles or caches a candidate — the construction reads the site types, the backend's facts,
+    limits and capabilities, a few configuration keys, and the {!Ir.Schedule}, {!Ir.Schedule_space},
+    {!Ir.Register_tile} and {!Ir.Cost_model} helpers, so it is reviewable, and extensible, in
+    isolation from the beam search that consumes it.
 
     {!sketch_seed_params} composes the families (the matmul tree's leaves, else the conv seeds
     crossed with their epilogue-fusion twins) into the seed list the search actually enumerates.
@@ -3771,9 +3772,9 @@ module Family_decision = struct
   (** The path a consumer reads: {!Ir.Schedule_space}'s [(level, decision)] vector at this label
       type. The level string is display; the decision is the identity. *)
 
-  (* The decisions are pure data — variants over ints — and the [autotune] library carries no ppx
-     deriving, so structural [Poly] equality IS the intended equality here (no floats, no functions,
-     no abstract payloads). *)
+  (* The decisions are pure data — variants over ints — and the [autotune] library derives no
+     equality (its only ppx is [ppx_sexp_conv]), so structural [Poly] equality IS the intended
+     equality here (no floats, no functions, no abstract payloads). *)
 
   (** Two decisions are the same commitment. *)
   let equal (a : t) (b : t) = Poly.equal a b

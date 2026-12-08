@@ -2907,8 +2907,9 @@ let recompute_to_host ctx (tn : Tn.t) (nd : Nd.t) : Nd.t =
   match recompute_all_to_host ctx [ (tn, nd) ] with [ nd ] -> nd | _ -> assert false
 
 let read_device_buffer_to_host ctx tn =
-  (* [transfer] awaits pending device writes feeding the node, attempts the device-to-host copy, and
-     awaits its completion before the host buffer is read. *)
+  (* The query awaits the device (so the pending writes feeding the node land), attempts the
+     device-to-host copy ([Backend.to_host]), and awaits its completion before the host buffer is
+     read. *)
   let nd = host_buffer tn in
   let copied =
     Backends.query ctx.wrapped

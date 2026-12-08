@@ -1790,7 +1790,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
      released (gh-ocannl-1654, gh-ocannl-1762; [reclaim_constants]). Pool ids and offsets are
      deterministic across runs: the plan is in program order and ids are minted per pool before any
      placement. The per-pool 4 GB cap (uint32 offsets unless large_models) is enforced by
-     {!Backend_utils.plan_pool_segments}. *)
+     [plan_pool_segments] (top of this file). *)
   let%track3_sexp allocate_delta (context : context) ~name ~floor
       ~(alias_spans : (Tn.t, int * int) Base.Hashtbl.t option) (lowered : Low_level.optimized) :
       ctx_buffers =

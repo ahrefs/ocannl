@@ -2889,11 +2889,11 @@ val seeded_split_sites :
     most half the split loop's extent and at most the square root of the chain, gh-ocannl-1414)
     giving the most first-pass threads up to 32768, else the smallest such; a chain too short for
     every count is not split. The choice reads no device property, so the split, and the summation
-    order it fixes, depend on the routine alone. Empty where {!seeded_split_backend} is false
-    ([backend] is the {!Context.backend_name}). The split was CUDA's alone until its first pass ran
-    the block loop outside the cell loops ([sr_block_hoist], gh-ocannl-1412): before that, HIP's
-    gpt2_mini_train b256 step measured 1.42x SLOWER split (885 to 1256 ms, gfx1151 unified memory)
-    where CUDA gained 1.39x. Exposed for tests. *)
+    order it fixes, depend on the routine alone. Empty where {!seeded_split_backend} is false for
+    [facts]. The split was CUDA's alone until its first pass ran the block loop outside the cell
+    loops ([sr_block_hoist], gh-ocannl-1412): before that, HIP's gpt2_mini_train b256 step measured
+    1.42x SLOWER split (885 to 1256 ms, gfx1151 unified memory) where CUDA gained 1.39x. Exposed for
+    tests. *)
 
 (** Which segments {!seeded_default} seeds (gh-ocannl-1253). *)
 
@@ -3671,8 +3671,8 @@ type compile_record = {
   compile_routine : string;
   compile_stage : string;
       (** [candidate] for a search attempt; otherwise the progress stage the compile ran in:
-          [base_compile], [cache_replay], [cache_replay_compile], [baseline_compile],
-          [untuned_default_compile], [untuned_control], [winner_compile]. *)
+          [base_compile], [cache_replay], [baseline_compile], [untuned_default_compile],
+          [untuned_control], [winner_compile]. *)
   compile_attempt : string;  (** The candidate's label; [baseline] for the base stage. *)
   compile_verdict : string;
       (** [compiled] (it reached link), [lowered] (the base stage, which only lowers), [dedup] (a

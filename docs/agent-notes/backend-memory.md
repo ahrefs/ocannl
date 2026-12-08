@@ -834,7 +834,7 @@ files.
   compiles pay; compiling FEWER kernels in one program does.
 - `Hip_backend`'s batch compile therefore keys each kernel by its standalone source
   (`Compile_driver.render_batch`'s `assemble [i]`, name included) with its minted names renamed by
-  first occurrence (`Ir.Kernel_code_cache.canonical_symbols`: every lowering and every
+  first occurrence (`Ir.Kernel_code_cache.canonical_kernel`: every lowering and every
   loop-splitting op mints fresh `i<N>` symbols and `v<N>_` locals, so without it no kernel of the
   next candidate ever matched; the renaming is the KEY's only, since tests and the volatility census
   read the emitted names) plus its complete hiprtc option
@@ -862,7 +862,7 @@ files.
   CUDA context (`module_of`), since reloading a reused program would re-pay the JIT for every
   kernel in it; that keeps device code resident while the cache or a routine holds the program,
   hence the smaller default. And the nvrtc options key on the source WITH its conditional includes
-  (`nvrtc_options`, as `cuda_to_ptx` did), where HIP keys before them. Measuring trap: with the
+  (`nvrtc_options`, as `nvrtc_compile` compiles it), where HIP keys before them. Measuring trap: with the
   driver's compute cache on (the default), nvrtc too answers an unchanged program from it (0.14 s
   instead of 3.5 s for the joint gpt2 program), so a cost probe that repeats a compile must run
   under `CUDA_CACHE_DISABLE=1` -- an A/B of two searches too, or the arm re-rendering candidates an

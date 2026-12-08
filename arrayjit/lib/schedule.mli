@@ -311,47 +311,49 @@ type optop =
           back after, one final write per element. This recovers, for materialized nodes, the
           scope-local form virtualization gives virtual accumulators ([Local_scope]) — and because a
           routine-local tile cannot alias the kernel's device pointers, downstream compilers
-          register-allocate it without waiting for [restrict] (gh-ocannl-164). Tile shape: per
-          target axis, the index terms over loops nested inside [over] (required [Serial] with
-          [from_ = 0]); no such terms yields a scalar accumulator. All accesses of [target] under
-          [over] must use one index vector, which must not mention [over] itself, and must sit under
-          one [If] guard chain, whose conditions are classified (gh-ocannl-730). An
-          iteration-INVARIANT condition (no memory reads, no symbols bound inside [over]'s subtree)
-          also gates the init-load and store-back, so lane-restricted accumulations (e.g. [w == 0])
-          privatize correctly. A condition that varies is kept on the update alone, and only in the
-          two shapes that provably cannot select threads: one mentioning no hardware-typed loop
-          symbol at all (a mask over one thread's own iterations — what a reduction-axis
-          {!constructor-Pad} leaves behind), and one that is literally [target]'s own index on some
-          axis compared against a bound no larger than that axis's dimension (a row/column pad mask;
-          the transfers already carry that same edge guard). Any other varying condition — data
-          dependent, or mixing a hardware symbol into a comparison that is not [target]'s index — is
-          rejected, since it could restrict which threads accumulate while the transfers write back
-          an accumulator that never received the update. Whenever non-invariant inner guards are
-          omitted from the transfers, every non-flattened target coordinate's affine arithmetic and
-          axis bound must be provably representable at [Ops.index_prec ()] across the transfer's
-          active domain (otherwise the transform is refused typed so the hoisted bounds check cannot
-          itself overflow on an iteration the omitted guard skipped), and both init-load and
-          store-back carry construct-then-fold bounds guards [0 <= src_idcs.(a) < tgt_dims.(a)] on
-          every non-flattened axis so shifted or non-tile coordinates that the omitted guard kept in
-          bounds never read or write out of bounds (statically in-bounds guards fold away in
-          {!apply}'s trailing simplify). Whenever a widened tile ([wide = true]) is not statically
-          guaranteed to update every in-bounds transferred cell at exact signed integer precision
-          (evaluating embedded affine indices at [Ops.index_prec ()] in renderer order before
-          converting to the guard's precision — e.g., under non-invariant inner guards referencing
-          outer/tile loops, non-integer-precision guards, overflowing index arithmetic, strict
-          sub-bound output masks [< n] with [n < tgt_dims.(a)], or dead loops), [Privatize] mints a
-          companion per-cell [Ops.byte] [Local] flag ([acc_touched]), initializes it to [0] on each
-          init-load, sets it to [1] alongside each remapped write, and guards store-back with it so
-          untouched cells are never round-tripped through the wider precision (gh-ocannl-2546). A
-          storage-precision tile transfers via same-precision copies without adding a flag,
-          preserving single-statement accumulator localization on scalar tiles. A pre-existing
-          guarded [Schedule_minted] [Local_scope] write on a widened tile (from materializing
-          [Unroll]/[Partition] before [Privatize]) is refused typed: apply [Privatize] before
-          materializing [Unroll]/[Partition]. A [Zero_out] of [target] elsewhere is left in place
-          unless the shared zero-seed proof licenses forwarding it directly into the tile:
-          unconditional whole-node coverage and every repeated-cell loop inside [over]. Compose as:
-          [Split]s → [Stage]s → [Privatize] → materializing [Unroll]s (the unrolls then turn the
-          tile accesses into constant-indexed, register-allocatable form).
+          register-allocate it without relying on a no-alias qualifier on the kernel's pointers
+          ([C_syntax]'s [restrict_keyword], which a pointer to a lane-selected write goes without)
+          (gh-ocannl-164). Tile shape: per target axis, the index terms over loops nested inside
+          [over] (required [Serial] with [from_ = 0]); no such terms yields a scalar accumulator.
+          All accesses of [target] under [over] must use one index vector, which must not mention
+          [over] itself, and must sit under one [If] guard chain, whose conditions are classified
+          (gh-ocannl-730). An iteration-INVARIANT condition (no memory reads, no symbols bound
+          inside [over]'s subtree) also gates the init-load and store-back, so lane-restricted
+          accumulations (e.g. [w == 0]) privatize correctly. A condition that varies is kept on the
+          update alone, and only in the two shapes that provably cannot select threads: one
+          mentioning no hardware-typed loop symbol at all (a mask over one thread's own iterations —
+          what a reduction-axis {!constructor-Pad} leaves behind), and one that is literally
+          [target]'s own index on some axis compared against a bound no larger than that axis's
+          dimension (a row/column pad mask; the transfers already carry that same edge guard). Any
+          other varying condition — data dependent, or mixing a hardware symbol into a comparison
+          that is not [target]'s index — is rejected, since it could restrict which threads
+          accumulate while the transfers write back an accumulator that never received the update.
+          Whenever non-invariant inner guards are omitted from the transfers, every non-flattened
+          target coordinate's affine arithmetic and axis bound must be provably representable at
+          [Ops.index_prec ()] across the transfer's active domain (otherwise the transform is
+          refused typed so the hoisted bounds check cannot itself overflow on an iteration the
+          omitted guard skipped), and both init-load and store-back carry construct-then-fold bounds
+          guards [0 <= src_idcs.(a) < tgt_dims.(a)] on every non-flattened axis so shifted or
+          non-tile coordinates that the omitted guard kept in bounds never read or write out of
+          bounds (statically in-bounds guards fold away in {!apply}'s trailing simplify). Whenever a
+          widened tile ([wide = true]) is not statically guaranteed to update every in-bounds
+          transferred cell at exact signed integer precision (evaluating embedded affine indices at
+          [Ops.index_prec ()] in renderer order before converting to the guard's precision — e.g.,
+          under non-invariant inner guards referencing outer/tile loops, non-integer-precision
+          guards, overflowing index arithmetic, strict sub-bound output masks [< n] with
+          [n < tgt_dims.(a)], or dead loops), [Privatize] mints a companion per-cell [Ops.byte]
+          [Local] flag ([acc_touched]), initializes it to [0] on each init-load, sets it to [1]
+          alongside each remapped write, and guards store-back with it so untouched cells are never
+          round-tripped through the wider precision (gh-ocannl-2546). A storage-precision tile
+          transfers via same-precision copies without adding a flag, preserving single-statement
+          accumulator localization on scalar tiles. A pre-existing guarded [Schedule_minted]
+          [Local_scope] write on a widened tile (from materializing [Unroll]/[Partition] before
+          [Privatize]) is refused typed: apply [Privatize] before materializing
+          [Unroll]/[Partition]. A [Zero_out] of [target] elsewhere is left in place unless the
+          shared zero-seed proof licenses forwarding it directly into the tile: unconditional
+          whole-node coverage and every repeated-cell loop inside [over]. Compose as: [Split]s →
+          [Stage]s → [Privatize] → materializing [Unroll]s (the unrolls then turn the tile accesses
+          into constant-indexed, register-allocatable form).
 
           The tile is minted at [acc_prec], which must be [target]'s storage precision or an exact
           widening of it (a narrow float to [single]/[double]), else the op is rejected. It is the
@@ -647,8 +649,9 @@ val privatize_index_vectors_refusal : Tnode.t -> string
     the target is written under the loop, so a second accessor at another vector would read a stale
     target between the tile's init-load and its store-back unless proved disjoint from every cell
     the loop writes. No tuned workload reaches it (gh-ocannl-1395's census, pinned by
-    [test/operations/privatize_census]), which classifies [Autotune.privatize_extension]'s drops by
-    this text. *)
+    [test/operations/privatize_census]). That test, not [Autotune], classifies
+    [Autotune.privatize_extension]'s drops: by their typed key
+    ({!is_privatize_index_vectors_refusal}), comparing this text only in its control leg. *)
 
 val split_reduce :
   axis:Indexing.symbol ->

@@ -149,11 +149,11 @@ Consequences, recorded as the normative contract:
   epilogue — fusion composes with tiling for free.
 - **Transforms must fold their own guards.** `Split` with a non-dividing factor and
   `Stage`'s edge tiles emit `If` guards; since `simplify_llc` already ran,
-  `Schedule.apply` finishes by re-running `simplify_llc` (and, when `Unroll
-  ~materialize:true` or `Stage` created duplication, `eliminate_common_subexpressions`
-  + `hoist_cross_statement_cse`) on its output. All three are pure and idempotent;
-  this is the interval proposal's "introducing pass invokes the folder" rule applied
-  wholesale. Cheaper and simpler than moving the seam inside `optimize_proc`.
+  `Schedule.apply` finishes by re-running `simplify_llc` (and, when the schedule holds
+  an `Unroll ~materialize:true` or a `Partition`, whose copies and segments duplicate
+  code, `eliminate_common_subexpressions` + `hoist_cross_statement_cse`) on its
+  output. All three are pure and idempotent; this is the interval proposal's
+  "introducing pass invokes the folder" rule applied wholesale. Cheaper and simpler than moving the seam inside `optimize_proc`.
 - **No re-virtualization.** `traced_store` is fixed by the time the schedule runs; a
   schedule cannot flip an inlining decision (the bounded re-virtualization iteration
   the stub contemplated is dropped — nothing in the v1 vocabulary needs it; Padto, the

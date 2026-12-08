@@ -1223,7 +1223,7 @@ module Placements = struct
         is_materialized_force p tn provenance
 
   let rec is_in_context_force p tn provenance =
-    (* See {!is_in_context_force} on tnodes: a slice-alias view owns no buffer. *)
+    (* A slice-alias view ({!is_alias}) owns no buffer, so it is never in context. *)
     if is_alias tn then false
     else
       match get p tn with
@@ -1233,7 +1233,8 @@ module Placements = struct
           default_to_most_local p tn provenance;
           is_in_context_force p tn provenance
 
-  (** Pure counterpart of {!is_materialized_force}; see {!Tnode.is_materialized_peek}. *)
+  (** Pure counterpart of {!is_materialized_force}: predicts its answer without writing the table.
+  *)
   let is_materialized_peek p tn =
     match get p tn with
     | None -> assert false
