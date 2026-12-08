@@ -1,0 +1,27 @@
+closed x 0: first [], last [5]
+closed x 0: the last output row takes the axis: true
+closed x 0: the first output row closes empty: true
+closed x 16: first [], last [5]
+closed x 16: the last output row takes the axis: true
+closed x 16: the first output row closes empty: true
+closed x 17: first [], last [5]
+closed x 17: the last output row takes the axis: true
+closed x 17: the first output row closes empty: true
+closed x 64: first [], last [5]
+closed x 64: the last output row takes the axis: true
+closed x 64: the first output row closes empty: true
+input x 0: first [], last [5]
+input x 0: the last output row takes the axis: true
+input x 0: the first output row closes empty: true
+input x 16: first [], last [5]
+input x 16: the last output row takes the axis: true
+input x 16: the first output row closes empty: true
+input x 16: every peeled input row closes empty: true
+input x 17: first [], last [5]
+input x 17: the last output row takes the axis: true
+input x 17: the first output row closes empty: true
+input x 17: every peeled input row closes empty: true
+input x 64: first [], last [5]
+input x 64: the last output row takes the axis: true
+input x 64: the first output row closes empty: true
+input x 64: every peeled input row closes empty: true

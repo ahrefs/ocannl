@@ -2087,139 +2087,137 @@ let subst_row_constraint stage env constr =
   subst_row_constraint_impl ~subst_in_dim:(subst_dim env) ~get_dim_val:(get_dim_val env) stage
     constr
 
-let%track5_sexp rec apply_rows_constraint ~depth ~stage origin (rows : row list)
-    (constr : row_constraint) env : constraint_ list * _ =
-  if depth > 16 then ([], env)
-  else
-    (* Mark variables in Total_elems to prevent premature guessing *)
-    let env = mark_total_elems_vars constr env in
-    match rows_to_row_or_vars rows with
-    | Either.First single_row -> apply_row_constraint ~depth stage origin single_row constr env
-    | Either.Second (all_dims, row_vars) -> (
-        match constr with
-        | Exact dims when List.length dims < List.length all_dims ->
-            (* Case 1: Exact dims has fewer axes than all_dims - raise mismatch *)
-            raise
-            @@ Shape_error
-                 ("apply_rows_constraint: Exact constraint has too few axes", [ Row_mismatch rows ])
-        | Exact dims when List.length dims = List.length all_dims ->
-            (* Case 2: Exact dims has same length as all_dims - derive pairwise equations *)
-            let dim_eqs = List.map2_exn dims all_dims ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin }) in
-            let row_eqs =
-              List.map row_vars ~f:(fun (v, prov) ->
-                  Row_eq
-                    {
-                      r1 = row_of_var v prov;
-                      r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
-                      origin;
-                    })
-            in
-            (dim_eqs @ row_eqs, env)
-        | Total_elems { numerator = Num_elems n; divided_by; keep_axis } -> (
-            (* Case 3: Total_elems with known numerator *)
-            fail_if_total_elems_over_sym all_dims;
-            match collect_factors all_dims with
-            | None ->
-                ([ Rows_constr { r = rows; constr; origin } ], env) (* Give up on complex cases *)
-            | Some (known_product, product_vars) ->
-                (* Move divided_by variables to the other side by combining with product_vars *)
-                let all_product_vars = product_vars @ divided_by in
-                if n % known_product <> 0 then
-                  raise
-                  @@ Shape_error
-                       ( [%string
-                           "Total_elems constraint: %{n#Int} not divisible by known product \
-                            %{known_product#Int}"],
-                         [] )
-                else if n = known_product then
-                  (* Equate all product vars to d=1 and add Total_elems 1 for each row var *)
-                  let var_eqs =
-                    List.map all_product_vars ~f:(fun v ->
-                        Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~proj_id:45 (); origin })
-                  in
-                  (* The identity-reshape preference survives only if no axes were consumed, and
-                     goes to a single row variable: the sole one, or the last output-kind one
-                     (mirroring the preference in [eliminate_rows_constraint]). *)
-                  let keep_axis = keep_axis && List.is_empty all_dims in
-                  let keep_var =
-                    if not keep_axis then None
-                    else
-                      match row_vars with
-                      | [ (v, _) ] -> Some v
-                      | _ ->
-                          Option.map ~f:(fun (_, (v, _)) -> v)
-                          @@ List.findi (List.rev row_vars) ~f:(fun _ (_, prov) ->
-                              List.exists prov ~f:(fun (o : provenance_origin) ->
-                                  equal_kind o.kind `Output))
-                  in
-                  let row_constrs =
-                    List.map row_vars ~f:(fun (v, id) ->
-                        Rows_constr
-                          {
-                            r = [ row_of_var v id ];
-                            constr =
-                              Total_elems
-                                {
-                                  numerator = Num_elems 1;
-                                  divided_by = [];
-                                  keep_axis =
-                                    Option.value_map keep_var ~default:false ~f:(equal_row_var v);
-                                };
-                            origin;
-                          })
-                  in
-                  (var_eqs @ row_constrs, env)
-                else
-                  (* Cannot deduce no_further_axes, return unchanged *)
-                  ([ Rows_constr { r = rows; constr; origin } ], env))
-        | Exact [ single_dim ] -> (
-            (* Handle exact single dimension constraint, preferring non-empty output rows. *)
-            match List.rev rows with
-            | { beg_dims = []; dims = []; bcast = Broadcastable; prov = _ } :: more_rows ->
-                apply_rows_constraint ~depth:(depth + 1) ~stage origin (List.rev more_rows) constr
-                  env
-            | { beg_dims = []; dims = []; bcast = Row_var v; prov } :: more_rows
-              when List.exists prov ~f:(fun (origin : provenance_origin) ->
-                       equal_kind origin.kind `Input) ->
-                let more_eqs, env =
-                  apply_rows_constraint ~depth:(depth + 1) ~stage origin (List.rev more_rows) constr
-                    env
-                in
-                ( Row_eq
-                    {
-                      r1 = row_of_var v prov;
-                      r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
-                      origin;
-                    }
-                  :: more_eqs,
-                  env )
-            | { beg_dims = []; dims = []; bcast = Row_var v; prov } :: more_rows
-              when List.exists prov ~f:(fun (origin : provenance_origin) ->
-                       equal_kind origin.kind `Output) ->
-                ( Row_eq
-                    {
-                      r1 = row_of_var v prov;
-                      r2 = { beg_dims = []; dims = [ single_dim ]; bcast = Broadcastable; prov };
-                      origin;
-                    }
-                  :: List.concat_map ~f:(check_empty_row ~origin) more_rows,
-                  env )
-            | { dims = _; bcast = Row_var _; prov; _ } :: _
-              when List.exists prov ~f:(fun (origin : provenance_origin) ->
-                       equal_kind origin.kind `Output) ->
+(* Both functions terminate with no depth bound (gh-ocannl-2635): [apply_rows_constraint] recurses
+   only on [rows] less its last row, and [apply_row_constraint] never calls it back and recurses
+   only once, from a [Strided_var] total whose variable is solved to a [Num_elems] or [Range_elems]
+   one, which substitution never turns back into a [Strided_var]. *)
+let%track5_sexp rec apply_rows_constraint ~stage origin (rows : row list) (constr : row_constraint)
+    env : constraint_ list * _ =
+  (* Mark variables in Total_elems to prevent premature guessing *)
+  let env = mark_total_elems_vars constr env in
+  match rows_to_row_or_vars rows with
+  | Either.First single_row -> apply_row_constraint stage origin single_row constr env
+  | Either.Second (all_dims, row_vars) -> (
+      match constr with
+      | Exact dims when List.length dims < List.length all_dims ->
+          (* Case 1: Exact dims has fewer axes than all_dims - raise mismatch *)
+          raise
+          @@ Shape_error
+               ("apply_rows_constraint: Exact constraint has too few axes", [ Row_mismatch rows ])
+      | Exact dims when List.length dims = List.length all_dims ->
+          (* Case 2: Exact dims has same length as all_dims - derive pairwise equations *)
+          let dim_eqs = List.map2_exn dims all_dims ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin }) in
+          let row_eqs =
+            List.map row_vars ~f:(fun (v, prov) ->
+                Row_eq
+                  {
+                    r1 = row_of_var v prov;
+                    r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
+                    origin;
+                  })
+          in
+          (dim_eqs @ row_eqs, env)
+      | Total_elems { numerator = Num_elems n; divided_by; keep_axis } -> (
+          (* Case 3: Total_elems with known numerator *)
+          fail_if_total_elems_over_sym all_dims;
+          match collect_factors all_dims with
+          | None ->
+              ([ Rows_constr { r = rows; constr; origin } ], env) (* Give up on complex cases *)
+          | Some (known_product, product_vars) ->
+              (* Move divided_by variables to the other side by combining with product_vars *)
+              let all_product_vars = product_vars @ divided_by in
+              if n % known_product <> 0 then
                 raise
                 @@ Shape_error
-                     ( "apply_rows_constraint: shape too big (non-empty output leading flank)",
-                       [ Row_mismatch rows ] )
-            | _ ->
-                raise @@ Shape_error ("apply_rows_constraint: shape too big", [ Row_mismatch rows ])
-            )
-        | _ -> ([ Rows_constr { r = rows; constr; origin } ], env))
+                     ( [%string
+                         "Total_elems constraint: %{n#Int} not divisible by known product \
+                          %{known_product#Int}"],
+                       [] )
+              else if n = known_product then
+                (* Equate all product vars to d=1 and add Total_elems 1 for each row var *)
+                let var_eqs =
+                  List.map all_product_vars ~f:(fun v ->
+                      Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~proj_id:45 (); origin })
+                in
+                (* The identity-reshape preference survives only if no axes were consumed, and goes
+                   to a single row variable: the sole one, or the last output-kind one (mirroring
+                   the preference in [eliminate_rows_constraint]). *)
+                let keep_axis = keep_axis && List.is_empty all_dims in
+                let keep_var =
+                  if not keep_axis then None
+                  else
+                    match row_vars with
+                    | [ (v, _) ] -> Some v
+                    | _ ->
+                        Option.map ~f:(fun (_, (v, _)) -> v)
+                        @@ List.findi (List.rev row_vars) ~f:(fun _ (_, prov) ->
+                            List.exists prov ~f:(fun (o : provenance_origin) ->
+                                equal_kind o.kind `Output))
+                in
+                let row_constrs =
+                  List.map row_vars ~f:(fun (v, id) ->
+                      Rows_constr
+                        {
+                          r = [ row_of_var v id ];
+                          constr =
+                            Total_elems
+                              {
+                                numerator = Num_elems 1;
+                                divided_by = [];
+                                keep_axis =
+                                  Option.value_map keep_var ~default:false ~f:(equal_row_var v);
+                              };
+                          origin;
+                        })
+                in
+                (var_eqs @ row_constrs, env)
+              else
+                (* Cannot deduce no_further_axes, return unchanged *)
+                ([ Rows_constr { r = rows; constr; origin } ], env))
+      | Exact [ single_dim ] -> (
+          (* Handle exact single dimension constraint, preferring non-empty output rows. *)
+          match List.rev rows with
+          | { beg_dims = []; dims = []; bcast = Broadcastable; prov = _ } :: more_rows ->
+              apply_rows_constraint ~stage origin (List.rev more_rows) constr env
+          | { beg_dims = []; dims = []; bcast = Row_var v; prov } :: more_rows
+            when List.exists prov ~f:(fun (origin : provenance_origin) ->
+                     equal_kind origin.kind `Input) ->
+              let more_eqs, env =
+                apply_rows_constraint ~stage origin (List.rev more_rows) constr env
+              in
+              ( Row_eq
+                  {
+                    r1 = row_of_var v prov;
+                    r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
+                    origin;
+                  }
+                :: more_eqs,
+                env )
+          | { beg_dims = []; dims = []; bcast = Row_var v; prov } :: more_rows
+            when List.exists prov ~f:(fun (origin : provenance_origin) ->
+                     equal_kind origin.kind `Output) ->
+              ( Row_eq
+                  {
+                    r1 = row_of_var v prov;
+                    r2 = { beg_dims = []; dims = [ single_dim ]; bcast = Broadcastable; prov };
+                    origin;
+                  }
+                :: List.concat_map ~f:(check_empty_row ~origin) more_rows,
+                env )
+          | { dims = _; bcast = Row_var _; prov; _ } :: _
+            when List.exists prov ~f:(fun (origin : provenance_origin) ->
+                     equal_kind origin.kind `Output) ->
+              raise
+              @@ Shape_error
+                   ( "apply_rows_constraint: shape too big (non-empty output leading flank)",
+                     [ Row_mismatch rows ] )
+          | _ -> raise @@ Shape_error ("apply_rows_constraint: shape too big", [ Row_mismatch rows ])
+          )
+      | _ -> ([ Rows_constr { r = rows; constr; origin } ], env))
 
-and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint) env :
-    constraint_ list * _ =
-  if depth > 16 then ([], env)
-  else if is_unconstrained constr then ([], env)
+and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : constraint_ list * _
+    =
+  if is_unconstrained constr then ([], env)
   else
     (* Mark variables in Total_elems to prevent premature guessing *)
     let env = mark_total_elems_vars constr env in
@@ -2310,7 +2308,7 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
             Range_elems { lo = (coeff_val * (v - 1) / denom) + 1; hi = coeff_val * v / denom }
           else Num_elems (coeff_val * v / denom)
         in
-        apply_row_constraint ~depth:(depth + 1) stage origin r
+        apply_row_constraint stage origin r
           (Total_elems { numerator; divided_by = []; keep_axis = false })
           env
     | ( { beg_dims; dims; bcast = Broadcastable; _ },
@@ -4264,7 +4262,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                       Row_ineq { opnd = row_of_var opnd value.prov; res = r2; origin } :: !ineqs);
                 Option.iter glb ~f:(fun glb ->
                     ineqs := Row_ineq { res = glb; opnd = r2; origin } :: !ineqs);
-                let extras, env = apply_row_constraint ~depth:0 stage origin value constr env in
+                let extras, env = apply_row_constraint stage origin value constr env in
                 ineqs := extras @ !ineqs;
                 env)
               else env
@@ -5797,7 +5795,7 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
     (List.concat ineqs, env)
   in
   let keep_constr () =
-    eliminate_derived ~depth:(depth + 1) (apply_row_constraint ~depth stage origin r constr env)
+    eliminate_derived ~depth:(depth + 1) (apply_row_constraint stage origin r constr env)
   in
   match r with
   | { bcast = Broadcastable; _ } -> keep_constr ()
@@ -5954,9 +5952,7 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
               ([ Row_eq { r1; r2 = flank; origin } ], env)
           | Num_elems _, [], Some glb ->
               eliminate_derived ~depth
-                (apply_row_constraint ~depth:(depth + 1) stage origin
-                   (if terminal then glb else r)
-                   constr env)
+                (apply_row_constraint stage origin (if terminal then glb else r) constr env)
           | Num_elems d, [ dv ], None when is_stage4_up stage ->
               ( no_further_axes ~guess:true ()
                 :: [ Dim_eq { d1 = Var dv; d2 = get_default_dim ~d (); origin } ],
@@ -7088,7 +7084,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             if is_stage3_up stage then
               eliminate_rows_constraint ~deferred_dims ~depth:0 stage origin ~glb:None
                 substituted_rows constr env
-            else apply_rows_constraint ~depth:0 ~stage origin substituted_rows constr env
+            else apply_rows_constraint ~stage origin substituted_rows constr env
           in
           (more_ineqs, env)
       | Terminal_dim (is_param, d, origin) ->
