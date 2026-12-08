@@ -6,6 +6,11 @@ let%op unary x = x ++ "ab => a" [ "ab" ]
 let%op digit x = x ++ "f0 => f0" [ "f0" ]
 let%op multichar x = x ++ "a, b => a" [ "ab" ]
 let%op missing x = x ++ "ab => a" [ "c" ]
+
+(* A placeholder is not a variable (gh-ocannl-2637): each [_] is an axis of its own, so a capture of
+   it is refused at its literal, with no binder or reference named [_]. *)
+let%op placeholder x = x ++ "__ => 0" [ "_" ]
+let%cd cd_placeholder x = (x ++ "__ => 0" [ "_" ]).forward
 let%op binary x y = x +* "ab; bc => ac" [ "missing" ] y
 let%op mixfix x y = x +* y "ab; bc => ac" [ "missing" ]
 let%op concat x y = (x, y) ++^ "a; b => a^b" [ "missing" ]
