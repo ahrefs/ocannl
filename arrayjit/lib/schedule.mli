@@ -1371,7 +1371,8 @@ val maybe_default_schedules :
   Low_level.optimized ->
   Low_level.optimized list
 (** The implicit transform applied by backend [compile] when the caller passes no
-    [?lowered_transform]: {!apply} of {!default_gpu} on GPU backends, of {!default_cpu} on CPU
+    [?lowered_transform]: {!apply_classified} (op refusals stay typed) of {!default_gpu} on GPU
+    backends, of {!cpu_preset} ({!default_cpu}, plus {!channel_vectors} under its gate) on CPU
     backends, the identity otherwise. [limits] (default {!Backend_intf.no_hardware_limits}) should
     be the compiling backend's {!Backend_intf.Backend_device_common.hardware_limits}. Disabled by
     config [automatic_gpu_schedule=false] / [automatic_cpu_schedule=false] respectively, and skipped
