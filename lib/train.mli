@@ -9,12 +9,8 @@ open Ocannl_tensor
 
 (** {2 Shorthands} *)
 
-(** Precisions and debug toggles, for configuring a session from code. *)
+(** Virtualization settings and debug toggles, for configuring a session from code. *)
 module CDSL : sig
-  val half : Ir.Ops.prec
-  val single : Ir.Ops.prec
-  val double : Ir.Ops.prec
-
   val virtualize_settings : Ir.Low_level.virtualize_settings
   (** The process-wide virtualization settings ({!Ir.Low_level.virtualize_settings}). *)
 

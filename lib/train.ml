@@ -1,10 +1,7 @@
 open Base
-module Ops = Ir.Ops
 module Tn = Ir.Tnode
-module Nd = Ir.Ndarray
 module Asgns = Ir.Assignments
 module Idx = Ir.Indexing
-module Task = Ir.Task
 open Ocannl_tensor.Operation.DSL_modules
 
 let _get_local_debug_runtime = Utils.get_local_debug_runtime
@@ -15,9 +12,6 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 [%%global_debug_log_level_from_env_var "OCANNL_LOG_LEVEL_TRAIN"]
 
 module CDSL = struct
-  let half = Ir.Ops.half
-  let single = Ir.Ops.single
-  let double = Ir.Ops.double
   let virtualize_settings = Ir.Low_level.virtualize_settings
 
   let enable_all_debugs ?(debug_logs = false) () =
@@ -1950,8 +1944,6 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
           observed := [];
           cold ())
   | None -> cold ()
-
-module Lazy = Utils.Lazy
 
 (* The untuned compile of the recipes ({!Autotune.untuned_compile}): with
    [model_default_schedule=true] (gh-ocannl-491), the default schedule is picked by the analytic

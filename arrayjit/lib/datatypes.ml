@@ -116,23 +116,13 @@ module Tree_map = struct
     match balance_factor t with
     | bf when bf > 1 -> (
         match t with
-        | Node { left; _ } when balance_factor left < 0 ->
-            rotate_right
-              (create
-                 (match t with Node n -> n.key | _ -> assert false)
-                 (match t with Node n -> n.value | _ -> assert false)
-                 (rotate_left left)
-                 (match t with Node n -> n.right | _ -> assert false))
+        | Node { key; value; left; right; _ } when balance_factor left < 0 ->
+            rotate_right (create key value (rotate_left left) right)
         | _ -> rotate_right t)
     | bf when bf < -1 -> (
         match t with
-        | Node { right; _ } when balance_factor right > 0 ->
-            rotate_left
-              (create
-                 (match t with Node n -> n.key | _ -> assert false)
-                 (match t with Node n -> n.value | _ -> assert false)
-                 (match t with Node n -> n.left | _ -> assert false)
-                 (rotate_right right))
+        | Node { key; value; left; right; _ } when balance_factor right > 0 ->
+            rotate_left (create key value left (rotate_right right))
         | _ -> rotate_left t)
     | _ -> t
 

@@ -8,10 +8,6 @@ module Task = Ir.Task
 module Backends = Context.Backends
 open Ocannl_tensor.Operation.DSL_modules
 
-let _get_local_debug_runtime = Utils.get_local_debug_runtime
-
-[%%global_debug_log_level 0]
-
 type reduction = Sum | Mean
 
 (* Host-side accessor for ndarray-backed (literal) tensors. After gh-ocannl-333 tensor data lives
