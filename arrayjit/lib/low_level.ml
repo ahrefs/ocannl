@@ -6815,57 +6815,13 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
   Option.value ~default:Noop @@ loop_proc ~env_dom:static_indices llc
 
 let rec substitute_float ~var ~value llsc =
-  let loop_scalar = substitute_float ~var ~value in
-  let loop_proc = substitute_proc ~var ~value in
   if equal_scalar_t var llsc then value
   else
-    match llsc with
-    | Constant _ -> llsc
-    | Constant_bits _ -> llsc
-    | Get (_ptr, _indices) -> llsc
-    | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
-        Get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop_scalar v, prec) }
-    | Local_scope opts -> Local_scope { opts with body = loop_proc opts.body }
-    | Get_local _ -> llsc
-    | Get_merge_buffer (_, _) -> llsc
-    | Embed_index _ -> llsc
-    | Ternop (op, (llv1, prec1), (llv2, prec2), (llv3, prec3)) ->
-        Ternop (op, (loop_scalar llv1, prec1), (loop_scalar llv2, prec2), (loop_scalar llv3, prec3))
-    | Binop (op, (llv1, prec1), (llv2, prec2)) ->
-        Binop (op, (loop_scalar llv1, prec1), (loop_scalar llv2, prec2))
-    | Unop (op, (llsc, prec)) -> Unop (op, (loop_scalar llsc, prec))
+    map_scalar_children ~stmt:(substitute_proc ~var ~value) ~scalar:(substitute_float ~var ~value)
+      llsc
 
 and substitute_proc ~var ~value llc =
-  let loop_scalar = substitute_float ~var ~value in
-  let loop_proc = substitute_proc ~var ~value in
-  match llc with
-  | Noop -> Noop
-  | Seq (c1, c2) ->
-      let c1 = loop_proc c1 in
-      let c2 = loop_proc c2 in
-      Seq (c1, c2)
-  | For_loop for_config -> For_loop { for_config with body = loop_proc for_config.body }
-  | Scan_loop sc ->
-      Scan_loop
-        {
-          sc with
-          carried = List.map sc.carried ~f:(fun c -> { c with init = loop_scalar c.init });
-          body = loop_proc sc.body;
-        }
-  | Zero_out _ -> llc
-  | Set { tn; idcs; llsc; debug } -> Set { tn; idcs; llsc = loop_scalar llsc; debug }
-  | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vprec; llsc; debug } ->
-      Set_dynamic
-        { tn; idcs; dyn_axis; dyn_value = (loop_scalar v, vprec); llsc = loop_scalar llsc; debug }
-  | Set_from_vec { tn; idcs; length; vec_unop; arg = arg_scalar, arg_prec; debug } ->
-      Set_from_vec { tn; idcs; length; vec_unop; arg = (loop_scalar arg_scalar, arg_prec); debug }
-  | Set_local (id, llsc) -> Set_local (id, loop_scalar llsc)
-  | Declare_local _ -> llc
-  | Comment _ -> llc
-  | Staged_compilation _ -> llc
-  | Workgroup_barrier -> llc
-  | Tile_mma ({ fallback; _ } as tm) -> Tile_mma { tm with fallback = loop_proc fallback }
-  | If { cond = c, prec; body } -> If { cond = (loop_scalar c, prec); body = loop_proc body }
+  map_stmt_children ~stmt:(substitute_proc ~var ~value) ~scalar:(substitute_float ~var ~value) llc
 
 (** {2 Interval analysis over [scalar_t]}
 
