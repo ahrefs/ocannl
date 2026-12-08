@@ -2643,14 +2643,6 @@ let capture_hit_rejection = function
   | Capture_cyclic_replay (tn, placement) -> cyclic_virtual_replay_rejection tn ~placement
   | Capture_mid_write_read (tn, placement) -> shared_loop_mid_write_rejection tn ~placement
 
-(* [elide_stored] is {!elide_unevaluated_operands} (defined below the interval machinery it needs),
-   applied to what is stored once the candidate is accepted (gh-ocannl-625). The legality walk
-   judges the computation as captured: the elision changes what the table's readers see, not which
-   candidates are accepted.
-
-   [capture_hit] (gh-ocannl-1514, gh-ocannl-1551) is an inherited read that the capture walk
-   producing [top_llc] met in the candidate's own code and left un-inlined (see [virtual_llc]'s
-   [capture]): such a capture is never stored. *)
 (* The alpha-equivalence comparators of {!cse_equal_scalar} (documented there), over one set of
    renaming maps: a fresh call compares one pair of trees. Shared with the stored-template
    supersession of {!check_and_store_virtual} (gh-ocannl-1653), which compares statements. *)
@@ -3057,6 +3049,14 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
 let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code =
   fst (computation_free_locals_and_reads ?scope_retracts ?decide_where ?init_loops ~self code)
 
+(* [elide_stored] is {!elide_unevaluated_operands} (defined below the interval machinery it needs),
+   applied to what is stored once the candidate is accepted (gh-ocannl-625). The legality walk
+   judges the computation as captured: the elision changes what the table's readers see, not which
+   candidates are accepted.
+
+   [capture_hit] (gh-ocannl-1514, gh-ocannl-1551) is an inherited read that the capture walk
+   producing [top_llc] met in the candidate's own code and left un-inlined (see [virtual_llc]'s
+   [capture]): such a capture is never stored. *)
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     ~(elide_stored : opaque:(Indexing.symbol -> bool) -> t -> t) ~(capture_hit : capture_hit option)
     ~guarded ~in_scan ~enclosing ~enclosing_locals traced static_indices top_llc =
@@ -3402,6 +3402,16 @@ let scope_value_syms (llc : t) : (int, Indexing.symbol list) Hashtbl.t =
    position the statement's write is known to share — a gather [tbl[?; e]] inside [Set tbl[0; e]]
    can name any row, a static [tbl[0; e]] inside a scatter [tbl[?; e]] need not be the scattered row
    — and it records none. *)
+let stmt_write_for_read
+    ?(stmt_write : (Indexing.axis_index array * (int * scalar_arg) option) option)
+    (read_dyn : (int * scalar_arg) option) : Indexing.axis_index array option =
+  Option.bind stmt_write ~f:(fun (map, write_dyn) ->
+      match (write_dyn, read_dyn) with
+      | None, None -> Some map
+      | Some (w_axis, w_value), Some (r_axis, r_value)
+        when w_axis = r_axis && equal_scalar_arg w_value r_value ->
+          Some map
+      | _ -> None)
 
 (** gh-494 waypoint 1: the routine's tensor-node accesses as explicit affine relations
     ({!Affine.access}), extracted from (typically optimized) code — the queryable artifact behind
@@ -3416,17 +3426,6 @@ let scope_value_syms (llc : t) : (int, Indexing.symbol list) Hashtbl.t =
     a [Local_scope] body inside one is not (hoisted, it executes unconditionally).
     [Staged_compilation] is an effect row but its accesses are not enumerated — callers needing
     exhaustiveness check for the [Staged] row. *)
-let stmt_write_for_read
-    ?(stmt_write : (Indexing.axis_index array * (int * scalar_arg) option) option)
-    (read_dyn : (int * scalar_arg) option) : Indexing.axis_index array option =
-  Option.bind stmt_write ~f:(fun (map, write_dyn) ->
-      match (write_dyn, read_dyn) with
-      | None, None -> Some map
-      | Some (w_axis, w_value), Some (r_axis, r_value)
-        when w_axis = r_axis && equal_scalar_arg w_value r_value ->
-          Some map
-      | _ -> None)
-
 let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement_effect list =
   let affine_local (id : scope_id) = { Affine.local_tn = id.tn; local_id = id.scope_id } in
   let rec reads_tn uid (llsc : scalar_t) =
@@ -3791,6 +3790,8 @@ and proc_mentions ~merge (tn : Tn.t) (llc : t) : bool =
   | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; fallback; _ } ->
       Tn.equal d_tn tn || Tn.equal a_tn tn || Tn.equal b_tn tn || proc_mentions_tn tn fallback
 
+let scalar_mentions_tn tn llsc = scalar_mentions ~merge:true tn llsc
+
 (* The instantiation half of [inline_computation] (gh-ocannl-1011): [computations] (a
    stored-template list, newest first) replayed at [call_args] as the body of the scope [id], or the
    rejection code of the read site. Loop symbols it keeps come from [fresh_symbol]; the lane-extract
@@ -3801,9 +3802,6 @@ and proc_mentions ~merge (tn : Tn.t) (llc : t) : bool =
    bounds of the read site's loop binding it -- or [None] where unknown (a static index, a symbol no
    loop of the read site binds): a range must contain every value [s] takes at the read, and only
    ever licenses a binding (gh-ocannl-1896), so [None] is always sound. *)
-
-let scalar_mentions_tn tn llsc = scalar_mentions ~merge:true tn llsc
-
 let instantiate_computations ?(active_components : Set.M(Int).t ref option)
     ~(fresh_symbol : unit -> Indexing.symbol) ~(placements : Tn.Placements.t)
     ~(call_range : Indexing.symbol -> (int * int) option) ~(coverage_exempt : bool) ~id
@@ -5208,27 +5206,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     rhs_owner := outer_owner;
     result
   in
-  (* gh-ocannl-1551, gh-ocannl-2551: the capture walk's side effects on code its template drops.
-     [capturing] is the candidate whose template the current walk produces ([None] outside phase 1
-     below).
-
-     A statement of another node stored on its own inside the walk (the per-statement store of the
-     [Set]/[Zero_out]/[Set_from_vec] arms: a bare non-loop-owned node, which the walk reaches only
-     when every loop its index omits has width 1 -- a wider one refuses it as [147]; nested-loop
-     candidates are instead deferred out of outer Phase 1 via [deferred_nested] so their own
-     loop captures them in Phase 2) is PROVISIONAL: it exists so that a later setter of the same
-     walk can inline the node, and it is restored away when the walk ends ([provisional] holds each
-     such node with its prior entry). The emit walk below stores the node again, with every
-     candidate of the loop stored, and that store is the one kept; before, both stayed, and
-     [check_and_store_virtual] prepends, so a non-idempotent component (an accumulation) replayed
-     once per walk.
-
-     A setter the walk will not store and that is not the candidate's -- a sibling of the shared
-     loop, which [instantiate_computations] drops from the template -- never replays at a read site,
-     so its right-hand side decides [Where] with every enclosing loop's extent, as the emit walk
-     does ([decision_loops]). Holding the candidate's write-index loops opaque there walked arms the
-     emitted code never evaluates, and inlining in them committed producers [Never_virtual] and
-     registered spliced reads for reads that never execute. *)
   (* Locals declared directly in a block's [Seq] spine; they go out of scope when the enclosing
      [For_loop]/[If]/[Scan_loop] exits, so [check_and_store_virtual] rejects templates whose
      retained statements reference them (gh-ocannl-2551). *)
@@ -5238,6 +5215,26 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     | Declare_local { id; _ } -> Set.add acc id
     | _ -> acc
   in
+  (* gh-ocannl-1551, gh-ocannl-2551: the capture walk's side effects on code its template drops.
+     [capturing] is the candidate whose template the current walk produces ([None] outside phase 1
+     below).
+
+     A statement of another node stored on its own inside the walk (the per-statement store of the
+     [Set]/[Zero_out]/[Set_from_vec] arms: a bare non-loop-owned node, which the walk reaches only
+     when every loop its index omits has width 1 -- a wider one refuses it as [147]; nested-loop
+     candidates are instead deferred out of outer Phase 1 via [deferred_nested] so their own loop
+     captures them in Phase 2) is PROVISIONAL: it exists so that a later setter of the same walk can
+     inline the node, and it is restored away when the walk ends ([provisional] holds each such node
+     with its prior entry). The emit walk below stores the node again, with every candidate of the
+     loop stored, and that store is the one kept; before, both stayed, and [check_and_store_virtual]
+     prepends, so a non-idempotent component (an accumulation) replayed once per walk.
+
+     A setter the walk will not store and that is not the candidate's -- a sibling of the shared
+     loop, which [instantiate_computations] drops from the template -- never replays at a read site,
+     so its right-hand side decides [Where] with every enclosing loop's extent, as the emit walk
+     does ([decision_loops]). Holding the candidate's write-index loops opaque there walked arms the
+     emitted code never evaluates, and inlining in them committed producers [Never_virtual] and
+     registered spliced reads for reads that never execute. *)
   let capturing : Tn.t option ref = ref None in
   let provisional : (Tn.t * (Indexing.axis_index array option * t) list option) list ref = ref [] in
   (* gh-ocannl-2551: nested live [For_loop] candidates encountered during outer Phase 1
@@ -5282,21 +5279,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
   let decision_loops ~opaque enclosing = List.filter enclosing ~f:(fun (s, _) -> not (opaque s)) in
   let decide ~opaque ~enclosing arg = decide_where ~loops:(decision_loops ~opaque enclosing) arg in
   let tn_prec (tn : Tn.t) = Lazy.force tn.Tn.storage_prec in
-  (* gh-ocannl-2493, gh-ocannl-2510: a shared-loop capture leaves later candidates in [store_pf], so
-     an earlier candidate's stored template can retain a [Get] of a later virtual candidate. Expand
-     those retained reads whenever the template is instantiated -- locally or across routines --
-     after sibling setters and omitted components have been dropped, using the dependency's stored
-     components visible at the consuming statement. Reads still in [outer_process_for]
-     (not-yet-stored siblings during phase-1 capture, or the target of an enclosing setter) stay
-     intact. [replay_stack] tracks the active [Set] component indices per node so disjoint cell
-     replays (e.g. [a[1,i] -> b[i] -> a[0,i]]) succeed while genuine cycles re-entering an active
-     component materialize an undecided local node ([162:cyclic-virtual-replay]) or refuse a
-     committed-virtual / inherited node (deferred as a capture hit during speculative phase-1
-     capture so dead [Where] arms do not fail). During phase 2 of a shared loop, [phase2_pending]
-     keeps each candidate on its pre-loop computations until its final setter in the loop body runs,
-     preventing reads before a later sibling write from observing uninitialized inputs; a read
-     between two writes of the same candidate inside one loop materializes an undecided local node
-     ([163:shared-loop-mid-write-read]) or refuses a committed-virtual / inherited node. *)
   let prologues = ref [] in
   let current_writers = ref (Set.empty (module Tnode)) in
   let current_stmt = ref 0 in
@@ -5430,6 +5412,21 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     if can_retract_observable_scope id.tn then Hash_set.add retractable_observable_scopes id;
     Local_scope { id; body; orig_indices; mint = Inlined_computation }
   in
+  (* gh-ocannl-2493, gh-ocannl-2510: a shared-loop capture leaves later candidates in [store_pf], so
+     an earlier candidate's stored template can retain a [Get] of a later virtual candidate. Expand
+     those retained reads whenever the template is instantiated -- locally or across routines --
+     after sibling setters and omitted components have been dropped, using the dependency's stored
+     components visible at the consuming statement. Reads still in [outer_process_for]
+     (not-yet-stored siblings during phase-1 capture, or the target of an enclosing setter) stay
+     intact. [replay_stack] tracks the active [Set] component indices per node so disjoint cell
+     replays (e.g. [a[1,i] -> b[i] -> a[0,i]]) succeed while genuine cycles re-entering an active
+     component materialize an undecided local node ([162:cyclic-virtual-replay]) or refuse a
+     committed-virtual / inherited node (deferred as a capture hit during speculative phase-1
+     capture so dead [Where] arms do not fail). During phase 2 of a shared loop, [phase2_pending]
+     keeps each candidate on its pre-loop computations until its final setter in the loop body runs,
+     preventing reads before a later sibling write from observing uninitialized inputs; a read
+     between two writes of the same candidate inside one loop materializes an undecided local node
+     ([163:shared-loop-mid-write-read]) or refuses a committed-virtual / inherited node. *)
   let rec close_replay ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
       ~in_scope_locals (code : t) : t =
     let proc =
@@ -5908,10 +5905,11 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                  enters each nested live [For_loop], gh-ocannl-2551) does the same for nested-loop
                  candidates and retains later reads of them for [close_replay], while Phase 2 enters
                  their owning loops with [in_storage_pass = false] and captures them normally.
-                 [check_and_store]/[inline_computation] filter the stored body to [k]'s own setters,
-                 so the irrelevant sibling setters left un-rewritten here are dropped. A raw read of
-                 a later or nested-loop candidate in [k]'s own setter is served at consumption time
-                 by [close_replay]. *)
+                 [check_and_store_virtual] stores the whole body, and [inline_computation] (via
+                 [instantiate_computations]) filters it to [k]'s own setters at replay, so the
+                 irrelevant sibling setters left un-rewritten here are dropped. A raw read of a
+                 later or nested-loop candidate in [k]'s own setter is served at consumption time by
+                 [close_replay]. *)
               List.iteri candidates ~f:(fun k tn ->
                   if stores tn then (
                     let node : traced_array = get_node traced_store tn in
@@ -10645,15 +10643,6 @@ and code_reads_scope ~id (llc : t) =
   (* The fallback is what a backend without an MMA hook executes, so a local it reads is read. *)
   | Tile_mma { fallback; _ } -> code_reads_scope ~id fallback
 
-(* gh-343: recognize the in-range guard's reduction body. Matches the two semantically-equivalent
-   one-hot selectors over loop variable [k]: - [Where (Cmpeq (Embed_index (Iterator k), index_expr),
-   table_get, Constant 0.)] (either operand order of [Cmpeq]); - the multiply form [Binop (Mul,
-   <cmpeq 0/1>, table_get)] (either factor order). gh-ocannl-2374: the table read may be wrapped
-   in precision conversions ([Round_prec] or a single-assignment float cast [Local_scope]), which are
-   kept on the gathered value; and the [Cmpeq] may remain inside its [Local_scope] (e.g. a uint32
-   selector inside a bfloat16 product with vocab >= 256, which [simplify_llc] keeps uncollapsed per
-   gh-ocannl-1884). On success returns [Some (table, table_idcs, rounds, index_expr)] where [rounds]
-   is the innermost-first list of conversion targets and [index_expr] is the dynamic index. *)
 (* Match a Cmpeq comparing [Embed_index (Iterator k)] against an index expression free of [k].
    Returns the index expression (with its precision). Uses [is_embedded_range_iterator] defined
    above, sharing the recognition logic with [is_one_hot_selector_assignment]. An index float-valued
@@ -10717,6 +10706,15 @@ let match_one_hot_cmpeq ~ienv ~cmpeq_prec ~from_ ~to_ (k : Indexing.symbol) :
       else None
   | _ -> None
 
+(* gh-343: recognize the in-range guard's reduction body. Matches the two semantically-equivalent
+   one-hot selectors over loop variable [k]: - [Where (Cmpeq (Embed_index (Iterator k), index_expr),
+   table_get, Constant 0.)] (either operand order of [Cmpeq]); - the multiply form [Binop (Mul,
+   <cmpeq 0/1>, table_get)] (either factor order). gh-ocannl-2374: the table read may be wrapped in
+   precision conversions ([Round_prec] or a single-assignment float cast [Local_scope]), which are
+   kept on the gathered value; and the [Cmpeq] may remain inside its [Local_scope] (e.g. a uint32
+   selector inside a bfloat16 product with vocab >= 256, which [simplify_llc] keeps uncollapsed per
+   gh-ocannl-1884). On success returns [Some (table, table_idcs, rounds, index_expr)] where [rounds]
+   is the innermost-first list of conversion targets and [index_expr] is the dynamic index. *)
 let match_one_hot_contribution ~ienv ~eval_prec ~from_ ~to_ (k : Indexing.symbol)
     (contribution : scalar_t) :
     (Tn.t * Indexing.axis_index array * Ops.prec list * scalar_arg) option =
@@ -11030,18 +11028,20 @@ let accum_update_parts ~tn ~idcs (llsc : scalar_t) : (Ops.binop * scalar_t) opti
 
 (* gh-ocannl-1116: whether an update of [tn[idcs]] is one whose accumulator code generation holds at
    the backend's accumulator residency rather than narrowing it per step — the per-update half of
-   [C_syntax.decide_accum_width]: a recognized accumulation ({!accum_update_parts}), not pinned to
-   storage by an RNG conversion, and not under routine logging (which keeps the traceable per-step
-   form). A [Schedule.Privatize] tile widens exactly when every update it takes over passes. *)
+   the width decision ({!decide_accum_width} with {!accum_decision_widens}, below): a recognized
+   accumulation ({!accum_update_parts}), not pinned to storage by an RNG conversion, and not under
+   routine logging (which keeps the traceable per-step form). A [Schedule.Privatize] tile widens
+   exactly when every update it takes over passes. *)
 let accum_update_widens ~tn ~idcs (llsc : scalar_t) =
   (not (Utils.debug_log_from_routines ()))
   && Option.is_some (accum_update_parts ~tn ~idcs llsc)
   && not (mentions_rng_conversion llsc)
 
-(* The base half of [C_syntax.decide_accum_width]'s decision for a nest [peel_accum_nest] accepted
-   (gh-ocannl-1116): a raw update widens by {!accum_update_widens}; a scope-form base widens unless
-   routine logging keeps the per-step form or an RNG conversion reaches one of its scope local's
-   assignments (the codegen census that pins such a scope to storage). *)
+(* The base half of the width decision ({!accum_decision_widens} over {!decide_accum_width}, below)
+   for a nest [peel_accum_nest] accepted (gh-ocannl-1116): a raw update widens by
+   {!accum_update_widens}; a scope-form base widens unless routine logging keeps the per-step form
+   or an RNG conversion reaches one of its scope local's assignments (the codegen census that pins
+   such a scope to storage). *)
 let accum_base_widens ~tn ~idcs = function
   | `Update llsc -> accum_update_widens ~tn ~idcs llsc
   | `Scope (id, (updates : t list)) ->
@@ -11168,28 +11168,6 @@ let scope_updates_reduce_op ~id (llc : t) : Ops.binop option =
   in
   match go None llc with Some (Some op) -> Some op | _ -> None
 
-(* gh-ocannl-639: peel a single-statement reduction nest down to its accumulation base. Levels are
-   Serial/[Unrolled] loops and {!pure_index_guard}ed [If]s, each containing nothing else (comments
-   aside); the base is either a raw accumulation update ([`Update]: an {!accum_update_parts}-shaped
-   [Set] whose cell is invariant across the peeled levels) or the scope form a previous rewrite
-   minted ([`Scope]: a [Set] whose value is a [Local_scope] opening with the init [Set_local (id,
-   Get (tn, idcs))], returned as the id and the update statements after the init — reusing the id is
-   what lets a consumer hoist the scope through further levels). Returns [(tn, idcs, base, debug,
-   rebuild)] where [rebuild] re-wraps a replacement base statement in the peeled levels. The ONE
-   definition shared by [C_syntax]'s widened serial fallback and the scope-form mints of
-   [Schedule.Unroll ~materialize:true] and [Schedule.Partition], so the transforms and the emission
-   cannot drift in what nests they recognize. Guard legality — whether the peeled levels may include
-   a given [If] at all — is asked of {!Affine.peel_guard} and {!Affine.separates} rather than
-   decided here (gh-ocannl-722); [loop_ranges] is {!loop_ranges} of the enclosing program, which is
-   what classifies a guard symbol as an enclosing level, a peeled one, or an index bound outside
-   every loop.
-
-   Deliberately single-statement: a fused body updating several distinct accumulators is out of
-   scope — no lowering or schedule op produces one (each [Assignments] accumulation lowers to its
-   own nest; [Fuse_epilogue] folds elementwise tails, not sibling reductions), so no candidate pair
-   can diverge on it; and a multi-accumulator hoist could not be a [Local_scope] value at all (scope
-   purity forbids a sibling [Set] inside a scope body) — it would need the [Declare_local] statement
-   form. A transform that starts minting fused reduction bodies must extend this peel alongside. *)
 (* The scope-form accumulation base {!peel_accum_nest} recognizes: a [Local_scope] over [tn.idcs]
    whose body OPENS by loading that very cell into the scope local, whose remaining statements carry
    one reduction operator, and which touches the node nowhere else. Returns those statements, which
@@ -11208,15 +11186,6 @@ let scope_accum_updates ~tn ~idcs ~id sbody =
       Some rest
   | _ -> None
 
-(* gh-ocannl-733: whether a tree holds a SELF-RECURRENCE — some [Set] whose value reads the very
-   cell it writes. This is the census's notion of "localization was a live question here", and it is
-   deliberately narrower than {!has_accumulation} in two ways: the recurrence is on the CELL rather
-   than on the node, and a [Local_scope] counts only when its body actually reads that cell, where
-   [has_accumulation] counts every scope by conservative assumption (it must, being the predicate
-   that decides whether iteration independence may be asserted). Censusing on the conservative one
-   recorded every non-reduction virtualized scope in a loop as a declined reduction site, which
-   inflates the decline count and lets a "the census is non-empty and nothing localized" claim pass
-   over a routine with no reduction in it (Codex P2, round 2). *)
 (* Whether a value reads the cell [tn[idcs]] — the recurrence test of {!has_accumulating_cell}. *)
 let rec reads_cell ~tn ~idcs (sc : scalar_t) =
   let arg (s, _prec) = reads_cell ~tn ~idcs s in
@@ -11245,7 +11214,8 @@ let rec reads_cell ~tn ~idcs (sc : scalar_t) =
   | Ternop (_, a, b, c) -> arg a || arg b || arg c
   | Binop (op, a, b) -> (
       (* A projection's discarded operand is never rendered, hence never reads the cell (the same
-         rule [scalar_reads_merge_buffer] applies); a gated second operand may evaluate. *)
+         rule [computation_reads_merge]'s [discarded_operands = Skip] applies); a gated second
+         operand may evaluate. *)
       match Ops.binop_conditionality op with
       | Ops.Only_first -> arg a
       | Ops.Only_second -> arg b
@@ -11267,6 +11237,15 @@ and stmt_reads_cell ~tn ~idcs (llc : t) =
   | Set { llsc; _ } | Set_local (_, llsc) -> reads_cell ~tn ~idcs llsc
   | _ -> false
 
+(* gh-ocannl-733: whether a tree holds a SELF-RECURRENCE — some [Set] whose value reads the very
+   cell it writes. This is the census's notion of "localization was a live question here", and it is
+   deliberately narrower than {!has_accumulation} in two ways: the recurrence is on the CELL rather
+   than on the node, and a [Local_scope] counts only when its body actually reads that cell, where
+   [has_accumulation] counts every scope by conservative assumption (it must, being the predicate
+   that decides whether iteration independence may be asserted). Censusing on the conservative one
+   recorded every non-reduction virtualized scope in a loop as a declined reduction site, which
+   inflates the decline count and lets a "the census is non-empty and nothing localized" claim pass
+   over a routine with no reduction in it (Codex P2, round 2). *)
 let has_accumulating_cell (llc : t) : bool =
   let rec loop (llc : t) =
     match llc with
@@ -11503,6 +11482,28 @@ let within_accum_box ~loop_ranges ~dominating_guards coords =
               let lo, hi = List.fold guards ~init:(lower, upper) ~f:restrict in
               lo && hi))
 
+(* gh-ocannl-639: peel a single-statement reduction nest down to its accumulation base. Levels are
+   Serial/[Unrolled] loops and {!pure_index_guard}ed [If]s, each containing nothing else (comments
+   aside); the base is either a raw accumulation update ([`Update]: an {!accum_update_parts}-shaped
+   [Set] whose cell is invariant across the peeled levels) or the scope form a previous rewrite
+   minted ([`Scope]: a [Set] whose value is a [Local_scope] opening with the init [Set_local (id,
+   Get (tn, idcs))], returned as the id and the update statements after the init — reusing the id is
+   what lets a consumer hoist the scope through further levels). Returns [(tn, idcs, base, debug,
+   rebuild)] where [rebuild] re-wraps a replacement base statement in the peeled levels. The ONE
+   definition shared by [C_syntax]'s widened serial fallback and the scope-form mints of
+   [Schedule.Unroll ~materialize:true] and [Schedule.Partition], so the transforms and the emission
+   cannot drift in what nests they recognize. Guard legality — whether the peeled levels may include
+   a given [If] at all — is asked of {!Affine.peel_guard} and {!Affine.separates} rather than
+   decided here (gh-ocannl-722); [loop_ranges] is {!loop_ranges} of the enclosing program, which is
+   what classifies a guard symbol as an enclosing level, a peeled one, or an index bound outside
+   every loop.
+
+   Deliberately single-statement: a fused body updating several distinct accumulators is out of
+   scope — no lowering or schedule op produces one (each [Assignments] accumulation lowers to its
+   own nest; [Fuse_epilogue] folds elementwise tails, not sibling reductions), so no candidate pair
+   can diverge on it; and a multi-accumulator hoist could not be a [Local_scope] value at all (scope
+   purity forbids a sibling [Set] inside a scope body) — it would need the [Declare_local] statement
+   form. A transform that starts minting fused reduction bodies must extend this peel alongside. *)
 let peel_accum_nest ?(extra_level = fun _ _ -> false) ?report ?(dominating_guards = []) ~loop_ranges
     ~free_of body :
     (Tn.t
@@ -11658,11 +11659,11 @@ let peel_accum_nest ?(extra_level = fun _ _ -> false) ?report ?(dominating_guard
   Option.iter report ~f:(fun f -> f rep);
   result
 
-(* gh-ocannl-1151: the accumulator-width decision of one reduction level, extracted from
-   [C_syntax.decide_accum_width] (gh-ocannl-754) so that code generation and [Schedule.Privatize]
-   ask ONE question. Before, the schedule side re-derived a subset of it ([peel_accum_nest] over a
-   rebuilt nest plus {!accum_base_widens}) and drifted: no dead-level decline, no serialized
-   hardware level. *)
+(* gh-ocannl-1151: the accumulator-width decision of one reduction level, extracted from code
+   generation's [decide_accum_width] (c_syntax.ml, gh-ocannl-754) so that code generation and
+   [Schedule.Privatize] ask ONE question. Before, the schedule side re-derived a subset of it
+   ([peel_accum_nest] over a rebuilt nest plus {!accum_base_widens}) and drifted: no dead-level
+   decline, no serialized hardware level. *)
 type accum_skip = Skip_debug_logging | Skip_dead_level | Skip_accum_pinned
 
 type accum_decision =
@@ -11819,9 +11820,10 @@ type workgroup_reduce_site = {
 }
 
 (* The warp-shuffle rendering's base: ONE accumulation statement at the level itself, no level or
-   guard between -- [C_syntax.statement_accumulation] of [C_syntax.decide_accum_width], asked of the
-   same peel. A single [Set] body reaches [peel_accum_nest]'s base directly, so no level, guard or
-   loop bound enters the answer. *)
+   guard between -- code generation's [statement_accumulation] of its [decide_accum_width] (both
+   local to the [pp_ll] group in c_syntax.ml, over {!decide_accum_width}), asked of the same peel. A
+   single [Set] body reaches [peel_accum_nest]'s base directly, so no level, guard or loop bound
+   enters the answer. *)
 let warp_reduce_cell_statement ~index (stmts : t list) : Tn.t option =
   match stmts with
   | [ (Set { tn; _ } as st) ] -> (
@@ -13017,6 +13019,20 @@ let rmw_exempt ~statics_set (r : _ Affine.access) =
          placeholder in each map, compared by neither. *)
       same_position ?dyn_axis:r.a_dyn_axis ~statics_set w r.a_map)
 
+(* Whether every [If] guard enclosing [write] also encloses [read]: the write's path prefix up to
+   its LAST [Body] component is a prefix of the read's path, so whenever the read executes, every
+   guard admitting the write held (review round 8). Positional before-ness is the coverage query's
+   separate job. *)
+let write_guards_dominate ~(write : Tn.t Affine.access) ~(read : Tn.t Affine.access) : bool =
+  match
+    List.foldi write.Affine.a_path ~init:None ~f:(fun i acc comp ->
+        match comp with Affine.Body -> Some i | _ -> acc)
+  with
+  | None -> true
+  | Some i ->
+      let prefix = List.take write.Affine.a_path (i + 1) in
+      List.is_prefix read.Affine.a_path ~prefix ~equal:Affine.equal_path_comp
+
 (* gh-494 waypoint 2 / gh-554: the read-before-write fact of the retired concrete-index tracer (its
    [Recurrent] classification), computed as containment queries — every read covered by prior
    writes. The tracer's semantics is mirrored: [If] guards are taken (guarded writes count as
@@ -13031,20 +13047,6 @@ let rmw_exempt ~statics_set (r : _ Affine.access) =
    is invisible to both analyses. A node without affine accesses is vacuously covered
    ([affine_accesses] and [trace_node_facts] walk the same tree, so such a node has no traced reads
    either). *)
-(* Whether every [If] guard enclosing [write] also encloses [read]: the write's path prefix up
-   to its LAST [Body] component is a prefix of the read's path, so whenever the read executes,
-   every guard admitting the write held (review round 8). Positional before-ness is the coverage
-   query's separate job. *)
-let write_guards_dominate ~(write : Tn.t Affine.access) ~(read : Tn.t Affine.access) : bool =
-  match
-    List.foldi write.Affine.a_path ~init:None ~f:(fun i acc comp ->
-        match comp with Affine.Body -> Some i | _ -> acc)
-  with
-  | None -> true
-  | Some i ->
-      let prefix = List.take write.Affine.a_path (i + 1) in
-      List.is_prefix read.Affine.a_path ~prefix ~equal:Affine.equal_path_comp
-
 let reads_covered_query ?(guards_dominate = false) (static_indices : Indexing.static_symbol list)
     (accs : Tn.t Affine.access list) :
     Tn.t -> [ `Covered | `Covered_rmw_exempt of string | `Unknown of string ] =
@@ -14088,10 +14090,6 @@ type analysis = {
           paid only by routines that mention one. *)
 }
 
-(* Decision-independent analysis of a lowered routine (gh-555 step 1): the structural facts pass,
-   the lazily-materialized affine metrics, and the written-bounds pinning — everything
-   [specialize_proc] consumes that does not depend on the lineage's placement decisions. Computed
-   once per routine; per-candidate compiles replay only [specialize_proc]. *)
 (* gh-ocannl-1620: the nodes [code] reads, through the traversal [trace_node_facts] uses (dead loops
    and projections' discarded operands skipped, both [Where] arms and scope bodies visited) -- over
    {!live_view}, the reads the emit walk keeps. *)
@@ -14120,6 +14118,10 @@ let live_read_query (code : t) : Tn.t -> bool =
   fold ~policy ~hooks ~init:() code;
   Hash_set.mem read
 
+(* Decision-independent analysis of a lowered routine (gh-555 step 1): the structural facts pass,
+   the lazily-materialized affine metrics, and the written-bounds pinning — everything
+   [specialize_proc] consumes that does not depend on the lineage's placement decisions. Computed
+   once per routine; per-candidate compiles replay only [specialize_proc]. *)
 let%diagn2_sexp analyze_proc (static_indices : Indexing.static_symbol list) (llc : t) : analysis =
   let traced_store = Hashtbl.create (module Tnode) in
   (* Identifies the computations that the code block associated with the symbol belongs to. *)
@@ -16570,8 +16572,8 @@ let validate_no_slice_aliases ?(site = "Low_level.validate_no_slice_aliases") (l
    pointwise updates such as SGD [p =- lr * delta] and 0-D scalar updates stay [Sub]).
 
    Deliberately excluded: integer precisions, non-reduction/pointwise [Sub], right-hand [b - acc],
-   self-referencing [b], [Set_local] inside pre-existing [Local_scope] (preserving
-   [accum_width.ml]'s non-reduction recurrence boundary), [Set_dynamic] scatters, and raw
+   self-referencing [b], [Set_local] inside pre-existing [Local_scope] (preserving the non-reduction
+   recurrence boundary test/operations/accum_width.ml pins), [Set_dynamic] scatters, and raw
    [analyze_proc] / [specialize_proc] probes.
 
    The new [Unop (Ops.Neg, (b, p_b))] carries annotation [p_tn = Lazy.force tn.Tn.storage_prec],

@@ -79,7 +79,7 @@ val axis_type_label : axis_type -> string
     unrolls and vectorize retypes for inlined interpolation and reduction loops that no schedule op
     has ever been able to reach.
 
-    Deliberately NOT the mechanism behind the scope-target contract {!input_scope_ids} serves: that
+    Deliberately NOT the mechanism behind the scope-target contract [input_scope_ids] serves: that
     one asks whether a scope was in the program a given {!optimize} call was HANDED, which is a
     per-call fact -- a virtualizer-minted scope handed back into a second [optimize] still carries
     [Inlined_computation] and still is not that call's to retract -- and hand-built IR has no honest
@@ -242,7 +242,7 @@ and scalar_t =
           single-assignment scope into the expression (moving its reads the other way), and
           [hoist_cross_statement_cse] lifts a body shared by sibling statements out of the statement
           entirely, to run once ahead of the first user. Purity is what makes all three placements
-          unobservable from outside the body — the same assumption {!Affine.path_before} makes when
+          unobservable from outside the body — the same assumption [Affine.path_before] makes when
           it declines to order sibling [Arg] positions. (It governs a body's effects, not its
           inputs: the hoist additionally needs the body's reads — tensor nodes and scope locals
           alike — untouched across the statements it is lifted over, which is its own hazard check's
@@ -405,8 +405,9 @@ end
 (** Closed semantic classification of a {!t} statement's immediate effect (gh-ocannl-2536).
 
     Together with {!Access_fold.fold}'s descent, {!classify_statement} is the sole exhaustive match
-    site on {!t} for shared analysis walks: clients match exhaustively on {!statement_class} with no
-    fail-open wildcard. *)
+    site on {!t} for shared analysis walks: this module's own walks match exhaustively on
+    {!statement_class} with no fail-open wildcard (no library code outside [Low_level] consumes it;
+    test/operations/access_fold.ml pins the classification). *)
 type statement_class =
   | Zero_write of Tnode.t  (** Whole-node zeroing ([Zero_out]). *)
   | Indexed_write of Tnode.t * Indexing.axis_index array
@@ -708,7 +709,7 @@ val accum_local_update_op : id:scope_id -> scalar_t -> Ops.binop option
     [Where (index-only cond, update, Get_local id)] (possibly nested per guard condition). The
     residency classifier's recognizer (gh-ocannl-663): the guarded form is a reduction for
     accumulator-width purposes but does NOT decompose into an unguarded [(op, contrib)], so it is
-    deliberately not part of {!accum_local_update_parts} or of {!scope_updates_reduce_op}'s hoist
+    deliberately not part of {!accum_local_update_parts} or of [scope_updates_reduce_op]'s hoist
     license. *)
 
 val select_arm_is_load_free : scalar_t -> bool
@@ -1651,12 +1652,12 @@ val copy_optimize_ctx : optimize_ctx -> optimize_ctx
 
 (** {2 The placement provenances this module reads back}
 
-    The tags some code interrogates are {!Ir.Tnode.provenance} constructors, so both functions below
+    The tags some code interrogates are {!Tnode.provenance} constructors, so both functions below
     are exhaustive matches rather than comparisons that can silently stop matching; the one-site
     tags this module mints are [Site] literals at their raise sites. *)
 
 val is_cap_provenance : Tnode.provenance -> bool
-(** Whether the tag is one of {!decide_placements}' three heuristic caps: a flippable policy prior
+(** Whether the tag is one of [decide_placements]' three heuristic caps: a flippable policy prior
     rather than a legality or observability verdict. *)
 
 val cap_provenance_setting : Tnode.provenance -> string option
@@ -2433,7 +2434,7 @@ val sink_zero_outs : t -> t
     constant whose 17th significant digit matters from one whose does not (gh-ocannl-713). The dumps
     are the surface a constant bug is chased on, so normalizing the values away there costs a
     session before anyone suspects the view. The C-dialect spellings — [INFINITY], the hexadecimal
-    literal for an f32 tie — belong to {!C_syntax.c_float_literal} and are deliberately not carried
+    literal for an f32 tie — belong to [C_syntax.c_float_literal] and are deliberately not carried
     here: a dump is not C. *)
 
 val get_ident_within_code :
