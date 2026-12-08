@@ -637,36 +637,48 @@ let direct_write (stmt : t) : Tn.t option =
     and {!scalar_t}: adding a constructor breaks compilation here rather than requiring every
     rewriting pass to duplicate AST reconstruction. Callers intercept the constructors they
     customize (binder shadowing, hardware-loop elimination, replica remapping, [Tile_mma.lane]
-    renaming, [Embed_index] folding) and delegate all other constructors here. *)
+    renaming, [Embed_index] folding) and delegate all other constructors here.
+
+    Each child is bound by its own [let] before the result is built, so children map left to right
+    as the interface states (row D1 of gh-ocannl-2666): OCaml leaves the evaluation order of
+    constructor and record arguments unspecified. *)
 let map_stmt_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (c : t) : t =
   let map_idcs i = match idx with None -> i | Some f -> Array.map i ~f in
   match c with
   | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier -> c
-  | Seq (a, b) -> Seq (stmt a, stmt b)
+  | Seq (a, b) ->
+      let a = stmt a in
+      let b = stmt b in
+      Seq (a, b)
   | For_loop fc -> For_loop { fc with body = stmt fc.body }
   | Scan_loop sc ->
-      Scan_loop
-        {
-          sc with
-          carried = List.map sc.carried ~f:(fun c -> { c with init = scalar c.init });
-          body = stmt sc.body;
-        }
-  | If { cond = c, cp; body } -> If { cond = (scalar c, cp); body = stmt body }
-  | Set ({ idcs; llsc; _ } as s) -> Set { s with idcs = map_idcs idcs; llsc = scalar llsc }
+      let carried = List.map sc.carried ~f:(fun c -> { c with init = scalar c.init }) in
+      let body = stmt sc.body in
+      Scan_loop { sc with carried; body }
+  | If { cond = c, cp; body } ->
+      let c = scalar c in
+      let body = stmt body in
+      If { cond = (c, cp); body }
+  | Set ({ idcs; llsc; _ } as s) ->
+      let idcs = map_idcs idcs in
+      let llsc = scalar llsc in
+      Set { s with idcs; llsc }
   | Set_dynamic ({ idcs; dyn_value = v, vp; llsc; _ } as sd) ->
-      Set_dynamic { sd with idcs = map_idcs idcs; dyn_value = (scalar v, vp); llsc = scalar llsc }
+      let idcs = map_idcs idcs in
+      let v = scalar v in
+      let llsc = scalar llsc in
+      Set_dynamic { sd with idcs; dyn_value = (v, vp); llsc }
   | Set_from_vec ({ idcs; arg = v, vp; _ } as sv) ->
-      Set_from_vec { sv with idcs = map_idcs idcs; arg = (scalar v, vp) }
+      let idcs = map_idcs idcs in
+      let v = scalar v in
+      Set_from_vec { sv with idcs; arg = (v, vp) }
   | Set_local (id, llsc) -> Set_local (id, scalar llsc)
   | Tile_mma ({ d = dt, di; a = at, ai; b = bt, bi; fallback; _ } as tm) ->
-      Tile_mma
-        {
-          tm with
-          d = (dt, map_idcs di);
-          a = (at, map_idcs ai);
-          b = (bt, map_idcs bi);
-          fallback = stmt fallback;
-        }
+      let di = map_idcs di in
+      let ai = map_idcs ai in
+      let bi = map_idcs bi in
+      let fallback = stmt fallback in
+      Tile_mma { tm with d = (dt, di); a = (at, ai); b = (bt, bi); fallback }
 
 let map_scalar_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (sc : scalar_t) :
     scalar_t =
@@ -676,14 +688,55 @@ let map_scalar_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (
   | Embed_index i -> ( match idx with None -> sc | Some f -> Embed_index (f i))
   | Get (tn, idcs) -> Get (tn, map_idcs idcs)
   | Get_dynamic ({ idcs; dyn_value = v, vp; _ } as gd) ->
-      Get_dynamic { gd with idcs = map_idcs idcs; dyn_value = (scalar v, vp) }
+      let idcs = map_idcs idcs in
+      let v = scalar v in
+      Get_dynamic { gd with idcs; dyn_value = (v, vp) }
   | Get_merge_buffer (tn, idcs) -> Get_merge_buffer (tn, map_idcs idcs)
   | Local_scope ({ body; orig_indices; _ } as ls) ->
-      Local_scope { ls with body = stmt body; orig_indices = map_idcs orig_indices }
+      let body = stmt body in
+      let orig_indices = map_idcs orig_indices in
+      Local_scope { ls with body; orig_indices }
   | Unop (op, (v, vp)) -> Unop (op, (scalar v, vp))
-  | Binop (op, (v1, p1), (v2, p2)) -> Binop (op, (scalar v1, p1), (scalar v2, p2))
+  | Binop (op, (v1, p1), (v2, p2)) ->
+      let v1 = scalar v1 in
+      let v2 = scalar v2 in
+      Binop (op, (v1, p1), (v2, p2))
   | Ternop (op, (v1, p1), (v2, p2), (v3, p3)) ->
-      Ternop (op, (scalar v1, p1), (scalar v2, p2), (scalar v3, p3))
+      let v1 = scalar v1 in
+      let v2 = scalar v2 in
+      let v3 = scalar v3 in
+      Ternop (op, (v1, p1), (v2, p2), (v3, p3))
+
+let fold_stmt_children ~(stmt : 'a -> t -> 'a) ~(scalar : 'a -> scalar_t -> 'a) ?idx ~(init : 'a)
+    (c : t) : 'a =
+  let fold_idcs acc i = match idx with None -> acc | Some f -> Array.fold i ~init:acc ~f in
+  match c with
+  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
+      init
+  | Seq (a, b) -> stmt (stmt init a) b
+  | For_loop { body; _ } -> stmt init body
+  | Scan_loop { carried; body; _ } ->
+      stmt (List.fold carried ~init ~f:(fun acc c -> scalar acc c.init)) body
+  | If { cond = c, _; body } -> stmt (scalar init c) body
+  | Set { idcs; llsc; _ } -> scalar (fold_idcs init idcs) llsc
+  | Set_dynamic { idcs; dyn_value = v, _; llsc; _ } -> scalar (scalar (fold_idcs init idcs) v) llsc
+  | Set_from_vec { idcs; arg = v, _; _ } -> scalar (fold_idcs init idcs) v
+  | Set_local (_, llsc) -> scalar init llsc
+  | Tile_mma { d = _, di; a = _, ai; b = _, bi; fallback; _ } ->
+      stmt (fold_idcs (fold_idcs (fold_idcs init di) ai) bi) fallback
+
+let fold_scalar_children ~(stmt : 'a -> t -> 'a) ~(scalar : 'a -> scalar_t -> 'a) ?idx ~(init : 'a)
+    (sc : scalar_t) : 'a =
+  let fold_idcs acc i = match idx with None -> acc | Some f -> Array.fold i ~init:acc ~f in
+  match sc with
+  | Constant _ | Constant_bits _ | Get_local _ -> init
+  | Embed_index i -> ( match idx with None -> init | Some f -> f init i)
+  | Get (_, idcs) | Get_merge_buffer (_, idcs) -> fold_idcs init idcs
+  | Get_dynamic { idcs; dyn_value = v, _; _ } -> scalar (fold_idcs init idcs) v
+  | Local_scope { body; orig_indices; _ } -> fold_idcs (stmt init body) orig_indices
+  | Unop (_, (v, _)) -> scalar init v
+  | Binop (_, (v1, _), (v2, _)) -> scalar (scalar init v1) v2
+  | Ternop (_, (v1, _), (v2, _), (v3, _)) -> scalar (scalar (scalar init v1) v2) v3
 
 let rec map_indices ~fidx (c : t) : t =
   map_stmt_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx c
