@@ -24,7 +24,11 @@ val save :
     keeps non-overlapping entries from the existing file.
 
     Each tensor's data is retrieved on demand from its device buffer in [ctx] via {!Context.to_host}
-    (gh-ocannl-333). Raises if any tnode in [t_set] is not present in [ctx].
+    (gh-ocannl-333). A node it cannot read -- absent from [ctx], [ctx] released, a refused or failed
+    recompute -- raises {!Context.to_host}'s own reason, prefixed with the node's name and keeping
+    its exception constructor ({!Utils.User_error} for a refusal, [Failure] for an internal error);
+    nothing is written. An appending save over an existing file that is not a valid checkpoint
+    raises the reader's refusal and closes the file it opened.
 
     The file is published through {!Utils.Atomic_file}: written to a staging sibling of [path] and
     renamed over it, so a failed save leaves the previous checkpoint intact and leaves no staging
