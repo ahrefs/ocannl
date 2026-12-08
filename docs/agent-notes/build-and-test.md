@@ -557,7 +557,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   contains either unambiguous prefixed form; a bare
   assignment contributes only when it occupies the whole inline span outside benchmark reports and
   its unqualified name has lowercase snake-case shape with an underscore; this registry-independent
-  grammar comes from `Utils.parse_config_token`, shared with the command-line and environment forms.
+  grammar comes from `Config_token.parse_config_token` (test/support), shared with the command-line and environment forms.
   Its structured accepted/ambiguous/rejected result carries explicit names, runtime-shaped shorter
   candidates and normalized diagnostic keys, so this scan resolves registry/site judgments without
   reconstructing the token grammar (gh-ocannl-916).

@@ -166,40 +166,6 @@ val cmdline_var_names : ?qualified_only:bool -> String.t -> String.t List.t
 val cmdline_var_prefixes : ?qualified_only:bool -> String.t -> String.t List.t
 (** Argument prefixes: each {!cmdline_var_names} spelling followed by [_], [-], [=] or nothing. *)
 
-type config_token_shape =
-  | Command_line_token
-  | Environment_assignment_token
-  | Documentation_assignment_token
-      (** The grammatical shape of a configuration token, independent of the key registry. *)
-
-type config_token = { token_shape : config_token_shape; token_key : string }
-(** A configuration token's shape and its normalized key. *)
-
-val config_token_command_line_prefixes : String.t List.t
-(** The prefixes that can begin a qualified command-line configuration token. *)
-
-type config_token_rejection =
-  | Not_configuration_syntax
-  | Empty_qualified_key
-  | Invalid_command_line_key
-  | Invalid_environment_key
-  | Invalid_documentation_key
-      (** Why a token has no configuration reading; syntax only, never registry membership. *)
-
-type config_token_parse =
-  | Accepted of config_token
-  | Ambiguous of {
-      explicit : config_token option;
-      candidates : config_token list;
-      fallback : config_token;
-    }
-  | Rejected of { reason : config_token_rejection; qualified : config_token option }
-      (** A lexed token: one reading, longest-first candidate readings, or a rejection. *)
-
-val parse_config_token : ?documentation:bool -> String.t -> config_token_parse
-(** Lexes a token without consulting {!known_config_keys}; [documentation] admits bare assignments.
-*)
-
 val qualified_only_config_keys : (String.t, String.comparator_witness) Set.t
 (** Keys whose prefix-free command-line spellings are never claimed, such as [profile]. *)
 

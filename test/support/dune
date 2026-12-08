@@ -68,6 +68,16 @@
  (modules gpu_recovery)
  (libraries base stdio unix))
 
+; The registry-independent configuration-token lexer of the configuration scans (audit FND-2):
+; [config_usage_scan] classifies tokens with it and [config_token_parse] pins its grammar. It reads
+; the command-line spellings from [Utils], so an edit there reaches both.
+
+(library
+ (name config_token)
+ (package neural_nets_lib)
+ (modules config_token)
+ (libraries base arrayjit.utils))
+
 (library
  (name integer_rng_probe)
  (package neural_nets_lib)
