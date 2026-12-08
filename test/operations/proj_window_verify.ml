@@ -54,7 +54,7 @@ let solve ?(solved = []) constraints =
         Map.add_exn env ~key:v ~data:idx)
   in
   let eqs = Row.get_proj_equations constraints proj_axis_env Row.empty_env in
-  Row.solve_proj_equations eqs ~resolved_padding:[] ~inferred_padding:[]
+  Row.solve_proj_equations eqs ~resolved_padding:[]
 
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 

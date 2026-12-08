@@ -39,7 +39,7 @@ let proj_env () =
     ]
   in
   let eqs = Row.get_proj_equations constraints Row.dim_map_empty Row.empty_env in
-  Row.solve_proj_equations eqs ~resolved_padding:[] ~inferred_padding:[]
+  Row.solve_proj_equations eqs ~resolved_padding:[]
 
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 

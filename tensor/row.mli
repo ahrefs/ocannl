@@ -9,15 +9,10 @@ type proj_id [@@deriving equal, hash, compare, sexp]
 type dim_cmp
 type dim_var_set = (dim_var, dim_cmp) Base.Set.t [@@deriving equal, sexp]
 type 'a dim_map = (dim_var, 'a, dim_cmp) Base.Map.t [@@deriving equal, sexp]
-type proj_cmp
-type proj_var_set = (proj_id, proj_cmp) Base.Set.t [@@deriving equal, sexp]
-type 'a proj_map = (proj_id, 'a, proj_cmp) Base.Map.t [@@deriving equal, sexp]
 
 val get_var : ?name:string -> unit -> dim_var
 val dim_var_set_empty : dim_var_set
 val dim_map_empty : 'a dim_map
-val proj_var_set_empty : proj_var_set
-val proj_map_empty : 'a proj_map
 
 val bcast_if_1 : string
 (** The reserved basis tag of the claim-free broadcast top. An axis tagged [bcast_if_1] broadcasts
@@ -135,63 +130,7 @@ val retire_closed_variables : unit -> unit
 val solver_census : unit -> (string * int) list
 (** Each table of {!globals}, by name, with its current size: a diagnostic (gh-ocannl-1859). *)
 
-val rank_search_visits : unit -> int
-(** The rank-cycle check's work counter since the last reset, process-wide (gh-ocannl-1802): the
-    variables whose potentials it moved (gh-ocannl-1891), and under {!with_unbounded_rank_search}
-    the states the walk visited too. *)
-
-val reset_rank_search_visits : unit -> unit
-
-val with_unbounded_rank_search : (unit -> 'a) -> 'a
-(** Runs the function with every new rank edge also walked from its target, as the check did before
-    gh-ocannl-1802 and gh-ocannl-1891, and raises if the walk and the potentials disagree on whether
-    the edge closes a positive cycle: a test's reference. *)
-
-val row_visit_emissions : unit -> int
-(** The inequalities the row solutions' visits of the entries bounded by them emitted since the last
-    reset (gh-ocannl-1977): their work counter, process-wide. *)
-
-val reset_row_visit_emissions : unit -> unit
-
-val with_transitive_row_emissions : (unit -> 'a) -> 'a
-(** Restores the original row-visit emissions: the entry's GLB to the value, its other results to
-    the value, and the value to its operands even for a bare variable (gh-ocannl-1977,
-    gh-ocannl-2182). The store sweep and [scheme_payoff] use this reference, which stores the
-    transitive closure of the row bounds. *)
-
-val dim_cycle_visits : unit -> int
-(** The variables the dimension-cycle search of [Dim_ineq] visited since the last reset
-    (gh-ocannl-1891): its work counter, process-wide. *)
-
-val reset_dim_cycle_visits : unit -> unit
-
-val with_unmemoized_cycle_search : (unit -> 'a) -> 'a
-(** Runs the function with the dimension-cycle search walking every path and repeating a recorded
-    edge's search, as it did before gh-ocannl-1891: a test's reference, exponential in the residual
-    connections of a body traced on unsized arguments. *)
-
-val subst_visits : unit -> int
-(** The environment entries solutions visited to substitute themselves since the last reset
-    (gh-ocannl-1904): substitution's work counter, process-wide. *)
-
-val reset_subst_visits : unit -> unit
-
-val with_whole_env_substitution : (unit -> 'a) -> 'a
-(** Runs the function with every solution visiting the whole environment, as it did before
-    gh-ocannl-1904 indexed the entries a solution can change: a test's reference, which leaves the
-    same environments and constraints. *)
-
-val with_substitution_cross_check : (unit -> 'a) -> 'a
-(** Runs the function with every solution cross-checked, as under the
-    [shape_substitution_cross_check] setting: substituted both through the index and into the whole
-    environment, failing ([Failure], not a [Shape_error]) unless the two leave the same environment
-    and emit the same constraints. *)
-
-val substitution_cross_checked : unit -> bool
-(** Whether solutions are cross-checked now: by the setting or {!with_substitution_cross_check}. *)
-
 val sym_dim_extent_exn : sym_dim -> int
-
 (** The maximum extent of a symbolic dimension: the declared range of its static symbol. *)
 
 val dim_to_int_exn : dim -> int
@@ -209,7 +148,6 @@ type provenance [@@deriving sexp, compare, equal, hash]
 
 val provenance : sh_id:int -> kind:kind -> provenance
 val empty_provenance : provenance
-val merge_provenance : provenance -> provenance -> provenance
 
 type row_var [@@deriving sexp, compare, equal, hash]
 
@@ -237,7 +175,6 @@ type t = {
 }
 [@@deriving equal, hash, compare, sexp]
 
-val dims_basis_assoc : t -> (string * dim) list
 val get_row_for_var : provenance -> row_var -> t
 val row_shapes : t -> int list
 
@@ -337,9 +274,7 @@ type constraint_ =
   | Terminal_row of bool * t * constraint_origin list
       (** A row of the shape of a terminal tensor (i.e. a tensor that does not have sub-tensors).
           The bool flag indicates if it's a parameter requiring gradient. *)
-  | Shape_row of t * constraint_origin list
-      (** A row of a shape of interest. The bool flag indicates if it's a parameter requiring
-          gradient. *)
+  | Shape_row of t * constraint_origin list  (** A row of a shape of interest. *)
 [@@deriving compare, equal, sexp_of, variants]
 
 type error_trace = ..
@@ -362,11 +297,10 @@ val with_origin_focus : (constraint_origin -> bool) -> (unit -> 'a) -> 'a
     arrival order -- and the [max_shape_error_origins] cap keeps the first ones. [Shape] focuses a
     shape-scheme trace and application on the scheme's own tensors. *)
 
-(** Removed duplicate helper functions *)
-type stage = Stage1 | Stage2 | Stage3 | Stage4 | Stage5 | Stage6a | Stage6b | Stage7
-[@@deriving sexp, equal, compare]
 (** Stage 6 is two stages: in [Stage6a] rows that resolve at their use sites take their bounds and
     no operation result closes; in [Stage6b] the results close. A closing runs both, in order. *)
+type stage = Stage1 | Stage2 | Stage3 | Stage4 | Stage5 | Stage6a | Stage6b | Stage7
+[@@deriving sexp, equal, compare]
 
 val add_safe_to_guess : row_var -> unit
 (** Mark a row variable as allowed to be empty even if it's in a parameter. *)
@@ -456,11 +390,7 @@ val solve_inequalities :
     Concatenation arithmetic sizes no other component to 0 (gh-ocannl-2316). *)
 
 val solve_closing_stages :
-  stages:stage list ->
-  ?discardable_vars:dim_var_set ->
-  constraint_ list ->
-  environment ->
-  constraint_ list * environment
+  stages:stage list -> constraint_ list -> environment -> constraint_ list * environment
 (** [solve_inequalities] over [stages] in order, as one search over the stage-6 balanced-flank
     trials' overlaps (gh-ocannl-2154): the first run is the plain fold, so a store it accepts
     returns unchanged; when a run is refused, the last trial on its path short of its principal
@@ -520,11 +450,9 @@ val solve_proj_equations :
   ?clamp_padded:bool ->
   proj_equation list ->
   resolved_padding:(proj_id, committed_padding) List.Assoc.t ->
-  inferred_padding:(proj_id, axis_padding) List.Assoc.t ->
   proj_env
 (** [resolved_padding] is used for verification only: a padded window demanding more margins than a
-    committed entry has is refused, naming that entry's operand. [inferred_padding] is updated in
-    [proj_env] even if [resolved_padding] is present.
+    committed entry has is refused, naming that entry's operand.
 
     [clamp_padded] (default [false], gh-504): the operation's accumulation identity is non-finite
     (max/tropical family), so its padded ([=]-mode) window projections register no margin demand
@@ -568,7 +496,6 @@ val non_zero_vars : environment -> dim_var_set
 
 type renaming = { rn_dim : dim_var -> dim_var; rn_row : row_var -> row_var }
 
-val rename_dim : renaming -> dim -> dim
 val rename_row : renaming -> t -> t
 
 val rename_constraint : renaming -> constraint_ -> constraint_
@@ -601,3 +528,60 @@ val marks_since : ?parameter_is_used:(t -> bool) -> globals -> marks
 
 val add_marks : renaming -> marks -> unit
 (** Re-adds the marks through the sets' writers, renaming the variables. *)
+
+(** {2 Work counters and test references} *)
+
+val rank_search_visits : unit -> int
+(** The rank-cycle check's work counter since the last reset, process-wide (gh-ocannl-1802): the
+    variables whose potentials it moved (gh-ocannl-1891), and under {!with_unbounded_rank_search}
+    the states the walk visited too. *)
+
+val reset_rank_search_visits : unit -> unit
+
+val with_unbounded_rank_search : (unit -> 'a) -> 'a
+(** Runs the function with every new rank edge also walked from its target, as the check did before
+    gh-ocannl-1802 and gh-ocannl-1891, and raises if the walk and the potentials disagree on whether
+    the edge closes a positive cycle: a test's reference. *)
+
+val row_visit_emissions : unit -> int
+(** The inequalities the row solutions' visits of the entries bounded by them emitted since the last
+    reset (gh-ocannl-1977): their work counter, process-wide. *)
+
+val reset_row_visit_emissions : unit -> unit
+
+val with_transitive_row_emissions : (unit -> 'a) -> 'a
+(** Restores the original row-visit emissions: the entry's GLB to the value, its other results to
+    the value, and the value to its operands even for a bare variable (gh-ocannl-1977,
+    gh-ocannl-2182). The store sweep and [scheme_payoff] use this reference, which stores the
+    transitive closure of the row bounds. *)
+
+val dim_cycle_visits : unit -> int
+(** The variables the dimension-cycle search of [Dim_ineq] visited since the last reset
+    (gh-ocannl-1891): its work counter, process-wide. *)
+
+val reset_dim_cycle_visits : unit -> unit
+
+val with_unmemoized_cycle_search : (unit -> 'a) -> 'a
+(** Runs the function with the dimension-cycle search walking every path and repeating a recorded
+    edge's search, as it did before gh-ocannl-1891: a test's reference, exponential in the residual
+    connections of a body traced on unsized arguments. *)
+
+val subst_visits : unit -> int
+(** The environment entries solutions visited to substitute themselves since the last reset
+    (gh-ocannl-1904): substitution's work counter, process-wide. *)
+
+val reset_subst_visits : unit -> unit
+
+val with_whole_env_substitution : (unit -> 'a) -> 'a
+(** Runs the function with every solution visiting the whole environment, as it did before
+    gh-ocannl-1904 indexed the entries a solution can change: a test's reference, which leaves the
+    same environments and constraints. *)
+
+val with_substitution_cross_check : (unit -> 'a) -> 'a
+(** Runs the function with every solution cross-checked, as under the
+    [shape_substitution_cross_check] setting: substituted both through the index and into the whole
+    environment, failing ([Failure], not a [Shape_error]) unless the two leave the same environment
+    and emit the same constraints. *)
+
+val substitution_cross_checked : unit -> bool
+(** Whether solutions are cross-checked now: by the setting or {!with_substitution_cross_check}. *)
