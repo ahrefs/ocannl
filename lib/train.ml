@@ -20,17 +20,15 @@ module CDSL = struct
   let double = Ir.Ops.double
   let virtualize_settings = Ir.Low_level.virtualize_settings
 
-  let enable_all_debugs ?(debug_logs = false) ?(hosted_only = true) () =
+  let enable_all_debugs ?(debug_logs = false) () =
     Utils.set_log_level @@ max 2 @@ Utils.settings.log_level;
     Utils.settings.output_debug_files_in_build_directory <- true;
-    if hosted_only then virtualize_settings.enable_device_only <- false;
     if debug_logs then Utils.settings.debug_log_from_routines <- true
 
-  let disable_all_debugs ?(restore_defaults = false) () =
+  let disable_all_debugs () =
     Utils.settings.debug_log_from_routines <- false;
     Utils.set_log_level 0;
-    Utils.settings.output_debug_files_in_build_directory <- false;
-    if restore_defaults then virtualize_settings.enable_device_only <- true
+    Utils.settings.output_debug_files_in_build_directory <- false
 end
 
 module IDX = struct

@@ -178,15 +178,13 @@ let () =
 let with_virtualize_settings ~max_visits f =
   let s = LL.virtualize_settings in
   let saved =
-    ( s.LL.enable_device_only,
-      s.LL.max_visits,
+    ( s.LL.max_visits,
       s.LL.max_inline_reduction,
       s.LL.max_inline_fanin,
       s.LL.inline_scalar_constexprs,
       s.LL.inline_simple_computations,
       s.LL.inline_complex_computations )
   in
-  s.LL.enable_device_only <- true;
   s.LL.max_visits <- max_visits;
   (* The two chain caps disabled outright: neither witness is about recompute cost, and a strict
      ambient value would materialize the producer before the refusal under test. *)
@@ -198,8 +196,7 @@ let with_virtualize_settings ~max_visits f =
   s.LL.inline_simple_computations <- false;
   s.LL.inline_complex_computations <- true;
   Exn.protect ~f ~finally:(fun () ->
-      let edo, mv, mir, mif, isc, isi, ici = saved in
-      s.LL.enable_device_only <- edo;
+      let mv, mir, mif, isc, isi, ici = saved in
       s.LL.max_visits <- mv;
       s.LL.max_inline_reduction <- mir;
       s.LL.max_inline_fanin <- mif;

@@ -2008,9 +2008,6 @@
 # materialization.
 #virtualize_footprint_materialization=true
 
-# If `true`, tensor nodes will by default not be hosted.
-#enable_device_only=true
-
 # If true, scalar constant expressions will always be inlined.
 #inline_scalar_constexprs=true
 

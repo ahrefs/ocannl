@@ -52,7 +52,6 @@ let graph_drawing_fetch () =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.auto () in
   let open Operation.At in
-  CDSL.virtualize_settings.enable_device_only <- false;
   let%op f x = (3 *. (x **. 2)) - (4 *. x) + 5 in
   let%op f5 = f 5 in
   Train.every_non_literal_materialized f5;

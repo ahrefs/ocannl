@@ -10,7 +10,6 @@ aggregate -- picks the values other keys take; each of those carries its own cla
   profile
 
 code-borne (digest) -- an optimizer decision: it changes the code that comes out of lowering
-  enable_device_only
   inline_complex_computations
   inline_scalar_constexprs
   inline_simple_computations
