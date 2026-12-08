@@ -120,7 +120,7 @@ let () =
     Verdict.leg ~aggregation:`Environment ~when_:lists_fds ~on:"a platform without /dev/fd" ()
   in
   (* No collection is forced: the runtime never closes the descriptor of a channel it reclaims. *)
-  let before = Test_utils.Descriptors.count () in
+  let before = if lists_fds then Test_utils.Descriptors.count () else 0 in
   let attempts = 16 in
   let refusals = List.init attempts ~f:(fun _ -> save_refusal ~ctx ~appending:true [] path) in
   show_refusal (List.hd_exn refusals);
