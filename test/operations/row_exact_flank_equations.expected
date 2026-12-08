@@ -1,13 +1,13 @@
-wrap ~o:[7] of a 2x5 array, batch open: Shape_error: solved dimensions for axis: mismatch
+wrap ~o:[7] of a 2x5 array, batch open: Shape_error: size constraint is numerically inconsistent
 wrap ~o:[7] of a 2x5 array, batch open: refused with a Shape_error: true
 wrap ~o:[5] of a 2x5 array, batch open (control): solved, dims 2x5
 wrap ~o:[5] of a 2x5 array, batch open (control): solves to 2x5: true
-{ ..v.., 7 } against Exact [2; 5] at Stage1: Shape_error: solved dimensions for axis: mismatch
+{ ..v.., 7 } against Exact [2; 5] at Stage1: Shape_error: size constraint is numerically inconsistent
 { ..v.., 7 } against Exact [2; 5] at Stage1: refused with a Shape_error: true
 { ..v.., 5 } against Exact [2; 5] (control) at Stage1: solved
 { ..v.., 5 } against Exact [2; 5] (control) at Stage1: solves: true
 { ..v.., 5 } against Exact [2; 5] (control) at Stage1: v admits exactly 2: true
-{ 7, ..v.. } against Exact [5; 2] at Stage1: Shape_error: solved dimensions for axis: mismatch
+{ 7, ..v.. } against Exact [5; 2] at Stage1: Shape_error: size constraint is numerically inconsistent
 { 7, ..v.. } against Exact [5; 2] at Stage1: refused with a Shape_error: true
 { 5, ..v.. } against Exact [5; 2] (control) at Stage1: solved
 { 5, ..v.. } against Exact [5; 2] (control) at Stage1: solves: true
@@ -16,20 +16,20 @@ wrap ~o:[5] of a 2x5 array, batch open (control): solves to 2x5: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage1: solves: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage1: v admits exactly 2: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage1: a = 3: true
+{ a, ..v.., c } against Exact [3; 2; 5] at Stage1: a has basis default
 { a, ..v.., c } against Exact [3; 2; 5] at Stage1: c = 5: true
-v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage1: Shape_error: solved dimensions for axis: mismatch
+{ a, ..v.., c } against Exact [3; 2; 5] at Stage1: c has basis default
+v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage1: Shape_error: size constraint is numerically inconsistent
 v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage1: refused with a Shape_error: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: solved
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: solves: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: v admits exactly 3: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: x = 3: true
+v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: x has basis default
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: a = 5: true
-v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage1: Shape_error: solved dimensions for axis: mismatch
+v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: a has basis default
+v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage1: Shape_error: size constraint is numerically inconsistent
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage1: refused with a Shape_error: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage1: solved
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage1: solves: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage1: v admits exactly 3: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage1: a = 1: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage1: solved
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage1: solves: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage1: v admits exactly 3: true
@@ -47,20 +47,20 @@ v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage
 { a, ..v.., c } against Exact [3; 2; 5] at Stage2: solves: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage2: v admits exactly 2: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage2: a = 3: true
+{ a, ..v.., c } against Exact [3; 2; 5] at Stage2: a has basis default
 { a, ..v.., c } against Exact [3; 2; 5] at Stage2: c = 5: true
+{ a, ..v.., c } against Exact [3; 2; 5] at Stage2: c has basis default
 v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage2: Shape_error: solved dimensions for axis: mismatch
 v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage2: refused with a Shape_error: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: solved
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: solves: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: v admits exactly 3: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: x = 3: true
+v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: x has basis default
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: a = 5: true
+v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: a has basis default
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage2: Shape_error: solved dimensions for axis: mismatch
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage2: refused with a Shape_error: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage2: solved
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage2: solves: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage2: v admits exactly 3: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage2: a = 1: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage2: solved
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage2: solves: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage2: v admits exactly 3: true
@@ -78,20 +78,20 @@ v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage
 { a, ..v.., c } against Exact [3; 2; 5] at Stage3: solves: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage3: v admits exactly 2: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage3: a = 3: true
+{ a, ..v.., c } against Exact [3; 2; 5] at Stage3: a has basis default
 { a, ..v.., c } against Exact [3; 2; 5] at Stage3: c = 5: true
+{ a, ..v.., c } against Exact [3; 2; 5] at Stage3: c has basis default
 v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage3: Shape_error: solved dimensions for axis: mismatch
 v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage3: refused with a Shape_error: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: solved
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: solves: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: v admits exactly 3: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: x = 3: true
+v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: x has basis default
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: a = 5: true
+v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: a has basis default
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage3: Shape_error: solved dimensions for axis: mismatch
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage3: refused with a Shape_error: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage3: solved
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage3: solves: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage3: v admits exactly 3: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage3: a = 1: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage3: solved
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage3: solves: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage3: v admits exactly 3: true
@@ -109,20 +109,92 @@ v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage
 { a, ..v.., c } against Exact [3; 2; 5] at Stage5: solves: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage5: v admits exactly 2: true
 { a, ..v.., c } against Exact [3; 2; 5] at Stage5: a = 3: true
+{ a, ..v.., c } against Exact [3; 2; 5] at Stage5: a has basis default
 { a, ..v.., c } against Exact [3; 2; 5] at Stage5: c = 5: true
+{ a, ..v.., c } against Exact [3; 2; 5] at Stage5: c has basis default
 v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage5: Shape_error: solved dimensions for axis: mismatch
 v holds Exact [x], then { ..v.., 7 } against Exact [3; 5] at Stage5: refused with a Shape_error: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: solved
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: solves: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: v admits exactly 3: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: x = 3: true
+v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: x has basis default
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: a = 5: true
+v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: a has basis default
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage5: Shape_error: solved dimensions for axis: mismatch
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage5: refused with a Shape_error: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage5: solved
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage5: solves: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage5: v admits exactly 3: true
-{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage5: a = 1: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage5: solved
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage5: solves: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage5: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage1: solved
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage1: solves: true
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage1: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage1: a = 1: true
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage1: a has basis bcast_if_1
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage1: solved
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage1: solves: true
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage1: v admits exactly 3: true
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage1: a = 1: true
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage1: a has basis bcast_if_1
+stored total and stored exact at Stage1: the axes take one basis: true
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage1: solved
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage1: solves: true
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage1: v admits exactly 3: true
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage1: a = 1: true
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage1: a has basis bcast_if_1
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage1: solved
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage1: solves: true
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage1: v admits exactly 3: true
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage1: a = 1: true
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage1: a has basis bcast_if_1
+both batch orders at Stage1: the axes take one basis: true
+batch and stored at Stage1: the axes take one basis: true
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage1: solved
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage1: solves: true
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage1: v admits exactly 3: true
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage1: a = 1: true
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage1: a has basis bcast_if_1
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: solved
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: solves: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: a = 1: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: a has basis bcast_if_1
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: b = 1: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage1: b has basis bcast_if_1
+the alias at Stage1: the axes take one basis: true
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage2: solved
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage2: solves: true
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage2: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage2: a = 1: true
+{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1] at Stage2: a has basis bcast_if_1
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage2: solved
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage2: solves: true
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage2: v admits exactly 3: true
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage2: a = 1: true
+{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3 at Stage2: a has basis bcast_if_1
+stored total and stored exact at Stage2: the axes take one basis: true
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage2: solved
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage2: solves: true
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage2: v admits exactly 3: true
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage2: a = 1: true
+{ ..v.., a } gets [Exact [3; 1]; Total_elems 3] at Stage2: a has basis bcast_if_1
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage2: solved
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage2: solves: true
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage2: v admits exactly 3: true
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage2: a = 1: true
+{ ..v.., a } gets [Total_elems 3; Exact [3; 1]] at Stage2: a has basis bcast_if_1
+both batch orders at Stage2: the axes take one basis: true
+batch and stored at Stage2: the axes take one basis: true
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage2: solved
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage2: solves: true
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage2: v admits exactly 3: true
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage2: a = 1: true
+{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]] at Stage2: a has basis bcast_if_1
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: solved
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: solves: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: a = 1: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: a has basis bcast_if_1
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: b = 1: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b at Stage2: b has basis bcast_if_1
+the alias at Stage2: the axes take one basis: true

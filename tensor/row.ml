@@ -1632,8 +1632,17 @@ let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dim
         in
         (Exact (List.take (List.drop exact_dims beg_len) mid_len), flank_pairs)
 
+(* The constraints equating each flank axis with the exact dim it consumes. A concrete exact dim of
+   a claim-free basis (data's dims are [default]) claims only its size, so it pairs as a [Dim_size]:
+   the solver spends sizes after the ordinary equations, which supply the basis whatever the order
+   the constraints arrive in. A strict [Dim_eq] there would contradict a total's quotient deduction,
+   which sizes the axis to the broadcast top, in one order and not the other (review of
+   gh-ocannl-2633). Any other exact dim (a variable, or an atom's naming claim) pairs strictly. *)
 let flank_equations ~origin flank_pairs =
-  List.map flank_pairs ~f:(fun (d1, d2) -> Dim_eq { d1; d2; origin })
+  List.map flank_pairs ~f:(fun (exact, flank) ->
+      match exact with
+      | Dim ({ d; _ } as s) when is_claim_free s -> Dim_size { dim = flank; size = d; origin }
+      | _ -> Dim_eq { d1 = exact; d2 = flank; origin })
 
 (** Helper function to convert a list of rows to either a single row or information about multiple
     row variables. Returns Either.First with a single row if there are zero or one row variables.
@@ -2231,7 +2240,7 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
             | reduced, flank_pairs ->
                 (* Once [v] holds the reduction, the flank equations are the only trace of the dims
                    it dropped. A constraint not stored is re-applied whole later. *)
-                let extras, constr, env, stored, updated = store reduced flank_pairs in
+                let extras, constr, env, stored, updated = store reduced in
                 ( (if stored then flank_equations ~origin flank_pairs @ extras else extras),
                   constr,
                   env,
@@ -2241,7 +2250,7 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
           match find_row env.row_env v with
           | Some (Solved_row _) -> ([], constr, env, false, false)
           | None ->
-              with_reduced (fun reduced _flank_pairs ->
+              with_reduced (fun reduced ->
                   ( [],
                     constr,
                     set_row env ~key:v
@@ -2258,31 +2267,20 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
                     true,
                     false ))
           | Some (Bounds_row ({ constr = Unconstrained; _ } as bounds)) ->
-              with_reduced (fun reduced _flank_pairs ->
+              with_reduced (fun reduced ->
                   ( [],
                     constr,
                     set_row env ~key:v ~data:(Bounds_row { bounds with constr = reduced }),
                     true,
                     false ))
           | Some (Bounds_row bounds) ->
-              with_reduced (fun reduced flank_pairs ->
+              with_reduced (fun reduced ->
                   let origin = merge_origins origin bounds.origin in
                   (* Stage1 leaves a solved round-up numerator symbolic until its coefficient can be
                      forced. Normalize the stored side too: Range_elems against that stale
                      Strided_var otherwise defers forever, with Shape_row adding a copy each pass
                      (gh-ocannl-2032). *)
                   let stored_constr = subst_row_constraint stage env bounds.constr in
-                  (* A flank axis the exact dims size goes into [v]'s constraint before the
-                     conjunction: otherwise a total over it derives the axis's size with a basis of
-                     its own, which the flank equation then contradicts (the total's broadcast 1
-                     against the data's default 1). *)
-                  let stored_constr =
-                    List.fold flank_pairs ~init:stored_constr ~f:(fun constr (d1, d2) ->
-                        match (subst_dim env d1, subst_dim env d2) with
-                        | (Dim _ as value), Var x | Var x, (Dim _ as value) ->
-                            s_dim_one_in_row_constr stage x ~value constr
-                        | _ -> constr)
-                  in
                   reapply_rows_constr := false;
                   match row_conjunction ~prov:r.prov ~origin stage reduced stored_constr with
                   | None -> ([], constr, env, false, false)

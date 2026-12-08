@@ -12,7 +12,12 @@ open Verdict.Claims
    at Stage3 and Stage5: a constant flank that disagrees must be refused, at either end of the row,
    and a variable flank must be solved to the dim it consumes. The refusals have controls that agree
    and solve; the stored cases are the routes of gh-ocannl-2632 (a stored [Exact] or [Total_elems]
-   conjoined with the reduction). These are solver tests, with no backend. *)
+   conjoined with the reduction). A data dim claims only its size, so a flank axis pairs with it as
+   a held size, which the solver spends after the ordinary equations: Stage1 is followed by a Stage2
+   pass over what it leaves pending, as closure re-solves the active constraints. The review cases
+   meet a total that sizes the flank axis to 1 itself, in both orders, through an identity window
+   and through a later alias: each solves, and the axis takes the same basis whatever the order.
+   These are solver tests, with no backend. *)
 
 type outcome = Solved of Row.environment | Shape_error of string | Other of string
 
@@ -36,23 +41,23 @@ let row ?(beg_dims = []) ?(dims = []) v : Row.t =
 
 let exact sizes = Row.Exact (List.map sizes ~f:dim)
 
-(* What [v] is left admitting: its stored [Exact], or the row it is solved to. *)
-let admits_exactly env v sizes =
-  let size_of = function Row.Dim { d; _ } -> Some d | _ -> None in
-  let is_sizes ds =
-    List.equal (Option.equal Int.equal) (List.map ds ~f:size_of) (List.map sizes ~f:Option.some)
-  in
-  match Row.find_row_entry env v with
-  | Some (Bounds_row { constr = Exact ds; _ }) -> is_sizes ds
-  | Some (Solved_row { beg_dims = []; dims; bcast = Broadcastable; _ }) -> is_sizes dims
-  | _ -> false
+(* The basis [x] is solved to, through any aliases. *)
+let rec basis_of env x =
+  match Row.find_dim_entry env x with
+  | Some (Solved_dim (Dim { basis; _ })) -> Some basis
+  | Some (Solved_dim (Var y)) -> basis_of env y
+  | _ -> None
 
 let sizes_to_string sizes = String.concat ~sep:"x" (List.map sizes ~f:Int.to_string)
 
-(* [first] is solved at Stage1 (an earlier constraint stored on [v]), then [second] at [stage]. *)
+(* [first] is solved at Stage1 (an earlier constraint stored on [v]), then [second] at [stage];
+   after Stage1, a Stage2 pass spends the sizes it held. *)
 let solve ~stage ?(first = []) second () =
-  let _, env = Row.solve_inequalities ~stage:Stage1 first Row.empty_env in
-  snd @@ Row.solve_inequalities ~stage second env
+  let pending, env = Row.solve_inequalities ~stage:Stage1 first Row.empty_env in
+  let pending, env = Row.solve_inequalities ~stage (pending @ second) env in
+  match stage with
+  | Row.Stage1 -> snd @@ Row.solve_inequalities ~stage:Stage2 pending env
+  | _ -> env
 
 let check_refused label f =
   let got = outcome f in
@@ -61,23 +66,38 @@ let check_refused label f =
     (label ^ ": refused with a Shape_error")
     (match got with Shape_error _ -> true | Solved _ | Other _ -> false)
 
-(* [vars]: each flank variable with the dim it must be solved to. *)
+(* [vars]: each flank variable with the dim it must be solved to. Returns each one's basis. *)
 let check_solved label ~v ~expect_v ~vars f =
   let got = outcome f in
   Stdio.printf "%s: %s\n" label (describe got);
   p (label ^ ": solves") (match got with Solved _ -> true | Shape_error _ | Other _ -> false);
   match got with
-  | Shape_error _ | Other _ -> ()
+  | Shape_error _ | Other _ -> List.map vars ~f:(fun _ -> None)
   | Solved env ->
-      pf "%s: v admits exactly %s" label (sizes_to_string expect_v) (admits_exactly env v expect_v);
-      List.iter vars ~f:(fun (name, x, n) ->
-          pf "%s: %s = %d" label name n (Option.equal Int.equal (Row.get_dim_val env x) (Some n)))
+      pf "%s: v admits exactly %s" label (sizes_to_string expect_v)
+        (Shape_test.admits_exactly env v expect_v);
+      List.map vars ~f:(fun (name, x, n) ->
+          pf "%s: %s = %d" label name n (Option.equal Int.equal (Row.get_dim_val env x) (Some n));
+          let basis = basis_of env x in
+          Stdio.printf "%s: %s has basis %s\n" label name (Option.value basis ~default:"(none)");
+          basis)
+
+let same_basis label b1 b2 =
+  p
+    (label ^ ": the axes take one basis")
+    (match (b1, b2) with Some b1, Some b2 -> String.equal b1 b2 | _ -> false)
+
+let total_3 : Row.row_constraint =
+  Total_elems { numerator = Num_elems 3; divided_by = []; keep_axis = false }
+
+let fresh () =
+  Row.reset_transient ();
+  Row.get_row_var ()
 
 let solver_cases stage =
   let at = " at " ^ stage_name stage in
-  let fresh () =
-    Row.reset_transient ();
-    Row.get_row_var ()
+  let check_solved label ~v ~expect_v ~vars f =
+    ignore (check_solved label ~v ~expect_v ~vars f : string option list)
   in
   (* The issue's case: the trailing flank 7 consumes the exact dim 5. *)
   (let v = fresh () in
@@ -137,27 +157,12 @@ let solver_cases stage =
      (solve ~stage
         ~first:[ Row.Rows_constr { r = [ row v ]; constr = Exact [ Var x ]; origin } ]
         [ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = exact [ 3; 5 ]; origin } ]));
-  let total_3 : Row.row_constraint =
-    Total_elems { numerator = Num_elems 3; divided_by = []; keep_axis = false }
-  in
   (let v = fresh () in
    check_refused
      ("v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5]" ^ at)
      (solve ~stage
         ~first:[ Row.Rows_constr { r = [ row v ]; constr = total_3; origin } ]
         [ Row.Rows_constr { r = [ row ~dims:[ dim 7 ] v ]; constr = exact [ 3; 5 ]; origin } ]));
-  (* The total is over the flank variable too, and the exact dims size it to 1: the conjunction must
-     see [a = 1] first, or the total sizes [a] with a broadcast basis that the flank equation's
-     default 1 contradicts (local review of gh-ocannl-2633). *)
-  (let v = fresh () in
-   let a = Row.get_var () in
-   check_solved
-     ("{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1]" ^ at)
-     ~v ~expect_v:[ 3 ]
-     ~vars:[ ("a", a, 1) ]
-     (solve ~stage
-        ~first:[ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = total_3; origin } ]
-        [ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = exact [ 3; 1 ]; origin } ]));
   let v = fresh () in
   check_solved
     ("v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control)" ^ at)
@@ -165,6 +170,74 @@ let solver_cases stage =
     (solve ~stage
        ~first:[ Row.Rows_constr { r = [ row v ]; constr = total_3; origin } ]
        [ Row.Rows_constr { r = [ row ~dims:[ dim 5 ] v ]; constr = exact [ 3; 5 ]; origin } ])
+
+(* A total over the flank axis sizes it to 1 as the exact dims do: the total's quotient deduction
+   gives it the broadcast top, the data dim only its size (local review and review checkpoint of
+   gh-ocannl-2633). Each order of the two constraints solves, to one basis, and every outcome here
+   equals the base solver's, which had no flank equations. The cases run at Stage1 and Stage2, where
+   constraints arrive: given to elimination fresh, the base solver itself picks the basis by order
+   at Stage3 and refuses the batches at Stage5, with or without the flank pairs. *)
+let review_cases stage =
+  let at = " at " ^ stage_name stage in
+  let one_var label ?first second =
+    let v = fresh () in
+    let a = Row.get_var () in
+    let rows = row ~dims:[ Var a ] v in
+    match
+      check_solved (label ^ at) ~v ~expect_v:[ 3 ]
+        ~vars:[ ("a", a, 1) ]
+        (solve ~stage ?first:(Option.map first ~f:(fun f -> f rows)) (second rows))
+    with
+    | [ basis ] -> basis
+    | _ -> None
+  in
+  let exact_c r = Row.Rows_constr { r = [ r ]; constr = exact [ 3; 1 ]; origin } in
+  let total_c r = Row.Rows_constr { r = [ r ]; constr = total_3; origin } in
+  let stored_total =
+    one_var "{ ..v.., a } holds Total_elems 3, then gets Exact [3; 1]"
+      ~first:(fun r -> [ total_c r ])
+      (fun r -> [ exact_c r ])
+  in
+  let stored_exact =
+    one_var "{ ..v.., a } holds Exact [3; 1], then gets Total_elems 3"
+      ~first:(fun r -> [ exact_c r ])
+      (fun r -> [ total_c r ])
+  in
+  same_basis ("stored total and stored exact" ^ at) stored_total stored_exact;
+  let batch_exact_first =
+    one_var "{ ..v.., a } gets [Exact [3; 1]; Total_elems 3]" (fun r -> [ exact_c r; total_c r ])
+  in
+  let batch_total_first =
+    one_var "{ ..v.., a } gets [Total_elems 3; Exact [3; 1]]" (fun r -> [ total_c r; exact_c r ])
+  in
+  same_basis ("both batch orders" ^ at) batch_exact_first batch_total_first;
+  same_basis ("batch and stored" ^ at) batch_exact_first stored_total;
+  (* The identity window [1*a], as [Shape.affine_dim_of_spec] builds it: the total reduces to 3 / a
+     through it, and the exact dim pairs with the window. *)
+  (let v = fresh () in
+   let a = Row.get_var () in
+   let r = row ~dims:[ Affine { stride = 1; over = Var a; conv = None; stride_offset = 0 } ] v in
+   ignore
+     (check_solved
+        ("{ ..v.., 1*a } gets [Total_elems 3; Exact [3; 1]]" ^ at)
+        ~v ~expect_v:[ 3 ]
+        ~vars:[ ("a", a, 1) ]
+        (solve ~stage [ total_c r; exact_c r ])
+       : string option list));
+  (* A later alias: the total sizes [a], the exact dims [b], then an einsum slot equates them. *)
+  let v = fresh () in
+  let a = Row.get_var () and b = Row.get_var () in
+  match
+    check_solved
+      ("{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b" ^ at)
+      ~v ~expect_v:[ 3 ]
+      ~vars:[ ("a", a, 1); ("b", b, 1) ]
+      (solve ~stage
+         ~first:[ total_c (row ~dims:[ Var a ] v) ]
+         [ exact_c (row ~dims:[ Var b ] v); Row.Dim_eq { d1 = Var a; d2 = Var b; origin } ])
+  with
+  | [ ba; bb ] -> same_basis ("the alias" ^ at) ba bb
+  | _ -> ()
 
 (* The shape program: [wrap] with the batch row open stores the array's dims, reduced by the output
    axis, on the batch row variable at construction; forcing the dims closes it. *)
@@ -202,4 +275,6 @@ let () =
         | `Solved dims -> List.equal Int.equal dims [ 2; 5 ]
         | `Refused | `Other -> false));
   List.iter [ Row.Stage1; Stage2; Stage3; Stage5 ] ~f:(fun stage ->
-      Verdict.case ("solver at " ^ stage_name stage) (fun () -> solver_cases stage))
+      Verdict.case ("solver at " ^ stage_name stage) (fun () -> solver_cases stage));
+  List.iter [ Row.Stage1; Stage2 ] ~f:(fun stage ->
+      Verdict.case ("review cases at " ^ stage_name stage) (fun () -> review_cases stage))
