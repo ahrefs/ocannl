@@ -1586,10 +1586,16 @@ let fail_if_total_elems_over_sym (dims : dim list) =
              [ Dim_mismatch [ d ] ] )
   | None -> ()
 
-let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dims : dim list) :
-    row_constraint =
+(** The constraint [constr] on a row [{ beg_dims; ..v..; dims }] reduced to one on [v] alone, with
+    the equations the reduction consumes. A [Total_elems] divides out the flanks' product and loses
+    nothing. An [Exact] drops the dims its flanks take, so it returns their equations: each flank
+    axis equals the exact dim at its position (gh-ocannl-2633). A caller that stores or closes [v]
+    with the reduced constraint keeps them, or a flank that disagrees with the dim it consumes is
+    never compared with it. *)
+let reduce_row_constraint ~origin (constr : row_constraint) ~(beg_dims : dim list)
+    ~(dims : dim list) : row_constraint * constraint_ list =
   match constr with
-  | Unconstrained -> Unconstrained
+  | Unconstrained -> (Unconstrained, [])
   | Total_elems { numerator; divided_by; keep_axis } ->
       fail_if_total_elems_over_sym (beg_dims @ dims);
       let d, vars =
@@ -1608,7 +1614,7 @@ let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dim
         @@ Shape_error
              ( "reduce_row_constraint: Total_elems constraint failed, shape is too big",
                [ Dim_mismatch (beg_dims @ dims) ] )
-      else Total_elems { numerator; divided_by = divided_by @ vars; keep_axis }
+      else (Total_elems { numerator; divided_by = divided_by @ vars; keep_axis }, [])
   | Exact exact_dims ->
       let beg_len = List.length beg_dims in
       let dims_len = List.length dims in
@@ -1618,7 +1624,17 @@ let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dim
         @@ Shape_error
              ( "reduce_row_constraint: Exact constraint failed, shape is too long",
                [ Dim_mismatch (beg_dims @ dims) ] )
-      else Exact (List.take (List.drop exact_dims beg_len) (exact_len - beg_len - dims_len))
+      else
+        let mid_len = exact_len - beg_len - dims_len in
+        let flank_eqs =
+          List.map2_exn (List.take exact_dims beg_len) beg_dims ~f:(fun d1 d2 ->
+              Dim_eq { d1; d2; origin })
+          @ List.map2_exn
+              (List.drop exact_dims (beg_len + mid_len))
+              dims
+              ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin })
+        in
+        (Exact (List.take (List.drop exact_dims beg_len) mid_len), flank_eqs)
 
 (** Helper function to convert a list of rows to either a single row or information about multiple
     row variables. Returns Either.First with a single row if there are zero or one row variables.
@@ -2200,7 +2216,7 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
     let constr = subst_row_constraint stage env constr in
     reapply_rows_constr := false;
     let reduce constr ~beg_dims ~dims =
-      try reduce_row_constraint constr ~beg_dims ~dims
+      try reduce_row_constraint ~origin constr ~beg_dims ~dims
       with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r ] :: trace)
     in
     let extras, constr, env, stored, updated =
@@ -2213,7 +2229,11 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
                 (* Retain the whole row and its total before any closing shortcut. [stored] also
                    covers explicit retention in [extras] (gh-ocannl-2127). *)
                 ([ Rows_constr { r = [ r ]; constr; origin } ], constr, env, true, false)
-            | reduced -> store reduced
+            | reduced, flank_eqs ->
+                (* Once [v] holds the reduction, the flank equations are the only trace of the dims
+                   it dropped. A constraint not stored is re-applied whole later. *)
+                let extras, constr, env, stored, updated = store reduced in
+                ((if stored then flank_eqs @ extras else extras), constr, env, stored, updated)
           in
           match find_row env.row_env v with
           | Some (Solved_row _) -> ([], constr, env, false, false)
@@ -2368,8 +2388,8 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
     (* Once stored, [constr] is what [v] holds: the conjunction of the constraint reduced by [r]'s
        flanks with [v]'s earlier one, no longer a constraint on [r]. Matching it against [r]'s
        flanks would close [v] to empty and pair its dims with the flank axes (gh-ocannl-2632), so a
-       stored [Exact] takes the [Row_var] arm below, which returns what the store phase derived, as
-       for a first store. *)
+       stored [Exact] takes the [Row_var] arm below, which returns what the store phase derived (the
+       flank equations among it), as for a first store. *)
     | { beg_dims; dims; bcast = Row_var v; _ }, Exact exact_dims
       when (not stored) && List.length beg_dims + List.length dims >= List.length exact_dims ->
         if List.length dims + List.length beg_dims > List.length exact_dims then
@@ -5998,7 +6018,7 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
         in
         match
           ( glb.dims,
-            try Some (reduce_row_constraint constr ~beg_dims ~dims)
+            try Some (fst @@ reduce_row_constraint ~origin constr ~beg_dims ~dims)
             with Shape_error _ | Given_up -> None )
         with
         | [], _ -> None
@@ -6059,13 +6079,13 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
         Row_eq { r1; r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov }; origin }
       in
       (* Note: the reduced constraint applies to just the row variable. *)
-      match reduce_row_constraint constr ~beg_dims ~dims with
+      match reduce_row_constraint ~origin constr ~beg_dims ~dims with
       | exception Given_up ->
           (* The row's composite axes must resolve before reducing its total. This also precedes the
              composite-numerator hold below (gh-ocannl-2159): do not guess numerator parts while the
              row's own factors are unavailable. *)
           ([ Rows_constr { r = [ r ]; constr; origin } ], env)
-      | Total_elems { numerator; divided_by; keep_axis } -> (
+      | Total_elems { numerator; divided_by; keep_axis }, _no_flank_eqs -> (
           let _divided_by : dim_var list = divided_by in
           (* Row-variable elimination runs at late stages only: an open total under a round-up slack
              window resolves to the window's top (all counter blocks fully consumed), matching the
@@ -6324,9 +6344,11 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
               let _denom : int = denom in
               keep_constr ()
           | _ -> keep_constr ())
-      | Exact dims ->
-          ([ Row_eq { r1; r2 = { beg_dims = []; dims; bcast = Broadcastable; prov }; origin } ], env)
-      | Unconstrained -> ([], env))
+      | Exact dims, flank_eqs ->
+          ( Row_eq { r1; r2 = { beg_dims = []; dims; bcast = Broadcastable; prov }; origin }
+            :: flank_eqs,
+            env )
+      | Unconstrained, _ -> ([], env))
 
 (* A row's entry as closing it may read it: a GLB {!rank_refutes_glb} puts out of the variable's
    reach is no target to close it to (gh-ocannl-1955). Its flank still bounds the variable's last
