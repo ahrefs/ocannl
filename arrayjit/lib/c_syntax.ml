@@ -11,8 +11,6 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 
 module Tn = Tnode
 
-type t = PPrint.document
-
 (** The comment every kernel's definition opens its main logic with: its statements, or -- outlined
     (gh-ocannl-1603) -- the calls to its parts. A test reading a kernel's statements out of its
     generated source starts there ([Test_utils.Generated.main_logic]). *)
@@ -128,8 +126,6 @@ let grid_min_updates () =
 
 (* The launch-work estimate: {!Cost_model.fork_join_updates}, shared with the CPU default
    annotator's per-dispatch gate (gh-ocannl-1458). *)
-let tile_mma_macs_per_update = Cost_model.tile_mma_macs_per_update
-
 let grid_update_count ?(cap = default_grid_min_updates) (llc : Low_level.t) =
   Cost_model.fork_join_updates ~cap llc
 
@@ -1049,7 +1045,6 @@ module type C_syntax_config = sig
       {!Low_level.optimized} record. *)
 
   val main_kernel_prefix : string
-  val kernel_prep_line : string
 
   val outline_part_weight : unit -> int option
   (** gh-ocannl-1603: [Some w] when a kernel whose top-level statements weigh more than [16 * w]
@@ -1113,20 +1108,19 @@ module type C_syntax_config = sig
       This collapses O(num_nodes) buffer bindings to [n] + 1, which Metal needs to stay under its
       ~31 argument-buffer binding limit. *)
 
-  val float_log_style : string
-  (** Format specifier for printing floating point numbers in debug logs. *)
-
-  val styled_log_arg : PPrint.document -> PPrint.document
-  (** Function to convert potentially floating-point numeric values for logging. [log_value_args]
-      widens narrow-float values ([Half_prec], [Bfloat16_prec], [Fp8_prec]) to [Ops.single] through
-      {!convert_precision} before guarding and calling this, so implementations only see wide
-      floating-point or integer expressions. *)
+  val full_printf_support : bool
+  (** Whether the dialect's [printf] prints a float with [%g]. Without it a routine log prints a
+      float as an integer, scaled by 1000 ([%de-3]). [log_value_args] widens narrow-float values
+      ([Half_prec], [Bfloat16_prec], [Fp8_prec]) to [Ops.single] through {!convert_precision} before
+      guarding and formatting them, so only wide floating-point or integer expressions are
+      formatted. *)
 
   val uint4x32_log_lane : PPrint.document -> int -> PPrint.document
   (** Lane [i] (0 to 3) of a [uint4x32] value, as a [%u] routine-log argument. A [uint4x32] value is
-      a struct ([uint4x32_t], C/CUDA/HIP) or a vector ([uint4], Metal), never a number, so neither
-      {!float_log_style} nor {!styled_log_arg} applies to it: a log statement prints its four lanes
-      as unsigned integers instead. Coupled to [typ_of_prec]'s spelling of [Uint4x32_prec]. *)
+      a struct ([uint4x32_t], C/CUDA/HIP) or a vector ([uint4], Metal), never a number, so the float
+      formatting {!full_printf_support} selects does not apply to it: a log statement prints its
+      four lanes as unsigned integers instead. Coupled to [typ_of_prec]'s spelling of
+      [Uint4x32_prec]. *)
 
   val log_index_arg : PPrint.document -> string * PPrint.document
   (** How a value of {!loop_index_type} is passed to a log statement: the printf conversion
@@ -1350,13 +1344,13 @@ module type C_syntax_config = sig
       loss shape while keeping the standalone reproducer matrix correct row-for-row
       ([bench_metal_bug_local], gh-ocannl-820). *)
 
-  val restrict_keyword : string option
+  val restrict_keyword : string
   (** No-alias qualifier for kernel pointer parameters and, in the pooled style, for the derived
-      per-node pointers ([restrict] / [__restrict__] / [__restrict]); [None] emits no qualifier.
-      Sound because kernel parameters are buffer-owning roots addressing disjoint (sub-)ranges:
-      alias views are rewritten to parent accesses at assignments lowering and never reach
-      [compile_proc]'s parameter list (asserted there; gh-ocannl-164). The merge buffer stays
-      unqualified — a streaming merge mode could point it at a live same-device buffer. *)
+      per-node pointers ([restrict] / [__restrict__] / [__restrict]). Sound because kernel
+      parameters are buffer-owning roots addressing disjoint (sub-)ranges: alias views are rewritten
+      to parent accesses at assignments lowering and never reach [compile_proc]'s parameter list
+      (asserted there; gh-ocannl-164). The merge buffer stays unqualified — a streaming merge mode
+      could point it at a live same-device buffer. *)
 
   val vectorize_pragma : string list
   (** Lines emitted verbatim before a [Vectorized]-typed loop's [for] statement (gh-ocannl-164),
@@ -3325,7 +3319,6 @@ end) =
 struct
   let procs = Input.procs
   let main_kernel_prefix = ""
-  let kernel_prep_line = ""
   let outline_part_weight () = None
   let buffer_prefix = ""
   let buffer_suffix = fun ~pos:_ -> ""
@@ -3356,7 +3349,7 @@ struct
   let vector_file = Vector_file.none
   let vector_style = `Vec_extensions
   let shared_decl_prefix = None
-  let restrict_keyword = Some "restrict"
+  let restrict_keyword = "restrict"
   let volatile_serial_accumulation = false
   let compiler_contraction_off () = false
 
@@ -3392,13 +3385,7 @@ struct
   let workgroup_allocation_alignment = 1
   let workgroup_start_alignment = 1
   let workgroup_reporting_granule = 1
-  let float_log_style = if Input.full_printf_support then "%g" else "%de-3"
-
-  let styled_log_arg doc =
-    if Input.full_printf_support then doc
-    else
-      let open PPrint in
-      string "(int)(" ^^ doc ^^ string " * 1000.0)"
+  let full_printf_support = Input.full_printf_support
 
   (* The [uint4x32_t] struct the C preludes (and CUDA's and HIP's) define: [uint32_t v[4]]. *)
   let uint4x32_log_lane doc lane = PPrint.(parens doc ^^ string (Printf.sprintf ".v[%d]" lane))
@@ -4335,8 +4322,6 @@ module C_syntax (B : C_syntax_config) = struct
                (Ops.prec_string (comp_prec p))
                (Ops.prec_string p)))
 
-  let mentions_rng_conversion = Low_level.mentions_rng_conversion
-
   (* gh-ocannl-682's storage pin — an RNG-bearing update keeps a storage-width accumulator in every
      rendering of its level — is one of the shared decision's declines
      ([Low_level.decide_accum_width]'s [Skip_accum_pinned], gh-ocannl-1151). An RNG conversion picks
@@ -4435,7 +4420,7 @@ module C_syntax (B : C_syntax_config) = struct
           scan_sc c;
           scan body
       | Set_local (id, v) ->
-          if mentions_rng_conversion v then Hash_set.add acc id;
+          if Low_level.mentions_rng_conversion v then Hash_set.add acc id;
           let narrowing =
             Low_level.narrowing_read ~scope_prec:(Lazy.force id.Low_level.tn.Tn.storage_prec) v
           in
@@ -5064,13 +5049,8 @@ module C_syntax (B : C_syntax_config) = struct
     PPrint.ToBuffer.pretty 1.0 110 doc_buffer doc;
     Buffer.contents doc_buffer
 
-  let rec filter_and_prepend_builtins ?conditional_includes ~routine_names ~includes ~builtins
-      ~proc_doc () =
-    prepend_builtins_to_text ?conditional_includes ~routine_names ~includes ~builtins
-      ~doc_string:(render_doc proc_doc) ()
-
   (** {!filter_and_prepend_builtins} on kernels already rendered to text. *)
-  and prepend_builtins_to_text ?(conditional_includes = []) ~routine_names ~includes ~builtins
+  let prepend_builtins_to_text ?(conditional_includes = []) ~routine_names ~includes ~builtins
       ~doc_string () =
     let result_buffer = Buffer.create 4096 in
     Buffer.add_string result_buffer includes;
@@ -5161,6 +5141,11 @@ module C_syntax (B : C_syntax_config) = struct
     in
     prepend_conditional_includes_scanned ~conditional_includes ~tokens source
 
+  let filter_and_prepend_builtins ?conditional_includes ~routine_names ~includes ~builtins ~proc_doc
+      () =
+    prepend_builtins_to_text ?conditional_includes ~routine_names ~includes ~builtins
+      ~doc_string:(render_doc proc_doc) ()
+
   open Indexing
   open Doc_helpers
 
@@ -5222,16 +5207,24 @@ module C_syntax (B : C_syntax_config) = struct
     String.tr ~target:log_conversion_marker ~replacement:'%' (log_literal (doc_to_string doc))
 
   (* The conversion specification and the arguments for one value of precision [prec] in a log
-     statement. A [uint4x32] value prints its four lanes as [%u], everything else as a number in the
-     backend's [float_log_style]. [guard] (see {!debug_float}) wraps each argument that dereferences
-     memory -- per lane for [uint4x32], since [(g ? v : 0)] does not typecheck for a struct [v].
-     Narrow floats ([half], [bfloat16], [fp8]) widen to [float] through the backend's own conversion
-     before guarding and before {!C_syntax_config.styled_log_arg}: on CUDA/HIP their class types
-     make [(g ? v : 0)] and [(int)(v * 1000.0)] ambiguous under nvrtc/hiprtc and cannot cross
-     variadic [%g], while on C/Metal backends their software storage types would log raw bit
-     integers (gh-ocannl-2472). *)
+     statement. A [uint4x32] value prints its four lanes as [%u], everything else as a number: with
+     [%g] under {!C_syntax_config.full_printf_support}, else scaled by 1000 to an integer. [guard]
+     (see {!debug_float}) wraps each argument that dereferences memory -- per lane for [uint4x32],
+     since [(g ? v : 0)] does not typecheck for a struct [v]. Narrow floats ([half], [bfloat16],
+     [fp8]) widen to [float] through the backend's own conversion before guarding and before that
+     scaling: on CUDA/HIP their class types make [(g ? v : 0)] and [(int)(v * 1000.0)] ambiguous
+     under nvrtc/hiprtc and cannot cross variadic [%g], while on C/Metal backends their software
+     storage types would log raw bit integers (gh-ocannl-2472). *)
   let log_value_spec (prec : Ops.prec) =
-    match prec with Uint4x32_prec _ -> "<%u,%u,%u,%u>" | _ -> B.float_log_style
+    match prec with
+    | Uint4x32_prec _ -> "<%u,%u,%u,%u>"
+    | _ -> if B.full_printf_support then "%g" else "%de-3"
+
+  let styled_log_arg doc =
+    if B.full_printf_support then doc
+    else
+      let open PPrint in
+      string "(int)(" ^^ doc ^^ string " * 1000.0)"
 
   let log_value_args ?guard (prec : Ops.prec) doc =
     let open PPrint in
@@ -5242,8 +5235,8 @@ module C_syntax (B : C_syntax_config) = struct
     | Uint4x32_prec _ -> List.init 4 ~f:(fun lane -> guarded (B.uint4x32_log_lane doc lane))
     | Half_prec _ | Bfloat16_prec _ | Fp8_prec _ ->
         let widened = wrap_conversion (B.convert_precision ~from:prec ~to_:Ops.single) doc in
-        [ B.styled_log_arg (guarded widened) ]
-    | _ -> [ B.styled_log_arg (guarded doc) ]
+        [ styled_log_arg (guarded widened) ]
+    | _ -> [ styled_log_arg (guarded doc) ]
 
   (* The definitions run by ascending [scope_id], except that a definition follows the sibling
      definitions its body reads (gh-ocannl-1895). The scalar CSE replaces a copy nested in a body
@@ -5494,7 +5487,7 @@ module C_syntax (B : C_syntax_config) = struct
      spelling through general-purpose registers and the stack inside the register tile's k-loop. An
      fp16 narrowing does the same ({!vec_narrow_macro}, gh-ocannl-1101): gcc converts the portable
      spelling one lane at a time. *)
-  let vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef ~fresh:_ =
+  let vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef =
     let open PPrint in
     let base mem = string "&" ^^ mem in
     let call fn args = string (fn ^ "(") ^^ separate (string ", ") args ^^ string ");" in
@@ -6358,7 +6351,6 @@ module C_syntax (B : C_syntax_config) = struct
     let declared_scopes = Hash_set.create (module Low_level.Scope_id) in
     let ok = ref true in
     let opaque = ref false in
-    let escaped_scope = ref false in
     let access ~write ~kind tn idcs =
       if (is_local ctx) tn then (
         let info =
@@ -6376,10 +6368,7 @@ module C_syntax (B : C_syntax_config) = struct
           ok := false;
           opaque := true
       | `Declare_local id -> Hash_set.add declared_scopes id
-      | `Set_local id ->
-          if not (Hash_set.mem declared_scopes id) then (
-            ok := false;
-            escaped_scope := true));
+      | `Set_local id -> if not (Hash_set.mem declared_scopes id) then ok := false);
     if not !ok then Error (if !opaque then Grid_opaque_body else Grid_scope_local_escapes)
     else
       let privatized = ref [] and ptr_aliased = ref [] and shared = ref (Set.empty (module Tn)) in
@@ -8269,13 +8258,10 @@ module C_syntax (B : C_syntax_config) = struct
                 in
                 (pack_call, binding))
           in
-          let fresh pfx = pfx ^ "__" in
           let d_load, d_store =
-            vec_bridge ~store_prec:d_store_prec ~prec ~lanes ~vtyp ~need_typedef ~fresh
+            vec_bridge ~store_prec:d_store_prec ~prec ~lanes ~vtyp ~need_typedef
           in
-          let b_load, _ =
-            vec_bridge ~store_prec:b_store_prec ~prec ~lanes ~vtyp ~need_typedef ~fresh
-          in
+          let b_load, _ = vec_bridge ~store_prec:b_store_prec ~prec ~lanes ~vtyp ~need_typedef in
           let stmts = separate hardline in
           (* The column groups of one tile pass: (offset from the pass's first column, valid lanes).
              A full pass is [rn] whole vectors; the column tail (gh-ocannl-620) is the leftover
@@ -8989,7 +8975,7 @@ module C_syntax (B : C_syntax_config) = struct
       let name = fresh "vget" in
       let offset = pp_array_offset (idcs, Lazy.force tn.Tn.dims) in
       let store_prec = Lazy.force tn.Tn.storage_prec in
-      let load, _store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef ~fresh in
+      let load, _store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
       emit (load ~width:lanes ~dst:name ~mem:(string (get_ident tn) ^^ brackets offset));
       name
     in
@@ -9014,7 +9000,7 @@ module C_syntax (B : C_syntax_config) = struct
             if not (Ops.equal_prec (comp_prec (Lazy.force tn.Tn.storage_prec)) prec) then
               raise Vectorization_declined;
             let held = fresh "vround" and rounded = fresh "vget" in
-            let load, store = vec_bridge ~store_prec:t ~prec ~lanes ~vtyp ~need_typedef ~fresh in
+            let load, store = vec_bridge ~store_prec:t ~prec ~lanes ~vtyp ~need_typedef in
             let mem = string held ^^ string "[0]" in
             emit (string (Printf.sprintf "%s %s[%d];" (B.typ_of_prec t) held lanes));
             emit (store ~width:lanes ~src:(vload tn idcs) ~mem);
@@ -9131,7 +9117,7 @@ module C_syntax (B : C_syntax_config) = struct
                  subexpression at a widened compute precision [prec] would run the wrong generator
                  and read past its lanes. Decline to vectorize so the serial path renders at storage
                  precision, matching [try_vectorize_reduce]'s [Skip_accum_pinned] decline. *)
-              if mentions_rng_conversion llsc && not (Ops.equal_prec store_prec prec) then
+              if Low_level.mentions_rng_conversion llsc && not (Ops.equal_prec store_prec prec) then
                 raise Vectorization_declined;
               match Hashtbl.add written ~key:tn.Tn.uid ~data:idcs with
               | `Ok -> ()
@@ -9165,9 +9151,7 @@ module C_syntax (B : C_syntax_config) = struct
                       let vname = fresh "vset" in
                       emit (string (vtyp ^ " " ^ vname ^ " = ") ^^ rhs ^^ semi);
                       let store_prec = Lazy.force tn.Tn.storage_prec in
-                      let _load, store =
-                        vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef ~fresh
-                      in
+                      let _load, store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
                       emit
                         (store ~width:lanes ~src:vname
                            ~mem:
@@ -10768,9 +10752,7 @@ module C_syntax (B : C_syntax_config) = struct
      zeroing nest had stored in a register across the barrier and lane 0's store-back, and the
      companion reading the conv output saw zeros in the last row it zeroed. *)
   let lane_restrict ~lane_selected tn =
-    match B.restrict_keyword with
-    | Some kw when not (List.mem lane_selected tn ~equal:Tn.equal) -> kw ^ " "
-    | _ -> ""
+    if List.mem lane_selected tn ~equal:Tn.equal then "" else B.restrict_keyword ^ " "
 
   let derive_kparams ~llc ~traced_store ~placements ~alias_candidates ~(merge_node : Tn.t option)
       ~idx_params =
@@ -11040,8 +11022,6 @@ module C_syntax (B : C_syntax_config) = struct
         ~alias_candidates:optimize_ctx.Low_level.alias_candidates ~merge_node ~idx_params
     in
     let body = ref empty in
-    if not (String.is_empty B.kernel_prep_line) then
-      body := !body ^^ string B.kernel_prep_line ^^ semi ^^ hardline;
 
     if Utils.debug_log_from_routines () && B.log_involves_file_management then
       let log_file_var_name =
@@ -11375,7 +11355,10 @@ module C_syntax (B : C_syntax_config) = struct
       | None -> params
       | Some (bytes, _) ->
           params
-          @ [ ("unsigned char *__restrict__ " ^ serial_scratch_ident, Kparam_serial_scratch bytes) ]
+          @ [
+              ( "unsigned char *" ^ B.restrict_keyword ^ " " ^ serial_scratch_ident,
+                Kparam_serial_scratch bytes );
+            ]
     in
     let args_docs =
       List.mapi params ~f:(fun pos (name, _) ->
@@ -11435,7 +11418,8 @@ module C_syntax (B : C_syntax_config) = struct
            (lparen ^^ hardline
            ^^ separate (comma ^^ hardline)
                 (args_docs
-                @ List.map locals ~f:(fun (typ, ident) -> string (typ ^ " *restrict " ^ ident)))
+                @ List.map locals ~f:(fun (typ, ident) ->
+                    string (typ ^ " *" ^ B.restrict_keyword ^ " " ^ ident)))
            ^^ rparen)
     in
     let call_args =
@@ -11675,7 +11659,8 @@ struct
     in
     { entries = Array.map rendered ~f:fst; assemble; assemble_units; attribute; key_text }
 
-  (* [compiles_source]: whether [compile_source] runs the vendor compiler, timed as the compile's
+  (* Render kernels into one source and compile it, attributing name-caused failures to the name.
+     [compiles_source]: whether [compile_source] runs the vendor compiler, timed as the compile's
      [device_s] ({!Compile_cost}); false for a backend that only retains the source and compiles it
      at link (Metal), where the link's time carries it. *)
   let drive ~batch ~names bindings lowereds ~includes ~builtins ?(conditional_includes = [])

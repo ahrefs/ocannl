@@ -779,7 +779,7 @@ configuration.
   (`C_syntax.grid_update_count`; repeated launches since gh-ocannl-933, top-level ones since
   gh-ocannl-1564, where `narrow_gebp_bench`'s `packmma_par` at n <= 32 lost 10x to serial on rog).
   The estimate multiplies only the Grid and its body extents, includes scalar `Local_scope` work,
-  charges a `Tile_mma` its MACs over `C_syntax.tile_mma_macs_per_update` (16: it renders as a
+  charges a `Tile_mma` its MACs over `Cost_model.tile_mma_macs_per_update` (16: it renders as a
   vector micro-kernel; MACs at par let a 2 x 16x32x32 launch through), and saturates before
   overflow; enclosing serial iterations cannot amortize their own fork/joins. The floor is fixed
   across machines (emitted code must not depend on the pool), is applied after safety checks, and
