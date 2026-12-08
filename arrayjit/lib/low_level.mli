@@ -468,6 +468,27 @@ val map_scalar_children :
     order, a [Get_dynamic]'s indices before its [dyn_value], a [Local_scope]'s body before its
     [orig_indices]. With [idx], an [Embed_index]'s index is mapped too. *)
 
+val fold_stmt_children :
+  stmt:('a -> t -> 'a) ->
+  scalar:('a -> scalar_t -> 'a) ->
+  ?idx:('a -> Indexing.axis_index -> 'a) ->
+  init:'a ->
+  t ->
+  'a
+(** The read-only twin of {!map_stmt_children} (row D1 of gh-ocannl-2666): folds over exactly the
+    children the map maps, in the same order, one layer deep. A walker recurses through its own
+    [stmt]/[scalar] and intercepts the constructors it decides on. A walker where a new constructor
+    must force a decision keeps its exhaustive hand match instead. *)
+
+val fold_scalar_children :
+  stmt:('a -> t -> 'a) ->
+  scalar:('a -> scalar_t -> 'a) ->
+  ?idx:('a -> Indexing.axis_index -> 'a) ->
+  init:'a ->
+  scalar_t ->
+  'a
+(** The scalar half of {!fold_stmt_children}, the read-only twin of {!map_scalar_children}. *)
+
 val map_indices : fidx:(Indexing.axis_index -> Indexing.axis_index) -> t -> t
 (** Recursively apply [fidx] to every {!Indexing.axis_index} occurrence in a statement tree
     ([Set]/[Set_dynamic]/[Set_from_vec] write indices, [Tile_mma] [d]/[a]/[b] base indices and

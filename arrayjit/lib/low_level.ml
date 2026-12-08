@@ -707,6 +707,37 @@ let map_scalar_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (
       let v3 = scalar v3 in
       Ternop (op, (v1, p1), (v2, p2), (v3, p3))
 
+let fold_stmt_children ~(stmt : 'a -> t -> 'a) ~(scalar : 'a -> scalar_t -> 'a) ?idx ~(init : 'a)
+    (c : t) : 'a =
+  let fold_idcs acc i = match idx with None -> acc | Some f -> Array.fold i ~init:acc ~f in
+  match c with
+  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
+      init
+  | Seq (a, b) -> stmt (stmt init a) b
+  | For_loop { body; _ } -> stmt init body
+  | Scan_loop { carried; body; _ } ->
+      stmt (List.fold carried ~init ~f:(fun acc c -> scalar acc c.init)) body
+  | If { cond = c, _; body } -> stmt (scalar init c) body
+  | Set { idcs; llsc; _ } -> scalar (fold_idcs init idcs) llsc
+  | Set_dynamic { idcs; dyn_value = v, _; llsc; _ } -> scalar (scalar (fold_idcs init idcs) v) llsc
+  | Set_from_vec { idcs; arg = v, _; _ } -> scalar (fold_idcs init idcs) v
+  | Set_local (_, llsc) -> scalar init llsc
+  | Tile_mma { d = _, di; a = _, ai; b = _, bi; fallback; _ } ->
+      stmt (fold_idcs (fold_idcs (fold_idcs init di) ai) bi) fallback
+
+let fold_scalar_children ~(stmt : 'a -> t -> 'a) ~(scalar : 'a -> scalar_t -> 'a) ?idx ~(init : 'a)
+    (sc : scalar_t) : 'a =
+  let fold_idcs acc i = match idx with None -> acc | Some f -> Array.fold i ~init:acc ~f in
+  match sc with
+  | Constant _ | Constant_bits _ | Get_local _ -> init
+  | Embed_index i -> ( match idx with None -> init | Some f -> f init i)
+  | Get (_, idcs) | Get_merge_buffer (_, idcs) -> fold_idcs init idcs
+  | Get_dynamic { idcs; dyn_value = v, _; _ } -> scalar (fold_idcs init idcs) v
+  | Local_scope { body; orig_indices; _ } -> fold_idcs (stmt init body) orig_indices
+  | Unop (_, (v, _)) -> scalar init v
+  | Binop (_, (v1, _), (v2, _)) -> scalar (scalar init v1) v2
+  | Ternop (_, (v1, _), (v2, _), (v3, _)) -> scalar (scalar (scalar init v1) v2) v3
+
 let rec map_indices ~fidx (c : t) : t =
   map_stmt_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx c
 

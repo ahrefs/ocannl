@@ -1004,7 +1004,8 @@ let () =
       | _ -> false)
 
 (* Row D1 of gh-ocannl-2666: the child maps ([map_stmt_children] / [map_scalar_children]) evaluate
-   their children left to right. The order the maps owe is the order the constructor declares its children, which
+   their children left to right, and the read-only fold twins visit exactly what the maps map, in
+   the same order. The order the maps owe is the order the constructor declares its children, which
    is the order its derived sexp prints them: each sample's visited children must occur in that
    order in the parent's sexp. Every child of a sample is distinct (its own node, its own symbol),
    so a child map that evaluates right to left -- what OCaml gives a constructor's arguments here --
@@ -1076,6 +1077,17 @@ let () =
     ignore (LL.map_scalar_children ~stmt ~scalar ~idx sc : LL.scalar_t);
     List.rev !log
   in
+  let fold_hooks =
+    ((fun acc s -> V_stmt s :: acc), (fun acc s -> V_scalar s :: acc), fun acc ix -> V_idx ix :: acc)
+  in
+  let fold_visits_stmt c =
+    let stmt, scalar, idx = fold_hooks in
+    List.rev (LL.fold_stmt_children ~stmt ~scalar ~idx ~init:[] c)
+  in
+  let fold_visits_scalar sc =
+    let stmt, scalar, idx = fold_hooks in
+    List.rev (LL.fold_scalar_children ~stmt ~scalar ~idx ~init:[] sc)
+  in
   (* [in_order parent visits]: each visited child's sexp occurs in [parent]'s sexp after the
      previous one's, and there are at least two, so the order is observable. *)
   let in_order parent visits =
@@ -1088,7 +1100,38 @@ let () =
                   Option.map (String.substr_index text ~pos ~pattern:child) ~f:(fun at ->
                       at + String.length child))))
   in
+  let same_visits a b =
+    List.equal (fun x y -> Sexp.equal (sexp_of_visit x) (sexp_of_visit y)) a b
+  in
   p_all "map_stmt_children maps every statement's children left to right, in declaration order"
     stmts ~f:(fun (_, c) -> in_order (LL.sexp_of_t c) (map_visits_stmt c));
   p_all "map_scalar_children maps every scalar's children left to right, in declaration order"
-    scalars ~f:(fun (_, sc) -> in_order (LL.sexp_of_scalar_t sc) (map_visits_scalar sc))
+    scalars ~f:(fun (_, sc) -> in_order (LL.sexp_of_scalar_t sc) (map_visits_scalar sc));
+  (* The twin claims run over every constructor: the multi-child samples above plus the rest. *)
+  let other_stmts : (string * LL.t) list =
+    [
+      ("Noop", LL.Noop);
+      ("Comment", LL.Comment "d1");
+      ("Staged_compilation", LL.Staged_compilation (fun () -> assert false));
+      ("Zero_out", zero w2);
+      ("Declare_local", declare_local sc_id);
+      ("Workgroup_barrier", LL.Workgroup_barrier);
+      ("For_loop", loop ~upto:1 i (set_at w2 (iter i) (rd n_a)));
+      ("Set_local", LL.Set_local (sc_id, rd n_a));
+    ]
+  in
+  let other_scalars : (string * LL.scalar_t) list =
+    [
+      ("Constant", c 1.0);
+      ("Constant_bits", LL.Constant_bits 1L);
+      ("Get_local", LL.Get_local sc_id);
+      ("Embed_index", embed i);
+      ("Get_merge_buffer", LL.Get_merge_buffer (w2, [| iter i; iter j |]));
+      ("Unop", LL.Unop (Ops.Neg, (rd n_a, single)));
+    ]
+  in
+  p_all "fold_stmt_children visits exactly the children map_stmt_children maps, in its order"
+    (stmts @ other_stmts) ~f:(fun (_, c) -> same_visits (fold_visits_stmt c) (map_visits_stmt c));
+  p_all "fold_scalar_children visits exactly the children map_scalar_children maps, in its order"
+    (scalars @ other_scalars) ~f:(fun (_, sc) ->
+      same_visits (fold_visits_scalar sc) (map_visits_scalar sc))
