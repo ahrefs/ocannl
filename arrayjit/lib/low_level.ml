@@ -14391,18 +14391,16 @@ let hosted_constant_inits_to_link_time (plc : Tn.Placements.t) (traced_store : t
     let hosted = Set.of_list (module Tnode) hosted in
     let rec rewrite (c : t) : t =
       match c with
-      | Seq (c1, c2) -> (
-          match (rewrite c1, rewrite c2) with Noop, c | c, Noop -> c | c1, c2 -> Seq (c1, c2))
-      | For_loop ({ body; _ } as f) -> (
-          match rewrite body with Noop -> Noop | body -> For_loop { f with body })
-      | If ({ body; _ } as i) -> (
-          match rewrite body with Noop -> Noop | body -> If { i with body })
-      (* gh-ocannl-696: the scan's inits are kept as they are (they only read); its body loses the
-         hosted writes like any loop body, and an emptied body still rotates, so the scan stays. *)
-      | Scan_loop ({ body; _ } as sc) -> Scan_loop { sc with body = rewrite body }
-      | Set { tn; _ } when Set.mem hosted tn -> Noop
-      | Zero_out tn when Set.mem hosted tn -> Noop
-      | c -> c
+      | (Set { tn; _ } | Zero_out tn) when Set.mem hosted tn -> Noop
+      | Tile_mma _ -> c
+      | _ -> (
+          (* Scalars only read, so they are kept as they are (a scan's inits too). *)
+          match map_stmt_bodies ~stmt:rewrite c with
+          | Seq (Noop, c) | Seq (c, Noop) -> c
+          | For_loop { body = Noop; _ } | If { body = Noop; _ } -> Noop
+          (* gh-ocannl-696: a scan's body loses the hosted writes like any loop body, but an emptied
+             body still rotates, so the scan stays. *)
+          | c -> c)
     in
     let llc = rewrite llc in
     Set.iter hosted ~f:(fun tn ->
