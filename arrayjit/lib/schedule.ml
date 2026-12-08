@@ -1100,21 +1100,27 @@ let apply_op (llc : Low_level.t) (op : optop) : Low_level.t =
                   (Constant (Float.of_int n), iprec) )
             in
             let guard body = If { cond = (cond, iprec); body } in
-            let rec mask = function
-              | Seq (a, b) -> Seq (mask a, mask b)
-              | For_loop fc' -> For_loop { fc' with body = mask fc'.body }
-              | If { cond; body } -> If { cond; body = mask body }
+            let rec mask stmt =
+              match stmt with
+              | Seq (a, b) ->
+                  (* The second statement first, as the refusals below have always been reached: of
+                     two refused statements, the later one is reported. *)
+                  let b = mask b in
+                  let a = mask a in
+                  Seq (a, b)
+              (* A guard's condition is kept; only its body is masked. *)
+              | For_loop _ | If _ | Noop | Comment _ | Declare_local _ ->
+                  map_stmt_bodies ~stmt:mask stmt
               (* gh-ocannl-696: guarded whole -- a padded iteration runs none of the scan, and a
                  guard inside its body would make the carried update conditional, which the
                  construct forbids. *)
               | (Set _ | Set_dynamic _ | Set_from_vec _ | Set_local _ | Zero_out _ | Scan_loop _) as
                 stmt ->
                   guard stmt
-              | (Noop | Comment _ | Declare_local _) as stmt -> stmt
               | Workgroup_barrier ->
                   (* Uniformly reached with or without the guard (the padded loop is Serial), and
                      must stay so: never guard a barrier. *)
-                  Workgroup_barrier
+                  stmt
               | Staged_compilation _ ->
                   refuse
                     ("Schedule.Pad: opaque Staged_compilation in the body of "
