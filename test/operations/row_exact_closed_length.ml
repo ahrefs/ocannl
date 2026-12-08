@@ -50,10 +50,7 @@ let wrap_case ~b ~o ~dims () =
       ~f:(fun _ -> 0.)
   in
   (* A refusal can taint the open suffix (gh-ocannl-1301): discard it before the next case. *)
-  Exn.protect
-    ~f:(fun () -> ignore (TDSL.wrap ~l:"data" ~b ~o nd () : Tensor.t))
-    ~finally:(fun () ->
-      if Option.is_some (Shape.taint_provenance ()) then Tensor.rewind_to_last_closure ())
+  Shape_test.with_rewind (fun () -> ignore (TDSL.wrap ~l:"data" ~b ~o nd () : Tensor.t))
 
 let origin : Row.constraint_origin list = []
 let dim d = Row.get_default_dim ~d ()
