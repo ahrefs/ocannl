@@ -17,10 +17,10 @@
    gradient and cell for cell, both sides of equality (no tolerance): the bf16 result is the twin's
    narrowed once (round to nearest even); and, host-side, a per-step bf16 accumulation would give
    something else in some cell, so the inputs discriminate. Two schedules that must agree with the
-   default: the privatized preset ([Autotune.extend_with_privatize] over the backend's default
-   preset, whose tiles are judged against the program it is handed), and, where the untuned CUDA/HIP
-   default seeds (the [widens] leg), the seeded default, whose shipped accumulator tiles over the
-   bf16 gradients are all minted at the accumulator precision -- the tile that rounded every step in
+   default: the privatized preset ([Autotune.privatize_extension] over the backend's default preset,
+   whose tiles are judged against the program it is handed), and, where the untuned CUDA/HIP default
+   seeds (the [widens] leg), the seeded default, whose shipped accumulator tiles over the bf16
+   gradients are all minted at the accumulator precision -- the tile that rounded every step in
    [gpt2_mini_train]'s bf16 backward on gfx1151. Digits go to stderr. *)
 
 (* cc-fp-contract: exact-operands -- a product of two multiples of 1/8 is representable in f32, so a
@@ -178,8 +178,8 @@ let () =
       else []
     in
     let extended =
-      Autotune.extend_with_privatize ~accum_prec:Ll_test.backend_accum_prec ~static_indices:[]
-        preset opt
+      Autotune_fixtures.extend_with_privatize ~accum_prec:Ll_test.backend_accum_prec
+        ~static_indices:[] preset opt
     in
     privatized :=
       List.count extended ~f:(function

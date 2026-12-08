@@ -60,7 +60,7 @@ open Base
       {!model_default}'s pick instead, which no candidate reproduces (its placement pre-search
       changes the program), so there the floor is the seeded plan, not the step that ships untuned,
       until gh-ocannl-1253 starts the model's pick from this plan. Each preset is additionally
-      seeded in a {e privatized} variant ({!extend_with_privatize}): per segment, every materialized
+      seeded in a {e privatized} variant ({!privatize_extension}): per segment, every materialized
       read-modify-write accumulator is contracted into a per-thread register tile
       ({!Ir.Schedule.optop.Privatize}) over its serial reduction loop where the op's preconditions
       permit — a routine-local accumulator beats a device-memory RMW, and on Metal it sidesteps the
@@ -996,26 +996,12 @@ val sketch_schedule :
 val with_sketch_builder_fault : (sketch_params -> unit) -> (unit -> 'a) -> 'a
 (** Test seam: see {!Sketch_families.with_sketch_builder_fault} (gh-ocannl-1390). *)
 
-val extend_with_privatize :
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Schedule.schedule ->
-  Ir.Low_level.optimized ->
-  Ir.Schedule.schedule
-(** The privatized preset extension used by the fissioned candidates: appends a
-    [Schedule.privatize ~accum_prec ~target ~over] for every materialized read-modify-write
-    accumulator detected in the schedule's application to the segment — [over] being the outermost
-    enclosing [Serial] loop whose symbol the access vector does not mention and whose subtree
-    contains no hardware-typed loop. Each proposal is validated by try-applying the grown schedule
-    against a hermetic copy of the segment (proposals violating the op's preconditions are dropped),
-    so the result always applies cleanly where the input schedule does. Exposed for tests. *)
-
 type privatize_drop = {
   pd_target : Ir.Tnode.t;  (** The accumulator the proposal would privatize. *)
   pd_over : Ir.Indexing.symbol;  (** The serial loop it would privatize over. *)
   pd_cause : Ir.Schedule_outcome.cause;  (** The refusal that dropped it. *)
 }
-(** A {!extend_with_privatize} proposal the op refused. *)
+(** A {!privatize_extension} proposal the op refused. *)
 
 val privatize_extension :
   accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
@@ -1023,11 +1009,17 @@ val privatize_extension :
   Ir.Schedule.schedule ->
   Ir.Low_level.optimized ->
   Ir.Schedule.schedule * privatize_drop list
-(** {!extend_with_privatize} beside the proposals it dropped, in detection order. Where a search's
-    privatized presets drop proposals, they reach its report as [privatize_drops] (gh-ocannl-1438);
-    this is where a census of [Privatize]'s refusals on segments no search compiles reads them
-    (gh-ocannl-1395: [test/operations/privatize_census]). Empty when the input schedule itself does
-    not apply. *)
+(** The privatized preset extension used by the fissioned candidates: appends a
+    [Schedule.privatize ~accum_prec ~target ~over] for every materialized read-modify-write
+    accumulator detected in the schedule's application to the segment — [over] being the outermost
+    enclosing [Serial] loop whose symbol the access vector does not mention and whose subtree
+    contains no hardware-typed loop. Each proposal is validated by try-applying the grown schedule
+    against a hermetic copy of the segment (proposals violating the op's preconditions are dropped),
+    so the schedule returned always applies cleanly where the input schedule does. Returned beside
+    the proposals it dropped, in detection order. Where a search's privatized presets drop
+    proposals, they reach its report as [privatize_drops] (gh-ocannl-1438); this is where a census
+    of [Privatize]'s refusals on segments no search compiles reads them (gh-ocannl-1395:
+    [test/operations/privatize_census]). Empty when the input schedule itself does not apply. *)
 
 type sr_site = {
   sr_axis : Ir.Indexing.symbol;  (** The reduction loop to split. *)
@@ -1329,7 +1321,7 @@ val admitted_timing_ms : timing_result -> float option
 (** The shared admission gate for the consumers that RANK: candidate selection, the calibration
     rows, the roofline consistency check, cache attribution. Returns a positive finite [ms] only for
     an uncontended result; a refused or degenerate result is [None]. Deliberately NOT the gate for
-    {!queued_batch_depth}, which chooses a scale rather than consuming a measurement
+    {!queued_batch_depth_with_cap}, which chooses a scale rather than consuming a measurement
     (gh-ocannl-888). *)
 
 (** What a candidate's timing is a measurement of (gh-ocannl-755), selected by config
@@ -3298,16 +3290,17 @@ val queue_depth_cap_for_backend : Ir.Backend_intf.backend_facts -> int
     neighboring pure calibration seams so the backend scoping of gh-ocannl-892 is pinned without
     running a full search. *)
 
-val queued_batch_depth : timing_result -> int
+val queued_batch_depth_with_cap : max_depth:int -> timing_result -> int
 (** How many launches {!Queued} puts in one batch, given an estimate of what one launch plus one
-    synchronization costs. Aims at ~10 ms of wall time per batch, capped at 2048 launches and
-    floored at 1 — so a routine at or above the target is batched at depth 1 and measured exactly as
-    {!Isolated} measures it, and a microsecond routine cannot mint an unbounded batch. A
-    non-positive or NaN estimate is a clock that resolved nothing rather than a zero-cost kernel and
-    batches at the cap; an infinite one floors at 1, the far end of the scale the policy is for.
-    Total, over every float and every verdict: a positive subnormal estimate saturates rather than
-    raising. Exposed because those two boundaries are what a regression would cross silently: a
-    depth stuck at 1 turns a queued search back into an isolated one.
+    synchronization costs. Aims at ~10 ms of wall time per batch, capped at [max_depth] launches
+    ({!queue_depth_cap_for_backend}'s value, 2048 on CUDA/HIP) and floored at 1 — so a routine at or
+    above the target is batched at depth 1 and measured exactly as {!Isolated} measures it, and a
+    microsecond routine cannot mint an unbounded batch. A non-positive or NaN estimate is a clock
+    that resolved nothing rather than a zero-cost kernel and batches at the cap; an infinite one
+    floors at 1, the far end of the scale the policy is for. Total, over every float and every
+    verdict: a positive subnormal estimate saturates rather than raising. Exposed because those two
+    boundaries are what a regression would cross silently: a depth stuck at 1 turns a queued search
+    back into an isolated one.
 
     [contended] is deliberately unread (gh-ocannl-888). The 2x-majority rule judges a ~10 ms batch,
     while this estimate is one dispatch plus one synchronization, whose dispersion on a GPU is the
@@ -3315,31 +3308,6 @@ val queued_batch_depth : timing_result -> int
     a measurement — an overestimate only shortens the batch, an underestimate is capped — and a
     deeper batch is the remedy for that dispersion, so the refusal belongs downstream in the timed
     loop, where the window judged IS a batch. *)
-
-val refine_queued_batch_depth : single_ms:float -> probe_depth:int -> probe_ms:float -> int * float
-(** Refines a provisional queued depth from the synchronized single-launch minimum and the wall
-    minimum of a batch at [probe_depth]. Returns the final depth and its estimated whole-batch wall.
-    The two observations separate fixed synchronization cost from marginal launch cost, so even a
-    shallow provisional batch reaches the ~10 ms contention scale rather than counting a fraction of
-    the fixed cost against every launch. A probe exactly at the target keeps its depth; one that
-    overshoots is interpolated back inside the measured bracket. An unresolved pair requests a
-    doubled retry and returns [nan] for the wall rather than jumping to the cap or labeling the
-    shallow probe as a cap-wall estimate; repeated unresolved batch pairs eventually reach the
-    2048-launch memory cap, which {!calibrate_and_time} then bounds by the deepest depth measured
-    within the target (gh-ocannl-1096). Exposed as the deterministic policy seam for tests. *)
-
-val refine_queued_batch_depth_between :
-  base_depth:int -> base_ms:float -> probe_depth:int -> probe_ms:float -> int * float
-(** The same affine refinement between two batch observations. An already-target-sized [base_ms] is
-    retained only when the pair's inferred fixed component is below the target and no more negative
-    than a quarter of the larger of the target and [base_ms] (the noise tolerance matching the 25%
-    confirmation step, relative to the base's wall since gh-ocannl-1098 so that a slow candidate's
-    slightly superlinear pair still fits), and only when the base is the fit's first target
-    crossing; a resolved base further over the target projects to that crossing instead, shallower
-    than the base. This is the depth-separated confirmation that keeps a shared fixed stall or a
-    physically invalid fit from selecting a shallow final depth while preserving legitimate
-    submit/sync overhead. Otherwise an unresolved pair requests a deeper retry and reports a [nan]
-    wall. Exposed as the deterministic validation-policy seam for tests. *)
 
 val rescue_depth : observed:(int * float) list -> int option
 (** The depth of the one rescue probe a CUDA/HIP calibration makes before refusing a candidate whose
@@ -3349,15 +3317,6 @@ val rescue_depth : observed:(int * float) list -> int option
     strictly shallower than that batch; [None] when no depth lies between. The rescue must still
     measure a batch within the full target. Exposed so a test can tell the rescue from the probes
     before it. *)
-
-val sample_min : repeats:int -> sample:(unit -> timing_sample) -> timing_result
-(** Pure sampling-policy seam used by calibration and the timed loop (gh-ocannl-855). Takes at least
-    [max 16 repeats] samples; after that floor is met, tops up until their accumulated
-    [per_launch_ms] reaches ~25 ms or 64 samples have been taken. Thus [repeats > 64] deliberately
-    overrides the top-up limit. Reports [contended] when at least half the raw [contention_ms]
-    samples exceed their minimum by 2x — dispersion only; a minimum that is non-positive or
-    non-finite is refused by {!admitted_timing_ms} instead. Exposed so tests can inject a
-    deterministic clock. Equal to [window_result (sample_window ~repeats ~sample ())]. *)
 
 type hopeless = {
   hopeless_ms : float;  (** The cut window's minimum [per_launch_ms]. *)
@@ -3378,23 +3337,29 @@ val sample_window :
   sample:(unit -> timing_sample) ->
   unit ->
   timing_sample list
-(** {!sample_min}'s loop, returning the window itself, oldest first. [prior] (default empty) is a
-    window already taken, which the loop resumes under the same stopping rule rather than restarting
-    (gh-ocannl-1074): a resumed window stops exactly where one uninterrupted window over the same
-    samples would, so it takes no fresh sample when [prior] already meets the floor and the top-up
-    budget. [hopeless] (default: never) is asked after every fresh sample with the window so far,
-    oldest first, and when it answers the loop raises {!Timing_hopeless} at once (gh-ocannl-1527).
-    [bounded] (default: never, gh-ocannl-1666) is asked before each fresh sample once the window
-    holds [max 1 repeats] samples; when it answers [true] the window ends there and is returned --
-    an admitted reading, unlike a hopeless one. {!window_bounded} is the rule the tuner passes. *)
+(** The sampling policy shared by calibration and the timed loop (gh-ocannl-855), returning the
+    window itself, oldest first; {!window_result} reads it. Takes at least [max 16 repeats] samples;
+    after that floor is met, tops up until their accumulated [per_launch_ms] reaches ~25 ms or 64
+    samples have been taken. Thus [repeats > 64] deliberately overrides the top-up limit. [prior]
+    (default empty) is a window already taken, which the loop resumes under the same stopping rule
+    rather than restarting (gh-ocannl-1074): a resumed window stops exactly where one uninterrupted
+    window over the same samples would, so it takes no fresh sample when [prior] already meets the
+    floor and the top-up budget. [hopeless] (default: never) is asked after every fresh sample with
+    the window so far, oldest first, and when it answers the loop raises {!Timing_hopeless} at once
+    (gh-ocannl-1527). [bounded] (default: never, gh-ocannl-1666) is asked before each fresh sample
+    once the window holds [max 1 repeats] samples; when it answers [true] the window ends there and
+    is returned -- an admitted reading, unlike a hopeless one. {!window_bounded} is the rule the
+    tuner passes. *)
 
 val window_result : timing_sample list -> timing_result
-(** A window's reading: its minimum [per_launch_ms], its sample count, its [spread], and the
-    dispersion-only verdict {!sample_min} documents, as both [dispersed] and [contended]. *)
+(** A window's reading: its minimum [per_launch_ms], its sample count, its [spread], and a
+    dispersion-only verdict, as both [dispersed] and [contended]: at least half the raw
+    [contention_ms] samples exceed their minimum by 2x. A minimum that is non-positive or non-finite
+    is refused by {!admitted_timing_ms} instead. *)
 
 val hopeless_ratio : float
 (** 4: how far over its reference a window's minimum must be for {!hopeless_window} to cut it --
-    twice the 2x {!sample_min} ratio at which a sample counts as a stall. *)
+    twice the 2x {!window_result} ratio at which a sample counts as a stall. *)
 
 val hopeless_min_samples : int
 (** 3: the fewest samples {!hopeless_window} cuts on. *)
@@ -3555,6 +3520,38 @@ type affine_fit = {
 }
 (** One affine fit of a calibration, as the refinement computed it. *)
 
+val fit_queued_batch_depth_between_with_cap :
+  min_depth:int ->
+  max_depth:int ->
+  base_depth:int ->
+  base_ms:float ->
+  probe_depth:int ->
+  probe_ms:float ->
+  int * float * affine_fit
+(** Refines a queued depth from two batch observations: the wall minimum [base_ms] of a batch at
+    [base_depth] (the synchronized single-launch minimum at depth 1) and [probe_ms] at the deeper
+    [probe_depth]. Returns the final depth, at most [max_depth], its estimated whole-batch wall, and
+    the fit that chose it. [min_depth] floors a resolved fit's depth only where the base is a
+    depth-2 batch whose fit puts the fixed term below the target and the marginal work within it
+    (gh-ocannl-1184: the measured depth-2 batch is kept); every other resolved fit floors at 1, so a
+    fit whose marginal work alone exceeds the target can return depth 1 whatever [min_depth] says.
+    The two observations separate fixed synchronization cost from marginal launch cost, so even a
+    shallow provisional batch reaches the ~10 ms contention scale rather than counting a fraction of
+    the fixed cost against every launch. A probe exactly at the target keeps its depth; one that
+    overshoots is interpolated back inside the measured bracket. An already-target-sized [base_ms]
+    is retained only when the pair's inferred fixed component is below the target and no more
+    negative than a quarter of the larger of the target and [base_ms] (the noise tolerance matching
+    the 25% confirmation step, relative to the base's wall since gh-ocannl-1098 so that a slow
+    candidate's slightly superlinear pair still fits), and only when the base is the fit's first
+    target crossing; a resolved base further over the target projects to that crossing instead,
+    shallower than the base. This is the depth-separated confirmation that keeps a shared fixed
+    stall or a physically invalid fit from selecting a shallow final depth while preserving
+    legitimate submit/sync overhead. An unresolved pair requests a doubled retry and returns [nan]
+    for the wall rather than jumping to the cap or labeling the shallow probe as a cap-wall
+    estimate; repeated unresolved batch pairs eventually reach [max_depth], which
+    {!calibrate_and_time_with_retry_observer} then bounds by the deepest depth measured within the
+    target (gh-ocannl-1096). Exposed as the deterministic calibration policy seam for tests. *)
+
 type batch_decision = {
   phase : string option;
       (** The caller's [phase]: for a {!tune} candidate, the search phase as its [autotune_progress]
@@ -3610,9 +3607,9 @@ type timed_window = {
   wall_ms : float;  (** The window's summed batch wall. *)
   median_wall_ms : float;
       (** The median of the same batch walls. A bound that must hold whenever the contention claim
-          is not bypassed belongs on it rather than on the mean: {!sample_min} declares [contended]
-          on a majority of the window exceeding twice its floor, and a median is unmoved by a
-          stalled minority while one long batch moves a mean without limit. *)
+          is not bypassed belongs on it rather than on the mean: {!window_result} declares
+          [contended] on a majority of the window exceeding twice its floor, and a median is unmoved
+          by a stalled minority while one long batch moves a mean without limit. *)
   spread : float;  (** The window's {!field-timing_result.spread}, from the same samples. *)
 }
 (** A window of {!time_routine}'s timed loop (gh-ocannl-994): the window a reading is a minimum
@@ -3655,16 +3652,17 @@ type timing_call = {
     separate seams that fired at the depth decision, at each probe, at a retry and at the window,
     which consumers had to stitch together by arrival order. The launches the call dispatched are
     [1 + calibration_launches + depth * (samples - reused)] summed over [window] and
-    [discarded_window] (the 1 is {!time_routine}'s warmup; {!calibrate_and_time} has none). *)
+    [discarded_window] (the 1 is {!time_routine}'s warmup; {!calibrate_and_time_with_retry_observer}
+    has none). *)
 
 val install_timing_call_observer : (timing_call -> unit) -> unit
-(** Adds an observer of every {!time_routine} / {!calibrate_and_time} call that returns IN THE
-    CALLING DOMAIN, for the rest of the domain's life, after the observers already installed there.
-    Trace-only (gh-ocannl-1263): observing changes nothing measured or ranked -- an observer that
-    raises is reported on stderr and dropped (a process-fatal exception excepted), so the call still
-    returns its reading (gh-ocannl-2246) -- and a search running in another domain neither reaches
-    nor disturbs it — the treatment [autotune_log] got for searches in different domains (see
-    {!with_streams}). A newly spawned domain starts with none. How the benchmarks'
+(** Adds an observer of every {!time_routine} / {!calibrate_and_time_with_retry_observer} call that
+    returns IN THE CALLING DOMAIN, for the rest of the domain's life, after the observers already
+    installed there. Trace-only (gh-ocannl-1263): observing changes nothing measured or ranked -- an
+    observer that raises is reported on stderr and dropped (a process-fatal exception excepted), so
+    the call still returns its reading (gh-ocannl-2246) -- and a search running in another domain
+    neither reaches nor disturbs it — the treatment [autotune_log] got for searches in different
+    domains (see {!with_streams}). A newly spawned domain starts with none. How the benchmarks'
     [BENCH_TIMING_TRACE] is installed. No configuration selects it. *)
 
 type compile_record = {
@@ -3736,23 +3734,6 @@ val with_timing_call_raised_observer : (timing_call_raised -> unit) -> (unit -> 
 exception Timing_stopped
 (** Raised by {!time_routine} when its [stop] answers [true] (gh-ocannl-1556). *)
 
-val calibrate_and_time :
-  retry_contended:bool ->
-  timing:timing_mode ->
-  repeats:int ->
-  queue_depth_cap:int ->
-  batch:(int -> float) ->
-  timing_result
-(** {!time_routine} after its warmup — the calibration and the timed loop, the domain's
-    {!with_timing_call_observer} observers included — with the device reduced to [batch depth],
-    which must dispatch [depth] launches back to back, synchronize once and return the wall in
-    milliseconds. [queue_depth_cap] is {!queue_depth_cap_for_backend}'s value for the backend being
-    modelled; it also selects between the CUDA/HIP affine calibration and the historical cc/Metal
-    single estimate. Exposed so a test can drive the whole timing policy on an injected clock and
-    count its launches exactly (gh-ocannl-1074). [retry_contended] is
-    {!retry_contended_window_for_backend}'s value for the backend being modelled; it enables one
-    retry only under [Queued], never [Isolated]. *)
-
 val calibrate_and_time_with_retry_observer :
   hopeless_against:float option ->
   prior_depth:int option ->
@@ -3766,14 +3747,20 @@ val calibrate_and_time_with_retry_observer :
   queue_depth_cap:int ->
   batch:(int -> float) ->
   timing_result
-(** {!calibrate_and_time} with the per-call observers that drive search accounting, and the
-    [dispersion] policy {!time_routine} picks with {!dispersion_policy_for_backend}
-    ({!calibrate_and_time} itself is [Refuse_dispersed]). [on_retry] runs once when a fresh
-    contention retry starts, before any retry dispatch; [on_call] receives the call's {!timing_call}
-    record as {!time_routine}'s does, its [setup_ms] timed from this call's own start and its
-    [tagged] false. [phase] is reported as {!batch_decision}'s, and [hopeless_against] ([None]:
-    never) cuts as {!time_routine}'s does, and [prior_depth] ([None]: none) settles as its does. The
-    original helper remains a no-op-observer, phase-less wrapper for source compatibility. *)
+(** {!time_routine} after its warmup — the calibration and the timed loop, the domain's
+    {!with_timing_call_observer} observers included — with the device reduced to [batch depth],
+    which must dispatch [depth] launches back to back, synchronize once and return the wall in
+    milliseconds. [queue_depth_cap] is {!queue_depth_cap_for_backend}'s value for the backend being
+    modelled; it also selects between the CUDA/HIP affine calibration and the historical cc/Metal
+    single estimate. Exposed so a test can drive the whole timing policy on an injected clock and
+    count its launches exactly (gh-ocannl-1074). [retry_contended] is
+    {!retry_contended_window_for_backend}'s value for the backend being modelled; it enables one
+    retry only under [Queued], never [Isolated]. [dispersion] is the policy {!time_routine} picks
+    with {!dispersion_policy_for_backend}. [on_retry] runs once when a fresh contention retry
+    starts, before any retry dispatch; [on_call] receives the call's {!timing_call} record as
+    {!time_routine}'s does, its [setup_ms] timed from this call's own start and its [tagged] false.
+    [phase] is reported as {!batch_decision}'s, and [hopeless_against] ([None]: never) cuts as
+    {!time_routine}'s does, and [prior_depth] ([None]: none) settles as its does. *)
 
 val retry_contended_window_for_backend : Ir.Backend_intf.backend_facts -> bool
 (** Whether a backend's contended queued windows get one immediate retry: its

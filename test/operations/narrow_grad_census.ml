@@ -15,8 +15,8 @@
    plain-cell accumulation is reduction-outer as lowered ([opt.source], the population the next
    claim needs), every one opens its cell's loops first in the optimized routine ([opt.llc]), and
    the positional table's gradient is one of them, named; - the tiles: the privatized preset over
-   the whole routine ([Autotune.extend_with_privatize], each proposal over a target's outermost
-   serial reduction loop), under a HIP-like accumulator resolution (narrow floats widen to f32, as
+   the whole routine ([Autotune.privatize_extension], each proposal over a target's outermost serial
+   reduction loop), under a HIP-like accumulator resolution (narrow floats widen to f32, as
    [bf16_arithmetic=auto] resolves on HIP, CUDA, cc and Metal), mints at least a few [acc] tiles
    over bf16 gradients, and every one is f32. The tiles are read off the applied program, not off
    the ops. *)
@@ -152,7 +152,7 @@ let () =
 (* The tiles: the privatized preset over the whole routine, applied to a hermetic copy. *)
 let () =
   let scratch = LL.hermetic_copy opt in
-  let sched = Autotune.extend_with_privatize ~accum_prec ~static_indices:[] [] scratch in
+  let sched = Autotune_fixtures.extend_with_privatize ~accum_prec ~static_indices:[] [] scratch in
   let applied = Sched.apply sched scratch in
   let written = Hash_set.create (module Tn) in
   Ll_test.walk applied.LL.llc ~on_stmt:(function

@@ -323,6 +323,15 @@
  (modules tune_counts)
  (libraries base stdio arrayjit.autotune arrayjit.verdict))
 
+; Fixed instantiations of the autotuner's timing and seeding seams that only tests call (audit
+; AT-27): the library exports the policy functions, and these conveniences over them live here.
+
+(library
+ (name autotune_fixtures)
+ (package neural_nets_lib)
+ (modules autotune_fixtures)
+ (libraries base arrayjit.ir arrayjit.autotune))
+
 ; The scripted-search harness of the autotune tests: the measurement, attempt and budget-clock
 ; seams, per-search settings and cache-I/O recording around a search whose ranking the test scripts.
 ; A test reading the search's stderr captures it through [stderr_capture].

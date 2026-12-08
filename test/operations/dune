@@ -1920,7 +1920,7 @@
   ll_test
   arrayjit.utils
   arrayjit.context
-  arrayjit.autotune)
+  autotune_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2369,6 +2369,7 @@
   arrayjit.ir
   arrayjit.utils
   arrayjit.autotune
+  autotune_fixtures
   arrayjit.context))
 
 ; gh-ocannl-1621: every timing window of a search starts from the training state its lineage held
@@ -12428,7 +12429,7 @@
   test_utils
   arrayjit.verdict
   arrayjit.context
-  arrayjit.autotune)
+  autotune_fixtures)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -12488,7 +12489,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.context
-  arrayjit.autotune)
+  autotune_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12512,7 +12513,8 @@
   ll_test
   arrayjit.utils
   arrayjit.context
-  arrayjit.autotune)
+  arrayjit.autotune
+  autotune_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

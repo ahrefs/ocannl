@@ -91,7 +91,7 @@ let run_fixture ~stride ~initial ~tag ?schedule prec =
         let sched =
           match schedule with
           | Split_unrolled -> preset
-          | _ -> Autotune.extend_with_privatize ~accum_prec ~static_indices:[] preset opt
+          | _ -> Autotune_fixtures.extend_with_privatize ~accum_prec ~static_indices:[] preset opt
         in
         [ Sched.apply sched opt ])
   in
@@ -249,7 +249,9 @@ let run_fixture_2d g ~initial ~tag ?(privatize = false) prec =
     else
       Some
         (fun opt ->
-          let sched = Autotune.extend_with_privatize ~accum_prec ~static_indices:[] [] opt in
+          let sched =
+            Autotune_fixtures.extend_with_privatize ~accum_prec ~static_indices:[] [] opt
+          in
           [ Sched.apply sched opt ])
   in
   let name = Printf.sprintf "ncgr2d_%s_%d_%d" tag g.stride_h g.stride_w in

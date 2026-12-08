@@ -2993,7 +2993,7 @@ files.
   under `isolated` it is not a throughput number at all (the gh-ocannl-728 arc compared one to a
   batched harness figure and the agreement was a coincidence of two instrument errors). And the
   batch depth is the thing to check when a queued search behaves like an isolated one:
-  `Autotune.queued_batch_depth` targets ~10 ms of wall per batch and floors at 1. CUDA/HIP cap at
+  `Autotune.queued_batch_depth_with_cap` targets ~10 ms of wall per batch and floors at 1. CUDA/HIP cap at
   2048; cc and Metal retain the historical 200 cap (Metal's measured ~59-launch target is below
   both, while raising cc's cap only multiplied CPU-suite cost). A routine slower than 10 ms per
   launch is measured identically in both modes by construction —
@@ -3047,7 +3047,7 @@ files.
   **Every unresolved outcome is then wall-bounded** (gh-ocannl-1096): the cap bounds launches, not
   wall, and a ~61 ms gfx1151 candidate whose slightly superlinear batches never fit was timed in
   126 s batches, 2016 s for one call. A
-  NaN-wall outcome of `calibrate_and_time` now settles no deeper than the deepest depth it MEASURED
+  NaN-wall outcome of `calibrate_and_time_with_retry_observer` now settles no deeper than the deepest depth it MEASURED
   within the target (depth 1 when none): slow candidates fall back to the isolated reading, a fast
   one whose deeper probes stalled keeps its deepest clean batch, and one whose single launch owed
   it a batch but that measured none within the target first takes ONE rescue probe at the
@@ -3169,13 +3169,13 @@ files.
   scale error** (gh-ocannl-888). The queued calibration samples ONE dispatch plus one host sync;
   on a GPU the dispersion of that quantity is the round trip's own heavy tail, and a majority above
   2x the minimum is ordinary rather than evidence of a host stall — a 08-31 CUDA probe read
-  0.143874 / 0.052629 / 0.016898 ms. When `queued_batch_depth` refused on that verdict, the refusal
+  0.143874 / 0.052629 / 0.016898 ms. When `queued_batch_depth_with_cap` refused on that verdict, the refusal
   was returned as the candidate's timing, so every search over microsecond kernels timed NOTHING on
   both GPU backends while `cc` (no round trip to disperse, and the only backend per-PR CI runs)
-  stayed green. So `Autotune.queued_batch_depth` is **total** and never reads `contended`: a depth
+  stayed green. So `Autotune.queued_batch_depth_with_cap` is **total** and never reads `contended`: a depth
   is a scale estimate whose error is bounded both ways (floor 1, cap 2048), and a deeper batch is
   the REMEDY for dispatch dispersion. Refusal happens once, downstream, on the timed loop's own
-  window, which is a batch. Correspondingly `sample_min`'s `contended` is dispersion only: a
+  window, which is a batch. Correspondingly `window_result`'s `contended` is dispersion only: a
   non-positive or non-finite minimum is a clock that resolved nothing, refused by
   `Autotune.admitted_timing_ms` on the number itself, and such an estimate batches at the cap
   because sub-resolution readings are exactly what queueing exists to resolve.
@@ -3219,7 +3219,7 @@ files.
   then time exactly what `isolated` would. `BENCH_TIMING_TRACE=1` in the benchmark runners splits a
   session's wall this way; `benchmarks/gh834_cells.sh` is the per-box driver. Its per-call
   `decision` line (gh-ocannl-1199) is the `decision` of the call's `Autotune.timing_call` record,
-  built from the calibration's own metadata: each exit of `calibrate_and_time` returns its
+  built from the calibration's own metadata: each exit of `calibrate_and_time_with_retry_observer` returns its
   `batch_settle`, and `fit_queued_batch_depth_between_with_cap` returns the `affine_fit` (fixed,
   marginal, verdict) behind every depth it chooses — so a new calibration branch must name its
   settle and verdict, and a diagnosis reads them instead of re-deriving the policy from probe
@@ -3253,7 +3253,7 @@ files.
   objective (no cache-key generation bump): the reading is still a min-of-N synchronized singles
   judged whole by the 2x-majority rule — only the redundant second window is gone. The trace's
   `timed` share at depth 1 therefore drops to ~0 while `calib` is unchanged; each call line says
-  how many batches it `reused`. `Autotune.calibrate_and_time` is the whole policy behind an
+  how many batches it `reused`. `Autotune.calibrate_and_time_with_retry_observer` is the whole policy behind an
   injected `batch` function, which is how `autotune_timing_modes` counts a call's launches exactly
   without a device or a machine-dependent slow routine. The gh-755 offset
   had shrunk to 0-6 us on the same site by 2026-09-27, yet the isolated crown still moved in 3 of 4
@@ -3302,7 +3302,7 @@ files.
   shallow-depth regime where an error is inside the envelope's own factor is a skip, not a pass —
   and that skip is gated on the DEPTH, never on a quantity derived from the reading under test,
   which decides whether to check using the very number in question (it passed a per-batch reading
-  at depth 2 in review). The gate is DERIVED, not measured: `sample_min` declares `contended` when
+  at depth 2 in review). The gate is DERIVED, not measured: `window_result` declares `contended` when
   at least half a window's batches exceed twice its minimum, so in any window these claims judge
   the median is at most TWICE the minimum. A per-batch reading is that minimum, so an
   `f * median / depth` upper side refuses it once `depth > f * (median / minimum)` — `depth > 4` at
