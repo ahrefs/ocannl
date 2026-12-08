@@ -14,8 +14,7 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 
 (** {2 Shape types and inference.} *)
 
-(* Re-export types from Einsum_parser (which includes Einsum_types) *)
-include Einsum_parser
+open Einsum_parser
 
 type padding = Row.axis_padding array option [@@deriving sexp, equal]
 
@@ -868,18 +867,13 @@ type update_step = Update_step_record.update_step = private {
 
 let make_update_step = Update_step_record.make
 
-let with_error_trace = ref true
-[@@mutation_serial.kept "user configuration of error messages, not inference state"]
-
 (** Converts an axes-keyed map into three arrays of values: batch axes, input axes, output axes. If
     the map is incomplete, the result will likely be invalid: gaps in the array are filled with an
     arbitrary one of the provided values. *)
-let axis_map_to_dims_bio (type a) ?(default : a option) (idcs : a axis_map) =
+let axis_map_to_dims_bio (type a) (idcs : a axis_map) =
   if Map.is_empty idcs then (([||], [||], [||]), ([||], [||], [||]))
   else
-    let witness =
-      match default with Some witness -> witness | None -> snd @@ Map.min_elt_exn idcs
-    in
+    let witness = snd @@ Map.min_elt_exn idcs in
     let bch_axes, other =
       Map.partition_mapi idcs ~f:(fun ~key:{ in_axes; _ } ~data ->
           if Row.is_batch in_axes then Either.First data else Either.Second data)
@@ -908,10 +902,10 @@ let axis_map_to_dims_bio (type a) ?(default : a option) (idcs : a axis_map) =
     ((bch, inp, out), (beg_bch, beg_inp, beg_out))
 
 (** Converts an axes-keyed map into an array of values in the axis order of {!to_dims} (batch,
-    output, input). If the map is incomplete and the [~default] is not given, the result might be
-    invalid: gaps in the array are filled with an arbitrary one of the provided values. *)
-let axis_map_to_dims_index (type a) ?(default : a option) (idcs : a axis_map) : a array =
-  let (bch, inp, out), (beg_bch, beg_inp, beg_out) = axis_map_to_dims_bio ?default idcs in
+    output, input). If the map is incomplete, the result might be invalid: gaps in the array are
+    filled with an arbitrary one of the provided values. *)
+let axis_map_to_dims_index (type a) (idcs : a axis_map) : a array =
+  let (bch, inp, out), (beg_bch, beg_inp, beg_out) = axis_map_to_dims_bio idcs in
   Array.concat [ beg_bch; bch; beg_out; out; beg_inp; inp ]
 
 (* Names a slot introduces, independently of dimension construction and solver bookkeeping. *)
@@ -929,7 +923,7 @@ let slot_names (slot : parsed_axis_labels) =
   in
   (dims, List.filter_opt [ slot.bcast_batch; slot.bcast_input; slot.bcast_output ])
 
-let axes_spec_to_dims_bio ~sh_id ~row_var_env ~dim_var_env:_ ~f labels =
+let axes_spec_to_dims_bio ~sh_id ~row_var_env ~f labels =
   let (b_dims, i_dims, o_dims), (beg_b_dims, beg_i_dims, beg_o_dims) =
     axis_map_to_dims_bio labels.labels
   in
@@ -1143,7 +1137,7 @@ let einsum_slot_spec_to_dims_bio ?(fixed_index = `Pin_var) ~spec_text ~sh_id ~ro
     | Concat_spec components ->
         Row.Concat (List.map components ~f:(concat_component_dim ~spec:spec_text ~dim_var_env))
   in
-  let result = axes_spec_to_dims_bio ~sh_id ~row_var_env ~dim_var_env ~f labels in
+  let result = axes_spec_to_dims_bio ~sh_id ~row_var_env ~f labels in
   (* Pin the preflight's inventory to the names elaboration actually introduced, without
      preallocating variables: their creation order is also the diagnostic naming order. *)
   assert (List.equal String.equal expected_dims (names_with dim_var_env []));
@@ -5463,7 +5457,7 @@ let deduce_within ~context deduced (result : t) =
         in
         active_constraints := deferred @ !active_constraints;
         state := env
-      with Row.Shape_error (s, trace) when !with_error_trace ->
+      with Row.Shape_error (s, trace) ->
         raise @@ Row.Shape_error (context ^ " / " ^ s, Shape_mismatch [ result ] :: trace))
 
 let make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes
@@ -5531,24 +5525,15 @@ let make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_ax
 let shape_spec_to_dims_bio ~spec ~sh_id labels =
   let dim_var_env = Hashtbl.create (module String) in
   let f _kind = function
-    | Label s when String.contains s '=' -> (
-        let _label, dim =
-          match String.split s ~on:'=' with
-          | [ l; d ] -> (l, d)
-          | _ -> invalid_arg "shape_spec_to_dims_bio: too many '='"
-        in
-        (* This is not a dimension basis i.e. unit! *)
-        try Row.get_default_dim ~d:(Int.of_string dim) ()
-        with _ -> invalid_arg "shape_spec_to_dims_bio: int expected after '='")
     | Label name ->
-        Var (Hashtbl.find_or_add dim_var_env name ~default:(fun () -> Row.get_var ~name ()))
+        Row.Var (Hashtbl.find_or_add dim_var_env name ~default:(fun () -> Row.get_var ~name ()))
     | Fixed_index d -> Row.get_default_dim ~d ()
     | Affine_spec _ as axis_spec -> affine_dim_of_spec ~spec ~dim_var_env axis_spec
     | Concat_spec components ->
         Row.Concat (List.map components ~f:(concat_component_dim ~spec ~dim_var_env))
   in
   let row_var_env = Hashtbl.create (module String) in
-  let result = axes_spec_to_dims_bio ~sh_id ~row_var_env ~dim_var_env ~f labels in
+  let result = axes_spec_to_dims_bio ~sh_id ~row_var_env ~f labels in
   check_dim_row_var_name_clash ~spec ~error_trace:[] dim_var_env row_var_env;
   result
 
@@ -6262,7 +6247,7 @@ module Scheme = struct
 
   (* [results]: [None] relates none of the scheme's results (a check, which has only the
      arguments). *)
-  let instantiate_core ?sabotage ?site ~instance ~bind_refs s ~application ~(args : shape list)
+  let instantiate_core ?sabotage ?site ~bind_refs s ~application ~(args : shape list)
       ~(results : shape list option) =
     check_untainted ();
     let sabotaged x = Option.exists sabotage ~f:(fun y -> Poly.equal x y) in
@@ -6442,8 +6427,7 @@ module Scheme = struct
                  c.instantiated_boundary + List.length boundary + List.length anchors
                  + List.length ref_constraints;
              });
-          if instance then
-            active_instances := { inst_shapes; inst_rows; inst_refs } :: !active_instances;
+          active_instances := { inst_shapes; inst_rows; inst_refs } :: !active_instances;
           let _, env =
             Row.solve_inequalities ~stage:Row.Stage1 ~discardable_vars ~emptiable_vars
               ~non_zero_vars all !state
@@ -6459,8 +6443,7 @@ module Scheme = struct
 
   let instantiate ?sabotage ?site s ~application ~args ~results =
     ignore
-      (instantiate_core ?sabotage ?site ~instance:true ~bind_refs:true s ~application ~args
-         ~results:(Some results)
+      (instantiate_core ?sabotage ?site ~bind_refs:true s ~application ~args ~results:(Some results)
         : Row.renaming * Row.constraint_origin)
 
   (* What [instantiate] writes, put back: the session globals, the solver's, the taint, and the rows
@@ -6482,8 +6465,7 @@ module Scheme = struct
         Exn.protect
           ~f:(fun () ->
             ignore
-              (instantiate_core ?sabotage ?site ~instance:true ~bind_refs:false s ~application ~args
-                 ~results:None
+              (instantiate_core ?sabotage ?site ~bind_refs:false s ~application ~args ~results:None
                 : Row.renaming * Row.constraint_origin))
           ~finally:(fun () -> restore_after_check ~globals ~row_globals ~taint:taint0 rows))
 end

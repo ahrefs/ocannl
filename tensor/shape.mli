@@ -168,13 +168,10 @@ type einsum_spec = private { exec : string; source : string option } [@@deriving
     [%op]/[%cd] translators supply it for a spec that reads runtime values (a stride or dilation
     identifier, a [+] window reading [use_padding]), whose [exec] they build at run time. A spec
     reading no runtime value reaches Shape as written, so its [source] is [None]. Messages quote
-    {!spec_text}; nothing parses [source]. *)
+    [source] when present, else [exec]; nothing parses [source]. *)
 
 val einsum_spec : ?source:string -> string -> einsum_spec
 (** [einsum_spec ?source exec]; a [source] equal to [exec] is dropped. *)
-
-val spec_text : einsum_spec -> string
-(** The spec text for messages: [source] when present, else [exec]. *)
 
 type compose_type =
   | Pointwise_bin
@@ -306,7 +303,7 @@ type update_id [@@deriving equal, compare, hash, sexp]
 
 val logic_to_spec : logic -> string
 (** Converts a shape logic to its string specification for debugging/display purposes: for an
-    einsum-family logic, its {!spec_text}. *)
+    einsum-family logic, its spec text ([source] when present, else [exec]). *)
 
 type update_step = private {
   shape : t;
@@ -389,9 +386,6 @@ val check_untainted : unit -> unit
 
 val taint_provenance : unit -> string option
 (** The first failure's provenance, when the session is tainted. *)
-
-val taint_session : provenance:string -> unit
-(** Records a taint; the first one is kept. *)
 
 val exn_summary : exn -> string
 (** The message of a [Row.Shape_error] or [Utils.User_error], else the printed exception. *)
@@ -512,7 +506,6 @@ module Checkpoint : sig
   type t
 
   val label : t -> string
-  val is_closure : t -> bool
 
   val refusal : t -> string option
   (** Why the checkpoint can no longer be rewound to: a closure since it was taken, a rewind past it
