@@ -18,8 +18,8 @@ open Verdict.Claims
    store phase's comparison with the unsubstituted stored constraint, but a dimension solution
    re-substitutes [v]'s entry, so the conjunction equals it), on a fresh [v] (the plain store), and
    a stored constraint longer than the flanks, which the arm's length guard always kept out. [a]'s
-   own equation with 5 is not claimed here: that is gh-ocannl-2633. These are solver tests, with no
-   backend. *)
+   own equation with 5 is claimed in row_exact_flank_equations (gh-ocannl-2633). These are solver
+   tests, with no backend. *)
 
 type outcome = Solved of Row.environment | Other of string
 
@@ -36,16 +36,21 @@ let open_row ?(dims = []) v : Row.t =
 
 let exact dims = Row.Exact dims
 
-(* What [v] is left admitting: its stored [Exact], or the row it is solved to. *)
-let admits_exactly env v sizes =
-  let size_of = function Row.Dim { d; _ } -> Some d | _ -> None in
-  let is_sizes ds =
-    List.equal (Option.equal Int.equal) (List.map ds ~f:size_of) (List.map sizes ~f:Option.some)
-  in
-  match Row.find_row_entry env v with
-  | Some (Bounds_row { constr = Exact ds; _ }) -> is_sizes ds
-  | Some (Solved_row { beg_dims = []; dims; bcast = Broadcastable; _ }) -> is_sizes dims
-  | _ -> false
+(* The verdict of one case: [run] solves, [v] admits exactly [expect_v], and each stored variable is
+   solved to its size. *)
+let report ~label ~v ~expect_v ~expect_vars run =
+  let got = outcome run in
+  Stdio.printf "%s: %s\n" label (describe got);
+  p (label ^ ": solves") (match got with Solved _ -> true | Other _ -> false);
+  match got with
+  | Other _ -> ()
+  | Solved env ->
+      pf "%s: v admits exactly %s" label
+        (String.concat ~sep:"x" (List.map expect_v ~f:Int.to_string))
+        (Shape_test.admits_exactly env v expect_v);
+      List.iter expect_vars ~f:(fun (x, n) ->
+          pf "%s: the stored variable is %d" label n
+            (Option.equal Int.equal (Row.get_dim_val env x) (Some n)))
 
 let check ~label ~stage ~stored ~solve_first ~flank ~incoming ~expect_v ~expect_vars =
   Row.reset_transient ();
@@ -93,18 +98,7 @@ let check ~label ~stage ~stored ~solve_first ~flank ~incoming ~expect_v ~expect_
          ]
          env
   in
-  let got = outcome run in
-  Stdio.printf "%s: %s\n" label (describe got);
-  p (label ^ ": solves") (match got with Solved _ -> true | Other _ -> false);
-  match got with
-  | Other _ -> ()
-  | Solved env ->
-      pf "%s: v admits exactly %s" label
-        (String.concat ~sep:"x" (List.map expect_v ~f:Int.to_string))
-        (admits_exactly env v expect_v);
-      List.iter2_exn vars expect_vars ~f:(fun x n ->
-          pf "%s: the stored variable is %d" label n
-            (Option.equal Int.equal (Row.get_dim_val env x) (Some n)))
+  report ~label ~v ~expect_v ~expect_vars:(List.zip_exn vars expect_vars) run
 
 (* Two more routes to the same state, each with one solver call at Stage1 and one at [stage]:
    [first] stores on bare row variables, [second] brings [v] its conjunction. *)
@@ -114,18 +108,7 @@ let check_steps ~label ~stage ~first ~second ~v ~expect_v ~expect_vars =
     let _, env = Row.solve_inequalities ~stage:Stage1 first Row.empty_env in
     snd @@ Row.solve_inequalities ~stage second env
   in
-  let got = outcome run in
-  Stdio.printf "%s: %s\n" label (describe got);
-  p (label ^ ": solves") (match got with Solved _ -> true | Other _ -> false);
-  match got with
-  | Other _ -> ()
-  | Solved env ->
-      pf "%s: v admits exactly %s" label
-        (String.concat ~sep:"x" (List.map expect_v ~f:Int.to_string))
-        (admits_exactly env v expect_v);
-      List.iter expect_vars ~f:(fun (x, n) ->
-          pf "%s: the stored variable is %d" label n
-            (Option.equal Int.equal (Row.get_dim_val env x) (Some n)))
+  report ~label ~v ~expect_v ~expect_vars run
 
 (* A row equation: [w] holds [Exact [3; 5]], [v] holds [Exact [x]], then [w = { dims = [5]; ..v..
    }]. [unify_row] hands [w]'s constraint to [apply_row_constraint] over the row [w] is solved to,
