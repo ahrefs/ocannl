@@ -79,7 +79,9 @@ let () =
      the values under test. Listing the directory opens one descriptor, the same one each time. *)
   let fd_dir = "/dev/fd" in
   let lists_fds = Stdlib.Sys.file_exists fd_dir && Stdlib.Sys.is_directory fd_dir in
-  let fd_leg = Verdict.leg ~when_:lists_fds ~on:"a platform without /dev/fd" () in
+  let fd_leg =
+    Verdict.leg ~aggregation:`Environment ~when_:lists_fds ~on:"a platform without /dev/fd" ()
+  in
   (* No collection is forced: the runtime never closes the descriptor of a channel it reclaims. *)
   let open_fds () = Array.length (Stdlib.Sys.readdir fd_dir) in
   let before = if lists_fds then open_fds () else 0 in
