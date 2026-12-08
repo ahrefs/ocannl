@@ -165,7 +165,7 @@ let () =
   p "pruning an opaque construct skips descendants" (F.fold ~policy ~hooks ~init:0 tile = 0)
 
 (* gh-ocannl-1451: the enclosing-binder context, the [branches] hook, the one read collector
-   ([LL.evaluation_reads]) and the one statement-position walk ([LL.write_demand]). *)
+   ([Read_charges.evaluation_reads]) and the one statement-position walk ([LL.write_demand]). *)
 let () =
   let c_ = mk "c" and d_ = mk "d" and e_ = mk "e" in
   let st2 = mk "state2" in
@@ -231,7 +231,7 @@ let () =
   in
   let set_eq got want = alts_eq got [ want ] in
   let not_ sc = LL.Unop (Ops.Not, (sc, single)) in
-  let ev sc = LL.evaluation_reads ~blends:false ~self:out sc in
+  let ev sc = Read_charges.evaluation_reads ~blends:false ~self:out sc in
   p "a Where charges its condition and its wider arm, not the union"
     (set_eq (ev (where_ (at a) (add (at b) (at c_)) (at d_))) [ a; b; c_ ]);
   (* gh-ocannl-2098: a tie keeps both arms' alternatives, so inverting the predicate and swapping
@@ -256,7 +256,7 @@ let () =
   (* gh-ocannl-1775: on a backend that blends value selects, a select [LL.speculable_select] admits
      evaluates both arms, so it is charged their union; one it does not admit still short-circuits
      there and keeps the wider arm. *)
-  let evb sc = LL.evaluation_reads ~blends:true ~self:out sc in
+  let evb sc = Read_charges.evaluation_reads ~blends:true ~self:out sc in
   p "a blended speculable Where charges the union of its arms"
     (set_eq (evb (where_ (at a) (add (at b) (at c_)) (at d_))) [ a; b; c_; d_ ]);
   p "a blended Where whose arms read the same node charges it once"
@@ -376,12 +376,12 @@ let () =
     (set_eq (ev (binop Ops.Arg2 (at a) (at b))) [ b ]);
   p "a stored computation's dead loop replays nothing"
     (set_eq
-       (LL.evaluation_reads_of_proc ~blends:false ~self:out
+       (Read_charges.evaluation_reads_of_proc ~blends:false ~self:out
           (seq (loop ~upto:(-1) i (put (at a))) (put (at b))))
        [ b ]);
   p "a stored computation's Tile_mma is opaque"
     (set_eq
-       (LL.evaluation_reads_of_proc ~blends:false ~self:out
+       (Read_charges.evaluation_reads_of_proc ~blends:false ~self:out
           (tile_mma
              ~d:(d_, [| fixed 0 |])
              ~a:(a, [| fixed 0 |])
@@ -701,7 +701,7 @@ let () =
   let sel = where_ (at c_) (at a) (add (at b) (at d_)) in
   p "buffer spans touch both arms of a Where select" (has_keys (put sel) [ out; c_; a; b; d_ ]);
   p "contrast: evaluation_reads charges only the wider arm (3 nodes) while buffer spans hold all 5"
-    (let ev = LL.evaluation_reads ~blends:false ~self:out sel in
+    (let ev = Read_charges.evaluation_reads ~blends:false ~self:out sel in
      List.equal Set.equal ev [ Set.of_list (module Tn) [ c_; b; d_ ] ]
      && Option.value_map (span_keys (put sel)) ~default:false ~f:(fun s -> Set.length s = 5));
   p "buffer spans touch a projection's discarded operand"

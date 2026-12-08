@@ -122,7 +122,7 @@ let sample_from values fallback =
 let () =
   Stdio.printf "== contention-robust sample budgeting ==\n";
   let sample, calls = sample_from [] 0.08 in
-  let fast = Autotune.sample_min ~repeats:3 ~sample in
+  let fast = Autotune_fixtures.sample_min ~repeats:3 ~sample in
   p "a fast routine reaches the 64-sample cap"
     (!calls = 64 && fast.samples = 64 && Float.equal fast.ms 0.08 && not fast.contended);
   (* The first 15 samples model the 16-28 ms host stalls from gh-ocannl-855 and the sixteenth the
@@ -130,7 +130,7 @@ let () =
      floor must reach the clean one, and the population must say that the minimum came from a
      contended window rather than silently presenting it as ordinary calibration. *)
   let sample, calls = sample_from (List.init 15 ~f:(fun _ -> 20.)) 0.08 in
-  let burst = Autotune.sample_min ~repeats:3 ~sample in
+  let burst = Autotune_fixtures.sample_min ~repeats:3 ~sample in
   p "a stall burst cannot spend the budget before the 16-sample floor"
     (!calls = 16 && burst.samples = 16 && Float.equal burst.ms 0.08);
   p "a mostly stalled sample window reports contention" burst.contended;
@@ -143,7 +143,7 @@ let () =
      enough to be called contention, so the three statistics are 2, 2.9375 and 47 and one equality
      separates all three. *)
   let sample, _ = sample_from [ 2. ] 3. in
-  let spread = Autotune.sample_min ~repeats:3 ~sample in
+  let spread = Autotune_fixtures.sample_min ~repeats:3 ~sample in
   p "a window's reading is its minimum, not its sum or its mean"
     (Float.equal spread.ms 2. && spread.samples = 16 && not spread.contended);
   p "a refused positive timing cannot enter ranking or calibration"
@@ -162,11 +162,11 @@ let () =
      and a deeper batch is the remedy for that dispersion rather than a casualty of it. Pinned both
      as the depth this estimate is owed and as the invariant that the verdict never enters it. *)
   p "a contended calibration still gets the depth its estimate is owed"
-    (Autotune.queued_batch_depth burst = 125
-    && Autotune.queued_batch_depth burst
-       = Autotune.queued_batch_depth { burst with contended = false });
+    (Autotune_fixtures.queued_batch_depth burst = 125
+    && Autotune_fixtures.queued_batch_depth burst
+       = Autotune_fixtures.queued_batch_depth { burst with contended = false });
   let sample, _ = sample_from [] 0. in
-  let unresolved = Autotune.sample_min ~repeats:3 ~sample in
+  let unresolved = Autotune_fixtures.sample_min ~repeats:3 ~sample in
   (* The separation itself: a clock that resolved nothing is refused by the admission gate on its
      own number, and is NOT reported as host contention. *)
   p "an unresolved zero clock window is refused by ranking without being called contention"
@@ -174,15 +174,15 @@ let () =
   let stalled : Autotune.timing_sample = { per_launch_ms = 0.05; contention_ms = 30. } in
   let clean : Autotune.timing_sample = { per_launch_ms = 0.05; contention_ms = 10. } in
   let sample, _ = sample_from_samples (List.init 63 ~f:(fun _ -> stalled)) clean in
-  let queued_burst = Autotune.sample_min ~repeats:3 ~sample in
+  let queued_burst = Autotune_fixtures.sample_min ~repeats:3 ~sample in
   p "queued contention is detected on raw batch wall before per-launch division"
     queued_burst.contended;
   let sample, _ = sample_from [] 20. in
-  let slow = Autotune.sample_min ~repeats:3 ~sample in
+  let slow = Autotune_fixtures.sample_min ~repeats:3 ~sample in
   p "a consistently slow routine is not mistaken for host contention"
-    ((not slow.contended) && Autotune.queued_batch_depth slow = 1);
+    ((not slow.contended) && Autotune_fixtures.queued_batch_depth slow = 1);
   let sample, calls = sample_from [] 0.5 in
-  let budgeted = Autotune.sample_min ~repeats:3 ~sample in
+  let budgeted = Autotune_fixtures.sample_min ~repeats:3 ~sample in
   p "the top-up budget accumulates per-sample time"
     (!calls = 50 && budgeted.samples = 50 && Float.equal budgeted.ms 0.5 && not budgeted.contended);
   p "a complete measurement set with a winner is cacheable"
@@ -283,7 +283,7 @@ let () =
   Verdict.p_all "every calibration estimate gets the depth the policy owes it" depth_cases
     ~f:(fun (what, est_ms, want) ->
       let got =
-        Autotune.queued_batch_depth
+        Autotune_fixtures.queued_batch_depth
           {
             ms = est_ms;
             contended = false;
@@ -309,7 +309,7 @@ let () =
         }
       in
       let admitted = Autotune.admitted_timing_ms result in
-      let depth = Autotune.queued_batch_depth result in
+      let depth = Autotune_fixtures.queued_batch_depth result in
       if Option.is_some admitted || depth <> want then
         Stdio.eprintf "  %s: est %g ms admitted=%b, depth %d, expected depth %d\n%!" what est_ms
           (Option.is_some admitted) depth want;
@@ -319,7 +319,7 @@ let () =
   let all_depth_cases = depth_cases @ degenerate_depth_cases in
   Verdict.p_all "no calibration estimate ever yields a depth below 1" all_depth_cases
     ~f:(fun (_, est_ms, _) ->
-      Autotune.queued_batch_depth
+      Autotune_fixtures.queued_batch_depth
         {
           ms = est_ms;
           contended = false;
@@ -331,7 +331,7 @@ let () =
       >= 1);
   Verdict.p_all "no calibration estimate ever yields a depth above the cap" all_depth_cases
     ~f:(fun (_, est_ms, _) ->
-      Autotune.queued_batch_depth
+      Autotune_fixtures.queued_batch_depth
         {
           ms = est_ms;
           contended = false;
@@ -343,7 +343,9 @@ let () =
       <= 2048);
   Verdict.p_all "depth refinement removes fixed synchronization cost from launch scaling"
     refinement_cases ~f:(fun (what, single_ms, probe_depth, probe_ms, want_depth, want_wall) ->
-      let depth, wall = Autotune.refine_queued_batch_depth ~single_ms ~probe_depth ~probe_ms in
+      let depth, wall =
+        Autotune_fixtures.refine_queued_batch_depth ~single_ms ~probe_depth ~probe_ms
+      in
       let wall_matches =
         match want_wall with None -> Float.is_nan wall | Some want -> Float.equal wall want
       in
@@ -356,7 +358,8 @@ let () =
     confirmation_cases
     ~f:(fun (what, base_depth, base_ms, probe_depth, probe_ms, want_depth, want_wall) ->
       let depth, wall =
-        Autotune.refine_queued_batch_depth_between ~base_depth ~base_ms ~probe_depth ~probe_ms
+        Autotune_fixtures.refine_queued_batch_depth_between ~base_depth ~base_ms ~probe_depth
+          ~probe_ms
       in
       let wall_matches =
         match want_wall with None -> Float.is_nan wall | Some want -> Float.equal wall want
@@ -458,7 +461,8 @@ let synthetic_device ?walls ~fixed_ms ~launch_ms () =
 let unobserved_call ?(repeats = 3) ?walls ~timing ~cap ~fixed_ms ~launch_ms () =
   let batch, log = synthetic_device ?walls ~fixed_ms ~launch_ms () in
   let reading =
-    Autotune.calibrate_and_time ~retry_contended:false ~timing ~repeats ~queue_depth_cap:cap ~batch
+    Autotune_fixtures.calibrate_and_time ~retry_contended:false ~timing ~repeats
+      ~queue_depth_cap:cap ~batch
   in
   (reading, log ())
 
@@ -477,7 +481,8 @@ let synthetic_call ?(repeats = 3) ?(retry_contended = false) ?prior_depth ?walls
       (* The original public helper, observed the way a trace observes a search: through the
          domain's observer rather than a per-call one. *)
       Autotune.with_timing_call_observer record (fun () ->
-          Autotune.calibrate_and_time ~retry_contended ~timing ~repeats ~queue_depth_cap:cap ~batch)
+          Autotune_fixtures.calibrate_and_time ~retry_contended ~timing ~repeats
+            ~queue_depth_cap:cap ~batch)
   in
   let batch_walls = log () in
   let c = match !records with [ c ] -> c | _ -> List.hd_exn !records in
@@ -2036,20 +2041,20 @@ let () =
      the very number in question: at depth 2 or 3 that ran the claim on exactly the per-batch
      reading it cannot refuse (Codex P2, round 3 on PR #735).
 
-     The derivation is [sample_min]'s own contention rule, which is the condition under which these
-     claims are made at all. It declares [contended] when at least half the window's batches exceed
-     twice its minimum, so in a window these claims judge, FEWER than half do -- and the median,
-     which sits at or below the middle of that majority at either parity, is therefore at most TWICE
-     the minimum. Both sides follow from that bound. A per-batch reading IS the window's minimum, so
-     the upper side refuses it when [minimum > 2 * median / depth], which [median <= 2 * minimum]
-     turns into [depth > 4]. The low side admits a correct reading when [minimum >= max(1 / 64, 2 /
-     depth) * median], which the same bound turns into [depth >= 4]. So each side takes the
-     threshold its own arithmetic gives -- 5 and 4, not one shared 5, since a host settling on
-     exactly depth 4 would otherwise skip a control provably safe and discriminating there (Codex
-     P2, round 6 on PR #735) -- and both are structural on every window that is not already bypassed
-     -- no constant from a sweep stands between a regression and this leg. Fleet-derived constants
-     stood here for one round and were 32, which would have left depths 5 through 31 unchecked on
-     slower backend/host pairs (Codex P2, round 4 on PR #735).
+     The derivation is [Autotune.window_result]'s own contention rule, which is the condition under
+     which these claims are made at all. It declares [contended] when at least half the window's
+     batches exceed twice its minimum, so in a window these claims judge, FEWER than half do -- and
+     the median, which sits at or below the middle of that majority at either parity, is therefore
+     at most TWICE the minimum. Both sides follow from that bound. A per-batch reading IS the
+     window's minimum, so the upper side refuses it when [minimum > 2 * median / depth], which
+     [median <= 2 * minimum] turns into [depth > 4]. The low side admits a correct reading when
+     [minimum >= max(1 / 64, 2 / depth) * median], which the same bound turns into [depth >= 4]. So
+     each side takes the threshold its own arithmetic gives -- 5 and 4, not one shared 5, since a
+     host settling on exactly depth 4 would otherwise skip a control provably safe and
+     discriminating there (Codex P2, round 6 on PR #735) -- and both are structural on every window
+     that is not already bypassed -- no constant from a sweep stands between a regression and this
+     leg. Fleet-derived constants stood here for one round and were 32, which would have left depths
+     5 through 31 unchecked on slower backend/host pairs (Codex P2, round 4 on PR #735).
 
      The sweep below then reads as corroboration rather than as justification, and its own tail
      reads back: every window it measured at below half its median WAS a contended one, because the

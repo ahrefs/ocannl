@@ -1,4 +1,4 @@
-(* The autotuner's privatized preset extension (Autotune.extend_with_privatize), used by the
+(* The autotuner's privatized preset extension (Autotune.privatize_extension), used by the
    privatized fission-candidate flavor: detection of a materialized read-modify-write accumulator
    and executed parity of the privatized schedule.
 
@@ -79,7 +79,9 @@ let () =
         Sched.default_cpu ~min_work:0 opt
       else []
     in
-    let extended = Autotune.extend_with_privatize ~accum_prec ~static_indices:[] preset opt in
+    let extended =
+      Autotune_fixtures.extend_with_privatize ~accum_prec ~static_indices:[] preset opt
+    in
     n_privatize :=
       List.count extended ~f:(function
         | Sched.Privatize { target; _ } -> Ir.Tnode.equal target mc1.Tensor.value
@@ -121,7 +123,7 @@ let () =
   Ir.Tnode.update_prec mc16.Tensor.value bf16;
   let minted = ref [] and saved_forms = ref None in
   let transform16 (opt : LL.optimized) =
-    let extended = Autotune.extend_with_privatize ~accum_prec ~static_indices:[] [] opt in
+    let extended = Autotune_fixtures.extend_with_privatize ~accum_prec ~static_indices:[] [] opt in
     minted :=
       List.filter_map extended ~f:(function
         | Sched.Privatize { target; acc_prec; _ } when Ir.Tnode.equal target mc16.Tensor.value ->

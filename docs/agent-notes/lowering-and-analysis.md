@@ -679,11 +679,14 @@ files.
   reconciliation, hosted-init classification, loop bounds, the statement-local symbol census,
   `trace_node_facts`, `check_and_store_virtual`'s legality walk and `iter_buffer_accesses` use it
   (the last three sharing `Access_fold.structural`; gh-ocannl-1628). Two shared walks sit on it
-  (gh-ocannl-1451): `evaluation_reads` is the one fan-in read collector (wider arm, every tied one
-  as its own alternative, or under `~blends` the union of a select `speculable_select` admits; scope
-  bodies charge the statement), used by `trace_node_facts`' `setter_reads` and the guard's replay of
-  inherited computations alike (sharing `Low_level.direct_read` with `iter_buffer_accesses`, so
-  gather-table accounting stays one exhaustive `scalar_t` match); and
+  (gh-ocannl-1451): `read_charge` (`read_charge_of_proc` for a statement) is the one fan-in read
+  collector (sharing `Low_level.direct_read` with `iter_buffer_accesses`, so gather-table
+  accounting stays one exhaustive `scalar_t` match), keeping a select's arms as alternatives (scope
+  bodies charge the statement); `trace_node_facts` records it per setter in `setter_groups`, the
+  guard replays it for inherited computations alike, and resolves the charges through
+  `resolve_alternatives_from` (each arm a path, or under `~blends` the union of a select
+  `speculable_select` admits). The tests' per-node reading, `Read_charges.evaluation_reads`
+  (`resolve_charge` of a `read_charge`), lives in `test/support`; and
   `write_demand`/`fold_statement_positions` is the one statement-position walk (loops, scans,
   guards, sequences; no expressions, no `Tile_mma` fallback), which the sketch demand walks,
   `accumulating_writes`, `serial_accum_widths` and `seed_first_write`'s binders use. A new analysis

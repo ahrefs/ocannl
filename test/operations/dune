@@ -623,7 +623,12 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules access_fold)
- (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict)
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.ll_builders
+  arrayjit.verdict
+  read_charges)
  (preprocess
   (pps ppx_enumerate)))
 
@@ -1915,7 +1920,7 @@
   ll_test
   arrayjit.utils
   arrayjit.context
-  arrayjit.autotune)
+  autotune_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2364,6 +2369,7 @@
   arrayjit.ir
   arrayjit.utils
   arrayjit.autotune
+  autotune_fixtures
   arrayjit.context))
 
 ; gh-ocannl-1621: every timing window of a search starts from the training state its lineage held
@@ -6009,7 +6015,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules config_token_parse)
- (libraries base stdio arrayjit.utils arrayjit.verdict))
+ (libraries base stdio arrayjit.utils arrayjit.verdict config_token))
 
 ; gh-ocannl-790: command-line configuration flags in shell scripts and configuration assignments in
 ; prose are consumers of the key registry too. The OCaml-source scanners cannot see either, so a
@@ -6030,8 +6036,8 @@
 ; Benchmark reports contribute only prefixed tokens; every Markdown fence contributes prefixed
 ; tokens (including every physical segment of a multiline span), and elsewhere a bare assignment may
 ; occupy the whole inline span when its name has lowercase snake-case shape with an underscore
-; (with optional whitespace around `=` or in its value). `Utils.parse_config_token` owns that grammar
-; together with the command-line and environment forms. Embedded prefixed tokens and the outer bare
+; (with optional whitespace around `=` or in its value). `Config_token.parse_config_token`
+; (test/support) owns that grammar together with the command-line and environment forms. Embedded prefixed tokens and the outer bare
 ; assignment are both checked. Every
 ; checked-in dune file contributes action arguments, and every checked-in
 ; ocannl_config plus the ready-to-copy ocannl_config.for_debug contribute their runtime-normalized
@@ -6056,6 +6062,7 @@
   base
   stdio
   arrayjit.utils
+  config_token
   arrayjit.builtins_cc
   test_scan
   arrayjit.verdict))
@@ -12422,7 +12429,7 @@
   test_utils
   arrayjit.verdict
   arrayjit.context
-  arrayjit.autotune)
+  autotune_fixtures)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -12482,7 +12489,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.context
-  arrayjit.autotune)
+  autotune_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12506,7 +12513,8 @@
   ll_test
   arrayjit.utils
   arrayjit.context
-  arrayjit.autotune)
+  arrayjit.autotune
+  autotune_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12554,7 +12562,8 @@
   arrayjit.context
   arrayjit.utils
   arrayjit.verdict
-  ll_test)
+  ll_test
+  read_charges)
  (preprocess
   (pps ppx_ocannl)))
 

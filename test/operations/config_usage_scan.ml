@@ -1,14 +1,14 @@
 (* Configuration names used outside OCaml stay tied to [Utils.known_config_keys].
 
    The source forms are deliberately narrow and syntactic. Shell and Python scripts contribute every
-   qualified command-line token and environment assignment classified by [Utils.parse_config_token],
-   and every identifier-delimited [OCANNL_<KEY>] token, including tokens in comments and quoted
-   command strings -- those are still instructions or commands a reader can reuse. Markdown
-   contributes an inline code span whose whole rendered content is one assignment in a prefixed form
-   or the parser's narrowed lowercase snake-case bare form; counted site judgments retain ambiguous
-   one-word config assignments. Fenced code and longer snippets describe arbitrary APIs and
-   expression languages, so treating every equals sign in them as configuration would make the scan
-   unusable.
+   qualified command-line token and environment assignment classified by
+   [Config_token.parse_config_token], and every identifier-delimited [OCANNL_<KEY>] token, including
+   tokens in comments and quoted command strings -- those are still instructions or commands a
+   reader can reuse. Markdown contributes an inline code span whose whole rendered content is one
+   assignment in a prefixed form or the parser's narrowed lowercase snake-case bare form; counted
+   site judgments retain ambiguous one-word config assignments. Fenced code and longer snippets
+   describe arbitrary APIs and expression languages, so treating every equals sign in them as
+   configuration would make the scan unusable.
 
    gh-ocannl-790. *)
 
@@ -49,9 +49,10 @@ let uppercase_key_char c = Char.is_uppercase c || Char.is_digit c || Char.equal 
 let non_config_env_key key =
   String.is_prefix key ~prefix:"TOOL_" || String.is_prefix key ~prefix:"LOG_LEVEL_"
 
-(* Discovery and classification both come from the registry-independent grammar in [Utils]. This
-   still finds a REMOVED key: the parser recognizes shape, never registry membership. *)
-let cli_name_prefixes = Utils.config_token_command_line_prefixes
+(* Discovery and classification both come from the registry-independent grammar in [Config_token]
+   (test/support). This still finds a REMOVED key: the parser recognizes shape, never registry
+   membership. *)
+let cli_name_prefixes = Config_token.config_token_command_line_prefixes
 let cli_key_char c = Char.is_alpha c || Char.is_digit c || Char.equal c '_' || Char.equal c '-'
 
 let cli_token_char c =
@@ -104,23 +105,29 @@ let declared_ambiguous_cli_value_key ~path token =
       Option.some_if (String.equal path tracked_path && String.equal token (prefix ^ suffix)) key)
 
 let cli_key_of_token ~path token =
-  match Utils.parse_config_token token with
-  | Utils.Accepted { token_shape = Utils.Command_line_token; token_key } -> Some token_key
-  | Utils.Ambiguous
-      { explicit; candidates; fallback = { token_shape = Utils.Command_line_token; token_key } } ->
+  match Config_token.parse_config_token token with
+  | Config_token.Accepted { token_shape = Config_token.Command_line_token; token_key } ->
+      Some token_key
+  | Config_token.Ambiguous
+      {
+        explicit;
+        candidates;
+        fallback = { token_shape = Config_token.Command_line_token; token_key };
+      } ->
       Option.first_some
         (declared_ambiguous_cli_value_key ~path token)
         (Option.first_some
-           (Option.map explicit ~f:(fun parsed -> parsed.Utils.token_key))
+           (Option.map explicit ~f:(fun parsed -> parsed.Config_token.token_key))
            (Option.first_some
               (List.find_map candidates ~f:(fun parsed ->
                    Option.some_if
-                     (Set.mem Utils.known_config_keys parsed.Utils.token_key)
+                     (Set.mem Utils.known_config_keys parsed.Config_token.token_key)
                      parsed.token_key))
               (Some token_key)))
-  | Utils.Rejected { qualified = Some { token_shape = Utils.Command_line_token; token_key }; _ } ->
+  | Config_token.Rejected
+      { qualified = Some { token_shape = Config_token.Command_line_token; token_key }; _ } ->
       Some token_key
-  | Utils.Accepted _ | Utils.Ambiguous _ | Utils.Rejected _ -> None
+  | Config_token.Accepted _ | Config_token.Ambiguous _ | Config_token.Rejected _ -> None
 
 (* Prefix-free flags belong to the host application's namespace, so they cannot be discovered
    globally without claiming flags such as [--profile=prod]. Counted site judgments identify the
@@ -203,9 +210,9 @@ let prefixed_occurrences ?(start_ok = fun _ _ -> true) ~path ~prefix ~key_char ~
               && Char.equal line.[!key_stop] '='
             then
               let spelling = String.sub line ~pos:start ~len:(!key_stop - start + 1) in
-              match Utils.parse_config_token spelling with
-              | Utils.Ambiguous _ | Utils.Rejected _ -> from next found
-              | Utils.Accepted parsed ->
+              match Config_token.parse_config_token spelling with
+              | Config_token.Ambiguous _ | Config_token.Rejected _ -> from next found
+              | Config_token.Accepted parsed ->
                   from next
                     ({
                        path;
@@ -378,17 +385,17 @@ let one_assignment ~path rendered =
       then None
       else
         let parsed_key =
-          match Utils.parse_config_token ~documentation:true (name ^ "=" ^ value) with
-          | Utils.Accepted parsed -> Some parsed.token_key
-          | Utils.Ambiguous { candidates; _ } ->
+          match Config_token.parse_config_token ~documentation:true (name ^ "=" ^ value) with
+          | Config_token.Accepted parsed -> Some parsed.token_key
+          | Config_token.Ambiguous { candidates; _ } ->
               List.find_map candidates ~f:(fun parsed ->
-                  let key = parsed.Utils.token_key in
+                  let key = parsed.Config_token.token_key in
                   Option.some_if
                     (Set.mem Utils.known_config_keys key
                     || tracked_ambiguous_bare_config path key
                     || tracked_historical_config path key)
                     key)
-          | Utils.Rejected _ -> None
+          | Config_token.Rejected _ -> None
         in
         Option.bind parsed_key ~f:(fun key ->
             if
@@ -600,13 +607,13 @@ let has_ambiguous_cli_value occurrence =
     || List.exists cli_name_prefixes ~f:(fun prefix -> String.is_prefix occurrence.spelling ~prefix)
   in
   if qualified_cli then
-    match Utils.parse_config_token occurrence.spelling with
-    | Utils.Accepted { token_shape = Utils.Command_line_token; token_key } ->
+    match Config_token.parse_config_token occurrence.spelling with
+    | Config_token.Accepted { token_shape = Config_token.Command_line_token; token_key } ->
         not (String.equal token_key occurrence.key)
-    | Utils.Ambiguous { explicit = Some parsed; _ } ->
+    | Config_token.Ambiguous { explicit = Some parsed; _ } ->
         not (String.equal parsed.token_key occurrence.key)
-    | Utils.Accepted _ -> false
-    | Utils.Ambiguous _ | Utils.Rejected _ -> true
+    | Config_token.Accepted _ -> false
+    | Config_token.Ambiguous _ | Config_token.Rejected _ -> true
   else false
 
 (* A [*.py] or [*.sh] hit absent from the registry is usually a name a tool invented for itself in
@@ -884,8 +891,8 @@ let refusal_control grammar_fixture =
       "--OCANNL_PRINT_DECIMALS_PRECISION=7";
       "--OCANNL-PRINT-DECIMALS-PRECISION=7";
     ] ~f:(fun spelling ->
-      match Utils.parse_config_token spelling with
-      | Utils.Accepted _ | Utils.Ambiguous { explicit = Some _; _ } -> true
+      match Config_token.parse_config_token spelling with
+      | Config_token.Accepted _ | Config_token.Ambiguous { explicit = Some _; _ } -> true
       | _ -> false);
   Verdict.p_none "runtime-rejected mixed command-line spellings are not config tokens"
     [
@@ -894,8 +901,8 @@ let refusal_control grammar_fixture =
       ("--OCANNL_", "print_decimals_precision=7");
     ]
     ~f:(fun (prefix, suffix) ->
-      match Utils.parse_config_token (prefix ^ suffix) with
-      | Utils.Accepted _ | Utils.Ambiguous { explicit = Some _; _ } -> true
+      match Config_token.parse_config_token (prefix ^ suffix) with
+      | Config_token.Accepted _ | Config_token.Ambiguous { explicit = Some _; _ } -> true
       | _ -> false);
   Verdict.p "a counted alternate separator recovers the runtime key/value boundary"
     (Option.equal String.equal

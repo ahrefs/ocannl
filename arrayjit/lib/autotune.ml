@@ -295,8 +295,8 @@ let timing_admission { ms; contended; unbatched; _ } =
    result type prevents such a caller from proving only one half of usability (usually [not
    contended]) and accidentally feeding an unresolved zero/NaN clock reading to ranking.
 
-   Deliberately not the gate for [queued_batch_depth] (gh-ocannl-888): a batch depth is a scale
-   estimate, not a measurement, and both of its error directions are bounded. *)
+   Deliberately not the gate for [queued_batch_depth_with_cap] (gh-ocannl-888): a batch depth is a
+   scale estimate, not a measurement, and both of its error directions are bounded. *)
 let admitted_timing_ms result =
   match timing_admission result with
   | Admitted -> Some result.ms
@@ -958,8 +958,6 @@ let window_result samples =
   let spread = median_float (List.map samples ~f:(fun s -> s.contention_ms)) /. contention_floor in
   { ms; contended = dispersed; unbatched = false; samples = count; dispersed; spread }
 
-let sample_min ~repeats ~sample = window_result (sample_window ~repeats ~sample ())
-
 (* gh-ocannl-1527: when a timing window may end before its sample floor because its candidate is out
    of the running. A caller that knows what the reading will be ranked against passes it as the
    window's [reference]; the window is HOPELESS once its first [hopeless_min_samples] or more
@@ -1120,8 +1118,8 @@ let search_measurements_cacheable ~nothing_timed ~timings_contended =
    bound established by gh-ocannl-828: on M4 Max / macOS 26.6.2, two UNORDERED command buffers (the
    probe's raw-queued and wait-after-kernel arms -- the latter was misread as the backend's
    SharedEvent chain until gh-ocannl-909) changed scheduling at about 1.2 s per kernel, while
-   [queued_batch_depth] is already 1 at 10 ms -- about 120x below that regime. The backend's own
-   launches wait for the previous all-work signal and serialize at every length. See
+   [queued_batch_depth_with_cap] is already 1 at 10 ms -- about 120x below that regime. The
+   backend's own launches wait for the previous all-work signal and serialize at every length. See
    [benchmarks/runners/ocannl/metal_queue_probe.ml] for the four-arm discriminator. *)
 let queued_batch_ms = 10.
 let max_queue_depth = 2048
@@ -1240,8 +1238,6 @@ let queued_batch_depth_with_cap ~max_depth { ms = est_ms; _ } =
   else
     let want = queued_batch_ms /. est_ms in
     if Float.(want >= of_int max_depth) then max_depth else Int.max 1 (Float.iround_up_exn want)
-
-let queued_batch_depth = queued_batch_depth_with_cap ~max_depth:max_queue_depth
 
 (* gh-ocannl-1697: whether a CUDA/HIP calibration settles at [prior_depth], the depth its caller's
    calibration of a near-identical routine settled at, on its synchronized singles alone. A seeded
@@ -1372,25 +1368,6 @@ let fit_queued_batch_depth_between_with_cap ~min_depth ~max_depth ~base_depth ~b
         in
         (depth, fixed_ms +. (marginal_ms *. Float.of_int depth), fit Fit_deeper_crossing)
 
-let refine_queued_batch_depth_between_with_cap ~min_depth ~max_depth ~base_depth ~base_ms
-    ~probe_depth ~probe_ms =
-  let depth, wall_ms, _ =
-    fit_queued_batch_depth_between_with_cap ~min_depth ~max_depth ~base_depth ~base_ms ~probe_depth
-      ~probe_ms
-  in
-  (depth, wall_ms)
-
-let refine_queued_batch_depth_between =
-  refine_queued_batch_depth_between_with_cap ~min_depth:1 ~max_depth:max_queue_depth
-
-let refine_queued_batch_depth_with_cap ~max_depth ~single_ms ~probe_depth ~probe_ms =
-  if probe_depth <= 1 then (1, probe_ms)
-  else
-    refine_queued_batch_depth_between_with_cap ~min_depth:1 ~max_depth ~base_depth:1
-      ~base_ms:single_ms ~probe_depth ~probe_ms
-
-let refine_queued_batch_depth = refine_queued_batch_depth_with_cap ~max_depth:max_queue_depth
-
 (* A bounded validation loop can end with two non-monotone batch minima even though its latest
    observation is itself usable scale evidence. Never return to the earlier, possibly inflated
    target crossing in that case. Project from the deepest measured batch wall; at this scale the
@@ -1435,7 +1412,7 @@ let deepest_batch_within_target ~observed =
    batch it measured within the target, still batching rather than turning isolated.
 
    Only ever shortens the depth; with no finite positive reading at all (a clock that resolved
-   nothing) there is no evidence and the depth stands, as [queued_batch_depth] batches such
+   nothing) there is no evidence and the depth stands, as [queued_batch_depth_with_cap] batches such
    estimates at the cap. *)
 let wall_bounded_fallback_depth ~observed depth =
   if List.is_empty observed then depth
@@ -1979,8 +1956,8 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
                measurement, and need not spend 64 whole batches to learn the scale. *)
             let probe = probe_batch ~role:Provisional_probe probe_depth in
             let depth, estimated_batch_wall_ms =
-              (* [probe_depth] is at least 2, so this is [refine_queued_batch_depth_with_cap]'s
-                 affine pair, recorded. *)
+              (* [probe_depth] is at least 2, so this is the affine pair of the synchronized singles
+                 (depth 1) and the probe, recorded. *)
               refine ~min_depth:1 ~base_depth:1 ~base_ms:single_estimate.ms ~probe_depth
                 ~probe_ms:probe.ms
             in
@@ -2475,15 +2452,6 @@ let calibrate_and_time_with_retry_observer ~hopeless_against ~prior_depth ~on_re
     ~started:(Mtime_clock.counter ()) ~tagged:false ~timing_phase:None ~on_retry ~on_call ~phase
     ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch
 
-(* Preserve the original all-labelled helper's source interface: an optional observer would not
-   erase without adding a positional argument. *)
-let calibrate_and_time ~retry_contended ~timing ~repeats ~queue_depth_cap ~batch =
-  calibrate_and_time_with_retry_observer ~hopeless_against:None ~prior_depth:None
-    ~on_retry:(fun () -> ())
-    ~on_call:(fun _ -> ())
-    ~phase:None ~retry_contended ~dispersion:Refuse_dispersed ~timing ~repeats ~queue_depth_cap
-    ~batch
-
 (* gh-ocannl-1556: raised by [time_routine] when its [stop] answers [true] -- before the warmup, or
    before a batch -- abandoning the call with nothing dispatched past the last synchronized
    batch. *)
@@ -2636,9 +2604,6 @@ let privatize_extension ~accum_prec ~static_indices sched (seg : LL.optimized) :
                 (acc, { pd_target = target; pd_over = over; pd_cause = cause } :: drops))
       in
       (sched, List.rev drops)
-
-let extend_with_privatize ~accum_prec ~static_indices sched seg =
-  fst (privatize_extension ~accum_prec ~static_indices sched seg)
 
 (** {2 Split-reduce site detection (gh-ocannl-484 task 3)}
 

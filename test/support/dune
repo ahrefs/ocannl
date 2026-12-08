@@ -68,6 +68,16 @@
  (modules gpu_recovery)
  (libraries base stdio unix))
 
+; The registry-independent configuration-token lexer of the configuration scans (audit FND-2):
+; [config_usage_scan] classifies tokens with it and [config_token_parse] pins its grammar. It reads
+; the command-line spellings from [Utils], so an edit there reaches both.
+
+(library
+ (name config_token)
+ (package neural_nets_lib)
+ (modules config_token)
+ (libraries base arrayjit.utils))
+
 (library
  (name integer_rng_probe)
  (package neural_nets_lib)
@@ -313,6 +323,15 @@
  (modules tune_counts)
  (libraries base stdio arrayjit.autotune arrayjit.verdict))
 
+; Fixed instantiations of the autotuner's timing and seeding seams that only tests call (audit
+; AT-27): the library exports the policy functions, and these conveniences over them live here.
+
+(library
+ (name autotune_fixtures)
+ (package neural_nets_lib)
+ (modules autotune_fixtures)
+ (libraries base arrayjit.ir arrayjit.autotune))
+
 ; The scripted-search harness of the autotune tests: the measurement, attempt and budget-clock
 ; seams, per-search settings and cache-I/O recording around a search whose ranking the test scripts.
 ; A test reading the search's stderr captures it through [stderr_capture].
@@ -322,6 +341,15 @@
  (package neural_nets_lib)
  (modules scripted_search)
  (libraries base ocannl arrayjit.utils arrayjit.autotune arrayjit.context))
+
+; The per-node charge of one evaluation, composed from [Low_level]'s read-charge seams the way the
+; fan-in tests read it (audit LL-33): the library resolves charges through its own path.
+
+(library
+ (name read_charges)
+ (package neural_nets_lib)
+ (modules read_charges)
+ (libraries base arrayjit.ir))
 
 ; gh-ocannl-1526: the structural fingerprint of a lowered routine the lowering-reuse tests compare
 ; a search's reused lowering with a fresh one by.

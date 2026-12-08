@@ -689,7 +689,7 @@ files.
   the NARROW serial legs'). `Privatize` now carries `acc_prec`, validated like `Stage.tile_prec`
   through `Schedule.exact_widening`; build it with `Schedule.privatize ~accum_prec` fed from
   `(Context.codegen_capabilities ctx).accum_prec`. `Autotune.sketch_schedule` and
-  `extend_with_privatize` take `~accum_prec` as a REQUIRED argument, so no seeding site can default
+  `privatize_extension` take `~accum_prec` as a REQUIRED argument, so no seeding site can default
   to storage. Like the backend's own residency, `acc_prec` applies only to what codegen widens,
   and since gh-ocannl-1151 the decision has ONE owner: `Low_level.decide_accum_width` (the peel plus
   every decline: routine logging, a dead level, an RNG-bearing update), parameterized by the
