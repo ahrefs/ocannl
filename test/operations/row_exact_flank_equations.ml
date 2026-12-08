@@ -146,6 +146,18 @@ let solver_cases stage =
      (solve ~stage
         ~first:[ Row.Rows_constr { r = [ row v ]; constr = total_3; origin } ]
         [ Row.Rows_constr { r = [ row ~dims:[ dim 7 ] v ]; constr = exact [ 3; 5 ]; origin } ]));
+  (* The total is over the flank variable too, and the exact dims size it to 1: the conjunction must
+     see [a = 1] first, or the total sizes [a] with a broadcast basis that the flank equation's
+     default 1 contradicts (local review of gh-ocannl-2633). *)
+  (let v = fresh () in
+   let a = Row.get_var () in
+   check_solved
+     ("{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1]" ^ at)
+     ~v ~expect_v:[ 3 ]
+     ~vars:[ ("a", a, 1) ]
+     (solve ~stage
+        ~first:[ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = total_3; origin } ]
+        [ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = exact [ 3; 1 ]; origin } ]));
   let v = fresh () in
   check_solved
     ("v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control)" ^ at)

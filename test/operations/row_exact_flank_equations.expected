@@ -26,6 +26,10 @@ v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: x = 3: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage1: a = 5: true
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage1: Shape_error: solved dimensions for axis: mismatch
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage1: refused with a Shape_error: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage1: solved
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage1: solves: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage1: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage1: a = 1: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage1: solved
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage1: solves: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage1: v admits exactly 3: true
@@ -53,6 +57,10 @@ v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: x = 3: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage2: a = 5: true
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage2: Shape_error: solved dimensions for axis: mismatch
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage2: refused with a Shape_error: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage2: solved
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage2: solves: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage2: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage2: a = 1: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage2: solved
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage2: solves: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage2: v admits exactly 3: true
@@ -80,6 +88,10 @@ v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: x = 3: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage3: a = 5: true
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage3: Shape_error: solved dimensions for axis: mismatch
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage3: refused with a Shape_error: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage3: solved
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage3: solves: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage3: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage3: a = 1: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage3: solved
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage3: solves: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage3: v admits exactly 3: true
@@ -107,6 +119,10 @@ v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: x = 3: true
 v holds Exact [x], then { ..v.., a } against Exact [3; 5] at Stage5: a = 5: true
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage5: Shape_error: solved dimensions for axis: mismatch
 v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5] at Stage5: refused with a Shape_error: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage5: solved
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage5: solves: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage5: v admits exactly 3: true
+{ ..v.., a } holds Total_elems 3, then { ..v.., a } against Exact [3; 1] at Stage5: a = 1: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage5: solved
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage5: solves: true
 v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control) at Stage5: v admits exactly 3: true
