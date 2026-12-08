@@ -8593,6 +8593,13 @@ let product_dim_iterators proj_env =
       | _ -> None)
 
 module For_testing = struct
+  let zero_pinned eqs =
+    List.filter_map eqs ~f:(function
+      | Proj_eq (Proj (p, _), Solved (Idx.Fixed_idx 0))
+      | Proj_eq (Solved (Idx.Fixed_idx 0), Proj (p, _)) ->
+          Some p
+      | _ -> None)
+
   let default_dim_with_proj_id ~d ~proj_id =
     Dim
       {

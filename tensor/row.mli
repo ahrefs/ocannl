@@ -594,6 +594,9 @@ val substitution_cross_checked : unit -> bool
 (** Whether solutions are cross-checked now: by the setting or {!with_substitution_cross_check}. *)
 
 module For_testing : sig
+  val zero_pinned : proj_equation list -> proj_id list
+  (** The projections the equations equate directly to [Fixed_idx 0]. *)
+
   val default_dim_with_proj_id : d:int -> proj_id:int -> dim
   (** An unannotated dimension carrying the literal projection id [proj_id], for tests that
       hand-build projection equations. Literal ids share the namespace projection inference mints
