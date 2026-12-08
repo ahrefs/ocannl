@@ -17405,11 +17405,11 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
         map_stmt_children ~stmt:(elim_hw sym_map) ~scalar:(elim_hw_scalar sym_map)
           ~idx:(rename_idx sym_map)
           (Tile_mma { tm with lane = rename_sym sym_map tm.lane })
-    | Scan_loop ({ index; carried; body; _ } as sc) ->
-        let carried =
-          List.map carried ~f:(fun c -> { c with init = elim_hw_scalar sym_map c.init })
-        in
-        Scan_loop { sc with carried; body = elim_hw (Map.remove sym_map index) body }
+    | Scan_loop { index; _ } ->
+        (* The scan's binder shadows a hardware symbol in its body, not in its carried inits. *)
+        map_stmt_children
+          ~stmt:(elim_hw (Map.remove sym_map index))
+          ~scalar:(elim_hw_scalar sym_map) ~idx:(rename_idx sym_map) c
     | For_loop { index; from_; to_; body; axis } -> (
         if to_ < from_ then Noop
         else
@@ -17854,8 +17854,6 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
             match Hashtbl.find promoted_locals id with
             | None -> Get_local id
             | Some tn -> Get (tn, cur_wg_idcs))
-        | Local_scope { id; body; orig_indices; mint } ->
-            Local_scope { id; body = rewrite_stmt ~cur_wg_idcs body; orig_indices; mint }
         | other ->
             if Option.is_some (direct_read other) then
               invalid_arg
