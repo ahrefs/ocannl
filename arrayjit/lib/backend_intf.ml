@@ -1794,7 +1794,6 @@ let simd_lane_ladder = Register_tile.simd_lane_ladder
     Shared by the renderer ({!C_syntax}) and autotune's seeding pre-filter ({!Sketch_families}) so
     the two agree on which extents are vectorizable: a stricter seeding rule would withhold
     candidates the renderer would in fact tile. *)
-
 let simd_lanes_for ~vector_bytes ~elt_bytes ~extent =
   simd_lane_ladder ~vector_bytes ~elt_bytes
   |> List.filter ~f:(fun lanes -> extent >= lanes)
@@ -1820,7 +1819,6 @@ let simd_reduce_chains ~lanes ~extent =
     losing on a loop the elementwise metric would hand it. The cost mirrors the emission term for
     term, so the two cannot drift: chains and step as {!C_syntax} computes them, the serial
     leftover, and the epilogue's vector combines and scalar fold. *)
-
 let simd_reduce_lanes_for ~vector_bytes ~elt_bytes ~extent =
   let cost lanes =
     let chains = simd_reduce_chains ~lanes ~extent in

@@ -5289,7 +5289,7 @@ module C_syntax (B : C_syntax_config) = struct
   (* gh-ocannl-2145: a definition from a short-circuiting [Where]'s arm runs under that arm's
      condition. Each runs under the disjunction of the conditions of its occurrences, of the reads of
      its local at operand position and (to a fixpoint) of the definitions reading it
-     ({!normalize_guards}) -- what each of them implies, so no read meets a local its body did not
+     ({!Low_level.Scope_order.plan}) -- what each of them implies, so no read meets a local its body did not
      set, and a scope both arms need runs unconditionally, as either arm would run it. The
      unconditional definitions render as they always did; then the conditional ones'
      zero-initialized declarations; then the conditional bodies in one dependency order, each run of

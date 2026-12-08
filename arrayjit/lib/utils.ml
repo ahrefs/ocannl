@@ -3527,7 +3527,7 @@ let normalize_exponent s =
     always present -- that parses back to exactly [c].
 
     Two properties [%.16g] alone gets wrong, and both of them matter wherever a constant is written
-    down: in emitted kernel text ({!C_syntax.c_float_literal}, gh-ocannl-623) and in the IR dumps
+    down: in emitted kernel text ([C_syntax.c_float_literal], gh-ocannl-623) and in the IR dumps
     ({!Low_level.to_doc} and {!Low_level.to_doc_cstyle}, gh-ocannl-713).
 
     - {b It is a floating literal, not an integer one.} [%.16g] of a value with no fractional part
@@ -3545,7 +3545,7 @@ let normalize_exponent s =
 
     Non-finite values get [%.16g]'s words ([inf], [-inf], [nan]): they have no decimal spelling at
     all, and appending a radix point to one would produce a token that is neither. A caller whose
-    dialect needs its own spelling handles them before calling -- {!C_syntax.c_float_literal} spells
+    dialect needs its own spelling handles them before calling -- [C_syntax.c_float_literal] spells
     C's [INFINITY] and [NAN], while an IR dump, which is not C, keeps the words. *)
 let decimal_float_literal c =
   if not (Float.is_finite c) then Printf.sprintf "%.16g" c

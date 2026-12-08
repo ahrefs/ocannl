@@ -242,9 +242,9 @@ and scalar_t =
           single-assignment scope into the expression (moving its reads the other way), and
           [hoist_cross_statement_cse] lifts a body shared by sibling statements out of the statement
           entirely, to run once ahead of the first user. Purity is what makes all three placements
-          unobservable from outside the body — the same assumption [Affine.path_before] makes when
-          it declines to order sibling [Arg] positions. (It governs a body's effects, not its
-          inputs: the hoist additionally needs the body's reads — tensor nodes and scope locals
+          unobservable from outside the body — the same assumption {!Affine.read_covered_before}
+          makes when it declines to order sibling [Arg] positions. (It governs a body's effects, not
+          its inputs: the hoist additionally needs the body's reads — tensor nodes and scope locals
           alike — untouched across the statements it is lifted over, which is its own hazard check's
           obligation.) Enforced by {!validate_scope_bodies}; the optimization pipeline satisfies it
           by construction.
@@ -1036,13 +1036,14 @@ val decide_accum_width :
 (** The accumulator-width decision of the reduction level binding [index] over [from_..to_] with
     body [t] — {!peel_accum_nest} over the body, then the declines the serial rendering applies to
     the base it reaches ({!accum_skip}). The ONE owner of that decision (gh-ocannl-1151): code
-    generation asks it at every level that can localize ([C_syntax.decide_accum_width], whose
-    warp-shuffle, SIMD-grid and localizing-serial renderings all consume the answer, gh-ocannl-754),
-    and [Schedule.Privatize] asks it of the program it was handed to choose its tile's width.
-    [extra_level] is the serialized-slot predicate: a hardware-annotated loop the backend renders
-    serially (no hardware index for its slot) is a peelable level like any other — code generation
-    passes its own ([C_syntax.serialized_hardware]); [loop_ranges] is {!loop_ranges} of the
-    enclosing program, as for {!peel_accum_nest}. Pure but for the routine-logging flag it reads. *)
+    generation asks it at every level that can localize (the [decide_accum_width] local to
+    [C_syntax]'s [pp_ll], whose warp-shuffle, SIMD-grid and localizing-serial renderings all consume
+    the answer, gh-ocannl-754), and [Schedule.Privatize] asks it of the program it was handed to
+    choose its tile's width. [extra_level] is the serialized-slot predicate: a hardware-annotated
+    loop the backend renders serially (no hardware index for its slot) is a peelable level like any
+    other — code generation passes its own (the [serialized_hardware] local to [C_syntax]'s
+    [pp_ll]); [loop_ranges] is {!loop_ranges} of the enclosing program, as for {!peel_accum_nest}.
+    Pure but for the routine-logging flag it reads. *)
 
 val accumulating_writes : tn:Tnode.t -> t -> t list
 (** The accumulating writes of [tn] in program order — a [Set] reading its own cell (raw or

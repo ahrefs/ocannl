@@ -848,14 +848,15 @@ let pool_parallel_grid () =
   && not (Utils.debug_log_from_routines ())
 
 (* The configured flags say what was ASKED for; this fingerprint says what the toolchain will
-   actually do with it (Codex P1 on PR #337). [cc_backend_arch_flags=auto] resolves to the spelling
-   [-mcpu=native], and [compiler_command ()] usually to the word [cc] -- so two machines sharing a
-   cache directory can hold identical keys while targeting different microarchitectures, or the same
-   one through different compiler versions, and one machine's winner poisons the other's
-   measurements. The compiler's own predefined macros under the configured flags fingerprint both at
-   once ([__clang_major__], [__AVX2__], [__ARM_FEATURE_FP16_VECTOR_ARITHMETIC], ...): one
-   subprocess, cached per machine like every other probe. A toolchain that cannot dump them degrades
-   to the flag spelling, which is what the tag had before. *)
+   actually do with it (Codex P1 on PR #337). The flags are the spelling {!arch_flags_with} resolves
+   (see there for what [cc_backend_arch_flags=auto] picks), and [compiler_command ()] is usually the
+   word [cc] -- so two machines sharing a cache directory can hold identical keys while targeting
+   different microarchitectures, or the same one through different compiler versions, and one
+   machine's winner poisons the other's measurements. The compiler's own predefined macros under the
+   configured flags fingerprint both at once ([__clang_major__], [__AVX2__],
+   [__ARM_FEATURE_FP16_VECTOR_ARITHMETIC], ...): one subprocess, cached per machine like every other
+   probe. A toolchain that cannot dump them degrades to the flag spelling, which is what the tag had
+   before. *)
 let target_fingerprint =
   lazy
     (cached_probe ~name:"target"

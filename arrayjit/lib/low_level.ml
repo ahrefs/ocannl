@@ -9345,8 +9345,8 @@ exception Impure_scope of string
     altogether, to run ONCE ahead of the first user. An effect in a body is therefore placed by none
     of the rules a reader of the expression would expect. Confining bodies to the locals they own
     makes all three placements unobservable to everything OUTSIDE the body, which is what
-    {!Affine.path_before} already assumes when it declines to order sibling [Arg] positions, and
-    what makes the collapse sound.
+    {!Affine.read_covered_before} already assumes when it declines to order sibling [Arg] positions,
+    and what makes the collapse sound.
 
     Purity is about a body's effects, and it is not on its own enough for the hoist, which also
     needs the body's INPUTS unchanged across the statements it is lifted over — the obligation of
