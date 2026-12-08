@@ -1632,17 +1632,13 @@ let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dim
         in
         (Exact (List.take (List.drop exact_dims beg_len) mid_len), flank_pairs)
 
-(* The constraints equating each flank axis with the exact dim it consumes. A concrete exact dim of
-   a claim-free basis (data's dims are [default]) claims only its size, so it pairs as a [Dim_size]:
-   the solver spends sizes after the ordinary equations, which supply the basis whatever the order
-   the constraints arrive in. A strict [Dim_eq] there would contradict a total's quotient deduction,
-   which sizes the axis to the broadcast top, in one order and not the other (review of
-   gh-ocannl-2633). Any other exact dim (a variable, or an atom's naming claim) pairs strictly. *)
+(* The equations of each flank axis with the exact dim it consumes. They are strict, as the
+   closed-row and equal-rank arms pair an [Exact]'s dims: a data extent is a solved dimension whose
+   [default] tag is an atom (docs/shape_inference.md, "Three kinds of labels"). A total's quotient
+   deduction can size the same axis to [1_(bcast_if_1)] first and be refused here, in that order
+   only (gh-ocannl-2677). *)
 let flank_equations ~origin flank_pairs =
-  List.map flank_pairs ~f:(fun (exact, flank) ->
-      match exact with
-      | Dim ({ d; _ } as s) when is_claim_free s -> Dim_size { dim = flank; size = d; origin }
-      | _ -> Dim_eq { d1 = exact; d2 = flank; origin })
+  List.map flank_pairs ~f:(fun (exact, flank) -> Dim_eq { d1 = exact; d2 = flank; origin })
 
 (** Helper function to convert a list of rows to either a single row or information about multiple
     row variables. Returns Either.First with a single row if there are zero or one row variables.

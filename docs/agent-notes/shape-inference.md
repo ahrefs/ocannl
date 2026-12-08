@@ -764,13 +764,13 @@ files.
   constraint and hides the drop).
 - An `Exact` reduced by an open row's flanks loses the dims the flanks take, so
   `Row.reduce_row_constraint` returns them paired with the flank axes, and the store phase and
-  elimination keep them (`flank_equations` in `tensor/row.ml`). Dropped, a flank that disagrees with
-  the dim it consumes is never compared: `wrap ~o:[7]` of a 2x5 array with the batch row open solved
-  to 2x7 (gh-ocannl-2633; `test/operations/row_exact_flank_equations` pins both flanks at Stages 1,
-  2, 3 and 5). A data dim (`default`) pairs as a `Dim_size`, not a `Dim_eq`: a total's quotient
-  deduction sizes the same axis to `1_(bcast_if_1)`, and a strict default 1 beside it refused valid
-  shapes in one constraint order. Held sizes run after the ordinary equations, so the order no
-  longer matters.
+  elimination equate them (`flank_equations` in `tensor/row.ml`). Dropped, a flank that disagrees
+  with the dim it consumes is never compared: `wrap ~o:[7]` of a 2x5 array with the batch row open
+  solved to 2x7 (gh-ocannl-2633; `test/operations/row_exact_flank_equations`). The pairing is a
+  strict `Dim_eq`, as in the closed-row and equal-rank arms: a data extent's `default` is an atom,
+  and a size-only pairing would decide by whether substitution had run yet and turn an inherited 0
+  into a stated one. Known gap: a total's quotient deduction sizes a flank to `1_(bcast_if_1)`, and
+  the data's `1_default` then refuses in some orders only (ahrefs/ocannl#2677, pinned in the test).
 - An open row's total over a `Concat` or valid (unpadded) window stays a `Rows_constr` until
   substitution makes the consumed axes factorable (gh-ocannl-2127). `reduce_row_constraint` raises
   `Given_up` there; application and elimination keep the whole row and its total, as the closed-row
