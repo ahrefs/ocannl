@@ -5,11 +5,10 @@
     kinds of decision level make up the space:
 
     - {b Placement levels}: per policy-decided tensor node, where its value lives on the
-      inline/compute-at/materialize spectrum ({!placement}). The Inline/Materialize poles are the
-      landed decision vector ([Context.decide_inline], [optimized.flip_candidates]); [Pl_stage_at]
-      is the compute-at middle, represented here from the start so it is a decision level rather
-      than a bolt-on — its instantiation (a [Schedule.Stage] at the given loop) lands with the later
-      phases.
+      inline/compute-at/materialize spectrum. The Inline/Materialize poles are the landed decision
+      vector ([Context.decide_inline], [optimized.flip_candidates]); the compute-at middle and its
+      instantiation (a [Schedule.Stage] at a given loop) are the later phases', and no type here
+      represents them yet.
     - {b Family levels}: which sketch pipeline, and its parameters — represented as a refinement
       {!tree} whose choices may depend on earlier commitments (a staging shape constrains which
       geometries remain; a twin exists only for staged geometries). The sketch families factor into
@@ -26,14 +25,6 @@
     legality is non-negotiable) visible in the space itself: an [Excluded] branch is valid but
     suppressed by default-policy search economy — a driver may re-propose it by lifting the policy;
     it must never re-propose a [Refuted] one. *)
-
-(** One tensor node's placement level. [Pl_stage_at s] materializes the node at loop [s]'s scope —
-    recomputed per iteration of the loops outside [s], shared by the loops inside. [Pl_inline] and
-    [Pl_materialize] are the poles the greedy flip chain already searches. Loop identity is by
-    lowering-local symbol: persistence across fresh lowerings (schedule-cache rebinding) is the
-    later phases' concern, like instantiation. *)
-type placement = Pl_inline | Pl_stage_at of Indexing.symbol | Pl_materialize
-[@@deriving sexp_of, compare, equal]
 
 type ('l, 'a) child =
   | Child of ('l, 'a) tree Lazy.t  (** Feasible as far as construction can decide. *)
@@ -133,8 +124,8 @@ val search :
     [(level, decision)] vector down to and including the judged child — the partial vector the
     subtree stands for (a prefix of {!enumerate}'s paths; [[]] for the root) — so a bound whose
     floor depends on the commitments (the placement levels, where {!Cost_model.completion_floor}'s
-    [open_placement] narrows as [Pl_materialize] commitments accumulate) can price the exact node
-    being judged; a commitment-invariant bound (the schedule-invariant family floor) ignores it.
+    [open_placement] narrows as materialize commitments accumulate) can price the exact node being
+    judged; a commitment-invariant bound (the schedule-invariant family floor) ignores it.
 
     Verdict-fathoming and cost-fathoming are distinct relations. The [Op_unknown]-never-fathoms
     contract is about {e verdicts}: an [Unknown] child is never treated as [Refuted], so a directly

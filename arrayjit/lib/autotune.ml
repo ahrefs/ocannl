@@ -317,7 +317,6 @@ type round_unit_moves = { unit_segment : int option; unit_expanded : bool; unit_
 
 type round_entry_moves = {
   entry_digest_tag : string;
-  entry_ms : float;
   entry_segments_differing : int list option;
   entry_units : round_unit_moves list;
 }
@@ -444,7 +443,6 @@ type report = {
   seeded_single_candidates : int;
   seeded_single_timed : int;
   seeded_single_joins : int;
-  seeded_single_fallbacks : int;
   seeded_split_candidates : int;
   seeded_split_timed : int;
   seeded_split_joins : int;
@@ -453,7 +451,6 @@ type report = {
   split_reduce_timed : int;
   split_reduce_composite_eligible : bool;
   split_reduce_composite_timed : bool;
-  split_reduce_backdrop_fallbacks : int;
   mma_candidates : int;
       (** Candidates whose label promises a tensorized pipeline ([spec_expects_mma]) that the search
           put through candidate compile: whole-routine and per-fission-segment seeds, the
@@ -594,7 +591,6 @@ let no_search_report ~timing =
     seeded_single_candidates = 0;
     seeded_single_timed = 0;
     seeded_single_joins = 0;
-    seeded_single_fallbacks = 0;
     seeded_split_candidates = 0;
     seeded_split_timed = 0;
     seeded_split_joins = 0;
@@ -603,7 +599,6 @@ let no_search_report ~timing =
     split_reduce_timed = 0;
     split_reduce_composite_eligible = false;
     split_reduce_composite_timed = false;
-    split_reduce_backdrop_fallbacks = 0;
     mma_candidates = 0;
     fiss_mma_candidates = 0;
     mma_timed = 0;
@@ -8019,7 +8014,7 @@ module Make (D : Driver) = struct
      the matmul family, whatever the seeding would pick at the size, so every timed point of a fit
      runs the same geometry. Applied and validated as [model_default] applies a whole-routine
      pick. *)
-  let pinned_sketch_transform ~select ?(on_leaf = fun (_ : sketch_params) -> ()) ctx bindings =
+  let pinned_sketch_transform ~select ctx bindings =
     if not (Ir.Backend_intf.binds_hardware_grid (D.backend_facts ctx)) then
       raise
         (Utils.User_error
@@ -8040,7 +8035,6 @@ module Make (D : Driver) = struct
                    "Autotune.pinned_sketch_transform: no scalar blocktile leaf of the family \
                     matches")
           | Some p ->
-              on_leaf p;
               validate_segments_for_model ~limits
                 [ Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p opt) opt ])
 
@@ -9314,14 +9308,6 @@ module Make (D : Driver) = struct
         Stdio.eprintf "autotune: pre-search failure report callback failed: %s\n%!"
           (Exn.to_string report_exn)
     in
-    (* gh-ocannl-550: every [raise_pre_search] leaves [tune] without returning a routine, so the
-       base compile's artifact is dead on all of them — but the base is linked further down, after
-       this is defined, so the release action arrives by hook rather than by reference. A hook
-       rather than a call at each raise site on purpose: the previous rounds of this work fixed such
-       sites one at a time and each new one was a fresh leak (the fatal cache replay was the last of
-       them), whereas a family with one member cannot be partially updated. Harmless where nothing
-       is linked yet — the two raises above the base compile invoke the no-op default. *)
-    let release_baseline_hook = ref (fun () -> ()) in
     (* The ONE way this function releases anything (gh-ocannl-550). Releasing is best-effort
        everywhere: it runs on failure paths where the device may already be refusing work, and a
        failure to give memory back must never replace the outcome the caller has to act on.
@@ -9394,7 +9380,6 @@ module Make (D : Driver) = struct
         Fn.const result
     in
     let raise_pre_search ?base (failure : Outcome.failure) =
-      !release_baseline_hook ();
       (match failure with
       | Outcome.Classified c ->
           emit_pre_search_failure ?base ~phase:c.Outcome.phase ~candidate:None
@@ -9437,7 +9422,6 @@ module Make (D : Driver) = struct
         | transform -> transform
         | exception exn when not (process_fatal_exn exn) ->
             let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-            !release_baseline_hook ();
             let phase =
               match exn with
               | Utils.Invalid_config_value _ -> Outcome.Transform
@@ -9740,20 +9724,19 @@ module Make (D : Driver) = struct
          it times it ([baseline_compile]), and records its decline there. *)
       let baseline_linked, baseline_decline = (None, None) in
       (* gh-ocannl-550: a linked baseline is device memory the pool table roots, invisible to the
-         GC, so whatever path the call takes releases it -- on the search path once it is timed,
-         like any candidate. Since gh-ocannl-1666 only the search links one ([baseline_compile]),
-         and the paths that do not search hold nothing to release; the releases there stay for a
-         base compile that ever links again. Without them, a warm-cache process leaked one full
-         base-candidate pool per [tune] call, permanently, which for a repeatedly-tuning process was
-         the very accumulation gh-ocannl-550 was about. A release empties the ref, so the search
-         compiles a baseline exactly where none is linked. *)
+         GC, so the search releases it as it would any candidate, once it is timed or where its
+         timing fails. Since gh-ocannl-1666 only the search links one ([baseline_compile]): the
+         paths that do not search hold nothing to release and release nothing: a base compile that
+         links again owes them their releases back (before gh-ocannl-1666 a warm-cache process
+         leaked one full base-candidate pool per [tune] call, the very accumulation gh-ocannl-550
+         was about). A release empties the ref, so the search compiles a baseline exactly where none
+         is linked. *)
       let baseline_linked = ref baseline_linked in
       let release_baseline () =
         Option.iter !baseline_linked ~f:(fun (bctx, _) ->
             baseline_linked := None;
             release_quietly ~what:"the baseline compile" bctx)
       in
-      release_baseline_hook := release_baseline;
       let codegen_tag = SC.codegen_tag ~facts ~limits ~capabilities () in
       let objective = timing_string timing in
       let key_of canon =
@@ -10031,12 +10014,7 @@ module Make (D : Driver) = struct
                        phase = Outcome.Transform;
                        candidate = Some "lineage comparison";
                        cause = None;
-                     })
-            | exception exn ->
-                (* A process-level failure propagates as it is, but not past the linked baseline. *)
-                let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                !release_baseline_hook ();
-                Stdlib.Printexc.raise_with_backtrace exn backtrace)
+                     }))
       in
       (* gh-ocannl-1554: the footprint question every search-wide device-memory refusal asks -- does
          the device admit the FLOOR under every schedule of the base lowering
@@ -10125,11 +10103,6 @@ module Make (D : Driver) = struct
                 | Some segs -> Fiss (F_saved (segs, None))
                 | None -> Whole (W_saved (entry.SC.saved, None))
               in
-              (* gh-ocannl-1326: the replay must not find the baseline's working set still resident:
-                 on a step that uses over half the device it was refused at link while the baseline
-                 held the rest, so every warm process re-searched. Since gh-ocannl-1666 none is
-                 linked here (a no-op); the search compiles one if this entry turns out stale. *)
-              release_baseline ();
               progress_stage "cache_replay";
               (* An entry written before the gh-ocannl-532 rule can name the serial baseline as the
                  winner: it was timed then, and it won by default whenever every candidate failed to
@@ -10180,10 +10153,9 @@ module Make (D : Driver) = struct
                   logf "cache hit: %s (best %.4f ms, baseline %.4f ms)" (spec_label spec)
                     entry.SC.best_ms entry.SC.baseline_ms;
                   (* gh-ocannl-550: the report happens INSIDE the construction of [cached], so a
-                     [report] callback that raises here never reaches the [Some result] arm below
-                     that releases the baseline, and abandons the replayed winner too — two rooted
-                     routine footprints per call, for a caller that retries. Both released before
-                     the callback's exception propagates; the exception and its backtrace are
+                     [report] callback that raises here abandons the replayed winner — a rooted
+                     routine footprint per call, for a caller that retries. Released before the
+                     callback's exception propagates; the exception and its backtrace are
                      unchanged. *)
                   let emit_report report =
                     match emit_report report with
@@ -10191,7 +10163,6 @@ module Make (D : Driver) = struct
                     | exception exn ->
                         let backtrace = Stdlib.Printexc.get_raw_backtrace () in
                         release_quietly ~what:"the replay of a failed cache-hit report" c.cctx;
-                        release_baseline ();
                         Stdlib.Printexc.raise_with_backtrace exn backtrace
                   in
                   let hit_report =
@@ -10259,7 +10230,6 @@ module Make (D : Driver) = struct
                       seeded_single_candidates = 0;
                       seeded_single_timed = 0;
                       seeded_single_joins = 0;
-                      seeded_single_fallbacks = 0;
                       seeded_split_candidates = 0;
                       seeded_split_timed = 0;
                       seeded_split_joins = 0;
@@ -10268,7 +10238,6 @@ module Make (D : Driver) = struct
                       split_reduce_timed = 0;
                       split_reduce_composite_eligible = false;
                       split_reduce_composite_timed = false;
-                      split_reduce_backdrop_fallbacks = 0;
                       mma_candidates = 0;
                       fiss_mma_candidates = 0;
                       mma_timed = 0;
@@ -10418,18 +10387,14 @@ module Make (D : Driver) = struct
              it: not searching, compiling the untuned default (gh-ocannl-1421)\n\
              %!"
             (Lazy.force routine_name) caller_digest timing_digest;
-          release_baseline ();
           let reached =
             { (census ()) with outcome = Lineage_refused { caller_digest; timing_digest } }
           in
           finish reached (fun () ->
               (compile_untuned_default ~base:reached ()
                [@searchless "a refused lineage: no search runs, and nothing is timed or stored"]))
-      | None, Some result, _ ->
-          release_baseline ();
-          result
+      | None, Some result, _ -> result
       | None, None, Some (ab, entry) ->
-          release_baseline ();
           emit_report
             {
               (census ()) with
@@ -10443,8 +10408,6 @@ module Make (D : Driver) = struct
           logf
             "search disabled (autotune_search=false) and no cache entry: compiling the untuned \
              default";
-          (* Before the fallback compile, which wants the memory. *)
-          release_baseline ();
           (* After the compile, as in the no-cache branch above. The census the base compile already
              produced is carried whether this succeeds or fails. *)
           let reached = census () in
@@ -10781,17 +10744,15 @@ module Make (D : Driver) = struct
           and n_staffed_finals = ref 0
           and n_staffed_finals_timed = ref 0
           and n_staffed_finals_admitted = ref 0
-          (* gh-ocannl-1664: the seeded singles proposed, their windows, the keys whose choice the
-             seeded sweep changed, and the seeded singles retried without their staff. *)
+          (* gh-ocannl-1664: the seeded singles proposed, their windows, and the keys whose choice
+             the seeded sweep changed. *)
           and n_seeded_single_candidates = ref 0
           and n_seeded_single_timed = ref 0
           and n_seeded_single_joins = ref 0
-          and n_seeded_single_fallbacks = ref 0
           and n_seeded_split_candidates = ref 0
           and n_seeded_split_timed = ref 0
           and n_seeded_split_joins = ref 0
           and n_seeded_hopeless = ref 0
-          and n_sr_backdrop_fallbacks = ref 0
           and n_sr_timed = ref 0
           and sr_composite_eligible = ref false
           and sr_composite_timed = ref false in
@@ -10984,7 +10945,6 @@ module Make (D : Driver) = struct
               seeded_single_candidates = !n_seeded_single_candidates;
               seeded_single_timed = !n_seeded_single_timed;
               seeded_single_joins = !n_seeded_single_joins;
-              seeded_single_fallbacks = !n_seeded_single_fallbacks;
               seeded_split_candidates = !n_seeded_split_candidates;
               seeded_split_timed = !n_seeded_split_timed;
               seeded_split_joins = !n_seeded_split_joins;
@@ -10993,7 +10953,6 @@ module Make (D : Driver) = struct
               split_reduce_timed = !n_sr_timed;
               split_reduce_composite_eligible = !sr_composite_eligible;
               split_reduce_composite_timed = !sr_composite_timed;
-              split_reduce_backdrop_fallbacks = !n_sr_backdrop_fallbacks;
               mma_candidates = !n_mma_proposed;
               fiss_mma_candidates = !n_fiss_mma_proposed;
               mma_timed = !n_mma_timed;
@@ -12139,9 +12098,9 @@ module Make (D : Driver) = struct
                as a [sweeper] record: the composite, its time when a window timed exactly it, per
                swept key the staff its sweep ran against (for the playoff), and the sweep of one
                key, which returns that key's results in its own backdrop. [single key staff choice]
-               is the candidate; [describe] names a choice for the log. Keys compare by [equal_key]
-               and choices structurally. *)
-            let sweeper ?seeded_cut ~finals ~equal_key ~keys ~single ~describe ~fallbacks () =
+               is the candidate; [describe] names a choice for the log; [fallbacks], when given,
+               counts the bare retries. Keys compare by [equal_key] and choices structurally. *)
+            let sweeper ?seeded_cut ?fallbacks ~finals ~equal_key ~keys ~single ~describe () =
               let running = ref [] and running_ms = ref None and swept_against = ref [] in
               (* The schedule whose window took [running_ms], with the digest it timed when known:
                  the incumbent a staffed join's finals re-times. *)
@@ -12203,7 +12162,7 @@ module Make (D : Driver) = struct
                                   staff_admitted := true;
                                   Some (p, ms, Some (spec, None))
                               | `Declined when (not (List.is_empty staff)) && not !staff_admitted ->
-                                  Int.incr fallbacks;
+                                  Option.iter fallbacks ~f:Int.incr;
                                   logf "%s: refused with its staff; retrying it bare"
                                     (spec_label spec);
                                   let bare_spec = single key [] p in
@@ -12439,7 +12398,7 @@ module Make (D : Driver) = struct
             let seeded_sweep_run ~start_ms plan entries pre =
               let { running; running_ms; sweep_key; _ } =
                 sweeper ~seeded_cut:seeded_cut_reference ~finals:false ~equal_key:equal_seg_key
-                  ~keys:(List.map entries ~f:fst) ~fallbacks:n_seeded_single_fallbacks
+                  ~keys:(List.map entries ~f:fst)
                   ~single:(fun key staff p -> Fiss (F_swap { plan; entries = [ (key, p) ]; staff }))
                   ~describe:(fun key p ->
                     Printf.sprintf "seeded segment %s: %s" (seg_key_tag key)
@@ -12584,7 +12543,6 @@ module Make (D : Driver) = struct
             let same_site a b = Idx.equal_symbol a.sr_axis b.sr_axis in
             let { running = sr_running; running_ms = sr_running_ms; sweep_key = sr_sweep_key; _ } =
               sweeper ~finals:true ~equal_key:same_site ~keys:sr_sites
-                ~fallbacks:n_sr_backdrop_fallbacks
                 ~single:(fun s staff b -> Fiss (F_split { sites = [ (s, b) ]; staff }))
                 ~describe:(fun s b -> "split site " ^ split_site_label (s, b))
                 ()
@@ -12981,7 +12939,6 @@ module Make (D : Driver) = struct
                     let entry =
                       {
                         entry_digest_tag = dshort elem.digest_after;
-                        entry_ms = ms;
                         entry_segments_differing =
                           Option.bind head ~f:(fun head -> segments_differing head elem);
                         entry_units =
@@ -13308,7 +13265,6 @@ module Make (D : Driver) = struct
                 seeded_single_candidates = !n_seeded_single_candidates;
                 seeded_single_timed = !n_seeded_single_timed;
                 seeded_single_joins = !n_seeded_single_joins;
-                seeded_single_fallbacks = !n_seeded_single_fallbacks;
                 seeded_split_candidates = !n_seeded_split_candidates;
                 seeded_split_timed = !n_seeded_split_timed;
                 seeded_split_joins = !n_seeded_split_joins;
@@ -13317,7 +13273,6 @@ module Make (D : Driver) = struct
                 split_reduce_timed = !n_sr_timed;
                 split_reduce_composite_eligible = !sr_composite_eligible;
                 split_reduce_composite_timed = !sr_composite_timed;
-                split_reduce_backdrop_fallbacks = !n_sr_backdrop_fallbacks;
                 mma_candidates = !n_mma_proposed;
                 fiss_mma_candidates = !n_fiss_mma_proposed;
                 mma_timed = !n_mma_timed;

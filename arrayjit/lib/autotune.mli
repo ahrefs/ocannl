@@ -1426,7 +1426,6 @@ type round_entry_moves = {
       (** {!digest_tag} of the entry's digest: the tag its round candidates' labels name as their
           parent ([from <tag>]), and the tag of the digest {!on_candidate_measured} saw when the
           entry was timed. *)
-  entry_ms : float;  (** The time that ranked it into the beam. *)
   entry_segments_differing : int list option;
       (** The entry's segments whose schedule differs from the round's head (the first entry), in
           [unit_segment]'s indexing: [Some []] for the head itself and for an entry identical to it
@@ -1874,9 +1873,6 @@ type report = {
   seeded_single_joins : int;
       (** Keys whose choice the seeded sweep changed: each a single that read faster than the
           running seeded composite and became it. *)
-  seeded_single_fallbacks : int;
-      (** Seeded singles refused with a non-empty staff and retried with the key swapped alone,
-          under [fiss_sketch_backdrop_fallbacks]' rule. *)
   seeded_split_candidates : int;
       (** The seeded split singles proposed (gh-ocannl-1697): where the seeded singles run, each
           {!split_reduce_sites} site within [max_split_reduce_sites] at each other choice of the
@@ -1922,9 +1918,6 @@ type report = {
           composite was ineligible, on cache replay, and on search-disabled calls. With staffed
           singles (gh-ocannl-1138) the composite is the running split composite, and its window the
           last accepted staffed split single's. *)
-  split_reduce_backdrop_fallbacks : int;
-      (** The split-reduce counterpart of [fiss_sketch_backdrop_fallbacks] (gh-ocannl-1138): staffed
-          split singles refused and retried with no other site split, under the same rule. *)
   mma_candidates : int;
       (** Candidates whose label promises a tensorized ([Schedule.Tensorize]) pipeline that the
           search put through candidate compile: whole-routine and per-fission-segment sketch seeds,
@@ -4338,17 +4331,15 @@ module Make (D : Driver) : sig
 
   val pinned_sketch_transform :
     select:(sketch_params -> bool) ->
-    ?on_leaf:(sketch_params -> unit) ->
     D.ctx ->
     Ir.Indexing.unit_bindings ->
     Ir.Low_level.optimized ->
     Ir.Low_level.optimized list
   (** A [lowered_transform] applying, to a routine with one matmul site, the first whole-routine
-      scalar blocktile leaf ({!scalar_blocktile}) of {!matmul_sketch_tree} that [select] accepts —
-      reported to [on_leaf] — as {!model_default} applies a whole-routine pick (gh-ocannl-1479: the
-      launch sweep of [Calibrate] pins one geometry across sizes). Raises [Utils.User_error] on a
-      backend without the GPU sketch family (checked at partial application), and when no site is
-      detected or no leaf matches. *)
+      scalar blocktile leaf ({!scalar_blocktile}) of {!matmul_sketch_tree} that [select] accepts, as
+      {!model_default} applies a whole-routine pick (gh-ocannl-1479: the launch sweep of [Calibrate]
+      pins one geometry across sizes). Raises [Utils.User_error] on a backend without the GPU sketch
+      family (checked at partial application), and when no site is detected or no leaf matches. *)
 
   val seeded_default :
     ?name:string ->
