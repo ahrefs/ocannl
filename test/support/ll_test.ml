@@ -2084,14 +2084,12 @@ let resident_regions src m =
 let single_trip_loops ~(loops : Ir.Indexing.symbol -> bool) (llc : LL.t) : LL.t =
   let rec go (llc : LL.t) : LL.t =
     match llc with
-    | For_loop ({ index; from_; body; _ } as fl) ->
-        For_loop { fl with to_ = (if loops index then from_ else fl.to_); body = go body }
-    | Seq (a, b) -> Seq (go a, go b)
-    | If ({ body; _ } as i) -> If { i with body = go body }
-    | Scan_loop ({ body; _ } as sl) -> Scan_loop { sl with body = go body }
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier | Zero_out _
-    | Set _ | Set_dynamic _ | Set_from_vec _ | Set_local _ | Tile_mma _ ->
-        llc
+    | For_loop ({ index; from_; _ } as fl) ->
+        let to_ = if loops index then from_ else fl.to_ in
+        LL.map_stmt_bodies ~stmt:go (For_loop { fl with to_ })
+    (* Statement positions only: a tile's fallback and scope bodies inside scalars are kept. *)
+    | Tile_mma _ -> llc
+    | _ -> LL.map_stmt_bodies ~stmt:go llc
   in
   go llc
 
