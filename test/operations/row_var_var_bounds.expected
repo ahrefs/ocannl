@@ -19,7 +19,7 @@ chain a <= b <= p, a <= b first at Stage1: b inherits the parameter flag: true
 chain a <= b <= p, a <= b first at Stage1: a inherits it through b: true
 chain a <= b <= p, a <= b first at Stage1: closing a's row at Stage7 refuses the unsized parameter axis: true
 chain a <= b <= p at Stage1: Stage7 verdicts: refused: You forgot to specify the hidden dimension(s) 5; refused: You forgot to specify the hidden dimension(s) 5
-chain a <= b <= p at Stage1: every order closes a's row the same way: true
+chain a <= b <= p at Stage1: every order gets the same Stage7 verdict: true
 terminal on p with c <= a <= p <= o, terminal first at Stage1: p is a parameter axis: true
 terminal on p with c <= a <= p <= o, terminal first at Stage1: a inherits the parameter flag: true
 terminal on p with c <= a <= p <= o, terminal first at Stage1: c inherits it through a: true
@@ -31,15 +31,19 @@ terminal on p with c <= a <= p <= o, terminal last at Stage1: c inherits it thro
 terminal on p with c <= a <= p <= o, terminal last at Stage1: o, the operand above p, takes no flag: true
 terminal on p with c <= a <= p <= o, terminal last at Stage1: closing a's row at Stage7 refuses the unsized parameter axis: true
 terminal on p with c <= a <= p <= o at Stage1: Stage7 verdicts: refused: You forgot to specify the hidden dimension(s) 5; refused: You forgot to specify the hidden dimension(s) 5
-terminal on p with c <= a <= p <= o at Stage1: every order closes a's row the same way: true
+terminal on p with c <= a <= p <= o at Stage1: every order gets the same Stage7 verdict: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage1: rp is a parameter row: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage1: ra inherits the parameter flag: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage1: rc inherits it through ra: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage1: ro, the operand above rp, takes no flag: true
+row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage1: closing ra at Stage7 refuses the unsized parameter row: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage1: rp is a parameter row: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage1: ra inherits the parameter flag: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage1: rc inherits it through ra: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage1: ro, the operand above rp, takes no flag: true
+row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage1: closing ra at Stage7 refuses the unsized parameter row: true
+row terminal on rp with rc <= ra <= rp <= ro at Stage1: Stage7 verdicts: refused: You forgot to specify the hidden dimension(s) 4; refused: You forgot to specify the hidden dimension(s) 4
+row terminal on rp with rc <= ra <= rp <= ro at Stage1: every order gets the same Stage7 verdict: true
 m <= q, q fresh at Stage1: the total marks m before the bound: true
 m <= q, q fresh at Stage1: m keeps its mark: true
 m <= q, q already bounded at Stage1: the total marks m before the bound: true
@@ -73,7 +77,7 @@ chain a <= b <= p, a <= b first at Stage5: b inherits the parameter flag: true
 chain a <= b <= p, a <= b first at Stage5: a inherits it through b: true
 chain a <= b <= p, a <= b first at Stage5: closing a's row at Stage7 refuses the unsized parameter axis: true
 chain a <= b <= p at Stage5: Stage7 verdicts: refused: You forgot to specify the hidden dimension(s) 5; refused: You forgot to specify the hidden dimension(s) 5
-chain a <= b <= p at Stage5: every order closes a's row the same way: true
+chain a <= b <= p at Stage5: every order gets the same Stage7 verdict: true
 terminal on p with c <= a <= p <= o, terminal first at Stage5: p is a parameter axis: true
 terminal on p with c <= a <= p <= o, terminal first at Stage5: a inherits the parameter flag: true
 terminal on p with c <= a <= p <= o, terminal first at Stage5: c inherits it through a: true
@@ -85,15 +89,19 @@ terminal on p with c <= a <= p <= o, terminal last at Stage5: c inherits it thro
 terminal on p with c <= a <= p <= o, terminal last at Stage5: o, the operand above p, takes no flag: true
 terminal on p with c <= a <= p <= o, terminal last at Stage5: closing a's row at Stage7 refuses the unsized parameter axis: true
 terminal on p with c <= a <= p <= o at Stage5: Stage7 verdicts: refused: You forgot to specify the hidden dimension(s) 5; refused: You forgot to specify the hidden dimension(s) 5
-terminal on p with c <= a <= p <= o at Stage5: every order closes a's row the same way: true
+terminal on p with c <= a <= p <= o at Stage5: every order gets the same Stage7 verdict: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage5: rp is a parameter row: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage5: ra inherits the parameter flag: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage5: rc inherits it through ra: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage5: ro, the operand above rp, takes no flag: true
+row terminal on rp with rc <= ra <= rp <= ro, terminal first at Stage5: closing ra at Stage7 refuses the unsized parameter row: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage5: rp is a parameter row: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage5: ra inherits the parameter flag: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage5: rc inherits it through ra: true
 row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage5: ro, the operand above rp, takes no flag: true
+row terminal on rp with rc <= ra <= rp <= ro, terminal last at Stage5: closing ra at Stage7 refuses the unsized parameter row: true
+row terminal on rp with rc <= ra <= rp <= ro at Stage5: Stage7 verdicts: refused: You forgot to specify the hidden dimension(s) 4; refused: You forgot to specify the hidden dimension(s) 4
+row terminal on rp with rc <= ra <= rp <= ro at Stage5: every order gets the same Stage7 verdict: true
 m <= q, q fresh at Stage5: the total marks m before the bound: true
 m <= q, q fresh at Stage5: m keeps its mark: true
 m <= q, q already bounded at Stage5: the total marks m before the bound: true

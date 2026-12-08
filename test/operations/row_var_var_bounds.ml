@@ -14,14 +14,15 @@ open Verdict.Claims
 
    The parameter cases run each scenario in both arrival orders and claim the same flags and the
    same Stage7 verdict -- closing [a]'s row refuses the unsized parameter axis, where a
-   non-parameter axis would be guessed. The scenarios: [a ⊑ p], [p] a parameter axis, with [a] fresh
-   and with [a] already bounded by an unrelated [q]; the chain [a ⊑ b ⊑ p]; and a parameter terminal
-   on [p] before or after the bounds [c ⊑ a ⊑ p], for dimensions and for rows. Controls: an operand
-   bounding a parameter, and an operand above it when its terminal arrives last, take no flag. The
-   mark cases give [m] the mark of a [Total_elems] over [m]'s block count and then reach each
-   rebuild of an existing entry: [m] as the result, with the operand fresh and bounded; [m] as the
-   operand, with the result fresh and bounded; and [m] as an operand bounded below by a dimension,
-   with no GLB yet and with one. These are solver tests, with no backend. *)
+   non-parameter axis would be guessed; for rows, closing [ra] through a non-parameter terminal
+   refuses it, so the refusal comes from the inherited flag. The scenarios: [a ⊑ p], [p] a parameter
+   axis, with [a] fresh and with [a] already bounded by an unrelated [q]; the chain [a ⊑ b ⊑ p]; and
+   a parameter terminal on [p] before or after the bounds [c ⊑ a ⊑ p], for dimensions and for rows.
+   Controls: an operand bounding a parameter, and an operand above it when its terminal arrives
+   last, take no flag. The mark cases give [m] the mark of a [Total_elems] over [m]'s block count
+   and then reach each rebuild of an existing entry: [m] as the result, with the operand fresh and
+   bounded; [m] as the operand, with the result fresh and bounded; and [m] as an operand bounded
+   below by a dimension, with no GLB yet and with one. These are solver tests, with no backend. *)
 
 let origin : Row.constraint_origin list = []
 let stage_name stage = Sexp.to_string (Row.sexp_of_stage stage)
@@ -114,7 +115,7 @@ let param_cases stage =
     in
     Stdio.printf "%s%s: Stage7 verdicts: %s\n" label at (String.concat ~sep:"; " verdicts);
     p_all ~min:2
-      (label ^ at ^ ": every order closes a's row the same way")
+      (label ^ at ^ ": every order gets the same Stage7 verdict")
       verdicts
       ~f:(String.equal (List.hd_exn verdicts))
   in
@@ -170,22 +171,37 @@ let param_cases stage =
     { beg_dims = []; dims = []; bcast = Row_var v; prov = Row.empty_provenance }
   in
   let row_ineq res opnd = Row.Row_ineq { res = row res; opnd = row opnd; origin } in
-  List.iter
-    [ ("terminal first", true); ("terminal last", false) ]
-    ~f:(fun (name, first) ->
-      Row.reset_transient ();
-      let label = "row terminal on rp with rc <= ra <= rp <= ro, " ^ name ^ at in
-      let ra = Row.get_row_var () and rc = Row.get_row_var () and rp = Row.get_row_var () in
-      let ro = Row.get_row_var () in
-      let terminal = Row.Terminal_row (true, row rp, origin) in
-      let bounds = [ row_ineq rc ra; row_ineq ra rp; row_ineq rp ro ] in
-      let env =
-        solve ~stage ~setup:[] (if first then terminal :: bounds else bounds @ [ terminal ])
-      in
+  (* Stage7 closes [ra] through a non-parameter terminal ([false]), so a refusal there comes from
+     the flag [ra] inherited, not from the terminal. *)
+  let close_row_var env ra =
+    match Row.solve_inequalities ~stage:Stage7 [ Row.Terminal_row (false, row ra, origin) ] env with
+    | _ -> Closed
+    | exception Row.Shape_error (msg, _) -> Refused msg
+    | exception exn -> Other (Stdlib.Printexc.to_string exn)
+  in
+  both_orders "row terminal on rp with rc <= ra <= rp <= ro"
+    ~orders:
+      (List.map
+         [ ("terminal first", true); ("terminal last", false) ]
+         ~f:(fun (name, first) ->
+           ( name,
+             fun () ->
+               let ra = Row.get_row_var () and rc = Row.get_row_var () in
+               let rp = Row.get_row_var () and ro = Row.get_row_var () in
+               let terminal = Row.Terminal_row (true, row rp, origin) in
+               let bounds = [ row_ineq rc ra; row_ineq ra rp; row_ineq rp ro ] in
+               ( (ra, rc, rp, ro),
+                 solve ~stage ~setup:[]
+                   (if first then terminal :: bounds else bounds @ [ terminal ]) ) )))
+    ~check:(fun label ((ra, rc, rp, ro), env) ->
       pf "%s: rp is a parameter row" label (row_in_param env rp);
       pf "%s: ra inherits the parameter flag" label (row_in_param env ra);
       pf "%s: rc inherits it through ra" label (row_in_param env rc);
-      pf "%s: ro, the operand above rp, takes no flag" label (not (row_in_param env ro)))
+      pf "%s: ro, the operand above rp, takes no flag" label (not (row_in_param env ro));
+      let closed = close_row_var env ra in
+      pf "%s: closing ra at Stage7 refuses the unsized parameter row" label
+        (match closed with Refused _ -> true | Closed | Other _ -> false);
+      describe closed)
 
 let mark_cases stage =
   let at = " at " ^ stage_name stage in
