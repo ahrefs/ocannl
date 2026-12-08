@@ -9,6 +9,12 @@
     space-padded to the boundary. So the offsets are absolute file alignments, which is what lets
     the payloads be mapped rather than copied (see {!load}). *)
 
+exception Tensor_read_failed of { tensor : string; cause : exn }
+(** Raised by {!save} when reading a node from its context failed with an exception carrying no
+    message to prefix (a device's or driver's own, a worker's re-raised failure): [tensor] is the
+    node's id ([Ir.Tnode.id]), [cause] the original exception, raised with its backtrace. Printed as
+    [Persistence.save: cannot read tensor <tensor>: <cause>]. *)
+
 val save :
   ctx:Context.t ->
   appending:bool ->
@@ -24,7 +30,17 @@ val save :
     keeps non-overlapping entries from the existing file.
 
     Each tensor's data is retrieved on demand from its device buffer in [ctx] via {!Context.to_host}
-    (gh-ocannl-333). Raises if any tnode in [t_set] is not present in [ctx].
+    (gh-ocannl-333). A node it cannot read -- absent from [ctx], [ctx] released, a refused or failed
+    recompute, a device or driver failure during the transfer -- raises {!Context.to_host}'s own
+    reason under the node's id, and nothing is written: a {!Utils.User_error} (a refusal) or a
+    [Failure] (an internal error) keeps its constructor, its message prefixed with the id; any other
+    exception is wrapped in {!Tensor_read_failed} with its cause, except the runtime's own
+    ([Out_of_memory], [Stack_overflow], [Sys.Break]), which pass through.
+
+    An appending save reads the existing file's header and the payloads it keeps. When that read
+    raises -- a corrupt or truncated header, a kept payload cut short -- the save raises it, writes
+    nothing, and closes the file it opened. A payload the save replaces is not read, so damage
+    confined to it goes undetected: the file is not validated as a whole, as {!load} does.
 
     The file is published through {!Utils.Atomic_file}: written to a staging sibling of [path] and
     renamed over it, so a failed save leaves the previous checkpoint intact and leaves no staging

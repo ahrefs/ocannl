@@ -337,18 +337,47 @@ let compute_byte_length prec dims padding =
 
 (** {2 Public API} *)
 
+exception Tensor_read_failed of { tensor : string; cause : exn }
+
+let () =
+  Stdlib.Printexc.register_printer (function
+    | Tensor_read_failed { tensor; cause } ->
+        Some
+          ("Persistence.save: cannot read tensor " ^ tensor ^ ": " ^ Stdlib.Printexc.to_string cause)
+    | _ -> None)
+
 let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set path =
   if alignment < 1 then
     invalid_arg ("Persistence.save: alignment must be positive, got " ^ Int.to_string alignment);
   if List.contains_dup metadata ~compare:(fun (k1, _) (k2, _) -> String.compare k1 k2) then
     invalid_arg "Persistence.save: duplicate metadata keys";
   let tn_list = Set.to_list t_set in
-  (* Retrieve each tnode's data from its device buffer on demand (gh-ocannl-333). *)
+  (* Retrieve each tnode's data from its device buffer on demand (gh-ocannl-333). A read that fails
+     is reported as what it is -- [Context.to_host]'s own reason (a node absent from the context is
+     only one of them: a released context, a [Local] or aliased node, a failed recompute, a device
+     or driver failure during the transfer) -- under the node's id, which a refusal of the context
+     or a device's failure does not carry. A message-carrying exception keeps its constructor, so a
+     caller telling a refusal ([User_error]) from an internal error ([Failure]) still can; any other
+     operational exception is wrapped in [Tensor_read_failed] with its cause. The runtime's own
+     ([Out_of_memory], [Stack_overflow], [Sys.Break]) pass through untouched. *)
   let host_of = Hashtbl.create (module Int) in
+  let reading tn msg = "Persistence.save: cannot read tensor " ^ Tn.id tn ^ ": " ^ msg in
   List.iter tn_list ~f:(fun tn ->
-      match try Some (Context.to_host ctx tn) with _ -> None with
-      | None -> failwith ("save: tensor " ^ Tn.id tn ^ " is not present in the given context")
-      | Some nd -> Hashtbl.set host_of ~key:tn.Tn.uid ~data:nd);
+      let nd =
+        try Context.to_host ctx tn with
+        | (Out_of_memory | Stack_overflow | Stdlib.Sys.Break) as exn ->
+            Stdlib.Printexc.raise_with_backtrace exn (Stdlib.Printexc.get_raw_backtrace ())
+        | exn ->
+            let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+            let wrapped =
+              match exn with
+              | Utils.User_error msg -> Utils.User_error (reading tn msg)
+              | Failure msg -> Failure (reading tn msg)
+              | cause -> Tensor_read_failed { tensor = Tn.id tn; cause }
+            in
+            Stdlib.Printexc.raise_with_backtrace wrapped backtrace
+      in
+      Hashtbl.set host_of ~key:tn.Tn.uid ~data:nd);
   (* Collect current tensor data *)
   let new_entries =
     List.map tn_list ~f:(fun tn ->
@@ -375,7 +404,8 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
   let existing_metadata = ref [] in
   let all_entries =
     if appending && Stdlib.Sys.file_exists path then begin
-      let ic = Stdlib.open_in_bin path in
+      (* The channel is closed on every path, a corrupt existing checkpoint's refusal included. *)
+      Stdlib.In_channel.with_open_bin path @@ fun ic ->
       let existing_header = read_header ic in
       validate_header existing_header;
       existing_metadata := existing_header.metadata;
@@ -398,7 +428,6 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
               Some (`Existing (meta, payload))
             end)
       in
-      Stdlib.close_in ic;
       let new_tagged = List.map new_entries ~f:(fun (m, tn) -> `New (m, tn)) in
       kept_entries @ new_tagged
     end
