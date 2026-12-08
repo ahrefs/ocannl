@@ -15454,6 +15454,17 @@
  (modules row_total_pending)
  (libraries base ocannl stdio arrayjit.verdict))
 
+; gh-ocannl-2634: a Var/Var dimension bound passes the parameter flag to its result whatever the
+; arrival order, and keeps the Total_elems mark of every entry it rebuilds.
+
+(test
+ (name row_var_var_bounds)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ ; ocannl-backend: none -- solver-only constraints, no execution backend.
+ (modules row_var_var_bounds)
+ (libraries base ocannl stdio arrayjit.verdict arrayjit.utils))
+
 ; gh-ocannl-1240: powers with a run-time exponent keep a negative base's integral powers under the
 ; GPU backends' fast math.
 
