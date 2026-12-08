@@ -17277,7 +17277,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
     else
       let rec materialize (c : t) : t =
         match c with
-        | Seq (c1, c2) -> (
+        | Seq _ -> (
             match fragment_region c with
             | Some
                 {
@@ -17302,11 +17302,9 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
                      Workgroup_barrier;
                    ]
                   @ [ materialize (unflat_lines fr_rest) ])
-            | _ -> Seq (materialize c1, materialize c2))
-        | For_loop fc -> For_loop { fc with body = materialize fc.body }
-        | If ({ body; _ } as i) -> If { i with body = materialize body }
-        | Scan_loop sc -> Scan_loop { sc with body = materialize sc.body }
-        | other -> other
+            | _ -> map_stmt_bodies ~stmt:materialize c)
+        | Tile_mma _ -> c
+        | _ -> map_stmt_bodies ~stmt:materialize c
       in
       materialize proc.llc
   in
