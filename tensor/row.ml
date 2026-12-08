@@ -7772,18 +7772,29 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
     | Rows_constr
         {
           r;
-          constr = Total_elems { numerator = Strided_var { coeff; var; denom; _ }; divided_by; _ };
+          constr =
+            Total_elems
+              {
+                numerator = Strided_var { coeff; var; denom; _ } as numerator;
+                divided_by = divisors;
+                _;
+              };
           origin = _;
-        } -> (
-        let divided_by =
-          List.map divided_by ~f:(fun v -> subst_dim ~keep_affine:true env (Var v))
-        in
+        } as ineq -> (
+        let divided_by = List.map divisors ~f:(fun v -> subst_dim ~keep_affine:true env (Var v)) in
         match collect_factors divided_by with
         | Some (known_product, residual_vars) ->
             assert (List.is_empty residual_vars);
             let coeff = Utils.safe_force coeff in
             let denom = known_product * denom in
-            (* TODO: check if this is correct *)
+            (* The rows hold [coeff * var / denom] elements, so one step of [var]'s counter advances
+               their flat offset by [coeff / denom] (under [round_up] too: every block but the last
+               is whole, and lowering peels the last). An indivisible pair leaves no integer stride.
+               No route through [Shape] states one (gh-ocannl-2636): projection derivation passes
+               the constraints [Shape.get_inequalities] minted, unsubstituted, and every
+               [Strided_var] total [Shape] mints has [denom = 1] and no [divided_by] -- the solver
+               grows both only in the constraints it derives (stored on row variables, or requeued),
+               none of which reaches this function. A hand-built constraint can still state one. *)
             if coeff % denom = 0 then
               let stride = coeff / denom in
               match rows_to_row_or_vars @@ List.map ~f:(subst_row env) r with
@@ -7818,7 +7829,18 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                                (Affine { stride; over = output; conv = None; stride_offset = 0 }),
                              input )
                       :: List.map other_dims ~f:(fun d -> Proj_eq (to_proj d, Solved Sub_axis)))
-            else assert false
+            else
+              let total =
+                String.concat ~sep:" / "
+                  (total_elems_to_string numerator :: List.map divisors ~f:Dim_var.to_string)
+              in
+              raise
+              @@ Shape_error
+                   ( [%string
+                       "get_proj_equations: Total_elems constraint %{total} cannot be strided: one \
+                        step of the counter covers %{coeff#Int}/%{denom#Int} elements of the rows, \
+                        not a whole number"],
+                     [ Constraint_failed ineq; Row_mismatch (List.map ~f:(subst_row env) r) ] )
         | None -> [])
     | Dim_size _ | Dim_constr _ | Rows_constr _ -> []
   in
