@@ -145,10 +145,10 @@ let filter_out_grad_zeroing ~grads (comp : Asgns.comp) =
     | Asgns.Noop -> Asgns.Noop
     | Asgns.Seq (t1, t2) -> Asgns.Seq (loop t1, loop t2)
     | Asgns.Block_comment (s, t) -> Asgns.Block_comment (s, loop t)
-    | Asgns.Fetch { array; _ } when Set.mem grads array ->
+    | Asgns.Leaf (Fetch { array; _ }) when Set.mem grads array ->
         Hash_set.add removed array;
         Asgns.Noop
-    | (Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _) as t -> t
+    | Asgns.Leaf _ as t -> t
   in
   let result = loop comp.asgns in
   let stated = Set.inter grads comp.Asgns.zeroes in

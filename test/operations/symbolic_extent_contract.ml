@@ -43,16 +43,16 @@ let width = 3
 let extents = [ 0; 2; range ]
 
 let find_accum ?(f = fun _ -> true) asgns =
-  Asgns.fold_leaves asgns ~init:None ~f:(fun found leaf ->
+  Asgns.find_map_leaves asgns ~f:(fun leaf ->
       match leaf with
-      | Asgns.Accum_op { rhs; _ } when f rhs -> Option.first_some found (Some leaf)
-      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> found
-      | Asgns.Noop | Asgns.Seq _ | Asgns.Block_comment _ -> found)
+      | Asgns.Accum_op { rhs; _ } when f rhs -> Some leaf
+      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
 
-let accum_of t = Option.value_exn ~here:[%here] (find_accum (Train.forward t).Asgns.asgns)
+let accum_of t =
+  Asgns.Leaf (Option.value_exn ~here:[%here] (find_accum (Train.forward t).Asgns.asgns))
 
 let non_initializing = function
-  | Asgns.Accum_op r -> Asgns.Accum_op { r with initialize_neutral = false }
+  | Asgns.Leaf (Accum_op r) -> Asgns.Leaf (Accum_op { r with initialize_neutral = false })
   | _ -> failwith "expected an Accum_op"
 
 (* [x]'s cells at extent [e], row-major over [s; a]. *)
@@ -106,7 +106,8 @@ let () =
   let onto_fetch_then_accum =
     link ~name:"sym_contract_onto_fetch"
       (Asgns.Seq
-         ( Asgns.Fetch { array = onto_tn; fetch_op = Asgns.Constant 0.; dims = onto_tn.Tn.dims },
+         ( Asgns.Leaf
+             (Fetch { array = onto_tn; fetch_op = Asgns.Constant 0.; dims = onto_tn.Tn.dims }),
            non_initializing onto_accum ))
   in
   List.iter extents ~f:(fun e ->
@@ -224,7 +225,7 @@ let () =
     | Some (Asgns.Accum_op r) ->
         p "the concatenation's gradient scatter is emitted non-initializing"
           (not r.initialize_neutral);
-        Asgns.Accum_op { r with initialize_neutral = true }
+        Asgns.Leaf (Accum_op { r with initialize_neutral = true })
     | _ -> failwith "expected the concatenation's Rev_sides gradient"
   in
   let gu = grad_of u and gv = grad_of v and gcat = grad_of cat in

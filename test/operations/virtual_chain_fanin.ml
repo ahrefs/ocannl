@@ -1769,8 +1769,13 @@ let phase6 () =
   let overwrite_w4 : Ir.Assignments.comp =
     Ir.Assignments.comp
       ~embedded:(Set.singleton (module Tn) w4.Tensor.value)
-      (Ir.Assignments.Fetch
-         { array = w4.Tensor.value; fetch_op = Ir.Assignments.Constant 0.; dims = lazy [| dim |] })
+      (Ir.Assignments.Leaf
+         (Ir.Assignments.Fetch
+            {
+              array = w4.Tensor.value;
+              fetch_op = Ir.Assignments.Constant 0.;
+              dims = lazy [| dim |];
+            }))
   in
   let comp_consume_then_write =
     Ir.Assignments.sequence [ Tensor.consume_forward_code out11; overwrite_w4 ]

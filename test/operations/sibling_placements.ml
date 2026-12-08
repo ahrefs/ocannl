@@ -45,15 +45,16 @@ let elementwise i ~n ~num_rhs ~rhs2_fixed0 : Idx.projections =
 
 (* lhs[i] = rhs1[i] + rhs2[i], overwriting (accumulated from the Add neutral). *)
 let add_asgn ~lhs ~rhs1 ~rhs2 proj =
-  Asgns.Accum_op
-    {
-      initialize_neutral = true;
-      accum = Ops.Add;
-      lhs;
-      rhs = Asgns.Binop { op = Ops.Add; rhs1 = Asgns.Node rhs1; rhs2 = Asgns.Node rhs2 };
-      projections = lazy proj;
-      projections_debug = "elementwise_add";
-    }
+  Asgns.Leaf
+    (Asgns.Accum_op
+       {
+         initialize_neutral = true;
+         accum = Ops.Add;
+         lhs;
+         rhs = Asgns.Binop { op = Ops.Add; rhs1 = Asgns.Node rhs1; rhs2 = Asgns.Node rhs2 };
+         projections = lazy proj;
+         projections_debug = "elementwise_add";
+       })
 
 let n = 4
 

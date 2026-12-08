@@ -45,11 +45,10 @@ let extra = 2
 let kernel_vals = [| 1.; 2.; 4. |]
 
 let find_rev_sides asgns =
-  Asgns.fold_leaves asgns ~init:None ~f:(fun found leaf ->
+  Asgns.find_map_leaves asgns ~f:(fun leaf ->
       match leaf with
-      | Asgns.Accum_op { rhs = Asgns.Rev_sides _; _ } -> Option.first_some found (Some leaf)
-      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> found
-      | Asgns.Noop | Asgns.Seq _ | Asgns.Block_comment _ -> found)
+      | Asgns.Accum_op { rhs = Asgns.Rev_sides _; _ } -> Some leaf
+      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
 
 let ndarray ~grad dims values =
   Tensor.ndarray
@@ -124,7 +123,7 @@ let scatter_legs () =
     | Some (Asgns.Accum_op r as a) ->
         p "the concatenation's gradient scatter is emitted non-initializing"
           (not r.initialize_neutral);
-        (a, Asgns.Accum_op { r with initialize_neutral = true })
+        (Asgns.Leaf a, Asgns.Leaf (Accum_op { r with initialize_neutral = true }))
     | _ -> failwith "expected the concatenation's Rev_sides gradient"
   in
   (* The audit's premise, from the front end: the scatter's target and its read side are padded,

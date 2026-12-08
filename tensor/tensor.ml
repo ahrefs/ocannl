@@ -677,7 +677,7 @@ let params_in_program_order (t : t) =
     let positions = Hashtbl.create (module Tn) in
     ignore
       (Asgns.fold_leaves t.forward.asgns ~init:0 ~f:(fun pos leaf ->
-           Set.iter (Asgns.collect_mentioned leaf) ~f:(fun tn ->
+           Set.iter (Asgns.collect_mentioned (Leaf leaf)) ~f:(fun tn ->
                if not (Hashtbl.mem positions tn) then Hashtbl.set positions ~key:tn ~data:pos);
            pos + 1)
         : int);
@@ -710,12 +710,12 @@ let%debug7_sexp rec init_params_body ?skip (t : t) : Asgns.comp =
       ~f:(fun reads asgns -> Set.union reads (Asgns.collect_value_reads asgns))
   in
   let rec strip_seed_fetches = function
-    | Asgns.Fetch { array; fetch_op = Constant_bits _; _ }
+    | Asgns.Leaf (Fetch { array; fetch_op = Constant_bits _; _ })
       when Set.mem seed_reads array && Weak_discards.mem seed_literals array ->
         Asgns.Noop
     | Asgns.Seq (a, b) -> Asgns.Seq (strip_seed_fetches a, strip_seed_fetches b)
     | Asgns.Block_comment (comment, body) -> Asgns.Block_comment (comment, strip_seed_fetches body)
-    | leaf -> leaf
+    | (Asgns.Noop | Asgns.Leaf _) as code -> code
   in
   let fragments =
     List.map fragments ~f:(fun asgns ->
@@ -887,7 +887,7 @@ let () =
 let lazy_to_dims shape = lazy (Shape.to_dims shape)
 
 let fetch_zeros array shape =
-  Asgns.Fetch { array; fetch_op = Constant 0.; dims = lazy_to_dims shape }
+  Asgns.Leaf (Fetch { array; fetch_op = Constant 0.; dims = lazy_to_dims shape })
 
 (** Creates the shape update step of an operation, complete, and registers it with shape inference
     (propagating shapes eagerly). A step carries the neutral element of its operation's accumulation
@@ -932,15 +932,16 @@ let raw_accum ~initialize_neutral ~accum ~(t : t) ~(lhs_is_grad : bool) ~shape_l
   let projections =
     make_projections ~shape:t.shape ~shape_logic ~get_step:(fun () -> update_step)
   in
-  Asgns.Accum_op
-    {
-      initialize_neutral;
-      accum;
-      lhs;
-      rhs;
-      projections = projections.projections;
-      projections_debug = projections.projections_debug;
-    }
+  Asgns.Leaf
+    (Accum_op
+       {
+         initialize_neutral;
+         accum;
+         lhs;
+         rhs;
+         projections = projections.projections;
+         projections_debug = projections.projections_debug;
+       })
 
 type grad_spec = Require_grad | Prohibit_grad | If_needed [@@deriving sexp, equal, variants]
 
@@ -1591,7 +1592,7 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_pr
     | Some
         (( Constant _ | Constant_bits _ | Slice _ | Embed_symbol _ | Embed_dim _ | Embed_self_id
          | Range_over_offsets | Constant_fill _ ) as fetch_op) ->
-        Asgns.to_comp @@ Fetch { array = t.value; fetch_op; dims }
+        Asgns.to_comp @@ Leaf (Fetch { array = t.value; fetch_op; dims })
   in
   let grad_asn ~t:_ ~g:_ ~projections:_ = Asgns.empty_comp in
   let make_shape =

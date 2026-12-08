@@ -710,7 +710,7 @@ let overwritten ?(include_ndarray_fetches = false) (comp : Asgns.comp) =
       | Asgns.Accum_op { lhs; _ } | Asgns.Set_vec_unop { lhs; _ } -> Set.add acc lhs
       | Asgns.Fetch { array; _ } when include_ndarray_fetches && Tn.ndarray_backed array ->
           Set.add acc array
-      | Asgns.Fetch _ | Asgns.Noop | Asgns.Seq _ | Asgns.Block_comment _ -> acc)
+      | Asgns.Fetch _ -> acc)
 
 (* gh-ocannl-2027: the buffer a write to [tn] reaches -- a confirmed slice alias's parent's. *)
 let rec persist_storage tn =
@@ -2757,15 +2757,16 @@ let identity_copy ~(lhs : Tn.t) ~(rhs : Tn.t) : Asgns.t =
         };
     }
   in
-  Asgns.Accum_op
-    {
-      initialize_neutral = false;
-      accum = Ir.Ops.Arg2;
-      lhs;
-      rhs = Asgns.Unop { op = Ir.Ops.Identity; rhs = Asgns.Node rhs };
-      projections = Lazy.from_val projections;
-      projections_debug = "recompute-on-read";
-    }
+  Asgns.Leaf
+    (Accum_op
+       {
+         initialize_neutral = false;
+         accum = Ir.Ops.Arg2;
+         lhs;
+         rhs = Asgns.Unop { op = Ir.Ops.Identity; rhs = Asgns.Node rhs };
+         projections = Lazy.from_val projections;
+         projections_debug = "recompute-on-read";
+       })
 
 (* Undoes the throwaway routine's ledger records after its context is released: they are private to
    it -- nothing is compiled from the child, and its output is the fresh [proxy]. (The release

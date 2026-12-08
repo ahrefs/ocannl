@@ -212,7 +212,11 @@ let assignment ~punned ~lhs ~rhses ?body_for_lhs ?raw_body () =
     match (body_for_lhs, raw_body) with
     | Some body_for_lhs, None ->
         let loc = body_for_lhs.pexp_loc in
-        ([%expr Option.value ~default:Ir.Assignments.Noop [%e body_for_lhs]], true)
+        ( [%expr
+            Option.value_map ~default:Ir.Assignments.Noop
+              ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+              [%e body_for_lhs]],
+          true )
     | None, Some raw_body -> (raw_body, false)
     | _ -> assert false
   in

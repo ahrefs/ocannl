@@ -173,15 +173,16 @@ let part1 () =
 (* An accumulation from zero states its own start (gh-ocannl-2013); a reduction owes its init. *)
 let accumulation_openers () =
   let accum ~initialize_neutral ?(op = Ops.Add) lhs rhs =
-    Asgns.Accum_op
-      {
-        initialize_neutral;
-        accum = op;
-        lhs;
-        rhs = Unop { op = Identity; rhs = Node rhs };
-        projections = lazy (failwith "the classification forces no projections");
-        projections_debug = "";
-      }
+    Asgns.Leaf
+      (Asgns.Accum_op
+         {
+           initialize_neutral;
+           accum = op;
+           lhs;
+           rhs = Unop { op = Identity; rhs = Node rhs };
+           projections = lazy (failwith "the classification forces no projections");
+           projections_debug = "";
+         })
   in
   let s = node "fof_acc_s" and a = node "fof_acc_a" and b = node "fof_acc_b" in
   let opens name leaves ~from_zero =

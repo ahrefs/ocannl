@@ -234,10 +234,17 @@ let prod_window spec t1 t2 =
     ~compose_op:(Shape.Einsum (Shape.einsum_spec spec, []))
     ~op_asn ~grad_asn ~grad_spec:Tensor.Prohibit_grad t1 t2 ()
 
-(* The tensor's own accumulation: its forward code ends with it, after its operands' code. *)
+(* An accumulation's projections; a test finder, so the other statement kinds are not its
+   concern. *)
+let projections_of_accum = function
+  | Ir.Assignments.Accum_op { projections; _ } -> Some projections
+  | _ -> None
+
+(* The tensor's own accumulation: its forward code ends with it, after its operands' code -- so the
+   LAST accumulation, not the first. *)
 let accum_projections (t : Tensor.t) =
   Ir.Assignments.fold_leaves t.forward.asgns ~init:None ~f:(fun found leaf ->
-      match leaf with Ir.Assignments.Accum_op { projections; _ } -> Some projections | _ -> found)
+      Option.first_some (projections_of_accum leaf) found)
 
 type steps_leg = {
   closure_failed : bool;  (** The window's closure failed on the older step's neutral. *)
@@ -498,12 +505,7 @@ let lifecycle () =
   let ck = Tensor.checkpoint ~label:"ck_pending_step" () in
   ignore
     (outcome (fun () -> TDSL.O.( + ) (leaf "ck_p2" 2) (leaf "ck_p3" 3)) : (unit, string) Result.t);
-  let find_accum asgns =
-    Ir.Assignments.fold_leaves asgns ~init:None ~f:(fun found leaf ->
-        match leaf with
-        | Ir.Assignments.Accum_op { projections; _ } -> Option.first_some found (Some projections)
-        | _ -> found)
-  in
+  let find_accum asgns = Ir.Assignments.find_map_leaves asgns ~f:projections_of_accum in
   p "tainted: forcing the pending assignment's projections raises"
     (match find_accum code.Ir.Assignments.asgns with
     | Some projections -> refused_with (fun () -> Lazy.force projections) ~substrings:[ tainted ]

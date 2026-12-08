@@ -25,19 +25,16 @@ let says rejection substring =
   Option.value_map rejection ~default:false ~f:(String.is_substring ~substring)
 
 let find_set_vec asgns =
-  Asgns.fold_leaves asgns ~init:None ~f:(fun found leaf ->
+  Asgns.find_map_leaves asgns ~f:(fun leaf ->
       match leaf with
-      | Asgns.Set_vec_unop { op; lhs; rhs; projections; _ } ->
-          Option.first_some found (Some (op, lhs, rhs, projections))
-      | Accum_op _ | Fetch _ -> found
-      | Noop | Seq _ | Block_comment _ -> found)
+      | Asgns.Set_vec_unop { op; lhs; rhs; projections; _ } -> Some (op, lhs, rhs, projections)
+      | Accum_op _ | Fetch _ -> None)
 
 let find_accum_projections asgns =
-  Asgns.fold_leaves asgns ~init:None ~f:(fun found leaf ->
+  Asgns.find_map_leaves asgns ~f:(fun leaf ->
       match leaf with
-      | Asgns.Accum_op { projections; _ } -> Option.first_some found (Some projections)
-      | Set_vec_unop _ | Fetch _ -> found
-      | Noop | Seq _ | Block_comment _ -> found)
+      | Asgns.Accum_op { projections; _ } -> Some projections
+      | Set_vec_unop _ | Fetch _ -> None)
 
 let () =
   Tensor.unsafe_reinitialize ();
@@ -81,14 +78,14 @@ let () =
   let lowering_rejection =
     rejection (fun () ->
         ignore
-          (Asgns.to_low_level ~static_indices:(Idx.bound_symbols bindings) hand_built
+          (Asgns.to_low_level ~static_indices:(Idx.bound_symbols bindings) (Leaf hand_built)
             : Ir.Low_level.t))
   in
   p "Set_vec_unop lowering explicitly rejects bound symbolic extents"
     (Option.is_some lowering_rejection);
   p "the lowering refusal names Set_vec_unop and the symbolic-extent hazard"
     (says lowering_rejection "Set_vec_unop" && says lowering_rejection "symbolic extent");
-  let maximum_shape = Asgns.to_low_level hand_built in
+  let maximum_shape = Asgns.to_low_level (Leaf hand_built) in
   p "the same unbound extent retains maximum-shape vector stores"
     (Ll_test.count_stmt maximum_shape ~f:(function
        | Ir.Low_level.Set_from_vec _ -> true
@@ -124,7 +121,7 @@ let () =
         ignore
           (Asgns.to_low_level
              ~static_indices:(Idx.bound_symbols singleton_bindings)
-             singleton_set_vec
+             (Leaf singleton_set_vec)
             : Ir.Low_level.t))
   in
   p "Set_vec_unop rejects a bound maximum-one symbolic extent" (Option.is_some singleton_rejection)

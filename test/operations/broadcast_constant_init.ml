@@ -8,11 +8,11 @@ open Verdict.Claims
 module Asgns = Ir.Assignments
 
 let fetches tn asgns =
-  Asgns.fold_leaves asgns ~init:false ~f:(fun found leaf ->
+  Option.is_some
+  @@ Asgns.find_map_leaves asgns ~f:(fun leaf ->
       match leaf with
-      | Asgns.Fetch { array; _ } -> found || Ir.Tnode.equal tn array
-      | Accum_op _ | Set_vec_unop _ -> found
-      | Noop | Seq _ | Block_comment _ -> found)
+      | Asgns.Fetch { array; _ } -> Option.some_if (Ir.Tnode.equal tn array) ()
+      | Accum_op _ | Set_vec_unop _ -> None)
 
 let values ctx t expected label =
   Verdict.pass_fail_all2 label (Context.get_values ctx t.Tensor.value) expected ~f:Float.equal

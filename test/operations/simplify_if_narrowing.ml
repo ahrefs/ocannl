@@ -233,15 +233,16 @@ let copy_proj t ~n : Idx.projections =
 let exec ~name ~n (llc, dst, src) ~src_vals =
   Tn.update_memory_mode dst Tn.On_device (Site "99:test-setup");
   let carrier =
-    Asgns.Accum_op
-      {
-        initialize_neutral = true;
-        accum = Ops.Add;
-        lhs = dst;
-        rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
-        projections = lazy (copy_proj (sym ()) ~n);
-        projections_debug = "carrier";
-      }
+    Asgns.Leaf
+      (Asgns.Accum_op
+         {
+           initialize_neutral = true;
+           accum = Ops.Add;
+           lhs = dst;
+           rhs = Asgns.Unop { op = Ops.Identity; rhs = Asgns.Node src };
+           projections = lazy (copy_proj (sym ()) ~n);
+           projections_debug = "carrier";
+         })
   in
   let comp = Asgns.comp ~embedded:(Set.of_list (module Tn) [ dst ]) carrier in
   let ctx = Context.auto () in
