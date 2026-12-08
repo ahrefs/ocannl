@@ -156,7 +156,6 @@ val default_grad_prec : Ir.Ops.prec ref
 
 exception Session_error of string * t option
 
-val max_sublabel_length : int ref
 val buffer_of : is_grad:bool -> is_merge:bool -> t -> Ir.Assignments.buffer
 
 val raw_accum :
@@ -802,12 +801,6 @@ val with_saved_random_seed : (unit -> 'a) -> 'a
 
 (** {2 Printing.} *)
 
-val header : t -> string
-(** Converts ID, label and the dimensions of a node to a string. *)
-
-val log_debug_info : from_log_level:int -> t -> unit
-(** Logs debug information about the tensor on the default ppx_minidebug runtime. *)
-
 type array_print_style =
   [ `Default
     (** The inner rectangles comprise both an input and an output axis, if available. Similarly, the
@@ -843,11 +836,8 @@ type array_print_style =
     rectangles, possibly repeated (screens). *)
 
 val to_printbox :
-  ?single_node:bool ->
-  ?embedded_only:bool ->
   ?entries_per_axis:int ->
   ?with_id:bool ->
-  ?force:bool ->
   ?ctx:Context.t ->
   ?with_shape:bool ->
   ?with_value:bool ->
@@ -858,19 +848,8 @@ val to_printbox :
 (** [to_printbox] is the box {!print_tree} prints, laid out by [depth] the same way, with [with_id]
     and [with_value] defaulting to [false] and [true]. *)
 
-val to_doc :
-  ?ctx:Context.t ->
-  force:bool ->
-  with_grad:bool ->
-  with_code:bool ->
-  ?with_low_level:bool ->
-  array_print_style ->
-  t ->
-  PPrint.document
-
 val print :
   ?here:Ppx_here_lib.position ->
-  ?force:bool ->
   ?ctx:Context.t ->
   with_grad:bool ->
   with_code:bool ->
@@ -884,14 +863,11 @@ val print :
 
 val print_tree :
   ?here:Ppx_here_lib.position ->
-  ?force:bool ->
   ?ctx:Context.t ->
   ?entries_per_axis:int ->
-  ?with_backend_info:bool ->
   ?with_id:bool ->
   ?with_shape:bool ->
   ?with_value:bool ->
-  ?embedded_only:bool ->
   with_grad:bool ->
   depth:int ->
   t ->

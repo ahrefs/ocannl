@@ -844,10 +844,10 @@ val printf :
   Context.t ->
   Tensor.t ->
   unit
-(** [printf] is a wrapper around {!Tensor.print} that assumes [~force:true], and by default sets
-    [~with_code:false], [~with_grad:true], and [~style:`Default]. It takes an explicit context and
-    retrieves values on demand (gh-ocannl-333): a virtual node is recomputed by {!Context.to_host}
-    (gh-ocannl-777), and a node that cannot be read from [ctx] is shown as a placeholder naming why
+(** [printf] is a wrapper around {!Tensor.print} that by default sets [~with_code:false],
+    [~with_grad:true], and [~style:`Default]. It takes an explicit context and retrieves values on
+    demand (gh-ocannl-333): a virtual node is recomputed by {!Context.to_host} (gh-ocannl-777), and
+    a node that cannot be read from [ctx] is shown as a placeholder naming why
     ({!Context.observability_tag}). *)
 
 val printf_tree :
@@ -858,7 +858,7 @@ val printf_tree :
   Context.t ->
   Tensor.t ->
   unit
-(** [printf_tree] is a wrapper around {!Tensor.print_tree} that assumes [~force:true], and by
-    default sets [~with_value:true], [~with_grad:true], and [~depth:9]. It takes an explicit context
-    and retrieves values on demand, like {!printf}; the tree's virtual nodes are recomputed
-    together, by one routine ({!Context.to_host_all}, gh-ocannl-1737). *)
+(** [printf_tree] is a wrapper around {!Tensor.print_tree} that by default sets [~with_value:true],
+    [~with_grad:true], and [~depth:9]. It takes an explicit context and retrieves values on demand,
+    like {!printf}; the tree's virtual nodes are recomputed together, by one routine
+    ({!Context.to_host_all}, gh-ocannl-1737). *)

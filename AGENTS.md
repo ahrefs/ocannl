@@ -135,7 +135,7 @@ The mechanics, traps and authoring recipes behind every rule here are in `docs/a
 - Available after either open: `Ir` (low-level IR: Ndarray, Ops, Tnode, ...), `Shape` (shape inference, einsum notation), `Tensor`, `TDSL` (autodiff; grad_spec If_needed), `NTDSL` (no gradients; Prohibit_grad). `Row` (row variables) is exported by `Operation.DSL_modules` only, so under the `Nn_blocks` open it comes from `open Ocannl` (`lib/ocannl.ml`)
 - There is no `PDSL` (Require_grad DSL). To build a differentiable leaf tensor with concrete values, pass the grad spec explicitly: `Operation.init ~l ~prec ~b ~o ~f ~grad_spec:Tensor.Require_grad ()` or `Tensor.term_init values ~grad_spec:Require_grad ()` (1-D); see `test/training/fused_classifier.ml`, `test/operations/primitive_ops.ml`
 - Precision values: `Ir.Ops.single`, `Ir.Ops.double`, `Ir.Ops.half` (lowercase)
-- Tensor printing in expect tests: `Tensor.print ~here:[%here] ~force:false ~with_code:false ~with_grad:false \`Inline tensor`
+- Tensor printing in expect tests: `Tensor.print ~here:[%here] ~with_code:false ~with_grad:false \`Inline tensor`
 - Library sets in `dune` are per stanza, matching what the module references (typically `(libraries base ocannl stdio)`). An unused `open` is a fatal warning here, and unused libraries are noise
 
 ### Pull Requests

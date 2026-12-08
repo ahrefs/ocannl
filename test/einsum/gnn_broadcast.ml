@@ -33,7 +33,7 @@ let () =
   (* Pin sizes with explicit inline-param output dims: nodes = 3, features = 4. *)
   let%op edges = pairwise { src; o = [ 3; 4 ] } { dst; o = [ 3; 4 ] } in
   (* Expected output row: i, j, f = 3, 3, 4 *)
-  Tensor.print ~force:true edges;
+  Tensor.print ~with_code:false ~with_grad:false `Inline edges;
 
   (* Batched: 2 graphs of 3 nodes, 4 features. The batch axis is inferred for the row variable
      [..g..] without any reshape on the operands. *)
@@ -41,9 +41,9 @@ let () =
     pairwise_batched { src_b; b = [ 2 ]; o = [ 3; 4 ] } { dst_b; b = [ 2 ]; o = [ 3; 4 ] }
   in
   (* Expected: batch g = 2, output i, j, f = 3, 3, 4 *)
-  Tensor.print ~force:true edges_b;
+  Tensor.print ~with_code:false ~with_grad:false `Inline edges_b;
 
   (* Aggregation: adjacency 3x3, features 4, per graph in a batch of 2. *)
   let%op out = aggregate { adj; b = [ 2 ]; o = [ 3; 3 ] } { h; b = [ 2 ]; o = [ 3; 4 ] } in
   (* Expected: batch g = 2, output v, f = 3, 4 (u = 3 summed out) *)
-  Tensor.print ~force:true out
+  Tensor.print ~with_code:false ~with_grad:false `Inline out
