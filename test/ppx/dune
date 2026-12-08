@@ -64,7 +64,8 @@
   (alias runtest-test_classification_constraints-ppx)
   (alias runtest-test_neg_initializer-ppx)
   (alias runtest-test_initializer_heads-ppx)
-  (alias runtest-test_extend_dsls_power-ppx)))
+  (alias runtest-test_extend_dsls_power-ppx)
+  (alias runtest-test_extend_dsls_newtype-ppx)))
 
 (executable
  (name pp)
@@ -382,6 +383,40 @@
  (package neural_nets_lib)
  (action
   (diff test_extend_dsls_power_expected.ml test_extend_dsls_power_actual.ml)))
+
+(rule
+ ; ocannl-backend: none -- only prints a ppx AST.
+ (targets test_extend_dsls_newtype_actual.ml)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  (:pp pp.exe)
+  (:input test_extend_dsls_newtype.ml))
+ (action
+  (run ./%{pp} --impl %{input} -o %{targets})))
+
+(rule
+ (alias runtest-test_extend_dsls_newtype-ppx)
+ (package neural_nets_lib)
+ (action
+  (diff
+   test_extend_dsls_newtype_expected.ml
+   test_extend_dsls_newtype_actual.ml)))
+
+; Both sides of the golden are compiled, so the wrapper's re-bound locally abstract type is checked
+; to type-check. Neither executable does anything at run time: their toplevels only define functions.
+
+(tests
+ ; ocannl-backend: none -- defines functions only, without executing tensor operations.
+ (names test_extend_dsls_newtype test_extend_dsls_newtype_expected)
+ (package neural_nets_lib)
+ (modules test_extend_dsls_newtype test_extend_dsls_newtype_expected)
+ (deps ocannl_config)
+ (libraries ocannl)
+ (preprocess
+  (per_module
+   ((pps ppx_ocannl)
+    test_extend_dsls_newtype))))
 
 (rule
  ; ocannl-backend: none -- only prints a ppx AST.
