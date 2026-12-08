@@ -5614,31 +5614,15 @@ let rec retile ~pairs (llc : Low_level.t) : Low_level.t =
     | Get (tn, idcs) ->
         let tn, idcs = target tn idcs in
         Get (tn, idcs)
-    | Local_scope ls -> Local_scope { ls with body = retile ~pairs ls.body }
-    | Ternop (op, (a, pa), (b, pb), (c, pc)) -> Ternop (op, (sc a, pa), (sc b, pb), (sc c, pc))
-    | Binop (op, (a, pa), (b, pb)) -> Binop (op, (sc a, pa), (sc b, pb))
-    | Unop (op, (a, pa)) -> Unop (op, (sc a, pa))
-    | Get_dynamic g -> Get_dynamic { g with dyn_value = (sc (fst g.dyn_value), snd g.dyn_value) }
-    | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> s
+    | _ -> map_scalar_children ~stmt:(retile ~pairs) ~scalar:sc s
   in
   match llc with
-  | Seq (a, b) -> Seq (retile ~pairs a, retile ~pairs b)
-  | For_loop fc -> For_loop { fc with body = retile ~pairs fc.body }
-  | Scan_loop s ->
-      Scan_loop
-        {
-          s with
-          carried = List.map s.carried ~f:(fun c -> { c with init = sc c.init });
-          body = retile ~pairs s.body;
-        }
-  | If { cond = c, p; body } -> If { cond = (sc c, p); body = retile ~pairs body }
   | Set s ->
       let tn, idcs = target s.tn s.idcs in
-      Set { s with tn; idcs; llsc = sc s.llsc }
-  | Set_local (id, v) -> Set_local (id, sc v)
-  | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> llc
+      map_stmt_children ~stmt:(retile ~pairs) ~scalar:sc (Set { s with tn; idcs })
   | Zero_out _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _ ->
       refuse "Schedule.Fold_mma: unexpected statement in the fold's row body"
+  | _ -> map_stmt_children ~stmt:(retile ~pairs) ~scalar:sc llc
 
 let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_level.optimized =
   let open Low_level in
