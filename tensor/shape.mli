@@ -187,15 +187,14 @@ type compose_type =
       (** The binary "einsum" syntax: RHS1;RHS2=>LHS, where RHSi, LHS are labels specifications.
           OCANNL's extended einsum notation supports both axis variables and row variables. The
           spec's labels are pseudo-labels local to the notation, to line up the axes and row
-          variables. The symmetric difference / disjunctive union of RHS1 and RHS2's pseudo-labels
-          should be equal to LHS pseudo-labels.
+          variables. The result slot says which labels survive; the others are reduced over.
 
           Unlike [Pointwise_bin] and [Compose], einsum operations use equations only (not
           inequalities), so they do NOT permit broadcasting. This makes einsum more restrictive but
           also more precise for operations where exact shape matching is required.
 
-          The optional {!delayed_var_ref}s will capture the solutions of the dimensions
-          corresponding to the specification labels equal to [ref_label] of a reference.
+          The {!delayed_var_ref}s capture the dimension or row variables of the spec labels equal to
+          their [var_ref.ref_label]; see {!get_variable_ref} for what a capture binds.
 
           Note: The "right-hand-side" is on the left! I.e. the syntax is "rhs=>lhs",
           "rhs1;rhs2=>lhs". *)
@@ -213,8 +212,8 @@ type transpose_type =
           do NOT permit broadcasting. This makes permute more restrictive but also more precise for
           operations where exact shape matching is required.
 
-          The optional {!delayed_var_ref}s will capture the solutions of the dimensions
-          corresponding to the specification labels equal to [ref_label] of a reference. *)
+          The {!delayed_var_ref}s capture the dimension or row variables of the spec labels equal to
+          their [var_ref.ref_label]; see {!get_variable_ref} for what a capture binds. *)
   | Batch_slice of Ir.Indexing.static_symbol  (** Removes the leftmost batch axis. *)
   | Uint4x32_to_prec of Ir.Ops.prec Lazy.t
       (** Converts precision in a bit-effient way, with a corresponding conversion in total number

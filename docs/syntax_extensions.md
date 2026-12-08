@@ -694,8 +694,8 @@ For example, `[ta; tb]` desugars to ``stack `Output [| ta; tb |]``, which genera
 The einsum operators (`+*`, `@^+`, `+++`, `++`, `@^^`) and the concatenation operator `++^`
 accept an optional list of strings argument after the specification string. When passed, the
 strings should be some of the identifiers used in the specification. Both dimension variable and
-row variable labels are supported. This will introduce bindings for `Indexing.variable_ref`
-objects per call: at the top of the innermost function body enclosing the operation, or, outside
+row variable labels are supported. This will introduce bindings for `Shape.delayed_var_ref`
+objects (made by `Shape.get_variable_ref`) per call: at the top of the innermost function body enclosing the operation, or, outside
 of any function, at the same point as the inline parameter definition bindings. The ppx passes
 these objects with the `~capture_dims` argument to `einsum`, `einsum1`, resp. `concat`. The bound
 objects can be used to add shape constraints via `Shape.set_dim` and `Shape.set_equal`, or with

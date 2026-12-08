@@ -809,19 +809,19 @@ type array_print_style =
         available. At least one batch axis is output, when available. The axes that couldn't be
         output are printed at position/dimension [0]. *)
   | `N5_layout of string
-    (** The string should provide exclusively non-negative integer pseudo-labels. The numbers
-        [0]-[4] represent the priorities of the axes to be printed out, where the priorities
-        correspond to, from highest: horizontal, vertical direction of the inner rectangle,
-        horizontal, vertical direction of the outer rectangle, repetition (see also
-        [Ir.Ndarray.render_array]). The numbers [n >= 5] stand for the actual positions [n - 5]
-        within the corresponding axes. *)
+    (** The string should provide exclusively non-negative integer pseudo-labels, one per axis in
+        the layout of a labels spec. Each is passed to [Ir.Ndarray.render_array] unchanged, so it
+        selects that position of its axis: the axis is not displayed. The priority encoding the name
+        suggests ([0]-[4] as display priorities, [n >= 5] as position [n - 5]) is not implemented,
+        and the spec admits no negative integers, so this layout displays no axis; use
+        [`Label_layout] to display axes. *)
   | `Label_layout of (string * int) list
     (** The association from axis labels to integers. The negative numbers [-5] to [-1] represent
         the priorities of the axes to be printed out, where the priorities correspond to, from
         highest: horizontal, vertical direction of the inner rectangle, horizontal, vertical
-        direction of the outer rectangle, repetition (as above). The numbers [n >= 0] stand for the
-        actual positions within the corresponding axes. Unspecified axes are printed at position
-        [0]. *)
+        direction of the outer rectangle, repetition (see [Ir.Ndarray.render_array]). The numbers
+        [n >= 0] stand for the actual positions within the corresponding axes. Unspecified axes are
+        printed at position [0]. *)
   | `Inline
     (** The tensors are printed linearly, in a bracketed manner, optionally prefixed with the labels
         specification. Note that the syntax causes ambiguity for 1-dimensional input axes
