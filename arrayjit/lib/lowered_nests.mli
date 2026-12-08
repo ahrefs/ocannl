@@ -22,10 +22,6 @@ type nest = {
 
 val nest_of : Low_level.t -> nest option
 
-val opaque_effect : Tnode.t Affine.statement_effect -> bool
-(** Whether an effect row is code the census cannot see, or that a rewrite must not move a write
-    across. *)
-
 val wrap : loop list -> Low_level.t -> Low_level.t
 (** Serial loops around a body, the first loop outermost. *)
 

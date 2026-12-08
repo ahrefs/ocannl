@@ -96,6 +96,7 @@ let coord_to_string c =
       group (Sexp.to_string_hum ([%sexp_of: Idx.axis_index] (Idx.affine ~symbols:terms ~offset)))
   | Unknown _ -> group "unknown"
 
+(* The spelling witnesses use for a view. *)
 let coords_to_string cs = String.concat_array ~sep:"," (Array.map cs ~f:coord_to_string)
 
 (* The coordinates [cs] (outermost first) as one: [Known] only when every part is, with the parts
@@ -461,7 +462,6 @@ module Loop_ranges = struct
   let find (r : t) s = Map.find r s
   let mem (r : t) s = Map.mem r s
   let to_alist (r : t) = Map.to_alist r
-  let is_empty (r : t) = Map.is_empty r
 end
 
 module Loop_chain = struct
