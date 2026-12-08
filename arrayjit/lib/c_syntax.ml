@@ -5717,10 +5717,11 @@ module C_syntax (B : C_syntax_config) = struct
 
   (* [dst = op(dst, src)] on whole vector registers ([src] must also name a register): vector infix
      arithmetic for the ring operators, a COMPARE-AND-SELECT for [Max]/[Min] -- never a per-lane
-     loop calling the scalar [fmaxf]/[fminf], which compiles to a libm call per lane (gh-ocannl-649;
-     the census: section "Min-max and FMA lowering diagnostics" of
-     docs/agent-notes/backend-precision-and-simd.md). Look for CALLS before reasoning about
-     allocation: an opaque call cannot be vectorized at any grid size.
+     loop calling the scalar [fmaxf]/[fminf], which under the default numerics (no
+     [-ffinite-math-only]) gcc compiles to a libm call per lane (gh-ocannl-649; the census: section
+     "Min-max and FMA lowering diagnostics" of docs/agent-notes/backend-precision-and-simd.md). Look
+     for CALLS before reasoning about allocation: an opaque call cannot be vectorized at any grid
+     size.
 
      The faithful whole-vector form is the C definition of [fmax] written out: [fmax(a, b)] is [a]
      when [a >= b] or when [b] is NaN, and [b] otherwise. GNU C vector comparisons yield an

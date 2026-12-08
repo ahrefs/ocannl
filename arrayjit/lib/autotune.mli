@@ -3671,8 +3671,8 @@ type compile_record = {
   compile_routine : string;
   compile_stage : string;
       (** [candidate] for a search attempt; otherwise the progress stage the compile ran in:
-          [base_compile], [cache_replay], [cache_replay_relink], [baseline_compile],
-          [untuned_default_compile], [untuned_control], [winner_compile]. *)
+          [base_compile], [cache_replay], [baseline_compile], [untuned_default_compile],
+          [untuned_control], [winner_compile]. *)
   compile_attempt : string;  (** The candidate's label; [baseline] for the base stage. *)
   compile_verdict : string;
       (** [compiled] (it reached link), [lowered] (the base stage, which only lowers), [dedup] (a

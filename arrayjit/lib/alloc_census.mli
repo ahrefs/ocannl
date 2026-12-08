@@ -21,8 +21,11 @@
     - Contexts: [Backend_impl.Device.make_context] / [make_child], shared by every backend, against
       the context [finalize].
     - Modules: per-backend load sites, on every backend: [cc]'s loaded shared library, [cuda]'s and
-      [hip]'s loaded module, [metal]'s compiled library, each counted unloaded by the GC finaliser
-      that releases it (a [cc] library built for OpenMP is never unloaded, so it stays live).
+      [hip]'s loaded module, [metal]'s compiled library, each counted unloaded by a GC finaliser on
+      the loaded value (a [cc] library built for OpenMP is never unloaded, so it stays live). On
+      [cuda] and [hip] that finaliser is the census's own, separate from the driver binding's unload
+      finaliser: the count says the module value was finalised, not that the device has released its
+      code yet.
 
     Consequently [live_*] is exact for what it covers and is not a device-memory total: use
     [Context.get_used_memory] for the backend's own view. Note also which counters are {e live} and
