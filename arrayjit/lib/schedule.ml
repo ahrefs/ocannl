@@ -3719,12 +3719,11 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
         | Some flag ->
             let rec mark (llc : t) : t =
               match llc with
-              | Seq (a, b) -> Seq (mark a, mark b)
-              | For_loop fl -> For_loop { fl with body = mark fl.body }
-              | If i -> If { i with body = mark i.body }
               | Set { tn; idcs; _ } as st when Tn.equal tn tile ->
                   Seq (st, Set { tn = flag; idcs; llsc = Constant 1.; debug = "" })
-              | other -> other
+              | Scan_loop _ | Tile_mma _ -> llc
+              (* Statement positions only: a tile store inside a scope body is not marked. *)
+              | _ -> map_stmt_bodies ~stmt:mark llc
             in
             mark remapped
       in
