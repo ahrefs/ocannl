@@ -15266,11 +15266,8 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
         if phys_equal c site then replacement
         else
           match c with
-          | Seq (a, b) -> Seq (replace_site ~site ~replacement a, replace_site ~site ~replacement b)
-          | For_loop ({ body; _ } as r) ->
-              For_loop { r with body = replace_site ~site ~replacement body }
-          | If ({ body; _ } as r) -> If { r with body = replace_site ~site ~replacement body }
-          | other -> other
+          | Scan_loop _ | Tile_mma _ -> c
+          | _ -> map_stmt_bodies ~stmt:(replace_site ~site ~replacement) c
       in
       try
         scan [] stmt;
