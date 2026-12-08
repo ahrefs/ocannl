@@ -54,7 +54,10 @@ let check ~stage ~round_up =
   in
   p_empty (label ^ ": Stage1 stores the total and leaves nothing pending") ~over:[ c; p ] stored;
   pf "%s: the part is open before closing" label (Option.is_none (size env p));
-  pf "%s: the row is open before closing" label (Option.is_none (Row.get_row_from_env env rv));
+  pf "%s: the row is open before closing, storing the total with no GLB" label
+    (match Row.find_row_entry env rv with
+    | Some (Bounds_row { glb = None; constr; _ }) -> Row.equal_row_constraint constr total
+    | _ -> false);
   (* One pass of the stage under test, closing the terminal row and nothing else. *)
   let pending, env =
     Row.solve_inequalities ~stage [ Row.Terminal_row (false, open_row rv, origin) ] env
