@@ -9748,13 +9748,12 @@ module Make (D : Driver) = struct
          (gh-ocannl-568, gh-ocannl-572), so a regime-mismatched entry normally lives in a different
          file and is never looked up. They catch a hand-moved or hand-written entry, which is the
          shape of the misdirection this guards against — a tf32-vs-default A/B whose cache
-         directories got crossed. An entry from before the codegen field existed carries no claim
-         about its regime, so it is not rejected on that ground. *)
+         directories got crossed. *)
       let entry_replayable ~digest (entry : SC.entry) =
         String.equal entry.SC.source_digest digest
         && String.equal entry.SC.numerics (SC.numerics_tag ())
-        && Option.value_map entry.SC.codegen ~default:true ~f:(String.equal codegen_tag)
-        && Option.value_map entry.SC.objective ~default:true ~f:(String.equal objective)
+        && String.equal entry.SC.codegen codegen_tag
+        && String.equal entry.SC.objective objective
         (* gh-ocannl-1409: a budget-cut crown answers only a call that has a budget too. *)
         && (Option.is_some budget || not entry.SC.budget_cut)
       in
@@ -13137,8 +13136,8 @@ module Make (D : Driver) = struct
                      SC.version = SC.entry_version;
                      backend;
                      numerics = SC.numerics_tag ();
-                     codegen = Some codegen_tag;
-                     objective = Some objective;
+                     codegen = codegen_tag;
+                     objective;
                      source_digest = base_digest;
                      saved;
                      segments;

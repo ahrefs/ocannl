@@ -766,16 +766,14 @@ type entry = {
       (** {!numerics_tag} of the policy the search ran under (gh-ocannl-568). Redundant with the
           key, which carries the same tag — a self-description of the file, and a guard for a
           hand-moved or hand-written entry. *)
-  codegen : string option; [@sexp.option]
+  codegen : string;
       (** {!codegen_tag} of the codegen configuration the search ran under (gh-ocannl-572), the same
-          self-description as [numerics] and with the same belt-and-braces role. Optional so that
-          entries written before this field existed stay readable. *)
-  objective : string option; [@sexp.option]
+          self-description as [numerics] and with the same belt-and-braces role. An entry without it
+          predates the current [entry_version], which [lookup] alone admits. *)
+  objective : string;
       (** The autotuner's timing objective ([autotune_timing]) the search ran under (gh-ocannl-755),
           the same self-description as [numerics] and [codegen] and with the same belt-and-braces
-          role beside the key's own [timing] component. Optional so entries written before this
-          field existed stay readable — they are under a different key anyway, so nothing looks them
-          up. *)
+          role beside the key's own [timing] component. *)
   source_digest : string;
   saved : saved_schedule;
   segments : saved_segment list option; [@sexp.option]
