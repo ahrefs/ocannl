@@ -15366,6 +15366,18 @@
  (preprocess
   (pps ppx_here)))
 
+; gh-ocannl-2629: closing a terminal row keeps the equations its total's elimination applied.
+
+(test
+ (name row_close_terminal_env)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ ; ocannl-backend: none -- solver-only constraints, no execution backend.
+ (modules row_close_terminal_env)
+ (libraries base ocannl stdio arrayjit.verdict arrayjit.utils)
+ (preprocess
+  (pps ppx_compare)))
+
 (test
  (name row_closure_guess)
  (package neural_nets_lib)

@@ -6161,13 +6161,13 @@ let entry_for_closing env v =
   | entry -> entry
 
 let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param origin env
-    ({ beg_dims; dims; bcast; prov } as _r : row) : constraint_ list =
+    ({ beg_dims; dims; bcast; prov } as _r : row) : constraint_ list * _ =
   let suffix () = List.map dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) in
-  (* TODO: can this be simplified? Should we return the environment? *)
   match bcast with
   | Broadcastable ->
-      if is_stage6_up stage then []
-      else List.map beg_dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) @ suffix ()
+      ( (if is_stage6_up stage then []
+         else List.map beg_dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) @ suffix ()),
+        env )
   | Row_var v -> (
       let term_dims () =
         List.map beg_dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) @ suffix ()
@@ -6184,13 +6184,15 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
           if (is_param || is_in_param) && not (is_safe_to_guess v) then
             if is_stage7 stage then
               raise @@ Shape_error ("You forgot to specify the hidden dimension(s) 4", [])
-            else Terminal_row (is_param, r1, origin) :: term_dims ()
+            else (Terminal_row (is_param, r1, origin) :: term_dims (), env)
           else (
             [%log6 "terminal row: closing", (_r : row)];
-            no_further_axes :: term_dims ())
+            (no_further_axes :: term_dims (), env))
       | Some (Bounds_row { glb = None; constr; _ })
         when is_stage2_up stage && not (equal_row_constraint constr Unconstrained) ->
-          let ineqs, _env =
+          (* The environment is the elimination's: the composite-parts arm applies its equations to
+             it in place and returns only their residue (gh-ocannl-2629). *)
+          let ineqs, env =
             (* This is the constraint on the row variable, not on the original row. *)
             try
               eliminate_row_constraint ~deferred_dims ~depth:0 stage origin r1 ~terminal:true
@@ -6201,22 +6203,23 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
           let keep_terminal =
             if is_stage6_up stage then [] else [ Terminal_row (is_param, r1, origin) ]
           in
-          ineqs @ term_dims () @ keep_terminal
+          (ineqs @ term_dims () @ keep_terminal, env)
       | Some (Solved_row _) -> assert false
       | Some (Bounds_row { glb = Some _; constr = Total_elems { numerator = Num_elems 1; _ }; _ })
         when is_stage3_up stage ->
-          term_dims ()
+          (term_dims (), env)
       | Some (Bounds_row { glb = Some glb; origin = glb_origin; _ }) when is_stage3_up stage ->
           let origin = merge_origins origin glb_origin in
           let closing = close_to_glb_by_role env origin ~r1 ~glb in
           (* Keep the original terminal until substitution exposes its actual axes. A terminal on
              the equation's remainder can instead mark an initializer's private axes. *)
-          if is_param && not (is_stage7 stage) then closing @ [ Terminal_row (true, _r, origin) ]
-          else closing @ term_dims ()
-      | _ when is_stage6_up stage -> []
+          if is_param && not (is_stage7 stage) then
+            (closing @ [ Terminal_row (true, _r, origin) ], env)
+          else (closing @ term_dims (), env)
+      | _ when is_stage6_up stage -> ([], env)
       | _ ->
           [%log6 "terminal row: keeping", (_r : row), "as", (r1 : row)];
-          Terminal_row (is_param, r1, origin) :: term_dims ())
+          (Terminal_row (is_param, r1, origin) :: term_dims (), env))
 
 let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr =
   let guess_dim () =
@@ -7106,8 +7109,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           (* Terminal (leaf and parameter) rows resolve at their use sites — protect them from the
              close-down default of [process_shape_row] (gh-ocannl-544). *)
           (match r.bcast with Row_var v -> add_resolve_at_use v | Broadcastable -> ());
-          let more_ineqs = close_row_terminal ~deferred_dims ~stage ~is_param origin env r in
-          (more_ineqs, env)
+          close_row_terminal ~deferred_dims ~stage ~is_param origin env r
       | Shape_row (r, origin) ->
           process_shape_row ~deferred_dims ~held_totals ~stage origin env @@ subst_row env r
     in

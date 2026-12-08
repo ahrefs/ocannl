@@ -1,0 +1,42 @@
+Stage6a, round-up: Stage1 stores the total and leaves nothing pending: true
+Stage6a, round-up: the part is open before closing: true
+Stage6a, round-up: the row is open before closing, storing the total with no GLB: true
+Stage6a, round-up: the part closes to 1: true
+Stage6a, round-up: the counter is the stride: true
+Stage6a, round-up: the terminal row closes to the total as one axis: true
+Stage6a, round-up: nothing is left pending: true
+Stage6a, exact: Stage1 stores the total and leaves nothing pending: true
+Stage6a, exact: the part is open before closing: true
+Stage6a, exact: the row is open before closing, storing the total with no GLB: true
+Stage6a, exact: the part closes to 1: true
+Stage6a, exact: the counter is the stride: true
+Stage6a, exact: the terminal row closes to the total as one axis: true
+Stage6a, exact: nothing is left pending: true
+Stage6b, round-up: Stage1 stores the total and leaves nothing pending: true
+Stage6b, round-up: the part is open before closing: true
+Stage6b, round-up: the row is open before closing, storing the total with no GLB: true
+Stage6b, round-up: the part closes to 1: true
+Stage6b, round-up: the counter is the stride: true
+Stage6b, round-up: the terminal row closes to the total as one axis: true
+Stage6b, round-up: nothing is left pending: true
+Stage6b, exact: Stage1 stores the total and leaves nothing pending: true
+Stage6b, exact: the part is open before closing: true
+Stage6b, exact: the row is open before closing, storing the total with no GLB: true
+Stage6b, exact: the part closes to 1: true
+Stage6b, exact: the counter is the stride: true
+Stage6b, exact: the terminal row closes to the total as one axis: true
+Stage6b, exact: nothing is left pending: true
+Stage7, round-up: Stage1 stores the total and leaves nothing pending: true
+Stage7, round-up: the part is open before closing: true
+Stage7, round-up: the row is open before closing, storing the total with no GLB: true
+Stage7, round-up: the part closes to 1: true
+Stage7, round-up: the counter is the stride: true
+Stage7, round-up: the terminal row closes to the total as one axis: true
+Stage7, round-up: nothing is left pending: true
+Stage7, exact: Stage1 stores the total and leaves nothing pending: true
+Stage7, exact: the part is open before closing: true
+Stage7, exact: the row is open before closing, storing the total with no GLB: true
+Stage7, exact: the part closes to 1: true
+Stage7, exact: the counter is the stride: true
+Stage7, exact: the terminal row closes to the total as one axis: true
+Stage7, exact: nothing is left pending: true
