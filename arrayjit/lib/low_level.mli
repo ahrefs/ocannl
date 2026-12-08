@@ -302,8 +302,8 @@ and carried = { prev : scope_id; next : scope_id; init : scalar_t }
     including hoisted definitions: it is NOT an execution floor. The arms of a
     {!Ops.Cond_and_one_arm} ternary -- exactly one of which evaluates per visit -- reach the
     [branches] hook as one continuation each (in source order, under [gated]), with the ternary
-    itself as [select]; the default {!in_order} folds them in sequence, and a consumer with a branch
-    algebra (a per-arm maximum, gh-ocannl-1451; the union of a select the backend blends,
+    itself as [select]; the default ({!hooks}'s) folds them in sequence, and a consumer with a
+    branch algebra (a per-arm maximum, gh-ocannl-1451; the union of a select the backend blends,
     gh-ocannl-1775) supplies its own reduction there. Scope bodies reset [gated] because definitions
     hoist, while preserving statement guards. Dead-loop bodies visited structurally carry
     [live=false]; this does not evaluate constant guards or perform cleanup's placement-dependent
@@ -394,9 +394,6 @@ module Access_fold : sig
     after_scalar : context -> 'a -> scalar_t -> 'a;
     branches : context -> 'a -> select:scalar_t -> ('a -> 'a) list -> 'a;
   }
-
-  val in_order : context -> 'a -> select:scalar_t -> ('a -> 'a) list -> 'a
-  (** The default [branches]: the arms folded in source order (union semantics). *)
 
   val hooks : unit -> 'a hooks
   val fold : policy:policy -> hooks:'a hooks -> init:'a -> t -> 'a
@@ -1053,12 +1050,6 @@ val decide_accum_width :
     passes its own ([C_syntax.serialized_hardware]); [loop_ranges] is {!loop_ranges} of the
     enclosing program, as for {!peel_accum_nest}. Pure but for the routine-logging flag it reads. *)
 
-val accum_decision_widens : accum_decision -> bool
-(** Whether the decision holds the accumulator at the backend's residency: a base the level
-    localizes ([pinned = None]) that {!accum_base_widens}. A scope-form base whose scope local an
-    RNG conversion reaches is localized at storage width — codegen's census types that scope at
-    storage — so it localizes without widening. *)
-
 val accumulating_writes : tn:Tnode.t -> t -> t list
 (** The accumulating writes of [tn] in program order — a [Set] reading its own cell (raw or
     scope-form, {!has_accumulating_cell}), a [Set_dynamic] reading its node — through the statement
@@ -1070,7 +1061,7 @@ type serial_accum = {
       (** The loop at which the serial rendering localizes the write's accumulator, if any. *)
   sa_widens : bool;
       (** Whether it holds the accumulator at the backend's residency (a localized base that
-          {!accum_decision_widens}, or a scope-form write codegen's census types wide). *)
+          [accum_decision_widens], or a scope-form write codegen's census types wide). *)
 }
 
 val serial_accum_widths :
@@ -1213,9 +1204,6 @@ type inserted_collective_form =
       (** [C_syntax.try_warp_reduce]'s single-warp form: an [ocannl_shfl_xor] tree, no barrier
           (gh-ocannl-1334). *)
 [@@deriving sexp_of, equal]
-
-val inserts_barrier : inserted_collective_form -> bool
-(** The two [_partials] forms; the other two insert warp shuffles only. *)
 
 type inserted_collective = {
   ic_index : Indexing.symbol;  (** The [Workgroup_reduce] loop's symbol. *)
@@ -1365,21 +1353,6 @@ val validate_scan_loops : Tnode.Placements.t -> t -> unit
     scan, no opaque callback inside, and a non-empty range. Raises [Invalid_argument] naming the
     scan and the clause. Like {!validate_scope_bodies} it runs at both ends of the pipeline:
     {!optimize} on the way in, backend codegen on the way out. *)
-
-val validate_loop_binders : Indexing.static_symbol list -> t -> unit
-(** gh-ocannl-1402: the loop-binder lint. Each loop symbol is bound by at most one loop ([For_loop]
-    or [Scan_loop]) in the whole routine -- sibling loops included, not only nested ones -- and
-    never by a loop when it is one of the routine's static indices; every symbol an index mentions
-    ([Iterator], [Affine], [Concat], [Embed_index], a [Local_scope]'s call-site indices, a
-    [Tile_mma]'s lane) is bound by an enclosing loop or is a static index. Raises [Invalid_argument]
-    naming the symbol and the loops involved. Every flat symbol-keyed consumer -- extent tables,
-    [Schedule.statement_mappings], the canonical render behind both digest caches -- relies on this,
-    and misreads a violation silently: concat segments (gh-ocannl-765) and padding-margin strips
-    (gh-ocannl-1384) each broke it once. Applied by {!optimize} on the way in, ahead of the analysis
-    cache, so lowering's generators are held to it; hand-built IR must mint a fresh symbol per loop
-    too. Entry-only by design, unlike {!validate_scope_bodies}: past [optimize], schedule rewrites
-    emit sibling nests that share symbols (the staging transfer nests), and the renderer and the
-    post-optimize analyses accept that shape. *)
 
 val slice_alias_violation : t -> string option
 (** gh-ocannl-1485: the predicate form of {!validate_no_slice_aliases} — [None] when no storage
@@ -2086,7 +2059,7 @@ val local_reads : t -> int list
 
 (** gh-ocannl-2213: the order a statement's scope definitions are emitted in, in one place for the
     renderer and the analyses. [C_syntax.pp_local_defs] renders {!plan} of the entries its
-    [pp_scalar] collects; [Access_fold]'s [Emitted] mode walks {!order} of {!plan} of the entries
+    [pp_scalar] collects; [Access_fold]'s [Emitted] mode walks the order of {!plan} of the entries
     {!entries} derives from the IR. The two derivations meet the same backend facts through an
     {!oracle}, and the renderer asserts on every statement it renders that they agree
     ([C_syntax.pp_local_defs]' consistency check), so they cannot drift silently.
@@ -2129,10 +2102,6 @@ module Scope_order : sig
   (** A scope's definition ([def = Some _]) or, with [def = None], a read of its local at operand
       position, under [guard], outermost first. *)
 
-  val same_cond : 'p lit -> 'q lit -> bool
-  (** Whether two literals test one condition, polarity aside: equal {!key}s. *)
-
-  val equal_lit : ?same:('p lit -> 'p lit -> bool) -> 'p lit -> 'p lit -> bool
   val evaluable_anywhere : scalar_t -> bool
 
   val arms :
@@ -2170,11 +2139,9 @@ module Scope_order : sig
     reads:('d -> int list) ->
     ('p, 'd) entry list ->
     ('p, 'd) plan
-  (** [same] (default {!same_cond}) tells which literals test one condition. The renderer passes
-      equality of their rendered tests: what it emits is then partitioned by what it spells, and
-      {!same_plan} checks the IR-keyed derivation against it. *)
-
-  val order : ('p, 'd) plan -> (int * Access_fold.placement) list
+  (** [same] (default: equal {!key}s, polarity aside) tells which literals test one condition. The
+      renderer passes equality of their rendered tests: what it emits is then partitioned by what it
+      spells, and {!same_plan} checks the IR-keyed derivation against it. *)
 
   val same_plan :
     ?same_a:('p lit -> 'p lit -> bool) ->
@@ -2203,7 +2170,6 @@ module Scope_order : sig
   val entries : oracle -> Ops.prec -> scalar_t -> (unit, int list Lazy.t) entry list
   (** The entries of a scalar rendered at a precision: the renderer's own descent. *)
 
-  val statement_entries : oracle -> (Ops.prec * scalar_t) list -> (unit, int list Lazy.t) entry list
   val derived_plan : oracle -> (Ops.prec * scalar_t) list -> (unit, int list Lazy.t) plan
 
   val emission : oracle -> Access_fold.emission
@@ -2394,7 +2360,7 @@ val input_and_output_nodes : optimized -> (Set.M(Tnode).t * Set.M(Tnode).t) * Tn
 
 val loop_ranges : t -> Affine.Loop_ranges.t
 (** Every [For_loop] and [Scan_loop] binding within the code, ONE inclusive range per symbol: the
-    hull of all its bindings. Loop symbols are not unique within a routine: {!validate_loop_binders}
+    hull of all its bindings. Loop symbols are not unique within a routine: [validate_loop_binders]
     holds only at [optimize]'s entry, and schedule rewrites emit sibling nests sharing a symbol by
     design (staging transfer nests, a materializing unroll's copies), with possibly different
     bounds. A per-binding list would let a first-binding lookup drop the siblings' values, the hole
@@ -2434,11 +2400,8 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
 val affine_accesses : t -> Tnode.t Affine.access list
 (** The access half of {!affine_relations}. *)
 
-val statement_effects : t -> Tnode.t Affine.statement_effect list
-(** The effect half of {!affine_relations}. *)
-
 val reads_covered_query :
-  ?write_eligible:(read:Tnode.t Affine.access -> write:Tnode.t Affine.access -> bool) ->
+  ?guards_dominate:bool ->
   Indexing.static_symbol list ->
   Tnode.t Affine.access list ->
   Tnode.t ->
@@ -2447,9 +2410,10 @@ val reads_covered_query :
     every read of a node in [accesses] (typically {!affine_accesses}) is covered by prior writes
     ([`Covered]), covered only thanks to the read-modify-write exemption — a read at its enclosing
     statement's own write position ([`Covered_rmw_exempt]) — or not covered ([`Unknown], with a
-    witness). [?write_eligible] restricts which writes may cover which reads. Exposed so hand-built
-    IR tests can assert the verdict itself where the pipeline's later passes would mask a wrong one
-    (gh-ocannl-1244). *)
+    witness). [~guards_dominate:true] lets a guarded write cover a read only where every [If] guard
+    enclosing the write also encloses the read (default [false]: any write may). Exposed so
+    hand-built IR tests can assert the verdict itself where the pipeline's later passes would mask a
+    wrong one (gh-ocannl-1244). *)
 
 val buffer_access_spans : stmt_serial:bool -> t list -> (Tnode.t, int * int) Base.Hashtbl.t option
 (** gh-ocannl-489 liveness-based buffer aliasing: per-tnode access span over the final
@@ -2478,11 +2442,6 @@ val sink_zero_outs : t -> t
     session before anyone suspects the view. The C-dialect spellings — [INFINITY], the hexadecimal
     literal for an f32 tie — belong to {!C_syntax.c_float_literal} and are deliberately not carried
     here: a dump is not C. *)
-
-val code_hum_margin : int ref
-
-val function_header_doc :
-  ?name:string -> ?static_indices:Indexing.static_symbol list -> unit -> PPrint.document
 
 val get_ident_within_code :
   ?no_dots:bool ->
@@ -2541,12 +2500,6 @@ val lane_selected_writes : t -> Tnode.t list
     carries values between threads within one kernel, which a no-alias kernel parameter rules out
     (gh-ocannl-1598): [C_syntax] leaves it unqualified. In first-write order, deduplicated. *)
 
-val fragment_target_ld :
-  row_sym:Indexing.symbol option -> Tnode.t * Indexing.axis_index array -> int
-(** The transfer target's leading-dimension stride in elements: the stride of the axis carrying the
-    row copy symbol (the outermost of {!fragment_transfer}'s copy symbols), the minor dim without
-    one. *)
-
 type fragment_region = {
   fr_init : t;  (** The init transfer, fragment <- target. *)
   fr_reduction : t;
@@ -2555,7 +2508,7 @@ type fragment_region = {
   fr_fragment : Tnode.t;
   fr_target : Tnode.t;  (** The backing target the transfers read and write. *)
   fr_target_base : Indexing.axis_index array;  (** The target's base indices at the tile origin. *)
-  fr_target_ld : int;  (** {!fragment_target_ld} of the target. *)
+  fr_target_ld : int;  (** [fragment_target_ld] of the target. *)
   fr_tile : t;  (** The one [Tile_mma] accumulating into the fragment in the reduction. *)
 }
 

@@ -317,10 +317,10 @@ let () =
 
 (* gh-ocannl-1016: the two things the access relations did not carry, which every "between two
    points, what else runs?" question used to re-walk the raw code for — scalar gatedness ([a_gated])
-   and the effects that are no tensor-node access ([LL.statement_effects], from the same walk). One
-   program exercises each effect kind the raw pipeline can meet (a [Tile_mma]'s row is pinned
-   through [Online_softmax]'s opacity legs in online_softmax.ml), a gate of each shape, a scope body
-   under a gate, and a dead loop. *)
+   and the effects that are no tensor-node access (the second half of [LL.affine_relations], from
+   the same walk). One program exercises each effect kind the raw pipeline can meet (a [Tile_mma]'s
+   row is pinned through [Online_softmax]'s opacity legs in online_softmax.ml), a gate of each
+   shape, a scope body under a gate, and a dead loop. *)
 let () =
   Stdio.printf "\n=== scalar gates and statement effects (gh-ocannl-1016) ===\n";
   let scope_node label =

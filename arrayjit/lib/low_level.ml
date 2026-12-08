@@ -3645,9 +3645,6 @@ let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement
 
 let affine_accesses (llc : t) : Tn.t Affine.access list = fst (affine_relations llc)
 
-(** gh-ocannl-1016: the {!Affine.statement_effect} half of {!affine_relations}. *)
-let statement_effects (llc : t) : Tn.t Affine.statement_effect list = snd (affine_relations llc)
-
 (* Whether the computation stored for [self] would replay a merge-buffer read when inlined: a
    shared-loop stored body carries SIBLING setters that [inline_computation] filters out, so only
    [self]'s own setters' right-hand sides (and shared control scalars — [If] conditions — which
@@ -4681,10 +4678,10 @@ let instantiate_computations ?(active_components : Set.M(Int).t ref option)
           Ok (unflat_lines body)
   with Non_virtual i -> Error i
 
-let%track7_sexp inline_computation ?(fresh_symbol = Indexing.get_symbol) ?on_inherited_unservable
-    ~call_range ~id ~inherited_merge_tainted ~inherited_tns (optim_ctx : optimize_ctx)
-    (traced : traced_array) (static_indices : Indexing.static_symbol list)
-    (call_args : Indexing.axis_index array) : (t * Set.M(Int).t) option =
+let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_range ~id
+    ~inherited_merge_tainted ~inherited_tns (optim_ctx : optimize_ctx) (traced : traced_array)
+    (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
+    (t * Set.M(Int).t) option =
   let computations =
     Hashtbl.find optim_ctx.computations traced.tn
     |> Option.value_or_thunk ~default:(fun () ->
@@ -6550,8 +6547,8 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
       Tn.Placements.update plc id.tn Virtual provenance)
   in
   (* The current position is within scope of the definitions of the process_for virtual arrays. *)
-  let rec loop_proc ~balanced ~env_dom (llc : t) : t option =
-    let loop = loop_proc ~balanced ~env_dom in
+  let rec loop_proc ~env_dom (llc : t) : t option =
+    let loop = loop_proc ~env_dom in
     match llc with
     | Noop -> None
     | Seq _ ->
@@ -6563,8 +6560,7 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
            non-virtual tensors, so we must not drop the whole loop just because its index has a
            virtual owner. The loop is elided only when its cleaned body is empty. See #134. *)
         let env_dom = Set.add env_dom index in
-        Option.map ~f:(fun body : t -> For_loop { for_config with body })
-        @@ loop_proc ~balanced ~env_dom body
+        Option.map ~f:(fun body : t -> For_loop { for_config with body }) @@ loop_proc ~env_dom body
     | Scan_loop ({ index; carried; body; _ } as scan_config) ->
         (* gh-ocannl-696: kept whole -- every setter in the body is non-virtual ([Non_virtual 148])
            and the rotation is an effect on the carried locals; the state node is committed
@@ -6573,10 +6569,10 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
           List.map carried ~f:(fun c ->
               assert (not @@ Tn.Placements.known_non_virtual plc c.prev.tn);
               Tn.Placements.update plc c.prev.tn Virtual Scope_local;
-              { c with init = loop_scalar ~balanced ~env_dom c.init })
+              { c with init = loop_scalar ~env_dom c.init })
         in
         let env_dom = Set.add env_dom index in
-        let body = Option.value ~default:Noop (loop_proc ~balanced ~env_dom body) in
+        let body = Option.value ~default:Noop (loop_proc ~env_dom body) in
         Some (Scan_loop { scan_config with carried; body })
     | Zero_out tn ->
         if not @@ Tn.Placements.known_non_virtual plc tn then (
@@ -6597,7 +6593,7 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
         else (
           assert (
             Array.for_all idcs ~f:(function Indexing.Iterator s -> Set.mem env_dom s | _ -> true));
-          Some (Set { tn; idcs; llsc = loop_scalar ~balanced ~env_dom llsc; debug }))
+          Some (Set { tn; idcs; llsc = loop_scalar ~env_dom llsc; debug }))
     | Set_from_vec { tn; idcs; length; vec_unop; arg = arg_scalar, arg_prec; debug } ->
         if not @@ Tn.Placements.known_non_virtual plc tn then (
           (* #296: same default-to-[Virtual] policy as [Set]. A vector op that genuinely cannot be
@@ -6616,12 +6612,12 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
                  idcs;
                  length;
                  vec_unop;
-                 arg = (loop_scalar ~balanced ~env_dom arg_scalar, arg_prec);
+                 arg = (loop_scalar ~env_dom arg_scalar, arg_prec);
                  debug;
                }))
     | Set_local (id, llsc) ->
         note_scope_local id Scope_local;
-        Some (Set_local (id, loop_scalar ~balanced ~env_dom llsc))
+        Some (Set_local (id, loop_scalar ~env_dom llsc))
     | Declare_local _ -> Some llc
     | Comment _ -> Some llc
     | Staged_compilation _ -> Some llc
@@ -6634,15 +6630,15 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
         Tn.Placements.update plc tn Never_virtual Surviving_read;
         (* gh-ocannl-1974: last operand first, spelled -- the scalar walk commits placements and
            retracts scopes, so the order can decide a retraction and which error is raised. *)
-        let llsc = loop_scalar ~balanced ~env_dom llsc in
-        let v = loop_scalar ~balanced ~env_dom v in
+        let llsc = loop_scalar ~env_dom llsc in
+        let v = loop_scalar ~env_dom v in
         Some (Set_dynamic { tn; idcs; dyn_axis; dyn_value = (v, prec); llsc; debug })
     | If { cond = c, prec; body } ->
         (* The guard is elided when its cleaned body is empty, like an empty loop. *)
-        Option.map (loop_proc ~balanced ~env_dom body) ~f:(fun body : t ->
-            If { cond = (loop_scalar ~balanced ~env_dom c, prec); body })
-  and loop_scalar ~balanced ~env_dom (llsc : scalar_t) : scalar_t =
-    let loop = loop_scalar ~balanced ~env_dom in
+        Option.map (loop_proc ~env_dom body) ~f:(fun body : t ->
+            If { cond = (loop_scalar ~env_dom c, prec); body })
+  and loop_scalar ~env_dom (llsc : scalar_t) : scalar_t =
+    let loop = loop_scalar ~env_dom in
     match llsc with
     | Constant _ -> llsc
     | Constant_bits _ -> llsc
@@ -6692,7 +6688,7 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
             invalid_arg ("Low_level.cleanup_virtual_llc: " ^ scope_target_rejection id);
           Get (id.tn, orig_indices))
         else
-          let body = Option.value_exn ~here:[%here] @@ loop_proc ~balanced ~env_dom body in
+          let body = Option.value_exn ~here:[%here] @@ loop_proc ~env_dom body in
           (* An observable reader's buffer holds its last value. An earlier capture can still
              require an older computation, which has its own lexical scope. *)
           note_scope_local id (Site "18:inlined-scope");
@@ -6730,7 +6726,7 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
      schedule is empty while its stored computations and placements persist in the lineage, awaiting
      consumption by later routines (the incremental flows: [Context.decide_inline], the as-written
      seam, the documented cross-routine computation sharing). *)
-  Option.value ~default:Noop @@ loop_proc ~balanced:false ~env_dom:static_indices llc
+  Option.value ~default:Noop @@ loop_proc ~env_dom:static_indices llc
 
 let rec substitute_float ~var ~value llsc =
   let loop_scalar = substitute_float ~var ~value in
@@ -11723,6 +11719,10 @@ let decide_accum_width ?dominating_guards ~extra_level ~loop_ranges ~index ~from
       in
       Accum_base { tn; idcs; base; debug; rebuild; report = !report; pinned }
 
+(** Whether the decision holds the accumulator at the backend's residency: a base the level
+    localizes ([pinned = None]) that {!accum_base_widens}. A scope-form base whose scope local an
+    RNG conversion reaches is localized at storage width — codegen's census types that scope at
+    storage — so it localizes without widening. *)
 let accum_decision_widens = function
   | Accum_base { tn; idcs; base; pinned = None; _ } -> accum_base_widens ~tn ~idcs base
   | Accum_base { pinned = Some _; _ } | Accum_not_a_nest _ -> false
@@ -11989,6 +11989,7 @@ type inserted_collective_form =
   | Warp_reduce_shuffle
 [@@deriving sexp_of, equal]
 
+(** The two [_partials] forms; the other two insert warp shuffles only. *)
 let inserts_barrier = function
   | Lane_all_reduce_partials | Warp_reduce_partials -> true
   | Lane_all_reduce_butterfly | Warp_reduce_shuffle -> false
@@ -13054,8 +13055,8 @@ let write_guards_dominate ~(write : Tn.t Affine.access) ~(read : Tn.t Affine.acc
       let prefix = List.take write.Affine.a_path (i + 1) in
       List.is_prefix read.Affine.a_path ~prefix ~equal:Affine.equal_path_comp
 
-let reads_covered_query ?(write_eligible = fun ~read:_ ~write:_ -> true)
-    (static_indices : Indexing.static_symbol list) (accs : Tn.t Affine.access list) :
+let reads_covered_query ?(guards_dominate = false) (static_indices : Indexing.static_symbol list)
+    (accs : Tn.t Affine.access list) :
     Tn.t -> [ `Covered | `Covered_rmw_exempt of string | `Unknown of string ] =
   let by_tn = Hashtbl.create (module Tn) in
   List.iter accs ~f:(fun a -> Hashtbl.add_multi by_tn ~key:a.Affine.a_tn ~data:a);
@@ -13080,7 +13081,12 @@ let reads_covered_query ?(write_eligible = fun ~read:_ ~write:_ -> true)
           | [] -> ( match !exempt_witness with None -> `Covered | Some w -> `Covered_rmw_exempt w)
           | r :: rest when r.Affine.a_write -> go rest
           | r :: rest -> (
-              let writes = List.filter writes ~f:(fun w -> write_eligible ~read:r ~write:w) in
+              let writes =
+                if guards_dominate then
+                  List.filter writes ~f:(fun w ->
+                      (not w.Affine.a_guarded) || write_guards_dominate ~write:w ~read:r)
+                else writes
+              in
               match
                 Affine.read_covered_before ~static_range ~dims:(Lazy.force tn.Tn.dims) ~read:r
                   ~writes ()
@@ -13536,13 +13542,14 @@ let affine_replay_cap_query ~static_indices ~live_accesses (accesses : Tn.t Affi
         price ~cap ~reads tn write
     | _ -> false
 
-let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_store ~max_visits
-    ~reads_covered ~read_multiplicity ~affine_replay_cap ~footprint
+let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_store ~reads_covered
+    ~read_multiplicity ~affine_replay_cap ~footprint
     ~(footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t)
     ~(tentative_constexpr : Tn.t Hash_set.t)
     ~(live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ])
     ~(program_position : (Tn.t, int) Hashtbl.t Lazy.t) =
   let plc = optim_ctx.placements in
+  let max_visits = virtualize_settings.max_visits in
   (* gh-ocannl-1735: whether the per-node heuristics below still have [tn] to decide -- an
      unspecified placement that is not a scalar constexpr awaiting its deferred commitment. *)
   let undecided tn =
@@ -14155,11 +14162,7 @@ let%diagn2_sexp analyze_proc (static_indices : Indexing.static_symbol list) (llc
       lazy (affine_replay_cap_query ~static_indices ~live_accesses:live_accs (Lazy.force accs));
     an_live_reads = lazy (live_read_query (Lazy.force live));
     an_live_coverage =
-      lazy
-        (reads_covered_query
-           ~write_eligible:(fun ~read ~write ->
-             (not write.Affine.a_guarded) || write_guards_dominate ~write ~read)
-           static_indices (Lazy.force live_accs));
+      lazy (reads_covered_query ~guards_dominate:true static_indices (Lazy.force live_accs));
   }
 
 let operand_read_precisions (opt : optimized) =
@@ -14233,10 +14236,7 @@ let refuse_uncovered_local_reads (plc : Tn.Placements.t)
     let read = local_reads live in
     if not (Hash_set.is_empty read) then
       let covered =
-        reads_covered_query
-          ~write_eligible:(fun ~read ~write ->
-            (not write.Affine.a_guarded) || write_guards_dominate ~write ~read)
-          static_indices
+        reads_covered_query ~guards_dominate:true static_indices
           (drop_dead_loop_accesses (affine_accesses live))
       in
       (* Report the first uncovered node the live program touches. *)
@@ -14393,10 +14393,7 @@ let reconcile_traced_store (plc : Tn.Placements.t) (traced_store : traced_store)
         guards-taken contract stays for its placement-decision consumers). Guarded READS still
         demand coverage — conservative in the same direction. *)
      let covered =
-       reads_covered_query
-         ~write_eligible:(fun ~read ~write ->
-           (not write.Affine.a_guarded) || write_guards_dominate ~write ~read)
-         static_indices (Lazy.force final_accs)
+       reads_covered_query ~guards_dominate:true static_indices (Lazy.force final_accs)
      in
      Hash_set.iter suspects ~f:(fun tn ->
          let traced = Hashtbl.find_exn traced_store tn in
@@ -14884,13 +14881,12 @@ let sink_narrow_reduction_loops (llc : t) : t =
     | _ -> []
   in
   (* The chain from a loop down: loops outermost first, each with the guards found directly inside
-     it (outermost first), the guards above the first loop, and the leaf. [None] where the chain is
-     not of the allowlisted shape. *)
+     it (outermost first), and the leaf. [None] where the chain is not of the allowlisted shape. *)
   let rec chain (c : t) =
     match c with
     | For_loop { index; from_ = 0; to_; body; axis = Serial } when to_ >= 0 -> (
         match chain_body body with
-        | Some (guards, loops, leaf) -> Some ([], (index, to_, guards) :: loops, leaf)
+        | Some (guards, loops, leaf) -> Some ((index, to_, guards) :: loops, leaf)
         | None -> None)
     | _ -> None
   and chain_body (c : t) =
@@ -14899,7 +14895,7 @@ let sink_narrow_reduction_loops (llc : t) : t =
         match chain_body body with
         | Some (guards, loops, leaf) -> Some (cond_arg :: guards, loops, leaf)
         | None -> None)
-    | For_loop _ -> Option.map (chain c) ~f:(fun (_, loops, leaf) -> ([], loops, leaf))
+    | For_loop _ -> Option.map (chain c) ~f:(fun (loops, leaf) -> ([], loops, leaf))
     | Set _ -> Some ([], [], c)
     | _ -> None
   in
@@ -15231,7 +15227,7 @@ let sink_narrow_reduction_loops (llc : t) : t =
   in
   let sink (c : t) : t option =
     match chain c with
-    | Some (_, (_ :: _ :: _ as loops), (Set { tn = d; idcs = di; llsc; _ } as leaf))
+    | Some ((_ :: _ :: _ as loops), (Set { tn = d; idcs = di; llsc; _ } as leaf))
       when Ops.is_narrow_float (Lazy.force d.Tn.storage_prec)
            && reads_self d di llsc && only_self_reads d di llsc ->
         let syms = List.map loops ~f:(fun (s, _, _) -> s) in
@@ -15466,10 +15462,7 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
                 live_view static_indices (unflat_lines (List.rev_append prefix_rev [ load_stmt ]))
               in
               let covered =
-                reads_covered_query
-                  ~write_eligible:(fun ~read ~write ->
-                    (not write.Affine.a_guarded) || write_guards_dominate ~write ~read)
-                  static_indices
+                reads_covered_query ~guards_dominate:true static_indices
                   (drop_dead_loop_accesses (affine_accesses live))
               in
               match covered tn with
@@ -15795,8 +15788,7 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
   (* gh-ocannl-1777, gh-ocannl-1877: where the raw lowered code first touches each node -- the order
      of the fan-in pass's traversal, and of equal-cost flip candidates below. *)
   let program_position = lazy (first_access_positions an.an_llc) in
-  decide_placements ~blends_value_selects input_ctx traced_store
-    ~max_visits:virtualize_settings.max_visits ~reads_covered:an.an_reads_covered
+  decide_placements ~blends_value_selects input_ctx traced_store ~reads_covered:an.an_reads_covered
     ~read_multiplicity:an.an_read_multiplicity ~affine_replay_cap:an.an_affine_replay_cap
     ~footprint:an.an_footprint ~footprint_scoped ~tentative_constexpr ~live_local ~program_position;
   [%log "optimizing"];
@@ -16479,6 +16471,19 @@ let loop_binder_violation (static_indices : Indexing.static_symbol list) (root :
   in
   match proc ~scope:statics root with () -> None | exception Malformed msg -> Some msg
 
+(** gh-ocannl-1402: the loop-binder lint. Each loop symbol is bound by at most one loop ([For_loop]
+    or [Scan_loop]) in the whole routine -- sibling loops included, not only nested ones -- and
+    never by a loop when it is one of the routine's static indices; every symbol an index mentions
+    ([Iterator], [Affine], [Concat], [Embed_index], a [Local_scope]'s call-site indices, a
+    [Tile_mma]'s lane) is bound by an enclosing loop or is a static index. Raises [Invalid_argument]
+    naming the symbol and the loops involved. Every flat symbol-keyed consumer -- extent tables,
+    [Schedule.statement_mappings], the canonical render behind both digest caches -- relies on this,
+    and misreads a violation silently: concat segments (gh-ocannl-765) and padding-margin strips
+    (gh-ocannl-1384) each broke it once. Applied by {!optimize} on the way in, ahead of the analysis
+    cache, so lowering's generators are held to it; hand-built IR must mint a fresh symbol per loop
+    too. Entry-only by design, unlike {!validate_scope_bodies}: past [optimize], schedule rewrites
+    emit sibling nests that share symbols (the staging transfer nests), and the renderer and the
+    post-optimize analyses accept that shape. *)
 let validate_loop_binders static_indices (llc : t) : unit =
   Option.iter (loop_binder_violation static_indices llc) ~f:(fun msg ->
       invalid_arg ("Low_level.validate_loop_binders: " ^ msg))
@@ -16645,8 +16650,6 @@ let optimize_proc ~blends_value_selects ~accum_prec (input_ctx : optimize_ctx) s
   let llc = canonicalize_sub_accumulations llc in
   specialize_proc ~blends_value_selects ~accum_prec input_ctx
     (cached_analyze_proc static_indices llc)
-
-let code_hum_margin = ref 100
 
 open Indexing.Doc_helpers
 
