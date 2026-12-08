@@ -3,11 +3,10 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 
 (* gh-ocannl-2634: the rule a [Var ⊑ Var] dimension bound follows when it rebuilds the two entries,
-   as the maintainer decided it (ahrefs/ocannl#2634, comment 7409758754).
-
-   - The parameter flag is inherited always. A result [a] bounded by an operand takes [is_in_param =
-   iip_a || iip_p], whether or not [a] already had an entry, so the flag does not depend on the
-   order the constraints arrive in. The operand takes nothing from its result. - A rebuild preserves
+   as the maintainer decided it (ahrefs/ocannl#2634, comment 7409758754). First, the parameter flag
+   is inherited always: a result [a] bounded by an operand takes [is_in_param = iip_a || iip_p],
+   whether or not [a] already had an entry, so the flag of that edge does not depend on the order
+   the constraints arrive in; the operand takes nothing from its result. Second, a rebuild preserves
    the [Total_elems] mark ([has_uniq_constr_unless], set by [mark_total_elems_vars] and read by
    [can_guess_dim_to_one]): every rebuild of an existing entry carries it, and only a fresh entry
    starts unmarked.
@@ -15,11 +14,13 @@ open Verdict.Claims
    The parameter cases run [a ⊑ p], [p] a parameter axis, with [a] fresh and with [a] already
    bounded by an unrelated [q], and the same pair with the roles swapped as a control. Their Stage7
    consequence is pinned too: closing [a]'s row refuses the unsized parameter axis in both orders,
-   where a non-parameter axis would be guessed. The mark cases give [m] the mark of a [Total_elems]
-   over [m]'s block count and then reach each rebuild of an existing entry: [m] as the result, with
-   the operand fresh and bounded; [m] as the operand, with the result fresh and bounded; and [m] as
-   an operand bounded below by a dimension, with no GLB yet and with one. These are solver tests,
-   with no backend. *)
+   where a non-parameter axis would be guessed. The rule is per edge, and a known gap stays: in a
+   chain [a ⊑ b ⊑ p], a flag [b] gains after [a ⊑ b] was recorded does not travel back down to [a]
+   (the same holds for a [Terminal_dim] marking [p] after [a ⊑ p]); the chain case pins today's
+   verdict in both orders. The mark cases give [m] the mark of a [Total_elems] over [m]'s block
+   count and then reach each rebuild of an existing entry: [m] as the result, with the operand fresh
+   and bounded; [m] as the operand, with the result fresh and bounded; and [m] as an operand bounded
+   below by a dimension, with no GLB yet and with one. These are solver tests, with no backend. *)
 
 let origin : Row.constraint_origin list = []
 let stage_name stage = Sexp.to_string (Row.sexp_of_stage stage)
@@ -96,7 +97,26 @@ let param_cases stage =
           | `Bounded -> [ ineq (Var q) (Var a); ineq (Var p) (Var a) ])
       in
       pf "%s: p is a parameter axis" label (in_param env p);
-      pf "%s: a, the operand, takes no flag" label (not (in_param env a)))
+      pf "%s: a, the operand, takes no flag" label (not (in_param env a)));
+  (* The chain [a ⊑ b ⊑ p]: [b] inherits in either order; [a] does only when [b] had the flag when
+     [a ⊑ b] was recorded. *)
+  List.iter [ `Operand_first; `Result_first ] ~f:(fun order ->
+      Row.reset_transient ();
+      let a = Row.get_var () and b = Row.get_var () and p = Row.get_var () in
+      let setup = [ Row.Terminal_dim (true, Var p, origin) ] in
+      let ab = ineq (Var a) (Var b) and bp = ineq (Var b) (Var p) in
+      let label, constraints =
+        match order with
+        | `Operand_first -> ("chain: b <= p, then a <= b" ^ at, [ bp; ab ])
+        | `Result_first -> ("chain: a <= b, then b <= p" ^ at, [ ab; bp ])
+      in
+      let env = solve ~stage ~setup constraints in
+      pf "%s: b inherits the parameter flag" label (in_param env b);
+      match order with
+      | `Operand_first -> pf "%s: a inherits it through b" label (in_param env a)
+      | `Result_first ->
+          pf "%s: known gap, a recorded below b before b met p stays unflagged" label
+            (not (in_param env a)))
 
 let mark_cases stage =
   let at = " at " ^ stage_name stage in

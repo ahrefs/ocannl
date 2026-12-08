@@ -4412,12 +4412,15 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                   constr = constr2;
                   origin = _;
                 } ) ->
-              let from_ =
-                [%sexp_of: dim_var * dim_var * dim_entry] (res_v, opnd_v, drop_origin in_)
-              in
+              (* [glb1 ⊑ res_v ⊑ opnd_v] gives [glb1 ⊑ opnd_v]; its provenance is built only
+                 then. *)
               let from_glb =
                 Option.to_list glb1
-                |> List.map ~f:(fun res -> Dim_ineq { res; opnd; from_; origin })
+                |> List.map ~f:(fun res ->
+                    let from_ =
+                      [%sexp_of: dim_var * dim_var * dim_entry] (res_v, opnd_v, drop_origin in_)
+                    in
+                    Dim_ineq { res; opnd; from_; origin })
               in
               let from_constr1, constr1 =
                 apply_dim_constraint ~source:Opnd ~stage opnd constr1 env

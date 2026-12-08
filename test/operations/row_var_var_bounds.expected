@@ -12,6 +12,10 @@ p <= a with a fresh (control) at Stage1: p is a parameter axis: true
 p <= a with a fresh (control) at Stage1: a, the operand, takes no flag: true
 q <= a, then p <= a with a already bounded (control) at Stage1: p is a parameter axis: true
 q <= a, then p <= a with a already bounded (control) at Stage1: a, the operand, takes no flag: true
+chain: b <= p, then a <= b at Stage1: b inherits the parameter flag: true
+chain: b <= p, then a <= b at Stage1: a inherits it through b: true
+chain: a <= b, then b <= p at Stage1: b inherits the parameter flag: true
+chain: a <= b, then b <= p at Stage1: known gap, a recorded below b before b met p stays unflagged: true
 m <= q, q fresh at Stage1: the total marks m before the bound: true
 m <= q, q fresh at Stage1: m keeps its mark: true
 m <= q, q already bounded at Stage1: the total marks m before the bound: true
@@ -38,6 +42,10 @@ p <= a with a fresh (control) at Stage5: p is a parameter axis: true
 p <= a with a fresh (control) at Stage5: a, the operand, takes no flag: true
 q <= a, then p <= a with a already bounded (control) at Stage5: p is a parameter axis: true
 q <= a, then p <= a with a already bounded (control) at Stage5: a, the operand, takes no flag: true
+chain: b <= p, then a <= b at Stage5: b inherits the parameter flag: true
+chain: b <= p, then a <= b at Stage5: a inherits it through b: true
+chain: a <= b, then b <= p at Stage5: b inherits the parameter flag: true
+chain: a <= b, then b <= p at Stage5: known gap, a recorded below b before b met p stays unflagged: true
 m <= q, q fresh at Stage5: the total marks m before the bound: true
 m <= q, q fresh at Stage5: m keeps its mark: true
 m <= q, q already bounded at Stage5: the total marks m before the bound: true
