@@ -16473,13 +16473,9 @@ let validate_no_slice_aliases ?(site = "Low_level.validate_no_slice_aliases") (l
 let canonicalize_sub_accumulations (llc : t) : t =
   let rec go ~enclosing_for (c : t) : t =
     match c with
-    | For_loop ({ index; from_; to_; body; _ } as r) ->
+    | For_loop { index; from_; to_; _ } ->
         let enclosing_for = if to_ >= from_ then index :: enclosing_for else enclosing_for in
-        For_loop { r with body = go ~enclosing_for body }
-    | Scan_loop ({ body; _ } as r) -> Scan_loop { r with body = go ~enclosing_for body }
-    | If ({ body; _ } as r) -> If { r with body = go ~enclosing_for body }
-    | Seq (a, b) -> Seq (go ~enclosing_for a, go ~enclosing_for b)
-    | Tile_mma ({ fallback; _ } as r) -> Tile_mma { r with fallback = go ~enclosing_for fallback }
+        map_stmt_bodies ~stmt:(go ~enclosing_for) c
     | Set ({ tn; idcs; llsc = Binop (Ops.Sub, (Get (tn', idcs'), p_acc), (b, p_b)); _ } as r) ->
         let p_tn = Lazy.force tn.Tn.storage_prec in
         if
@@ -16495,9 +16491,9 @@ let canonicalize_sub_accumulations (llc : t) : t =
               llsc = Binop (Ops.Add, (Get (tn', idcs'), p_acc), (Unop (Ops.Neg, (b, p_b)), p_tn));
             }
         else c
-    | ( Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_local _ | Set_dynamic _
-      | Set_from_vec _ | Declare_local _ | Workgroup_barrier ) as leaf ->
-        leaf
+    (* A scan's binder is not an enclosing [For_loop]; scalars (scope bodies included) are not
+       entered. *)
+    | _ -> map_stmt_bodies ~stmt:(go ~enclosing_for) c
   in
   go ~enclosing_for:[] llc
 
