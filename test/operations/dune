@@ -15360,6 +15360,16 @@
  (preprocess
   (pps ppx_compare)))
 
+; gh-ocannl-2631: an Exact over closed rows of another length is refused with a Shape_error.
+
+(test
+ (name row_exact_closed_length)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ ; ocannl-backend: none -- solver-only constraints and tensor construction, no execution backend.
+ (modules row_exact_closed_length)
+ (libraries base ocannl stdio arrayjit.verdict))
+
 (test
  (name row_glb_reach_executed)
  (package neural_nets_lib)
