@@ -1164,4 +1164,72 @@ let () =
   p_all "fold_scalar_children visits exactly the children map_scalar_children maps, in its order"
     all_of_scalar_ctor ~f:(fun ctor ->
       let sc = scalar_sample ctor in
-      same_visits (fold_visits_scalar sc) (map_visits_scalar sc))
+      same_visits (fold_visits_scalar sc) (map_visits_scalar sc));
+  (* Row D3: the statement-position map visits the sub-statements the full map visits, in its order,
+     and builds what the full map builds with every scalar kept; what has no sub-statement it
+     returns physically. Without [~idx], a node the full maps map no child of comes back physically
+     too. *)
+  let stmt_visits visits = List.filter visits ~f:(function V_stmt _ -> true | _ -> false) in
+  let bodies_visits c =
+    let log, stmt, _, _ = record () in
+    ignore (LL.map_stmt_bodies ~stmt c : LL.t);
+    List.rev !log
+  in
+  let unindexed_visits_stmt c =
+    let log, stmt, scalar, _ = record () in
+    ignore (LL.map_stmt_children ~stmt ~scalar c : LL.t);
+    List.rev !log
+  in
+  let unindexed_visits_scalar sc =
+    let log, stmt, scalar, _ = record () in
+    ignore (LL.map_scalar_children ~stmt ~scalar sc : LL.scalar_t);
+    List.rev !log
+  in
+  p_all "map_stmt_bodies visits exactly the sub-statements map_stmt_children maps, in its order"
+    all_of_stmt_ctor ~f:(fun ctor ->
+      let st = stmt_sample ctor in
+      same_visits (bodies_visits st) (stmt_visits (map_visits_stmt st)));
+  (* A statement callback whose result differs from its argument, so a map that visits a child but
+     drops the result is told apart from one that rebuilds with it. *)
+  let marked (s : LL.t) : LL.t = LL.Seq (LL.Comment "d3_mark", s) in
+  p_all "map_stmt_bodies builds what map_stmt_children builds with every scalar kept"
+    all_of_stmt_ctor ~f:(fun ctor ->
+      let st = stmt_sample ctor in
+      Sexp.equal
+        (LL.sexp_of_t (LL.map_stmt_bodies ~stmt:marked st))
+        (LL.sexp_of_t (LL.map_stmt_children ~stmt:marked ~scalar:Fn.id st)));
+  let scan = stmt_sample C_scan_loop in
+  p "map_stmt_bodies keeps a scan's carried list physically while it rebuilds the body"
+    (match (scan, LL.map_stmt_bodies ~stmt:marked scan) with
+    | LL.Scan_loop { carried; body; _ }, LL.Scan_loop { carried = carried'; body = body'; _ } ->
+        phys_equal carried carried' && not (phys_equal body body')
+    | _ -> false);
+  let tile = stmt_sample C_tile_mma in
+  let same_operands (mapped : LL.t) =
+    match (tile, mapped) with
+    | LL.Tile_mma { d; a; b; _ }, LL.Tile_mma { d = d'; a = a'; b = b'; _ } ->
+        phys_equal d d' && phys_equal a a' && phys_equal b b'
+    | _ -> false
+  in
+  p "map_stmt_bodies keeps a Tile_mma's operand pairs physically"
+    (same_operands (LL.map_stmt_bodies ~stmt:marked tile));
+  p "without ~idx, map_stmt_children keeps a Tile_mma's operand pairs physically"
+    (same_operands (LL.map_stmt_children ~stmt:marked ~scalar:Fn.id tile));
+  p_all "map_stmt_bodies returns a statement with no sub-statement physically"
+    (List.filter all_of_stmt_ctor ~f:(fun ctor ->
+         List.is_empty (stmt_visits (map_visits_stmt (stmt_sample ctor)))))
+    ~f:(fun ctor ->
+      let st = stmt_sample ctor in
+      phys_equal (LL.map_stmt_bodies ~stmt:Fn.id st) st);
+  p_all "without ~idx, map_stmt_children returns a statement it maps no child of physically"
+    (List.filter all_of_stmt_ctor ~f:(fun ctor ->
+         List.is_empty (unindexed_visits_stmt (stmt_sample ctor))))
+    ~f:(fun ctor ->
+      let st = stmt_sample ctor in
+      phys_equal (LL.map_stmt_children ~stmt:Fn.id ~scalar:Fn.id st) st);
+  p_all "without ~idx, map_scalar_children returns a scalar it maps no child of physically"
+    (List.filter all_of_scalar_ctor ~f:(fun ctor ->
+         List.is_empty (unindexed_visits_scalar (scalar_sample ctor))))
+    ~f:(fun ctor ->
+      let sc = scalar_sample ctor in
+      phys_equal (LL.map_scalar_children ~stmt:Fn.id ~scalar:Fn.id sc) sc)

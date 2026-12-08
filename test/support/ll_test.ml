@@ -1327,43 +1327,44 @@ let walk_scalar ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?
 let substitute ~(from : Tn.t) ~(to_ : Tn.t) (llc : LL.t) : LL.t =
   let node tn = if Tn.equal tn from then to_ else tn in
   let scope (id : LL.scope_id) : LL.scope_id = { id with tn = node id.tn } in
+  (* Each node renames what it names itself; the maps rename its children. *)
   let rec stmt (llc : LL.t) : LL.t =
-    match llc with
-    | LL.Noop | LL.Comment _ | LL.Staged_compilation _ | LL.Workgroup_barrier -> llc
-    | LL.Seq (a, b) ->
-        let a = stmt a in
-        LL.Seq (a, stmt b)
-    | LL.For_loop f -> LL.For_loop { f with body = stmt f.body }
-    | LL.Scan_loop s ->
-        let carried =
-          List.map s.carried ~f:(fun (c : LL.carried) : LL.carried ->
-              { prev = scope c.prev; next = scope c.next; init = scalar c.init })
-        in
-        LL.Scan_loop { s with carried; body = stmt s.body }
-    | LL.Zero_out tn -> LL.Zero_out (node tn)
-    | LL.Set s -> LL.Set { s with tn = node s.tn; llsc = scalar s.llsc }
-    | LL.Set_dynamic s ->
-        LL.Set_dynamic { s with tn = node s.tn; dyn_value = arg s.dyn_value; llsc = scalar s.llsc }
-    | LL.Set_from_vec s -> LL.Set_from_vec { s with tn = node s.tn; arg = arg s.arg }
-    | LL.Set_local (id, v) -> LL.Set_local (scope id, scalar v)
-    | LL.Declare_local d -> LL.Declare_local { d with id = scope d.id }
-    | LL.If { cond; body } -> LL.If { cond = arg cond; body = stmt body }
-    | LL.Tile_mma t ->
-        let operand (tn, idcs) = (node tn, idcs) in
-        LL.Tile_mma
-          { t with d = operand t.d; a = operand t.a; b = operand t.b; fallback = stmt t.fallback }
+    let llc =
+      match llc with
+      | LL.Zero_out tn -> LL.Zero_out (node tn)
+      | LL.Set s -> LL.Set { s with tn = node s.tn }
+      | LL.Set_dynamic s -> LL.Set_dynamic { s with tn = node s.tn }
+      | LL.Set_from_vec s -> LL.Set_from_vec { s with tn = node s.tn }
+      | LL.Set_local (id, v) -> LL.Set_local (scope id, v)
+      | LL.Declare_local d -> LL.Declare_local { d with id = scope d.id }
+      | LL.Scan_loop s ->
+          let carried =
+            List.map s.carried ~f:(fun (c : LL.carried) : LL.carried ->
+                { c with prev = scope c.prev; next = scope c.next })
+          in
+          LL.Scan_loop { s with carried }
+      | LL.Tile_mma t ->
+          let operand (tn, idcs) = (node tn, idcs) in
+          LL.Tile_mma { t with d = operand t.d; a = operand t.a; b = operand t.b }
+      | LL.Noop | LL.Comment _ | LL.Staged_compilation _ | LL.Workgroup_barrier | LL.Seq _
+      | LL.For_loop _ | LL.If _ ->
+          llc
+    in
+    LL.map_stmt_children ~stmt ~scalar llc
   and scalar (s : LL.scalar_t) : LL.scalar_t =
-    match s with
-    | LL.Constant _ | LL.Constant_bits _ | LL.Embed_index _ -> s
-    | LL.Get_local id -> LL.Get_local (scope id)
-    | LL.Get (tn, idcs) -> LL.Get (node tn, idcs)
-    | LL.Get_merge_buffer (tn, idcs) -> LL.Get_merge_buffer (node tn, idcs)
-    | LL.Get_dynamic g -> LL.Get_dynamic { g with tn = node g.tn; dyn_value = arg g.dyn_value }
-    | LL.Local_scope l -> LL.Local_scope { l with id = scope l.id; body = stmt l.body }
-    | LL.Ternop (op, a, b, c) -> LL.Ternop (op, arg a, arg b, arg c)
-    | LL.Binop (op, a, b) -> LL.Binop (op, arg a, arg b)
-    | LL.Unop (op, a) -> LL.Unop (op, arg a)
-  and arg ((s, prec) : LL.scalar_arg) : LL.scalar_arg = (scalar s, prec) in
+    let s =
+      match s with
+      | LL.Get_local id -> LL.Get_local (scope id)
+      | LL.Get (tn, idcs) -> LL.Get (node tn, idcs)
+      | LL.Get_merge_buffer (tn, idcs) -> LL.Get_merge_buffer (node tn, idcs)
+      | LL.Get_dynamic g -> LL.Get_dynamic { g with tn = node g.tn }
+      | LL.Local_scope l -> LL.Local_scope { l with id = scope l.id }
+      | LL.Constant _ | LL.Constant_bits _ | LL.Embed_index _ | LL.Ternop _ | LL.Binop _ | LL.Unop _
+        ->
+          s
+    in
+    LL.map_scalar_children ~stmt ~scalar s
+  in
   stmt llc
 
 (** [look_alike ~id tn] is a fresh node with [tn]'s namespace, label, storage precision, unpadded
@@ -2083,14 +2084,12 @@ let resident_regions src m =
 let single_trip_loops ~(loops : Ir.Indexing.symbol -> bool) (llc : LL.t) : LL.t =
   let rec go (llc : LL.t) : LL.t =
     match llc with
-    | For_loop ({ index; from_; body; _ } as fl) ->
-        For_loop { fl with to_ = (if loops index then from_ else fl.to_); body = go body }
-    | Seq (a, b) -> Seq (go a, go b)
-    | If ({ body; _ } as i) -> If { i with body = go body }
-    | Scan_loop ({ body; _ } as sl) -> Scan_loop { sl with body = go body }
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier | Zero_out _
-    | Set _ | Set_dynamic _ | Set_from_vec _ | Set_local _ | Tile_mma _ ->
-        llc
+    | For_loop ({ index; from_; _ } as fl) ->
+        let to_ = if loops index then from_ else fl.to_ in
+        LL.map_stmt_bodies ~stmt:go (For_loop { fl with to_ })
+    (* Statement positions only: a tile's fallback and scope bodies inside scalars are kept. *)
+    | Tile_mma _ -> llc
+    | _ -> LL.map_stmt_bodies ~stmt:go llc
   in
   go llc
 
