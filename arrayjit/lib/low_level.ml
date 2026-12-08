@@ -12809,59 +12809,22 @@ let rewrite_one_hot_reductions ?(static_indices = []) (llc : t) : t =
         | None -> loop_unmatched ~ienv llc)
   and loop_unmatched ~ienv (llc : t) : t =
     match llc with
-    | Seq (a, b) -> Seq (loop_proc ~ienv a, loop_proc ~ienv b)
-    | For_loop fc ->
-        For_loop
-          {
-            fc with
-            body = loop_proc ~ienv:(ienv_extend ienv fc.index ~from_:fc.from_ ~to_:fc.to_) fc.body;
-          }
-    | Scan_loop sc ->
-        Scan_loop
-          {
-            sc with
-            carried = List.map sc.carried ~f:(fun c -> { c with init = loop_scalar ~ienv c.init });
-            body = loop_proc ~ienv:(ienv_extend ienv sc.index ~from_:sc.from_ ~to_:sc.to_) sc.body;
-          }
-    | Set { tn; idcs; llsc; debug } -> Set { tn; idcs; llsc = loop_scalar ~ienv llsc; debug }
-    | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, p; llsc; debug } ->
-        (* Only produced by this pass; recurse for exhaustiveness/idempotence. *)
-        Set_dynamic
-          {
-            tn;
-            idcs;
-            dyn_axis;
-            dyn_value = (loop_scalar ~ienv v, p);
-            llsc = loop_scalar ~ienv llsc;
-            debug;
-          }
-    | Set_from_vec { tn; idcs; length; vec_unop; arg = s, p; debug } ->
-        Set_from_vec { tn; idcs; length; vec_unop; arg = (loop_scalar ~ienv s, p); debug }
-    | Set_local (id, llsc) -> Set_local (id, loop_scalar ~ienv llsc)
-    | If { cond = c, p; body } ->
-        If { cond = (loop_scalar ~ienv c, p); body = loop_proc ~ienv body }
-    | ( Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-      | Tile_mma _ ) as other ->
-        other
+    | For_loop { index; from_; to_; _ } | Scan_loop { index; from_; to_; _ } ->
+        (* The body sees the loop's binder; a scan's carried inits are outside it. *)
+        let body_ienv = ienv_extend ienv index ~from_ ~to_ in
+        map_stmt_children ~stmt:(loop_proc ~ienv:body_ienv) ~scalar:(loop_scalar ~ienv) llc
+    | Tile_mma _ -> llc
+    | _ -> map_stmt_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv) llc
   and loop_scalar ~ienv (llsc : scalar_t) : scalar_t =
-    let loop_scalar = loop_scalar ~ienv in
     match llsc with
-    | Local_scope { id; body; orig_indices; mint } -> (
+    | Local_scope ({ id; body; _ } as scope) -> (
         (* Recurse into the body first so inner reductions are handled, then try to collapse this
            scope itself. *)
         let body = loop_proc ~ienv body in
         match try_rewrite_local_scope ~ienv id body with
         | Some gather -> gather
-        | None -> Local_scope { id; body; orig_indices; mint })
-    | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, p } ->
-        Get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop_scalar v, p) }
-    | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-        Ternop (op, (loop_scalar a, pa), (loop_scalar b, pb), (loop_scalar c, pc))
-    | Binop (op, (a, pa), (b, pb)) -> Binop (op, (loop_scalar a, pa), (loop_scalar b, pb))
-    | Unop (op, (a, pa)) -> Unop (op, (loop_scalar a, pa))
-    | (Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _) as
-      other ->
-        other
+        | None -> Local_scope { scope with body })
+    | _ -> map_scalar_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv) llsc
   in
   loop_proc ~ienv:(ienv_of_static_indices static_indices) llc
 
