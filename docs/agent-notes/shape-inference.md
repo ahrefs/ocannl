@@ -437,15 +437,17 @@ files.
   `Row.parameter_outputs` also refuses an inferred output closing empty. Output rows have no
   implicit-omission exception, even if the initializer unified one with its omitted input. Input
   omission comes from the parameter declaration itself, not the initializer's choice of row marks.
-- A `Var ⊑ Var` bound (one arm in each of `solve_dim_ineq` and `solve_row_ineq`) gives its result
-  `is_in_param = iip_res || iip_opnd` whether or not the result already had an entry, and every
-  rebuild of an existing dimension entry keeps its `Total_elems` mark (`has_uniq_constr_unless`);
-  only a fresh entry starts unmarked (gh-ocannl-2634, the maintainer's decision). The flag must not
-  depend on arrival order: it decides whether an unsized axis is guessed to 1 or refused as an
-  unresolved parameter. The rule is per edge: a flag an operand gains later does not travel down
-  links already recorded (the chain `a ⊑ b ⊑ p` with `a ⊑ b` first), a known gap the test pins.
-  `test/operations/row_var_var_bounds` pins both rules; later decompositions of these solvers must
-  keep them.
+- The parameter flag must not depend on the order constraints arrive in (gh-ocannl-2634, the
+  maintainer's decision): it decides whether an unsized axis is guessed to 1 or refused as an
+  unresolved parameter. A `Var ⊑ Var` bound (one arm in each of `solve_dim_ineq` and
+  `solve_row_ineq`) gives its result `is_in_param = iip_res || iip_opnd` whether or not the result
+  already had an entry, and a flag that rises later -- from another bound, or from a parameter
+  terminal through `update_dim_is_param`/`update_row_is_param` -- passes down the recorded `res`
+  links (`flag_dims_in_param`, `flag_rows_in_param`), so a flagged entry's results are always
+  flagged. Every rebuild of an existing dimension entry keeps its `Total_elems` mark
+  (`has_uniq_constr_unless`), by record update; only a fresh entry starts unmarked.
+  `test/operations/row_var_var_bounds` pins both rules in both arrival orders; later
+  decompositions of these solvers must keep them.
 - Implicit (omitted) row specs are shared and safe-to-guess; an explicit `...` stays strict; row
   variables in kernel slots need the `|` prefix. Symbolic extents (`Row.Sym`, gh-490) are rigid:
   equal only to themselves, materialized at their declared maximum; `Total_elems` against them

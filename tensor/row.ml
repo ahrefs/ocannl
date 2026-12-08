@@ -687,6 +687,29 @@ let set_row env ~key ~data =
     pending_rows = Set.add env.pending_rows key;
   }
 
+(* gh-ocannl-2634: the parameter flag passes down recorded bounds. Each of [vs], and every variable
+   a recorded bound places below one ([res] links, transitively), is flagged, so the flag does not
+   depend on whether a bound was recorded before or after its operand was flagged. A flagged entry's
+   results are flagged already -- every edge and every rise of the flag keeps that -- so the walk
+   stops there. *)
+let rec flag_dims_in_param env = function
+  | [] -> env
+  | v :: rest -> (
+      match find_dim env.dim_env v with
+      | Some (Bounds_dim b) when not b.is_in_param ->
+          let env = set_dim env ~key:v ~data:(Bounds_dim { b with is_in_param = true }) in
+          flag_dims_in_param env (b.res @ rest)
+      | _ -> flag_dims_in_param env rest)
+
+let rec flag_rows_in_param env = function
+  | [] -> env
+  | v :: rest -> (
+      match find_row env.row_env v with
+      | Some (Bounds_row b) when not b.is_in_param ->
+          let env = set_row env ~key:v ~data:(Bounds_row { b with is_in_param = true }) in
+          flag_rows_in_param env (b.res @ rest)
+      | _ -> flag_rows_in_param env rest)
+
 let get_dim_val env var =
   match find_dim env.dim_env var with Some (Solved_dim (Dim { d; _ })) -> Some d | _ -> None
 
@@ -4364,12 +4387,13 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
           ([ Dim_eq { d1 = opnd; d2 = res; origin } ], env)
       | entry1, entry2 -> (
           (* Record the edge [res_v ⊑ opnd_v] on both entries, a variable without one starting from
-             a fresh entry. The rule (gh-ocannl-2634, the maintainer's decision), shared with
-             [solve_row_ineq]: the result inherits the parameter flag, [iip1 || iip2], whether or
-             not it already had an entry, so the flag does not depend on the order the constraints
-             arrive in; the operand takes nothing from its result. Each side keeps its own
-             [Total_elems] mark ([has_uniq_constr_unless], from [mark_total_elems_vars]); only a
-             fresh entry starts unmarked. *)
+             a fresh entry; what the edge does not change stays as it was, the [Total_elems] mark
+             ([has_uniq_constr_unless], from [mark_total_elems_vars]) included, and only a fresh
+             entry starts unmarked. The rule (gh-ocannl-2634, the maintainer's decision), shared
+             with [solve_row_ineq]: the parameter flag must not depend on the order the constraints
+             arrive in. The result inherits it, [iip1 || iip2], whether or not it already had an
+             entry, and a result that gains it here passes it down the bounds already recorded below
+             it ({!flag_dims_in_param}); the operand takes nothing from its result. *)
           let stored_origin = function
             | Some (Bounds_dim { origin; _ }) -> Some origin
             | _ -> None
@@ -4392,30 +4416,11 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
           in
           match (Option.value entry1 ~default:fresh, Option.value entry2 ~default:fresh) with
           | Solved_dim _, _ | _, Solved_dim _ -> assert false
-          | ( (Bounds_dim
-                 {
-                   is_in_param = iip1;
-                   has_uniq_constr_unless = mark1;
-                   res = res1;
-                   opnd = opnd1;
-                   glb = glb1;
-                   constr = constr1;
-                   origin = _;
-                 } as in_),
-              Bounds_dim
-                {
-                  is_in_param = iip2;
-                  has_uniq_constr_unless = mark2;
-                  res = res2;
-                  opnd = opnd2;
-                  glb = glb2;
-                  constr = constr2;
-                  origin = _;
-                } ) ->
+          | (Bounds_dim b1 as in_), Bounds_dim b2 ->
               (* [glb1 ⊑ res_v ⊑ opnd_v] gives [glb1 ⊑ opnd_v]; its provenance is built only
                  then. *)
               let from_glb =
-                Option.to_list glb1
+                Option.to_list b1.glb
                 |> List.map ~f:(fun res ->
                     let from_ =
                       [%sexp_of: dim_var * dim_var * dim_entry] (res_v, opnd_v, drop_origin in_)
@@ -4423,20 +4428,20 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                     Dim_ineq { res; opnd; from_; origin })
               in
               let from_constr1, constr1 =
-                apply_dim_constraint ~source:Opnd ~stage opnd constr1 env
+                apply_dim_constraint ~source:Opnd ~stage opnd b1.constr env
               in
-              let from_constr2, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
-              ( from_constr1 @ from_constr2 @ from_glb,
+              let from_constr2, constr2 =
+                apply_dim_constraint ~source:Res ~stage res b2.constr env
+              in
+              let env =
                 env
                 |> set_dim ~key:res_v
                      ~data:
                        (Bounds_dim
                           {
-                            is_in_param = iip1 || iip2;
-                            has_uniq_constr_unless = mark1;
-                            glb = glb1;
-                            res = res1;
-                            opnd = nonredundant ~more:opnd2 opnd_v opnd1;
+                            b1 with
+                            is_in_param = b1.is_in_param || b2.is_in_param;
+                            opnd = nonredundant ~more:b2.opnd opnd_v b1.opnd;
                             constr = constr1;
                             origin;
                           })
@@ -4444,14 +4449,15 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                      ~data:
                        (Bounds_dim
                           {
-                            is_in_param = iip2;
-                            has_uniq_constr_unless = mark2;
-                            glb = glb2;
-                            res = nonredundant ~more:res1 res_v res2;
-                            opnd = opnd2;
+                            b2 with
+                            res = nonredundant ~more:b1.res res_v b2.res;
                             constr = constr2;
                             origin;
-                          }) )))
+                          })
+              in
+              ( from_constr1 @ from_constr2 @ from_glb,
+                if b2.is_in_param && not b1.is_in_param then flag_dims_in_param env b1.res else env
+              )))
   | _, Var opnd_v -> (
       match find_dim env.dim_env opnd_v with
       | None ->
@@ -4979,10 +4985,12 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           (ineqs, env)
       | entry1, entry2 -> (
           (* Record the edge [res_v ⊑ opnd_v] on both entries, a variable without one starting from
-             a fresh entry. The rule (gh-ocannl-2634, the maintainer's decision), shared with
-             [solve_dim_ineq]: the result inherits the parameter flag, [iip1 || iip2], whether or
-             not it already had an entry -- a bound must not collapse on the parameter below it --
-             and the operand takes nothing from its result. *)
+             a fresh entry; what the edge does not change stays as it was. The rule (gh-ocannl-2634,
+             the maintainer's decision), shared with [solve_dim_ineq]: the parameter flag must not
+             depend on the order the constraints arrive in. The result inherits it, [iip1 || iip2],
+             whether or not it already had an entry -- a bound must not collapse on the parameter
+             below it -- and a result that gains it here passes it down the bounds already recorded
+             below it ({!flag_rows_in_param}); the operand takes nothing from its result. *)
           let stored_origin = function
             | Some (Bounds_row { origin; _ }) -> Some origin
             | _ -> None
@@ -5004,48 +5012,24 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           in
           match (Option.value entry1 ~default:fresh, Option.value entry2 ~default:fresh) with
           | Solved_row _, _ | _, Solved_row _ -> assert false
-          | ( Bounds_row
-                {
-                  is_in_param = iip1;
-                  res = res1;
-                  opnd = opnd1;
-                  glb = glb1;
-                  constr = constr1;
-                  origin = _;
-                },
-              Bounds_row
-                {
-                  is_in_param = iip2;
-                  res = res2;
-                  opnd = opnd2;
-                  glb = glb2;
-                  constr = constr2;
-                  origin = _;
-                } ) ->
-              ( glb_forward glb1 @ ineqs,
+          | Bounds_row b1, Bounds_row b2 ->
+              let env =
                 env
                 |> set_row ~key:res_v
                      ~data:
                        (Bounds_row
                           {
-                            is_in_param = iip1 || iip2;
-                            res = res1;
-                            opnd = nonredundant opnd_v opnd1;
-                            glb = glb1;
-                            constr = constr1;
+                            b1 with
+                            is_in_param = b1.is_in_param || b2.is_in_param;
+                            opnd = nonredundant opnd_v b1.opnd;
                             origin;
                           })
                 |> set_row ~key:opnd_v
-                     ~data:
-                       (Bounds_row
-                          {
-                            is_in_param = iip2;
-                            res = nonredundant res_v res2;
-                            opnd = opnd2;
-                            glb = glb2;
-                            constr = constr2;
-                            origin;
-                          }) )))
+                     ~data:(Bounds_row { b2 with res = nonredundant res_v b2.res; origin })
+              in
+              ( glb_forward b1.glb @ ineqs,
+                if b2.is_in_param && not b1.is_in_param then flag_rows_in_param env b1.res else env
+              )))
   | { bcast = Row_var res_v; dims; _ }, _
     when res_dims_l + res_beg_dims_l < opnd_dims_l + opnd_beg_dims_l ->
       (* The template below commits [rank res_v >= rank opnd_v + deficit] with [deficit > 0]: record
@@ -6525,9 +6509,7 @@ let update_dim_is_param d is_p env =
                      constr = Unconstrained_dim;
                      origin = [];
                    })
-        | Some (Bounds_dim b) ->
-            let b = Bounds_dim { b with is_in_param = true } in
-            set_dim env ~key:v ~data:b
+        | Some (Bounds_dim _) -> flag_dims_in_param env [ v ]
         | _ -> env)
     | _ -> env
 
@@ -6549,9 +6531,7 @@ let update_row_is_param r is_p env =
                      constr = Unconstrained;
                      origin = [];
                    })
-        | Some (Bounds_row b) ->
-            let b = Bounds_row { b with is_in_param = true } in
-            set_row env ~key:v ~data:b
+        | Some (Bounds_row _) -> flag_rows_in_param env [ v ]
         | _ -> env)
     | _ -> env
 

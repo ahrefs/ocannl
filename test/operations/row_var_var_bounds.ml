@@ -2,25 +2,26 @@ open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 
-(* gh-ocannl-2634: the rule a [Var ⊑ Var] dimension bound follows when it rebuilds the two entries,
-   as the maintainer decided it (ahrefs/ocannl#2634, comment 7409758754). First, the parameter flag
-   is inherited always: a result [a] bounded by an operand takes [is_in_param = iip_a || iip_p],
-   whether or not [a] already had an entry, so the flag of that edge does not depend on the order
-   the constraints arrive in; the operand takes nothing from its result. Second, a rebuild preserves
-   the [Total_elems] mark ([has_uniq_constr_unless], set by [mark_total_elems_vars] and read by
-   [can_guess_dim_to_one]): every rebuild of an existing entry carries it, and only a fresh entry
-   starts unmarked.
+(* gh-ocannl-2634: the rule a [Var ⊑ Var] bound follows when it rebuilds the two entries, as the
+   maintainer decided it (ahrefs/ocannl#2634, comment 7409758754). First, the parameter flag must
+   not depend on the order the constraints arrive in: a result [a] bounded by an operand takes
+   [is_in_param = iip_a || iip_p] whether or not [a] already had an entry, and a flag an operand
+   gains after the bound was recorded -- from another bound, or from a parameter terminal arriving
+   late -- passes down the bounds recorded below it; an operand takes nothing from its result.
+   Second, a rebuild preserves the [Total_elems] mark ([has_uniq_constr_unless], set by
+   [mark_total_elems_vars] and read by [can_guess_dim_to_one]): every rebuild of an existing entry
+   carries it, and only a fresh entry starts unmarked.
 
-   The parameter cases run [a ⊑ p], [p] a parameter axis, with [a] fresh and with [a] already
-   bounded by an unrelated [q], and the same pair with the roles swapped as a control. Their Stage7
-   consequence is pinned too: closing [a]'s row refuses the unsized parameter axis in both orders,
-   where a non-parameter axis would be guessed. The rule is per edge, and a known gap stays: in a
-   chain [a ⊑ b ⊑ p], a flag [b] gains after [a ⊑ b] was recorded does not travel back down to [a]
-   (the same holds for a [Terminal_dim] marking [p] after [a ⊑ p]); the chain case pins today's
-   verdict in both orders. The mark cases give [m] the mark of a [Total_elems] over [m]'s block
-   count and then reach each rebuild of an existing entry: [m] as the result, with the operand fresh
-   and bounded; [m] as the operand, with the result fresh and bounded; and [m] as an operand bounded
-   below by a dimension, with no GLB yet and with one. These are solver tests, with no backend. *)
+   The parameter cases run each scenario in both arrival orders and claim the same flags and the
+   same Stage7 verdict -- closing [a]'s row refuses the unsized parameter axis, where a
+   non-parameter axis would be guessed. The scenarios: [a ⊑ p], [p] a parameter axis, with [a] fresh
+   and with [a] already bounded by an unrelated [q]; the chain [a ⊑ b ⊑ p]; and a parameter terminal
+   on [p] before or after the bounds [c ⊑ a ⊑ p], for dimensions and for rows. Controls: an operand
+   bounding a parameter, and an operand above it when its terminal arrives last, take no flag. The
+   mark cases give [m] the mark of a [Total_elems] over [m]'s block count and then reach each
+   rebuild of an existing entry: [m] as the result, with the operand fresh and bounded; [m] as the
+   operand, with the result fresh and bounded; and [m] as an operand bounded below by a dimension,
+   with no GLB yet and with one. These are solver tests, with no backend. *)
 
 let origin : Row.constraint_origin list = []
 let stage_name stage = Sexp.to_string (Row.sexp_of_stage stage)
@@ -33,6 +34,11 @@ let solve ~stage ~setup constraints =
 let in_param env v =
   match Row.find_dim_entry env v with
   | Some (Bounds_dim { is_in_param; _ }) -> is_in_param
+  | _ -> false
+
+let row_in_param env v =
+  match Row.find_row_entry env v with
+  | Some (Bounds_row { is_in_param; _ }) -> is_in_param
   | _ -> false
 
 let mark env v =
@@ -98,25 +104,88 @@ let param_cases stage =
       in
       pf "%s: p is a parameter axis" label (in_param env p);
       pf "%s: a, the operand, takes no flag" label (not (in_param env a)));
-  (* The chain [a ⊑ b ⊑ p]: [b] inherits in either order; [a] does only when [b] had the flag when
-     [a ⊑ b] was recorded. *)
-  List.iter [ `Operand_first; `Result_first ] ~f:(fun order ->
-      Row.reset_transient ();
-      let a = Row.get_var () and b = Row.get_var () and p = Row.get_var () in
-      let setup = [ Row.Terminal_dim (true, Var p, origin) ] in
-      let ab = ineq (Var a) (Var b) and bp = ineq (Var b) (Var p) in
-      let label, constraints =
-        match order with
-        | `Operand_first -> ("chain: b <= p, then a <= b" ^ at, [ bp; ab ])
-        | `Result_first -> ("chain: a <= b, then b <= p" ^ at, [ ab; bp ])
-      in
-      let env = solve ~stage ~setup constraints in
+  (* Each scenario in both orders: [check] makes its claims on one order's result and returns the
+     Stage7 verdict, which must agree across the orders. *)
+  let both_orders label ~orders ~check =
+    let verdicts =
+      List.map orders ~f:(fun (order_label, run) ->
+          Row.reset_transient ();
+          check (label ^ ", " ^ order_label ^ at) (run ()))
+    in
+    Stdio.printf "%s%s: Stage7 verdicts: %s\n" label at (String.concat ~sep:"; " verdicts);
+    p_all ~min:2
+      (label ^ at ^ ": every order closes a's row the same way")
+      verdicts
+      ~f:(String.equal (List.hd_exn verdicts))
+  in
+  let refuses label env a =
+    let closed = close_row env a in
+    pf "%s: closing a's row at Stage7 refuses the unsized parameter axis" label
+      (match closed with Refused _ -> true | Closed | Other _ -> false);
+    describe closed
+  in
+  (* The chain [a ⊑ b ⊑ p]: [a] inherits through [b] whichever bound comes first. *)
+  both_orders "chain a <= b <= p"
+    ~orders:
+      (List.map
+         [ ("b <= p first", `Operand_first); ("a <= b first", `Result_first) ]
+         ~f:(fun (name, order) ->
+           ( name,
+             fun () ->
+               let a = Row.get_var () and b = Row.get_var () and p = Row.get_var () in
+               let setup = [ Row.Terminal_dim (true, Var p, origin) ] in
+               let ab = ineq (Var a) (Var b) and bp = ineq (Var b) (Var p) in
+               ( a,
+                 b,
+                 solve ~stage ~setup
+                   (match order with `Operand_first -> [ bp; ab ] | `Result_first -> [ ab; bp ]) )
+           )))
+    ~check:(fun label (a, b, env) ->
       pf "%s: b inherits the parameter flag" label (in_param env b);
-      match order with
-      | `Operand_first -> pf "%s: a inherits it through b" label (in_param env a)
-      | `Result_first ->
-          pf "%s: known gap, a recorded below b before b met p stays unflagged" label
-            (not (in_param env a)))
+      pf "%s: a inherits it through b" label (in_param env a);
+      refuses label env a);
+  (* A parameter terminal on [p] before or after the bounds [c ⊑ a ⊑ p] and [p ⊑ o]. *)
+  both_orders "terminal on p with c <= a <= p <= o"
+    ~orders:
+      (List.map
+         [ ("terminal first", true); ("terminal last", false) ]
+         ~f:(fun (name, first) ->
+           ( name,
+             fun () ->
+               let a = Row.get_var () and c = Row.get_var () and p = Row.get_var () in
+               let o = Row.get_var () in
+               let terminal = Row.Terminal_dim (true, Var p, origin) in
+               let bounds = [ ineq (Var c) (Var a); ineq (Var a) (Var p); ineq (Var p) (Var o) ] in
+               ( (a, c, p, o),
+                 solve ~stage ~setup:[]
+                   (if first then terminal :: bounds else bounds @ [ terminal ]) ) )))
+    ~check:(fun label ((a, c, p, o), env) ->
+      pf "%s: p is a parameter axis" label (in_param env p);
+      pf "%s: a inherits the parameter flag" label (in_param env a);
+      pf "%s: c inherits it through a" label (in_param env c);
+      pf "%s: o, the operand above p, takes no flag" label (not (in_param env o));
+      refuses label env a);
+  (* The row twin: a parameter row terminal on [rp] before or after [rc ⊑ ra ⊑ rp ⊑ ro]. *)
+  let row v : Row.t =
+    { beg_dims = []; dims = []; bcast = Row_var v; prov = Row.empty_provenance }
+  in
+  let row_ineq res opnd = Row.Row_ineq { res = row res; opnd = row opnd; origin } in
+  List.iter
+    [ ("terminal first", true); ("terminal last", false) ]
+    ~f:(fun (name, first) ->
+      Row.reset_transient ();
+      let label = "row terminal on rp with rc <= ra <= rp <= ro, " ^ name ^ at in
+      let ra = Row.get_row_var () and rc = Row.get_row_var () and rp = Row.get_row_var () in
+      let ro = Row.get_row_var () in
+      let terminal = Row.Terminal_row (true, row rp, origin) in
+      let bounds = [ row_ineq rc ra; row_ineq ra rp; row_ineq rp ro ] in
+      let env =
+        solve ~stage ~setup:[] (if first then terminal :: bounds else bounds @ [ terminal ])
+      in
+      pf "%s: rp is a parameter row" label (row_in_param env rp);
+      pf "%s: ra inherits the parameter flag" label (row_in_param env ra);
+      pf "%s: rc inherits it through ra" label (row_in_param env rc);
+      pf "%s: ro, the operand above rp, takes no flag" label (not (row_in_param env ro)))
 
 let mark_cases stage =
   let at = " at " ^ stage_name stage in
