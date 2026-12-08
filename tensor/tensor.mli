@@ -16,8 +16,9 @@ type projections = {
       (** The product-space proxy shape of the operation (gh-512), for [%cd] [*_pspace]
           intermediates; see {!Shape.product_space_shape}. Forcing it emits shape constraints, so it
           must be forced (if at all) while the operation's code is being built. Unlike
-          [projections], it does not need the operation's shape update step, which {!op} creates
-          only after [op_asn] returns: forcing [projections] from within an [op_asn] is rejected. *)
+          [projections], it does not need the operation's shape update step, which the operation
+          constructors ({!binop}, {!unop}, {!ternop}) create only after [op_asn] returns: forcing
+          [projections] from within an [op_asn] is rejected. *)
 }
 
 type handout =
@@ -206,11 +207,11 @@ val binop :
     finalize inference by any other route ([Shape.to_dims]/[to_padding]): the construction is
     rejected (a [Session_error], resp. a [Row.Shape_error] raised at the finalizer, before anything
     is committed). The rejection is a bug report, not a recovery API -- shape inference is not
-    transactional (gh-ocannl-903), so the session is reset rather than continued.
-    [projections.product_shape] and [*_pspace] intermediates are fine. An operation that needs shape
-    information uses [Shape.set_dim] or the einsum capture syntax instead; captured references are
-    bound at registration, after [op_asn], so relating them ([Shape.set_equal]/[set_scale]) belongs
-    at the operation-expression level. *)
+    transactional (gh-ocannl-903), so the session is rewound ({!rewind_to_last_closure}) rather than
+    continued. [projections.product_shape] and [*_pspace] intermediates are fine. An operation that
+    needs shape information uses [Shape.set_dim] or the einsum capture syntax instead; captured
+    references are bound at registration, after [op_asn], so relating them
+    ([Shape.set_equal]/[set_scale]) belongs at the operation-expression level. *)
 
 val unop :
   ?op_label:string ->
@@ -812,8 +813,8 @@ type array_print_style =
         [0]-[4] represent the priorities of the axes to be printed out, where the priorities
         correspond to, from highest: horizontal, vertical direction of the inner rectangle,
         horizontal, vertical direction of the outer rectangle, repetition (see also
-        [Node.pp_print]). The numbers [n >= 5] stand for the actual positions [n - 5] within the
-        corresponding axes. *)
+        [Ir.Ndarray.render_array]). The numbers [n >= 5] stand for the actual positions [n - 5]
+        within the corresponding axes. *)
   | `Label_layout of (string * int) list
     (** The association from axis labels to integers. The negative numbers [-5] to [-1] represent
         the priorities of the axes to be printed out, where the priorities correspond to, from

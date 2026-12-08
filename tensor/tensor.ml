@@ -242,8 +242,8 @@ end
 (* The session's graph state. Its writes are held to the mutation-serial obligation field by field
    (gh-ocannl-1573): the root maps count as session mutations, the id counter does not.
 
-   Both root maps are weak ({!Weak_root}): backprop roots since gh-ocannl-1745, forward roots since
-   gh-ocannl-1796. A graph the caller dropped is reclaimed whether or not its code was ever
+   Both root maps are weak ({!Weak_root}; backprop roots gh-ocannl-1745, forward roots
+   gh-ocannl-1796): a graph the caller dropped is reclaimed whether or not its code was ever
    evaluated, and a checkpoint's capture of the maps holds nothing either. [consume_forward_code]'s
    conflicting-roots check, the only guard against compiling a reader of a node whose forward code
    an unconsumed root owns, does not read the map: it reads the owner cells ({!owner_cell}), which
@@ -1209,32 +1209,13 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
     }
   in
   (* The operation's shape update step is created only once [op_asn] has returned: the step carries
-     the neutral element of the operation's accumulation, which is read off the assignments [op_asn]
-     builds, and {!Shape.derive_projections} consumes it (the clamped-window decision and the
-     margins' neutral). Creating the step complete, rather than creating it first and filling the
-     neutral element in afterwards, means no derivation can ever run against a step whose neutral
-     element is not yet known -- there is no such step. The [projections] handle [op_asn] receives
-     is a promise for the step: it is only redeemed during lowering.
-
-     Forcing the handle from within [op_asn] is therefore rejected: this operation's step is not
-     registered and nothing is derived for it. So is finalizing inference by any other route
-     ([Shape.to_dims]/[to_padding]): [op_asn] runs under {!Shape.with_construction_window}, and
-     [Shape.finish_inference] refuses while it is open, since this operation's constraints are not
-     registered yet and its operands would close without them. The rejection is a bug report, not a
-     recovery API. Shape inference is session-global and not transactional -- an [op_asn] may have
-     emitted constraints, set delayed references or propagated shapes before forcing, and any
-     construction that fails mid-way (an ordinary shape error at registration included) leaves the
-     solver partly updated -- so the error means "fix the [op_asn]", and the session is reset with
-     {!unsafe_reinitialize} rather than continued; the transaction boundary that would make a
-     rejected construction reusable is gh-ocannl-903, not this seam. There is no supported reason to
-     force it there: forcing the projections runs {!Shape.finish_inference}, which solves and
-     derives for EVERY active update step in the session, mid-construction of this tensor; no
-     [op_asn] in this repository does it, and a caller that needs shape information has
-     [Shape.set_dim] and the einsum capture syntax instead. The product-space proxy shape, which
-     [%cd] [*_pspace] intermediates force, is a function of the shape and logic alone and stays
-     available. Captured dimension and row references are bound at registration, so relating them
-     ([Shape.set_equal]/[set_scale]) belongs at the operation-expression level, where the [%op]
-     capture syntax puts it, not in an [op_asn]. *)
+     the neutral element of the operation's accumulation, read off the assignments [op_asn] builds,
+     so no derivation can run against a step whose neutral element is not yet known. The
+     [projections] handle [op_asn] receives is a promise for the step, redeemed during lowering.
+     Forcing it from within [op_asn], or finalizing inference by any other route while
+     {!Shape.with_construction_window} is open, is rejected as a bug report, and the remedy is
+     [rewind_to_last_closure]: the rule is stated at [binop] in tensor.mli and in
+     docs/agent-notes/graph-and-autodiff.md. *)
   let update_step : Shape.update_step option ref = ref None in
   let forced_early = ref false in
   let get_step () =
@@ -1405,7 +1386,7 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
        owned, required, zeroed or accumulated. That is exactly a parameter's ([force_param_diff]'s
        [empty_comp]); a term built by [op] embeds its own gradient, so it never is. Leaving it out
        keeps a parameter operand from adding a [Noop] leaf to the assembled backprop
-       (gh-ocannl-1797: the parameter test this replaces had no other effect). *)
+       (gh-ocannl-1797). *)
     let inert (c : Asgns.comp) =
       (match c.asgns with Asgns.Noop -> true | _ -> false)
       && Set.is_empty c.embedded_nodes && Set.is_empty c.owned && Set.is_empty c.requires
@@ -1619,8 +1600,8 @@ let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c 
   Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
   (* A literal is top-down: it takes its consumer's precision, as every term with no data of its own
      does (gh-ocannl-2028). Lowering refuses one past [check_half_prec_constants_cutoff] at a <=
-     fp16 slot ([Low_level]'s [check_fp16]), under every session default: the bump to single that
-     stood here fired only under a <= fp16 default, and there it switched that guard off. *)
+     fp16 slot ([Low_level]'s [check_fp16]), under every session default, so no bump to single
+     belongs here: under a <= fp16 default it would switch that guard off. *)
   t
 
 let%track7_sexp bits ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) i : t =
@@ -1878,10 +1859,11 @@ let forward_reads t =
    the GC has done. *)
 let forward_conflicts t = pending_owners ~self:t.consumption.fwd_owner (forward_reads t)
 
-(* The rule the owner cells replaced (gh-ocannl-1796): the live roots whose embedded nodes [t]'s
-   code reads without embedding. It sees no root the GC reclaimed, so it can name fewer roots than
-   the cells, never more: a root only it names is an owner edge some source of [embedded_nodes]
-   failed to add. *)
+(* The live-roots rule, a cross-check of the owner cells (gh-ocannl-1796) for
+   [debug_check_forward_root_owners] and tests: the live roots whose embedded nodes [t]'s code reads
+   without embedding. It sees no root the GC reclaimed, so it can name fewer roots than the cells,
+   never more: a root only it names is an owner edge some source of [embedded_nodes] failed to
+   add. *)
 let forward_conflicts_by_live_roots t =
   let reads = forward_reads t in
   Weak_root.live session_state.forward_roots
