@@ -9,7 +9,9 @@ open Verdict.Claims
 
    A node it cannot read is reported with [Context.to_host]'s own reason under the node's name. It
    used to swallow every failure of the read into "is not present in the given context", which sent
-   a user whose context had been released looking for a missing node.
+   a user whose context had been released looking for a missing node. A failure carrying no message
+   to prefix -- a device's or driver's own exception during the transfer -- is wrapped in
+   [Persistence.Tensor_read_failed] with the node's id and the original cause.
 
    An appending save over an existing file that is not a valid checkpoint refuses with the reader's
    reason and closes the channel it opened to read that file. It used to close it only on success,
@@ -38,6 +40,11 @@ let show_refusal = function
 
 let mentions msg substring = String.is_substring msg ~substring
 
+(* A failure the device transfer raises with no message for [save] to prefix, standing for a
+   backend's or driver's own exception (a failed command buffer, a driver error, a wedged
+   device). *)
+exception Injected_transfer_failure of string
+
 let () =
   Stdio.printf "=== A node the context never held ===\n";
   let ctx = Context.cpu () in
@@ -65,6 +72,35 @@ let () =
         && mentions msg "was released by Context.release");
       p "is not reported as an absent node" (not (mentions msg "not present"))
   | _ -> fail "a save from a released context was not refused with a User_error");
+
+  (* The cc transfer's own fault seam, hit right before the device-to-host copy of a stored node. *)
+  Stdio.printf "=== A device transfer that fails ===\n";
+  let ctx = Context.cpu () in
+  let ctx, stored = make_tn ctx ~id:2 ~label:[ "stored" ] [| 5.; 6. |] in
+  let reason = "simulated device fault" in
+  let outcome =
+    Ir.Resource_fault_injection.with_callback
+      (function
+        | Ir.Resource_fault_injection.To_host_before_copy ->
+            raise (Injected_transfer_failure reason)
+        | _ -> ())
+      ~f:(fun () ->
+        match Persistence.save ~ctx ~appending:false (Set.singleton (module Tn) stored) path with
+        | () -> Error "save succeeded"
+        | exception (Persistence.Tensor_read_failed { tensor; cause } as exn) ->
+            Ok (tensor, cause, exn)
+        | exception exn -> Error ("raised " ^ Stdlib.Printexc.to_string exn))
+  in
+  (match outcome with
+  | Ok (tensor, cause, exn) ->
+      let shown = Stdlib.Printexc.to_string exn in
+      Stdio.eprintf "refused: %s\n" shown;
+      p "is wrapped with the node's id and its cause"
+        (String.equal tensor (Tn.id stored)
+        && match cause with Injected_transfer_failure r -> String.equal r reason | _ -> false);
+      p "is printed with both the id and the cause's reason"
+        (mentions shown ("cannot read tensor " ^ Tn.id stored) && mentions shown reason)
+  | Error what -> fail ("a failed device transfer was not wrapped in Tensor_read_failed: " ^ what));
   Stdlib.Sys.remove path;
 
   (* A real checkpoint cut short inside its 4-byte header-length field. *)
@@ -72,9 +108,10 @@ let () =
   let path = tmp_path "truncated" in
   let ctx = Context.cpu () in
   Persistence.save ~ctx ~appending:false (Set.empty (module Tn)) path;
-  let saved = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all in
-  Stdlib.Out_channel.with_open_bin path (fun oc ->
-      Stdlib.Out_channel.output_string oc (String.prefix saved 2));
+  let truncated =
+    String.prefix (Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all) 2
+  in
+  Stdlib.Out_channel.with_open_bin path (fun oc -> Stdlib.Out_channel.output_string oc truncated);
   (* The process's open descriptors, where the platform lists them; a gate on the platform, not on
      the values under test. Listing the directory opens one descriptor, the same one each time. *)
   let fd_dir = "/dev/fd" in
@@ -83,8 +120,7 @@ let () =
     Verdict.leg ~aggregation:`Environment ~when_:lists_fds ~on:"a platform without /dev/fd" ()
   in
   (* No collection is forced: the runtime never closes the descriptor of a channel it reclaims. *)
-  let open_fds () = Array.length (Stdlib.Sys.readdir fd_dir) in
-  let before = if lists_fds then open_fds () else 0 in
+  let before = Test_utils.Descriptors.count () in
   let attempts = 16 in
   let refusals = List.init attempts ~f:(fun _ -> save_refusal ~ctx ~appending:true [] path) in
   show_refusal (List.hd_exn refusals);
@@ -92,9 +128,9 @@ let () =
     | Some (`Failure, msg) -> mentions msg "read_header: unexpected end of file (header length)"
     | _ -> false);
   in_leg ~leg:fd_leg "no attempt leaves a descriptor open" (fun label ->
-      let after = open_fds () in
+      let after = Test_utils.Descriptors.count () in
       if after <> before then Stdio.eprintf "open descriptors: %d before, %d after\n" before after;
       p label (after = before));
   p "the truncated file is left as it was"
-    (Int64.equal (Stdlib.In_channel.with_open_bin path Stdlib.In_channel.length) 2L);
+    (String.equal (Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all) truncated);
   Stdlib.Sys.remove path
