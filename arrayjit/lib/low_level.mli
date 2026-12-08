@@ -1501,7 +1501,6 @@ val guard_annotated_extents : should_guard:([ `Grid | `Workgroup ] -> bool) -> t
 (** {2 Optimization} *)
 
 type virtualize_settings = {
-  mutable enable_device_only : bool;
   mutable max_visits : int;
       (** Per-cell read multiplicity cap for inlining: a node with a cell read more than this many
           times (as bounded by the affine access relations, gh-554) is never virtualized unless the

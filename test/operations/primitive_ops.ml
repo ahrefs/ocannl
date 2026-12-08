@@ -11,7 +11,6 @@ let plot_unop ?(x_min = -5.) ?(x_max = 5.) ~f () =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.auto () in
   let open Operation.At in
-  CDSL.virtualize_settings.enable_device_only <- false;
   let size = 100 in
   let xs =
     Array.init size ~f:Float.(fun i -> x_min + (of_int i * (x_max - x_min) / (of_int size - 1.)))

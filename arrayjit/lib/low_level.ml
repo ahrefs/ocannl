@@ -1218,7 +1218,6 @@ let rec unflat_lines = function
   | llc :: tl -> Seq (llc, unflat_lines tl)
 
 type virtualize_settings = {
-  mutable enable_device_only : bool;
   mutable max_visits : int;
   mutable max_inline_reduction : int;
   mutable max_inline_fanin : int;
@@ -1238,7 +1237,6 @@ let virtualize_settings =
   let max_inline_fanin =
     Int.of_string @@ Utils.get_global_arg ~arg_name:"virtualize_max_inline_fanin" ~default:"8"
   in
-  let enable_device_only = Utils.get_global_flag ~default:true ~arg_name:"enable_device_only" in
   let inline_scalar_constexprs =
     Utils.get_global_flag ~default:true ~arg_name:"inline_scalar_constexprs"
   in
@@ -1252,7 +1250,6 @@ let virtualize_settings =
     Utils.get_global_flag ~default:true ~arg_name:"virtualize_footprint_materialization"
   in
   {
-    enable_device_only;
     max_visits;
     max_inline_reduction;
     max_inline_fanin;

@@ -29,16 +29,13 @@ module Tn = Ir.Tnode
 
 let with_pinned_virtualize_settings f =
   let s = LL.virtualize_settings in
-  let saved_enable = s.enable_device_only
-  and saved_visits = s.max_visits
+  let saved_visits = s.max_visits
   and saved_red = s.max_inline_reduction
   and saved_fanin = s.max_inline_fanin in
-  s.enable_device_only <- true;
   s.max_visits <- 2;
   s.max_inline_reduction <- 16;
   s.max_inline_fanin <- 8;
   Exn.protect ~f ~finally:(fun () ->
-      s.enable_device_only <- saved_enable;
       s.max_visits <- saved_visits;
       s.max_inline_reduction <- saved_red;
       s.max_inline_fanin <- saved_fanin)

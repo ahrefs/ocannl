@@ -135,9 +135,7 @@ non-discard use; `unimplemented` must therefore be visible to callers as an unde
   lib/persistence.ml:save ?metadata -- implemented
   lib/precision_policy.ml:apply ?except -- implemented
   lib/safetensors.ml:to_ndarray ?prec -- implemented
-  lib/train.ml:CDSL.disable_all_debugs ?restore_defaults -- implemented
   lib/train.ml:CDSL.enable_all_debugs ?debug_logs -- implemented
-  lib/train.ml:CDSL.enable_all_debugs ?hosted_only -- implemented
   lib/train.ml:Outlier_detector.create ?window_size -- implemented
   lib/train.ml:clip_by_global_norm ?grad_unscale -- implemented
   lib/train.ml:clip_by_global_norm ?label -- implemented

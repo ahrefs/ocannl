@@ -18,14 +18,13 @@ module CDSL : sig
   val virtualize_settings : Ir.Low_level.virtualize_settings
   (** The process-wide virtualization settings ({!Ir.Low_level.virtualize_settings}). *)
 
-  val enable_all_debugs : ?debug_logs:bool -> ?hosted_only:bool -> unit -> unit
+  val enable_all_debugs : ?debug_logs:bool -> unit -> unit
   (** Raises the log level to at least 2 and turns on the build-directory debug files; with
-      [hosted_only] (default [true]) disables device-only virtualization, and with [debug_logs]
-      (default [false]) turns on logging from routines. *)
+      [debug_logs] (default [false]) also turns on logging from routines. *)
 
-  val disable_all_debugs : ?restore_defaults:bool -> unit -> unit
-  (** Undoes {!enable_all_debugs}; [restore_defaults] (default [false]) also re-enables device-only
-      virtualization. *)
+  val disable_all_debugs : unit -> unit
+  (** Undoes {!enable_all_debugs}: turns off logging from routines and the build-directory debug
+      files, and sets the log level to 0. *)
 end
 
 (** Index-binding shorthands over {!Ir.Indexing}. *)

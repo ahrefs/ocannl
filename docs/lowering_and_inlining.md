@@ -514,7 +514,6 @@ The optimization behavior is controlled by `virtualize_settings`:
 - `max_inline_fanin`: transitive fan-in cap (gh-573) — a node whose fully-inlined computation would
   read more than this many distinct materialized nodes, accumulated through chains of virtual
   producers, is materialized (default: **8**; negative disables).
-- `enable_device_only`: whether to prefer device-only storage when possible (default: **true**).
 - `inline_scalar_constexprs`: whether to inline scalar constant expressions regardless of access
   counts (default: **true**).
 - `inline_simple_computations`: whether to inline computations built from single getters, index

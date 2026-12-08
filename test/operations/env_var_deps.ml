@@ -7571,9 +7571,9 @@ let family_control () =
       ( "module include wrapper of CDSL",
         "module W = struct include Ocannl.Train.CDSL end\n\
          let () = W.enable_all_debugs ~debug_logs:true ()\n" );
-      ( "partial application and value alias of enable_all_debugs",
+      ( "value alias of enable_all_debugs",
         "open Ocannl\n\
-         let enable = Train.CDSL.enable_all_debugs ~hosted_only:false\n\
+         let enable = Train.CDSL.enable_all_debugs\n\
          let () = enable ~debug_logs:true ()\n" );
       ( "optional Some true debug_logs argument",
         "open Ocannl\nlet () = Train.CDSL.enable_all_debugs ?debug_logs:(Some true) ()\n" );
