@@ -748,16 +748,6 @@ let set_flat_values ?padding ?(cycle = false) arr values =
             write lo !k len;
             k := !k + len))
 
-let c_ptr_to_string nd =
-  let prec = get_prec nd in
-  let f arr = Ops.c_rawptr_to_string (bigarray_start_not_managed arr) prec in
-  apply { f } nd
-
-let ptr_to_string_hum nd =
-  let prec = get_prec nd in
-  let f arr = Ops.rawptr_to_string_hum (bigarray_start_not_managed arr) prec in
-  apply { f } nd
-
 let to_native = apply { f = bigarray_start_not_managed }
 let equal a1 a2 = equal_nativeint (to_native a1) (to_native a2)
 let compare a1 a2 = compare_nativeint (to_native a1) (to_native a2)
@@ -942,27 +932,6 @@ let int_dims_to_string ?(with_axis_numbers = false) ?padding dims =
           | Some _ -> Int.to_string dim)
     in
     String.concat_array ~sep:"x" dim_strings
-
-(** Logs information about the array on the default ppx_minidebug runtime, if
-    [from_log_level > Utlis.settings.with_log_level]. *)
-let log_debug_info ~from_log_level:_level _nd =
-  [%debug_sexp
-    [%at_log_level
-      _level;
-      [%log_block
-        "Ndarray " ^ Sexp.to_string_hum (sexp_of_t _nd);
-        [%log
-          "value-at-0:",
-          (get_as_float _nd (Array.map (dims _nd) ~f:(fun _ -> 0)) : float),
-          "has nan:",
-          (fold_as_float _nd ~init:false ~f:(fun has_nan _ v -> has_nan || Float.is_nan v) : bool),
-          "has +inf:",
-          (fold_as_float _nd ~init:false ~f:(fun has_inf _ v -> has_inf || Float.(v = infinity))
-            : bool),
-          "has -inf:",
-          (fold_as_float _nd ~init:false ~f:(fun has_neg_inf _ v ->
-               has_neg_inf || Float.(v = neg_infinity))
-            : bool)]]]]
 
 let concise_float ~prec v =
   (* The C99 standard requires at least two digits for the exponent, but the leading zero is a waste

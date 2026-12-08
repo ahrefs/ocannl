@@ -204,21 +204,6 @@ let prec_of_sexp = function
   | Sexp.List _ -> invalid_arg "prec_of_sexp: expected atom, found list"
   | Sexp.Atom s -> invalid_arg @@ "prec_of_sexp: unknown precision " ^ s
 
-let precision_to_string (type ocaml elt_t) (prec : (ocaml, elt_t) precision) =
-  match prec with
-  | Byte -> "byte"
-  | Uint16 -> "uint16"
-  | Int32 -> "int32"
-  | Uint32 -> "uint32"
-  | Int64 -> "int64"
-  | Uint64 -> "uint64"
-  | Uint4x32 -> "uint4x32"
-  | Half -> "half"
-  | Bfloat16 -> "bfloat16"
-  | Fp8 -> "fp8"
-  | Single -> "single"
-  | Double -> "double"
-
 let prec_string = function
   | Void_prec -> "void"
   | Byte_prec _ -> "byte"
@@ -551,21 +536,6 @@ let c_vec_typ_of_prec ~length prec =
   | _, 1 -> c_typ_of_prec prec
   | _ -> invalid_arg "Ops.c_vec_typ_of_prec: invalid combination"
 
-let hum_typ_of_prec = function
-  | Byte_prec _ -> "byte"
-  | Uint16_prec _ -> "uint16"
-  | Int32_prec _ -> "int32"
-  | Uint32_prec _ -> "uint32"
-  | Int64_prec _ -> "int64"
-  | Uint64_prec _ -> "uint64"
-  | Uint4x32_prec _ -> "uint4x32"
-  | Half_prec _ -> "half"
-  | Bfloat16_prec _ -> "bfloat16"
-  | Fp8_prec _ -> "fp8"
-  | Single_prec _ -> "float"
-  | Double_prec _ -> "double"
-  | Void_prec -> "void"
-
 (** {2 *** Operations ***}
 
     See: {{:https://github.com/tinygrad/tinygrad/blob/master/tinygrad/ops.py#L123} tinygrad ops},
@@ -862,9 +832,6 @@ let interpret_ternop op v1 v2 v3 =
   | FMA -> (v1 * v2) + v3
   | Mul3 -> v1 * v2 * v3
 
-(** Note: currently the %cd syntax only supports infix binops as assignment ops. *)
-let is_binop_infix _ = true
-
 let is_binop_nice_infix = function
   | Arg1 | Arg2 | Relu_gate | Satur01_gate | Max | Min -> false
   | _ -> true
@@ -993,13 +960,6 @@ let binop_c_syntax prec v =
       invalid_arg "Ops.binop_c_syntax: Uint4x32_to_prec_uniform_lane not supported for Uint4x32"
   | Uint4x32_to_prec_uniform_lane, _ ->
       ("uint4x32_to_" ^ prec_string prec ^ "_uniform_lane(", ",", ")")
-
-let is_assign_op = function
-  | Arg1 | Mod | Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane
-  (* | Shl | Shr *)
-  | Cmplt | Cmple | Cmpeq | Cmpne ->
-      false
-  | Add | Sub | Mul | Div | ToPowOf | Relu_gate | Satur01_gate | Arg2 | Max | Min | Or | And -> true
 
 let assign_op_cd_syntax ~initialize_neutral = function
   | Arg2 -> "=:"
@@ -1283,18 +1243,6 @@ let c_convert_precision ~from ~to_ =
 type voidptr = unit Ctypes.ptr
 
 let sexp_of_voidptr (p : voidptr) = Sexp.Atom Ctypes.(string_of (ptr void) p)
-
-let c_rawptr_to_string (ptr : nativeint) prec =
-  "(" ^ c_typ_of_prec prec ^ "*)" ^ Nativeint.Hex.to_string ptr
-
-let rawptr_to_string_hum (ptr : nativeint) prec =
-  "(" ^ hum_typ_of_prec prec ^ "*)" ^ Nativeint.Hex.to_string ptr
-
-let c_ptr_to_string (type elem) (ptr : elem Ctypes.ptr) prec =
-  c_rawptr_to_string (Ctypes.raw_address_of_ptr @@ Ctypes.to_voidp ptr) prec
-
-let ptr_to_string_hum (type elem) (ptr : elem Ctypes.ptr) prec =
-  rawptr_to_string_hum (Ctypes.raw_address_of_ptr @@ Ctypes.to_voidp ptr) prec
 
 (** {2 *** External FFI declarations ***} *)
 

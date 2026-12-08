@@ -61,7 +61,6 @@ let exempt_zero_reference_exports =
     "Ndarray.adjust_idx_for_padding";
     "Ndarray.big_ptr_to_string";
     "Ndarray.bigarray_start_not_managed";
-    "Ndarray.c_ptr_to_string";
     "Ndarray.compare";
     (* gh-ocannl-2144: shared implementation helpers for the point, fill, padding and bulk
        float-write routes; keep their checked conversions identical without publishing an API. *)
@@ -85,11 +84,9 @@ let exempt_zero_reference_exports =
     "Ndarray.hash_fold_t";
     "Ndarray.hash_t";
     "Ndarray.linear_offset_of_idx";
-    "Ndarray.log_debug_info";
     "Ndarray.mappable_file_region";
     "Ndarray.mapped_count";
     "Ndarray.precision_to_bigarray_kind";
-    "Ndarray.ptr_to_string_hum";
     "Ndarray.two_pow_63";
     "Ndarray.uint32_to_float";
     "Ndarray.uint64_to_float";
@@ -152,15 +149,9 @@ let exempt_zero_reference_exports =
     "Operation.uniform1";
     "Operation.uniform_at1";
     "Operation.wrap";
-    "Ops.c_ptr_to_string";
-    "Ops.hum_typ_of_prec";
-    "Ops.is_assign_op";
-    "Ops.is_binop_infix";
     (* gh-ocannl-2085: the range test [integer_leaf_holds] and [integer_constant_converts] share,
        whose own doc says what it decides; Metal's literal hook now calls the latter. *)
     "Ops.integer_value_fits";
-    "Ops.precision_to_string";
-    "Ops.ptr_to_string_hum";
     "Schedulers.cpu_mma_limits";
     "Tnode.bounds_scan_worthwhile";
     "Tnode.current_namespace";
