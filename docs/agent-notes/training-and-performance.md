@@ -492,7 +492,7 @@ files.
   `32x32x64/4x4` from beating 1-wave `32x32x32/4x4` at `outproj b8`), and discrete RDNA wave32 HIP
   ships
   `barrier_rate = 2.0e10` (gated on `discrete_rdna_wave32`; unified/mixed HIP and Metal keep `None`).
-  `Autotune.seeded_params_judged` / `seeded_segment_judgment` rank eligible `seeded_geometries`
+  `seeded_params_judged` / `seeded_segment_judgment` (autotune.ml) rank eligible `seeded_geometries`
   (plus numerics-preserving coalesced scalar blocktiles when `model_ranks_coalesced` holds) through
   `segments_ranking` under `Indexing.discarding_symbols`, falling back to `seeded_geometries` order
   on exact ties or unrated limits. Re-fit with `gh1600_txn_fit.py --barrier-rate sweep` on listings

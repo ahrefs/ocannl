@@ -317,7 +317,6 @@ type round_unit_moves = { unit_segment : int option; unit_expanded : bool; unit_
 
 type round_entry_moves = {
   entry_digest_tag : string;
-  entry_ms : float;
   entry_segments_differing : int list option;
   entry_units : round_unit_moves list;
 }
@@ -444,7 +443,6 @@ type report = {
   seeded_single_candidates : int;
   seeded_single_timed : int;
   seeded_single_joins : int;
-  seeded_single_fallbacks : int;
   seeded_split_candidates : int;
   seeded_split_timed : int;
   seeded_split_joins : int;
@@ -453,7 +451,6 @@ type report = {
   split_reduce_timed : int;
   split_reduce_composite_eligible : bool;
   split_reduce_composite_timed : bool;
-  split_reduce_backdrop_fallbacks : int;
   mma_candidates : int;
       (** Candidates whose label promises a tensorized pipeline ([spec_expects_mma]) that the search
           put through candidate compile: whole-routine and per-fission-segment seeds, the
@@ -594,7 +591,6 @@ let no_search_report ~timing =
     seeded_single_candidates = 0;
     seeded_single_timed = 0;
     seeded_single_joins = 0;
-    seeded_single_fallbacks = 0;
     seeded_split_candidates = 0;
     seeded_split_timed = 0;
     seeded_split_joins = 0;
@@ -603,7 +599,6 @@ let no_search_report ~timing =
     split_reduce_timed = 0;
     split_reduce_composite_eligible = false;
     split_reduce_composite_timed = false;
-    split_reduce_backdrop_fallbacks = 0;
     mma_candidates = 0;
     fiss_mma_candidates = 0;
     mma_timed = 0;
@@ -3417,22 +3412,41 @@ let ranking_dram_bandwidth ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve dram_bandwidth_override u.dram_rate
 
+(* The ranking score's tile-MMA rate, in operations/s (gh-ocannl-1495): config [model_mma_rate]
+   ([none]: accepted tile-MMA work priced at the envelope's [peak_flops]) over the backend's
+   advisory [mma_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_mma_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve mma_rate_override u.matrix_rate
 
+(* The ranking score's device-gather rate, in per-lane gathers/s (gh-ocannl-1495,
+   {!Ir.Cost_model.device_operand_gathers}): config [model_device_gather_rate] ([none]: no gather
+   term) over the backend's advisory [device_gather_rate]. An [Untimed] reading, like
+   {!ranking_capacity}. *)
 let ranking_device_gather_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve device_gather_rate_override u.gather_rate
 
+(* The ranking score's memory-transaction rate, in excess 32-byte sectors/s (gh-ocannl-1600,
+   {!Ir.Cost_model.memory_transactions}): config [model_transaction_rate] ([none]: no transaction
+   term, and no coalesced leaves in {!model_default}) over the backend's advisory
+   [transaction_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_transaction_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve transaction_rate_override u.sector_rate
 
+(* The ranking score's occupancy capacity, in workgroup bytes per multiprocessor (gh-ocannl-1600,
+   {!Ir.Cost_model.occupancy}): config [model_workgroup_bytes_per_multiprocessor] ([none]: no
+   occupancy factor, and no coalesced leaves in {!model_default}) over the backend's advisory
+   [workgroup_bytes_per_multiprocessor]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_workgroup_capacity ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve workgroup_capacity_override u.workgroup_capacity
 
+(* The ranking score's staged-copy rate, in bytes/s (gh-ocannl-1821,
+   {!Ir.Cost_model.staged_copies}): config [model_staged_copy_rate] ([none]: no staged-copy term, a
+   continuous launch fill, and no coalesced leaves admitted through it in {!model_default}) over the
+   backend's advisory [staged_copy_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_staged_copy_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve staged_copy_rate_override u.copy_rate
@@ -5780,6 +5794,8 @@ type seeded_choice = {
 let seeded_choice_changed c =
   not (List.is_empty c.sd_seeded && List.is_empty c.sd_split && List.is_empty c.sd_sunk)
 
+(* A matmul site's reduction extent: its innermost contraction loop's extent times every enclosing
+   contraction loop's — for a backprop weight gradient, the batch-and-sequence product. *)
 let site_reduction_extent (site : matmul_site) =
   List.fold site.m_ko ~init:site.m_nk ~f:(fun acc (_, n) -> acc * n)
 
@@ -6101,63 +6117,79 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
                  (List.length (Sspace.refutations tree)))
           else Ok candidates)
 
-(* gh-ocannl-2516: probe and rank [candidates] once each under [Ir.Indexing.discarding_symbols],
-   applying via [Sched.apply_classified] and validating lazily in ranked order via
+(* gh-ocannl-2516: the two ways a seeding gate picks among its eligible [candidates], each probing
+   under [Ir.Indexing.discarding_symbols], applying via [Sched.apply_classified] and validating via
    [validate_segments_for_model]. Typed refusals drop only that candidate; untyped exceptions escape
-   as bugs (gh-ocannl-1390). When [score] is [None], stops at the first viable candidate (preserving
-   pre-2516 preference order). When [score] is [Some _], orders applied candidates by ascending
-   score (ties broken by candidate list order) and picks the highest-ranked valid candidate that
-   [admit] accepts; if none is admitted, returns [Error] naming the top-ranked valid candidate. *)
-let choose_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score ~validate
-    (candidates : sketch_params list) (pre : LL.optimized) :
-    (sketch_params * LL.optimized * float option, string) Result.t =
+   as bugs (gh-ocannl-1390). [admit], when given, must accept the pick's code; otherwise the result
+   is [Error] naming the top candidate that validated. *)
+let seeded_candidate_refusals () =
+  let first_refusal = ref None in
+  let record p cause =
+    logf "seeded_default: %s declined on a segment; skipping" (sketch_params_label p);
+    if Option.is_none !first_refusal then
+      first_refusal :=
+        Some (sketch_params_label p ^ " declined on the segment: " ^ Outcome.detail_of_cause cause)
+  in
+  (first_refusal, record)
+
+let apply_seeded_candidate ~accum_prec ~static_indices p pre =
+  Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p pre) (LL.hermetic_copy pre)
+
+(* [valid] is the candidates that validated, in preference order, forced only as far as [admit]
+   needs. *)
+let admitted_seeded_candidate ?admit ~first_refusal
+    (valid : (sketch_params * LL.optimized) Sequence.t) =
+  match Sequence.next valid with
+  | None ->
+      Error (Option.value !first_refusal ~default:"every seeded candidate declined on the segment")
+  | Some ((top_p, top_post), rest) -> (
+      match admit with
+      | None -> Ok top_p
+      | Some (admit_fn, refuse_msg) -> (
+          if admit_fn top_post then Ok top_p
+          else
+            match Sequence.find rest ~f:(fun (_, post) -> admit_fn post) with
+            | Some (p, _) -> Ok p
+            | None -> Error (refuse_msg top_p)))
+
+(* The first candidate, in [candidates]' order (the pre-2516 preference), that applies and
+   validates; nothing after it is probed. *)
+let first_viable_seeded_candidate ?admit ~limits ~accum_prec ~static_indices
+    (candidates : sketch_params list) (pre : LL.optimized) : (sketch_params, string) Result.t =
   Ir.Indexing.discarding_symbols (fun () ->
-      let viable = ref [] and first_refusal = ref None in
-      let record_refusal p cause =
-        logf "seeded_default: %s declined on a segment; skipping" (sketch_params_label p);
-        if Option.is_none !first_refusal then
-          first_refusal :=
-            Some
-              (sketch_params_label p ^ " declined on the segment: " ^ Outcome.detail_of_cause cause)
-      in
-      let validate_one p post =
-        if not validate then Some post
-        else
-          match validate_segments_for_model ~limits [ post ] with
-          | exception Outcome.Cause_at (_, cause) ->
-              record_refusal p cause;
-              None
-          | [ post ] -> Some post
-          | _ -> Some post
-      in
-      let probe ~eager_validate idx p =
-        match
-          let post =
-            Sched.apply_classified ~static_indices
-              (sketch_schedule ~accum_prec ~p pre)
-              (LL.hermetic_copy pre)
-          in
-          let post =
-            if eager_validate && validate then
+      let first_refusal, record_refusal = seeded_candidate_refusals () in
+      let viable =
+        List.find_map candidates ~f:(fun p ->
+            match
+              let post = apply_seeded_candidate ~accum_prec ~static_indices p pre in
               match validate_segments_for_model ~limits [ post ] with [ post ] -> post | _ -> post
-            else post
-          in
-          (post, Option.bind score ~f:(fun f -> f post))
-        with
-        | exception Outcome.Cause_at (_, cause) ->
-            record_refusal p cause;
-            false
-        | post, s ->
-            viable := (idx, p, post, s) :: !viable;
-            true
+            with
+            | exception Outcome.Cause_at (_, cause) ->
+                record_refusal p cause;
+                None
+            | post -> Some (p, post))
       in
-      let eager_validate = Option.is_none score in
-      (match score with
-      | None -> ignore (List.existsi candidates ~f:(probe ~eager_validate) : bool)
-      | Some _ ->
-          List.iteri candidates ~f:(fun idx p -> ignore (probe ~eager_validate idx p : bool)));
+      admitted_seeded_candidate ?admit ~first_refusal (Sequence.of_list (Option.to_list viable)))
+
+(* Every candidate probed once and ordered by ascending [score] (ties, and a candidate the score
+   cannot rate, after the rated ones in candidate list order); validated lazily in that order. *)
+let best_ranked_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score
+    (candidates : sketch_params list) (pre : LL.optimized) : (sketch_params, string) Result.t =
+  Ir.Indexing.discarding_symbols (fun () ->
+      let first_refusal, record_refusal = seeded_candidate_refusals () in
+      let probed =
+        List.filter_mapi candidates ~f:(fun idx p ->
+            match
+              let post = apply_seeded_candidate ~accum_prec ~static_indices p pre in
+              (post, score post)
+            with
+            | exception Outcome.Cause_at (_, cause) ->
+                record_refusal p cause;
+                None
+            | post, s -> Some (idx, p, post, s))
+      in
       let ranked =
-        List.sort !viable ~compare:(fun (i1, _, _, s1) (i2, _, _, s2) ->
+        List.sort probed ~compare:(fun (i1, _, _, s1) (i2, _, _, s2) ->
             match (s1, s2) with
             | Some a, Some b ->
                 let c = Float.compare a b in
@@ -6166,24 +6198,16 @@ let choose_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score ~v
             | None, Some _ -> 1
             | None, None -> Int.compare i1 i2)
       in
-      let first_valid = ref None in
-      let picked =
-        List.find_map ranked ~f:(fun (_, p, post, s) ->
-            let post_opt = if eager_validate then Some post else validate_one p post in
-            match post_opt with
-            | None -> None
-            | Some post -> (
-                if Option.is_none !first_valid then first_valid := Some p;
-                match admit with
-                | None -> Some (p, post, s)
-                | Some (admit_fn, _) -> if admit_fn post then Some (p, post, s) else None))
+      let valid =
+        Sequence.filter_map (Sequence.of_list ranked) ~f:(fun (_, p, post, _) ->
+            match validate_segments_for_model ~limits [ post ] with
+            | exception Outcome.Cause_at (_, cause) ->
+                record_refusal p cause;
+                None
+            | [ post ] -> Some (p, post)
+            | _ -> Some (p, post))
       in
-      match (picked, !first_valid, admit) with
-      | Some choice, _, _ -> Ok choice
-      | None, Some top_p, Some (_, refuse_msg) -> Error (refuse_msg top_p)
-      | None, _, _ ->
-          Error
-            (Option.value !first_refusal ~default:"every seeded candidate declined on the segment"))
+      admitted_seeded_candidate ?admit ~first_refusal valid)
 
 (* [Error] names the refusing gate, for the seeding census (gh-ocannl-1407). [capabilities] are the
    compiling context's, so the family's workgroup-memory refutation charges the tiles as the gate
@@ -6209,9 +6233,7 @@ let seeded_params_judged ?capabilities ~limits ~min_reduction (seg : LL.optimize
                  [ post ])
               ~f:fst
           in
-          Result.map
-            (choose_seeded_candidate ~limits ~accum_prec ~static_indices:[] ~score:(Some score)
-               ~validate:true candidates seg) ~f:(fun (p, _, _) -> p))
+          best_ranked_seeded_candidate ~limits ~accum_prec ~static_indices:[] ~score candidates seg)
 
 let seeded_params ?capabilities ~limits ~min_reduction seg =
   Result.ok (seeded_params_judged ?capabilities ~limits ~min_reduction seg)
@@ -6421,10 +6443,9 @@ let seeded_split ~facts ~min_serial ~static_indices (opt : LL.optimized) =
    included (its CUDA/HIP claim pins this gate's exact count on its chain). A change to the
    [Cost_model] terms the score sums still owes the CUDA run described in
    docs/agent-notes/scheduling-and-autotune.md ("A change to what the [auto] gate seeds"). *)
-let seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices ~capacity ~cache_bandwidth
-    ~issue_rate ~dram_bandwidth ~mma_rate ~device_gather_rate ~fill_model ~transaction_rate
-    ~workgroup_capacity ~staged_copy_rate pre =
-  let _ = accum_prec in
+let seeded_ranker ~capabilities ~limits ~static_indices ~capacity ~cache_bandwidth ~issue_rate
+    ~dram_bandwidth ~mma_rate ~device_gather_rate ~fill_model ~transaction_rate ~workgroup_capacity
+    ~staged_copy_rate pre =
   let peak_flops, peak_memory_bandwidth = envelope ~limits in
   (* gh-ocannl-2516: keep the auto gate's preset comparison on its documented contract
      (ocannl_config.reference: staged_idle_rate, shared_load_rate, barrier_rate, and fill_lane_width
@@ -6473,23 +6494,18 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
       | Error _ as refused -> refused
       | Ok candidates -> (
           let peak_flops, peak_memory_bandwidth = envelope ~limits in
-          let score =
-            match (peak_flops, peak_memory_bandwidth, ranking_fill_model ~limits) with
-            | None, None, _ | _, _, None -> None
-            | _, _, Some _ ->
-                Some
-                  (fun post ->
-                    Option.map
-                      (segments_ranking ~capabilities ~peak_flops ~peak_memory_bandwidth ~limits
-                         [ post ])
-                      ~f:fst)
-          in
-          match
-            choose_seeded_candidate ~limits ~accum_prec ~static_indices ~score ~validate:true
-              candidates pre
-          with
-          | Ok (p, _, _) -> Ok p
-          | Error _ as refused -> refused))
+          match (peak_flops, peak_memory_bandwidth, ranking_fill_model ~limits) with
+          | None, None, _ | _, _, None ->
+              first_viable_seeded_candidate ~limits ~accum_prec ~static_indices candidates pre
+          | _, _, Some _ ->
+              let score post =
+                Option.map
+                  (segments_ranking ~capabilities ~peak_flops ~peak_memory_bandwidth ~limits
+                     [ post ])
+                  ~f:fst
+              in
+              best_ranked_seeded_candidate ~limits ~accum_prec ~static_indices ~score candidates pre
+          ))
   | Ranked
       {
         capacity;
@@ -6518,23 +6534,8 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
       in
       match seeded_candidates_judged ~capabilities ~limits ~min_reduction:1 ~rank_coalesced pre with
       | Error _ as refused -> refused
-      | Ok candidates -> (
+      | Ok candidates ->
           let peak_flops, peak_memory_bandwidth = envelope ~limits in
-          let score =
-            if not (delivery && Option.is_some candidate_fill) then None
-            else
-              Some
-                (fun post ->
-                  Option.map
-                    (segments_ranking ~capabilities ~capacity ~cache_bandwidth:cache_rate
-                       ~issue_rate:scalar_rate ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate
-                       ~device_gather_rate:gather_rate ~fill_model:candidate_fill
-                       ~transaction_rate:sector_rate ~workgroup_capacity:wg_capacity
-                       ~staged_copy_rate:copy_rate ~staged_idle_rate:idle_rate
-                       ~shared_load_rate:shared_rate ~barrier_rate ~peak_flops
-                       ~peak_memory_bandwidth ~limits [ post ])
-                    ~f:fst)
-          in
           let admit_below =
             ranked_below ~capacity ~cache_bandwidth:cache_rate ~issue_rate:scalar_rate
               ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate ~device_gather_rate:gather_rate
@@ -6545,12 +6546,23 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
             sketch_params_label p
             ^ ": the auto gate's ranking score does not place it below the preset"
           in
-          match
-            choose_seeded_candidate ~admit:(admit_below, refuse_msg) ~limits ~accum_prec
-              ~static_indices ~score ~validate:true candidates pre
-          with
-          | Error _ as refused -> refused
-          | Ok (p, _, _) -> Ok p))
+          let admit = (admit_below, refuse_msg) in
+          if not (delivery && Option.is_some candidate_fill) then
+            first_viable_seeded_candidate ~admit ~limits ~accum_prec ~static_indices candidates pre
+          else
+            let score post =
+              Option.map
+                (segments_ranking ~capabilities ~capacity ~cache_bandwidth:cache_rate
+                   ~issue_rate:scalar_rate ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate
+                   ~device_gather_rate:gather_rate ~fill_model:candidate_fill
+                   ~transaction_rate:sector_rate ~workgroup_capacity:wg_capacity
+                   ~staged_copy_rate:copy_rate ~staged_idle_rate:idle_rate
+                   ~shared_load_rate:shared_rate ~barrier_rate ~peak_flops ~peak_memory_bandwidth
+                   ~limits [ post ])
+                ~f:fst
+            in
+            best_ranked_seeded_candidate ~admit ~limits ~accum_prec ~static_indices ~score
+              candidates pre)
 
 let seeded_segment_params ~capabilities ~limits ~accum_prec ~static_indices ~gate ~ranked_below pre
     =
@@ -6750,7 +6762,7 @@ let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narr
          was. *)
       let scatter_packets = Sched.scatter_packets_enabled ~facts in
       let opt, split = seeded_split ~facts ~min_serial ~static_indices (LL.hermetic_copy opt) in
-      let ranked_below = seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices in
+      let ranked_below = seeded_ranker ~capabilities ~limits ~static_indices in
       let report_plan label =
         if log_seeding_enabled () then
           print_seeding_lines
@@ -6893,7 +6905,7 @@ let seeded_apply ?(on_choice = fun (_ : seeded_choice) -> ()) ~capabilities ~fac
   let plan =
     seeded_plan_on ~facts ~scatter_packets ~capabilities ~limits ~accum_prec ~admit_narrow
       ~static_indices ~gate
-      ~ranked_below:(seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices)
+      ~ranked_below:(seeded_ranker ~capabilities ~limits ~static_indices)
       ~sink_enabled ~split opt
   in
   (* gh-ocannl-1253: the derivation [tune] repeats (as [seeded_plan]) on a trajectory-matched warm
@@ -7282,7 +7294,6 @@ module type Driver = sig
     Ir.Backend_intf.link_floor
 
   val run : ?timing:bool -> ctx -> routine -> ctx
-  val sync : ctx -> unit
   val await_within : ctx -> seconds:float -> bool
   val align_timing_queue : ctx -> await:(unit -> unit) -> Ir.Hip_timing_phase.probe_event option
   val release : ctx -> unit
@@ -8003,7 +8014,7 @@ module Make (D : Driver) = struct
      the matmul family, whatever the seeding would pick at the size, so every timed point of a fit
      runs the same geometry. Applied and validated as [model_default] applies a whole-routine
      pick. *)
-  let pinned_sketch_transform ~select ?(on_leaf = fun (_ : sketch_params) -> ()) ctx bindings =
+  let pinned_sketch_transform ~select ctx bindings =
     if not (Ir.Backend_intf.binds_hardware_grid (D.backend_facts ctx)) then
       raise
         (Utils.User_error
@@ -8024,7 +8035,6 @@ module Make (D : Driver) = struct
                    "Autotune.pinned_sketch_transform: no scalar blocktile leaf of the family \
                     matches")
           | Some p ->
-              on_leaf p;
               validate_segments_for_model ~limits
                 [ Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p opt) opt ])
 
@@ -9298,14 +9308,6 @@ module Make (D : Driver) = struct
         Stdio.eprintf "autotune: pre-search failure report callback failed: %s\n%!"
           (Exn.to_string report_exn)
     in
-    (* gh-ocannl-550: every [raise_pre_search] leaves [tune] without returning a routine, so the
-       base compile's artifact is dead on all of them — but the base is linked further down, after
-       this is defined, so the release action arrives by hook rather than by reference. A hook
-       rather than a call at each raise site on purpose: the previous rounds of this work fixed such
-       sites one at a time and each new one was a fresh leak (the fatal cache replay was the last of
-       them), whereas a family with one member cannot be partially updated. Harmless where nothing
-       is linked yet — the two raises above the base compile invoke the no-op default. *)
-    let release_baseline_hook = ref (fun () -> ()) in
     (* The ONE way this function releases anything (gh-ocannl-550). Releasing is best-effort
        everywhere: it runs on failure paths where the device may already be refusing work, and a
        failure to give memory back must never replace the outcome the caller has to act on.
@@ -9378,7 +9380,6 @@ module Make (D : Driver) = struct
         Fn.const result
     in
     let raise_pre_search ?base (failure : Outcome.failure) =
-      !release_baseline_hook ();
       (match failure with
       | Outcome.Classified c ->
           emit_pre_search_failure ?base ~phase:c.Outcome.phase ~candidate:None
@@ -9421,7 +9422,6 @@ module Make (D : Driver) = struct
         | transform -> transform
         | exception exn when not (process_fatal_exn exn) ->
             let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-            !release_baseline_hook ();
             let phase =
               match exn with
               | Utils.Invalid_config_value _ -> Outcome.Transform
@@ -9724,20 +9724,19 @@ module Make (D : Driver) = struct
          it times it ([baseline_compile]), and records its decline there. *)
       let baseline_linked, baseline_decline = (None, None) in
       (* gh-ocannl-550: a linked baseline is device memory the pool table roots, invisible to the
-         GC, so whatever path the call takes releases it -- on the search path once it is timed,
-         like any candidate. Since gh-ocannl-1666 only the search links one ([baseline_compile]),
-         and the paths that do not search hold nothing to release; the releases there stay for a
-         base compile that ever links again. Without them, a warm-cache process leaked one full
-         base-candidate pool per [tune] call, permanently, which for a repeatedly-tuning process was
-         the very accumulation gh-ocannl-550 was about. A release empties the ref, so the search
-         compiles a baseline exactly where none is linked. *)
+         GC, so the search releases it as it would any candidate, once it is timed or where its
+         timing fails. Since gh-ocannl-1666 only the search links one ([baseline_compile]): the
+         paths that do not search hold nothing to release and release nothing: a base compile that
+         links again owes them their releases back (before gh-ocannl-1666 a warm-cache process
+         leaked one full base-candidate pool per [tune] call, the very accumulation gh-ocannl-550
+         was about). A release empties the ref, so the search compiles a baseline exactly where none
+         is linked. *)
       let baseline_linked = ref baseline_linked in
       let release_baseline () =
         Option.iter !baseline_linked ~f:(fun (bctx, _) ->
             baseline_linked := None;
             release_quietly ~what:"the baseline compile" bctx)
       in
-      release_baseline_hook := release_baseline;
       let codegen_tag = SC.codegen_tag ~facts ~limits ~capabilities () in
       let objective = timing_string timing in
       let key_of canon =
@@ -9749,13 +9748,12 @@ module Make (D : Driver) = struct
          (gh-ocannl-568, gh-ocannl-572), so a regime-mismatched entry normally lives in a different
          file and is never looked up. They catch a hand-moved or hand-written entry, which is the
          shape of the misdirection this guards against — a tf32-vs-default A/B whose cache
-         directories got crossed. An entry from before the codegen field existed carries no claim
-         about its regime, so it is not rejected on that ground. *)
+         directories got crossed. *)
       let entry_replayable ~digest (entry : SC.entry) =
         String.equal entry.SC.source_digest digest
         && String.equal entry.SC.numerics (SC.numerics_tag ())
-        && Option.value_map entry.SC.codegen ~default:true ~f:(String.equal codegen_tag)
-        && Option.value_map entry.SC.objective ~default:true ~f:(String.equal objective)
+        && String.equal entry.SC.codegen codegen_tag
+        && String.equal entry.SC.objective objective
         (* gh-ocannl-1409: a budget-cut crown answers only a call that has a budget too. *)
         && (Option.is_some budget || not entry.SC.budget_cut)
       in
@@ -10015,12 +10013,7 @@ module Make (D : Driver) = struct
                        phase = Outcome.Transform;
                        candidate = Some "lineage comparison";
                        cause = None;
-                     })
-            | exception exn ->
-                (* A process-level failure propagates as it is, but not past the linked baseline. *)
-                let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                !release_baseline_hook ();
-                Stdlib.Printexc.raise_with_backtrace exn backtrace)
+                     }))
       in
       (* gh-ocannl-1554: the footprint question every search-wide device-memory refusal asks -- does
          the device admit the FLOOR under every schedule of the base lowering
@@ -10109,11 +10102,6 @@ module Make (D : Driver) = struct
                 | Some segs -> Fiss (F_saved (segs, None))
                 | None -> Whole (W_saved (entry.SC.saved, None))
               in
-              (* gh-ocannl-1326: the replay must not find the baseline's working set still resident:
-                 on a step that uses over half the device it was refused at link while the baseline
-                 held the rest, so every warm process re-searched. Since gh-ocannl-1666 none is
-                 linked here (a no-op); the search compiles one if this entry turns out stale. *)
-              release_baseline ();
               progress_stage "cache_replay";
               (* An entry written before the gh-ocannl-532 rule can name the serial baseline as the
                  winner: it was timed then, and it won by default whenever every candidate failed to
@@ -10164,10 +10152,9 @@ module Make (D : Driver) = struct
                   logf "cache hit: %s (best %.4f ms, baseline %.4f ms)" (spec_label spec)
                     entry.SC.best_ms entry.SC.baseline_ms;
                   (* gh-ocannl-550: the report happens INSIDE the construction of [cached], so a
-                     [report] callback that raises here never reaches the [Some result] arm below
-                     that releases the baseline, and abandons the replayed winner too — two rooted
-                     routine footprints per call, for a caller that retries. Both released before
-                     the callback's exception propagates; the exception and its backtrace are
+                     [report] callback that raises here abandons the replayed winner — a rooted
+                     routine footprint per call, for a caller that retries. Released before the
+                     callback's exception propagates; the exception and its backtrace are
                      unchanged. *)
                   let emit_report report =
                     match emit_report report with
@@ -10175,7 +10162,6 @@ module Make (D : Driver) = struct
                     | exception exn ->
                         let backtrace = Stdlib.Printexc.get_raw_backtrace () in
                         release_quietly ~what:"the replay of a failed cache-hit report" c.cctx;
-                        release_baseline ();
                         Stdlib.Printexc.raise_with_backtrace exn backtrace
                   in
                   let hit_report =
@@ -10243,7 +10229,6 @@ module Make (D : Driver) = struct
                       seeded_single_candidates = 0;
                       seeded_single_timed = 0;
                       seeded_single_joins = 0;
-                      seeded_single_fallbacks = 0;
                       seeded_split_candidates = 0;
                       seeded_split_timed = 0;
                       seeded_split_joins = 0;
@@ -10252,7 +10237,6 @@ module Make (D : Driver) = struct
                       split_reduce_timed = 0;
                       split_reduce_composite_eligible = false;
                       split_reduce_composite_timed = false;
-                      split_reduce_backdrop_fallbacks = 0;
                       mma_candidates = 0;
                       fiss_mma_candidates = 0;
                       mma_timed = 0;
@@ -10402,18 +10386,14 @@ module Make (D : Driver) = struct
              it: not searching, compiling the untuned default (gh-ocannl-1421)\n\
              %!"
             (Lazy.force routine_name) caller_digest timing_digest;
-          release_baseline ();
           let reached =
             { (census ()) with outcome = Lineage_refused { caller_digest; timing_digest } }
           in
           finish reached (fun () ->
               (compile_untuned_default ~base:reached ()
                [@searchless "a refused lineage: no search runs, and nothing is timed or stored"]))
-      | None, Some result, _ ->
-          release_baseline ();
-          result
+      | None, Some result, _ -> result
       | None, None, Some (ab, entry) ->
-          release_baseline ();
           emit_report
             {
               (census ()) with
@@ -10427,8 +10407,6 @@ module Make (D : Driver) = struct
           logf
             "search disabled (autotune_search=false) and no cache entry: compiling the untuned \
              default";
-          (* Before the fallback compile, which wants the memory. *)
-          release_baseline ();
           (* After the compile, as in the no-cache branch above. The census the base compile already
              produced is carried whether this succeeds or fails. *)
           let reached = census () in
@@ -10765,17 +10743,15 @@ module Make (D : Driver) = struct
           and n_staffed_finals = ref 0
           and n_staffed_finals_timed = ref 0
           and n_staffed_finals_admitted = ref 0
-          (* gh-ocannl-1664: the seeded singles proposed, their windows, the keys whose choice the
-             seeded sweep changed, and the seeded singles retried without their staff. *)
+          (* gh-ocannl-1664: the seeded singles proposed, their windows, and the keys whose choice
+             the seeded sweep changed. *)
           and n_seeded_single_candidates = ref 0
           and n_seeded_single_timed = ref 0
           and n_seeded_single_joins = ref 0
-          and n_seeded_single_fallbacks = ref 0
           and n_seeded_split_candidates = ref 0
           and n_seeded_split_timed = ref 0
           and n_seeded_split_joins = ref 0
           and n_seeded_hopeless = ref 0
-          and n_sr_backdrop_fallbacks = ref 0
           and n_sr_timed = ref 0
           and sr_composite_eligible = ref false
           and sr_composite_timed = ref false in
@@ -10968,7 +10944,6 @@ module Make (D : Driver) = struct
               seeded_single_candidates = !n_seeded_single_candidates;
               seeded_single_timed = !n_seeded_single_timed;
               seeded_single_joins = !n_seeded_single_joins;
-              seeded_single_fallbacks = !n_seeded_single_fallbacks;
               seeded_split_candidates = !n_seeded_split_candidates;
               seeded_split_timed = !n_seeded_split_timed;
               seeded_split_joins = !n_seeded_split_joins;
@@ -10977,7 +10952,6 @@ module Make (D : Driver) = struct
               split_reduce_timed = !n_sr_timed;
               split_reduce_composite_eligible = !sr_composite_eligible;
               split_reduce_composite_timed = !sr_composite_timed;
-              split_reduce_backdrop_fallbacks = !n_sr_backdrop_fallbacks;
               mma_candidates = !n_mma_proposed;
               fiss_mma_candidates = !n_fiss_mma_proposed;
               mma_timed = !n_mma_timed;
@@ -12123,9 +12097,9 @@ module Make (D : Driver) = struct
                as a [sweeper] record: the composite, its time when a window timed exactly it, per
                swept key the staff its sweep ran against (for the playoff), and the sweep of one
                key, which returns that key's results in its own backdrop. [single key staff choice]
-               is the candidate; [describe] names a choice for the log. Keys compare by [equal_key]
-               and choices structurally. *)
-            let sweeper ?seeded_cut ~finals ~equal_key ~keys ~single ~describe ~fallbacks () =
+               is the candidate; [describe] names a choice for the log; [fallbacks], when given,
+               counts the bare retries. Keys compare by [equal_key] and choices structurally. *)
+            let sweeper ?seeded_cut ?fallbacks ~finals ~equal_key ~keys ~single ~describe () =
               let running = ref [] and running_ms = ref None and swept_against = ref [] in
               (* The schedule whose window took [running_ms], with the digest it timed when known:
                  the incumbent a staffed join's finals re-times. *)
@@ -12187,7 +12161,7 @@ module Make (D : Driver) = struct
                                   staff_admitted := true;
                                   Some (p, ms, Some (spec, None))
                               | `Declined when (not (List.is_empty staff)) && not !staff_admitted ->
-                                  Int.incr fallbacks;
+                                  Option.iter fallbacks ~f:Int.incr;
                                   logf "%s: refused with its staff; retrying it bare"
                                     (spec_label spec);
                                   let bare_spec = single key [] p in
@@ -12423,7 +12397,7 @@ module Make (D : Driver) = struct
             let seeded_sweep_run ~start_ms plan entries pre =
               let { running; running_ms; sweep_key; _ } =
                 sweeper ~seeded_cut:seeded_cut_reference ~finals:false ~equal_key:equal_seg_key
-                  ~keys:(List.map entries ~f:fst) ~fallbacks:n_seeded_single_fallbacks
+                  ~keys:(List.map entries ~f:fst)
                   ~single:(fun key staff p -> Fiss (F_swap { plan; entries = [ (key, p) ]; staff }))
                   ~describe:(fun key p ->
                     Printf.sprintf "seeded segment %s: %s" (seg_key_tag key)
@@ -12568,7 +12542,6 @@ module Make (D : Driver) = struct
             let same_site a b = Idx.equal_symbol a.sr_axis b.sr_axis in
             let { running = sr_running; running_ms = sr_running_ms; sweep_key = sr_sweep_key; _ } =
               sweeper ~finals:true ~equal_key:same_site ~keys:sr_sites
-                ~fallbacks:n_sr_backdrop_fallbacks
                 ~single:(fun s staff b -> Fiss (F_split { sites = [ (s, b) ]; staff }))
                 ~describe:(fun s b -> "split site " ^ split_site_label (s, b))
                 ()
@@ -12965,7 +12938,6 @@ module Make (D : Driver) = struct
                     let entry =
                       {
                         entry_digest_tag = dshort elem.digest_after;
-                        entry_ms = ms;
                         entry_segments_differing =
                           Option.bind head ~f:(fun head -> segments_differing head elem);
                         entry_units =
@@ -13164,8 +13136,8 @@ module Make (D : Driver) = struct
                      SC.version = SC.entry_version;
                      backend;
                      numerics = SC.numerics_tag ();
-                     codegen = Some codegen_tag;
-                     objective = Some objective;
+                     codegen = codegen_tag;
+                     objective;
                      source_digest = base_digest;
                      saved;
                      segments;
@@ -13292,7 +13264,6 @@ module Make (D : Driver) = struct
                 seeded_single_candidates = !n_seeded_single_candidates;
                 seeded_single_timed = !n_seeded_single_timed;
                 seeded_single_joins = !n_seeded_single_joins;
-                seeded_single_fallbacks = !n_seeded_single_fallbacks;
                 seeded_split_candidates = !n_seeded_split_candidates;
                 seeded_split_timed = !n_seeded_split_timed;
                 seeded_split_joins = !n_seeded_split_joins;
@@ -13301,7 +13272,6 @@ module Make (D : Driver) = struct
                 split_reduce_timed = !n_sr_timed;
                 split_reduce_composite_eligible = !sr_composite_eligible;
                 split_reduce_composite_timed = !sr_composite_timed;
-                split_reduce_backdrop_fallbacks = !n_sr_backdrop_fallbacks;
                 mma_candidates = !n_mma_proposed;
                 fiss_mma_candidates = !n_fiss_mma_proposed;
                 mma_timed = !n_mma_timed;

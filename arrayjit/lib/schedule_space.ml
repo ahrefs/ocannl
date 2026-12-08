@@ -2,9 +2,6 @@ open Base
 
 (* The partial-schedule decision space (gh-ocannl-514 phases 1-2). See schedule_space.mli. *)
 
-type placement = Pl_inline | Pl_stage_at of Indexing.symbol | Pl_materialize
-[@@deriving sexp_of, compare, equal]
-
 type ('l, 'a) child =
   | Child of ('l, 'a) tree Lazy.t
   | Unknown of string * ('l, 'a) tree Lazy.t

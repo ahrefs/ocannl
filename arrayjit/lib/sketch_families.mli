@@ -376,7 +376,6 @@ module Family_decision : sig
   type path = (string * t) list
 
   val equal : t -> t -> bool
-  val compare : t -> t -> int
   val level : t -> string
   val to_label : t -> string
   val render_path : path -> string
@@ -425,8 +424,8 @@ val sketch_family_tree :
     family claims the lowering — the matmul family where a matmul site is detected (directly or
     through the enabling interchange), else the convolution family — unforced below that family's
     root; [None] when neither does. Each family is judged on the site's own shape: the other child
-    is refuted with {!no_matmul_site_witness} or {!no_conv_site_witness}, or with
-    {!matmul_precedence_witness} should both detectors claim the site. {!sketch_seed_params} is its
+    is refuted with {!no_matmul_site_witness} or {!no_conv_site_witness}, or with the
+    matmul-precedence witness should both detectors claim the site. {!sketch_seed_params} is its
     leaves. *)
 
 val no_matmul_site_witness : string
@@ -434,10 +433,6 @@ val no_matmul_site_witness : string
 
 val no_conv_site_witness : string
 (** The combined view's refutation of the conv family on a lowering with no conv site. *)
-
-val matmul_precedence_witness : string
-(** The combined view's refutation of the conv family on a site both detectors claim: matmul keeps
-    its precedence, so a lowering seeds one family. *)
 
 val sketch_seed_params :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
@@ -483,16 +478,6 @@ type coalesced_verdict = {
 }
 (** One layout of the coalesced tuner branch ({!coalesced_seed_params}): its seeds or why it
     proposes none. *)
-
-val coalesced_seeding :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
-  is_gpu:bool ->
-  is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  Ir.Low_level.optimized ->
-  coalesced_verdict list
-(** {!coalesced_seed_params} per layout, columns then contraction, refusals named; empty off GPU.
-    Hermetic like it. *)
 
 type seeding_census = {
   sc_stmts : int;  (** Top-level statements, glue excluded. *)
@@ -555,8 +540,11 @@ val coalesce_reduction_pair :
   (Ir.Indexing.symbol * Ir.Low_level.optimized) option
 (** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.constructor-Coalesce},
     as the merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None]
-    where the op declines. The one preparation of a reduction pair: the split-reduce sites of a
-    two-loop band ([Autotune.split_reduce_sites]) and the contraction layout
+    where the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does
+    not read it as two adjacent plain iterators over unpadded axes. A split-reduce site it prepares
+    records the pair in [sr_coalesce], so the candidate's prelude replays the same op (under the
+    same merged symbol) before the split. The one preparation of a reduction pair: the split-reduce
+    sites of a two-loop band ([Autotune.split_reduce_sites]) and the contraction layout
     ([Coalesce_contraction], gh-ocannl-1279) both prepare through it. *)
 
 val coalesce_prefix :

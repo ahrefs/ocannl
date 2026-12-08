@@ -16,11 +16,14 @@ open Base
 module SC = Ir.Schedule_cache
 
 (** [entry ~backend ~source_digest ()] is an entry of the current {!SC.entry_version} under the
-    current numerics policy, with no codegen or objective self-description (what a synthetic entry
-    that no key derivation checks needs), an empty schedule, no segments, and zero times, each
-    overridable. *)
-let entry ?(numerics = SC.numerics_tag ()) ?codegen ?objective ?(saved = []) ?segments
-    ?(best_ms = 0.) ?(baseline_ms = 0.) ?mma_best_ms ~backend ~source_digest () : SC.entry =
+    current numerics policy and timing objective, with an empty schedule, no segments, and zero
+    times, each overridable. Its codegen tag defaults to ["synthetic"], which no {!SC.codegen_tag}
+    spells: the codegen configuration is not derivable from [backend] alone, so [Autotune.tune]
+    never replays such an entry. A test whose tune should replay one supplies the real tag, as
+    {!plant} does. *)
+let entry ?(numerics = SC.numerics_tag ()) ?(codegen = "synthetic")
+    ?(objective = SC.objective_tag ()) ?(saved = []) ?segments ?(best_ms = 0.) ?(baseline_ms = 0.)
+    ?mma_best_ms ~backend ~source_digest () : SC.entry =
   {
     version = SC.entry_version;
     backend;

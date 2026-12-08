@@ -339,15 +339,13 @@ type entry = {
       (** {!numerics_tag} of the policy the search ran under; redundant with the key, which carries
           the same tag, so it is a self-description of the file and a guard for a hand-moved entry.
       *)
-  codegen : string option; [@sexp.option]
+  codegen : string;
       (** {!codegen_tag} of the codegen configuration the search ran under (gh-ocannl-572): the same
-          self-description as [numerics]. Optional so entries written before this field existed stay
-          readable. *)
-  objective : string option; [@sexp.option]
+          self-description as [numerics]. *)
+  objective : string;
       (** The autotuner's timing objective ([autotune_timing]) the search ran under (gh-ocannl-755):
           the same self-description as [numerics] and [codegen], beside the key's own ["timing"]
-          component. Optional so entries written before this field existed stay readable — they key
-          differently, so nothing looks them up. *)
+          component. *)
   source_digest : string;
   saved : saved_schedule;
   segments : saved_segment list option; [@sexp.option]

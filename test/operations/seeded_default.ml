@@ -812,9 +812,9 @@ let () =
     && Option.equal String.equal (fixed_pick fixed_limits_extreme) (Some "gpu 16x16x8/4x4"));
   (* gh-ocannl-2516: idle-only fixed-leaf witness on guarded wgrad (64x64x8/4x4 keeps its Workgroup
      i < 8 copy guard and reports strictly positive staged_idle_copies). With [fill = None] and
-     [copy_rate = Some _], [choose_seeded_candidate] tries only the first geometry (64x64x8/4x4)
-     without reordering or falling through, so restoring [staged_idle_rate] inside [seeded_ranker]
-     would immediately reject admission under [staged_idle_rate = Some 1.0]. *)
+     [copy_rate = Some _], [first_viable_seeded_candidate] tries only the first geometry
+     (64x64x8/4x4) without reordering or falling through, so restoring [staged_idle_rate] inside
+     [seeded_ranker] would immediately reject admission under [staged_idle_rate = Some 1.0]. *)
   let wg_dy = NTDSL.init ~l:"sd_2516_wg_dy" ~prec:Ir.Ops.single ~o:[ 128; 512 ] ~f:cell () in
   let wg_x = NTDSL.init ~l:"sd_2516_wg_x" ~prec:Ir.Ops.single ~o:[ 128; 1024 ] ~f:cell () in
   let%op wg_dw = wg_dy +* "ko; ki => oi" wg_x in

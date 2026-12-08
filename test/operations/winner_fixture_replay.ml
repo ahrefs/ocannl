@@ -151,8 +151,8 @@ let () =
       check_cli_refuses "CLI refuses malformed sexp files" "malformed.sexp" "((not a valid entry\n"
         "Schedule_cache";
       check_cli_refuses "CLI refuses saved entries with an empty segment list" "empty_segs.sexp"
-        "((key k) (payload ((version 26) (backend cuda) (numerics n) (source_digest d) (saved ()) \
-         (segments ()) (best_ms 1.0) (baseline_ms 2.0))))\n"
+        "((key k) (payload ((version 26) (backend cuda) (numerics n) (codegen c) (objective \
+         queued) (source_digest d) (saved ()) (segments ()) (best_ms 1.0) (baseline_ms 2.0))))\n"
         "empty segment list")
 
 (* --- 2. gh-2347 fixture validation & replay (structural on every backend, executed on CUDA TF32)

@@ -66,9 +66,6 @@ val view :
     [?vec] a vector store's run; [?range] (loop bounds) lets a run be proved not to spill. A map
     whose rank differs from [dims] is one [Unknown] coordinate. *)
 
-val coords_to_string : coord array -> string
-(** The spelling witnesses use for a view. *)
-
 val axis_extents : dims:int array -> Indexing.axis_index array -> int array
 (** Per axis of a full-rank access, the extent of the coordinate its component indexes in the
     {!view}: a component after a [Sub_axis] run is a flattened index over the run's whole extent
@@ -185,8 +182,6 @@ module Loop_ranges : sig
 
   val to_alist : t -> (Indexing.symbol * (int * int)) list
   (** One entry per bound symbol, in symbol order (not program order). *)
-
-  val is_empty : t -> bool
 end
 
 (** {2 Enclosing loop chains}

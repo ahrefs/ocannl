@@ -42,7 +42,8 @@ type node_footprint = {
   fp_read_bytes : int;  (** Distinct cells read (including accumulation reads) times byte width. *)
   fp_write_bytes : int;  (** Distinct cells written times byte width. *)
   fp_rmw_bytes : int;
-      (** The subset of [fp_write_bytes] written by read-modify-write accumulations ([a_rmw]). *)
+      (** The subset of [fp_write_bytes] written by read-modify-write accumulations ([a_rmw]). Read
+          only by tests. *)
   fp_approx : bool;
       (** [true] when any contributing count is an upper bound rather than exact (see the module
           contract for the causes). *)
@@ -78,7 +79,8 @@ val total_bytes : summary -> int
     accumulation's cells are charged once in each direction. *)
 
 val arithmetic_intensity : summary -> float
-(** FLOPs per byte moved, [flops / max 1 (total_bytes)]. *)
+(** FLOPs per byte moved, [flops / max 1 (total_bytes)]. Test-only export: no library code outside
+    this module calls it. *)
 
 val footprint_approximate : summary -> bool
 (** [true] when any per-node footprint is an upper bound rather than exact ([fp_approx]) — the byte
@@ -302,11 +304,6 @@ val reuse_traffic :
     [cache_capacity_bytes], the charge includes the serial re-reads of a one-block nest that spills
     it (gh-ocannl-1633); without it, the per-block charge alone. *)
 
-val requested_bytes : summary -> reuse -> int
-(** {!total_bytes} with each global node's read bytes raised to its requested bytes: all the traffic
-    a kernel moves through the memory hierarchy when every cross-block re-read is a request. Never
-    below {!total_bytes}. *)
-
 val spills : ?cache_capacity_bytes:int -> reuse -> bool
 (** Whether the working set exceeds the capacity ([false] without one). *)
 
@@ -410,10 +407,6 @@ type transaction_context = {
     accesses whose enclosing [Grid] loop extents multiply to [tx_blocks] and enclosing [Workgroup] /
     [Workgroup_reduce] extents to [tx_threads]. *)
 
-val transaction_sector_bytes : int
-(** The counting unit, 32 bytes: the sector an NVIDIA L1 tags, and the smallest request the
-    supported AMD and Apple parts serve. A fitted transaction rate is per sector of this size. *)
-
 val memory_transactions :
   ?sector:int ->
   lane_width:int ->
@@ -425,13 +418,13 @@ val memory_transactions :
     touches together (slot [.x] fastest): its lane groups, [lane_width] consecutive threads each,
     share what L1 serves (gh-ocannl-1661's partitioned copies: two warps reading the halves of the
     same sectors carry no excess); [lane_width] sizes the run window and the estimate of an
-    uncovered access. [sector] (default {!transaction_sector_bytes}) is the counting unit. Activity
-    follows each access's own workgroup loops (a lane outside one is idle), a slot the access has no
-    loop of is a broadcast, a lane's innermost run (the serial loops inside every hardware loop,
-    while a lane group's footprint over them is at most 8 KiB) is one footprint with its block's (L1
-    serves the next iteration), the other symbols stand at their base with the base averaged over
-    its sector residues, guards are taken, buffers start sector-aligned, [Tile_mma] statements and
-    non-global nodes are left out ([is_global], as {!reuse_traffic}). *)
+    uncovered access. [sector] (default 32 bytes, the sector an NVIDIA L1 tags) is the counting
+    unit. Activity follows each access's own workgroup loops (a lane outside one is idle), a slot
+    the access has no loop of is a broadcast, a lane's innermost run (the serial loops inside every
+    hardware loop, while a lane group's footprint over them is at most 8 KiB) is one footprint with
+    its block's (L1 serves the next iteration), the other symbols stand at their base with the base
+    averaged over its sector residues, guards are taken, buffers start sector-aligned, [Tile_mma]
+    statements and non-global nodes are left out ([is_global], as {!reuse_traffic}). *)
 
 val occupancy :
   workgroup_bytes:int -> block_threads:int -> threads_per_mp:int -> bytes_per_mp:int -> float
@@ -462,14 +455,15 @@ val staged_copies : is_staged:(Tnode.t -> bool) -> Low_level.t -> staged_copy_co
     its staging, fitted on staged tensorized leaves). An [i < c] guard on an enclosing loop from 0
     counts the iterations it admits; any other guard is taken. For a [BM x BN] scalar blocktile of
     an [M x N x K] contraction: [M * N * K * (BM + BN) / (BM * BN)] cells times the element width.
-*)
+    Test-only export: no library code outside this module calls it. *)
 
 val staged_idle_copies : is_staged:(Tnode.t -> bool) -> Low_level.t -> staged_copy_context list
 (** The workgroup lanes refused by [Workgroup] [i < c] partition guards enclosing operand staging
     copies, in bytes of the staged node's storage precision, per parallel context in first-copy
     order (gh-ocannl-2280). [Serial] and [Grid] [i < c] guards reduce both the admitted and
     workgroup totals equally and contribute no idle bytes; [Where] fringe guards and unguarded
-    copies contribute none; a kernel with a [Tile_mma] statement has none. *)
+    copies contribute none; a kernel with a [Tile_mma] statement has none. Test-only export: no
+    library code outside this module calls it. *)
 
 val operand_deliveries :
   ?is_global:(Tnode.t -> bool) ->
@@ -481,7 +475,8 @@ val operand_deliveries :
     the same cell. A staged copy accounts for its own source. When {!Low_level.decide_accum_width}
     localizes a raw serial reduction, the census excludes its accumulator reads, including any
     initial load introduced by code generation. Scope definitions count once per statement or scan
-    initializer. Unknown conditions are taken. Both lists are empty in a [Tile_mma] kernel. *)
+    initializer. Unknown conditions are taken. Both lists are empty in a [Tile_mma] kernel.
+    Test-only export: no library code outside this module calls it. *)
 
 val filled_staged_bytes : ?fill_model:fill_model -> staged_copy_context list -> float
 (** The delivery bytes as the compute leg divides them by the copy rate: each context's over its
@@ -499,7 +494,8 @@ val shared_loads : is_staged:(Tnode.t -> bool) -> Low_level.t -> shared_load_con
     body, one iteration of its innermost enclosing loop (a loop, scan or hoisted scope body starts
     afresh, a guard does not), at its first read's executions: the register file serves the repeats.
     A materialized [rm x rn] register tile reads [rm + rn] cells a k-step for its [rm * rn]
-    multiply-adds. An [Unrolled] loop that is not materialized counts each iteration. *)
+    multiply-adds. An [Unrolled] loop that is not materialized counts each iteration. Test-only
+    export: no library code outside this module calls it. *)
 
 type barrier_context = { br_blocks : int; br_threads : int; br_barriers : float }
 [@@deriving sexp_of]
@@ -514,7 +510,8 @@ val workgroup_barriers : Low_level.t -> barrier_context list
 (** Explicit {!Low_level.t.Workgroup_barrier} arrivals per parallel context in first-barrier order
     (gh-ocannl-2516). Skips dead loops ([to_ < from_]) and kernels containing a [Tile_mma] statement
     ([mma_rate] already prices tensorized staging and barriers). Compiler-inserted collective
-    barriers are outside this census. *)
+    barriers are outside this census. Test-only export: no library code outside this module calls
+    it. *)
 
 type operand_census = {
   oc_staged : staged_copy_context list;
@@ -676,7 +673,8 @@ val ranking_seconds :
     transaction rate and a lane width, {!memory_transactions}; with [is_staged] and a staged-copy or
     staged-idle rate, {!staged_copies} / {!staged_idle_copies}; with both a shared-load rate and
     [is_staged], the {!excess_shared_loads} of {!shared_loads}. A ranking score, not a runtime
-    prediction — and, unlike {!roofline_seconds}, not a lower bound either. *)
+    prediction — and, unlike {!roofline_seconds}, not a lower bound either. Test-only export: no
+    library code outside this module calls it. *)
 
 (** {2 Tile-MMA operand loads (gh-ocannl-1254)}
 
@@ -713,11 +711,6 @@ type operand_load =
   | Gather of { elt_bytes : int }  (** Per-lane gathers of [elt_bytes]-wide elements. *)
 [@@deriving sexp_of, equal]
 
-val operand_place : Low_level.optimized -> Tnode.t -> Backend_intf.mma_operand_place
-(** A [Tile_mma] operand's space and layout as the renderer classifies them: workgroup-shared when
-    the schedule placed the node there, per-thread when its placement is [Local], device otherwise;
-    [`Swizzled_b128] for a [Swizzle_b128] entry of [optimized.swizzled]. *)
-
 val statement_operand_loads :
   Backend_intf.mma_fragments ->
   ldmatrix:bool * bool ->
@@ -733,7 +726,8 @@ val statement_operand_loads :
     operand ({!Backend_intf.codegen_capabilities.mma_operand_loads}) — the per-statement term
     {!operand_load_count} sums over executions. [None] where the arm's tile does not divide the
     extents. Exposed so a backend's description can be checked against the loop nest its hook
-    renders ([test/operations/mma_format_arm_tables], gh-ocannl-1456). *)
+    renders ([test/operations/mma_format_arm_tables], gh-ocannl-1456). Test-only export: no library
+    code outside this module calls it. *)
 
 type load_count =
   | No_tile_mma
@@ -910,7 +904,8 @@ val instantiation_cost :
     traffic excluded. [placements] (default: empty) is the lineage the read is instantiated against
     — it decides which nested scopes the pipeline retracts to reads and whether a packed-uniform
     producer's counter can serve the lane-extract form; [static_indices] are the routine's. [None]
-    when the inliner refuses the read. *)
+    when the inliner refuses the read. Test-only export: no library code outside this module calls
+    it. *)
 
 val recompute_cost :
   ?static_indices:Indexing.static_symbol list ->
@@ -924,7 +919,8 @@ val recompute_cost :
     The flip-candidate pricer ({!Low_level.recompute_pricer}) reaches the same instantiation through
     the world [specialize_proc] hands it per node — including, for a node a heuristic cap
     materialized, the computations the virtualizer's own walk stores once the node is not
-    materialized. Memoized per lineage: partially apply to the context once per compile. *)
+    materialized. Memoized per lineage: partially apply to the context once per compile. Test-only
+    export: no library code outside this module calls it. *)
 
 val tile_mma_macs_per_update : int
 (** How many multiply-accumulates of a [Tile_mma] {!fork_join_updates} charges as one scalar update
