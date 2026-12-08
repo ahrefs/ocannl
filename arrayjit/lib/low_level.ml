@@ -12459,13 +12459,12 @@ let seed_first_write ~(tn : Tn.t) (stmt : t) : t option =
           | _ -> arg
         in
         match llc with
-        | Seq (a, b) -> Seq (map_reads ~seed a, map_reads ~seed b)
-        | For_loop r -> For_loop { r with body = map_reads ~seed r.body }
-        | Scan_loop r -> Scan_loop { r with body = map_reads ~seed r.body }
-        | If r -> If { r with body = map_reads ~seed r.body }
         | Set ({ tn = tn'; llsc; _ } as r) when Tn.equal tn tn' ->
             Set { r with llsc = fst (scalar (llsc, Lazy.force tn.Tn.storage_prec)) }
-        | _ -> llc
+        | Tile_mma _ -> llc
+        (* Statement positions only: other stores, guard conditions and scan inits keep their
+           reads. *)
+        | _ -> map_stmt_bodies ~stmt:(map_reads ~seed) llc
       in
       let rewrite ~seed =
         substituted := 0;
