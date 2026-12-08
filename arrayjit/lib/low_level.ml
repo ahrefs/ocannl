@@ -10369,12 +10369,15 @@ let hoist_cross_statement_cse llc =
         let stmts = flat_lines [ llc ] in
         let stmts = List.map stmts ~f:loop_proc in
         hoist_shared_locals stmts |> unflat_lines
-    | For_loop fc -> For_loop { fc with body = loop_proc fc.body }
     (* gh-ocannl-696: hoisting within a scan body is the per-iteration case of the loop-body one;
        the rotation assigns the carried [prev]s after every body statement, so no statement of the
        body can be lifted across such a write. *)
-    | Scan_loop sc -> Scan_loop { sc with body = loop_proc sc.body }
-    | _ -> llc
+    | For_loop _ | Scan_loop _ -> map_stmt_bodies ~stmt:loop_proc llc
+    (* Never a guarded body (guard-relative simplification relies on it), a tile's fallback, or a
+       scope body inside a scalar. *)
+    | If _ | Tile_mma _ | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _
+    | Set_dynamic _ | Set_from_vec _ | Set_local _ | Declare_local _ | Workgroup_barrier ->
+        llc
   in
   loop_proc llc
 
