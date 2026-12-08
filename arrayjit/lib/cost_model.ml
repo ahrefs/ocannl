@@ -1101,6 +1101,9 @@ let reuse_traffic ?cache_capacity_bytes ?max_resident_threads ~is_global (code :
     ru_scratch = List.rev !scratch_order;
   }
 
+(* {!total_bytes} with each global node's read bytes raised to its requested bytes: all the traffic
+   a kernel moves through the memory hierarchy when every cross-block re-read is a request. Never
+   below {!total_bytes}. *)
 let requested_bytes (s : summary) (r : reuse) =
   (* Per node, the larger of the two charges: the score stays at or above [analyze]'s whatever the
      two extractions' approximations do, which keeps every bound below it a bound. *)
@@ -2157,6 +2160,9 @@ type operand_load =
   | Gather of { elt_bytes : int }
 [@@deriving sexp_of, equal]
 
+(* A [Tile_mma] operand's space and layout as the renderer classifies them: workgroup-shared when
+   the schedule placed the node there, per-thread when its placement is [Local], device otherwise;
+   [`Swizzled_b128] for a [Swizzle_b128] entry of [optimized.swizzled]. *)
 let operand_place (opt : Low_level.optimized) (tn : Tn.t) : Backend_intf.mma_operand_place =
   let space =
     if Set.mem opt.Low_level.workgroup_shared tn then `Shared
