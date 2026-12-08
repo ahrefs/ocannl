@@ -1,0 +1,24 @@
+wrap ~b:[2] ~o:[3] of a 2x3x5 array: Shape_error: apply_row_constraint: Exact constraint failed, the closed row has 2 axes but the constraint has 3 axes
+wrap ~b:[2] ~o:[3] of a 2x3x5 array: refused with a Shape_error naming 2 and 3 axes: true
+wrap ~b:[2] ~o:[3; 5] of a 2x3 array: Shape_error: apply_row_constraint: Exact constraint failed, the closed row has 3 axes but the constraint has 2 axes
+wrap ~b:[2] ~o:[3; 5] of a 2x3 array: refused with a Shape_error naming 3 and 2 axes: true
+wrap ~b:[2] ~o:[3; 5] of a 2x3x5 array (control): solved
+wrap ~b:[2] ~o:[3; 5] of a 2x3x5 array (control): solves: true
+closed rows [2] [3] against Exact [2; 3; 5] at Stage1: Shape_error: apply_row_constraint: Exact constraint failed, the closed row has 2 axes but the constraint has 3 axes
+closed rows [2] [3] against Exact [2; 3; 5] at Stage1: refused with a Shape_error naming 2 and 3 axes: true
+closed rows [2] [3; 5] against Exact [2; 3] at Stage1: Shape_error: apply_row_constraint: Exact constraint failed, the closed row has 3 axes but the constraint has 2 axes
+closed rows [2] [3; 5] against Exact [2; 3] at Stage1: refused with a Shape_error naming 3 and 2 axes: true
+closed rows [2] [3; 5] against Exact [2; 3; 5] (control) at Stage1: solved
+closed rows [2] [3; 5] against Exact [2; 3; 5] (control) at Stage1: solves: true
+closed rows [2] [3] against Exact [2; 3; 5] at Stage3: Shape_error: apply_row_constraint: Exact constraint failed, the closed row has 2 axes but the constraint has 3 axes
+closed rows [2] [3] against Exact [2; 3; 5] at Stage3: refused with a Shape_error naming 2 and 3 axes: true
+closed rows [2] [3; 5] against Exact [2; 3] at Stage3: Shape_error: apply_row_constraint: Exact constraint failed, the closed row has 3 axes but the constraint has 2 axes
+closed rows [2] [3; 5] against Exact [2; 3] at Stage3: refused with a Shape_error naming 3 and 2 axes: true
+closed rows [2] [3; 5] against Exact [2; 3; 5] (control) at Stage3: solved
+closed rows [2] [3; 5] against Exact [2; 3; 5] (control) at Stage3: solves: true
+closed rows [2] [3] against Exact [2; 3; 5] at Stage5: Shape_error: apply_row_constraint: Exact constraint failed, the closed row has 2 axes but the constraint has 3 axes
+closed rows [2] [3] against Exact [2; 3; 5] at Stage5: refused with a Shape_error naming 2 and 3 axes: true
+closed rows [2] [3; 5] against Exact [2; 3] at Stage5: Shape_error: apply_row_constraint: Exact constraint failed, the closed row has 3 axes but the constraint has 2 axes
+closed rows [2] [3; 5] against Exact [2; 3] at Stage5: refused with a Shape_error naming 3 and 2 axes: true
+closed rows [2] [3; 5] against Exact [2; 3; 5] (control) at Stage5: solved
+closed rows [2] [3; 5] against Exact [2; 3; 5] (control) at Stage5: solves: true
