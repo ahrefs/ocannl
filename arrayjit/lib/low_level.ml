@@ -8683,20 +8683,11 @@ let replace_local_scope_in_scalar ~target ~(replacement : scope_id) ~(stale_ids 
   in
   let rec loop (llsc : scalar_t) : scalar_t =
     match llsc with
-    | Local_scope scope ->
-        if cse_equal_scalar llsc target then Get_local replacement
-        else Local_scope { scope with body = remap_reads scope.body }
-    | Get_local id ->
-        if List.exists stale_ids ~f:(fun stale -> equal_scope_id id stale) then
-          Get_local replacement
-        else llsc
-    | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
-        Get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop v, prec) }
-    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> llsc
-    | Ternop (op, (s1, p1), (s2, p2), (s3, p3)) ->
-        Ternop (op, (loop s1, p1), (loop s2, p2), (loop s3, p3))
-    | Binop (op, (s1, p1), (s2, p2)) -> Binop (op, (loop s1, p1), (loop s2, p2))
-    | Unop (op, (s, p)) -> Unop (op, (loop s, p))
+    | Local_scope _ when cse_equal_scalar llsc target -> Get_local replacement
+    | Get_local id when List.exists stale_ids ~f:(fun stale -> equal_scope_id id stale) ->
+        Get_local replacement
+    (* A surviving scope's body only has its reads remapped: [loop] is not re-entered there. *)
+    | _ -> map_scalar_children ~stmt:remap_reads ~scalar:loop llsc
   in
   loop llsc
 
