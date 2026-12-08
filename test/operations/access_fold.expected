@@ -111,3 +111,5 @@ serialize_workgroup_barriers eliminates barriers on loop-variant conditional syn
 every unrolled write substitutes Fixed_idx matching its folded Constant: true
 loop-variant conditional sync unrolls k across steps 0, 1, 2: true
 subst_symbol_const preserves a shadowed inner loop re-binding k: true
+map_stmt_children maps every statement's children left to right, in declaration order: true
+map_scalar_children maps every scalar's children left to right, in declaration order: true

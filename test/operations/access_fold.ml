@@ -1002,3 +1002,93 @@ let () =
       | Idx.Iterator s1, LL.Embed_index (Idx.Iterator s2) ->
           Idx.equal_symbol s1 k && Idx.equal_symbol s2 k
       | _ -> false)
+
+(* Row D1 of gh-ocannl-2666: the child maps ([map_stmt_children] / [map_scalar_children]) evaluate
+   their children left to right. The order the maps owe is the order the constructor declares its children, which
+   is the order its derived sexp prints them: each sample's visited children must occur in that
+   order in the parent's sexp. Every child of a sample is distinct (its own node, its own symbol),
+   so a child map that evaluates right to left -- what OCaml gives a constructor's arguments here --
+   finds its first-visited child last in the sexp and fails. *)
+type visit = V_stmt of LL.t | V_scalar of LL.scalar_t | V_idx of Idx.axis_index
+
+let sexp_of_visit = function
+  | V_stmt s -> LL.sexp_of_t s
+  | V_scalar s -> LL.sexp_of_scalar_t s
+  | V_idx i -> Idx.sexp_of_axis_index i
+
+let () =
+  let mk2 = mk ~dims:[| 4; 4 |] in
+  let n_a = mk "d1_a" and n_b = mk "d1_b" and n_c = mk "d1_c" and n_d = mk "d1_d" in
+  let w2 = mk2 "d1_w" in
+  let i = sym () and j = sym () and k = sym () and m = sym () in
+  let rd tn = get tn [| fixed 0 |] in
+  let st1 = mk "d1_st1" and st2 = mk "d1_st2" in
+  virtualize st1;
+  virtualize st2;
+  let cr1 = carry ~init:(rd n_a) st1 and cr2 = carry ~init:(rd n_b) st2 in
+  let stmts : (string * LL.t) list =
+    [
+      ("Seq", seq (set_at w2 (iter i) (rd n_a)) (set_at w2 (iter j) (rd n_b)));
+      ("Scan_loop", scan ~upto:1 k ~carried:[ cr1; cr2 ] (set_at w2 (iter i) (rd n_c)));
+      ("If", if_ (rd n_a) (set_at w2 (iter i) (rd n_b)));
+      ("Set", set w2 [| iter i; iter j |] (rd n_a));
+      ( "Set_dynamic",
+        scatter ~tn:w2 ~idcs:[| iter i; iter j |] ~dyn_axis:0 ~dyn_value:(rd n_a, single) (rd n_b)
+      );
+      ( "Set_from_vec",
+        set_from_vec ~length:4 ~vec_unop:Ops.Uint4x32_to_prec_uniform w2
+          [| iter i; iter j |]
+          (rd n_a, Ops.uint4x32) );
+      ( "Tile_mma",
+        tile_mma
+          ~d:(w2, [| iter i |])
+          ~a:(n_a, [| iter j |])
+          ~b:(n_b, [| iter k |])
+          (set_at w2 (iter m) (rd n_c)) );
+    ]
+  in
+  let sc_id = LL.get_scope n_d in
+  let scalars : (string * LL.scalar_t) list =
+    [
+      ("Binop", add (rd n_a) (rd n_b));
+      ("Ternop", where_ (rd n_a) (rd n_b) (rd n_c));
+      ("Get", get w2 [| iter i; iter j |]);
+      ( "Get_dynamic",
+        gather ~tn:w2 ~idcs:[| iter i; iter j |] ~dyn_axis:0 ~dyn_value:(rd n_a, single) );
+      ("Local_scope", scope_of ~orig_indices:[| iter j |] sc_id (LL.Set_local (sc_id, rd n_b)));
+    ]
+  in
+  let record () =
+    let log = ref [] in
+    let note v x =
+      log := v :: !log;
+      x
+    in
+    (log, (fun s -> note (V_stmt s) s), (fun s -> note (V_scalar s) s), fun ix -> note (V_idx ix) ix)
+  in
+  let map_visits_stmt c =
+    let log, stmt, scalar, idx = record () in
+    ignore (LL.map_stmt_children ~stmt ~scalar ~idx c : LL.t);
+    List.rev !log
+  in
+  let map_visits_scalar sc =
+    let log, stmt, scalar, idx = record () in
+    ignore (LL.map_scalar_children ~stmt ~scalar ~idx sc : LL.scalar_t);
+    List.rev !log
+  in
+  (* [in_order parent visits]: each visited child's sexp occurs in [parent]'s sexp after the
+     previous one's, and there are at least two, so the order is observable. *)
+  let in_order parent visits =
+    let text = Sexp.to_string parent in
+    List.length visits >= 2
+    && Option.is_some
+         (List.fold visits ~init:(Some 0) ~f:(fun pos v ->
+              Option.bind pos ~f:(fun pos ->
+                  let child = Sexp.to_string (sexp_of_visit v) in
+                  Option.map (String.substr_index text ~pos ~pattern:child) ~f:(fun at ->
+                      at + String.length child))))
+  in
+  p_all "map_stmt_children maps every statement's children left to right, in declaration order"
+    stmts ~f:(fun (_, c) -> in_order (LL.sexp_of_t c) (map_visits_stmt c));
+  p_all "map_scalar_children maps every scalar's children left to right, in declaration order"
+    scalars ~f:(fun (_, sc) -> in_order (LL.sexp_of_scalar_t sc) (map_visits_scalar sc))

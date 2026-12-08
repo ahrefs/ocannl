@@ -440,6 +440,34 @@ val direct_write : t -> Tnode.t option
     [Set_from_vec], [Zero_out], and a [Tile_mma]'s accumulator. Derived directly from
     {!classify_statement} (gh-ocannl-1451, gh-ocannl-2536). *)
 
+val map_stmt_children :
+  stmt:(t -> t) ->
+  scalar:(scalar_t -> scalar_t) ->
+  ?idx:(Indexing.axis_index -> Indexing.axis_index) ->
+  t ->
+  t
+(** One-layer structural child map (gh-ocannl-2536): rebuilds a statement with [stmt] applied to its
+    sub-statements, [scalar] to its scalar operands and, when given, [idx] to each of its
+    {!Indexing.axis_index}es (write indices and a [Tile_mma]'s [d]/[a]/[b] base indices). Loop
+    binders, [Tile_mma.lane] and every other field are copied. Exhaustive on {!t}, so a rewriter
+    intercepts the constructors it customizes and delegates the rest here.
+
+    Children are mapped left to right, in the order the constructor declares them (row D1 of
+    gh-ocannl-2666): [Seq]'s first statement before its second, a [Scan_loop]'s carried initializers
+    (in list order) before its body, an [If]'s condition before its body, a write's indices before
+    its operands, a [Tile_mma]'s [d], [a], [b] indices before its [fallback]. An effectful callback
+    (one minting symbols, scopes or nodes) can rely on it. *)
+
+val map_scalar_children :
+  stmt:(t -> t) ->
+  scalar:(scalar_t -> scalar_t) ->
+  ?idx:(Indexing.axis_index -> Indexing.axis_index) ->
+  scalar_t ->
+  scalar_t
+(** The scalar half of {!map_stmt_children}, with the same left-to-right contract: operands in
+    order, a [Get_dynamic]'s indices before its [dyn_value], a [Local_scope]'s body before its
+    [orig_indices]. With [idx], an [Embed_index]'s index is mapped too. *)
+
 val map_indices : fidx:(Indexing.axis_index -> Indexing.axis_index) -> t -> t
 (** Recursively apply [fidx] to every {!Indexing.axis_index} occurrence in a statement tree
     ([Set]/[Set_dynamic]/[Set_from_vec] write indices, [Tile_mma] [d]/[a]/[b] base indices and
