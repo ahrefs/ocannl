@@ -155,6 +155,10 @@ let parent () =
   let departed_during = Generated.plant_kept_library ~run_id:2 ~pid:departed_pid routine in
   p "this process is seen as running" (Utils.process_alive (Utils.os_process_id ()));
   p "the stale library's process is seen as gone" (not (Utils.process_alive departed_pid));
+  (* A child log an earlier run left (the two rules share this directory, and the test config keeps
+     logs) would answer for this child's: gone before the spawn, so only this child can write it. *)
+  (try Unix.unlink (Utils.log_file_lookup child_log)
+   with Unix.Unix_error (Unix.ENOENT, _, _) -> ());
   p "the child process compiled and ran the same routine name"
     (run_child "child" clean_up_on_startup);
   let own = Generated.kept_libraries routine in
