@@ -187,7 +187,7 @@ type compose_type =
       (** The binary "einsum" syntax: RHS1;RHS2=>LHS, where RHSi, LHS are labels specifications.
           OCANNL's extended einsum notation supports both axis variables and row variables. The
           spec's labels are pseudo-labels local to the notation, to line up the axes and row
-          variables. The result slot says which labels survive; the others are reduced over.
+          variables.
 
           Unlike [Pointwise_bin] and [Compose], einsum operations use equations only (not
           inequalities), so they do NOT permit broadcasting. This makes einsum more restrictive but
