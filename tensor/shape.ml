@@ -4190,9 +4190,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   let clamp_padded =
     match update_step.neutral_elem with Some v -> not (Float.is_finite v) | None -> false
   in
-  let proj_env : Row.proj_env =
-    Row.solve_proj_equations ~clamp_padded ~resolved_padding ~inferred_padding:[] proj_eqs
-  in
+  let proj_env : Row.proj_env = Row.solve_proj_equations ~clamp_padded ~resolved_padding proj_eqs in
   let dims_of (sh : t) =
     sh.batch.beg_dims @ sh.batch.dims @ sh.output.beg_dims @ sh.output.dims @ sh.input.beg_dims
     @ sh.input.dims
