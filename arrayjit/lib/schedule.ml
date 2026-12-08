@@ -495,10 +495,6 @@ type pad_mask = {
   pm_bound : int;
 }
 
-(* gh-ocannl-998, gh-ocannl-1457: the fused form of a [Tile_mma] fallback's accumulation, which the
-   renderer applies unless the backend's compile pins contraction off. *)
-let fused_accumulation = Low_level.fused_accumulation
-
 (* docs/design/tensorize-mma.md §3: replace the innermost serial [i × j × k] matmul micro-kernel —
    whose body is a single accumulation [d[...] += a[...] * b[...]] (plain-add or FMA form, whichever
    the contraction licence left), possibly under pad/remainder guards (gh-ocannl-485) — with a
@@ -2782,7 +2778,7 @@ type loop_origin =
           of a [Split] of a loop with a known origin (a [Split_reduce]'s in-block loop is one), or a
           segment of a [Partition] of one. *)
 
-(* The state one {!apply_typed} carries across its ops: the program the schedule started from
+(* The state one {!apply_classified} carries across its ops: the program the schedule started from
    ([Privatize] judges its tile width there, gh-ocannl-1151), the wide tiles its [Privatize]s minted
    (re-checked after the ops), and the origin of each loop its [Split]s, [Split_reduce]s (the pass-1
    pair), [Coalesce]s and [Partition]s minted ([Unroll] and [Pad] mint no binder). A loop minted by
@@ -2965,8 +2961,6 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
          some threads' private accumulators receive updates — the init-load and store-back must then
          run under the {e same} predicate, or stale lanes clobber the result. *)
       let accesses = ref [] in
-      let has_write = ref false in
-      let updates = ref [] in
       let write_sites = ref [] in
       let rec scan stack conds llc =
         match llc with
@@ -2999,8 +2993,6 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                        ^ Indexing.symbol_ident fl.index
                        ^ " inside the privatized loop would split the accumulation across threads")
                   | _ -> ());
-              has_write := true;
-              updates := llc :: !updates;
               write_sites := (llc, stack) :: !write_sites;
               accesses := (idcs, stack, conds) :: !accesses);
             scan_scalar stack conds llsc
@@ -3045,7 +3037,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
              ^ " under the accumulation loop")
         | (idcs, _, _) :: _ -> idcs
       in
-      if not !has_write then
+      if List.is_empty !write_sites then
         refuse ("Schedule.Privatize: " ^ Tn.debug_name target ^ " is not written (no accumulation)");
       List.iter !accesses ~f:(fun (idcs, _, _) ->
           if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
@@ -3236,8 +3228,9 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
          statements classified away, mentioned loops dropped), and eight review rounds found it
          disagreeing with codegen one shape at a time. *)
       let storage = Lazy.force target.Tn.storage_prec in
+      let updates = List.map !write_sites ~f:fst in
       let update_bases =
-        List.map !updates ~f:(fun st ->
+        List.map updates ~f:(fun st ->
             match peel_accum_nest ~loop_ranges:Affine.Loop_ranges.empty ~free_of:[] st with
             | Some (_, idcs, base, _, _) when accum_base_widens ~tn:target ~idcs base -> Some base
             | _ -> None)
@@ -3245,7 +3238,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
       let wide =
         (not (Ops.equal_prec acc_prec storage))
         &&
-        match (!updates, update_bases) with
+        match (updates, update_bases) with
         | [ update ], [ Some _ ] -> (
             (* ONE update: two sibling accumulations inside [over] narrow between each other in the
                serial rendering, which a tile wide across [over] would erase. *)
@@ -4866,7 +4859,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
 
      The one input that skips the entry gate is an as-written routine: hand-built IR, compiled as
      written. A schedule refuses its impure body at the schedule's own entry, before any op runs
-     ({!check_entry_scope_purity}, gh-ocannl-2314), so through {!apply_typed} or
+     ({!check_entry_scope_purity}, gh-ocannl-2314), so through {!apply_classified} or
      {!schedule_legality} it no longer reaches this op. The op's probes do not enter either chain
      ([fuse_epilogue_witness], {!probe_opt_op}, whose grammar check exempts a violation the program
      already held), so the op still refuses an impure body itself, first (above), rather than
@@ -6060,14 +6053,14 @@ type scope_grammar_violation =
 (* A violation the op ADDED. Only hand-built IR can enter a schedule already breaking the grammar
    ([Low_level.optimize] validates purity on the way in, and lowering emits no hardware loop), and
    such a violation is the program's, not the op's. Of the two halves, an impure body never gets
-   this far on a chain: {!apply_typed} and {!schedule_legality} refuse it at their entry, before any
-   op runs ({!check_entry_scope_purity}, gh-ocannl-2314), since the ops' statement-level scanners
-   would misread its hidden writes. What the exemption still covers there is a hardware loop the
-   entry already holds inside a scope, which an op can repair (a [Retype] of it to [Serial]) and the
-   compile gates otherwise refuse; and, for the single-op probes ({!scope_verdict},
-   {!probe_opt_op}), either half, as they judge the op on whatever program they are handed and the
-   application that follows refuses an impure entry itself. Compare each kind by presence
-   (gh-ocannl-2417): an existing violation exempts further occurrences of its own kind. A
+   this far on a chain: {!apply_classified} and {!schedule_legality} refuse it at their entry,
+   before any op runs ({!check_entry_scope_purity}, gh-ocannl-2314), since the ops' statement-level
+   scanners would misread its hidden writes. What the exemption still covers there is a hardware
+   loop the entry already holds inside a scope, which an op can repair (a [Retype] of it to
+   [Serial]) and the compile gates otherwise refuse; and, for the single-op probes
+   ({!scope_verdict}, {!probe_opt_op}), either half, as they judge the op on whatever program they
+   are handed and the application that follows refuses an impure entry itself. Compare each kind by
+   presence (gh-ocannl-2417): an existing violation exempts further occurrences of its own kind. A
    pre-existing hardware loop must not hide a new hidden write, even if the hardware loop is the
    first diagnostic. Check the input for a kind only when the result has it. *)
 let scope_grammar_added ~(before : Low_level.t) ~(after : Low_level.t) =
@@ -6100,7 +6093,7 @@ let scope_grammar_message ~op = function
    ([Low_level.optimize_proc]) and every op is refused when it ADDS an impure body
    ({!apply_opt_op}); a hand-built as-written routine skips the first gate, and used to reach every
    op with its hidden writes intact, refused only by codegen's exit gate after the ops had misread
-   it. So the chain entry points ({!apply_typed}, {!schedule_legality}) check it once, on a
+   it. So the chain entry points ({!apply_classified}, {!schedule_legality}) check it once, on a
    non-empty schedule, before the first op: one walk of the entry, the cost of one of the two
    grammar walks each op already pays on the program it leaves.
 
@@ -6173,7 +6166,7 @@ let privatized_tile_split ~tile (llc : Low_level.t) : (Indexing.symbol * Low_lev
 
 (* The op, then the checks of the program it left (gh-ocannl-1467): the scope grammar, and the
    per-thread lifetime of every tile a [Privatize] of this application minted. Both refuse typed,
-   naming the op. Every path that applies an op comes through here — {!apply_typed},
+   naming the op. Every path that applies an op comes through here — {!apply_classified},
    {!schedule_legality} and the hermetic probes — so an [Op_illegal] from a probing arm carries the
    refusal too. *)
 let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) : Low_level.optimized =
@@ -6194,11 +6187,11 @@ let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) : Low_level.optim
                (gh-ocannl-1467)")));
   applied
 
-(* One op applied on its own, outside {!apply_typed}: the legality probes and the zero-expansion
-   check. As in {!op_legality}, the chain entry owns the purity check: [apply_opt_op] here judges
-   the result relative to the input. The zero-expansion caller supplies an isolated [Zero_out].
-   [Privatize] judges its tile width on the program the op is given, and there is no final re-check
-   — a probe's result is discarded, or (zero expansion) mints no tile. *)
+(* One op applied on its own, outside {!apply_classified}: the legality probes and the
+   zero-expansion check. As in {!op_legality}, the chain entry owns the purity check: [apply_opt_op]
+   here judges the result relative to the input. The zero-expansion caller supplies an isolated
+   [Zero_out]. [Privatize] judges its tile width on the program the op is given, and there is no
+   final re-check — a probe's result is discarded, or (zero expansion) mints no tile. *)
 let probe_opt_op (opt : Low_level.optimized) (op : optop) : Low_level.optimized =
   apply_opt_op ~app:(start_application opt.Low_level.llc) opt op
 
@@ -6291,7 +6284,7 @@ let elide_staged_barriers (opt : Low_level.optimized) : Low_level.optimized =
     in
     { opt with llc = seq opt.llc }
 
-(* Fault-injection seam (gh-ocannl-1323): called with each op just before {!apply_typed} or
+(* Fault-injection seam (gh-ocannl-1323): called with each op just before {!apply_classified} or
    {!schedule_legality} applies it. A genuine transform bug has no stable trigger, so the test that
    pins "an untyped exception inside [apply] is fatal" makes one here. One value per domain, as
    [Autotune.Seam]; the default is a no-op and no configuration selects it. *)
@@ -6336,9 +6329,9 @@ let privatized_tile_widens ~tile (llc : Low_level.t) =
   in
   ok llc
 
-(* The re-check {!apply_typed} runs over the tiles its [Privatize]s minted wide, on the finalized
-   program: a failure is refused typed — loudly, never by narrowing the tile, as a silent fallback
-   would change a candidate's numerics with nothing to show for it. *)
+(* The re-check {!apply_classified} runs over the tiles its [Privatize]s minted wide, on the
+   finalized program: a failure is refused typed — loudly, never by narrowing the tile, as a silent
+   fallback would change a candidate's numerics with nothing to show for it. *)
 let confirm_privatized_tiles ~wide_tiles (llc : Low_level.t) =
   List.iter wide_tiles ~f:(fun (target, tile) ->
       if not (privatized_tile_widens ~tile llc) then
@@ -6348,8 +6341,11 @@ let confirm_privatized_tiles ~wide_tiles (llc : Low_level.t) =
 
 (* The candidate-facing application: an op precondition refusal arrives typed ({!refuse}), every
    other exception as raised. Every op sees the program the schedule started from as its [entry]:
-   [Privatize] judges its tile's width there (gh-ocannl-1151). *)
-let apply_typed ?(static_indices = []) (sched : schedule) (opt : Low_level.optimized) :
+   [Privatize] judges its tile's width there (gh-ocannl-1151). gh-ocannl-1323: no longer a blanket
+   conversion of [Invalid_argument]. Only the refusals the ops raise typed are declines; anything
+   else escaping a transform or the finalization passes ([elide_staged_barriers], [simplify_llc],
+   CSE) is a transform bug and stays untyped. *)
+let apply_classified ?(static_indices = []) (sched : schedule) (opt : Low_level.optimized) :
     Low_level.optimized =
   if List.is_empty sched then opt
   else (
@@ -6385,14 +6381,9 @@ let apply_typed ?(static_indices = []) (sched : schedule) (opt : Low_level.optim
     { opt with llc })
 
 let apply ?static_indices sched opt =
-  match apply_typed ?static_indices sched opt with
+  match apply_classified ?static_indices sched opt with
   | result -> result
   | exception Schedule_outcome.Cause_at (_, cause) -> Schedule_outcome.raise_cause cause
-
-(* gh-ocannl-1323: no longer a blanket conversion of [Invalid_argument]. Only the refusals the ops
-   raise typed are declines; anything else escaping a transform or the finalization passes
-   ([elide_staged_barriers], [simplify_llc], CSE) is a transform bug and stays untyped. *)
-let apply_classified = apply_typed
 
 (** {2 The op-legality oracle}
 
@@ -7232,10 +7223,10 @@ let op_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
     (any other exception propagates: it is a transform bug, gh-ocannl-1323). *)
 let schedule_legality (opt : Low_level.optimized) (sched : schedule) : (optop * op_verdict) list =
   let opt = Low_level.hermetic_copy opt in
-  (* Applied the way {!apply_typed} applies it: an impure entry is refused before any op is probed
-     (gh-ocannl-2314; untyped, so it propagates as the routine's fault rather than charging the
-     first op with an [Op_illegal]), and every op sees the program the schedule started from as its
-     [entry] ([Privatize] judges its tile width there). *)
+  (* Applied the way {!apply_classified} applies it: an impure entry is refused before any op is
+     probed (gh-ocannl-2314; untyped, so it propagates as the routine's fault rather than charging
+     the first op with an [Op_illegal]), and every op sees the program the schedule started from as
+     its [entry] ([Privatize] judges its tile width there). *)
   if not (List.is_empty sched) then
     check_entry_scope_purity ~caller:"Schedule.schedule_legality" opt.Low_level.llc;
   let app = start_application opt.Low_level.llc in
@@ -7247,9 +7238,9 @@ let schedule_legality (opt : Low_level.optimized) (sched : schedule) : (optop * 
         | Op_illegal _ -> List.rev ((op, v) :: acc)
         | _ -> (
             match
-              (* The fault seam, fired just before [apply_opt_op] as {!apply_typed}'s fold fires it
-                 (gh-ocannl-2314); inside the scrutinee, so an injected typed refusal reads as the
-                 op's own [Op_illegal] and an untyped one propagates. *)
+              (* The fault seam, fired just before [apply_opt_op] as {!apply_classified}'s fold
+                 fires it (gh-ocannl-2314); inside the scrutinee, so an injected typed refusal reads
+                 as the op's own [Op_illegal] and an untyped one propagates. *)
               Stdlib.Domain.DLS.get transform_fault op;
               apply_opt_op ~app opt op
             with
@@ -7322,7 +7313,7 @@ exception Bail
 let scan_accesses plc ~local_syms (llc : Low_level.t) : access list =
   let open Low_level in
   let acc = ref [] in
-  let add ~depth:_ ~write ?dyn_axis ?vec ?(val_syms = []) tn idcs =
+  let add ~write ?dyn_axis ?vec ?(val_syms = []) tn idcs =
     acc :=
       {
         a_tn = tn;
@@ -7362,7 +7353,7 @@ let scan_accesses plc ~local_syms (llc : Low_level.t) : access list =
           (* Zeroing per-thread scratch is safe: each thread zeroes its own copy. *)
     | Set { tn; idcs; llsc; _ } ->
         if depth > 0 && Tn.Placements.is_materialized_peek plc tn then raise Bail;
-        add ~depth ~write:true ~val_syms:(scalar_syms llsc) tn idcs;
+        add ~write:true ~val_syms:(scalar_syms llsc) tn idcs;
         scalar ~depth llsc
     | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, _; llsc; _ } ->
         (* gh-466: the scatter's effective write index is not statically known. Registering it with
@@ -7373,12 +7364,12 @@ let scan_accesses plc ~local_syms (llc : Low_level.t) : access list =
            task 2: the per-block partials row of [Split_reduce], the embedding-dim column) may
            parallelize. *)
         if depth > 0 && Tn.Placements.is_materialized_peek plc tn then raise Bail;
-        add ~depth ~write:true ~dyn_axis ~val_syms:(scalar_syms v @ scalar_syms llsc) tn idcs;
+        add ~write:true ~dyn_axis ~val_syms:(scalar_syms v @ scalar_syms llsc) tn idcs;
         scalar ~depth v;
         scalar ~depth llsc
     | Set_from_vec { tn; idcs; length; arg = a, _; _ } ->
         if depth > 0 && Tn.Placements.is_materialized_peek plc tn then raise Bail;
-        add ~depth ~write:true ~vec:length ~val_syms:(scalar_syms a) tn idcs;
+        add ~write:true ~vec:length ~val_syms:(scalar_syms a) tn idcs;
         scalar ~depth a
     | Set_local (_, llsc) -> scalar ~depth llsc
     | If { cond = c, _; body } ->
@@ -7388,9 +7379,9 @@ let scan_accesses plc ~local_syms (llc : Low_level.t) : access list =
     match llsc with
     | Local_scope { body; _ } -> code ~depth:(depth + 1) body
     | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Get (tn, idcs) -> add ~depth ~write:false tn idcs
+    | Get (tn, idcs) -> add ~write:false tn idcs
     | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, _; _ } ->
-        add ~depth ~write:false ~dyn_axis tn idcs;
+        add ~write:false ~dyn_axis tn idcs;
         scalar ~depth v
     | Get_merge_buffer (_, _) -> () (* The merge buffer is a separate read-only input buffer. *)
     | Ternop (_, (a, _), (b, _), (c, _)) ->
@@ -8980,7 +8971,6 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
     | Sub_axis | Concat _ -> None
   in
   let float_prec p = Ops.equal_prec p Ops.single || Ops.equal_prec p Ops.double in
-  let ( let* ) o f = Option.bind o ~f in
   let* loops, d, idcs, llsc = descend [] stmt in
   let is_self = function
     | Get (tn, i) -> Tn.equal tn d && Array.equal S.equal_axis_index i idcs
@@ -9317,8 +9307,8 @@ type funit = {
 (* Units: each real statement with the comments preceding it. Trailing comments attach to the last
    unit. [max_chain] caps the standalone chains; it must match the cap {!aligned_merge}'s merged
    analysis runs under (see there). *)
-let collect_units ?max_chain ?(fold = fun _ _ -> None) plc (opt : Low_level.optimized)
-    (stmts : Low_level.t list) : funit list =
+let collect_units ?max_chain ~fold plc (opt : Low_level.optimized) (stmts : Low_level.t list) :
+    funit list =
   let open Low_level in
   let is_glue = function Noop | Comment _ -> true | _ -> false in
   let mk index glue stmt =
@@ -9680,11 +9670,6 @@ let zero_mappings (tns : Tn.t list) (sched : schedule) : (int * int) list =
             ~f:(fun key data -> Hashtbl.set extents ~key ~data);
           mapping_of_loops extents sched)
 
-(* A probe of the per-segment schedule leaves no trace: [split] and the lane plans mint loop
-   symbols, and a discarded probe's symbols would shift every later minted name -- in the goldens
-   that print scheduled code as much as anywhere. *)
-let dry_run = Indexing.discarding_symbols
-
 (* Config [gpu_fission_keep_mapping] (gh-ocannl-1126). *)
 let gpu_fission_keep_mapping = lazy (Utils.registered_flag ~arg_name:"gpu_fission_keep_mapping")
 
@@ -9750,7 +9735,8 @@ let keeps_mapping ~(mapping : mapping_probe) ~standalone (opt : Low_level.optimi
   let units = seg.g_units @ [ u ] in
   let probe sched units =
     let llc = Low_level.unflat_lines (List.concat_map units ~f:(fun u' -> u'.f_stmts)) in
-    dry_run (fun () -> statement_mappings llc (sched (segment_optimized opt llc)))
+    Indexing.discarding_symbols (fun () ->
+        statement_mappings llc (sched (segment_optimized opt llc)))
   in
   let keeps (g, a) (g0, a0) = g >= g0 && a >= a0 in
   let kept sched =
@@ -9789,21 +9775,22 @@ let zeros_keep_mapping ~zero_sched seg (u : funit) standalone =
     List.filter_map (seg.g_units @ [ u ]) ~f:(fun u' ->
         Option.bind u'.f_sum ~f:(fun s -> s.s_top_zero))
   in
-  let merged = dry_run (fun () -> zero_mappings tns (zero_sched tns)) in
+  let merged = Indexing.discarding_symbols (fun () -> zero_mappings tns (zero_sched tns)) in
   List.for_all2_exn merged (List.map tns ~f:standalone) ~f:(fun (g, a) (g0, a0) ->
       g >= g0 && a >= a0)
 
-let group_units ?max_chain ?(arity_cuts = false) ?(fold_zeros = false) ?mapping ?zero_sched
-    (opt : Low_level.optimized) (units : funit list) : segment list =
+let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : Low_level.optimized)
+    (units : funit list) : segment list =
   let plc = opt.Low_level.optimize_ctx.placements in
   let close cur acc = match cur with None -> acc | Some seg -> seg :: acc in
   (* Zeros are judged only where nests are: the schedule-aware merge rule is on. *)
-  let zero_sched = Option.bind mapping ~f:(fun _ -> zero_sched) in
+  let zero_sched = Option.map mapping ~f:(fun _ -> zero_sched) in
   let zero_alone =
     let memo = Hashtbl.create (module Tn) in
     fun zero_sched tn ->
       Hashtbl.find_or_add memo tn ~default:(fun () ->
-          List.hd_exn (dry_run (fun () -> zero_mappings [ tn ] (zero_sched [ tn ]))))
+          List.hd_exn
+            (Indexing.discarding_symbols (fun () -> zero_mappings [ tn ] (zero_sched [ tn ]))))
   in
   (* One standalone probe per unit, taken only when a merge is judged. An expanded zero shares its
      [f_index] with its whole-node [`Zeros] original, so the key carries the kind. *)
@@ -9819,7 +9806,8 @@ let group_units ?max_chain ?(arity_cuts = false) ?(fold_zeros = false) ?mapping 
           let llc = Low_level.unflat_lines u.f_stmts in
           let m =
             match
-              dry_run (fun () -> statement_mappings llc (sched (segment_optimized opt llc)))
+              Indexing.discarding_symbols (fun () ->
+                  statement_mappings llc (sched (segment_optimized opt llc)))
             with
             | [ m ] -> m
             | _ -> (1, 1)
@@ -9904,7 +9892,7 @@ let group_units ?max_chain ?(arity_cuts = false) ?(fold_zeros = false) ?mapping 
        zeros)
       :: ({ g_kind = `Normal; _ } as seg)
       :: rest ->
-        if dry_run (fun () -> readmits (expand ()) seg) then
+        if Indexing.discarding_symbols (fun () -> readmits (expand ()) seg) then
           List.fold seg.g_units
             ~init:(seg_of_unit (expand ()))
             ~f:(fun acc u -> merge_segs ~kind:`Normal acc (seg_of_unit u))
@@ -10217,7 +10205,7 @@ let reduction_zero_fold ~zero_sched (opt : Low_level.optimized) (zero : Low_leve
         (probe_opt_op { opt with llc = zero } (fst (expand_zero ~tn))).Low_level.llc
       in
       let proposed =
-        dry_run (fun () ->
+        Indexing.discarding_symbols (fun () ->
             List.exists (zero_sched [ tn ]) ~f:(function
               | Expand_zero { tn = target; _ } -> Tn.equal tn target
               | _ -> false))
@@ -10820,6 +10808,7 @@ let default_schedule_fingerprint ~facts =
       [%string
         "cpu:policy=scratch-chains-v1+fork-join-v1+channel-vectors-v1:fission=%{fission#Bool}:min_work=%{mw#Int}:channel_vectors=%{cv#Bool}"]
 
+(* The whole-routine default schedule: {!maybe_default_schedules} without fission. *)
 let maybe_default_schedule ~facts ?(limits = Backend_intf.no_hardware_limits) ~static_indices
     (opt : Low_level.optimized) : Low_level.optimized =
   (* [automatic_schedule_active] keeps logged runs serial: runtime kernel logging is

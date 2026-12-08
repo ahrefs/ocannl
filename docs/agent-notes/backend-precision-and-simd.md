@@ -705,7 +705,7 @@ files.
   accumulating writes, else every entry write must, so an unrelated narrow recurrence of the same
   node does not decide it — and where one execution of `over` covers an entry loop it must be the
   localizing level, as the tile narrows once per execution of `over` (all three from the local
-  Codex review). "Covers" is a record `apply_typed` keeps (`loop_origin` in `schedule.ml`): an entry loop
+  Codex review). "Covers" is a record `apply_classified` keeps (`loop_origin` in `schedule.ml`): an entry loop
   covers itself, the OUTER half of a `Split` covers what its loop covered (a `Split_reduce`'s
   block loop is one), and so does the loop a `Coalesce` merges, from its OUTER loop (one execution
   runs every outer iteration); the INNER half of a `Split` (a `Split_reduce`'s in-block loop) and
@@ -725,7 +725,7 @@ files.
   `Privatize` sees the split's loops as entry loops. Which hardware levels a backend serializes is
   codegen's fact, so the walk is asked vouching for none and for every one, and the op is refused
   where the answers differ — the pattern `Low_level.seed_first_write` already used. After the
-  finalization passes `apply_typed` re-checks each wide tile (`Schedule.privatized_tile_widens`) and
+  finalization passes `apply_classified` re-checks each wide tile (`Schedule.privatized_tile_widens`) and
   REFUSES one whose update the decision no longer widens. It used to fall the tile back to storage
   silently, but the only op sequences that tripped it (a hardware-typed loop or a tensor-node write
   put into the scope a materializing `Unroll`/`Partition` minted around the update) are refused at

@@ -16114,7 +16114,7 @@
   (run
    %{test}
    ../../arrayjit/lib/schedule.ml
-   apply_typed
+   apply_classified
    refuse
    ../../arrayjit/lib/sketch_families.ml
    sketch_schedule
