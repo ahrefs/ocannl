@@ -5939,17 +5939,22 @@ let%track5_sexp rec eliminate_rows_constraint ~deferred_dims ~depth stage origin
 
 and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb : row option)
     (r : row) (constr : row_constraint) env : constraint_ list * environment =
-  let keep_constr () =
-    let ineqs, env = apply_row_constraint ~depth stage origin r constr env in
-    List.fold ineqs ~init:([], env) ~f:(fun (ineqs, env) ineq ->
-        match ineq with
+  (* Eliminates the rows constraints among what [apply_row_constraint] derived, keeping every other
+     constraint it derived: one equation per variable or per axis (gh-ocannl-2627). *)
+  let eliminate_derived ~depth (ineqs, env) =
+    let env, ineqs =
+      List.fold_map ineqs ~init:env ~f:(fun env -> function
         | Rows_constr { r = rows; constr; origin } ->
-            let ineqs', env =
-              eliminate_rows_constraint ~deferred_dims ~depth:(depth + 1) stage origin ~glb:None
-                rows constr env
+            let ineqs, env =
+              eliminate_rows_constraint ~deferred_dims ~depth stage origin ~glb:None rows constr env
             in
-            (ineqs @ ineqs', env)
-        | ineq -> ([ ineq ], env))
+            (env, ineqs)
+        | ineq -> (env, [ ineq ]))
+    in
+    (List.concat ineqs, env)
+  in
+  let keep_constr () =
+    eliminate_derived ~depth:(depth + 1) (apply_row_constraint ~depth stage origin r constr env)
   in
   match r with
   | { bcast = Broadcastable; _ } -> keep_constr ()
@@ -6105,20 +6110,10 @@ and eliminate_row_constraint ~deferred_dims ~depth stage origin ~terminal ~(glb 
               (* gh-ocannl-2035: the flank of a refuted GLB holding exactly the total. *)
               ([ Row_eq { r1; r2 = flank; origin } ], env)
           | Num_elems _, [], Some glb ->
-              let ineqs, env =
-                apply_row_constraint ~depth:(depth + 1) stage origin
-                  (if terminal then glb else r)
-                  constr env
-              in
-              List.fold ineqs ~init:([], env) ~f:(fun (ineqs, env) ineq ->
-                  match ineq with
-                  | Rows_constr { r = rows; constr; origin } ->
-                      let ineqs', env =
-                        eliminate_rows_constraint ~deferred_dims ~depth stage origin ~glb:None rows
-                          constr env
-                      in
-                      (ineqs @ ineqs', env)
-                  | ineq -> ([ ineq ], env))
+              eliminate_derived ~depth
+                (apply_row_constraint ~depth:(depth + 1) stage origin
+                   (if terminal then glb else r)
+                   constr env)
           | Num_elems d, [ dv ], None when is_stage4_up stage ->
               ( no_further_axes ~guess:true ()
                 :: [ Dim_eq { d1 = Var dv; d2 = get_default_dim ~d (); origin } ],
