@@ -3693,24 +3693,23 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
             let rekey (id : scope_id) =
               if List.mem base_ids id ~equal:equal_scope_id then { id with tn = tile } else id
             in
+            (* Not entered: a guard's condition, a scan, a dynamic or vector write, a dynamic read's
+               value, a tile. *)
             let rec go (llc : t) : t =
               match llc with
-              | Seq (a, b) -> Seq (go a, go b)
-              | For_loop fl -> For_loop { fl with body = go fl.body }
-              | If i -> If { i with body = go i.body }
-              | Set st -> Set { st with llsc = go_scalar st.llsc }
+              | If _ -> map_stmt_bodies ~stmt:go llc
+              | Scan_loop _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _ -> llc
               | Declare_local d -> Declare_local { d with id = rekey d.id }
               | Set_local (id, v) -> Set_local (rekey id, go_scalar v)
-              | other -> other
+              | _ -> map_stmt_children ~stmt:go ~scalar:go_scalar llc
             and go_scalar (v : scalar_t) : scalar_t =
               match v with
-              | Local_scope sc -> Local_scope { sc with id = rekey sc.id; body = go sc.body }
+              | Local_scope sc ->
+                  map_scalar_children ~stmt:go ~scalar:go_scalar
+                    (Local_scope { sc with id = rekey sc.id })
               | Get_local id -> Get_local (rekey id)
-              | Binop (op, (a, pa), (b, pb)) -> Binop (op, (go_scalar a, pa), (go_scalar b, pb))
-              | Unop (op, (a, pa)) -> Unop (op, (go_scalar a, pa))
-              | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-                  Ternop (op, (go_scalar a, pa), (go_scalar b, pb), (go_scalar c, pc))
-              | other -> other
+              | Get_dynamic _ -> v
+              | _ -> map_scalar_children ~stmt:go ~scalar:go_scalar v
             in
             go remapped
       in
