@@ -607,14 +607,8 @@ module Impl = struct
     in
     Sexp.List (Sexp.Atom "metal_devices" :: Array.to_list device_properties)
 
-  (* Conservative per-workgroup device limits for the schedule layer (schedule-ir-optops §6):
-     minimum across devices. [max_threads_per_threadgroup.width] is the device-level 1-D bound;
-     a pipeline's [maxTotalThreadsPerThreadgroup] (checked at PSO creation in [compile_proc]) can
-     restrict it further under register pressure. *)
-  (* Memoized behind [lazy] like [metal_devices] itself: device enumeration must not run at
-     backend-module initialization (see the [metal_devices] comment). *)
-  (* The OS build identifies Metal's bundled compiler/driver. A host UUID disambiguates the
-     device's registry ID across machines sharing the same cache directory. *)
+  (* The OS build identifies Metal's bundled compiler/driver. A host UUID disambiguates the device's
+     registry ID across machines sharing the same cache directory. *)
   let timing_identity (device : device) =
     Option.map (Lazy.force Utils.macos_timing_environment) ~f:(fun (host, toolchain_signature) ->
         let attributes = Me.Device.get_attributes device.dev in
@@ -657,6 +651,12 @@ module Impl = struct
 
   let contraction_off () = Compiler_options.metal_includes_contraction_off (metal_includes ())
 
+  (* Conservative per-workgroup device limits for the schedule layer (schedule-ir-optops §6):
+     minimum across devices. [max_threads_per_threadgroup.width] is the device-level 1-D bound;
+     a pipeline's [maxTotalThreadsPerThreadgroup] (checked when [link_proc] links the kernel) can
+     restrict it further under register pressure. *)
+  (* Memoized behind [lazy] like [metal_devices] itself: device enumeration must not run at
+     backend-module initialization (see the [metal_devices] comment). *)
   let hardware_limits =
     let limits =
       lazy

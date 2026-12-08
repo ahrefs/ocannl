@@ -2475,10 +2475,10 @@ end = struct
      asynchronous: the kernel was running, whatever it wrote before faulting stays written, and the
      CUDA context is left sticky — every later call in it fails with the same code. These are
      [Writes_may_have_occurred]: the tuner counts the decline, then escalates and poisons the
-     lineage. Classifying them does not make them survivable — nothing does until
-     [recover_after_launch_failure] lands — but it puts the driver's own verdict in the report
-     instead of an opaque [Cuda_error], and states the damage rather than leaving it to the phase
-     default.
+     lineage. Classifying them does not make them survivable — nothing recovers a sticky context
+     (device recovery after a launch failure is unbuilt) — but it puts the driver's own verdict in
+     the report instead of an opaque [Cuda_error], and states the damage rather than leaving it to
+     the phase default.
 
      Everything else stays [None], deliberately. An environment or toolchain fault (no JIT compiler,
      PTX newer than the driver, no binary for this GPU, an unavailable device) fails every candidate

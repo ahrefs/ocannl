@@ -10,8 +10,8 @@
     Counting sites, and therefore the exact coverage:
 
     - Pools: both shared allocation sites — [Backends.allocate_delta] (a compile's in-context delta)
-      and the [allocate] used when a [from_host] or [copy] destination is not in the context yet —
-      against the context [finalize] that frees either. The link-free probe
+      and [Backends]' [upload_slot], used when a [from_host] or [copy] destination is not in the
+      context yet — against the context [finalize] that frees either. The link-free probe
       ([Backends.link_delta ~probe], gh-ocannl-1493) allocates through the first site's pool loop
       and frees what it allocated before returning, so it counts as allocated and freed pools and
       can raise the peak, but never leaves a pool live. A device's reserved merge-buffer pool is NOT
@@ -20,9 +20,9 @@
       device's [merge_buffer_capacity] for that one.
     - Contexts: [Backend_impl.Device.make_context] / [make_child], shared by every backend, against
       the context [finalize].
-    - Modules: per-backend link sites. Instrumented on [cc] and [cuda] (the backends the
-      gh-ocannl-550 measurements and its regression test use); [hip] and [metal] leave the counters
-      at zero rather than reporting a wrong number.
+    - Modules: per-backend load sites, on every backend: [cc]'s loaded shared library, [cuda]'s and
+      [hip]'s loaded module, [metal]'s compiled library, each counted unloaded by the GC finaliser
+      that releases it (a [cc] library built for OpenMP is never unloaded, so it stays live).
 
     Consequently [live_*] is exact for what it covers and is not a device-memory total: use
     [Context.get_used_memory] for the backend's own view. Note also which counters are {e live} and

@@ -283,20 +283,10 @@ let compiler_command_with ?probed_compiler () =
 
 let () = compiler_command_ref := compiler_command
 
-(* gh-ocannl-164: explicit SIMD flags appended to the compiler invocation. The "auto" default
-   probes in two stages (once per process, and once per machine via [cached_probe]). Stage 1
-   test-compiles a translation unit that #errors
-   unless the target selected by [arch_flags] alone already defines __AVX2__ and __FMA__ — so the
-   explicit flags never escalate the ISA beyond the configured target (a non-AVX2 x86 CPU under
-   -march=native, or any ARM target, gets no flags and the generated code runs wherever the target
-   does). Stage 2 verifies the compiler accepts the candidate flags themselves, preferring the
-   variant with -ftree-vectorize (explicit, though -O3 usually implies it). Any other config value
-   is passed through verbatim (empty disables). *)
-(* Probe whether the configured compiler accepts [flags] on the translation unit [data].
-   [`Compile] is compile-only ([-c]); [`Link] builds a full executable ([data] must define
-   [main]), catching runtimes that the compiler accepts flags for but cannot link -- e.g. clang
-   accepting [-fopenmp] at compile time without libomp installed. Shared by the SIMD-flags and
-   parallel-grid probes. *)
+(* Probe whether the configured compiler accepts [flags] on the translation unit [data]. [`Compile]
+   is compile-only ([-c]); [`Link] builds a full executable ([data] must define [main]), catching
+   runtimes that the compiler accepts flags for but cannot link -- e.g. clang accepting [-fopenmp]
+   at compile time without libomp installed. Shared by the SIMD-flags and parallel-grid probes. *)
 let probe_compiles ?(mode = `Compile) ~flags ~data () =
   let src = Stdlib.Filename.temp_file "ocannl_cc_probe_" ".c" in
   let out = Stdlib.Filename.temp_file "ocannl_cc_probe_" ".out" in
@@ -420,6 +410,14 @@ let contraction_off_with ?probed_fma_chain () =
 
 let contraction_off () = contraction_off_with ()
 
+(* gh-ocannl-164: explicit SIMD flags appended to the compiler invocation. The "auto" default probes
+   in two stages (once per process, and once per machine via [cached_probe]). Stage 1 test-compiles
+   a translation unit that #errors unless the target selected by [arch_flags] alone already defines
+   __AVX2__ and __FMA__ — so the explicit flags never escalate the ISA beyond the configured target
+   (a non-AVX2 x86 CPU under -march=native, or any ARM target, gets no flags and the generated code
+   runs wherever the target does). Stage 2 verifies the compiler accepts the candidate flags
+   themselves, preferring the variant with -ftree-vectorize (explicit, though -O3 usually implies
+   it). Any other config value is passed through verbatim (empty disables). *)
 let simd_flags_with =
   let probed =
     lazy
@@ -844,32 +842,20 @@ let parallel_grid_chunks_setting_with ?probed_parallel_grid ?probed_pool_topolog
 
 let parallel_grid_chunks_setting () = parallel_grid_chunks_setting_with ()
 
-(* gh-ocannl-572: the codegen knobs of this backend, as one signature for the autotune disk-cache
-   key. They are consulted when a kernel is rendered and compiled -- after the lowered code the
-   canonical digest names -- so two processes differing only in them digest identically while
-   emitting different kernels, which is precisely the shape gh-ocannl-568 measured at 5.9x when a
-   tf32-tuned winner replayed under default numerics. [cc_vector_bytes=0] degrades a [Vectorized]
-   winner to serial lanes, [cc_parallel_grid=none] a Grid-parallel one to a serial loop, and the
-   compiler flags decide what the emitted C becomes; a schedule crowned under one such regime is a
-   measurement from another machine's worth of evidence.
-
-   Resolved values, not raw settings: "auto" means a different thing per machine, and the resolvers
-   are already forced by any compile that reaches here (the pool tag alone forces the parallel-grid
-   probe). The pool signature itself is a separate key component and is not repeated here. *)
-(* The flags say what was ASKED for; this says what the toolchain will actually do with it (Codex
-   P1 on PR #337). [cc_backend_arch_flags=auto] resolves to the spelling [-mcpu=native], and
-   [compiler_command ()] usually to the word [cc] -- so two machines sharing a cache directory can
-   hold identical keys while targeting different microarchitectures, or the same one through
-   different compiler versions, and one machine's winner poisons the other's measurements. The
-   compiler's own predefined macros under the configured flags fingerprint both at once
-   ([__clang_major__], [__AVX2__], [__ARM_FEATURE_FP16_VECTOR_ARITHMETIC], ...): one subprocess,
-   cached per machine like every other probe. A toolchain that cannot dump them degrades to the
-   flag spelling, which is what the tag had before. *)
 let pool_parallel_grid () =
   (not (Poly.equal (parallel_grid_syntax_setting ()) `None))
   && parallel_grid_chunks_setting () > 1
   && not (Utils.debug_log_from_routines ())
 
+(* The configured flags say what was ASKED for; this fingerprint says what the toolchain will
+   actually do with it (Codex P1 on PR #337). [cc_backend_arch_flags=auto] resolves to the spelling
+   [-mcpu=native], and [compiler_command ()] usually to the word [cc] -- so two machines sharing a
+   cache directory can hold identical keys while targeting different microarchitectures, or the same
+   one through different compiler versions, and one machine's winner poisons the other's
+   measurements. The compiler's own predefined macros under the configured flags fingerprint both at
+   once ([__clang_major__], [__AVX2__], [__ARM_FEATURE_FP16_VECTOR_ARITHMETIC], ...): one
+   subprocess, cached per machine like every other probe. A toolchain that cannot dump them degrades
+   to the flag spelling, which is what the tag had before. *)
 let target_fingerprint =
   lazy
     (cached_probe ~name:"target"
@@ -1023,6 +1009,18 @@ end
 
 let translation_units_compiled () = Stdlib.Atomic.get Translation_units.count
 
+(* gh-ocannl-572: the codegen knobs of this backend, as one signature for the autotune disk-cache
+   key. They are consulted when a kernel is rendered and compiled -- after the lowered code the
+   canonical digest names -- so two processes differing only in them digest identically while
+   emitting different kernels, which is precisely the shape gh-ocannl-568 measured at 5.9x when a
+   tf32-tuned winner replayed under default numerics. [cc_vector_bytes=0] degrades a [Vectorized]
+   winner to serial lanes, [cc_parallel_grid=none] a Grid-parallel one to a serial loop, and the
+   compiler flags decide what the emitted C becomes; a schedule crowned under one such regime is a
+   measurement from another machine's worth of evidence.
+
+   Resolved values, not raw settings: "auto" means a different thing per machine, and the resolvers
+   are already forced by any compile that reaches here (the pool tag alone forces the parallel-grid
+   probe). The pool signature itself is a separate key component and is not repeated here. *)
 let codegen_tag_with ?probed_compiler ?probed_target_fp ?probed_arch ?probed_simd ?probed_fma_chain
     ?probed_avx512 ?probed_native_vector_file ?probed_fp16 ?probed_parallel_grid
     ?probed_pool_topology ?omp_env () =

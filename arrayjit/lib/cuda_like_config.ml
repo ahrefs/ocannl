@@ -545,14 +545,16 @@ struct
     | Ops.Int32_prec _, 4 -> "int32x4_t"
     | Ops.Int64_prec _, 2 -> "int64x2_t"
     | Ops.Byte_prec _, 16 -> "int8x16_t"
-    (* Fp8 needs [__hip_fp8_e5m2] elements: [Set_from_vec] assigns them to the fp8 array cells
-       without a cast, and [__hip_fp8_e5m2] has no assignment from integer types. *)
+    (* Fp8 needs the dialect's fp8 elements ([Dialect.fp8_typ]: [__nv_fp8_e5m2] on CUDA,
+       [__hip_fp8_e5m2] on HIP): [Set_from_vec] assigns them to the fp8 array cells without a cast,
+       and the fp8 type has no assignment from integer types. *)
     | Ops.Fp8_prec _, 16 -> "fp8x16_t"
     | Ops.Uint16_prec _, 8 -> "uint16x8_t"
     | Ops.Uint32_prec _, 4 -> "uint32x4_t"
     | Ops.Uint64_prec _, 2 -> "uint64x2_t"
-    (* Like fp8, bfloat16 needs [__hip_bfloat16] elements rather than raw [unsigned short] bits:
-       [Set_from_vec] assigns them to the array cells without a cast. Mirrors the CUDA backend. *)
+    (* Like fp8, bfloat16 needs the dialect's bfloat16 elements ([Dialect.bf16_typ]: [__nv_bfloat16]
+       on CUDA, [__hip_bfloat16] on HIP) rather than raw [unsigned short] bits: [Set_from_vec]
+       assigns them to the array cells without a cast. *)
     | Ops.Bfloat16_prec _, 8 -> "bfloat16x8_t"
     | Ops.Half_prec _, 8 -> "half8_t"
     | _, 1 -> typ_of_prec prec
