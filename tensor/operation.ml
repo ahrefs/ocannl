@@ -13,7 +13,7 @@ open struct
   let grad t = (Option.value_exn ~here:[%here] ~message:"No-gradient tensor" t.Tensor.diff).grad
 end
 
-(* After gh-ocannl-333 there is no host copy on a tensor node: value access is an on-demand,
+(* There is no host copy on a tensor node (gh-ocannl-333): value access is an on-demand,
    context-mediated device-to-host transfer. The [At] accessors therefore take an explicit
    [(context, tensor)] pair. Setters return the updated context (it carries initialized-node
    tracking); discard it when writing to an already-initialized node. *)

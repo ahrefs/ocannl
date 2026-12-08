@@ -44,10 +44,10 @@ let params_idents params =
       | Pparam_newtype _ -> [])
 
 (* An inline declaration is lifted: bound where the enclosing [()] is applied, or without one where
-   the function is defined. A field of it that names a parameter bound later than that used to be
+   the function is defined. A field of it that names a parameter bound later than that would be
    OCaml's "Unbound value" at the parameter's use, or a silent capture of an outer value of the same
-   name (gh-ocannl-1987); and so did a name bound in the body (gh-ocannl-2058). [late]: those names,
-   innermost first. *)
+   name (gh-ocannl-1987); and so would a name bound in the body (gh-ocannl-2058). [late]: those
+   names, innermost first. *)
 let guard_late ~late ~decl (e : expression) =
   let found = ref None in
   let bind_pattern bound pat = Set.union bound (collect_pat_idents pat) in
@@ -1260,9 +1260,8 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
         tensor_operand_evidence name orig_body && not (rebinds name orig_body)
       in
       (* The parameter labelled [label] is the [string list] that enriches the result's label,
-         unless it is a tensor by the evidence above (gh-ocannl-1987): accepted since
-         gh-ocannl-1885, it was ignored. Without [()], inline declarations cannot take it: they are
-         created when the function is defined. *)
+         unless it is a tensor by the evidence above (gh-ocannl-1885, gh-ocannl-1987). Without [()],
+         inline declarations cannot take it: they are created when the function is defined. *)
       let is_label_list ?(shadowed = []) pat =
         match pat.ppat_desc with
         | Ppat_var { txt; _ } ->

@@ -64,6 +64,10 @@ open DSL_modules
 
 (* Bits-preserving conversion: ids in [2^31, 2^32) are valid uint32 values whose int32
    representation is negative, so [of_int_exn] would wrongly reject them. *)
+let set_uint32_id ~fn_name genarray idx id =
+  if id < 0 || id > 0xFFFF_FFFF then
+    invalid_arg [%string "%{fn_name}: id %{id#Int} is out of the uint32 range"];
+  Bigarray.Genarray.set genarray idx (Int32.of_int_trunc id)
 
 (** Convert a list of integers to a compact tensor of class IDs (no [num_classes] allocation).
     @param lst List of integer class indices (0-based)
@@ -71,11 +75,6 @@ open DSL_modules
       A tensor of shape [len] (a [len]-sized batch axis) holding the IDs in uint32 precision, so
       that the gh-343 embedding gather can guard the dynamic index with native integer comparisons
       (no double-precision guard, no integrality check). *)
-let set_uint32_id ~fn_name genarray idx id =
-  if id < 0 || id > 0xFFFF_FFFF then
-    invalid_arg [%string "%{fn_name}: id %{id#Int} is out of the uint32 range"];
-  Bigarray.Genarray.set genarray idx (Int32.of_int_trunc id)
-
 let class_ids_of_int_list ?(label = "class_ids") lst =
   let open Bigarray in
   let arr = lst |> Array.of_list in
@@ -260,7 +259,9 @@ let%op cross_entropy_loss ~spec ?mask ?normalize_by () ~logits ~targets =
 
 (** Strategy for positional encoding in attention / transformer blocks. *)
 type position_embedding =
-  | Learned_additive  (** Current default: learned parameter added to input embeddings. *)
+  | Learned_additive
+      (** Learned parameter added to input embeddings, by the model ([Demo_models.transformer]'s
+          default); the blocks here add nothing for it, and default to [No_pos_embed]. *)
   | Sinusoidal_additive of { enc_encoding : Tensor.t; dec_encoding : Tensor.t }
       (** Fixed sinusoidal encoding added to input embeddings. Use separate tensors for encoder and
           decoder when [d_enc <> d_dec]. For equal widths, the same tensor can be passed for both.

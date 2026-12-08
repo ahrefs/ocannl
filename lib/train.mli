@@ -50,8 +50,7 @@ val set_virtual : Ir.Tnode.t -> unit
 
 val every_non_literal_materialized : Tensor.t -> unit
 (** Materializes every non-literal embedded tensor node of [t] (so its value is inspectable on
-    demand via the context). Replaces the old [every_non_literal_on_host] now that there is no
-    hosted memory mode (gh-ocannl-333). *)
+    demand via the context). *)
 
 (** {2 Forward, backprop and the optimizer} *)
 
@@ -412,8 +411,8 @@ val init_params :
   ?reinit_all:bool -> Context.t -> Ir.Indexing.unit_bindings -> Tensor.t -> Context.t
 (** [init_params] initializes the parameters of [t], via running their forward code or copying from
     the host as appropriate. If [reinit_all] is true, all parameters are reinitialized, otherwise
-    only the parameters that are not in [ctx.ctx_buffers] are initialized. The initialization
-    routine runs once, with every launch parameter of the bindings at 0. *)
+    only the parameters [ctx] has not initialized yet ({!Context.is_initialized}) are initialized.
+    The initialization routine runs once, with every launch parameter of the bindings at 0. *)
 
 val run_once :
   ?output_cd_file:bool ->
@@ -431,9 +430,9 @@ val run_once :
 (** [run_once] is a wrapper around {!init_params} that additionally runs code of [f t] and returns
     the context. If [skip_init] is true (false by default), no initialization is performmed. If
     [reinit_all] is true (false by default), all parameters are reinitialized, otherwise only the
-    parameters that are not in [ctx.ctx_buffers] are initialized. The routine of [f t] runs once,
-    with each launch parameter of [bindings] at the value [launch_values] gives it; an unranged one
-    it leaves out runs at 0, and a RANGED one it leaves out (a batch-slice index, a ranged static
+    parameters [ctx] has not initialized yet are initialized. The routine of [f t] runs once, with
+    each launch parameter of [bindings] at the value [launch_values] gives it; an unranged one it
+    leaves out runs at 0, and a RANGED one it leaves out (a batch-slice index, a ranged static
     index, a symbolic extent) is refused, naming it, before anything is initialized or compiled: 0
     would silently run only the first slice (gh-ocannl-1629, the gh-ocannl-940 contract). To run
     every value of a range, compile with {!to_routine} and iterate with {!sequential_loop}. A value
