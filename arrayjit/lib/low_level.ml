@@ -6383,41 +6383,12 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         below) retract in [cleanup_virtual_llc]'s [Local_scope] arm via
         [retractable_observable_scopes]. *)
      let rec retract_proc (llc : t) : t =
-       match llc with
-       | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _ | Zero_out _
-         ->
-           llc
-       | Seq (a, b) -> Seq (retract_proc a, retract_proc b)
-       | For_loop ({ body; _ } as fl) -> For_loop { fl with body = retract_proc body }
-       | Scan_loop ({ carried; body; _ } as sl) ->
-           Scan_loop
-             {
-               sl with
-               carried = List.map carried ~f:(fun c -> { c with init = retract_scalar c.init });
-               body = retract_proc body;
-             }
-       | If { cond = c, prec; body } ->
-           If { cond = (retract_scalar c, prec); body = retract_proc body }
-       | Set ({ llsc; _ } as s) -> Set { s with llsc = retract_scalar llsc }
-       | Set_local (id, llsc) -> Set_local (id, retract_scalar llsc)
-       | Set_dynamic ({ dyn_value = v, prec; llsc; _ } as sd) ->
-           Set_dynamic { sd with dyn_value = (retract_scalar v, prec); llsc = retract_scalar llsc }
-       | Set_from_vec ({ arg = a, prec; _ } as sfv) ->
-           Set_from_vec { sfv with arg = (retract_scalar a, prec) }
-       | Tile_mma ({ fallback; _ } as tm) -> Tile_mma { tm with fallback = retract_proc fallback }
+       map_stmt_children ~stmt:retract_proc ~scalar:retract_scalar llc
      and retract_scalar (llsc : scalar_t) : scalar_t =
        match llsc with
-       | Local_scope ({ id; body; orig_indices; _ } as ls) ->
-           if Set.mem retractable_observable_scopes id then Get (id.tn, orig_indices)
-           else Local_scope { ls with body = retract_proc body }
-       | Get_dynamic ({ dyn_value = v, prec; _ } as gd) ->
-           Get_dynamic { gd with dyn_value = (retract_scalar v, prec) }
-       | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-           Ternop (op, (retract_scalar a, pa), (retract_scalar b, pb), (retract_scalar c, pc))
-       | Binop (op, (a, pa), (b, pb)) -> Binop (op, (retract_scalar a, pa), (retract_scalar b, pb))
-       | Unop (op, (a, pa)) -> Unop (op, (retract_scalar a, pa))
-       | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-           llsc
+       | Local_scope { id; orig_indices; _ } when Set.mem retractable_observable_scopes id ->
+           Get (id.tn, orig_indices)
+       | _ -> map_scalar_children ~stmt:retract_proc ~scalar:retract_scalar llsc
      in
      Hashtbl.map_inplace optim_ctx.computations ~f:(fun comps ->
          List.map comps ~f:(fun (idcs, body) -> (idcs, retract_proc body))));
