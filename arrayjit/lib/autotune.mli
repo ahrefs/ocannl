@@ -3338,18 +3338,18 @@ val sample_window :
   unit ->
   timing_sample list
 (** The sampling policy shared by calibration and the timed loop (gh-ocannl-855), returning the
-    window itself, oldest first; {!window_result} reads it. Takes at least [max 16 repeats] samples;
-    after that floor is met, tops up until their accumulated [per_launch_ms] reaches ~25 ms or 64
-    samples have been taken. Thus [repeats > 64] deliberately overrides the top-up limit. [prior]
-    (default empty) is a window already taken, which the loop resumes under the same stopping rule
-    rather than restarting (gh-ocannl-1074): a resumed window stops exactly where one uninterrupted
-    window over the same samples would, so it takes no fresh sample when [prior] already meets the
-    floor and the top-up budget. [hopeless] (default: never) is asked after every fresh sample with
-    the window so far, oldest first, and when it answers the loop raises {!Timing_hopeless} at once
-    (gh-ocannl-1527). [bounded] (default: never, gh-ocannl-1666) is asked before each fresh sample
-    once the window holds [max 1 repeats] samples; when it answers [true] the window ends there and
-    is returned -- an admitted reading, unlike a hopeless one. {!window_bounded} is the rule the
-    tuner passes. *)
+    window itself, oldest first; {!window_result} reads it. A window neither [bounded] nor
+    [hopeless] stops early takes at least [max 16 repeats] samples; after that floor is met, it tops
+    up until their accumulated [per_launch_ms] reaches ~25 ms or 64 samples have been taken. Thus
+    [repeats > 64] deliberately overrides the top-up limit. [prior] (default empty) is a window
+    already taken, which the loop resumes under the same stopping rule rather than restarting
+    (gh-ocannl-1074): a resumed window stops exactly where one uninterrupted window over the same
+    samples would, so it takes no fresh sample when [prior] already meets the floor and the top-up
+    budget. [hopeless] (default: never) is asked after every fresh sample with the window so far,
+    oldest first, and when it answers the loop raises {!Timing_hopeless} at once (gh-ocannl-1527).
+    [bounded] (default: never, gh-ocannl-1666) is asked before each fresh sample once the window
+    holds [max 1 repeats] samples; when it answers [true] the window ends there and is returned --
+    an admitted reading, unlike a hopeless one. {!window_bounded} is the rule the tuner passes. *)
 
 val window_result : timing_sample list -> timing_result
 (** A window's reading: its minimum [per_launch_ms], its sample count, its [spread], and a
@@ -3537,18 +3537,20 @@ val fit_queued_batch_depth_between_with_cap :
     fit whose marginal work alone exceeds the target can return depth 1 whatever [min_depth] says.
     The two observations separate fixed synchronization cost from marginal launch cost, so even a
     shallow provisional batch reaches the ~10 ms contention scale rather than counting a fraction of
-    the fixed cost against every launch. A probe exactly at the target keeps its depth; one that
-    overshoots is interpolated back inside the measured bracket. An already-target-sized [base_ms]
-    is retained only when the pair's inferred fixed component is below the target and no more
-    negative than a quarter of the larger of the target and [base_ms] (the noise tolerance matching
-    the 25% confirmation step, relative to the base's wall since gh-ocannl-1098 so that a slow
-    candidate's slightly superlinear pair still fits), and only when the base is the fit's first
-    target crossing; a resolved base further over the target projects to that crossing instead,
-    shallower than the base. This is the depth-separated confirmation that keeps a shared fixed
-    stall or a physically invalid fit from selecting a shallow final depth while preserving
-    legitimate submit/sync overhead. An unresolved pair requests a doubled retry and returns [nan]
-    for the wall rather than jumping to the cap or labeling the shallow probe as a cap-wall
-    estimate; repeated unresolved batch pairs eventually reach [max_depth], which
+    the fixed cost against every launch. Where a resolved fit's crossing lies between the base and
+    the probe, a probe exactly at the target keeps its depth and one that overshoots is interpolated
+    back inside that bracket; a fixed term at or over the target instead sizes the batch by one
+    target of marginal work, and the returned [verdict] names which branch chose the depth. An
+    already-target-sized [base_ms] is retained only when the pair's inferred fixed component is
+    below the target and no more negative than a quarter of the larger of the target and [base_ms]
+    (the noise tolerance matching the 25% confirmation step, relative to the base's wall since
+    gh-ocannl-1098 so that a slow candidate's slightly superlinear pair still fits), and only when
+    the base is the fit's first target crossing; a resolved base further over the target projects to
+    that crossing instead, shallower than the base. This is the depth-separated confirmation that
+    keeps a shared fixed stall or a physically invalid fit from selecting a shallow final depth
+    while preserving legitimate submit/sync overhead. An unresolved pair requests a doubled retry
+    and returns [nan] for the wall rather than jumping to the cap or labeling the shallow probe as a
+    cap-wall estimate; repeated unresolved batch pairs eventually reach [max_depth], which
     {!calibrate_and_time_with_retry_observer} then bounds by the deepest depth measured within the
     target (gh-ocannl-1096). Exposed as the deterministic calibration policy seam for tests. *)
 

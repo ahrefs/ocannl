@@ -49,8 +49,9 @@ let uppercase_key_char c = Char.is_uppercase c || Char.is_digit c || Char.equal 
 let non_config_env_key key =
   String.is_prefix key ~prefix:"TOOL_" || String.is_prefix key ~prefix:"LOG_LEVEL_"
 
-(* Discovery and classification both come from the registry-independent grammar in [Utils]. This
-   still finds a REMOVED key: the parser recognizes shape, never registry membership. *)
+(* Discovery and classification both come from the registry-independent grammar in [Config_token]
+   (test/support). This still finds a REMOVED key: the parser recognizes shape, never registry
+   membership. *)
 let cli_name_prefixes = Config_token.config_token_command_line_prefixes
 let cli_key_char c = Char.is_alpha c || Char.is_digit c || Char.equal c '_' || Char.equal c '-'
 
