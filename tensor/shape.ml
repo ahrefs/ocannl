@@ -4560,12 +4560,12 @@ let compute_row_product env (row : Row.t) : int option =
   row_product 100 row
 
 (** The row a capture reference bound to [row_var] carries past the closure (see
-    {!publish_ref_solutions}): the axes of its solution in [env], without projection ids, when that
-    solution is closed and every axis is a [Dim] or a [Sym]; [None] otherwise. *)
+    {!publish_ref_solutions}): the axes of its solution in [env], without projection ids or site
+    tags, when that solution is closed and every axis is a [Dim] or a [Sym]; [None] otherwise. *)
 let carried_row_of env row_var =
   let row = Row.subst_row env (Row.get_row_for_var Row.empty_provenance row_var) in
   let carried = function
-    | Row.Dim d -> Some (Row.Dim { d with proj_id = None })
+    | Row.Dim d -> Some (Row.Dim { d with proj_id = None; site = None })
     | Row.Sym s -> Some (Row.Sym { s with sym_proj_id = None })
     | Row.Var _ | Row.Affine _ | Row.Concat _ -> None
   in

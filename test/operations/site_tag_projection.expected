@@ -1,0 +1,10 @@
+two size-5 axes tagged with one site: the local solve leaves nothing unsolved: true
+two size-5 axes tagged with one site: each axis is iterated: true
+two size-5 axes tagged with one site: the axes have iterators of their own: true
+two size-5 axes tagged with one site: the step has two product iterators: true
+two size-5 axes tagged with one site: each solved axis still prints its site s56: true
+a size-1 axis tagged 54 beside projection id 54: the local solve leaves nothing unsolved: true
+a size-1 axis tagged 54 beside projection id 54: x is iterated: true
+a size-1 axis tagged 54 beside projection id 54: e is iterated: true
+a size-1 axis tagged 54 beside projection id 54: x and e have iterators of their own: true
+a size-1 axis tagged 54 beside projection id 54: the size-1 axis c indexes at 0: true
