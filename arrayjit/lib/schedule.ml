@@ -2904,18 +2904,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
     go (Map.empty (module Indexing.Symbol)) opt.llc;
     (!tbl, Option.value !outer_bounds ~default:(Map.empty (module Indexing.Symbol)))
   in
-  let static_bounds =
-    List.fold app.static_indices
-      ~init:(Map.empty (module Indexing.Symbol))
-      ~f:(fun env { Indexing.static_symbol; static_range; used_as_extent; used_as_slice = _ } ->
-        let iv =
-          match static_range with
-          | Some range when range > 0 && used_as_extent -> Interval.of_int_range 0 range
-          | Some range when range > 0 -> Interval.of_int_range 0 (range - 1)
-          | _ -> Interval.top
-        in
-        Map.set env ~key:static_symbol ~data:iv)
-  in
+  let static_bounds = Low_level.static_intervals app.static_indices in
   (* The serial localizer's zero-forwarding proof also licenses a private tile's opening value. The
      entire target RMW must be in [over], including EVERY repeated-cell loop; otherwise resetting
      the tile would drop contributions made by an enclosing reduction. The original initializer may

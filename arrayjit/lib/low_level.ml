@@ -6837,26 +6837,26 @@ let without_node_bounds f =
   Stdlib.Domain.DLS.set suppress_node_bounds true;
   Exn.protect ~f ~finally:(fun () -> Stdlib.Domain.DLS.set suppress_node_bounds prior)
 
+let static_intervals (static_indices : Indexing.static_symbol list) =
+  List.fold static_indices
+    ~init:(Map.empty (module Indexing.Symbol))
+    ~f:(fun env { Indexing.static_symbol; static_range; used_as_extent; used_as_slice = _ } ->
+      (* [static_range] is a declared-bounds slot ([None] = unbounded, hence top); see
+         docs/design/signed-index-precision.md on bind-time validation. A symbolic extent (gh-490)
+         is a size, bind-validated inclusively: its value ranges over [0, range]. *)
+      let iv =
+        match static_range with
+        | Some range when range > 0 && used_as_extent -> Interval.of_int_range 0 range
+        | Some range when range > 0 -> Interval.of_int_range 0 (range - 1)
+        | _ -> Interval.top
+      in
+      Map.set env ~key:static_symbol ~data:iv)
+
 let ienv_of_static_indices ?node_bounds (static_indices : Indexing.static_symbol list) =
   let node_bounds =
     match node_bounds with Some b -> b | None -> not (Stdlib.Domain.DLS.get suppress_node_bounds)
   in
-  let sym_env =
-    List.fold static_indices
-      ~init:(Map.empty (module Indexing.Symbol))
-      ~f:(fun env { Indexing.static_symbol; static_range; used_as_extent; used_as_slice = _ } ->
-        (* [static_range] is a declared-bounds slot ([None] = unbounded, hence top); see
-           docs/design/signed-index-precision.md on bind-time validation. A symbolic extent (gh-490)
-           is a size, bind-validated inclusively: its value ranges over [0, range]. *)
-        let iv =
-          match static_range with
-          | Some range when range > 0 && used_as_extent -> Interval.of_int_range 0 range
-          | Some range when range > 0 -> Interval.of_int_range 0 (range - 1)
-          | _ -> Interval.top
-        in
-        Map.set env ~key:static_symbol ~data:iv)
-  in
-  { sym_env; memo = Phys_memo.create 64; node_bounds }
+  { sym_env = static_intervals static_indices; memo = Phys_memo.create 64; node_bounds }
 
 let ienv_extend ienv sym ~from_ ~to_ =
   {

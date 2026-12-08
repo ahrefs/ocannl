@@ -2278,6 +2278,13 @@ val without_node_bounds : (unit -> 'a) -> 'a
     autotuner's replay of a saved schedule must rebuild the very code it was saved against. Less
     folding is always sound: a guard left in place is only checked at run time. *)
 
+val static_intervals : Indexing.static_symbol list -> Interval.t Map.M(Indexing.Symbol).t
+(** The values each static symbol can take, as bind-time validation admits them
+    (docs/design/signed-index-precision.md): a symbol [used_as_extent] is a size, ranging over
+    [[0, range]]; any other bounded static is an index, ranging over [[0, range - 1]]; an unbounded
+    one (or a non-positive range) is [Interval.top]. The static-symbol environment interval folding
+    starts from, and what [Schedule.Privatize]'s transfer-bounds totality reads for statics. *)
+
 val canonicalize_sub_accumulations : t -> t
 (** gh-ocannl-2542: rewrite float subtractive self-accumulations [tn[idcs] := tn[idcs] - b] inside a
     live enclosing [For_loop] whose index does not appear in [idcs] (and with [b] free of [tn]) to
