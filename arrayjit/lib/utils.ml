@@ -2379,25 +2379,29 @@ let artifacts_subdir () =
 
 let is_directory d = try Stdlib.Sys.is_directory d with Stdlib.Sys_error _ -> false
 
-(* The artifact tree [base]'s directory for this process, [base/<prefix>] (or [base] itself under
-   the flat layout), as a path only: nothing is created, locked or removed. *)
-let artifacts_dir_path base =
-  match artifacts_subdir () with None -> base | Some p -> filename_concat base p
+(* The artifact tree [base]'s directory in the [scope] an {!artifacts_subdir} answer names,
+   [base/<prefix>] (or [base] itself under the flat layout), as a path only: nothing is created,
+   locked or removed. The functions below take the scope resolved once, so that a caller that
+   resolved a path earlier -- the debug runtime, at initialization -- prepares that path's directory
+   even after a stated [build_files_prefix] moved this process's current one. *)
+let artifacts_dir_path ~scope base =
+  match scope with None -> base | Some p -> filename_concat base p
 
 (** [artifact_lookup base fname] is where the artifact [fname] of the tree [base] is, computed and
     nothing more: the path {!build_file} and {!diagn_log_file} answer for it, without their
     preparation for a write. A read-only caller -- a lookup that names an artifact for another
     program, or resolves one it may never write -- uses this, so it creates, locks and deletes
     nothing (gh-ocannl-2570). *)
-let artifact_lookup base fname = filename_concat (artifacts_dir_path base) @@ clean_filename fname
+let artifact_lookup base fname =
+  filename_concat (artifacts_dir_path ~scope:(artifacts_subdir ()) base) @@ clean_filename fname
 
 (* Creates [base], then its directory for this process, when missing. Best effort: a failed [mkdir]
    is ignored. It tolerates mkdir races between concurrently running tests, and a caller that only
    needs the path must not fail on it. A writer meets the failure as the [Sys_error] of its own
    open, or, when it cannot see one, through {!require_artifact_dir}. The checks are explicit: an
    [assert] here would be skipped, and nothing created, under [-noassert]. *)
-let ensure_artifacts_dir base =
-  let dir = artifacts_dir_path base in
+let ensure_artifacts_dir ~scope base =
+  let dir = artifacts_dir_path ~scope base in
   let ensure d =
     if not (is_directory d) then try Stdlib.Sys.mkdir d 0o777 with Stdlib.Sys_error _ -> ()
   in
@@ -2437,17 +2441,20 @@ module Artifacts_lock = struct
 
   (* Absolute, so that a process that changes its working directory between writes holds the lock of
      each directory it writes in, not only the first one's. *)
-  let path base =
+  let path_in ~scope base =
     let path =
-      match artifacts_subdir () with
+      match scope with
       | Some p -> filename_concat base (p ^ suffix)
       | None -> filename_concat base suffix
     in
     if Stdlib.Filename.is_relative path then Stdlib.Filename.concat (Stdlib.Sys.getcwd ()) path
     else path
 
+  let path base = path_in ~scope:(artifacts_subdir ()) base
+
   (* World-writable before the umask: every account that writes artifacts here needs to open it. *)
-  let open_ base = Unix.openfile (path base) [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o666
+  let open_ ~scope base =
+    Unix.openfile (path_in ~scope base) [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o666
 
   (* Best effort: where the lock cannot be taken (a file system without locks) the process goes
      unprotected, as every process did before gh-ocannl-1335. Blocking: a sibling about to write
@@ -2457,10 +2464,10 @@ module Artifacts_lock = struct
   let hold =
     let mutex = Stdlib.Mutex.create () in
     let holds : (string, Unix.file_descr option) Hashtbl.t = Hashtbl.create (module String) in
-    fun base ->
+    fun ~scope base ->
       (* With this process's id: POSIX does not carry record locks across [fork], so a forked child,
          inheriting the table, takes the lock afresh. *)
-      let key = Printf.sprintf "%d:%s" (os_process_id ()) (path base) in
+      let key = Printf.sprintf "%d:%s" (os_process_id ()) (path_in ~scope base) in
       Stdlib.Mutex.protect mutex (fun () ->
           if not (Hashtbl.mem holds key) then
             let fd =
@@ -2468,9 +2475,9 @@ module Artifacts_lock = struct
                 let fd =
                   (* A shared lock needs only read access: an account that cannot write another's
                      lock file still holds it. *)
-                  try open_ base
+                  try open_ ~scope base
                   with Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) ->
-                    Unix.openfile (path base) [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0
+                    Unix.openfile (path_in ~scope base) [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0
                 in
                 try
                   Unix.lockf fd Unix.F_RLOCK 0;
@@ -2776,7 +2783,7 @@ let remove_scoped_artifacts_dir =
      no lock file can be created, or the file system has no locks -- leaves the cleanup as it was
      before: owner-named artifacts of running owners stay, everything else goes. *)
   let force_clean_up = force_clean_up_artifacts_on_startup in
-  let remove_root ~base root =
+  let remove_root ~scope ~base root =
     (* Tried whenever [base] is a directory, [root] or not: a root absent now may be created, and
        written into under its lock, by a sibling before the removal below reads it. *)
     let lock =
@@ -2785,7 +2792,7 @@ let remove_scoped_artifacts_dir =
           (* Nothing to remove; whatever appears here from now on is a sibling's. *)
           `Absent
       | Some Unix.S_DIR -> (
-          match Artifacts_lock.open_ base with
+          match Artifacts_lock.open_ ~scope base with
           | exception Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) ->
               (* A lock file another account created, which this one cannot open for writing:
                  whoever shares the directory may hold it, so take it as held. *)
@@ -2811,7 +2818,8 @@ let remove_scoped_artifacts_dir =
               "OCANNL: force_clean_up_artifacts_on_startup: emptying %s although a running process \
                holds its lock %s (%s); that process's artifacts there are removed.\n\
                %!"
-              root (Artifacts_lock.path base)
+              root
+              (Artifacts_lock.path_in ~scope base)
               (if holder > 0 then
                  Printf.sprintf "held by pid %d, one of possibly several holders" holder
                else "holder pid unknown");
@@ -2827,12 +2835,12 @@ let remove_scoped_artifacts_dir =
      test cannot delete the in-flight artifacts of a concurrently running one. If the artifact root
      itself is a symlink, skip the scoped cleanup rather than follow it: appending the subdirectory
      would resolve through the link, deleting files outside the working tree. *)
-  fun base ->
-    match artifacts_subdir () with
-    | None -> remove_root ~base base
+  fun ~scope base ->
+    match scope with
+    | None -> remove_root ~scope ~base base
     | Some p -> (
         match lstat_kind base with
-        | Some Unix.S_DIR -> remove_root ~base (filename_concat base p)
+        | Some Unix.S_DIR -> remove_root ~scope ~base (filename_concat base p)
         | Some _ | None -> ())
 
 (* [artifacts_tree_gate ~clean base] answers the preparation that every write into the artifact tree
@@ -2849,12 +2857,12 @@ let remove_scoped_artifacts_dir =
 let artifacts_tree_gate ~clean base =
   let mutex = Stdlib.Mutex.create () in
   let attempted = Atomic.make false in
-  fun () ->
+  fun ~scope ->
     if not (Atomic.get attempted) then
       Stdlib.Mutex.protect mutex (fun () ->
           if not (Atomic.get attempted) then
             Exn.protect
-              ~f:(fun () -> if clean then remove_scoped_artifacts_dir base)
+              ~f:(fun () -> if clean then remove_scoped_artifacts_dir ~scope base)
               ~finally:(fun () -> Atomic.set attempted true))
 
 let prepare_build_files = artifacts_tree_gate ~clean:clean_up_build_files_on_startup "build_files"
@@ -2864,16 +2872,19 @@ let prepare_log_files = artifacts_tree_gate ~clean:clean_up_log_files_on_startup
     [build_files/<prefix>/], where the prefix defaults to the executable's base name. The first
     call, of this and of every writer below, runs the tree's cleanup ({!artifacts_tree_gate}). *)
 let build_files_dir () =
-  prepare_build_files ();
-  ensure_artifacts_dir "build_files"
+  let scope = artifacts_subdir () in
+  prepare_build_files ~scope;
+  ensure_artifacts_dir ~scope "build_files"
 
 (** [build_file fname] is the path of the artifact [fname] in {!build_files_dir}, the same string as
     {!artifact_lookup}[ "build_files" fname]. Asking for it declares that this process writes there:
     from then on, the cleanup of a concurrently running process of the same executable leaves this
     process's artifacts alone. *)
 let build_file fname =
-  let dir = build_files_dir () in
-  Artifacts_lock.hold "build_files";
+  let scope = artifacts_subdir () in
+  prepare_build_files ~scope;
+  let dir = ensure_artifacts_dir ~scope "build_files" in
+  Artifacts_lock.hold ~scope "build_files";
   filename_concat dir @@ clean_filename fname
 
 let routine_artifact_path ?suffix ~extension name =
@@ -2897,16 +2908,21 @@ let kept_library_file ~run_id base_name =
     [log_files/<prefix>/], sharing the prefix resolution of {!build_files_dir}; its first call runs
     the tree's cleanup, as {!build_files_dir}'s does. *)
 let log_files_dir () =
-  prepare_log_files ();
-  ensure_artifacts_dir "log_files"
+  let scope = artifacts_subdir () in
+  prepare_log_files ~scope;
+  ensure_artifacts_dir ~scope "log_files"
+
+(* [diagn_log_file], in the given scope. *)
+let log_file_in ~scope fname =
+  prepare_log_files ~scope;
+  let dir = ensure_artifacts_dir ~scope "log_files" in
+  Artifacts_lock.hold ~scope "log_files";
+  filename_concat dir @@ clean_filename fname
 
 (** [diagn_log_file fname] is the path of the log [fname] in {!log_files_dir}, the same string as
     {!log_file_lookup}[ fname]; like {!build_file}, asking for it protects this process's logs from
     a concurrently running sibling's cleanup. *)
-let diagn_log_file fname =
-  let dir = log_files_dir () in
-  Artifacts_lock.hold "log_files";
-  filename_concat dir @@ clean_filename fname
+let diagn_log_file fname = log_file_in ~scope:(artifacts_subdir ()) fname
 
 let () =
   (* Temporary libraries of processes that are gone (gh-ocannl-1268). A cc compile removes its
@@ -2931,6 +2947,18 @@ let () =
           | Some owner when (not (library_owner_running owner)) && past_load_window path -> (
               try Stdlib.Sys.remove path with Stdlib.Sys_error _ -> ())
           | Some _ | None -> ())
+
+(* The debug log's stem and the scope its path was resolved in, when the runtime writes a file; set
+   once, while [get_local_debug_runtime] below initializes. *)
+let debug_log_file : (string * string option) option ref = ref None
+let debug_log_prepared = Atomic.make false
+
+(* Prepares the debug log for writing -- its tree cleaned once, its directory created, its lock held
+   -- in the scope its path was resolved in, the first time it is called. *)
+let prepare_debug_log () =
+  if not (Atomic.get debug_log_prepared) then (
+    Option.iter !debug_log_file ~f:(fun (stem, scope) -> ignore (log_file_in ~scope stem : string));
+    Atomic.set debug_log_prepared true)
 
 let get_local_debug_runtime =
   let snapshot_every_sec =
@@ -3068,6 +3096,7 @@ let get_local_debug_runtime =
   (* The log a file-backed runtime writes: the database backend writes one even when the main domain
      logs to stdout. *)
   let log_stem = match (backend, file_stem) with `Db, None -> Some name | _, stem -> stem in
+  debug_log_file := Option.map log_stem ~f:(fun stem -> (stem, artifacts_subdir ()));
   let runtime =
     match (backend, filename) with
     | `Flushing, None ->
@@ -3102,16 +3131,25 @@ let get_local_debug_runtime =
   in
   match log_stem with
   | None -> runtime
-  | Some stem ->
-      (* ppx_minidebug opens its files only once a runtime is asked for, so the log tree is prepared
-         (cleaned once, created, its lock held) at the first request -- before any file is opened,
-         and only by a process that asks for a runtime at all. *)
-      let prepared = Atomic.make false in
+  | Some _ ->
+      (* The log is prepared before ppx_minidebug can open a file, and no earlier. The printbox
+         runtime opens its [.raw] companion when a thread first asks for it, so it is prepared at
+         that request. The database and flushing runtimes open their files only at a log level above
+         0 (the flushing one when a thread first asks for it, the database one at its first entry),
+         so they are prepared at the first request that finds the level above 0 -- the configured
+         level, at the first request, or one [set_log_level] raised since: a build with tracing
+         compiled in asks for the runtime while [Utils] initializes ([restore_settings]), and at
+         level 0 that prepares nothing, so a read-only lookup still removes nothing. [set_log_level]
+         prepares the log before raising the level from 0. *)
+      let opens_on_request = match backend with `Printbox -> true | `Flushing | `Db -> false in
       fun () ->
-        if not (Atomic.get prepared) then (
-          ignore (diagn_log_file stem : string);
-          Atomic.set prepared true);
-        runtime ()
+        (* Before the first request the runtime's level is the configured one. *)
+        if opens_on_request || original_log_level > 0 then prepare_debug_log ();
+        let rt = runtime () in
+        (if not (Atomic.get debug_log_prepared) then
+           let module D = (val rt) in
+           if !D.log_level > 0 then prepare_debug_log ());
+        rt
 
 let _get_local_debug_runtime = get_local_debug_runtime
 
@@ -3126,7 +3164,9 @@ let%diagn_sexp set_log_level level =
   settings.log_level <- level;
   [%log
     "Set log_level to",
-    (Debug_runtime.log_level := level;
+    (* A level above 0 lets the runtime write: its log is prepared first (gh-ocannl-2570). *)
+    (if level > 0 then prepare_debug_log ();
+     Debug_runtime.log_level := level;
      level
       : int)]
 
