@@ -2365,9 +2365,13 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
           else
             ( Rows_constr { r = [ r ]; constr; origin } :: extras,
               env (* Wait for more shape inference. *) ))
+    (* Once stored, [constr] is what [v] holds: the conjunction of the constraint reduced by [r]'s
+       flanks with [v]'s earlier one, no longer a constraint on [r]. Matching it against [r]'s
+       flanks would close [v] to empty and pair its dims with the flank axes (gh-ocannl-2632), so a
+       stored [Exact] takes the [Row_var] arm below, which returns what the store phase derived, as
+       for a first store. *)
     | { beg_dims; dims; bcast = Row_var v; _ }, Exact exact_dims
-      when List.length beg_dims + List.length dims >= List.length exact_dims ->
-        assert (not stored);
+      when (not stored) && List.length beg_dims + List.length dims >= List.length exact_dims ->
         if List.length dims + List.length beg_dims > List.length exact_dims then
           raise
           @@ Shape_error
@@ -2412,6 +2416,7 @@ and apply_row_constraint ~depth stage origin (r : row) (constr : row_constraint)
           ( Rows_constr { r = [ r ]; constr; origin } :: extras,
             env (* Wait for more shape inference. *) )
     | { beg_dims; dims; bcast = Broadcastable; _ }, Exact exact_dims -> (
+        (* The store phase stores nothing for a closed row. *)
         assert (not stored);
         let row_dims = beg_dims @ dims in
         (* A closed row takes exactly the constraint's axes: no row variable absorbs a surplus. *)
