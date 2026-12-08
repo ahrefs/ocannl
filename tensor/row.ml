@@ -4377,12 +4377,12 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
             (Bounds_dim
                {
                  is_in_param;
+                 has_uniq_constr_unless;
                  res = res1;
                  opnd = opnd1;
                  glb = glb1;
                  constr = constr1;
                  origin = origin1;
-                 _;
                } as in_),
           None ) ->
           let origin = merge_origins origin origin1 in
@@ -4401,7 +4401,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                    (Bounds_dim
                       {
                         is_in_param;
-                        has_uniq_constr_unless = None;
+                        has_uniq_constr_unless;
                         glb = glb1;
                         res = res1;
                         opnd = nonredundant opnd_v opnd1;
@@ -4442,12 +4442,12 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
             (Bounds_dim
                {
                  is_in_param;
+                 has_uniq_constr_unless;
                  res = res2;
                  opnd = opnd2;
                  glb = glb2;
                  constr = constr2;
                  origin = origin2;
-                 _;
                }) ) ->
           let origin = merge_origins origin origin2 in
           let from_constr1, constr1 =
@@ -4473,7 +4473,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                    (Bounds_dim
                       {
                         is_in_param;
-                        has_uniq_constr_unless = None;
+                        has_uniq_constr_unless;
                         glb = glb2;
                         res = nonredundant res_v res2;
                         opnd = opnd2;
@@ -4484,23 +4484,23 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
             (Bounds_dim
                {
                  is_in_param = iip1;
+                 has_uniq_constr_unless = mark1;
                  res = res1;
                  opnd = opnd1;
                  glb = glb1;
                  constr = constr1;
                  origin = origin1;
-                 _;
                } as in_),
           Some
             (Bounds_dim
                {
                  is_in_param = iip2;
+                 has_uniq_constr_unless = mark2;
                  res = res2;
                  opnd = opnd2;
                  glb = glb2;
                  constr = constr2;
                  origin = origin2;
-                 _;
                }) ) ->
           let origin = merge_origins origin (merge_origins origin1 origin2) in
           let from_ = [%sexp_of: dim_var * dim_var * dim_entry] (res_v, opnd_v, drop_origin in_) in
@@ -4515,8 +4515,8 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                  ~data:
                    (Bounds_dim
                       {
-                        is_in_param = iip1;
-                        has_uniq_constr_unless = None;
+                        is_in_param = iip1 || iip2;
+                        has_uniq_constr_unless = mark1;
                         glb = glb1;
                         res = res1;
                         opnd = nonredundant ~more:opnd2 opnd_v opnd1;
@@ -4528,7 +4528,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                    (Bounds_dim
                       {
                         is_in_param = iip2;
-                        has_uniq_constr_unless = None;
+                        has_uniq_constr_unless = mark2;
                         glb = glb2;
                         res = nonredundant ~more:res1 res_v res2;
                         opnd = opnd2;
@@ -4556,12 +4556,12 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
           (Bounds_dim
              {
                is_in_param;
+               has_uniq_constr_unless;
                res = res2;
                opnd = opnd2;
                glb = Some glb2;
                constr = constr2;
                origin = origin2;
-               _;
              }) -> (
           let origin = merge_origins origin origin2 in
           (* Commit the merged GLB [glb] for [opnd_v], threading [extra] constraints (the
@@ -4576,7 +4576,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                   (Bounds_dim
                      {
                        is_in_param;
-                       has_uniq_constr_unless = None;
+                       has_uniq_constr_unless;
                        glb = Some glb;
                        res = res2;
                        opnd = opnd2;
@@ -4638,12 +4638,12 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
           (Bounds_dim
              {
                is_in_param;
+               has_uniq_constr_unless;
                res = res2;
                opnd = opnd2;
                glb = None;
                constr = constr2;
                origin = origin2;
-               _;
              } as in_) ->
           let origin = merge_origins origin origin2 in
           let from_ = [%sexp_of: dim_var * dim_entry] (opnd_v, drop_origin in_) in
@@ -4655,7 +4655,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                 (Bounds_dim
                    {
                      is_in_param;
-                     has_uniq_constr_unless = None;
+                     has_uniq_constr_unless;
                      glb = Some res;
                      res = res2;
                      opnd = opnd2;

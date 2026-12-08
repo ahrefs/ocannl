@@ -1,0 +1,52 @@
+a <= p with a fresh, then a <= q at Stage1: p is a parameter axis: true
+a <= p with a fresh, then a <= q at Stage1: a inherits the parameter flag: true
+a <= p with a fresh, then a <= q at Stage1: q, an unrelated operand, takes no flag: true
+a <= p with a fresh, then a <= q at Stage1: closing a's row at Stage7: refused: You forgot to specify the hidden dimension(s) 5
+a <= p with a fresh, then a <= q at Stage1: closing a's row at Stage7 refuses the unsized parameter axis: true
+a <= q, then a <= p with a already bounded at Stage1: p is a parameter axis: true
+a <= q, then a <= p with a already bounded at Stage1: a inherits the parameter flag: true
+a <= q, then a <= p with a already bounded at Stage1: q, an unrelated operand, takes no flag: true
+a <= q, then a <= p with a already bounded at Stage1: closing a's row at Stage7: refused: You forgot to specify the hidden dimension(s) 5
+a <= q, then a <= p with a already bounded at Stage1: closing a's row at Stage7 refuses the unsized parameter axis: true
+p <= a with a fresh (control) at Stage1: p is a parameter axis: true
+p <= a with a fresh (control) at Stage1: a, the operand, takes no flag: true
+q <= a, then p <= a with a already bounded (control) at Stage1: p is a parameter axis: true
+q <= a, then p <= a with a already bounded (control) at Stage1: a, the operand, takes no flag: true
+m <= q, q fresh at Stage1: the total marks m before the bound: true
+m <= q, q fresh at Stage1: m keeps its mark: true
+m <= q, q already bounded at Stage1: the total marks m before the bound: true
+m <= q, q already bounded at Stage1: m keeps its mark: true
+a <= m, a fresh at Stage1: the total marks m before the bound: true
+a <= m, a fresh at Stage1: m keeps its mark: true
+a <= m, a already bounded at Stage1: the total marks m before the bound: true
+a <= m, a already bounded at Stage1: m keeps its mark: true
+3 <= m, m with no GLB at Stage1: the total marks m before the bound: true
+3 <= m, m with no GLB at Stage1: m keeps its mark: true
+3 <= m twice, m with a GLB at Stage1: the total marks m before the bound: true
+3 <= m twice, m with a GLB at Stage1: m keeps its mark: true
+a <= p with a fresh, then a <= q at Stage5: p is a parameter axis: true
+a <= p with a fresh, then a <= q at Stage5: a inherits the parameter flag: true
+a <= p with a fresh, then a <= q at Stage5: q, an unrelated operand, takes no flag: true
+a <= p with a fresh, then a <= q at Stage5: closing a's row at Stage7: refused: You forgot to specify the hidden dimension(s) 5
+a <= p with a fresh, then a <= q at Stage5: closing a's row at Stage7 refuses the unsized parameter axis: true
+a <= q, then a <= p with a already bounded at Stage5: p is a parameter axis: true
+a <= q, then a <= p with a already bounded at Stage5: a inherits the parameter flag: true
+a <= q, then a <= p with a already bounded at Stage5: q, an unrelated operand, takes no flag: true
+a <= q, then a <= p with a already bounded at Stage5: closing a's row at Stage7: refused: You forgot to specify the hidden dimension(s) 5
+a <= q, then a <= p with a already bounded at Stage5: closing a's row at Stage7 refuses the unsized parameter axis: true
+p <= a with a fresh (control) at Stage5: p is a parameter axis: true
+p <= a with a fresh (control) at Stage5: a, the operand, takes no flag: true
+q <= a, then p <= a with a already bounded (control) at Stage5: p is a parameter axis: true
+q <= a, then p <= a with a already bounded (control) at Stage5: a, the operand, takes no flag: true
+m <= q, q fresh at Stage5: the total marks m before the bound: true
+m <= q, q fresh at Stage5: m keeps its mark: true
+m <= q, q already bounded at Stage5: the total marks m before the bound: true
+m <= q, q already bounded at Stage5: m keeps its mark: true
+a <= m, a fresh at Stage5: the total marks m before the bound: true
+a <= m, a fresh at Stage5: m keeps its mark: true
+a <= m, a already bounded at Stage5: the total marks m before the bound: true
+a <= m, a already bounded at Stage5: m keeps its mark: true
+3 <= m, m with no GLB at Stage5: the total marks m before the bound: true
+3 <= m, m with no GLB at Stage5: m keeps its mark: true
+3 <= m twice, m with a GLB at Stage5: the total marks m before the bound: true
+3 <= m twice, m with a GLB at Stage5: m keeps its mark: true
