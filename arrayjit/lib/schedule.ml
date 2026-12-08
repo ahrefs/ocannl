@@ -438,40 +438,29 @@ let refresh_scopes (llc : Low_level.t) : Low_level.t =
     let subst id =
       match List.Assoc.find !mapping ~equal:equal_scope_id id with Some id' -> id' | None -> id
     in
+    (* Rename the scope ids a node names itself, then let the maps rename its children. *)
     let rec code llc =
-      match llc with
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Workgroup_barrier -> llc
-      | Tile_mma ({ fallback; _ } as tm) -> Tile_mma { tm with fallback = code fallback }
-      | Declare_local { id; needs_init } -> Declare_local { id = subst id; needs_init }
-      | Seq (a, b) -> Seq (code a, code b)
-      | For_loop fc -> For_loop { fc with body = code fc.body }
-      | Scan_loop sc ->
-          Scan_loop
-            {
-              sc with
-              carried =
-                List.map sc.carried ~f:(fun c ->
-                    { prev = subst c.prev; next = subst c.next; init = scalar c.init });
-              body = code sc.body;
-            }
-      | If { cond = c, p; body } -> If { cond = (scalar c, p); body = code body }
-      | Set ({ llsc; _ } as s) -> Set { s with llsc = scalar llsc }
-      | Set_dynamic ({ dyn_value = v, p; llsc; _ } as sd) ->
-          Set_dynamic { sd with dyn_value = (scalar v, p); llsc = scalar llsc }
-      | Set_local (id, llsc) -> Set_local (subst id, scalar llsc)
-      | Set_from_vec ({ arg = a, p; _ } as sv) -> Set_from_vec { sv with arg = (scalar a, p) }
+      let llc =
+        match llc with
+        | Declare_local d -> Declare_local { d with id = subst d.id }
+        | Set_local (id, llsc) -> Set_local (subst id, llsc)
+        | Scan_loop sc ->
+            Scan_loop
+              {
+                sc with
+                carried =
+                  List.map sc.carried ~f:(fun c ->
+                      { c with prev = subst c.prev; next = subst c.next });
+              }
+        | _ -> llc
+      in
+      map_stmt_children ~stmt:code ~scalar llc
     and scalar (llsc : scalar_t) : scalar_t =
       match llsc with
-      | Local_scope { id; body; orig_indices; mint } ->
-          Local_scope { id = subst id; body = code body; orig_indices; mint }
       | Get_local id -> Get_local (subst id)
-      | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> llsc
-      | Get_dynamic ({ dyn_value = v, p; _ } as gd) ->
-          Get_dynamic { gd with dyn_value = (scalar v, p) }
-      | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-          Ternop (op, (scalar a, pa), (scalar b, pb), (scalar c, pc))
-      | Binop (op, (a, pa), (b, pb)) -> Binop (op, (scalar a, pa), (scalar b, pb))
-      | Unop (op, (a, pa)) -> Unop (op, (scalar a, pa))
+      | Local_scope ls ->
+          map_scalar_children ~stmt:code ~scalar (Local_scope { ls with id = subst ls.id })
+      | _ -> map_scalar_children ~stmt:code ~scalar llsc
     in
     code llc
 
