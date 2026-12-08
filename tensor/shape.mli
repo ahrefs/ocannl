@@ -329,8 +329,9 @@ type update_step = private {
 (** Data required for a shape inference update step. {!propagate_shapes} generates the step's
     constraints as the tensor is constructed and solves them eagerly (the first solver stage). The
     constraints stay active until the closure: [finish_inference], forced when dimensions or
-    projections are first needed, re-solves every active constraint through the later stages,
-    applies the final solution to every active step and derives the steps' projections.
+    projections are first needed, re-solves the active constraints through the later stages (which
+    ones: the [finish_inference] entry of docs/shape_inference.md), applies the final solution to
+    every active step and derives the steps' projections.
 
     Private (gh-ocannl-1573): read and matched freely; built only by {!make_update_step}, and only
     [Shape]'s projection derivation publishes [unsafe_projections], once. *)
