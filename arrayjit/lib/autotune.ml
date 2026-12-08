@@ -6122,63 +6122,79 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
                  (List.length (Sspace.refutations tree)))
           else Ok candidates)
 
-(* gh-ocannl-2516: probe and rank [candidates] once each under [Ir.Indexing.discarding_symbols],
-   applying via [Sched.apply_classified] and validating lazily in ranked order via
+(* gh-ocannl-2516: the two ways a seeding gate picks among its eligible [candidates], each probing
+   under [Ir.Indexing.discarding_symbols], applying via [Sched.apply_classified] and validating via
    [validate_segments_for_model]. Typed refusals drop only that candidate; untyped exceptions escape
-   as bugs (gh-ocannl-1390). When [score] is [None], stops at the first viable candidate (preserving
-   pre-2516 preference order). When [score] is [Some _], orders applied candidates by ascending
-   score (ties broken by candidate list order) and picks the highest-ranked valid candidate that
-   [admit] accepts; if none is admitted, returns [Error] naming the top-ranked valid candidate. *)
-let choose_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score ~validate
-    (candidates : sketch_params list) (pre : LL.optimized) :
-    (sketch_params * LL.optimized * float option, string) Result.t =
+   as bugs (gh-ocannl-1390). [admit], when given, must accept the pick's code; otherwise the result
+   is [Error] naming the top candidate that validated. *)
+let seeded_candidate_refusals () =
+  let first_refusal = ref None in
+  let record p cause =
+    logf "seeded_default: %s declined on a segment; skipping" (sketch_params_label p);
+    if Option.is_none !first_refusal then
+      first_refusal :=
+        Some (sketch_params_label p ^ " declined on the segment: " ^ Outcome.detail_of_cause cause)
+  in
+  (first_refusal, record)
+
+let apply_seeded_candidate ~accum_prec ~static_indices p pre =
+  Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p pre) (LL.hermetic_copy pre)
+
+(* [valid] is the candidates that validated, in preference order, forced only as far as [admit]
+   needs. *)
+let admitted_seeded_candidate ?admit ~first_refusal
+    (valid : (sketch_params * LL.optimized) Sequence.t) =
+  match Sequence.next valid with
+  | None ->
+      Error (Option.value !first_refusal ~default:"every seeded candidate declined on the segment")
+  | Some ((top_p, top_post), rest) -> (
+      match admit with
+      | None -> Ok top_p
+      | Some (admit_fn, refuse_msg) -> (
+          if admit_fn top_post then Ok top_p
+          else
+            match Sequence.find rest ~f:(fun (_, post) -> admit_fn post) with
+            | Some (p, _) -> Ok p
+            | None -> Error (refuse_msg top_p)))
+
+(* The first candidate, in [candidates]' order (the pre-2516 preference), that applies and
+   validates; nothing after it is probed. *)
+let first_viable_seeded_candidate ?admit ~limits ~accum_prec ~static_indices
+    (candidates : sketch_params list) (pre : LL.optimized) : (sketch_params, string) Result.t =
   Ir.Indexing.discarding_symbols (fun () ->
-      let viable = ref [] and first_refusal = ref None in
-      let record_refusal p cause =
-        logf "seeded_default: %s declined on a segment; skipping" (sketch_params_label p);
-        if Option.is_none !first_refusal then
-          first_refusal :=
-            Some
-              (sketch_params_label p ^ " declined on the segment: " ^ Outcome.detail_of_cause cause)
-      in
-      let validate_one p post =
-        if not validate then Some post
-        else
-          match validate_segments_for_model ~limits [ post ] with
-          | exception Outcome.Cause_at (_, cause) ->
-              record_refusal p cause;
-              None
-          | [ post ] -> Some post
-          | _ -> Some post
-      in
-      let probe ~eager_validate idx p =
-        match
-          let post =
-            Sched.apply_classified ~static_indices
-              (sketch_schedule ~accum_prec ~p pre)
-              (LL.hermetic_copy pre)
-          in
-          let post =
-            if eager_validate && validate then
+      let first_refusal, record_refusal = seeded_candidate_refusals () in
+      let viable =
+        List.find_map candidates ~f:(fun p ->
+            match
+              let post = apply_seeded_candidate ~accum_prec ~static_indices p pre in
               match validate_segments_for_model ~limits [ post ] with [ post ] -> post | _ -> post
-            else post
-          in
-          (post, Option.bind score ~f:(fun f -> f post))
-        with
-        | exception Outcome.Cause_at (_, cause) ->
-            record_refusal p cause;
-            false
-        | post, s ->
-            viable := (idx, p, post, s) :: !viable;
-            true
+            with
+            | exception Outcome.Cause_at (_, cause) ->
+                record_refusal p cause;
+                None
+            | post -> Some (p, post))
       in
-      let eager_validate = Option.is_none score in
-      (match score with
-      | None -> ignore (List.existsi candidates ~f:(probe ~eager_validate) : bool)
-      | Some _ ->
-          List.iteri candidates ~f:(fun idx p -> ignore (probe ~eager_validate idx p : bool)));
+      admitted_seeded_candidate ?admit ~first_refusal (Sequence.of_list (Option.to_list viable)))
+
+(* Every candidate probed once and ordered by ascending [score] (ties, and a candidate the score
+   cannot rate, after the rated ones in candidate list order); validated lazily in that order. *)
+let best_ranked_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score
+    (candidates : sketch_params list) (pre : LL.optimized) : (sketch_params, string) Result.t =
+  Ir.Indexing.discarding_symbols (fun () ->
+      let first_refusal, record_refusal = seeded_candidate_refusals () in
+      let probed =
+        List.filter_mapi candidates ~f:(fun idx p ->
+            match
+              let post = apply_seeded_candidate ~accum_prec ~static_indices p pre in
+              (post, score post)
+            with
+            | exception Outcome.Cause_at (_, cause) ->
+                record_refusal p cause;
+                None
+            | post, s -> Some (idx, p, post, s))
+      in
       let ranked =
-        List.sort !viable ~compare:(fun (i1, _, _, s1) (i2, _, _, s2) ->
+        List.sort probed ~compare:(fun (i1, _, _, s1) (i2, _, _, s2) ->
             match (s1, s2) with
             | Some a, Some b ->
                 let c = Float.compare a b in
@@ -6187,24 +6203,16 @@ let choose_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score ~v
             | None, Some _ -> 1
             | None, None -> Int.compare i1 i2)
       in
-      let first_valid = ref None in
-      let picked =
-        List.find_map ranked ~f:(fun (_, p, post, s) ->
-            let post_opt = if eager_validate then Some post else validate_one p post in
-            match post_opt with
-            | None -> None
-            | Some post -> (
-                if Option.is_none !first_valid then first_valid := Some p;
-                match admit with
-                | None -> Some (p, post, s)
-                | Some (admit_fn, _) -> if admit_fn post then Some (p, post, s) else None))
+      let valid =
+        Sequence.filter_map (Sequence.of_list ranked) ~f:(fun (_, p, post, _) ->
+            match validate_segments_for_model ~limits [ post ] with
+            | exception Outcome.Cause_at (_, cause) ->
+                record_refusal p cause;
+                None
+            | [ post ] -> Some (p, post)
+            | _ -> Some (p, post))
       in
-      match (picked, !first_valid, admit) with
-      | Some choice, _, _ -> Ok choice
-      | None, Some top_p, Some (_, refuse_msg) -> Error (refuse_msg top_p)
-      | None, _, _ ->
-          Error
-            (Option.value !first_refusal ~default:"every seeded candidate declined on the segment"))
+      admitted_seeded_candidate ?admit ~first_refusal valid)
 
 (* [Error] names the refusing gate, for the seeding census (gh-ocannl-1407). [capabilities] are the
    compiling context's, so the family's workgroup-memory refutation charges the tiles as the gate
@@ -6230,9 +6238,7 @@ let seeded_params_judged ?capabilities ~limits ~min_reduction (seg : LL.optimize
                  [ post ])
               ~f:fst
           in
-          Result.map
-            (choose_seeded_candidate ~limits ~accum_prec ~static_indices:[] ~score:(Some score)
-               ~validate:true candidates seg) ~f:(fun (p, _, _) -> p))
+          best_ranked_seeded_candidate ~limits ~accum_prec ~static_indices:[] ~score candidates seg)
 
 let seeded_params ?capabilities ~limits ~min_reduction seg =
   Result.ok (seeded_params_judged ?capabilities ~limits ~min_reduction seg)
@@ -6442,10 +6448,9 @@ let seeded_split ~facts ~min_serial ~static_indices (opt : LL.optimized) =
    included (its CUDA/HIP claim pins this gate's exact count on its chain). A change to the
    [Cost_model] terms the score sums still owes the CUDA run described in
    docs/agent-notes/scheduling-and-autotune.md ("A change to what the [auto] gate seeds"). *)
-let seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices ~capacity ~cache_bandwidth
-    ~issue_rate ~dram_bandwidth ~mma_rate ~device_gather_rate ~fill_model ~transaction_rate
-    ~workgroup_capacity ~staged_copy_rate pre =
-  let _ = accum_prec in
+let seeded_ranker ~capabilities ~limits ~static_indices ~capacity ~cache_bandwidth ~issue_rate
+    ~dram_bandwidth ~mma_rate ~device_gather_rate ~fill_model ~transaction_rate ~workgroup_capacity
+    ~staged_copy_rate pre =
   let peak_flops, peak_memory_bandwidth = envelope ~limits in
   (* gh-ocannl-2516: keep the auto gate's preset comparison on its documented contract
      (ocannl_config.reference: staged_idle_rate, shared_load_rate, barrier_rate, and fill_lane_width
@@ -6494,23 +6499,18 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
       | Error _ as refused -> refused
       | Ok candidates -> (
           let peak_flops, peak_memory_bandwidth = envelope ~limits in
-          let score =
-            match (peak_flops, peak_memory_bandwidth, ranking_fill_model ~limits) with
-            | None, None, _ | _, _, None -> None
-            | _, _, Some _ ->
-                Some
-                  (fun post ->
-                    Option.map
-                      (segments_ranking ~capabilities ~peak_flops ~peak_memory_bandwidth ~limits
-                         [ post ])
-                      ~f:fst)
-          in
-          match
-            choose_seeded_candidate ~limits ~accum_prec ~static_indices ~score ~validate:true
-              candidates pre
-          with
-          | Ok (p, _, _) -> Ok p
-          | Error _ as refused -> refused))
+          match (peak_flops, peak_memory_bandwidth, ranking_fill_model ~limits) with
+          | None, None, _ | _, _, None ->
+              first_viable_seeded_candidate ~limits ~accum_prec ~static_indices candidates pre
+          | _, _, Some _ ->
+              let score post =
+                Option.map
+                  (segments_ranking ~capabilities ~peak_flops ~peak_memory_bandwidth ~limits
+                     [ post ])
+                  ~f:fst
+              in
+              best_ranked_seeded_candidate ~limits ~accum_prec ~static_indices ~score candidates pre
+          ))
   | Ranked
       {
         capacity;
@@ -6539,23 +6539,8 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
       in
       match seeded_candidates_judged ~capabilities ~limits ~min_reduction:1 ~rank_coalesced pre with
       | Error _ as refused -> refused
-      | Ok candidates -> (
+      | Ok candidates ->
           let peak_flops, peak_memory_bandwidth = envelope ~limits in
-          let score =
-            if not (delivery && Option.is_some candidate_fill) then None
-            else
-              Some
-                (fun post ->
-                  Option.map
-                    (segments_ranking ~capabilities ~capacity ~cache_bandwidth:cache_rate
-                       ~issue_rate:scalar_rate ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate
-                       ~device_gather_rate:gather_rate ~fill_model:candidate_fill
-                       ~transaction_rate:sector_rate ~workgroup_capacity:wg_capacity
-                       ~staged_copy_rate:copy_rate ~staged_idle_rate:idle_rate
-                       ~shared_load_rate:shared_rate ~barrier_rate ~peak_flops
-                       ~peak_memory_bandwidth ~limits [ post ])
-                    ~f:fst)
-          in
           let admit_below =
             ranked_below ~capacity ~cache_bandwidth:cache_rate ~issue_rate:scalar_rate
               ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate ~device_gather_rate:gather_rate
@@ -6566,12 +6551,23 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
             sketch_params_label p
             ^ ": the auto gate's ranking score does not place it below the preset"
           in
-          match
-            choose_seeded_candidate ~admit:(admit_below, refuse_msg) ~limits ~accum_prec
-              ~static_indices ~score ~validate:true candidates pre
-          with
-          | Error _ as refused -> refused
-          | Ok (p, _, _) -> Ok p))
+          let admit = (admit_below, refuse_msg) in
+          if not (delivery && Option.is_some candidate_fill) then
+            first_viable_seeded_candidate ~admit ~limits ~accum_prec ~static_indices candidates pre
+          else
+            let score post =
+              Option.map
+                (segments_ranking ~capabilities ~capacity ~cache_bandwidth:cache_rate
+                   ~issue_rate:scalar_rate ~dram_bandwidth:dram_rate ~mma_rate:matrix_rate
+                   ~device_gather_rate:gather_rate ~fill_model:candidate_fill
+                   ~transaction_rate:sector_rate ~workgroup_capacity:wg_capacity
+                   ~staged_copy_rate:copy_rate ~staged_idle_rate:idle_rate
+                   ~shared_load_rate:shared_rate ~barrier_rate ~peak_flops ~peak_memory_bandwidth
+                   ~limits [ post ])
+                ~f:fst
+            in
+            best_ranked_seeded_candidate ~admit ~limits ~accum_prec ~static_indices ~score
+              candidates pre)
 
 let seeded_segment_params ~capabilities ~limits ~accum_prec ~static_indices ~gate ~ranked_below pre
     =
@@ -6771,7 +6767,7 @@ let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narr
          was. *)
       let scatter_packets = Sched.scatter_packets_enabled ~facts in
       let opt, split = seeded_split ~facts ~min_serial ~static_indices (LL.hermetic_copy opt) in
-      let ranked_below = seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices in
+      let ranked_below = seeded_ranker ~capabilities ~limits ~static_indices in
       let report_plan label =
         if log_seeding_enabled () then
           print_seeding_lines
@@ -6914,7 +6910,7 @@ let seeded_apply ?(on_choice = fun (_ : seeded_choice) -> ()) ~capabilities ~fac
   let plan =
     seeded_plan_on ~facts ~scatter_packets ~capabilities ~limits ~accum_prec ~admit_narrow
       ~static_indices ~gate
-      ~ranked_below:(seeded_ranker ~capabilities ~limits ~accum_prec ~static_indices)
+      ~ranked_below:(seeded_ranker ~capabilities ~limits ~static_indices)
       ~sink_enabled ~split opt
   in
   (* gh-ocannl-1253: the derivation [tune] repeats (as [seeded_plan]) on a trajectory-matched warm

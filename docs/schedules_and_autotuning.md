@@ -333,7 +333,7 @@ the retained procedural analyses alongside the affine engine and raises on diver
   geometries among the family tree's scalar-blocktile leaves, coalesced scalar blocktiles included
   where the model ranks coalesced layouts (`Autotune.seeded_candidates_judged`); where the device's
   rates resolve (an envelope and a launch fill), the cost model ranks them and the best-scored one
-  that validates is seeded (`Autotune.choose_seeded_candidate`, gh-ocannl-2516), otherwise the
+  that validates is seeded (`best_ranked_seeded_candidate` in `autotune.ml`, gh-ocannl-2516), otherwise the
   first in a fixed preference order. Nothing is timed. Each output's summation order is kept, so results are
   bitwise those of the plain default. The search seeds this same plan as its first candidate
   (gh-ocannl-1388), with the plan's digest in its trajectory identity, and with
