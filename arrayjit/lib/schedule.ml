@@ -3300,48 +3300,25 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
         else []
       in
       let tile_prec = if wide then acc_prec else storage in
-      (* gh-ocannl-2546: mirrors [C_syntax.guarded_accum_scope] (gh-ocannl-2500). When a wide tile
-         absorbs a pre-existing guarded [Schedule_minted] [Local_scope] (from materializing
-         [Unroll]/[Partition] before [Privatize]), the scope can skip every [Set_local] inside its
-         body while [scope_purity] forbids writing a per-cell touched flag inside a pure scope body.
-         Refuse typed before minting any tile. A storage-precision tile ([wide = false]) keeps plain
-         same-precision transfers and delegates the scope's conditional write-back to codegen. *)
-      (if wide then
-         let rec definitely_updates_local ~id (c : t) =
-           match c with
-           | Set_local (id', _) -> equal_scope_id id id'
-           | Seq (a, b) -> definitely_updates_local ~id a || definitely_updates_local ~id b
-           | For_loop { from_; to_; body; _ } -> to_ >= from_ && definitely_updates_local ~id body
-           | Noop | Comment _ | If _ | Scan_loop _ | Staged_compilation _ | Zero_out _ | Set _
-           | Set_dynamic _ | Set_from_vec _ | Declare_local _ | Workgroup_barrier | Tile_mma _ ->
-               false
-         in
-         let is_guarded_accum_scope ~idcs (llsc : scalar_t) =
-           match llsc with
-           | Local_scope { id; body; mint = Schedule_minted; _ } -> (
-               match
-                 List.filter (flat_lines [ body ]) ~f:(function
-                   | Noop | Comment _ -> false
-                   | _ -> true)
-               with
-               | Set_local (id', Get (tn', idcs')) :: rest
-                 when equal_scope_id id id' && Tn.equal target tn'
-                      && Array.equal Indexing.equal_axis_index idcs idcs'
-                      && not (definitely_updates_local ~id (unflat_lines rest)) ->
-                   true
-               | _ -> false)
-           | _ -> false
-         in
-         List.iter !write_sites ~f:(fun (st, _) ->
-             match st with
-             | Set { tn; idcs; llsc; _ }
-               when Tn.equal tn target && is_guarded_accum_scope ~idcs llsc ->
-                 refuse ~check:"privatize_guarded_scope"
-                   ("Schedule.Privatize: guarded Schedule_minted Local_scope update of "
-                  ^ Tn.debug_name target
-                  ^ " cannot track per-cell writes inside a pure scope body; apply Privatize \
-                     before materializing Unroll/Partition")
-             | _ -> ()));
+      (* gh-ocannl-2546: codegen flags a guarded accumulator scope ([Low_level.guarded_accum_scope],
+         gh-ocannl-2500) per cell. When a wide tile absorbs a pre-existing guarded [Schedule_minted]
+         [Local_scope] (from materializing [Unroll]/[Partition] before [Privatize]), the scope can
+         skip every [Set_local] inside its body while [scope_purity] forbids writing a per-cell
+         touched flag inside a pure scope body. Refuse typed before minting any tile. A
+         storage-precision tile ([wide = false]) keeps plain same-precision transfers and delegates
+         the scope's conditional write-back to codegen. *)
+      if wide then
+        List.iter !write_sites ~f:(fun (st, _) ->
+            match st with
+            | Set { tn; idcs; llsc; _ }
+              when Tn.equal tn target
+                   && Option.is_some (Low_level.guarded_accum_scope ~tn ~idcs llsc) ->
+                refuse ~check:"privatize_guarded_scope"
+                  ("Schedule.Privatize: guarded Schedule_minted Local_scope update of "
+                 ^ Tn.debug_name target
+                 ^ " cannot track per-cell writes inside a pure scope body; apply Privatize before \
+                    materializing Unroll/Partition")
+            | _ -> ());
       (* gh-ocannl-2546: when [dropped_conds] is non-empty, [transfer] hoists [0 <= src_idcs.(a) &&
          src_idcs.(a) < tgt_dims.(a)] outside the dropped update guards. Require every hoisted
          coordinate's affine arithmetic and bound to stay representable at [Ops.index_prec ()]

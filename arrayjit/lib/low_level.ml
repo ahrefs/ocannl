@@ -1217,6 +1217,31 @@ let rec unflat_lines = function
   | Noop :: tl -> unflat_lines tl
   | llc :: tl -> Seq (llc, unflat_lines tl)
 
+(* gh-ocannl-2500: whether [c] is guaranteed to execute at least one [Set_local] to [id] along every
+   control-flow path (non-dead loops always execute at least once; guards may skip their body). *)
+let rec definitely_updates_local ~id (c : t) =
+  match c with
+  | Set_local (id', _) -> equal_scope_id id id'
+  | Seq (a, b) -> definitely_updates_local ~id a || definitely_updates_local ~id b
+  | For_loop { from_; to_; body; _ } -> to_ >= from_ && definitely_updates_local ~id body
+  | Noop | Comment _ | If _ | Scan_loop _ | Staged_compilation _ | Zero_out _ | Set _
+  | Set_dynamic _ | Set_from_vec _ | Declare_local _ | Workgroup_barrier | Tile_mma _ ->
+      false
+
+let guarded_accum_scope ~tn ~idcs (llsc : scalar_t) =
+  match llsc with
+  | Local_scope { id; body; mint = Schedule_minted; _ } -> (
+      match
+        List.filter (flat_lines [ body ]) ~f:(function Noop | Comment _ -> false | _ -> true)
+      with
+      | Set_local (id', Get (tn', idcs')) :: rest
+        when equal_scope_id id id' && Tn.equal tn tn'
+             && Array.equal Indexing.equal_axis_index idcs idcs'
+             && not (definitely_updates_local ~id (unflat_lines rest)) ->
+          Some id
+      | _ -> None)
+  | _ -> None
+
 type virtualize_settings = {
   mutable max_visits : int;
   mutable max_inline_reduction : int;
