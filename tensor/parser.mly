@@ -125,7 +125,6 @@ axis_spec:
 /* Affine expression: [stride*]over[=|<][+offset][+[dilation*]kernel]
    Supports various combinations of stride, offset, and convolution components.
    = after over means use_padding=true, < means use_padding=false.
-   The underscore (_) can be used as a placeholder in convolution syntax.
    stride and dilation can be int literals or identifiers. */
 affine_expr:
   /* Full form with use_padding: stride*over[=|<]+offset+dilation*kernel */

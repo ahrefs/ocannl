@@ -653,15 +653,69 @@ type ternary_type =
   | Einsum_tern of einsum_spec * delayed_var_ref list
 [@@deriving sexp_of, equal]
 
+(** A name {!anonymize_placeholders} gives a placeholder: [_] followed by digits. No lexed label has
+    this form -- a multichar identifier starts with a letter, a single-char label is one character
+    -- so it never meets a user-written label, and a capture naming it is refused
+    ({!check_capture_labels}). *)
+let is_placeholder_name name =
+  String.length name > 1
+  && Char.equal name.[0] '_'
+  && String.for_all (String.drop_prefix name 1) ~f:Char.is_digit
+
+(** The placeholder [_] is not a variable (gh-ocannl-2637): each occurrence is an axis no other axis
+    names, so [x ++ "__ => 0"] sums a 2x3 tensor. The parser reads it as [Label "_"], which every
+    elaborator keys by name, so all of a spec's placeholders would share one dimension variable.
+    Renaming each occurrence to a label of its own ([_1], [_2], ... in slot order; see
+    {!is_placeholder_name}) before any elaboration gives it a fresh variable in every environment
+    keyed by label -- the constraint elaboration, the projection elaboration and the product-space
+    proxy alike, and identically on each re-parse of the spec. The [given_] lists are rebuilt from
+    the renamed [labels] map at the [AxisKey] positions the parser gives them (see
+    {!Einsum_types.parsed_axis_labels}), so the two stay one view of the slot. *)
+let anonymize_placeholders (slots : parsed_axis_labels list) =
+  let counter = ref 0 in
+  let anonymize (slot : parsed_axis_labels) =
+    if not (Map.exists slot.labels ~f:(function Label "_" -> true | _ -> false)) then slot
+    else
+      let labels =
+        Map.map slot.labels ~f:(function
+          | Label "_" ->
+              Int.incr counter;
+              Label ("_" ^ Int.to_string !counter)
+          | axis -> axis)
+      in
+      let given in_axes ~from_end specs =
+        let n = List.length specs in
+        List.mapi specs ~f:(fun i _ ->
+            Map.find_exn labels
+              { AxisKey.in_axes; from_end; pos = (if from_end then n - i else i + 1) })
+      in
+      {
+        slot with
+        labels;
+        given_batch = given `Batch ~from_end:true slot.given_batch;
+        given_input = given `Input ~from_end:true slot.given_input;
+        given_output = given `Output ~from_end:true slot.given_output;
+        given_beg_batch = given `Batch ~from_end:false slot.given_beg_batch;
+        given_beg_input = given `Input ~from_end:false slot.given_beg_input;
+        given_beg_output = given `Output ~from_end:false slot.given_beg_output;
+      }
+  in
+  List.map slots ~f:anonymize
+
 let einsum_of_spec ?text spec =
-  try Einsum_parser.einsum_of_spec spec
-  with Einsum_parser.Parse_error msg ->
-    let shown =
-      match text with
-      | Some text when not (String.equal text spec) -> text ^ " (evaluated as: " ^ spec ^ ")"
-      | _ -> spec
-    in
-    raise @@ Utils.User_error ("Shape.einsum_of_spec: while parsing: " ^ shown ^ " error: " ^ msg)
+  let rhses, lhs =
+    try Einsum_parser.einsum_of_spec spec
+    with Einsum_parser.Parse_error msg ->
+      let shown =
+        match text with
+        | Some text when not (String.equal text spec) -> text ^ " (evaluated as: " ^ spec ^ ")"
+        | _ -> spec
+      in
+      raise @@ Utils.User_error ("Shape.einsum_of_spec: while parsing: " ^ shown ^ " error: " ^ msg)
+  in
+  match List.rev (anonymize_placeholders (rhses @ [ lhs ])) with
+  | lhs :: rev_rhses -> (List.rev rev_rhses, lhs)
+  | [] -> assert false
 
 type logic =
   | Broadcast of compose_type * t * t
@@ -1433,7 +1487,10 @@ let split_capture_label_hint ~spec ~dim_var_env label =
 let check_capture_labels ~(spec : einsum_spec) ~dim_var_env ~row_var_env ~error_shapes dim_refs =
   List.iter dim_refs ~f:(fun delayed_ref ->
       let label = delayed_ref.var_ref.ref_label in
-      if not (Hashtbl.mem dim_var_env label || Hashtbl.mem row_var_env label) then
+      if
+        is_placeholder_name label
+        || not (Hashtbl.mem dim_var_env label || Hashtbl.mem row_var_env label)
+      then
         raise
         @@ Row.Shape_error
              ( "Variable " ^ label ^ " not found in environments for spec: " ^ spec_text spec
@@ -5538,7 +5595,10 @@ let shape_spec_to_dims_bio ~spec ~sh_id labels =
   result
 
 let of_spec ?(deduced = Not_constrained) ~debug_name ~id spec =
-  let batch, input, output = shape_spec_to_dims_bio ~spec ~sh_id:id @@ axis_labels_of_spec spec in
+  let batch, input, output =
+    shape_spec_to_dims_bio ~spec ~sh_id:id
+    @@ List.hd_exn (anonymize_placeholders [ axis_labels_of_spec spec ])
+  in
   let result = of_rows ~batch ~input ~output ~id ~debug_name in
   note_traced_name debug_name;
   deduce_within ~context:"of spec" deduced result;

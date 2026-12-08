@@ -1,0 +1,14 @@
+x(2x3) ++ "__ => 0": two placeholders of different sizes: has dimensions 1: true
+x(2x3) ++ "__ => 0": two placeholders of different sizes: computes the full reduction: true
+x(2x3) ++ "_, _ => 0": the multichar spelling: has dimensions 1: true
+x(2x3) ++ "_, _ => 0": the multichar spelling: computes the full reduction: true
+a(2x4) +* "_ i; _ i => i" b(3x4): one placeholder per operand: has dimensions 4: true
+a(2x4) +* "_ i; _ i => i" b(3x4): one placeholder per operand: computes the full reduction: true
+x(2x3) ++ "i _ => _ i": a result placeholder is not the operand's: has dimensions 1x2: true
+x(2x3) ++ "i _ => _ i": a result placeholder is not the operand's: computes the full reduction: true
+einmax1 "__ => 0" backward: only the maximum of x(2x3) receives the gradient: true
+Shape.of_spec "_ _" gives its two axes two dimension variables: true
+capturing _ in x(2x3) ++ "__ => 0": refused: Variable _ not found in environments for spec: __ => 0
+capturing _ in x(2x3) ++ "__ => 0": refused with a shape error: true
+capturing _1 in x(2x3) ++ "__ => 0": refused: Variable _1 not found in environments for spec: __ => 0
+capturing _1 in x(2x3) ++ "__ => 0": refused with a shape error: true

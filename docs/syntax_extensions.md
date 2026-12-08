@@ -515,7 +515,7 @@ The syntax of a row variable:
 The syntax of an axis spec:
 
 - Depending on the mode, either a alphabetic character or an alphanumeric identifier provides an axis variable.
-- Dhe underscore `_` is a placeholder to align other axes, but does not specify anything for the given axis (it is not a variable).
+- The underscore `_` is a placeholder to align other axes, but does not specify anything for the given axis (it is not a variable): each `_` is an axis of its own, which no other axis of the spec names, so `x ++ "__ => 0"` sums a 2x3 `x`, and a result-side `_` is not an operand's `_`. A placeholder cannot be captured (gh-ocannl-2637).
 - A number specifies the particular dimension within the axis,
 - A `+` sign specifies a convolution input axis with the output on the left of `+` and the kernel on the right of `+`.
   - In both the output part and the kernel part you can prefix the axis variable by a constant coefficient with the `*` sign.
