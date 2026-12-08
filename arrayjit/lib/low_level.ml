@@ -10225,13 +10225,9 @@ let guard_annotated_extents ~(should_guard : [ `Grid | `Workgroup ] -> bool) (ll
               For_loop { fc with body = If { cond = (cond, iprec); body } }
             else For_loop { fc with body }
         | _ -> For_loop { fc with body })
-    | Seq (a, b) -> Seq (walk a, walk b)
-    | If { cond; body } -> If { cond; body = walk body }
-    | Scan_loop sc -> Scan_loop { sc with body = walk sc.body }
-    | ( Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_dynamic _
-      | Set_from_vec _ | Set_local _ | Declare_local _ | Workgroup_barrier | Tile_mma _ ) as other
-      ->
-        other
+    (* A tile's fallback loops are fresh serial symbols, never annotated. *)
+    | Tile_mma _ -> llc
+    | _ -> map_stmt_bodies ~stmt:walk llc
   in
   walk llc
 
