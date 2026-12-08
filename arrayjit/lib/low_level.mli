@@ -645,6 +645,17 @@ val neutral_scalar : Ops.prec -> Ops.binop -> scalar_t
 val apply_op : Ops.op -> scalar_t array -> scalar_t
 val flat_lines : t list -> t list
 val unflat_lines : t list -> t
+
+val guarded_accum_scope :
+  tn:Tnode.t -> idcs:Indexing.axis_index array -> scalar_t -> scope_id option
+(** gh-ocannl-2500: [Some id] when the value of [Set { tn; idcs; llsc }] is a [Schedule_minted]
+    [Local_scope] [id] whose body opens by loading [tn[idcs]] into [id] and whose remaining updates
+    to [id] are not guaranteed to run (e.g. under a peeled [If] guard, or a dead loop). Writing such
+    a scope back unconditionally stores an untouched cell, and narrowing a widened value back to
+    storage can canonicalize NaN payloads (E5M2 [0x7d -> 0x7f] on cc) or saturate infinities (CUDA).
+    [C_syntax] guards the store with a per-scope touched flag; [Schedule.Privatize] refuses a wide
+    tile that would absorb such a scope (gh-ocannl-2546). *)
+
 val loop_over_dims : int array -> body:(Indexing.axis_index array -> t) -> t
 val unroll_dims : int array -> body:(Indexing.axis_index array -> offset:int -> t) -> t
 
@@ -2270,6 +2281,13 @@ val without_node_bounds : (unit -> 'a) -> 'a
     code (gh-ocannl-1480). A bounds candidate is process state that grows as routines link, and the
     autotuner's replay of a saved schedule must rebuild the very code it was saved against. Less
     folding is always sound: a guard left in place is only checked at run time. *)
+
+val static_intervals : Indexing.static_symbol list -> Interval.t Map.M(Indexing.Symbol).t
+(** The values each static symbol can take, as bind-time validation admits them
+    (docs/design/signed-index-precision.md): a symbol [used_as_extent] is a size, ranging over
+    [[0, range]]; any other bounded static is an index, ranging over [[0, range - 1]]; an unbounded
+    one (or a non-positive range) is [Interval.top]. The static-symbol environment interval folding
+    starts from, and what [Schedule.Privatize]'s transfer-bounds totality reads for statics. *)
 
 val canonicalize_sub_accumulations : t -> t
 (** gh-ocannl-2542: rewrite float subtractive self-accumulations [tn[idcs] := tn[idcs] - b] inside a

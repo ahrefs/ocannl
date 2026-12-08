@@ -7113,40 +7113,13 @@ module C_syntax (B : C_syntax_config) = struct
       let rendering = classify_set_store ctx ~tn ~reads llsc in
       record_store_render ctx tn ~reads rendering
 
-  (* gh-ocannl-2500: whether [c] is guaranteed to execute at least one [Set_local] to [id] along
-     every control-flow path (non-dead loops always execute at least once; guards may skip their
-     body). *)
-  let rec definitely_updates_local ~id (c : Low_level.t) =
-    match c with
-    | Low_level.Set_local (id', _) -> Low_level.Scope_id.equal id id'
-    | Seq (a, b) -> definitely_updates_local ~id a || definitely_updates_local ~id b
-    | For_loop { from_; to_; body; _ } -> to_ >= from_ && definitely_updates_local ~id body
-    | Noop | Comment _ | If _ | Scan_loop _ | Staged_compilation _ | Zero_out _ | Set _
-    | Set_dynamic _ | Set_from_vec _ | Declare_local _ | Workgroup_barrier | Tile_mma _ ->
-        false
-
-  (* gh-ocannl-2500: a schedule-minted or codegen-peeled localized accumulator whose body opens by
-     loading [tn[idcs]] and whose remaining updates are not guaranteed to run (e.g. under a peeled
-     [If] guard) must not write back an untouched cell — narrowing a widened value back to storage
-     can canonicalize NaN payloads (E5M2 [0x7d -> 0x7f] on cc) or saturate infinities (CUDA).
-     Returns [(id, flag_name)] so the [Set] arm declares [int flag_name = 0;], every update to [id]
-     after its opening [Set_local] sets [flag_name = 1;], and the closing store runs only under [if
-     (flag_name)]. *)
+  (* gh-ocannl-2500: a guarded localized accumulator ({!Low_level.guarded_accum_scope}) must not
+     write back an untouched cell. Returns [(id, flag_name)] so the [Set] arm declares [int
+     flag_name = 0;], every update to [id] after its opening [Set_local] sets [flag_name = 1;], and
+     the closing store runs only under [if (flag_name)]. *)
   let guarded_accum_scope ~tn ~idcs (llsc : Low_level.scalar_t) =
-    match llsc with
-    | Low_level.Local_scope { id; body; mint = Low_level.Schedule_minted; _ } -> (
-        match
-          List.filter (Low_level.flat_lines [ body ]) ~f:(function
-            | Low_level.Noop | Comment _ -> false
-            | _ -> true)
-        with
-        | Low_level.Set_local (id', Low_level.Get (tn', idcs')) :: rest
-          when Low_level.Scope_id.equal id id' && Tn.equal tn tn'
-               && Array.equal Indexing.equal_axis_index idcs idcs'
-               && not (definitely_updates_local ~id (Low_level.unflat_lines rest)) ->
-            Some (id, derived_name acc_touched_derivation (Int.to_string id.Low_level.scope_id))
-        | _ -> None)
-    | _ -> None
+    Option.map (Low_level.guarded_accum_scope ~tn ~idcs llsc) ~f:(fun id ->
+        (id, derived_name acc_touched_derivation (Int.to_string id.Low_level.scope_id)))
 
   exception Vectorization_declined
 
