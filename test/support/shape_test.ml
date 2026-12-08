@@ -18,3 +18,15 @@ let expect_shape_error build =
       match build () with
       | exception Row.Shape_error (msg, _) -> Refused_at_construction msg
       | run -> ( match run () with () -> Ran | exception exn -> Refused_later (exn_message exn)))
+
+(* Direct solver tests: what the row variable [v] is left admitting, as sizes -- its stored [Exact],
+   or the closed row it is solved to (gh-ocannl-2632, gh-ocannl-2633). *)
+let admits_exactly env v sizes =
+  let size_of = function Row.Dim { d; _ } -> Some d | _ -> None in
+  let is_sizes ds =
+    List.equal (Option.equal Int.equal) (List.map ds ~f:size_of) (List.map sizes ~f:Option.some)
+  in
+  match Row.find_row_entry env v with
+  | Some (Bounds_row { constr = Exact ds; _ }) -> is_sizes ds
+  | Some (Solved_row { beg_dims = []; dims; bcast = Broadcastable; _ }) -> is_sizes dims
+  | _ -> false
