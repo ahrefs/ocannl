@@ -8503,16 +8503,18 @@ let eliminate_common_subexpressions llc =
   let cse_scalar llsc =
     (* Association list: (representative Local_scope scalar, its scope_id) *)
     let seen : (scalar_t * scope_id) list ref = ref [] in
+    (* gh-ocannl-2052: the child maps visit operands left to right, so the first alpha-equal scope
+       in program order is kept and later operands read the definition on their left. Pin:
+       [operand_walk_order]. *)
     let rec loop_scalar (llsc : scalar_t) : scalar_t =
       match llsc with
-      | Local_scope { id; body; orig_indices; mint } -> (
+      | Local_scope { id; _ } -> (
           (* Save seen list: inner definitions must not leak to sibling subtrees *)
           let saved_seen = !seen in
           (* First CSE within the body (bottom-up: inner scopes first) *)
-          let body = loop_proc body in
+          let result = map_scalar_children ~stmt:loop_proc ~scalar:loop_scalar llsc in
           (* Restore: discard inner definitions, keep only those visible at this level *)
           seen := saved_seen;
-          let result = Local_scope { id; body; orig_indices; mint } in
           (* Search for an alpha-equivalent Local_scope already seen at this level *)
           let found =
             List.find_map !seen ~f:(fun (prev_scalar, prev_id) ->
@@ -8523,94 +8525,34 @@ let eliminate_common_subexpressions llc =
           | None ->
               seen := (result, id) :: !seen;
               result)
-      | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
-          Get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop_scalar v, prec) }
-      | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          llsc
-      | Ternop (op, (s1, p1), (s2, p2), (s3, p3)) ->
-          (* gh-ocannl-2052: keep the first alpha-equal scope in program order, so later operands
-             read the definition on their left. Pin: [operand_walk_order]. *)
-          let s1 = loop_scalar s1 in
-          let s2 = loop_scalar s2 in
-          let s3 = loop_scalar s3 in
-          Ternop (op, (s1, p1), (s2, p2), (s3, p3))
-      | Binop (op, (s1, p1), (s2, p2)) ->
-          let s1 = loop_scalar s1 in
-          let s2 = loop_scalar s2 in
-          Binop (op, (s1, p1), (s2, p2))
-      | Unop (op, (s1, p1)) -> Unop (op, (loop_scalar s1, p1))
+      | _ -> map_scalar_children ~stmt:loop_proc ~scalar:loop_scalar llsc
+    (* Each statement gets its own scope: codegen wraps in { } when local defs exist, so sibling
+       statements can't reference each other's Local_scope declarations. A scan's init and a guard's
+       condition are each their own statement for scope-sharing purposes, like a [Set_local]; the
+       guarded body is walked after the condition's definitions are dropped. *)
+    and own_scope (llsc : scalar_t) : scalar_t =
+      let saved = !seen in
+      let llsc = loop_scalar llsc in
+      seen := saved;
+      llsc
     and loop_proc (llc : t) : t =
       match llc with
-      | Noop -> Noop
-      | Comment _ | Staged_compilation _ | Zero_out _ | Workgroup_barrier -> llc
-      | Seq (c1, c2) -> Seq (loop_proc c1, loop_proc c2)
-      | For_loop for_config -> For_loop { for_config with body = loop_proc for_config.body }
-      | Scan_loop sc ->
-          (* Each init is its own statement for scope-sharing purposes, like a [Set_local]. *)
-          let carried =
-            List.map sc.carried ~f:(fun c ->
-                let saved = !seen in
-                let init = loop_scalar c.init in
-                seen := saved;
-                { c with init })
-          in
-          Scan_loop { sc with carried; body = loop_proc sc.body }
-      | Set { tn; idcs; llsc; debug } ->
-          (* Each statement gets its own scope: codegen wraps in { } when local defs exist, so
-             sibling statements can't reference each other's Local_scope declarations. *)
-          let saved = !seen in
-          let llsc = loop_scalar llsc in
-          seen := saved;
-          Set { tn; idcs; llsc; debug }
-      | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vprec; llsc; debug } ->
-          let saved = !seen in
-          let v = loop_scalar v in
-          let llsc = loop_scalar llsc in
-          seen := saved;
-          Set_dynamic { tn; idcs; dyn_axis; dyn_value = (v, vprec); llsc; debug }
-      | Set_from_vec { tn; idcs; length; vec_unop; arg = arg_scalar, arg_prec; debug } ->
-          let saved = !seen in
-          let arg_scalar = loop_scalar arg_scalar in
-          seen := saved;
-          Set_from_vec { tn; idcs; length; vec_unop; arg = (arg_scalar, arg_prec); debug }
-      | Set_local (id, llsc) ->
-          let saved = !seen in
-          let llsc = loop_scalar llsc in
-          seen := saved;
-          Set_local (id, llsc)
-      | If { cond = c, prec; body } ->
-          let saved = !seen in
-          let c = loop_scalar c in
-          seen := saved;
-          If { cond = (c, prec); body = loop_proc body }
       | Tile_mma _ -> llc (* Opaque: no CSE into the cooperative statement or its fallback. *)
-      | Declare_local _ -> llc
+      | Set_dynamic _ ->
+          (* One scope for both scalars: the stored value can read a definition of the dynamic
+             index's. *)
+          let saved = !seen in
+          let llc = map_stmt_children ~stmt:loop_proc ~scalar:loop_scalar llc in
+          seen := saved;
+          llc
+      | _ -> map_stmt_children ~stmt:loop_proc ~scalar:own_scope llc
     in
     loop_scalar llsc
   in
   let rec loop_proc (llc : t) : t =
     match llc with
-    | Noop -> Noop
-    | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-    | Tile_mma _ ->
-        llc
-    | Seq (c1, c2) -> Seq (loop_proc c1, loop_proc c2)
-    | For_loop for_config -> For_loop { for_config with body = loop_proc for_config.body }
-    | Scan_loop sc ->
-        Scan_loop
-          {
-            sc with
-            carried = List.map sc.carried ~f:(fun c -> { c with init = cse_scalar c.init });
-            body = loop_proc sc.body;
-          }
-    | Set { tn; idcs; llsc; debug } -> Set { tn; idcs; llsc = cse_scalar llsc; debug }
-    | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, vprec; llsc; debug } ->
-        Set_dynamic
-          { tn; idcs; dyn_axis; dyn_value = (cse_scalar v, vprec); llsc = cse_scalar llsc; debug }
-    | Set_from_vec { tn; idcs; length; vec_unop; arg = arg_scalar, arg_prec; debug } ->
-        Set_from_vec { tn; idcs; length; vec_unop; arg = (cse_scalar arg_scalar, arg_prec); debug }
-    | Set_local (id, llsc) -> Set_local (id, cse_scalar llsc)
-    | If { cond = c, prec; body } -> If { cond = (cse_scalar c, prec); body = loop_proc body }
+    | Tile_mma _ -> llc
+    | _ -> map_stmt_children ~stmt:loop_proc ~scalar:cse_scalar llc
   in
   loop_proc llc
 
