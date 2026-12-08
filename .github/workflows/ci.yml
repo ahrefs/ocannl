@@ -1332,23 +1332,28 @@ jobs:
     # above every release and so meets any `>=` floor: no other build asks
     # whether a RELEASE does. This one asks opam, with the pins dropped, to
     # install both packages, tests and docs included, from today's
-    # opam-repository on this job's OCaml floor -- natively, then once per other
-    # `os` value a dependency filter names (Metal's `os = "macos"`, through
-    # OPAMVAR_os) -- and then, natively, with each depopt added. Here and not in
-    # the merge build: it needs the network and opam's default repository,
+    # opam-repository on this job's OCaml floor, for each platform in a fixed
+    # list (linux natively, macos through OPAMVAR_os, which brings Metal's
+    # dependency in), and then, natively, with each depopt added. Here and not
+    # in the merge build: it needs the network and opam's default repository,
     # which the time-bounded merge build should not wait on.
     #
-    # Boundary. Reads: the generated `*.opam` files at the root, through `opam
+    # Boundary. Reads the generated `*.opam` files at the root, through `opam
     # show --just-file --cli=2.1` (depends, depopts, pin-depends), and
-    # opam-repository. A dependency counts when its filter is active for an
-    # install with tests and docs: a `with-dev-setup` one does not (a
-    # developer's tooling, not an opam user's). Refuses rather than guesses: a
-    # depends or depopts that is not a flat list of atoms; a filter word other
-    # than with-test, with-doc, with-dev-setup, version and os, or joined other
-    # than by `&`; an `os` comparison other than `os = "<value>"`. Does not
-    # read `dune-project` or the templates (every dune build regenerates the
-    # opam files from them), and judges no pin's revision: only whether
-    # releases meet the floors.
+    # opam-repository; not `dune-project` or the templates (every dune build
+    # regenerates the opam files from them), and no pin's revision. A depends
+    # or depopts must be a flat list of atoms, and each atom's braces must be
+    # terms joined by ` & `, every term of one of the recognised forms below;
+    # anything else refuses, naming the file and the atom, rather than being
+    # interpreted.
+    #
+    # Recognised forms (closed):
+    #   - a version constraint: `>=`, `<=`, `>`, `<` or `=` then a quoted
+    #     version, or `= version`;
+    #   - a bare install flag: with-test, with-doc, build, post (active here),
+    #     with-dev-setup (inactive: a developer's tooling, not an opam user's,
+    #     so its atom is skipped);
+    #   - `os = "<value>"` with <value> one of the solved platforms.
     #
     # Fails: a dependency absent from opam-repository, or a depopt no release
     # can join, unless AWAITING_RELEASE declares its atom exactly as the opam
@@ -1384,8 +1389,10 @@ jobs:
         rm -rf "$work" && mkdir -p "$work" || exit 1
         # opam annotations take one line: fold a multi-line message with GitHub's escape.
         fold() { sed 's/%/%25/g' | awk 'NR > 1 { printf "%%0A" } { printf "%s", $0 }'; }
+        # To stderr, so a refusal inside a redirect or a command substitution still
+        # reaches the log.
         die() {
-          echo "::error title=Released-version solve::$*"
+          echo "::error title=Released-version solve::$*" >&2
           exit 1
         }
         # Today's opam-repository: the root setup-ocaml restored may carry an older index.
@@ -1393,8 +1400,11 @@ jobs:
           cat "$work/update.log"
           die "opam update failed, so no released version was read; re-run the job"
         fi
+        # The platforms solved, a fixed list; the native one solves without an override.
+        platforms="linux macos"
         native=$(opam var os)
         [ $? -eq 0 ] && [ -n "$native" ] || die "opam var os named no platform, so the native solve has none"
+        case " $platforms " in *" $native "*) ;; *) die "this runner's os $native is not one of the solved platforms: $platforms" ;; esac
         # The declared satellites awaiting a release, one atom per line, spaces squeezed.
         printf '%s\n' "$AWAITING_RELEASE" | sed 's/^ *//; s/ *$//' | tr -s ' ' | grep -v '^$' >"$work/declared"
         # One field's atoms, one per line as `"<name>"` or `"<name>" {<filter>}`, spaces
@@ -1410,25 +1420,36 @@ jobs:
           [ -z "$rest" ] || die "$1's $2 is not a flat list of package atoms (left over: $rest); this step reads only flat lists"
           printf '%s' "$text" | perl -ne 'while (/("[^"]*")\s*(\{[^}]*\})?/g) { print defined $2 ? "$1 $2\n" : "$1\n" }' | tr -s ' '
         }
-        # Is an atom's filter active for this install (tests and docs, no
-        # with-dev-setup)? Its words are read against a fixed vocabulary, joined by `&`
-        # alone; any other word (`|`, `!`, a parenthesis, another variable) refuses. An
-        # `os` comparison must be `os = "<value>"`: which platform would activate any
-        # other form is not decided here.
+        # Is an atom active for this install (tests and docs, no with-dev-setup)? Its
+        # braces are read against a closed list of forms, terms joined by ` & `: a
+        # version constraint (`>=`, `<=`, `>`, `<` or `=`, then a quoted version, or
+        # `= version`); a bare install flag (with-test, with-doc, with-dev-setup,
+        # build, post); `os = "<value>"` naming a solved platform. Any other text
+        # refuses, naming the file and the atom: no grammar past that list is guessed.
         active() {
-          local filter word
-          filter=$(printf '%s' "$1" | sed -n 's/^"[^"]*" {\(.*\)}$/\1/p')
-          if printf '%s' "$filter" | sed 's/os *= *"[^"]*"//g; s/"[^"]*"//g' | grep -qw os; then
-            die "$2: $1 names os other than as os = \"<value>\"; this step reads only that form"
-          fi
-          for word in $(printf '%s' "$filter" | sed 's/"[^"]*"//g; s/[<>!]*=/ /g; s/[<>&]/ /g'); do
-            case $word in
-              with-test | with-doc | os | version) ;;
-              with-dev-setup) return 1 ;;
-              *) die "$2: $1 has a filter word this step does not read: $word" ;;
+          local filter term inactive=0
+          case $1 in
+            *\"" {"*"}") filter=${1#*\" \{}; filter=${filter%\}} ;;
+            *) return 0 ;;
+          esac
+          while [ -n "$filter" ]; do
+            case $filter in
+              *" & "*) term=${filter%% & *}; filter=${filter#* & } ;;
+              *) term=$filter; filter= ;;
             esac
+            if printf '%s' "$term" | grep -qxE '(>=|<=|>|<|=) "[A-Za-z0-9.+~_-]+"|= version|with-test|with-doc|build|post'; then
+              continue
+            elif [ "$term" = with-dev-setup ]; then
+              inactive=1
+            elif printf '%s' "$term" | grep -qxE 'os = "[a-z0-9_-]+"'; then
+              term=${term#os = \"}
+              term=${term%\"}
+              case " $platforms " in *" $term "*) ;; *) die "$2: $1 names os $term, which is not one of the solved platforms ($platforms)" ;; esac
+            else
+              die "$2: $1 has a filter term outside this step's recognised forms: $term"
+            fi
           done
-          return 0
+          return "$inactive"
         }
         # Present in opam-repository (0) or absent (1); any other opam failure stops.
         present() {
@@ -1453,8 +1474,8 @@ jobs:
             while IFS= read -r atom; do
               name=${atom#\"}
               name=${name%%\"*}
-              case $own in *" $name "*) continue ;; esac
               active "$atom" "$f" || continue
+              case $own in *" $name "*) continue ;; esac
               echo "$f $field $atom" >>"$work/deps"
             done <"$work/atoms"
           done
@@ -1506,14 +1527,12 @@ jobs:
           opam install -y --dry-run --no-depexts --ignore-pin-depends --with-test --with-doc "$@" >"$log" 2>&1
         }
         explain() { grep -v '^  - \|^=== \|^The following actions\|^Installing \|^-> installed\|^Done\.\|^# \|^<><>\|^$' "$1"; }
-        oses=$(while read -r f field atom; do printf '%s\n' "$atom"; done <"$work/deps" |
-          grep -o 'os *= *"[^"]*"' | grep -o '"[^"]*"' | tr -d '"' | sort -u)
         failed=
         {
           echo "### Released-version solve (OCaml $(opam var ocaml:version))"
           echo
         } >>"$summary"
-        for os in "$native" $(printf '%s\n' $oses | grep -vxF "$native"); do
+        for os in "$native" $(printf '%s\n' $platforms | grep -vxF "$native"); do
           log="$work/solve-$os.log"
           if [ "$os" = "$native" ]; then
             label="os=$os"
