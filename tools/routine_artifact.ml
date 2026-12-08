@@ -1,6 +1,7 @@
 (* Resolves or copies a routine artifact from [build_files/<prefix>/] through
-   [Utils.routine_artifact_path] so Dune golden-copy rules and shell callers never assemble
-   [<routine><suffix><ext>] paths by hand (gh-ocannl-2549). *)
+   [Utils.routine_artifact_lookup] so Dune golden-copy rules and shell callers never assemble
+   [<routine><suffix><ext>] paths by hand (gh-ocannl-2549). A lookup: it creates and removes nothing
+   in either artifact tree (gh-ocannl-2570). *)
 open Base
 
 let normalize_crlf s =
@@ -54,7 +55,7 @@ let () =
     Option.value_exn ~message:("routine_artifact: missing --routine\n" ^ usage) !routine
   in
   let extension = Option.value_exn ~message:("routine_artifact: missing --ext\n" ^ usage) !ext in
-  let src = Utils.routine_artifact_path ~suffix:!suffix ~extension routine in
+  let src = Utils.routine_artifact_lookup ~suffix:!suffix ~extension routine in
   match !copy_to with
   | None -> Stdio.print_endline src
   | Some dst ->

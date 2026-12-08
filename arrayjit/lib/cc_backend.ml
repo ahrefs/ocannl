@@ -2273,7 +2273,10 @@ let%track3_sexp link_compiled ?lowered_bindings ~merge_buffer ~resolve ~runner_l
     (code : procedure) =
   let _name : string = code.name in
   let stem = Utils.routine_artifact_stem code.name in
-  let log_file_name = Utils.diagn_log_file [%string "debug-%{runner_label}-%{stem}.log"] in
+  (* The path only: the log tree is prepared for a write (gh-ocannl-2570) where a kernel is handed
+     the file to open, so a routine that logs nothing leaves [log_files/] alone. *)
+  let log_file = [%string "debug-%{runner_label}-%{stem}.log"] in
+  let log_file_name = Utils.log_file_lookup log_file in
   (* When [lowered_bindings] is given (batch linking, e.g. fissioned segments of one routine), the
      static-index refs are shared: looked up by the [Static_idx] param's symbol rather than freshly
      minted, so one bindings assoc drives every procedure of the batch. *)
@@ -2299,6 +2302,7 @@ let%track3_sexp link_compiled ?lowered_bindings ~merge_buffer ~resolve ~runner_l
         | Empty, Static_idx _ :: _ -> invalid_arg "Cc_backend.link: too many static index params"
         | bs, Log_file_name :: ps ->
             (* The kernel opens its log with C's [fopen], whose failure it skips silently. *)
+            let log_file_name = Utils.diagn_log_file log_file in
             Utils.require_artifact_dir log_file_name;
             Param_1 (ref (Some log_file_name), link bs ps Ctypes.(string @-> cs))
         | bs, Merge_buffer :: ps ->

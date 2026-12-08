@@ -13,3 +13,13 @@ force: forced, the held directory's artifact is removed: true
 force: the forced cleanup says it emptied a held directory: true
 force: it names the holder where the platform can tell: true
 force: the lock file itself stays: true
+first write: the child ran and reported: true
+first write: initialization removed nothing: true
+first write: initialization created no lock file: true
+first write: the first log write emptied the log directory: true
+first write: it left the build directory alone: true
+first write: the second log write removed nothing: true
+first write: the first build write emptied the build directory: true
+first write: the second build write removed nothing: true
+first write: with the cleanup off, the child ran and reported: true
+first write: with the cleanup off, the writes removed nothing: true
