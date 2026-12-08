@@ -4146,63 +4146,25 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
             let partials = mint_partials () in
             let traced = get_node opt.traced_store partials in
             traced.zeroed_out <- true;
+            (* A dynamic access of [target] moves to its block's row of [partials]. *)
+            let to_partials idcs dyn_axis =
+              (partials, Array.append [| block_it |] idcs, dyn_axis + 1)
+            in
             let rec redirect llc =
               match llc with
-              | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _
-              | Workgroup_barrier | Tile_mma _ ->
-                  llc
-              | Seq (a, b) -> Seq (redirect a, redirect b)
-              | For_loop fc' -> For_loop { fc' with body = redirect fc'.body }
-              | Scan_loop sc ->
-                  Scan_loop
-                    {
-                      sc with
-                      carried =
-                        List.map sc.carried ~f:(fun c -> { c with init = redirect_scalar c.init });
-                      body = redirect sc.body;
-                    }
-              | Set ({ llsc; _ } as s) -> Set { s with llsc = redirect_scalar llsc }
-              | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, p; llsc; debug }
-                when Tn.equal tn target ->
-                  Set_dynamic
-                    {
-                      tn = partials;
-                      idcs = Array.append [| block_it |] idcs;
-                      dyn_axis = dyn_axis + 1;
-                      dyn_value = (redirect_scalar v, p);
-                      llsc = redirect_scalar llsc;
-                      debug;
-                    }
-              | Set_dynamic ({ dyn_value = v, p; llsc; _ } as sd) ->
-                  Set_dynamic
-                    { sd with dyn_value = (redirect_scalar v, p); llsc = redirect_scalar llsc }
-              | Set_from_vec ({ arg = a, p; _ } as sv) ->
-                  Set_from_vec { sv with arg = (redirect_scalar a, p) }
-              | Set_local (id, llsc) -> Set_local (id, redirect_scalar llsc)
-              | If { cond = c, p; body } ->
-                  If { cond = (redirect_scalar c, p); body = redirect body }
+              | Tile_mma _ -> llc
+              | Set_dynamic ({ tn; idcs; dyn_axis; _ } as sd) when Tn.equal tn target ->
+                  let tn, idcs, dyn_axis = to_partials idcs dyn_axis in
+                  map_stmt_children ~stmt:redirect ~scalar:redirect_scalar
+                    (Set_dynamic { sd with tn; idcs; dyn_axis })
+              | _ -> map_stmt_children ~stmt:redirect ~scalar:redirect_scalar llc
             and redirect_scalar (llsc : scalar_t) : scalar_t =
               match llsc with
-              | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, p } when Tn.equal tn target ->
-                  Get_dynamic
-                    {
-                      tn = partials;
-                      idcs = Array.append [| block_it |] idcs;
-                      dyn_axis = dyn_axis + 1;
-                      dyn_value = (redirect_scalar v, p);
-                    }
-              | Get_dynamic ({ dyn_value = v, p; _ } as gd) ->
-                  Get_dynamic { gd with dyn_value = (redirect_scalar v, p) }
-              | Local_scope ({ body; _ } as ls) -> Local_scope { ls with body = redirect body }
-              | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _
-              | Embed_index _ ->
-                  llsc
-              | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-                  Ternop
-                    (op, (redirect_scalar a, pa), (redirect_scalar b, pb), (redirect_scalar c, pc))
-              | Binop (op, (a, pa), (b, pb)) ->
-                  Binop (op, (redirect_scalar a, pa), (redirect_scalar b, pb))
-              | Unop (op, (a, pa)) -> Unop (op, (redirect_scalar a, pa))
+              | Get_dynamic ({ tn; idcs; dyn_axis; _ } as gd) when Tn.equal tn target ->
+                  let tn, idcs, dyn_axis = to_partials idcs dyn_axis in
+                  map_scalar_children ~stmt:redirect ~scalar:redirect_scalar
+                    (Get_dynamic { gd with tn; idcs; dyn_axis })
+              | _ -> map_scalar_children ~stmt:redirect ~scalar:redirect_scalar llsc
             in
             let body = redirect (subst fc.body) in
             zero_stmt := Some (Zero_out partials);
