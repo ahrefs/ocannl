@@ -832,19 +832,11 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
   in
   (llc, !out_masks)
 
-(* The accumulation mints below forward [Low_level.loop_ranges llc] to [Low_level.peel_accum_nest],
-   so a runtime-extent guard ([i < s], gh-490) does not stop them: [s] is bound outside every loop
-   and cannot select among enclosing iterations. Derived here rather than certified by [apply]'s
-   caller, because declining is NOT neutral for these mints the way it is in codegen -- a refused
-   mint makes [Unroll ~materialize:true] round-trip the accumulator through storage per copy and
-   [Partition] turn its segment seams into narrowing points, so on narrow storage the candidate
-   stops agreeing with the serial baseline, which is the very invariant they exist to keep
-   (gh-ocannl-693 review rounds 6-7). *)
 (* [Coalesce]'s body rewrite (gh-ocannl-1165): every access mentioning [outer] or [inner] must read
-   them as adjacent plain iterators on axes of dims exactly [p] and [q], and becomes
-   [Sub_axis; Iterator merged] there; any other mention declines. The axes' dims are checked against
-   the LOOP extents because the composed index is only the address when the inner axis's stride is
-   [q] -- a padded inner axis (dim > q, or an offset iterator) is exactly the case that is not. *)
+   them as adjacent plain iterators on axes of dims exactly [p] and [q], and becomes [Sub_axis;
+   Iterator merged] there; any other mention declines. The axes' dims are checked against the LOOP
+   extents because the composed index is only the address when the inner axis's stride is [q] -- a
+   padded inner axis (dim > q, or an offset iterator) is exactly the case that is not. *)
 let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : Low_level.t =
   let open Low_level in
   let fail why = refuse ("Schedule.Coalesce: " ^ why) in
@@ -934,6 +926,15 @@ let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : Low_level.t
   in
   code body
 
+(* The accumulation mints below ([Unroll ~materialize:true] and [Partition]) forward
+   [Low_level.loop_ranges llc] to [Low_level.peel_accum_nest], so a runtime-extent guard ([i < s],
+   gh-490) does not stop them: [s] is bound outside every loop and cannot select among enclosing
+   iterations. Derived here rather than certified by [apply]'s caller, because declining is NOT
+   neutral for these mints the way it is in codegen -- a refused mint makes [Unroll
+   ~materialize:true] round-trip the accumulator through storage per copy and [Partition] turn its
+   segment seams into narrowing points, so on narrow storage the candidate stops agreeing with the
+   serial baseline, which is the very invariant they exist to keep (gh-ocannl-693 review rounds
+   6-7). *)
 let apply_op (llc : Low_level.t) (op : optop) : Low_level.t =
   let program_ranges = lazy (Low_level.loop_ranges llc) in
   let open Low_level in
@@ -4431,7 +4432,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         let fragment = mint ~label:"fragment" ~site:(Site "178:mma-fragment") in
         (* gh-ocannl-1736: a masked loop-site contraction on a GPU pipeline stages its transfers
            through a padded scratch tile, so that the fragment itself has the plain region of an
-           unmasked one (see [staged_region] below). *)
+           unmasked one (see the scratch-tile arm of [reduction] below). *)
         let scratch =
           match site with
           | `Loop when shared_frag ->
@@ -4765,6 +4766,8 @@ let apply_tensorize op (opt : Low_level.optimized) : Low_level.optimized =
 (* Whether [tn]'s placement is settled [On_device] in this lineage: the one placement the shared
    epilogue placement below leaves alone. The device-memory floor's [may_keep_off_device] asks the
    same question, so the two cannot drift apart. *)
+let settled_on_device plc tn =
+  match Tn.Placements.get plc tn with Some (Tn.On_device, _) -> true | _ -> false
 
 (** Epilogue fusion (gh-ocannl-486): fold the sole-consumer, index-space-compatible elementwise tail
     that re-reads [target] — the typical bias add / activation / residual after a reduction — into
@@ -4807,9 +4810,6 @@ let apply_tensorize op (opt : Low_level.optimized) : Low_level.optimized =
     first, since the plain-write sites' scanners do not look inside scope bodies (gh-ocannl-2266).
     Nodes related by buffer aliasing ([Tnode.alias_of]) are not analyzed — sole-consumption is
     judged by node identity. *)
-let settled_on_device plc tn =
-  match Tn.Placements.get plc tn with Some (Tn.On_device, _) -> true | _ -> false
-
 let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.optimized =
   let open Low_level in
   let fail msg = refuse ("Schedule.Fuse_epilogue: " ^ msg) in
@@ -6366,7 +6366,8 @@ let apply_classified ?(static_indices = []) (sched : schedule) (opt : Low_level.
     let opt = elide_staged_barriers opt in
     let llc = opt.Low_level.llc in
     (* Transforms fold their own guards (schedule-ir-optops §2): the pipeline's simplify already
-       ran, so re-run it here; and when a transform duplicated code, re-run CSE + hoisting too. *)
+       ran, so re-run it here; and when a transform duplicated code ([Unroll ~materialize:true]
+       copies, [Partition] segments), re-run CSE + hoisting too. *)
     let llc = Low_level.simplify_llc static_indices llc in
     let llc =
       if
@@ -10804,7 +10805,7 @@ let default_schedule_fingerprint ~facts =
       (* [scratch-chains-v1] (gh-ocannl-1343): scratch-writing nests take chains, and a scratch
          node's whole-node zero joins the segment of its accumulation. [fork-join-v1]
          (gh-ocannl-1458): per-nest one-loop proofs with no cross-nest alignment, gated per dispatch
-         by [Cost_model.bounded_work] against [cpu_schedule_min_work]. *)
+         by [Cost_model.fork_join_updates] against [cpu_schedule_min_work]. *)
       [%string
         "cpu:policy=scratch-chains-v1+fork-join-v1+channel-vectors-v1:fission=%{fission#Bool}:min_work=%{mw#Int}:channel_vectors=%{cv#Bool}"]
 
