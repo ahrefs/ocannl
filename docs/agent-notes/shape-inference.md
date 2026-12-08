@@ -437,6 +437,13 @@ files.
   `Row.parameter_outputs` also refuses an inferred output closing empty. Output rows have no
   implicit-omission exception, even if the initializer unified one with its omitted input. Input
   omission comes from the parameter declaration itself, not the initializer's choice of row marks.
+- A `Var ⊑ Var` bound (one arm in each of `solve_dim_ineq` and `solve_row_ineq`) gives its result
+  `is_in_param = iip_res || iip_opnd` whether or not the result already had an entry, and every
+  rebuild of an existing dimension entry keeps its `Total_elems` mark (`has_uniq_constr_unless`);
+  only a fresh entry starts unmarked (gh-ocannl-2634, the maintainer's decision). The flag must not
+  depend on arrival order: it decides whether an unsized axis is guessed to 1 or refused as an
+  unresolved parameter. `test/operations/row_var_var_bounds` pins both rules; later
+  decompositions of these solvers must keep them.
 - Implicit (omitted) row specs are shared and safe-to-guess; an explicit `...` stays strict; row
   variables in kernel slots need the `|` prefix. Symbolic extents (`Row.Sym`, gh-490) are rigid:
   equal only to themselves, materialized at their declared maximum; `Total_elems` against them

@@ -4345,81 +4345,6 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
           ([ Dim_eq { d1 = res; d2 = opnd; origin } ], env)
       | _, Some (Bounds_dim { opnd = opnd2; _ }) when List.mem ~equal:equal_dim_var opnd2 res_v ->
           ([ Dim_eq { d1 = res; d2 = opnd; origin } ], env)
-      | None, None ->
-          ( [],
-            env
-            |> set_dim ~key:res_v
-                 ~data:
-                   (Bounds_dim
-                      {
-                        is_in_param = false;
-                        has_uniq_constr_unless = None;
-                        glb = None;
-                        res = [];
-                        opnd = [ opnd_v ];
-                        constr = Unconstrained_dim;
-                        origin;
-                      })
-            |> set_dim ~key:opnd_v
-                 ~data:
-                   (Bounds_dim
-                      {
-                        is_in_param = false;
-                        has_uniq_constr_unless = None;
-                        glb = None;
-                        res = [ res_v ];
-                        opnd = [];
-                        constr = Unconstrained_dim;
-                        origin;
-                      }) )
-      | Some (Solved_dim _), _ | _, Some (Solved_dim _) -> assert false
-      | ( Some
-            (Bounds_dim
-               {
-                 is_in_param;
-                 has_uniq_constr_unless;
-                 res = res1;
-                 opnd = opnd1;
-                 glb = glb1;
-                 constr = constr1;
-                 origin = origin1;
-               } as in_),
-          None ) ->
-          let origin = merge_origins origin origin1 in
-          let from_ = [%sexp_of: dim_var * dim_entry] (res_v, drop_origin in_) in
-          let from_glb =
-            Option.to_list glb1 |> List.map ~f:(fun res -> Dim_ineq { res; opnd; from_; origin })
-          in
-          let from_constr1, constr1 = apply_dim_constraint ~source:Opnd ~stage opnd constr1 env in
-          let from_constr2, constr2 =
-            apply_dim_constraint ~source:Res ~stage res Unconstrained_dim env
-          in
-          ( from_constr1 @ from_constr2 @ from_glb,
-            env
-            |> set_dim ~key:res_v
-                 ~data:
-                   (Bounds_dim
-                      {
-                        is_in_param;
-                        has_uniq_constr_unless;
-                        glb = glb1;
-                        res = res1;
-                        opnd = nonredundant opnd_v opnd1;
-                        constr = constr1;
-                        origin;
-                      })
-            |> set_dim ~key:opnd_v
-                 ~data:
-                   (Bounds_dim
-                      {
-                        is_in_param = false;
-                        has_uniq_constr_unless = None;
-                        glb = None;
-                        res = [ res_v ];
-                        opnd = [];
-                        constr = constr2;
-                        origin;
-                      }) )
       (* No equation follows from two variables bounding only each other (gh-ocannl-2141, the
          dimension twin of gh-ocannl-2126): [res ⊑ opnd] admits [opnd = 1_(bcast_if_1)] as well as
          [res = opnd], and which one holds is for the closing stages to decide. A guess here matched
@@ -4437,104 +4362,93 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
              && cyclic ~opnd_v ~ress ->
           let origin = merge_origins origin origin1 in
           ([ Dim_eq { d1 = opnd; d2 = res; origin } ], env)
-      | ( None,
-          Some
-            (Bounds_dim
-               {
-                 is_in_param;
-                 has_uniq_constr_unless;
-                 res = res2;
-                 opnd = opnd2;
-                 glb = glb2;
-                 constr = constr2;
-                 origin = origin2;
-               }) ) ->
-          let origin = merge_origins origin origin2 in
-          let from_constr1, constr1 =
-            apply_dim_constraint ~source:Opnd ~stage opnd Unconstrained_dim env
+      | entry1, entry2 -> (
+          (* Record the edge [res_v ⊑ opnd_v] on both entries, a variable without one starting from
+             a fresh entry. The rule (gh-ocannl-2634, the maintainer's decision), shared with
+             [solve_row_ineq]: the result inherits the parameter flag, [iip1 || iip2], whether or
+             not it already had an entry, so the flag does not depend on the order the constraints
+             arrive in; the operand takes nothing from its result. Each side keeps its own
+             [Total_elems] mark ([has_uniq_constr_unless], from [mark_total_elems_vars]); only a
+             fresh entry starts unmarked. *)
+          let stored_origin = function
+            | Some (Bounds_dim { origin; _ }) -> Some origin
+            | _ -> None
           in
-          let from_constr2, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
-          ( from_constr2 @ from_constr1,
-            env
-            |> set_dim ~key:res_v
-                 ~data:
-                   (Bounds_dim
-                      {
-                        is_in_param;
-                        has_uniq_constr_unless = None;
-                        glb = None;
-                        res = [];
-                        opnd = [ opnd_v ];
-                        constr = constr1;
-                        origin;
-                      })
-            |> set_dim ~key:opnd_v
-                 ~data:
-                   (Bounds_dim
-                      {
-                        is_in_param;
-                        has_uniq_constr_unless;
-                        glb = glb2;
-                        res = nonredundant res_v res2;
-                        opnd = opnd2;
-                        constr = constr2;
-                        origin;
-                      }) )
-      | ( Some
-            (Bounds_dim
-               {
-                 is_in_param = iip1;
-                 has_uniq_constr_unless = mark1;
-                 res = res1;
-                 opnd = opnd1;
-                 glb = glb1;
-                 constr = constr1;
-                 origin = origin1;
-               } as in_),
-          Some
-            (Bounds_dim
-               {
-                 is_in_param = iip2;
-                 has_uniq_constr_unless = mark2;
-                 res = res2;
-                 opnd = opnd2;
-                 glb = glb2;
-                 constr = constr2;
-                 origin = origin2;
-               }) ) ->
-          let origin = merge_origins origin (merge_origins origin1 origin2) in
-          let from_ = [%sexp_of: dim_var * dim_var * dim_entry] (res_v, opnd_v, drop_origin in_) in
-          let from_glb =
-            Option.to_list glb1 |> List.map ~f:(fun res -> Dim_ineq { res; opnd; from_; origin })
+          let origin =
+            Option.merge (stored_origin entry1) (stored_origin entry2) ~f:merge_origins
+            |> Option.value_map ~default:origin ~f:(merge_origins origin)
           in
-          let from_constr1, constr1 = apply_dim_constraint ~source:Opnd ~stage opnd constr1 env in
-          let from_constr2, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
-          ( from_constr1 @ from_constr2 @ from_glb,
-            env
-            |> set_dim ~key:res_v
-                 ~data:
-                   (Bounds_dim
-                      {
-                        is_in_param = iip1 || iip2;
-                        has_uniq_constr_unless = mark1;
-                        glb = glb1;
-                        res = res1;
-                        opnd = nonredundant ~more:opnd2 opnd_v opnd1;
-                        constr = constr1;
-                        origin;
-                      })
-            |> set_dim ~key:opnd_v
-                 ~data:
-                   (Bounds_dim
-                      {
-                        is_in_param = iip2;
-                        has_uniq_constr_unless = mark2;
-                        glb = glb2;
-                        res = nonredundant ~more:res1 res_v res2;
-                        opnd = opnd2;
-                        constr = constr2;
-                        origin;
-                      }) ))
+          let fresh =
+            Bounds_dim
+              {
+                is_in_param = false;
+                has_uniq_constr_unless = None;
+                glb = None;
+                res = [];
+                opnd = [];
+                constr = Unconstrained_dim;
+                origin = [];
+              }
+          in
+          match (Option.value entry1 ~default:fresh, Option.value entry2 ~default:fresh) with
+          | Solved_dim _, _ | _, Solved_dim _ -> assert false
+          | ( (Bounds_dim
+                 {
+                   is_in_param = iip1;
+                   has_uniq_constr_unless = mark1;
+                   res = res1;
+                   opnd = opnd1;
+                   glb = glb1;
+                   constr = constr1;
+                   origin = _;
+                 } as in_),
+              Bounds_dim
+                {
+                  is_in_param = iip2;
+                  has_uniq_constr_unless = mark2;
+                  res = res2;
+                  opnd = opnd2;
+                  glb = glb2;
+                  constr = constr2;
+                  origin = _;
+                } ) ->
+              let from_ =
+                [%sexp_of: dim_var * dim_var * dim_entry] (res_v, opnd_v, drop_origin in_)
+              in
+              let from_glb =
+                Option.to_list glb1
+                |> List.map ~f:(fun res -> Dim_ineq { res; opnd; from_; origin })
+              in
+              let from_constr1, constr1 =
+                apply_dim_constraint ~source:Opnd ~stage opnd constr1 env
+              in
+              let from_constr2, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
+              ( from_constr1 @ from_constr2 @ from_glb,
+                env
+                |> set_dim ~key:res_v
+                     ~data:
+                       (Bounds_dim
+                          {
+                            is_in_param = iip1 || iip2;
+                            has_uniq_constr_unless = mark1;
+                            glb = glb1;
+                            res = res1;
+                            opnd = nonredundant ~more:opnd2 opnd_v opnd1;
+                            constr = constr1;
+                            origin;
+                          })
+                |> set_dim ~key:opnd_v
+                     ~data:
+                       (Bounds_dim
+                          {
+                            is_in_param = iip2;
+                            has_uniq_constr_unless = mark2;
+                            glb = glb2;
+                            res = nonredundant ~more:res1 res_v res2;
+                            opnd = opnd2;
+                            constr = constr2;
+                            origin;
+                          }) )))
   | _, Var opnd_v -> (
       match find_dim env.dim_env opnd_v with
       | None ->
@@ -5060,150 +4974,75 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           (ineqs, env)
       | _, Some (Bounds_row { res = res2; _ }) when List.mem ~equal:equal_row_var res2 res_v ->
           (ineqs, env)
-      | None, None ->
-          ( ineqs,
-            env
-            |> set_row ~key:res_v
-                 ~data:
-                   (Bounds_row
-                      {
-                        is_in_param = false;
-                        res = [];
-                        opnd = [ opnd_v ];
-                        glb = None;
-                        constr = Unconstrained;
-                        origin;
-                      })
-            |> set_row ~key:opnd_v
-                 ~data:
-                   (Bounds_row
-                      {
-                        is_in_param = false;
-                        res = [ res_v ];
-                        opnd = [];
-                        glb = None;
-                        constr = Unconstrained;
-                        origin;
-                      }) )
-      | ( Some
-            (Bounds_row
-               {
-                 is_in_param;
-                 res = res1;
-                 opnd = opnd1;
-                 glb = glb1;
-                 constr = constr1;
-                 origin = origin1;
-               }),
-          None ) ->
-          let origin = merge_origins origin origin1 in
-          ( glb_forward glb1 @ ineqs,
-            env
-            |> set_row ~key:res_v
-                 ~data:
-                   (Bounds_row
-                      {
-                        is_in_param;
-                        res = res1;
-                        opnd = nonredundant opnd_v opnd1;
-                        glb = glb1;
-                        constr = constr1;
-                        origin;
-                      })
-            |> set_row ~key:opnd_v
-                 ~data:
-                   (Bounds_row
-                      {
-                        is_in_param = false;
-                        res = [ res_v ];
-                        opnd = [];
-                        glb = None;
-                        constr = Unconstrained;
-                        origin;
-                      }) )
-      | ( None,
-          Some
-            (Bounds_row
-               {
-                 is_in_param;
-                 res = res2;
-                 opnd = opnd2;
-                 glb = glb2;
-                 constr = constr2;
-                 origin = origin2;
-               }) ) ->
-          let origin = merge_origins origin origin2 in
-          ( ineqs,
-            env
-            |> set_row ~key:opnd_v
-                 ~data:
-                   (Bounds_row
-                      {
-                        is_in_param;
-                        res = nonredundant res_v res2;
-                        opnd = opnd2;
-                        glb = glb2;
-                        constr = constr2;
-                        origin;
-                      })
-            |> set_row ~key:res_v
-                 ~data:
-                   (Bounds_row
-                      {
-                        (* The bound shouldn't collapse on the param below. *)
-                        is_in_param;
-                        res = [];
-                        opnd = [ opnd_v ];
-                        glb = None;
-                        constr = Unconstrained;
-                        origin;
-                      }) )
-      | ( Some
-            (Bounds_row
-               {
-                 is_in_param = iip1;
-                 res = res1;
-                 opnd = opnd1;
-                 glb = glb1;
-                 constr = constr1;
-                 origin = origin1;
-               }),
-          Some
-            (Bounds_row
-               {
-                 is_in_param = iip2;
-                 res = res2;
-                 opnd = opnd2;
-                 glb = glb2;
-                 constr = constr2;
-                 origin = origin2;
-               }) ) ->
-          let origin = merge_origins origin (merge_origins origin1 origin2) in
-          ( glb_forward glb1 @ ineqs,
-            env
-            |> set_row ~key:res_v
-                 ~data:
-                   (Bounds_row
-                      {
-                        is_in_param = iip1 || iip2;
-                        res = res1;
-                        opnd = nonredundant opnd_v opnd1;
-                        glb = glb1;
-                        constr = constr1;
-                        origin;
-                      })
-            |> set_row ~key:opnd_v
-                 ~data:
-                   (Bounds_row
-                      {
-                        is_in_param = iip2;
-                        res = nonredundant res_v res2;
-                        opnd = opnd2;
-                        glb = glb2;
-                        constr = constr2;
-                        origin;
-                      }) )
-      | Some (Solved_row _), _ | _, Some (Solved_row _) -> assert false)
+      | entry1, entry2 -> (
+          (* Record the edge [res_v ⊑ opnd_v] on both entries, a variable without one starting from
+             a fresh entry. The rule (gh-ocannl-2634, the maintainer's decision), shared with
+             [solve_dim_ineq]: the result inherits the parameter flag, [iip1 || iip2], whether or
+             not it already had an entry -- a bound must not collapse on the parameter below it --
+             and the operand takes nothing from its result. *)
+          let stored_origin = function
+            | Some (Bounds_row { origin; _ }) -> Some origin
+            | _ -> None
+          in
+          let origin =
+            Option.merge (stored_origin entry1) (stored_origin entry2) ~f:merge_origins
+            |> Option.value_map ~default:origin ~f:(merge_origins origin)
+          in
+          let fresh =
+            Bounds_row
+              {
+                is_in_param = false;
+                res = [];
+                opnd = [];
+                glb = None;
+                constr = Unconstrained;
+                origin = [];
+              }
+          in
+          match (Option.value entry1 ~default:fresh, Option.value entry2 ~default:fresh) with
+          | Solved_row _, _ | _, Solved_row _ -> assert false
+          | ( Bounds_row
+                {
+                  is_in_param = iip1;
+                  res = res1;
+                  opnd = opnd1;
+                  glb = glb1;
+                  constr = constr1;
+                  origin = _;
+                },
+              Bounds_row
+                {
+                  is_in_param = iip2;
+                  res = res2;
+                  opnd = opnd2;
+                  glb = glb2;
+                  constr = constr2;
+                  origin = _;
+                } ) ->
+              ( glb_forward glb1 @ ineqs,
+                env
+                |> set_row ~key:res_v
+                     ~data:
+                       (Bounds_row
+                          {
+                            is_in_param = iip1 || iip2;
+                            res = res1;
+                            opnd = nonredundant opnd_v opnd1;
+                            glb = glb1;
+                            constr = constr1;
+                            origin;
+                          })
+                |> set_row ~key:opnd_v
+                     ~data:
+                       (Bounds_row
+                          {
+                            is_in_param = iip2;
+                            res = nonredundant res_v res2;
+                            opnd = opnd2;
+                            glb = glb2;
+                            constr = constr2;
+                            origin;
+                          }) )))
   | { bcast = Row_var res_v; dims; _ }, _
     when res_dims_l + res_beg_dims_l < opnd_dims_l + opnd_beg_dims_l ->
       (* The template below commits [rank res_v >= rank opnd_v + deficit] with [deficit > 0]: record
