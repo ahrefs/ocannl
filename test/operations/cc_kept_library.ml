@@ -39,6 +39,7 @@ open Verdict.Claims
 module Generated = Test_utils.Generated
 
 let routine = "gh1247_kept"
+let child_log = "gh1335_child.log"
 let stale_routine = "gh1335_stale"
 
 (* Nearly a file-name component on its own: on top of it, the owner and compile fields of an uncut
@@ -173,6 +174,8 @@ let parent () =
   p_all "each compiled library holds the routine's symbol" compiled ~min:2 ~f:(fun path ->
       String.is_substring (Stdio.In_channel.read_all path) ~substring:routine);
   p "this process's log stays through the child's startup cleanup" (Stdlib.Sys.file_exists log);
+  p "the child wrote its own log beside it, after its log cleanup"
+    (Stdlib.Sys.file_exists (Utils.log_file_lookup child_log));
   if debug then
     p "this process's debug source stays through the child's startup cleanup"
       (Stdlib.Sys.file_exists (Generated.path long_routine))
@@ -183,7 +186,10 @@ let () =
   match mode with
   | "child" ->
       let _backend, values = compile_and_run routine in
-      computes_3x_plus_1 "the child's routine computes 3x + 1 from its kept library" values
+      computes_3x_plus_1 "the child's routine computes 3x + 1 from its kept library" values;
+      (* A log of its own too, so that its startup cleanup of log_files/ runs (gh-ocannl-2570: at
+         the first log write) while the parent holds that tree's lock. *)
+      Stdio.Out_channel.write_all (Utils.diagn_log_file child_log) ~data:"written by the child\n"
   | "stale" ->
       let _backend, values = compile_and_run stale_routine in
       computes_3x_plus_1 "the stale child's routine computes 3x + 1" values;

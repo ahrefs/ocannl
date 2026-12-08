@@ -46,7 +46,8 @@ let run_child ~destination ~location_format =
     match destination with
     | Stdout -> stdout_text
     | File ->
-        Option.try_with (fun () -> Stdio.In_channel.read_all (Utils.diagn_log_file (stem ^ ".log")))
+        Option.try_with (fun () ->
+            Stdio.In_channel.read_all (Utils.log_file_lookup (stem ^ ".log")))
         |> Option.value ~default:""
   in
   { status; emitted; stdout_text; stderr_text }

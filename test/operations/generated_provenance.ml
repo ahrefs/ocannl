@@ -52,7 +52,16 @@ let ignore_unix f x = try f x with Unix.Unix_error _ -> ()
 
 (* Stands in for the backend emitting a kernel. *)
 let emit routine contents = Stdio.Out_channel.write_all (path routine) ~data:contents
-let run_child ?(args = []) mode = Fresh_process.run (mode :: args)
+let run_child ?cwd ?(args = []) mode = Fresh_process.run ?cwd (mode :: args)
+let clean_up_on = "--ocannl_clean_up_build_files_on_startup=true"
+
+let rec remove_tree path =
+  match Unix.lstat path with
+  | exception Unix.Unix_error _ -> ()
+  | { Unix.st_kind = Unix.S_DIR; _ } ->
+      Array.iter (Stdlib.Sys.readdir path) ~f:(fun e -> remove_tree (Stdlib.Filename.concat path e));
+      ignore_unix Unix.rmdir path
+  | _ -> ignore_unix Unix.unlink path
 
 let child_refused ~message child =
   let ok = Fresh_process.matches ~exit:1 ~contains:[ message ] child in
@@ -114,7 +123,42 @@ let () =
         (run_child "explicit_prefix" ~args:[ "--ocannl_build_files_prefix=." ]);
       refused "a named configured build_files_prefix is refused"
         ~message:"Generated.init: build_files_prefix is set"
-        (run_child "explicit_prefix" ~args:[ "--ocannl_build_files_prefix=gp_shared_dir" ])
+        (run_child "explicit_prefix" ~args:[ "--ocannl_build_files_prefix=gp_shared_dir" ]);
+      (* gh-ocannl-2570: the artifact cleanup runs at a process's first preparation of a write, and
+         [Generated.init] refuses a configured prefix before it prepares anything. So with the
+         cleanup on, a refused child removes nothing: not another producer's files under the named
+         prefix, nor, under the flat layout, other executables' subdirectories. In a scratch tree,
+         so that a regression could only delete what it planted. *)
+      let scratch = Stdlib.Filename.temp_dir "ocannl_gp_cleanup_" "" in
+      let planted =
+        List.map
+          [ [ "gp_shared_dir"; "producer.c" ]; [ "gp_other_exe"; "other.c" ]; [ "flat.c" ] ]
+          ~f:(fun parts ->
+            List.fold
+              ~init:(Stdlib.Filename.concat scratch "build_files")
+              parts ~f:Stdlib.Filename.concat)
+      in
+      List.iter planted ~f:(fun file ->
+          let rec mkdirs d =
+            if not (Stdlib.Sys.file_exists d) then (
+              mkdirs (Stdlib.Filename.dirname d);
+              Unix.mkdir d 0o777)
+          in
+          mkdirs (Stdlib.Filename.dirname file);
+          Stdio.Out_channel.write_all file ~data:"not this test's to delete\n");
+      Exn.protect
+        ~finally:(fun () -> remove_tree scratch)
+        ~f:(fun () ->
+          let refused_in_scratch prefix =
+            child_refused ~message:"Generated.init: build_files_prefix is set"
+              (run_child ~cwd:scratch "explicit_prefix"
+                 ~args:[ "--ocannl_build_files_prefix=" ^ prefix; clean_up_on ])
+          in
+          let named = refused_in_scratch "gp_shared_dir" in
+          let flat = refused_in_scratch "." in
+          Verdict.p "with the cleanup on, both configured prefixes are still refused" (named && flat);
+          Verdict.p_all "with the cleanup on, the refused children removed nothing" planted
+            ~f:Stdlib.Sys.file_exists)
   (* === Must be refused (run by the mode above, which asserts the refusal) === *)
   (* The issue's own failure: an artifact left by an EARLIER run, which the readers this replaced
      accepted because it happened to exist. Written before init, so init's sweep must remove it. *)
@@ -197,11 +241,26 @@ let () =
                  outside the artifact tree"
               child
           in
+          (* gh-ocannl-2570: with the cleanup on, the refusal still comes first: the cleanup would
+             unlink the link and a fresh directory would take its place, which the refusal would
+             then accept. *)
+          let link_refused_with_cleanup =
+            child_refused
+              ~message:
+                "is a symbolic link; refusing to use it, since following it would delete files \
+                 outside the artifact tree"
+              (run_child "symlink_child" ~args:[ clean_up_on ])
+          in
+          let still_linked =
+            match Unix.lstat scoped with
+            | { Unix.st_kind = Unix.S_LNK; _ } -> true
+            | _ | (exception Unix.Unix_error _) -> false
+          in
           let survived = Stdlib.Sys.file_exists (precious ()) in
           (* Restore a real directory for whatever runs next. *)
           ignore_unix Unix.unlink scoped;
           Verdict.p "a symlinked artifact directory is refused rather than followed into"
-            (link_refused && survived))
+            (link_refused && link_refused_with_cleanup && still_linked && survived))
   (* Run by the mode above, in a child process, because refusing a directory aborts.
 
      The arm attempt after init is the point: an exit status alone cannot tell a refusal that

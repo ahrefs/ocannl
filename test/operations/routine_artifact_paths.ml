@@ -255,6 +255,10 @@ let () =
             "--ocannl-build-files-prefix=" ^ prefix;
             "--ocannl_clean_up_build_files_on_startup=true";
             "--ocannl-clean-up-log-files-on-startup=true";
+            (* A file-backed debug runtime at a writing level: in a build with tracing compiled in
+               (OCANNL_LOG_LEVEL_UTILS), a lookup must still prepare no log (gh-ocannl-2570). *)
+            "--ocannl_log_level=2";
+            "--ocannl_debug_backend=text";
             "--routine";
             near_batch;
             "--suffix";
@@ -284,6 +288,10 @@ let () =
             "--ocannl-build-files-prefix=" ^ prefix;
             "--ocannl_clean_up_build_files_on_startup=true";
             "--ocannl-clean-up-log-files-on-startup=true";
+            (* A file-backed debug runtime at a writing level: in a build with tracing compiled in
+               (OCANNL_LOG_LEVEL_UTILS), a lookup must still prepare no log (gh-ocannl-2570). *)
+            "--ocannl_log_level=2";
+            "--ocannl_debug_backend=text";
             "--ocannl_suppress_welcome_message=true";
             "--routine";
             near_batch;
@@ -326,6 +334,8 @@ let () =
           "--ocannl-build-files-prefix=" ^ prefix;
           "--ocannl_clean_up_build_files_on_startup=true";
           "--ocannl-clean-up-log-files-on-startup=true";
+          "--ocannl_log_level=2";
+          "--ocannl_debug_backend=text";
           "--ocannl_suppress_welcome_message=true";
           "--routine";
           near_batch;

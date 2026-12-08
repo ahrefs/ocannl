@@ -3160,8 +3160,13 @@ let _get_local_debug_runtime = get_local_debug_runtime
 
 (* [%%global_debug_interrupts { max_nesting_depth = 100; max_num_children = 1000 }] *)
 
+(* Whether a [set_log_level] call left the debug runtime at a level other than the configured one,
+   which the runtime is created at. *)
+let runtime_log_level_moved = Atomic.make false
+
 let%diagn_sexp set_log_level level =
   settings.log_level <- level;
+  Atomic.set runtime_log_level_moved (level <> original_log_level);
   [%log
     "Set log_level to",
     (* A level above 0 lets the runtime write: its log is prepared first (gh-ocannl-2570). *)
@@ -3179,7 +3184,11 @@ let routine_log_level_notice =
    Utils.set_log_level / Train.CDSL.enable_all_debugs. This notice is printed once."
 
 let restore_settings () =
-  set_log_level original_log_level;
+  (* The traced [set_log_level] asks for the debug runtime, which can prepare its log for writing
+     (gh-ocannl-2570); the runtime is created at the configured level, so it is called only when the
+     level was moved since. *)
+  if settings.log_level <> original_log_level || Atomic.get runtime_log_level_moved then
+    set_log_level original_log_level;
   settings.debug_log_from_routines <-
     get_global_flag ~default:false ~arg_name:"debug_log_from_routines";
   if
@@ -3208,7 +3217,12 @@ let restore_settings () =
      | _, From_default -> big_models
      | value, _ -> bool_of_config_string ~arg_name:"large_models" value)
 
-let () = restore_settings ()
+(* At initialization the runtime is at the configured level already: restoring it asks for no
+   runtime, so a process that never logs -- a read-only lookup -- prepares no log, in a build with
+   tracing compiled in too. *)
+let () =
+  settings.log_level <- original_log_level;
+  restore_settings ()
 
 (* An argument that ADDRESSES OCANNL -- it carries the prefix -- and that no known key would be read
    from. Only the qualified spellings are eligible: a prefix-free `--verbose` belongs to the host
