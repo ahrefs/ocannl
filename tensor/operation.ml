@@ -6,7 +6,12 @@ module Idx = Ir.Indexing
 module Tn = Ir.Tnode
 
 let _get_local_debug_runtime = Utils.get_local_debug_runtime
-let grad t = (Option.value_exn ~here:[%here] ~message:"No-gradient tensor" t.Tensor.diff).grad
+
+(* [operation.ml] has no [.mli]; each [open struct] keeps a helper no other module uses out of
+   [Operation]'s implicit interface. *)
+open struct
+  let grad t = (Option.value_exn ~here:[%here] ~message:"No-gradient tensor" t.Tensor.diff).grad
+end
 
 (* After gh-ocannl-333 there is no host copy on a tensor node: value access is an on-demand,
    context-mediated device-to-host transfer. The [At] accessors therefore take an explicit
@@ -50,9 +55,12 @@ let compose_op_of_spec ?spec ?spec_source ?(capture_dims = []) () : Shape.compos
   | None -> Pointwise_bin
   | Some s -> Einsum (Shape.einsum_spec ?source:spec_source s, capture_dims)
 
-(** Helper to compute transpose_op: if spec is provided, use Permute; otherwise use Pointwise_un. *)
-let transpose_op_of_spec ?spec ?(capture_dims = []) () : Shape.transpose_type =
-  match spec with None -> Pointwise_un | Some s -> Permute (Shape.einsum_spec s, capture_dims)
+open struct
+  (** Helper to compute transpose_op: if spec is provided, use Permute; otherwise use Pointwise_un.
+  *)
+  let transpose_op_of_spec ?spec ?(capture_dims = []) () : Shape.transpose_type =
+    match spec with None -> Pointwise_un | Some s -> Permute (Shape.einsum_spec s, capture_dims)
+end
 
 let add ?spec ?spec_source ?(capture_dims = []) =
   let module NTDSL = Initial_NTDSL in
@@ -76,13 +84,15 @@ let sub ?spec ?(capture_dims = []) =
     ~compose_op:(compose_op_of_spec ?spec ~capture_dims ())
     ~op_asn ~grad_asn
 
-let mul compose_op ~op_asn =
-  let module NTDSL = Initial_NTDSL in
-  let%cd grad_asn ~t:_ ~g ~t1 ~t2 ~projections =
-    g1 =+ g * v2;
-    g2 =+ v1 * g
-  in
-  Tensor.binop ~compose_op ~op_asn ~grad_asn
+open struct
+  let mul compose_op ~op_asn =
+    let module NTDSL = Initial_NTDSL in
+    let%cd grad_asn ~t:_ ~g ~t1 ~t2 ~projections =
+      g1 =+ g * v2;
+      g2 =+ v1 * g
+    in
+    Tensor.binop ~compose_op ~op_asn ~grad_asn
+end
 
 let pointmul ?spec ?spec_source ?(capture_dims = []) =
   let module NTDSL = Initial_NTDSL in
@@ -100,17 +110,17 @@ let matmul =
   let%cd op_asn ~t ~t1 ~t2 ~projections = v =:+ v1 * v2 in
   mul Compose ~op_asn ~op_label:"*"
 
-module NDO_before_pow = struct
-  let ( * ) t1 t2 = matmul ~grad_spec:Prohibit_grad t1 t2 ()
-  let ( *. ) t1 t2 = pointmul ~grad_spec:Prohibit_grad t1 t2 ()
-  let ( + ) t1 t2 = add ~grad_spec:Prohibit_grad t1 t2 ()
-  let ( !. ) f = Tensor.number ~grad_spec:Prohibit_grad f
-  let ( !.. ) ?label i = Tensor.number ?label ~grad_spec:Prohibit_grad @@ Float.of_int i
-  let ( !% ) ?label i = Tensor.bits ?label ~grad_spec:Prohibit_grad i
-  let ( - ) t1 t2 = sub ~grad_spec:Prohibit_grad t1 t2 ()
+open struct
+  module NDO_before_pow = struct
+    let ( *. ) t1 t2 = pointmul ~grad_spec:Prohibit_grad t1 t2 ()
+    let ( !. ) f = Tensor.number ~grad_spec:Prohibit_grad f
+    let ( - ) t1 t2 = sub ~grad_spec:Prohibit_grad t1 t2 ()
+  end
 end
 
-let is_prohibit_grad = function Some Tensor.Prohibit_grad -> true | _ -> false
+open struct
+  let is_prohibit_grad = function Some Tensor.Prohibit_grad -> true | _ -> false
+end
 
 let rec pointpow ?spec ?(capture_dims = []) ?grad_spec p t1 : Tensor.op_fun =
   let module NTDSL = struct
@@ -135,15 +145,17 @@ let rec pointpow ?spec ?(capture_dims = []) ?grad_spec p t1 : Tensor.op_fun =
     ~compose_op:(compose_op_of_spec ?spec ~capture_dims ())
     ~op_asn ~grad_asn t1 p_t ?grad_spec ~op_label:"**."
 
-module NDO_before_div = struct
-  include NDO_before_pow
+open struct
+  module NDO_before_div = struct
+    include NDO_before_pow
 
-  let ( **. ) base exp = pointpow ~grad_spec:Tensor.Prohibit_grad exp base ()
-end
+    let ( **. ) base exp = pointpow ~grad_spec:Tensor.Prohibit_grad exp base ()
+  end
 
-module NTDSL_before_div = struct
-  include Initial_NTDSL
-  module O = NDO_before_div
+  module NTDSL_before_div = struct
+    include Initial_NTDSL
+    module O = NDO_before_div
+  end
 end
 
 let rec pointdiv ?spec ?(capture_dims = []) ?grad_spec t1 t2 : Tensor.op_fun =
@@ -200,7 +212,9 @@ let log ?spec ?(capture_dims = []) =
     ~transpose_op:(transpose_op_of_spec ?spec ~capture_dims ())
     ~op_asn ~grad_asn
 
-let log_2 = Float.log 2.0
+open struct
+  let log_2 = Float.log 2.0
+end
 
 let exp2 ?spec ?(capture_dims = []) =
   let module NTDSL = NTDSL_before_div in
@@ -685,17 +699,6 @@ let stack (axis : stack_axis) ?grad_spec rhses =
   let unsqueezed = Array.map rhses ~f:(fun e -> einsum1 unsqueeze_spec ?grad_spec e ()) in
   concat concat_spec ?grad_spec unsqueezed
 
-module NDO_before_einmax1 = struct
-  let ( + ) ?label t1 t2 = add ?label ~grad_spec:Prohibit_grad t1 t2 ()
-  let where ?label t1 t2 t3 = where ?label ~grad_spec:Prohibit_grad t1 t2 t3 ()
-  let not ?label t = not ?label ~grad_spec:Prohibit_grad t ()
-  let ( < ) ?label t1 t2 = lt ?label ~grad_spec:Prohibit_grad t1 t2 ()
-  let ( <= ) ?label t1 t2 = le ?label ~grad_spec:Prohibit_grad t1 t2 ()
-  let ( > ) ?label t1 t2 = lt ?label ~grad_spec:Prohibit_grad t2 t1 ()
-  let ( >= ) ?label t1 t2 = le ?label ~grad_spec:Prohibit_grad t2 t1 ()
-  let ( = ) ?label t1 t2 = eq ?label ~grad_spec:Prohibit_grad t1 t2 ()
-end
-
 (** Max-reduction einsum. The gradient gate lives in the product space of the operation — one bit
     per (result position, reduced position) pair — so it is exact even when reduction windows
     overlap (e.g. convolution-style specs with stride < window). Ties gate the full upstream
@@ -711,10 +714,7 @@ end
     gate is last-write-wins across colliding windows, i.e. wrong — the flag is a contract, not a
     heuristic; when in doubt keep the default. *)
 let einmax1 ?(capture_dims = []) ?(nonoverlapping = false) ?spec_source spec =
-  let module NTDSL = struct
-    include Initial_NTDSL
-    module O = NDO_before_einmax1
-  end in
+  let module NTDSL = Initial_NTDSL in
   let%cd op_asn ~t ~t1 ~projections = v =:@^ v1 in
   (* Both variants bind as [grad_asn]: the %cd binding name feeds generated labels and comments, so
      the default path must keep producing byte-identical code to before the flag existed. *)
@@ -759,10 +759,7 @@ let einmax1 ?(capture_dims = []) ?(nonoverlapping = false) ?spec_source spec =
     benchmarks). Outside it the cheap gate is wrong (last-write-wins collisions, misattributed g2);
     when in doubt keep the default. *)
 let tropical ?(capture_dims = []) ?(nonoverlapping = false) ?spec_source spec =
-  let module NTDSL = struct
-    include Initial_NTDSL
-    module O = NDO_before_einmax1
-  end in
+  let module NTDSL = Initial_NTDSL in
   let%cd op_asn ~t ~t1 ~t2 ~projections = v =:@^ v1 + v2 in
   (* Both variants bind as [grad_asn]: the %cd binding name feeds generated labels and comments, so
      the default path must keep producing byte-identical code to before the flag existed. *)
@@ -1013,11 +1010,10 @@ let rebatch ~l ndarray =
 let init ?(mutable_ = false) ~l ~prec ?(b = []) ?(i = []) ?(o = []) ~f =
   let all_dims = Array.of_list (b @ o @ i) in
   let ndarray = Ir.Ndarray.init_array ~debug:l prec ~dims:all_dims ~padding:None ~f in
-  fun ?fetch_op ?grad_spec ?top_down_prec ?batch_axes ?input_axes ?output_axes ?deduced () ->
+  fun ?grad_spec ?top_down_prec ?batch_axes ?input_axes ?output_axes ?deduced () ->
     let t =
-      Tensor.term ~init_data:(Asgns.Reshape ndarray) ?fetch_op ?grad_spec ~label:[ l ]
-        ?top_down_prec ~batch_dims:b ?batch_axes ~input_dims:i ~output_dims:o ?input_axes
-        ?output_axes ?deduced ()
+      Tensor.term ~init_data:(Asgns.Reshape ndarray) ?grad_spec ~label:[ l ] ?top_down_prec
+        ~batch_dims:b ?batch_axes ~input_dims:i ~output_dims:o ?input_axes ?output_axes ?deduced ()
     in
     if Stdlib.not mutable_ then Tn.set_host_constant t.Tensor.value;
     t

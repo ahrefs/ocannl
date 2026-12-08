@@ -113,16 +113,12 @@ let exempt_zero_reference_exports =
     "Operation.exp";
     "Operation.exp2";
     "Operation.fma";
-    "Operation.grad";
     "Operation.interleave";
-    "Operation.is_prohibit_grad";
     "Operation.le";
     "Operation.log";
     "Operation.log2";
-    "Operation.log_2";
     "Operation.lt";
     "Operation.matmul";
-    "Operation.mul";
     "Operation.ne";
     "Operation.neg";
     "Operation.not";
@@ -145,7 +141,6 @@ let exempt_zero_reference_exports =
     "Operation.sub";
     "Operation.tanh";
     "Operation.threefry4x32_light";
-    "Operation.transpose_op_of_spec";
     "Operation.uniform1";
     "Operation.uniform_at1";
     "Operation.wrap";
