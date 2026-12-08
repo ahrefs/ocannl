@@ -785,6 +785,23 @@ type stmt_ctor =
   | C_tile_mma
 [@@deriving enumerate]
 
+let ctor_of_t : LL.t -> stmt_ctor = function
+  | LL.Noop -> C_noop
+  | LL.Comment _ -> C_comment
+  | LL.Seq _ -> C_seq
+  | LL.For_loop _ -> C_for_loop
+  | LL.Set_local _ -> C_set_local
+  | LL.Declare_local _ -> C_declare_local
+  | LL.If _ -> C_if
+  | LL.Scan_loop _ -> C_scan_loop
+  | LL.Workgroup_barrier -> C_workgroup_barrier
+  | LL.Staged_compilation _ -> C_staged_compilation
+  | LL.Zero_out _ -> C_zero_out
+  | LL.Set _ -> C_set
+  | LL.Set_from_vec _ -> C_set_from_vec
+  | LL.Set_dynamic _ -> C_set_dynamic
+  | LL.Tile_mma _ -> C_tile_mma
+
 let () =
   let i = sym () and j = sym () and k = sym () and lane = sym () in
   let c_ = mk "cls_c" and d_ = mk "cls_d" in
@@ -800,23 +817,6 @@ let () =
   let tile =
     tile_mma ~m:8 ~n:8 ~k:8 ~ldd:8 ~lda:8 ~ldb:8 ~lane ~d:(d_, idcs_i) ~a:(a, idcs_i) ~b:(b, idcs_i)
       (set out idcs_i (at c_))
-  in
-  let ctor_of_t : LL.t -> stmt_ctor = function
-    | LL.Noop -> C_noop
-    | LL.Comment _ -> C_comment
-    | LL.Seq _ -> C_seq
-    | LL.For_loop _ -> C_for_loop
-    | LL.Set_local _ -> C_set_local
-    | LL.Declare_local _ -> C_declare_local
-    | LL.If _ -> C_if
-    | LL.Scan_loop _ -> C_scan_loop
-    | LL.Workgroup_barrier -> C_workgroup_barrier
-    | LL.Staged_compilation _ -> C_staged_compilation
-    | LL.Zero_out _ -> C_zero_out
-    | LL.Set _ -> C_set
-    | LL.Set_from_vec _ -> C_set_from_vec
-    | LL.Set_dynamic _ -> C_set_dynamic
-    | LL.Tile_mma _ -> C_tile_mma
   in
   let sample_of_ctor = function
     | C_noop -> LL.Noop
@@ -1017,6 +1017,33 @@ let sexp_of_visit = function
   | V_scalar s -> LL.sexp_of_scalar_t s
   | V_idx i -> Idx.sexp_of_axis_index i
 
+type scalar_ctor =
+  | C_local_scope
+  | C_get_local
+  | C_get
+  | C_get_dynamic
+  | C_get_merge_buffer
+  | C_ternop
+  | C_binop
+  | C_unop
+  | C_constant
+  | C_constant_bits
+  | C_embed_index
+[@@deriving enumerate]
+
+let ctor_of_scalar : LL.scalar_t -> scalar_ctor = function
+  | LL.Local_scope _ -> C_local_scope
+  | LL.Get_local _ -> C_get_local
+  | LL.Get _ -> C_get
+  | LL.Get_dynamic _ -> C_get_dynamic
+  | LL.Get_merge_buffer _ -> C_get_merge_buffer
+  | LL.Ternop _ -> C_ternop
+  | LL.Binop _ -> C_binop
+  | LL.Unop _ -> C_unop
+  | LL.Constant _ -> C_constant
+  | LL.Constant_bits _ -> C_constant_bits
+  | LL.Embed_index _ -> C_embed_index
+
 let () =
   let mk2 = mk ~dims:[| 4; 4 |] in
   let n_a = mk "d1_a" and n_b = mk "d1_b" and n_c = mk "d1_c" and n_d = mk "d1_d" in
@@ -1027,38 +1054,60 @@ let () =
   virtualize st1;
   virtualize st2;
   let cr1 = carry ~init:(rd n_a) st1 and cr2 = carry ~init:(rd n_b) st2 in
-  let stmts : (string * LL.t) list =
-    [
-      ("Seq", seq (set_at w2 (iter i) (rd n_a)) (set_at w2 (iter j) (rd n_b)));
-      ("Scan_loop", scan ~upto:1 k ~carried:[ cr1; cr2 ] (set_at w2 (iter i) (rd n_c)));
-      ("If", if_ (rd n_a) (set_at w2 (iter i) (rd n_b)));
-      ("Set", set w2 [| iter i; iter j |] (rd n_a));
-      ( "Set_dynamic",
+  let sc_id = LL.get_scope n_d in
+  (* One sample per constructor, from the exhaustive inventories above, so a new constructor forces
+     a sample here. Multi-child samples have pairwise distinct children. *)
+  let stmt_sample : stmt_ctor -> LL.t = function
+    | C_seq -> seq (set_at w2 (iter i) (rd n_a)) (set_at w2 (iter j) (rd n_b))
+    | C_scan_loop -> scan ~upto:1 k ~carried:[ cr1; cr2 ] (set_at w2 (iter i) (rd n_c))
+    | C_if -> if_ (rd n_a) (set_at w2 (iter i) (rd n_b))
+    | C_set -> set w2 [| iter i; iter j |] (rd n_a)
+    | C_set_dynamic ->
         scatter ~tn:w2 ~idcs:[| iter i; iter j |] ~dyn_axis:0 ~dyn_value:(rd n_a, single) (rd n_b)
-      );
-      ( "Set_from_vec",
+    | C_set_from_vec ->
         set_from_vec ~length:4 ~vec_unop:Ops.Uint4x32_to_prec_uniform w2
           [| iter i; iter j |]
-          (rd n_a, Ops.uint4x32) );
-      ( "Tile_mma",
+          (rd n_a, Ops.uint4x32)
+    | C_tile_mma ->
         tile_mma
           ~d:(w2, [| iter i |])
           ~a:(n_a, [| iter j |])
           ~b:(n_b, [| iter k |])
-          (set_at w2 (iter m) (rd n_c)) );
-    ]
+          (set_at w2 (iter m) (rd n_c))
+    | C_noop -> LL.Noop
+    | C_comment -> LL.Comment "d1"
+    | C_staged_compilation -> LL.Staged_compilation (fun () -> assert false)
+    | C_zero_out -> zero w2
+    | C_declare_local -> declare_local sc_id
+    | C_workgroup_barrier -> LL.Workgroup_barrier
+    | C_for_loop -> loop ~upto:1 i (set_at w2 (iter i) (rd n_a))
+    | C_set_local -> LL.Set_local (sc_id, rd n_a)
   in
-  let sc_id = LL.get_scope n_d in
-  let scalars : (string * LL.scalar_t) list =
-    [
-      ("Binop", add (rd n_a) (rd n_b));
-      ("Ternop", where_ (rd n_a) (rd n_b) (rd n_c));
-      ("Get", get w2 [| iter i; iter j |]);
-      ( "Get_dynamic",
-        gather ~tn:w2 ~idcs:[| iter i; iter j |] ~dyn_axis:0 ~dyn_value:(rd n_a, single) );
-      ("Local_scope", scope_of ~orig_indices:[| iter j |] sc_id (LL.Set_local (sc_id, rd n_b)));
-    ]
+  let scalar_sample : scalar_ctor -> LL.scalar_t = function
+    | C_binop -> add (rd n_a) (rd n_b)
+    | C_ternop -> where_ (rd n_a) (rd n_b) (rd n_c)
+    | C_get -> get w2 [| iter i; iter j |]
+    | C_get_dynamic ->
+        gather ~tn:w2 ~idcs:[| iter i; iter j |] ~dyn_axis:0 ~dyn_value:(rd n_a, single)
+    | C_local_scope -> scope_of ~orig_indices:[| iter j |] sc_id (LL.Set_local (sc_id, rd n_b))
+    | C_constant -> c 1.0
+    | C_constant_bits -> LL.Constant_bits 1L
+    | C_get_local -> LL.Get_local sc_id
+    | C_embed_index -> embed i
+    | C_get_merge_buffer -> LL.Get_merge_buffer (w2, [| iter i; iter j |])
+    | C_unop -> LL.Unop (Ops.Neg, (rd n_a, single))
   in
+  let multi_child_stmts =
+    List.map ~f:stmt_sample
+      [ C_seq; C_scan_loop; C_if; C_set; C_set_dynamic; C_set_from_vec; C_tile_mma ]
+  in
+  let multi_child_scalars =
+    List.map ~f:scalar_sample [ C_binop; C_ternop; C_get; C_get_dynamic; C_local_scope ]
+  in
+  p_all "every child-map sample has the constructor it stands for" all_of_stmt_ctor ~f:(fun ctor ->
+      Poly.equal (ctor_of_t (stmt_sample ctor)) ctor);
+  p_all "every child-map scalar sample has the constructor it stands for" all_of_scalar_ctor
+    ~f:(fun ctor -> Poly.equal (ctor_of_scalar (scalar_sample ctor)) ctor);
   let record () =
     let log = ref [] in
     let note v x =
@@ -1104,34 +1153,14 @@ let () =
     List.equal (fun x y -> Sexp.equal (sexp_of_visit x) (sexp_of_visit y)) a b
   in
   p_all "map_stmt_children maps every statement's children left to right, in declaration order"
-    stmts ~f:(fun (_, c) -> in_order (LL.sexp_of_t c) (map_visits_stmt c));
+    multi_child_stmts ~f:(fun st -> in_order (LL.sexp_of_t st) (map_visits_stmt st));
   p_all "map_scalar_children maps every scalar's children left to right, in declaration order"
-    scalars ~f:(fun (_, sc) -> in_order (LL.sexp_of_scalar_t sc) (map_visits_scalar sc));
-  (* The twin claims run over every constructor: the multi-child samples above plus the rest. *)
-  let other_stmts : (string * LL.t) list =
-    [
-      ("Noop", LL.Noop);
-      ("Comment", LL.Comment "d1");
-      ("Staged_compilation", LL.Staged_compilation (fun () -> assert false));
-      ("Zero_out", zero w2);
-      ("Declare_local", declare_local sc_id);
-      ("Workgroup_barrier", LL.Workgroup_barrier);
-      ("For_loop", loop ~upto:1 i (set_at w2 (iter i) (rd n_a)));
-      ("Set_local", LL.Set_local (sc_id, rd n_a));
-    ]
-  in
-  let other_scalars : (string * LL.scalar_t) list =
-    [
-      ("Constant", c 1.0);
-      ("Constant_bits", LL.Constant_bits 1L);
-      ("Get_local", LL.Get_local sc_id);
-      ("Embed_index", embed i);
-      ("Get_merge_buffer", LL.Get_merge_buffer (w2, [| iter i; iter j |]));
-      ("Unop", LL.Unop (Ops.Neg, (rd n_a, single)));
-    ]
-  in
+    multi_child_scalars ~f:(fun sc -> in_order (LL.sexp_of_scalar_t sc) (map_visits_scalar sc));
   p_all "fold_stmt_children visits exactly the children map_stmt_children maps, in its order"
-    (stmts @ other_stmts) ~f:(fun (_, c) -> same_visits (fold_visits_stmt c) (map_visits_stmt c));
+    all_of_stmt_ctor ~f:(fun ctor ->
+      let st = stmt_sample ctor in
+      same_visits (fold_visits_stmt st) (map_visits_stmt st));
   p_all "fold_scalar_children visits exactly the children map_scalar_children maps, in its order"
-    (scalars @ other_scalars) ~f:(fun (_, sc) ->
+    all_of_scalar_ctor ~f:(fun ctor ->
+      let sc = scalar_sample ctor in
       same_visits (fold_visits_scalar sc) (map_visits_scalar sc))
