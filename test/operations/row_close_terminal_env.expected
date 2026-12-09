@@ -40,3 +40,86 @@ Stage7, exact: the part closes to 1: true
 Stage7, exact: the counter is the stride: true
 Stage7, exact: the terminal row closes to the total as one axis: true
 Stage7, exact: nothing is left pending: true
+affine At_least_dim, round-up: Stage1 leaves nothing pending: true
+affine At_least_dim, round-up: part stays open at Stage6a: true
+affine At_least_dim, round-up: row stays open at Stage6a: true
+affine At_least_dim, round-up: Terminal_row is kept at Stage6a: true
+affine At_least_dim, round-up: Terminal_row is kept at Stage6b: true
+affine At_least_dim, round-up: part closes to d_min at Stage7: true
+affine At_least_dim, round-up: counter closes to stride * d_min at Stage7: true
+affine At_least_dim, round-up: terminal row closes to [stride * d_min] at Stage7: true
+affine At_least_dim, round-up: nothing is left pending at Stage7: true
+Shape_row affine At_least_dim, round-up: Stage1 leaves nothing pending: true
+Shape_row affine At_least_dim, round-up: row closes to [stride * d_min] at Stage7: true
+Shape_row affine At_least_dim, round-up: nothing is left pending: true
+concat discardable, round-up: Stage1 leaves nothing pending: true
+concat discardable, round-up: part stays open at Stage6a: true
+concat discardable, round-up: Terminal_row is kept at Stage6a: true
+concat discardable, round-up: discardable part closes to 0 at Stage7: true
+concat discardable, round-up: counter closes to fixed part: true
+concat discardable, round-up: terminal row closes to [fixed_part]: true
+concat discardable, round-up: nothing is left pending: true
+concat non-discardable, round-up: Stage1 leaves nothing pending: true
+concat non-discardable, round-up: part stays open at Stage6a: true
+concat non-discardable, round-up: Terminal_row is kept at Stage6a: true
+concat non-discardable, round-up: non-discardable concat part raises Shape_error at Stage7: true
+affine deferred window, round-up: part stays open at Stage6a: true
+affine deferred window, round-up: Terminal_row is kept at Stage6a: true
+affine deferred window, round-up: part closes to 1 at Stage7: true
+affine deferred window, round-up: counter closes to stride at Stage7: true
+affine deferred window, round-up: terminal row closes to [stride] at Stage7: true
+affine deferred window, round-up: nothing is left pending: true
+affine deferred window next_guess, round-up: part stays open at Stage6a: true
+affine deferred window next_guess, round-up: Terminal_row is kept at Stage6a: true
+affine deferred window next_guess, round-up: part closes to 1 via next_guess at Stage7: true
+affine deferred window next_guess, round-up: counter closes to stride at Stage7: true
+affine deferred window next_guess, round-up: terminal row closes to [stride] at Stage7: true
+affine deferred window next_guess, round-up: only the open window Dim_eq remains pending: true
+affine param part, round-up: Terminal_row is kept at Stage6a: true
+affine param part, round-up: Stage7 refuses unresolved param part: true
+affine At_least_dim, exact: Stage1 leaves nothing pending: true
+affine At_least_dim, exact: part stays open at Stage6a: true
+affine At_least_dim, exact: row stays open at Stage6a: true
+affine At_least_dim, exact: Terminal_row is kept at Stage6a: true
+affine At_least_dim, exact: Terminal_row is kept at Stage6b: true
+affine At_least_dim, exact: part closes to d_min at Stage7: true
+affine At_least_dim, exact: counter closes to stride * d_min at Stage7: true
+affine At_least_dim, exact: terminal row closes to [stride * d_min] at Stage7: true
+affine At_least_dim, exact: nothing is left pending at Stage7: true
+Shape_row affine At_least_dim, exact: Stage1 leaves nothing pending: true
+Shape_row affine At_least_dim, exact: row closes to [stride * d_min] at Stage7: true
+Shape_row affine At_least_dim, exact: nothing is left pending: true
+concat discardable, exact: Stage1 leaves nothing pending: true
+concat discardable, exact: part stays open at Stage6a: true
+concat discardable, exact: Terminal_row is kept at Stage6a: true
+concat discardable, exact: discardable part closes to 0 at Stage7: true
+concat discardable, exact: counter closes to fixed part: true
+concat discardable, exact: terminal row closes to [fixed_part]: true
+concat discardable, exact: nothing is left pending: true
+concat non-discardable, exact: Stage1 leaves nothing pending: true
+concat non-discardable, exact: part stays open at Stage6a: true
+concat non-discardable, exact: Terminal_row is kept at Stage6a: true
+concat non-discardable, exact: non-discardable concat part raises Shape_error at Stage7: true
+affine deferred window, exact: part stays open at Stage6a: true
+affine deferred window, exact: Terminal_row is kept at Stage6a: true
+affine deferred window, exact: part closes to 1 at Stage7: true
+affine deferred window, exact: counter closes to stride at Stage7: true
+affine deferred window, exact: terminal row closes to [stride] at Stage7: true
+affine deferred window, exact: nothing is left pending: true
+affine deferred window next_guess, exact: part stays open at Stage6a: true
+affine deferred window next_guess, exact: Terminal_row is kept at Stage6a: true
+affine deferred window next_guess, exact: part closes to 1 via next_guess at Stage7: true
+affine deferred window next_guess, exact: counter closes to stride at Stage7: true
+affine deferred window next_guess, exact: terminal row closes to [stride] at Stage7: true
+affine deferred window next_guess, exact: only the open window Dim_eq remains pending: true
+affine param part, exact: Terminal_row is kept at Stage6a: true
+affine param part, exact: Stage7 refuses unresolved param part: true
+unclosable divided_by: Stage1 leaves nothing pending: true
+unclosable divided_by: row stays open at Stage7: true
+unclosable divided_by: Terminal_row stays pending at Stage7: true
+exact param: Stage1 leaves nothing pending: true
+exact param: row closes to [Var d]: true
+exact param: exposed dim is marked is_in_param: true
+exact param: nothing is left pending: true
+refuted GLB solved round-up: row takes compatible trailing flank [3]: true
+refuted GLB solved round-up: nothing is left pending: true
