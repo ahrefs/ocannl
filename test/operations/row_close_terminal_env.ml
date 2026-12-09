@@ -214,8 +214,9 @@ let check_concat_composite ~discardable ~round_up =
            Row.solve_closing_stages ~stages:[ Stage6b; Stage7 ] pending6a env6a))
 
 (* Case 4: [Affine] counter whose part [p] is deferred by a valid-window equality at Stage6a. Stage7
-   hits the [Rows_constr] handoff arm (line 6118); dropping [Terminal_row] on that handoff avoids
-   duplicating [Rows_constr] across passes while closing once the window resolves. *)
+   hits the deferred-window [Rows_constr] handoff arm of the composite-parts branch; dropping
+   [Terminal_row] on that handoff avoids duplicating [Rows_constr] across passes while closing once
+   the window resolves. *)
 let check_affine_deferred_window ~round_up =
   Row.reset_transient ();
   let label = "affine deferred window" ^ if round_up then ", round-up" else ", exact" in

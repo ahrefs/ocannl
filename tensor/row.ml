@@ -6302,7 +6302,8 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
                           | { bcast = Broadcastable; _ } -> false)
                     | _ -> false)
                 in
-                if handed_off then [] else [ Terminal_row (is_param, row_of_var v' prov, origin) ]
+                if handed_off && is_stage7 stage then []
+                else [ Terminal_row (is_param, row_of_var v' prov, origin) ]
           in
           (keep_terminal @ solved_term_dims @ term_dims () @ ineqs, env)
       | Some (Solved_row _) -> assert false
