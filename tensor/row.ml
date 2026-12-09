@@ -7794,6 +7794,7 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
           String.concat ~sep:" / "
             (total_elems_to_string numerator :: List.map divisors ~f:Dim_var.to_string)
         in
+        let subst_r = List.map ~f:(subst_row env) r in
         let divided_by = List.map divisors ~f:(fun v -> subst_dim ~keep_affine:true env (Var v)) in
         match collect_factors divided_by with
         | Some (_known_product, (_ :: _ as residual_vars)) ->
@@ -7813,7 +7814,7 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                    [
                      Constraint_failed ineq;
                      Dim_mismatch (List.map residual_vars ~f:(fun v : dim -> Var v));
-                     Row_mismatch (List.map ~f:(subst_row env) r);
+                     Row_mismatch subst_r;
                    ] )
         | Some (known_product, []) ->
             let coeff = Utils.safe_force coeff in
@@ -7828,7 +7829,6 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                none of which reaches this function. A hand-built constraint can still state one. *)
             if coeff % denom = 0 then
               let stride = coeff / denom in
-              let subst_r = List.map ~f:(subst_row env) r in
               let open_row_vars =
                 Utils.unique_keep_first ~equal:equal_row_var
                 @@ List.filter_map subst_r ~f:(function
@@ -7889,7 +7889,7 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                        "get_proj_equations: Total_elems constraint %{total ()} cannot be strided: \
                         one step of the counter covers %{coeff#Int}/%{denom#Int} elements of the \
                         rows, not a whole number"],
-                     [ Constraint_failed ineq; Row_mismatch (List.map ~f:(subst_row env) r) ] )
+                     [ Constraint_failed ineq; Row_mismatch subst_r ] )
         | None -> [])
     | Dim_size _ | Dim_constr _ | Rows_constr _ -> []
   in

@@ -1,9 +1,9 @@
 (* gh-ocannl-2636, gh-ocannl-2716: [Row.get_proj_equations] turns a [Strided_var] total -- the rows
    hold [(coeff * var) / denom] elements, divided by the product of the [divided_by] dimensions --
-   into the stride [coeff / (denom * product)] over [var]'s counter. Three unclosed/indivisible
-   cases used to assert or silently drop axes: - an indivisible ratio ended in [else assert false]
-   (gh-ocannl-2636); - unsolved divisor variables ended in [assert (List.is_empty residual_vars)]
-   (gh-ocannl-2716); - two or more open row variables ended in [| Second _ -> assert false] after
+   into the stride [coeff / (denom * product)] over [var]'s counter. Three unclosed or indivisible
+   cases used to assert or silently drop axes. An indivisible ratio ended in [else assert false]
+   (gh-ocannl-2636). Unsolved divisor variables ended in [assert (List.is_empty residual_vars)]
+   (gh-ocannl-2716). Two or more open row variables ended in [| Second _ -> assert false] after
    [rows_to_row_or_vars], while a single open row variable fell into [Either.First { dims; _ }],
    silently dropping its [beg_dims] and ignoring the open [Row_var] (gh-ocannl-2716).
 
