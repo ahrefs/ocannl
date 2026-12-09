@@ -8,63 +8,32 @@ open Base
    proxy for the length of the C it renders to. Measured on the lowered code rather than on the
    rendered text because rendering is a single stateful pass -- a kernel is outlined or not before
    it is rendered, never re-rendered. *)
-let rec ir_weight (llc : Low_level.t) : int =
-  match llc with
-  | Noop -> 0
-  | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier -> 1
-  | Seq (a, b) -> ir_weight a + ir_weight b
-  | For_loop { body; _ } -> 1 + ir_weight body
-  | Scan_loop { carried; body; _ } ->
-      1 + ir_weight body
-      + List.sum (module Int) carried ~f:(fun c -> scalar_weight c.Low_level.init)
-  | Set { llsc; _ } -> 1 + scalar_weight llsc
-  | Set_dynamic { dyn_value = v, _; llsc; _ } -> 1 + scalar_weight v + scalar_weight llsc
-  | Set_from_vec { arg = v, _; _ } -> 1 + scalar_weight v
-  | Set_local (_, v) -> 1 + scalar_weight v
-  | If { cond = c, _; body } -> 1 + scalar_weight c + ir_weight body
-  | Tile_mma { fallback; _ } -> 1 + ir_weight fallback
+let rec add_ir_weight acc (llc : Low_level.t) : int =
+  let init = match llc with Noop | Seq _ -> acc | _ -> acc + 1 in
+  Low_level.fold_stmt_children ~stmt:add_ir_weight ~scalar:add_scalar_weight ~init llc
 
-and scalar_weight (sc : Low_level.scalar_t) : int =
-  match sc with
-  | Local_scope { body; _ } -> 1 + ir_weight body
-  | Get_dynamic { dyn_value = v, _; _ } -> 1 + scalar_weight v
-  | Ternop (_, (a, _), (b, _), (c, _)) -> 1 + scalar_weight a + scalar_weight b + scalar_weight c
-  | Binop (_, (a, _), (b, _)) -> 1 + scalar_weight a + scalar_weight b
-  | Unop (_, (a, _)) -> 1 + scalar_weight a
-  | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> 1
+and add_scalar_weight acc (sc : Low_level.scalar_t) : int =
+  Low_level.fold_scalar_children ~stmt:add_ir_weight ~scalar:add_scalar_weight ~init:(acc + 1) sc
+
+let ir_weight llc = add_ir_weight 0 llc
 
 (* The scope locals a statement names anywhere inside it: declared, set, read or carried. *)
 let rec stmt_scope_ids acc (llc : Low_level.t) =
-  match llc with
-  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Workgroup_barrier -> acc
-  | Declare_local { id; _ } -> id.scope_id :: acc
-  | Seq (a, b) -> stmt_scope_ids (stmt_scope_ids acc a) b
-  | For_loop { body; _ } -> stmt_scope_ids acc body
-  | Scan_loop { carried; body; _ } ->
-      let acc =
+  let init =
+    match llc with
+    | Declare_local { id; _ } | Set_local (id, _) -> id.scope_id :: acc
+    | Scan_loop { carried; _ } ->
         List.fold carried ~init:acc ~f:(fun acc c ->
-            scalar_scope_ids
-              (c.Low_level.prev.scope_id :: c.Low_level.next.scope_id :: acc)
-              c.Low_level.init)
-      in
-      stmt_scope_ids acc body
-  | Set { llsc; _ } -> scalar_scope_ids acc llsc
-  | Set_dynamic { dyn_value = v, _; llsc; _ } -> scalar_scope_ids (scalar_scope_ids acc v) llsc
-  | Set_from_vec { arg = v, _; _ } -> scalar_scope_ids acc v
-  | Set_local (id, v) -> scalar_scope_ids (id.scope_id :: acc) v
-  | If { cond = c, _; body } -> stmt_scope_ids (scalar_scope_ids acc c) body
-  | Tile_mma { fallback; _ } -> stmt_scope_ids acc fallback
+            c.Low_level.prev.scope_id :: c.Low_level.next.scope_id :: acc)
+    | _ -> acc
+  in
+  Low_level.fold_stmt_children ~stmt:stmt_scope_ids ~scalar:scalar_scope_ids ~init llc
 
 and scalar_scope_ids acc (sc : Low_level.scalar_t) =
-  match sc with
-  | Local_scope { id; body; _ } -> stmt_scope_ids (id.scope_id :: acc) body
-  | Get_local id -> id.scope_id :: acc
-  | Get_dynamic { dyn_value = v, _; _ } -> scalar_scope_ids acc v
-  | Ternop (_, (a, _), (b, _), (c, _)) ->
-      scalar_scope_ids (scalar_scope_ids (scalar_scope_ids acc a) b) c
-  | Binop (_, (a, _), (b, _)) -> scalar_scope_ids (scalar_scope_ids acc a) b
-  | Unop (_, (a, _)) -> scalar_scope_ids acc a
-  | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
+  let init =
+    match sc with Local_scope { id; _ } | Get_local id -> id.scope_id :: acc | _ -> acc
+  in
+  Low_level.fold_scalar_children ~stmt:stmt_scope_ids ~scalar:scalar_scope_ids ~init sc
 
 (* A kernel is outlined only when it weighs more than this many parts: a few parts' worth compiles
    quickly whole, and a fissioned segment, which a candidate compiles by the hundred, stays one

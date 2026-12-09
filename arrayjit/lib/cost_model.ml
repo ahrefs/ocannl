@@ -960,21 +960,13 @@ let private_in (opt : Low_level.optimized) (tn : Tn.t) =
    are iterated inside one work item. *)
 let loop_axes (code : Low_level.t) =
   let tbl = Hashtbl.create (module Idx.Symbol) in
-  let rec walk (c : Low_level.t) =
-    match c with
-    | Low_level.Seq (a, b) ->
-        walk a;
-        walk b
-    | For_loop { index; axis; body; _ } ->
-        Hashtbl.set tbl ~key:index ~data:axis;
-        walk body
-    | Scan_loop { body; _ } | If { body; _ } -> walk body
-    | Tile_mma { fallback; _ } -> walk fallback
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_dynamic _ | Set_from_vec _
-    | Set_local _ | Declare_local _ | Workgroup_barrier ->
-        ()
+  let rec walk () (c : Low_level.t) =
+    (match c with
+    | Low_level.For_loop { index; axis; _ } -> Hashtbl.set tbl ~key:index ~data:axis
+    | _ -> ());
+    Low_level.fold_stmt_children ~stmt:walk ~scalar:(fun () _ -> ()) ~init:() c
   in
-  walk code;
+  walk () code;
   fun s -> Hashtbl.find tbl s |> Option.value ~default:Low_level.Serial
 
 (* gh-ocannl-1633: the serial re-reads of a one-block nest. A nest with no [Grid] loop is one block,
@@ -1317,14 +1309,17 @@ type operand_census = {
 let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (code : Low_level.t)
     =
   let module Access = Low_level.Access_fold in
-  let rec has_tile_mma (c : Low_level.t) =
-    match c with
-    | Low_level.Tile_mma _ -> true
-    | Seq (a, b) -> has_tile_mma a || has_tile_mma b
-    | For_loop { body; _ } | Scan_loop { body; _ } | If { body; _ } -> has_tile_mma body
-    | _ -> false
+  let rec has_tile_mma found (c : Low_level.t) =
+    if found then true
+    else
+      match c with
+      | Low_level.Tile_mma _ -> true
+      | other ->
+          Low_level.fold_stmt_children ~stmt:has_tile_mma
+            ~scalar:(fun acc _ -> acc)
+            ~init:false other
   in
-  if has_tile_mma code then
+  if has_tile_mma false code then
     { oc_staged = []; oc_idle = []; oc_direct = []; oc_shared = []; oc_barriers = [] }
   else
     let tally () =
@@ -2253,22 +2248,19 @@ let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list
      recognition), keyed by fragment: the backing target as the fragment scope addresses it, or
      [None] where the target's layout declines the scope (the ordinary rendering follows). *)
   let regions = Hashtbl.create (module Tn) in
-  let rec find_regions (c : Low_level.t) =
-    (match Low_level.fragment_region c with
-    | Some r when Set.mem opt.Low_level.simdgroup_fragments r.Low_level.fr_fragment ->
-        Hashtbl.set regions ~key:r.fr_fragment
-          ~data:(operand r.fr_target ~ld:r.fr_target_ld ~idcs:r.fr_target_base)
-    | Some _ | None -> ());
+  let rec find_regions () (c : Low_level.t) =
     match c with
-    | Low_level.Seq (c1, c2) ->
-        find_regions c1;
-        find_regions c2
-    | For_loop { body; _ } | Scan_loop { body; _ } | If { body; _ } -> find_regions body
-    | Tile_mma _ | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_dynamic _
-    | Set_from_vec _ | Set_local _ | Declare_local _ | Workgroup_barrier ->
-        ()
+    (* A fragment region encloses a [Tile_mma]; its scalar fallback holds none. *)
+    | Low_level.Tile_mma _ -> ()
+    | other ->
+        (match Low_level.fragment_region other with
+        | Some r when Set.mem opt.Low_level.simdgroup_fragments r.Low_level.fr_fragment ->
+            Hashtbl.set regions ~key:r.fr_fragment
+              ~data:(operand r.fr_target ~ld:r.fr_target_ld ~idcs:r.fr_target_base)
+        | Some _ | None -> ());
+        Low_level.fold_stmt_children ~stmt:find_regions ~scalar:(fun () _ -> ()) ~init:() other
   in
-  find_regions opt.Low_level.llc;
+  find_regions () opt.Low_level.llc;
   let sites = ref [] in
   let rec go ~scale ~env (c : Low_level.t) =
     match c with
