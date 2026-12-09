@@ -11,24 +11,21 @@ type site = {
 
 let compare_int_opt = Option.compare Int.compare
 
-let compare_site (a : site) (b : site) =
-  match String.compare a.file b.file with
-  | 0 -> (
-      match Int.compare a.start_line b.start_line with
-      | 0 -> (
-          match Int.compare a.end_line b.end_line with
-          | 0 -> (
-              match compare_int_opt a.start_char b.start_char with
-              | 0 -> (
-                  match compare_int_opt a.end_char b.end_char with
-                  | 0 -> String.compare a.example b.example
-                  | c -> c)
-              | c -> c)
-          | c -> c)
-      | c -> c)
-  | c -> c
+let compare_file_def (f1, d1) (f2, d2) =
+  Comparable.lexicographic
+    [ (fun (a, _) (b, _) -> String.compare a b); (fun (_, a) (_, b) -> String.compare a b) ]
+    (f1, d1) (f2, d2)
 
-let equal_site a b = compare_site a b = 0
+let compare_site =
+  Comparable.lexicographic
+    [
+      (fun (a : site) (b : site) -> String.compare a.file b.file);
+      (fun a b -> Int.compare a.start_line b.start_line);
+      (fun a b -> Int.compare a.end_line b.end_line);
+      (fun a b -> compare_int_opt a.start_char b.start_char);
+      (fun a b -> compare_int_opt a.end_char b.end_char);
+      (fun a b -> String.compare a.example b.example);
+    ]
 
 type parsed_log = { raw_count : int; sites : site list }
 type attributed_site = { site : site; enclosing_def : string }
@@ -37,11 +34,8 @@ type report = { raw_count : int; unique_count : int; filtered_out : int; by_def 
 type tsv_row = { file : string; enclosing_def : string; count : int }
 
 let compare_tsv_row (a : tsv_row) (b : tsv_row) =
-  match String.compare a.file b.file with
-  | 0 -> (
-      match String.compare a.enclosing_def b.enclosing_def with
-      | 0 -> Int.compare a.count b.count
-      | c -> c)
+  match compare_file_def (a.file, a.enclosing_def) (b.file, b.enclosing_def) with
+  | 0 -> Int.compare a.count b.count
   | c -> c
 
 let equal_tsv_row a b = compare_tsv_row a b = 0
@@ -193,7 +187,14 @@ let is_warning_8_header line =
 
 let is_nonzero_command_exit line =
   match String.chop_prefix line ~prefix:"Command exited with code " with
-  | None -> false
+  | None -> (
+      match String.chop_prefix line ~prefix:"exit: " with
+      | None -> false
+      | Some rest -> (
+          match Int.of_string_opt (String.strip rest) with
+          | Some 0 -> false
+          | Some _ -> true
+          | None -> false))
   | Some rest -> (
       let code_str = String.rstrip rest ~drop:(fun c -> Char.equal c '.' || Char.is_whitespace c) in
       match Int.of_string_opt code_str with Some 0 -> false | Some _ -> true | None -> true)
@@ -250,6 +251,10 @@ let parse_log text =
                         String.is_empty (String.strip l)
                         || Option.is_some (parse_file_header l)
                         || String.is_prefix l ~prefix:"Warning "
+                        || String.is_prefix l ~prefix:"(cd "
+                        || String.is_prefix l ~prefix:"exit: "
+                        || String.is_prefix l ~prefix:"test-run:"
+                        || String.is_prefix l ~prefix:"EXECUTION "
                       in
                       let rec take_example ex_acc rem cur_idx =
                         match rem with
@@ -494,17 +499,26 @@ let build_report ?ctor ~read_file log_text =
                       lines;
                     })
                 |> List.sort ~compare:(fun (a : def_count) (b : def_count) ->
-                    match String.compare a.file b.file with
-                    | 0 -> String.compare a.enclosing_def b.enclosing_def
-                    | c -> c)
+                    compare_file_def (a.file, a.enclosing_def) (b.file, b.enclosing_def))
               in
               Ok { raw_count; unique_count = List.length kept_sites; filtered_out; by_def }))
 
-let render_tsv report =
-  report.by_def
-  |> List.map ~f:(fun (d : def_count) -> Printf.sprintf "%s\t%s\t%d" d.file d.enclosing_def d.count)
-  |> String.concat ~sep:"\n"
-  |> fun s -> if String.is_empty s then "" else s ^ "\n"
+let render_tsv ?(allow_filtered = false) report =
+  if (not allow_filtered) && report.filtered_out > 0 then
+    Error
+      (Printf.sprintf
+         "refusing TSV output: %d warning-8 site(s) did not match --ctor (possible masking from a \
+          second probe constructor; pass --allow-filtered to emit anyway)"
+         report.filtered_out)
+  else
+    let text =
+      report.by_def
+      |> List.map ~f:(fun (d : def_count) ->
+          Printf.sprintf "%s\t%s\t%d" d.file d.enclosing_def d.count)
+      |> String.concat ~sep:"\n"
+      |> fun s -> if String.is_empty s then "" else s ^ "\n"
+    in
+    Ok text
 
 let render_human report =
   let buf = Buffer.create 1024 in
@@ -536,9 +550,7 @@ let parse_tsv text =
     | [] ->
         Ok
           (List.sort acc ~compare:(fun (a : tsv_row) (b : tsv_row) ->
-               match String.compare a.file b.file with
-               | 0 -> String.compare a.enclosing_def b.enclosing_def
-               | c -> c))
+               compare_file_def (a.file, a.enclosing_def) (b.file, b.enclosing_def)))
     | line :: rest -> (
         if String.is_empty line then loop (idx + 1) acc rest
         else
@@ -594,13 +606,10 @@ let diff_tsv ~base ~head =
       | None, None -> ());
   let sort_rows =
     List.sort ~compare:(fun (a : tsv_row) (b : tsv_row) ->
-        match String.compare a.file b.file with
-        | 0 -> String.compare a.enclosing_def b.enclosing_def
-        | c -> c)
+        compare_file_def (a.file, a.enclosing_def) (b.file, b.enclosing_def))
   in
   let sort_changed =
-    List.sort ~compare:(fun (f1, d1, _, _) (f2, d2, _, _) ->
-        match String.compare f1 f2 with 0 -> String.compare d1 d2 | c -> c)
+    List.sort ~compare:(fun (f1, d1, _, _) (f2, d2, _, _) -> compare_file_def (f1, d1) (f2, d2))
   in
   let sum rows = List.fold rows ~init:0 ~f:(fun acc r -> acc + r.count) in
   {

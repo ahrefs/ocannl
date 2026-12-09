@@ -110,6 +110,7 @@ let () =
          Error (warning 8 [partial-match]): this pattern-matching is not exhaustive.\n",
         "compiler error" );
       ("nonzero command exit", "Command exited with code 2.\n", "build command failed");
+      ("nonzero test-run footer", "exit: 65\n", "build command failed");
       ("command killed by signal", "Command got signal SIGKILL.\n", "build command failed");
       ( "orphan Warning 8 with no header",
         "Warning 8 [partial-match]: this pattern-matching is not exhaustive.\n",
@@ -125,10 +126,30 @@ let () =
     ~f:(fun (_label, log_text, expected_substr) ->
       is_error_with expected_substr (Lib.parse_log log_text));
 
-  p "Command exited with code 0 is not mistaken for a build failure"
-    (match Lib.parse_log "Command exited with code 0\n" with
-    | Ok { raw_count = 0; sites = [] } -> true
-    | _ -> false);
+  p "Command exited with code 0 and test-run exit: 0 are accepted without bleeding into examples"
+    (let tr_log =
+       String.concat ~sep:"\n"
+         [
+           "Command exited with code 0";
+           "File \"a.ml\", line 5, characters 2-10:";
+           "Warning 8 [partial-match]: this pattern-matching is not exhaustive.";
+           "  Here is an example of a case that is not matched: Probe_stmt _";
+           "test-run: batch: its backends are unread";
+           "EXECUTION SLOT mac-studio: inside slot 2 of 6";
+           "(cd _build/default && /usr/bin/ocamlc.opt ...)";
+           "File \"a.ml\", line 5, characters 2-10:";
+           "Warning 8 [partial-match]: this pattern-matching is not exhaustive.";
+           "  Here is an example of a case that is not matched: Probe_stmt _";
+           "exit: 0";
+         ]
+     in
+     match Lib.parse_log tr_log with
+     | Ok { raw_count = 2; sites = [ s ] } ->
+         (not (String.is_substring s.example ~substring:"test-run:"))
+         && (not (String.is_substring s.example ~substring:"EXECUTION "))
+         && (not (String.is_substring s.example ~substring:"(cd "))
+         && not (String.is_substring s.example ~substring:"exit: 0")
+     | _ -> false);
 
   (* 4. Constructor name validation and whole-identifier filtering. *)
   p_all "invalid constructor names are refused" [ ""; "probe_stmt"; "Probe-stmt"; "1Probe" ]
@@ -241,7 +262,10 @@ let () =
          same_line_log
      with
     | Error _ -> false
-    | Ok rep -> String.equal (Lib.render_tsv rep) "one.ml\tf\t1\none.ml\tf.g\t1\n");
+    | Ok rep -> (
+        match Lib.render_tsv rep with
+        | Ok s -> String.equal s "one.ml\tf\t1\none.ml\tf.g\t1\n"
+        | Error _ -> false));
 
   p "unparsable OCaml source fails closed"
     (is_error_with "failed to parse"
@@ -284,6 +308,13 @@ let () =
         "  Here is an example of a case that is not matched: Probe _";
       ]
   in
+  p "render_tsv fails closed when --ctor filters out sites unless allow_filtered is set"
+    (match Lib.build_report ~ctor:"Probe" ~read_file base_log with
+    | Error _ -> false
+    | Ok base_rep ->
+        is_error_with "refusing TSV output" (Lib.render_tsv base_rep)
+        && Result.is_ok (Lib.render_tsv ~allow_filtered:true base_rep));
+
   p "build_report, TSV roundtrip, and base-vs-head diff classify removed, added, and changed defs"
     (match
        ( Lib.build_report ~ctor:"Probe" ~read_file base_log,
@@ -294,7 +325,8 @@ let () =
         && head_rep.unique_count = 3
         &&
         match
-          (Lib.parse_tsv (Lib.render_tsv base_rep), Lib.parse_tsv (Lib.render_tsv head_rep))
+          ( Result.bind (Lib.render_tsv ~allow_filtered:true base_rep) ~f:Lib.parse_tsv,
+            Result.bind (Lib.render_tsv head_rep) ~f:Lib.parse_tsv )
         with
         | Ok base_tsv, Ok head_tsv ->
             let d = Lib.diff_tsv ~base:base_tsv ~head:head_tsv in

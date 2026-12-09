@@ -7,9 +7,9 @@
     {2 Diagnostic log grammar}
     - {b Refused (fail closed)}: any line containing ["...TRUNCATED BY DUNE..."] (Dune's ~100 KB
       per-action buffered output cap), any ANSI escape byte ([0x1b]), any line starting with
-      ["Error:"] or ["Error ("], any ["Command exited with code N"] with [N <> 0], any
-      ["Command got signal "] line, and any ["Warning 8"] line with no preceding parsed
-      ["File \"...\""] location header.
+      ["Error:"] or ["Error ("], any ["Command exited with code N"] or ["tools/test-run.sh"] footer
+      ["exit: N"] with [N <> 0], any ["Command got signal "] line, and any ["Warning 8"] line with
+      no preceding parsed ["File \"...\""] location header.
     - {b Accepted location headers}: ["File \"<path>\", line <L>, characters <C1>-<C2>:"],
       ["File \"<path>\", lines <L1>-<L2>, characters <C1>-<C2>:"], and the same two forms without
       [", characters ..."].
@@ -19,7 +19,8 @@
       later warning.
     - {b Accepted warning lines}: ["Warning 8 [partial-match]:"] or ["Warning 8:"] followed by zero
       or more counterexample continuation lines (both OCaml 5.3 unindented and OCaml 5.4+ indented
-      forms), stopping at a blank line or the next ["File \"...\""] / ["Warning "] header. Other
+      forms), stopping at a blank line, a ["(cd ..."] command line, a ["test-run:"] / ["EXECUTION "]
+      harness line, an ["exit: "] footer, or the next ["File \"...\""] / ["Warning "] header. Other
       ["Warning <n>"] diagnostics clear the pending location and are ignored.
     - {b Deduplication}: exact [(file, start_line, end_line, start_char, end_char, example)] tuples
       are collapsed because [dune build @check] compiles libraries in both bytecode ([.cmo]) and
@@ -48,17 +49,12 @@ type site = {
   example : string;
 }
 
-val equal_site : site -> site -> bool
-val compare_site : site -> site -> int
-
 type parsed_log = { raw_count : int; sites : site list }
-type attributed_site = { site : site; enclosing_def : string }
 type def_count = { file : string; enclosing_def : string; count : int; lines : int list }
 type report = { raw_count : int; unique_count : int; filtered_out : int; by_def : def_count list }
 type tsv_row = { file : string; enclosing_def : string; count : int }
 
 val equal_tsv_row : tsv_row -> tsv_row -> bool
-val compare_tsv_row : tsv_row -> tsv_row -> int
 
 type diff_result = {
   base_total : int;
@@ -100,7 +96,12 @@ val build_report :
     aggregate deduplicated Warning 8 sites by [(file, enclosing_def)]. *)
 
 val render_human : report -> string
-val render_tsv : report -> string
+
+val render_tsv : ?allow_filtered:bool -> report -> (string, string) Result.t
+(** Render [report] as sorted 3-column TSV ([file\tenclosing_def\tcount]). Fails closed when
+    [report.filtered_out > 0] unless [~allow_filtered:true], so sites masked by a second probe
+    constructor cannot vanish silently from a base-vs-head diff. *)
+
 val parse_tsv : string -> (tsv_row list, string) Result.t
 val diff_tsv : base:tsv_row list -> head:tsv_row list -> diff_result
 val render_diff : diff_result -> string

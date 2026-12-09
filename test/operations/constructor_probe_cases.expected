@@ -2,12 +2,13 @@ short, contextual, consecutive, and no-char warning-8 diagnostics parse cleanly:
 unindented OCaml 5.3 counterexamples parse and survive constructor filtering: true
 duplicate bytecode and native warning-8 emissions collapse to unique sites: true
 fatal log conditions fail closed with actionable diagnostics: true
-Command exited with code 0 is not mistaken for a build failure: true
+Command exited with code 0 and test-run exit: 0 are accepted without bleeding into examples: true
 invalid constructor names are refused: true
 constructor filter matches whole identifiers (qualified or nested) and counts dropped sites: true
 AST attribution resolves top-level, mutual, nested function, module, functor, and ppx bindings: true
 diagnostic character columns distinguish same-line enclosing definitions: true
 unparsable OCaml source fails closed: true
+render_tsv fails closed when --ctor filters out sites unless allow_filtered is set: true
 build_report, TSV roundtrip, and base-vs-head diff classify removed, added, and changed defs: true
 malformed TSV inputs fail closed: true
 missing source file fails closed during report generation: true
