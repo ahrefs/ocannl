@@ -63,3 +63,20 @@ let%cd logic_ternary_transpose_empty tgt x y z = tgt =: where (x, y, z) ~logic:"
 (* Other one-character strings remain einsum specs; explicit arrows disambiguate labels. *)
 let%cd logic_one_char tgt x = tgt =: id x ~logic:"a"
 let%cd logic_transpose_label tgt x = tgt =: id x ~logic:"T => T"
+
+(* Non-identifier capture labels are refused at their literal, with no binder or reference
+   (gh-ocannl-2714): uppercase names, OCaml keywords (including OCaml 5.3+ [effect]), empty strings
+   and non-identifier characters. Valid lowercase/underscore/prime identifiers still pass to the
+   spec check (or bind when present). *)
+let%op upper_single x = x ++ "Ab => A" [ "A" ]
+let%op upper_multi x = x ++ "Batch, feat => Batch" [ "Batch" ]
+let%op keyword_in x = x ++ "in, out => out" [ "in" ]
+let%op keyword_mod x = x ++ "mod, out => out" [ "mod" ]
+let%op keyword_effect x = x ++ "effect, out => out" [ "effect" ]
+let%op empty_label x = x ++ "a => a" [ "" ]
+let%op non_ident_chars x = x ++ "a => a" [ "1"; "a-b"; "M.x" ]
+let%op mixed_valid_invalid x = x ++ "Ab => A" [ "A"; "b" ]
+let%cd cd_upper x = (x ++ "Ab => A" [ "A" ]).forward
+let%cd logic_upper tgt x = tgt =: id x ~logic:"A => A" [ "A" ]
+let%op camel_case_ok x = x ++ "aB, => aB," [ "aB" ]
+let%op valid_ident_absent x = x ++ "a, => a," [ "_a"; "a'" ]

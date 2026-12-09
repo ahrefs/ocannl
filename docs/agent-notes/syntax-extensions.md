@@ -260,8 +260,10 @@ files.
 - A dimension capture needs a literal spec containing `=>`; this example captures the reduced axis.
   Doc-check `note_dimension_capture`: `let sum_last x = let open Ocannl.Nn_blocks.DSL_modules in [%op x ++ "ab => a" ["b"]]`.
 
-- Literal einsum operator captures are checked before substitution (gh-ocannl-2163):
-  `collect_capture_labels` shares the check between `%op` and `%cd`, names the user's spec at the
+- Literal einsum operator captures are checked before substitution (gh-ocannl-2163, gh-ocannl-2714):
+  `collect_capture_labels` shares the check between `%op` and `%cd`, refuses `"_"` and any label
+  that is not a valid OCaml value identifier before building a binder or reference (using
+  `Ppxlib.Keyword.is_keyword` plus `"effect"` for OCaml >= 5.3), names the user's spec at the
   capture literal, and offers multichar mode for every multi-letter label in a single-char spec,
   even if some letters are absent (unlike Shape's conservative runtime hint).
   Rows, affine over/kernel labels, concat components and result-only labels are capturable;

@@ -1099,3 +1099,210 @@ let logic_transpose_label =
                         rhs =
                           (Tensor.buffer_of ~is_grad:false ~is_merge:false x)
                       }))])
+let upper_single =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["upper_single"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"A\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
+        "Ab => A" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"upper_single" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let upper_multi =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["upper_multi"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"Batch\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
+        "Batch, feat => Batch" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"upper_multi" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let keyword_in =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["keyword_in"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"in\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
+        "in, out => out" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"keyword_in" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let keyword_mod =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["keyword_mod"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"mod\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
+        "mod, out => out" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"keyword_mod" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let keyword_effect =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["keyword_effect"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"effect\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
+        "effect, out => out" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"keyword_effect" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let empty_label =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["empty_label"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
+        "a => a" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"empty_label" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let non_ident_chars =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["non_ident_chars"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"1\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"];
+                      [%ocaml.error
+                        "ppx_ocannl: capture label \"a-b\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"];
+                      [%ocaml.error
+                        "ppx_ocannl: capture label \"M.x\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
+        "a => a" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"non_ident_chars" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let mixed_valid_invalid =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      let b = Shape.get_variable_ref "b" in
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["mixed_valid_invalid"];
+                     (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[[%ocaml.error
+                         "ppx_ocannl: capture label \"A\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"];
+                      b] "Ab => A" x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"mixed_valid_invalid" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let cd_upper =
+  let open! NTDSL.O in
+    fun x ->
+      Tensor.consume_forward_code
+        (einsum1
+           ~capture_dims:[[%ocaml.error
+                            "ppx_ocannl: capture label \"A\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
+           "Ab => A" x)
+let logic_upper =
+  let open! NTDSL.O in
+    fun tgt x ->
+      Ir.Assignments.sequence
+        (let __cd_fwd1 =
+           if Tensor.is_fwd_root tgt
+           then Tensor.embed_forward_code tgt
+           else Ir.Assignments.empty_comp in
+         let __cd_fwd2 =
+           if Tensor.is_fwd_root x
+           then Tensor.embed_forward_code x
+           else Ir.Assignments.empty_comp in
+         [__cd_fwd1;
+         __cd_fwd2;
+         Ir.Assignments.to_comp
+           (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+              ~t:tgt ~lhs_is_grad:false
+              ~shape_logic:(Shape.Transpose
+                              ((Shape.Permute
+                                  ((Shape.einsum_spec "A => A"),
+                                    [[%ocaml.error
+                                       "ppx_ocannl: capture label \"A\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]])),
+                                (x.Tensor.shape)))
+              ~rhs:(Ir.Assignments.Unop
+                      {
+                        op = Ir.Ops.Identity;
+                        rhs =
+                          (Tensor.buffer_of ~is_grad:false ~is_merge:false x)
+                      }))])
+let camel_case_ok =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      let aB = Shape.get_variable_ref "aB" in
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["camel_case_ok"]; (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[aB] "aB, => aB," x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"camel_case_ok" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let valid_ident_absent =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      let _a =
+        [%ocaml.error
+          "ppx_ocannl: capture label \"_a\" is absent from einsum spec \"a, => a,\""] in
+      let a' =
+        [%ocaml.error
+          "ppx_ocannl: capture label \"a'\" is absent from einsum spec \"a, => a,\""] in
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["valid_ident_absent"];
+                     (x.Tensor.value).Ir.Tnode.label]))
+        ~capture_dims:[_a; a'] "a, => a," x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"valid_ident_absent" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
