@@ -5342,12 +5342,18 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         Hashtbl.update counts tn ~f:(function None -> 1 | Some n -> n + 1)
     in
     fold_statement_positions ~init:() code ~statement:(fun _ () stmt ->
-        match stmt with
-        | For_loop { from_; to_; _ } when to_ < from_ -> Access_fold.Prune ()
-        | Zero_out tn | Set { tn; _ } | Set_from_vec { tn; _ } ->
+        match classify_statement stmt with
+        | Structural -> (
+            match stmt with
+            | For_loop { from_; to_; _ } when to_ < from_ -> Access_fold.Prune ()
+            | _ -> Continue ())
+        | Zero_write tn | Indexed_write (tn, _) ->
             bump tn;
             Continue ()
-        | _ -> Continue ());
+        (* [Set_dynamic] and [Tile_mma] are deliberately excluded from the phase-2 setter census. *)
+        | Dynamic_write _ | Cooperative_write _ | Benign | Local_write | Local_decl | Guard | Scan
+        | Sync_effect | Opaque_effect ->
+            Continue ());
     counts
   in
   let finish_phase2_setter ~in_storage_pass tn =
@@ -8963,15 +8969,22 @@ let has_accumulation (llc : t) : bool =
   fold_statement_positions ~init:false llc ~statement:(fun _ found stmt ->
       if found then Access_fold.Prune true
       else
-        match stmt with
+        match classify_statement stmt with
         (* gh-ocannl-696: a loop-carried dependency by construction; gh-466: a dynamic scatter
            accumulates by construction; [Tile_mma] accumulates by construction. *)
-        | Scan_loop _ | Set_dynamic _ | Tile_mma _ -> Prune true
-        | Set { tn; llsc; _ } ->
-            if scalar_reads ~read:(`Tn tn) llsc then Prune true else Continue false
-        | Set_local (id, sc) ->
-            if scalar_reads ~read:(`Local id) sc then Prune true else Continue false
-        | _ -> Continue false)
+        | Scan | Dynamic_write _ | Cooperative_write _ -> Prune true
+        | Indexed_write (tn, _) -> (
+            match stmt with
+            | Set { llsc; _ } ->
+                if scalar_reads ~read:(`Tn tn) llsc then Prune true else Continue false
+            | _ -> Continue false)
+        | Local_write -> (
+            match stmt with
+            | Set_local (id, sc) ->
+                if scalar_reads ~read:(`Local id) sc then Prune true else Continue false
+            | _ -> Continue false)
+        | Zero_write _ | Benign | Structural | Local_decl | Guard | Sync_effect | Opaque_effect ->
+            Continue false)
 
 exception Impure_scope of string
 
@@ -9472,33 +9485,51 @@ let unguarded_read_violation ?(inline_single_assignments = false)
                        lo hi first last)
                 else None))
   in
+  (* Kept exhaustive on [scalar_t] alongside the main [unguarded_read_violation] walk so a new
+     index- or local-reading scalar forces a guard-protection decision rather than failing open. *)
   let rec mentions_index (s : scalar_t) =
     match s with
     | Embed_index _ -> true
-    | Local_scope _ -> false
+    | Get _ | Get_local _ | Get_merge_buffer _ | Local_scope _ | Constant _ | Constant_bits _ ->
+        false
+    | Get_dynamic { dyn_value = v, _; _ } -> mentions_index v
+    | Unop (_, (a, _)) -> mentions_index a
     | Binop (op, (a, _), (b, _)) -> (
         match Ops.binop_conditionality op with
         | Ops.Only_first -> mentions_index a
         | Ops.Only_second -> mentions_index b
         | Ops.Both_operands | Ops.Gated_second -> mentions_index a || mentions_index b)
-    | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:mentions_index s
+    | Ternop (_, (a, _), (b, _), (c, _)) -> mentions_index a || mentions_index b || mentions_index c
   in
   let rec reads_local (s : scalar_t) =
     match s with
     | Local_scope _ | Get_local _ -> true
+    | Embed_index _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ -> false
+    | Get_dynamic { dyn_value = v, _; _ } -> reads_local v
+    | Unop (_, (a, _)) -> reads_local a
     | Binop (op, (a, _), (b, _)) -> (
         match Ops.binop_conditionality op with
         | Ops.Only_first -> reads_local a
         | Ops.Only_second -> reads_local b
         | Ops.Both_operands | Ops.Gated_second -> reads_local a || reads_local b)
-    | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:reads_local s
+    | Ternop (_, (a, _), (b, _), (c, _)) -> reads_local a || reads_local b || reads_local c
   in
   let index_guard c = mentions_index c && not (reads_local c) in
   (* The locals some [Get_local] reads: a scope one of them names is shared, never collapsed. *)
   let read_locals = Hash_set.create (module Scope_id) in
   let rec collect_reads () (s : scalar_t) =
-    (match s with Get_local id -> Hash_set.add read_locals id | _ -> ());
-    fold_scalar_children ~stmt:collect_stmt ~scalar:collect_reads ~init:() s
+    match s with
+    | Get_local id -> Hash_set.add read_locals id
+    | Local_scope { body; _ } -> collect_stmt () body
+    | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_merge_buffer _ -> ()
+    | Get_dynamic { dyn_value = v, _; _ } | Unop (_, (v, _)) -> collect_reads () v
+    | Binop (_, (a, _), (b, _)) ->
+        collect_reads () a;
+        collect_reads () b
+    | Ternop (_, (a, _), (b, _), (c, _)) ->
+        collect_reads () a;
+        collect_reads () b;
+        collect_reads () c
   and collect_stmt () (code : t) =
     fold_stmt_children ~stmt:collect_stmt ~scalar:collect_reads ~init:() code
   in
@@ -9512,8 +9543,12 @@ let unguarded_read_violation ?(inline_single_assignments = false)
   let rec never_blends (s : scalar_t) =
     match s with
     | Embed_index _ -> true
-    | Local_scope _ -> false
-    | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:never_blends s
+    | Get _ | Get_local _ | Get_merge_buffer _ | Local_scope _ | Constant _ | Constant_bits _ ->
+        false
+    | Get_dynamic { dyn_value = v, _; _ } -> never_blends v
+    | Unop (_, (a, _)) -> never_blends a
+    | Binop (_, (a, _), (b, _)) -> never_blends a || never_blends b
+    | Ternop (_, (a, _), (b, _), (c, _)) -> never_blends a || never_blends b || never_blends c
   in
   (* [inline]: the position's inline reads are protected; [def]: a definition or use here is;
      [anywhere_only]: an enclosing condition of this body reads a local, so a new guard protects
@@ -10208,6 +10243,8 @@ let rec scalar_reads_scope ~id (s : scalar_t) =
 and code_reads_scope ~id (llc : t) =
   match llc with
   | Scan_loop { carried; _ } when List.exists carried ~f:(fun c -> Scope_id.equal id c.next) -> true
+  (* [exists_stmt_children] enters [Tile_mma]'s [fallback]: that is what a backend without an MMA
+     hook executes, so a local it reads is read. *)
   | _ -> exists_stmt_children ~stmt:(code_reads_scope ~id) ~scalar:(scalar_reads_scope ~id) llc
 
 (* Match a Cmpeq comparing [Embed_index (Iterator k)] against an index expression free of [k].
@@ -10696,11 +10733,19 @@ let rec reads_cell ~tn ~idcs (sc : scalar_t) =
       | Ops.Only_first -> arg a
       | Ops.Only_second -> arg b
       | Ops.Both_operands | Ops.Gated_second -> arg a || arg b)
+  (* A scope NESTED inside a larger value — [a[i] = f(scope { … a[i] … })] — is descended into via
+     [stmt_reads_cell]; the scope that IS the written value is handled by
+     [has_accumulating_cell]. *)
   | _ -> exists_scalar_children ~stmt:(stmt_reads_cell ~tn ~idcs) ~scalar:(reads_cell ~tn ~idcs) sc
 
 and stmt_reads_cell ~tn ~idcs (llc : t) =
   match llc with
+  (* [stmt_reads_cell] runs only on nested [Local_scope] bodies, which are scope-pure and never hold
+     scatters, vector stores, or cooperative tiles; keep them skipped to match the base
+     predicate. *)
   | Set_dynamic _ | Set_from_vec _ | Tile_mma _ -> false
+  (* [exists_stmt_children] descends into [If] conditions and [Scan_loop] carried initializers as
+     well as bodies: both read the cell before/during the scope's write-back. *)
   | _ -> exists_stmt_children ~stmt:(stmt_reads_cell ~tn ~idcs) ~scalar:(reads_cell ~tn ~idcs) llc
 
 (* gh-ocannl-733: whether a tree holds a SELF-RECURRENCE — some [Set] whose value reads the very
@@ -11693,8 +11738,8 @@ let validate_parallel ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_j
     in
     let check_writes () =
       fold_statement_positions ~init:() llc ~statement:(fun ctx () stmt ->
-          match stmt with
-          | Zero_out tn ->
+          match classify_statement stmt with
+          | Zero_write tn ->
               let in_grid =
                 List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
                     Option.equal equal_axis_type b.axis (Some Grid))
@@ -11711,37 +11756,46 @@ let validate_parallel ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_j
                     instead (Schedule.Expand_zero expands the init into a loop nest the same \
                     geometry ops can annotate)");
               Access_fold.Continue ()
-          | Set { tn; _ } | Set_dynamic { tn; _ } | Set_from_vec { tn; _ } ->
+          | Indexed_write (tn, _) | Dynamic_write tn ->
               if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) tn;
               Access_fold.Continue ()
-          | Tile_mma { d = d_tn, d_idcs; a = _, a_idcs; b = _, b_idcs; lane; _ } ->
-              (* The cooperating [lane] axis must be a real enclosing [Workgroup]-typed loop: the
-                 launch needs its threads, hardware backends reach the intrinsic on all of them
-                 together, and serial renderers key their once-per-simdgroup guard off its index. *)
-              (match List.Assoc.find slot_of_index ~equal:Indexing.equal_symbol lane with
-              | Some (`Workgroup, _)
-                when List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
-                         Indexing.equal_symbol b.index lane) ->
-                  ()
-              | _ ->
-                  invalid_arg
-                    ("Low_level.validate_parallel: Tile_mma lane " ^ Indexing.symbol_ident lane
-                   ^ " must be bound by an enclosing Workgroup-typed loop"));
-              (* The tile is jointly owned by the simdgroup: per-lane element ownership is
-                 architecture-opaque, so no base index may mention the lane. *)
-              Array.iter
-                (Array.concat [ d_idcs; a_idcs; b_idcs ])
-                ~f:(fun idx ->
-                  if axis_index_mentions_symbol lane idx then
-                    invalid_arg
-                      ("Low_level.validate_parallel: Tile_mma base indices must not mention the \
-                        lane axis " ^ Indexing.symbol_ident lane ^ " (the tile is jointly owned)"));
-              (* The tile store covers the lane slot by decree (the statement is nested under the
-                 lane loop, adding its slot to [covered]); under hardware-thread mode the other
-                 active slots follow the ordinary rule, and under [fork_join] none is counted. *)
-              if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) d_tn;
+          | Cooperative_write { d = d_tn; _ } ->
+              (match stmt with
+              | Tile_mma { d = _, d_idcs; a = _, a_idcs; b = _, b_idcs; lane; _ } ->
+                  (* The cooperating [lane] axis must be a real enclosing [Workgroup]-typed loop:
+                     the launch needs its threads, hardware backends reach the intrinsic on all of
+                     them together, and serial renderers key their once-per-simdgroup guard off its
+                     index. *)
+                  (match List.Assoc.find slot_of_index ~equal:Indexing.equal_symbol lane with
+                  | Some (`Workgroup, _)
+                    when List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
+                             Indexing.equal_symbol b.index lane) ->
+                      ()
+                  | _ ->
+                      invalid_arg
+                        ("Low_level.validate_parallel: Tile_mma lane " ^ Indexing.symbol_ident lane
+                       ^ " must be bound by an enclosing Workgroup-typed loop"));
+                  (* The tile is jointly owned by the simdgroup: per-lane element ownership is
+                     architecture-opaque, so no base index may mention the lane. *)
+                  Array.iter
+                    (Array.concat [ d_idcs; a_idcs; b_idcs ])
+                    ~f:(fun idx ->
+                      if axis_index_mentions_symbol lane idx then
+                        invalid_arg
+                          ("Low_level.validate_parallel: Tile_mma base indices must not mention \
+                            the lane axis " ^ Indexing.symbol_ident lane
+                         ^ " (the tile is jointly owned)"));
+                  (* The tile store covers the lane slot by decree (the statement is nested under
+                     the lane loop, adding its slot to [covered]); under hardware-thread mode the
+                     other active slots follow the ordinary rule, and under [fork_join] none is
+                     counted. *)
+                  if gpu_coverage_rule then
+                    check_covered_write ~covered:(covered_for ctx.loops) d_tn
+              | _ -> assert false);
               Access_fold.Prune ()
-          | _ -> Access_fold.Continue ())
+          | Benign | Structural | Local_write | Local_decl | Guard | Scan | Sync_effect
+          | Opaque_effect ->
+              Access_fold.Continue ())
     in
     check_writes ())
 
@@ -11763,7 +11817,7 @@ let has_opaque_zero_forwarding_effect ~allow_workgroup_barriers (body : t) =
     match classify_statement c with
     | Opaque_effect | Cooperative_write _ -> true
     | Sync_effect -> not allow_workgroup_barriers
-    | Guard -> ( match c with If { body; _ } -> stmt body | _ -> assert false)
+    | Guard -> exists_stmt_children ~stmt ~scalar:(Fn.const false) c
     | Benign | Structural | Zero_write _ | Indexed_write _ | Dynamic_write _ | Local_write
     | Local_decl | Scan ->
         exists_stmt_children ~stmt ~scalar c
@@ -15788,16 +15842,17 @@ let slice_alias_violation (root : t) : string option =
                 what (Tn.debug_name tn) (Tn.debug_name parent)))
   in
   let rec proc (llc : t) =
-    (match llc with
-    | Zero_out tn -> check ~what:"a Zero_out" tn
-    | Set { tn; _ } -> check ~what:"a Set" tn
-    | Set_dynamic { tn; _ } -> check ~what:"a Set_dynamic" tn
-    | Set_from_vec { tn; _ } -> check ~what:"a Set_from_vec" tn
-    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; _ } ->
+    (match classify_statement llc with
+    | Zero_write tn -> check ~what:"a Zero_out" tn
+    | Indexed_write (tn, _) ->
+        check ~what:(match llc with Set _ -> "a Set" | _ -> "a Set_from_vec") tn
+    | Dynamic_write tn -> check ~what:"a Set_dynamic" tn
+    | Cooperative_write { d = d_tn; a = a_tn; b = b_tn } ->
         check ~what:"a Tile_mma's accumulator" d_tn;
         check ~what:"a Tile_mma's left operand" a_tn;
         check ~what:"a Tile_mma's right operand" b_tn
-    | _ -> ());
+    | Benign | Structural | Local_write | Local_decl | Guard | Scan | Sync_effect | Opaque_effect ->
+        ());
     fold_stmt_children ~stmt:(fun () s -> proc s) ~scalar:(fun () s -> scalar s) ~init:() llc
   and scalar (llsc : scalar_t) =
     (match llsc with
@@ -15937,20 +15992,19 @@ let get_ident_within_code ?no_dots ?(blacklist = []) ?(reserved_prefixes = [])
             if reserved then Set.add ids (-1) else ids))
   in
   let rec loop (c : t) =
-    (match c with
-    | Scan_loop { carried; _ } -> List.iter carried ~f:(fun c -> visit c.prev.tn)
-    | Zero_out tn
-    | Set { tn; _ }
-    | Set_dynamic { tn; _ }
-    | Set_from_vec { tn; _ }
-    | Set_local ({ tn; _ }, _)
-    | Declare_local { id = { tn; _ }; _ } ->
-        visit tn
-    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; _ } ->
+    (match classify_statement c with
+    | Scan -> (
+        match c with
+        | Scan_loop { carried; _ } -> List.iter carried ~f:(fun cr -> visit cr.prev.tn)
+        | _ -> ())
+    | Zero_write tn | Indexed_write (tn, _) | Dynamic_write tn -> visit tn
+    | Local_write -> ( match c with Set_local ({ tn; _ }, _) -> visit tn | _ -> ())
+    | Local_decl -> ( match c with Declare_local { id = { tn; _ }; _ } -> visit tn | _ -> ())
+    | Cooperative_write { d = d_tn; a = a_tn; b = b_tn } ->
         visit d_tn;
         visit a_tn;
         visit b_tn
-    | _ -> ());
+    | Benign | Structural | Guard | Sync_effect | Opaque_effect -> ());
     fold_stmt_children ~stmt:(fun () s -> loop s) ~scalar:(fun () s -> loop_scalar s) ~init:() c
   and loop_scalar fc =
     (match fc with

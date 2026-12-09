@@ -1293,5 +1293,32 @@ let () =
     | LL.Workgroup_barrier -> true
     | c -> LL.exists_stmt_children ~stmt:has_barrier ~scalar:(Fn.const false) c
   in
-  p "exists_stmt_children traverses a deep right-associated Seq tail-recursively"
-    (has_barrier long_seq)
+  (* Negative control: the exception-over-fold_stmt_children shape is not tail-recursive on
+     right-associated [Seq] spines and overflows the same bounded stack. *)
+  let exception Found_barrier in
+  let rec has_barrier_non_tail = function
+    | LL.Workgroup_barrier -> true
+    | c -> (
+        let check () s = if has_barrier_non_tail s then raise Found_barrier in
+        match LL.fold_stmt_children ~stmt:check ~scalar:(fun () _ -> ()) ~init:() c with
+        | () -> false
+        | exception Found_barrier -> true)
+  in
+  let saved_gc = Stdlib.Gc.get () in
+  let tail_ok, non_tail_overflowed =
+    Exn.protect
+      ~finally:(fun () -> Stdlib.Gc.set saved_gc)
+      ~f:(fun () ->
+        Stdlib.Gc.set { saved_gc with stack_limit = 16_384 };
+        let tail_ok = has_barrier long_seq in
+        let non_tail_overflowed =
+          try
+            ignore (has_barrier_non_tail long_seq : bool);
+            false
+          with Stdlib.Stack_overflow -> true
+        in
+        (tail_ok, non_tail_overflowed))
+  in
+  p "exists_stmt_children traverses a deep right-associated Seq tail-recursively" tail_ok;
+  p "non-tail fold-plus-exception overflows the same bounded stack (negative control)"
+    non_tail_overflowed
