@@ -960,21 +960,13 @@ let private_in (opt : Low_level.optimized) (tn : Tn.t) =
    are iterated inside one work item. *)
 let loop_axes (code : Low_level.t) =
   let tbl = Hashtbl.create (module Idx.Symbol) in
-  let rec walk (c : Low_level.t) =
-    match c with
-    | Low_level.Seq (a, b) ->
-        walk a;
-        walk b
-    | For_loop { index; axis; body; _ } ->
-        Hashtbl.set tbl ~key:index ~data:axis;
-        walk body
-    | Scan_loop { body; _ } | If { body; _ } -> walk body
-    | Tile_mma { fallback; _ } -> walk fallback
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_dynamic _ | Set_from_vec _
-    | Set_local _ | Declare_local _ | Workgroup_barrier ->
-        ()
+  let rec walk () (c : Low_level.t) =
+    (match c with
+    | Low_level.For_loop { index; axis; _ } -> Hashtbl.set tbl ~key:index ~data:axis
+    | _ -> ());
+    Low_level.fold_stmt_children ~stmt:walk ~scalar:(fun () _ -> ()) ~init:() c
   in
-  walk code;
+  walk () code;
   fun s -> Hashtbl.find tbl s |> Option.value ~default:Low_level.Serial
 
 (* gh-ocannl-1633: the serial re-reads of a one-block nest. A nest with no [Grid] loop is one block,
