@@ -1,0 +1,25 @@
+(a) bare fallback deduplicates the second Local_scope into Get_local: true
+(a) CSE outer walk returns Tile_mma physically unchanged: true
+(a) CSE outer walk leaves both duplicate Local_scopes inside Tile_mma's fallback: true
+(a) CSE inner walk returns a nested Tile_mma physically unchanged: true
+(a) CSE inner walk leaves both duplicate Local_scopes inside the nested Tile_mma: true
+(b) Set_dynamic dyn_value keeps its representative Local_scope: true
+(b) Set_dynamic llsc replaces its alpha-equal Local_scope with Get_local of dyn_value's id: true
+(b) Set_dynamic does not leak its scope into the following sibling statement: true
+(d) single_trip_loops cuts the selected statement-level loop to one trip: true
+(d) single_trip_loops keeps the loop inside a Local_scope body at its full trip count: true
+(d) single_trip_loops keeps the Set carrying the Local_scope physically: true
+(d) single_trip_loops keeps the loop inside Tile_mma's fallback at its full trip count: true
+(d) single_trip_loops keeps the Tile_mma statement physically: true
+(d) executing the cut program runs all inner scope iterations on cell 0 only: true
+(e) seed_first_write succeeds when only other statements' scalars mention tn: true
+(e) seed_first_write removes the self-read from tn's store: true
+(e) seed_first_write keeps the sibling Set physically unchanged: true
+(e) seed_first_write leaves the sibling Set's scalar read of tn untouched: true
+(e) seed_first_write leaves the guard condition's scalar read of tn untouched: true
+(e) executing the seeded routine opens tn from zero regardless of prefill: true
+(e) executing the seeded routine preserves other's output: true
+(f) hosted_constant_inits_to_link_time strips in-kernel writes to both hosted constants: true
+(f) hosted_constant_inits_to_link_time collapses the emptied For_loop while keeping out's loop: true
+(f) hosted_constant_inits_to_link_time keeps the emptied Scan_loop with Noop body: true
+(f) hosted_constant_inits_to_link_time marks both hosted constants read-only in traced_store: true
