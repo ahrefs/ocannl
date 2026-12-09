@@ -9,6 +9,17 @@
     space-padded to the boundary. So the offsets are absolute file alignments, which is what lets
     the payloads be mapped rather than copied (see {!load}). *)
 
+val max_header_bytes : int
+(** The largest padded header length the 4-byte signed length prefix can encode ([2^31 - 1] on
+    64-bit platforms). {!save} refuses any checkpoint whose padded header would exceed this limit
+    before writing to disk. *)
+
+val padded_header_length : alignment:int -> int -> int
+(** [padded_header_length ~alignment len] is the padded header byte count written to the 4-byte
+    length prefix for an unpadded header of [len] bytes at [alignment], so that [4 + padded_len] is
+    a multiple of [alignment]. Raises [Invalid_argument] if [alignment < 1] or [len < 0], and
+    [Failure] if the unpadded or padded length exceeds {!max_header_bytes}. *)
+
 exception Tensor_read_failed of { tensor : string; cause : exn }
 (** Raised by {!save} when reading a node from its context failed with an exception carrying no
     message to prefix (a device's or driver's own, a worker's re-raised failure): [tensor] is the
@@ -37,10 +48,15 @@ val save :
     exception is wrapped in {!Tensor_read_failed} with its cause, except the runtime's own
     ([Out_of_memory], [Stack_overflow], [Sys.Break]), which pass through.
 
-    An appending save reads the existing file's header and the payloads it keeps. When that read
-    raises -- a corrupt or truncated header, a kept payload cut short -- the save raises it, writes
-    nothing, and closes the file it opened. A payload the save replaces is not read, so damage
-    confined to it goes undetected: the file is not validated as a whole, as {!load} does.
+    An appending save validates the existing file's header and every payload extent (as {!load}
+    does) before reading the payloads it keeps. When validation or reading raises -- a corrupt or
+    truncated header, any payload whose extent runs past the end of the file, even one this save
+    would replace -- the save raises it, writes nothing, leaves the existing file untouched, and
+    closes the file it opened.
+
+    The header's 4-byte length prefix is a signed 32-bit count; if the serialized header padded to
+    [alignment] would exceed {!max_header_bytes} bytes, [save] raises [Failure] before writing
+    anything or touching [path].
 
     The file is published through {!Utils.Atomic_file}: written to a staging sibling of [path] and
     renamed over it, so a failed save leaves the previous checkpoint intact and leaves no staging

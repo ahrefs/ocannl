@@ -13,9 +13,11 @@ open Verdict.Claims
    to prefix -- a device's or driver's own exception during the transfer -- is wrapped in
    [Persistence.Tensor_read_failed] with the node's id and the original cause.
 
-   An appending save over an existing file that is not a valid checkpoint refuses with the reader's
-   reason and closes the channel it opened to read that file. It used to close it only on success,
-   leaking one descriptor per refused save. *)
+   An appending save over an existing file that is not a valid checkpoint -- corrupt or truncated
+   header, or any payload extent past the end of the file, even one the save would replace
+   (gh-ocannl-2682) -- refuses with the reader's reason, leaves the file untouched, and closes the
+   channel it opened. It used to close it only on success, leaking one descriptor per refused
+   save. *)
 
 let tmp_path name = Stdlib.Filename.temp_file ("ocannl_save_failures_" ^ name) ".ckpt"
 
@@ -133,4 +135,117 @@ let () =
       p label (after = before));
   p "the truncated file is left as it was"
     (String.equal (Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all) truncated);
-  Stdlib.Sys.remove path
+  Stdlib.Sys.remove path;
+
+  (* gh-ocannl-2682: an appending save validates every payload extent in the existing file up front,
+     just as [load] does. A checkpoint whose last payload is cut short is refused even when the
+     appending save would replace that very tensor, leaving the file untouched and leaking no
+     descriptors. *)
+  Stdio.printf "=== Appending onto a checkpoint with a truncated payload ===\n";
+  let payload_path = tmp_path "truncated_payload" in
+  let ctx = Context.cpu () in
+  let ctx, kept = make_tn ctx ~id:10 ~label:[ "kept" ] [| 10.; 20. |] in
+  let ctx, replaced = make_tn ctx ~id:11 ~label:[ "replaced" ] [| 30.; 40. |] in
+  Persistence.save ~ctx ~appending:false (Set.of_list (module Tn) [ kept; replaced ]) payload_path;
+  let full_bytes = Stdlib.In_channel.with_open_bin payload_path Stdlib.In_channel.input_all in
+  let truncated_payload = String.drop_suffix full_bytes 4 in
+  Stdlib.Out_channel.with_open_bin payload_path (fun oc ->
+      Stdlib.Out_channel.output_string oc truncated_payload);
+  let before = if lists_fds then Test_utils.Descriptors.count () else 0 in
+  let replace_refusals =
+    List.init attempts ~f:(fun _ -> save_refusal ~ctx ~appending:true [ replaced ] payload_path)
+  in
+  let first_replace_refusal = List.hd_exn replace_refusals in
+  show_refusal first_replace_refusal;
+  p_all "replacing the damaged tensor is refused as extending past the end of the file"
+    replace_refusals ~f:(function
+    | Some (`Failure, msg) ->
+        mentions msg (Tn.id replaced)
+        && String.is_suffix msg ~suffix:"extends past the end of the file"
+    | _ -> false);
+  in_leg ~leg:fd_leg "no extent-refused append leaves a descriptor open" (fun label ->
+      let after = Test_utils.Descriptors.count () in
+      if after <> before then Stdio.eprintf "open descriptors: %d before, %d after\n" before after;
+      p label (after = before));
+  p "the truncated-payload file is left as it was"
+    (String.equal
+       (Stdlib.In_channel.with_open_bin payload_path Stdlib.In_channel.input_all)
+       truncated_payload);
+  let dir = Stdlib.Filename.dirname payload_path in
+  let staging_left =
+    Array.to_list (Stdlib.Sys.readdir dir)
+    |> List.filter ~f:(Utils.Atomic_file.is_staging_file_for ~path:payload_path)
+  in
+  p_empty "a refused append leaves no staging file behind" ~over:[ payload_path ] staging_left;
+  let keep_damaged_refusal = save_refusal ~ctx ~appending:true [ kept ] payload_path in
+  show_refusal keep_damaged_refusal;
+  p "keeping the damaged tensor is refused by validate_extents up front"
+    (match keep_damaged_refusal with
+    | Some (`Failure, msg) ->
+        mentions msg (Tn.id replaced)
+        && String.is_suffix msg ~suffix:"extends past the end of the file"
+    | _ -> false);
+  let load_refusal =
+    match Persistence.load ~ctx ~mmap:true payload_path with
+    | _ -> None
+    | exception Failure msg -> Some (`Failure, msg)
+  in
+  p "appending save and load report the exact same refusal"
+    (match (first_replace_refusal, load_refusal) with
+    | Some (`Failure, m1), Some (`Failure, m2) -> String.equal m1 m2
+    | _ -> false);
+  (* Control: a non-appending save creates a fresh checkpoint without reading the old file. *)
+  Persistence.save ~ctx ~appending:false (Set.singleton (module Tn) replaced) payload_path;
+  let ctx_overwritten = Context.set_values ctx replaced [| 0.; 0. |] in
+  let ctx_overwritten =
+    Persistence.restore ~ctx:ctx_overwritten (Set.singleton (module Tn) replaced) payload_path
+  in
+  p "a non-appending save still overwrites the truncated file with a readable checkpoint"
+    (Array.equal Float.equal (Context.get_values ctx_overwritten replaced) [| 30.; 40. |]);
+  Stdlib.Sys.remove payload_path;
+
+  (* An extent whose [data_start + offset + byte_length] would overflow signed [int] must still be
+     refused by both [load] and an appending [save]. *)
+  Stdio.printf "=== Appending onto a checkpoint with an overflowing payload extent ===\n";
+  let overflow_path = tmp_path "overflow_extent" in
+  Persistence.save ~ctx ~appending:false ~alignment:1
+    (Set.singleton (module Tn) replaced)
+    overflow_path;
+  let orig_ic = Stdlib.open_in_bin overflow_path in
+  let orig_len = Stdlib.input_binary_int orig_ic in
+  let orig_header = Stdlib.really_input_string orig_ic orig_len in
+  let orig_data = Stdlib.In_channel.input_all orig_ic in
+  Stdlib.close_in orig_ic;
+  let patched_header =
+    String.substr_replace_first orig_header ~pattern:"(byte_length 8)"
+      ~with_:("(byte_length " ^ Int.to_string Int.max_value ^ ")")
+  in
+  p "the test patched the header's byte_length to Int.max_value"
+    (not (String.equal orig_header patched_header));
+  Stdlib.Out_channel.with_open_bin overflow_path (fun oc ->
+      Stdlib.output_binary_int oc (String.length patched_header);
+      Stdlib.output_string oc patched_header;
+      Stdlib.output_string oc orig_data);
+  let overflow_bytes = Stdlib.In_channel.with_open_bin overflow_path Stdlib.In_channel.input_all in
+  let overflow_append = save_refusal ~ctx ~appending:true [ replaced ] overflow_path in
+  show_refusal overflow_append;
+  p "appending save refuses an overflowing byte_length extent"
+    (match overflow_append with
+    | Some (`Failure, msg) ->
+        mentions msg (Tn.id replaced)
+        && String.is_suffix msg ~suffix:"extends past the end of the file"
+    | _ -> false);
+  p "the overflowing-extent file is left as it was"
+    (String.equal
+       (Stdlib.In_channel.with_open_bin overflow_path Stdlib.In_channel.input_all)
+       overflow_bytes);
+  let overflow_load =
+    match Persistence.load ~ctx ~mmap:true overflow_path with
+    | _ -> None
+    | exception Failure msg -> Some (`Failure, msg)
+  in
+  p "load refuses the same overflowing byte_length extent"
+    (match (overflow_append, overflow_load) with
+    | Some (`Failure, m1), Some (`Failure, m2) -> String.equal m1 m2
+    | _ -> false);
+  Stdlib.Sys.remove overflow_path
