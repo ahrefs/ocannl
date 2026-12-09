@@ -65,7 +65,12 @@ let ranking_seconds ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?ca
     ~transactions ?transaction_rate ~staged_copies ~idle_copies ?staged_copy_rate ?staged_idle_rate
     ~shared_loads ?shared_load_rate ~barriers ?barrier_rate s r
 
-(* Memoized per-lineage recompute cost over [CM.instantiation_cost] and [ctx.computations]. *)
+(* One read of a node the lineage stored computations for, through [CM.instantiation_cost] under the
+   lineage's placements; [None] for a node with none. Nested virtual producers need no expansion: a
+   stored computation carries every producer inlined when it was stored as a nested scope, exactly
+   what a read replays, and a producer read that stayed a read is a read in the emitted code too.
+   Memoized per lineage: partially apply to the context once per compile (passing both [ctx] and
+   [tn] at each lookup allocates a fresh table). *)
 let recompute_cost ?(static_indices = []) (ctx : LL.optimize_ctx) : Tn.t -> CM.recompute option =
   let memo = Hashtbl.create (module Tn) in
   fun tn ->
