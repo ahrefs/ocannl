@@ -9,3 +9,10 @@ val expr_expander : loc:location -> path:string -> expression -> expression
 
 val str_expander : loc:location -> path:string -> structure -> structure_item
 (** The [[%%cd ...]] structure-item expander. *)
+
+val lookup_unary_op : loc:location -> string -> expression * expression
+(** Looks up a [%cd] unary operator, emitting an error node listing the table keys if absent. *)
+
+val lookup_vec_unary_op : loc:location -> string -> expression * expression
+(** Looks up a [%cd] vector unary operator, emitting an error node listing the table keys if absent.
+*)

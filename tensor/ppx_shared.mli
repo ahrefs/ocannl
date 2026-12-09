@@ -148,6 +148,9 @@ val ndarray_op :
   ?axis_labels:expression -> ?label:expression -> ndarray_fn:expression -> expression -> expression
 (** Applies [ndarray_fn] to an ndarray literal's values, then batch/input/output axes and [()]. *)
 
+val operators : (string, string) Hashtbl.t
+(** Maps [Operation.Make_DSL.O] operator spellings to their [Operation.Make_DSL] function names. *)
+
 val power_head : loc:location -> dsl_name:string -> expression
 (** The active DSL's [O.( **. )] head, applied in base-then-exponent order. *)
 

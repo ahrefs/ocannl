@@ -583,9 +583,9 @@ let ternary_ops =
       ("mul3", fun loc -> ([%expr Shape.Pointwise_tern], [%expr Ir.Ops.Mul3]));
     ]
 
-(** Assignment binary ops, and whether assignment reduction is zero-initialized. *)
+(** Assignment binary ops, and whether assignment reduction is zero-initialized. Pinned against
+    [Ir.Ops.assign_op_cd_syntax] by [test/operations/ppx_dsl_operators.ml]. *)
 let assignment_ops =
-  (* This should stay in sync with Ir.Ops.assign_op_cd_syntax. *)
   Hashtbl.of_alist_exn
     (module String)
     [
@@ -601,7 +601,6 @@ let assignment_ops =
       ("=&&", fun loc -> (false, [%expr Ir.Ops.And]));
       ("=@^", fun loc -> (false, [%expr Ir.Ops.Max]));
       ("=@-", fun loc -> (false, [%expr Ir.Ops.Min]));
-      ("=^^^^", fun loc -> (false, [%expr Ir.Ops.Threefry4x32]));
       ("=:+", fun loc -> (true, [%expr Ir.Ops.Add]));
       ("=:-", fun loc -> (true, [%expr Ir.Ops.Sub]));
       ("=:*", fun loc -> (true, [%expr Ir.Ops.Mul]));
@@ -613,7 +612,6 @@ let assignment_ops =
       ("=:&&", fun loc -> (true, [%expr Ir.Ops.And]));
       ("=:@^", fun loc -> (true, [%expr Ir.Ops.Max]));
       ("=:@-", fun loc -> (true, [%expr Ir.Ops.Min]));
-      ("=:^^^^", fun loc -> (true, [%expr Ir.Ops.Threefry4x32]));
     ]
 
 let einsum_binary_ops =
@@ -1031,8 +1029,10 @@ let ndarray_op ?axis_labels ?label ~ndarray_fn expr =
       (Nolabel, [%expr ()]);
     ]
 
+(* Maps [Operation.Make_DSL.O] operator spellings to their [Operation.Make_DSL] function names.
+   [ppx_ocannl] preprocesses [ocannl_tensor] and cannot link it; pinned against [Make_DSL.O] and
+   [Make_DSL] by [test/operations/ppx_dsl_operators.ml]. *)
 let operators =
-  (* TODO: Auto-generate this list from Operation.Make_DSL.O. *)
   Hashtbl.of_alist_exn
     (module String)
     [
