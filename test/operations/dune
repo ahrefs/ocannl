@@ -14900,14 +14900,16 @@
  (action
   (diff refused_action_streams.expected refused_action_streams.actual)))
 
-; gh-ocannl-2547: concurrent two-domain Backends.finalize retries on ctx.release_hooks (multidev_cc).
+; gh-ocannl-2547, gh-ocannl-2571: concurrent two-domain Backends.finalize / Context.release
+; retries on ctx.release_hooks (multidev_cc, cc, and CUDA/HIP upload-fork destroy_graphs leg).
 
 (test
- ; ocannl-backend: cc,multidev_cc -- constructs Backends.Multidev_cc and Backends.Cc explicitly to test concurrent two-domain finalize retries.
  ; ocannl-lifecycle: release_hooks_concurrent_retry -- checks concurrent release-hook retry serialization across domains
  (name release_hooks_concurrent_retry)
  (package neural_nets_lib)
- (deps ocannl_config)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
  (modules release_hooks_concurrent_retry)
  (libraries
   base
