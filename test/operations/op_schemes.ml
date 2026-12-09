@@ -174,8 +174,8 @@ let%op summed_plain r () x =
   [%oc NTDSL.einsum1 ~capture_dims:[ r ] "...|...->ab => ...|...->a" x ()]
 [@@ocannl.no_scheme]
 
-(* Refusals the warning reports, each used by the warning's case alone: the warning is printed once
-   per function and reason in a session (reset by [Tensor.unsafe_reinitialize]). *)
+(* Refusals the warning cases report: the warning is printed once per function and reason in a
+   session (reset by [Tensor.unsafe_reinitialize]), so each case starts with a reset. *)
 let%op sets_warned r () x =
   [%oc Shape.set_dim r 4];
   x + x
