@@ -174,8 +174,8 @@ let%op summed_plain r () x =
   [%oc NTDSL.einsum1 ~capture_dims:[ r ] "...|...->ab => ...|...->a" x ()]
 [@@ocannl.no_scheme]
 
-(* Refusals the warning reports, each used by the warning's case alone: the warning is printed once
-   per function and reason in a process. *)
+(* Refusals the warning cases report: the warning is printed once per function and reason in a
+   session (reset by [Tensor.unsafe_reinitialize]), so each case starts with a reset. *)
 let%op sets_warned r () x =
   [%oc Shape.set_dim r 4];
   x + x
@@ -948,7 +948,27 @@ let () =
            | Tensor.Scheme.Unschemed (n, _) -> String.equal n "const_inner"
            | _ -> false)
         && List.count warnings ~f:(about "const_inner") = 0);
-      p "nor with the schemes off" (List.count warnings ~f:(about "sets_off") = 0))
+      p "nor with the schemes off" (List.count warnings ~f:(about "sets_off") = 0));
+  (* gh-ocannl-2652: [Tensor.unsafe_reinitialize] clears [Scheme.warned], so a refused trace warns
+     once per session rather than once per process. *)
+  Verdict.case "a session reset clears the refusal warning memory" (fun () ->
+      let collect_warnings () =
+        Tensor.unsafe_reinitialize ();
+        let r = Shape.get_variable_ref "b" in
+        let (), lines =
+          Stderr_capture.lines (fun () ->
+              ignore ((sets_warned r ()) (leaf "x" [ 4 ]) : Tensor.t);
+              ignore ((sets_warned r ()) (leaf "y" [ 4 ]) : Tensor.t))
+        in
+        List.filter lines ~f:(fun l ->
+            String.is_prefix l ~prefix:"OCANNL warning:"
+            && String.is_substring l ~substring:"the shape scheme of sets_warned ")
+      in
+      let w1 = collect_warnings () in
+      let w2 = collect_warnings () in
+      p "the refused function warns once in the session after a reset" (List.length w1 = 1);
+      p "and warns once again in a subsequent reset session, with the same text"
+        (List.length w2 = 1 && List.equal String.equal w1 w2))
 
 (* {2 Random draws (gh-ocannl-1890)}
 

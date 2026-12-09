@@ -2688,6 +2688,8 @@ let%track5_sexp unsafe_reinitialize ?(namespace = Tn.default_namespace) () : uni
   Tn.set_current_namespace namespace;
   session_state.next_id <- 0;
   Int.incr Scheme.generation;
+  Scheme.applications := 0;
+  Hash_set.clear Scheme.warned;
   session_state.forward_roots <- Map.empty (module Int);
   session_state.backprop_roots <- Map.empty (module Int);
   Owner_cells.reset owner_cells;

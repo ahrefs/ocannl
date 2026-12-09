@@ -112,6 +112,8 @@ with the trace's reason: true
 no warning for the opted-out function: true
 nor for a closure built inside a trace: true
 nor with the schemes off: true
+the refused function warns once in the session after a reset: true
+and warns once again in a subsequent reset session, with the same text: true
 inline: 12 values take 3 blocks at single precision and 2 at half: true
 schemed: the function is traced once and each application checked: true
 schemed: each application's counter has inline construction's block count: true
