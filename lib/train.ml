@@ -1892,28 +1892,27 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
       logf "placement store: replaying decision %s (recorded at %.4f ms; A %.4f ms vs B %.4f ms)"
         what e.SC.shipped_ms e.SC.arm_a_ms e.SC.arm_b_ms;
       let deferred = ref None in
+      let arm = what ^ " (replayed placement)" in
       let r, _ms, replay_report =
         tune ~left:1
           ~to_report:(Some (fun r -> deferred := Some r))
-          (what ^ " (replayed placement)") (apply decisions ctx)
+          arm (apply decisions ctx)
           (Option.map timing_ctx ~f:(apply decisions))
       in
       (* Compiled here under arm containment: a replayed decision that does not compile is a failed
          replay, which the arms below answer. *)
       let r =
-        match r with
-        | Ok compiled ->
+        Result.bind r ~f:(fun compiled ->
             let stopwatch = Autotune.progress_stopwatch () in
-            let compiled_r =
-              contain (fun () -> ignore (compile_deferred compiled : Context.t * Context.routine))
+            let c =
+              contain (fun () ->
+                  ignore (compile_deferred compiled : Context.t * Context.routine);
+                  compiled)
             in
-            (match compiled_r with
-            | Ok () -> ()
-            | Error _ ->
-                Autotune.progressf "event=replay_compile_failed arm=%S elapsed_s=%.1f"
-                  (what ^ " (replayed placement)") (stopwatch ()));
-            Result.map compiled_r ~f:(fun () -> compiled)
-        | Error _ as err -> err
+            if Result.is_error c then
+              Autotune.progressf "event=replay_compile_failed arm=%S elapsed_s=%.1f" arm
+                (stopwatch ());
+            c)
       in
       propagate_if_poisoned what r;
       match r with

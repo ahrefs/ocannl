@@ -2243,7 +2243,12 @@ val no_search_report : timing:timing_mode -> report
       there as [incumbent_ms] (gh-ocannl-1110). Both end with [working_bytes] and [device_free],
       read as for [placements_start]: an arm that starts with more working bytes than the call did
       started next to something an earlier search left in OCANNL's pools, and a [device_free] lower
-      than the call's at equal working bytes is device memory no pool table accounts for.
+      than the call's at equal working bytes is device memory no pool table accounts for. As for
+      every arm and flip, a replayed placement's frame covers its search and not its deferred
+      compile (gh-ocannl-2697).
+    - [replay_compile_failed] ({!Train.tune_placements}, gh-ocannl-2697): the replayed placement's
+      deferred compile failed with a contained exception and the call falls back to searching the
+      arms: [arm] and [elapsed_s].
     - [flip_twin] ({!Train.tune_placements}, gh-ocannl-1274): a flip skipped without a budget slot
       as a structural twin of one that lost: [arm], and that flip's arm label as [twin_of]. No
       [arm_start] / [arm_done] frames it, since nothing is searched.

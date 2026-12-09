@@ -783,7 +783,8 @@ let () =
         if List.exists last_plant ~f:refused then (planting_stores, last_plant, None)
         else
           let public_reports = ref 0 in
-          let fault_hits = ref 0 in
+          let pre_report_hits = ref 0 in
+          let injected = ref false in
           let reports_at_fault = ref None in
           let arms2c, _flips2c, shipped2c, _mat2c, got2c, persisted2c =
             Autotune.with_uncontended_test_windows (fun () ->
@@ -795,11 +796,12 @@ let () =
                         if
                           Ir.Resource_fault_injection.equal_point point
                             Ir.Resource_fault_injection.Autotune_before_winner_replay
-                          && !fault_hits = 0
                         then (
-                          Int.incr fault_hits;
-                          reports_at_fault := Some !public_reports;
-                          failwith "ps: injected replay compile failure"))
+                          if !public_reports = 0 then Int.incr pre_report_hits;
+                          if not !injected then (
+                            injected := true;
+                            reports_at_fault := Some !public_reports;
+                            failwith "ps: injected replay compile failure")))
                       ~f:(fun () ->
                         tune_in ~cache_dir:replay_compile_cache_dir
                           ~on_arm_report:(fun _ -> Int.incr public_reports)
@@ -807,7 +809,7 @@ let () =
           in
           ( planting_stores,
             last_plant,
-            Some (!fault_hits, !reports_at_fault, arms2c, shipped2c, got2c, persisted2c) )
+            Some (!pre_report_hits, !reports_at_fault, arms2c, shipped2c, got2c, persisted2c) )
     | _ -> ([], [], None)
   in
   (match run2c with
