@@ -15430,25 +15430,10 @@ let cached_analyze_proc (static_indices : Indexing.static_symbol list) (llc : t)
 let rec has_staged_compilation (llc : t) : bool =
   match llc with
   | Staged_compilation _ -> true
-  | Seq (a, b) -> has_staged_compilation a || has_staged_compilation b
-  | For_loop { body; _ } | Tile_mma { fallback = body; _ } -> has_staged_compilation body
-  | If { cond = c, _; body } -> scalar_has_staged c || has_staged_compilation body
-  | Scan_loop { carried; body; _ } ->
-      List.exists carried ~f:(fun c -> scalar_has_staged c.init) || has_staged_compilation body
-  | Set { llsc; _ } | Set_local (_, llsc) -> scalar_has_staged llsc
-  | Set_dynamic { dyn_value = v, _; llsc; _ } -> scalar_has_staged v || scalar_has_staged llsc
-  | Set_from_vec { arg = a, _; _ } -> scalar_has_staged a
-  | Noop | Comment _ | Zero_out _ | Declare_local _ | Workgroup_barrier -> false
+  | _ -> exists_stmt_children ~stmt:has_staged_compilation ~scalar:scalar_has_staged llc
 
 and scalar_has_staged (llsc : scalar_t) : bool =
-  match llsc with
-  | Local_scope { body; _ } -> has_staged_compilation body
-  | Get_dynamic { dyn_value = v, _; _ } -> scalar_has_staged v
-  | Ternop (_, (a, _), (b, _), (c, _)) ->
-      scalar_has_staged a || scalar_has_staged b || scalar_has_staged c
-  | Binop (_, (a, _), (b, _)) -> scalar_has_staged a || scalar_has_staged b
-  | Unop (_, (a, _)) -> scalar_has_staged a
-  | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> false
+  exists_scalar_children ~stmt:has_staged_compilation ~scalar:scalar_has_staged llsc
 
 (** gh-ocannl-696: the well-formedness contract of {!t.Scan_loop}, as a message rather than an
     exception so both pipeline gates can phrase it. Checked per scan, at any nesting depth: the
@@ -15466,97 +15451,65 @@ let scan_loop_violation (plc : Tn.Placements.t) (root : t) : string option =
   let name (id : scope_id) = scope_local_prefix id.scope_id ^ Tn.debug_name id.tn in
   let has_staged = has_staged_compilation in
   (* Every scope id a subtree mentions -- binders, reads and writes -- at any depth. *)
-  let rec scope_ids_in (llc : t) : scope_id list =
+  let rec scope_ids_in acc (llc : t) : scope_id list =
     match llc with
-    | Declare_local { id; _ } -> [ id ]
-    | Set_local (id, llsc) -> id :: scalar_scope_ids llsc
-    | Seq (a, b) -> scope_ids_in a @ scope_ids_in b
-    | For_loop { body; _ } | Tile_mma { fallback = body; _ } -> scope_ids_in body
-    | If { cond = c, _; body } -> scalar_scope_ids c @ scope_ids_in body
     | Scan_loop { carried; body; _ } ->
-        List.concat_map carried ~f:(fun c -> c.prev :: c.next :: scalar_scope_ids c.init)
-        @ scope_ids_in body
-    | Set { llsc; _ } -> scalar_scope_ids llsc
-    | Set_dynamic { dyn_value = v, _; llsc; _ } -> scalar_scope_ids v @ scalar_scope_ids llsc
-    | Set_from_vec { arg = a, _; _ } -> scalar_scope_ids a
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Workgroup_barrier -> []
-  and scalar_scope_ids (llsc : scalar_t) : scope_id list =
-    match llsc with
-    | Get_local id -> [ id ]
-    | Local_scope { id; body; _ } -> id :: scope_ids_in body
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar_scope_ids v
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar_scope_ids a @ scalar_scope_ids b @ scalar_scope_ids c
-    | Binop (_, (a, _), (b, _)) -> scalar_scope_ids a @ scalar_scope_ids b
-    | Unop (_, (a, _)) -> scalar_scope_ids a
-    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> []
+        let acc =
+          List.fold carried ~init:acc ~f:(fun acc c ->
+              scalar_scope_ids (c.next :: c.prev :: acc) c.init)
+        in
+        scope_ids_in acc body
+    | _ ->
+        let acc =
+          match llc with Declare_local { id; _ } | Set_local (id, _) -> id :: acc | _ -> acc
+        in
+        fold_stmt_children ~stmt:scope_ids_in ~scalar:scalar_scope_ids ~init:acc llc
+  and scalar_scope_ids acc (llsc : scalar_t) : scope_id list =
+    let acc = match llsc with Get_local id | Local_scope { id; _ } -> id :: acc | _ -> acc in
+    fold_scalar_children ~stmt:scope_ids_in ~scalar:scalar_scope_ids ~init:acc llsc
   in
-  let routine_scope_ids = lazy (scope_ids_in root) in
+  let routine_scope_ids = lazy (List.rev (scope_ids_in [] root)) in
   (* Every scope id a subtree binds: statement-level [Declare_local]s and [Local_scope] binders in
      scalar positions, at any depth. *)
-  let rec binders_in (llc : t) : scope_id list =
+  let rec binders_in acc (llc : t) : scope_id list =
     match llc with
-    | Declare_local { id; _ } -> [ id ]
-    | Seq (a, b) -> binders_in a @ binders_in b
-    | For_loop { body; _ } | If { body; _ } | Tile_mma { fallback = body; _ } -> binders_in body
-    | Scan_loop { carried; body; _ } ->
-        List.concat_map carried ~f:(fun c -> scalar_binders c.init) @ binders_in body
-    | Set { llsc; _ } | Set_local (_, llsc) -> scalar_binders llsc
-    | Set_dynamic { dyn_value = v, _; llsc; _ } -> scalar_binders v @ scalar_binders llsc
-    | Set_from_vec { arg = a, _; _ } -> scalar_binders a
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Workgroup_barrier -> []
-  and scalar_binders (llsc : scalar_t) : scope_id list =
-    match llsc with
-    | Local_scope { id; body; _ } -> id :: binders_in body
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar_binders v
-    | Ternop (_, (a, _), (b, _), (c, _)) -> scalar_binders a @ scalar_binders b @ scalar_binders c
-    | Binop (_, (a, _), (b, _)) -> scalar_binders a @ scalar_binders b
-    | Unop (_, (a, _)) -> scalar_binders a
-    | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> []
+    | If { body; _ } -> binders_in acc body
+    | _ ->
+        let acc = match llc with Declare_local { id; _ } -> id :: acc | _ -> acc in
+        fold_stmt_children ~stmt:binders_in ~scalar:scalar_binders ~init:acc llc
+  and scalar_binders acc (llsc : scalar_t) : scope_id list =
+    let acc = match llsc with Local_scope { id; _ } -> id :: acc | _ -> acc in
+    fold_scalar_children ~stmt:binders_in ~scalar:scalar_binders ~init:acc llsc
   in
   let rec count_writes id (llc : t) =
-    match llc with
-    | Set_local (id', _) -> if equal_scope_id id id' then 1 else 0
-    | Seq (a, b) -> count_writes id a + count_writes id b
-    | For_loop { body; _ }
-    | If { body; _ }
-    | Scan_loop { body; _ }
-    | Tile_mma { fallback = body; _ } ->
-        count_writes id body
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-    | Set _ | Set_dynamic _ | Set_from_vec _ ->
-        0
+    let self = match llc with Set_local (id', _) when equal_scope_id id id' -> 1 | _ -> 0 in
+    self
+    + fold_stmt_children
+        ~stmt:(fun acc s -> acc + count_writes id s)
+        ~scalar:(fun acc _ -> acc)
+        ~init:0 llc
   in
   (* Syntactic occurrences of a scope id -- [Get_local], [Set_local], binders -- at any depth. The
      carried ids are declared inside the scan's own block by the renderer, so an occurrence outside
      the scan is an undeclared identifier: the count over the routine must equal the count over the
      scan (its inits and body). *)
-  let rec count_refs id (llc : t) : int =
-    match llc with
-    | Set_local (id', llsc) -> (if equal_scope_id id id' then 1 else 0) + scalar_refs id llsc
-    | Declare_local { id = id'; _ } -> if equal_scope_id id id' then 1 else 0
-    | Seq (a, b) -> count_refs id a + count_refs id b
-    | For_loop { body; _ } | Tile_mma { fallback = body; _ } -> count_refs id body
-    | If { cond = c, _; body } -> scalar_refs id c + count_refs id body
-    | Scan_loop { carried; body; _ } ->
-        List.sum (module Int) carried ~f:(fun c -> scalar_refs id c.init) + count_refs id body
-    | Set { llsc; _ } -> scalar_refs id llsc
-    | Set_dynamic { dyn_value = v, _; llsc; _ } -> scalar_refs id v + scalar_refs id llsc
-    | Set_from_vec { arg = a, _; _ } -> scalar_refs id a
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Workgroup_barrier -> 0
-  and scalar_refs id (llsc : scalar_t) : int =
-    match llsc with
-    | Get_local id' -> if equal_scope_id id id' then 1 else 0
-    | Local_scope { id = id'; body; _ } ->
-        (if equal_scope_id id id' then 1 else 0) + count_refs id body
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar_refs id v
-    | Ternop (_, (a, _), (b, _), (c, _)) -> scalar_refs id a + scalar_refs id b + scalar_refs id c
-    | Binop (_, (a, _), (b, _)) -> scalar_refs id a + scalar_refs id b
-    | Unop (_, (a, _)) -> scalar_refs id a
-    | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> 0
+  let rec count_refs id acc (llc : t) : int =
+    let acc =
+      match llc with
+      | (Set_local (id', _) | Declare_local { id = id'; _ }) when equal_scope_id id id' -> acc + 1
+      | _ -> acc
+    in
+    fold_stmt_children ~stmt:(count_refs id) ~scalar:(scalar_refs id) ~init:acc llc
+  and scalar_refs id acc (llsc : scalar_t) : int =
+    let acc =
+      match llsc with
+      | (Get_local id' | Local_scope { id = id'; _ }) when equal_scope_id id id' -> acc + 1
+      | _ -> acc
+    in
+    fold_scalar_children ~stmt:(count_refs id) ~scalar:(scalar_refs id) ~init:acc llsc
   in
   let rec proc (llc : t) =
-    match llc with
+    (match llc with
     | Scan_loop { index; from_; to_; carried; body; _ } ->
         let where = "Scan_loop over " ^ Indexing.symbol_ident index in
         let reject what = raise (Malformed (where ^ ": " ^ what)) in
@@ -15580,9 +15533,10 @@ let scan_loop_violation (plc : Tn.Placements.t) (root : t) : string option =
            not readable after the loop. *)
         List.iter ids ~f:(fun id ->
             let inside =
-              List.sum (module Int) carried ~f:(fun c -> scalar_refs id c.init) + count_refs id body
+              List.sum (module Int) carried ~f:(fun c -> scalar_refs id 0 c.init)
+              + count_refs id 0 body
             in
-            if count_refs id root <> inside then
+            if count_refs id 0 root <> inside then
               reject ("the carried id " ^ name id ^ " is referenced outside its scan"));
         (* The per-local censuses of codegen -- accumulator residency and its volatility plumbing
            among them -- key locals by the integer alone, an invariant the pipeline's scope-id
@@ -15598,7 +15552,8 @@ let scan_loop_violation (plc : Tn.Placements.t) (root : t) : string option =
         (* A binder of a carried id inside the scan -- a [Declare_local] or a [Local_scope] over it
            -- would render a shadowing C local, resetting the state every iteration. *)
         List.iter
-          (binders_in body @ List.concat_map carried ~f:(fun c -> scalar_binders c.init))
+          (List.rev (binders_in [] body)
+          @ List.concat_map carried ~f:(fun c -> List.rev (scalar_binders [] c.init)))
           ~f:(fun id ->
             if List.mem ids id ~equal:equal_scope_id then
               reject ("the carried id " ^ name id ^ " is redeclared inside the scan"));
@@ -15651,36 +15606,11 @@ let scan_loop_violation (plc : Tn.Placements.t) (root : t) : string option =
             match stmt with
             | Set_local (id, _) when List.exists carried ~f:(fun c -> equal_scope_id c.next id) ->
                 defined := id :: !defined
-            | _ -> ());
-        List.iter carried ~f:(fun c -> scalar c.init);
-        proc body
-    | Seq (a, b) ->
-        proc a;
-        proc b
-    | For_loop { body; _ } | Tile_mma { fallback = body; _ } -> proc body
-    | If { cond = c, _; body } ->
-        scalar c;
-        proc body
-    | Set { llsc; _ } | Set_local (_, llsc) -> scalar llsc
-    | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-        scalar v;
-        scalar llsc
-    | Set_from_vec { arg = a, _; _ } -> scalar a
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
-        ()
+            | _ -> ())
+    | _ -> ());
+    fold_stmt_children ~stmt:(fun () s -> proc s) ~scalar:(fun () s -> scalar s) ~init:() llc
   and scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { body; _ } -> proc body
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar v
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar a;
-        scalar b;
-        scalar c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar a;
-        scalar b
-    | Unop (_, (a, _)) -> scalar a
-    | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
+    fold_scalar_children ~stmt:(fun () s -> proc s) ~scalar:(fun () s -> scalar s) ~init:() llsc
   in
   match proc root with () -> None | exception Malformed msg -> Some msg
 
@@ -15739,11 +15669,6 @@ let loop_binder_violation (static_indices : Indexing.static_symbol list) (root :
   in
   let rec proc ~scope (llc : t) =
     match llc with
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
-        ()
-    | Seq (a, b) ->
-        proc ~scope a;
-        proc ~scope b
     | For_loop { index; from_; to_; body; axis } ->
         bind ~what:("the " ^ axis_type_label axis ^ " loop") index ~from_ ~to_;
         proc ~scope:(Set.add scope index) body
@@ -15762,16 +15687,18 @@ let loop_binder_violation (static_indices : Indexing.static_symbol list) (root :
     | Set_from_vec { tn; idcs = a; arg = v, _; _ } ->
         idcs ~scope ~where:"a Set_from_vec" tn a;
         scalar ~scope v
-    | Set_local (_, llsc) -> scalar ~scope llsc
-    | If { cond = c, _; body } ->
-        scalar ~scope c;
-        proc ~scope body
     | Tile_mma { d = d_tn, d_idcs; a = a_tn, a_idcs; b = b_tn, b_idcs; lane; fallback; _ } ->
         use ~scope ~where:"a Tile_mma's lane" lane;
         idcs ~scope ~where:"a Tile_mma" d_tn d_idcs;
         idcs ~scope ~where:"a Tile_mma" a_tn a_idcs;
         idcs ~scope ~where:"a Tile_mma" b_tn b_idcs;
         proc ~scope fallback
+    | _ ->
+        fold_stmt_children
+          ~stmt:(fun () s -> proc ~scope s)
+          ~scalar:(fun () s -> scalar ~scope s)
+          ~idx:(fun () i -> idx ~scope ~where:"a statement index" i)
+          ~init:() llc
   and scalar ~scope (llsc : scalar_t) =
     match llsc with
     | Local_scope { id; body; orig_indices; _ } ->
@@ -15783,15 +15710,12 @@ let loop_binder_violation (static_indices : Indexing.static_symbol list) (root :
         idcs ~scope ~where:"a Get_dynamic" tn a;
         scalar ~scope v
     | Embed_index i -> idx ~scope ~where:"an Embed_index" i
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar ~scope a;
-        scalar ~scope b;
-        scalar ~scope c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar ~scope a;
-        scalar ~scope b
-    | Unop (_, (a, _)) -> scalar ~scope a
-    | Get_local _ | Constant _ | Constant_bits _ -> ()
+    | _ ->
+        fold_scalar_children
+          ~stmt:(fun () s -> proc ~scope s)
+          ~scalar:(fun () s -> scalar ~scope s)
+          ~idx:(fun () i -> idx ~scope ~where:"a scalar index" i)
+          ~init:() llsc
   in
   match proc ~scope:statics root with () -> None | exception Malformed msg -> Some msg
 
@@ -15835,54 +15759,26 @@ let slice_alias_violation (root : t) : string option =
                 what (Tn.debug_name tn) (Tn.debug_name parent)))
   in
   let rec proc (llc : t) =
-    match llc with
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> ()
-    | Seq (a, b) ->
-        proc a;
-        proc b
-    | For_loop { body; _ } -> proc body
-    | Scan_loop { carried; body; _ } ->
-        List.iter carried ~f:(fun c -> scalar c.init);
-        proc body
+    (match llc with
     | Zero_out tn -> check ~what:"a Zero_out" tn
-    | Set { tn; llsc; _ } ->
-        check ~what:"a Set" tn;
-        scalar llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        check ~what:"a Set_dynamic" tn;
-        scalar v;
-        scalar llsc
-    | Set_from_vec { tn; arg = v, _; _ } ->
-        check ~what:"a Set_from_vec" tn;
-        scalar v
-    | Set_local (_, llsc) -> scalar llsc
-    | If { cond = c, _; body } ->
-        scalar c;
-        proc body
-    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; fallback; _ } ->
+    | Set { tn; _ } -> check ~what:"a Set" tn
+    | Set_dynamic { tn; _ } -> check ~what:"a Set_dynamic" tn
+    | Set_from_vec { tn; _ } -> check ~what:"a Set_from_vec" tn
+    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; _ } ->
         check ~what:"a Tile_mma's accumulator" d_tn;
         check ~what:"a Tile_mma's left operand" a_tn;
-        check ~what:"a Tile_mma's right operand" b_tn;
-        proc fallback
+        check ~what:"a Tile_mma's right operand" b_tn
+    | _ -> ());
+    fold_stmt_children ~stmt:(fun () s -> proc s) ~scalar:(fun () s -> scalar s) ~init:() llc
   and scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { body; _ } -> proc body
+    (match llsc with
     | Get (tn, _) -> check ~what:"a Get" tn
     (* A merge buffer is a transfer of the source node's buffer, which a view does not have:
        [Assignments.to_low_level] deliberately leaves [Merge_buffer] unredirected. *)
     | Get_merge_buffer (tn, _) -> check ~what:"a Get_merge_buffer" tn
-    | Get_dynamic { tn; dyn_value = v, _; _ } ->
-        check ~what:"a Get_dynamic" tn;
-        scalar v
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar a;
-        scalar b;
-        scalar c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar a;
-        scalar b
-    | Unop (_, (a, _)) -> scalar a
-    | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
+    | Get_dynamic { tn; _ } -> check ~what:"a Get_dynamic" tn
+    | _ -> ());
+    fold_scalar_children ~stmt:(fun () s -> proc s) ~scalar:(fun () s -> scalar s) ~init:() llsc
   in
   match proc root with () -> None | exception Malformed msg -> Some msg
 
@@ -16012,60 +15908,31 @@ let get_ident_within_code ?no_dots ?(blacklist = []) ?(reserved_prefixes = [])
             if reserved then Set.add ids (-1) else ids))
   in
   let rec loop (c : t) =
-    match c with
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier -> ()
-    | Seq (c1, c2) ->
-        loop c1;
-        loop c2
-    | For_loop { body; _ } -> loop body
-    | Scan_loop { carried; body; _ } ->
-        List.iter carried ~f:(fun c ->
-            visit c.prev.tn;
-            loop_scalar c.init);
-        loop body
-    | Zero_out la -> visit la
-    | Set { tn; llsc; _ } ->
-        visit tn;
-        loop_scalar llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        visit tn;
-        loop_scalar v;
-        loop_scalar llsc
-    | Set_from_vec { tn; arg = arg_scalar, _; _ } ->
-        visit tn;
-        loop_scalar arg_scalar
-    | Set_local ({ tn; _ }, llsc) ->
-        visit tn;
-        loop_scalar llsc
-    | If { cond = c, _; body } ->
-        loop_scalar c;
-        loop body
-    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; fallback; _ } ->
+    (match c with
+    | Scan_loop { carried; _ } -> List.iter carried ~f:(fun c -> visit c.prev.tn)
+    | Zero_out tn
+    | Set { tn; _ }
+    | Set_dynamic { tn; _ }
+    | Set_from_vec { tn; _ }
+    | Set_local ({ tn; _ }, _)
+    | Declare_local { id = { tn; _ }; _ } ->
+        visit tn
+    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; _ } ->
         visit d_tn;
         visit a_tn;
-        visit b_tn;
-        loop fallback
-    | Declare_local { id = { tn; _ }; _ } -> visit tn
+        visit b_tn
+    | _ -> ());
+    fold_stmt_children ~stmt:(fun () s -> loop s) ~scalar:(fun () s -> loop_scalar s) ~init:() c
   and loop_scalar fc =
-    match fc with
-    | Local_scope { id = { tn; _ }; body; orig_indices = _; mint = _ } ->
-        visit tn;
-        loop body
-    | Get_merge_buffer (la, _) -> visit la
-    | Get (la, _) -> visit la
-    | Get_dynamic { tn; dyn_value = v, _; _ } ->
-        visit tn;
-        loop_scalar v
-    | Ternop (_, (f1, _), (f2, _), (f3, _)) ->
-        loop_scalar f1;
-        loop_scalar f2;
-        loop_scalar f3
-    | Binop (_, (f1, _), (f2, _)) ->
-        loop_scalar f1;
-        loop_scalar f2
-    | Unop (_, (f, _)) -> loop_scalar f
-    | Get_local { tn; _ } -> visit tn
-    | Constant _ | Constant_bits _ | Embed_index _ -> ()
+    (match fc with
+    | Local_scope { id = { tn; _ }; _ }
+    | Get_merge_buffer (tn, _)
+    | Get (tn, _)
+    | Get_dynamic { tn; _ }
+    | Get_local { tn; _ } ->
+        visit tn
+    | _ -> ());
+    fold_scalar_children ~stmt:(fun () s -> loop s) ~scalar:(fun () s -> loop_scalar s) ~init:() fc
   in
   Array.iter ~f:loop llcs;
   (* Under the [_grad] separator a gradient of ident [x] is minted [x_grad], which is also what a
@@ -16578,23 +16445,20 @@ let fragment_transfer ~into_fragment = function
 let lane_selected_writes (llc : t) : Tn.t list =
   let acc = ref [] in
   let add tn = if not (List.mem !acc tn ~equal:Tn.equal) then acc := tn :: !acc in
-  let rec walk ~lanes ~selected = function
+  let rec walk ~lanes ~selected (c : t) =
+    match c with
     | For_loop { index; axis = Workgroup; body; _ } -> walk ~lanes:(index :: lanes) ~selected body
-    | For_loop { body; _ } | Scan_loop { body; _ } -> walk ~lanes ~selected body
     | If { cond = cond, _; body } ->
         walk ~lanes
           ~selected:(selected || List.exists lanes ~f:(fun l -> is_lane0_guard l cond))
           body
-    | Seq (a, b) ->
-        walk ~lanes ~selected a;
-        walk ~lanes ~selected b
-    | (Set { tn; _ } | Set_dynamic { tn; _ } | Set_from_vec { tn; _ } | Zero_out tn) when selected
-      ->
-        add tn
-    | Tile_mma { d = tn, _; _ } when selected -> add tn
-    | Noop | Comment _ | Staged_compilation _ | Set _ | Set_dynamic _ | Set_from_vec _ | Zero_out _
-    | Set_local _ | Declare_local _ | Workgroup_barrier | Tile_mma _ ->
-        ()
+    | Tile_mma { d = tn, _; _ } -> if selected then add tn
+    | _ ->
+        if selected then Option.iter (direct_write c) ~f:add;
+        fold_stmt_children
+          ~stmt:(fun () s -> walk ~lanes ~selected s)
+          ~scalar:(fun () _ -> ())
+          ~init:() c
   in
   walk ~lanes:[] ~selected:false llc;
   List.rev !acc
@@ -16939,11 +16803,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
   let wg_body = elim_hw (Map.empty (module Indexing.Symbol)) llc in
   let rec has_sync = function
     | Workgroup_barrier | Tile_mma _ -> true
-    | Seq (a, b) -> has_sync a || has_sync b
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> has_sync body
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_dynamic _ | Set_from_vec _
-    | Set_local _ | Declare_local _ ->
-        false
+    | c -> exists_stmt_children ~stmt:has_sync ~scalar:(Fn.const false) c
   in
   let traced_store = Hashtbl.copy proc.traced_store in
   let placements = Tn.Placements.copy proc.optimize_ctx.placements in
@@ -17342,27 +17202,18 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
         Has_barrier { head = h1; middle = m1 @ wrap_wg (t1 @ h2) @ m2; tail = t2 }
   in
   let rec scalar_is_wg_uniform = function
-    | Constant _ | Constant_bits _ -> true
-    | Embed_index idx -> not (Array.exists wg_syms ~f:(fun s -> axis_index_mentions_symbol s idx))
-    | Unop (_, (v, _)) -> scalar_is_wg_uniform v
-    | Binop (_, (v1, _), (v2, _)) -> scalar_is_wg_uniform v1 && scalar_is_wg_uniform v2
-    | Ternop (_, (v1, _), (v2, _), (v3, _)) ->
-        scalar_is_wg_uniform v1 && scalar_is_wg_uniform v2 && scalar_is_wg_uniform v3
     | Get _ | Get_dynamic _ | Get_local _ | Get_merge_buffer _ | Local_scope _ -> false
+    | sc ->
+        not
+          (exists_scalar_children ~stmt:(Fn.const false) ~scalar:(Fn.non scalar_is_wg_uniform)
+             ~idx:(fun idx -> Array.exists wg_syms ~f:(fun s -> axis_index_mentions_symbol s idx))
+             sc)
   in
   let rec scalar_mentions_symbol sym = function
-    | Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _ -> false
-    | Embed_index idx -> axis_index_mentions_symbol sym idx
-    | Get (_, idcs) -> Array.exists idcs ~f:(axis_index_mentions_symbol sym)
-    | Get_dynamic { idcs; dyn_value = v, _; _ } ->
-        Array.exists idcs ~f:(axis_index_mentions_symbol sym) || scalar_mentions_symbol sym v
-    | Local_scope { orig_indices; _ } ->
-        Array.exists orig_indices ~f:(axis_index_mentions_symbol sym)
-    | Unop (_, (v, _)) -> scalar_mentions_symbol sym v
-    | Binop (_, (v1, _), (v2, _)) -> scalar_mentions_symbol sym v1 || scalar_mentions_symbol sym v2
-    | Ternop (_, (v1, _), (v2, _), (v3, _)) ->
-        scalar_mentions_symbol sym v1 || scalar_mentions_symbol sym v2
-        || scalar_mentions_symbol sym v3
+    | Get_merge_buffer _ -> false
+    | sc ->
+        exists_scalar_children ~stmt:(Fn.const false) ~scalar:(scalar_mentions_symbol sym)
+          ~idx:(axis_index_mentions_symbol sym) sc
   in
   let negate_cond (cond_s, cond_p) =
     match cond_s with
@@ -17402,9 +17253,8 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
   in
   let rec has_conditional_sync = function
     | If { body; _ } -> has_sync body
-    | Seq (a, b) -> has_conditional_sync a || has_conditional_sync b
-    | For_loop { body; _ } | Scan_loop { body; _ } -> has_conditional_sync body
-    | _ -> false
+    | Tile_mma _ -> false
+    | c -> exists_stmt_children ~stmt:has_conditional_sync ~scalar:(Fn.const false) c
   in
   let rec has_unconditional_sync = function
     | Workgroup_barrier | Tile_mma _ -> true
