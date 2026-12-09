@@ -3923,55 +3923,30 @@ module C_syntax (B : C_syntax_config) = struct
   let rec holds_nan_literal (s : Low_level.scalar_t) =
     match s with
     | Constant c -> Float.is_nan c
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        holds_nan_literal a || holds_nan_literal b || holds_nan_literal c
-    | Binop (_, (a, _), (b, _)) -> holds_nan_literal a || holds_nan_literal b
-    | Unop (_, (a, _)) -> holds_nan_literal a
-    | Get_dynamic { dyn_value = v, _; _ } -> holds_nan_literal v
-    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get _ | Constant_bits _ | Embed_index _ ->
-        false
+    | Local_scope _ -> false
+    | other ->
+        Low_level.exists_scalar_children ~stmt:(fun _ -> false) ~scalar:holds_nan_literal other
 
   (* gh-ocannl-2400: whether [llc] is a single-threaded serial-loop kernel (contains at least one
      [Serial] loop and no hardware-parallel [Grid] / [Workgroup] / [Workgroup_reduce] loop). *)
   let is_serial_loop_kernel (llc : Low_level.t) =
     let has_serial = ref false and has_parallel = ref false in
-    let rec scan_scalar (s : Low_level.scalar_t) =
-      match s with
-      | Local_scope { body; _ } -> scan body
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scan_scalar a;
-          scan_scalar b;
-          scan_scalar c
-      | Binop (_, (a, _), (b, _)) ->
-          scan_scalar a;
-          scan_scalar b
-      | Unop (_, (a, _)) -> scan_scalar a
-      | Get_dynamic { dyn_value = v, _; _ } -> scan_scalar v
-      | Get_local _ | Get_merge_buffer _ | Get _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
-    and scan (l : Low_level.t) =
+    let rec scan () (l : Low_level.t) =
       match l with
       | For_loop { axis = Serial; body; _ } ->
           has_serial := true;
-          scan body
+          scan () body
       | For_loop { axis = Grid | Workgroup | Workgroup_reduce; body; _ } ->
           has_parallel := true;
-          scan body
-      | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> scan body
-      | Seq (a, b) ->
-          scan a;
-          scan b
-      | Set { llsc; _ } -> scan_scalar llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          scan_scalar v;
-          scan_scalar llsc
-      | Set_from_vec { arg = v, _; _ } -> scan_scalar v
-      | Set_local (_, v) -> scan_scalar v
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-      | Tile_mma _ ->
-          ()
+          scan () body
+      (* [If.cond], [Scan_loop.carried] and [Tile_mma.fallback] are not entered. *)
+      | If { body; _ } | Scan_loop { body; _ } -> scan () body
+      | Tile_mma _ -> ()
+      | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:scan_scalar ~init:() other
+    and scan_scalar () (s : Low_level.scalar_t) =
+      Low_level.fold_scalar_children ~stmt:scan ~scalar:scan_scalar ~init:() s
     in
-    scan llc;
+    scan () llc;
     !has_serial && not !has_parallel
 
   (* gh-ocannl-1622: blending needs a spelling at the compute precision and permission to evaluate
@@ -4366,38 +4341,20 @@ module C_syntax (B : C_syntax_config) = struct
      [scope_prec_of], so the scan descends into it. *)
   let rng_scope_ids =
     let acc = Hash_set.create (module Low_level.Scope_id) in
-    let rec scan_sc (llsc : Low_level.scalar_t) =
-      match llsc with
-      | Low_level.Local_scope { body; _ } -> scan body
-      | Get_local id -> Hash_set.add get_local_read_ids id
-      | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-      | Get_dynamic { dyn_value = v, _; _ } -> scan_sc v
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scan_sc a;
-          scan_sc b;
-          scan_sc c
-      | Binop (_, (a, _), (b, _)) ->
-          scan_sc a;
-          scan_sc b
-      | Unop (_, (a, _)) -> scan_sc a
-    and scan (llc : Low_level.t) =
+    let rec scan_sc () (llsc : Low_level.scalar_t) =
+      (match llsc with Get_local id -> Hash_set.add get_local_read_ids id | _ -> ());
+      Low_level.fold_scalar_children ~stmt:scan ~scalar:scan_sc ~init:() llsc
+    and scan () (llc : Low_level.t) =
       match llc with
-      | Low_level.Seq (a, b) ->
-          scan a;
-          scan b
-      | For_loop { body; _ } -> scan body
-      | Scan_loop { carried; body; _ } ->
+      | Low_level.Scan_loop { carried; body; _ } ->
           (* gh-ocannl-696: the census sees exactly the statements the renderer emits for a scan --
              the implicit init [prev = init] and rotation [prev = next] are [Set_local]s to it --
              and records the carried ids for the storage-precision pin. *)
           List.iter carried ~f:(fun c ->
               Hash_set.add carried_state_scope_ids c.Low_level.prev;
               Hash_set.add carried_state_scope_ids c.Low_level.next;
-              List.iter (scan_implicit_set_locals c) ~f:scan);
-          scan body
-      | If { cond = c, _; body } ->
-          scan_sc c;
-          scan body
+              List.iter (scan_implicit_set_locals c) ~f:(scan ()));
+          scan () body
       | Set_local (id, v) ->
           if Low_level.mentions_rng_conversion v then Hash_set.add acc id;
           let narrowing =
@@ -4406,18 +4363,10 @@ module C_syntax (B : C_syntax_config) = struct
           Hashtbl.update narrowing_cast_verdicts id ~f:(function
             | Some seen -> seen && narrowing
             | None -> narrowing);
-          scan_sc v
-      | Set { llsc; _ } -> scan_sc llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          scan_sc v;
-          scan_sc llsc
-      | Set_from_vec { arg = a, _; _ } -> scan_sc a
-      | Tile_mma { fallback; _ } -> scan fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          ()
+          scan_sc () v
+      | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:scan_sc ~init:() other
     in
-    Array.iter B.procs ~f:scan;
+    Array.iter B.procs ~f:(scan ());
     acc
 
   let narrowing_cast_scope id =
@@ -4464,66 +4413,36 @@ module C_syntax (B : C_syntax_config) = struct
           if Low_level.scalar_reads_scope ~id v then
             Hashtbl.set verdicts ~key:id.scope_id ~data:`Bad
     in
-    let rec guarding_reads_sc (llsc : Low_level.scalar_t) =
+    let rec guarding_reads_sc () (llsc : Low_level.scalar_t) =
       match llsc with
       | Low_level.Get_local id -> Hashtbl.set verdicts ~key:id.Low_level.scope_id ~data:`Bad
-      | Local_scope _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
-      | Get_dynamic { dyn_value = v, _; _ } -> guarding_reads_sc v
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          guarding_reads_sc a;
-          guarding_reads_sc b;
-          guarding_reads_sc c
-      | Binop (_, (a, _), (b, _)) ->
-          guarding_reads_sc a;
-          guarding_reads_sc b
-      | Unop (_, (a, _)) -> guarding_reads_sc a
+      | Local_scope _ -> ()
+      | other ->
+          Low_level.fold_scalar_children
+            ~stmt:(fun () _ -> ())
+            ~scalar:guarding_reads_sc ~init:() other
     in
-    let rec scan_sc (llsc : Low_level.scalar_t) =
-      match llsc with
-      | Low_level.Local_scope { body; _ } -> scan body
-      | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
-      | Get_dynamic { dyn_value = v, _; _ } -> scan_sc v
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scan_sc a;
-          scan_sc b;
-          scan_sc c
-      | Binop (_, (a, _), (b, _)) ->
-          scan_sc a;
-          scan_sc b
-      | Unop (_, (a, _)) -> scan_sc a
-    and scan (llc : Low_level.t) =
+    let rec scan_sc () (llsc : Low_level.scalar_t) =
+      Low_level.fold_scalar_children ~stmt:scan ~scalar:scan_sc ~init:() llsc
+    and scan () (llc : Low_level.t) =
       match llc with
-      | Low_level.Seq (a, b) ->
-          scan a;
-          scan b
-      | For_loop { body; _ } -> scan body
-      | Scan_loop { carried; body; _ } ->
+      | Low_level.Scan_loop { carried; body; _ } ->
           (* gh-ocannl-696: the implicit init and rotation are classified like the [Set_local]s they
              render as. A carried update reads [prev] and writes [next], so the classifier sees no
              self-update; the state's residency is decided by [carried_state_scope_ids] (its node's
              storage precision), not here. *)
-          List.iter carried ~f:(fun c -> List.iter (scan_implicit_set_locals c) ~f:scan);
-          scan body
+          List.iter carried ~f:(fun c -> List.iter (scan_implicit_set_locals c) ~f:(scan ()));
+          scan () body
       | If { cond = c, _; body } ->
-          guarding_reads_sc c;
-          scan_sc c;
-          scan body
+          guarding_reads_sc () c;
+          scan_sc () c;
+          scan () body
       | Set_local (id, v) ->
           classify id v;
-          scan_sc v
-      | Set { llsc; _ } -> scan_sc llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          scan_sc v;
-          scan_sc llsc
-      | Set_from_vec { arg = a, _; _ } -> scan_sc a
-      | Tile_mma { fallback; _ } -> scan fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          ()
+          scan_sc () v
+      | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:scan_sc ~init:() other
     in
-    Array.iter B.procs ~f:scan;
+    Array.iter B.procs ~f:(scan ());
     let acc = Hash_set.create (module Int) in
     Hashtbl.iteri verdicts ~f:(fun ~key ~data ->
         match data with `Accum _ -> Hash_set.add acc key | `Bad -> ());
@@ -4918,24 +4837,12 @@ module C_syntax (B : C_syntax_config) = struct
       match llsc with
       | Low_level.Get (tn2, _) -> Tn.equal tn tn2
       | Get_dynamic { tn = tn2; dyn_value = v, _; _ } -> Tn.equal tn tn2 || reads_tn v
-      | Local_scope { body; _ } -> body_reads_tn body
-      | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> false
-      | Ternop (_, (a, _), (b, _), (c, _)) -> reads_tn a || reads_tn b || reads_tn c
-      | Binop (_, (a, _), (b, _)) -> reads_tn a || reads_tn b
-      | Unop (_, (a, _)) -> reads_tn a
+      | other -> Low_level.exists_scalar_children ~stmt:body_reads_tn ~scalar:reads_tn other
     and body_reads_tn (body : Low_level.t) =
       match body with
-      | Low_level.Seq (a, b) -> body_reads_tn a || body_reads_tn b
-      | For_loop { body; _ } -> body_reads_tn body
-      | Scan_loop { carried; body; _ } ->
-          List.exists carried ~f:(fun c -> reads_tn c.Low_level.init) || body_reads_tn body
-      | If { cond = c, _; body } -> reads_tn c || body_reads_tn body
-      | Set { llsc; _ } | Set_local (_, llsc) -> reads_tn llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } -> reads_tn v || reads_tn llsc
-      | Set_from_vec { arg = a, _; _ } -> reads_tn a
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-      | Tile_mma _ ->
-          false
+      (* [Tile_mma.fallback] is not entered. *)
+      | Low_level.Tile_mma _ -> false
+      | other -> Low_level.exists_stmt_children ~stmt:body_reads_tn ~scalar:reads_tn other
     in
     reads_tn llsc
 
@@ -4960,47 +4867,26 @@ module C_syntax (B : C_syntax_config) = struct
         ids := id.scope_id :: !ids
       end
     in
-    let rec scalar = function
-      | Low_level.Local_scope { body; _ } -> stmt body
-      | Get_dynamic { dyn_value = value, _; _ } -> scalar value
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scalar a;
-          scalar b;
-          scalar c
-      | Binop (_, (a, _), (b, _)) ->
-          scalar a;
-          scalar b
-      | Unop (_, (a, _)) -> scalar a
-      | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
-    and stmt = function
-      | Low_level.Seq (a, b) ->
-          stmt a;
-          stmt b
-      | For_loop { body; _ } -> stmt body
-      | If { cond = c, _; body } ->
-          scalar c;
-          stmt body
-      | Scan_loop { carried; body; _ } ->
-          List.iter carried ~f:(fun c -> List.iter (scan_implicit_set_locals c) ~f:stmt);
-          stmt body
+    let rec scalar () (llsc : Low_level.scalar_t) =
+      Low_level.fold_scalar_children ~stmt ~scalar ~init:() llsc
+    and stmt () (llc : Low_level.t) =
+      match llc with
+      | Low_level.Scan_loop { carried; body; _ } ->
+          List.iter carried ~f:(fun c -> List.iter (scan_implicit_set_locals c) ~f:(stmt ()));
+          stmt () body
       | Set_local (id, value) ->
           add id value;
-          scalar value
+          scalar () value
       | Set { tn; idcs; llsc; _ } ->
           if rmw_volatile_reads ctx ~tn ~idcs llsc then has_rmw := true;
-          scalar llsc
+          scalar () llsc
       | Set_dynamic { tn; idcs; dyn_axis; dyn_value = value, _; llsc; _ } ->
           if rmw_volatile_reads ctx ~dyn_axis ~dyn_value:value ~tn ~idcs llsc then has_rmw := true;
-          scalar value;
-          scalar llsc
-      | Set_from_vec { arg = value, _; _ } -> scalar value
-      | Tile_mma { fallback; _ } -> stmt fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          ()
+          scalar () value;
+          scalar () llsc
+      | other -> Low_level.fold_stmt_children ~stmt ~scalar ~init:() other
     in
-    stmt body;
+    stmt () body;
     (List.rev !ids, !has_rmw)
 
   let pp_device_read_ptr ctx tn ident_doc =
@@ -6121,63 +6007,48 @@ module C_syntax (B : C_syntax_config) = struct
      [Set_dynamic]/[Get_dynamic] slots, fired with empty indices), [`Vec length] for vectorized
      writes whose index vector is the base of a [length]-cell run ({!Affine.vec_view}). *)
   let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
-    let rec go (llc : Low_level.t) =
+    let rec go () (llc : Low_level.t) =
       match llc with
-      | Low_level.Noop | Comment _ -> ()
-      | Staged_compilation _ | Workgroup_barrier -> on_stmt `Opaque
-      | Tile_mma { fallback; _ } -> go fallback
-      | Seq (a, b) ->
-          go a;
-          go b
-      | For_loop { body; _ } -> go body
+      | Low_level.Staged_compilation _ | Workgroup_barrier -> on_stmt `Opaque
       | Scan_loop { carried; body; _ } ->
           (* The carried pair is declared by the construct itself, so under a pool-rendered [Grid]
              body it is per-chunk storage like a [Declare_local] there. *)
           List.iter carried ~f:(fun c ->
               on_stmt (`Declare_local c.Low_level.prev);
               on_stmt (`Declare_local c.Low_level.next);
-              go_sc c.Low_level.init);
-          go body
-      | If { cond = c, _; body } ->
-          go_sc c;
-          go body
+              go_sc () c.Low_level.init);
+          go () body
       | Zero_out tn -> access ~write:true ~kind:`Whole tn [||]
-      | Set { tn; idcs; llsc; _ } ->
-          go_sc llsc;
+      | Set { tn; idcs; _ } ->
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
           access ~write:true ~kind:`Exact tn idcs
-      | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-          go_sc v;
-          go_sc llsc;
+      | Set_dynamic { tn; _ } ->
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
           access ~write:true ~kind:`Whole tn [||]
-      | Set_from_vec { tn; idcs; length; arg = a, _; _ } ->
-          go_sc a;
+      | Set_from_vec { tn; idcs; length; _ } ->
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
           access ~write:true ~kind:(`Vec length) tn idcs
-      | Set_local (id, llsc) ->
+      | Set_local (id, _) ->
           on_stmt (`Set_local id);
-          go_sc llsc
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc
       | Declare_local { id; _ } -> on_stmt (`Declare_local id)
-    and go_sc (llsc : Low_level.scalar_t) =
-      match llsc with
-      | Local_scope { id; body; _ } ->
-          on_stmt (`Declare_local id);
-          go body
-      | Get_local _ -> ()
+      (* Exhaustive on statement effects so a new constructor forces a Grid-safety decision while
+         shared child descent stays in [fold_stmt_children]. *)
+      | Noop | Comment _ | Seq _ | For_loop _ | If _ | Tile_mma _ ->
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc
+    and go_sc () (llsc : Low_level.scalar_t) =
+      (match llsc with
+      | Local_scope { id; _ } -> on_stmt (`Declare_local id)
       | Get (tn, idcs) -> access ~write:false ~kind:`Exact tn idcs
-      | Get_dynamic { tn; dyn_value = v, _; _ } ->
-          access ~write:false ~kind:`Whole tn [||];
-          go_sc v
-      | Get_merge_buffer _ -> ()
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          go_sc a;
-          go_sc b;
-          go_sc c
-      | Binop (_, (a, _), (b, _)) ->
-          go_sc a;
-          go_sc b
-      | Unop (_, (a, _)) -> go_sc a
-      | Constant _ | Constant_bits _ | Embed_index _ -> ()
+      | Get_dynamic { tn; _ } -> access ~write:false ~kind:`Whole tn [||]
+      (* Exhaustive on scalar buffer reads so a new read form cannot slip past
+         [parallel_grid_safe]. *)
+      | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ | Unop _
+      | Binop _ | Ternop _ ->
+          ());
+      Low_level.fold_scalar_children ~stmt:go ~scalar:go_sc ~init:() llsc
     in
-    go root
+    go () root
 
   (* Per-local access info under a candidate pool-parallel Grid loop's body. *)
   type grid_local_info = {
@@ -7036,13 +6907,10 @@ module C_syntax (B : C_syntax_config) = struct
     let rec has_where_update ~scope_id (c : Low_level.t) =
       match c with
       | Low_level.Set_local (id, Ternop (Ops.Where, _, _, _)) -> id.Low_level.scope_id = scope_id
-      | Seq (a, b) -> has_where_update ~scope_id a || has_where_update ~scope_id b
-      | For_loop { body; _ } | Scan_loop { body; _ } | If { body; _ } ->
-          has_where_update ~scope_id body
-      | Tile_mma { fallback; _ } -> has_where_update ~scope_id fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_local _ | Set_dynamic _
-      | Set_from_vec _ | Declare_local _ | Workgroup_barrier ->
-          false
+      | other ->
+          Low_level.exists_stmt_children ~stmt:(has_where_update ~scope_id)
+            ~scalar:(fun _ -> false)
+            other
     in
     match llsc with
     | Low_level.Local_scope { id; body; mint; _ } ->
@@ -8822,19 +8690,13 @@ module C_syntax (B : C_syntax_config) = struct
 
   and scalar_mentions loop (llsc : Low_level.scalar_t) =
     match llsc with
-    | Low_level.Get (_, idcs) | Get_merge_buffer (_, idcs) ->
-        Array.exists idcs ~f:(mentions_comp loop)
-    | Get_dynamic { idcs; dyn_value = v, _; _ } ->
-        Array.exists idcs ~f:(mentions_comp loop) || (scalar_mentions loop) v
     (* Scope-local bodies could bind or mention the index in statement position; conservatively
        ineligible. *)
-    | Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | Embed_index idx -> (mentions_comp loop) idx
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        (scalar_mentions loop) a || (scalar_mentions loop) b || (scalar_mentions loop) c
-    | Binop (_, (a, _), (b, _)) -> (scalar_mentions loop) a || (scalar_mentions loop) b
-    | Unop (_, (a, _)) -> (scalar_mentions loop) a
-    | Constant _ | Constant_bits _ -> false
+    | Low_level.Local_scope _ | Get_local _ -> raise Vectorization_declined
+    | other ->
+        Low_level.exists_scalar_children
+          ~stmt:(fun _ -> false)
+          ~scalar:(scalar_mentions loop) ~idx:(mentions_comp loop) other
 
   and contiguous ({ i; _ } as loop) idcs =
     let n = Array.length idcs in
@@ -8859,15 +8721,11 @@ module C_syntax (B : C_syntax_config) = struct
     | Low_level.Get (tn, _) | Get_merge_buffer (tn, _) | Get_dynamic { tn; _ } ->
         if Hashtbl.mem written tn.Tn.uid then raise Vectorization_declined
     | Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | Embed_index _ | Constant _ | Constant_bits _ -> ()
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        no_written_reads ~written a;
-        no_written_reads ~written b;
-        no_written_reads ~written c
-    | Binop (_, (a, _), (b, _)) ->
-        no_written_reads ~written a;
-        no_written_reads ~written b
-    | Unop (_, (a, _)) -> no_written_reads ~written a
+    | other ->
+        Low_level.fold_scalar_children
+          ~stmt:(fun () _ -> ())
+          ~scalar:(fun () sc -> no_written_reads ~written sc)
+          ~init:() other
 
   and uniform_scalar ctx ~written prec llsc =
     let open PPrint in
@@ -10137,17 +9995,11 @@ module C_syntax (B : C_syntax_config) = struct
                  saw its bounds, which is why the dead-level decline is the decision's and not the
                  peel's. *)
               let rebuild_hook b = Low_level.For_loop { index = i; from_; to_; body = b; axis } in
-              let rec loop_symbols = function
-                | Low_level.For_loop { index; body; _ } | Scan_loop { index; body; _ } ->
-                    index :: loop_symbols body
-                | If { body; _ } -> loop_symbols body
-                | Seq (left, right) -> loop_symbols left @ loop_symbols right
-                | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_local _
-                | Set_dynamic _ | Set_from_vec _ | Declare_local _ | Workgroup_barrier | Tile_mma _
-                  ->
-                    []
+              let localized_symbols =
+                i
+                :: List.map (Low_level.write_demand (rebuild Low_level.Noop)).binders ~f:(fun b ->
+                    b.Low_level.Access_fold.index)
               in
-              let localized_symbols = i :: loop_symbols (rebuild Low_level.Noop) in
               let scope_body =
                 let opening =
                   match !(ctx.current_localized_zero_seed) with
@@ -10903,18 +10755,17 @@ module C_syntax (B : C_syntax_config) = struct
                           Schedule.pipeline_violation_cause ~site:"C_syntax.compile_proc"
                             (Schedule.Rotor_not_serial { tile = tn; rotor = pt_rotor; axis }) )))
        in
-       let rec scan (llc : Low_level.t) =
+       let rec scan () (llc : Low_level.t) =
          match llc with
-         | For_loop { index; axis; body; _ } ->
+         | Low_level.For_loop { index; axis; body; _ } ->
              check_rotor index axis;
-             scan body
-         | Seq (a, b) ->
-             scan a;
-             scan b
-         | If { body; _ } -> scan body
-         | _ -> ()
+             scan () body
+         (* Statement positions only: [Scan_loop], [Tile_mma.fallback] and scalars are not
+            entered. *)
+         | Scan_loop _ | Tile_mma _ -> ()
+         | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:(fun () _ -> ()) ~init:() other
        in
-       scan llc);
+       scan () llc);
     let proc, launch, grid_loops, minted_bound_names =
       if serial_workgroup_staging then
         let launch = Low_level.launch_dims llc in
