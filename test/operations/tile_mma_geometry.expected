@@ -28,6 +28,7 @@ a column tail of whole vectors is whole: true
 a column extent below one vector has no default and no alternatives: true
 the column cap is the widest four-row tile resident on the register file: true
 the budget is the widest default tile's live-register count: tinyBLAS's 4 x 3 on 16 registers, 4 x 6 on 32: true
+5x5 on 32 registers and 2x6 on 16 fit the resident floor yet are declined by the live-register budget: true
 a file that holds no four-row tile has no default: true
 every geometry a narrower vector file proposes passes the fit rules of a wider one: true
 a wider file's default whose vector exceeds a narrower file is refused by it, naming the width: true

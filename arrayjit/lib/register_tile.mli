@@ -38,9 +38,12 @@ val live_registers : t -> int
 
 val resident_floor : t -> int
 (** [rm * rn + min rm rn + 1]: the fewest vector registers a pass needs to keep every operand
-    resident -- the accumulator grid, the smaller of its two operand sets (the [rn] B rows reused
-    down the rows, or the [rm] A splats reused across the columns), and one register streaming the
-    other. The physical count: what {!rn_cap} fits to the hardware's register file, and what
+    resident across any evaluation order -- the accumulator grid, the smaller of its two operand
+    sets (the [rn] B rows reused down the rows, or the [rm] A splats reused across the columns), and
+    one register streaming the other. The renderer's row-major emission
+    ([C_syntax.try_register_tile]) loads all [rn] B rows first and streams A rows, which needs
+    [rm * rn + rn + 1] registers in source order and agrees with {!resident_floor} only when
+    [rn <= rm]. The physical count: what {!rn_cap} fits to the hardware's register file, and what
     [test/operations/cc_march_census]'s resident C-tile claim holds against each target's registers.
 *)
 
@@ -70,9 +73,17 @@ val budget : vector_registers:int -> int
     [4 x 6] on 32-register files (NEON, AVX-512), i.e. 19 and 34. Those exceed 16 and 32 because
     {!live_registers} over-counts: both tiles are resident by {!resident_floor} (16 and 29), which
     is where the hardware enters, through {!rn_cap}. The budget then caps every other row count at
-    the widest default's model pressure. A geometry over it is not wrong, only likely to spill; it
-    is declined rather than rendered so a candidate never times a spilling kernel under a label that
-    promised a tile. *)
+    the widest default's model pressure. A geometry over it is not wrong, only likely to spill or
+    reload operands under row-major emission; it is declined rather than rendered so a candidate
+    never times a spilling or reload-bound kernel under a label that promised a tile.
+
+    Keeping {!check} on {!live_registers} [<=] {!budget} rather than relaxing it to
+    {!resident_floor} [<= vector_registers] was decided by paired exclusive timing (gh-ocannl-2645):
+    on 32-register NEON (M4 Max, clang) [5 x 5] ([rn <= rm], 31 live as emitted, 0 stack spills)
+    tied [4 x 6] within noise, whereas on 16-register AVX2 (Core Ultra 9 275HX, gcc 15) [2 x 6]
+    ([rn > rm], floor 15 but 19 live in row-major B-first order) forced 6 repeated memory-operand B
+    reloads per k-step and lost decisively to [4 x 3] in 12/12 paired rounds (1.55x slower serial
+    tail-free, 1.68x at n = 512; p = 0.000488). *)
 
 val rn_cap : vector_registers:int -> int
 (** The default model's [rn] ceiling: the largest [rn] whose {!rm_cap}-row pass fits

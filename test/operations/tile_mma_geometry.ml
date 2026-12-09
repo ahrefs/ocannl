@@ -250,6 +250,23 @@ let () =
      registers, 4 x 6 on 32"
     (RT.budget ~vector_registers:16 = RT.live_registers { rm = 4; rn = 3; lanes = 8 }
     && RT.budget ~vector_registers:32 = RT.live_registers { rm = 4; rn = 6; lanes = 4 });
+  (* gh-ocannl-2645: [check] deliberately keeps [live_registers <= budget] rather than relaxing to
+     [resident_floor <= registers] while row-major B-first emission needs [rm*rn + rn + 1] registers
+     (measured AVX2 2x6 1.55x slower than 4x3 in 12/12 pairs due to repeated B reloads). *)
+  p
+    "5x5 on 32 registers and 2x6 on 16 fit the resident floor yet are declined by the \
+     live-register budget"
+    (let declined_by_budget ~file ~lanes ~rm ~rn =
+       let t = { RT.rm; rn; lanes } in
+       RT.resident_floor t <= file.Ir.Vector_file.registers
+       && RT.live_registers t > RT.budget ~vector_registers:file.registers
+       &&
+       match RT.check ~file ~elt_bytes:4 ~m:64 ~n:512 t with
+       | Error why -> String.is_substring why ~substring:"budget"
+       | Ok () -> false
+     in
+     declined_by_budget ~file:(vf 16 32) ~lanes:4 ~rm:5 ~rn:5
+     && declined_by_budget ~file:(vf 32 16) ~lanes:8 ~rm:2 ~rn:6);
   p "a file that holds no four-row tile has no default"
     (Option.is_none (RT.default ~file:(vf 16 4) ~elt_bytes:4 ~m:64 ~n:512));
   (* A geometry minted under a narrower vector file renders on a wider one of the same register
