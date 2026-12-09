@@ -4867,47 +4867,26 @@ module C_syntax (B : C_syntax_config) = struct
         ids := id.scope_id :: !ids
       end
     in
-    let rec scalar = function
-      | Low_level.Local_scope { body; _ } -> stmt body
-      | Get_dynamic { dyn_value = value, _; _ } -> scalar value
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scalar a;
-          scalar b;
-          scalar c
-      | Binop (_, (a, _), (b, _)) ->
-          scalar a;
-          scalar b
-      | Unop (_, (a, _)) -> scalar a
-      | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
-    and stmt = function
-      | Low_level.Seq (a, b) ->
-          stmt a;
-          stmt b
-      | For_loop { body; _ } -> stmt body
-      | If { cond = c, _; body } ->
-          scalar c;
-          stmt body
-      | Scan_loop { carried; body; _ } ->
-          List.iter carried ~f:(fun c -> List.iter (scan_implicit_set_locals c) ~f:stmt);
-          stmt body
+    let rec scalar () (llsc : Low_level.scalar_t) =
+      Low_level.fold_scalar_children ~stmt ~scalar ~init:() llsc
+    and stmt () (llc : Low_level.t) =
+      match llc with
+      | Low_level.Scan_loop { carried; body; _ } ->
+          List.iter carried ~f:(fun c -> List.iter (scan_implicit_set_locals c) ~f:(stmt ()));
+          stmt () body
       | Set_local (id, value) ->
           add id value;
-          scalar value
+          scalar () value
       | Set { tn; idcs; llsc; _ } ->
           if rmw_volatile_reads ctx ~tn ~idcs llsc then has_rmw := true;
-          scalar llsc
+          scalar () llsc
       | Set_dynamic { tn; idcs; dyn_axis; dyn_value = value, _; llsc; _ } ->
           if rmw_volatile_reads ctx ~dyn_axis ~dyn_value:value ~tn ~idcs llsc then has_rmw := true;
-          scalar value;
-          scalar llsc
-      | Set_from_vec { arg = value, _; _ } -> scalar value
-      | Tile_mma { fallback; _ } -> stmt fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          ()
+          scalar () value;
+          scalar () llsc
+      | other -> Low_level.fold_stmt_children ~stmt ~scalar ~init:() other
     in
-    stmt body;
+    stmt () body;
     (List.rev !ids, !has_rmw)
 
   let pp_device_read_ptr ctx tn ident_doc =
