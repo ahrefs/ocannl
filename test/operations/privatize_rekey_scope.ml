@@ -1,28 +1,12 @@
 (* gh-ocannl-2686: [Schedule.Privatize]'s scope-rekeying walk ([Schedule.rekey_scope_ids]) delegates
-   to the full child maps ([Low_level.map_stmt_children] / [Low_level.map_scalar_children]).
+   to the full child maps ([Low_level.map_stmt_children] / [Low_level.map_scalar_children]). At base
+   these formerly skipped positions are refused or stay unwidened; legs 3-6 pin how.
 
-   The issue asked for a reproducer in which [Privatize] re-keys an accepted widened base scope to
-   its tile while leaving a [Get_local] of that base scope un-rekeyed in an [If] condition,
-   [Get_dynamic] value, [Set_dynamic], [Set_from_vec], or [Scan_loop], yielding an undeclared-local
-   compile error. At base, none of those shapes can reach the rekey walk with a non-empty
-   [widened_scopes]:
-
-   - [Scan_loop] and [Tile_mma] anywhere inside the privatized loop are refused by [apply_privatize]
-   before tile creation. - Inside an accepted [Local_scope] base, [scope_updates_reduce_op] rejects
-   non-pure-index [If] guards and rejects [Set_dynamic]/[Set_from_vec] statements, while
-   [accum_local_update_parts] calls [scalar_reads_scope] (which traverses [If] conditions,
-   [Get_dynamic.dyn_value], nested scopes, etc.) so any [Get_local base_id] inside a contribution
-   disqualifies the scope from [peel_accum_nest] ([wide = false]). - Outside the [Local_scope], an
-   enclosing [If] reading a local is refused by [apply_privatize]'s guard classifier, and any
-   sibling statement inside [over] breaks [peel_accum_nest]'s single-statement chain so
-   [serial_accum_widths] records [sa_level = None] instead of [Some over]; [loop_origin] then keeps
-   [wide = false] and leaves [base_id] un-rekeyed.
-
-   This test pins: (1) direct unit coverage of [Schedule.rekey_scope_ids] across every formerly
-   skipped child position ([If] condition, [Get_dynamic.dyn_value], [Set_dynamic], [Set_from_vec],
-   [Scan_loop], [Tile_mma.fallback]) so reverting any exclusion fails immediately; (2) a widened
-   scope-form end-to-end control with discriminating gather contributions across both axes; and
-   (3)-(5) the end-to-end reproducer shapes and refusal classifications. *)
+   This test pins: (1) direct unit coverage of [Schedule.rekey_scope_ids] across all six formerly
+   skipped child positions ([If] condition, [Get_dynamic.dyn_value], [Set_dynamic], [Set_from_vec],
+   [Scan_loop], [Tile_mma.fallback]); (2) a widened scope-form end-to-end control with
+   discriminating gather contributions across both axes; and (3)-(6) the end-to-end reproducer
+   shapes and refusal classifications. *)
 
 open Base
 module Tn = Ir.Tnode
@@ -109,10 +93,10 @@ let raises_untyped_invalid_arg ~sub f =
   | Invalid_argument msg -> String.is_substring msg ~substring:sub
   | _ -> false
 
-(* 1. Direct coverage of [Schedule.rekey_scope_ids] across every child position the old narrow walk
-   skipped: [If] condition, [Get_dynamic.dyn_value], [Set_dynamic] ([dyn_value] and [llsc]),
-   [Set_from_vec.arg], [Scan_loop] ([carried.init] and [body]), and [Tile_mma.fallback]. Reverting
-   any one of the five removed exclusions turns its case red. *)
+(* 1. Direct coverage of [Schedule.rekey_scope_ids] across all six child positions the old narrow
+   walk skipped: [If] condition, [Get_dynamic.dyn_value], [Set_dynamic] ([dyn_value] and [llsc]),
+   [Set_from_vec.arg], [Scan_loop] ([carried.init] and [body]), and [Tile_mma.fallback]. Each case
+   isolates one position; restoring all six exclusions turns all six claims red. *)
 let direct_rekey_helper_leg () =
   let target = mk_node ~prec:bf16 ~dims:[| 2; 2 |] "prs_dir_tgt" in
   let tile = mk_node ~prec:single ~dims:[| 2; 2 |] "prs_dir_tile" in
