@@ -106,3 +106,8 @@ the closure's error trace carries the scheme's and the application's origin: tru
 the argument's concatenated axis is printed: true
 no raw variable id is printed: true
 the text is the same after more traces advanced the ids: true
+first default application after unsafe_reinitialize is labeled application #1: true
+second default application in the same session is labeled application #2: true
+after another unsafe_reinitialize, default labels restart at application #1: true
+the error messages after a session reset match the earlier session: true
+earlier sessions' instantiations do not shift the next session's default label: true

@@ -729,3 +729,46 @@ let () =
       p "the argument's concatenated axis is printed" (String.is_substring first ~substring:"^");
       p "no raw variable id is printed" (not (String.mem first '$'));
       p "the text is the same after more traces advanced the ids" (String.equal first third))
+
+(* gh-ocannl-2652: [Tensor.unsafe_reinitialize] resets [Scheme.applications], so default
+   [application #N] labels restart per session instead of depending on earlier sessions. *)
+let () =
+  Verdict.case "a session reset restarts default application labels" (fun () ->
+      let needs3 = function
+        | [ x ] -> [ NTDSL.einsum "...|...->i; ...|...->i => ...|...->i" x (c3 ()) () ]
+        | _ -> assert false
+      in
+      let mismatch_error s =
+        let x = leaf "x4" [ 4 ] in
+        match Tensor.Scheme.instantiate s ~args:[ x.shape ] ~results:[ result_shape "r" ] with
+        | () -> None
+        | exception Row.Shape_error (msg, _) -> Some msg
+      in
+      let run_session ~extra_before =
+        Tensor.unsafe_reinitialize ();
+        let s = Tensor.Scheme.trace ~label:"needs3" 1 needs3 in
+        for _ = 1 to extra_before do
+          let ok = leaf "ok3" [ 3 ] in
+          Tensor.Scheme.instantiate s ~args:[ ok.shape ] ~results:[ result_shape "ok_r" ]
+        done;
+        let first = mismatch_error s in
+        (* Rewind clears the taint of the refused instance without resetting the session counter. *)
+        Tensor.rewind_to_last_closure ();
+        let second = mismatch_error s in
+        (first, second)
+      in
+      let first_a, second_a = run_session ~extra_before:0 in
+      let first_b, second_b = run_session ~extra_before:0 in
+      p "first default application after unsafe_reinitialize is labeled application #1"
+        (Option.exists first_a ~f:(String.is_substring ~substring:"to application #1:"));
+      p "second default application in the same session is labeled application #2"
+        (Option.exists second_a ~f:(String.is_substring ~substring:"to application #2:"));
+      p "after another unsafe_reinitialize, default labels restart at application #1"
+        (Option.exists first_b ~f:(String.is_substring ~substring:"to application #1:"));
+      p "the error messages after a session reset match the earlier session"
+        (Option.equal String.equal first_a first_b && Option.equal String.equal second_a second_b);
+      (* Advance the counter with extra applications, then reset and confirm order independence. *)
+      ignore (run_session ~extra_before:3 : string option * string option);
+      let first_c, _ = run_session ~extra_before:0 in
+      p "earlier sessions' instantiations do not shift the next session's default label"
+        (Option.equal String.equal first_a first_c))
