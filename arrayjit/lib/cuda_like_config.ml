@@ -1,23 +1,38 @@
 open Base
 
-(** CUDA's math policy (gh-ocannl-1710): whether nvrtc compiles with [--use_fast_math]
-    ([Compiler_options.nvrtc_math_options]) and f32 [Tanh_approx] renders the [__tanhf] intrinsic.
-    On by default; [profile=reproducible] turns it off. The one reader of the key, so the compile,
-    the rendering and the CUDA schedule-cache regime cannot disagree. *)
 let cuda_fast_math () = Utils.get_global_flag ~default:true ~arg_name:"cuda_fast_math"
-
-(** HIP's math policy (gh-ocannl-1779): whether hiprtc compiles with [-ffast-math]
-    ([Compiler_options.hip_math_options]). On by default; [profile=reproducible] turns it off. The
-    one reader of the key, so the compile and the HIP schedule-cache regime cannot disagree. Unlike
-    CUDA's, it changes no rendering: [Builtins_hip]'s wrappers are IEEE under either state. *)
 let hip_fast_math () = Utils.get_global_flag ~default:true ~arg_name:"hip_fast_math"
 
-(** Diagnostic extra hiprtc compiler options (gh-ocannl-2344): whitespace-separated flags appended
-    at the end of every hiprtc compile. Empty by default. The one reader of the key, so the compile,
-    [Hip.compiler_contraction_off] and the HIP schedule-cache regime cannot disagree. *)
 let hip_extra_compile_options () =
   Compiler_options.parse_extra_options
     (Utils.get_global_arg ~default:"" ~arg_name:"hip_extra_compile_options")
+
+module type DIALECT = sig
+  val name : string
+  val backend_facts : Backend_intf.backend_facts
+  val error_prefix : string
+  val bf16_typ : string
+  val fp8_typ : string
+  val bf16_arithmetic_intrinsics : bool
+  val bf16_relu : string * string
+  val tanh_approx : unit -> string
+  val compiler_contraction_off : unit -> bool
+  val precise_half_functions : unit -> bool
+  val sin_f32 : string
+  val cos_f32 : string
+  val sqrt_f32 : string
+  val fmod_f32 : string
+  val fmod_f64 : string
+  val recip_sqrt_f64 : string * string
+  val div_f64 : string option
+  val fp8_from_float_syntax : string * string
+  val vendor_routine_idents : string list
+  val workgroup_start_alignment : int
+  val workgroup_reporting_granule : int
+
+  val convert_precision :
+    typ_of_prec:(Ops.prec -> string) -> from:Ops.prec -> to_:Ops.prec -> string * string
+end
 
 module Cuda = struct
   let header_prelude =
@@ -398,51 +413,10 @@ module Hip = struct
      [accum_prec] (which this predicate drives, as it does [mma_combo]) over every precision. *)
 end
 
-(** Shared CUDA/HIP scalar semantics. Hardware MMA, asynchronous copies and conversions with
-    different vendor overload contracts stay in the backend; the common operator table lives here so
-    fixes to narrow arithmetic reach both consumers. *)
 module Make (Dialect : sig
-  val name : string
-  val backend_facts : Backend_intf.backend_facts
-  val error_prefix : string
-  val bf16_typ : string
-  val fp8_typ : string
+  include DIALECT
+
   val builtins : (string * string * string list) list
-  val bf16_arithmetic_intrinsics : bool
-  val bf16_relu : string * string
-  val tanh_approx : unit -> string
-
-  (* The compile's contraction pin, derived from its option builder
-     ([C_syntax_config.compiler_contraction_off], gh-ocannl-1457). *)
-  val compiler_contraction_off : unit -> bool
-
-  (* Whether the half unary functions ([Exp] ... [Tanh_approx]) render as the f32 rendering of the
-     widened operand, narrowed once, rather than as the vendor's half functions. *)
-  val precise_half_functions : unit -> bool
-
-  (* The f32 (and, widened, bfloat16) [sin]/[cos] functions. *)
-  val sin_f32 : string
-  val cos_f32 : string
-
-  (* The f32 (and, widened, bfloat16 -- and for [fmod], half) [sqrt] -- also under [Recip_sqrt] --
-     and [fmod] functions. *)
-  val sqrt_f32 : string
-  val fmod_f32 : string
-
-  (* The f64 [fmod] function, and the f64 [Recip_sqrt] rendering as a prefix and a suffix around the
-     operand. *)
-  val fmod_f64 : string
-  val recip_sqrt_f64 : string * string
-
-  (* The f64 [Div] (and [Recip], as [1.0 / x]) function, where a plain [/] is not IEEE. *)
-  val div_f64 : string option
-  val fp8_from_float_syntax : string * string
-  val vendor_routine_idents : string list
-  val workgroup_start_alignment : int
-  val workgroup_reporting_granule : int
-
-  val convert_precision :
-    typ_of_prec:(Ops.prec -> string) -> from:Ops.prec -> to_:Ops.prec -> string * string
 end) (Input : sig
   val procs : Low_level.t array
 end) =
