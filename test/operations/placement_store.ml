@@ -226,14 +226,16 @@ let arm s = s.s.Train.ship_arm
    [cache_dir] as the cache directory, run and read back: the arm and flip reports in order, what
    shipped, whether the intermediate shipped materialized, the values, and what its persistence came
    to. [~rank_fissioned_first] runs it under {!fissioned_first_ranking}. *)
-let tune_in ?ship_arm ?placement_store ?timing_ctx ?(rank_fissioned_first = false) ?ctx ~cache_dir
-    (mc, t2, comp) =
+let tune_in ?ship_arm ?placement_store ?timing_ctx ?(rank_fissioned_first = false) ?ctx
+    ?on_arm_report ~cache_dir (mc, t2, comp) =
   let ctx = match ctx with Some ctx -> ctx | None -> Context.auto () in
   let identity = Option.is_some (Context.timing_identity ctx) in
   let arms = ref [] and flips = ref [] and shipped = ref None in
   let tune () =
     Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir ~inline_flips:2
-      ~report:(fun r -> arms := r :: !arms)
+      ~report:(fun r ->
+        Option.iter on_arm_report ~f:(fun f -> f r);
+        arms := r :: !arms)
       ~flip_report:(fun r -> flips := r :: !flips)
       ~on_ship:(fun s -> shipped := Some s)
       ?ship_arm ?placement_store ?timing_ctx ctx t2 comp Ir.Indexing.Empty
@@ -749,6 +751,125 @@ let () =
     ~tol:approx_tol;
   p "a failed replay is not reported; the arms it falls back to report in position"
     (List.length arms2b = 2);
+  (* --- Run 2c (gh-ocannl-2697): a replayed decision whose deferred compile raises at
+     [Autotune_before_winner_replay] is contained and falls back to searching both arms in position.
+     Plant Run 1's recorded entry alone in a clean directory (no schedule entry, so the replayed
+     placement runs a real search whose winner compiles through [compile_deferred]) and inject a
+     non-fatal failure on that first winner compile. Require zero public arm reports at injection
+     (proving the fault hit the replay compile, not a cold arm's shipping compile) and compare the
+     fallback arms' lowering digests with Run 1's A and B digests in order. When Run 1 recorded
+     nothing, skip/bypass via [given_stored1] without touching the filesystem. --- *)
+  let replay_compile_cache_dir = "autotune_cache_placement_store_replay_compile" in
+  let run2c_planting, run2c_last_planting, run2c =
+    match (keys1, entry1) with
+    | [ key1 ], Some e1 ->
+        clean_cache replay_compile_cache_dir;
+        (* Retry a refused plant once in the same directory so a transient refusal can recover and a
+           persistent refusal reaches the two-attempt floor of [not_every_store_refused]. *)
+        let plant_once () =
+          let (), planting_io =
+            SC.recording_cache_io (fun () ->
+                SC.store_placements ~dir:replay_compile_cache_dir ~key:(Some key1) e1)
+          in
+          List.filter planting_io ~f:is_store
+        in
+        let first_plant = plant_once () in
+        let planting_stores, last_plant =
+          if List.exists first_plant ~f:refused then
+            let second_plant = plant_once () in
+            (first_plant @ second_plant, second_plant)
+          else (first_plant, first_plant)
+        in
+        if List.exists last_plant ~f:refused then (planting_stores, last_plant, None)
+        else
+          let public_reports = ref 0 in
+          let fault_hits = ref 0 in
+          let reports_at_fault = ref None in
+          let arms2c, _flips2c, shipped2c, _mat2c, got2c, persisted2c =
+            Autotune.with_uncontended_test_windows (fun () ->
+                Autotune.Seam.with_value Autotune.on_candidate_measured
+                  (fun ~label:_ ~digest:_ _ -> 1.0)
+                  (fun () ->
+                    Ir.Resource_fault_injection.with_callback
+                      (fun point ->
+                        if
+                          Ir.Resource_fault_injection.equal_point point
+                            Ir.Resource_fault_injection.Autotune_before_winner_replay
+                          && !fault_hits = 0
+                        then (
+                          Int.incr fault_hits;
+                          reports_at_fault := Some !public_reports;
+                          failwith "ps: injected replay compile failure"))
+                      ~f:(fun () ->
+                        tune_in ~cache_dir:replay_compile_cache_dir
+                          ~on_arm_report:(fun _ -> Int.incr public_reports)
+                          (mc, t2, comp))))
+          in
+          ( planting_stores,
+            last_plant,
+            Some (!fault_hits, !reports_at_fault, arms2c, shipped2c, got2c, persisted2c) )
+    | _ -> ([], [], None)
+  in
+  (match run2c with
+  | None ->
+      Stdio.eprintf "run 2c (not part of the golden): planted %b, skipped (no planted entry)\n%!"
+        (not (List.is_empty run2c_planting))
+  | Some (fault_hits, reports_at_fault, arms2c, shipped2c, _, _) ->
+      Stdio.eprintf
+        "run 2c (not part of the golden): planted %b, replayed %b, fault_hits %d, reports_at_fault \
+         %s, fallback_arms %d, shipped %s\n\
+         %!"
+        (not (List.is_empty run2c_planting))
+        shipped2c.s.Train.ship_replayed fault_hits
+        (Option.value_map reports_at_fault ~default:"none" ~f:Int.to_string)
+        (List.length arms2c) (arm shipped2c));
+  let run2c_ops =
+    match run2c with
+    | None -> [ run2c_last_planting ]
+    | Some (_, _, _, _, _, persisted2c) -> [ run2c_last_planting; placement_lookups persisted2c ]
+  in
+  (* Under [with_uncontended_test_windows] + a measurement script, the only timing refusal left is
+     an unreadable clock ([timings_unreadable]): if every candidate of the replay search hit it, the
+     replay ships the untuned default without reaching [Autotune_before_winner_replay]. *)
+  let run2c_unreadable =
+    match run2c with
+    | Some (_, _, [ r ], _, _, _) ->
+        (match r.Autotune.outcome with Autotune.Searched_untimed -> true | _ -> false)
+        && r.Autotune.timings_unreadable > 0
+    | _ -> false
+  in
+  let given_run2c label b =
+    if run2c_unreadable then
+      skipped ~aggregation:`Environment ~backend:"unreadable timing clock" label
+    else given_stored1 run2c_ops label b
+  in
+  let run2c_values_label = "after a failed replay compile, the routine computes the right values" in
+  given_run2c run2c_values_label
+    (match run2c with
+    | Some (_, _, _, _, got2c, _) ->
+        Verdict.within run2c_values_label got2c expected ~tol:approx_tol
+    | None -> false);
+  given_run2c "a replay compile fault fires once, before any public arm report arrives"
+    (match run2c with
+    | Some (fault_hits, reports_at_fault, _, _, _, _) ->
+        fault_hits = 1 && Option.equal Int.equal reports_at_fault (Some 0)
+    | None -> false);
+  given_run2c
+    "a failed replay compile is not reported; the fallback arms report Run 1's A and B lowerings \
+     in order"
+    (match (arms1, run2c) with
+    | [ ra1; rb1 ], Some (_, _, [ ra2c; rb2c ], _, _, _) ->
+        String.equal (source_digest ra2c) (source_digest ra1)
+        && String.equal (source_digest rb2c) (source_digest rb1)
+    | _ -> false);
+  given_run2c
+    "after a failed replay compile, the ship is not a placement replay and names the returned \
+     routine"
+    (match run2c with
+    | Some (_, _, _, shipped2c, _, _) ->
+        (not shipped2c.s.Train.ship_replayed)
+        && shipped2c.routine_agrees && shipped2c.report_delivered
+    | None -> false);
   (* --- Run 3: a forced arm neither consults nor records the store. Whichever run recorded the
      entry -- run 1, or run 2 re-tuning after an unclean run 1 -- is what must survive; where no run
      recorded anything the entry-level claims are skipped. --- *)
@@ -986,6 +1107,10 @@ let () =
      never waived by a refusal. --- *)
   let stores p = List.filter p.io ~f:is_store in
   let attempt_persisted attempts = List.map attempts ~f:(fun ((_, _, _, _, _, p), _) -> p) in
+  let run2c_stores =
+    run2c_planting
+    @ Option.value_map run2c ~default:[] ~f:(fun (_, _, _, _, _, persisted2c) -> stores persisted2c)
+  in
   let attempted =
     !xproc_stores
     @ List.concat_map
@@ -993,7 +1118,7 @@ let () =
         @ [ persisted2; persisted2b; persisted3; persisted3b ]
         @ attempt_persisted attempts6 @ [ persisted6w ])
         ~f:stores
-    @ !stale_placement_stores
+    @ run2c_stores @ !stale_placement_stores
   in
   (* Judged per cache directory and per kind of entry, so the cross-process leg's directory, or the
      schedule entries, refused alone cannot hide behind another's successes. Expected wherever two

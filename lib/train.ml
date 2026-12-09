@@ -886,10 +886,16 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
   let exception Report_callback_failed of string * exn * Stdlib.Printexc.raw_backtrace in
   (* gh-ocannl-1408: a search's result is its DEFERRED compile ({!Autotune.tune_deferred}): nothing
      an arm or a flip compiled stays resident while the next one searches, and only the placement
-     that ships is compiled ([ship]). [eager] compiles at once, inside the failure containment: the
-     replayed decision's one search uses it, since a compile failure there is a failed replay and
-     sends the call to the arms. *)
-  let tune ?to_report ?(progress_note = "") ?abandon ?(eager = false) ~left arm ctx timing_ctx =
+     that ships is compiled ([ship]). *)
+  let contain f =
+    match f () with
+    | v -> Ok v
+    | exception exn ->
+        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+        if must_propagate exn then Stdlib.Printexc.raise_with_backtrace exn backtrace
+        else Error (exn, backtrace)
+  in
+  let tune ?to_report ?(progress_note = "") ?abandon ~left arm ctx timing_ctx =
     let to_report = Option.value to_report ~default:report in
     let capture r =
       last := Some r;
@@ -921,22 +927,15 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
     last := None;
     let result =
       match
-        let deferred =
-          Autotune.tune_deferred ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?abandon
-            ?call_budget ~report:capture ctx comp bindings
-        in
-        if eager then ignore (compile_deferred deferred : Context.t * Context.routine);
-        deferred
+        contain (fun () ->
+            Autotune.tune_deferred ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx
+              ?abandon ?call_budget ~report:capture ctx comp bindings)
       with
-      | deferred -> Ok deferred
       (* Unwrapped, so the caller sees its own exception with its own backtrace: the wrapper is an
          internal marker, not part of this function's contract. *)
-      | exception Report_callback_failed (_, callback_exn, callback_backtrace) ->
+      | Error (Report_callback_failed (_, callback_exn, callback_backtrace), _) ->
           Stdlib.Printexc.raise_with_backtrace callback_exn callback_backtrace
-      | exception exn ->
-          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-          if must_propagate exn then Stdlib.Printexc.raise_with_backtrace exn backtrace
-          else Error (exn, backtrace)
+      | result -> result
     in
     (* [?report] is positional and consumers name arms by arrival order, so a failing arm must still
        occupy its slot. It does: {!Autotune.tune} reports exactly once per call on every path that
@@ -1885,20 +1884,36 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
       (* The recorded decision, applied as the search applied it, then the one search the decision
          produces -- normally a schedule-cache replay too, and a search when the schedule entry is
          cold (contention kept it so, or the directory was swept). Exactly one report reaches
-         [report]: the shipped placement's -- delivered once the search has succeeded, so a replay
-         that fails and falls back to the arms below never occupies an arm slot (the arms then
-         report in position, as on a cold run, and a positional consumer names them right). *)
+         [report]: the shipped placement's -- delivered once the search and its compile have
+         succeeded, so a replay that fails and falls back to the arms below never occupies an arm
+         slot (the arms then report in position, as on a cold run, and a positional consumer names
+         them right). *)
       let what = SC.shipped_label e.SC.decision in
       logf "placement store: replaying decision %s (recorded at %.4f ms; A %.4f ms vs B %.4f ms)"
         what e.SC.shipped_ms e.SC.arm_a_ms e.SC.arm_b_ms;
       let deferred = ref None in
-      (* Compiled eagerly: a replayed decision that does not compile is a failed replay, which the
-         arms below answer. *)
       let r, _ms, replay_report =
-        tune ~eager:true ~left:1
+        tune ~left:1
           ~to_report:(Some (fun r -> deferred := Some r))
           (what ^ " (replayed placement)") (apply decisions ctx)
           (Option.map timing_ctx ~f:(apply decisions))
+      in
+      (* Compiled here under arm containment: a replayed decision that does not compile is a failed
+         replay, which the arms below answer. *)
+      let r =
+        match r with
+        | Ok compiled ->
+            let stopwatch = Autotune.progress_stopwatch () in
+            let compiled_r =
+              contain (fun () -> ignore (compile_deferred compiled : Context.t * Context.routine))
+            in
+            (match compiled_r with
+            | Ok () -> ()
+            | Error _ ->
+                Autotune.progressf "event=replay_compile_failed arm=%S elapsed_s=%.1f"
+                  (what ^ " (replayed placement)") (stopwatch ()));
+            Result.map compiled_r ~f:(fun () -> compiled)
+        | Error _ as err -> err
       in
       propagate_if_poisoned what r;
       match r with
