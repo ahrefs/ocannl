@@ -10755,18 +10755,17 @@ module C_syntax (B : C_syntax_config) = struct
                           Schedule.pipeline_violation_cause ~site:"C_syntax.compile_proc"
                             (Schedule.Rotor_not_serial { tile = tn; rotor = pt_rotor; axis }) )))
        in
-       let rec scan (llc : Low_level.t) =
+       let rec scan () (llc : Low_level.t) =
          match llc with
-         | For_loop { index; axis; body; _ } ->
+         | Low_level.For_loop { index; axis; body; _ } ->
              check_rotor index axis;
-             scan body
-         | Seq (a, b) ->
-             scan a;
-             scan b
-         | If { body; _ } -> scan body
-         | _ -> ()
+             scan () body
+         (* Statement positions only: [Scan_loop], [Tile_mma.fallback] and scalars are not
+            entered. *)
+         | Scan_loop _ | Tile_mma _ -> ()
+         | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:(fun () _ -> ()) ~init:() other
        in
-       scan llc);
+       scan () llc);
     let proc, launch, grid_loops, minted_bound_names =
       if serial_workgroup_staging then
         let launch = Low_level.launch_dims llc in
