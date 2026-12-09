@@ -14,7 +14,8 @@
 
    [--multiprocessors] is required where the device reports none (a Metal GPU with no IORegistry
    [gpu-core-count], gh-ocannl-1638); elsewhere it overrides the device's count. Stdout is the two
-   tables, then the fits under [#] comment lines -- the raw fit, the fill fit with its residual, the
+   tables, then the fits under [#] comment lines -- the raw fit, the fill fit with its residual
+   (plus a warning if the fitted saturation sits at the upper edge of the candidate grid), the
    uncapped form's best residual beside it, and the k-sweep predicted under the fill fit -- and
    config-pasteable lines: [model_issue_rate=] (when the fill fit succeeds, the reduction-extent
    sweep's slope over its kernel's fill-normalized operations, or the launch sweep's lead rate where
@@ -115,58 +116,66 @@ let () =
           None
       | Some p -> (
           let lpoints = Cal.launch_sweep ?sizes:!sizes ?repeats:!repeats ctx in
+          let report_fill ~at_upper_edge (f : Cal.fill_result) =
+            let fill_of ctxs =
+              let ops =
+                Float.of_int (List.sum (module Int) ctxs ~f:(fun c -> c.Ir.Cost_model.lc_ops))
+              in
+              ops
+              /. Cal.effective_ops ~fill_chains ~multiprocessors:p ~fill_threads:f.saturation ctxs
+            in
+            Stdio.printf "# launch sweep, %d multiprocessors\n" p;
+            Stdio.printf "# %14s %6s %8s %14s %10s %8s %12s %12s\n" "geometry" "size" "k"
+              "scalar_ops" "ms" "fill" "Gops/s" "pred_ms";
+            List.iter lpoints ~f:(fun lp ->
+                let ops =
+                  List.sum (module Int) lp.Cal.lp_contexts ~f:(fun c -> c.Ir.Cost_model.lc_ops)
+                in
+                let pred =
+                  Cal.effective_ops ~fill_chains ~multiprocessors:p ~fill_threads:f.saturation
+                    lp.Cal.lp_contexts
+                  /. f.rate *. 1e3
+                in
+                Stdio.printf "  %14s %6d %8d %14d %10.4f %8.4f %12.2f %12.4f\n" lp.Cal.lp_geometry
+                  lp.Cal.lp_m lp.Cal.lp_k ops lp.Cal.lp_ms (fill_of lp.Cal.lp_contexts)
+                  (Float.of_int ops /. (lp.Cal.lp_ms *. 1e-3) /. 1e9)
+                  pred);
+            Stdio.printf
+              "# fill fit over %d points (%d below 0.9 fill, %d starved left out): t = %d threads \
+               per multiprocessor, time = effective ops / %.6e ops/s, the lead geometry's rate \
+               (largest relative residual %.3f)\n"
+              f.points f.partial_points f.starved_points f.saturation f.rate f.max_residual;
+            if at_upper_edge then
+              Stdio.printf
+                "# WARNING: fitted saturation t = %d is at the upper edge of the candidate grid; \
+                 the device may saturate above %d threads per multiprocessor\n"
+                f.saturation f.saturation;
+            Option.iter f.raw_rate ~f:(fun r ->
+                Stdio.printf
+                  "# the same points over raw operations: %.6e ops/s (largest relative residual \
+                   %s): the launch-blind reading\n"
+                  r
+                  (Option.value_map f.raw_residual ~default:"n/a" ~f:(Printf.sprintf "%.3f")));
+            Option.iter f.uncapped ~f:(fun (t, r) ->
+                Stdio.printf
+                  "# the uncapped form's best: t = %d, largest relative residual %.3f (the capped \
+                   form ships)\n"
+                  t r);
+            List.iter points ~f:(fun ip ->
+                if not (List.is_empty ip.Cal.ip_contexts) then
+                  Stdio.printf "# k-sweep k=%d: measured %.4f ms, fill %.4f, predicted %.4f ms\n"
+                    ip.Cal.ip_k ip.Cal.ip_ms (fill_of ip.Cal.ip_contexts)
+                    (Cal.effective_ops ~fill_chains ~multiprocessors:p ~fill_threads:f.saturation
+                       ip.Cal.ip_contexts
+                    /. f.rate *. 1e3));
+            Some (f.rate, f.saturation, f.cores)
+          in
           match Cal.fit_fill ~fill_chains ~multiprocessors:p lpoints with
           | Cal.Fill_unfittable why ->
               Stdio.printf "# launch sweep (%d points): no fill fit: %s\n" (List.length lpoints) why;
               None
-          | Cal.Fill_fit f ->
-              let fill_of ctxs =
-                let ops =
-                  Float.of_int (List.sum (module Int) ctxs ~f:(fun c -> c.Ir.Cost_model.lc_ops))
-                in
-                ops
-                /. Cal.effective_ops ~fill_chains ~multiprocessors:p ~fill_threads:f.saturation ctxs
-              in
-              Stdio.printf "# launch sweep, %d multiprocessors\n" p;
-              Stdio.printf "# %14s %6s %8s %14s %10s %8s %12s %12s\n" "geometry" "size" "k"
-                "scalar_ops" "ms" "fill" "Gops/s" "pred_ms";
-              List.iter lpoints ~f:(fun lp ->
-                  let ops =
-                    List.sum (module Int) lp.Cal.lp_contexts ~f:(fun c -> c.Ir.Cost_model.lc_ops)
-                  in
-                  let pred =
-                    Cal.effective_ops ~fill_chains ~multiprocessors:p ~fill_threads:f.saturation
-                      lp.Cal.lp_contexts
-                    /. f.rate *. 1e3
-                  in
-                  Stdio.printf "  %14s %6d %8d %14d %10.4f %8.4f %12.2f %12.4f\n" lp.Cal.lp_geometry
-                    lp.Cal.lp_m lp.Cal.lp_k ops lp.Cal.lp_ms (fill_of lp.Cal.lp_contexts)
-                    (Float.of_int ops /. (lp.Cal.lp_ms *. 1e-3) /. 1e9)
-                    pred);
-              Stdio.printf
-                "# fill fit over %d points (%d below 0.9 fill, %d starved left out): t = %d \
-                 threads per multiprocessor, time = effective ops / %.6e ops/s, the lead \
-                 geometry's rate (largest relative residual %.3f)\n"
-                f.points f.partial_points f.starved_points f.saturation f.rate f.max_residual;
-              Option.iter f.raw_rate ~f:(fun r ->
-                  Stdio.printf
-                    "# the same points over raw operations: %.6e ops/s (largest relative residual \
-                     %s): the launch-blind reading\n"
-                    r
-                    (Option.value_map f.raw_residual ~default:"n/a" ~f:(Printf.sprintf "%.3f")));
-              Option.iter f.uncapped ~f:(fun (t, r) ->
-                  Stdio.printf
-                    "# the uncapped form's best: t = %d, largest relative residual %.3f (the \
-                     capped form ships)\n"
-                    t r);
-              List.iter points ~f:(fun ip ->
-                  if not (List.is_empty ip.Cal.ip_contexts) then
-                    Stdio.printf "# k-sweep k=%d: measured %.4f ms, fill %.4f, predicted %.4f ms\n"
-                      ip.Cal.ip_k ip.Cal.ip_ms (fill_of ip.Cal.ip_contexts)
-                      (Cal.effective_ops ~fill_chains ~multiprocessors:p ~fill_threads:f.saturation
-                         ip.Cal.ip_contexts
-                      /. f.rate *. 1e3));
-              Some (f.rate, f.saturation, f.cores))
+          | Cal.Fill_fit f -> report_fill ~at_upper_edge:false f
+          | Cal.Fill_at_upper_edge f -> report_fill ~at_upper_edge:true f)
   in
   match (fill, raw) with
   | Some (lead_rate, saturation, cores), _ ->

@@ -558,19 +558,22 @@ let relative_proportional_fit (pairs : (float * float) list) =
       Some (slope, sse, max_residual)
     else None
 
+type fill_result = {
+  cores : int;
+  saturation : int;
+  rate : float;
+  max_residual : float;
+  partial_points : int;
+  points : int;
+  starved_points : int;
+  raw_rate : float option;
+  raw_residual : float option;
+  uncapped : (int * float) option;
+}
+
 type fill_fit =
-  | Fill_fit of {
-      cores : int;
-      saturation : int;
-      rate : float;
-      max_residual : float;
-      partial_points : int;
-      points : int;
-      starved_points : int;
-      raw_rate : float option;
-      raw_residual : float option;
-      uncapped : (int * float) option;
-    }
+  | Fill_fit of fill_result
+  | Fill_at_upper_edge of fill_result
   | Fill_unfittable of string
 
 let default_fill_candidates =
@@ -653,11 +656,13 @@ let fit_fill ?(candidates = default_fill_candidates) ?(starved = 0.125) ?fill_ch
     let effective form t p =
       effective_ops ~form ?fill_chains ~multiprocessors ~fill_threads:t p.lp_contexts
     in
-    let best form =
-      List.filter_map candidates ~f:(fit_with ~x:(effective form))
-      |> List.min_elt ~compare:(fun (_, (_, e1, _)) (_, (_, e2, _)) -> Float.compare e1 e2)
+    let compare_fit (t1, (_, e1, _)) (t2, (_, e2, _)) =
+      match Float.compare e1 e2 with 0 -> Int.compare t1 t2 | c -> c
     in
-    match best Capped with
+    let fits_for form = List.filter_map candidates ~f:(fit_with ~x:(effective form)) in
+    let best_of fitted = List.min_elt fitted ~compare:compare_fit in
+    let capped_fits = fits_for Capped in
+    match best_of capped_fits with
     | None -> Fill_unfittable "no candidate saturating thread count fits"
     | Some (t, (slope, _, max_residual)) ->
         let is_partial p =
@@ -685,7 +690,10 @@ let fit_fill ?(candidates = default_fill_candidates) ?(starved = 0.125) ?fill_ch
                t)
         else
           let raw = fit_with ~x:(fun _ p -> Float.of_int (scalar_ops p.lp_contexts)) 0 in
-          Fill_fit
+          let max_candidate =
+            List.fold capped_fits ~init:Int.min_value ~f:(fun acc (cand, _) -> max acc cand)
+          in
+          let result =
             {
               cores = multiprocessors;
               saturation = t;
@@ -696,5 +704,7 @@ let fit_fill ?(candidates = default_fill_candidates) ?(starved = 0.125) ?fill_ch
               starved_points = List.length timed - List.length kept;
               raw_rate = Option.map raw ~f:(fun (_, (sl, _, _)) -> 1e3 /. sl);
               raw_residual = Option.map raw ~f:(fun (_, (_, _, r)) -> r);
-              uncapped = Option.map (best Uncapped) ~f:(fun (t, (_, _, r)) -> (t, r));
+              uncapped = Option.map (best_of (fits_for Uncapped)) ~f:(fun (t, (_, _, r)) -> (t, r));
             }
+          in
+          if t = max_candidate then Fill_at_upper_edge result else Fill_fit result
