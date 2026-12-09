@@ -1323,8 +1323,12 @@ let () =
         let live_mid = ref (-1) in
         let f2_mid_b_out = ref [||] in
         let f2_mid_u2 = ref [||] in
+        let probe_returned = Atomic.make false in
+        let probe_dead_error = Atomic.make false in
+        let late_hook_ran = Atomic.make 0 in
         let r =
           run_inflight_retry ~signal_b_inside_run_b:true
+            ~early_predicate:(fun () -> Atomic.get probe_returned)
             ~run_a:(fun ~on_enter ->
               FI.with_event_callback
                 (fun ev ->
@@ -1342,15 +1346,36 @@ let () =
               live_mid := count ctx0 "live_graph_execs";
               f2_mid_b_out := Context.get_values f2 b_out;
               f2_mid_u2 := Context.get_values f2 tn_u2;
-              FI.with_event_callback
-                (fun ev ->
-                  match (ev.point, ev.artifact) with
-                  | FI.Finalize_before_free, _ -> signal_gate ()
-                  | FI.Graph_exec_before_destroy, FI.Graph_capture { routine = r; key = Some k; _ }
-                    when String.equal r routine_name ->
-                      retry_keys_b := k :: !retry_keys_b
-                  | _ -> ())
-                ~f:(fun () -> catch_context_release f2))
+              (* Probe [hooks_mutex] directly via [Context.add_release_hook f1], which acquires
+                 [hooks_mutex] with no intervening pool cleanup: if Domain A ran [destroy_graphs]
+                 without holding [hooks_mutex], this probe sees [f1.finalized = true], returns
+                 [User_error] immediately, and trips [early_predicate] regardless of how long [f2]'s
+                 pool frees take. *)
+              let probe_ready = Atomic.make false in
+              let dom_probe =
+                Stdlib.Domain.spawn (fun () ->
+                    Atomic.set probe_ready true;
+                    Exn.protect
+                      ~finally:(fun () -> Atomic.set probe_returned true)
+                      ~f:(fun () ->
+                        match Context.add_release_hook f1 (fun () -> Atomic.incr late_hook_ran) with
+                        | () -> ()
+                        | exception Utils.User_error _ -> Atomic.set probe_dead_error true))
+              in
+              Exn.protect
+                ~finally:(fun () -> Stdlib.Domain.join dom_probe)
+                ~f:(fun () ->
+                  ignore (await_flag ~seconds:5.0 probe_ready : bool);
+                  FI.with_event_callback
+                    (fun ev ->
+                      match (ev.point, ev.artifact) with
+                      | FI.Finalize_before_free, _ -> signal_gate ()
+                      | ( FI.Graph_exec_before_destroy,
+                          FI.Graph_capture { routine = r; key = Some k; _ } )
+                        when String.equal r routine_name ->
+                          retry_keys_b := k :: !retry_keys_b
+                      | _ -> ())
+                    ~f:(fun () -> catch_context_release f2)))
             ()
         in
         let live_after_pair = count ctx0 "live_graph_execs" in
@@ -1374,18 +1399,22 @@ let () =
         let f2_mid_u2_ok = match !f2_mid_u2 with [| 61.; 62.; 63.; 64. |] -> true | _ -> false in
         Stdio.eprintf
           "(not part of the golden) scenario11a (%s): live=%d->%d->%d->%d created_delta=%d \
-           destroyed_delta=%d->%d keys_a=%d retry_b=%d third_hits=%d a=%s b=%s\n\
+           destroyed_delta=%d->%d keys_a=%d retry_b=%d third_hits=%d probe_dead=%b late_hook=%d \
+           a=%s b=%s\n\
            %!"
           backend live0 live_cached !live_mid live_after_pair (created_cached - created0)
           (destroyed_after_pair - destroyed0)
           (destroyed_after_third - destroyed0)
           (List.length !destroy_keys_a) (List.length !retry_keys_b) !third_hits
+          (Atomic.get probe_dead_error) (Atomic.get late_hook_ran)
           (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
           (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m);
         p label
           (live_cached = live0 + 2
           && created_cached = created0 + 2
           && distinct_units && f1_reads_u1 && r.a_entered && r.b_reached && (not r.b_returned_early)
+          && Atomic.get probe_dead_error
+          && Atomic.get late_hook_ran = 0
           && !live_mid = live0 && f2_mid_u2_ok
           && (match r.res_a with
             | Error msg -> String.equal msg "rh_gpu_11a domain A destroy failure"
@@ -1401,9 +1430,9 @@ let () =
           && Verdict.within ~what_ran:"f2_mid" label !f2_mid_b_out (expected_b_out 1) ~tol));
 
     (* 11b: 20-trial barrier stress race where both domains concurrently release unfinalized upload
-       forks and both fail [Graph_exec_before_destroy]. Neither domain may return [Ok ()], the
-       cached graph exec must stay preserved for an uninjected retry, and retry must destroy it
-       exactly once with zero pool leaks. *)
+       forks and both fail [Graph_exec_before_destroy]. Both domains must report their exact
+       injected error (proving both reached the seam), the cached graph exec must stay preserved for
+       an uninjected retry, and retry must destroy it exactly once with zero pool leaks. *)
     in_leg ~leg:gpu_graph_leg
       "scenario 11b (gpu upload-fork destroy_graphs stress): zero dropped hooks, silent oks, or \
        leaked graph execs across 20 concurrent failing fork releases" (fun label ->
@@ -1412,17 +1441,17 @@ let () =
         let created0 = count ctx0 "graph_execs_created" in
         let destroyed0 = count ctx0 "graph_execs_destroyed" in
         let ac0 = AC.snapshot () in
-        let routine_name = "rh_gpu_11b" in
         let nd1 = make_nd ~offset:70 "rh_gpu_11b_nd1" in
         let nd2 = make_nd ~offset:80 "rh_gpu_11b_nd2" in
         let barrier_timeouts = ref 0 in
-        let silent_ok = ref 0 in
+        let bad_domain_errors = ref 0 in
         let bad_after_fail = ref 0 in
         let bad_after_retry = ref 0 in
         let extra_noop_hits = ref 0 in
         for i = 0 to trials - 1 do
           let live_before = count ctx0 "live_graph_execs" in
           let destroyed_before = count ctx0 "graph_execs_destroyed" in
+          let routine_name = "rh_gpu_11b_" ^ Int.to_string i in
           let idx_sym, _b_out, compiled, routine = compile_gpu_routine ~name:routine_name in
           let compiled = run_at compiled routine idx_sym (Int.rem i 4) in
           Context.sync compiled;
@@ -1431,6 +1460,8 @@ let () =
           let f1 = Context.from_host compiled tn1 nd1 in
           let f2 = Context.from_host compiled tn2 nd2 in
           let barrier = make_barrier () in
+          let tag_a = "rh_gpu_11b A " ^ Int.to_string i in
+          let tag_b = "rh_gpu_11b B " ^ Int.to_string i in
           let spin_fail tag (ev : FI.event) =
             match (ev.point, ev.artifact) with
             | FI.Graph_exec_before_destroy, FI.Graph_capture { routine = r; _ }
@@ -1445,19 +1476,21 @@ let () =
             Stdlib.Domain.spawn (fun () ->
                 let b_ok = barrier () in
                 let res =
-                  FI.with_event_callback (spin_fail "rh_gpu_11b B") ~f:(fun () ->
-                      catch_context_release f2)
+                  FI.with_event_callback (spin_fail tag_b) ~f:(fun () -> catch_context_release f2)
                 in
                 (b_ok, res))
           in
           let a_ok = barrier () in
           let res_a =
-            FI.with_event_callback (spin_fail "rh_gpu_11b A") ~f:(fun () ->
-                catch_context_release f1)
+            FI.with_event_callback (spin_fail tag_a) ~f:(fun () -> catch_context_release f1)
           in
           let b_ok, res_b = Stdlib.Domain.join dom_b in
           if not (a_ok && b_ok) then Int.incr barrier_timeouts;
-          if Result.is_ok res_a || Result.is_ok res_b then Int.incr silent_ok;
+          let both_hit_injected =
+            (match res_a with Error msg -> String.equal msg tag_a | Ok () -> false)
+            && match res_b with Error msg -> String.equal msg tag_b | Ok () -> false
+          in
+          if not both_hit_injected then Int.incr bad_domain_errors;
           if
             count ctx0 "live_graph_execs" <> live_before + 1
             || count ctx0 "graph_execs_destroyed" <> destroyed_before
@@ -1482,14 +1515,14 @@ let () =
         let ac1 = AC.snapshot () in
         Stdio.eprintf
           "(not part of the golden) scenario11b (%s, %d trials): created_delta=%d \
-           destroyed_delta=%d silent_ok=%d bad_fail=%d bad_retry=%d extra_noop=%d \
+           destroyed_delta=%d bad_domain_errors=%d bad_fail=%d bad_retry=%d extra_noop=%d \
            barrier_timeouts=%d\n\
            %!"
-          backend trials (created1 - created0) (destroyed1 - destroyed0) !silent_ok !bad_after_fail
-          !bad_after_retry !extra_noop_hits !barrier_timeouts;
+          backend trials (created1 - created0) (destroyed1 - destroyed0) !bad_domain_errors
+          !bad_after_fail !bad_after_retry !extra_noop_hits !barrier_timeouts;
         p label
-          (!barrier_timeouts = 0 && !silent_ok = 0 && !bad_after_fail = 0 && !bad_after_retry = 0
-         && !extra_noop_hits = 0 && live1 = live0
+          (!barrier_timeouts = 0 && !bad_domain_errors = 0 && !bad_after_fail = 0
+         && !bad_after_retry = 0 && !extra_noop_hits = 0 && live1 = live0
           && created1 = created0 + trials
           && destroyed1 = destroyed0 + trials
           && ac1.AC.live_working_pools = ac0.AC.live_working_pools
