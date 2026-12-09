@@ -1,5 +1,5 @@
-(* Regression test for gh-ocannl-1125/1172/1204/1328: transfers of nodes no routine has linked yet
-   share pools.
+(* Regression test for gh-ocannl-1125/1172/1204/1328/2694: transfers of nodes no routine has linked
+   yet share pools.
 
    Loading parameters with [Transfer.put] before the first compile -- restoring a checkpoint into a
    fresh context, or a benchmark injecting fixture weights -- reaches [Backend.init_from_host] for
@@ -7,16 +7,20 @@
    own, so a routine reading more of them than Metal binds per kernel (published as
    [hardware_limits.max_bound_pools]) could not link at all: [bench_gpt]'s training step failed with
    "routine needs 20 distinct pools". They are now bump-packed into the context lifecycle's upload
-   arenas, whose capacities double.
+   arenas, whose capacities double; since BE-26 every slab of a backend has one storage mode, so
+   uploads with different [Tnode.memory_mode_intent] share the same arenas, including spare room in
+   an existing arena (gh-ocannl-2694).
 
-   [n] parameters of one size are uploaded one [set_values] at a time, then one routine reads all of
-   them. The claims, on every backend: - the uploads took at most [1 + ceil(log2 n)] working pools
-   (the doubling policy's bound; the regression is [n] of them), holding at most twice the bytes
-   uploaded; - the routine computes the sum of all of them, and every parameter reads back what was
-   uploaded (distinct per parameter and per element, so an overlap or a wrong offset shows); -
-   pool-mates outlive a released child: a context compiled from the uploads' context gets arenas of
-   its own for ITS uploads, so releasing it frees nothing the parent's routine reads. And on Metal
-   only, where the binding budget exists: the routine linked. *)
+   [n] nodes of one size are uploaded one [set_values] at a time, then one routine reads all of them
+   (both uniform [On_device] parameters and mixed [None] / [On_device] / [Never_virtual] intents).
+   The claims, on every backend: - the uploads took at most [1 + ceil(log2 n)] working pools (the
+   doubling policy's bound; the regression is [n] of them, or one sequence per intent), holding at
+   most twice the bytes uploaded; - a [None]-intent upload reuses spare capacity in an [On_device]
+   arena with no new pool or bytes; - the routine computes the sum of all of them, and every node
+   reads back what was uploaded (distinct per node and per element, so an overlap or a wrong offset
+   shows); - pool-mates outlive a released child: a context compiled from the uploads' context gets
+   arenas of its own for ITS uploads, so releasing it frees nothing the parent's routine reads. And
+   on Metal only, where the binding budget exists: the routine linked. *)
 
 open Base
 open Ocannl
@@ -55,23 +59,24 @@ struct
   let values k = Array.init len ~f:(value k)
   let ceil_log2 m = if m <= 1 then 0 else Int.ceil_log2 m
 
-  let case_packing () =
+  let run_packing ~prefix ~routine_prefix ~mk_node ~with_child_check ?(check_nodes = fun _ -> ()) ()
+      =
+    let module AC = Ir.Alloc_census in
     Tensor.unsafe_reinitialize ();
-    let zeros = Ir.Ndarray.init_array ~debug:"svpc" Ir.Ops.single ~dims:[| len |] ~padding:None in
-    (* Parameters the way [bench_gpt] builds its fixture-backed weights: a host init, no init
-       code. *)
-    let params =
-      List.init n ~f:(fun k ->
-          TDSL.wrap_param ~l:(Printf.sprintf "svpc_p%d" k) ~o:[ len ] (zeros ~f:(fun _ -> 0.)) ())
+    let zeros =
+      Ir.Ndarray.init_array ~debug:routine_prefix Ir.Ops.single ~dims:[| len |] ~padding:None
     in
+    let params = List.init n ~f:(mk_node ~zeros) in
+    check_nodes params;
+    let label s = if String.is_empty prefix then s else prefix ^ ": " ^ s in
     let%op sum = List.reduce_exn params ~f:(fun a b -> a + b) in
     Train.set_materialized sum.Tensor.value;
+    let before = AC.snapshot () in
     let ctx = Context.auto () in
-    let before = Ir.Alloc_census.snapshot () in
     let ctx =
       List.foldi params ~init:ctx ~f:(fun k ctx p -> Transfer.put ctx p.Tensor.value (values k))
     in
-    let after = Ir.Alloc_census.snapshot () in
+    let after = AC.snapshot () in
     let pools = after.live_working_pools - before.live_working_pools in
     let bytes = after.live_working_bytes - before.live_working_bytes in
     let uploaded =
@@ -80,61 +85,90 @@ struct
         params
         ~f:(fun p -> Ir.Tnode.num_elems p.Tensor.value * Ir.Ops.prec_in_bytes Ir.Ops.single)
     in
-    Stdio.eprintf "uploads: %d pools, %d bytes for %d uploaded (not part of the golden)\n%!" pools
-      bytes uploaded;
-    pf "%d uploads took at most 1 + ceil(log2 %d) working pools" n n (pools <= 1 + ceil_log2 n);
-    p "the uploads' pools hold at most twice the bytes uploaded" (bytes <= 2 * uploaded);
+    Stdio.eprintf "%s: %d pools, %d bytes for %d uploaded (not part of the golden)\n%!"
+      (if String.is_empty prefix then "uploads" else prefix)
+      pools bytes uploaded;
+    pf "%s%d uploads took at most 1 + ceil(log2 %d) working pools"
+      (if String.is_empty prefix then "" else prefix ^ ": ")
+      n n
+      (pools <= 1 + ceil_log2 n);
+    p (label "the uploads' pools hold at most twice the bytes uploaded") (bytes <= 2 * uploaded);
     let uploaded_ctx = ctx in
+    let sum_name = routine_prefix ^ "_sum" in
     let linked =
-      match Context.compile ~name:"svpc_sum" ctx (Train.forward sum) Ir.Indexing.Empty with
+      match Context.compile ~name:sum_name ctx (Train.forward sum) Ir.Indexing.Empty with
       | linked -> Ok linked
       | exception Utils.User_error msg -> Error msg
     in
     gated
       ~when_:(String.equal backend_name "metal")
-      ~on:backend_name "the routine reading every upload linked within Metal's pool binding budget"
+      ~on:backend_name
+      (label "the routine reading every upload linked within Metal's pool binding budget")
       (Result.is_ok linked);
     let ctx, routine =
       match linked with
       | Ok linked -> linked
-      | Error msg -> failwith ("svpc_sum did not link: " ^ msg)
+      | Error msg -> failwith (sum_name ^ " did not link: " ^ msg)
     in
     let ctx = Context.run ctx routine in
     (* The premise of [Float.equal] below: each cell of [sum] adds one value of every parameter, and
        every partial sum of those, in any association, is exact in f32. *)
-    p_all "every partial sum of every cell's uploads is exact in f32"
+    p_all
+      (label "every partial sum of every cell's uploads is exact in f32")
       (List.init len ~f:(fun i -> List.init n ~f:(fun k -> value k i)))
       ~f:(Ll_test.exact_partials ~sig_bits:(Ir.Ops.significand_bits Ir.Ops.single));
     let expected_sum =
       Array.init len ~f:(fun i ->
           List.sum (module Float) (List.init n ~f:Fn.id) ~f:(fun k -> value k i))
     in
-    p_all2 "the routine sums every upload"
+    p_all2
+      (label "the routine sums every upload")
       (Context.get_values ctx sum.Tensor.value)
       expected_sum ~f:Float.equal;
     let reads_back ctx k p =
       Array.equal Float.equal (Context.get_values ctx p.Tensor.value) (values k)
     in
-    p_alli "every parameter reads back its own upload" params ~f:(reads_back ctx);
-    (* A child lifecycle uploading a node of its own: that upload must land in the child's arena,
-       not in a parent arena the child's release would then free under the parameters. *)
-    let extra = TDSL.wrap_param ~l:"svpc_extra" ~o:[ len ] (zeros ~f:(fun _ -> 0.)) () in
-    let%op probe = sum + 1 in
-    let child_ctx, _probe =
-      Context.compile ~name:"svpc_probe" ctx (Train.forward probe) Ir.Indexing.Empty
-    in
-    let child_ctx = Transfer.put child_ctx extra.Tensor.value (values n) in
-    p "the child reads back its own upload"
-      (Array.equal Float.equal (Context.get_values child_ctx extra.Tensor.value) (values n));
-    Context.release child_ctx;
-    let ctx = Context.run ctx routine in
-    p_all2 "after the child's release the routine still sums every upload"
-      (Context.get_values ctx sum.Tensor.value)
-      expected_sum ~f:Float.equal;
-    p_alli "after the child's release every parameter still reads back its own upload" params
-      ~f:(reads_back ctx);
+    p_alli (label "every parameter reads back its own upload") params ~f:(reads_back ctx);
+    if with_child_check then (
+      (* A child lifecycle uploading a node of its own: that upload must land in the child's arena,
+         not in a parent arena the child's release would then free under the parameters. *)
+      let extra =
+        TDSL.wrap_param ~l:(routine_prefix ^ "_extra") ~o:[ len ] (zeros ~f:(fun _ -> 0.)) ()
+      in
+      let%op probe = sum + 1 in
+      let child_ctx, _probe =
+        Context.compile ~name:(routine_prefix ^ "_probe") ctx (Train.forward probe)
+          Ir.Indexing.Empty
+      in
+      let child_ctx = Transfer.put child_ctx extra.Tensor.value (values n) in
+      p
+        (label "the child reads back its own upload")
+        (Array.equal Float.equal (Context.get_values child_ctx extra.Tensor.value) (values n));
+      Context.release child_ctx;
+      let ctx = Context.run ctx routine in
+      p_all2
+        (label "after the child's release the routine still sums every upload")
+        (Context.get_values ctx sum.Tensor.value)
+        expected_sum ~f:Float.equal;
+      p_alli
+        (label "after the child's release every parameter still reads back its own upload")
+        params ~f:(reads_back ctx));
     Context.release ctx;
-    Context.release uploaded_ctx
+    Context.release uploaded_ctx;
+    if not with_child_check then
+      let after = AC.snapshot () in
+      p
+        (label "releasing the upload contexts leaves no working pools or context owners")
+        (after.live_working_pools = before.live_working_pools
+        && after.live_working_bytes = before.live_working_bytes
+        && AC.unreleased_contexts after = AC.unreleased_contexts before)
+
+  (* Parameters the way [bench_gpt] builds its fixture-backed weights: a host init, no init code. *)
+  let case_packing () =
+    run_packing ~prefix:"" ~routine_prefix:"svpc" ~with_child_check:true
+      ~mk_node:(fun ~zeros k ->
+        TDSL.wrap_param ~l:(Printf.sprintf "svpc_p%d" k) ~o:[ len ] (zeros ~f:(fun _ -> 0.)) ())
+      ()
 
   (* Sibling values of one lifecycle (review round 1): [a] extends a fresh root with three uploads,
      the third minting an arena with room to spare, and [b] uploads one node into the same ROOT. [b]
@@ -518,90 +552,41 @@ struct
       "releasing every leaf leaves no working pools or context owners (reused tail)"
 
   (* gh-ocannl-2694: upload arenas are not split by [Tnode.memory_mode_intent]. Mixing [None], [Some
-     On_device] and [Some Never_virtual] uploads packs into one geometric pool sequence, reuses
-     spare capacity in an existing arena across intents, stays within Metal's pool binding budget,
-     and computes and reads back every value identically. *)
+     On_device] and [Some Never_virtual] uploads shares [run_packing]'s geometric pool bound, Metal
+     binding budget, exact-sum premise, and readback checks. *)
   let case_mixed_intent_packing () =
+    run_packing ~prefix:"mixed-intent" ~routine_prefix:"svpc_mixed" ~with_child_check:false
+      ~mk_node:(fun ~zeros k ->
+        let l = Printf.sprintf "svpc_mix_%d" k in
+        match k % 3 with
+        | 0 -> NTDSL.term ~label:[ l ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] ()
+        | 1 -> TDSL.wrap_param ~l ~o:[ len ] (zeros ~f:(fun _ -> 0.)) ()
+        | _ ->
+            let t = NTDSL.term ~label:[ l ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] () in
+            Ir.Tnode.update_memory_mode t.Tensor.value Ir.Tnode.Never_virtual (Site "99:test-setup");
+            t)
+      ~check_nodes:(fun nodes ->
+        let mode_of t = Option.map t.Tensor.value.memory_mode_intent ~f:fst in
+        let has_none = List.exists nodes ~f:(fun t -> Option.is_none (mode_of t)) in
+        let has_on_device =
+          List.exists nodes ~f:(fun t ->
+              match mode_of t with Some Ir.Tnode.On_device -> true | _ -> false)
+        in
+        let has_never_virtual =
+          List.exists nodes ~f:(fun t ->
+              match mode_of t with Some Ir.Tnode.Never_virtual -> true | _ -> false)
+        in
+        p "mixed-intent uploads span None, On_device and Never_virtual"
+          (has_none && has_on_device && has_never_virtual))
+      ()
+
+  (* gh-ocannl-2694: a [None]-intent upload reuses spare capacity in an existing [On_device] arena
+     with no new pool and no extra bytes. *)
+  let case_cross_intent_reuse () =
     let module AC = Ir.Alloc_census in
-    Tensor.unsafe_reinitialize ();
     let zeros =
-      Ir.Ndarray.init_array ~debug:"svpc_mix" Ir.Ops.single ~dims:[| len |] ~padding:None
+      Ir.Ndarray.init_array ~debug:"svpc_reuse" Ir.Ops.single ~dims:[| len |] ~padding:None
     in
-    let mk_node k =
-      let l = Printf.sprintf "svpc_mix_%d" k in
-      match k % 3 with
-      | 0 -> NTDSL.term ~label:[ l ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] ()
-      | 1 -> TDSL.wrap_param ~l ~o:[ len ] (zeros ~f:(fun _ -> 0.)) ()
-      | _ ->
-          let t = NTDSL.term ~label:[ l ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] () in
-          Ir.Tnode.update_memory_mode t.Tensor.value Ir.Tnode.Never_virtual (Site "99:test-setup");
-          t
-    in
-    let nodes = List.init n ~f:mk_node in
-    let mode_of t = Option.map t.Tensor.value.memory_mode_intent ~f:fst in
-    let has_none = List.exists nodes ~f:(fun t -> Option.is_none (mode_of t)) in
-    let has_on_device =
-      List.exists nodes ~f:(fun t ->
-          match mode_of t with Some Ir.Tnode.On_device -> true | _ -> false)
-    in
-    let has_never_virtual =
-      List.exists nodes ~f:(fun t ->
-          match mode_of t with Some Ir.Tnode.Never_virtual -> true | _ -> false)
-    in
-    p "mixed-intent uploads span None, On_device and Never_virtual"
-      (has_none && has_on_device && has_never_virtual);
-    let%op sum = List.reduce_exn nodes ~f:(fun a b -> a + b) in
-    Train.set_materialized sum.Tensor.value;
-    let before = AC.snapshot () in
-    let ctx = Context.auto () in
-    let ctx =
-      List.foldi nodes ~init:ctx ~f:(fun k ctx t -> Transfer.put ctx t.Tensor.value (values k))
-    in
-    let after = AC.snapshot () in
-    let pools = after.live_working_pools - before.live_working_pools in
-    let bytes = after.live_working_bytes - before.live_working_bytes in
-    let uploaded =
-      List.sum
-        (module Int)
-        nodes
-        ~f:(fun t -> Ir.Tnode.num_elems t.Tensor.value * Ir.Ops.prec_in_bytes Ir.Ops.single)
-    in
-    Stdio.eprintf
-      "mixed-intent uploads: %d pools, %d bytes for %d uploaded (not part of the golden)\n%!" pools
-      bytes uploaded;
-    pf "%d mixed-intent uploads took at most 1 + ceil(log2 %d) working pools" n n
-      (pools <= 1 + ceil_log2 n);
-    p "mixed-intent uploads' pools hold at most twice the bytes uploaded" (bytes <= 2 * uploaded);
-    let uploaded_ctx = ctx in
-    let linked =
-      match Context.compile ~name:"svpc_mixed_sum" ctx (Train.forward sum) Ir.Indexing.Empty with
-      | linked -> Ok linked
-      | exception Utils.User_error msg -> Error msg
-    in
-    gated
-      ~when_:(String.equal backend_name "metal")
-      ~on:backend_name
-      "the routine reading mixed-intent uploads linked within Metal's pool binding budget"
-      (Result.is_ok linked);
-    let ctx, routine =
-      match linked with
-      | Ok linked -> linked
-      | Error msg -> failwith ("svpc_mixed_sum did not link: " ^ msg)
-    in
-    let ctx = Context.run ctx routine in
-    let expected_sum =
-      Array.init len ~f:(fun i ->
-          List.sum (module Float) (List.init n ~f:Fn.id) ~f:(fun k -> value k i))
-    in
-    p_all2 "the routine sums every mixed-intent upload"
-      (Context.get_values ctx sum.Tensor.value)
-      expected_sum ~f:Float.equal;
-    p_alli "every mixed-intent node reads back its own upload" nodes ~f:(fun k t ->
-        Array.equal Float.equal (Context.get_values ctx t.Tensor.value) (values k));
-    Context.release ctx;
-    Context.release uploaded_ctx;
-    releases_everything ~before
-      "releasing mixed-intent upload contexts leaves no working pools or context owners";
     let before_reuse = AC.snapshot () in
     let on_dev =
       List.init 3 ~f:(fun k ->
@@ -650,6 +635,7 @@ struct
         ("trimmed tail", case_trimmed_tail);
         ("reused tail ledger", case_reused_tail_ledger);
         ("mixed intent packing", case_mixed_intent_packing);
+        ("cross intent reuse", case_cross_intent_reuse);
       ]
       ~f:(fun (label, run) -> Verdict.case label run)
 end
