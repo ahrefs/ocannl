@@ -428,7 +428,11 @@ files.
   others and raw draws distinct per element; the `row_glb_reach_executed` probes cover branching and repeated consumers, including documented
   repetition cases rather than claiming every draw fills. The full green suite missed a
   constant dropout mask after a guess deletion (gh-ocannl-2185, staging#1927); the failure story
-  and what that guess stood in for are above.
+  and what that guess stood in for are above. The draw-variation pins also do not detect
+  forcing-order or memo side effects: before deleting an arm, inspect it for side effects such as
+  `Utils.safe_force` or memo/table writes (or probe whether it fires), as deleting the stage-5
+  `Strided_var` force in `eliminate_row_constraint` left all three pins identical while changing
+  whether `apply_row_constraint`'s GLB shortcut fires (gh-ocannl-2678, `row_elimination_arms`).
 - Parameter closure is initializer independent (gh-ocannl-2236). Keep `Terminal_row`s on unused
   parameters, retain the original full row terminal when closing a row to its GLB, carry
   `is_in_param` through dimension substitutions, and mark substituted axes.

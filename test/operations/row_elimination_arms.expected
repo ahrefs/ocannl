@@ -1,0 +1,27 @@
+stage5 strided_var force: coeff starts lazy before Stage5: true
+stage5 strided_var force: coeff is forced at Stage5: true
+stage5 strided_var force: row variable takes concrete GLB [2]: true
+deferred closed total: first variable stays unsolved: true
+deferred closed total: second variable stays unsolved: true
+deferred closed total: one pending constraint retained: true
+duplicate row_var total=1: row closes empty: true
+duplicate row_var total=1: no residual: true
+duplicate row_var total=6: raises Shape_error: true
+duplicate row_var total=2 with named basis: row closes empty: true
+duplicate row_var total=2 with named basis: flank keeps rgb basis: true
+duplicate row_var total=2 with named basis: no residual: true
+composite chain (6 hops): counter resolves to stride * (leaf + hops): true
+composite chain (6 hops): row closes to single axis of counter size: true
+composite chain (6 hops): no residual: true
+Stage3 num_elems+glb two Dim_eqs: both difference vars solve to 1: true
+Stage3 num_elems+glb two Dim_eqs: no residual: true
+Stage3 num_elems+glb derived 1-var Rows_constr: var solves to 2: true
+Stage3 num_elems+glb derived 1-var Rows_constr: no residual: true
+Stage3 num_elems+glb derived 2-var Rows_constr: vars stay open: true
+Stage3 num_elems+glb derived 2-var Rows_constr: one pending constraint retained: true
+Stage5 num_elems+glb two Dim_eqs: both difference vars solve to 1: true
+Stage5 num_elems+glb two Dim_eqs: no residual: true
+Stage5 num_elems+glb derived 1-var Rows_constr: var solves to 2: true
+Stage5 num_elems+glb derived 1-var Rows_constr: no residual: true
+Stage5 num_elems+glb derived 2-var Rows_constr: vars stay open: true
+Stage5 num_elems+glb derived 2-var Rows_constr: one pending constraint retained: true
