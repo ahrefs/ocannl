@@ -58,45 +58,6 @@ let exempt_zero_reference_exports =
     "Backend_intf.select_blend_override";
     "Lexer.multichar_token";
     "Lexer.single_char_token";
-    "Ndarray.adjust_idx_for_padding";
-    "Ndarray.big_ptr_to_string";
-    "Ndarray.bigarray_start_not_managed";
-    "Ndarray.compare";
-    (* gh-ocannl-2144: shared implementation helpers for the point, fill, padding and bulk
-       float-write routes; keep their checked conversions identical without publishing an API. *)
-    "Ndarray.check_integer_value";
-    "Ndarray.checked_byte";
-    "Ndarray.checked_uint16";
-    "Ndarray.checked_int32";
-    "Ndarray.checked_uint32";
-    "Ndarray.checked_int64";
-    "Ndarray.checked_uint64";
-    "Ndarray.compute_end_idx";
-    "Ndarray.count_logical_elems";
-    "Ndarray.create_bigarray";
-    "Ndarray.create_bigarray_of_prec";
-    "Ndarray.decoded_count";
-    "Ndarray.default_kind";
-    "Ndarray.float_to_uint32";
-    "Ndarray.float_to_uint64";
-    "Ndarray.get_voidptr_not_managed";
-    "Ndarray.hash";
-    "Ndarray.hash_fold_t";
-    "Ndarray.hash_t";
-    "Ndarray.linear_offset_of_idx";
-    "Ndarray.mappable_file_region";
-    "Ndarray.mapped_count";
-    "Ndarray.precision_to_bigarray_kind";
-    "Ndarray.two_pow_63";
-    "Ndarray.uint32_to_float";
-    "Ndarray.uint64_to_float";
-    (* Not pre-existing (gh-ocannl-1333). The linear-range converters the host readers and writers
-       share -- retrieve_flat_values, set_flat_values, convert, init_array -- and the reason those
-       allocate nothing per cell; the tree outside reads and writes through those four. Ndarray has
-       no .mli to hide them in. *)
-    "Ndarray.flat_reader";
-    "Ndarray.flat_writer";
-    "Ndarray.used_memory";
     "Operation.add";
     "Operation.centered_uniform1_param_init";
     "Operation.centered_uniform_param_init";
@@ -188,19 +149,12 @@ let exempt_zero_reference_exports =
 
 (* gh-ocannl-1009: the type census, filled from its first run. Every entry is a live type the
    name-occurs-once rule cannot see live: its values are built and taken apart through its
-   constructors or record labels alone -- rank-2 wrappers such as [Ndarray.apply_as_bigarray]
-   destructured as [{ f }], variants matched by constructor -- and the census does not resolve a
-   constructor or label to its type (the support module's header says why). Annotating a use site
-   with the type's name would take the entry off this list. *)
+   constructors or record labels alone -- rank-2 wrappers such as [Ops.apply_prec] destructured as
+   [{ f }], variants matched by constructor -- and the census does not resolve a constructor or
+   label to its type (the support module's header says why). Annotating a use site with the type's
+   name would take the entry off this list. *)
 let exempt_unmentioned_types =
-  [
-    "Ndarray.apply2_as_bigarray";
-    "Ndarray.apply_as_bigarray";
-    "Ndarray.apply_with_prec";
-    "Nn_blocks.position_embedding";
-    "Ops.apply_prec";
-    "Ops.prec_family";
-  ]
+  [ "Nn_blocks.position_embedding"; "Ops.apply_prec"; "Ops.prec_family" ]
 
 let require_implementations ~fail implementations =
   if List.is_empty implementations then (

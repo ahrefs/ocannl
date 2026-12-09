@@ -21,10 +21,6 @@ let bigarray_start_not_managed (arr : ('ocaml, 'elt_t) bigarray) =
 
 let big_ptr_to_string arr = "@" ^ Nativeint.Hex.to_string (bigarray_start_not_managed arr)
 
-let sexp_of_bigarray (arr : ('a, 'b) bigarray) =
-  let dims = A.dims arr in
-  Sexp.Atom ("bigarray_dims_" ^ String.concat_array ~sep:"x" (Array.map dims ~f:Int.to_string))
-
 type byte_nd = (char, Ops.uint8_elt) bigarray
 type uint16_nd = (int, Ops.uint16_elt) bigarray
 type int32_nd = (int32, Ops.int32_elt) bigarray
@@ -111,8 +107,6 @@ let precision_string = function
   | Fp8_nd _ -> "fp8"
   | Single_nd _ -> "single"
   | Double_nd _ -> "double"
-
-let default_kind = Ops.Single
 
 let get_prec = function
   | Byte_nd _ -> Ops.byte
@@ -291,12 +285,8 @@ let get_fatptr_not_managed nd =
     Ctypes_memory.make_unmanaged ~reftyp:Ctypes_static.void @@ bigarray_start_not_managed arr
   in
   apply { f } nd
-
-let get_voidptr_not_managed nd : unit Ctypes.ptr =
-  Ctypes_static.CPointer (get_fatptr_not_managed nd)
-(* This doesn't work because Ctypes.bigarray_start doesn't support half precision: *)
-(* let open Ctypes in coerce (ptr @@ typ_of_bigarray_kind @@ Bigarray.Genarray.kind arr) (ptr void)
-   (bigarray_start genarray arr) *)
+(* Ctypes.bigarray_start doesn't support half precision, so we build the unmanaged fat pointer from
+   [Ctypes_bigarray.unsafe_address]. *)
 
 (** Helper function to adjust indices by adding left padding when padding is specified *)
 let adjust_idx_for_padding ?padding idx =
@@ -750,10 +740,6 @@ let set_flat_values ?padding ?(cycle = false) arr values =
 
 let to_native = apply { f = bigarray_start_not_managed }
 let equal a1 a2 = equal_nativeint (to_native a1) (to_native a2)
-let compare a1 a2 = compare_nativeint (to_native a1) (to_native a2)
-let hash nd = Nativeint.hash (to_native nd)
-let hash_fold_t acc nd = hash_fold_nativeint acc (to_native nd)
-let hash_t nd = Nativeint.hash @@ to_native nd
 
 (** Copies the whole of [source] onto the parts of [target] skipping over padding margins --
     requires that source dimensions + padding = target dimensions. *)
