@@ -38,12 +38,14 @@ val pointwise : nest -> bool
 (** An elementwise definition: the value reads no cell of its own target. *)
 
 val map_scalar :
+  ?local:(Low_level.scope_id -> Low_level.scalar_t option) ->
   idx:(Indexing.axis_index -> Indexing.axis_index option) ->
   get:(Tnode.t -> Indexing.axis_index array -> Low_level.scalar_t option) ->
   Low_level.scalar_t ->
   (Low_level.scalar_t * bool) option
-(** The expression with every index rewritten by [idx] and every read [get] answers replaced, and
-    whether any read was replaced. A scope, local, dynamic or merge-buffer read declines. *)
+(** The expression with every index rewritten by [idx], every read [get] answers replaced, and (when
+    [local] is provided) every local read [local] answers replaced, and whether any read was
+    replaced. A scope, dynamic, merge-buffer or unhandled local read declines. *)
 
 (** {1 Routines} *)
 
@@ -71,17 +73,30 @@ val covers_whole : nest -> bool
 (** Whether a nest writes every cell of its node once: instantiating a definition at arbitrary
     subscripts is sound only then. *)
 
-val unfold :
-  routine ->
-  stop:Tnode.t list ->
-  before:int ->
-  depth:int ->
-  Low_level.scalar_t ->
-  (Low_level.scalar_t * int list) option
+type shared_binding = {
+  id : Low_level.scope_id;
+      (** Placeholder local [{ tn; scope_id = slot }] referencing the shared producer's [tn] and a
+          dense slot [0, 1, ...] without minting a fresh [Tnode.t]. *)
+  rhs : Low_level.scalar_t;
+}
+
+type unfolded = {
+  bindings : shared_binding list;
+      (** Shared compound definitions (read more than once at the same position and subscripts), in
+          topological definition-before-use order. Later [rhs]s and [expr] reference them via
+          [Low_level.Get_local b.id]. *)
+  expr : Low_level.scalar_t;
+  defs : int list;  (** Positions of all definitions unfolded (inline and shared alike). *)
+}
+
+val unfold : routine -> stop:Tnode.t list -> before:int -> Low_level.scalar_t -> unfolded option
 (** The expression a read stands for, unfolded through single-writer elementwise definitions and
     constant fills (short of the [stop] nodes) that write their whole node in program order ahead of
-    the statement reading them (top-level reads before [before]), with the positions of the
-    definitions it went through. *)
+    the statement reading them (top-level reads before [before]), with any shared compound
+    definitions bound once into [bindings] and all unfolded definition positions in [defs]. Each
+    recursive step follows a single writer at a position strictly below [before], and each shared
+    [(pos, subscripts)] pair is unfolded once into [bindings], so unfolding terminates in linear
+    time per distinct [(pos, subscripts)] without a depth cap or dropping shared intermediates. *)
 
 (** {1 Index arithmetic} *)
 
@@ -95,6 +110,7 @@ val subst_idx :
 (** The index with each symbol the map answers replaced by its image, affinely. *)
 
 val subst_scalar :
+  ?local:(Low_level.scope_id -> Low_level.scalar_t option) ->
   ?get:(Tnode.t -> Indexing.axis_index array -> Low_level.scalar_t option) ->
   (Indexing.symbol -> Indexing.axis_index option) ->
   Low_level.scalar_t ->

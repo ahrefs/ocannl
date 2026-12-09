@@ -86,7 +86,11 @@ let state_node ?(role = "") ~(y : Tn.t) ~ordinal prec =
    function of [d] where one is needed makes the mask unrecognized. A function of [d] is then a
    finite table: the check against the four triangles costs O(extent). *)
 
-type value = Lin of { cr : int; cq : int; c : float } | D of (int -> float)
+(* A difference-only function DAG node: evaluated one [d = r - q] at a time through a transient
+   per-[d] memo table so shared subexpressions on a diamond DAG evaluate once per [d] without
+   retaining a full difference-range table per operation. *)
+type d_node = { id : int; eval_at : (d_node -> float) -> int -> float }
+type value = Lin of { cr : int; cq : int; c : float } | D of d_node
 
 type domain = {
   r : Idx.symbol;
@@ -95,7 +99,23 @@ type domain = {
   hi : int;  (** ...inclusive. *)
   mutable precs : Ops.prec list;  (** Every precision a mask value was computed or stored at. *)
   mutable values : value list;  (** Every intermediate value, checked representable at the end. *)
+  next_d_id : int ref;
 }
+
+let mk_d dom eval_at =
+  let id = !(dom.next_d_id) in
+  Int.incr dom.next_d_id;
+  { id; eval_at }
+
+let rec eval_d_with seen d (node : d_node) =
+  match Hashtbl.find seen node.id with
+  | Some v -> v
+  | None ->
+      let v = node.eval_at (eval_d_with seen d) d in
+      Hashtbl.set seen ~key:node.id ~data:v;
+      v
+
+let eval_d_node node d = eval_d_with (Hashtbl.create (module Int)) d node
 
 let lin_of_index dom (i : Idx.axis_index) =
   let* terms, offset = terms_of i in
@@ -108,9 +128,9 @@ let lin_of_index dom (i : Idx.axis_index) =
       else None)
   |> Option.map ~f:(fun (cr, cq) -> Lin { cr; cq; c = Float.of_int offset })
 
-let to_d = function
-  | D f -> Some f
-  | Lin { cr; cq; c } when cr + cq = 0 -> Some (fun d -> Float.of_int (cr * d) +. c)
+let to_d dom = function
+  | D n -> Some n
+  | Lin { cr; cq; c } when cr + cq = 0 -> Some (mk_d dom (fun _ d -> Float.of_int (cr * d) +. c))
   | Lin _ -> None
 
 (* The exact-integer reach of a precision: every integer of at most this magnitude is representable,
@@ -137,20 +157,25 @@ let representable dom =
   in
   let reach = Float.of_int (Int.max (Int.abs dom.lo) (Int.abs dom.hi)) in
   let fits v = (Float.is_inf v && infinities) || (Float.is_integer v && Float.(abs v <= bound)) in
-  Option.some_if
-    (List.for_all dom.values ~f:(function
+  let lin_ok =
+    List.for_all dom.values ~f:(function
       | Lin { cr = 0; cq = 0; c } -> fits c
       | Lin { cr; cq; c } ->
           Float.is_integer c
           && Float.(
                (of_int (Int.abs cr) *. reach) + (of_int (Int.abs cq) *. reach) + abs c <= bound)
-      | D f ->
-          List.for_all
-            (List.range ~stop:`inclusive (dom.lo - dom.hi) (dom.hi - dom.lo))
-            ~f:(fun d -> fits (f d))))
-    ()
-
-let max_depth = 8
+      | D _ -> true)
+  in
+  let d_nodes = List.filter_map dom.values ~f:(function D n -> Some n | Lin _ -> None) in
+  let d_ok =
+    List.is_empty d_nodes
+    || List.for_all
+         (List.range ~stop:`inclusive (dom.lo - dom.hi) (dom.hi - dom.lo))
+         ~f:(fun d ->
+           let seen = Hashtbl.create (module Int) in
+           List.for_all d_nodes ~f:(fun node -> fits (eval_d_with seen d node)))
+  in
+  Option.some_if (lin_ok && d_ok) ()
 
 (* A read of a host constant (an [ndarray] literal or an immutable [init] tensor) at subscripts
    affine in [r] and [q]: the cells it reads over the whole [(r, q)] square, each subscript in
@@ -200,7 +225,7 @@ let host_constant_read dom (tn : Tn.t) (idcs : Idx.axis_index array) : value opt
     else (
       dom.precs <- Ndarray.get_prec nd :: Lazy.force tn.Tn.storage_prec :: dom.precs;
       let table = Array.map table ~f:(fun v -> Option.value_exn v) in
-      Some (D (fun d -> table.(d + span))))
+      Some (D (mk_d dom (fun _ d -> table.(d + span)))))
 
 (* The affine form's coefficients stay far inside an OCaml [int], so its arithmetic cannot wrap: a
    scale is an integer of at most f32's exact reach, and a coefficient past [2^30] declines (no
@@ -208,129 +233,154 @@ let host_constant_read dom (tn : Tn.t) (idcs : Idx.axis_index array) : value opt
 let small_int c = Float.is_integer c && Float.(abs c <= 16777216.)
 let coefficient_bound = 1 lsl 30
 
-(* [eval r dom ~before ~depth sub s]: the value of [s], read at a statement at position [before]
-   whose loop symbols [sub] maps to indices over [r] and [q]. A read follows the read node's one
-   definition -- a single-writer elementwise nest covering its whole node, at a position before the
-   read, unpadded, read at plain subscripts -- and the definition's body computes at its node's
-   precision, which joins the precisions the values must be exact in. *)
-let rec eval (rt : routine) dom ~before ~depth sub (s : LL.scalar_t) : value option =
-  let note v =
-    match v with
-    | Lin { cr; cq; _ } when Int.abs cr > coefficient_bound || Int.abs cq > coefficient_bound ->
-        None
-    | _ ->
-        dom.values <- v :: dom.values;
-        Some v
-  in
-  let arg (s, prec) =
-    dom.precs <- prec :: dom.precs;
-    eval rt dom ~before ~depth sub s
-  in
-  let pointwise_d op vs = Option.all (List.map vs ~f:to_d) |> Option.map ~f:(fun fs -> D (op fs)) in
-  match s with
-  | LL.Constant c -> note (Lin { cr = 0; cq = 0; c })
-  | LL.Embed_index i ->
-      let* i = subst_idx sub i in
-      let* v = lin_of_index dom i in
-      note v
-  | LL.Get (tn, idcs) -> (
-      if depth <= 0 || Option.is_some (Lazy.force tn.Tn.padding) then None
-      else
-        let* idcs =
-          Array.to_list idcs
-          |> List.map ~f:(subst_idx sub)
-          |> Option.all |> Option.map ~f:Array.of_list
-        in
-        match writers rt tn with
-        | [ pos ] when pos < before -> (
-            match rt.nests.(pos) with
-            | _ when match rt.stmts.(pos) with LL.Zero_out _ -> true | _ -> false ->
-                (* A zero fill: the lowering of a [0.] literal. *)
-                dom.precs <- Lazy.force tn.Tn.storage_prec :: dom.precs;
-                note (Lin { cr = 0; cq = 0; c = 0. })
-            | Some n when pointwise n && covers_whole n && Array.length n.idcs = Array.length idcs
-              ->
-                let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
-                let* sub' =
-                  List.fold pairs ~init:(Some []) ~f:(fun acc pair ->
-                      let* acc = acc in
-                      match pair with
-                      | Idx.Iterator s, ((Idx.Iterator _ | Idx.Fixed_idx _) as i) ->
-                          Some ((s, i) :: acc)
-                      | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some acc
-                      | _ -> None)
-                in
-                let sub' s = List.Assoc.find sub' ~equal:Idx.equal_symbol s in
-                dom.precs <- Lazy.force tn.Tn.storage_prec :: dom.precs;
-                let* v = eval rt dom ~before:pos ~depth:(depth - 1) sub' n.llsc in
-                note v
-            | _ -> None)
-        | [] when Tn.known_host_constant tn ->
-            (* No writer here, and values declared forever equal to the registered host data, which
-               no routine or host write can change (gh-ocannl-2021): the data is the mask. *)
-            let* v = host_constant_read dom tn idcs in
-            note v
-        | _ -> None)
-  | LL.Unop (op, a) -> (
-      let* a = arg a in
-      match (op, a) with
-      | Ops.Neg, Lin { cr; cq; c } -> note (Lin { cr = -cr; cq = -cq; c = -.c })
-      (* Pointwise evaluation is in double, which has no rounding to a narrow precision. *)
-      | Ops.Round_prec, _ -> None
+module Eval_key = struct
+  type arg = Iter of Idx.symbol | Fixed of int [@@deriving compare, hash, sexp_of]
+  type t = int * arg list [@@deriving compare, hash, sexp_of]
+end
+
+(* [eval rt dom ~before sub s]: the value of [s], read at a statement at position [before] whose
+   loop symbols [sub] maps to indices over [r] and [q]. A read follows the read node's one
+   definition -- a single-writer elementwise nest covering its whole node, at a position strictly
+   before the read, unpadded, read at plain subscripts -- and the definition's body computes at its
+   node's precision, which joins the precisions the values must be exact in. Because [pos < before]
+   strictly decreases, the recursion terminates without a depth cap; memoizing [(pos, sub)] and
+   representing [D] values as DAG nodes evaluated with a transient per-[d] memo keep diamond DAGs
+   polynomial in routine size and constant-factor in memory per difference. *)
+let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
+  let memo : (Eval_key.t, value option) Hashtbl.t = Hashtbl.create (module Eval_key) in
+  let rec go ~before sub (s : LL.scalar_t) : value option =
+    let note v =
+      match v with
+      | Lin { cr; cq; _ } when Int.abs cr > coefficient_bound || Int.abs cq > coefficient_bound ->
+          None
       | _ ->
-          let* v = pointwise_d (fun fs d -> Ops.interpret_unop op ((List.hd_exn fs) d)) [ a ] in
-          note v)
-  | LL.Binop (op, a, b) -> (
-      let* a = arg a in
-      let* b = arg b in
-      let binary fs d =
-        match fs with [ f; g ] -> Ops.interpret_binop op (f d) (g d) | _ -> assert false
-      in
-      match (op, a, b) with
-      | (Ops.Add | Ops.Sub), Lin x, Lin y ->
-          let sg = match op with Ops.Sub -> -1 | _ -> 1 in
-          note
-            (Lin
-               {
-                 cr = x.cr + (sg * y.cr);
-                 cq = x.cq + (sg * y.cq);
-                 c = x.c +. (Float.of_int sg *. y.c);
-               })
-      | Ops.Mul, Lin x, Lin y
-        when (y.cr = 0 && y.cq = 0 && small_int y.c) || (x.cr = 0 && x.cq = 0 && small_int x.c) ->
-          (* Scaling by an integer constant. *)
-          let cr, cq, c, k =
-            if y.cr = 0 && y.cq = 0 && small_int y.c then (x.cr, x.cq, x.c, y.c)
-            else (y.cr, y.cq, y.c, x.c)
+          dom.values <- v :: dom.values;
+          Some v
+    in
+    let arg (s, prec) =
+      dom.precs <- prec :: dom.precs;
+      go ~before sub s
+    in
+    let pointwise_d op vs =
+      Option.all (List.map vs ~f:(to_d dom))
+      |> Option.map ~f:(fun ns ->
+          D (mk_d dom (fun eval_child _d -> op (List.map ns ~f:eval_child))))
+    in
+    match s with
+    | LL.Constant c -> note (Lin { cr = 0; cq = 0; c })
+    | LL.Embed_index i ->
+        let* i = subst_idx sub i in
+        let* v = lin_of_index dom i in
+        note v
+    | LL.Get (tn, idcs) -> (
+        if Option.is_some (Lazy.force tn.Tn.padding) then None
+        else
+          let* idcs =
+            Array.to_list idcs
+            |> List.map ~f:(subst_idx sub)
+            |> Option.all |> Option.map ~f:Array.of_list
           in
-          let ki = Float.to_int k in
-          note (Lin { cr = ki * cr; cq = ki * cq; c = k *. c })
-      | (Ops.Cmplt | Ops.Cmple | Ops.Cmpeq | Ops.Cmpne), Lin x, Lin y
-        when Float.is_finite x.c && Float.is_finite y.c ->
-          (* Exact integers compare as their difference compares with zero; infinities do not ([inf
-             <= inf], but not [inf - inf <= 0]), and compare directly below. *)
-          let diff = Lin { cr = x.cr - y.cr; cq = x.cq - y.cq; c = x.c -. y.c } in
-          let* f = to_d diff in
-          note (D (fun d -> Ops.interpret_binop op (f d) 0.))
-      | _ ->
-          let* v = pointwise_d binary [ a; b ] in
-          note v)
-  | LL.Ternop (op, a, b, c) ->
-      let* a = arg a in
-      let* b = arg b in
-      let* c = arg c in
-      let* v =
-        pointwise_d
-          (fun fs d ->
-            match fs with
-            | [ f; g; h ] -> Ops.interpret_ternop op (f d) (g d) (h d)
-            | _ -> assert false)
-          [ a; b; c ]
-      in
-      note v
-  | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _ | LL.Get_dynamic _
-  | LL.Get_merge_buffer _ ->
-      None
+          match writers rt tn with
+          | [ pos ] when pos < before -> (
+              match rt.nests.(pos) with
+              | _ when match rt.stmts.(pos) with LL.Zero_out _ -> true | _ -> false ->
+                  (* A zero fill: the lowering of a [0.] literal. *)
+                  dom.precs <- Lazy.force tn.Tn.storage_prec :: dom.precs;
+                  note (Lin { cr = 0; cq = 0; c = 0. })
+              | Some n when pointwise n && covers_whole n && Array.length n.idcs = Array.length idcs
+                -> (
+                  let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
+                  let* bindings =
+                    List.fold pairs ~init:(Some []) ~f:(fun acc pair ->
+                        let* acc = acc in
+                        match pair with
+                        | Idx.Iterator s, Idx.Iterator s' ->
+                            Some ((s, Idx.Iterator s', Eval_key.Iter s') :: acc)
+                        | Idx.Iterator s, Idx.Fixed_idx k ->
+                            Some ((s, Idx.Fixed_idx k, Eval_key.Fixed k) :: acc)
+                        | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some acc
+                        | _ -> None)
+                  in
+                  let key = (pos, List.map bindings ~f:(fun (_, _, k) -> k)) in
+                  match Hashtbl.find memo key with
+                  | Some res -> res
+                  | None ->
+                      let sub' s =
+                        List.find_map bindings ~f:(fun (s', i, _) ->
+                            Option.some_if (Idx.equal_symbol s' s) i)
+                      in
+                      dom.precs <- Lazy.force tn.Tn.storage_prec :: dom.precs;
+                      let res =
+                        let* v = go ~before:pos sub' n.llsc in
+                        note v
+                      in
+                      Hashtbl.set memo ~key ~data:res;
+                      res)
+              | _ -> None)
+          | [] when Tn.known_host_constant tn ->
+              (* No writer here, and values declared forever equal to the registered host data,
+                 which no routine or host write can change (gh-ocannl-2021): the data is the
+                 mask. *)
+              let* v = host_constant_read dom tn idcs in
+              note v
+          | _ -> None)
+    | LL.Unop (op, a) -> (
+        let* a = arg a in
+        match (op, a) with
+        | Ops.Neg, Lin { cr; cq; c } -> note (Lin { cr = -cr; cq = -cq; c = -.c })
+        (* Pointwise evaluation is in double, which has no rounding to a narrow precision. *)
+        | Ops.Round_prec, _ -> None
+        | _ ->
+            let* v = pointwise_d (fun xs -> Ops.interpret_unop op (List.hd_exn xs)) [ a ] in
+            note v)
+    | LL.Binop (op, a, b) -> (
+        let* a = arg a in
+        let* b = arg b in
+        let binary = function [ x; y ] -> Ops.interpret_binop op x y | _ -> assert false in
+        match (op, a, b) with
+        | (Ops.Add | Ops.Sub), Lin x, Lin y ->
+            let sg = match op with Ops.Sub -> -1 | _ -> 1 in
+            note
+              (Lin
+                 {
+                   cr = x.cr + (sg * y.cr);
+                   cq = x.cq + (sg * y.cq);
+                   c = x.c +. (Float.of_int sg *. y.c);
+                 })
+        | Ops.Mul, Lin x, Lin y
+          when (y.cr = 0 && y.cq = 0 && small_int y.c) || (x.cr = 0 && x.cq = 0 && small_int x.c) ->
+            (* Scaling by an integer constant. *)
+            let cr, cq, c, k =
+              if y.cr = 0 && y.cq = 0 && small_int y.c then (x.cr, x.cq, x.c, y.c)
+              else (y.cr, y.cq, y.c, x.c)
+            in
+            let ki = Float.to_int k in
+            note (Lin { cr = ki * cr; cq = ki * cq; c = k *. c })
+        | (Ops.Cmplt | Ops.Cmple | Ops.Cmpeq | Ops.Cmpne), Lin x, Lin y
+          when Float.is_finite x.c && Float.is_finite y.c ->
+            (* Exact integers compare as their difference compares with zero; infinities do not
+               ([inf <= inf], but not [inf - inf <= 0]), and compare directly below. *)
+            let diff = Lin { cr = x.cr - y.cr; cq = x.cq - y.cq; c = x.c -. y.c } in
+            let* n = to_d dom diff in
+            note (D (mk_d dom (fun eval_child _d -> Ops.interpret_binop op (eval_child n) 0.)))
+        | _ ->
+            let* v = pointwise_d binary [ a; b ] in
+            note v)
+    | LL.Ternop (op, a, b, c) ->
+        let* a = arg a in
+        let* b = arg b in
+        let* c = arg c in
+        let* v =
+          pointwise_d
+            (function [ x; y; z ] -> Ops.interpret_ternop op x y z | _ -> assert false)
+            [ a; b; c ]
+        in
+        note v
+    | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _ | LL.Get_dynamic _
+    | LL.Get_merge_buffer _ ->
+        None
+  in
+  go ~before sub s
 
 (* A mask factor: index-only, a function of [d], and not constant over the range (a constant factor
    is payload). *)
@@ -340,8 +390,9 @@ let mask_of rt dom ~before s =
     dom.precs <- saved_precs;
     dom.values <- saved_values
   in
-  match Option.bind (eval rt dom ~before ~depth:max_depth (fun _ -> None) s) ~f:to_d with
-  | Some f ->
+  match Option.bind (eval rt dom ~before (fun _ -> None) s) ~f:(to_d dom) with
+  | Some node ->
+      let f = eval_d_node node in
       let span = List.range ~stop:`inclusive (dom.lo - dom.hi) (dom.hi - dom.lo) in
       let v0 = f (List.hd_exn span) in
       if List.exists span ~f:(fun d -> not (Float.equal (f d) v0)) then Some f
@@ -402,7 +453,7 @@ let is_const rt dom ~before v s =
       (* Held to the masks' standard: a constant derived through stored definitions is the value the
          composed form reads only when every intermediate is exact where it was computed. *)
       let scratch = { dom with precs = []; values = [] } in
-      match eval rt scratch ~before ~depth:max_depth (fun _ -> None) s with
+      match eval rt scratch ~before (fun _ -> None) s with
       | Some (Lin { cr = 0; cq = 0; c }) ->
           Float.equal c v && Option.is_some (representable scratch)
       | _ -> false)
@@ -436,13 +487,13 @@ let rec read_nodes (s : LL.scalar_t) =
    while the operand is one read: the masked operand of a max ([where tri a (-inf)] stored, then
    reduced) is only visible through its definition. Only through nodes at the target's precision --
    the definition then computes where the reduction does, at the same width -- each definition ahead
-   of the read it stands for, and only while the nodes the last one reads have no writer between it
-   and the reduction. *)
+   of the read it stands for ([dpos < first], so [go] terminates without a depth cap), and only
+   while the nodes the last one reads have no writer between it and the reduction. *)
 let operand rt ~(y : Tn.t) ~pos rhs =
   let prec = Lazy.force y.Tn.storage_prec in
-  let rec go depth first s =
+  let rec go first s =
     match s with
-    | LL.Get (tn, idcs) when depth > 0 && Ops.equal_prec (Lazy.force tn.Tn.storage_prec) prec -> (
+    | LL.Get (tn, idcs) when Ops.equal_prec (Lazy.force tn.Tn.storage_prec) prec -> (
         match definition rt tn with
         | Some (dpos, n)
           when dpos < first (* ahead of the read it replaces, not only of the reduction *)
@@ -467,12 +518,12 @@ let operand rt ~(y : Tn.t) ~pos rhs =
             if not plain then (s, first)
             else
               match map_scalar ~idx ~get:(fun _ _ -> None) n.llsc with
-              | Some (body, _) -> go (depth - 1) (Int.min first dpos) body
+              | Some (body, _) -> go dpos body
               | None -> (s, first))
         | _ -> (s, first))
     | _ -> (s, first)
   in
-  let s, first = go 4 pos rhs in
+  let s, first = go pos rhs in
   let moved_ok =
     first = pos
     || List.for_all (read_nodes s) ~f:(fun tn ->
@@ -582,6 +633,7 @@ let find_site rt pos (n : nest) : site option =
             hi = r.to_;
             precs = [ Lazy.force y.Tn.storage_prec ];
             values = [];
+            next_d_id = ref 0;
           }
         in
         let* v, shape = split rt dom ~pos:first ~op s in
@@ -685,7 +737,15 @@ let find_gate rt pos (n : nest) : gate option =
       if (not (is_output q.index)) || q.from_ <> r.from_ || q.to_ <> r.to_ then None
       else
         let dom =
-          { r = r.index; q = q.index; lo = r.from_; hi = r.to_; precs = [ t_prec ]; values = [] }
+          {
+            r = r.index;
+            q = q.index;
+            lo = r.from_;
+            hi = r.to_;
+            precs = [ t_prec ];
+            values = [];
+            next_d_id = ref 0;
+          }
         in
         let at_p s =
           subst_scalar

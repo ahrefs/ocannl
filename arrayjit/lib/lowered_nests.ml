@@ -69,16 +69,16 @@ let reduction (n : nest) : (Ops.binop * LL.scalar_t) option =
 (* An elementwise definition: the value reads no cell of its own target. *)
 let pointwise (n : nest) = not (LL.scalar_mentions_tn n.tn n.llsc)
 
-(* [s] with every index rewritten by [idx] and every read [get] answers replaced by its answer, and
-   whether any read was replaced. Only plain arithmetic moves: a scope, a local, a dynamic or a
-   merge-buffer read declines. *)
-let rec map_scalar ~(idx : Idx.axis_index -> Idx.axis_index option)
+(* [s] with every index rewritten by [idx], every read [get] answers replaced, and every local read
+   [local] answers replaced, and whether any read was replaced. Only plain arithmetic moves: a
+   scope, a dynamic, a merge-buffer or an unhandled local read declines. *)
+let rec map_scalar ?(local = fun _ -> None) ~(idx : Idx.axis_index -> Idx.axis_index option)
     ~(get : Tn.t -> Idx.axis_index array -> LL.scalar_t option) (s : LL.scalar_t) :
     (LL.scalar_t * bool) option =
   let idcs a = Array.to_list a |> List.map ~f:idx |> Option.all |> Option.map ~f:Array.of_list in
   (* An argument whose subtree was substituted takes the substitute's precision. *)
   let arg (s, prec) =
-    let* s', changed = map_scalar ~idx ~get s in
+    let* s', changed = map_scalar ~local ~idx ~get s in
     Some ((s', if changed then LL.scalar_precision s' else prec), changed)
   in
   match s with
@@ -88,6 +88,7 @@ let rec map_scalar ~(idx : Idx.axis_index -> Idx.axis_index option)
       | None ->
           let* i = idcs i in
           Some (LL.Get (tn, i), false))
+  | LL.Get_local id -> ( match local id with Some s' -> Some (s', true) | None -> None)
   | LL.Embed_index i ->
       let* i = idx i in
       Some (LL.Embed_index i, false)
@@ -104,7 +105,7 @@ let rec map_scalar ~(idx : Idx.axis_index -> Idx.axis_index option)
       let* b, cb = arg b in
       let* c, cc = arg c in
       Some (LL.Ternop (op, a, b, c), ca || cb || cc)
-  | LL.Local_scope _ | LL.Get_local _ | LL.Get_dynamic _ | LL.Get_merge_buffer _ -> None
+  | LL.Local_scope _ | LL.Get_dynamic _ | LL.Get_merge_buffer _ -> None
 
 (* The rewrite's view of a routine: its top-level statements, their nests, and the census -- who
    writes what, what each statement reads, and which statements hold code the census cannot see --
@@ -173,55 +174,139 @@ let covers_whole (n : nest) =
           (Array.to_list n.idcs
           |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)))
 
+type shared_binding = { id : LL.scope_id; rhs : LL.scalar_t }
+type unfolded = { bindings : shared_binding list; expr : LL.scalar_t; defs : int list }
+
+module Unfold_key = struct
+  type arg = Iter of Idx.symbol | Fixed of int [@@deriving compare, hash, sexp_of]
+  type t = int * arg list [@@deriving compare, hash, sexp_of]
+end
+
 (* The expression a read stands for, unfolded through single-writer elementwise definitions and
    constant fills (short of the [stop] nodes) that write their whole node at a position before
    [before] -- where the reads being replaced ran -- with the positions of the definitions it went
-   through. A definition's target symbols map positionally to the read's indices. *)
-let rec unfold r ~stop ~before ~depth (s : LL.scalar_t) : (LL.scalar_t * int list) option =
-  let found = ref [] in
-  let get tn idcs =
-    if depth <= 0 || List.mem stop tn ~equal:Tn.equal then None
-    else
-      match writers r tn with
-      | [ pos ] when pos < before -> (
-          match (r.stmts.(pos), r.nests.(pos)) with
-          | LL.Zero_out _, _ ->
-              found := [ pos ] :: !found;
-              Some (LL.Constant 0.)
-          | _, Some ({ llsc = LL.Constant c; _ } as n) when covers_whole n ->
-              found := [ pos ] :: !found;
-              Some (LL.Constant c)
-          | _, Some n when pointwise n && covers_whole n ->
-              let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
-              let subst =
-                List.filter_map pairs ~f:(function Idx.Iterator s, i -> Some (s, i) | _ -> None)
-              in
-              let plain =
-                Array.length n.idcs = Array.length idcs
-                && List.for_all pairs ~f:(function
-                  | Idx.Iterator _, (Idx.Iterator _ | Idx.Fixed_idx _) -> true
-                  | Idx.Fixed_idx k, Idx.Fixed_idx k' -> k = k'
-                  | _ -> false)
-                && List.length n.loops = List.length subst
-                && List.for_all n.loops ~f:(fun lp ->
-                    List.Assoc.mem subst ~equal:Idx.equal_symbol lp.index)
-              in
-              if not plain then None
-              else
-                let idx = function
-                  | Idx.Iterator s -> List.Assoc.find subst ~equal:Idx.equal_symbol s
-                  | Idx.Fixed_idx _ as i -> Some i
-                  | _ -> None
-                in
-                let* body, _ = map_scalar ~idx ~get:(fun _ _ -> None) n.llsc in
-                let* body, ps = unfold r ~stop ~before:pos ~depth:(depth - 1) body in
-                found := (pos :: ps) :: !found;
-                Some body
-          | _ -> None)
-      | _ -> None
+   through. A definition's target symbols map positionally to the read's indices. Each recursive
+   call passes [~before:pos] with [0 <= pos < before], so termination is guaranteed without a depth
+   cap; compound definitions referenced more than once at the same [(pos, subscripts)] are unfolded
+   once into [bindings] and read via placeholder [Get_local], keeping unfolding linear in the DAG
+   without declining shared intermediates. *)
+let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
+  let is_leaf_scalar = function
+    | LL.Constant _ | LL.Constant_bits _ | LL.Embed_index _ -> true
+    | _ -> false
   in
-  let* s, _ = map_scalar ~idx:Option.some ~get s in
-  Some (s, List.concat !found)
+  let instantiate_nest (n : nest) (idcs : Idx.axis_index array) =
+    let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
+    let subst =
+      List.filter_map pairs ~f:(function Idx.Iterator s, i -> Some (s, i) | _ -> None)
+    in
+    let plain =
+      Array.length n.idcs = Array.length idcs
+      && List.for_all pairs ~f:(function
+        | Idx.Iterator _, (Idx.Iterator _ | Idx.Fixed_idx _) -> true
+        | Idx.Fixed_idx k, Idx.Fixed_idx k' -> k = k'
+        | _ -> false)
+      && List.length n.loops = List.length subst
+      && List.for_all n.loops ~f:(fun lp -> List.Assoc.mem subst ~equal:Idx.equal_symbol lp.index)
+    in
+    if not plain then None
+    else
+      let key_args =
+        List.map subst ~f:(fun (_, i) ->
+            match i with
+            | Idx.Iterator s -> Unfold_key.Iter s
+            | Idx.Fixed_idx k -> Unfold_key.Fixed k
+            | _ -> assert false)
+      in
+      let idx = function
+        | Idx.Iterator s -> List.Assoc.find subst ~equal:Idx.equal_symbol s
+        | Idx.Fixed_idx _ as i -> Some i
+        | _ -> None
+      in
+      let* body, _ = map_scalar ~idx ~get:(fun _ _ -> None) n.llsc in
+      Some (key_args, body)
+  in
+  let refcount : (Unfold_key.t, int) Hashtbl.t = Hashtbl.create (module Unfold_key) in
+  let visited : Hash_set.M(Unfold_key).t = Hash_set.create (module Unfold_key) in
+  let rec count ~before (sc : LL.scalar_t) =
+    match sc with
+    | LL.Get (tn, idcs) -> (
+        if not (List.mem stop tn ~equal:Tn.equal) then
+          match writers r tn with
+          | [ pos ] when pos < before -> (
+              match (r.stmts.(pos), r.nests.(pos)) with
+              | LL.Zero_out _, _ -> ()
+              | _, Some n when pointwise n && covers_whole n && not (is_leaf_scalar n.llsc) -> (
+                  match instantiate_nest n idcs with
+                  | Some (key_args, body) ->
+                      let key = (pos, key_args) in
+                      Hashtbl.incr refcount key;
+                      if not (Hash_set.mem visited key) then (
+                        Hash_set.add visited key;
+                        count ~before:pos body)
+                  | None -> ())
+              | _ -> ())
+          | _ -> ())
+    | LL.Unop (_, (a, _)) -> count ~before a
+    | LL.Binop (_, (a, _), (b, _)) ->
+        count ~before a;
+        count ~before b
+    | LL.Ternop (_, (a, _), (b, _), (c, _)) ->
+        count ~before a;
+        count ~before b;
+        count ~before c
+    | LL.Embed_index _ | LL.Constant _ | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _
+    | LL.Get_dynamic _ | LL.Get_merge_buffer _ ->
+        ()
+  in
+  count ~before s;
+  let bound : (Unfold_key.t, LL.scope_id) Hashtbl.t = Hashtbl.create (module Unfold_key) in
+  let bindings = ref [] in
+  let next_slot = ref 0 in
+  let defs = ref [] in
+  let rec go ~before (s : LL.scalar_t) : LL.scalar_t option =
+    let get tn idcs =
+      if List.mem stop tn ~equal:Tn.equal then None
+      else
+        match writers r tn with
+        | [ pos ] when pos < before -> (
+            match (r.stmts.(pos), r.nests.(pos)) with
+            | LL.Zero_out _, _ ->
+                defs := pos :: !defs;
+                Some (LL.Constant 0.)
+            | _, Some ({ llsc = LL.Constant c; _ } as n) when covers_whole n ->
+                defs := pos :: !defs;
+                Some (LL.Constant c)
+            | _, Some n when pointwise n && covers_whole n -> (
+                match instantiate_nest n idcs with
+                | None -> None
+                | Some (key_args, body) -> (
+                    let key = (pos, key_args) in
+                    match Hashtbl.find bound key with
+                    | Some id -> Some (LL.Get_local id)
+                    | None ->
+                        let shared =
+                          (not (is_leaf_scalar n.llsc))
+                          && Hashtbl.find refcount key |> Option.value ~default:0 > 1
+                        in
+                        let* rhs = go ~before:pos body in
+                        defs := pos :: !defs;
+                        if shared then (
+                          let scope_id = !next_slot in
+                          Int.incr next_slot;
+                          let id : LL.scope_id = { tn; scope_id } in
+                          Hashtbl.set bound ~key ~data:id;
+                          bindings := { id; rhs } :: !bindings;
+                          Some (LL.Get_local id))
+                        else Some rhs))
+            | _ -> None)
+        | _ -> None
+    in
+    let* s, _ = map_scalar ~local:(fun id -> Some (LL.Get_local id)) ~idx:Option.some ~get s in
+    Some s
+  in
+  let* expr = go ~before s in
+  Some { bindings = List.rev !bindings; expr; defs = List.rev !defs }
 
 (* {2 Index arithmetic} *)
 
@@ -247,5 +332,5 @@ let subst_idx sub (i : Idx.axis_index) : Idx.axis_index option =
     (Idx.affine ~symbols:(List.concat_map parts ~f:fst)
        ~offset:(offset + List.sum (module Int) parts ~f:snd))
 
-let subst_scalar ?(get = fun _ _ -> None) sub s =
-  Option.map (map_scalar ~idx:(subst_idx sub) ~get s) ~f:fst
+let subst_scalar ?local ?(get = fun _ _ -> None) sub s =
+  Option.map (map_scalar ?local ~idx:(subst_idx sub) ~get s) ~f:fst

@@ -1,0 +1,65 @@
+--- leg 1: online_softmax block fold past depth 8 ---
+10-step mask chain: block fold fires (one scan, minted tiles): true
+10-step mask chain: zero [seq, seq] buffers written after fold: true
+10-step mask chain: fold output matches composed within 1e-5: true
+9-step score chain: block fold fires (one scan, minted tiles): true
+9-step score chain: zero [seq, seq] buffers written after fold: true
+9-step score chain: fold output matches composed within 1e-5: true
+--- leg 2: online_softmax fused backward past depth 8 and chain 16 ---
+9-step score chain: fused backward fires: true
+9-step score chain: dV nest unfolds past the score chain to the score reduction: true
+9-step score chain: composed writes [seq, seq] buffers, fused writes none: true
+9-step score chain: dq matches composed within 1e-05: true
+9-step score chain: dk matches composed within 1e-05: true
+9-step score chain: dv matches composed within 1e-05: true
+17-step score chain: fused backward fires past old chain cap 16: true
+17-step score chain: fused backward writes zero [seq, seq] buffers: true
+17-step score chain: dq matches composed within 1e-05: true
+17-step score chain: dk matches composed within 1e-05: true
+17-step score chain: dv matches composed within 1e-05: true
+9-step denominator-gradient auxiliary chain: fused backward fires: true
+9-step denominator-gradient auxiliary chain: rewrite is idempotent: true
+9-step denom-grad aux: dq matches composed within 1e-05: true
+9-step denom-grad aux: dk matches composed within 1e-05: true
+9-step denom-grad aux: dv matches composed within 1e-05: true
+cycle in gradient chain: terminates and declines backward fusion (forward still scans): true
+--- leg 3: prefix_scan eval past depth 8 (mask_of, is_const, diamond DAG) ---
+10-step mask chain: composed has no scan, prefix_scan emits one scan: true
+10-step mask chain: rewritten writes no [n, n] mask buffer: true
+10-step mask chain: rewritten equals composed bitwise: true
+10-step mask chain: rewritten equals host cumsum bitwise: true
+rud_const9: emits one scan: true
+rud_const9: scan survives optimization: true
+rud_const9: rewritten equals composed bitwise: true
+rud_const9: rewritten equals host oracle bitwise: true
+rud_const9: rewrite is idempotent: true
+rud_diamond25: emits one scan: true
+rud_diamond25: scan survives optimization: true
+rud_diamond25: rewritten equals composed bitwise: true
+rud_diamond25: rewritten equals host oracle bitwise: true
+rud_diamond25: rewrite is idempotent: true
+--- leg 4: prefix_scan operand copy chain past depth 4 ---
+rud_operand5: emits one scan: true
+rud_operand5: scan survives optimization: true
+rud_operand5: rewritten equals composed bitwise: true
+rud_operand5: rewritten equals host oracle bitwise: true
+rud_operand5: rewrite is idempotent: true
+--- leg 5: shared-producer unfolding, DAG bounds, and dV soundness guards ---
+shallow score diamond: block fold fires (one scan, minted tiles): true
+shallow score diamond: zero [seq, seq] buffers written after fold: true
+shallow score diamond: fold output matches composed within 1e-5: true
+shallow bias diamond: fused backward fires: true
+shallow bias diamond: dV binds the shared producer into one local: true
+shallow bias diamond: dV does not read [b1]: true
+shallow bias diamond: dq matches composed within 1e-05: true
+shallow bias diamond: dk matches composed within 1e-05: true
+shallow bias diamond: dv matches composed within 1e-05: true
+25-stage score diamond: block fold fires with linear IR size (< 5000 scalar nodes) and tiles: true
+25-stage score diamond: zero [seq, seq] buffers written after fold: true
+25-stage score diamond: fold output matches base composed within 1e-5: true
+20-link doubling gradient chain: fuses with linear IR size (< 5000 scalar nodes): true
+20-link doubling grad: dq matches composed within 1e-05: true
+20-link doubling grad: dk matches composed within 1e-05: true
+20-link doubling grad: dv matches composed within 1e-05: true
+narrowing f16 store in deep score chain: backward fusion declines (forward still scans): true
+mask overwritten between score-chain read and backward emit: backward fusion declines: true
