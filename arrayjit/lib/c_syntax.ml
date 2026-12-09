@@ -6907,13 +6907,10 @@ module C_syntax (B : C_syntax_config) = struct
     let rec has_where_update ~scope_id (c : Low_level.t) =
       match c with
       | Low_level.Set_local (id, Ternop (Ops.Where, _, _, _)) -> id.Low_level.scope_id = scope_id
-      | Seq (a, b) -> has_where_update ~scope_id a || has_where_update ~scope_id b
-      | For_loop { body; _ } | Scan_loop { body; _ } | If { body; _ } ->
-          has_where_update ~scope_id body
-      | Tile_mma { fallback; _ } -> has_where_update ~scope_id fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_local _ | Set_dynamic _
-      | Set_from_vec _ | Declare_local _ | Workgroup_barrier ->
-          false
+      | other ->
+          Low_level.exists_stmt_children ~stmt:(has_where_update ~scope_id)
+            ~scalar:(fun _ -> false)
+            other
     in
     match llsc with
     | Low_level.Local_scope { id; body; mint; _ } ->
