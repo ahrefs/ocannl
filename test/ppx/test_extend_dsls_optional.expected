@@ -1,0 +1,40 @@
+TDSL.O defaulted optional omitted uses default: true
+TDSL.O defaulted optional labelled overrides default: true
+TDSL.O defaulted optional ?k:None uses default: true
+TDSL.O defaulted optional ?k:(Some _) overrides default: true
+TDSL.O renamed defaulted optional omitted uses default: true
+TDSL.O renamed defaulted optional overrides default: true
+TDSL.O shadowed-type defaulted optional omitted uses default: true
+TDSL.O shadowed-type defaulted optional overrides default: true
+TDSL.O destructured defaulted optional omitted uses default: true
+TDSL.O destructured defaulted optional overrides default: true
+TDSL.O dependent defaulted optional uses earlier default: true
+TDSL.O dependent defaulted optional uses earlier override: true
+TDSL.O side-effecting default runs once on omission: true
+TDSL.O side-effecting default does not run when labelled: true
+TDSL.O side-effecting default runs once on ?k:None: true
+TDSL.O side-effecting default does not run on ?k:(Some _): true
+TDSL.O un-defaulted optional omitted forwards None: true
+TDSL.O un-defaulted optional labelled forwards Some: true
+TDSL.O un-defaulted optional ?k:None forwards None: true
+TDSL.O un-defaulted optional ?k:(Some _) forwards Some: true
+NTDSL.O defaulted optional omitted uses default: true
+NTDSL.O defaulted optional labelled overrides default: true
+NTDSL.O defaulted optional ?k:None uses default: true
+NTDSL.O defaulted optional ?k:(Some _) overrides default: true
+NTDSL.O renamed defaulted optional omitted uses default: true
+NTDSL.O renamed defaulted optional overrides default: true
+NTDSL.O shadowed-type defaulted optional omitted uses default: true
+NTDSL.O shadowed-type defaulted optional overrides default: true
+NTDSL.O destructured defaulted optional omitted uses default: true
+NTDSL.O destructured defaulted optional overrides default: true
+NTDSL.O dependent defaulted optional uses earlier default: true
+NTDSL.O dependent defaulted optional uses earlier override: true
+NTDSL.O side-effecting default runs once on omission: true
+NTDSL.O side-effecting default does not run when labelled: true
+NTDSL.O side-effecting default runs once on ?k:None: true
+NTDSL.O side-effecting default does not run on ?k:(Some _): true
+NTDSL.O un-defaulted optional omitted forwards None: true
+NTDSL.O un-defaulted optional labelled forwards Some: true
+NTDSL.O un-defaulted optional ?k:None forwards None: true
+NTDSL.O un-defaulted optional ?k:(Some _) forwards Some: true

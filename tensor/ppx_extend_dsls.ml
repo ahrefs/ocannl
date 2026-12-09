@@ -31,7 +31,9 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
       { pparam_loc = loc; pparam_desc = Pparam_val (Optional "label", None, [%pat? label]) }
     in
     (* A locally abstract type [(type a)] binds no value: the wrapper re-binds it among its own
-       parameters, which [params] are, and passes no argument for it (gh-ocannl-2653). The forwarded
+       parameters, which [params] are, and passes no argument for it (gh-ocannl-2653). A defaulted
+       optional [?(k = d)] binds the unwrapped value in the wrapper, so it forwards as [Labelled]
+       ([~k]) rather than [Optional] ([?k]), which expects an option (gh-ocannl-2713). The forwarded
        value drops its pattern's type annotations: the wrapper's parameter already carries them, and
        repeated in the body a name in one could mean a later [(type a)] instead of the type it named
        at the parameter. *)
@@ -44,8 +46,11 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
       end
     in
     let f = function
-      | { pparam_desc = Pparam_val (label, _, pat); _ } ->
-          Some (label, pat2expr (strip_constraints#pattern pat))
+      | { pparam_desc = Pparam_val (label, default, pat); _ } ->
+          let arg_label =
+            match (label, default) with Optional name, Some _ -> Labelled name | _ -> label
+          in
+          Some (arg_label, pat2expr (strip_constraints#pattern pat))
       | { pparam_desc = Pparam_newtype _; _ } -> None
     in
     let args = List.filter_map params ~f in
