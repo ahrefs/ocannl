@@ -326,6 +326,19 @@ let () =
        | Cal.Fill_at_upper_edge _ | Cal.Fill_unfittable _ -> false
      in
      above_custom && interior_last);
+  p "tied candidates pick the smaller saturation regardless of list order"
+    (let tied =
+       (* For 64-thread blocks, every [t <= 64] yields the same capped fill [min 1 (B / P)], so 16
+          and 32 have identical SSE; both candidate orders must resolve to the smaller (interior)
+          16. *)
+       sweep_for ~np:4 ~t:16 ~b64:[ 1; 2; 4 ] ~b256:[]
+     in
+     let fits_16 candidates =
+       match Cal.fit_fill ~candidates ~multiprocessors:4 tied with
+       | Cal.Fill_fit f -> f.saturation = 16
+       | Cal.Fill_at_upper_edge _ | Cal.Fill_unfittable _ -> false
+     in
+     fits_16 [ 16; 32 ] && fits_16 [ 32; 16 ]);
   p "an unidentifiable sweep whose best candidate is the grid maximum still returns Fill_unfittable"
     (let unstraddled =
        (* At P = 16, B*T = 28672 exceeds 16*1536 = 24576 (nonzero SSE for all t <= 1536) yet stays

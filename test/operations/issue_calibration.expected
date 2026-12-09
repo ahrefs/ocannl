@@ -23,6 +23,7 @@ a sweep saturating above the default grid reports Fill_at_upper_edge at the grid
 extending the grid past the true saturation recovers an interior Fill_fit: true
 a sweep saturating right at the grid maximum also reports Fill_at_upper_edge: true
 the upper-edge check uses the maximum candidate regardless of list order: true
+tied candidates pick the smaller saturation regardless of list order: true
 an unidentifiable sweep whose best candidate is the grid maximum still returns Fill_unfittable: true
 on a GPU backend every launch point is timed, one scalar context of 64-thread blocks: true
 on a GPU backend the launch's blocks grow with the output: true
