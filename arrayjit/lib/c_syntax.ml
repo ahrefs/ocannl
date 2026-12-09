@@ -8721,15 +8721,11 @@ module C_syntax (B : C_syntax_config) = struct
     | Low_level.Get (tn, _) | Get_merge_buffer (tn, _) | Get_dynamic { tn; _ } ->
         if Hashtbl.mem written tn.Tn.uid then raise Vectorization_declined
     | Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | Embed_index _ | Constant _ | Constant_bits _ -> ()
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        no_written_reads ~written a;
-        no_written_reads ~written b;
-        no_written_reads ~written c
-    | Binop (_, (a, _), (b, _)) ->
-        no_written_reads ~written a;
-        no_written_reads ~written b
-    | Unop (_, (a, _)) -> no_written_reads ~written a
+    | other ->
+        Low_level.fold_scalar_children
+          ~stmt:(fun () _ -> ())
+          ~scalar:(fun () sc -> no_written_reads ~written sc)
+          ~init:() other
 
   and uniform_scalar ctx ~written prec llsc =
     let open PPrint in
