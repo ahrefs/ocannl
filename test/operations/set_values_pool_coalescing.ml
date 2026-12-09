@@ -517,6 +517,127 @@ struct
     releases_everything ~before
       "releasing every leaf leaves no working pools or context owners (reused tail)"
 
+  (* gh-ocannl-2694: upload arenas are not split by [Tnode.memory_mode_intent]. Mixing [None], [Some
+     On_device] and [Some Never_virtual] uploads packs into one geometric pool sequence, reuses
+     spare capacity in an existing arena across intents, stays within Metal's pool binding budget,
+     and computes and reads back every value identically. *)
+  let case_mixed_intent_packing () =
+    let module AC = Ir.Alloc_census in
+    Tensor.unsafe_reinitialize ();
+    let zeros =
+      Ir.Ndarray.init_array ~debug:"svpc_mix" Ir.Ops.single ~dims:[| len |] ~padding:None
+    in
+    let mk_node k =
+      let l = Printf.sprintf "svpc_mix_%d" k in
+      match k % 3 with
+      | 0 -> NTDSL.term ~label:[ l ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] ()
+      | 1 -> TDSL.wrap_param ~l ~o:[ len ] (zeros ~f:(fun _ -> 0.)) ()
+      | _ ->
+          let t = NTDSL.term ~label:[ l ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] () in
+          Ir.Tnode.update_memory_mode t.Tensor.value Ir.Tnode.Never_virtual (Site "99:test-setup");
+          t
+    in
+    let nodes = List.init n ~f:mk_node in
+    let mode_of t = Option.map t.Tensor.value.memory_mode_intent ~f:fst in
+    let has_none = List.exists nodes ~f:(fun t -> Option.is_none (mode_of t)) in
+    let has_on_device =
+      List.exists nodes ~f:(fun t ->
+          match mode_of t with Some Ir.Tnode.On_device -> true | _ -> false)
+    in
+    let has_never_virtual =
+      List.exists nodes ~f:(fun t ->
+          match mode_of t with Some Ir.Tnode.Never_virtual -> true | _ -> false)
+    in
+    p "mixed-intent uploads span None, On_device and Never_virtual"
+      (has_none && has_on_device && has_never_virtual);
+    let%op sum = List.reduce_exn nodes ~f:(fun a b -> a + b) in
+    Train.set_materialized sum.Tensor.value;
+    let before = AC.snapshot () in
+    let ctx = Context.auto () in
+    let ctx =
+      List.foldi nodes ~init:ctx ~f:(fun k ctx t -> Transfer.put ctx t.Tensor.value (values k))
+    in
+    let after = AC.snapshot () in
+    let pools = after.live_working_pools - before.live_working_pools in
+    let bytes = after.live_working_bytes - before.live_working_bytes in
+    let uploaded =
+      List.sum
+        (module Int)
+        nodes
+        ~f:(fun t -> Ir.Tnode.num_elems t.Tensor.value * Ir.Ops.prec_in_bytes Ir.Ops.single)
+    in
+    Stdio.eprintf
+      "mixed-intent uploads: %d pools, %d bytes for %d uploaded (not part of the golden)\n%!" pools
+      bytes uploaded;
+    pf "%d mixed-intent uploads took at most 1 + ceil(log2 %d) working pools" n n
+      (pools <= 1 + ceil_log2 n);
+    p "mixed-intent uploads' pools hold at most twice the bytes uploaded" (bytes <= 2 * uploaded);
+    let uploaded_ctx = ctx in
+    let linked =
+      match Context.compile ~name:"svpc_mixed_sum" ctx (Train.forward sum) Ir.Indexing.Empty with
+      | linked -> Ok linked
+      | exception Utils.User_error msg -> Error msg
+    in
+    gated
+      ~when_:(String.equal backend_name "metal")
+      ~on:backend_name
+      "the routine reading mixed-intent uploads linked within Metal's pool binding budget"
+      (Result.is_ok linked);
+    let ctx, routine =
+      match linked with
+      | Ok linked -> linked
+      | Error msg -> failwith ("svpc_mixed_sum did not link: " ^ msg)
+    in
+    let ctx = Context.run ctx routine in
+    let expected_sum =
+      Array.init len ~f:(fun i ->
+          List.sum (module Float) (List.init n ~f:Fn.id) ~f:(fun k -> value k i))
+    in
+    p_all2 "the routine sums every mixed-intent upload"
+      (Context.get_values ctx sum.Tensor.value)
+      expected_sum ~f:Float.equal;
+    p_alli "every mixed-intent node reads back its own upload" nodes ~f:(fun k t ->
+        Array.equal Float.equal (Context.get_values ctx t.Tensor.value) (values k));
+    Context.release ctx;
+    Context.release uploaded_ctx;
+    releases_everything ~before
+      "releasing mixed-intent upload contexts leaves no working pools or context owners";
+    let before_reuse = AC.snapshot () in
+    let on_dev =
+      List.init 3 ~f:(fun k ->
+          TDSL.wrap_param
+            ~l:(Printf.sprintf "svpc_reuse_od%d" k)
+            ~o:[ len ]
+            (zeros ~f:(fun _ -> 0.))
+            ())
+    in
+    let plain =
+      NTDSL.term ~label:[ "svpc_reuse_none" ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] ()
+    in
+    let ctx =
+      List.foldi on_dev ~init:(Context.auto ()) ~f:(fun k ctx t ->
+          Transfer.put ctx t.Tensor.value (values (50 + k)))
+    in
+    let mid = AC.snapshot () in
+    let ctx = Transfer.put ctx plain.Tensor.value (values 53) in
+    let after_reuse = AC.snapshot () in
+    Stdio.eprintf
+      "cross-intent spare slot: %d -> %d pools, %d -> %d bytes (not part of the golden)\n%!"
+      (mid.live_working_pools - before_reuse.live_working_pools)
+      (after_reuse.live_working_pools - before_reuse.live_working_pools)
+      (mid.live_working_bytes - before_reuse.live_working_bytes)
+      (after_reuse.live_working_bytes - before_reuse.live_working_bytes);
+    p "a None-intent upload reuses spare capacity in an On_device arena"
+      (after_reuse.live_working_pools = mid.live_working_pools
+      && after_reuse.live_working_bytes = mid.live_working_bytes);
+    p "the cross-intent upload reads back its own values"
+      (Array.equal Float.equal (Context.get_values ctx plain.Tensor.value) (values 53));
+    p_alli "earlier On_device uploads stay intact after cross-intent reuse" on_dev ~f:(fun k t ->
+        Array.equal Float.equal (Context.get_values ctx t.Tensor.value) (values (50 + k)));
+    Context.release ctx;
+    releases_everything ~before:before_reuse
+      "releasing cross-intent reuse context leaves no working pools or context owners"
+
   let () =
     List.iter
       [
@@ -528,6 +649,7 @@ struct
         ("same node siblings", case_same_node_siblings);
         ("trimmed tail", case_trimmed_tail);
         ("reused tail ledger", case_reused_tail_ledger);
+        ("mixed intent packing", case_mixed_intent_packing);
       ]
       ~f:(fun (label, run) -> Verdict.case label run)
 end

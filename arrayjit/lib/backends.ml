@@ -627,14 +627,16 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
      location ([Backend_intf.holds_tenant], gh-ocannl-1328): a sibling holding the same node
      elsewhere is no owner of this pool, and its upload would be freed under it.
 
-     First fit, among arenas of the same residency hint that this value may extend. The first arena
-     of a residency hint this value holds a tenant of is sized exactly to its node, so a lone upload
-     costs what it always did; each later one targets the capacity that hint's arenas held by this
-     value hold so far, rounded up to the node's alignment so that the padding between tenants
-     cannot eat the room the doubling promised. Sibling-only arenas do not count (gh-ocannl-1204):
-     [k] forks each uploading one node take [k] exact pools, not a doubling series. Capacities
-     double: [n] consecutive uploads take O(log n) pools, and the unused room is bounded by the
-     capacity already filled. A node over the per-pool cap gets an exact pool of its own, as before.
+     First fit, among arenas that this value may extend. Every slab of a backend has one storage
+     mode (BE-26) and upload arenas are working pools owned by the upload lineage, so arenas are not
+     split by [memory_mode_intent] (gh-ocannl-2694). The first arena this value holds a tenant of is
+     sized exactly to its node, so a lone upload costs what it always did; each later one targets
+     the capacity the arenas held by this value hold so far, rounded up to the node's alignment so
+     that the padding between tenants cannot eat the room the doubling promised. Sibling-only arenas
+     do not count (gh-ocannl-1204): [k] forks each uploading one node take [k] exact pools, not a
+     doubling series. Capacities double: [n] consecutive uploads take O(log n) pools, and the unused
+     room is bounded by the capacity already filled. A node over the per-pool cap gets an exact pool
+     of its own, as before.
 
      Returns the location and the [release] that gives it back if the upload fails: a fresh arena is
      freed and forgotten, a bump into an existing one is rolled back (only if still on top, which it
@@ -644,15 +646,11 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
     let device = ctx.device in
     let arenas = ctx.upload_arenas in
     let size_in_bytes, align = layout_item tn in
-    let mode = Option.map tn.Tn.memory_mode_intent ~f:fst in
     let align_up off = (off + align - 1) / align * align in
-    let same_mode (a : Backend_intf.upload_arena) =
-      [%equal: Tn.memory_mode option] a.arena_mode mode
-    in
     let holds_tenant = Backend_intf.holds_tenant ctx.ctx_buffers in
     let fits (a : Backend_intf.upload_arena) =
       let last = List.hd_exn a.tenants in
-      same_mode a && align_up last.bump + size_in_bytes <= a.capacity && holds_tenant a last
+      align_up last.bump + size_in_bytes <= a.capacity && holds_tenant a last
     in
     match List.find arenas.arenas ~f:fits with
     | Some a ->
@@ -672,10 +670,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
            simultaneously held fork's arena over the last. *)
         let holds (a : Backend_intf.upload_arena) = List.exists a.tenants ~f:(holds_tenant a) in
         let minted =
-          List.sum
-            (module Int)
-            arenas.arenas
-            ~f:(fun a -> if same_mode a && holds a then a.capacity else 0)
+          List.sum (module Int) arenas.arenas ~f:(fun a -> if holds a then a.capacity else 0)
         in
         let capacity =
           if size_in_bytes >= cap then size_in_bytes
@@ -691,7 +686,6 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
         let a : Backend_intf.upload_arena =
           {
             arena_pool_id = pool_id;
-            arena_mode = mode;
             capacity;
             tenants = [ { tenant = tn; tenant_offset = 0; bump = size_in_bytes } ];
           }
