@@ -30,12 +30,13 @@
 
    Scenario 11 (CUDA/HIP hardware-gated leg, gh-ocannl-2571) exercises real CUDA/HIP
    [destroy_graphs] release hooks concurrently across multi-domain upload forks: (11a) deterministic
-   in-flight partial [Graph_exec_before_destroy] failure across two cached graph execs while the
-   sibling domain probes [graph_cache.lock] under [hooks_mutex], verifies live upload-fork reads,
-   enters [Context.release] through [Finalize_before_free], waits behind [hooks_mutex], and retries
-   only the failed exec key; (11b) 20-trial concurrent failing upload-fork stress race proving zero
-   dropped hooks, silent oks, or leaked graph execs; and (11c) an uninjected concurrent upload-fork
-   control proving exact single destruction. *)
+   in-flight partial [Graph_exec_before_destroy] failure across two cached graph execs verifying
+   [graph_cache.lock] is free while [destroy_graphs] is paused under [hooks_mutex], live upload-fork
+   reads succeed, a concurrent [Context.add_release_hook] probe and sibling [Context.release] wait
+   behind [hooks_mutex], and the sibling retries only the failed exec key; (11b) 20-trial concurrent
+   failing upload-fork stress race proving zero dropped hooks, exact per-domain injected failures,
+   and zero leaked graph execs; and (11c) an uninjected concurrent upload-fork control proving exact
+   single destruction. *)
 
 open Base
 open Verdict.Claims
@@ -1288,13 +1289,16 @@ let () =
 
     (* 11a: deterministic in-flight partial [destroy_graphs] failure across two cached graph execs
        on upload forks [f1] and [f2]. While Domain A pauses inside [destroy_graphs] holding
-       [hooks_mutex], Domain B acquires [graph_cache.lock] via [live_graph_execs] (proving no
-       deadlock), reads both shared routine output and its own host upload on [f2], enters
-       [Context.release f2] through [Finalize_before_free], blocks on [hooks_mutex], and retries
-       ONLY the failed exec key cleanly once Domain A restores it. *)
+       [hooks_mutex], Domain B acquires [graph_cache.lock] via [live_graph_execs] (proving
+       [graph_cache.lock] is free while [destroy_graphs] is paused under [hooks_mutex]), reads both
+       shared routine output and its own host upload on [f2], probes [hooks_mutex] directly via
+       [Context.add_release_hook f1], enters [Context.release f2] through [Finalize_before_free],
+       blocks on [hooks_mutex], and retries ONLY the failed exec key cleanly once Domain A restores
+       it. *)
     in_leg ~leg:gpu_graph_leg
-      "scenario 11a (gpu upload-fork destroy_graphs): partial destroy failure serializes across \
-       hooks_mutex -> graph_cache.lock and sibling retries exact failed key" (fun label ->
+      "scenario 11a (gpu upload-fork destroy_graphs): graph_cache.lock is free while \
+       destroy_graphs is paused under hooks_mutex and sibling retries exact failed key"
+      (fun label ->
         let live0 = count ctx0 "live_graph_execs" in
         let created0 = count ctx0 "graph_execs_created" in
         let destroyed0 = count ctx0 "graph_execs_destroyed" in
@@ -1399,13 +1403,13 @@ let () =
         let f2_mid_u2_ok = match !f2_mid_u2 with [| 61.; 62.; 63.; 64. |] -> true | _ -> false in
         Stdio.eprintf
           "(not part of the golden) scenario11a (%s): live=%d->%d->%d->%d created_delta=%d \
-           destroyed_delta=%d->%d keys_a=%d retry_b=%d third_hits=%d probe_dead=%b late_hook=%d \
-           a=%s b=%s\n\
+           destroyed_delta=%d->%d keys_a=%d retry_b=%d third_hits=%d b_early=%b probe_dead=%b \
+           late_hook=%d a=%s b=%s\n\
            %!"
           backend live0 live_cached !live_mid live_after_pair (created_cached - created0)
           (destroyed_after_pair - destroyed0)
           (destroyed_after_third - destroyed0)
-          (List.length !destroy_keys_a) (List.length !retry_keys_b) !third_hits
+          (List.length !destroy_keys_a) (List.length !retry_keys_b) !third_hits r.b_returned_early
           (Atomic.get probe_dead_error) (Atomic.get late_hook_ran)
           (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
           (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m);
