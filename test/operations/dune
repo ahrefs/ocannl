@@ -7623,6 +7623,11 @@
 ; gh-ocannl-2693: concurrent two-domain opens of one CUDA or HIP device ordinal must serialize
 ; initialization so printf FIFO setup runs once and only one stream is created (cuda and hip only).
 
+(library
+ (name device_open_probe_common)
+ (modules device_open_probe_common)
+ (libraries base unix mtime mtime.clock.os))
+
 (test
  (name device_open_race)
  (package neural_nets_lib)
@@ -7638,6 +7643,7 @@
   mtime.clock.os
   fresh_process
   ll_test
+  device_open_probe_common
   arrayjit.verdict
   arrayjit.utils
   arrayjit.context

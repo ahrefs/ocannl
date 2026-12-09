@@ -263,9 +263,7 @@
  (modules device_open_probe_cuda)
  (libraries
   base
-  unix
-  mtime
-  mtime.clock.os
+  device_open_probe_common
   cudajit_stub
   cuda_backend_stub_check
   arrayjit.ir))
@@ -284,9 +282,7 @@
  (modules device_open_probe_hip)
  (libraries
   base
-  unix
-  mtime
-  mtime.clock.os
+  device_open_probe_common
   hipjit_stub
   hip_backend_stub_check
   arrayjit.ir))

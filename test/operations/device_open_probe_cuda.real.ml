@@ -3,45 +3,6 @@ module Cu = Cuda
 
 let available = true
 
-type hook_counts = {
-  init_calls : int;
-  init_overlap : bool;
-  set_limit_calls : int;
-  stream_create_calls : int;
-  barrier_overlap : bool;
-  messages : string list;
-}
-
-let elapsed_s counter = Mtime.Span.to_float_ns (Mtime_clock.count counter) /. 1e9
-
-let make_rendezvous ~wait_s =
-  let lock = Stdlib.Mutex.create () in
-  let domains = ref [] in
-  let overlap = Atomic.make false in
-  let enter () =
-    let self = (Stdlib.Domain.self () :> int) in
-    let first_for_me, distinct_count =
-      Stdlib.Mutex.protect lock (fun () ->
-          if List.mem !domains self ~equal:Int.equal then (false, List.length !domains)
-          else (
-            domains := self :: !domains;
-            (true, List.length !domains)))
-    in
-    if first_for_me then (
-      if distinct_count >= 2 then Atomic.set overlap true
-      else
-        let started = Mtime_clock.counter () in
-        while
-          Stdlib.Mutex.protect lock (fun () -> List.length !domains < 2)
-          && Float.(elapsed_s started < wait_s)
-        do
-          Unix.sleepf 0.005
-        done;
-        if Stdlib.Mutex.protect lock (fun () -> List.length !domains >= 2) then
-          Atomic.set overlap true)
-  in
-  (enter, overlap)
-
 let with_open_hook ~init_barrier ~open_barrier f =
   let previous = !Cu.cuda_call_hook in
   let init_calls = Atomic.make 0 in
@@ -50,8 +11,12 @@ let with_open_hook ~init_barrier ~open_barrier f =
   let active = Atomic.make true in
   let msg_lock = Stdlib.Mutex.create () in
   let messages = ref [] in
-  let on_init_barrier, init_overlap = make_rendezvous ~wait_s:0.15 in
-  let on_open_barrier, barrier_overlap = make_rendezvous ~wait_s:0.25 in
+  let on_init_barrier, both_domains_reached_driver_init =
+    Device_open_probe_common.make_rendezvous ~wait_s:0.15
+  in
+  let on_open_barrier, both_domains_reached_init =
+    Device_open_probe_common.make_rendezvous ~wait_s:0.25
+  in
   Cu.cuda_call_hook :=
     Some
       (fun ~message ~status ->
@@ -69,13 +34,13 @@ let with_open_hook ~init_barrier ~open_barrier f =
     ~f:(fun () ->
       let result = f () in
       Atomic.set active false;
-      let counts =
+      let counts : Device_open_probe_common.hook_counts =
         {
           init_calls = Atomic.get init_calls;
-          init_overlap = Atomic.get init_overlap;
+          both_domains_reached_driver_init = Atomic.get both_domains_reached_driver_init;
           set_limit_calls = Atomic.get set_limit_calls;
           stream_create_calls = Atomic.get stream_create_calls;
-          barrier_overlap = Atomic.get barrier_overlap;
+          both_domains_reached_init = Atomic.get both_domains_reached_init;
           messages = Stdlib.Mutex.protect msg_lock (fun () -> List.rev !messages);
         }
       in

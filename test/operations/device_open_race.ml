@@ -5,16 +5,17 @@
    Three fresh child processes exercise the paths under routine logging
    ([debug_log_from_routines=true], [log_level=2]): 1. [prewarmed-open-race]
    ([device_init_deadline=0]): pre-warms driver discovery so both domains race directly into
-   [get_device ~ordinal:0], with a driver-hook barrier right before the printf FIFO check; asserts
-   no concurrent overlap inside device init, one [set_limit] call on CUDA (unset on HIP where ROCm
-   returns [HIP_ERROR_UNSUPPORTED_LIMIT]), one stream creation, one live stream, the configured FIFO
-   size in effect on CUDA, and clean execution of a routine-logged kernel on both returned contexts.
-   2. [cold-open-race] ([device_init_deadline=0]): starts completely cold (no prior [num_devices])
-   with a rendezvous at both driver init ([cu_init]/[hip_init]) and pre-FIFO device init so both
-   locks are exercised independently; asserts one driver init, no overlap, and one stream. 3.
-   [deadline-open-race] ([device_init_deadline=10]): races a guarded [Context.cuda]/[Context.hip]
-   call against an unwrapped [Impl.get_device] call under the active watchdog deadline to verify
-   lock-order freedom from deadlock and single initialization. *)
+   [get_device ~ordinal:0], with a driver-hook rendezvous right before the printf FIFO check;
+   asserts only one domain reaches cold device init, one stream creation, one live stream, and clean
+   execution of a routine-logged kernel on both returned contexts (plus one [set_limit] call and the
+   configured FIFO size in a CUDA-only leg; on HIP, ROCm returns [HIP_ERROR_UNSUPPORTED_LIMIT] for
+   [hipLimitPrintfFifoSize], so the HIP child clears [hip_printf_fifo_size]). 2. [cold-open-race]
+   ([device_init_deadline=0]): starts completely cold (no prior [num_devices]) with a rendezvous at
+   both driver init ([cu_init]/[hip_init]) and pre-FIFO device init so both locks are exercised
+   independently; asserts one driver init, only one domain reaching each cold-init hook, and one
+   stream. 3. [deadline-open-race] ([device_init_deadline=10]): races a guarded
+   [Context.cuda]/[Context.hip] call against an unwrapped [Impl.get_device] call under the active
+   watchdog deadline to verify lock-order freedom from deadlock and single initialization. *)
 
 open Base
 open Verdict.Claims
@@ -23,72 +24,25 @@ let fifo_bytes = 2_097_152
 let child_timeout_s = 60.0
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 
-type counts_view = {
-  init_calls : int;
-  init_overlap : bool;
-  set_limit_calls : int;
-  stream_create_calls : int;
-  barrier_overlap : bool;
-  messages : string list;
-}
-
 module type Probe = sig
   val available : bool
-  val with_open_hook : init_barrier:bool -> open_barrier:bool -> (unit -> 'a) -> 'a * counts_view
+
+  val with_open_hook :
+    init_barrier:bool ->
+    open_barrier:bool ->
+    (unit -> 'a) ->
+    'a * Device_open_probe_common.hook_counts
+
   val live_streams : unit -> int
   val printf_fifo_size : ordinal:int -> int
   val num_devices : unit -> int
   val get_device_id_unwrapped : ordinal:int -> int
 end
 
-let wrap_cuda () : (module Probe) =
-  (module struct
-    let available = Device_open_probe_cuda.available
-
-    let with_open_hook ~init_barrier ~open_barrier f =
-      let res, c = Device_open_probe_cuda.with_open_hook ~init_barrier ~open_barrier f in
-      ( res,
-        {
-          init_calls = c.init_calls;
-          init_overlap = c.init_overlap;
-          set_limit_calls = c.set_limit_calls;
-          stream_create_calls = c.stream_create_calls;
-          barrier_overlap = c.barrier_overlap;
-          messages = c.messages;
-        } )
-
-    let live_streams = Device_open_probe_cuda.live_streams
-    let printf_fifo_size = Device_open_probe_cuda.printf_fifo_size
-    let num_devices = Device_open_probe_cuda.num_devices
-    let get_device_id_unwrapped = Device_open_probe_cuda.get_device_id_unwrapped
-  end)
-
-let wrap_hip () : (module Probe) =
-  (module struct
-    let available = Device_open_probe_hip.available
-
-    let with_open_hook ~init_barrier ~open_barrier f =
-      let res, c = Device_open_probe_hip.with_open_hook ~init_barrier ~open_barrier f in
-      ( res,
-        {
-          init_calls = c.init_calls;
-          init_overlap = c.init_overlap;
-          set_limit_calls = c.set_limit_calls;
-          stream_create_calls = c.stream_create_calls;
-          barrier_overlap = c.barrier_overlap;
-          messages = c.messages;
-        } )
-
-    let live_streams = Device_open_probe_hip.live_streams
-    let printf_fifo_size = Device_open_probe_hip.printf_fifo_size
-    let num_devices = Device_open_probe_hip.num_devices
-    let get_device_id_unwrapped = Device_open_probe_hip.get_device_id_unwrapped
-  end)
-
 let probe_for_backend () : ((module Probe) * (unit -> Context.t)) option =
   match backend_name with
-  | "cuda" -> Some (wrap_cuda (), fun () -> Context.cuda ~ordinal:0 ())
-  | "hip" -> Some (wrap_hip (), fun () -> Context.hip ~ordinal:0 ())
+  | "cuda" -> Some ((module Device_open_probe_cuda : Probe), fun () -> Context.cuda ~ordinal:0 ())
+  | "hip" -> Some ((module Device_open_probe_hip : Probe), fun () -> Context.hip ~ordinal:0 ())
   | _ -> None
 
 (* Two-party start gate so both domains enter [get_device] together rather than sequentially. *)
@@ -149,13 +103,14 @@ let summarize_messages msgs =
   in
   String.concat ~sep:"," (loop [] msgs)
 
-let report_counts ~live_streams counts =
+let report_counts ~live_streams (counts : Device_open_probe_common.hook_counts) =
   Stdio.eprintf "hook_messages=%s (not part of the golden)\n%!" (summarize_messages counts.messages);
   Stdio.printf "RESULT init_calls=%d\n%!" counts.init_calls;
-  Stdio.printf "RESULT init_overlap=%s\n%!" (flag counts.init_overlap);
+  Stdio.printf "RESULT both_domains_reached_driver_init=%s\n%!"
+    (flag counts.both_domains_reached_driver_init);
   Stdio.printf "RESULT set_limit_calls=%d\n%!" counts.set_limit_calls;
   Stdio.printf "RESULT stream_create_calls=%d\n%!" counts.stream_create_calls;
-  Stdio.printf "RESULT barrier_overlap=%s\n%!" (flag counts.barrier_overlap);
+  Stdio.printf "RESULT both_domains_reached_init=%s\n%!" (flag counts.both_domains_reached_init);
   Stdio.printf "RESULT live_streams=%d\n%!" live_streams
 
 let child_open_race ~prewarm ~run_kernels () =
@@ -267,7 +222,7 @@ let run_child ~deadline ~mode =
   (* AMD ROCm rejects [hipDeviceSetLimit(hipLimitPrintfFifoSize, ...)] with
      [HIP_ERROR_UNSUPPORTED_LIMIT] (observed on minix-amd-linux), so the HIP leg explicitly clears
      [hip_printf_fifo_size] (overriding ambient env and config file) while still exercising the same
-     [get_device] critical-section barrier right before the FIFO guard and stream creation. *)
+     [get_device] critical-section rendezvous right before the FIFO guard and stream creation. *)
   let fifo_args =
     match backend_name with
     | "cuda" -> [ "--ocannl_cuda_printf_fifo_size=" ^ Int.to_string fifo_bytes ]
@@ -317,26 +272,21 @@ let () =
           ~when_:(String.equal backend_name "cuda" || String.equal backend_name "hip")
           ~on:backend_name ()
       in
+      let cuda_leg =
+        Verdict.sub_leg leg ~when_:(lazy (String.equal backend_name "cuda")) ~on:backend_name
+      in
       let prewarmed = lazy (run_child ~deadline:"0" ~mode:"prewarmed-open-race") in
       let cold = lazy (run_child ~deadline:"0" ~mode:"cold-open-race") in
       let with_deadline = lazy (run_child ~deadline:"10" ~mode:"deadline-open-race") in
-      let fifo_setup_ok has =
-        if String.equal backend_name "cuda" then
-          has "set_limit_calls=1" && has "fifo_at_least_configured=yes"
-        else has "set_limit_calls=0"
-      in
-      let deadline_set_limit_ok has =
-        if String.equal backend_name "cuda" then has "set_limit_calls=1"
-        else has "set_limit_calls=0"
-      in
       in_leg ~leg
-        "concurrent prewarmed two-domain open of ordinal 0 configures printf FIFO once and creates \
-         one stream" (fun label ->
+        "concurrent prewarmed two-domain open of ordinal 0 initializes once and creates one stream"
+        (fun label ->
           let exited_0, has = Lazy.force prewarmed in
           p label
-            (exited_0 && has "both_ok=yes" && has "init_calls=0" && has "init_overlap=no"
-           && has "barrier_overlap=no" && fifo_setup_ok has && has "stream_create_calls=1"
-           && has "live_streams=1"));
+            (exited_0 && has "both_ok=yes" && has "init_calls=0"
+            && has "both_domains_reached_driver_init=no"
+            && has "both_domains_reached_init=no"
+            && has "stream_create_calls=1" && has "live_streams=1"));
       in_leg ~leg
         "both contexts from the concurrent open run a routine-logged kernel cleanly with exact \
          values" (fun label ->
@@ -347,14 +297,28 @@ let () =
          race" (fun label ->
           let exited_0, has = Lazy.force cold in
           p label
-            (exited_0 && has "both_ok=yes" && has "init_calls=1" && has "init_overlap=no"
-           && has "barrier_overlap=no" && fifo_setup_ok has && has "stream_create_calls=1"
-           && has "live_streams=1"));
+            (exited_0 && has "both_ok=yes" && has "init_calls=1"
+            && has "both_domains_reached_driver_init=no"
+            && has "both_domains_reached_init=no"
+            && has "stream_create_calls=1" && has "live_streams=1"));
       in_leg ~leg
         "concurrent guarded and unwrapped open of ordinal 0 under device_init_deadline completes \
          without deadlock and creates one stream" (fun label ->
           let exited_0, has = Lazy.force with_deadline in
           p label
-            (exited_0 && has "both_ok=yes" && has "init_calls=1" && has "init_overlap=no"
-           && has "barrier_overlap=no" && deadline_set_limit_ok has && has "stream_create_calls=1"
-           && has "live_streams=1" && has "same_device=yes"))
+            (exited_0 && has "both_ok=yes" && has "init_calls=1"
+            && has "both_domains_reached_driver_init=no"
+            && has "both_domains_reached_init=no"
+            && has "stream_create_calls=1" && has "live_streams=1" && has "same_device=yes"));
+      in_leg ~leg:cuda_leg
+        "concurrent CUDA opens configure printf FIFO once to at least the requested size"
+        (fun label ->
+          let ex_p, has_p = Lazy.force prewarmed in
+          let ex_c, has_c = Lazy.force cold in
+          let ex_d, has_d = Lazy.force with_deadline in
+          p label
+            (ex_p && ex_c && ex_d && has_p "set_limit_calls=1"
+            && has_p "fifo_at_least_configured=yes"
+            && has_c "set_limit_calls=1"
+            && has_c "fifo_at_least_configured=yes"
+            && has_d "set_limit_calls=1"))
