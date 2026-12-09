@@ -162,3 +162,59 @@ let () =
     (Option.is_none (Asgns.find_map_leaves (Block_comment ("empty", Noop)) ~f:(fun _ -> Some ())));
   claim "find_map_leaves: a program where every statement maps to None answers None"
     (Option.is_none (Asgns.find_map_leaves code ~f:(fun _ -> None)))
+
+(* gh-ocannl-2688: [filter_leaves] drops non-matching statements to [Noop], visits statements in
+   execution order without forcing lazy fields, and preserves the [Seq] / [Block_comment]
+   scaffolding (including comment-derived routine names when every statement under a comment is
+   dropped). *)
+let () =
+  let dropped_outer = node "vrq_filter_dropped_outer" in
+  let kept_inner = node "vrq_filter_kept_inner" in
+  let dropped_later = node "vrq_filter_dropped_later" in
+  let src = node "vrq_filter_src" in
+  let fetch array = Asgns.Leaf (Fetch { array; fetch_op = Constant 0.; dims = unforced "dims" }) in
+  let copy lhs = accum lhs (Unop { op = Ir.Ops.Identity; rhs = Node src }) in
+  let code =
+    Asgns.Seq
+      ( Block_comment ("outer", Seq (fetch dropped_outer, Block_comment ("inner", copy kept_inner))),
+        fetch dropped_later )
+  in
+  let visited = ref [] in
+  let filtered =
+    Asgns.filter_leaves code ~f:(function
+      | Asgns.Fetch { array; _ } ->
+          visited := array :: !visited;
+          false
+      | Asgns.Accum_op { lhs; _ } | Asgns.Set_vec_unop { lhs; _ } ->
+          visited := lhs :: !visited;
+          true)
+  in
+  let visits = List.rev !visited in
+  p "filter_leaves visits every statement in execution order"
+    (List.equal Tn.equal visits [ dropped_outer; kept_inner; dropped_later ]);
+  let shape_preserved =
+    match filtered with
+    | Asgns.Seq
+        ( Block_comment ("outer", Seq (Noop, Block_comment ("inner", Leaf (Accum_op { lhs; _ })))),
+          Noop ) ->
+        Tn.equal lhs kept_inner
+    | _ -> false
+  in
+  p "filter_leaves drops rejected leaves to Noop, keeps accepted ones, and preserves scaffolding"
+    shape_preserved;
+  let all_dropped = Asgns.filter_leaves code ~f:(fun _ -> false) in
+  let remaining = Asgns.fold_leaves all_dropped ~init:0 ~f:(fun n _ -> n + 1) in
+  p "filter_leaves dropping every leaf preserves comment-derived name and leaves zero statements"
+    (remaining = 0 && Option.equal String.equal (Asgns.derived_name all_dropped) (Some "outer"));
+  let empty_calls = ref 0 in
+  let empty_tree = Asgns.Block_comment ("empty", Noop) in
+  let filtered_empty =
+    Asgns.filter_leaves empty_tree ~f:(fun _ ->
+        Int.incr empty_calls;
+        false)
+  in
+  let empty_preserved =
+    match filtered_empty with Asgns.Block_comment ("empty", Noop) -> true | _ -> false
+  in
+  p "filter_leaves on scaffolding without leaves calls f zero times and preserves the scaffolding"
+    (!empty_calls = 0 && empty_preserved)

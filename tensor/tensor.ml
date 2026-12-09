@@ -709,13 +709,13 @@ let%debug7_sexp rec init_params_body ?skip (t : t) : Asgns.comp =
       ~init:(Set.empty (module Tn))
       ~f:(fun reads asgns -> Set.union reads (Asgns.collect_value_reads asgns))
   in
-  let rec strip_seed_fetches = function
-    | Asgns.Leaf (Fetch { array; fetch_op = Constant_bits _; _ })
-      when Set.mem seed_reads array && Weak_discards.mem seed_literals array ->
-        Asgns.Noop
-    | Asgns.Seq (a, b) -> Asgns.Seq (strip_seed_fetches a, strip_seed_fetches b)
-    | Asgns.Block_comment (comment, body) -> Asgns.Block_comment (comment, strip_seed_fetches body)
-    | (Asgns.Noop | Asgns.Leaf _) as code -> code
+  let strip_seed_fetches asgns =
+    Asgns.filter_leaves asgns ~f:(function
+      | Asgns.Fetch { array; fetch_op = Constant_bits _; _ }
+        when Set.mem seed_reads array && Weak_discards.mem seed_literals array ->
+          false
+      (* Exhaustive on purpose: a new statement kind must say whether it can be a seed fetch. *)
+      | Asgns.Fetch _ | Asgns.Accum_op _ | Asgns.Set_vec_unop _ -> true)
   in
   let fragments =
     List.map fragments ~f:(fun asgns ->
