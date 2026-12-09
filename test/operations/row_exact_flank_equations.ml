@@ -19,17 +19,17 @@ open Verdict.Claims
    known gap (ahrefs/ocannl#2677) pins today's order-dependent verdicts where a total sizes the
    flank axis to 1 itself. These are solver tests, with no backend. *)
 
-type outcome = Solved of Row.environment | Shape_error of string | Other of string
+type 'a outcome = Solved of 'a | Shape_error of string * Row.error_trace list | Other of string
 
 let outcome f =
   match f () with
-  | env -> Solved env
-  | exception Row.Shape_error (msg, _) -> Shape_error msg
+  | result -> Solved result
+  | exception Row.Shape_error (msg, trace) -> Shape_error (msg, trace)
   | exception exn -> Other (Stdlib.Printexc.to_string exn)
 
 let describe = function
   | Solved _ -> "solved"
-  | Shape_error msg -> "Shape_error: " ^ msg
+  | Shape_error (msg, _) -> "Shape_error: " ^ msg
   | Other exn -> "other exception: " ^ exn
 
 let origin : Row.constraint_origin list = []
@@ -222,6 +222,22 @@ let basis_cases stage =
       else
         check_refused label (solve ~stage ~first:[ exact_x x (row ~dims:[ flank ] v) ] [ x_is_3 x ]))
 
+(* Refusal of a stated 0 on [a]: match the structured [Dim_mismatch [ Var v; Dim { d = 0; _ } ]]
+   payload rather than printing the message, which carries a file-wide [$id] counter. *)
+let check_refused_zero label a f =
+  let got = outcome f in
+  let ok =
+    match got with
+    | Shape_error (_, trace) ->
+        List.exists trace ~f:(function
+          | Row.Dim_mismatch [ Row.Var v; Row.Dim { d = 0; _ } ] -> Row.equal_dim_var v a
+          | _ -> false)
+    | Solved _ | Other _ -> false
+  in
+  if not ok then
+    Stdio.eprintf "%s: unexpected outcome: %s (not part of the golden)\n" label (describe got);
+  p (label ^ ": refused with a Shape_error sizing a to 0") ok
+
 (* A 0 among the exact dims: handed to a flank through a row equation it is inherited, as the
    equivalent row equation binds it; stated over the row directly, for a variable that may not be
    empty, it waits and is refused from Stage5 (docs/agent-notes/shape-inference.md, "Statement"). *)
@@ -250,19 +266,47 @@ let zero_cases stage =
   let v = fresh () in
   let a = Row.get_var () in
   let label = "{ ..v.., a } gets Exact [3; 0]" ^ at in
-  let run =
-    solve ~stage
-      [ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = exact [ 3; 0 ]; origin } ]
+  let constr =
+    [ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = exact [ 3; 0 ]; origin } ]
   in
-  if match stage with Row.Stage5 -> true | _ -> false then check_refused label run
-  else
-    let got = outcome run in
-    Stdio.printf "%s: %s\n" label (describe got);
-    p
-      (label ^ ": waits, a not sized to 0")
-      (match got with
-      | Solved env -> not (Option.equal Int.equal (Row.get_dim_val env a) (Some 0))
-      | Shape_error _ | Other _ -> false)
+  match stage with
+  | Row.Stage5 -> check_refused_zero label a (solve ~stage constr)
+  | stage -> (
+      let got = outcome (fun () -> Row.solve_inequalities ~stage constr Row.empty_env) in
+      Stdio.printf "%s: %s\n" label (describe got);
+      p (label ^ ": waits") (match got with Solved _ -> true | Shape_error _ | Other _ -> false);
+      match got with
+      | Shape_error _ | Other _ -> ()
+      | Solved (pending, env) -> (
+          pf "%s: v admits exactly 3" label (Shape_test.admits_exactly env v [ 3 ]);
+          p (label ^ ": a is unsized") (Option.is_none (Row.get_dim_from_env env a));
+          (* Carry the pending constraints and environment through the remaining pre-Stage5 closure
+             stages into Stage5 (as [Shape.finish_inference] and [Shape.derive_projections] do), so
+             the refusal proves [zero_waits] kept the held equation rather than dropping it. *)
+          let pre_stage5 =
+            List.filter [ Row.Stage2; Stage3; Stage4 ] ~f:(fun s -> Row.compare_stage s stage > 0)
+          in
+          let carried_label =
+            match List.last pre_stage5 with
+            | Some last -> label ^ ", through " ^ stage_name last
+            | None -> label
+          in
+          let carried =
+            outcome (fun () ->
+                List.fold pre_stage5 ~init:(pending, env) ~f:(fun (pending, env) s ->
+                    Row.solve_inequalities ~stage:s pending env))
+          in
+          Stdio.printf "%s: %s\n" carried_label (describe carried);
+          p
+            (carried_label ^ ": still waits, a is unsized")
+            (match carried with
+            | Solved (_pending, env) -> Option.is_none (Row.get_dim_from_env env a)
+            | Shape_error _ | Other _ -> false);
+          match carried with
+          | Shape_error _ | Other _ -> ()
+          | Solved (pending, env) ->
+              check_refused_zero (label ^ ", through Stage5") a (fun () ->
+                  snd @@ Row.solve_inequalities ~stage:Stage5 pending env)))
 
 (* Known gap, ahrefs/ocannl#2677: a total that sizes the flank axis to 1 itself, through
    [row_conjunction]'s quotient deduction, commits the broadcast top [1_(bcast_if_1)], a size fact
