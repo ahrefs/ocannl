@@ -2,13 +2,15 @@ open Base
 module Persistence = Ocannl.Persistence
 open Verdict.Claims
 
-(* gh-ocannl-2654: a checkpoint's header is bounded by the file it sits in, not by a fixed byte
-   count. A length field claiming more bytes than follow it is corrupt and refused up front, naming
-   both numbers; a header longer than the old 100,000,000-byte cap is read like any other.
+(* gh-ocannl-2654 / gh-ocannl-2682: a checkpoint's header is bounded by the file it sits in on read,
+   not by a fixed byte count, and by the 4-byte signed length field's 2^31 - 1 limit on write. On
+   read, a length field claiming more bytes than follow it is refused up front, naming both numbers,
+   while a header longer than the old 100,000,000-byte cap is read like any other. On write, a
+   header whose padded length would wrap the 32-bit signed prefix is refused before writing.
 
-   Every fixture starts from a checkpoint [Persistence.save] really wrote, so the header text is the
-   writer's own; only its length field and its trailing space padding are rewritten here. The reader
-   under test is [Persistence.metadata], which reads the header and nothing else. *)
+   Every read fixture starts from a checkpoint [Persistence.save] really wrote, so the header text
+   is the writer's own; only its length field and its trailing space padding are rewritten here. The
+   reader under test is [Persistence.metadata], which reads the header and nothing else. *)
 
 let metadata = [ ("probe", "header-bound") ]
 
@@ -101,4 +103,85 @@ let () =
   Stdio.printf "=== A header of 100,000,001 bytes ===\n";
   let big = 100_000_001 in
   p "is accepted, its metadata read back"
-    (reads_back (read_metadata (write_checkpoint ~len:big ~text ~padded_to:big)))
+    (reads_back (read_metadata (write_checkpoint ~len:big ~text ~padded_to:big)));
+
+  (* gh-ocannl-2682: the 4-byte length prefix is written with [output_binary_int] and read back as a
+     signed 32-bit integer, so any padded header past 2^31 - 1 bytes would wrap and be refused by
+     the reader. [save] refuses it before writing anything. *)
+  let limit = Persistence.max_header_bytes in
+  p "max_header_bytes matches the 4-byte signed length field limit"
+    (limit = Option.value (Int32.to_int Int32.max_value) ~default:Int.max_value);
+  let run_write_refusal ~appending ~alignment path =
+    let ctx = Context.cpu () in
+    let before_bytes = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all in
+    let outcome =
+      match
+        Persistence.save ~ctx ~appending ~alignment ~metadata (Set.empty (module Ir.Tnode)) path
+      with
+      | () -> Ok ()
+      | exception Failure msg -> Error (`Failure msg)
+      | exception exn -> Error (`Other (Exn.to_string exn))
+    in
+    let dir = Stdlib.Filename.dirname path in
+    let staging_left =
+      Array.to_list (Stdlib.Sys.readdir dir)
+      |> List.filter ~f:(Utils.Atomic_file.is_staging_file_for ~path)
+    in
+    let after_bytes = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all in
+    (match outcome with
+    | Ok () ->
+        Stdio.eprintf "save unexpectedly succeeded (file now %d bytes)\n"
+          (String.length after_bytes)
+    | Error (`Failure msg) -> Stdio.eprintf "refused: %s\n" msg
+    | Error (`Other msg) -> Stdio.eprintf "raised non-Failure: %s\n" msg);
+    (outcome, String.equal before_bytes after_bytes, staging_left)
+  in
+  let sentinel_path = Stdlib.Filename.temp_file "ocannl_header_bound_write" ".ckpt" in
+  Exn.protect
+    ~finally:(fun () ->
+      if Stdlib.Sys.file_exists sentinel_path then Stdlib.Sys.remove sentinel_path)
+    ~f:(fun () ->
+      let ctx = Context.cpu () in
+      Persistence.save ~ctx ~appending:false ~alignment:1 ~metadata
+        (Set.empty (module Ir.Tnode))
+        sentinel_path;
+
+      Stdio.printf "=== Writing a header padded to one byte past the 32-bit limit ===\n";
+      (* A tiny header with [alignment = limit + 5] pads to [limit + 1 = 2^31] bytes (plus the 4
+         length bytes equals [alignment]), the smallest length the 32-bit signed field wraps. *)
+      let over_alignment = limit + 5 in
+      let over_len = limit + 1 in
+      let names_over_and_limit = function
+        | Error (`Failure msg) ->
+            String.is_substring msg ~substring:"write_header:"
+            && String.is_substring msg ~substring:(Int.to_string over_len)
+            && String.is_substring msg ~substring:(Int.to_string limit)
+        | _ -> false
+      in
+      let outcome, unchanged, staging =
+        run_write_refusal ~appending:false ~alignment:over_alignment sentinel_path
+      in
+      p "is refused, naming the padded length and the format limit" (names_over_and_limit outcome);
+      p "leaves an existing file untouched" unchanged;
+      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging;
+
+      Stdio.printf "=== Appending with a header padded past the 32-bit limit ===\n";
+      let outcome, unchanged, staging =
+        run_write_refusal ~appending:true ~alignment:over_alignment sentinel_path
+      in
+      p "is refused, naming the padded length and the format limit" (names_over_and_limit outcome);
+      p "leaves the existing checkpoint intact" unchanged;
+      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging;
+
+      Stdio.printf "=== Writing a header with alignment = Int.max_value ===\n";
+      let outcome, unchanged, staging =
+        run_write_refusal ~appending:false ~alignment:Int.max_value sentinel_path
+      in
+      p "is refused without integer overflow, naming the format limit"
+        (match outcome with
+        | Error (`Failure msg) ->
+            String.is_substring msg ~substring:"write_header:"
+            && String.is_substring msg ~substring:(Int.to_string limit)
+        | _ -> false);
+      p "leaves the existing checkpoint intact" unchanged;
+      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging)

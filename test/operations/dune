@@ -13533,8 +13533,9 @@
  (modules peel_dead_level)
  (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.ir))
 
-; persistence_header_bound pins gh-ocannl-2654: a checkpoint header is bounded by the file
-; it sits in, not by a fixed byte count; it writes one ~100 MB checkpoint to the temp directory.
+; persistence_header_bound pins gh-ocannl-2654 and gh-ocannl-2682: a checkpoint header is bounded
+; by the file it sits in on read, and by the 4-byte signed length field's 2^31 - 1 limit on write;
+; it writes one ~100 MB checkpoint to the temp directory.
 
 (test
  ; ocannl-backend: cc -- the only context is an explicit Context.cpu (), and nothing is compiled.
@@ -13542,13 +13543,21 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules persistence_header_bound)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.ir arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.utils
+  arrayjit.verdict
+  arrayjit.ir
+  arrayjit.context)
  (preprocess
   (pps ppx_string)))
 
-; persistence_save_failures pins gh-ocannl-2655: a save that cannot read a node reports the
-; context's or the transfer's own reason under the node's id, and an appending save refused by a
-; corrupt existing checkpoint closes the file it opened.
+; persistence_save_failures pins gh-ocannl-2655 and gh-ocannl-2682: a save that cannot read a node
+; reports the context's or the transfer's own reason under the node's id, and an appending save
+; validates the existing checkpoint (header and every payload extent) like load, closing its channel
+; on every refusal.
 
 (test
  ; ocannl-backend: cc -- every context is an explicit Context.cpu (), and nothing is compiled.

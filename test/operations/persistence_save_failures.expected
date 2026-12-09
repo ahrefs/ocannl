@@ -10,3 +10,16 @@ is printed with both the id and the cause's reason: true
 every attempt is refused by the header reader: true
 no attempt leaves a descriptor open: true
 the truncated file is left as it was: true
+=== Appending onto a checkpoint with a truncated payload ===
+replacing the damaged tensor is refused as extending past the end of the file: true
+no extent-refused append leaves a descriptor open: true
+the truncated-payload file is left as it was: true
+a refused append leaves no staging file behind: true
+keeping the damaged tensor is refused by validate_extents up front: true
+appending save and load report the exact same refusal: true
+a non-appending save still overwrites the truncated file with a readable checkpoint: true
+=== Appending onto a checkpoint with an overflowing payload extent ===
+the test patched the header's byte_length to Int.max_value: true
+appending save refuses an overflowing byte_length extent: true
+the overflowing-extent file is left as it was: true
+load refuses the same overflowing byte_length extent: true

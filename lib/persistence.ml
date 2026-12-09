@@ -201,22 +201,49 @@ let checkpoint_header_of_sexp sexp =
     handles an arbitrary offset by mapping from the enclosing page boundary. *)
 let default_alignment = 32
 
-let round_up n alignment = if alignment <= 1 then n else (n + alignment - 1) / alignment * alignment
+(* The 4-byte length field is written with [Stdlib.output_binary_int] and read back as a signed
+   32-bit integer by [Stdlib.input_binary_int], so no header longer than [2^31 - 1] bytes can be
+   expressed in the format (gh-ocannl-2682). *)
+let max_header_bytes = match Int32.to_int Int32.max_value with Some n -> n | None -> Int.max_value
+
+let round_up n alignment =
+  if alignment <= 1 then n
+  else
+    let rem = n % alignment in
+    if rem = 0 then n else n + (alignment - rem)
 
 (* The header is padded with spaces up to a multiple of the alignment, so that the data section --
    which starts wherever the header ends -- begins on an aligned boundary and the payload offsets
    relative to it are absolute file alignments too. Padding the header rather than the gap after it
    keeps "the data starts at the first byte past the header" true, so a reader that predates the
-   alignment field still finds the payloads where their offsets say. *)
-let write_header oc header =
+   alignment field still finds the payloads where their offsets say.
+
+   [Stdlib.output_binary_int] writes a 4-byte length read back as a signed 32-bit integer by
+   [Stdlib.input_binary_int], so refuse before writing anything when the padded header would wrap
+   (gh-ocannl-2682). *)
+let prepare_header header =
   let sexp = sexp_of_checkpoint_header header in
   let header_str = Sexp.to_string_hum sexp in
   let len = String.length header_str in
   (* [output_binary_int] contributes the 4 bytes preceding the header string. *)
-  let padded_len = round_up (4 + len) header.alignment - 4 in
+  let pad =
+    if header.alignment <= 1 then 0
+    else
+      let rem = (4 + len) % header.alignment in
+      if rem = 0 then 0 else header.alignment - rem
+  in
+  let padded_len = len + pad in
+  if padded_len > max_header_bytes then
+    failwith
+      [%string
+        "write_header: header length %{padded_len#Int} (unpadded %{len#Int}, alignment \
+         %{header.alignment#Int}) exceeds the format's %{max_header_bytes#Int}-byte limit"];
+  (header_str, padded_len)
+
+let write_header oc ~header_str ~padded_len =
   Stdlib.output_binary_int oc padded_len;
   Stdlib.output_string oc header_str;
-  Stdlib.output_string oc (String.make (padded_len - len) ' ')
+  Stdlib.output_string oc (String.make (padded_len - String.length header_str) ' ')
 
 (* The only bound on the header is the file it sits in (gh-ocannl-2654): a length field claiming
    more bytes than follow it is corrupt, and is refused before a buffer of that size is allocated.
@@ -289,16 +316,19 @@ let open_reader ?mmap path =
   { path; ic; data_start = 0; mmap = use_mmap mmap }
 
 (* The payload extents are checked against the file size up front: mapping past the end of a file is
-   an error worth reporting against the checkpoint rather than a partially-read buffer. *)
-let validate_extents reader header =
-  let file_size = Stdlib.in_channel_length reader.ic in
+   an error worth reporting against the checkpoint rather than a partially-read buffer. An appending
+   [save] shares this check before reading or replacing anything, so writers and readers enforce one
+   validity contract (gh-ocannl-2682). *)
+let validate_extents ~path ~ic ~data_start header =
+  let file_size = Stdlib.in_channel_length ic in
+  let data_bytes = file_size - data_start in
   List.iter header.tensors ~f:(fun meta ->
       if
-        meta.offset < 0 || meta.byte_length < 0
-        || reader.data_start + meta.offset + meta.byte_length > file_size
+        meta.offset < 0 || meta.byte_length < 0 || meta.offset > data_bytes
+        || meta.byte_length > data_bytes - meta.offset
       then
         failwith
-          ("checkpoint " ^ reader.path ^ ": the payload of tensor " ^ meta_name meta
+          ("checkpoint " ^ path ^ ": the payload of tensor " ^ meta_name meta
          ^ " extends past the end of the file"))
 
 (** Ingests one tensor's payload through {!Nd.ingest_payload}: a mapping of the file where that is
@@ -408,9 +438,10 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
       Stdlib.In_channel.with_open_bin path @@ fun ic ->
       let existing_header = read_header ic in
       validate_header existing_header;
-      existing_metadata := existing_header.metadata;
       (* Read the data offset for seeking *)
       let data_start = Stdlib.pos_in ic in
+      validate_extents ~path ~ic ~data_start existing_header;
+      existing_metadata := existing_header.metadata;
       (* Read existing binary payloads for non-overlapping tensors *)
       let new_ids =
         Set.of_list (module String) (List.map new_entries ~f:(fun (m, _) -> meta_key m))
@@ -448,6 +479,20 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
         (offset + byte_length, entry_with_offset :: acc))
   in
   let entries_with_offsets = List.rev entries_with_offsets in
+  let header =
+    {
+      version = 1;
+      alignment;
+      tensors =
+        List.map entries_with_offsets ~f:(function `Existing (m, _) -> m | `New (m, _) -> m);
+      (* Like the tensors: an appending save replaces the keys it names and keeps the rest. *)
+      metadata =
+        List.filter !existing_metadata ~f:(fun (k, _) ->
+            not (List.Assoc.mem metadata k ~equal:String.equal))
+        @ metadata;
+    }
+  in
+  let header_str, padded_len = prepare_header header in
   (* A save killed between streaming and commit cannot run its own cleanup, and what it abandons is
      the size of the model. The next save of that checkpoint is the event that reclaims it — but
      only over ITS OWN staging files: a checkpoint sits among the user's other files, where another
@@ -458,20 +503,7 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
      stream into one file, and the staging artifact is removed on every failing path — including a
      rename a filesystem refuses because this process still has the target mapped. *)
   Utils.Atomic_file.with_channel ~path () ~f:(fun oc ->
-      let header =
-        {
-          version = 1;
-          alignment;
-          tensors =
-            List.map entries_with_offsets ~f:(function `Existing (m, _) -> m | `New (m, _) -> m);
-          (* Like the tensors: an appending save replaces the keys it names and keeps the rest. *)
-          metadata =
-            List.filter !existing_metadata ~f:(fun (k, _) ->
-                not (List.Assoc.mem metadata k ~equal:String.equal))
-            @ metadata;
-        }
-      in
-      write_header oc header;
+      write_header oc ~header_str ~padded_len;
       let cursor = ref 0 in
       List.iter entries_with_offsets ~f:(fun entry ->
           let meta = match entry with `Existing (m, _) -> m | `New (m, _) -> m in
@@ -517,7 +549,7 @@ let load ~ctx ?prefix_namespace ?mmap path =
       let header = read_header ic in
       validate_header header;
       let reader = { reader with data_start = Stdlib.pos_in ic } in
-      validate_extents reader header;
+      validate_extents ~path:reader.path ~ic:reader.ic ~data_start:reader.data_start header;
       (* Pre-check: verify no ID clashes before creating anything *)
       List.iter header.tensors ~f:(fun meta ->
           match Tn.find_namespaced ~namespace:(target_namespace meta) ~id:meta.id with
@@ -572,7 +604,7 @@ let restore ~ctx ?mmap ?check_metadata t_set path =
          directory entry, not this open file, so the metadata and the tensors are one snapshot. *)
       Option.iter check_metadata ~f:(fun check -> check header.metadata);
       let reader = { reader with data_start = Stdlib.pos_in ic } in
-      validate_extents reader header;
+      validate_extents ~path:reader.path ~ic:reader.ic ~data_start:reader.data_start header;
       (* Build lookup map *)
       let file_tensors =
         Map.of_alist_exn (module String) (List.map header.tensors ~f:(fun m -> (meta_key m, m)))
