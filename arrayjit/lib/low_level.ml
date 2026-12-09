@@ -758,25 +758,41 @@ let fold_scalar_children ~(stmt : 'a -> t -> 'a) ~(scalar : 'a -> scalar_t -> 'a
   | Binop (_, (v1, _), (v2, _)) -> scalar (scalar init v1) v2
   | Ternop (_, (v1, _), (v2, _), (v3, _)) -> scalar (scalar (scalar init v1) v2) v3
 
-(* Shared short-circuit signal for [exists_stmt_children] / [exists_scalar_children]; caught before
-   returning so nested calls are re-entrant without per-call exception allocation. *)
-exception Exists_found
+(* [Base.Array.exists] scans right to left; iterate left to right to match [fold_stmt_children]. *)
+let exists_array_ltr a ~f =
+  let len = Array.length a in
+  let rec go k = k < len && (f a.(k) || go (k + 1)) in
+  go 0
 
 let exists_stmt_children ~(stmt : t -> bool) ~(scalar : scalar_t -> bool)
     ?(idx : (Indexing.axis_index -> bool) option) (c : t) : bool =
-  let check f () x = if f x then Exn.raise_without_backtrace Exists_found in
-  let idx = Option.map idx ~f:check in
-  match fold_stmt_children ~stmt:(check stmt) ~scalar:(check scalar) ?idx ~init:() c with
-  | () -> false
-  | exception Exists_found -> true
+  let exists_idcs i = match idx with None -> false | Some f -> exists_array_ltr i ~f in
+  match c with
+  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
+      false
+  | Seq (a, b) -> stmt a || stmt b
+  | For_loop { body; _ } -> stmt body
+  | Scan_loop { carried; body; _ } -> List.exists carried ~f:(fun c -> scalar c.init) || stmt body
+  | If { cond = c, _; body } -> scalar c || stmt body
+  | Set { idcs; llsc; _ } -> exists_idcs idcs || scalar llsc
+  | Set_dynamic { idcs; dyn_value = v, _; llsc; _ } -> exists_idcs idcs || scalar v || scalar llsc
+  | Set_from_vec { idcs; arg = v, _; _ } -> exists_idcs idcs || scalar v
+  | Set_local (_, llsc) -> scalar llsc
+  | Tile_mma { d = _, di; a = _, ai; b = _, bi; fallback; _ } ->
+      exists_idcs di || exists_idcs ai || exists_idcs bi || stmt fallback
 
 let exists_scalar_children ~(stmt : t -> bool) ~(scalar : scalar_t -> bool)
     ?(idx : (Indexing.axis_index -> bool) option) (sc : scalar_t) : bool =
-  let check f () x = if f x then Exn.raise_without_backtrace Exists_found in
-  let idx = Option.map idx ~f:check in
-  match fold_scalar_children ~stmt:(check stmt) ~scalar:(check scalar) ?idx ~init:() sc with
-  | () -> false
-  | exception Exists_found -> true
+  let exists_idcs i = match idx with None -> false | Some f -> exists_array_ltr i ~f in
+  match sc with
+  | Constant _ | Constant_bits _ | Get_local _ -> false
+  | Embed_index i -> ( match idx with None -> false | Some f -> f i)
+  | Get (_, idcs) | Get_merge_buffer (_, idcs) -> exists_idcs idcs
+  | Get_dynamic { idcs; dyn_value = v, _; _ } -> exists_idcs idcs || scalar v
+  | Local_scope { body; orig_indices; _ } -> stmt body || exists_idcs orig_indices
+  | Unop (_, (v, _)) -> scalar v
+  | Binop (_, (v1, _), (v2, _)) -> scalar v1 || scalar v2
+  | Ternop (_, (v1, _), (v2, _), (v3, _)) -> scalar v1 || scalar v2 || scalar v3
 
 let rec map_indices ~fidx (c : t) : t =
   map_stmt_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx c
@@ -11661,63 +11677,73 @@ let validate_parallel ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_j
        never this function's to prove: the annotating pass's hazard proof, [parallel_grid_safe] and
        the renderer's store-separation check decide it. *)
     let gpu_coverage_rule = not fork_join in
-    fold_statement_positions ~init:() llc ~statement:(fun ctx () stmt ->
-        let in_grid =
-          List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
-              Option.equal equal_axis_type b.axis (Some Grid))
-        in
-        let covered () =
-          List.filter_map ctx.loops ~f:(fun (b : Access_fold.binder) ->
+    (* [Access_fold] shares the same [ctx.loops] list across sibling statements in a nest, so
+       caching by physical identity computes hardware-slot coverage once per loop context. *)
+    let cached_loops = ref [] in
+    let cached_covered = ref [] in
+    let covered_for (loops : Access_fold.binder list) =
+      if not (phys_equal loops !cached_loops) then (
+        cached_loops := loops;
+        cached_covered :=
+          List.filter_map loops ~f:(fun (b : Access_fold.binder) ->
               if Option.is_some b.axis then
                 List.Assoc.find slot_of_index ~equal:Indexing.equal_symbol b.index
-              else None)
-        in
-        let zero_out_refused = in_grid || gpu_coverage_rule in
-        match stmt with
-        | Zero_out tn ->
-            if
-              zero_out_refused
-              && (not (List.is_empty active))
-              && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
-            then
-              invalid_arg
-                ("Low_level.validate_parallel: Zero_out of materialized node " ^ Tn.debug_name tn
-               ^ " in a multi-threaded kernel: whole-node zeroing is not distributed across \
-                  hardware threads; zero via per-element writes under the annotated loops instead \
-                  (Schedule.Expand_zero expands the init into a loop nest the same geometry ops \
-                  can annotate)");
-            Access_fold.Continue ()
-        | Set { tn; _ } | Set_dynamic { tn; _ } | Set_from_vec { tn; _ } ->
-            if gpu_coverage_rule then check_covered_write ~covered:(covered ()) tn;
-            Access_fold.Continue ()
-        | Tile_mma { d = d_tn, d_idcs; a = _, a_idcs; b = _, b_idcs; lane; _ } ->
-            (* The cooperating [lane] axis must be a real enclosing [Workgroup]-typed loop: the
-               launch needs its threads, hardware backends reach the intrinsic on all of them
-               together, and serial renderers key their once-per-simdgroup guard off its index. *)
-            (match List.Assoc.find slot_of_index ~equal:Indexing.equal_symbol lane with
-            | Some (`Workgroup, _)
-              when List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
-                       Indexing.equal_symbol b.index lane) ->
-                ()
-            | _ ->
+              else None));
+      !cached_covered
+    in
+    let check_writes () =
+      fold_statement_positions ~init:() llc ~statement:(fun ctx () stmt ->
+          match stmt with
+          | Zero_out tn ->
+              let in_grid =
+                List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
+                    Option.equal equal_axis_type b.axis (Some Grid))
+              in
+              if
+                (in_grid || gpu_coverage_rule)
+                && (not (List.is_empty active))
+                && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
+              then
                 invalid_arg
-                  ("Low_level.validate_parallel: Tile_mma lane " ^ Indexing.symbol_ident lane
-                 ^ " must be bound by an enclosing Workgroup-typed loop"));
-            (* The tile is jointly owned by the simdgroup: per-lane element ownership is
-               architecture-opaque, so no base index may mention the lane. *)
-            Array.iter
-              (Array.concat [ d_idcs; a_idcs; b_idcs ])
-              ~f:(fun idx ->
-                if axis_index_mentions_symbol lane idx then
+                  ("Low_level.validate_parallel: Zero_out of materialized node " ^ Tn.debug_name tn
+                 ^ " in a multi-threaded kernel: whole-node zeroing is not distributed across \
+                    hardware threads; zero via per-element writes under the annotated loops \
+                    instead (Schedule.Expand_zero expands the init into a loop nest the same \
+                    geometry ops can annotate)");
+              Access_fold.Continue ()
+          | Set { tn; _ } | Set_dynamic { tn; _ } | Set_from_vec { tn; _ } ->
+              if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) tn;
+              Access_fold.Continue ()
+          | Tile_mma { d = d_tn, d_idcs; a = _, a_idcs; b = _, b_idcs; lane; _ } ->
+              (* The cooperating [lane] axis must be a real enclosing [Workgroup]-typed loop: the
+                 launch needs its threads, hardware backends reach the intrinsic on all of them
+                 together, and serial renderers key their once-per-simdgroup guard off its index. *)
+              (match List.Assoc.find slot_of_index ~equal:Indexing.equal_symbol lane with
+              | Some (`Workgroup, _)
+                when List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
+                         Indexing.equal_symbol b.index lane) ->
+                  ()
+              | _ ->
                   invalid_arg
-                    ("Low_level.validate_parallel: Tile_mma base indices must not mention the lane \
-                      axis " ^ Indexing.symbol_ident lane ^ " (the tile is jointly owned)"));
-            (* The tile store covers the lane slot by decree (the statement is nested under the lane
-               loop, adding its slot to [covered]); under hardware-thread mode the other active
-               slots follow the ordinary rule, and under [fork_join] none is counted. *)
-            if gpu_coverage_rule then check_covered_write ~covered:(covered ()) d_tn;
-            Access_fold.Prune ()
-        | _ -> Access_fold.Continue ()))
+                    ("Low_level.validate_parallel: Tile_mma lane " ^ Indexing.symbol_ident lane
+                   ^ " must be bound by an enclosing Workgroup-typed loop"));
+              (* The tile is jointly owned by the simdgroup: per-lane element ownership is
+                 architecture-opaque, so no base index may mention the lane. *)
+              Array.iter
+                (Array.concat [ d_idcs; a_idcs; b_idcs ])
+                ~f:(fun idx ->
+                  if axis_index_mentions_symbol lane idx then
+                    invalid_arg
+                      ("Low_level.validate_parallel: Tile_mma base indices must not mention the \
+                        lane axis " ^ Indexing.symbol_ident lane ^ " (the tile is jointly owned)"));
+              (* The tile store covers the lane slot by decree (the statement is nested under the
+                 lane loop, adding its slot to [covered]); under hardware-thread mode the other
+                 active slots follow the ordinary rule, and under [fork_join] none is counted. *)
+              if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) d_tn;
+              Access_fold.Prune ()
+          | _ -> Access_fold.Continue ())
+    in
+    check_writes ())
 
 let validate_parallel_classified ~warp_size ~reassociable ~fork_join plc llc =
   match validate_parallel ~warp_size ~reassociable ~fork_join plc llc with
@@ -11733,11 +11759,14 @@ let validate_parallel_classified ~warp_size ~reassociable ~fork_join plc llc =
    unit even though its fallback has an affine footprint: the selected intrinsic need not execute
    that fallback's scalar closing store. *)
 let has_opaque_zero_forwarding_effect ~allow_workgroup_barriers (body : t) =
-  let rec stmt = function
-    | Staged_compilation _ | Tile_mma _ -> true
-    | Workgroup_barrier -> not allow_workgroup_barriers
-    | If { body; _ } -> stmt body
-    | c -> exists_stmt_children ~stmt ~scalar c
+  let rec stmt c =
+    match classify_statement c with
+    | Opaque_effect | Cooperative_write _ -> true
+    | Sync_effect -> not allow_workgroup_barriers
+    | Guard -> ( match c with If { body; _ } -> stmt body | _ -> assert false)
+    | Benign | Structural | Zero_write _ | Indexed_write _ | Dynamic_write _ | Local_write
+    | Local_decl | Scan ->
+        exists_stmt_children ~stmt ~scalar c
   and scalar sc = exists_scalar_children ~stmt ~scalar sc in
   stmt body
 

@@ -129,3 +129,4 @@ exists_stmt_children visits the same children in order as fold_stmt_children: tr
 exists_scalar_children visits the same children in order as fold_scalar_children: true
 exists_stmt_children short-circuits at the first matching child: true
 exists_scalar_children short-circuits at the first matching child: true
+exists_stmt_children traverses a deep right-associated Seq tail-recursively: true

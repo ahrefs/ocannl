@@ -1284,4 +1284,14 @@ let () =
   p_all "exists_scalar_children short-circuits at the first matching child" multi_child_scalars
     ~f:(fun sc ->
       let found, visits = exists_visits_scalar ~stop_at:0 sc in
-      found && List.length visits = 1)
+      found && List.length visits = 1);
+  let long_seq =
+    let rec build n acc = if n = 0 then acc else build (n - 1) (LL.Seq (LL.Noop, acc)) in
+    build 200_000 LL.Workgroup_barrier
+  in
+  let rec has_barrier = function
+    | LL.Workgroup_barrier -> true
+    | c -> LL.exists_stmt_children ~stmt:has_barrier ~scalar:(Fn.const false) c
+  in
+  p "exists_stmt_children traverses a deep right-associated Seq tail-recursively"
+    (has_barrier long_seq)
