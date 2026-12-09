@@ -715,8 +715,8 @@ type hardware_limits = {
           shallow K-tiles without confounding block-tile area. A FITTED constant
           ([benchmarks/gh1600_txn_fit.py --barrier-rate]), per measured device class. Overridable by
           config [model_barrier_rate]; [None] where unmeasured, which adds no term. Read by the leaf
-          ranking ([model_default], [model_explain], and model-ordered [seeded_params_judged]); the
-          [auto] seeding gate's preset comparison prices no barriers. Same cache identity as
+          ranking ([model_default], [model_explain], and model-ordered [seeded_params]); the [auto]
+          seeding gate's preset comparison prices no barriers. Same cache identity as
           {!field-cache_capacity_bytes}. *)
   mma_peak_f16 : mma_peak option; [@sexp.option]
       (** [Reporting] (see {!limits_key}): advisory dense matrix-unit peak for FP16 operands, in
