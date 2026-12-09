@@ -43,9 +43,7 @@ let ladder_for ~vector_bytes ~elt_bytes ~n =
 
 let default_rm ~m = min rm_cap m
 
-(* The largest [rn] the seeding budget admits beside [rm] rows: [rm * rn + rm + rn <= budget]. Used
-   by [alternatives] and [rm_twin]; [check] enforces the physical [resident_floor] instead, so
-   requests can name tiles the file holds without pushing the row-major [rm_twin] into a spill. *)
+(* The largest [rn] the budget admits beside [rm] rows: [rm * rn + rm + rn <= budget]. *)
 let rn_budget_cap ~vector_registers ~rm = (budget ~vector_registers - rm) / (rm + 1)
 
 type coverage = { m_full : int; n_full : int; tail_widths : int list }
@@ -145,22 +143,13 @@ let check ~(file : Vector_file.t) ~elt_bytes ~m ~n t =
   else if t.rm > m then Error (Printf.sprintf "rm=%d exceeds the row extent m=%d" t.rm m)
   else if width t > n then
     Error (Printf.sprintf "width rn*lanes=%d exceeds the column extent n=%d" (width t) n)
-  else
-    (* Compare [resident_floor t <= vector_registers] without multiplying [rm * rn] first, so an
-       oversized request cannot wrap a machine int past the check. *)
-    let avail = vector_registers - min t.rm t.rn - 1 in
-    if avail < 1 || t.rm > avail / t.rn then
-      if t.rm <= Int.max_value / t.rn && t.rm * t.rn <= Int.max_value - min t.rm t.rn - 1 then
-        Error
-          (Printf.sprintf
-             "%d resident registers (rm*rn + min(rm, rn) + 1) exceed the %d-register vector file"
-             (resident_floor t) vector_registers)
-      else
-        Error
-          (Printf.sprintf
-             "resident registers of %s (rm*rn + min(rm, rn) + 1) exceed the %d-register vector file"
-             (to_string t) vector_registers)
-    else Ok ()
+  else if live_registers t > budget ~vector_registers then
+    Error
+      (Printf.sprintf
+         "%d live registers (rm*rn + rm + rn) exceed the %d-register budget of a %d-register \
+          vector file"
+         (live_registers t) (budget ~vector_registers) vector_registers)
+  else Ok ()
 
 let alternatives ~(file : Vector_file.t) ~elt_bytes ~m ~n =
   let { Vector_file.bytes = vector_bytes; registers = vector_registers } = file in

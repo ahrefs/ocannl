@@ -1829,7 +1829,9 @@ files.
   `Low_level.Tile_mma`; `C_syntax.try_register_tile` honours a request EXACTLY or declines it to
   the scalar fallback with the violated rule (`Register_tile.check`: a lane count on the file's
   ladder that `n` fills, `rm <= m`, `rn * lanes <= n`, `rm*rn + rm + rn` within the 19/34-register
-  budget) — never substitutes, so a candidate timed under a geometry label ran that geometry or
+  budget — deliberately retained over `resident_floor` in gh-ocannl-2645; see
+  `backend-precision-and-simd.md` for the row-major B-first count and NEON/AVX2 timing) — never
+  substitutes, so a candidate timed under a geometry label ran that geometry or
   ran scalar, and the census says which. `None` is the renderer's ranking model,
   `Register_tile.default` — since gh-ocannl-620 a reuse-only ranking in vector-issue slots over
   `Register_tile.coverage` (the full passes plus the column tail as a narrower tile), with no

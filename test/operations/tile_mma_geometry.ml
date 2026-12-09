@@ -18,9 +18,9 @@
    - The emission, on the C backends (every leg is [Verdict.skipped] elsewhere — the register tiling
    is theirs): a requested geometry renders as requested (the emitted header names it and says it
    came from the schedule) and matches the serial twin bitwise; a request the rules reject — over
-   the register file's resident floor, or wider than the column extent — declines to the scalar
-   fallback, so the routine's label says [Scalar_fallback] rather than crediting a tile that never
-   ran, and the values still match; the unrequested rendering carries exactly the geometry
+   the live-register budget, or wider than the column extent — declines to the scalar fallback, so
+   the routine's label says [Scalar_fallback] rather than crediting a tile that never ran, and the
+   values still match; the unrequested rendering carries exactly the geometry
    [Register_tile.default] computes for the site (the relationship, not a restated number).
 
    - The tails (gh-ocannl-620), on the C backends: a site the geometry divides in neither dimension
@@ -218,18 +218,12 @@ let () =
       | Some d, Some t -> d.rm = RT.rm_cap && t.rm = 2 && t.lanes = d.lanes
       | Some d, None -> d.rm < RT.rm_cap
       | None, twin -> Option.is_none twin);
-  p_all
-    "the rm twin fits the seeding budget, and one more vector column would exceed it or the column \
-     extent"
-    shapes ~f:(fun shape ->
+  p_all "the rm twin passes the fit rules, and one more vector column would not" shapes
+    ~f:(fun shape ->
       let vector_bytes, vector_registers, elt_bytes, m, n = shape in
       match RT.rm_twin ~file:(vf vector_bytes vector_registers) ~elt_bytes ~m ~n with
       | None -> true
-      | Some t ->
-          let next = { t with rn = t.rn + 1 } in
-          accepted t shape
-          && RT.live_registers t <= RT.budget ~vector_registers
-          && (RT.width next > n || RT.live_registers next > RT.budget ~vector_registers));
+      | Some t -> accepted t shape && not (accepted { t with rn = t.rn + 1 } shape));
   let dividing = RT.coverage ~m:64 ~n:64 { rm = 4; rn = 2; lanes = 8 } in
   p "the coverage of a dividing geometry is all full blocks"
     (dividing.m_full = 64 && dividing.n_full = 64);
@@ -252,50 +246,29 @@ let () =
       let floor rn = RT.resident_floor { rm = RT.rm_cap; rn; lanes = 1 } in
       (cap = 0 || floor cap <= vector_registers) && floor (cap + 1) > vector_registers);
   p
-    "the seeding budget is the widest default tile's live-register count: tinyBLAS's 4 x 3 on 16 \
+    "the budget is the widest default tile's live-register count: tinyBLAS's 4 x 3 on 16 \
      registers, 4 x 6 on 32"
     (RT.budget ~vector_registers:16 = RT.live_registers { rm = 4; rn = 3; lanes = 8 }
     && RT.budget ~vector_registers:32 = RT.live_registers { rm = 4; rn = 6; lanes = 4 });
-  p "a file that holds no four-row tile has no default"
-    (Option.is_none (RT.default ~file:(vf 16 4) ~elt_bytes:4 ~m:64 ~n:512));
-  (* Request admission (gh-ocannl-2645): [check] enforces the physical [resident_floor <= registers]
-     across all geometries, rather than the over-counting [live_registers <= budget] seeding cap. *)
-  let resident_grid =
-    List.concat_map
-      [ (8, 8); (32, 16); (16, 32) ]
-      ~f:(fun (bytes, registers) ->
-        let lanes = bytes / 4 in
-        List.concat_map
-          (List.range 1 (registers + 1))
-          ~f:(fun rm ->
-            List.map
-              (List.range 1 (registers + 1))
-              ~f:(fun rn -> (vf bytes registers, lanes, rm, rn))))
-  in
-  p_all "check accepts a geometry on 8-, 16- and 32-register files iff its resident floor fits"
-    resident_grid ~f:(fun (file, lanes, rm, rn) ->
-      let t = { RT.rm; rn; lanes } in
-      let m = file.registers and n = file.registers * lanes in
-      Bool.equal
-        (Result.is_ok (RT.check ~file ~elt_bytes:4 ~m ~n t))
-        (RT.resident_floor t <= file.registers));
-  p "5x5 on 32 registers and 2x6 on 16 are accepted, while 5x6 and 2x7 are refused naming the rule"
-    (let ok_refused ~file ~lanes ~ok ~bad =
-       let m = 64 and n = 512 in
-       Result.is_ok (RT.check ~file ~elt_bytes:4 ~m ~n { RT.rm = fst ok; rn = snd ok; lanes })
+  (* gh-ocannl-2645: [check] deliberately keeps [live_registers <= budget] rather than relaxing to
+     [resident_floor <= registers] while row-major B-first emission needs [rm*rn + rn + 1] registers
+     (measured AVX2 2x6 1.55x slower than 4x3 in 12/12 pairs due to repeated B reloads). *)
+  p
+    "5x5 on 32 registers and 2x6 on 16 fit the resident floor yet are declined by the \
+     live-register budget"
+    (let declined_by_budget ~file ~lanes ~rm ~rn =
+       let t = { RT.rm; rn; lanes } in
+       RT.resident_floor t <= file.Ir.Vector_file.registers
+       && RT.live_registers t > RT.budget ~vector_registers:file.registers
        &&
-       match RT.check ~file ~elt_bytes:4 ~m ~n { RT.rm = fst bad; rn = snd bad; lanes } with
-       | Error why -> String.is_substring why ~substring:"resident registers"
+       match RT.check ~file ~elt_bytes:4 ~m:64 ~n:512 t with
+       | Error why -> String.is_substring why ~substring:"budget"
        | Ok () -> false
      in
-     ok_refused ~file:(vf 16 32) ~lanes:4 ~ok:(5, 5) ~bad:(5, 6)
-     && ok_refused ~file:(vf 32 16) ~lanes:8 ~ok:(2, 6) ~bad:(2, 7));
-  p_all "every geometry within the live-register seeding budget still passes check on real files"
-    (List.filter resident_grid ~f:(fun (file, lanes, rm, rn) ->
-         RT.live_registers { RT.rm; rn; lanes } <= RT.budget ~vector_registers:file.registers))
-    ~f:(fun (file, lanes, rm, rn) ->
-      let t = { RT.rm; rn; lanes } in
-      Result.is_ok (RT.check ~file ~elt_bytes:4 ~m:file.registers ~n:(file.registers * lanes) t));
+     declined_by_budget ~file:(vf 16 32) ~lanes:4 ~rm:5 ~rn:5
+     && declined_by_budget ~file:(vf 32 16) ~lanes:8 ~rm:2 ~rn:6);
+  p "a file that holds no four-row tile has no default"
+    (Option.is_none (RT.default ~file:(vf 16 4) ~elt_bytes:4 ~m:64 ~n:512));
   (* A geometry minted under a narrower vector file renders on a wider one of the same register
      count (gh-ocannl-1317): a seed population or a tuned schedule from a 16-byte file keeps its
      register tile at 32 or 64 bytes instead of declining to the scalar fallback. Every geometry the
@@ -485,15 +458,14 @@ let () =
     (fun label ->
       let _, got_n, _ = Lazy.force minted in
       p_all2 label got_n want ~f:Float.equal);
-  (* One vector column past what the register file holds beside four rows, at the narrowest width
-     the file's ladder ranks, so that the resident-floor rule — not the width rule — is the one that
-     fires. *)
+  (* One vector column past what the budget admits beside four rows, at the narrowest width the
+     file's ladder ranks, so that the budget rule — not the width rule — is the one that fires. *)
   let over_budget =
     lazy
       (let s = Lazy.force setup in
        {
          RT.rm = 4;
-         rn = RT.rn_cap ~vector_registers:s.file.registers + 1;
+         rn = ((RT.budget ~vector_registers:s.file.registers - 4) / 5) + 1;
          lanes = List.last_exn s.ladder;
        })
   in
@@ -502,7 +474,7 @@ let () =
         (match
            RT.check ~file:(Lazy.force setup).file ~elt_bytes ~m:n ~n (Lazy.force over_budget)
          with
-        | Error why -> String.is_substring why ~substring:"resident registers"
+        | Error why -> String.is_substring why ~substring:"budget"
         | Ok () -> false));
   let declined =
     lazy
@@ -562,42 +534,7 @@ let () =
       p label (register_tiled census_tw && String.is_substring src_tw ~substring:(header twin)));
   in_leg ~leg:cpu_leg "the two-row twin matches the serial twin bitwise" (fun label ->
       let _, got_tw, _, _ = Lazy.force two_row in
-      p_all2 label got_tw want ~f:Float.equal);
-  (* Newly admitted resident-floor exemplar (gh-ocannl-2645): 5x5 on 32-register files (floor 31,
-     old live 35 > 34) or 2x6 on 16-register files (floor 15, old live 20 > 19), at the narrowest
-     ladder width so the tile fits n = 64 on every width. *)
-  let host_registers =
-    lazy (Context.hardware_limits (Context.auto ())).Ir.Backend_intf.simd_vector.registers
-  in
-  let exemplar_dims regs = match regs with 32 -> Some (5, 5) | 16 -> Some (2, 6) | _ -> None in
-  let exemplar_leg =
-    Verdict.sub_leg cpu_leg
-      ~when_:(lazy (Option.is_some (exemplar_dims (Lazy.force host_registers))))
-      ~on:backend_name
-  in
-  let exemplar =
-    lazy
-      (let s = Lazy.force setup in
-       let rm, rn = Option.value_exn (exemplar_dims s.file.registers) in
-       let tile = { RT.rm; rn; lanes = List.last_exn s.ladder } in
-       let%op ex_t = ma * mb in
-       let got_ex, census_ex =
-         compile_run ~name:"tmg_resident_exemplar" ~leg:(Tensorized (Some tile)) ex_t
-       in
-       (tile, got_ex, census_ex, Generated.read "tmg_resident_exemplar"))
-  in
-  in_leg ~leg:exemplar_leg
-    "a tile over the live-register budget whose resident floor fits renders register-tiled"
-    (fun label ->
-      let tile, _, census_ex, src_ex = Lazy.force exemplar in
-      p label
-        (register_tiled census_ex
-        && String.is_substring src_ex ~substring:(header tile)
-        && String.is_substring src_ex ~substring:provenance));
-  in_leg ~leg:exemplar_leg "the newly admitted resident-floor tile matches the serial twin bitwise"
-    (fun label ->
-      let _, got_ex, _, _ = Lazy.force exemplar in
-      p_all2 label got_ex want ~f:Float.equal)
+      p_all2 label got_tw want ~f:Float.equal)
 
 (* === The tails (gh-ocannl-620) === *)
 (* Until gh-ocannl-620 the columns [rn * lanes] did not cover, and the rows [rm] did not, were

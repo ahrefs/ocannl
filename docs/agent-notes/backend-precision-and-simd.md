@@ -2892,11 +2892,18 @@ files.
 - **The register tile's column cap is fitted to the register COUNT, by the resident floor**
   (gh-ocannl-1285). `Register_tile.live_registers` (`rm*rn + rm + rn`) is the model's pressure
   proxy and over-counts: no allocation holds every A splat and every B row of a k step at once.
-  `resident_floor` (`rm*rn + min rm rn + 1`) is the physical count, the one the census's resident
-  claim holds, and `rn_cap` takes the widest 4-row tile it fits into
+  `resident_floor` (`rm*rn + min rm rn + 1`) is the physical count across all evaluation orders,
+  the one the census's resident claim holds, and `rn_cap` takes the widest 4-row tile it fits into
   `hardware_limits.simd_vector.registers` (cc: `Cc_backend.vector_file_setting`, probed under
   the kernel flags and divided where `cc_vector_bytes` is wider than a native register; the
-  renderer reads the same file through `C_syntax_config.vector_file`). So 4x6's "34" on a
+  renderer reads the same file through `C_syntax_config.vector_file`). `C_syntax.try_register_tile`
+  emits row-major B-first (`rm*rn + rn + 1` live in source order), which matches `resident_floor`
+  only when `rn <= rm`: in paired exclusive timing (gh-ocannl-2645), 5x5 on 32-register NEON
+  (M4 Max, clang, 0 spills) tied 4x6 within noise (1.027x serial tail-free, p = 0.146), while 2x6
+  on 16-register AVX2 (Core Ultra 9 275HX, gcc 15, floor 15 vs 19 B-first) forced 6 repeated
+  memory-operand B reloads per k-step and lost to 4x3 in 12/12 pairs (1.550x serial tail-free,
+  1.683x at n = 512, p = 0.000488), so `Register_tile.check` keeps `live_registers <= budget`
+  until column-major (`rn > rm`) emission exists. So 4x6's "34" on a
   32-register file is not a spill: at tail-free AVX-512 sites (f32 n = 96/192/384) 4x6 beat 4x5
   and 4x4 in 75/100 serial pairs on Zen 5, 67/100 on NEON. Width and count are one value,
   `Ir.Vector_file.t` (gh-ocannl-1399), in the limits record, the config module and every

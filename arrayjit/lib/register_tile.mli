@@ -32,7 +32,7 @@ val width : t -> int
 
 val live_registers : t -> int
 (** [rm * rn + rm + rn]: the accumulator grid plus the per-k-step A splats and B rows, all at once.
-    The register-pressure proxy of the seeding {!budget} and of the [default] tie-break -- a
+    The register-pressure term of the model's {!budget} and of the [default] tie-break -- a
     deliberate over-count, since no allocation needs every A splat and every B row of a k step live
     together; {!resident_floor} is what one does need. *)
 
@@ -42,10 +42,10 @@ val resident_floor : t -> int
     sets (the [rn] B rows reused down the rows, or the [rm] A splats reused across the columns), and
     one register streaming the other. The renderer's row-major emission
     ([C_syntax.try_register_tile]) loads all [rn] B rows first and streams A rows, which needs
-    [rm * rn + rn + 1] registers in source order and agrees with {!resident_floor} when [rn <= rm].
-    The physical count: what {!rn_cap} fits to the hardware's register file, what {!check} enforces
-    for requests, and what [test/operations/cc_march_census]'s resident C-tile claim holds against
-    each target's registers. *)
+    [rm * rn + rn + 1] registers in source order and agrees with {!resident_floor} only when
+    [rn <= rm]. The physical count: what {!rn_cap} fits to the hardware's register file, and what
+    [test/operations/cc_march_census]'s resident C-tile claim holds against each target's registers.
+*)
 
 val simd_lane_ladder : vector_bytes:int -> elt_bytes:int -> int list
 (** The vector widths (in lanes) a [vector_bytes]-wide register file renders for [elt_bytes]-wide
@@ -62,20 +62,28 @@ val renderable_lanes : vector_bytes:int -> elt_bytes:int -> int list
     a seed population or a schedule tuned at the narrower width keeps its register tile on the wider
     machine instead of declining to the scalar fallback. Sound because a narrower vector takes no
     more of the file than a full one (the low part of the same register: [xmm] of [ymm]/[zmm], a
-    NEON [D] of its [Q]), so the file's register count holds for it; where the count was divided for
-    a configured width wider than a native register it only under-counts. {!default} and
-    {!alternatives} still rank only the file's own ladder: below it the renderer would trade
-    throughput for nothing, which is a request's choice to make, never the model's. *)
+    NEON [D] of its [Q]), so the file's count, and the {!budget} it sets, holds for it; where the
+    count was divided for a configured width wider than a native register it only under-counts.
+    {!default} and {!alternatives} still rank only the file's own ladder: below it the renderer
+    would trade throughput for nothing, which is a request's choice to make, never the model's. *)
 
 val budget : vector_registers:int -> int
-(** The seeding live-register ceiling for rows other than four ({!alternatives} and {!rm_twin}): the
-    {!live_registers} of the widest default tile, [rm_cap x rn_cap] -- tinyBLAS's [4 x 3] on
-    16-register files (AVX2, SSE) and [4 x 6] on 32-register files (NEON, AVX-512), i.e. 19 and 34.
-    Those exceed 16 and 32 because {!live_registers} over-counts: both tiles are resident by
-    {!resident_floor} (16 and 29), which is where the hardware enters, through {!rn_cap}. Keeping
-    seeding on this ceiling avoids widening row-major two-row twins past what the emitter holds
-    without spilling (e.g. [2 x 14] on 32-register NEON needs 43 registers in B-first order), while
-    {!check} uses {!resident_floor} directly for explicit requests. *)
+(** The live-register budget a requested geometry must fit: the {!live_registers} of the widest
+    default tile, [rm_cap x rn_cap] -- tinyBLAS's [4 x 3] on 16-register files (AVX2, SSE) and
+    [4 x 6] on 32-register files (NEON, AVX-512), i.e. 19 and 34. Those exceed 16 and 32 because
+    {!live_registers} over-counts: both tiles are resident by {!resident_floor} (16 and 29), which
+    is where the hardware enters, through {!rn_cap}. The budget then caps every other row count at
+    the widest default's model pressure. A geometry over it is not wrong, only likely to spill or
+    reload operands under row-major emission; it is declined rather than rendered so a candidate
+    never times a spilling or reload-bound kernel under a label that promised a tile.
+
+    Keeping {!check} on {!live_registers} [<=] {!budget} rather than relaxing it to
+    {!resident_floor} [<= vector_registers] was decided by paired exclusive timing (gh-ocannl-2645):
+    on 32-register NEON (M4 Max, clang) [5 x 5] ([rn <= rm], 31 live as emitted, 0 stack spills)
+    tied [4 x 6] within noise, whereas on 16-register AVX2 (Core Ultra 9 275HX, gcc 15) [2 x 6]
+    ([rn > rm], floor 15 but 19 live in row-major B-first order) forced 6 repeated memory-operand B
+    reloads per k-step and lost decisively to [4 x 3] in 12/12 paired rounds (1.55x slower serial
+    tail-free, 1.68x at n = 512; p = 0.000488). *)
 
 val rn_cap : vector_registers:int -> int
 (** The default model's [rn] ceiling: the largest [rn] whose {!rm_cap}-row pass fits
@@ -127,8 +135,8 @@ val default : file:Vector_file.t -> elt_bytes:int -> m:int -> n:int -> t option
 val check : file:Vector_file.t -> elt_bytes:int -> m:int -> n:int -> t -> (unit, string) Result.t
 (** Whether the renderer can honour [t] on an [m x n] site: [lanes] is one of the
     {!renderable_lanes} and [n] fills it, the register file holds some {!rm_cap}-row tile at all,
-    [rm <= m], [rn * lanes <= n], and {!resident_floor} within [file.registers]. The [Error] names
-    the violated rule — it becomes the decline diagnostic. *)
+    [rm <= m], [rn * lanes <= n], and {!live_registers} within {!budget}. The [Error] names the
+    violated rule — it becomes the decline diagnostic. *)
 
 val alternatives : file:Vector_file.t -> elt_bytes:int -> m:int -> n:int -> t list
 (** The geometries the sketch seeding proposes beside the renderer's {!default}, for the tuner to
@@ -149,10 +157,10 @@ val rm_twin : file:Vector_file.t -> elt_bytes:int -> m:int -> n:int -> t option
 (** The two-row twin of {!default} (gh-ocannl-947), which the sketch seeding proposes beside
     {!alternatives} only under the [autotune_register_tile_rm_twin] config key (off by default): on
     a site whose default takes {!rm_cap} rows, [rm = 2] at the default's [lanes] with the largest
-    [rn] the seeding {!budget} admits beside two rows (capped by [n / lanes]) -- the least register
-    pressure and the most A-reuse a two-row tile has. The ranking model always prefers the four-row
-    default (at [rm = 2] every B vector is reloaded twice as often), so whether the twin ever wins
-    is a timing question, and seeding it on every leaf would grow the candidate count for a shape
-    the tuner may always reject. It never repeats the default or one of the {!alternatives}, which
-    all take the default's four rows. [None] where the default has fewer rows or where {!check}
-    would decline the twin. *)
+    [rn] the live-register budget admits beside two rows (capped by [n / lanes]) -- the least
+    register pressure and the most A-reuse a two-row tile has. The ranking model always prefers the
+    four-row default (at [rm = 2] every B vector is reloaded twice as often), so whether the twin
+    ever wins is a timing question, and seeding it on every leaf would grow the candidate count for
+    a shape the tuner may always reject. It never repeats the default or one of the {!alternatives},
+    which all take the default's four rows. [None] where the default has fewer rows or where
+    {!check} would decline the twin. *)
