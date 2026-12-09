@@ -22,6 +22,8 @@ Vendor-gated select arms, each with the stand-in copy that compiles it:
   benchmarks/runners/ocannl/bench_metal_select.real.ml -> arrayjit/vendor_stubs/arms/bench_metal_select.ml
   test/operations/cuda_pool_probe.real.ml -> arrayjit/vendor_stubs/arms/cuda_pool_probe.ml
   test/operations/cuda_wmma_floor.real.ml -> arrayjit/vendor_stubs/arms/cuda_wmma_floor.ml
+  test/operations/device_open_probe_cuda.real.ml -> arrayjit/vendor_stubs/arms/device_open_probe_cuda.ml
+  test/operations/device_open_probe_hip.real.ml -> arrayjit/vendor_stubs/arms/device_open_probe_hip.ml
   test/operations/host_capability_fingerprint_metal.real.ml -> arrayjit/vendor_stubs/arms/host_capability_fingerprint_metal.ml
   test/operations/metal_gpu_core_count.real.ml -> arrayjit/vendor_stubs/arms/metal_gpu_core_count.ml
   test/operations/test_cuda_pool_offset.real.ml -> arrayjit/vendor_stubs/arms/test_cuda_pool_offset.ml
@@ -51,6 +53,10 @@ Stand-in libraries, each copied module with the genuine stanza it is held to:
     cuda_pool_probe <- (test cuda_launch_reservation) of test/operations/dune
   cuda_wmma_floor_arm
     cuda_wmma_floor <- (test cuda_wmma_floor) of test/operations/dune
+  device_open_probe_cuda_arm
+    device_open_probe_cuda <- (test device_open_race) of test/operations/dune
+  device_open_probe_hip_arm
+    device_open_probe_hip <- (test device_open_race) of test/operations/dune
   fp8_soak_cuda_arm
     fp8_soak_cuda <- (executable fp8_soak) of tools/dune
   fp8_soak_hip_arm

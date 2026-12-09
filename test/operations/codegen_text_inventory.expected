@@ -922,6 +922,7 @@ test/operations/cpu_fork_join_chains.ml [as-written lowering; through Ll_test.ex
 test/operations/cuda_launch_reservation.ml [as-written lowering; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-cuda_launch_reservation]
 test/operations/declared_temporaries.ml [through Ll_test.link; run by @test/operations/runtest-declared_temporaries-logged, @test/operations/runtest-declared_temporaries-plain]
 test/operations/default_prefill.ml [through Ll_test.link; run by @test/operations/runtest-default_prefill]
+test/operations/device_open_race.ml [through Ll_test.run_routine; run by @test/operations/runtest-device_open_race]
 test/operations/division_special_values.ml [through Ll_test.execute; run by @test/operations/runtest-division_special_values, @test/operations/runtest-division_special_values-reproducible]
 test/operations/dominant_kernel_mma_ceiling.ml [through Bench_harness.dominant_kernel; run by @test/operations/runtest-dominant_kernel_mma_ceiling]
 test/operations/dynamic_axis_coverage.ml [through Ll_test.execute; run by @test/operations/runtest-dynamic_axis_coverage]
@@ -1082,6 +1083,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-declared_temporaries-logged
 @test/operations/runtest-declared_temporaries-plain
 @test/operations/runtest-default_prefill
+@test/operations/runtest-device_open_race
 @test/operations/runtest-division_special_values
 @test/operations/runtest-division_special_values-reproducible
 @test/operations/runtest-dominant_kernel_mma_ceiling

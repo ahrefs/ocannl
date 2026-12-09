@@ -254,14 +254,6 @@ let host_capabilities () =
       ]
       ~f:(fun (key, path) -> Option.map (Utils.capability_file path) ~f:(fun value -> (key, value)))
 
-(* [initialized_devices] never forgets its entries. An ordinal is marked before its stream is
-   created, so a later open that observes the mark -- a retry after stream creation failed, or an
-   open after another domain's -- skips the printf FIFO setup (CUDA refuses the limit once a printf
-   kernel has launched). Check and mark are not atomic: two domains opening the same ordinal at once
-   can both set the limit. *)
-let initialized_devices = Hash_set.create (module Int)
-let initialized = ref false
-
 module Impl : sig
   include Ir.Backend_impl.Lowered_backend
 
@@ -319,15 +311,20 @@ end = struct
      unusable-HIP failures per call. The driver call takes the device-init deadline itself
      (gh-ocannl-1281), wherever it is forced from: [hip_to_code] and the batched compile force it
      ahead of their own guarded discovery, and a direct [Impl] caller reaches them with no
-     [Backends.With_device_init_deadline] around it (gh-ocannl-1446). Forced inside a guarded
-     region, it runs under that region's deadline. *)
-  let ensure_initialized =
-    lazy
-      (if not !initialized then (
-         Utils.with_device_init_deadline ~backend_name:name (fun () ->
-             Option.iter !Utils.driver_init_test_stall ~f:(fun stall -> stall ());
-             quiet_first_call (fun () -> H.init ()));
-         initialized := true))
+     [Backends.With_device_init_deadline] around it (gh-ocannl-1446). Guarded by [init_lock] rather
+     than [lazy] so concurrent cold opens serialize cleanly instead of raising [Lazy.Undefined],
+     with the deadline acquired before [init_lock] (gh-ocannl-2561). *)
+  let initialized = Atomic.make false
+  let init_lock = Stdlib.Mutex.create ()
+
+  let ensure_initialized () =
+    if not (Atomic.get initialized) then
+      Utils.with_device_init_deadline ~backend_name:name (fun () ->
+          Stdlib.Mutex.protect init_lock (fun () ->
+              if not (Atomic.get initialized) then (
+                Option.iter !Utils.driver_init_test_stall ~f:(fun stall -> stall ());
+                quiet_first_call (fun () -> H.init ());
+                Atomic.set initialized true)))
 
   (* Under the inline-test harness, when the session's backend is [hip], force runtime
      initialization at module init: the "HIP Library Path" banner then goes to the runner's own
@@ -342,14 +339,29 @@ end = struct
       am_running_inline_tests
       && String.equal "hip"
            (String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:""))
-    then try Lazy.force ensure_initialized with _ -> ()
+    then try ensure_initialized () with _ -> ()
 
   let num_devices () =
-    Lazy.force ensure_initialized;
+    ensure_initialized ();
     H.Device.get_count ()
 
-  (* [devices] is mutable to support plugging in new devices. *)
-  let devices = lazy (ref @@ Array.create ~len:(num_devices ()) None)
+  (* Per-ordinal initialization state and the opened-device cache (gh-ocannl-2693). See the
+     corresponding lock-order and retry note in [Cuda_backend]. *)
+  type ordinal_init = { lock : Stdlib.Mutex.t; mutable fifo_initialized : bool }
+
+  let devices_lock = Stdlib.Mutex.create ()
+  let devices : (int, device) Hashtbl.t = Hashtbl.create (module Int)
+  let published_devices : device list Atomic.t = Atomic.make []
+  let ordinal_inits : (int, ordinal_init) Hashtbl.t = Hashtbl.create (module Int)
+
+  let ordinal_init_state ordinal =
+    Stdlib.Mutex.protect devices_lock (fun () ->
+        Hashtbl.find_or_add ordinal_inits ordinal ~default:(fun () ->
+            { lock = Stdlib.Mutex.create (); fifo_initialized = false }))
+
+  (* Lock-free snapshot of fully published devices so [at_exit] never blocks on or re-enters
+     [devices_lock] before bounded teardown starts. *)
+  let open_devices () = Atomic.get published_devices
 
   (* Bytes OCANNL has allocated on this device via [Slab], exact rather than the driver's
      granule-quantized [total - free] (gh-ocannl-289). Device-wide across contexts, matching the
@@ -493,7 +505,7 @@ end = struct
 
   let hip_to_code ~name hip_src =
     let options =
-      Lazy.force ensure_initialized;
+      ensure_initialized ();
       hiprtc_options ~target_archs:(hiprtc_target_archs ())
         ~extra_options:(Cuda_like_config.hip_extra_compile_options ())
         hip_src
@@ -779,38 +791,37 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      that can reach this backend initializes after this one, so every handler that might still use a
      stream runs before the streams go. The device records stay in [devices], so no GC finalizer
      reaches a destroyed stream, and [H.Stream.destroy] is idempotent anyway. A process that never
-     opened a device finds [devices] unforced and does nothing. One bound covers every device. *)
+     opened a device finds [devices] empty and does nothing. One bound covers every device. *)
   let () =
     Stdlib.at_exit (fun () ->
-        if Lazy.is_val devices then
+        let devs = open_devices () in
+        if not (List.is_empty devs) then
           ignore
             (Utils.bounded_exit_teardown
-               (Array.to_list !(Lazy.force devices)
-               |> List.filter_opt
-               |> List.map ~f:(fun (device : device) : Utils.exit_teardown_resource ->
-                   {
-                     what = [%string "the HIP stream of device %{device.ordinal#Int}"];
-                     is_idle =
-                       (fun () ->
-                         set_ctx device.dev.primary_context;
-                         H.Stream.is_ready device.runner);
-                     teardown =
-                       (fun () ->
-                         (* gh-ocannl-1445: the device's cached graphs first, then its stream. *)
-                         (* Every cache is attempted, and the stream is destroyed whatever
+               (List.map devs ~f:(fun (device : device) : Utils.exit_teardown_resource ->
+                    {
+                      what = [%string "the HIP stream of device %{device.ordinal#Int}"];
+                      is_idle =
+                        (fun () ->
+                          set_ctx device.dev.primary_context;
+                          H.Stream.is_ready device.runner);
+                      teardown =
+                        (fun () ->
+                          (* gh-ocannl-1445: the device's cached graphs first, then its stream. *)
+                          (* Every cache is attempted, and the stream is destroyed whatever
                             they raise. *)
-                         Exn.protect
-                           ~f:(fun () ->
-                             Backend_impl.Weak_registry.live graph_caches
-                             |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
-                             |> List.map ~f:(fun g () -> destroy_graphs g)
-                             |> Backend_impl.attempt_each)
-                           ~finally:(fun () ->
-                             H.Stream.destroy device.runner;
-                             if Lazy.is_val device.dev.timing_phase_probe then
-                               Option.iter (Lazy.force device.dev.timing_phase_probe)
-                                 ~f:(fun probe -> probe.release_host_ids ())));
-                   }))
+                          Exn.protect
+                            ~f:(fun () ->
+                              Backend_impl.Weak_registry.live graph_caches
+                              |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
+                              |> List.map ~f:(fun g () -> destroy_graphs g)
+                              |> Backend_impl.attempt_each)
+                            ~finally:(fun () ->
+                              H.Stream.destroy device.runner;
+                              if Lazy.is_val device.dev.timing_phase_probe then
+                                Option.iter (Lazy.force device.dev.timing_phase_probe)
+                                  ~f:(fun probe -> probe.release_host_ids ())));
+                    }))
               : Utils.exit_teardown_outcome list))
 
   (* Scratch validation runs on every link. Re-entering the driver there caused contention when
@@ -836,41 +847,52 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
       raise
       @@ Backend_intf.Backend_unavailable
            { backend = name; detail = "the driver reports no HIP devices" };
-    if n <= ordinal then
+    if ordinal < 0 || n <= ordinal then
       invalid_arg [%string "Exec_as_hip.get_device %{ordinal#Int}: not enough devices"];
-    let devices = Lazy.force devices in
-    (if Array.length !devices <= ordinal then
-       let old, len = (!devices, Array.length !devices) in
-       devices := Array.init (ordinal + 1) ~f:(fun i -> if i < len then old.(i) else None));
-    let default () =
-      let dev = H.Device.get ~ordinal in
-      let primary_context : H.Context.t = H.Context.get_primary dev in
-      let timing_phase_probe =
-        lazy
-          (let attrs = device_attributes ~ordinal dev in
-           make_timing_phase_probe ~arch:attrs.gcn_arch_name ~period:(timing_phase_period attrs)
-             primary_context)
-      in
-      let timing_phase_lock = Stdlib.Mutex.create () in
-      let dev = { dev; primary_context; timing_phase_probe; timing_phase_lock } in
-      set_ctx primary_context;
-      if Utils.debug_log_from_routines () && not (Hash_set.mem initialized_devices ordinal) then
-        Int.of_string_opt @@ Utils.get_global_arg ~arg_name:"hip_printf_fifo_size" ~default:""
-        |> Option.iter ~f:H.Context.(set_limit PRINTF_FIFO_SIZE);
-      Hash_set.add initialized_devices ordinal;
-      (* gh-ocannl-1370: an assertions-enabled ROCr prints one [time stamps may be invalid.] per
-         recorded event, and events need a device and its stream, so the C stderr is replaced by the
-         collapsing stream here, once a HIP device is confirmed -- never in a process that probed
-         HIP and fell back to another backend ([Context.auto] with no HIP device). *)
-      ignore (Lazy.force Utils.c_stderr_noise_collapsed : bool);
-      (* With one compute stream per device, the runner (HIP stream) is created with the device. *)
-      let hip_stream = H.Stream.create ~non_blocking:true () in
-      let result = make_device dev hip_stream ~ordinal in
-      Stdlib.Gc.finalise finalize_device result;
-      !devices.(ordinal) <- Some result;
-      result
-    in
-    Option.value_or_thunk !devices.(ordinal) ~default
+    match Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.find devices ordinal) with
+    | Some device -> device
+    | None ->
+        let init_state = ordinal_init_state ordinal in
+        Stdlib.Mutex.protect init_state.lock (fun () ->
+            match Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.find devices ordinal) with
+            | Some device -> device
+            | None ->
+                let dev = H.Device.get ~ordinal in
+                let primary_context : H.Context.t = H.Context.get_primary dev in
+                let timing_phase_probe =
+                  lazy
+                    (let attrs = device_attributes ~ordinal dev in
+                     make_timing_phase_probe ~arch:attrs.gcn_arch_name
+                       ~period:(timing_phase_period attrs) primary_context)
+                in
+                let timing_phase_lock = Stdlib.Mutex.create () in
+                let dev = { dev; primary_context; timing_phase_probe; timing_phase_lock } in
+                set_ctx primary_context;
+                if Utils.debug_log_from_routines () && not init_state.fifo_initialized then
+                  (* Serialized under [devices_lock] so concurrent opens of distinct ordinals do not
+                     race on [Utils.get_global_arg]'s internal tracking tables. *)
+                  Stdlib.Mutex.protect devices_lock (fun () ->
+                      Int.of_string_opt
+                      @@ Utils.get_global_arg ~arg_name:"hip_printf_fifo_size" ~default:"")
+                  |> Option.iter ~f:H.Context.(set_limit PRINTF_FIFO_SIZE);
+                init_state.fifo_initialized <- true;
+                (* gh-ocannl-1370: an assertions-enabled ROCr prints one [time stamps may be
+                   invalid.] per recorded event, and events need a device and its stream, so the C
+                   stderr is replaced by the collapsing stream here, once a HIP device is confirmed
+                   -- never in a process that probed HIP and fell back to another backend
+                   ([Context.auto] with no HIP device). Serialized under [devices_lock] so
+                   concurrent opens of distinct ordinals cannot race on the lazy thunk. *)
+                Stdlib.Mutex.protect devices_lock (fun () ->
+                    ignore (Lazy.force Utils.c_stderr_noise_collapsed : bool));
+                (* With one compute stream per device, the runner (HIP stream) is created with the
+                   device. *)
+                let hip_stream = H.Stream.create ~non_blocking:true () in
+                let result = make_device dev hip_stream ~ordinal in
+                Stdlib.Gc.finalise finalize_device result;
+                Stdlib.Mutex.protect devices_lock (fun () ->
+                    Hashtbl.set devices ~key:ordinal ~data:result;
+                    Atomic.set published_devices (Hashtbl.data devices));
+                result)
 
   let await (device : device) : unit =
     set_ctx device.dev.primary_context;
@@ -1414,7 +1436,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list kernel_names))
       else kernel_names.(0)
     in
-    Lazy.force ensure_initialized;
+    ensure_initialized ();
     let target_archs = hiprtc_target_archs () in
     let extra_options = Cuda_like_config.hip_extra_compile_options () in
     (* The routine's full source, as codegen emitted it, is its [.hip] artifact whatever was

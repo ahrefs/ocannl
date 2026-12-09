@@ -146,14 +146,6 @@ module Slab = struct
             device.runner)
 end
 
-(* [initialized_devices] never forgets its entries. An ordinal is marked before its stream is
-   created, so a later open that observes the mark -- a retry after stream creation failed, or an
-   open after another domain's -- skips the printf FIFO setup (CUDA refuses the limit once a printf
-   kernel has launched). Check and mark are not atomic: two domains opening the same ordinal at once
-   can both set the limit. *)
-let initialized_devices = Hash_set.create (module Int)
-let initialized = ref false
-
 (* The [-I] nvrtc needs to find <cuda_fp8.h> and friends, discovered from the environment: CUDA_PATH
    where it is set, the no-spaces junction ocaml-cudajit creates on Windows (whose SDK path
    otherwise contains spaces), and /usr/local/cuda as the Linux fallback. Separated out of the
@@ -216,19 +208,45 @@ end = struct
      program startup (Backends instantiates it eagerly for nameable types), and cudajit is a depopt
      -- the library being installed does not imply a usable driver/GPU. Forcing here, at first
      device use, keeps CPU-only runs from touching the driver and lets [Context.auto] catch
-     unusable-CUDA failures per call, as the retired per-call [fresh_backend] did. *)
-  let ensure_initialized =
-    lazy
-      (if not !initialized then (
-         Cu.init ();
-         initialized := true))
+     unusable-CUDA failures per call, as the retired per-call [fresh_backend] did. Guarded by
+     [init_lock] rather than [lazy] so concurrent cold opens from two domains serialize cleanly
+     instead of raising [Lazy.Undefined]. *)
+  let initialized = Atomic.make false
+  let init_lock = Stdlib.Mutex.create ()
+
+  let ensure_initialized () =
+    if not (Atomic.get initialized) then
+      Stdlib.Mutex.protect init_lock (fun () ->
+          if not (Atomic.get initialized) then (
+            Cu.init ();
+            Atomic.set initialized true))
 
   let num_devices () =
-    Lazy.force ensure_initialized;
+    ensure_initialized ();
     Cu.Device.get_count ()
 
-  (* [devices] is mutable to support plugging in new devices. *)
-  let devices = lazy (ref @@ Array.create ~len:(num_devices ()) None)
+  (* Per-ordinal initialization state and the opened-device cache (gh-ocannl-2693). Lock order:
+     [Utils.with_device_init_deadline] -> [ordinal_init.lock] -> [devices_lock]. [devices_lock]
+     protects only table lookups/inserts and is never held across driver calls. [fifo_initialized]
+     is set under [ordinal_init.lock] before [Cu.Stream.create], so a retry after stream creation
+     fails still skips [set_limit PRINTF_FIFO_SIZE] (CUDA refuses the limit once a printf kernel has
+     launched), while concurrent opens of one ordinal serialize on [ordinal_init.lock] and then
+     return the cached device without setting the limit twice or creating a second stream. *)
+  type ordinal_init = { lock : Stdlib.Mutex.t; mutable fifo_initialized : bool }
+
+  let devices_lock = Stdlib.Mutex.create ()
+  let devices : (int, device) Hashtbl.t = Hashtbl.create (module Int)
+  let published_devices : device list Atomic.t = Atomic.make []
+  let ordinal_inits : (int, ordinal_init) Hashtbl.t = Hashtbl.create (module Int)
+
+  let ordinal_init_state ordinal =
+    Stdlib.Mutex.protect devices_lock (fun () ->
+        Hashtbl.find_or_add ordinal_inits ordinal ~default:(fun () ->
+            { lock = Stdlib.Mutex.create (); fifo_initialized = false }))
+
+  (* Lock-free snapshot of fully published devices so [at_exit] and debug queries never block on or
+     re-enter [devices_lock]. *)
+  let open_devices () = Atomic.get published_devices
 
   (* Minimum compute capability across devices as [major * 10 + minor] (e.g. 89 for sm_89, 120 for
      sm_120), memoized behind [lazy] (driver init and device enumeration must not run at
@@ -388,42 +406,51 @@ end = struct
       raise
       @@ Backend_intf.Backend_unavailable
            { backend = name; detail = "the driver reports no CUDA devices" };
-    if n <= ordinal then
+    if ordinal < 0 || n <= ordinal then
       invalid_arg [%string "Exec_as_cuda.get_device %{ordinal#Int}: not enough devices"];
-    let devices = Lazy.force devices in
-    (if Array.length !devices <= ordinal then
-       let old, len = (!devices, Array.length !devices) in
-       devices := Array.init (ordinal + 1) ~f:(fun i -> if i < len then old.(i) else None));
-    let default () =
-      let dev = Cu.Device.get ~ordinal in
-      let primary_context : Cu.Context.t = Cu.Context.get_primary dev in
-      let attributes = Cu.Device.get_attributes dev in
-      (* The memory query and the limit read below answer for the current context. *)
-      set_ctx primary_context;
-      let dev =
-        {
-          dev;
-          primary_context;
-          resident_threads =
-            attributes.multiprocessor_count * attributes.max_threads_per_multiprocessor;
-          total_memory = snd (Cu.Device.get_free_and_total_mem ());
-          max_shared_memory_per_block = attributes.max_shared_memory_per_block;
-          stack_size_baseline = Cu.Context.get_limit Cu.Context.STACK_SIZE;
-          host_register_eligible = attributes.host_register_supported && not attributes.integrated;
-        }
-      in
-      if Utils.debug_log_from_routines () && not (Hash_set.mem initialized_devices ordinal) then
-        Int.of_string_opt @@ Utils.get_global_arg ~arg_name:"cuda_printf_fifo_size" ~default:""
-        |> Option.iter ~f:Cu.Context.(set_limit PRINTF_FIFO_SIZE);
-      Hash_set.add initialized_devices ordinal;
-      (* With one compute stream per device, the runner (CUDA stream) is created with the device. *)
-      let cu_stream = Cu.Stream.create ~non_blocking:true () in
-      let result = make_device dev cu_stream ~ordinal in
-      Stdlib.Gc.finalise finalize_device result;
-      !devices.(ordinal) <- Some result;
-      result
-    in
-    Option.value_or_thunk !devices.(ordinal) ~default
+    match Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.find devices ordinal) with
+    | Some device -> device
+    | None ->
+        let init_state = ordinal_init_state ordinal in
+        Stdlib.Mutex.protect init_state.lock (fun () ->
+            match Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.find devices ordinal) with
+            | Some device -> device
+            | None ->
+                let dev = Cu.Device.get ~ordinal in
+                let primary_context : Cu.Context.t = Cu.Context.get_primary dev in
+                let attributes = Cu.Device.get_attributes dev in
+                (* The memory query and the limit read below answer for the current context. *)
+                set_ctx primary_context;
+                let dev =
+                  {
+                    dev;
+                    primary_context;
+                    resident_threads =
+                      attributes.multiprocessor_count * attributes.max_threads_per_multiprocessor;
+                    total_memory = snd (Cu.Device.get_free_and_total_mem ());
+                    max_shared_memory_per_block = attributes.max_shared_memory_per_block;
+                    stack_size_baseline = Cu.Context.get_limit Cu.Context.STACK_SIZE;
+                    host_register_eligible =
+                      attributes.host_register_supported && not attributes.integrated;
+                  }
+                in
+                if Utils.debug_log_from_routines () && not init_state.fifo_initialized then
+                  (* Serialized under [devices_lock] so concurrent opens of distinct ordinals do not
+                     race on [Utils.get_global_arg]'s internal tracking tables. *)
+                  Stdlib.Mutex.protect devices_lock (fun () ->
+                      Int.of_string_opt
+                      @@ Utils.get_global_arg ~arg_name:"cuda_printf_fifo_size" ~default:"")
+                  |> Option.iter ~f:Cu.Context.(set_limit PRINTF_FIFO_SIZE);
+                init_state.fifo_initialized <- true;
+                (* With one compute stream per device, the runner (CUDA stream) is created with the
+                   device. *)
+                let cu_stream = Cu.Stream.create ~non_blocking:true () in
+                let result = make_device dev cu_stream ~ordinal in
+                Stdlib.Gc.finalise finalize_device result;
+                Stdlib.Mutex.protect devices_lock (fun () ->
+                    Hashtbl.set devices ~key:ordinal ~data:result;
+                    Atomic.set published_devices (Hashtbl.data devices));
+                result)
 
   let await (device : device) : unit =
     set_ctx device.dev.primary_context;
@@ -1841,13 +1868,7 @@ end = struct
      when a stream outlives the process, so this is parity, not a leak fix. *)
   let () =
     Stdlib.at_exit (fun () ->
-        (* [Lazy.is_val], as HIP's: [initialized] only says [Cu.init] succeeded, and forcing the
-           registry here would call the driver again after a discovery failure the program
-           handled. *)
-        let devs =
-          if not (Lazy.is_val devices) then []
-          else Array.to_list !(Lazy.force devices) |> List.filter_map ~f:Fn.id
-        in
+        let devs = open_devices () in
         let outcomes =
           Utils.bounded_exit_teardown
             (List.map devs ~f:(fun (device : device) : Utils.exit_teardown_resource ->
@@ -2116,11 +2137,7 @@ end = struct
   let get_global_debug_info () =
     let hp = Host_register.stats () in
     let eligible_devices =
-      if not !initialized then 0
-      else
-        Array.count
-          !(Lazy.force devices)
-          ~f:(function Some (d : device) -> d.dev.host_register_eligible | None -> false)
+      List.count (open_devices ()) ~f:(fun (d : device) -> d.dev.host_register_eligible)
     in
     Sexp.message "cuda_global_debug"
       [
