@@ -592,7 +592,8 @@ let translate ?ident_label (expr : expression) : result =
           ( false,
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc
-                 "ppx_ocannl %%cd: expected an assignment operator, one of: %s"
+                 "ppx_ocannl %%cd: expected an assignment operator, one of: %s (`=:`-prefixed \
+                  forms initialize the target to the neutral element first)"
                  (table_keys assignment_ops) ))
     in
     let unary_op un_op =

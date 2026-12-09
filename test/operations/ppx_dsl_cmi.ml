@@ -8,23 +8,38 @@
       [Types.Mty_functor (_, body)] along an explicit module path. Any other module-type form (an
       unresolved [Mty_ident] or [Mty_alias]) or missing path segment returns [Error].
     - Value entries: direct [Types.Sig_value] items of the located signature.
-    - Parameter classification: unwinds [Types.Tlink], [Types.Tsubst] and [Types.Tpoly] on the outer
+    - Type classification: unwinds [Types.Tlink], [Types.Tsubst] and [Types.Tpoly] on the outer
       [Types.Tarrow] spine; classifies [Tensor.t] by a path ending in [Tensor.t] or [*__Tensor.t],
-      and [string] by a path ending in [string], [String.t] or [*__String.t]. Does not expand
-      arbitrary type aliases outside those paths. *)
+      [string] by a path ending in [string], [String.t] or [*__String.t], [unit] by a path ending in
+      [unit], and other 0-ary type constructors by their last path component (keeping
+      parameter-order checks independent of wrapper prefixes). Optional parameter payload types
+      unwrap the outer [option] that [Types.Tarrow (Asttypes.Optional _, ...)] carries and check
+      [string] for [?spec_source] and [string list] for [?label]. Does not expand arbitrary type
+      aliases outside those paths. *)
 
 open Base
 
-type param_kind = Tensor | String | Other
+type param_kind = Tensor | String | Unit | Other of string
+
+let equal_param_kind a b =
+  match (a, b) with
+  | Tensor, Tensor | String, String | Unit, Unit -> true
+  | Other x, Other y -> String.equal x y
+  | _ -> false
 
 type value_info = {
   name : string;
   positional_params : param_kind list;
-  has_optional_label : bool;
-  has_optional_spec_source : bool;
+  has_optional_label_string_list : bool;
+  has_optional_spec_source_string : bool;
 }
 
 let path_components path = String.split (Path.name path) ~on:'.'
+
+let rec unwind ty =
+  match Types.get_desc ty with
+  | Types.Tlink t | Types.Tsubst (t, _) | Types.Tpoly (t, _) -> unwind t
+  | _ -> ty
 
 let is_tensor_path path =
   match List.rev (path_components path) with
@@ -39,19 +54,58 @@ let is_string_path path =
       String.equal mod_name "String" || String.is_suffix mod_name ~suffix:"__String"
   | _ -> false
 
-let rec classify_type ty =
-  match Types.get_desc ty with
-  | Types.Tlink t | Types.Tsubst (t, _) | Types.Tpoly (t, _) -> classify_type t
+let is_unit_path path =
+  match List.rev (path_components path) with "unit" :: _ -> true | _ -> false
+
+let is_option_path path =
+  match List.rev (path_components path) with
+  | "option" :: _ -> true
+  | "t" :: mod_name :: _ ->
+      String.equal mod_name "Option" || String.is_suffix mod_name ~suffix:"__Option"
+  | _ -> false
+
+let is_list_path path =
+  match List.rev (path_components path) with
+  | "list" :: _ -> true
+  | "t" :: mod_name :: _ ->
+      String.equal mod_name "List" || String.is_suffix mod_name ~suffix:"__List"
+  | _ -> false
+
+let is_string_type ty =
+  match Types.get_desc (unwind ty) with
+  | Types.Tconstr (path, [], _) -> is_string_path path
+  | _ -> false
+
+let is_string_list_type ty =
+  match Types.get_desc (unwind ty) with
+  | Types.Tconstr (path, [ elem ], _) -> is_list_path path && is_string_type elem
+  | _ -> false
+
+(* In OCaml's [Types.Tarrow (Asttypes.Optional _, dom, _, _)], [dom] is already wrapped in [option].
+   Unwrap that outer [option] to inspect the payload type a caller supplies. *)
+let optional_payload ty =
+  match Types.get_desc (unwind ty) with
+  | Types.Tconstr (path, [ inner ], _) when is_option_path path -> Some inner
+  | _ -> None
+
+let classify_type ty =
+  match Types.get_desc (unwind ty) with
   | Types.Tconstr (path, [], _) when is_tensor_path path -> Tensor
   | Types.Tconstr (path, [], _) when is_string_path path -> String
-  | _ -> Other
+  | Types.Tconstr (path, [], _) when is_unit_path path -> Unit
+  | Types.Tconstr (path, [], _) ->
+      let suffix = Option.value (List.last (path_components path)) ~default:(Path.name path) in
+      Other suffix
+  | Types.Tconstr (path, args, _) ->
+      let suffix = Option.value (List.last (path_components path)) ~default:(Path.name path) in
+      Other (Printf.sprintf "%s/%d" suffix (List.length args))
+  | _ -> Other "<non-constr>"
 
 let rec arrow_spine ty =
-  match Types.get_desc ty with
+  match Types.get_desc (unwind ty) with
   | Types.Tarrow (label, dom, cod, _) ->
       let rest = arrow_spine cod in
       (label, dom) :: rest
-  | Types.Tlink t | Types.Tsubst (t, _) | Types.Tpoly (t, _) -> arrow_spine t
   | _ -> []
 
 let value_info_of_val name val_type =
@@ -61,16 +115,19 @@ let value_info_of_val name val_type =
       | Asttypes.Nolabel, dom -> Some (classify_type dom)
       | (Asttypes.Labelled _ | Asttypes.Optional _), _ -> None)
   in
-  let has_optional param_name =
+  let has_optional ~param_name ~check_payload =
     List.exists params ~f:(function
-      | Asttypes.Optional l, _ -> String.equal l param_name
+      | Asttypes.Optional l, dom when String.equal l param_name ->
+          Option.value_map (optional_payload dom) ~default:false ~f:check_payload
       | _ -> false)
   in
   {
     name;
     positional_params;
-    has_optional_label = has_optional "label";
-    has_optional_spec_source = has_optional "spec_source";
+    has_optional_label_string_list =
+      has_optional ~param_name:"label" ~check_payload:is_string_list_type;
+    has_optional_spec_source_string =
+      has_optional ~param_name:"spec_source" ~check_payload:is_string_type;
   }
 
 let rec signature_of_mty = function
@@ -125,7 +182,14 @@ let read_operation_cmi path =
 
 let is_all_tensor_op (v : value_info) =
   (not (List.is_empty v.positional_params))
-  && List.for_all v.positional_params ~f:(function Tensor -> true | String | Other -> false)
+  && List.for_all v.positional_params ~f:(function
+    | Tensor -> true
+    | String | Unit | Other _ -> false)
 
 let first_positional_is_string (v : value_info) =
   match v.positional_params with String :: _ -> true | _ -> false
+
+(* Strip one trailing [unit] parameter that [Make_DSL]'s [Tensor.op_fun] carries and [Make_DSL.O]
+   applies away. *)
+let strip_trailing_unit params =
+  match List.rev params with Unit :: rest -> List.rev rest | _ -> params
