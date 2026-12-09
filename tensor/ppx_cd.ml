@@ -583,19 +583,17 @@ let translate ?ident_label (expr : expression) : result =
       { vbs = no_vbs; typ = Tensor; slot = Undet; expr; array_opt_of_code = None }
     in
     let loop = transl ~bad_pun_hints in
+    let table_keys tbl =
+      Hashtbl.keys tbl |> List.sort ~compare:String.compare |> String.concat ~sep:", "
+    in
     let assignment_op accu_op =
       loc
       |> Option.value_or_thunk (Hashtbl.find assignment_ops accu_op) ~default:(fun () _loc ->
           ( false,
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc
-                 "ppx_ocannl %%cd: expected an assignment operator, one of: %s %s"
-                 "=+ (Add), =- (Sub), =* (Mul),=/ (Div), =** (ToPowOf), =?/ (Relu_gate), =?^ \
-                  (Satur01_gate), =|| (Or),  =&& (And), =@^ (Max), =@- (Min), =^^^^ \
-                  (threefry4x32), =: (Arg2), =:+, =:-,"
-                 " =:*, =:/, =:**, =:?/, =:?^, =:||, =:&&, =:@^, =:@-, =:^^^^ (same with \
-                  initializing the tensor to the neutral value before the start of the \
-                  calculation)" ))
+                 "ppx_ocannl %%cd: expected an assignment operator, one of: %s"
+                 (table_keys assignment_ops) ))
     in
     let unary_op un_op =
       loc
@@ -603,9 +601,7 @@ let translate ?ident_label (expr : expression) : result =
           ( [%expr Shape.Pointwise_un],
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc
-                 "ppx_ocannl %%cd: expected a unary operator, one of: %s"
-                 "id, relu, sat01, exp, log, exp2, log2, sin, cos, sqrt, recip, recip_sqrt, neg, \
-                  tanh, uint4x32_to_prec_uniform1" ))
+                 "ppx_ocannl %%cd: expected a unary operator, one of: %s" (table_keys unary_ops) ))
     in
     let vec_unary_op vec_un_op =
       loc
@@ -613,9 +609,8 @@ let translate ?ident_label (expr : expression) : result =
           ( [%expr Shape.Uint4x32_to_prec_uniform],
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc
-                 "ppx_ocannl %%cd: expected a vector unary operator, one of: \
-                  uint4x32_to_prec_uniform; found: %s"
-                 vec_un_op ))
+                 "ppx_ocannl %%cd: expected a vector unary operator, one of: %s; found: %s"
+                 (table_keys vec_unary_ops) vec_un_op ))
     in
     let binary_op bin_op =
       loc
@@ -623,10 +618,8 @@ let translate ?ident_label (expr : expression) : result =
           ( [%expr Shape.Pointwise_bin],
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc
-                 "ppx_ocannl %%cd: expected a binary operator, one of: %s"
-                 "+ (Add), - (Sub), * (Mul), / (Div), **(ToPowOf), -?/ (Relu_gate), -?^ \
-                  (Satur01_gate), -/> (Arg2), <  (Cmplt), <= (Cmple), = (Cmpeq), <> (Cmpne), || \
-                  (Or), && (And), % (Mod), @^(Max), @- (Min), ^^^^ (threefry4x32)" ))
+                 "ppx_ocannl %%cd: expected a binary operator, one of: %s" (table_keys binary_ops)
+          ))
     in
     let ternary_op tern_op =
       loc
@@ -634,7 +627,8 @@ let translate ?ident_label (expr : expression) : result =
           ( [%expr Shape.Pointwise_tern],
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc
-                 "ppx_ocannl %%cd: expected a ternary operator, one of: where, fma" ))
+                 "ppx_ocannl %%cd: expected a ternary operator, one of: %s" (table_keys ternary_ops)
+          ))
     in
     let shape_infer loc (lhs : result) =
       match (lhs.slot, lhs.typ) with

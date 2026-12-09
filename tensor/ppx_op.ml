@@ -357,39 +357,40 @@ let opt_out (e : expression) =
         Ast_helper.Attr.mk ~loc { txt = no_scheme_attr; loc } (PStr []) :: e.pexp_attributes;
     }
 
-(* Operators and functions whose every positional operand is a tensor in [TDSL.O] and [NTDSL.O]. *)
-let tensor_operand_ops =
-  Hash_set.of_list
-    (module String)
-    [
-      "+";
-      "-";
-      "*";
-      "*.";
-      "/.";
-      "@^";
-      "@-";
-      "add";
-      "sub";
-      "mul";
-      "div";
-      "relu";
-      "sat01";
-      "exp";
-      "log";
-      "exp2";
-      "log2";
-      "sin";
-      "cos";
-      "sqrt";
-      "recip";
-      "recip_sqrt";
-      "neg";
-      "tanh";
-      "where";
-      "fma";
-      "mul3";
-    ]
+(* Operators and functions whose every positional operand is a tensor in [TDSL.O] and [NTDSL.O].
+   Pinned against [Operation.Make_DSL.O] by [test/operations/ppx_dsl_operators.ml]. *)
+let tensor_operand_op_names =
+  [
+    "+";
+    "-";
+    "*";
+    "*.";
+    "/.";
+    "@^";
+    "@-";
+    "add";
+    "sub";
+    "mul";
+    "div";
+    "relu";
+    "sat01";
+    "exp";
+    "log";
+    "exp2";
+    "log2";
+    "sin";
+    "cos";
+    "sqrt";
+    "recip";
+    "recip_sqrt";
+    "neg";
+    "tanh";
+    "where";
+    "fma";
+    "mul3";
+  ]
+
+let tensor_operand_ops = Hash_set.of_list (module String) tensor_operand_op_names
 
 (* Operators whose first positional operand is a tensor: the einsum and concat operators (their
    second is a spec or an operand applied to one), and the pointwise power. *)
@@ -657,44 +658,45 @@ let wrap_schemed ~loc ~at_unit ~name ~params (fn : expression) =
     [%e returned]]
 
 (* The shared primitive tables also serve [%cd]. Restrict their [%op] entries to names [Make_DSL.O]
-   binds; the other alphabetic names remain ordinary OCaml functions. *)
-let is_op_primitive name =
-  is_primitive_op name
-  && List.mem
-       [
-         "+";
-         "-";
-         "*";
-         "<";
-         "<=";
-         "=";
-         "<>";
-         "add";
-         "sub";
-         "mul";
-         "div";
-         "lt";
-         "le";
-         "eq";
-         "ne";
-         "relu";
-         "sat01";
-         "exp";
-         "log";
-         "log2";
-         "sin";
-         "cos";
-         "sqrt";
-         "recip";
-         "recip_sqrt";
-         "neg";
-         "tanh";
-         "not";
-         "uint4x32_to_prec_uniform1";
-         "where";
-         "fma";
-       ]
-       name ~equal:String.equal
+   binds; the other alphabetic names remain ordinary OCaml functions. Pinned against [Make_DSL.O]
+   and the shared primitive tables by [test/operations/ppx_dsl_operators.ml]. *)
+let op_primitive_names =
+  [
+    "+";
+    "-";
+    "*";
+    "<";
+    "<=";
+    "=";
+    "<>";
+    "add";
+    "sub";
+    "mul";
+    "div";
+    "lt";
+    "le";
+    "eq";
+    "ne";
+    "relu";
+    "sat01";
+    "exp";
+    "log";
+    "log2";
+    "sin";
+    "cos";
+    "sqrt";
+    "recip";
+    "recip_sqrt";
+    "neg";
+    "tanh";
+    "not";
+    "uint4x32_to_prec_uniform1";
+    "where";
+    "fma";
+  ]
+
+let op_primitives = Hash_set.of_list (module String) op_primitive_names
+let is_op_primitive name = is_primitive_op name && Hash_set.mem op_primitives name
 
 (* A pipeline can supply the last argument to a partial application. Both application arms classify
    the same source head, before translation adds labels or site wrappers. *)

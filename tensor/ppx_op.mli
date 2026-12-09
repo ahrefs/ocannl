@@ -21,3 +21,13 @@ val str_expander : loc:location -> path:string -> structure -> structure_item
 
 val schemed_definitions : structure -> (string * bool) list
 (** The schemes the [%%op] items get: each name, and [true] when traced at its [()] stage. *)
+
+val op_primitive_names : string list
+(** The primitive names [is_op_primitive] restricts [%op] to, pinned against [Operation.Make_DSL.O].
+*)
+
+val is_op_primitive : string -> bool
+(** Whether [name] is a shared primitive that [Operation.Make_DSL.O] binds. *)
+
+val tensor_operand_op_names : string list
+(** The operator names whose positional arguments count as tensor-operand evidence in [%op]. *)

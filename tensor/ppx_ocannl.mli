@@ -3,3 +3,30 @@
 
 val schemed_definitions : Ppxlib.structure -> (string * bool) list
 (** {!Ppx_op.schemed_definitions}, exposed for tests pinning which definitions get a scheme. *)
+
+(** Live PPX operator tables and [%cd] expander, exposed for tests pinning them against
+    [Operation.Make_DSL.O] and [Ir.Ops]. *)
+module For_testing : sig
+  val operators : unit -> (string * string) list
+
+  val binary_ops :
+    unit -> (string * (Ppxlib.location -> Ppxlib.expression * Ppxlib.expression)) list
+
+  val unary_ops : unit -> (string * (Ppxlib.location -> Ppxlib.expression * Ppxlib.expression)) list
+
+  val vec_unary_ops :
+    unit -> (string * (Ppxlib.location -> Ppxlib.expression * Ppxlib.expression)) list
+
+  val ternary_ops :
+    unit -> (string * (Ppxlib.location -> Ppxlib.expression * Ppxlib.expression)) list
+
+  val assignment_ops : unit -> (string * (Ppxlib.location -> bool * Ppxlib.expression)) list
+  val is_operator : string -> bool
+  val is_primitive_op : string -> bool
+  val op_primitive_names : string list
+  val is_op_primitive : string -> bool
+  val tensor_operand_op_names : string list
+
+  val cd_expr_expander :
+    loc:Ppxlib.location -> path:string -> Ppxlib.expression -> Ppxlib.expression
+end
