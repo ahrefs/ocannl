@@ -505,9 +505,8 @@ the batch row a variable,
 <code>..g.. | i, f; ..g.. | j, f =&gt; ..g.. | i, j, f</code>, and the
 same operator runs on one graph or a batch of them with no reshape,
 because each of a shape’s three rows carries its own <code>...</code>.
-(This is the <code>gnn_broadcast</code> test in the suite.) Row
-variables to avoid reshaping is not a feature Star is missing; it is a
-goal Star does not have — the two systems optimize different objective
+Row variables to avoid reshaping is not a feature Star is missing; it is
+a goal Star does not have — the two systems optimize different objective
 functions, and a fair comparison says which.</p>
 </section>
 <section id="the-design-space-paragraph-why-non-distributive-and-why-no-schemes" class="level3">

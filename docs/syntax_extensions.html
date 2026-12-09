@@ -1223,10 +1223,13 @@ not begin <code>=&gt;</code>;</li>
 character corresponds to an axis.</li>
 </ul>
 <p>A literal operator capture list is checked by the ppx: every captured
-name must occur as a label or a named row variable in the spec. For
-example, <code>&quot;ab =&gt; a&quot; [&quot;ab&quot;]</code> is refused at the capture
-literal: that spec names axes <code>a</code> and <code>b</code>. To name
-one axis <code>ab</code>, use multichar mode,
+name must be a valid OCaml value identifier (lowercase or
+<code>_</code>-prefixed, not <code>_</code> or an OCaml keyword, since
+the capture binds an OCaml variable of that name) and must occur as a
+label or a named row variable in the spec. For example,
+<code>&quot;ab =&gt; a&quot; [&quot;ab&quot;]</code> is refused at the capture literal: that
+spec names axes <code>a</code> and <code>b</code>. To name one axis
+<code>ab</code>, use multichar mode,
 e.g. <code>&quot;ab, =&gt; ab,&quot; [&quot;ab&quot;]</code>. Writing
 <code>&quot;a, b =&gt; a&quot;</code> still names two separate axes.</p>
 <p>Whitespace never separates axes. In single-char mode it is ignored
