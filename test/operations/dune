@@ -130,6 +130,9 @@
 ; `prepush_scan_membership` reads only this dune file to check the production scans reader.
 ; `harness_census` reads the live checkout through affected, whose file inventory can change
 ; independently of Dune's source tree. Its producer uses (universe) to rerun on every build.
+; `ppx_dsl_operators` reads `tensor/operation.ml` and its compiled `.cmi` beside the live PPX and
+; `Ir.Ops` tables rather than a repo-wide glob; it is a `(test)` listed here so edits to
+; `Make_DSL.O`, `ppx_*`, `einsum_parser` or `ops.ml` trip `@scans`.
 
 (alias
  (name scans)
@@ -202,6 +205,7 @@
   (alias runtest-operand_key_scan_cases)
   (alias runtest-optional_arg_inventory)
   (alias runtest-optional_arg_inventory_control)
+  (alias runtest-ppx_dsl_operators)
   (alias runtest-premise_ratchet)
   (alias runtest-premise_scan_cases)
   (alias runtest-prepush_scan_membership)
@@ -13771,6 +13775,34 @@
   printbox-ext-plot
   arrayjit.verdict
   arrayjit.utils))
+
+; ahrefs/ocannl#2666 row D10 (TNS-9): pins Ppx_shared, Ppx_op, Ppx_cd and Einsum_parser operator
+; sets against Operation.Make_DSL.O, Operation.Make_DSL and Ir.Ops.
+
+(test
+ ; ocannl-backend: none -- inspects compiled interfaces, ASTs and PPX/Ops tables without running a backend.
+ (name ppx_dsl_operators)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Operation.cmi}
+  ../../tensor/operation.ml)
+ (action
+  (run
+   %{test}
+   %{lib:neural_nets_lib.tensor:ocannl_tensor__Operation.cmi}
+   ../../tensor/operation.ml))
+ (modules ppx_dsl_operators ppx_dsl_cmi)
+ (libraries
+  base
+  stdio
+  compiler-libs.common
+  ppxlib
+  ocannl
+  neural_nets_lib.einsum_parser
+  neural_nets_lib.ppx_ocannl
+  arrayjit.ir
+  arrayjit.verdict))
 
 ; Precision-cell reachability only: no backend is initialized or executed.
 

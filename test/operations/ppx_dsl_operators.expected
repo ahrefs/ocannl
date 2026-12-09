@@ -1,0 +1,43 @@
+TDSL.O exports a non-trivial operator set: true
+TDSL exports a non-trivial operation set: true
+TDSL.O and NTDSL.O export identical value names: true
+TDSL and NTDSL export identical value names: true
+parsed Make_DSL.O bindings match compiled TDSL.O exports exactly: true
+parsed Make_DSL bindings match compiled TDSL exports exactly: true
+every operator mapping agrees bidirectionally with Make_DSL.O and Make_DSL: true
+is_op_primitive equals the shared-primitives / Make_DSL.O intersection: true
+every is_op_primitive name accepts ?label in both TDSL.O and NTDSL.O: true
+tensor_operand_ops agrees bidirectionally with all-tensor Make_DSL.O ops (modulo stated drift): true
+named_spec_functions equals Make_DSL.O bindings with `spec` as first positional arg: true
+every named_spec_functions binding takes a string first arg and ?spec_source in TDSL.O and NTDSL.O: true
+compiled TDSL.O bindings taking (string, ?spec_source) equal named_spec_functions: true
+Ppx_shared.assignment_ops matches Ir.Ops.assign_op_cd_syntax exactly: true
+Ppx_shared.binary_ops matches Ir.Ops.binop_cd{,_fallback}_syntax: true
+Ppx_shared.unary_ops matches Ir.Ops.unop_cd_syntax: true
+Ppx_shared.vec_unary_ops matches Ir.Ops.vec_unop_cd_syntax: true
+Ppx_shared.ternary_ops matches Ir.Ops.ternop_cd_syntax: true
+unknown assignment op lists sorted Ppx_shared.assignment_ops keys: true
+unknown binary op lists sorted Ppx_shared.binary_ops keys: true
+unknown ternary op lists sorted Ppx_shared.ternary_ops keys (including mul3): true
+control: symbolic operator added to Make_DSL.O without Ppx_shared.operators fails: true
+control: renamed Make_DSL.O binding absent from Make_DSL and operators fails: true
+control: Ppx_shared.operators key unbound in Make_DSL.O fails: true
+control: Ppx_shared.operators target unbound in Make_DSL fails: true
+control: stale unmapped_o_operators exception fails once mapped: true
+control: shared primitive added to Make_DSL.O without is_op_primitive fails: true
+control: name listed in is_op_primitive but unbound in Make_DSL.O fails: true
+control: duplicate in is_op_primitive fails: true
+control: all-tensor op added to Make_DSL.O without tensor_operand_ops fails: true
+control: unbound name added to tensor_operand_ops outside stated drift fails: true
+control: non-tensor Make_DSL.O binding listed in tensor_operand_ops fails: true
+control: stale extra_tensor_operand_ops exception fails once bound in Make_DSL.O: true
+control: stale unlisted_all_tensor_o_ops exception fails once added to tensor_operand_ops: true
+control: duplicate in tensor_operand_ops fails: true
+control: Make_DSL.O binding with `spec` first arg absent from named_spec_functions fails: true
+control: named_spec_functions entry unbound in Make_DSL.O fails: true
+control: duplicate in named_spec_functions fails: true
+control: extract_make_dsl picks up a synthetic `spec`-first binding in Make_DSL.O: true
+control: extract_make_dsl fails closed when Make_DSL.O is absent: true
+control: stale assignment_ops entry like =^^^^ fails against Ir.Ops: true
+control: flipped initialize_neutral in assignment_ops fails against Ir.Ops: true
+control: mismatched Ir.Ops constructor in %cd table fails: true
