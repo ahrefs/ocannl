@@ -3931,43 +3931,22 @@ module C_syntax (B : C_syntax_config) = struct
      [Serial] loop and no hardware-parallel [Grid] / [Workgroup] / [Workgroup_reduce] loop). *)
   let is_serial_loop_kernel (llc : Low_level.t) =
     let has_serial = ref false and has_parallel = ref false in
-    let rec scan_scalar (s : Low_level.scalar_t) =
-      match s with
-      | Local_scope { body; _ } -> scan body
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scan_scalar a;
-          scan_scalar b;
-          scan_scalar c
-      | Binop (_, (a, _), (b, _)) ->
-          scan_scalar a;
-          scan_scalar b
-      | Unop (_, (a, _)) -> scan_scalar a
-      | Get_dynamic { dyn_value = v, _; _ } -> scan_scalar v
-      | Get_local _ | Get_merge_buffer _ | Get _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
-    and scan (l : Low_level.t) =
+    let rec scan () (l : Low_level.t) =
       match l with
       | For_loop { axis = Serial; body; _ } ->
           has_serial := true;
-          scan body
+          scan () body
       | For_loop { axis = Grid | Workgroup | Workgroup_reduce; body; _ } ->
           has_parallel := true;
-          scan body
-      | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> scan body
-      | Seq (a, b) ->
-          scan a;
-          scan b
-      | Set { llsc; _ } -> scan_scalar llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          scan_scalar v;
-          scan_scalar llsc
-      | Set_from_vec { arg = v, _; _ } -> scan_scalar v
-      | Set_local (_, v) -> scan_scalar v
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-      | Tile_mma _ ->
-          ()
+          scan () body
+      (* [If.cond], [Scan_loop.carried] and [Tile_mma.fallback] are not entered. *)
+      | If { body; _ } | Scan_loop { body; _ } -> scan () body
+      | Tile_mma _ -> ()
+      | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:scan_scalar ~init:() other
+    and scan_scalar () (s : Low_level.scalar_t) =
+      Low_level.fold_scalar_children ~stmt:scan ~scalar:scan_scalar ~init:() s
     in
-    scan llc;
+    scan () llc;
     !has_serial && not !has_parallel
 
   (* gh-ocannl-1622: blending needs a spelling at the compute precision and permission to evaluate
