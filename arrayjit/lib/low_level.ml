@@ -1377,6 +1377,9 @@ let rec unflat_lines = function
   | Noop :: tl -> unflat_lines tl
   | llc :: tl -> Seq (llc, unflat_lines tl)
 
+let nonempty_stmts (llc : t) : t list =
+  List.filter (flat_lines [ llc ]) ~f:(function Noop | Comment _ -> false | _ -> true)
+
 (* gh-ocannl-2500: whether [c] is guaranteed to execute at least one [Set_local] to [id] along every
    control-flow path (non-dead loops always execute at least once; guards may skip their body). *)
 let rec definitely_updates_local ~id (c : t) =
@@ -9919,6 +9922,19 @@ let guard_annotated_extents ~(should_guard : [ `Grid | `Workgroup ] -> bool) (ll
   in
   walk llc
 
+let strip_launch_guard ~index ~extent (body : t) : t list =
+  match nonempty_stmts body with
+  | [
+   If
+     {
+       cond = Binop (Ops.Cmplt, (Embed_index (Indexing.Iterator s), _), (Constant c, _)), _;
+       body = guarded;
+     };
+  ]
+    when Indexing.equal_symbol s index && Float.equal c (Float.of_int extent) ->
+      nonempty_stmts guarded
+  | stmts -> stmts
+
 (** Hoists shared [Local_scope] computations from sibling statements to the enclosing scope.
     Operates on a flat list of sibling statements. *)
 let rec hoist_shared_locals (stmts : t list) : t list =
@@ -11367,29 +11383,14 @@ let workgroup_reduce_sites ~(reassociable : Tn.t -> bool) (llc : t) : workgroup_
              ~idx:(Fn.non (index_uniform ~lane))
              sc)
   in
-  let stmts_of body =
-    List.filter (flat_lines [ body ]) ~f:(function Noop | Comment _ -> false | _ -> true)
-  in
   let sites = ref [] in
   let rec walk ~uniform ~warp_uniform llc =
     match llc with
     | For_loop { index; from_; to_; axis; body; _ } -> (
         let extent = to_ - from_ + 1 in
         (* The loop's own launch guard ([guard_annotated_extents]) is vacuous with respect to its
-           iteration space; both renderers strip exactly this shape. *)
-        let stmts =
-          match stmts_of body with
-          | [
-           If
-             {
-               cond = Binop (Ops.Cmplt, (Embed_index (Indexing.Iterator s), _), (Constant c, _)), _;
-               body = guarded;
-             };
-          ]
-            when Indexing.equal_symbol s index && Float.equal c (Float.of_int extent) ->
-              stmts_of guarded
-          | stmts -> stmts
-        in
+           iteration space; both renderers strip the same shape via [strip_launch_guard]. *)
+        let stmts = strip_launch_guard ~index ~extent body in
         let site wr_form =
           sites :=
             {
@@ -16705,24 +16706,6 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
       in
       materialize proc.llc
   in
-  (* Strip a vacuous [If (index < extent)] launch guard matching [workgroup_reduce_sites],
-     [C_syntax.try_lane_all_reduce], and [C_syntax.try_warp_reduce]. *)
-  let strip_vacuous_wg_guard ~index ~extent body =
-    let nonempty st =
-      List.filter (flat_lines [ st ]) ~f:(function Noop | Comment _ -> false | _ -> true)
-    in
-    match nonempty body with
-    | [
-     If
-       {
-         cond = Binop (Ops.Cmplt, (Embed_index (Indexing.Iterator s), _), (Constant c, _)), _;
-         body = guarded;
-       };
-    ]
-      when Indexing.equal_symbol s index && Float.equal c (Float.of_int extent) ->
-        nonempty guarded
-    | stmts -> stmts
-  in
   (* Classify a [Workgroup_reduce] loop using the exact provenance and accumulation checks shared
      with [workgroup_reduce_sites] / [C_syntax.try_lane_all_reduce] / [C_syntax.try_warp_reduce]: -
      [`Lane_all_reduce]: reassociable scope-local accumulation; every lane wants the whole total so
@@ -16731,7 +16714,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
      statement (e.g. a lane-0 store). - [`Ordinary]: keeps hardware binding to the workgroup
      coordinate. *)
   let classify_workgroup_reduce ~index ~extent body =
-    let stmts = strip_vacuous_wg_guard ~index ~extent body in
+    let stmts = strip_launch_guard ~index ~extent body in
     match stmts with
     | [ Set_local (id, llsc) ]
       when reassociable id.tn && Option.is_some (accum_local_update_parts ~id llsc) ->
