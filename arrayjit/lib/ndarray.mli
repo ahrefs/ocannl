@@ -64,17 +64,18 @@ val set_from_float : ?padding:Ops.axis_padding array -> t -> int array -> float 
 
 val iter_interior_runs :
   ?padding:Ops.axis_padding array -> int array -> f:(int -> int -> unit) -> unit
-(** Calls [f lo hi] on each maximal contiguous run [\[lo, hi)] of row-major linear indices of a
-    [dims]-shaped buffer that lies inside [padding]'s margins, in row-major order. A run is the
-    interior of the last padded axis together with every unpadded axis after it; without margins
-    there is one run, the whole buffer. Axes past the end of [padding] are unpadded. It allocates
-    nothing per run or per cell (gh-ocannl-1218): an [Array1.sub] view per run would cost about 7
-    heap words each, which for a short innermost run is proportional to the cell count again -- so
-    its callers write through one flat view ({!Bigarray.reshape_1}) cell by cell. *)
+(** [iter_interior_runs ?padding dims ~f] calls [f lo hi] on each maximal contiguous run [\[lo, hi)]
+    of row-major linear indices of a [dims]-shaped buffer that lies inside [padding]'s margins, in
+    row-major order. A run is the interior of the last padded axis together with every unpadded axis
+    after it; without margins there is one run, the whole buffer. Axes past the end of [padding] are
+    unpadded. It allocates nothing per run or per cell (gh-ocannl-1218): an [Array1.sub] view per
+    run would cost about 7 heap words each, which for a short innermost run is proportional to the
+    cell count again -- so its callers write through one flat view ({!Bigarray.reshape_1}) cell by
+    cell. *)
 
 val fill_from_float : ?padding:Ops.axis_padding array -> t -> float -> unit
-(** Sets every cell of [arr] to [v]; with [~padding], only the cells inside the margins, which keep
-    their contents. *)
+(** [fill_from_float ?padding arr v] sets every cell of [arr] to [v]; with [~padding], only the
+    cells inside the margins, which keep their contents. *)
 
 val fold_bigarray :
   ?padding:Ops.axis_padding array ->
@@ -82,11 +83,12 @@ val fold_bigarray :
   init:'acc ->
   f:('acc -> int array -> 'ocaml -> 'acc) ->
   'acc
-(** Folds [f] over the cells of [arr] inside [padding]'s margins, in row-major order. [f] gets the
-    cell's before-padding index in an array the fold reuses for every cell: copy it to keep it. The
-    fold itself allocates nothing per cell (gh-ocannl-1333) -- the padded index is updated in place
-    beside the unpadded one -- but [Bigarray.Genarray.get] on a kind not known here boxes a float,
-    [int32] or [int64] cell, and so does [f] for whatever it takes or returns boxed. *)
+(** [fold_bigarray ?padding arr ~init ~f] folds [f] over the cells of [arr] inside [padding]'s
+    margins, in row-major order. [f] gets the cell's before-padding index in an array the fold
+    reuses for every cell: copy it to keep it. The fold itself allocates nothing per cell
+    (gh-ocannl-1333) -- the padded index is updated in place beside the unpadded one -- but
+    [Bigarray.Genarray.get] on a kind not known here boxes a float, [int32] or [int64] cell, and so
+    does [f] for whatever it takes or returns boxed. *)
 
 val fold_as_float :
   ?padding:Ops.axis_padding array ->
@@ -110,20 +112,21 @@ val retrieve_1d_points :
   ?from_axis:int -> ?padding:Ops.axis_padding array -> xdim:int -> t -> float array
 
 val retrieve_flat_values : ?padding:Ops.axis_padding array -> t -> float array
-(** The values of the cells of [arr] inside [padding]'s margins, in row-major order, through the
-    same conversions as {!get_as_float}; a rank-0 [arr] gives its one cell. This is the host reader
-    behind [Context.get_values].
+(** [retrieve_flat_values ?padding arr] returns the values of the cells of [arr] inside [padding]'s
+    margins, in row-major order, through the same conversions as {!get_as_float}; a rank-0 [arr]
+    gives its one cell. This is the host reader behind [Context.get_values].
 
     It allocates its result and a constant number of heap words more, whatever the cell count
     (gh-ocannl-1333): runs come from {!iter_interior_runs} and cells from a kind-specialized flat
     reader. *)
 
 val set_flat_values : ?padding:Ops.axis_padding array -> ?cycle:bool -> t -> float array -> unit
-(** Writes [values] into the cells of [arr] inside [padding]'s margins, in row-major order, through
-    the same conversions as {!set_from_float}; the margins keep their contents. Cells past the end
-    of [values] keep theirs too, and surplus values are ignored -- unless [~cycle:true], where the
-    values repeat from the start to cover every interior cell ([Constant_fill]'s semantics; an empty
-    [values] then writes nothing). A rank-0 [arr] takes [values.(0)].
+(** [set_flat_values ?padding ?cycle arr values] writes [values] into the cells of [arr] inside
+    [padding]'s margins, in row-major order, through the same conversions as {!set_from_float}; the
+    margins keep their contents. Cells past the end of [values] keep theirs too, and surplus values
+    are ignored -- unless [~cycle:true], where the values repeat from the start to cover every
+    interior cell ([Constant_fill]'s semantics; an empty [values] then writes nothing). A rank-0
+    [arr] takes [values.(0)].
 
     It allocates a constant number of heap words whatever the cell count (gh-ocannl-1258): runs come
     from {!iter_interior_runs}, and cells go through a kind-specialized flat writer segment by
@@ -146,8 +149,9 @@ val create_array :
 
 val map_file_array :
   ?shared:bool -> Ops.prec -> dims:int array -> byte_offset:int -> Unix.file_descr -> t
-(** Wraps the [dims]-shaped region of the file [fd] starting at [byte_offset] as an ndarray of
-    precision [prec], via {!Unix.map_file} (gh-ocannl-467).
+(** [map_file_array ?shared prec ~dims ~byte_offset fd] wraps the [dims]-shaped region of the file
+    [fd] starting at [byte_offset] as an ndarray of precision [prec], via {!Unix.map_file}
+    (gh-ocannl-467).
 
     The returned array {e owns} its mapping: the runtime unmaps it when the array is collected, and
     the mapping stays valid after [fd] is closed. [byte_offset] need not be page aligned -- the
@@ -163,9 +167,10 @@ val map_file_array :
     {!get_used_memory}: its pages are file-backed, not heap. *)
 
 val reshape : t -> int array -> t
-(** See {!Bigarray.reshape}. The view shares [nd]'s data, so it keeps [nd] itself alive: [nd] is the
-    wrapper carrying the {!get_used_memory} finalizer, and collecting it while a view still holds
-    the bytes would end their accounting early. *)
+(** [reshape nd dims] reshapes [nd] to [dims] (see {!Bigarray.reshape}). The view shares [nd]'s
+    data, so it keeps [nd] itself alive: [nd] is the wrapper carrying the {!get_used_memory}
+    finalizer, and collecting it while a view still holds the bytes would end their accounting
+    early. *)
 
 val host_chunk_cells : int
 (** Number of cells {!init_array} and {!convert} carry through their float buffer at a time: big
@@ -225,12 +230,12 @@ val render_array :
   indices:int array ->
   t ->
   PrintBox.t
-(** Prints 0-based [indices] entries out of [arr], where a number between [-5] and [-1] in an axis
-    means to print out the axis, and a non-negative number means to print out only the indexed
-    dimension of the axis. Prints up to [entries_per_axis] or [entries_per_axis+1] entries per axis,
-    possibly with ellipsis in the middle. [labels] provides the axis labels for all axes (use [""]
-    or ["_"] for no label). The last label corresponds to axis [-1] etc. The printed out axes are
-    arranged as:
+(** [render_array ?brief ?prefix ?entries_per_axis ?labels ~indices arr] prints 0-based [indices]
+    entries out of [arr], where a number between [-5] and [-1] in an axis means to print out the
+    axis, and a non-negative number means to print out only the indexed dimension of the axis.
+    Prints up to [entries_per_axis] or [entries_per_axis+1] entries per axis, possibly with ellipsis
+    in the middle. [labels] provides the axis labels for all axes (use [""] or ["_"] for no label).
+    The last label corresponds to axis [-1] etc. The printed out axes are arranged as:
     - [-1]: a horizontal segment in an inner rectangle (i.e. column numbers of the inner rectangle),
     - [-2]: a sequence of segments in a line of text (i.e. column numbers of an outer rectangle),
     - [-3]: a vertical segment in an inner rectangle (i.e. row numbers of the inner rectangle),
@@ -288,10 +293,11 @@ val ingest_payload :
   nbytes:int ->
   Stdlib.in_channel ->
   t * ingestion
-(** Ingests one payload of a little-endian binary file: the [dims]-shaped, [prec]-typed region of
-    [nbytes] bytes at [byte_offset] of [ic], as a mapping of the file where that is byte-equivalent
-    (gh-ocannl-467, gh-ocannl-587) and otherwise as a fresh host buffer decoded from the channel.
-    Returns the array and which of the two ran; both are counted in {!ingestion_counts}.
+(** [ingest_payload ?padding ?mmap ~debug prec ~dims ~byte_offset ~nbytes ic] ingests one payload of
+    a little-endian binary file: the [dims]-shaped, [prec]-typed region of [nbytes] bytes at
+    [byte_offset] of [ic], as a mapping of the file where that is byte-equivalent (gh-ocannl-467,
+    gh-ocannl-587) and otherwise as a fresh host buffer decoded from the channel. Returns the array
+    and which of the two ran; both are counted in {!ingestion_counts}.
 
     A mapping is byte-equivalent when the file's bytes {e are} the buffer's bytes. Three of the four
     conditions are the caller's format speaking through the arguments: [?padding] means the payload

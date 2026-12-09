@@ -1,8 +1,6 @@
 open Base
 module Lazy = Utils.Lazy
 
-(** N-dimensional arrays: a precision-handling wrapper for [Bigarray.Genarray] and its utilities. *)
-
 let _get_local_debug_runtime = Utils.get_local_debug_runtime
 
 [%%global_debug_log_level 0]
@@ -281,12 +279,12 @@ let apply2 { f2 } x1 x2 =
 let dims = apply { f = A.dims }
 
 let get_fatptr_not_managed nd =
+  (* Ctypes.bigarray_start doesn't support half precision, so build the unmanaged fat pointer from
+     [Ctypes_bigarray.unsafe_address]. *)
   let f arr =
     Ctypes_memory.make_unmanaged ~reftyp:Ctypes_static.void @@ bigarray_start_not_managed arr
   in
   apply { f } nd
-(* Ctypes.bigarray_start doesn't support half precision, so we build the unmanaged fat pointer from
-   [Ctypes_bigarray.unsafe_address]. *)
 
 (** Helper function to adjust indices by adding left padding when padding is specified *)
 let adjust_idx_for_padding ?padding idx =
@@ -322,13 +320,6 @@ let set_from_float ?padding arr idx v =
   | Single_nd arr -> A.set arr adjusted_idx v
   | Double_nd arr -> A.set arr adjusted_idx v
 
-(** Calls [f lo hi] on each maximal contiguous run [\[lo, hi)] of row-major linear indices of a
-    [dims]-shaped buffer that lies inside [padding]'s margins, in row-major order. A run is the
-    interior of the last padded axis together with every unpadded axis after it; without margins
-    there is one run, the whole buffer. Axes past the end of [padding] are unpadded. It allocates
-    nothing per run or per cell (gh-ocannl-1218): an [Array1.sub] view per run would cost about 7
-    heap words each, which for a short innermost run is proportional to the cell count again -- so
-    its callers write through one flat view ({!Bigarray.reshape_1}) cell by cell. *)
 let iter_interior_runs ?padding dims ~f =
   (* Reads the margins in place: a fresh pair per run would allocate. *)
   let pad axis =
@@ -358,8 +349,6 @@ let iter_interior_runs ?padding dims ~f =
     in
     go 0 0
 
-(** Sets every cell of [arr] to [v]; with [~padding], only the cells inside the margins, which keep
-    their contents. *)
 let fill_from_float ?padding arr v =
   let fill (type ocaml elt_t) (arr : (ocaml, elt_t) bigarray) (x : ocaml) =
     let dims = A.dims arr in
@@ -386,11 +375,6 @@ let fill_from_float ?padding arr v =
   | Single_nd arr -> fill arr v
   | Double_nd arr -> fill arr v
 
-(** Folds [f] over the cells of [arr] inside [padding]'s margins, in row-major order. [f] gets the
-    cell's before-padding index in an array the fold reuses for every cell: copy it to keep it. The
-    fold itself allocates nothing per cell (gh-ocannl-1333) -- the padded index is updated in place
-    beside the unpadded one -- but [A.get] on a kind not known here boxes a float, [int32] or
-    [int64] cell, and so does [f] for whatever it takes or returns boxed. *)
 let fold_bigarray ?padding arr ~init ~f =
   let dims = A.dims arr in
   let len = Array.length dims in
@@ -687,12 +671,6 @@ let flat_writer arr (buf : float array) : int -> int -> int -> unit =
           A1.set flat (dst + i) buf.(src + i)
         done
 
-(** The values of the cells of [arr] inside [padding]'s margins, in row-major order, through the
-    same conversions as {!get_as_float}; a rank-0 [arr] gives its one cell. This is the host reader
-    behind {!Context.get_values}.
-
-    It allocates its result and a constant number of heap words more, whatever the cell count
-    (gh-ocannl-1333): runs come from {!iter_interior_runs} and cells from {!flat_reader}. *)
 let retrieve_flat_values ?padding arr =
   let dims = dims arr in
   if Array.is_empty dims then [| get_as_float ?padding arr [||] |]
@@ -707,14 +685,6 @@ let retrieve_flat_values ?padding arr =
         k := !k + (hi - lo));
     result
 
-(** Writes [values] into the cells of [arr] inside [padding]'s margins, in row-major order, through
-    the same conversions as {!set_from_float}; the margins keep their contents. Cells past the end
-    of [values] keep theirs too, and surplus values are ignored -- unless [~cycle:true], where the
-    values repeat from the start to cover every interior cell ([Constant_fill]'s semantics; an empty
-    [values] then writes nothing). A rank-0 [arr] takes [values.(0)].
-
-    It allocates a constant number of heap words whatever the cell count (gh-ocannl-1258): runs come
-    from {!iter_interior_runs}, and cells go through {!flat_writer} segment by segment. *)
 let set_flat_values ?padding ?(cycle = false) arr values =
   let dims = dims arr in
   if Array.is_empty dims then set_from_float ?padding arr [||] values.(0)
@@ -741,8 +711,6 @@ let set_flat_values ?padding ?(cycle = false) arr values =
 let to_native = apply { f = bigarray_start_not_managed }
 let equal a1 a2 = equal_nativeint (to_native a1) (to_native a2)
 
-(** Copies the whole of [source] onto the parts of [target] skipping over padding margins --
-    requires that source dimensions + padding = target dimensions. *)
 let copy_with_padding ~source ~target ~padding =
   let copy_impl source_arr target_arr = Ops.copy_with_padding_c source_arr target_arr padding in
   apply2 { f2 = copy_impl } source target
@@ -778,21 +746,6 @@ let%track7_sexp create_array ~debug:(_debug : string) (prec : Ops.prec) ~(dims :
 let mappable_file_region ~(prec : Ops.prec) ~(byte_offset : int) ~(nbytes : int) =
   (not Stdlib.Sys.big_endian) && nbytes > 0 && byte_offset % Ops.prec_in_bytes prec = 0
 
-(** Wraps the [dims]-shaped region of the file [fd] starting at [byte_offset] as an ndarray of
-    precision [prec], via {!Unix.map_file} (gh-ocannl-467).
-
-    The returned array {e owns} its mapping: the runtime unmaps it when the array is collected, and
-    the mapping stays valid after [fd] is closed. [byte_offset] need not be page aligned -- the
-    runtime maps from the enclosing page (on Windows, allocation-granularity) boundary and offsets
-    the data pointer accordingly.
-
-    With [~shared:false] (the default) the mapping is copy-on-write: writes to the array stay
-    private to the process and never reach the file.
-
-    A mapped array is read with the {e host's} byte order, whereas the payloads written by
-    {!write_payload_to_channel} are little-endian, so the caller is responsible for checking
-    {!Stdlib.Sys.big_endian} before mapping a payload. The mapping is not counted in
-    {!get_used_memory}: its pages are file-backed, not heap. *)
 let map_file_array ?(shared = false) (prec : Ops.prec) ~(dims : int array) ~(byte_offset : int) fd =
   let f (type ocaml elt_t) (prec : (ocaml, elt_t) Ops.precision) : t =
     let kind = precision_to_bigarray_kind prec in
@@ -801,9 +754,6 @@ let map_file_array ?(shared = false) (prec : Ops.prec) ~(dims : int array) ~(byt
   in
   Ops.apply_prec { f } prec
 
-(** See {!Bigarray.reshape}. The view shares [nd]'s data, so it keeps [nd] itself alive: [nd] is the
-    wrapper carrying the {!get_used_memory} finalizer, and collecting it while a view still holds
-    the bytes would end their accounting early. *)
 let reshape nd dims =
   let f prec arr = as_array prec @@ Bigarray.reshape arr dims in
   let result = apply_with_prec { f } nd in
@@ -813,18 +763,8 @@ let reshape nd dims =
   Stdlib.Gc.finalise (fun _ -> keep := None) result;
   result
 
-(* The cells {!init_array} and {!convert} carry through their float buffer at a time: big enough
-   that the per-chunk work vanishes, small enough that the buffer is no copy of the array. *)
 let host_chunk_cells = 1024
 
-(** Initializes an array using a function from indices to values. Note: [dims] must include padding
-    if padding is specified, but the callback [f] indices operate in the before-padding space. [f]
-    is called once per interior cell, in row-major order, and is handed the same index array every
-    time: copy it to keep it.
-
-    Values pass through a fixed-size float buffer into {!flat_writer}, so beyond what [f] allocates
-    -- a float it computes comes back boxed -- the initialization allocates a constant number of
-    heap words (gh-ocannl-1333). *)
 let%track7_sexp init_array ~debug:(_debug : string) (prec : Ops.prec) ~(dims : int array) ~padding
     ~(f : int array -> float) =
   (* No [used_memory] bookkeeping here: [create_array] already accounts for the allocation and
@@ -860,14 +800,6 @@ let%track7_sexp init_array ~debug:(_debug : string) (prec : Ops.prec) ~(dims : i
       done);
   result
 
-(** [convert prec src] is a fresh ndarray of precision [prec] with [src]'s dimensions and values
-    (converted through float); [src] itself when the precision already matches. Padding is not
-    carried — the source's raw dims are used as-is. Load-time conversion for data-backed tensors
-    (gh-ocannl-492): the inference-side counterpart of the training recipe's cast twins.
-
-    The values go through a fixed-size float buffer, {!flat_reader} to {!flat_writer}, so the
-    conversion allocates a constant number of heap words whatever the cell count (gh-ocannl-1333), a
-    [uint4x32] side's per-cell record aside. *)
 let convert prec src =
   if Ops.equal_prec prec (get_prec src) then src
   else
@@ -885,20 +817,10 @@ let convert prec src =
     done;
     result
 
-(** Bytes currently held by live host arrays created through {!create_array} (and therefore
-    {!init_array}, which delegates to it). A {e live gauge}, not a cumulative total: the allocation
-    adds and the array's finalizer subtracts, so the count returns to its earlier value once the
-    arrays are collected. Since finalizers only run at collection time, a reading right after
-    dropping the arrays can still include them -- force a {!Stdlib.Gc.full_major} first. A
-    {!reshape} view is not counted on its own but keeps its source's bytes counted, since it shares
-    them; a {!map_file_array} mapping is not counted at all. The backends' own device-side counters
-    are separate (see {!Context.get_used_memory}). *)
 let get_used_memory () = Atomic.get used_memory
 
 (** {2 *** Printing ***} *)
 
-(** Dimensions to string, ["x"]-separated, e.g. 1x2x3 for batch dims 1, input dims 3, output dims 2.
-    Outputs ["-"] for empty dimensions. *)
 let int_dims_to_string ?(with_axis_numbers = false) ?padding dims =
   if Array.is_empty dims then "-"
   else if with_axis_numbers then
@@ -929,17 +851,6 @@ let concise_float ~prec v =
   let s = Str.global_replace (Str.regexp "e\\([+-]\\)0+\\([1-9]\\)") "e\\1\\2" s in
   s
 
-(** Prints 0-based [indices] entries out of [arr], where a number between [-5] and [-1] in an axis
-    means to print out the axis, and a non-negative number means to print out only the indexed
-    dimension of the axis. Prints up to [entries_per_axis] or [entries_per_axis+1] entries per axis,
-    possibly with ellipsis in the middle. [labels] provides the axis labels for all axes (use [""]
-    or ["_"] for no label). The last label corresponds to axis [-1] etc. The printed out axes are
-    arranged as:
-    - [-1]: a horizontal segment in an inner rectangle (i.e. column numbers of the inner rectangle),
-    - [-2]: a sequence of segments in a line of text (i.e. column numbers of an outer rectangle),
-    - [-3]: a vertical segment in an inner rectangle (i.e. row numbers of the inner rectangle),
-    - [-4]: a vertical sequence of segments (i.e. column numbers of an outer rectangle),
-    - [-5]: a sequence of screens of text (i.e. stack numbers of outer rectangles). *)
 let render_array ?(brief = false) ?(prefix = "") ?(entries_per_axis = 4) ?(labels = [||]) ~indices
     arr =
   let module B = PrintBox in
@@ -1074,7 +985,6 @@ let to_doc ?prefix ?entries_per_axis ?labels ~indices arr =
   let box = render_array ?prefix ?entries_per_axis ?labels ~indices arr in
   PPrint.(separate hardline @@ lines (PrintBox_text.to_string box))
 
-(** Prints the whole array in an inline syntax. *)
 let to_doc_inline ~num_batch_axes ~num_output_axes ~num_input_axes ?axes_spec arr =
   let dims = dims arr in
   let num_all_axes = num_batch_axes + num_output_axes + num_input_axes in
@@ -1142,8 +1052,6 @@ let count_logical_elems ?padding nd =
             acc * (d - padding_arr.(axis).Ops.left - padding_arr.(axis).Ops.right)
         | Some _ -> acc * d)
 
-(** Write the logical (unpadded) payload of an ndarray to a channel in native binary format
-    (little-endian). Returns the number of bytes written. *)
 let write_payload_to_channel ?padding nd oc =
   let prec = get_prec nd in
   let elem_bytes = Ops.prec_in_bytes prec in
@@ -1237,8 +1145,6 @@ let write_payload_to_channel ?padding nd oc =
   Stdlib.Out_channel.output_bytes oc buf;
   Bytes.length buf
 
-(** Read native binary data from a channel into an ndarray, populating only the logical (unpadded)
-    region. *)
 let read_payload_from_channel ?padding nd ic n_bytes =
   let buf = Bytes.create n_bytes in
   (try Stdlib.really_input ic buf 0 n_bytes
@@ -1312,41 +1218,12 @@ let read_payload_from_channel ?padding nd ic n_bytes =
 
 (** {2 *** Payload ingestion: mapped or decoded ***} *)
 
-(** Which path {!ingest_payload} took for one payload. The two produce equal values by construction,
-    so this -- and the running {!ingestion_counts} -- is the only way to observe which one ran. *)
 type ingestion = Mapped | Decoded
 
 let mapped_count = Atomic.make 0
 let decoded_count = Atomic.make 0
-
-(** [(mapped, decoded)] payload counts since the start of the process: how many payloads
-    {!ingest_payload} wrapped as file mappings, and how many it decoded into fresh host buffers. One
-    pair for every reader that ingests through {!ingest_payload} -- checkpoints and safetensors
-    alike -- so a caller interested in a single file's split reads it before and after that file's
-    payloads. For tests, and for diagnosing a load that decodes more than expected. *)
 let ingestion_counts () = (Atomic.get mapped_count, Atomic.get decoded_count)
 
-(** Ingests one payload of a little-endian binary file: the [dims]-shaped, [prec]-typed region of
-    [nbytes] bytes at [byte_offset] of [ic], as a mapping of the file where that is byte-equivalent
-    (gh-ocannl-467, gh-ocannl-587) and otherwise as a fresh host buffer decoded from the channel.
-    Returns the array and which of the two ran; both are counted in {!ingestion_counts}.
-
-    A mapping is byte-equivalent when the file's bytes {e are} the buffer's bytes. Three of the four
-    conditions are the caller's format speaking through the arguments: [?padding] means the payload
-    holds only the logical region, which {!read_payload_from_channel} has to scatter into the padded
-    buffer; an empty [dims] has no mapping to take; and [nbytes] must be exactly the buffer, which
-    also rejects a header claiming a byte length its dimensions and precision do not add up to. The
-    fourth is {!mappable_file_region}, the conditions the mapping itself imposes -- host byte order,
-    non-emptiness, and element alignment of [byte_offset], which no format guarantees for free: a
-    packed layout puts a wide payload at an odd offset as soon as a narrow one precedes it.
-    [?mmap:false] declines mapping outright, for a caller that offers the choice.
-
-    The mapping is taken from the descriptor behind [ic] -- the channel the caller read the file's
-    header through -- and NOT from a fresh open of its path: a concurrent atomic save would put a
-    different inode at that name, and the offsets, extents and precisions being mapped describe the
-    file this read started on. The mapping outlives the descriptor, and the directory entry, so
-    nothing here depends on the file staying put; it is the returned array that owns it, and the
-    caller's remaining duty is to keep whatever holds [ic] alive across this call. *)
 let ingest_payload ?padding ?(mmap = true) ~(debug : string) (prec : Ops.prec) ~(dims : int array)
     ~(byte_offset : int) ~(nbytes : int) (ic : Stdlib.in_channel) =
   let numel = Array.fold dims ~init:1 ~f:( * ) in
@@ -1367,8 +1244,6 @@ let ingest_payload ?padding ?(mmap = true) ~(debug : string) (prec : Ops.prec) ~
     (nd, Decoded)
   end
 
-(** Byte-for-byte comparison of logical payloads of two ndarrays. Both must have the same precision
-    and logical dimensions. *)
 let payloads_equal ?padding nd1 nd2 =
   let prec1 = get_prec nd1 and prec2 = get_prec nd2 in
   if not (Ops.equal_prec prec1 prec2) then false
