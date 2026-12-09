@@ -1175,45 +1175,39 @@ let interpret ?(launch = []) ?(strict = false) memory (llc : LL.t) =
     and scalar descent lives in {!Ir.Low_level.Access_fold}, and write classification in
     {!Ir.Low_level.classify_statement}, so a new IR constructor is handled in the library once. *)
 
+(* Internal helper shared by [walk] and [walk_scalar]. *)
 let walk_access_fold ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar
     ?on_exit ?(in_scopes = true) () =
   let open LL.Access_fold in
   let policy = { structural with local_scopes = (if in_scopes then Visit else Skip) } in
   let base = hooks () in
-  let statement =
-    if Option.is_none on_stmt && Option.is_none on_set && Option.is_none on_if then base.statement
-    else fun _ () (stmt : LL.t) ->
-      Option.iter on_stmt ~f:(fun f -> f stmt);
-      Option.iter on_set ~f:(fun f ->
-          match LL.classify_statement stmt with
-          | LL.Zero_write tn | LL.Indexed_write (tn, _) | LL.Dynamic_write tn -> f tn
-          | LL.Cooperative_write _ ->
-              (* [Access_fold] descends into [Tile_mma]'s scalar [fallback], which writes [d] and
-                 reads [a]/[b] over the same tensor nodes; reporting the tile header's [d] here too
-                 would count every write of a tensorized nest twice. *)
-              ()
-          | LL.Benign | LL.Structural | LL.Local_write | LL.Local_decl | LL.Guard | LL.Scan
-          | LL.Sync_effect | LL.Opaque_effect ->
-              ());
-      Option.iter on_if ~f:(fun f -> match stmt with LL.If { cond = c, _; _ } -> f c | _ -> ());
-      Continue ()
+  let statement _ () (stmt : LL.t) =
+    Option.iter on_stmt ~f:(fun f -> f stmt);
+    Option.iter on_set ~f:(fun f ->
+        match LL.classify_statement stmt with
+        | LL.Zero_write tn | LL.Indexed_write (tn, _) | LL.Dynamic_write tn -> f tn
+        | LL.Cooperative_write _ ->
+            (* [Access_fold] descends into [Tile_mma]'s scalar [fallback], which writes [d] and
+               reads [a]/[b] over the same tensor nodes; reporting the tile header's [d] here too
+               would count every write of a tensorized nest twice. *)
+            ()
+        | LL.Benign | LL.Structural | LL.Local_write | LL.Local_decl | LL.Guard | LL.Scan
+        | LL.Sync_effect | LL.Opaque_effect ->
+            ());
+    Option.iter on_if ~f:(fun f -> match stmt with LL.If { cond = c, _; _ } -> f c | _ -> ());
+    Continue ()
   in
-  let scalar =
-    if
-      Option.is_none on_scalar && Option.is_none on_get && Option.is_none on_scope
-      && Option.is_none on_ternop && Option.is_none on_binop
-    then base.scalar
-    else fun _ () (s : LL.scalar_t) ->
-      Option.iter on_scalar ~f:(fun f -> f s);
-      (match s with
-      | LL.Get (tn, _) | LL.Get_dynamic { tn; _ } -> Option.iter on_get ~f:(fun f -> f tn)
-      | LL.Local_scope { id; _ } -> Option.iter on_scope ~f:(fun f -> f id)
-      | LL.Ternop (op, _, _, _) -> Option.iter on_ternop ~f:(fun f -> f op)
-      | LL.Binop (op, _, _) -> Option.iter on_binop ~f:(fun f -> f op)
-      | LL.Constant _ | LL.Constant_bits _ | LL.Get_local _ | LL.Embed_index _
-      | LL.Get_merge_buffer _ | LL.Unop _ ->
-          ());
-      Continue ()
+  let scalar _ () (s : LL.scalar_t) =
+    Option.iter on_scalar ~f:(fun f -> f s);
+    (match s with
+    | LL.Get (tn, _) | LL.Get_dynamic { tn; _ } -> Option.iter on_get ~f:(fun f -> f tn)
+    | LL.Local_scope { id; _ } -> Option.iter on_scope ~f:(fun f -> f id)
+    | LL.Ternop (op, _, _, _) -> Option.iter on_ternop ~f:(fun f -> f op)
+    | LL.Binop (op, _, _) -> Option.iter on_binop ~f:(fun f -> f op)
+    | LL.Constant _ | LL.Constant_bits _ | LL.Get_local _ | LL.Embed_index _ | LL.Get_merge_buffer _
+    | LL.Unop _ ->
+        ());
+    Continue ()
   in
   let after_statement =
     match on_exit with None -> base.after_statement | Some f -> fun _ () stmt -> f stmt
