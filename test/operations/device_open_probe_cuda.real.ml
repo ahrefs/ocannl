@@ -52,7 +52,7 @@ let with_open_hook ~barrier f =
           if String.is_substring message ~substring:"set_limit" then Atomic.incr set_limit_calls;
           if String.is_prefix message ~prefix:"cu_stream_create" then
             Atomic.incr stream_create_calls;
-          if barrier && String.is_substring message ~substring:"get_limit" then on_barrier ()));
+          if barrier && String.equal message "cu_mem_get_info" then on_barrier ()));
   Exn.protect
     ~f:(fun () ->
       let result = f () in

@@ -91,9 +91,18 @@ let run_logged_kernel ~ctx ~first_id ~name =
 
 let flag b = if b then "yes" else "no"
 
+let summarize_messages msgs =
+  let rec loop acc = function
+    | [] -> List.rev acc
+    | m :: rest ->
+        let same, tail = List.split_while rest ~f:(String.equal m) in
+        let item = match List.length same with 0 -> m | n -> Printf.sprintf "%s*%d" m (n + 1) in
+        loop (item :: acc) tail
+  in
+  String.concat ~sep:"," (loop [] msgs)
+
 let report_counts (module P : Probe) (counts : P.hook_counts) =
-  Stdio.eprintf "hook_messages=%s (not part of the golden)\n%!"
-    (String.concat ~sep:"," counts.messages);
+  Stdio.eprintf "hook_messages=%s (not part of the golden)\n%!" (summarize_messages counts.messages);
   Stdio.printf "RESULT set_limit_calls=%d\n%!" counts.set_limit_calls;
   Stdio.printf "RESULT stream_create_calls=%d\n%!" counts.stream_create_calls;
   Stdio.printf "RESULT barrier_overlap=%s\n%!" (flag counts.barrier_overlap);
@@ -118,9 +127,10 @@ let child_open_race ~prewarm ~run_kernels () =
       Stdio.printf "RESULT both_ok=%s\n%!" (flag both_ok);
       report_counts (module P) counts;
       if both_ok then (
-        let fifo = P.printf_fifo_size ~ordinal:0 in
-        Stdio.eprintf "observed_fifo_size=%d (not part of the golden)\n%!" fifo;
-        Stdio.printf "RESULT fifo_at_least_configured=%s\n%!" (flag (fifo >= fifo_bytes));
+        if String.equal backend_name "cuda" then (
+          let fifo = P.printf_fifo_size ~ordinal:0 in
+          Stdio.eprintf "observed_fifo_size=%d (not part of the golden)\n%!" fifo;
+          Stdio.printf "RESULT fifo_at_least_configured=%s\n%!" (flag (fifo >= fifo_bytes)));
         if run_kernels then
           let ctx_a = Result.ok_or_failwith res_a and ctx_b = Result.ok_or_failwith res_b in
           let ok_a = run_logged_kernel ~ctx:ctx_a ~first_id:10 ~name:"dor_ctx_a" in
@@ -153,10 +163,14 @@ let child_deadline_open_race () =
       Stdio.printf "RESULT same_device=%s\n%!" (flag same_device)
 
 let run_child ~deadline ~mode =
-  let fifo_key =
+  (* AMD ROCm rejects [hipDeviceSetLimit(hipLimitPrintfFifoSize, ...)] with
+     [HIP_ERROR_UNSUPPORTED_LIMIT] (observed on minix-amd-linux), so the HIP leg leaves
+     [hip_printf_fifo_size] unset while still exercising the same [get_device] critical-section
+     barrier right before the FIFO guard and stream creation. *)
+  let fifo_args =
     match backend_name with
-    | "cuda" -> "--ocannl_cuda_printf_fifo_size=" ^ Int.to_string fifo_bytes
-    | "hip" -> "--ocannl_hip_printf_fifo_size=" ^ Int.to_string fifo_bytes
+    | "cuda" -> [ "--ocannl_cuda_printf_fifo_size=" ^ Int.to_string fifo_bytes ]
+    | "hip" -> []
     | other -> failwith ("unexpected backend: " ^ other)
   in
   let args =
@@ -165,11 +179,9 @@ let run_child ~deadline ~mode =
       "--ocannl_debug_log_from_routines=true";
       "--ocannl_log_level=2";
       "--ocannl_debug_log_to_stream_files=false";
-      fifo_key;
       "--ocannl_device_init_deadline=" ^ deadline;
-      "child";
-      mode;
     ]
+    @ fifo_args @ [ "child"; mode ]
   in
   let status, stdout, stderr = Fresh_process.run args in
   let prefix_lines tag text =
@@ -206,14 +218,22 @@ let () =
       let prewarmed = lazy (run_child ~deadline:"0" ~mode:"prewarmed-open-race") in
       let cold = lazy (run_child ~deadline:"0" ~mode:"cold-open-race") in
       let with_deadline = lazy (run_child ~deadline:"10" ~mode:"deadline-open-race") in
+      let fifo_setup_ok has =
+        if String.equal backend_name "cuda" then
+          has "set_limit_calls=1" && has "fifo_at_least_configured=yes"
+        else has "set_limit_calls=0"
+      in
+      let deadline_set_limit_ok has =
+        if String.equal backend_name "cuda" then has "set_limit_calls=1"
+        else has "set_limit_calls=0"
+      in
       in_leg ~leg
         "concurrent prewarmed two-domain open of ordinal 0 configures printf FIFO once and creates \
          one stream" (fun label ->
           let exited_0, has = Lazy.force prewarmed in
           p label
-            (exited_0 && has "both_ok=yes" && has "barrier_overlap=no" && has "set_limit_calls=1"
-           && has "stream_create_calls=1" && has "live_streams=1"
-            && has "fifo_at_least_configured=yes"));
+            (exited_0 && has "both_ok=yes" && has "barrier_overlap=no" && fifo_setup_ok has
+           && has "stream_create_calls=1" && has "live_streams=1"));
       in_leg ~leg
         "both contexts from the concurrent open run a routine-logged kernel cleanly with exact \
          values" (fun label ->
@@ -224,13 +244,12 @@ let () =
          race" (fun label ->
           let exited_0, has = Lazy.force cold in
           p label
-            (exited_0 && has "both_ok=yes" && has "barrier_overlap=no" && has "set_limit_calls=1"
-           && has "stream_create_calls=1" && has "live_streams=1"
-            && has "fifo_at_least_configured=yes"));
+            (exited_0 && has "both_ok=yes" && has "barrier_overlap=no" && fifo_setup_ok has
+           && has "stream_create_calls=1" && has "live_streams=1"));
       in_leg ~leg
         "concurrent guarded and unwrapped open of ordinal 0 under device_init_deadline completes \
          without deadlock and creates one stream" (fun label ->
           let exited_0, has = Lazy.force with_deadline in
           p label
-            (exited_0 && has "both_ok=yes" && has "barrier_overlap=no" && has "set_limit_calls=1"
+            (exited_0 && has "both_ok=yes" && has "barrier_overlap=no" && deadline_set_limit_ok has
            && has "stream_create_calls=1" && has "live_streams=1" && has "same_device=yes"))
