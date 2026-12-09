@@ -1,38 +1,70 @@
-(* gh-ocannl-2547: [Backends.finalize] runs [ctx.release_hooks] outside [ctx.finalized]'s pool
-   cleanup so a failing hook leaves pools freed while remaining queued for retry. Upload forks share
-   [release_hooks] across independent [finalized] flags and can be released concurrently from
-   different domains, and two domains can concurrently retry a finalized context or first finalize
-   the same context. [Context.release] also retires ledger bookkeeping and [minted_holds] after
-   [Backends.finalize], serialized under [ledger.release_mutex] so concurrent releases cannot
-   double-decrement an adopted ancestor's holder count while a sibling still holds it.
+(* gh-ocannl-2547, gh-ocannl-2571: [Backends.finalize] runs [ctx.release_hooks] outside
+   [ctx.finalized]'s pool cleanup so a failing hook leaves pools freed while remaining queued for
+   retry. Upload forks share [release_hooks] across independent [finalized] flags and can be
+   released concurrently from different domains, and two domains can concurrently retry a finalized
+   context or first finalize the same context. [Context.release] also retires ledger bookkeeping and
+   [minted_holds] after [Backends.finalize], serialized under [ledger.release_mutex] so concurrent
+   releases cannot double-decrement an adopted ancestor's holder count while a sibling still holds
+   it.
 
-   This test runs on [multidev_cc] and [cc] and exercises ten concurrent two-domain scenarios using
-   the existing [Resource_fault_injection] ([Graph_exec_before_destroy], [Finalize_before_await],
-   [Finalize_before_free], [To_host_before_copy]) seams, with bounded monotonic waits
-   ([Utils.poll_within]), strict barrier completion checks, and direct mutex-exclusion probes so no
-   lost hook can hang the test: (1) deterministic in-flight retry on an already-finalized
-   [multidev_cc] context, (2) deterministic in-flight concurrent release of two real
-   [init_from_host] upload forks on [multidev_cc], (3) 250-trial stress race on concurrent failing
-   upload-fork retries on [multidev_cc], (4) multi-hook partial failure ([h_ok; h_fail; h_fail2])
-   plus an uninjected concurrent control on [multidev_cc], (5) concurrent first-time release of two
-   unfinalized [init_from_host] upload forks on [cc] with an in-cleanup [Finalize_before_free]
-   handshake, (6) concurrent first-time finalization of the same unfinalized [cc] context while
-   cleanup fails at [Finalize_before_await], (7) concurrent two-domain [Context.release] on
-   [multidev_cc] with [Context.add_release_hook], [Context.adopt_ancestor], and a live sibling
-   upload fork, (8) concurrent failing [Context.release] cleanups on [cc] proving [finalized] is
-   never set provisionally and neither ledger nor adopted ancestor is retired while a retry cleanup
-   is in progress, (9) [Context.add_release_hook] racing final [Context.release] on [multidev_cc],
-   proving live-check and insertion share [hooks_mutex] (zero stranded hooks), and (10) a buffer
-   operation ([Context.get_values]) starting on the handle or a descendant while [Context.release]
-   is paused at [Finalize_before_free], proving [finalizing] refuses backend entry during teardown
-   while clearing cleanly if cleanup raises. *)
+   Scenarios 1-10 run on [multidev_cc] and [cc] using the existing [Resource_fault_injection]
+   ([Graph_exec_before_destroy], [Finalize_before_await], [Finalize_before_free],
+   [To_host_before_copy]) seams, with bounded monotonic waits ([Utils.poll_within]), strict barrier
+   completion checks, and direct mutex-exclusion probes so no lost hook can hang the test: (1)
+   deterministic in-flight retry on an already-finalized [multidev_cc] context, (2) deterministic
+   in-flight concurrent release of two real [init_from_host] upload forks on [multidev_cc], (3)
+   250-trial stress race on concurrent failing upload-fork retries on [multidev_cc], (4) multi-hook
+   partial failure ([h_ok; h_fail; h_fail2]) plus an uninjected concurrent control on [multidev_cc],
+   (5) concurrent first-time release of two unfinalized [init_from_host] upload forks on [cc] with
+   an in-cleanup [Finalize_before_free] handshake, (6) concurrent first-time finalization of the
+   same unfinalized [cc] context while cleanup fails at [Finalize_before_await], (7) concurrent
+   two-domain [Context.release] on [multidev_cc] with [Context.add_release_hook],
+   [Context.adopt_ancestor], and a live sibling upload fork, (8) concurrent failing
+   [Context.release] cleanups on [cc] proving [finalized] is never set provisionally and neither
+   ledger nor adopted ancestor is retired while a retry cleanup is in progress, (9)
+   [Context.add_release_hook] racing final [Context.release] on [multidev_cc], proving live-check
+   and insertion share [hooks_mutex] (zero stranded hooks), and (10) a buffer operation
+   ([Context.get_values]) starting on the handle or a descendant while [Context.release] is paused
+   at [Finalize_before_free], proving [finalizing] refuses backend entry during teardown while
+   clearing cleanly if cleanup raises.
+
+   Scenario 11 (CUDA/HIP hardware-gated leg, gh-ocannl-2571) exercises real CUDA/HIP
+   [destroy_graphs] release hooks concurrently across multi-domain upload forks: (11a) deterministic
+   in-flight partial [Graph_exec_before_destroy] failure across two cached graph execs verifying
+   [graph_cache.lock] is free while [destroy_graphs] is paused under [hooks_mutex], live upload-fork
+   reads succeed, a concurrent [Context.add_release_hook] probe and sibling [Context.release] wait
+   behind [hooks_mutex], and the sibling retries only the failed exec key; (11b) 20-trial concurrent
+   failing upload-fork stress race proving zero dropped hooks, exact per-domain injected failures,
+   and zero leaked graph execs; and (11c) an uninjected concurrent upload-fork control proving exact
+   single destruction. *)
 
 open Base
 open Verdict.Claims
 module BI = Ir.Backend_intf
 module FI = Ir.Resource_fault_injection
 module AC = Ir.Alloc_census
+module Idx = Ir.Indexing
 module Backends = Context.Backends
+
+let tol _ = 1e-5
+let count ctx field = Option.value ~default:0 (Ll_test.debug_counter ctx field)
+
+let two_segments ~static_indices (o : Ir.Low_level.optimized) =
+  let stmts =
+    List.filter (Ir.Low_level.flat_lines [ o.llc ]) ~f:(function
+      | Ir.Low_level.Comment _ | Ir.Low_level.Noop -> false
+      | _ -> true)
+  in
+  let n = List.length stmts in
+  let first = Int.max 1 (n / 2) in
+  let _, tuples =
+    Ir.Schedule.fission_segmented
+      ~replay:([ (`Solo, first); (`Solo, n - first) ], fun _ _ -> None)
+      ~preset:(fun _ -> [])
+      ~zero_sched:(fun _ -> [])
+      ~static_indices o
+  in
+  List.map tuples ~f:(fun (_, _, _, post) -> post)
 
 type gate_state = Pending | Entered | Exited
 
@@ -1191,5 +1223,382 @@ let () =
        release refuses later reads"
       (readable_after_failed_free && refused_after_commit
       && ac1.AC.live_working_pools = ac0.AC.live_working_pools)
+  in
+
+  (* Scenario 11 (gh-ocannl-2571, CUDA/HIP): multi-domain upload-fork [destroy_graphs] retry under
+     [Resource_fault_injection]. Uses the ambient backend via [Context.auto] and gates on CUDA/HIP
+     with graph capture enabled. *)
+  let () =
+    let ctx0 = Context.auto () in
+    let backend = Context.backend_name ctx0 in
+    let on_cuda = String.equal backend "cuda" in
+    let on_hip = String.equal backend "hip" in
+    let on_cuda_or_hip = on_cuda || on_hip in
+    let capture_on =
+      lazy
+        (Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
+        && not (Utils.debug_log_from_routines ()))
+    in
+    let gpu_graph_leg =
+      Verdict.sub_leg
+        (Verdict.leg ~when_:on_cuda_or_hip ~on:backend ())
+        ~when_:capture_on ~aggregation:`Environment
+        ~on:"graph capture off (gpu_graph_capture=false or routine logging)"
+    in
+    let gpu_ir =
+      lazy
+        (let idx_sym, bindings = Idx.get_static_symbol ~static_range:4 Idx.Empty in
+         let b_mid = (Ll_test.node_factory ~first_id:257100 ~dims:[| 8 |] ()) "rh_gpu_mid"
+         and b_out = (Ll_test.node_factory ~first_id:257110 ~dims:[| 8 |] ()) "rh_gpu_out" in
+         Ll_test.materialize b_mid;
+         Ll_test.materialize b_out;
+         let i = Ll_test.sym () and j = Ll_test.sym () in
+         let llc =
+           Ll_test.seq
+             (Ll_test.loop_n i 8
+                (Ll_test.set b_mid
+                   [| Ll_test.iter i |]
+                   (Ll_test.add (Ll_test.tick i) (Ll_test.tick idx_sym.static_symbol))))
+             (Ll_test.loop_n j 8
+                (Ll_test.set b_out
+                   [| Ll_test.iter j |]
+                   (Ll_test.add (Ll_test.get b_mid [| Ll_test.iter j |]) (Ll_test.c 10.))))
+         in
+         let pre =
+           Ll_test.optimize ~materialized:[ b_mid; b_out ] ~static_indices:[ idx_sym ]
+             ~name:"rh_gpu_two_execs" llc
+         in
+         (idx_sym, bindings, b_out, pre))
+    in
+    let expected_b_out idx_val = Array.init 8 ~f:(fun j -> Float.of_int (12 + j + idx_val)) in
+    let compile_gpu_routine ~name =
+      let idx_sym, bindings, b_out, pre = Lazy.force gpu_ir in
+      let ctx, routine =
+        Context.link
+          (Context.compile_lowered
+             ~lowered_transform:(two_segments ~static_indices:[ idx_sym ])
+             ctx0
+             (Context.lowering_as_written ~name ~bindings pre))
+      in
+      (idx_sym, b_out, ctx, routine)
+    in
+    let run_at ctx routine idx_sym idx_val =
+      Idx.find_exn routine.Context.bindings idx_sym := idx_val;
+      Context.run ctx routine
+    in
+
+    (* 11a: deterministic in-flight partial [destroy_graphs] failure across two cached graph execs
+       on upload forks [f1] and [f2]. While Domain A pauses inside [destroy_graphs] holding
+       [hooks_mutex], Domain B acquires [graph_cache.lock] via [live_graph_execs] (proving
+       [graph_cache.lock] is free while [destroy_graphs] is paused under [hooks_mutex]), reads both
+       shared routine output and its own host upload on [f2], probes [hooks_mutex] directly via
+       [Context.add_release_hook f1], enters [Context.release f2] through [Finalize_before_free],
+       blocks on [hooks_mutex], and retries ONLY the failed exec key cleanly once Domain A restores
+       it. *)
+    in_leg ~leg:gpu_graph_leg
+      "scenario 11a (gpu upload-fork destroy_graphs): graph_cache.lock is free while \
+       destroy_graphs is paused under hooks_mutex and sibling retries exact failed key"
+      (fun label ->
+        let live0 = count ctx0 "live_graph_execs" in
+        let created0 = count ctx0 "graph_execs_created" in
+        let destroyed0 = count ctx0 "graph_execs_destroyed" in
+        let ac0 = AC.snapshot () in
+        let routine_name = "rh_gpu_11a" in
+        let idx_sym, b_out, compiled, routine = compile_gpu_routine ~name:routine_name in
+        let compiled = run_at compiled routine idx_sym 0 in
+        let compiled = run_at compiled routine idx_sym 1 in
+        Context.sync compiled;
+        let live_cached = count ctx0 "live_graph_execs" in
+        let created_cached = count ctx0 "graph_execs_created" in
+        let compiled_vals = Context.get_values compiled b_out in
+        let tn_u1 = make_node "rh_gpu_11a_u1" in
+        let tn_u2 = make_node "rh_gpu_11a_u2" in
+        let nd1 = make_nd ~offset:50 "rh_gpu_11a_nd1" in
+        let nd2 = make_nd ~offset:60 "rh_gpu_11a_nd2" in
+        let f1 = Context.from_host compiled tn_u1 nd1 in
+        let f2 = Context.from_host compiled tn_u2 nd2 in
+        let distinct_units = not (Context.same_release_unit f1 f2) in
+        let f1_reads_u1 =
+          match Context.get_values f1 tn_u1 with [| 51.; 52.; 53.; 54. |] -> true | _ -> false
+        in
+        let destroy_keys_a = ref [] in
+        let failed_key = ref None in
+        let retry_keys_b = ref [] in
+        let live_mid = ref (-1) in
+        let f2_mid_b_out = ref [||] in
+        let f2_mid_u2 = ref [||] in
+        let probe_returned = Atomic.make false in
+        let probe_dead_error = Atomic.make false in
+        let late_hook_ran = Atomic.make 0 in
+        let r =
+          run_inflight_retry ~signal_b_inside_run_b:true
+            ~early_predicate:(fun () -> Atomic.get probe_returned)
+            ~run_a:(fun ~on_enter ->
+              FI.with_event_callback
+                (fun ev ->
+                  match (ev.point, ev.artifact) with
+                  | FI.Graph_exec_before_destroy, FI.Graph_capture { routine = r; key = Some k; _ }
+                    when String.equal r routine_name ->
+                      destroy_keys_a := k :: !destroy_keys_a;
+                      if List.length !destroy_keys_a = 1 then (
+                        failed_key := Some k;
+                        on_enter ();
+                        failwith "rh_gpu_11a domain A destroy failure")
+                  | _ -> ())
+                ~f:(fun () -> catch_context_release f1))
+            ~run_b:(fun ~signal_gate ->
+              live_mid := count ctx0 "live_graph_execs";
+              f2_mid_b_out := Context.get_values f2 b_out;
+              f2_mid_u2 := Context.get_values f2 tn_u2;
+              (* Probe [hooks_mutex] directly via [Context.add_release_hook f1], which acquires
+                 [hooks_mutex] with no intervening pool cleanup: if Domain A ran [destroy_graphs]
+                 without holding [hooks_mutex], this probe sees [f1.finalized = true], returns
+                 [User_error] immediately, and trips [early_predicate] regardless of how long [f2]'s
+                 pool frees take. *)
+              let probe_ready = Atomic.make false in
+              let dom_probe =
+                Stdlib.Domain.spawn (fun () ->
+                    Atomic.set probe_ready true;
+                    Exn.protect
+                      ~finally:(fun () -> Atomic.set probe_returned true)
+                      ~f:(fun () ->
+                        match Context.add_release_hook f1 (fun () -> Atomic.incr late_hook_ran) with
+                        | () -> ()
+                        | exception Utils.User_error _ -> Atomic.set probe_dead_error true))
+              in
+              Exn.protect
+                ~finally:(fun () -> Stdlib.Domain.join dom_probe)
+                ~f:(fun () ->
+                  ignore (await_flag ~seconds:5.0 probe_ready : bool);
+                  FI.with_event_callback
+                    (fun ev ->
+                      match (ev.point, ev.artifact) with
+                      | FI.Finalize_before_free, _ -> signal_gate ()
+                      | ( FI.Graph_exec_before_destroy,
+                          FI.Graph_capture { routine = r; key = Some k; _ } )
+                        when String.equal r routine_name ->
+                          retry_keys_b := k :: !retry_keys_b
+                      | _ -> ())
+                    ~f:(fun () -> catch_context_release f2)))
+            ()
+        in
+        let live_after_pair = count ctx0 "live_graph_execs" in
+        let destroyed_after_pair = count ctx0 "graph_execs_destroyed" in
+        let third_hits = ref 0 in
+        let res_third_f1, res_third_f2 =
+          FI.with_callback
+            (function FI.Graph_exec_before_destroy -> Int.incr third_hits | _ -> ())
+            ~f:(fun () -> (catch_context_release f1, catch_context_release f2))
+        in
+        let destroyed_after_third = count ctx0 "graph_execs_destroyed" in
+        let ac1 = AC.snapshot () in
+        let distinct_keys_a =
+          match !destroy_keys_a with [ k2; k1 ] -> not (String.equal k1 k2) | _ -> false
+        in
+        let retried_exact_failed_key =
+          match (!failed_key, !retry_keys_b) with
+          | Some fk, [ rk ] -> String.equal fk rk
+          | _ -> false
+        in
+        let f2_mid_u2_ok = match !f2_mid_u2 with [| 61.; 62.; 63.; 64. |] -> true | _ -> false in
+        Stdio.eprintf
+          "(not part of the golden) scenario11a (%s): live=%d->%d->%d->%d created_delta=%d \
+           destroyed_delta=%d->%d keys_a=%d retry_b=%d third_hits=%d b_early=%b probe_dead=%b \
+           late_hook=%d a=%s b=%s\n\
+           %!"
+          backend live0 live_cached !live_mid live_after_pair (created_cached - created0)
+          (destroyed_after_pair - destroyed0)
+          (destroyed_after_third - destroyed0)
+          (List.length !destroy_keys_a) (List.length !retry_keys_b) !third_hits r.b_returned_early
+          (Atomic.get probe_dead_error) (Atomic.get late_hook_ran)
+          (match r.res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+          (match r.res_b with Ok () -> "ok" | Error m -> "err:" ^ m);
+        p label
+          (live_cached = live0 + 2
+          && created_cached = created0 + 2
+          && distinct_units && f1_reads_u1 && r.a_entered && r.b_reached && (not r.b_returned_early)
+          && Atomic.get probe_dead_error
+          && Atomic.get late_hook_ran = 0
+          && !live_mid = live0 && f2_mid_u2_ok
+          && (match r.res_a with
+            | Error msg -> String.equal msg "rh_gpu_11a domain A destroy failure"
+            | Ok () -> false)
+          && Result.is_ok r.res_b && Result.is_ok res_third_f1 && Result.is_ok res_third_f2
+          && distinct_keys_a && retried_exact_failed_key && live_after_pair = live0
+          && destroyed_after_pair = destroyed0 + 2
+          && destroyed_after_third = destroyed0 + 2
+          && !third_hits = 0
+          && ac1.AC.live_working_pools = ac0.AC.live_working_pools
+          && ac1.AC.live_constant_pools = ac0.AC.live_constant_pools
+          && Verdict.within ~what_ran:"compiled" label compiled_vals (expected_b_out 1) ~tol
+          && Verdict.within ~what_ran:"f2_mid" label !f2_mid_b_out (expected_b_out 1) ~tol));
+
+    (* 11b: 20-trial barrier stress race where both domains concurrently release unfinalized upload
+       forks and both fail [Graph_exec_before_destroy]. Both domains must report their exact
+       injected error (proving both reached the seam), the cached graph exec must stay preserved for
+       an uninjected retry, and retry must destroy it exactly once with zero pool leaks. *)
+    in_leg ~leg:gpu_graph_leg
+      "scenario 11b (gpu upload-fork destroy_graphs stress): zero dropped hooks, silent oks, or \
+       leaked graph execs across 20 concurrent failing fork releases" (fun label ->
+        let trials = 20 in
+        let live0 = count ctx0 "live_graph_execs" in
+        let created0 = count ctx0 "graph_execs_created" in
+        let destroyed0 = count ctx0 "graph_execs_destroyed" in
+        let ac0 = AC.snapshot () in
+        let nd1 = make_nd ~offset:70 "rh_gpu_11b_nd1" in
+        let nd2 = make_nd ~offset:80 "rh_gpu_11b_nd2" in
+        let barrier_timeouts = ref 0 in
+        let bad_domain_errors = ref 0 in
+        let bad_after_fail = ref 0 in
+        let bad_after_retry = ref 0 in
+        let extra_noop_hits = ref 0 in
+        for i = 0 to trials - 1 do
+          let live_before = count ctx0 "live_graph_execs" in
+          let destroyed_before = count ctx0 "graph_execs_destroyed" in
+          let routine_name = "rh_gpu_11b_" ^ Int.to_string i in
+          let idx_sym, _b_out, compiled, routine = compile_gpu_routine ~name:routine_name in
+          let compiled = run_at compiled routine idx_sym (Int.rem i 4) in
+          Context.sync compiled;
+          let tn1 = make_node ("rh_gpu_11b_u1_" ^ Int.to_string i) in
+          let tn2 = make_node ("rh_gpu_11b_u2_" ^ Int.to_string i) in
+          let f1 = Context.from_host compiled tn1 nd1 in
+          let f2 = Context.from_host compiled tn2 nd2 in
+          let barrier = make_barrier () in
+          let tag_a = "rh_gpu_11b A " ^ Int.to_string i in
+          let tag_b = "rh_gpu_11b B " ^ Int.to_string i in
+          let spin_fail tag (ev : FI.event) =
+            match (ev.point, ev.artifact) with
+            | FI.Graph_exec_before_destroy, FI.Graph_capture { routine = r; _ }
+              when String.equal r routine_name ->
+                for _ = 1 to 200 do
+                  Stdlib.Domain.cpu_relax ()
+                done;
+                failwith tag
+            | _ -> ()
+          in
+          let dom_b =
+            Stdlib.Domain.spawn (fun () ->
+                let b_ok = barrier () in
+                let res =
+                  FI.with_event_callback (spin_fail tag_b) ~f:(fun () -> catch_context_release f2)
+                in
+                (b_ok, res))
+          in
+          let a_ok = barrier () in
+          let res_a =
+            FI.with_event_callback (spin_fail tag_a) ~f:(fun () -> catch_context_release f1)
+          in
+          let b_ok, res_b = Stdlib.Domain.join dom_b in
+          if not (a_ok && b_ok) then Int.incr barrier_timeouts;
+          let both_hit_injected =
+            (match res_a with Error msg -> String.equal msg tag_a | Ok () -> false)
+            && match res_b with Error msg -> String.equal msg tag_b | Ok () -> false
+          in
+          if not both_hit_injected then Int.incr bad_domain_errors;
+          if
+            count ctx0 "live_graph_execs" <> live_before + 1
+            || count ctx0 "graph_execs_destroyed" <> destroyed_before
+          then Int.incr bad_after_fail;
+          let res_retry = catch_context_release f1 in
+          if
+            (not (Result.is_ok res_retry))
+            || count ctx0 "live_graph_execs" <> live_before
+            || count ctx0 "graph_execs_destroyed" <> destroyed_before + 1
+          then Int.incr bad_after_retry;
+          let noop_hits = ref 0 in
+          let res_noop =
+            FI.with_callback
+              (function FI.Graph_exec_before_destroy -> Int.incr noop_hits | _ -> ())
+              ~f:(fun () -> catch_context_release f2)
+          in
+          if (not (Result.is_ok res_noop)) || !noop_hits <> 0 then Int.incr extra_noop_hits
+        done;
+        let live1 = count ctx0 "live_graph_execs" in
+        let created1 = count ctx0 "graph_execs_created" in
+        let destroyed1 = count ctx0 "graph_execs_destroyed" in
+        let ac1 = AC.snapshot () in
+        Stdio.eprintf
+          "(not part of the golden) scenario11b (%s, %d trials): created_delta=%d \
+           destroyed_delta=%d bad_domain_errors=%d bad_fail=%d bad_retry=%d extra_noop=%d \
+           barrier_timeouts=%d\n\
+           %!"
+          backend trials (created1 - created0) (destroyed1 - destroyed0) !bad_domain_errors
+          !bad_after_fail !bad_after_retry !extra_noop_hits !barrier_timeouts;
+        p label
+          (!barrier_timeouts = 0 && !bad_domain_errors = 0 && !bad_after_fail = 0
+         && !bad_after_retry = 0 && !extra_noop_hits = 0 && live1 = live0
+          && created1 = created0 + trials
+          && destroyed1 = destroyed0 + trials
+          && ac1.AC.live_working_pools = ac0.AC.live_working_pools
+          && ac1.AC.live_constant_pools = ac0.AC.live_constant_pools));
+
+    (* 11c: uninjected concurrent two-domain upload-fork control verifying both cached graph execs
+       are destroyed exactly once across the racing pair with zero double-destroy or pool leak. *)
+    in_leg ~leg:gpu_graph_leg
+      "scenario 11c (gpu upload-fork control): uninjected concurrent fork releases destroy each \
+       cached graph exec exactly once with no pool leak" (fun label ->
+        let live0 = count ctx0 "live_graph_execs" in
+        let created0 = count ctx0 "graph_execs_created" in
+        let destroyed0 = count ctx0 "graph_execs_destroyed" in
+        let ac0 = AC.snapshot () in
+        let routine_name = "rh_gpu_11c" in
+        let idx_sym, b_out, compiled, routine = compile_gpu_routine ~name:routine_name in
+        let compiled = run_at compiled routine idx_sym 0 in
+        let compiled = run_at compiled routine idx_sym 1 in
+        Context.sync compiled;
+        let live_cached = count ctx0 "live_graph_execs" in
+        let created_cached = count ctx0 "graph_execs_created" in
+        let got = Context.get_values compiled b_out in
+        let tn_u1 = make_node "rh_gpu_11c_u1" in
+        let tn_u2 = make_node "rh_gpu_11c_u2" in
+        let nd1 = make_nd ~offset:90 "rh_gpu_11c_nd1" in
+        let nd2 = make_nd ~offset:100 "rh_gpu_11c_nd2" in
+        let f1 = Context.from_host compiled tn_u1 nd1 in
+        let f2 = Context.from_host compiled tn_u2 nd2 in
+        let total_hits = Atomic.make 0 in
+        let count_hits (ev : FI.event) =
+          match (ev.point, ev.artifact) with
+          | FI.Graph_exec_before_destroy, FI.Graph_capture { routine = r; _ }
+            when String.equal r routine_name ->
+              Atomic.incr total_hits
+          | _ -> ()
+        in
+        let barrier = make_barrier () in
+        let dom_b =
+          Stdlib.Domain.spawn (fun () ->
+              let b_ok = barrier () in
+              let res = FI.with_event_callback count_hits ~f:(fun () -> catch_context_release f2) in
+              (b_ok, res))
+        in
+        let a_ok = barrier () in
+        let res_a = FI.with_event_callback count_hits ~f:(fun () -> catch_context_release f1) in
+        let b_ok, res_b = Stdlib.Domain.join dom_b in
+        let live_after = count ctx0 "live_graph_execs" in
+        let destroyed_after = count ctx0 "graph_execs_destroyed" in
+        let third_hits = ref 0 in
+        let res_third =
+          FI.with_callback
+            (function FI.Graph_exec_before_destroy -> Int.incr third_hits | _ -> ())
+            ~f:(fun () -> catch_context_release f1)
+        in
+        let ac1 = AC.snapshot () in
+        Stdio.eprintf
+          "(not part of the golden) scenario11c (%s control): live=%d->%d->%d created_delta=%d \
+           destroyed_delta=%d hits=%d third_hits=%d\n\
+           %!"
+          backend live0 live_cached live_after (created_cached - created0)
+          (destroyed_after - destroyed0) (Atomic.get total_hits) !third_hits;
+        p label
+          (a_ok && b_ok
+          && live_cached = live0 + 2
+          && created_cached = created0 + 2
+          && Result.is_ok res_a && Result.is_ok res_b && Result.is_ok res_third
+          && Atomic.get total_hits = 2
+          && live_after = live0
+          && destroyed_after = destroyed0 + 2
+          && !third_hits = 0
+          && ac1.AC.live_working_pools = ac0.AC.live_working_pools
+          && ac1.AC.live_constant_pools = ac0.AC.live_constant_pools
+          && Verdict.within label got (expected_b_out 1) ~tol))
   in
   ()

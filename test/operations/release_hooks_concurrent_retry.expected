@@ -29,3 +29,6 @@ scenario 9a (add_release_hook race): registration during in-flight final release
 scenario 9b (add_release_hook stress): every racing registration either runs its hook or reports dead handle (zero stranded hooks): true
 scenario 10 (teardown check_live): buffer ops on handle and descendant are refused during Finalize_before_free before reaching backend: true
 scenario 10 (teardown check_live): failed cleanup clears finalizing for retry and committed release refuses later reads: true
+scenario 11a (gpu upload-fork destroy_graphs): graph_cache.lock is free while destroy_graphs is paused under hooks_mutex and sibling retries exact failed key: true
+scenario 11b (gpu upload-fork destroy_graphs stress): zero dropped hooks, silent oks, or leaked graph execs across 20 concurrent failing fork releases: true
+scenario 11c (gpu upload-fork control): uninjected concurrent fork releases destroy each cached graph exec exactly once with no pool leak: true
