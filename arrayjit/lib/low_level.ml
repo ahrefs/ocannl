@@ -1277,6 +1277,59 @@ let walk_scalar_operands ?walk_conditional ~decided ~prec ~walk (value : scalar_
       Unop (op, at slots.(0) a)
   | _ -> value
 
+(* Shared operand-elision walk over [walk_scalar_operands] (audit LL-20): threads a caller-chosen
+   loop environment ['env] via [~extend], evaluates each scalar at its slot precision, and drops
+   never-evaluated operands decided by [~decided]. *)
+let elide_operands_walk (type env) ?(drop_dead_loops = false) ?(strip_projections = false)
+    ?(only_local_stmts = false) ~(extend : env -> Indexing.symbol -> from_:int -> to_:int -> env)
+    ~(decided : env -> scalar_arg -> bool option) ~(init : env) (llc : t) : t =
+  let tn_prec (tn : Tn.t) = Lazy.force tn.Tn.storage_prec in
+  let rec stmt ~env (c : t) : t =
+    match c with
+    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _ | Zero_out _ ->
+        c
+    | Seq (a, b) ->
+        let a = stmt ~env a in
+        let b = stmt ~env b in
+        Seq (a, b)
+    | For_loop { from_; to_; _ } when drop_dead_loops && to_ < from_ -> Noop
+    | For_loop ({ index; from_; to_; body; _ } as fc) ->
+        For_loop { fc with body = stmt ~env:(extend env index ~from_ ~to_) body }
+    | Set_local (id, v) -> Set_local (id, scalar ~env ~prec:(tn_prec id.tn) v)
+    | (Scan_loop _ | If _ | Set _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _)
+      when only_local_stmts ->
+        c
+    | Scan_loop ({ index; from_; to_; carried; body; _ } as sc) ->
+        let carried =
+          List.map carried ~f:(fun cr ->
+              { cr with init = scalar ~env ~prec:(tn_prec cr.prev.tn) cr.init })
+        in
+        let body = stmt ~env:(extend env index ~from_ ~to_) body in
+        Scan_loop { sc with carried; body }
+    | Set ({ tn; llsc; _ } as set) -> Set { set with llsc = scalar ~env ~prec:(tn_prec tn) llsc }
+    | Set_dynamic ({ tn; dyn_value; llsc; _ } as set) ->
+        let dyn_value = own ~env dyn_value in
+        let llsc = scalar ~env ~prec:(tn_prec tn) llsc in
+        Set_dynamic { set with dyn_value; llsc }
+    | Set_from_vec ({ arg = a; _ } as set) -> Set_from_vec { set with arg = own ~env a }
+    | If { cond; body } ->
+        let cond = own ~env cond in
+        let body = stmt ~env body in
+        If { cond; body }
+    | Tile_mma ({ fallback; _ } as tm) -> Tile_mma { tm with fallback = stmt ~env fallback }
+  and own ~env ((sc, ann) : scalar_arg) : scalar_arg = (scalar ~env ~prec:ann sc, ann)
+  and scalar ~env ~prec (sc : scalar_t) : scalar_t =
+    match sc with
+    | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_local _ | Get_merge_buffer _ -> sc
+    | Get_dynamic ({ dyn_value; _ } as g) -> Get_dynamic { g with dyn_value = own ~env dyn_value }
+    | Local_scope ({ body; _ } as scope) -> Local_scope { scope with body = stmt ~env body }
+    | Binop (Arg1, (a, _), _) when strip_projections -> scalar ~env ~prec a
+    | Binop (Arg2, _, (a, _)) when strip_projections -> scalar ~env ~prec a
+    | Ternop _ | Binop _ | Unop _ ->
+        walk_scalar_operands ~decided:(decided env) ~prec ~walk:(scalar ~env) sc
+  in
+  stmt ~env:init llc
+
 let neutral_scalar prec op =
   Either.value_map (Ops.neutral_elem_at prec op)
     ~first:(fun c -> Constant c)
@@ -4854,30 +4907,11 @@ let replay_free_locals ?(static_indices = [])
     Int.decr fresh_counter;
     { tn; scope_id = !fresh_counter }
   in
-  let rec elide_scalar ~decide_where ~loops ~prec (sc : scalar_t) : scalar_t =
-    let loop = elide_scalar ~decide_where ~loops in
-    match sc with
-    | Local_scope opts -> Local_scope { opts with body = elide_proc ~decide_where ~loops opts.body }
-    | Get_dynamic opts ->
-        let v, p = opts.dyn_value in
-        Get_dynamic { opts with dyn_value = (loop ~prec:p v, p) }
-    | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> loop ~prec a
-    | Ternop _ | Binop _ | Unop _ ->
-        walk_scalar_operands ~decided:(decide_where ~loops) ~prec ~walk:loop sc
-    | Constant _ | Constant_bits _ | Get _ | Get_local _ | Get_merge_buffer _ | Embed_index _ -> sc
-  and elide_proc ~decide_where ~loops (code : t) : t =
-    match code with
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier | Zero_out _ ->
-        code
-    | Seq (a, b) -> Seq (elide_proc ~decide_where ~loops a, elide_proc ~decide_where ~loops b)
-    | For_loop { from_; to_; _ } when from_ > to_ -> Noop
-    | For_loop ({ index; from_; to_; body; _ } as fl) ->
-        For_loop
-          { fl with body = elide_proc ~decide_where ~loops:((index, (from_, to_)) :: loops) body }
-    | Set_local (id, value) ->
-        Set_local
-          (id, elide_scalar ~decide_where ~loops ~prec:(Lazy.force id.tn.Tn.storage_prec) value)
-    | Scan_loop _ | If _ | Set _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _ -> code
+  let elide_proc ~decide_where ~loops (code : t) : t =
+    elide_operands_walk ~drop_dead_loops:true ~strip_projections:true ~only_local_stmts:true
+      ~extend:(fun loops index ~from_ ~to_ -> (index, (from_, to_)) :: loops)
+      ~decided:(fun loops arg -> decide_where ~loops arg)
+      ~init:loops code
   in
   (* Track active [Set] component indices per node (mirroring [close_replay_scalar]'s
      [replay_stack]) so disjoint cell chains like [a[1,i] -> b[i] -> a[0,i]] are traversed fully
@@ -7333,100 +7367,25 @@ let where_condition_decided static_indices ~(loops : (Indexing.symbol * (int * i
    kept unknown here: the emit walk decides after inlining, and interval analysis cannot see through
    the resulting scope. Projections' discarded operands are the access folds' to skip. *)
 let live_view static_indices (llc : t) : t =
-  let tn_prec (tn : Tn.t) = Lazy.force tn.Tn.storage_prec in
   let rec reads_buffer (sc : scalar_t) =
     match sc with
     | Get _ | Get_dynamic _ | Get_merge_buffer _ | Local_scope _ -> true
-    | Constant _ | Constant_bits _ | Embed_index _ | Get_local _ -> false
-    | Unop (_, (a, _)) -> reads_buffer a
-    | Binop (_, (a, _), (b, _)) -> reads_buffer a || reads_buffer b
-    | Ternop (_, (a, _), (b, _), (c, _)) -> reads_buffer a || reads_buffer b || reads_buffer c
+    | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:reads_buffer sc
   in
-  let rec stmt ~loops (c : t) : t =
-    match c with
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _ | Zero_out _ ->
-        c
-    | Seq (a, b) -> Seq (stmt ~loops a, stmt ~loops b)
-    | For_loop { from_; to_; _ } when to_ < from_ -> Noop
-    | For_loop ({ index; from_; to_; body; _ } as fc) ->
-        For_loop { fc with body = stmt ~loops:((index, (from_, to_)) :: loops) body }
-    | Scan_loop ({ index; from_; to_; carried; body; _ } as sc) ->
-        Scan_loop
-          {
-            sc with
-            carried =
-              List.map carried ~f:(fun cr ->
-                  { cr with init = scalar ~loops ~prec:(tn_prec cr.prev.tn) cr.init });
-            body = stmt ~loops:((index, (from_, to_)) :: loops) body;
-          }
-    | Set ({ tn; llsc; _ } as set) -> Set { set with llsc = scalar ~loops ~prec:(tn_prec tn) llsc }
-    | Set_dynamic ({ tn; dyn_value; llsc; _ } as set) ->
-        Set_dynamic
-          {
-            set with
-            dyn_value = arg ~loops dyn_value;
-            llsc = scalar ~loops ~prec:(tn_prec tn) llsc;
-          }
-    | Set_from_vec ({ arg = a; _ } as set) -> Set_from_vec { set with arg = arg ~loops a }
-    | Set_local (id, v) -> Set_local (id, scalar ~loops ~prec:(tn_prec id.tn) v)
-    | If { cond; body } -> If { cond = arg ~loops cond; body = stmt ~loops body }
-    | Tile_mma ({ fallback; _ } as tm) -> Tile_mma { tm with fallback = stmt ~loops fallback }
-  and arg ~loops ((sc, prec) : scalar_arg) : scalar_arg = (scalar ~loops ~prec sc, prec)
-  and scalar ~loops ~prec (sc : scalar_t) : scalar_t =
-    match sc with
-    | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_local _ | Get_merge_buffer _ -> sc
-    | Get_dynamic ({ dyn_value; _ } as g) -> Get_dynamic { g with dyn_value = arg ~loops dyn_value }
-    | Local_scope ({ body; _ } as scope) -> Local_scope { scope with body = stmt ~loops body }
-    | Ternop _ | Binop _ | Unop _ ->
-        let decided ((value, _) as arg) =
-          if reads_buffer value then None else where_condition_decided static_indices ~loops arg
-        in
-        walk_scalar_operands ~decided ~prec ~walk:(scalar ~loops) sc
-  in
-  stmt ~loops:[] llc
+  elide_operands_walk ~drop_dead_loops:true
+    ~extend:(fun loops index ~from_ ~to_ -> (index, (from_, to_)) :: loops)
+    ~decided:(fun loops ((value, _) as arg) ->
+      if reads_buffer value then None else where_condition_decided static_indices ~loops arg)
+    ~init:[] llc
 
 let elide_unevaluated_operands static_indices ~(opaque : Indexing.symbol -> bool) (llc : t) : t =
-  let decided = decided_at_every_precision in
   let extend ienv index ~from_ ~to_ =
     if opaque index then ienv else ienv_extend ienv index ~from_ ~to_
   in
-  let tn_prec (tn : Tn.t) = Lazy.force tn.Tn.storage_prec in
-  let rec stmt ~ienv (c : t) : t =
-    match c with
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _ | Zero_out _ ->
-        c
-    | Seq (a, b) -> Seq (stmt ~ienv a, stmt ~ienv b)
-    | For_loop ({ index; from_; to_; body; _ } as fc) ->
-        For_loop { fc with body = stmt ~ienv:(extend ienv index ~from_ ~to_) body }
-    | Scan_loop ({ index; from_; to_; carried; body; _ } as sc) ->
-        Scan_loop
-          {
-            sc with
-            carried =
-              List.map carried ~f:(fun cr ->
-                  { cr with init = scalar ~ienv ~prec:(tn_prec cr.prev.tn) cr.init });
-            body = stmt ~ienv:(extend ienv index ~from_ ~to_) body;
-          }
-    | Set ({ tn; llsc; _ } as set) -> Set { set with llsc = scalar ~ienv ~prec:(tn_prec tn) llsc }
-    | Set_dynamic ({ tn; dyn_value; llsc; _ } as set) ->
-        Set_dynamic
-          { set with dyn_value = own ~ienv dyn_value; llsc = scalar ~ienv ~prec:(tn_prec tn) llsc }
-    | Set_from_vec ({ arg = a; _ } as set) -> Set_from_vec { set with arg = own ~ienv a }
-    | Set_local (id, v) -> Set_local (id, scalar ~ienv ~prec:(tn_prec id.tn) v)
-    | If { cond; body } -> If { cond = own ~ienv cond; body = stmt ~ienv body }
-    | Tile_mma ({ fallback; _ } as tm) -> Tile_mma { tm with fallback = stmt ~ienv fallback }
-  (* An operand evaluated at its own annotation (a heterogeneous slot). *)
-  and own ~ienv ((sc, ann) : scalar_arg) : scalar_arg = (scalar ~ienv ~prec:ann sc, ann)
-  and scalar ~ienv ~prec (sc : scalar_t) : scalar_t =
-    match sc with
-    | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_local _ | Get_merge_buffer _ -> sc
-    | Get_dynamic ({ dyn_value; _ } as g) -> Get_dynamic { g with dyn_value = own ~ienv dyn_value }
-    | Local_scope ({ body; _ } as scope) -> Local_scope { scope with body = stmt ~ienv body }
-    | Ternop _ | Binop _ | Unop _ ->
-        let decided (value, prec) = decided ~ienv ~prec value in
-        walk_scalar_operands ~decided ~prec ~walk:(scalar ~ienv) sc
-  in
-  stmt ~ienv:(ienv_of_static_indices ~node_bounds:false static_indices) llc
+  elide_operands_walk ~extend
+    ~decided:(fun ienv (value, prec) -> decided_at_every_precision ~ienv ~prec value)
+    ~init:(ienv_of_static_indices ~node_bounds:false static_indices)
+    llc
 
 module Fp_licence = struct
   type t = { contract : bool; reassociate : bool; finite_math : bool }
@@ -10850,106 +10809,23 @@ let strip_zero_init_for_local (id : scope_id) (body : t) : t option =
   | For_loop _ -> Some body
   | _ -> None
 
-(* gh-ocannl-639: whether a scalar (resp. a statement body) reads or writes [tn] anywhere — the
-   accumulation recognizers below use it to certify that an update's contribution is free of the
-   accumulator's node, which is what licenses holding the accumulator out of memory across a
-   reduction. *)
-let rec scalar_touches_tn tn (llsc : scalar_t) =
-  match llsc with
-  | Get (tn2, _) -> Tn.equal tn tn2
-  | Get_merge_buffer _ ->
-      (* A node's merge buffer is a SEPARATE read-only staging buffer (the transfer source's copy),
-         never the node's own storage — reading it is independent of the accumulator's cell, so [p
-         =+ p.merge]-style updates stay recognizable as accumulations. *)
-      false
-  | Get_dynamic { tn = tn2; dyn_value = v, _; _ } -> Tn.equal tn tn2 || scalar_touches_tn tn v
-  | Local_scope { body; _ } -> code_touches_tn tn body
-  | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ -> false
-  | Ternop (_, (a, _), (b, _), (c, _)) ->
-      scalar_touches_tn tn a || scalar_touches_tn tn b || scalar_touches_tn tn c
-  | Binop (_, (a, _), (b, _)) -> scalar_touches_tn tn a || scalar_touches_tn tn b
-  | Unop (_, (a, _)) -> scalar_touches_tn tn a
+(* gh-ocannl-639, audit LL-17: whether a scalar (resp. a statement body) reads or writes [tn]'s own
+   storage anywhere (excluding [Get_merge_buffer], which reads a separate transfer staging buffer)
+   -- delegates to [scalar_mentions ~merge:false] / [proc_mentions ~merge:false]. *)
+let scalar_touches_tn tn llsc = scalar_mentions ~merge:false tn llsc
+let code_touches_tn tn llc = proc_mentions ~merge:false tn llc
 
-and code_touches_tn tn (llc : t) =
-  match llc with
-  | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _ -> false
-  | Seq (a, b) -> code_touches_tn tn a || code_touches_tn tn b
-  | For_loop { body; _ } -> code_touches_tn tn body
-  | Scan_loop { carried; body; _ } ->
-      List.exists carried ~f:(fun c -> scalar_touches_tn tn c.init) || code_touches_tn tn body
-  | If { cond = c, _; body } -> scalar_touches_tn tn c || code_touches_tn tn body
-  | Zero_out tn2 -> Tn.equal tn tn2
-  | Set { tn = tn2; llsc; _ } -> Tn.equal tn tn2 || scalar_touches_tn tn llsc
-  | Set_dynamic { tn = tn2; dyn_value = v, _; llsc; _ } ->
-      Tn.equal tn tn2 || scalar_touches_tn tn v || scalar_touches_tn tn llsc
-  | Set_from_vec { tn = tn2; arg = a, _; _ } -> Tn.equal tn tn2 || scalar_touches_tn tn a
-  | Set_local (_, llsc) -> scalar_touches_tn tn llsc
-  (* The fallback is what a backend without an MMA hook executes, so what it touches is touched. *)
-  | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; fallback; _ } ->
-      Tn.equal tn d_tn || Tn.equal tn a_tn || Tn.equal tn b_tn || code_touches_tn tn fallback
-
-(* gh-ocannl-1473: the nodes {!code_touches_tn} reports, each once, in the order the code first
-   touches them (a write before the reads of its own right-hand side). A function of the code alone
-   -- no hash-table traversal, no node identity -- so two fresh builds of one program, whose nodes
-   carry different uids, list their counterparts at the same positions. The traversal mirrors
-   [code_touches_tn] case for case: membership here is exactly that predicate. *)
+(* gh-ocannl-1473, audit LL-17: the nodes {!code_touches_tn} reports, each once, in the order the
+   code first touches them (a write before the reads of its own right-hand side). Delegates to
+   {!iter_buffer_accesses} so buffer-access order has one owner across kernel parameters, liveness
+   and layout planning. *)
 let touched_tns_in_order (llc : t) : Tn.t list =
   let seen = Hash_set.create (module Tn) in
   let acc = ref [] in
-  let visit tn =
-    if not (Hash_set.mem seen tn) then (
-      Hash_set.add seen tn;
-      acc := tn :: !acc)
-  in
-  let rec scalar (llsc : scalar_t) =
-    match llsc with
-    | Get (tn, _) -> visit tn
-    | Get_merge_buffer _ -> ()
-    | Get_dynamic { tn; dyn_value = v, _; _ } ->
-        visit tn;
-        scalar v
-    | Local_scope { body; _ } -> code body
-    | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar a;
-        scalar b;
-        scalar c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar a;
-        scalar b
-    | Unop (_, (a, _)) -> scalar a
-  and code (llc : t) =
-    match llc with
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _ -> ()
-    | Seq (a, b) ->
-        code a;
-        code b
-    | For_loop { body; _ } -> code body
-    | Scan_loop { carried; body; _ } ->
-        List.iter carried ~f:(fun c -> scalar c.init);
-        code body
-    | If { cond = c, _; body } ->
-        scalar c;
-        code body
-    | Zero_out tn -> visit tn
-    | Set { tn; llsc; _ } ->
-        visit tn;
-        scalar llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        visit tn;
-        scalar v;
-        scalar llsc
-    | Set_from_vec { tn; arg = a, _; _ } ->
-        visit tn;
-        scalar a
-    | Set_local (_, llsc) -> scalar llsc
-    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; fallback; _ } ->
-        visit d_tn;
-        visit a_tn;
-        visit b_tn;
-        code fallback
-  in
-  code llc;
+  iter_buffer_accesses llc ~on_opaque:Fn.id ~touch:(fun tn ->
+      if not (Hash_set.mem seen tn) then (
+        Hash_set.add seen tn;
+        acc := tn :: !acc));
   List.rev !acc
 
 (* gh-ocannl-639: the accumulation-update statement shape [tn[idcs] = op(tn[idcs], contrib)] (or its
