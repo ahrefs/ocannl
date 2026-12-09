@@ -4837,24 +4837,12 @@ module C_syntax (B : C_syntax_config) = struct
       match llsc with
       | Low_level.Get (tn2, _) -> Tn.equal tn tn2
       | Get_dynamic { tn = tn2; dyn_value = v, _; _ } -> Tn.equal tn tn2 || reads_tn v
-      | Local_scope { body; _ } -> body_reads_tn body
-      | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> false
-      | Ternop (_, (a, _), (b, _), (c, _)) -> reads_tn a || reads_tn b || reads_tn c
-      | Binop (_, (a, _), (b, _)) -> reads_tn a || reads_tn b
-      | Unop (_, (a, _)) -> reads_tn a
+      | other -> Low_level.exists_scalar_children ~stmt:body_reads_tn ~scalar:reads_tn other
     and body_reads_tn (body : Low_level.t) =
       match body with
-      | Low_level.Seq (a, b) -> body_reads_tn a || body_reads_tn b
-      | For_loop { body; _ } -> body_reads_tn body
-      | Scan_loop { carried; body; _ } ->
-          List.exists carried ~f:(fun c -> reads_tn c.Low_level.init) || body_reads_tn body
-      | If { cond = c, _; body } -> reads_tn c || body_reads_tn body
-      | Set { llsc; _ } | Set_local (_, llsc) -> reads_tn llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } -> reads_tn v || reads_tn llsc
-      | Set_from_vec { arg = a, _; _ } -> reads_tn a
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-      | Tile_mma _ ->
-          false
+      (* [Tile_mma.fallback] is not entered. *)
+      | Low_level.Tile_mma _ -> false
+      | other -> Low_level.exists_stmt_children ~stmt:body_reads_tn ~scalar:reads_tn other
     in
     reads_tn llsc
 
