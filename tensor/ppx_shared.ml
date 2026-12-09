@@ -792,6 +792,17 @@ include (
         Some (Set.of_list (module String) (List.concat_map (lhs :: rhses) ~f:slot_labels))
       with Parse_error _ -> None (* The spec substitution reports the parse error itself. *)
 
+    (* ASCII OCaml value identifier: lowercase or [_] start (excluding the wildcard [_]), followed
+       by alphanumeric, [_] or ['], and not an OCaml keyword ([Ppxlib.Keyword] tracks Ast_502; OCaml
+       >= 5.3 also reserves [effect]). Only these can be bound by [pvar] and referenced by [evar] in
+       user code (gh-ocannl-2714). *)
+    let is_ocaml_value_ident s =
+      String.length s > 0
+      && (not (String.equal s "_"))
+      && (Char.is_lowercase s.[0] || Char.equal s.[0] '_')
+      && String.for_all s ~f:(fun c -> Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'')
+      && not (Ppxlib.Keyword.is_keyword s || String.equal s "effect")
+
     let collect_capture_labels ~loc ~spec head rest =
       let spec_labels = capture_labels_in_spec spec in
       let capture_labels = head :: collect_list [] rest in
@@ -819,9 +830,10 @@ include (
       (* In the order written (gh-ocannl-1869): the references are minted, and passed on, first
          capture first. *)
       let capture_labels = List.rev capture_labels in
-      (* A placeholder is refused here, before anything binds the label: [_] names no OCaml
-         variable, so it gets no binder and no reference, only the error at its literal. *)
-      let placeholder_errors, capture_labels =
+      (* Refused here, before anything binds the label: neither [_] nor a non-identifier names an
+         OCaml value variable, so they get no binder and no reference, only the error at their
+         literal (gh-ocannl-2637, gh-ocannl-2714). *)
+      let invalid_errors, capture_labels =
         List.partition_map capture_labels ~f:(fun ((loc, label) as arg) ->
             if String.equal label "_" then
               Either.First
@@ -830,9 +842,16 @@ include (
                      "ppx_ocannl: capture label \"_\" is a placeholder in einsum spec %S, not a \
                       variable: each _ is an axis of its own"
                      spec)
+            else if not (is_ocaml_value_ident label) then
+              Either.First
+                (Ast_builder.Default.pexp_extension ~loc
+                @@ Location.error_extensionf ~loc
+                     "ppx_ocannl: capture label %S is not a valid OCaml value identifier; a \
+                      capture binds an OCaml variable of that name"
+                     label)
             else Either.Second arg)
       in
-      let errors = placeholder_errors @ errors in
+      let errors = invalid_errors @ errors in
       let capture_refs, capture_bindings =
         List.map capture_labels ~f:(fun (loc, label) ->
             let ref_expr =

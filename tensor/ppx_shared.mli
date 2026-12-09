@@ -105,7 +105,8 @@ val bind_captures :
 val collect_capture_labels :
   loc:location -> spec:string -> expression -> expression -> value_binding list * expression
 (** For capture list [head :: rest]: a [Shape.get_variable_ref] binding per label, and the list.
-    Refuses a label absent from the literal source [spec], at the capture literal's location. *)
+    Refuses ["_"], any label that is not a valid OCaml value identifier, and any label absent from
+    the literal source [spec], at the capture literal's location. *)
 
 val no_vbs : 'a list
 (** The empty list of collected bindings. *)
