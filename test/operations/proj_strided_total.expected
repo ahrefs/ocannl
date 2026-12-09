@@ -7,3 +7,22 @@ a divided-by dimension not dividing the coefficient, (3*v)/w with w = 2: the ref
 a divided-by dimension not dividing the coefficient, (3*v)/w with w = 2: the refusal's trace holds the rows [x]: true
 a product neither factor refutes alone, (6*v)/2 over w = 2: the refusal names (6*v)/2 / $ and :w and 6/4: true
 a product neither factor refutes alone, (6*v)/2 over w = 2: the refusal's trace holds the rows [x]: true
+an unsolved divisor variable, (4*v)/w: refusal names total and variable: true
+an unsolved divisor variable, (4*v)/w: trace holds Constraint_failed: true
+an unsolved divisor variable, (4*v)/w: trace holds Dim_mismatch [w]: true
+an unsolved divisor variable, (4*v)/w: trace holds Row_mismatch [x]: true
+multiple unsolved divisors: refusal names both residual variables: true
+multiple unsolved divisors: trace holds Constraint_failed: true
+multiple unsolved divisors: trace holds Dim_mismatch [w_open; u] in order: true
+two solved row variables: x indexes with stride 2 over v's iterator: true
+two solved row variables: outer beg_dims axis y maps to Sub_axis: true
+a single open row variable: refusal names total and Row_var: true
+a single open row variable: trace holds Constraint_failed: true
+a single open row variable: trace holds Row_mismatch with the open row: true
+two open row variables: refusal names total and both Row_vars: true
+two open row variables: trace holds Constraint_failed: true
+two open row variables: trace holds Row_mismatch with both open rows: true
+one solved and one open row variable: names only the open Row_var: true
+one solved and one open row variable: omits the solved Row_var: true
+one solved and one open row variable: trace holds Constraint_failed: true
+one solved and one open row variable: trace holds substituted closed and open rows: true
