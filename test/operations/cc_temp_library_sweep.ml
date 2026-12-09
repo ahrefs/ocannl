@@ -110,14 +110,6 @@ let rec remove_tree path =
       try Unix.rmdir path with Unix.Unix_error _ -> ())
   | _ -> ( try Stdlib.Sys.remove path with Stdlib.Sys_error _ -> ())
 
-let rec collect_basenames path =
-  match Unix.lstat path with
-  | exception Unix.Unix_error _ -> []
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.to_list (Stdlib.Sys.readdir path)
-      |> List.concat_map ~f:(fun f -> collect_basenames (Stdlib.Filename.concat path f))
-  | _ -> [ Stdlib.Filename.basename path ]
-
 let parent () =
   let home = Stdlib.Sys.getcwd () in
   let exe =
@@ -126,6 +118,7 @@ let parent () =
   in
   let make_temp_dir prefix =
     let d = Stdlib.Filename.temp_file prefix "" in
+    let d = if Stdlib.Filename.is_relative d then Stdlib.Filename.concat home d else d in
     Stdlib.Sys.remove d;
     Unix.mkdir d 0o700;
     d
@@ -228,11 +221,19 @@ let parent () =
           ~data:(Stdio.In_channel.read_all config);
       p "a kept-library cc compile exited cleanly"
         (run_child ~workdir:kept_workdir
-           ~settings:[ "--ocannl_output_dlls_in_build_directory=true" ]
+           ~settings:
+             [
+               "--ocannl_output_dlls_in_build_directory=true";
+               "--ocannl_build_files_prefix=kept_probe";
+             ]
            "kept");
-      let kept_basenames = collect_basenames kept_workdir in
-      p_exists "the kept-library child kept its library in its working directory" kept_basenames
-        ~f:(fun f ->
+      let kept_dir =
+        Stdlib.Filename.concat (Stdlib.Filename.concat kept_workdir "build_files") "kept_probe"
+      in
+      let kept_entries =
+        try Stdlib.Sys.readdir kept_dir |> Array.to_list with Stdlib.Sys_error _ -> []
+      in
+      p_exists "the kept-library child kept its library in build_files" kept_entries ~f:(fun f ->
           Option.exists (Utils.parse_kept_library_name f)
             ~f:(fun { Utils.kernel_name; owner_pid; _ } ->
               String.equal kernel_name routine && owner_pid <> Utils.os_process_id ()));

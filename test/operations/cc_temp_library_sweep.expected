@@ -6,7 +6,7 @@ the departed library's process is seen as gone: true
 a process that links Utils and compiles nothing exited cleanly: true
 Utils initialization removed no temporary library: true
 a kept-library cc compile exited cleanly: true
-the kept-library child kept its library in its working directory: true
+the kept-library child kept its library in build_files: true
 a kept-library cc compile removed no temporary library: true
 the first child compiled and ran its routines: true
 the first child's first temporary-library allocation removed the temporary libraries of a process no longer running: true
