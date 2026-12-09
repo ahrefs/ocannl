@@ -121,9 +121,13 @@ let () =
         | _ -> false));
   (* A placeholder is not a variable, so it cannot be captured: not as written, and not by the name
      Shape gives it. *)
-  List.iter [ "_"; "_1" ] ~f:(fun name ->
-      refused (Printf.sprintf "capturing %s in x(2x3) ++ \"__ => 0\"" name)
-        ~needle:(Printf.sprintf "Variable %s not found" name) (fun () ->
+  List.iter
+    [
+      ("_", "Capture label \"_\" is a placeholder");
+      ("_1", "Capture label \"_1\" is a reserved placeholder name");
+    ]
+    ~f:(fun (name, needle) ->
+      refused (Printf.sprintf "capturing %s in x(2x3) ++ \"__ => 0\"" name) ~needle (fun () ->
           let r = Shape.get_variable_ref name in
           let t = TDSL.einsum1 ~capture_dims:[ r ] "__ => 0" (leaf ~o:[ 2; 3 ] ~base:1 ()) () in
           ignore (values t : float array)))

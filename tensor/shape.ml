@@ -1484,10 +1484,21 @@ let split_capture_label_hint ~spec ~dim_var_env label =
 let check_capture_labels ~(spec : einsum_spec) ~dim_var_env ~row_var_env ~error_shapes dim_refs =
   List.iter dim_refs ~f:(fun delayed_ref ->
       let label = delayed_ref.var_ref.ref_label in
-      if
-        is_placeholder_name label
-        || not (Hashtbl.mem dim_var_env label || Hashtbl.mem row_var_env label)
-      then
+      if String.equal label "_" then
+        raise
+        @@ Row.Shape_error
+             ( [%string
+                 "Capture label \"_\" is a placeholder, not a variable (each _ is an axis of its \
+                  own), for spec: %{spec_text spec}"],
+               [ Shape_mismatch error_shapes ] )
+      else if is_placeholder_name label then
+        raise
+        @@ Row.Shape_error
+             ( [%string
+                 "Capture label \"%{label}\" is a reserved placeholder name, not a variable, for \
+                  spec: %{spec_text spec}"],
+               [ Shape_mismatch error_shapes ] )
+      else if not (Hashtbl.mem dim_var_env label || Hashtbl.mem row_var_env label) then
         raise
         @@ Row.Shape_error
              ( "Variable " ^ label ^ " not found in environments for spec: " ^ spec_text spec
@@ -1904,10 +1915,20 @@ let%debug4_sexp get_inequalities ?projection_sizing
       }
   in
   let mark_terminal ~is_param =
+    let terminal_origin kind =
+      Row.
+        {
+          lhs_name = cur_sh.debug_name;
+          lhs_kind = kind;
+          rhs_name = (if is_param then "(parameter)" else cur_sh.debug_name);
+          rhs_kind = kind;
+          operation = Some "terminal";
+        }
+    in
     [
-      Terminal_row (is_param, cur_sh.batch, [ get_origin `Batch cur_sh `Batch "terminal" ]);
-      Terminal_row (is_param, cur_sh.input, [ get_origin `Input cur_sh `Input "terminal" ]);
-      Terminal_row (is_param, cur_sh.output, [ get_origin `Output cur_sh `Output "terminal" ]);
+      Terminal_row (is_param, cur_sh.batch, [ terminal_origin `Batch ]);
+      Terminal_row (is_param, cur_sh.input, [ terminal_origin `Input ]);
+      Terminal_row (is_param, cur_sh.output, [ terminal_origin `Output ]);
     ]
   in
   match logic with

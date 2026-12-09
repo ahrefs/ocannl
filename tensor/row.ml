@@ -649,6 +649,8 @@ let row_entry_row_mentions : row_entry -> row_var_set = function
       let vars = Set.union (Set.of_list (module Row_var) res) (Set.of_list (module Row_var) opnd) in
       match glb with Some { bcast = Row_var v; _ } -> Set.add vars v | _ -> vars)
 
+type param_site = { param_name : string; param_kind : kind } [@@deriving equal, compare, sexp_of]
+
 type environment = {
   dim_env : dim_env;
   row_env : row_env;
@@ -660,6 +662,8 @@ type environment = {
   rows_mentioning_row : row_var_set Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
   pending_dims : dim_var_set; [@sexp_drop_if fun _ -> true]
   pending_rows : row_var_set; [@sexp_drop_if fun _ -> true]
+  param_dims : param_site list Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
+  param_rows : param_site list Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
 }
 [@@deriving sexp_of]
 (** The environment is only in resolved wrt. variables that are solved: [v -> Solved ...] do not
@@ -732,6 +736,73 @@ let rec flag_rows_in_param env = function
           let env = set_row env ~key:v ~data:(Bounds_row { b with is_in_param = true }) in
           flag_rows_in_param env (b.res @ rest)
       | _ -> flag_rows_in_param env rest)
+
+(* gh-ocannl-2680: uncapped parameter provenance, carried beside [is_in_param] along terminals,
+   substitutions and [res] links so a Stage7 parameter refusal names the parameter(s) regardless of
+   arrival order or [max_shape_error_origins]. *)
+let is_param_origin (o : constraint_origin) =
+  String.equal o.rhs_name "(parameter)"
+  || Option.equal String.equal o.operation (Some "set_terminal")
+
+let param_sites_of_origin ?(all = false) (origin : constraint_origin list) : param_site list =
+  List.filter_map origin ~f:(fun o ->
+      if (all || is_param_origin o) && not (String.is_empty o.lhs_name) then
+        Some { param_name = o.lhs_name; param_kind = o.lhs_kind }
+      else None)
+  |> List.dedup_and_sort ~compare:compare_param_site
+
+let merge_param_sites s1 s2 = List.dedup_and_sort ~compare:compare_param_site (s1 @ s2)
+
+let param_sites_subset ~sub ~sup =
+  List.for_all sub ~f:(fun x -> List.mem sup x ~equal:equal_param_site)
+
+let add_param_dim_sites env sites vs =
+  if List.is_empty sites then env
+  else
+    let rec go env = function
+      | [] -> env
+      | v :: rest ->
+          let existing = Map.find env.param_dims v |> Option.value ~default:[] in
+          if param_sites_subset ~sub:sites ~sup:existing then go env rest
+          else
+            let env =
+              {
+                env with
+                param_dims = Map.set env.param_dims ~key:v ~data:(merge_param_sites sites existing);
+              }
+            in
+            let next =
+              match find_dim env.dim_env v with
+              | Some (Bounds_dim { res; _ }) -> res @ rest
+              | _ -> rest
+            in
+            go env next
+    in
+    go env vs
+
+let add_param_row_sites env sites vs =
+  if List.is_empty sites then env
+  else
+    let rec go env = function
+      | [] -> env
+      | v :: rest ->
+          let existing = Map.find env.param_rows v |> Option.value ~default:[] in
+          if param_sites_subset ~sub:sites ~sup:existing then go env rest
+          else
+            let env =
+              {
+                env with
+                param_rows = Map.set env.param_rows ~key:v ~data:(merge_param_sites sites existing);
+              }
+            in
+            let next =
+              match find_row env.row_env v with
+              | Some (Bounds_row { res; _ }) -> res @ rest
+              | _ -> rest
+            in
+            go env next
+    in
+    go env vs
 
 let get_dim_val env var =
   match find_dim env.dim_env var with Some (Solved_dim (Dim { d; _ })) -> Some d | _ -> None
@@ -1662,11 +1733,14 @@ let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dim
   | Exact exact_dims ->
       let beg_len = List.length beg_dims in
       let dims_len = List.length dims in
+      let row_len = beg_len + dims_len in
       let exact_len = List.length exact_dims in
-      if beg_len + dims_len > exact_len then
+      if row_len > exact_len then
         raise
         @@ Shape_error
-             ( "reduce_row_constraint: Exact constraint failed, shape is too long",
+             ( [%string
+                 "reduce_row_constraint: Exact constraint failed, the open row has at least \
+                  %{row_len#Int} axes but the constraint has %{exact_len#Int} axes"],
                [ Dim_mismatch (beg_dims @ dims) ] )
       else
         let mid_len = exact_len - beg_len - dims_len in
@@ -2434,10 +2508,14 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
        flank equations among it), as for a first store. *)
     | { beg_dims; dims; bcast = Row_var v; _ }, Exact exact_dims
       when (not stored) && List.length beg_dims + List.length dims >= List.length exact_dims ->
-        if List.length dims + List.length beg_dims > List.length exact_dims then
+        let row_len = List.length beg_dims + List.length dims
+        and exact_len = List.length exact_dims in
+        if row_len > exact_len then
           raise
           @@ Shape_error
-               ( "apply_row_constraint: Exact constraint failed, shape is too long",
+               ( [%string
+                   "apply_row_constraint: Exact constraint failed, the open row has at least \
+                    %{row_len#Int} axes but the constraint has %{exact_len#Int} axes"],
                  [ Row_mismatch [ r ] ] );
         ( Row_eq
             {
@@ -2881,6 +2959,11 @@ let visit_rows_for_dim_solution ~stage env v ~value =
 let record_dim_solution env v ~value (dim_env, dim_visited) (row_env, row_visited) =
   let env = reindex_dims { env with dim_env; row_env } dim_visited in
   let env = reindex_rows ~dim_solution:true env row_visited in
+  let env =
+    match Map.find env.param_dims v with
+    | None -> env
+    | Some sites -> add_param_dim_sites env sites (Set.to_list (vars_of_dim value))
+  in
   let env =
     {
       env with
@@ -3618,13 +3701,31 @@ let register_parameter_output r origin =
       note_mutation ();
       parameter_outputs := (r, origin) :: !parameter_outputs
 
+let kind_name = function `Batch -> "batch" | `Input -> "input" | `Output -> "output"
+
+let format_param_sites = function
+  | [] -> None
+  | [ { param_name; param_kind } ] ->
+      Some ([%string "parameter \"%{param_name}\" (%{kind_name param_kind})"], false)
+  | sites ->
+      let parts =
+        List.map sites ~f:(fun { param_name; param_kind } ->
+            [%string "\"%{param_name}\" (%{kind_name param_kind})"])
+      in
+      Some ("parameters " ^ String.concat ~sep:", " parts, true)
+
 let check_parameter_outputs env =
   List.iter !parameter_outputs ~f:(fun (r, origin) ->
       let sized = subst_row env r in
       if List.is_empty (sized.beg_dims @ sized.dims) then
+        let who =
+          match format_param_sites (param_sites_of_origin ~all:true origin) with
+          | Some (s, _) -> s
+          | None -> "parameter output row"
+        in
         raise
         @@ Shape_error
-             ( "You forgot to specify the hidden dimension(s): parameter output row closed empty",
+             ( [%string "You forgot to specify the hidden dimension(s): %{who} closed empty"],
                [ Constraint_failed (Terminal_row (true, r, origin)); Row_mismatch [ sized ] ] ))
 
 let used_in_spec_or_compose = ref (Set.empty (module Row_var))
@@ -4161,6 +4262,18 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                 | _ -> []
               in
               let env = reindex_rows ~dim_solution:false { env with row_env } visited in
+              let env =
+                match Map.find env.param_rows v with
+                | None -> env
+                | Some sites ->
+                    let value = subst_row env value in
+                    let env =
+                      match value.bcast with
+                      | Row_var u -> add_param_row_sites env sites [ u ]
+                      | Broadcastable -> env
+                    in
+                    add_param_dim_sites env sites (Set.to_list (dim_vars_of_row value))
+              in
               let env = { env with rows_mentioning_row = Map.remove env.rows_mentioning_row v } in
               (constr, set_row env ~key:v ~data:(Solved_row value)))
             else
@@ -4455,9 +4568,17 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                             origin;
                           })
               in
-              ( from_constr1 @ from_constr2 @ from_glb,
+              let env =
                 if b2.is_in_param && not b1.is_in_param then flag_dims_in_param env b1.res else env
-              )))
+              in
+              let env =
+                if b2.is_in_param then
+                  match Map.find env.param_dims opnd_v with
+                  | None -> env
+                  | Some sites -> add_param_dim_sites env sites [ res_v ]
+                else env
+              in
+              (from_constr1 @ from_constr2 @ from_glb, env)))
   | _, Var opnd_v -> (
       match find_dim env.dim_env opnd_v with
       | None ->
@@ -5027,9 +5148,17 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                 |> set_row ~key:opnd_v
                      ~data:(Bounds_row { b2 with res = nonredundant res_v b2.res; origin })
               in
-              ( glb_forward b1.glb @ ineqs,
+              let env =
                 if b2.is_in_param && not b1.is_in_param then flag_rows_in_param env b1.res else env
-              )))
+              in
+              let env =
+                if b2.is_in_param then
+                  match Map.find env.param_rows opnd_v with
+                  | None -> env
+                  | Some sites -> add_param_row_sites env sites [ res_v ]
+                else env
+              in
+              (glb_forward b1.glb @ ineqs, env)))
   | { bcast = Row_var res_v; dims; _ }, _
     when res_dims_l + res_beg_dims_l < opnd_dims_l + opnd_beg_dims_l ->
       (* The template below commits [rank res_v >= rank opnd_v + deficit] with [deficit > 0]: record
@@ -5443,6 +5572,176 @@ let below_pending_minimum ~deferred_dims env v =
   in
   try go dim_var_set_empty [ v ] with Held -> false
 
+(* Stable formatting for error messages: avoids internal [$id] numbers so messages stay
+   deterministic across arrival orders and test runs. *)
+let stable_dim_to_string d =
+  dim_to_string ~var_to_string:(fun v -> Option.value v.name ~default:"?") Axis_size d
+
+let stable_row_to_string (r : row) =
+  let dims_s ds = List.map ds ~f:stable_dim_to_string in
+  let parts =
+    dims_s r.beg_dims
+    @ (match r.bcast with Broadcastable -> [] | Row_var _ -> [ ".." ])
+    @ dims_s r.dims
+  in
+  "[" ^ String.concat ~sep:", " parts ^ "]"
+
+let dim_opnd_closure env v =
+  let rec go seen = function
+    | [] -> seen
+    | w :: rest when Set.mem seen w -> go seen rest
+    | w :: rest -> (
+        let seen = Set.add seen w in
+        match find_dim env.dim_env w with
+        | Some (Bounds_dim { opnd; _ }) -> go seen (opnd @ rest)
+        | _ -> go seen rest)
+  in
+  go dim_var_set_empty [ v ]
+
+let row_opnd_closure env v =
+  let rec go seen = function
+    | [] -> seen
+    | w :: rest when Set.mem seen w -> go seen rest
+    | w :: rest -> (
+        let seen = Set.add seen w in
+        match find_row env.row_env w with
+        | Some (Bounds_row { opnd; _ }) -> go seen (opnd @ rest)
+        | _ -> go seen rest)
+  in
+  go row_var_set_empty [ v ]
+
+let collect_dim_param_sites ~origin env v =
+  let opnds = dim_opnd_closure env v in
+  let from_env =
+    Set.fold opnds ~init:[] ~f:(fun acc w ->
+        match Map.find env.param_dims w with None -> acc | Some sites -> sites @ acc)
+  in
+  let from_origin = param_sites_of_origin origin in
+  let from_outputs =
+    List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
+        let sized = subst_row env param_r in
+        if not (Set.is_empty (Set.inter opnds (dim_vars_of_row sized))) then
+          param_sites_of_origin ~all:true param_origin
+        else [])
+  in
+  List.dedup_and_sort ~compare:compare_param_site (from_env @ from_origin @ from_outputs)
+
+let collect_row_param_sites ~origin env v =
+  let opnds = row_opnd_closure env v in
+  let from_env =
+    Set.fold opnds ~init:[] ~f:(fun acc w ->
+        match Map.find env.param_rows w with None -> acc | Some sites -> sites @ acc)
+  in
+  let from_origin = param_sites_of_origin origin in
+  let from_outputs =
+    List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
+        let sized = subst_row env param_r in
+        match sized.bcast with
+        | Row_var pv when Set.mem opnds pv -> param_sites_of_origin ~all:true param_origin
+        | _ -> [])
+  in
+  List.dedup_and_sort ~compare:compare_param_site (from_env @ from_origin @ from_outputs)
+
+let describe_var_bounds ~noun ~opnd ~res =
+  match (opnd, res) with
+  | [], [] -> None
+  | _ :: _, _ :: _ -> Some [%string "unsolved operand and result %{noun} bounds"]
+  | [ _ ], [] -> Some [%string "an unsolved operand %{noun} bound"]
+  | _ :: _ :: _, [] -> Some [%string "unsolved operand %{noun} bounds"]
+  | [], [ _ ] -> Some [%string "an unsolved result %{noun} bound"]
+  | [], _ :: _ :: _ -> Some [%string "unsolved result %{noun} bounds"]
+
+let with_dim_trace v trace =
+  match trace with
+  | Dim_mismatch [ Var v' ] :: _ when equal_dim_var v v' -> trace
+  | _ -> Dim_mismatch [ Var v ] :: trace
+
+(* gh-ocannl-1508, gh-ocannl-2680: a parameter dimension still open at the final stage. When what
+   kept it open is a fixed-index lower bound -- [At_least_dim] is minted only for the fixed-index
+   axes of einsum specs ([Shape.einsum_slot_spec_to_dims_bio]) -- the generic "hidden dimension"
+   message points nowhere near the cause, so name the spec(s) the bound came from. They travel on
+   the bound itself ([At_least_dim]'s [sites]), not among the capped origins, so the message holds
+   at any [max_shape_error_origins] and graph depth (gh-ocannl-2044). Otherwise name the parameter
+   and the bound(s) that left the axis unsized. *)
+let unresolved_param_dim_error ?(origin = []) env v trace =
+  match find_dim env.dim_env v with
+  | Some (Bounds_dim { constr = At_least_dim { d_min; sites }; _ }) ->
+      let specs =
+        List.map sites ~f:(fun { spec; kind } ->
+            [%string "a fixed-index %{kind_name kind} axis of einsum spec \"%{spec}\""])
+        |> List.dedup_and_sort ~compare:String.compare
+      in
+      let where =
+        match specs with
+        | [] -> "a fixed-index axis of an einsum spec"
+        | _ -> String.concat ~sep:"; " specs
+      in
+      Shape_error
+        ( [%string
+            "Unresolved parameter dimension: a parameter axis is sized only by %{where}. A fixed \
+             index bounds an axis from below (here: at least %{d_min#Int}) but does not determine \
+             its size; reduce the axis away instead of fixing an index, or specify the parameter's \
+             dimension explicitly"],
+          with_dim_trace v trace )
+  | entry ->
+      let who, plural =
+        match format_param_sites (collect_dim_param_sites ~origin env v) with
+        | Some pair -> pair
+        | None -> ("an unnamed parameter axis", false)
+      in
+      let verb = if plural then "are" else "is" in
+      let bounds =
+        match entry with
+        | Some (Bounds_dim { glb; opnd; res; has_uniq_constr_unless; _ }) ->
+            List.filter_opt
+              [
+                Option.map glb ~f:(fun d -> "GLB " ^ stable_dim_to_string (subst_dim env d));
+                Option.map has_uniq_constr_unless ~f:(fun _ -> "an unsolved Total_elems constraint");
+                describe_var_bounds ~noun:"variable" ~opnd ~res;
+              ]
+        | _ -> []
+      in
+      let bound_desc =
+        match bounds with [] -> "no sizing bound" | xs -> String.concat ~sep:", " xs
+      in
+      Shape_error
+        ( [%string
+            "You forgot to specify the hidden dimension(s): %{who} %{verb} left unsized \
+             (%{bound_desc})"],
+          with_dim_trace v trace )
+
+let unresolved_param_row_error ?(origin = []) env v trace =
+  let who, plural =
+    match format_param_sites (collect_row_param_sites ~origin env v) with
+    | Some pair -> pair
+    | None -> ("an unnamed parameter row", false)
+  in
+  let verb = if plural then "are" else "is" in
+  let bounds =
+    match find_row env.row_env v with
+    | Some (Bounds_row { glb; constr; opnd; res; _ }) ->
+        let constr_desc =
+          match constr with
+          | Unconstrained -> None
+          | Total_elems _ -> Some "an unsolved Total_elems constraint"
+          | Exact exact_dims ->
+              let n = List.length exact_dims in
+              Some [%string "an Exact constraint of %{n#Int} axes"]
+        in
+        List.filter_opt
+          [
+            Option.map glb ~f:(fun r -> "GLB " ^ stable_row_to_string (subst_row env r));
+            constr_desc;
+            describe_var_bounds ~noun:"row" ~opnd ~res;
+          ]
+    | _ -> []
+  in
+  let bound_desc = match bounds with [] -> "no sizing bound" | xs -> String.concat ~sep:", " xs in
+  Shape_error
+    ( [%string
+        "You forgot to specify the hidden dimension(s): %{who} %{verb} left unsized (%{bound_desc})"],
+      trace )
+
 let%debug5_sexp rec close_dim_terminal ~deferred_dims ~(stage : stage) ~is_param origin env
     (dim : dim) : constraint_ list =
   match dim with
@@ -5464,8 +5763,9 @@ let%debug5_sexp rec close_dim_terminal ~deferred_dims ~(stage : stage) ~is_param
                prevent guessing, without refusing before those bounds have arrived. *)
             if is_stage7 stage then
               raise
-              @@ Shape_error
-                   ("You forgot to specify the hidden dimension(s) 1", [ Dim_mismatch [ dim ] ])
+              @@ unresolved_param_dim_error
+                   ~origin:(if is_param then origin else [])
+                   env v [ Dim_mismatch [ dim ] ]
             else [ Terminal_dim (is_param, dim, origin) ]
           else if Set.mem deferred_dims v then [ Terminal_dim (is_param, dim, origin) ]
           else if (not (is_stage7 stage)) && below_pending_minimum ~deferred_dims env v then
@@ -5929,8 +6229,7 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
       in
       let opt_row_error () =
         if row_var_is_in_param v env && not (is_safe_to_guess v) then
-          raise
-          @@ Shape_error ("You forgot to specify the hidden dimension(s) 2", [ Row_mismatch [ r ] ])
+          raise @@ unresolved_param_row_error env v [ Row_mismatch [ r ] ]
       in
       let no_further_axes ~guess () =
         if guess then opt_row_error ();
@@ -6139,10 +6438,7 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
               | _ ->
                   let d2 = get_default_dim ~d:(denom / Utils.safe_force coeff) () in
                   if dim_var_is_in_param var env then
-                    raise
-                    @@ Shape_error
-                         ( "You forgot to specify the hidden dimension(s) 3",
-                           [ Dim_mismatch [ Var var ] ] )
+                    raise @@ unresolved_param_dim_error env var [ Dim_mismatch [ Var var ] ]
                   else if Set.mem deferred_dims var then keep_constr ()
                   else ([ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:true () ], env)
               )
@@ -6211,27 +6507,30 @@ let entry_for_closing env v =
       Some (Bounds_row { bounds with glb = None })
   | entry -> entry
 
-let update_dim_is_param d is_p env =
+let update_dim_is_param ~origin d is_p env =
   if not is_p then env
   else
     match d with
-    | Var v -> (
-        match find_dim env.dim_env v with
-        | None ->
-            set_dim env ~key:v
-              ~data:
-                (Bounds_dim
-                   {
-                     is_in_param = true;
-                     has_uniq_constr_unless = None;
-                     res = [];
-                     opnd = [];
-                     glb = None;
-                     constr = Unconstrained_dim;
-                     origin = [];
-                   })
-        | Some (Bounds_dim _) -> flag_dims_in_param env [ v ]
-        | _ -> env)
+    | Var v ->
+        let env =
+          match find_dim env.dim_env v with
+          | None ->
+              set_dim env ~key:v
+                ~data:
+                  (Bounds_dim
+                     {
+                       is_in_param = true;
+                       has_uniq_constr_unless = None;
+                       res = [];
+                       opnd = [];
+                       glb = None;
+                       constr = Unconstrained_dim;
+                       origin = [];
+                     })
+          | Some (Bounds_dim _) -> flag_dims_in_param env [ v ]
+          | _ -> env
+        in
+        add_param_dim_sites env (param_sites_of_origin origin) [ v ]
     | _ -> env
 
 let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param origin env
@@ -6257,7 +6556,10 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
         when is_stage4_up stage ->
           if (is_param || is_in_param) && not (is_safe_to_guess v) then
             if is_stage7 stage then
-              raise @@ Shape_error ("You forgot to specify the hidden dimension(s) 4", [])
+              raise
+              @@ unresolved_param_row_error
+                   ~origin:(if is_param then origin else [])
+                   env v [ Row_mismatch [ _r ] ]
             else (Terminal_row (is_param, r1, origin) :: term_dims (), env)
           else (
             [%log6 "terminal row: closing", (_r : row)];
@@ -6284,7 +6586,8 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
           let solved_r1 = subst_row env r1 in
           let newly_exposed = solved_r1.beg_dims @ solved_r1.dims in
           let env =
-            List.fold newly_exposed ~init:env ~f:(fun env d -> update_dim_is_param d is_param env)
+            List.fold newly_exposed ~init:env ~f:(fun env d ->
+                update_dim_is_param ~origin d is_param env)
           in
           let solved_term_dims =
             if is_stage6_up stage then []
@@ -6360,35 +6663,6 @@ let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr 
   | None, _ when is_stage7 stage && not defer_guess ->
       Some (Dim_eq { d1 = Var v; d2 = guess_dim (); origin })
   | _ -> None
-
-(* gh-ocannl-1508: a parameter dimension still open at the final stage. When what kept it open is a
-   fixed-index lower bound -- [At_least_dim] is minted only for the fixed-index axes of einsum specs
-   ([Shape.einsum_slot_spec_to_dims_bio]) -- the generic "hidden dimension" message points nowhere
-   near the cause, so name the spec(s) the bound came from. They travel on the bound itself
-   ([At_least_dim]'s [sites]), not among the capped origins, so the message holds at any
-   [max_shape_error_origins] and graph depth (gh-ocannl-2044). *)
-let unresolved_param_dim_error env v trace =
-  match find_dim env.dim_env v with
-  | Some (Bounds_dim { constr = At_least_dim { d_min; sites }; _ }) ->
-      let kind_name = function `Batch -> "batch" | `Input -> "input" | `Output -> "output" in
-      let specs =
-        List.map sites ~f:(fun { spec; kind } ->
-            [%string "a fixed-index %{kind_name kind} axis of einsum spec \"%{spec}\""])
-        |> List.dedup_and_sort ~compare:String.compare
-      in
-      let where =
-        match specs with
-        | [] -> "a fixed-index axis of an einsum spec"
-        | _ -> String.concat ~sep:"; " specs
-      in
-      Shape_error
-        ( [%string
-            "Unresolved parameter dimension: a parameter axis is sized only by %{where}. A fixed \
-             index bounds an axis from below (here: at least %{d_min#Int}) but does not determine \
-             its size; reduce the axis away instead of fixing an index, or specify the parameter's \
-             dimension explicitly"],
-          Dim_mismatch [ Var v ] :: trace )
-  | _ -> Shape_error ("You forgot to specify the hidden dimension(s) 5", trace)
 
 let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) origin env
     ({ beg_dims; dims; bcast; prov } as r : row) : constraint_ list * _ =
@@ -6556,28 +6830,33 @@ let empty_env =
     rows_mentioning_row = Map.empty (module Row_var);
     pending_dims = dim_var_set_empty;
     pending_rows = row_var_set_empty;
+    param_dims = Map.empty (module Dim_var);
+    param_rows = Map.empty (module Row_var);
   }
 
-let update_row_is_param r is_p env =
+let update_row_is_param ~origin r is_p env =
   if not is_p then env
   else
     match r with
-    | { bcast = Row_var v; _ } -> (
-        match find_row env.row_env v with
-        | None ->
-            set_row env ~key:v
-              ~data:
-                (Bounds_row
-                   {
-                     is_in_param = true;
-                     res = [];
-                     opnd = [];
-                     glb = None;
-                     constr = Unconstrained;
-                     origin = [];
-                   })
-        | Some (Bounds_row _) -> flag_rows_in_param env [ v ]
-        | _ -> env)
+    | { bcast = Row_var v; _ } ->
+        let env =
+          match find_row env.row_env v with
+          | None ->
+              set_row env ~key:v
+                ~data:
+                  (Bounds_row
+                     {
+                       is_in_param = true;
+                       res = [];
+                       opnd = [];
+                       glb = None;
+                       constr = Unconstrained;
+                       origin = [];
+                     })
+          | Some (Bounds_row _) -> flag_rows_in_param env [ v ]
+          | _ -> env
+        in
+        add_param_row_sites env (param_sites_of_origin origin) [ v ]
     | _ -> env
 
 let is_draw_total = function
@@ -7168,7 +7447,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           in
           (more_ineqs, env)
       | Terminal_dim (is_param, d, origin) ->
-          let env = update_dim_is_param d is_param env in
+          let env = update_dim_is_param ~origin d is_param env in
           let d = subst_dim env d in
           (* Terminal (leaf and parameter) axes resolve at their use sites — protect them from the
              minimal-guess default of [eliminate_dim_entry] (gh-ocannl-544). *)
@@ -7176,12 +7455,12 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           let more_ineqs = close_dim_terminal ~deferred_dims ~stage ~is_param origin env d in
           (more_ineqs, env)
       | Terminal_row (is_param, r, origin) ->
-          let env = update_row_is_param r is_param env in
+          let env = update_row_is_param ~origin r is_param env in
           let r = subst_row env r in
-          let env = update_row_is_param r is_param env in
+          let env = update_row_is_param ~origin r is_param env in
           let env =
             List.fold (r.beg_dims @ r.dims) ~init:env ~f:(fun env d ->
-                update_dim_is_param d is_param env)
+                update_dim_is_param ~origin d is_param env)
           in
           (* Terminal (leaf and parameter) rows resolve at their use sites — protect them from the
              close-down default of [process_shape_row] (gh-ocannl-544). *)
