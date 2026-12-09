@@ -2355,6 +2355,10 @@ val without_node_bounds : (unit -> 'a) -> 'a
     autotuner's replay of a saved schedule must rebuild the very code it was saved against. Less
     folding is always sound: a guard left in place is only checked at run time. *)
 
+val interval_of_loop_range : from_:int -> to_:int -> Interval.t
+(** The integer interval of a loop with bounds [[from_, to_]]. A dead loop ([from_ > to_]) yields
+    the singleton [Interval.of_int from_] -- the body never executes, so any interval is sound. *)
+
 val static_intervals : Indexing.static_symbol list -> Interval.t Map.M(Indexing.Symbol).t
 (** The values each static symbol can take, as bind-time validation admits them
     (docs/design/signed-index-precision.md): a symbol [used_as_extent] is a size, ranging over

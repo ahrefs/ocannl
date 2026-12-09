@@ -2823,9 +2823,6 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
   let loop_axes, outer_loop_bounds =
     let tbl = ref (Map.empty (module Indexing.Symbol)) in
     let outer_bounds = ref None in
-    let loop_iv ~from_ ~to_ =
-      if from_ <= to_ then Interval.of_int_range from_ to_ else Interval.of_int from_
-    in
     let merge_outer stack =
       outer_bounds :=
         match !outer_bounds with
@@ -2838,11 +2835,15 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
       | For_loop { index; from_; to_; axis; body } ->
           tbl := Map.set !tbl ~key:index ~data:axis;
           if Indexing.equal_symbol index over then merge_outer stack;
-          let stack' = Map.set stack ~key:index ~data:(loop_iv ~from_ ~to_) in
+          let stack' =
+            Map.set stack ~key:index ~data:(Low_level.interval_of_loop_range ~from_ ~to_)
+          in
           go stack' body
       | Scan_loop { index; from_; to_; carried; body; _ } ->
           List.iter carried ~f:(fun c -> go_scalar stack c.init);
-          let stack' = Map.set stack ~key:index ~data:(loop_iv ~from_ ~to_) in
+          let stack' =
+            Map.set stack ~key:index ~data:(Low_level.interval_of_loop_range ~from_ ~to_)
+          in
           go stack' body
       | Seq (a, b) ->
           go stack a;
@@ -3307,9 +3308,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
          in
          let sym_interval s =
            match inner_loop s with
-           | Some fl ->
-               if fl.from_ <= fl.to_ then Interval.of_int_range fl.from_ fl.to_
-               else Interval.of_int fl.from_
+           | Some fl -> Low_level.interval_of_loop_range ~from_:fl.from_ ~to_:fl.to_
            | None -> (
                match Map.find outer_loop_bounds s with
                | Some iv -> iv
@@ -3807,33 +3806,10 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
   in
   (* [target] accesses confined to the axis subtree: the rest of the statement (checked here on the
      statement with the subtree excised) must not touch it. *)
-  let rec touches llc =
-    match llc with
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> false
-    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; fallback; _ } ->
-        Tn.equal d_tn target || Tn.equal a_tn target || Tn.equal b_tn target || touches fallback
-    | Zero_out tn -> Tn.equal tn target
-    | Seq (a, b) -> touches a || touches b
-    | For_loop { body; _ } -> touches body
-    | Scan_loop { carried; body; _ } ->
-        List.exists carried ~f:(fun c -> touches_scalar c.init) || touches body
-    | Set { tn; llsc; _ } -> Tn.equal tn target || touches_scalar llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        Tn.equal tn target || touches_scalar v || touches_scalar llsc
-    | Set_from_vec { tn; arg = a, _; _ } -> Tn.equal tn target || touches_scalar a
-    | Set_local (_, llsc) -> touches_scalar llsc
-    | If { cond = c, _; body } -> touches_scalar c || touches body
-  and touches_scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { body; _ } -> touches body
-    | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ | Get_merge_buffer _ -> false
-    | Get (tn, _) -> Tn.equal tn target
-    | Get_dynamic { tn; dyn_value = v, _; _ } -> Tn.equal tn target || touches_scalar v
-    | Ternop (_, (a, _), (b, _), (c, _)) -> touches_scalar a || touches_scalar b || touches_scalar c
-    | Binop (_, (a, _), (b, _)) -> touches_scalar a || touches_scalar b
-    | Unop (_, (a, _)) -> touches_scalar a
-  in
-  if touches (rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> Noop)) then
+  if
+    code_touches_tn target
+      (rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> Noop))
+  then
     refuse
       ("Schedule.Split_reduce: " ^ Tn.debug_name target
      ^ " is accessed in the same statement outside the reduction loop — its combined value only \
