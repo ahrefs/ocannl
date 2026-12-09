@@ -196,13 +196,13 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
     | _ -> false
   in
   let instantiate_nest (n : nest) (idcs : Idx.axis_index array) =
-    let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
+    let* pairs = Array.zip n.idcs idcs in
+    let pairs = Array.to_list pairs in
     let subst =
       List.filter_map pairs ~f:(function Idx.Iterator s, i -> Some (s, i) | _ -> None)
     in
     let plain =
-      Array.length n.idcs = Array.length idcs
-      && List.for_all pairs ~f:(function
+      List.for_all pairs ~f:(function
         | Idx.Iterator _, (Idx.Iterator _ | Idx.Fixed_idx _) -> true
         | Idx.Fixed_idx k, Idx.Fixed_idx k' -> k = k'
         | _ -> false)
