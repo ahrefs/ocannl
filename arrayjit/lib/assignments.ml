@@ -209,6 +209,20 @@ let find_map_leaves (asgns : t) ~f =
           Option.iter (f leaf) ~f:(fun found -> r.return (Some found)));
       None)
 
+(* Documented in the interface: preserves [Seq] / [Block_comment] scaffolding and calls [f] in
+   execution order. *)
+let filter_leaves (asgns : t) ~f =
+  let rec loop = function
+    | Noop -> Noop
+    | Seq (t1, t2) ->
+        let t1 = loop t1 in
+        let t2 = loop t2 in
+        Seq (t1, t2)
+    | Block_comment (s, t) -> Block_comment (s, loop t)
+    | Leaf leaf as t -> if f leaf then t else Noop
+  in
+  loop asgns
+
 (* A slice falls back to the materializing copy loop unless ALL hold: - leading-axis,
    rank-drop-by-one (the only shape [Slice] produces): parent rank = child rank + 1 and the trailing
    dims match elementwise; - parent and child share the same precision: the copy loop silently

@@ -135,16 +135,14 @@ let stepped_params_for ~fn_name ?params loss =
     [loss.params] while its gradient is neither zeroed nor accumulated. *)
 let filter_out_grad_zeroing ~grads (comp : Asgns.comp) =
   let removed = Hash_set.create (module Tn) in
-  let rec loop = function
-    | Asgns.Noop -> Asgns.Noop
-    | Asgns.Seq (t1, t2) -> Asgns.Seq (loop t1, loop t2)
-    | Asgns.Block_comment (s, t) -> Asgns.Block_comment (s, loop t)
-    | Asgns.Leaf (Fetch { array; _ }) when Set.mem grads array ->
-        Hash_set.add removed array;
-        Asgns.Noop
-    | Asgns.Leaf _ as t -> t
+  let result =
+    Asgns.filter_leaves comp.asgns ~f:(function
+      | Asgns.Fetch { array; _ } when Set.mem grads array ->
+          Hash_set.add removed array;
+          false
+      (* Exhaustive on purpose: a new statement kind must say whether it can zero a gradient. *)
+      | Asgns.Fetch _ | Asgns.Accum_op _ | Asgns.Set_vec_unop _ -> true)
   in
-  let result = loop comp.asgns in
   let stated = Set.inter grads comp.Asgns.zeroes in
   let removed = Set.of_list (module Tn) (Hash_set.to_list removed) in
   let drift what nodes =

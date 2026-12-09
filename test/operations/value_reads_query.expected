@@ -10,3 +10,7 @@ the sequence mentions its slice, parent and destination: true
 while the value reads keep it: true
 one slice aliases its parent and the other copies it: true
 each slice's forward code reads the parent: true
+filter_leaves visits every statement in execution order: true
+filter_leaves drops rejected leaves to Noop, keeps accepted ones, and preserves scaffolding: true
+filter_leaves dropping every leaf preserves comment-derived name and leaves zero statements: true
+filter_leaves on scaffolding without leaves calls f zero times and preserves the scaffolding: true

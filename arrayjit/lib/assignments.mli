@@ -72,6 +72,11 @@ val find_map_leaves : t -> f:(leaf -> 'a option) -> 'a option
     them; [f] is not called on any statement after it. [None] when every statement maps to [None] or
     there is none. *)
 
+val filter_leaves : t -> f:(leaf -> bool) -> t
+(** Keeps the statements for which [f] returns [true] and replaces the rest with {!Noop}, calling
+    [f] in execution order while descending through and preserving the [Seq] / [Block_comment]
+    scaffolding. *)
+
 type side = Fwd | Bprop [@@deriving sexp, compare, equal]
 
 (** A code fragment generated from a tensor, identified by its owner node and side (gh-ocannl-1724):
