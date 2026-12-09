@@ -769,7 +769,16 @@ files.
   the row before another shape can close: emitting equations alone leaves consumers closing too
   soon. A remaining hold re-emits at stage 7, since the stored constraint mentions only the
   numerator variable, so a part's solution need not revisit it. Concatenation components retain
-  the deliberate refusal to guess (gh-ocannl-1656, above).
+  the deliberate refusal to guess (gh-ocannl-1656, above). `close_row_terminal` keeps the
+  environment from `eliminate_row_constraint` (gh-ocannl-2629) and retains `Terminal_row` until
+  elimination closes the row variable in place or hands it off to a `Rows_constr` on that variable
+  (gh-ocannl-2690): dropping it at `Stage6a` lost totals that stay open there (concat counters,
+  deferred/`At_least_dim`/param affine parts, underdetermined divisors) and skipped `is_param`
+  propagation onto dims exposed by a closing `Row_eq`, while keeping it across an in-place close
+  or a `Rows_constr` handoff hits a false fixpoint or duplicates `Rows_constr` every pass.
+  `eliminate_row_constraint` substitutes its constraint at entry so a stored `Strided_var` whose
+  composite part solved outside that arm reduces instead of falling into the open-counter guess
+  (`test/operations/row_close_terminal_env.ml`).
 - `divided_by` is a multiset, and a repeat in it is an equation: `n / w` over `[w, ..r..]` leaves
   `n / (w * w)` on `r` (`Row.reduce_row_constraint` appends the consumed variables as they are), and
   the closed-row check takes any number of `divided_by` variables. A shortcut that treats a repeat
