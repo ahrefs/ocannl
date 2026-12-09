@@ -10505,18 +10505,22 @@ let touched_tns_in_order (llc : t) : Tn.t list =
    for [Schedule.Unroll ~materialize:true]'s scope-form unrolling — sharing it is what keeps "what
    counts as an accumulation" from drifting between the schedule transform and the emission that
    must honor it. *)
-let accum_update_parts ~tn ~idcs (llsc : scalar_t) : (Ops.binop * scalar_t) option =
-  let is_acc s = equal_scalar_t s (Get (tn, idcs)) in
-  let reduce_op = function Ops.Add | Ops.Mul | Ops.Max | Ops.Min -> true | _ -> false in
+let is_reduce_binop = function Ops.Add | Ops.Mul | Ops.Max | Ops.Min -> true | _ -> false
+
+let accum_parts ~(is_acc : scalar_t -> bool) ~(op_ok : Ops.binop -> bool)
+    ~(contrib_ok : scalar_t -> bool) (llsc : scalar_t) : (Ops.binop * scalar_t) option =
   match llsc with
-  | Binop (op, (a, _), (b, _)) when reduce_op op && is_acc a && not (scalar_touches_tn tn b) ->
-      Some (op, b)
-  | Binop (op, (a, _), (b, _)) when reduce_op op && is_acc b && not (scalar_touches_tn tn a) ->
-      Some (op, a)
+  | Binop (op, (a, _), (b, _)) when op_ok op && is_acc a && contrib_ok b -> Some (op, b)
+  | Binop (op, (a, _), (b, _)) when op_ok op && is_acc b && contrib_ok a -> Some (op, a)
   | Ternop (Ops.FMA, (a, pa), (b, pb), (c, _))
-    when is_acc c && (not (scalar_touches_tn tn a)) && not (scalar_touches_tn tn b) ->
+    when op_ok Ops.Add && is_acc c && contrib_ok a && contrib_ok b ->
       Some (Ops.Add, Binop (Ops.Mul, (a, pa), (b, pb)))
   | _ -> None
+
+let accum_update_parts ~tn ~idcs (llsc : scalar_t) : (Ops.binop * scalar_t) option =
+  accum_parts ~is_acc:(is_get_cell ~tn ~idcs) ~op_ok:is_reduce_binop
+    ~contrib_ok:(Fn.non (scalar_touches_tn tn))
+    llsc
 
 (* gh-ocannl-1116: whether an update of [tn[idcs]] is one whose accumulator code generation holds at
    the backend's accumulator residency rather than narrowing it per step — the per-update half of
@@ -10554,7 +10558,7 @@ let accum_base_widens ~tn ~idcs = function
    operator. *)
 let subst_accum_read ~tn ~idcs ~id (llsc : scalar_t) : scalar_t =
   let subst ((s, p) : scalar_arg) : scalar_arg =
-    if equal_scalar_t s (Get (tn, idcs)) then (Get_local id, p) else (s, p)
+    if is_get_cell ~tn ~idcs s then (Get_local id, p) else (s, p)
   in
   match llsc with
   | Binop (op, a, b) -> Binop (op, subst a, subst b)
@@ -10581,16 +10585,11 @@ let pure_index_guard (llsc : scalar_t) =
    (a subtraction, a scaled update) narrows per enclosing iteration by the source's own semantics,
    and holding it wide would change values outside the accumulator-width policy. *)
 let accum_local_update_parts ~id (llsc : scalar_t) =
-  let is_acc = function Get_local id' -> Scope_id.equal id id' | _ -> false in
-  let reads_local = scalar_reads_scope ~id in
-  let reduce_op = function Ops.Add | Ops.Mul | Ops.Max | Ops.Min -> true | _ -> false in
-  match llsc with
-  | Binop (op, (a, _), (b, _)) when reduce_op op && is_acc a && not (reads_local b) -> Some (op, b)
-  | Binop (op, (a, _), (b, _)) when reduce_op op && is_acc b && not (reads_local a) -> Some (op, a)
-  | Ternop (Ops.FMA, (a, pa), (b, pb), (c, _))
-    when is_acc c && (not (reads_local a)) && not (reads_local b) ->
-      Some (Ops.Add, Binop (Ops.Mul, (a, pa), (b, pb)))
-  | _ -> None
+  accum_parts
+    ~is_acc:(function Get_local id' -> Scope_id.equal id id' | _ -> false)
+    ~op_ok:is_reduce_binop
+    ~contrib_ok:(Fn.non (scalar_reads_scope ~id))
+    llsc
 
 type lane_all_reduce_site = {
   lar_index : Indexing.symbol;
@@ -12192,12 +12191,10 @@ let elide_covered_zeros (segments : t list) : t option list =
    (either operand order) and the fused [Ternop (FMA, a, b, total)] form, where FMA(a,b,total) = a*b
    + total so the contribution is the product [a*b]. *)
 let accumulation_contribution ~(acc_is : scalar_t -> bool) (acc : scalar_t) : scalar_t option =
-  match acc with
-  | Binop (Ops.Add, (total, _), (contribution, _)) when acc_is total -> Some contribution
-  | Binop (Ops.Add, (contribution, _), (total, _)) when acc_is total -> Some contribution
-  | Ternop (Ops.FMA, (a, pa), (b, pb), (total, _)) when acc_is total ->
-      Some (Binop (Ops.Mul, (a, pa), (b, pb)))
-  | _ -> None
+  Option.map ~f:snd
+    (accum_parts ~is_acc:acc_is
+       ~op_ok:(function Ops.Add -> true | _ -> false)
+       ~contrib_ok:(Fn.const true) acc)
 
 (* gh-343: shared core -- given a reduction over [k] with bounds [\[from_, to_\]] and a
    per-iteration [contribution], check the narrow one-hot side conditions and build the guarded
