@@ -1232,4 +1232,114 @@ let () =
          List.is_empty (unindexed_visits_scalar (scalar_sample ctor))))
     ~f:(fun ctor ->
       let sc = scalar_sample ctor in
-      phys_equal (LL.map_scalar_children ~stmt:Fn.id ~scalar:Fn.id sc) sc)
+      phys_equal (LL.map_scalar_children ~stmt:Fn.id ~scalar:Fn.id sc) sc);
+  (* Row D2: [exists_stmt_children] / [exists_scalar_children] visit the same children in the same
+     order as the folds when returning [false], and stop at the first [true] child. *)
+  let exists_visits_stmt ?(stop_at = -1) c =
+    let log = ref [] in
+    let step v =
+      let idx = List.length !log in
+      log := v :: !log;
+      idx = stop_at
+    in
+    let found =
+      LL.exists_stmt_children
+        ~stmt:(fun s -> step (V_stmt s))
+        ~scalar:(fun s -> step (V_scalar s))
+        ~idx:(fun ix -> step (V_idx ix))
+        c
+    in
+    (found, List.rev !log)
+  in
+  let exists_visits_scalar ?(stop_at = -1) sc =
+    let log = ref [] in
+    let step v =
+      let idx = List.length !log in
+      log := v :: !log;
+      idx = stop_at
+    in
+    let found =
+      LL.exists_scalar_children
+        ~stmt:(fun s -> step (V_stmt s))
+        ~scalar:(fun s -> step (V_scalar s))
+        ~idx:(fun ix -> step (V_idx ix))
+        sc
+    in
+    (found, List.rev !log)
+  in
+  p_all "exists_stmt_children visits the same children in order as fold_stmt_children"
+    all_of_stmt_ctor ~f:(fun ctor ->
+      let st = stmt_sample ctor in
+      let found, visits = exists_visits_stmt st in
+      (not found) && same_visits visits (fold_visits_stmt st));
+  p_all "exists_scalar_children visits the same children in order as fold_scalar_children"
+    all_of_scalar_ctor ~f:(fun ctor ->
+      let sc = scalar_sample ctor in
+      let found, visits = exists_visits_scalar sc in
+      (not found) && same_visits visits (fold_visits_scalar sc));
+  p_all "exists_stmt_children short-circuits at the first matching child" multi_child_stmts
+    ~f:(fun st ->
+      let found, visits = exists_visits_stmt ~stop_at:0 st in
+      found && List.length visits = 1);
+  p_all "exists_scalar_children short-circuits at the first matching child" multi_child_scalars
+    ~f:(fun sc ->
+      let found, visits = exists_visits_scalar ~stop_at:0 sc in
+      found && List.length visits = 1);
+  let long_seq =
+    let rec build n acc = if n = 0 then acc else build (n - 1) (LL.Seq (LL.Noop, acc)) in
+    build 200_000 LL.Workgroup_barrier
+  in
+  let rec has_barrier = function
+    | LL.Workgroup_barrier -> true
+    | c -> LL.exists_stmt_children ~stmt:has_barrier ~scalar:(Fn.const false) c
+  in
+  (* Negative control: the exception-over-fold_stmt_children shape is not tail-recursive on
+     right-associated [Seq] spines and overflows the same bounded stack. *)
+  let exception Found_barrier in
+  let rec has_barrier_non_tail = function
+    | LL.Workgroup_barrier -> true
+    | c -> (
+        let check () s = if has_barrier_non_tail s then raise Found_barrier in
+        match LL.fold_stmt_children ~stmt:check ~scalar:(fun () _ -> ()) ~init:() c with
+        | () -> false
+        | exception Found_barrier -> true)
+  in
+  let saved_gc = Stdlib.Gc.get () in
+  let tail_ok, has_accum_tail_ok, access_fold_tail_ok, hw_axes_tail_ok, non_tail_overflowed =
+    Exn.protect
+      ~finally:(fun () -> Stdlib.Gc.set saved_gc)
+      ~f:(fun () ->
+        Stdlib.Gc.set { saved_gc with stack_limit = 16_384 };
+        let tail_ok = has_barrier long_seq in
+        let has_accum_tail_ok = not (LL.has_accumulation long_seq) in
+        let access_fold_tail_ok =
+          F.fold ~policy:F.structural
+            ~hooks:
+              {
+                (F.hooks ()) with
+                statement =
+                  (fun _ found stmt ->
+                    if found then F.Prune true
+                    else
+                      match stmt with LL.Workgroup_barrier -> F.Prune true | _ -> F.Continue false);
+              }
+            ~init:false long_seq
+        in
+        let hw_axes_tail_ok = List.is_empty (LL.hardware_axes long_seq) in
+        let non_tail_overflowed =
+          try
+            ignore (has_barrier_non_tail long_seq : bool);
+            false
+          with Stdlib.Stack_overflow -> true
+        in
+        (tail_ok, has_accum_tail_ok, access_fold_tail_ok, hw_axes_tail_ok, non_tail_overflowed))
+  in
+  p "exists_stmt_children traverses a deep right-associated Seq tail-recursively" tail_ok;
+  p "has_accumulation traverses a deep right-associated Seq tail-recursively" has_accum_tail_ok;
+  p
+    "Access_fold.fold without after_statement traverses a deep right-associated Seq \
+     tail-recursively"
+    access_fold_tail_ok;
+  p "hardware_axes traverses a deep right-associated Seq tail-recursively" hw_axes_tail_ok;
+  p "non-tail fold-plus-exception overflows the same bounded stack (negative control)"
+    non_tail_overflowed

@@ -125,3 +125,12 @@ without ~idx, map_stmt_children keeps a Tile_mma's operand pairs physically: tru
 map_stmt_bodies returns a statement with no sub-statement physically: true
 without ~idx, map_stmt_children returns a statement it maps no child of physically: true
 without ~idx, map_scalar_children returns a scalar it maps no child of physically: true
+exists_stmt_children visits the same children in order as fold_stmt_children: true
+exists_scalar_children visits the same children in order as fold_scalar_children: true
+exists_stmt_children short-circuits at the first matching child: true
+exists_scalar_children short-circuits at the first matching child: true
+exists_stmt_children traverses a deep right-associated Seq tail-recursively: true
+has_accumulation traverses a deep right-associated Seq tail-recursively: true
+Access_fold.fold without after_statement traverses a deep right-associated Seq tail-recursively: true
+hardware_axes traverses a deep right-associated Seq tail-recursively: true
+non-tail fold-plus-exception overflows the same bounded stack (negative control): true

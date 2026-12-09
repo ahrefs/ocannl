@@ -499,6 +499,19 @@ val fold_scalar_children :
   'a
 (** The scalar half of {!fold_stmt_children}, the read-only twin of {!map_scalar_children}. *)
 
+val exists_stmt_children :
+  stmt:(t -> bool) -> scalar:(scalar_t -> bool) -> ?idx:(Indexing.axis_index -> bool) -> t -> bool
+(** Short-circuiting existential twin of {!fold_stmt_children} (row D2 of gh-ocannl-2666): tests the
+    same immediate children in the same left-to-right order and stops at the first [true]. *)
+
+val exists_scalar_children :
+  stmt:(t -> bool) ->
+  scalar:(scalar_t -> bool) ->
+  ?idx:(Indexing.axis_index -> bool) ->
+  scalar_t ->
+  bool
+(** The scalar half of {!exists_stmt_children}. *)
+
 val map_indices : fidx:(Indexing.axis_index -> Indexing.axis_index) -> t -> t
 (** Recursively apply [fidx] to every {!Indexing.axis_index} occurrence in a statement tree
     ([Set]/[Set_dynamic]/[Set_from_vec] write indices, [Tile_mma] [d]/[a]/[b] base indices and
