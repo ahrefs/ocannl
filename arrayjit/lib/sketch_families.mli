@@ -393,11 +393,6 @@ val tensorized_capability_refutation :
     logging. Exposed so a test claims a tensorized seed's PRESENCE exactly where the seeder's own
     capability judgment admits it, never gating on the seed list under test. *)
 
-val matmul_mma_scope : matmul_site -> bk:int -> Ir.Backend_intf.mma_emission_scope
-(** The accumulator lifetime of a matmul candidate: enclosing contraction loops and, for [bk > 0],
-    the staged reduction blocks determine whether it spans multiple statements. Used by
-    {!Autotune}'s placement enablement analysis. *)
-
 val mma_tile_for_precisions_in_scope :
   Ir.Backend_intf.mma_capability ->
   scope:Ir.Backend_intf.mma_emission_scope ->
@@ -717,21 +712,6 @@ val seeding_seed_pads : family_seeding -> sketch_params -> seed_pad list option
     masked accumulator tile's workgroup memory by; the census's pad lines print them. [None] for a
     seed they do not judge: a CPU or scalar seed, or a coalesced layout's. *)
 
-val coalesce_reduction_pair :
-  ?static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  outer:Ir.Indexing.symbol ->
-  inner:Ir.Indexing.symbol ->
-  (Ir.Indexing.symbol * Ir.Low_level.optimized) option
-(** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.constructor-Coalesce},
-    as the merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None]
-    where the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does
-    not read it as two adjacent plain iterators over unpadded axes. A split-reduce site it prepares
-    records the pair in [sr_coalesce], so the candidate's prelude replays the same op (under the
-    same merged symbol) before the split. The one preparation of a reduction pair: the split-reduce
-    sites of a two-loop band ([Autotune.split_reduce_sites]) and the contraction layout
-    ([Coalesce_contraction], gh-ocannl-1279) both prepare through it. *)
-
 val coalesce_prefix :
   layout:coalesce_layout -> Ir.Low_level.optimized -> Ir.Schedule.schedule option
 (** A coalesced layout's structural prefix, when the detected matmul site has that layout's pair and
@@ -739,7 +719,7 @@ val coalesce_prefix :
     when the site's output is zeroed in the routine, by that [Zero_out]'s expansion with its last
     two loops coalesced alike — or, for a covering per-cell zero nest (a GPU fission segment's
     folded zero, gh-ocannl-1175), by that nest's own coalescing. [Coalesce_contraction]
-    (gh-ocannl-1279): [Coalesce (last m_ko, m_k)] alone, prepared by {!coalesce_reduction_pair}, and
+    (gh-ocannl-1279): [Coalesce (last m_ko, m_k)] alone, prepared by [coalesce_reduction_pair], and
     kept only when the prepared code re-detects as the expected site — the merged loop as [m_k] over
     the pair's product, the pair gone from [m_ko], every output role unchanged. [None] when there is
     no such pair, or when the op declines (a per-head operand, a padded inner axis, a weight storing
@@ -957,6 +937,31 @@ val with_sketch_builder_fault : (sketch_params -> unit) -> (unit -> 'a) -> 'a
     start of each {!sketch_schedule}, inside the builder, so a test can make the builder raise what
     a builder bug raises. The calling domain's previous fault is restored on return or exception;
     the default is a no-op. *)
+
+(**/**)
+
+(* Harness-internal helpers consumed by [autotune.ml]; hidden from published docs while included
+   through [Sketch_families]' signature. *)
+
+val matmul_mma_scope : matmul_site -> bk:int -> Ir.Backend_intf.mma_emission_scope
+(** The accumulator lifetime of a matmul candidate: enclosing contraction loops and, for [bk > 0],
+    the staged reduction blocks determine whether it spans multiple statements. Used by
+    {!Autotune}'s placement enablement analysis. *)
+
+val coalesce_reduction_pair :
+  ?static_indices:Ir.Indexing.static_symbol list ->
+  Ir.Low_level.optimized ->
+  outer:Ir.Indexing.symbol ->
+  inner:Ir.Indexing.symbol ->
+  (Ir.Indexing.symbol * Ir.Low_level.optimized) option
+(** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.constructor-Coalesce},
+    as the merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None]
+    where the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does
+    not read it as two adjacent plain iterators over unpadded axes. A split-reduce site it prepares
+    records the pair in [sr_coalesce], so the candidate's prelude replays the same op (under the
+    same merged symbol) before the split. The one preparation of a reduction pair: the split-reduce
+    sites of a two-loop band ([Autotune.split_reduce_sites]) and the contraction layout
+    ([Coalesce_contraction], gh-ocannl-1279) both prepare through it. *)
 
 val collect_gets : Ir.Low_level.scalar_t -> (Ir.Tnode.t * Ir.Indexing.axis_index array) list
 (** Collect ordinary reads through scalar arithmetic, retaining their index maps. Dynamic reads

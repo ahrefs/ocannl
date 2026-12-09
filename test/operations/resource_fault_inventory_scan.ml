@@ -32,9 +32,17 @@ let () =
     | Some f -> In_channel.read_all f.on_disk
     | None -> failwith ("resource_fault_inventory_scan: missing required file " ^ path)
   in
+  let resolve_sibling mli_path mod_name =
+    let target = Stdlib.Filename.dirname mli_path ^ "/" ^ String.uncapitalize mod_name ^ ".mli" in
+    Option.map
+      (List.find (Inventory.files inventory) ~f:(fun f -> String.equal f.path target))
+      ~f:(fun f -> In_channel.read_all f.on_disk)
+  in
   let points = Scan.derived_points () in
-  let fi_exports = Scan.mli_exports (read fi_mli) in
-  let autotune_exports = Scan.mli_exports (read autotune_mli) in
+  let fi_exports = Scan.mli_exports ~resolve_module:(resolve_sibling fi_mli) (read fi_mli) in
+  let autotune_exports =
+    Scan.mli_exports ~resolve_module:(resolve_sibling autotune_mli) (read autotune_mli)
+  in
   let doc = read inventory_doc in
   let result =
     Scan.check ~points ~fi_exports ~autotune_exports ~file_exists:(Set.mem file_set) doc

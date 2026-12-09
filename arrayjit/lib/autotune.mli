@@ -151,14 +151,11 @@ open Base
 
     Implementation note: the {e structured} half of the candidate space — matmul/conv site
     detection, the composed schedule pipelines those sites parameterize, and the refinement trees
-    whose leaves are the seed lists — lives in [sketch_families.ml] and is included here
-    (gh-ocannl-580). [Sketch_families]' interface bounds that include to the construction contracts
-    consumed here; the family entry points below ({!sketch_params}, {!detect_conv},
-    {!matmul_sketch_tree}, {!sketch_schedule}, {!sketch_path_traffic_floor}, …) are defined there,
-    and {!sketch_seed_params} is the composition the search enumerates. *)
+    whose leaves are the seed lists — lives in [sketch_families.ml] and its interface
+    ({!Sketch_families}) is included directly below (gh-ocannl-580): {!sketch_params},
+    {!detect_conv}, {!matmul_sketch_tree}, {!sketch_schedule}, {!sketch_path_traffic_floor}, and
+    {!sketch_seed_params} all originate there. *)
 
-(** Structured schedule candidates: site recognition, composed matmul and convolution pipelines,
-    refinement trees, and seeding census; see {!Sketch_families}. *)
 include module type of struct
   include Sketch_families
 end
@@ -358,8 +355,8 @@ type sr_site = {
   sr_coalesce : (Ir.Indexing.symbol * Ir.Indexing.symbol) option;
       (** gh-ocannl-1414: the reduction pair [(outer, inner)] that a
           {!Ir.Schedule.constructor-Coalesce}, applied after [sr_swaps] and before the split, merges
-          into the loop [sr_axis] names (see {!coalesce_reduction_pair}); [None] when [sr_axis] is a
-          loop of the lowering. *)
+          into the loop [sr_axis] names (see [Sketch_families.coalesce_reduction_pair]); [None] when
+          [sr_axis] is a loop of the lowering. *)
   sr_block_hoist : Ir.Indexing.symbol list;
       (** gh-ocannl-1412: the accumulation-cell loops enclosing [sr_axis] once [sr_swaps] and
           [sr_coalesce] are applied, outermost first. The prelude interchanges the split's block
@@ -405,10 +402,10 @@ val split_reduce_sites :
     A site no single loop splits — a small-batch parameter gradient [for b, s, o: g[o] += dy[b,s,o]]
     with [b] too short to split and [s] enclosed by [b], which pins no component of the cell — is
     re-probed with its two outermost reduction loops merged (gh-ocannl-1414): the cell loops below
-    the outer one are hoisted as above, the pair is merged by {!coalesce_reduction_pair}, and the
-    split is probed on the merged loop, whose extent is [sr_red]. A site one loop already splits
-    keeps that split. [static_indices] only reaches the interchange and coalescing probes'
-    [Sched.apply]. Exposed for tests. *)
+    the outer one are hoisted as above, the pair is merged by
+    [Sketch_families.coalesce_reduction_pair], and the split is probed on the merged loop, whose
+    extent is [sr_red]. A site one loop already splits keeps that split. [static_indices] only
+    reaches the interchange and coalescing probes' [Sched.apply]. Exposed for tests. *)
 
 val same_split_site : sr_site -> sr_site -> bool
 (** Whether two {!split_reduce_sites} enumerations' sites are one site (gh-ocannl-1697): the same
