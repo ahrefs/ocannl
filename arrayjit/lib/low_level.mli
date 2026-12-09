@@ -405,9 +405,9 @@ end
 (** Closed semantic classification of a {!t} statement's immediate effect (gh-ocannl-2536).
 
     Together with {!Access_fold.fold}'s descent, {!classify_statement} is the sole exhaustive match
-    site on {!t} for shared analysis walks: this module's own walks match exhaustively on
-    {!statement_class} with no fail-open wildcard (no library code outside [Low_level] consumes it;
-    test/operations/access_fold.ml pins the classification). *)
+    site on {!t} for shared analysis walks: this module's and [Schedule]'s effect-sensitive walks
+    match exhaustively on {!statement_class} with no fail-open wildcard
+    (test/operations/access_fold.ml pins the classification). *)
 type statement_class =
   | Zero_write of Tnode.t  (** Whole-node zeroing ([Zero_out]). *)
   | Indexed_write of Tnode.t * Indexing.axis_index array
@@ -548,6 +548,12 @@ module Read_site : sig
 
   include Comparator.S with type t := t
 end
+
+val direct_read : scalar_t -> (Tnode.t * Indexing.axis_index array * Read_site.t) option
+(** The tensor node a scalar expression reads itself (not through a sub-expression), with its static
+    indices and {!Read_site.t}, or [None] (gh-ocannl-1628). Exhaustive on {!scalar_t}, the scalar
+    twin of {!direct_write}; [Get_merge_buffer] reads the merge buffer rather than the node's
+    context buffer and returns [None]. *)
 
 type read_charge = {
   loads : Set.M(Tnode).t;  (** Contributors loaded whichever way the selects below go. *)
@@ -2354,6 +2360,10 @@ val without_node_bounds : (unit -> 'a) -> 'a
     code (gh-ocannl-1480). A bounds candidate is process state that grows as routines link, and the
     autotuner's replay of a saved schedule must rebuild the very code it was saved against. Less
     folding is always sound: a guard left in place is only checked at run time. *)
+
+val interval_of_loop_range : from_:int -> to_:int -> Interval.t
+(** The integer interval of a loop with bounds [[from_, to_]]. A dead loop ([from_ > to_]) yields
+    the singleton [Interval.of_int from_] -- the body never executes, so any interval is sound. *)
 
 val static_intervals : Indexing.static_symbol list -> Interval.t Map.M(Indexing.Symbol).t
 (** The values each static symbol can take, as bind-time validation admits them

@@ -394,45 +394,24 @@ let refresh_scopes (llc : Low_level.t) : Low_level.t =
     if not (List.Assoc.mem !mapping ~equal:equal_scope_id id) then
       mapping := (id, get_scope id.tn) :: !mapping
   in
-  let rec collect llc =
+  let rec collect () llc =
     match llc with
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Workgroup_barrier -> ()
-    | Tile_mma { fallback; _ } -> collect fallback
     | Declare_local { id; _ } -> bind id
-    | Seq (a, b) ->
-        collect a;
-        collect b
-    | For_loop { body; _ } | If { body; _ } -> collect body
+    | If { body; _ } -> collect () body
     | Scan_loop { carried; body; _ } ->
         (* gh-ocannl-696: the carried pair is a declaration of the construct -- a duplicated scan
            needs fresh state locals like a duplicated [Declare_local]. *)
         List.iter carried ~f:(fun c ->
             bind c.prev;
             bind c.next;
-            collect_scalar c.init);
-        collect body
-    | Set { llsc; _ } | Set_local (_, llsc) -> collect_scalar llsc
-    | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-        collect_scalar v;
-        collect_scalar llsc
-    | Set_from_vec { arg = a, _; _ } -> collect_scalar a
-  and collect_scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { id; body; _ } ->
-        bind id;
-        collect body
-    | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Get_dynamic { dyn_value = v, _; _ } -> collect_scalar v
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        collect_scalar a;
-        collect_scalar b;
-        collect_scalar c
-    | Binop (_, (a, _), (b, _)) ->
-        collect_scalar a;
-        collect_scalar b
-    | Unop (_, (a, _)) -> collect_scalar a
+            collect_scalar () c.init);
+        collect () body
+    | _ -> fold_stmt_children ~stmt:collect ~scalar:collect_scalar ~init:() llc
+  and collect_scalar () (llsc : scalar_t) =
+    (match llsc with Local_scope { id; _ } -> bind id | _ -> ());
+    fold_scalar_children ~stmt:collect ~scalar:collect_scalar ~init:() llsc
   in
-  collect llc;
+  collect () llc;
   if List.is_empty !mapping then llc
   else
     let subst id =
@@ -1370,70 +1349,45 @@ let collect_source_accesses ~source (llc : Low_level.t) :
     if Tn.equal tn source then
       refuse ("Schedule.Stage: source " ^ Tn.debug_name source ^ " is written in the routine")
   in
-  let rec code stack llc =
+  let rec code stack () llc =
     match llc with
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> ()
     | Tile_mma _ ->
         (* Cooperative-tile operands are not remappable reads in v1. *)
         refuse "Schedule.Stage: apply Stage before Tensorize"
-    | Zero_out tn -> reject_write tn
-    | Seq (a, b) ->
-        code stack a;
-        code stack b
     | For_loop { index; from_; to_; body; axis } ->
-        code ({ index; from_; to_; body = Noop; axis } :: stack) body
-    | Scan_loop { carried; body; _ } ->
+        code ({ index; from_; to_; body = Noop; axis } :: stack) () body
+    | Scan_loop _ ->
         (* gh-ocannl-696: this walk covers the whole routine, so a scan is refused only when it
            touches the source -- staging its reads is out of scope for v1, and a write is refused
            like any other; a scan elsewhere in the routine is none of the op's business. *)
-        if
-          code_touches_tn source body
-          || List.exists carried ~f:(fun c -> scalar_touches_tn source c.init)
-        then
+        if code_touches_tn source llc then
           refuse
             ("Schedule.Stage: a Scan_loop accesses the source " ^ Tn.debug_name source
            ^ ", which is unsupported")
-    | Set { tn; llsc; _ } ->
-        reject_write tn;
-        scalar stack llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        reject_write tn;
-        scalar stack v;
-        scalar stack llsc
-    | Set_from_vec { tn; arg = a, _; _ } ->
-        reject_write tn;
-        scalar stack a
-    | Set_local (_, llsc) -> scalar stack llsc
-    | If { cond = c, _; body } ->
-        scalar stack c;
-        code stack body
-  and scalar stack (llsc : scalar_t) =
+    | _ ->
+        Option.iter (direct_write llc) ~f:reject_write;
+        fold_stmt_children ~stmt:(code stack) ~scalar:(scalar stack) ~init:() llc
+  and scalar stack () (llsc : scalar_t) =
     match llsc with
     | Local_scope { id; body; _ } ->
         let outer = !scope_at in
         if Option.is_none outer then scope_at := Some (List.length stack, id);
-        code stack body;
+        code stack () body;
         scope_at := outer
-    | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
     | Unop (Ops.Round_prec, (Get (tn, idcs), t)) when Tn.equal tn source ->
         acc := (idcs, List.rev stack, !scope_at, Some t) :: !acc
-    | Get (tn, idcs) ->
-        if Tn.equal tn source then acc := (idcs, List.rev stack, !scope_at, None) :: !acc
-    | Get_dynamic { tn; dyn_value = v, _; _ } ->
-        if Tn.equal tn source then
-          refuse "Schedule.Stage: dynamically indexed source reads are unsupported";
-        scalar stack v
-    | Get_merge_buffer (_, _) -> ()
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar stack a;
-        scalar stack b;
-        scalar stack c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar stack a;
-        scalar stack b
-    | Unop (_, (a, _)) -> scalar stack a
+    | _ ->
+        (match direct_read llsc with
+        | Some (tn, idcs, Read_site.Static _) when Tn.equal tn source ->
+            acc := (idcs, List.rev stack, !scope_at, None) :: !acc
+        | Some (tn, _, Read_site.Gather _) when Tn.equal tn source ->
+            refuse "Schedule.Stage: dynamically indexed source reads are unsupported"
+        | Some (tn, _, _) when Tn.equal tn source ->
+            refuse "Schedule.Stage: unsupported source read"
+        | Some _ | None -> ());
+        fold_scalar_children ~stmt:(code stack) ~scalar:(scalar stack) ~init:() llsc
   in
-  code [] llc;
+  code [] () llc;
   !acc
 
 (* Replaces reads [Get (source, idcs)] — and, when [writes] is set, writes [Set { tn = source; idcs;
@@ -1576,45 +1530,16 @@ let rec ends_with_barrier (llc : Low_level.t) : bool =
 (* The tensor nodes a statement writes, recursing into loop / guard / local-scope bodies. *)
 let written_nodes (llc : Low_level.t) : Set.M(Tn).t =
   let open Low_level in
-  let acc = ref (Set.empty (module Tn)) in
-  let rec code llc =
+  let rec code acc llc =
     match llc with
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> ()
-    | Zero_out tn -> acc := Set.add !acc tn
-    | Tile_mma { d = tn, _; _ } -> acc := Set.add !acc tn
-    | Seq (a, b) ->
-        code a;
-        code b
-    | For_loop { body; _ } | If { body; _ } -> code body
-    | Scan_loop { carried; body; _ } ->
-        List.iter carried ~f:(fun c -> scalar c.init);
-        code body
-    | Set { tn; llsc; _ } ->
-        acc := Set.add !acc tn;
-        scalar llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        acc := Set.add !acc tn;
-        scalar v;
-        scalar llsc
-    | Set_from_vec { tn; arg = a, _; _ } ->
-        acc := Set.add !acc tn;
-        scalar a
-    | Set_local (_, llsc) -> scalar llsc
-  and scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { body; _ } -> code body
-    | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Get_dynamic { dyn_value = v, _; _ } | Unop (_, (v, _)) -> scalar v
-    | Binop (_, (a, _), (b, _)) ->
-        scalar a;
-        scalar b
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar a;
-        scalar b;
-        scalar c
-  in
-  code llc;
-  !acc
+    (* [Tile_mma] counts atomically as its write; its scalar fallback is not entered. *)
+    | Tile_mma { d = tn, _; _ } -> Set.add acc tn
+    | If { body; _ } -> code acc body
+    | _ ->
+        let init = Option.fold (direct_write llc) ~init:acc ~f:Set.add in
+        fold_stmt_children ~stmt:code ~scalar ~init llc
+  and scalar acc (llsc : scalar_t) = fold_scalar_children ~stmt:code ~scalar ~init:acc llsc in
+  code (Set.empty (module Tn)) llc
 
 (* The precision a schedule-minted scratch tile of [tn] may take: the precision its values hold,
    [tn]'s storage precision unless they are read rounded ([holds], gh-ocannl-1975), or an exact
@@ -2823,9 +2748,6 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
   let loop_axes, outer_loop_bounds =
     let tbl = ref (Map.empty (module Indexing.Symbol)) in
     let outer_bounds = ref None in
-    let loop_iv ~from_ ~to_ =
-      if from_ <= to_ then Interval.of_int_range from_ to_ else Interval.of_int from_
-    in
     let merge_outer stack =
       outer_bounds :=
         match !outer_bounds with
@@ -2833,48 +2755,26 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
         | Some prev ->
             Some (Map.merge_skewed prev stack ~combine:(fun ~key:_ a b -> Interval.join a b))
     in
-    let rec go stack llc =
+    let rec go stack () llc =
       match llc with
       | For_loop { index; from_; to_; axis; body } ->
           tbl := Map.set !tbl ~key:index ~data:axis;
           if Indexing.equal_symbol index over then merge_outer stack;
-          let stack' = Map.set stack ~key:index ~data:(loop_iv ~from_ ~to_) in
-          go stack' body
+          let stack' =
+            Map.set stack ~key:index ~data:(Low_level.interval_of_loop_range ~from_ ~to_)
+          in
+          go stack' () body
       | Scan_loop { index; from_; to_; carried; body; _ } ->
-          List.iter carried ~f:(fun c -> go_scalar stack c.init);
-          let stack' = Map.set stack ~key:index ~data:(loop_iv ~from_ ~to_) in
-          go stack' body
-      | Seq (a, b) ->
-          go stack a;
-          go stack b
-      | If { cond = c, _; body } ->
-          go_scalar stack c;
-          go stack body
-      | Set { llsc; _ } | Set_local (_, llsc) -> go_scalar stack llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          go_scalar stack v;
-          go_scalar stack llsc
-      | Set_from_vec { arg = a, _; _ } -> go_scalar stack a
-      | Tile_mma { fallback; _ } -> go stack fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          ()
-    and go_scalar stack (llsc : scalar_t) =
-      match llsc with
-      | Local_scope { body; _ } -> go stack body
-      | Get_dynamic { dyn_value = v, _; _ } -> go_scalar stack v
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          go_scalar stack a;
-          go_scalar stack b;
-          go_scalar stack c
-      | Binop (_, (a, _), (b, _)) ->
-          go_scalar stack a;
-          go_scalar stack b
-      | Unop (_, (a, _)) -> go_scalar stack a
-      | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
+          List.iter carried ~f:(fun c -> go_scalar stack () c.init);
+          let stack' =
+            Map.set stack ~key:index ~data:(Low_level.interval_of_loop_range ~from_ ~to_)
+          in
+          go stack' () body
+      | _ -> fold_stmt_children ~stmt:(go stack) ~scalar:(go_scalar stack) ~init:() llc
+    and go_scalar stack () (llsc : scalar_t) =
+      fold_scalar_children ~stmt:(go stack) ~scalar:(go_scalar stack) ~init:() llsc
     in
-    go (Map.empty (module Indexing.Symbol)) opt.llc;
+    go (Map.empty (module Indexing.Symbol)) () opt.llc;
     (!tbl, Option.value !outer_bounds ~default:(Map.empty (module Indexing.Symbol)))
   in
   let static_bounds = Low_level.static_intervals app.static_indices in
@@ -2924,73 +2824,69 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
          run under the {e same} predicate, or stale lanes clobber the result. *)
       let accesses = ref [] in
       let write_sites = ref [] in
-      let rec scan stack conds llc =
+      let rec scan stack conds () llc =
         match llc with
-        | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> ()
-        | Tile_mma _ -> refuse "Schedule.Privatize: apply Privatize before Tensorize"
-        | Zero_out tn ->
-            if Tn.equal tn target then
-              refuse "Schedule.Privatize: Zero_out of the target inside the accumulation loop"
-        | Seq (a, b) ->
-            scan stack conds a;
-            scan stack conds b
         | For_loop { index; from_; to_; body; axis } ->
-            scan ({ index; from_; to_; body = Noop; axis } :: stack) conds body
-        | Scan_loop _ ->
-            refuse "Schedule.Privatize: a Scan_loop inside the privatized loop is unsupported"
-        | Set { tn; idcs; llsc; _ } ->
-            if Tn.equal tn target then (
-              (* A hardware-typed loop the cell does not mention, between [over] and the update, is
-                 a cross-thread reduction level: each thread would fold only its own lanes'
-                 contributions into its private accumulator, and whether a backend serializes the
-                 level instead (cc's [Workgroup_reduce]) is a codegen fact this backend-independent
-                 transform cannot see (round 5). *)
-              List.iter stack ~f:(fun (fl : floop) ->
-                  match fl.axis with
-                  | (Grid | Workgroup | Workgroup_reduce)
-                    when not (Array.exists idcs ~f:(Indexing.axis_index_mentions_symbol fl.index))
-                    ->
-                      refuse
-                        ("Schedule.Privatize: the hardware-typed reduction loop "
-                       ^ Indexing.symbol_ident fl.index
-                       ^ " inside the privatized loop would split the accumulation across threads")
-                  | _ -> ());
-              write_sites := (llc, stack) :: !write_sites;
-              accesses := (idcs, stack, conds) :: !accesses);
-            scan_scalar stack conds llsc
-        | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-            if Tn.equal tn target then
-              refuse "Schedule.Privatize: dynamically indexed target writes are unsupported";
-            scan_scalar stack conds v;
-            scan_scalar stack conds llsc
-        | Set_from_vec { tn; arg = a, _; _ } ->
-            if Tn.equal tn target then
-              refuse "Schedule.Privatize: vector writes to the target are unsupported";
-            scan_scalar stack conds a
-        | Set_local (_, llsc) -> scan_scalar stack conds llsc
+            scan ({ index; from_; to_; body = Noop; axis } :: stack) conds () body
         | If { cond = (c, _) as cond; body } ->
-            scan_scalar stack conds c;
-            scan stack (cond :: conds) body
-      and scan_scalar stack conds (llsc : scalar_t) =
-        match llsc with
-        | Local_scope { body; _ } -> scan stack conds body
-        | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-        | Get (tn, idcs) -> if Tn.equal tn target then accesses := (idcs, stack, conds) :: !accesses
-        | Get_dynamic { tn; dyn_value = v, _; _ } ->
-            if Tn.equal tn target then
-              refuse "Schedule.Privatize: dynamically indexed target accesses are unsupported";
-            scan_scalar stack conds v
-        | Get_merge_buffer (_, _) -> ()
-        | Ternop (_, (a, _), (b, _), (c, _)) ->
-            scan_scalar stack conds a;
-            scan_scalar stack conds b;
-            scan_scalar stack conds c
-        | Binop (_, (a, _), (b, _)) ->
-            scan_scalar stack conds a;
-            scan_scalar stack conds b
-        | Unop (_, (a, _)) -> scan_scalar stack conds a
+            scan_scalar stack conds () c;
+            scan stack (cond :: conds) () body
+        | _ ->
+            (match classify_statement llc with
+            | Cooperative_write _ -> refuse "Schedule.Privatize: apply Privatize before Tensorize"
+            | Zero_write tn ->
+                if Tn.equal tn target then
+                  refuse "Schedule.Privatize: Zero_out of the target inside the accumulation loop"
+            | Scan ->
+                refuse "Schedule.Privatize: a Scan_loop inside the privatized loop is unsupported"
+            | Dynamic_write tn ->
+                if Tn.equal tn target then
+                  refuse "Schedule.Privatize: dynamically indexed target writes are unsupported"
+            | Indexed_write (tn, _) when Tn.equal tn target -> (
+                match llc with
+                | Set { idcs; _ } ->
+                    (* A hardware-typed loop the cell does not mention, between [over] and the
+                       update, is a cross-thread reduction level: each thread would fold only its
+                       own lanes' contributions into its private accumulator, and whether a backend
+                       serializes the level instead (cc's [Workgroup_reduce]) is a codegen fact this
+                       backend-independent transform cannot see (round 5). *)
+                    List.iter stack ~f:(fun (fl : floop) ->
+                        match fl.axis with
+                        | (Grid | Workgroup | Workgroup_reduce)
+                          when not
+                                 (Array.exists idcs
+                                    ~f:(Indexing.axis_index_mentions_symbol fl.index)) ->
+                            refuse
+                              ("Schedule.Privatize: the hardware-typed reduction loop "
+                             ^ Indexing.symbol_ident fl.index
+                             ^ " inside the privatized loop would split the accumulation across \
+                                threads")
+                        | _ -> ());
+                    write_sites := (llc, stack) :: !write_sites;
+                    accesses := (idcs, stack, conds) :: !accesses
+                | Set_from_vec _ ->
+                    refuse "Schedule.Privatize: vector writes to the target are unsupported"
+                | _ ->
+                    refuse
+                      "Schedule.Privatize: unsupported target write inside the accumulation loop")
+            | Indexed_write _ | Benign | Structural | Local_write | Local_decl | Guard | Sync_effect
+            | Opaque_effect ->
+                ());
+            fold_stmt_children ~stmt:(scan stack conds) ~scalar:(scan_scalar stack conds) ~init:()
+              llc
+      and scan_scalar stack conds () (llsc : scalar_t) =
+        (match direct_read llsc with
+        | Some (tn, idcs, Read_site.Static _) when Tn.equal tn target ->
+            accesses := (idcs, stack, conds) :: !accesses
+        | Some (tn, _, Read_site.Gather _) when Tn.equal tn target ->
+            refuse "Schedule.Privatize: dynamically indexed target accesses are unsupported"
+        | Some (tn, _, _) when Tn.equal tn target ->
+            refuse "Schedule.Privatize: unsupported target read inside the accumulation loop"
+        | Some _ | None -> ());
+        fold_scalar_children ~stmt:(scan stack conds) ~scalar:(scan_scalar stack conds) ~init:()
+          llsc
       in
-      scan [] [] fc.body;
+      scan [] [] () fc.body;
       let idcs0 =
         match !accesses with
         | [] ->
@@ -3038,46 +2934,21 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
               ("Schedule.Privatize: accesses of " ^ Tn.debug_name target
              ^ " sit under differing If guards"));
       let bound_inside =
-        let acc = ref [ over ] in
-        let rec go llc =
+        let rec go acc llc =
           match llc with
-          | For_loop { index; body; _ } ->
-              acc := index :: !acc;
-              go body
-          | Scan_loop { index; carried; body; _ } ->
-              acc := index :: !acc;
-              List.iter carried ~f:(fun c -> go_scalar c.init);
-              go body
-          | Seq (a, b) ->
-              go a;
-              go b
-          | If { body; _ } -> go body
-          | Set { llsc; _ } | Set_local (_, llsc) -> go_scalar llsc
-          | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-              go_scalar v;
-              go_scalar llsc
-          | Set_from_vec { arg = a, _; _ } -> go_scalar a
-          | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _
-          | Workgroup_barrier | Tile_mma _ ->
-              ()
-        and go_scalar (llsc : scalar_t) =
-          match llsc with
-          | Local_scope { body; _ } -> go body
-          | Get_dynamic { dyn_value = v, _; _ } -> go_scalar v
-          | Ternop (_, (a, _), (b, _), (c, _)) ->
-              go_scalar a;
-              go_scalar b;
-              go_scalar c
-          | Binop (_, (a, _), (b, _)) ->
-              go_scalar a;
-              go_scalar b
-          | Unop (_, (a, _)) -> go_scalar a
-          | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _
-            ->
-              ()
+          | Tile_mma _ -> acc
+          | If { body; _ } -> go acc body
+          | _ ->
+              let init =
+                match llc with
+                | For_loop { index; _ } | Scan_loop { index; _ } -> index :: acc
+                | _ -> acc
+              in
+              fold_stmt_children ~stmt:go ~scalar:go_scalar ~init llc
+        and go_scalar acc (llsc : scalar_t) =
+          fold_scalar_children ~stmt:go ~scalar:go_scalar ~init:acc llsc
         in
-        go fc.body;
-        !acc
+        go [ over ] fc.body
       in
       let sym_free s = not (List.mem bound_inside s ~equal:Indexing.equal_symbol) in
       (* The symbols a condition mentions, or [None] when it reads memory (or a [Concat] index,
@@ -3307,9 +3178,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
          in
          let sym_interval s =
            match inner_loop s with
-           | Some fl ->
-               if fl.from_ <= fl.to_ then Interval.of_int_range fl.from_ fl.to_
-               else Interval.of_int fl.from_
+           | Some fl -> Low_level.interval_of_loop_range ~from_:fl.from_ ~to_:fl.to_
            | None -> (
                match Map.find outer_loop_bounds s with
                | Some iv -> iv
@@ -3807,33 +3676,10 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
   in
   (* [target] accesses confined to the axis subtree: the rest of the statement (checked here on the
      statement with the subtree excised) must not touch it. *)
-  let rec touches llc =
-    match llc with
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> false
-    | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; fallback; _ } ->
-        Tn.equal d_tn target || Tn.equal a_tn target || Tn.equal b_tn target || touches fallback
-    | Zero_out tn -> Tn.equal tn target
-    | Seq (a, b) -> touches a || touches b
-    | For_loop { body; _ } -> touches body
-    | Scan_loop { carried; body; _ } ->
-        List.exists carried ~f:(fun c -> touches_scalar c.init) || touches body
-    | Set { tn; llsc; _ } -> Tn.equal tn target || touches_scalar llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        Tn.equal tn target || touches_scalar v || touches_scalar llsc
-    | Set_from_vec { tn; arg = a, _; _ } -> Tn.equal tn target || touches_scalar a
-    | Set_local (_, llsc) -> touches_scalar llsc
-    | If { cond = c, _; body } -> touches_scalar c || touches body
-  and touches_scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { body; _ } -> touches body
-    | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ | Get_merge_buffer _ -> false
-    | Get (tn, _) -> Tn.equal tn target
-    | Get_dynamic { tn; dyn_value = v, _; _ } -> Tn.equal tn target || touches_scalar v
-    | Ternop (_, (a, _), (b, _), (c, _)) -> touches_scalar a || touches_scalar b || touches_scalar c
-    | Binop (_, (a, _), (b, _)) -> touches_scalar a || touches_scalar b
-    | Unop (_, (a, _)) -> touches_scalar a
-  in
-  if touches (rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> Noop)) then
+  if
+    code_touches_tn target
+      (rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> Noop))
+  then
     refuse
       ("Schedule.Split_reduce: " ^ Tn.debug_name target
      ^ " is accessed in the same statement outside the reduction loop — its combined value only \
@@ -3902,54 +3748,50 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
         (* Scan the subtree for the accumulation of [target]. *)
         let writes = ref [] and dyn_writes = ref [] in
         let reads = ref [] and dyn_reads = ref [] in
-        let rec scan llc =
-          match llc with
-          | Noop | Comment _ | Declare_local _ | Workgroup_barrier -> ()
-          | Staged_compilation _ ->
+        let rec scan () llc =
+          (match classify_statement llc with
+          | Opaque_effect ->
               refuse "Schedule.Split_reduce: opaque Staged_compilation under the reduction loop"
-          | Tile_mma _ -> refuse "Schedule.Split_reduce: apply Split_reduce before Tensorize"
-          | Zero_out tn ->
+          | Cooperative_write _ ->
+              refuse "Schedule.Split_reduce: apply Split_reduce before Tensorize"
+          | Zero_write tn ->
               if Tn.equal tn target then
                 refuse "Schedule.Split_reduce: Zero_out of the target inside the reduction loop"
-          | Seq (a, b) ->
-              scan a;
-              scan b
-          | For_loop { body; _ } -> scan body
-          | Scan_loop _ ->
+          | Scan ->
               refuse "Schedule.Split_reduce: a Scan_loop under the reduction loop is unsupported"
-          | Set { tn; idcs; llsc; _ } ->
-              if Tn.equal tn target then writes := (idcs, llsc) :: !writes;
-              scan_scalar llsc
-          | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, _; llsc; _ } ->
-              if Tn.equal tn target then dyn_writes := (idcs, dyn_axis, v, llsc) :: !dyn_writes;
-              scan_scalar v;
-              scan_scalar llsc
-          | Set_from_vec { tn; arg = a, _; _ } ->
-              if Tn.equal tn target then
-                refuse "Schedule.Split_reduce: vector writes to the target are unsupported";
-              scan_scalar a
-          | Set_local (_, llsc) -> scan_scalar llsc
-          | If { cond = c, _; body } ->
-              scan_scalar c;
-              scan body
-        and scan_scalar (llsc : scalar_t) =
-          match llsc with
-          | Local_scope { body; _ } -> scan body
-          | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ | Get_merge_buffer _ -> ()
-          | Get (tn, idcs) -> if Tn.equal tn target then reads := idcs :: !reads
-          | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, _ } ->
-              if Tn.equal tn target then dyn_reads := (idcs, dyn_axis) :: !dyn_reads;
-              scan_scalar v
-          | Ternop (_, (a, _), (b, _), (c, _)) ->
-              scan_scalar a;
-              scan_scalar b;
-              scan_scalar c
-          | Binop (_, (a, _), (b, _)) ->
-              scan_scalar a;
-              scan_scalar b
-          | Unop (_, (a, _)) -> scan_scalar a
+          | Indexed_write (tn, _) when Tn.equal tn target -> (
+              match llc with
+              | Set { idcs; llsc; _ } -> writes := (idcs, llsc) :: !writes
+              | Set_from_vec _ ->
+                  refuse "Schedule.Split_reduce: vector writes to the target are unsupported"
+              | _ ->
+                  refuse
+                    "Schedule.Split_reduce: unsupported write to the target inside the reduction \
+                     loop")
+          | Dynamic_write tn when Tn.equal tn target -> (
+              match llc with
+              | Set_dynamic { idcs; dyn_axis; dyn_value = v, _; llsc; _ } ->
+                  dyn_writes := (idcs, dyn_axis, v, llsc) :: !dyn_writes
+              | _ ->
+                  refuse
+                    "Schedule.Split_reduce: unsupported dynamic write to the target inside the \
+                     reduction loop")
+          | Indexed_write _ | Dynamic_write _ | Benign | Structural | Local_write | Local_decl
+          | Guard | Sync_effect ->
+              ());
+          fold_stmt_children ~stmt:scan ~scalar:scan_scalar ~init:() llc
+        and scan_scalar () (llsc : scalar_t) =
+          (match direct_read llsc with
+          | Some (tn, idcs, Read_site.Static _) when Tn.equal tn target -> reads := idcs :: !reads
+          | Some (tn, idcs, Read_site.Gather { dyn_axis; _ }) when Tn.equal tn target ->
+              dyn_reads := (idcs, dyn_axis) :: !dyn_reads
+          | Some (tn, _, _) when Tn.equal tn target ->
+              refuse
+                "Schedule.Split_reduce: unsupported read of the target inside the reduction loop"
+          | Some _ | None -> ());
+          fold_scalar_children ~stmt:scan ~scalar:scan_scalar ~init:() llsc
         in
-        scan fc.body;
+        scan () fc.body;
         let chunk = (n + num_blocks - 1) / num_blocks in
         let subst body =
           map_code
@@ -4231,27 +4073,18 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
   in
   let rec touches_outside_tile target = function
     | Tile_mma { d = tn, _; lane = l; fallback; _ } ->
-        if Tn.equal tn target && same_lane l then false else touches_outside_tile target fallback
-    | Zero_out tn -> Tn.equal tn target
-    | Set { tn; llsc; _ } -> Tn.equal tn target || scalar_touches target llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        Tn.equal tn target || scalar_touches target v || scalar_touches target llsc
-    | Set_from_vec { tn; arg = a, _; _ } -> Tn.equal tn target || scalar_touches target a
-    | Set_local (_, llsc) -> scalar_touches target llsc
-    | Seq (a, b) -> touches_outside_tile target a || touches_outside_tile target b
-    | For_loop { body; _ } | If { body; _ } -> touches_outside_tile target body
-    | Scan_loop { carried; body; _ } ->
-        List.exists carried ~f:(fun c -> scalar_touches target c.init)
-        || touches_outside_tile target body
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> false
-  and scalar_touches target = function
-    | Get (tn, _) | Get_dynamic { tn; _ } -> Tn.equal tn target
-    | Local_scope { body; _ } -> touches_outside_tile target body
-    | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> false
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar_touches target a || scalar_touches target b || scalar_touches target c
-    | Binop (_, (a, _), (b, _)) -> scalar_touches target a || scalar_touches target b
-    | Unop (_, (a, _)) -> scalar_touches target a
+        (not (Tn.equal tn target && same_lane l)) && touches_outside_tile target fallback
+    | If { body; _ } -> touches_outside_tile target body
+    | llc ->
+        Option.exists (direct_write llc) ~f:(Tn.equal target)
+        || exists_stmt_children ~stmt:(touches_outside_tile target) ~scalar:(scalar_touches target)
+             llc
+  and scalar_touches target llsc =
+    match direct_read llsc with
+    | Some (tn, _, _) -> Tn.equal tn target
+    | None ->
+        exists_scalar_children ~stmt:(touches_outside_tile target) ~scalar:(scalar_touches target)
+          llsc
   in
   let rec lane_extent = function
     | For_loop { index; from_; to_; axis = Workgroup; _ } when same_lane index ->
@@ -4768,14 +4601,9 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
      [affine_relations] agree on every tensor write; [target_writes] also counts an opaque
      [Staged_compilation] as a possible write. Pinned by
      [test/operations/epilogue_fusion_scope_purity]. --- *)
-  let rec writes_tn tn = function
-    | Set { tn = t; _ } | Zero_out t | Set_dynamic { tn = t; _ } | Set_from_vec { tn = t; _ } ->
-        Tn.equal t tn
-    | Tile_mma { d = t, _; fallback; _ } -> Tn.equal t tn || writes_tn tn fallback
-    | Seq (a, b) -> writes_tn tn a || writes_tn tn b
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> writes_tn tn body
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier | Set_local _ ->
-        false
+  let rec writes_tn tn llc =
+    Option.exists (direct_write llc) ~f:(Tn.equal tn)
+    || exists_stmt_children ~stmt:(writes_tn tn) ~scalar:(Fn.const false) llc
   in
   let rec mentions_tn tn = function
     | Zero_out t -> Tn.equal t tn
@@ -6016,35 +5844,28 @@ let privatized_tile_split ~tile (llc : Low_level.t) : (Indexing.symbol * Low_lev
   let open Low_level in
   let rec writes (llc : t) =
     match llc with
-    | Seq (a, b) -> writes a || writes b
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> writes body
-    | Set { tn; _ } | Set_dynamic { tn; _ } | Set_from_vec { tn; _ } | Zero_out tn ->
-        Tn.equal tn tile
-    | Tile_mma _ | Set_local _ | Declare_local _ | Noop | Comment _ | Staged_compilation _
-    | Workgroup_barrier ->
-        false
+    | Tile_mma _ -> false
+    | _ ->
+        Option.exists (direct_write llc) ~f:(Tn.equal tile)
+        || exists_stmt_children ~stmt:writes ~scalar:(Fn.const false) llc
   in
   let rec stores_back (llc : t) =
     match llc with
-    | Seq (a, b) -> stores_back a || stores_back b
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> stores_back body
+    | Tile_mma _ -> false
     | Set { tn; llsc; _ } -> (not (Tn.equal tn tile)) && scalar_touches_tn tile llsc
-    | Set_dynamic _ | Set_from_vec _ | Zero_out _ | Tile_mma _ | Set_local _ | Declare_local _
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier ->
-        false
+    | _ -> exists_stmt_children ~stmt:stores_back ~scalar:(Fn.const false) llc
   in
-  let rec find (llc : t) =
-    match llc with
-    | Seq (a, b) -> Option.first_some (find a) (find b)
-    | For_loop { index; axis = (Grid | Workgroup | Workgroup_reduce) as axis; body; _ }
-      when writes body && not (stores_back body) ->
-        Some (index, axis)
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> find body
-    | Tile_mma _ | Set _ | Set_dynamic _ | Set_from_vec _ | Zero_out _ | Set_local _
-    | Declare_local _ | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier ->
-        None
+  let rec find acc (llc : t) =
+    if Option.is_some acc then acc
+    else
+      match llc with
+      | Tile_mma _ -> None
+      | For_loop { index; axis = (Grid | Workgroup | Workgroup_reduce) as axis; body; _ }
+        when writes body && not (stores_back body) ->
+          Some (index, axis)
+      | _ -> fold_stmt_children ~stmt:find ~scalar:(fun a _ -> a) ~init:None llc
   in
-  find llc
+  find None llc
 
 (* The op, then the checks of the program it left (gh-ocannl-1467): the scope grammar, and the
    per-thread lifetime of every tile a [Privatize] of this application minted. Both refuse typed,
@@ -6193,23 +6014,23 @@ let with_transform_fault fault body =
    fallback is judged like any statement. *)
 let privatized_tile_widens ~tile (llc : Low_level.t) =
   let open Low_level in
-  let rec ok (llc : t) =
-    match llc with
-    | Seq (a, b) -> ok a && ok b
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> ok body
-    | Tile_mma { fallback; _ } -> ok fallback
-    | Set { tn; llsc; _ } when Tn.equal tn tile -> (
-        (not (scalar_touches_tn tile llsc))
-        ||
-        match peel_accum_nest ~loop_ranges:Affine.Loop_ranges.empty ~free_of:[] llc with
-        | Some (_, idcs, base, _, _) -> accum_base_widens ~tn:tile ~idcs base
-        | None -> false)
-    | Set_dynamic { tn; _ } | Set_from_vec { tn; _ } | Zero_out tn -> not (Tn.equal tn tile)
-    | Set _ | Set_local _ | Declare_local _ | Noop | Comment _ | Staged_compilation _
-    | Workgroup_barrier ->
-        true
+  let rec bad (llc : t) =
+    match classify_statement llc with
+    | Indexed_write (tn, _) when Tn.equal tn tile -> (
+        match llc with
+        | Set { llsc; _ } -> (
+            scalar_touches_tn tile llsc
+            &&
+            match peel_accum_nest ~loop_ranges:Affine.Loop_ranges.empty ~free_of:[] llc with
+            | Some (_, idcs, base, _, _) -> not (accum_base_widens ~tn:tile ~idcs base)
+            | None -> true)
+        | _ -> true)
+    | Zero_write tn | Dynamic_write tn -> Tn.equal tn tile
+    | Indexed_write _ | Cooperative_write _ | Benign | Structural | Local_write | Local_decl | Guard
+    | Scan | Sync_effect | Opaque_effect ->
+        exists_stmt_children ~stmt:bad ~scalar:(Fn.const false) llc
   in
-  ok llc
+  not (bad llc)
 
 (* The re-check {!apply_classified} runs over the tiles its [Privatize]s minted wide, on the
    finalized program: a failure is refused typed — loudly, never by narrowing the tile, as a silent
@@ -6415,48 +6236,26 @@ let partition_breakpoints ~axis (llc : Low_level.t) : int list =
           | None -> ())
       | _ -> ()
     in
-    let rec go ~ranges (llc : t) =
+    let rec go ~ranges () (llc : t) =
       match llc with
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          ()
-      | Seq (a, b) ->
-          go ~ranges a;
-          go ~ranges b
       | For_loop { index; from_; to_; body; _ } ->
-          go ~ranges:(Map.set ranges ~key:index ~data:(from_, to_)) body
+          go ~ranges:(Map.set ranges ~key:index ~data:(from_, to_)) () body
       | Scan_loop { index; from_; to_; carried; body; _ } ->
-          List.iter carried ~f:(fun c -> scan_scalar ~ranges c.init);
-          go ~ranges:(Map.set ranges ~key:index ~data:(from_, to_)) body
+          List.iter carried ~f:(fun c -> scan_scalar ~ranges () c.init);
+          go ~ranges:(Map.set ranges ~key:index ~data:(from_, to_)) () body
       | If { cond = c, _; body } ->
           cond ~ranges c;
-          go ~ranges body
-      | Tile_mma { fallback; _ } -> go ~ranges fallback
-      | Set { llsc; _ } | Set_local (_, llsc) -> scan_scalar ~ranges llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          scan_scalar ~ranges v;
-          scan_scalar ~ranges llsc
-      | Set_from_vec { arg = a, _; _ } -> scan_scalar ~ranges a
-    and scan_scalar ~ranges (sc : scalar_t) =
+          go ~ranges () body
+      | _ -> fold_stmt_children ~stmt:(go ~ranges) ~scalar:(scan_scalar ~ranges) ~init:() llc
+    and scan_scalar ~ranges () (sc : scalar_t) =
       match sc with
       | Ternop (Ops.Where, (c, _), (t, _), (e, _)) ->
           cond ~ranges c;
-          scan_scalar ~ranges t;
-          scan_scalar ~ranges e
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scan_scalar ~ranges a;
-          scan_scalar ~ranges b;
-          scan_scalar ~ranges c
-      | Binop (_, (a, _), (b, _)) ->
-          scan_scalar ~ranges a;
-          scan_scalar ~ranges b
-      | Unop (_, (a, _)) -> scan_scalar ~ranges a
-      | Local_scope { body; _ } -> go ~ranges body
-      | Get_dynamic { dyn_value = v, _; _ } -> scan_scalar ~ranges v
-      | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
+          scan_scalar ~ranges () t;
+          scan_scalar ~ranges () e
+      | _ -> fold_scalar_children ~stmt:(go ~ranges) ~scalar:(scan_scalar ~ranges) ~init:() sc
     in
-    go ~ranges:enclosing_ranges body;
+    go ~ranges:enclosing_ranges () body;
     List.filter !points ~f:(fun b -> from_ < b && b <= to_)
   in
   let occurrences =
@@ -6491,52 +6290,18 @@ let accesses_outside (llc : Low_level.t) ~(skip : Low_level.t) : (int, bool) Has
   let note ~write (tn : Tn.t) =
     Hashtbl.update outside tn.Tn.uid ~f:(function None -> write | Some w -> w || write)
   in
-  let rec stmt (llc : Low_level.t) =
+  let rec stmt () (llc : Low_level.t) =
     if phys_equal llc skip then ()
-    else
-      match llc with
-      | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _ -> ()
-      | Seq (a, b) ->
-          stmt a;
-          stmt b
-      | For_loop { body; _ } -> stmt body
-      | Scan_loop { carried; body; _ } ->
-          List.iter carried ~f:(fun c -> scalar c.init);
-          stmt body
-      | If { cond = c, _; body } ->
-          scalar c;
-          stmt body
-      | Zero_out tn -> note ~write:true tn
-      | Set { tn; llsc; _ } ->
-          note ~write:true tn;
-          scalar llsc
-      | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-          note ~write:true tn;
-          scalar v;
-          scalar llsc
-      | Set_from_vec { tn; arg = a, _; _ } ->
-          note ~write:true tn;
-          scalar a
-      | Set_local (_, llsc) -> scalar llsc
-      | Tile_mma { fallback; _ } -> stmt fallback
-  and scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { body; _ } -> stmt body
-    | Get (tn, _) -> note ~write:false tn
-    | Get_dynamic { tn; dyn_value = v, _; _ } ->
-        note ~write:false tn;
-        scalar v
-    | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar a;
-        scalar b;
-        scalar c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar a;
-        scalar b
-    | Unop (_, (a, _)) -> scalar a
+    else (
+      (match llc with
+      | Tile_mma _ -> ()
+      | _ -> Option.iter (direct_write llc) ~f:(note ~write:true));
+      fold_stmt_children ~stmt ~scalar ~init:() llc)
+  and scalar () (llsc : scalar_t) =
+    Option.iter (direct_read llsc) ~f:(fun (tn, _, _) -> note ~write:false tn);
+    fold_scalar_children ~stmt ~scalar ~init:() llsc
   in
-  stmt llc;
+  stmt () llc;
   outside
 
 (* Iteration independence of the loop bound by [pairs]'s symbols (all paired with themselves:
@@ -6767,10 +6532,8 @@ let pipeline_violation (opt : Low_level.optimized) : pipeline_violation option =
 let fragment_tiles ~(into : Tn.t -> bool) (c : Low_level.t) : Low_level.t list =
   let open Low_level in
   let rec go acc = function
-    | Tile_mma { d = d, _; _ } as tm when into d -> tm :: acc
-    | Seq (a, b) -> go (go acc a) b
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> go acc body
-    | _ -> acc
+    | Tile_mma { d = d, _; _ } as tm -> if into d then tm :: acc else acc
+    | llc -> fold_stmt_children ~stmt:go ~scalar:(fun acc _ -> acc) ~init:acc llc
   in
   List.rev (go [] c)
 
@@ -6825,26 +6588,27 @@ let fragment_scope_violations (opt : Low_level.optimized) : fragment_scope_viola
   else
     let marked tn = Set.mem fragments tn in
     let covered = ref [] in
-    let rec walk c =
+    let rec walk () c =
       match c with
+      | Tile_mma _ -> ()
       | Seq (c1, c2) -> (
           match recognize_fragment_scope ~fragments c with
           | Some r ->
               covered := r.fr_tile :: !covered;
-              walk r.fr_reduction;
-              List.iter r.fr_rest ~f:walk
+              walk () r.fr_reduction;
+              List.iter r.fr_rest ~f:(walk ())
           | None ->
-              walk c1;
-              walk c2)
-      | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> walk body
-      | _ -> ()
+              walk () c1;
+              walk () c2)
+      | _ -> fold_stmt_children ~stmt:walk ~scalar:(fun () _ -> ()) ~init:() c
     in
-    walk opt.llc;
+    walk () opt.llc;
     (* Each tile's bracket: the fragment's load and the next store-back of the same fragment among
        the siblings of one statement sequence, with how many tiles into it they enclose. *)
     let brackets = ref [] in
-    let rec scan c =
+    let rec scan () c =
       match c with
+      | Tile_mma _ -> ()
       | Seq _ ->
           let lines = Array.of_list (nonempty_lines c) in
           let len = Array.length lines in
@@ -6872,11 +6636,10 @@ let fragment_scope_violations (opt : Low_level.optimized) : fragment_scope_viola
                       let n = List.length tiles in
                       List.iter tiles ~f:(fun t -> brackets := (t, (fragment, n)) :: !brackets))
               | _ -> ());
-          Array.iter lines ~f:scan
-      | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> scan body
-      | _ -> ()
+          Array.iter lines ~f:(scan ())
+      | _ -> fold_stmt_children ~stmt:scan ~scalar:(fun () _ -> ()) ~init:() c
     in
-    scan opt.llc;
+    scan () opt.llc;
     List.filter_map (fragment_tiles ~into:marked opt.llc) ~f:(fun tile ->
         if List.mem !covered tile ~equal:phys_equal then None
         else
@@ -6896,27 +6659,9 @@ let scope_bodies_hold_loops (llc : Low_level.t) : bool =
   let open Low_level in
   let rec stmt ~in_scope (llc : t) =
     match llc with
-    | For_loop { body; _ } -> in_scope || stmt ~in_scope body
-    | Seq (a, b) -> stmt ~in_scope a || stmt ~in_scope b
-    | If { cond = c, _; body } -> scalar c || stmt ~in_scope body
-    | Scan_loop { carried; body; _ } ->
-        in_scope || List.exists carried ~f:(fun c -> scalar c.init) || stmt ~in_scope body
-    | Set { llsc; _ } | Set_local (_, llsc) -> scalar llsc
-    | Set_dynamic { dyn_value = v, _; llsc; _ } -> scalar v || scalar llsc
-    | Set_from_vec { arg = a, _; _ } -> scalar a
-    | Tile_mma { fallback; _ } -> stmt ~in_scope fallback
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
-        false
-  and scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { body; _ } -> stmt ~in_scope:true body
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar v
-    | Ternop (_, (a, _), (b, _), (c, _)) -> scalar a || scalar b || scalar c
-    | Binop (_, (a, _), (b, _)) -> scalar a || scalar b
-    | Unop (_, (a, _)) -> scalar a
-    | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-        false
-  in
+    | (For_loop _ | Scan_loop _) when in_scope -> true
+    | _ -> exists_stmt_children ~stmt:(stmt ~in_scope) ~scalar llc
+  and scalar (llsc : scalar_t) = exists_scalar_children ~stmt:(stmt ~in_scope:true) ~scalar llsc in
   stmt ~in_scope:false llc
 
 (* The scopes' invariants as one op verdict: [Some (Op_illegal _)] when [op], applied to [opt],
@@ -7211,72 +6956,51 @@ let scan_accesses plc ~local_syms (llc : Low_level.t) : access list =
   (* Symbols the value of a setter depends on, syntactically; scope-locals resolve through the
      whole-kernel [local_syms] (a local may be assigned in another top-level statement). *)
   let scalar_syms = Low_level.scalar_value_syms ~locals:local_syms in
-  let rec code ~depth llc =
-    match llc with
-    | Noop | Comment _ | Declare_local _ -> ()
-    | Staged_compilation _ -> raise Bail
-    | Workgroup_barrier -> raise Bail
+  let rec code ~depth () llc =
+    (match classify_statement llc with
     (* Already-scheduled cooperative code: the default annotator leaves it alone. *)
-    | Tile_mma _ -> raise Bail
-    | Seq (a, b) ->
-        code ~depth a;
-        code ~depth b
-    | For_loop { axis; body; _ } ->
-        if not (equal_axis_type axis Serial) then raise Bail;
-        code ~depth body
-    | Scan_loop { carried; body; _ } ->
-        (* gh-ocannl-696: the scan's own index is never a retype target (it is not a [For_loop]),
-           and its body's accesses are registered like any serial loop's, so an ENCLOSING loop whose
-           iterations the accesses prove independent keeps its hardware mapping -- the carried state
-           is per-iteration scratch of that loop. *)
-        List.iter carried ~f:(fun c -> scalar ~depth c.init);
-        code ~depth body
-    | Zero_out tn ->
+    | Opaque_effect | Sync_effect | Cooperative_write _ -> raise Bail
+    | Zero_write tn ->
+        (* Zeroing per-thread scratch is safe: each thread zeroes its own copy. *)
         if Tn.Placements.is_materialized_peek plc tn then raise Bail
-          (* Zeroing per-thread scratch is safe: each thread zeroes its own copy. *)
-    | Set { tn; idcs; llsc; _ } ->
+    | Structural -> (
+        match llc with
+        | For_loop { axis; _ } when not (equal_axis_type axis Serial) -> raise Bail
+        | _ -> ())
+    | Indexed_write (tn, _) | Dynamic_write tn -> (
         if depth > 0 && Tn.Placements.is_materialized_peek plc tn then raise Bail;
-        add ~write:true ~val_syms:(scalar_syms llsc) tn idcs;
-        scalar ~depth llsc
-    | Set_dynamic { tn; idcs; dyn_axis; dyn_value = v, _; llsc; _ } ->
-        (* gh-466: the scatter's effective write index is not statically known. Registering it with
-           its [~dyn_axis] makes the cross-nest alignment reject it, and the per-nest hazard
-           analysis mask the dynamic component from the affine queries ([query_view]) — the
-           deterministic no-atomics invariant: loops driving the dynamic index are never forced
-           equal across threads, so they stay serial, while statically-pinning components (gh-484
-           task 2: the per-block partials row of [Split_reduce], the embedding-dim column) may
-           parallelize. *)
-        if depth > 0 && Tn.Placements.is_materialized_peek plc tn then raise Bail;
-        add ~write:true ~dyn_axis ~val_syms:(scalar_syms v @ scalar_syms llsc) tn idcs;
-        scalar ~depth v;
-        scalar ~depth llsc
-    | Set_from_vec { tn; idcs; length; arg = a, _; _ } ->
-        if depth > 0 && Tn.Placements.is_materialized_peek plc tn then raise Bail;
-        add ~write:true ~vec:length ~val_syms:(scalar_syms a) tn idcs;
-        scalar ~depth a
-    | Set_local (_, llsc) -> scalar ~depth llsc
-    | If { cond = c, _; body } ->
-        scalar ~depth c;
-        code ~depth body
-  and scalar ~depth (llsc : scalar_t) =
+        match llc with
+        | Set { idcs; llsc; _ } -> add ~write:true ~val_syms:(scalar_syms llsc) tn idcs
+        | Set_dynamic { idcs; dyn_axis; dyn_value = v, _; llsc; _ } ->
+            (* gh-466: the scatter's effective write index is not statically known. Registering it
+               with its [~dyn_axis] makes the cross-nest alignment reject it, and the per-nest
+               hazard analysis mask the dynamic component from the affine queries ([query_view]) —
+               the deterministic no-atomics invariant: loops driving the dynamic index are never
+               forced equal across threads, so they stay serial, while statically-pinning components
+               (gh-484 task 2: the per-block partials row of [Split_reduce], the embedding-dim
+               column) may parallelize. *)
+            add ~write:true ~dyn_axis ~val_syms:(scalar_syms v @ scalar_syms llsc) tn idcs
+        | Set_from_vec { idcs; length; arg = a, _; _ } ->
+            add ~write:true ~vec:length ~val_syms:(scalar_syms a) tn idcs
+        | _ -> raise Bail)
+    | Benign | Local_write | Local_decl | Guard | Scan -> ());
+    (* gh-ocannl-696: a [Scan_loop]'s own index is never a retype target (it is not a [For_loop]),
+       and its body's accesses are registered like any serial loop's, so an ENCLOSING loop whose
+       iterations the accesses prove independent keeps its hardware mapping -- the carried state is
+       per-iteration scratch of that loop. *)
+    fold_stmt_children ~stmt:(code ~depth) ~scalar:(scalar ~depth) ~init:() llc
+  and scalar ~depth () (llsc : scalar_t) =
     match llsc with
-    | Local_scope { body; _ } -> code ~depth:(depth + 1) body
-    | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Get (tn, idcs) -> add ~write:false tn idcs
-    | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, _; _ } ->
-        add ~write:false ~dyn_axis tn idcs;
-        scalar ~depth v
-    | Get_merge_buffer (_, _) -> () (* The merge buffer is a separate read-only input buffer. *)
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar ~depth a;
-        scalar ~depth b;
-        scalar ~depth c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar ~depth a;
-        scalar ~depth b
-    | Unop (_, (a, _)) -> scalar ~depth a
+    | Local_scope { body; _ } -> code ~depth:(depth + 1) () body
+    | _ ->
+        (match direct_read llsc with
+        | Some (tn, idcs, Read_site.Static _) -> add ~write:false tn idcs
+        | Some (tn, idcs, Read_site.Gather { dyn_axis; _ }) -> add ~write:false ~dyn_axis tn idcs
+        | Some (_, _, Read_site.Iterated _) -> raise Bail
+        | None -> ());
+        fold_scalar_children ~stmt:(code ~depth) ~scalar:(scalar ~depth) ~init:() llsc
   in
-  code ~depth:0 llc;
+  code ~depth:0 () llc;
   !acc
 
 type nest_info = {
@@ -7316,23 +7040,11 @@ let query_view ~range (a : access) : Affine.coord array =
 (* Whether a statement or scalar holds a loop: a [Local_scope] whose body loops counts. *)
 let rec loops_in (llc : Low_level.t) =
   match llc with
-  | For_loop _ | Scan_loop _ -> true
-  | Seq (a, b) -> loops_in a || loops_in b
-  | If { cond = c, _; body } -> scalar_loops c || loops_in body
-  | Set { llsc; _ } | Set_local (_, llsc) -> scalar_loops llsc
-  | Set_dynamic { dyn_value = v, _; llsc; _ } -> scalar_loops v || scalar_loops llsc
-  | Set_from_vec { arg = a, _; _ } -> scalar_loops a
-  | Tile_mma _ | Staged_compilation _ -> true
-  | Noop | Comment _ | Zero_out _ | Declare_local _ | Workgroup_barrier -> false
+  | For_loop _ | Scan_loop _ | Tile_mma _ | Staged_compilation _ -> true
+  | _ -> Low_level.exists_stmt_children ~stmt:loops_in ~scalar:scalar_loops llc
 
 and scalar_loops (llsc : Low_level.scalar_t) =
-  match llsc with
-  | Local_scope { body; _ } -> loops_in body
-  | Get_dynamic { dyn_value = v, _; _ } -> scalar_loops v
-  | Ternop (_, (a, _), (b, _), (c, _)) -> scalar_loops a || scalar_loops b || scalar_loops c
-  | Binop (_, (a, _), (b, _)) -> scalar_loops a || scalar_loops b
-  | Unop (_, (a, _)) -> scalar_loops a
-  | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> false
+  Low_level.exists_scalar_children ~stmt:loops_in ~scalar:scalar_loops llsc
 
 let strip_comments stmts =
   List.filter stmts ~f:(function Low_level.Noop | Low_level.Comment _ -> false | _ -> true)
@@ -9088,66 +8800,48 @@ let summarize_stmt plc (stmt : Low_level.t) : stmt_summary option =
   let top_zero = ref None in
   let scope_reads = ref [] and scope_writes = ref [] in
   let bound = ref [] and declares = ref [] in
-  let rec code ~top llc =
+  let rec code ~top () llc =
     match llc with
-    | Noop | Comment _ -> ()
-    | Staged_compilation _ | Workgroup_barrier | Tile_mma _ -> raise Opaque_stmt
-    | Declare_local { id; _ } -> declares := id :: !declares
     | Seq (a, b) ->
-        code ~top a;
-        code ~top b
-    | For_loop { axis; body; _ } ->
-        if not (equal_axis_type axis Serial) then raise Opaque_stmt;
-        code ~top:false body
-    | Scan_loop { carried; body; _ } ->
-        (* The carried locals are bound by the statement itself, like a [Declare_local] within
-           it. *)
-        List.iter carried ~f:(fun c ->
-            bound := c.prev :: c.next :: !bound;
-            scalar c.init);
-        code ~top:false body
-    | Zero_out tn ->
-        writes := Set.add !writes tn;
-        if top && Tn.Placements.is_materialized_peek plc tn then top_zero := Some tn
-    | Set { tn; llsc; _ } ->
-        writes := Set.add !writes tn;
-        scalar llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        (* The RMW read of [tn] surfaces via the [Get_dynamic] inside [llsc]. *)
-        writes := Set.add !writes tn;
-        scalar v;
-        scalar llsc
-    | Set_from_vec { tn; arg = a, _; _ } ->
-        writes := Set.add !writes tn;
-        scalar a
-    | Set_local (id, llsc) ->
-        scope_writes := id :: !scope_writes;
-        scalar llsc
-    | If { cond = c, _; body } ->
-        scalar c;
-        code ~top:false body
-  and scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { id; body; _ } ->
-        bound := id :: !bound;
-        code ~top:false body
+        code ~top () a;
+        code ~top () b
+    | _ ->
+        (match classify_statement llc with
+        | Opaque_effect | Sync_effect | Cooperative_write _ -> raise Opaque_stmt
+        | Benign | Guard -> ()
+        | Structural -> (
+            match llc with
+            | For_loop { axis; _ } when not (equal_axis_type axis Serial) -> raise Opaque_stmt
+            | _ -> ())
+        | Local_decl -> (
+            match llc with
+            | Declare_local { id; _ } -> declares := id :: !declares
+            | _ -> raise Opaque_stmt)
+        | Local_write -> (
+            match llc with
+            | Set_local (id, _) -> scope_writes := id :: !scope_writes
+            | _ -> raise Opaque_stmt)
+        | Scan -> (
+            (* The carried locals are bound by the statement itself, like a [Declare_local] within
+               it. *)
+            match llc with
+            | Scan_loop { carried; _ } ->
+                List.iter carried ~f:(fun c -> bound := c.prev :: c.next :: !bound)
+            | _ -> raise Opaque_stmt)
+        | Zero_write tn ->
+            writes := Set.add !writes tn;
+            if top && Tn.Placements.is_materialized_peek plc tn then top_zero := Some tn
+        | Indexed_write (tn, _) | Dynamic_write tn -> writes := Set.add !writes tn);
+        fold_stmt_children ~stmt:(code ~top:false) ~scalar ~init:() llc
+  and scalar () (llsc : scalar_t) =
+    Option.iter (direct_read llsc) ~f:(fun (tn, _, _) -> reads := Set.add !reads tn);
+    (match llsc with
+    | Local_scope { id; _ } -> bound := id :: !bound
     | Get_local id -> scope_reads := id :: !scope_reads
-    | Get (tn, _) -> reads := Set.add !reads tn
-    | Get_dynamic { tn; dyn_value = v, _; _ } ->
-        reads := Set.add !reads tn;
-        scalar v
-    | Get_merge_buffer (_, _) -> () (* A separate read-only input buffer: never a hazard. *)
-    | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar a;
-        scalar b;
-        scalar c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar a;
-        scalar b
-    | Unop (_, (a, _)) -> scalar a
+    | _ -> ());
+    fold_scalar_children ~stmt:(code ~top:false) ~scalar ~init:() llsc
   in
-  match code ~top:true stmt with
+  match code ~top:true () stmt with
   | exception Opaque_stmt -> None
   | () ->
       let internal = !bound @ !declares in
@@ -9379,64 +9073,30 @@ let code_footprint (llc : Low_level.t) : Set.M(Tn).t * bool =
   let open Low_level in
   let tns = ref (Set.empty (module Tn)) and merge = ref false in
   let add tn = tns := Set.add !tns tn in
-  let rec code llc =
+  let rec code () llc =
     match llc with
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier -> ()
+    (* [Tile_mma] names its operand buffers directly; its scalar fallback is not entered. *)
     | Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; _ } ->
         add d_tn;
         add a_tn;
         add b_tn
-    | Declare_local { id; _ } -> add id.tn
-    | Seq (a, b) ->
-        code a;
-        code b
-    | For_loop { body; _ } -> code body
-    | Scan_loop { carried; body; _ } ->
-        List.iter carried ~f:(fun c ->
-            add c.prev.tn;
-            scalar c.init);
-        code body
-    | Zero_out tn -> add tn
-    | Set { tn; llsc; _ } ->
-        add tn;
-        scalar llsc
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        add tn;
-        scalar v;
-        scalar llsc
-    | Set_from_vec { tn; arg = a, _; _ } ->
-        add tn;
-        scalar a
-    | Set_local (id, llsc) ->
-        add id.tn;
-        scalar llsc
-    | If { cond = c, _; body } ->
-        scalar c;
-        code body
-  and scalar (llsc : scalar_t) =
-    match llsc with
-    | Local_scope { id; body; _ } ->
-        add id.tn;
-        code body
-    | Get_local id -> add id.tn
-    | Get (tn, _) -> add tn
-    | Get_dynamic { tn; dyn_value = v, _; _ } ->
-        add tn;
-        scalar v
+    | _ ->
+        (match llc with
+        | Declare_local { id; _ } | Set_local (id, _) -> add id.tn
+        | Scan_loop { carried; _ } -> List.iter carried ~f:(fun c -> add c.prev.tn)
+        | _ -> Option.iter (direct_write llc) ~f:add);
+        fold_stmt_children ~stmt:code ~scalar ~init:() llc
+  and scalar () (llsc : scalar_t) =
+    Option.iter (direct_read llsc) ~f:(fun (tn, _, _) -> add tn);
+    (match llsc with
+    | Local_scope { id; _ } | Get_local id -> add id.tn
     | Get_merge_buffer (tn, _) ->
         add tn;
         merge := true
-    | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar a;
-        scalar b;
-        scalar c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar a;
-        scalar b
-    | Unop (_, (a, _)) -> scalar a
+    | _ -> ());
+    fold_scalar_children ~stmt:code ~scalar ~init:() llsc
   in
-  code llc;
+  code () llc;
   (!tns, !merge)
 
 let segment_optimized (full : Low_level.optimized) (llc : Low_level.t) : Low_level.optimized =
@@ -9520,18 +9180,17 @@ let statement_mappings (llc : Low_level.t) (sched : schedule) : (int * int) list
   in
   List.map stmts ~f:(fun stmt ->
       let extents = Hashtbl.create (module Indexing.Symbol) in
-      let rec loops (llc : t) =
+      let rec loops () (llc : t) =
         match llc with
-        | For_loop { index; from_; to_; body; _ } ->
-            Hashtbl.set extents ~key:index ~data:(to_ - from_ + 1);
-            loops body
-        | Seq (a, b) ->
-            loops a;
-            loops b
-        | If { body; _ } | Scan_loop { body; _ } -> loops body
-        | _ -> ()
+        | Tile_mma _ -> ()
+        | _ ->
+            (match llc with
+            | For_loop { index; from_; to_; _ } ->
+                Hashtbl.set extents ~key:index ~data:(to_ - from_ + 1)
+            | _ -> ());
+            fold_stmt_children ~stmt:loops ~scalar:(fun () _ -> ()) ~init:() llc
       in
-      loops stmt;
+      loops () stmt;
       mapping_of_loops extents sched)
 
 (* The same pair for each node of a [`Zeros] segment under its zero schedule [sched]
@@ -10732,11 +10391,7 @@ let mma_emission_scopes (opt : Low_level.optimized) : (Tn.t * Tn.t * Tn.t) list 
   let open Low_level in
   let rec go acc = function
     | Tile_mma { d = d, _; a = a, _; b = b, _; _ } -> (d, a, b) :: acc
-    | Seq (c1, c2) -> go (go acc c1) c2
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> go acc body
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier | Zero_out _
-    | Set _ | Set_dynamic _ | Set_from_vec _ | Set_local _ ->
-        acc
+    | llc -> fold_stmt_children ~stmt:go ~scalar:(fun acc _ -> acc) ~init:acc llc
   in
   List.rev (go [] opt.llc)
 
