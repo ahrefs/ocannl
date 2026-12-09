@@ -2486,10 +2486,11 @@ type kept_library = {
     temporary library that the process [pid] (with {!process_nonce} [nonce]) names for its compile
     [run_id] of the kernel [base_name], and removes once it is loaded (gh-ocannl-1197). Like a kept
     library's name, it records the owner, because Windows refuses to delete a loaded DLL: a library
-    whose routine is alive at exit stays in the temp directory, and a later process's startup
-    removes it once the owner is gone (gh-ocannl-1268). The run id keeps the path unique within the
-    process even after the file is gone, and [temp_file]'s random suffix keeps the name
-    unpredictable. [parse_temp_library_name] inverts the name.
+    whose routine is alive at exit stays in the temp directory, and a later process's first
+    temporary-library allocation removes it once the owner is gone (gh-ocannl-1268, gh-ocannl-2710).
+    The run id keeps the path unique within the process even after the file is gone, and
+    [temp_file]'s random suffix keeps the name unpredictable. [parse_temp_library_name] inverts the
+    name.
 
     The temp directory is shared with every other program, so the name opens with
     {!temp_library_marker}, which the sweep requires: an owner-shaped name another program chose is
@@ -2501,11 +2502,12 @@ let temp_library_prefix ~pid ~nonce ~run_id base_name =
     nonce run_id
 
 (** How old, in seconds since its last write, a temporary library of a process that is gone must be
-    before a startup removes it (gh-ocannl-1268). Liveness alone cannot protect a library whose
-    owner is invisible to this process -- one in another PID namespace sharing the temp directory,
-    which may even report this process's own OS id -- and such a library is at risk only between its
+    before a sweep removes it (gh-ocannl-1268). Liveness alone cannot protect a library whose owner
+    is invisible to this process -- one in another PID namespace sharing the temp directory, which
+    may even report this process's own OS id -- and such a library is at risk only between its
     compiler finishing and its [dlopen]. An hour is far past that window, macOS's first-load malware
-    scan of a fresh library included, while a Windows leftover still goes at a later startup. *)
+    scan of a fresh library included, while a Windows leftover still goes at a later process's first
+    temporary-library allocation. *)
 let temp_library_sweep_min_age = 3600.
 
 (** [parse_kept_library_name fname] inverts {!kept_library_name} on a file name, and
@@ -2589,7 +2591,7 @@ let lstat_kind path = try Some (Unix.lstat path).st_kind with Unix.Unix_error _ 
    liveness: another process that is still running may be between choosing the path and linking or
    loading it, or a profiler may still need it. One under this process's own OS id was left by a
    predecessor that had the id: the cleanup of a tree comes before this process's first write there,
-   and the temporary-library sweep runs at startup. *)
+   and the temporary-library sweep runs before this process's first temporary-library allocation. *)
 let library_owner_running { owner_pid; _ } =
   owner_pid <> os_process_id () && process_alive owner_pid
 
@@ -2790,15 +2792,15 @@ let log_file_in ~scope fname =
     a concurrently running sibling's cleanup. *)
 let diagn_log_file fname = log_file_in ~scope:(artifacts_subdir ()) fname
 
-let () =
-  (* Temporary libraries of processes that are gone (gh-ocannl-1268). A cc compile removes its
-     temporary library once it is loaded, but Windows refuses to delete a loaded DLL, so the library
-     of a routine alive at exit stays behind (POSIX has already removed it, so this finds none
-     there). Not gated by a setting: these are files their owner meant to remove, not artifacts
-     anyone asked for. A running owner's library stays, as in the cleanup above; at startup, one
-     under this process's own OS id was left by a predecessor that had the id. So does a library
-     written less than [temp_library_sweep_min_age] ago: its owner may be running where this process
-     cannot see it, between linking the library and loading it. *)
+(* Temporary libraries of processes that are gone (gh-ocannl-1268). A cc compile removes its
+   temporary library once it is loaded, but Windows refuses to delete a loaded DLL, so the library
+   of a routine alive at exit stays behind (POSIX has already removed it, so this finds none there).
+   Not gated by a setting: these are files their owner meant to remove, not artifacts anyone asked
+   for. A running owner's library stays, as in the cleanup above; before this process's first
+   temporary-library allocation, one under this process's own OS id was left by a predecessor that
+   had the id. So does a library written less than [temp_library_sweep_min_age] ago: its owner may
+   be running where this process cannot see it, between linking the library and loading it. *)
+let sweep_temp_libraries () =
   let temp_dir = Stdlib.Filename.get_temp_dir_name () in
   let past_load_window path =
     try Float.(Unix.gettimeofday () - (Unix.stat path).Unix.st_mtime > temp_library_sweep_min_age)
@@ -2813,6 +2815,33 @@ let () =
           | Some owner when (not (library_owner_running owner)) && past_load_window path -> (
               try Stdlib.Sys.remove path with Stdlib.Sys_error _ -> ())
           | Some _ | None -> ())
+
+(* Runs {!sweep_temp_libraries} once per process, just before the first temporary-library allocation
+   ({!temp_library_file}, gh-ocannl-2710), rather than while [Utils] initializes: a process that
+   never allocates a temporary cc library -- a read-only tool, a GPU-only run, or a run keeping
+   libraries in [build_files/] -- neither scans nor deletes in the temp directory. Domains wait on
+   the mutex while the first call sweeps, so no temporary library of this process exists yet during
+   the sweep; the flag is not keyed by the process id, so a forked child after the first allocation
+   never re-sweeps under its parent's temporary libraries. *)
+let sweep_temp_libraries_once =
+  let mutex = Stdlib.Mutex.create () in
+  let attempted = Atomic.make false in
+  fun () ->
+    if not (Atomic.get attempted) then
+      Stdlib.Mutex.protect mutex (fun () ->
+          if not (Atomic.get attempted) then
+            Exn.protect ~f:sweep_temp_libraries ~finally:(fun () -> Atomic.set attempted true))
+
+(** [temp_library_file ~run_id base_name] allocates a temporary library path in the system temp
+    directory for [base_name]'s compile number [run_id], under an owner-recording
+    {!temp_library_prefix} and {!dynamic_library_extension}. The first call in this process sweeps
+    aged temporary libraries of departed owners once before allocating the path (gh-ocannl-1268,
+    gh-ocannl-2710). *)
+let temp_library_file ~run_id base_name =
+  sweep_temp_libraries_once ();
+  Stdlib.Filename.temp_file
+    (temp_library_prefix ~pid:(os_process_id ()) ~nonce:(process_nonce ()) ~run_id base_name)
+    dynamic_library_extension
 
 (* The debug log's stem and the scope its path was resolved in, when the runtime writes a file; set
    once, while [get_local_debug_runtime] below initializes. *)

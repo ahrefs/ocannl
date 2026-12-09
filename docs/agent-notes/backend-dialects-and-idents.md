@@ -700,7 +700,11 @@ configuration.
   records its owner too, `ocannl_cc_<kernel>_pid<P>_n<nonce>_run_id_<N>_<random>` (the marker
   keeps another program's same-shaped file in the shared directory out of the sweep)
   (`Utils.temp_library_prefix`/
-  `parse_temp_library_name`), and every process's startup (the `Utils` cleanup block, ungated) removes the temp directory's libraries whose owner is gone, with
+  `parse_temp_library_name`), and `Utils.temp_library_file` (called by `c_compile_and_load` for
+  owned temporary libraries, ungated) sweeps the temp directory once per process before its first
+  temporary-library allocation -- rather than while `Utils` initializes (gh-ocannl-2710), so
+  read-only tools and runs that never allocate a temporary library neither scan nor delete there --
+  removing libraries whose owner is gone, with
   the same liveness test that spares the kept libraries, once they are older than
   `Utils.temp_library_sweep_min_age` (gh-ocannl-1268, `test/operations/cc_temp_library_sweep`,
   whose end-to-end leg is gated to Windows). The age guard is what makes an ungated sweep of a

@@ -427,7 +427,7 @@ val temp_library_prefix : pid:int -> nonce:string -> run_id:int -> String.t -> s
 (** The owner- and run-recording [Filename.temp_file] prefix of a temporary library. *)
 
 val temp_library_sweep_min_age : float
-(** Seconds since its last write before a startup removes a gone owner's temporary library. *)
+(** Seconds since its last write before a sweep removes a gone owner's temporary library. *)
 
 val parse_kept_library_name : String.t -> kept_library option
 (** Inverts {!kept_library_name}; [None] for any other file name. *)
@@ -441,6 +441,12 @@ val owned_artifact_file : run_id:int -> extension:string -> String.t -> String.t
 
 val kept_library_file : run_id:int -> String.t -> String.t
 (** Where this process keeps the library of a kernel's compile [run_id]. *)
+
+val temp_library_file : run_id:int -> String.t -> String.t
+(** Allocates a temporary library path in the system temp directory for a kernel's compile [run_id],
+    under an owner-recording {!temp_library_prefix} and {!dynamic_library_extension}. The first call
+    in a process sweeps aged temporary libraries of departed owners once before allocating the path
+    (gh-ocannl-1268, gh-ocannl-2710). *)
 
 val log_files_dir : unit -> String.t
 (** The log directory [log_files/<prefix>/], created if missing, prefixed as {!build_files_dir}; its
