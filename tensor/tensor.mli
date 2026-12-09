@@ -21,22 +21,12 @@ type projections = {
           [projections] from within an [op_asn] is rejected. *)
 }
 
-type handout =
-  | Not_handed_out
-  | Taken
-      (** What became of one side of a tensor's code once it stopped being a root: [Taken] by
-          {!consume_forward_code}, {!embed_forward_code} (the [%cd] embedding path) or
-          {!consume_backprop_code}; [Not_handed_out] while it is a root, and for a parameter or a
-          subterm whose code a consumer embeds. *)
-
-type owner_cell
-(** The tensor's forward owner cell (gh-ocannl-1796): whether its forward code is owned by an
-    unconsumed forward root, kept apart from the session's weak root map so that
-    {!consume_forward_code}'s refusal does not depend on what the GC has reclaimed. *)
-
-type consumption = { mutable fwd : handout; mutable bprop : handout; fwd_owner : owner_cell }
-(** A mutable cell shared by every copy of the record, so the marker follows the tensor; it is what
-    lets the consume functions say "already consumed" rather than "not a root". *)
+type consumption
+(** An opaque mutable cell shared by ownership-preserving copies of a tensor record, carrying its
+    forward/backprop code-handout markers and forward owner cell (gh-ocannl-1796). Keeping it
+    abstract prevents callers from mutating or inspecting handout state directly; it is what lets
+    {!consume_forward_code} and {!consume_backprop_code} distinguish repeated handout from a
+    non-root and detect conflicting forward roots independently of GC timing. *)
 
 type diff = {
   grad : tn;
@@ -724,6 +714,10 @@ module For_testing : sig
 
   val checkpoint_sizes : checkpoint -> (string * int) list
   (** The open frontier's sizes at the checkpoint. *)
+
+  val is_bprop_handed_out : t -> bool
+  (** Whether [t]'s backprop handout marker is currently taken (as opposed to not handed out,
+      including after a rewind or {!with_unchanged_roots} reset). *)
 
   val forward_conflicts_by_cells : t -> string list
   (** The roots {!consume_forward_code} would refuse [t] over, by name, as its owner cells say

@@ -25,9 +25,7 @@ module Asgns = Ir.Assignments
 let leaf name =
   Tensor.term_init [| 1.; 2.; 3. |] ~label:[ name ] ~output_dims:[ 3 ] ~grad_spec:Require_grad ()
 
-let not_handed_out (t : Tensor.t) =
-  match t.consumption.bprop with Not_handed_out -> true | Taken -> false
-
+let not_handed_out (t : Tensor.t) = not (Tensor.For_testing.is_bprop_handed_out t)
 let witness (t : Tensor.t) = Gc_witness.witness t
 
 let unpropagated msg tn =
