@@ -351,6 +351,7 @@ end = struct
 
   let devices_lock = Stdlib.Mutex.create ()
   let devices : (int, device) Hashtbl.t = Hashtbl.create (module Int)
+  let published_devices : device list Atomic.t = Atomic.make []
   let ordinal_inits : (int, ordinal_init) Hashtbl.t = Hashtbl.create (module Int)
 
   let ordinal_init_state ordinal =
@@ -358,7 +359,9 @@ end = struct
         Hashtbl.find_or_add ordinal_inits ordinal ~default:(fun () ->
             { lock = Stdlib.Mutex.create (); fifo_initialized = false }))
 
-  let open_devices () = Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.data devices)
+  (* Lock-free snapshot of fully published devices so [at_exit] never blocks on or re-enters
+     [devices_lock] before bounded teardown starts. *)
+  let open_devices () = Atomic.get published_devices
 
   (* Bytes OCANNL has allocated on this device via [Slab], exact rather than the driver's
      granule-quantized [total - free] (gh-ocannl-289). Device-wide across contexts, matching the
@@ -885,7 +888,8 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                 let result = make_device dev hip_stream ~ordinal in
                 Stdlib.Gc.finalise finalize_device result;
                 Stdlib.Mutex.protect devices_lock (fun () ->
-                    Hashtbl.set devices ~key:ordinal ~data:result);
+                    Hashtbl.set devices ~key:ordinal ~data:result;
+                    Atomic.set published_devices (Hashtbl.data devices));
                 result)
 
   let await (device : device) : unit =

@@ -4,61 +4,75 @@ module Cu = Cuda
 let available = true
 
 type hook_counts = {
+  init_calls : int;
+  init_overlap : bool;
   set_limit_calls : int;
   stream_create_calls : int;
   barrier_overlap : bool;
   messages : string list;
 }
 
-let with_open_hook ~barrier f =
+let elapsed_s counter = Mtime.Span.to_float_ns (Mtime_clock.count counter) /. 1e9
+
+let make_rendezvous ~wait_s =
+  let lock = Stdlib.Mutex.create () in
+  let domains = ref [] in
+  let overlap = Atomic.make false in
+  let enter () =
+    let self = (Stdlib.Domain.self () :> int) in
+    let first_for_me, distinct_count =
+      Stdlib.Mutex.protect lock (fun () ->
+          if List.mem !domains self ~equal:Int.equal then (false, List.length !domains)
+          else (
+            domains := self :: !domains;
+            (true, List.length !domains)))
+    in
+    if first_for_me then (
+      if distinct_count >= 2 then Atomic.set overlap true
+      else
+        let started = Mtime_clock.counter () in
+        while
+          Stdlib.Mutex.protect lock (fun () -> List.length !domains < 2)
+          && Float.(elapsed_s started < wait_s)
+        do
+          Unix.sleepf 0.005
+        done;
+        if Stdlib.Mutex.protect lock (fun () -> List.length !domains >= 2) then
+          Atomic.set overlap true)
+  in
+  (enter, overlap)
+
+let with_open_hook ~init_barrier ~open_barrier f =
   let previous = !Cu.cuda_call_hook in
+  let init_calls = Atomic.make 0 in
   let set_limit_calls = Atomic.make 0 in
   let stream_create_calls = Atomic.make 0 in
   let active = Atomic.make true in
   let msg_lock = Stdlib.Mutex.create () in
   let messages = ref [] in
-  let barrier_lock = Stdlib.Mutex.create () in
-  let barrier_domains = ref [] in
-  let barrier_overlap = Atomic.make false in
-  let on_barrier () =
-    let self = (Stdlib.Domain.self () :> int) in
-    let first_for_me, distinct_count =
-      Stdlib.Mutex.protect barrier_lock (fun () ->
-          if List.mem !barrier_domains self ~equal:Int.equal then
-            (false, List.length !barrier_domains)
-          else (
-            barrier_domains := self :: !barrier_domains;
-            (true, List.length !barrier_domains)))
-    in
-    if first_for_me then (
-      if distinct_count >= 2 then Atomic.set barrier_overlap true
-      else
-        let deadline = Unix.gettimeofday () +. 0.25 in
-        while
-          Stdlib.Mutex.protect barrier_lock (fun () -> List.length !barrier_domains < 2)
-          && Float.(Unix.gettimeofday () < deadline)
-        do
-          Unix.sleepf 0.005
-        done;
-        if Stdlib.Mutex.protect barrier_lock (fun () -> List.length !barrier_domains >= 2) then
-          Atomic.set barrier_overlap true)
-  in
+  let on_init_barrier, init_overlap = make_rendezvous ~wait_s:0.15 in
+  let on_open_barrier, barrier_overlap = make_rendezvous ~wait_s:0.25 in
   Cu.cuda_call_hook :=
     Some
       (fun ~message ~status ->
         Option.iter previous ~f:(fun hook -> hook ~message ~status);
         if Atomic.get active then (
           Stdlib.Mutex.protect msg_lock (fun () -> messages := message :: !messages);
+          if String.equal message "cu_init" then (
+            Atomic.incr init_calls;
+            if init_barrier then on_init_barrier ());
           if String.is_substring message ~substring:"set_limit" then Atomic.incr set_limit_calls;
           if String.is_prefix message ~prefix:"cu_stream_create" then
             Atomic.incr stream_create_calls;
-          if barrier && String.equal message "cu_mem_get_info" then on_barrier ()));
+          if open_barrier && String.equal message "cu_mem_get_info" then on_open_barrier ()));
   Exn.protect
     ~f:(fun () ->
       let result = f () in
       Atomic.set active false;
       let counts =
         {
+          init_calls = Atomic.get init_calls;
+          init_overlap = Atomic.get init_overlap;
           set_limit_calls = Atomic.get set_limit_calls;
           stream_create_calls = Atomic.get stream_create_calls;
           barrier_overlap = Atomic.get barrier_overlap;

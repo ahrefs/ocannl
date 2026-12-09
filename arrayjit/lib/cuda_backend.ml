@@ -236,6 +236,7 @@ end = struct
 
   let devices_lock = Stdlib.Mutex.create ()
   let devices : (int, device) Hashtbl.t = Hashtbl.create (module Int)
+  let published_devices : device list Atomic.t = Atomic.make []
   let ordinal_inits : (int, ordinal_init) Hashtbl.t = Hashtbl.create (module Int)
 
   let ordinal_init_state ordinal =
@@ -243,7 +244,9 @@ end = struct
         Hashtbl.find_or_add ordinal_inits ordinal ~default:(fun () ->
             { lock = Stdlib.Mutex.create (); fifo_initialized = false }))
 
-  let open_devices () = Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.data devices)
+  (* Lock-free snapshot of fully published devices so [at_exit] and debug queries never block on or
+     re-enter [devices_lock]. *)
+  let open_devices () = Atomic.get published_devices
 
   (* Minimum compute capability across devices as [major * 10 + minor] (e.g. 89 for sm_89, 120 for
      sm_120), memoized behind [lazy] (driver init and device enumeration must not run at
@@ -443,7 +446,8 @@ end = struct
                 let result = make_device dev cu_stream ~ordinal in
                 Stdlib.Gc.finalise finalize_device result;
                 Stdlib.Mutex.protect devices_lock (fun () ->
-                    Hashtbl.set devices ~key:ordinal ~data:result);
+                    Hashtbl.set devices ~key:ordinal ~data:result;
+                    Atomic.set published_devices (Hashtbl.data devices));
                 result)
 
   let await (device : device) : unit =
