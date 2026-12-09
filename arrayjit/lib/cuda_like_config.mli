@@ -148,8 +148,9 @@ module Hip : sig
 
   val codegen_tag : ?facts:Backend_intf.backend_facts -> target_archs:string list -> unit -> string
   (** HIP's schedule-cache codegen tag (gh-ocannl-2522), capturing graph capture, device debug,
-      target workarounds for [target_archs], select/barrier-unroll facts ([facts], defaulting to
-      {!backend_facts}), math policy, contraction pin, and {!hip_extra_compile_options}. *)
+      target workarounds for [target_archs], the [/load-free-selects] version marker, the
+      barrier-unroll fact from [facts] (defaulting to {!backend_facts}), math policy, contraction
+      pin, and {!hip_extra_compile_options}. *)
 end
 
 (** Shared CUDA/HIP {!C_syntax.C_syntax_config} builder over a {!DIALECT} and its vendor builtin
