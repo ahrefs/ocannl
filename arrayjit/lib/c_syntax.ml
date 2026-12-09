@@ -6007,63 +6007,48 @@ module C_syntax (B : C_syntax_config) = struct
      [Set_dynamic]/[Get_dynamic] slots, fired with empty indices), [`Vec length] for vectorized
      writes whose index vector is the base of a [length]-cell run ({!Affine.vec_view}). *)
   let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
-    let rec go (llc : Low_level.t) =
+    let rec go () (llc : Low_level.t) =
       match llc with
-      | Low_level.Noop | Comment _ -> ()
-      | Staged_compilation _ | Workgroup_barrier -> on_stmt `Opaque
-      | Tile_mma { fallback; _ } -> go fallback
-      | Seq (a, b) ->
-          go a;
-          go b
-      | For_loop { body; _ } -> go body
+      | Low_level.Staged_compilation _ | Workgroup_barrier -> on_stmt `Opaque
       | Scan_loop { carried; body; _ } ->
           (* The carried pair is declared by the construct itself, so under a pool-rendered [Grid]
              body it is per-chunk storage like a [Declare_local] there. *)
           List.iter carried ~f:(fun c ->
               on_stmt (`Declare_local c.Low_level.prev);
               on_stmt (`Declare_local c.Low_level.next);
-              go_sc c.Low_level.init);
-          go body
-      | If { cond = c, _; body } ->
-          go_sc c;
-          go body
+              go_sc () c.Low_level.init);
+          go () body
       | Zero_out tn -> access ~write:true ~kind:`Whole tn [||]
-      | Set { tn; idcs; llsc; _ } ->
-          go_sc llsc;
+      | Set { tn; idcs; _ } ->
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
           access ~write:true ~kind:`Exact tn idcs
-      | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-          go_sc v;
-          go_sc llsc;
+      | Set_dynamic { tn; _ } ->
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
           access ~write:true ~kind:`Whole tn [||]
-      | Set_from_vec { tn; idcs; length; arg = a, _; _ } ->
-          go_sc a;
+      | Set_from_vec { tn; idcs; length; _ } ->
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
           access ~write:true ~kind:(`Vec length) tn idcs
-      | Set_local (id, llsc) ->
+      | Set_local (id, _) ->
           on_stmt (`Set_local id);
-          go_sc llsc
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc
       | Declare_local { id; _ } -> on_stmt (`Declare_local id)
-    and go_sc (llsc : Low_level.scalar_t) =
-      match llsc with
-      | Local_scope { id; body; _ } ->
-          on_stmt (`Declare_local id);
-          go body
-      | Get_local _ -> ()
+      (* Exhaustive on statement effects so a new constructor forces a Grid-safety decision while
+         shared child descent stays in [fold_stmt_children]. *)
+      | Noop | Comment _ | Seq _ | For_loop _ | If _ | Tile_mma _ ->
+          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc
+    and go_sc () (llsc : Low_level.scalar_t) =
+      (match llsc with
+      | Local_scope { id; _ } -> on_stmt (`Declare_local id)
       | Get (tn, idcs) -> access ~write:false ~kind:`Exact tn idcs
-      | Get_dynamic { tn; dyn_value = v, _; _ } ->
-          access ~write:false ~kind:`Whole tn [||];
-          go_sc v
-      | Get_merge_buffer _ -> ()
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          go_sc a;
-          go_sc b;
-          go_sc c
-      | Binop (_, (a, _), (b, _)) ->
-          go_sc a;
-          go_sc b
-      | Unop (_, (a, _)) -> go_sc a
-      | Constant _ | Constant_bits _ | Embed_index _ -> ()
+      | Get_dynamic { tn; _ } -> access ~write:false ~kind:`Whole tn [||]
+      (* Exhaustive on scalar buffer reads so a new read form cannot slip past
+         [parallel_grid_safe]. *)
+      | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ | Unop _
+      | Binop _ | Ternop _ ->
+          ());
+      Low_level.fold_scalar_children ~stmt:go ~scalar:go_sc ~init:() llsc
     in
-    go root
+    go () root
 
   (* Per-local access info under a candidate pool-parallel Grid loop's body. *)
   type grid_local_info = {
