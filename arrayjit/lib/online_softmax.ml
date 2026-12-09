@@ -831,7 +831,7 @@ let find_backward r (nz : normalizer) : backward option =
             let* env = reads_in voc n [ (sig_dp, di) ] in
             let* sg = sign env n.idcs in
             let* () = Option.some_if (same_roles sg nz.sig_m) () in
-            let* u, aux = unfold r ~stop:[ nz.e; nz.l; dp_tn ] ~before:pos ~depth:8 u in
+            let* u, aux = unfold r ~stop:[ nz.e; nz.l; dp_tn ] ~before:pos u in
             let e_read = function
               | LL.Get (e', ei) -> Tn.equal e' nz.e && Option.is_some (bind env nz.sig_e ei)
               | _ -> false
@@ -897,11 +897,14 @@ let find_backward r (nz : normalizer) : backward option =
   (* 5. The elementwise chain from [n.grad]: each link the one reader of the previous gradient, an
      accumulation onto a zeroed node of the scores' roles; it ends at the node two contractions
      read, [dS]. A composed max gradient reads [n.grad] too and adds a second writer to the scores'
-     gradient, so it declines here. *)
-  let rec chain cur sig_cur links depth =
+     gradient, so it declines here. [outside_readers] does not require increasing statement
+     positions (out-of-order acyclic links are reported later by [complete_before_read]), so
+     [visited] stops any reader cycle in at most one step per written node without a fixed cap. *)
+  let rec chain cur sig_cur links visited =
     match outside_readers r cur with
-    | [ pos ] when depth > 0 ->
+    | [ pos ] ->
         let* n = r.nests.(pos) in
+        let* () = Option.some_if (not (Set.mem visited n.tn)) () in
         let* z, accs = accumulated r n.tn in
         let* _, _, rhs = one accs in
         let gets = ref [] in
@@ -916,14 +919,14 @@ let find_backward r (nz : normalizer) : backward option =
         let* env = reads_in voc n (List.map !gets ~f:(fun i -> (sig_cur, i))) in
         let* sg = sign env n.idcs in
         let* () = Option.some_if (same_roles sg nz.sig_x) () in
-        chain n.tn sg ((pos, z, env, rhs, cur, n.tn) :: links) (depth - 1)
+        chain n.tn sg ((pos, z, env, rhs, cur, n.tn) :: links) (Set.add visited n.tn)
     | [ p1; p2 ] -> Some (cur, sig_cur, List.rev links, p1, p2)
     | _ :: _ :: _ :: _ as positions ->
         report_reader_shape ~expected:"a gradient link or two terminal contractions" cur positions;
         None
     | _ -> None
   in
-  let* ds_tn, sig_ds, links, p1, p2 = chain ng_tn sig_ng [] 16 in
+  let* ds_tn, sig_ds, links, p1, p2 = chain ng_tn sig_ng [] (Set.singleton (module Tn) ng_tn) in
   (* 6. K and L: [q.grad += dS * k] (its target has every row role) and [k.grad += q * dS] (the key
      role, not every row role), each over the head width [Chan 1]. *)
   let contraction pos =
@@ -1218,7 +1221,7 @@ let find_backward r (nz : normalizer) : backward option =
     let dp = get_scope dp_node in
     let ds = get_scope ds_node in
     let* p_val, _ =
-      unfold r ~stop:(stop @ [ nz.m; nz.l ]) ~before:emit ~depth:8 (Get (p_tn, idcs_of sym sig_p))
+      unfold r ~stop:(stop @ [ nz.m; nz.l ]) ~before:emit (Get (p_tn, idcs_of sym sig_p))
     in
     (* Read where the fused nests run: only nodes final there. *)
     let p_reads = ref [] in
@@ -1434,7 +1437,7 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let canon = List.map (rows_roles @ [ Reduced ]) ~f:(fun r -> (r, Idx.get_symbol ())) in
   let canon_sym role = List.Assoc.find_exn canon ~equal:equal_role role in
   let* chain, chain_defs =
-    unfold r ~stop:[] ~before:nz.a ~depth:8
+    unfold r ~stop:[] ~before:nz.a
       (LL.Get (nz.x, idcs_at (fun r -> Idx.Iterator (canon_sym r)) nz.sig_x))
   in
   let reads = ref [] in

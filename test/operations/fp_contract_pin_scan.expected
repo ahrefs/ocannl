@@ -146,6 +146,7 @@ test/operations/print_tree_one_recompute.ml -- exact-operands: integer inputs an
 test/operations/ptx_target_parity.ml -- not-cc: the floor-versus-native claims need CUDA PTX compiles; cc skips them
 test/operations/recompute_on_read.ml -- exact-operands: inputs are eighths and the elementwise products stay exact in f32
 test/operations/reduction_sink.ml -- same-shape: on cc seeded_default sinks nothing, so both sides compile the same kernel
+test/operations/rewrite_unfold_depth.ml -- exact-operands: legs 3 and 4 multiply small integers by exact 0/1 selectors and sums stay exact in f32
 test/operations/runtime_integer_power.ml -- not-cc: the mirror claim runs on CUDA, HIP and Metal; cc's pow is libm and skipped
 test/operations/runtime_power_fast_math_emulation.ml -- no-contraction: host probes of pow helpers: multiply chains and bit casts, no add
 test/operations/schedule_batch_grid.ml -- exact-operands: products are small multiples of an eighth and sums stay exact in f32

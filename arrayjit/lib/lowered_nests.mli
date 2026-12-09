@@ -75,13 +75,13 @@ val unfold :
   routine ->
   stop:Tnode.t list ->
   before:int ->
-  depth:int ->
   Low_level.scalar_t ->
   (Low_level.scalar_t * int list) option
 (** The expression a read stands for, unfolded through single-writer elementwise definitions and
     constant fills (short of the [stop] nodes) that write their whole node in program order ahead of
     the statement reading them (top-level reads before [before]), with the positions of the
-    definitions it went through. *)
+    definitions it went through. Each recursive step follows a single writer at a position strictly
+    below [before], so the recursion terminates without a depth cap. *)
 
 (** {1 Index arithmetic} *)
 

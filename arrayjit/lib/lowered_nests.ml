@@ -176,11 +176,13 @@ let covers_whole (n : nest) =
 (* The expression a read stands for, unfolded through single-writer elementwise definitions and
    constant fills (short of the [stop] nodes) that write their whole node at a position before
    [before] -- where the reads being replaced ran -- with the positions of the definitions it went
-   through. A definition's target symbols map positionally to the read's indices. *)
-let rec unfold r ~stop ~before ~depth (s : LL.scalar_t) : (LL.scalar_t * int list) option =
+   through. A definition's target symbols map positionally to the read's indices. Each recursive
+   call passes [~before:pos] with [0 <= pos < before], so termination is guaranteed without a depth
+   cap. *)
+let rec unfold r ~stop ~before (s : LL.scalar_t) : (LL.scalar_t * int list) option =
   let found = ref [] in
   let get tn idcs =
-    if depth <= 0 || List.mem stop tn ~equal:Tn.equal then None
+    if List.mem stop tn ~equal:Tn.equal then None
     else
       match writers r tn with
       | [ pos ] when pos < before -> (
@@ -214,7 +216,7 @@ let rec unfold r ~stop ~before ~depth (s : LL.scalar_t) : (LL.scalar_t * int lis
                   | _ -> None
                 in
                 let* body, _ = map_scalar ~idx ~get:(fun _ _ -> None) n.llsc in
-                let* body, ps = unfold r ~stop ~before:pos ~depth:(depth - 1) body in
+                let* body, ps = unfold r ~stop ~before:pos body in
                 found := (pos :: ps) :: !found;
                 Some body
           | _ -> None)

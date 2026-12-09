@@ -15041,6 +15041,27 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2643: rewrite-tier unfold and chain depth caps retired; long mask/score/operand chains
+; and diamond DAGs still rewrite with executed parity, and cyclic gradient chains still terminate.
+
+(test
+ (name rewrite_unfold_depth)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules rewrite_unfold_depth)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.utils
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-2130: RNG operands retain their evaluation precision under a half store.
 
 (test
