@@ -131,4 +131,6 @@ exists_stmt_children short-circuits at the first matching child: true
 exists_scalar_children short-circuits at the first matching child: true
 exists_stmt_children traverses a deep right-associated Seq tail-recursively: true
 has_accumulation traverses a deep right-associated Seq tail-recursively: true
+Access_fold.fold without after_statement traverses a deep right-associated Seq tail-recursively: true
+hardware_axes traverses a deep right-associated Seq tail-recursively: true
 non-tail fold-plus-exception overflows the same bounded stack (negative control): true

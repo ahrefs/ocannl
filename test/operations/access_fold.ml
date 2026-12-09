@@ -1305,22 +1305,41 @@ let () =
         | exception Found_barrier -> true)
   in
   let saved_gc = Stdlib.Gc.get () in
-  let tail_ok, has_accum_tail_ok, non_tail_overflowed =
+  let tail_ok, has_accum_tail_ok, access_fold_tail_ok, hw_axes_tail_ok, non_tail_overflowed =
     Exn.protect
       ~finally:(fun () -> Stdlib.Gc.set saved_gc)
       ~f:(fun () ->
         Stdlib.Gc.set { saved_gc with stack_limit = 16_384 };
         let tail_ok = has_barrier long_seq in
         let has_accum_tail_ok = not (LL.has_accumulation long_seq) in
+        let access_fold_tail_ok =
+          F.fold ~policy:F.structural
+            ~hooks:
+              {
+                (F.hooks ()) with
+                statement =
+                  (fun _ found stmt ->
+                    if found then F.Prune true
+                    else
+                      match stmt with LL.Workgroup_barrier -> F.Prune true | _ -> F.Continue false);
+              }
+            ~init:false long_seq
+        in
+        let hw_axes_tail_ok = List.is_empty (LL.hardware_axes long_seq) in
         let non_tail_overflowed =
           try
             ignore (has_barrier_non_tail long_seq : bool);
             false
           with Stdlib.Stack_overflow -> true
         in
-        (tail_ok, has_accum_tail_ok, non_tail_overflowed))
+        (tail_ok, has_accum_tail_ok, access_fold_tail_ok, hw_axes_tail_ok, non_tail_overflowed))
   in
   p "exists_stmt_children traverses a deep right-associated Seq tail-recursively" tail_ok;
   p "has_accumulation traverses a deep right-associated Seq tail-recursively" has_accum_tail_ok;
+  p
+    "Access_fold.fold without after_statement traverses a deep right-associated Seq \
+     tail-recursively"
+    access_fold_tail_ok;
+  p "hardware_axes traverses a deep right-associated Seq tail-recursively" hw_axes_tail_ok;
   p "non-tail fold-plus-exception overflows the same bounded stack (negative control)"
     non_tail_overflowed

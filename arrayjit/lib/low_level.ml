@@ -357,12 +357,13 @@ module Access_fold = struct
   }
 
   let in_order _ acc ~select:_ arms = List.fold arms ~init:acc ~f:(fun acc arm -> arm acc)
+  let noop_after_statement _ acc _ = acc
 
   let hooks () =
     {
       statement = (fun _ acc _ -> Continue acc);
       scalar = (fun _ acc _ -> Continue acc);
-      after_statement = (fun _ acc _ -> acc);
+      after_statement = noop_after_statement;
       after_scalar = (fun _ acc _ -> acc);
       branches = in_order;
     }
@@ -387,56 +388,58 @@ module Access_fold = struct
            renderer never renders has no emission position"
     | _ -> ());
     let emitted = match policy.local_scopes with Emitted e -> Some e | Visit | Skip -> None in
+    (* Skip the post-order wrapper when [after_statement] is untouched so right-associated [Seq]
+       spines stay tail-recursive in O(1) stack. *)
+    let has_after_stmt = not (phys_equal hooks.after_statement noop_after_statement) in
     let rec stmt ctx acc code =
       match hooks.statement ctx acc code with
       | Prune acc -> acc
       | Continue acc ->
+          if has_after_stmt then hooks.after_statement ctx (descend_stmt ctx acc code) code
+          else descend_stmt ctx acc code
+    and descend_stmt ctx acc code =
+      match code with
+      | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _ | Zero_out _
+        ->
+          acc
+      | Seq (a, b) -> stmt ctx (stmt ctx acc a) b
+      | For_loop { index; from_; to_; body; axis } ->
+          loop ctx acc { index; from_; to_; axis = Some axis } body
+      | Scan_loop { index; from_; to_; carried; body; _ } -> (
           let acc =
-            match code with
-            | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | Declare_local _
-            | Zero_out _ ->
-                acc
-            | Seq (a, b) -> stmt ctx (stmt ctx acc a) b
-            | For_loop { index; from_; to_; body; axis } ->
-                loop ctx acc { index; from_; to_; axis = Some axis } body
-            | Scan_loop { index; from_; to_; carried; body; _ } -> (
-                let acc =
-                  List.fold carried ~init:acc ~f:(fun acc c ->
-                      match policy.scan_implicit with
-                      | Visit ->
-                          stmt { ctx with implicit = Scan_init } acc (Set_local (c.prev, c.init))
-                      | Skip -> unit ctx acc (Set_local (c.prev, c.init)) [ c.init ])
-                in
-                let binder = { index; from_; to_; axis = None } in
-                let acc = loop ctx acc binder body in
+            List.fold carried ~init:acc ~f:(fun acc c ->
                 match policy.scan_implicit with
-                | Skip -> acc
-                | Visit ->
-                    (* The rotations run per iteration, inside the scan's binder. *)
-                    List.fold carried ~init:acc ~f:(fun acc c ->
-                        stmt
-                          {
-                            ctx with
-                            implicit = Scan_rotate;
-                            live = ctx.live && to_ >= from_;
-                            loops = binder :: ctx.loops;
-                          }
-                          acc
-                          (Set_local (c.prev, Get_local c.next))))
-            | If { cond; body } ->
-                let acc = unit ctx acc code [ fst cond ] in
-                let ctx =
-                  match policy.guards with
-                  | Track -> { ctx with guards = cond :: ctx.guards }
-                  | Ignore -> ctx
-                in
-                stmt ctx acc body
-            | Tile_mma { fallback; _ } -> stmt ctx acc fallback
-            | Set { llsc; _ } | Set_local (_, llsc) -> unit ctx acc code [ llsc ]
-            | Set_from_vec { arg; _ } -> unit ctx acc code [ fst arg ]
-            | Set_dynamic { dyn_value; llsc; _ } -> unit ctx acc code [ fst dyn_value; llsc ]
+                | Visit -> stmt { ctx with implicit = Scan_init } acc (Set_local (c.prev, c.init))
+                | Skip -> unit ctx acc (Set_local (c.prev, c.init)) [ c.init ])
           in
-          hooks.after_statement ctx acc code
+          let binder = { index; from_; to_; axis = None } in
+          let acc = loop ctx acc binder body in
+          match policy.scan_implicit with
+          | Skip -> acc
+          | Visit ->
+              (* The rotations run per iteration, inside the scan's binder. *)
+              List.fold carried ~init:acc ~f:(fun acc c ->
+                  stmt
+                    {
+                      ctx with
+                      implicit = Scan_rotate;
+                      live = ctx.live && to_ >= from_;
+                      loops = binder :: ctx.loops;
+                    }
+                    acc
+                    (Set_local (c.prev, Get_local c.next))))
+      | If { cond; body } ->
+          let acc = unit ctx acc code [ fst cond ] in
+          let ctx =
+            match policy.guards with
+            | Track -> { ctx with guards = cond :: ctx.guards }
+            | Ignore -> ctx
+          in
+          stmt ctx acc body
+      | Tile_mma { fallback; _ } -> stmt ctx acc fallback
+      | Set { llsc; _ } | Set_local (_, llsc) -> unit ctx acc code [ llsc ]
+      | Set_from_vec { arg; _ } -> unit ctx acc code [ fst arg ]
+      | Set_dynamic { dyn_value; llsc; _ } -> unit ctx acc code [ fst dyn_value; llsc ]
     and loop ctx acc (b : binder) body =
       let skip_dead = match policy.dead_loops with Skip -> true | Visit -> false in
       if b.to_ < b.from_ && skip_dead then acc
@@ -15558,13 +15561,14 @@ let scan_loop_violation (plc : Tn.Placements.t) (root : t) : string option =
     let acc = match llsc with Local_scope { id; _ } -> id :: acc | _ -> acc in
     fold_scalar_children ~stmt:binders_in ~scalar:scalar_binders ~init:acc llsc
   in
-  let rec count_writes id (llc : t) =
-    let self = match llc with Set_local (id', _) when equal_scope_id id id' -> 1 | _ -> 0 in
-    self
-    + fold_stmt_children
-        ~stmt:(fun acc s -> acc + count_writes id s)
-        ~scalar:(fun acc _ -> acc)
-        ~init:0 llc
+  let count_writes id (llc : t) =
+    let rec go acc (llc : t) =
+      let acc =
+        match llc with Set_local (id', _) when equal_scope_id id id' -> acc + 1 | _ -> acc
+      in
+      fold_stmt_children ~stmt:go ~scalar:(fun acc _ -> acc) ~init:acc llc
+    in
+    go 0 llc
   in
   (* Syntactic occurrences of a scope id -- [Get_local], [Set_local], binders -- at any depth. The
      carried ids are declared inside the scan's own block by the renderer, so an occurrence outside
