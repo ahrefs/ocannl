@@ -372,6 +372,7 @@
   (alias runtest-pipelined_move_legality)
   (alias runtest-privatize_guarded_fp8)
   (alias runtest-privatize_recheck)
+  (alias runtest-privatize_rekey_scope)
   (alias runtest-profile_fp16_floor)
   (alias runtest-ptx_target_parity)
   (alias runtest-reduction_forms)
@@ -14066,6 +14067,18 @@
   ll_test
   test_utils
   arrayjit.ir))
+
+; gh-ocannl-2686: Privatize's scope-rekeying walk over widened scope-form bases and the gating
+; invariants on If conditions, Get_dynamic, Set_dynamic and Scan_loop.
+
+(test
+ (name privatize_rekey_scope)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules privatize_rekey_scope)
+ (libraries base stdio arrayjit.verdict ll_test test_utils arrayjit.ir))
 
 ; gh-ocannl-2625: the split-reduce probes, run on Low_level.hermetic_copy, leave the probed
 ; code's traced records as they were.

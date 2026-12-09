@@ -797,6 +797,12 @@ val privatized_tile_widens : tile:Tnode.t -> Low_level.t -> bool
     fallback judged like any statement. {!apply} asks it of the finalized program and refuses a tile
     failing it. Exposed for tests. *)
 
+val rekey_scope_ids : base_ids:Low_level.scope_id list -> tile:Tnode.t -> Low_level.t -> Low_level.t
+(** Re-keys every [Declare_local], [Set_local], [Local_scope] and [Get_local] matching [base_ids] to
+    [tile] across all statement and scalar children ([Low_level.map_stmt_children] /
+    [Low_level.map_scalar_children]), leaving every other scope id untouched (gh-ocannl-2686). Used
+    by [Privatize] when widening a scope-form accumulation base; exposed for tests. *)
+
 val with_transform_fault : (optop -> unit) -> (unit -> 'a) -> 'a
 (** Test seam (gh-ocannl-1323): [with_transform_fault fault body] runs [body] with [fault] called on
     each op just before {!apply} / {!apply_classified} / {!schedule_legality} applies it (counting

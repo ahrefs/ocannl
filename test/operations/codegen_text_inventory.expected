@@ -987,6 +987,7 @@ test/operations/prefix_scan.ml [staged callback; through Ll_test.optimize_and_ex
 test/operations/prelowered_seam.ml [staged callback; as-written lowering; through Ll_test.link; through Ll_test.optimize_and_execute; run by @test/operations/runtest-prelowered_seam]
 test/operations/privatize_guarded_fp8.ml [through Ll_test.execute_fp8; run by @test/operations/runtest-privatize_guarded_fp8]
 test/operations/privatize_recheck.ml [through Ll_test.execute; run by @test/operations/runtest-privatize_recheck]
+test/operations/privatize_rekey_scope.ml [through Ll_test.execute; run by @test/operations/runtest-privatize_rekey_scope]
 test/operations/proj_window_verify.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-proj_window_verify]
 test/operations/qkv_zero_init.ml [as-written lowering; through Ll_test.execute; through Ll_test.link_outcome; run by @test/operations/runtest-qkv_zero_init, @test/operations/runtest-qkv_zero_init-approximate]
 test/operations/reduction_accumulator_residency.ml [as-written lowering; through Ll_test.link; run by @test/operations/runtest-reduction_accumulator_residency]
@@ -1158,6 +1159,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-prelowered_seam
 @test/operations/runtest-privatize_guarded_fp8
 @test/operations/runtest-privatize_recheck
+@test/operations/runtest-privatize_rekey_scope
 @test/operations/runtest-proj_window_verify
 @test/operations/runtest-qkv_zero_init
 @test/operations/runtest-qkv_zero_init-approximate
