@@ -2,11 +2,17 @@ forced C ocannl_cc_sin/cos/sinf/cosf preserve +-0 and return NaN on +-inf and Na
 forced C ocannl_cc_sin and ocannl_cc_cos match Trig_reference within 2 f64 ulps on pinned inputs: true
 forced C ocannl_cc_sin and ocannl_cc_cos match Trig_reference within 2 f64 ulps across all f64 exponents 0..1023: true
 forced C ocannl_cc_sinf and ocannl_cc_cosf match Trig_reference within 1 f32 ulp on pinned f32 inputs: true
+executed cc f64 kernel emits runtime sin and cos calls: true
 executed cc f64 sin and cos preserve +-0 and return NaN on +-inf and NaN: true
 executed cc f64 sin and cos agree with host Ops.interpret_unop within 1 f64 ulp on finite inputs up to 2^1023: true
 executed cc f64 sin and cos match Trig_reference within 2 f64 ulps on finite inputs up to 2^1023: true
+host constant-folded f32 kernel emits no runtime sin/cos call: true
 host constant-folded f32 sin and cos match f32(Ops.interpret_unop) on huge inputs: true
 host constant-folded f32 sin and cos match Trig_reference within 1 f32 ulp on huge inputs: true
+host constant-folded f64 kernel emits no runtime sin/cos call: true
 host constant-folded f64 sin and cos match Ops.interpret_unop on huge inputs: true
 host constant-folded f64 sin and cos match Trig_reference within 2 f64 ulps on huge inputs: true
+Ops.interpret_unop Sin and Cos preserve +-0 and return NaN on +-inf and NaN: true
+Ops.interpret_unop Sin and Cos match Trig_reference within 2 f64 ulps on pinned inputs: true
+Ops.interpret_unop Sin and Cos match Trig_reference within 2 f64 ulps across all f64 exponents 0..1023: true
 on non-Windows, Ops.interpret_unop Sin and Cos are bitwise identical to Float.sin and Float.cos: true

@@ -3418,8 +3418,12 @@ files.
   exponents `0..1023`. On non-MSVCRT toolchains, unforced cc kernels and `Ops.interpret_unop` delegate
   to host libm by design (Linux glibc 2.43's `cos(0x1.6ac5b262ca1ffp+849)` is 7.96 f64 ulps from the
   true value), so `cc_trig_reduction` holds executed cc and host folding to agreement with
-  `Ops.interpret_unop` everywhere, logs host-libm deviation from `Trig_reference` on stderr, and gates
-  its 2-ulp-against-`Trig_reference` executed/folded claims on MSVCRT mingw-w64 (gh-ocannl-2620).
+  `Ops.interpret_unop` everywhere, logs host-libm deviation from `Trig_reference` on stderr, gates
+  its 2-ulp-against-`Trig_reference` executed/folded and direct `Ops.interpret_unop` claims
+  (pinned inputs and `0..1023` sweep) on MSVCRT mingw-w64 (gh-ocannl-2620, gh-ocannl-2617), pins
+  `Ops.interpret_unop` special values everywhere and `Float.sin`/`Float.cos` bit-identity off
+  Windows, and asserts via `Test_utils.Generated.main_logic` that folded kernels emit no runtime
+  `sin`/`cos`/`ocannl_cc_*` call while the executed kernel does.
 
 - **`sqrt`, `rsqrt`, `pow` and `fmod` on the special values, audited** (gh-ocannl-1684; the same
   test, extended: the unary pair joins the op table, the binary pair runs over a grid of ±0, ±inf,

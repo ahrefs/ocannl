@@ -134,6 +134,15 @@ test/operations/canonical_render.ml [renders generated text in memory; run by @t
 test/operations/cc_kernel_outline.ml [reads after the Main logic banner, exempted; run by @test/operations/runtest-cc_kernel_outline; also pins text this scan cannot name: computed fragment]
     "ARRAYJIT_KERNEL_PART void "
 test/operations/cc_march_census.ml [run by @test/operations/runtest-cc_march_census-emission, @test/operations/runtest-cc_march_census-emission-outlined, @test/operations/runtest-cc_march_census-w16_native_foreign, @test/operations/runtest-cc_march_census-w16_native_host, @test/operations/runtest-cc_march_census-w16_wide_foreign, @test/operations/runtest-cc_march_census-w16_wide_host, @test/operations/runtest-cc_march_census-w32_native_foreign, @test/operations/runtest-cc_march_census-w32_native_host, @test/operations/runtest-cc_march_census-w32_wide_foreign, @test/operations/runtest-cc_march_census-w32_wide_host, @test/operations/runtest-cc_march_census-w64_native_foreign, @test/operations/runtest-cc_march_census-w64_native_host, @test/operations/runtest-cc_march_census-w64_wide_foreign, @test/operations/runtest-cc_march_census-w64_wide_host; also pins text this scan cannot name: untraced callback, forwarded parameter, opaque aggregate component, unvalidated haystack]
+test/operations/cc_trig_reduction.ml [run by @test/operations/runtest-cc_trig_reduction]
+    "cos("
+    "cosf("
+    "ocannl_cc_cos("
+    "ocannl_cc_cosf("
+    "ocannl_cc_sin("
+    "ocannl_cc_sinf("
+    "sin("
+    "sinf("
 test/operations/concat_loop_symbols.ml [renders generated text in memory; run by @test/operations/runtest-concat_loop_symbols]
 test/operations/cost_model_floor.ml [renders generated text in memory; run by @test/operations/runtest-cost_model_floor]
 test/operations/cpu_channel_vectors.ml [run by @test/operations/runtest-cpu_channel_vectors]
@@ -696,6 +705,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-cc_march_census-w64_native_host
 @test/operations/runtest-cc_march_census-w64_wide_foreign
 @test/operations/runtest-cc_march_census-w64_wide_host
+@test/operations/runtest-cc_trig_reduction
 @test/operations/runtest-concat_loop_symbols
 @test/operations/runtest-cost_model_floor
 @test/operations/runtest-cpu_channel_vectors
