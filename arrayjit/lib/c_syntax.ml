@@ -4341,38 +4341,20 @@ module C_syntax (B : C_syntax_config) = struct
      [scope_prec_of], so the scan descends into it. *)
   let rng_scope_ids =
     let acc = Hash_set.create (module Low_level.Scope_id) in
-    let rec scan_sc (llsc : Low_level.scalar_t) =
-      match llsc with
-      | Low_level.Local_scope { body; _ } -> scan body
-      | Get_local id -> Hash_set.add get_local_read_ids id
-      | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-      | Get_dynamic { dyn_value = v, _; _ } -> scan_sc v
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scan_sc a;
-          scan_sc b;
-          scan_sc c
-      | Binop (_, (a, _), (b, _)) ->
-          scan_sc a;
-          scan_sc b
-      | Unop (_, (a, _)) -> scan_sc a
-    and scan (llc : Low_level.t) =
+    let rec scan_sc () (llsc : Low_level.scalar_t) =
+      (match llsc with Get_local id -> Hash_set.add get_local_read_ids id | _ -> ());
+      Low_level.fold_scalar_children ~stmt:scan ~scalar:scan_sc ~init:() llsc
+    and scan () (llc : Low_level.t) =
       match llc with
-      | Low_level.Seq (a, b) ->
-          scan a;
-          scan b
-      | For_loop { body; _ } -> scan body
-      | Scan_loop { carried; body; _ } ->
+      | Low_level.Scan_loop { carried; body; _ } ->
           (* gh-ocannl-696: the census sees exactly the statements the renderer emits for a scan --
              the implicit init [prev = init] and rotation [prev = next] are [Set_local]s to it --
              and records the carried ids for the storage-precision pin. *)
           List.iter carried ~f:(fun c ->
               Hash_set.add carried_state_scope_ids c.Low_level.prev;
               Hash_set.add carried_state_scope_ids c.Low_level.next;
-              List.iter (scan_implicit_set_locals c) ~f:scan);
-          scan body
-      | If { cond = c, _; body } ->
-          scan_sc c;
-          scan body
+              List.iter (scan_implicit_set_locals c) ~f:(scan ()));
+          scan () body
       | Set_local (id, v) ->
           if Low_level.mentions_rng_conversion v then Hash_set.add acc id;
           let narrowing =
@@ -4381,18 +4363,10 @@ module C_syntax (B : C_syntax_config) = struct
           Hashtbl.update narrowing_cast_verdicts id ~f:(function
             | Some seen -> seen && narrowing
             | None -> narrowing);
-          scan_sc v
-      | Set { llsc; _ } -> scan_sc llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          scan_sc v;
-          scan_sc llsc
-      | Set_from_vec { arg = a, _; _ } -> scan_sc a
-      | Tile_mma { fallback; _ } -> scan fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          ()
+          scan_sc () v
+      | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:scan_sc ~init:() other
     in
-    Array.iter B.procs ~f:scan;
+    Array.iter B.procs ~f:(scan ());
     acc
 
   let narrowing_cast_scope id =
