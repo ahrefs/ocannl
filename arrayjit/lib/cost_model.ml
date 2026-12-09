@@ -2248,22 +2248,19 @@ let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list
      recognition), keyed by fragment: the backing target as the fragment scope addresses it, or
      [None] where the target's layout declines the scope (the ordinary rendering follows). *)
   let regions = Hashtbl.create (module Tn) in
-  let rec find_regions (c : Low_level.t) =
-    (match Low_level.fragment_region c with
-    | Some r when Set.mem opt.Low_level.simdgroup_fragments r.Low_level.fr_fragment ->
-        Hashtbl.set regions ~key:r.fr_fragment
-          ~data:(operand r.fr_target ~ld:r.fr_target_ld ~idcs:r.fr_target_base)
-    | Some _ | None -> ());
+  let rec find_regions () (c : Low_level.t) =
     match c with
-    | Low_level.Seq (c1, c2) ->
-        find_regions c1;
-        find_regions c2
-    | For_loop { body; _ } | Scan_loop { body; _ } | If { body; _ } -> find_regions body
-    | Tile_mma _ | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_dynamic _
-    | Set_from_vec _ | Set_local _ | Declare_local _ | Workgroup_barrier ->
-        ()
+    (* A fragment region encloses a [Tile_mma]; its scalar fallback holds none. *)
+    | Low_level.Tile_mma _ -> ()
+    | other ->
+        (match Low_level.fragment_region other with
+        | Some r when Set.mem opt.Low_level.simdgroup_fragments r.Low_level.fr_fragment ->
+            Hashtbl.set regions ~key:r.fr_fragment
+              ~data:(operand r.fr_target ~ld:r.fr_target_ld ~idcs:r.fr_target_base)
+        | Some _ | None -> ());
+        Low_level.fold_stmt_children ~stmt:find_regions ~scalar:(fun () _ -> ()) ~init:() other
   in
-  find_regions opt.Low_level.llc;
+  find_regions () opt.Low_level.llc;
   let sites = ref [] in
   let rec go ~scale ~env (c : Low_level.t) =
     match c with
