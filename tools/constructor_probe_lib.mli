@@ -7,8 +7,9 @@
     {2 Diagnostic log grammar}
     - {b Refused (fail closed)}: any line containing ["...TRUNCATED BY DUNE..."] (Dune's ~100 KB
       per-action buffered output cap), any ANSI escape byte ([0x1b]), any line starting with
-      ["Error:"] or ["Error ("], any ["Command exited with code N"] with [N <> 0], and any
-      ["Warning 8"] line with no preceding parsed ["File \"...\""] location header.
+      ["Error:"] or ["Error ("], any ["Command exited with code N"] with [N <> 0], any
+      ["Command got signal "] line, and any ["Warning 8"] line with no preceding parsed
+      ["File \"...\""] location header.
     - {b Accepted location headers}: ["File \"<path>\", line <L>, characters <C1>-<C2>:"],
       ["File \"<path>\", lines <L1>-<L2>, characters <C1>-<C2>:"], and the same two forms without
       [", characters ..."].
@@ -17,7 +18,8 @@
       Any other non-blank line clears the pending location so a stale header cannot attach to a
       later warning.
     - {b Accepted warning lines}: ["Warning 8 [partial-match]:"] or ["Warning 8:"] followed by zero
-      or more continuation lines indented by at least two spaces (the counterexample block). Other
+      or more counterexample continuation lines (both OCaml 5.3 unindented and OCaml 5.4+ indented
+      forms), stopping at a blank line or the next ["File \"...\""] / ["Warning "] header. Other
       ["Warning <n>"] diagnostics clear the pending location and are ignored.
     - {b Deduplication}: exact [(file, start_line, end_line, start_char, end_char, example)] tuples
       are collapsed because [dune build @check] compiles libraries in both bytecode ([.cmo]) and
@@ -81,9 +83,13 @@ val filter_by_ctor : ctor:string -> site list -> (site list * int, string) Resul
     [(kept, filtered_out_count)]. *)
 
 val enclosing_defs_of_source :
-  filename:string -> source:string -> lines:int list -> ((int * string) list, string) Result.t
-(** Parse [source] with [Ppxlib.Parse.implementation] and return [(line, enclosing_def)] for each
-    requested line. *)
+  filename:string ->
+  source:string ->
+  positions:(int * int option) list ->
+  ((int * int option * string) list, string) Result.t
+(** Parse [source] with [Ppxlib.Parse.implementation] and return [(line, col_opt, enclosing_def)]
+    for each requested [(line, start_char)] position. When [col_opt] is [Some col], containment uses
+    exact [(line, column)] spans so same-line definitions are distinguished. *)
 
 val build_report :
   ?ctor:string ->

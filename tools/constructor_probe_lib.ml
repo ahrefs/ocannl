@@ -222,7 +222,8 @@ let parse_log text =
                 OCAMLPARAM='_,warn-error=-a,error-style=short' and fix any type errors before \
                 counting"
                idx line)
-        else if is_nonzero_command_exit line then
+        else if is_nonzero_command_exit line || String.is_prefix line ~prefix:"Command got signal "
+        then
           Error
             (Printf.sprintf
                "log line %d: build command failed (%s); fix build errors before counting" idx line)
@@ -245,9 +246,14 @@ let parse_log text =
                            "log line %d: Warning 8 without a preceding parsed File location header"
                            idx)
                   | Some loc ->
+                      let is_example_stop l =
+                        String.is_empty (String.strip l)
+                        || Option.is_some (parse_file_header l)
+                        || String.is_prefix l ~prefix:"Warning "
+                      in
                       let rec take_example ex_acc rem cur_idx =
                         match rem with
-                        | l :: tl when String.is_prefix l ~prefix:"  " ->
+                        | l :: tl when not (is_example_stop l) ->
                             take_example (l :: ex_acc) tl (cur_idx + 1)
                         | _ -> (List.rev ex_acc, rem, cur_idx)
                       in
@@ -310,28 +316,45 @@ let rec is_function_expr (expr : Ppxlib.Parsetree.expression) =
   | Pexp_extension (_, PStr [ { pstr_desc = Pstr_eval (e, _); _ } ]) -> is_function_expr e
   | _ -> false
 
-let enclosing_defs_of_source ~filename ~source ~lines =
+let pos_in_loc ~(loc : Ppxlib.Location.t) (line, col_opt) =
+  let sl = loc.loc_start.pos_lnum in
+  let el = loc.loc_end.pos_lnum in
+  match col_opt with
+  | None -> sl <= line && line <= el
+  | Some col ->
+      let sc = loc.loc_start.pos_cnum - loc.loc_start.pos_bol in
+      let ec = loc.loc_end.pos_cnum - loc.loc_end.pos_bol in
+      let after_start = line > sl || (line = sl && col >= sc) in
+      let before_end = line < el || (line = el && col <= ec) in
+      after_start && before_end
+
+let pos_key (line, col_opt) =
+  match col_opt with None -> Printf.sprintf "%d:*" line | Some c -> Printf.sprintf "%d:%d" line c
+
+let enclosing_defs_of_source ~filename ~source ~positions =
   let lexbuf = Lexing.from_string source in
   Lexing.set_filename lexbuf filename;
   match Ppxlib.Parse.implementation lexbuf with
   | exception exn ->
       Error (Printf.sprintf "%s: failed to parse OCaml source: %s" filename (Exn.to_string exn))
   | structure ->
-      let targets = Set.of_list (module Int) lines in
-      let best : (int * int * string) Hashtbl.M(Int).t = Hashtbl.create (module Int) in
+      let unique_positions =
+        List.dedup_and_sort positions ~compare:(fun (l1, c1) (l2, c2) ->
+            match Int.compare l1 l2 with 0 -> compare_int_opt c1 c2 | c -> c)
+      in
+      let best : (int * int * string) Hashtbl.M(String).t = Hashtbl.create (module String) in
       let record_scope ~depth ~(loc : Ppxlib.Location.t) ~path =
         if (not loc.loc_ghost) && not (List.is_empty path) then
-          let s = loc.loc_start.pos_lnum in
-          let e = loc.loc_end.pos_lnum in
-          let span = Int.max 0 (e - s) in
+          let span = Int.max 0 (loc.loc_end.pos_cnum - loc.loc_start.pos_cnum) in
           let label = String.concat ~sep:"." (List.rev path) in
-          Set.iter targets ~f:(fun target_line ->
-              if s <= target_line && target_line <= e then
-                match Hashtbl.find best target_line with
-                | None -> Hashtbl.set best ~key:target_line ~data:(depth, span, label)
+          List.iter unique_positions ~f:(fun pos ->
+              if pos_in_loc ~loc pos then
+                let key = pos_key pos in
+                match Hashtbl.find best key with
+                | None -> Hashtbl.set best ~key ~data:(depth, span, label)
                 | Some (prev_depth, prev_span, _) ->
                     if depth > prev_depth || (depth = prev_depth && span < prev_span) then
-                      Hashtbl.set best ~key:target_line ~data:(depth, span, label))
+                      Hashtbl.set best ~key ~data:(depth, span, label))
       in
       let path_ref = ref [] in
       let with_scope name ~loc f =
@@ -391,11 +414,13 @@ let enclosing_defs_of_source ~filename ~source ~lines =
       in
       walker#structure structure;
       let resolved =
-        List.map lines ~f:(fun line ->
+        List.map positions ~f:(fun ((line, col_opt) as pos) ->
             let label =
-              match Hashtbl.find best line with Some (_, _, l) -> l | None -> "<top-level>"
+              match Hashtbl.find best (pos_key pos) with
+              | Some (_, _, l) -> l
+              | None -> "<top-level>"
             in
-            (line, label))
+            (line, col_opt, label))
       in
       Ok resolved
 
@@ -422,17 +447,25 @@ let build_report ?ctor ~read_file log_text =
                     match read_file file with
                     | Error msg -> Error (Printf.sprintf "cannot read source file %s: %s" file msg)
                     | Ok source -> (
-                        let req_lines = List.map file_sites ~f:(fun s -> s.start_line) in
-                        match enclosing_defs_of_source ~filename:file ~source ~lines:req_lines with
+                        let req_positions =
+                          List.map file_sites ~f:(fun s -> (s.start_line, s.start_char))
+                        in
+                        match
+                          enclosing_defs_of_source ~filename:file ~source ~positions:req_positions
+                        with
                         | Error _ as e -> e
-                        | Ok pairs ->
-                            let by_line =
-                              Hashtbl.of_alist_multi (module Int) pairs
-                              |> Hashtbl.map ~f:List.hd_exn
-                            in
+                        | Ok triples ->
+                            let by_pos = Hashtbl.create (module String) in
+                            List.iter triples ~f:(fun (line, col_opt, label) ->
+                                Hashtbl.set by_pos ~key:(pos_key (line, col_opt)) ~data:label);
                             let items =
                               List.map file_sites ~f:(fun site ->
-                                  { site; enclosing_def = Hashtbl.find_exn by_line site.start_line })
+                                  {
+                                    site;
+                                    enclosing_def =
+                                      Hashtbl.find_exn by_pos
+                                        (pos_key (site.start_line, site.start_char));
+                                  })
                             in
                             Ok (List.rev_append items prev))))
           in

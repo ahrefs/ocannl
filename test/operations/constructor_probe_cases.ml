@@ -42,6 +42,35 @@ let () =
         && List.equal String.equal (List.map sites ~f:(fun s -> s.file)) [ "a.ml"; "a.ml"; "b.ml" ]
         && List.equal Int.equal (List.map sites ~f:(fun s -> s.start_line)) [ 5; 12; 9 ]);
 
+  (* OCaml 5.3 prints Warning 8 counterexamples at column 0 (no leading two-space indent). *)
+  let ocaml53_log =
+    String.concat ~sep:"\n"
+      [
+        "File \"a.ml\", line 5, characters 2-10:";
+        "Warning 8 [partial-match]: this pattern-matching is not exhaustive.";
+        "Here is an example of a case that is not matched:";
+        "Probe_stmt _";
+        "File \"a.ml\", line 12, characters 2-10:";
+        "Warning 8 [partial-match]: this pattern-matching is not exhaustive.";
+        "Here is an example of a case that is not matched: Probe_stmt _";
+        "";
+        "File \"a.ml\", line 20, characters 2-10:";
+        "Warning 8 [partial-match]: this pattern-matching is not exhaustive.";
+        "Here is an example of a case that is not matched:";
+        "Other_ctor";
+      ]
+  in
+  p "unindented OCaml 5.3 counterexamples parse and survive constructor filtering"
+    (match Lib.parse_log ocaml53_log with
+    | Error _ -> false
+    | Ok { raw_count; sites } -> (
+        raw_count = 3
+        &&
+        match Lib.filter_by_ctor ~ctor:"Probe_stmt" sites with
+        | Ok (kept, dropped) ->
+            dropped = 1 && List.equal Int.equal (List.map kept ~f:(fun s -> s.start_line)) [ 5; 12 ]
+        | Error _ -> false));
+
   (* 2. Bytecode + native duplicate emissions collapse while preserving raw_count. *)
   let dup_log =
     String.concat ~sep:"\n"
@@ -81,6 +110,7 @@ let () =
          Error (warning 8 [partial-match]): this pattern-matching is not exhaustive.\n",
         "compiler error" );
       ("nonzero command exit", "Command exited with code 2.\n", "build command failed");
+      ("command killed by signal", "Command got signal SIGKILL.\n", "build command failed");
       ( "orphan Warning 8 with no header",
         "Warning 8 [partial-match]: this pattern-matching is not exhaustive.\n",
         "without a preceding" );
@@ -171,27 +201,52 @@ let () =
   in
   let expected_defs =
     [
-      (3, "top_fn");
-      (5, "top_fn.loop");
-      (11, "sibling_fn");
-      (16, "Inner.tagged");
-      (23, "Make.f.helper");
-      (29, "probe case");
-      (33, "()");
+      (3, None, "top_fn");
+      (5, None, "top_fn.loop");
+      (11, None, "sibling_fn");
+      (16, None, "Inner.tagged");
+      (23, None, "Make.f.helper");
+      (29, None, "probe case");
+      (33, None, "()");
     ]
   in
   p "AST attribution resolves top-level, mutual, nested function, module, functor, and ppx bindings"
     (match
        Lib.enclosing_defs_of_source ~filename:"sample.ml" ~source:sample_ml
-         ~lines:(List.map expected_defs ~f:fst)
+         ~positions:(List.map expected_defs ~f:(fun (l, c, _) -> (l, c)))
      with
     | Error _ -> false
     | Ok actual ->
-        List.equal (fun (l1, d1) (l2, d2) -> l1 = l2 && String.equal d1 d2) actual expected_defs);
+        List.equal
+          (fun (l1, c1, d1) (l2, c2, d2) ->
+            l1 = l2 && Option.equal Int.equal c1 c2 && String.equal d1 d2)
+          actual expected_defs);
+
+  let same_line_ml = "let f x = let g = function 0 -> 0 in match x with 0 -> 1\n" in
+  let same_line_log =
+    String.concat ~sep:"\n"
+      [
+        "File \"one.ml\", line 1, characters 18-33:";
+        "Warning 8 [partial-match]: this pattern-matching is not exhaustive.";
+        "  Here is an example of a case that is not matched: Probe _";
+        "File \"one.ml\", line 1, characters 37-56:";
+        "Warning 8 [partial-match]: this pattern-matching is not exhaustive.";
+        "  Here is an example of a case that is not matched: Probe _";
+      ]
+  in
+  p "diagnostic character columns distinguish same-line enclosing definitions"
+    (match
+       Lib.build_report ~ctor:"Probe"
+         ~read_file:(function "one.ml" -> Ok same_line_ml | p -> Error ("missing " ^ p))
+         same_line_log
+     with
+    | Error _ -> false
+    | Ok rep -> String.equal (Lib.render_tsv rep) "one.ml\tf\t1\none.ml\tf.g\t1\n");
 
   p "unparsable OCaml source fails closed"
     (is_error_with "failed to parse"
-       (Lib.enclosing_defs_of_source ~filename:"broken.ml" ~source:"let x = (" ~lines:[ 1 ]));
+       (Lib.enclosing_defs_of_source ~filename:"broken.ml" ~source:"let x = ("
+          ~positions:[ (1, None) ]));
 
   (* 6. End-to-end build_report, TSV roundtrip, malformed TSV refusals, and diff. *)
   let read_file = function "sample.ml" -> Ok sample_ml | path -> Error ("missing " ^ path) in

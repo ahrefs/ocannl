@@ -964,20 +964,24 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   probed variant in its `.ml` (and `.mli` if exposed) — child-bearing for a recursive tree type
   (`| Probe_stmt of t`, `| Probe_scalar of scalar_t`), nullary for a leaf-only type (`| Probe_leaf`)
   — and compile `@check` in a CPU slot into a fresh scratch build directory with
-  `CLICOLOR=0 OCAMLPARAM='_,warn-error=-a,error-style=short' dune build @check --build-dir <scratch>/probe-build -j 4 > <scratch>/probe.log 2>&1`.
+  `CLICOLOR=0 OCAMLPARAM='_,warn-error=-a,error-style=short' dune build @check --cache=disabled --build-dir <scratch>/probe-build -j 4 > <scratch>/probe.log 2>&1`.
   The leading `_` in `OCAMLPARAM` appends flags after Dune's dev `-warn-error` so warning 8 stays
-  non-fatal without changing profiles; a fresh `--build-dir` keeps `_build/` clean and avoids Dune
-  serving cached objects with zero warnings on a repeated edit. Before reverting the probe edit (so
-  source line numbers match the compiled files with zero shift; or pass `--root <dir>` for a
+  non-fatal without changing profiles; a fresh `--build-dir` keeps `_build/` clean and bypasses
+  local memo, while `--cache=disabled` stops Dune's shared cache from restoring compiled objects
+  without re-emitting their warnings on a repeated probe. Verify that Dune exited `0` before
+  counting (never feed an aborted or killed build's log into `report`). Before reverting the probe
+  edit (so source positions match the compiled files with zero shift; or pass `--root <dir>` for a
   detached base worktree), run
   `dune exec tools/constructor_probe.exe -- report --ctor <Probe_name> --tsv <scratch>/probe.log > <scratch>/head.tsv`
   (drop `--tsv` for a human summary; `tools/constructor_probe.exe` links only `base`, `stdio` and
   `ppxlib`, so it does not recompile `arrayjit`), revert the probe edit immediately, repeat at base,
   and compare with `dune exec tools/constructor_probe.exe -- diff <scratch>/base.tsv <scratch>/head.tsv`.
-  The tool fails closed on Dune truncation, ANSI escapes, compiler errors, nonzero command exits and
-  orphan warning-8 lines, collapses bytecode (`.cmo`) plus native (`.cmx`) duplicate emissions from
-  `@check` (which otherwise double-count every library module), and attributes each site to its
-  enclosing OCaml definition via `Ppxlib.Parse.implementation`. Two constructors in one contextual
+  The tool fails closed on Dune truncation, ANSI escapes, compiler errors, nonzero command exits,
+  killed commands (`Command got signal`) and orphan warning-8 lines, collapses bytecode (`.cmo`)
+  plus native (`.cmx`) duplicate emissions from `@check` (which otherwise double-count every
+  library module), accepts both OCaml 5.3 unindented and OCaml 5.4+ indented counterexamples, and
+  attributes each site to its enclosing OCaml definition via `Ppxlib.Parse.implementation` using
+  `(line, column)` spans so same-line definitions stay distinct. Two constructors in one contextual
   build once appeared to skip lines 7692–9609 of `arrayjit/lib/low_level.ml`; that is NOT an OCaml
   `parmatch` limit, it is Dune's ~100 KB per-action buffered output cap (50 KB head +
   `...TRUNCATED BY DUNE...` + 50 KB tail, reproduced at 100,079 vs 111,951 bytes, dropping 16 of 156
