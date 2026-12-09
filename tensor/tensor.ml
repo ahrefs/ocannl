@@ -2671,6 +2671,7 @@ module For_testing = struct
     @ List.concat_map ck.ck_nodes ~f:Tn.open_snapshot_differences
     @ Shape.Checkpoint.differences ck.ck_shape
 
+  let is_bprop_handed_out t = equal_handout t.consumption.bprop Taken
   let forward_conflicts_by_cells t = List.map (forward_conflicts t) ~f:(fun c -> c.oc_name)
 
   let forward_conflicts_by_live_roots t =
