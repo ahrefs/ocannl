@@ -541,11 +541,18 @@ curried form.</p>
 <td><code>=@-</code>, <code>=:@-</code></td>
 </tr>
 <tr>
-<td><code>threefry4x32</code></td>
+<td><code>threefry4x32_crypto</code></td>
 <td><code>^^^^</code></td>
 <td>pointwise</td>
-<td><code>Threefry4x32</code></td>
-<td><code>=^^^^</code>, <code>=:^^^^</code></td>
+<td><code>Threefry4x32_crypto</code></td>
+<td>none</td>
+</tr>
+<tr>
+<td><code>threefry4x32_light</code></td>
+<td><code>^^</code></td>
+<td>pointwise</td>
+<td><code>Threefry4x32_light</code></td>
+<td>none</td>
 </tr>
 </tbody>
 </table>
@@ -2460,9 +2467,10 @@ like on a capture reference made outside it, forcing dims or
 projections, a body that cannot run on tracers – stays unschemed, once
 the trace’s rewind succeeded. It is a valid function, and its
 applications report what they always reported. The refusal is printed to
-stderr once per function and reason in a process
-(<code>OCANNL warning: the shape scheme of &lt;function&gt; was refused ...</code>),
-with the reason rendered as a shape error is. Opting out,
+stderr once per function and reason in a session
+(<code>OCANNL warning: the shape scheme of &lt;function&gt; was refused ...</code>,
+reset by <code>Tensor.unsafe_reinitialize</code>), with the reason
+rendered as a shape error is. Opting out,
 <code>op_shape_schemes=off</code>, and a closure built inside another
 function’s trace (built again, and traced, when that function is
 applied) print nothing.</p>
