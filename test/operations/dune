@@ -6418,6 +6418,17 @@
  (action
   (diff config_var_warnings.expected config_var_warnings.actual)))
 
+; gh-ocannl-2683: warning-8 constructor-probe log parser, AST enclosing-definition attribution,
+; fail-closed refusals, and base-vs-head TSV diff.
+
+(test
+ ; ocannl-backend: none -- parses synthetic probe logs and OCaml snippets, with no backend.
+ (name constructor_probe_cases)
+ (package neural_nets_lib)
+ (modules constructor_probe_cases)
+ (deps ocannl_config)
+ (libraries base constructor_probe_lib arrayjit.verdict))
+
 (test
  (name consume_code_replay)
  (package neural_nets_lib)

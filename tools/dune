@@ -165,3 +165,17 @@
  (name extract_winner_fixture)
  (modules extract_winner_fixture)
  (libraries base stdio winner_fixture))
+
+; gh-ocannl-2683: parse warning-8 diagnostics from a constructor-probe build log, attribute each
+; deduplicated site to its enclosing OCaml definition via ppxlib, and diff base vs head TSVs.
+
+(library
+ (name constructor_probe_lib)
+ (package neural_nets_lib)
+ (modules constructor_probe_lib)
+ (libraries base stdio ppxlib))
+
+(executable
+ (name constructor_probe)
+ (modules constructor_probe)
+ (libraries base stdio constructor_probe_lib))
