@@ -3,12 +3,19 @@ the ownerless, the unmarked and the unrelated library name no owner: true
 a long routine name is cut to a whole-character prefix and a digest within the limit: true
 this process is seen as running: true
 the departed library's process is seen as gone: true
-the first child compiled and ran its routine: true
-the child's startup removed the temporary libraries of a process no longer running: true
-the child's startup kept the temporary library of a running process: true
-the child's startup kept a gone process's library written too recently to be past loading: true
-the child's startup left the ownerless, the unmarked and the unrelated library alone: true
+a process that links Utils and compiles nothing exited cleanly: true
+Utils initialization removed no temporary library: true
+a kept-library cc compile exited cleanly: true
+the kept-library child kept its library in its working directory: true
+a kept-library cc compile removed no temporary library: true
+the first child compiled and ran its routines: true
+the first child's first temporary-library allocation removed the temporary libraries of a process no longer running: true
+the sweep kept the temporary library of a running process: true
+the sweep kept a gone process's library written too recently to be past loading: true
+the sweep left the ownerless, the unmarked and the unrelated library alone: true
+a second temporary-library allocation in the same process did not re-sweep: true
 the first child's loaded library outlived it, named after its owner: true
 the second child compiled and ran its routine: true
-the second child's startup removed every library the first child left: true
-the running process's library survived the second child's startup too: true
+the second child's first temporary-library allocation removed the late departed library: true
+the second child's first temporary-library allocation removed every library the first child left: true
+the running process's library survived the second child's sweep too: true

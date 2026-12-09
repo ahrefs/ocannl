@@ -1465,11 +1465,9 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
   let libname =
     if library_owned then
       (* Named after its owner: where the removal below fails -- Windows, for a routine alive at
-         exit -- a later process's startup removes it once this process is gone (gh-ocannl-1268). *)
-      Stdlib.Filename.temp_file
-        (Utils.temp_library_prefix ~pid:(Utils.os_process_id ()) ~nonce:(Utils.process_nonce ())
-           ~run_id base_name)
-        Utils.dynamic_library_extension
+         exit -- a later process's first temporary-library allocation removes it once this process
+         is gone (gh-ocannl-1268, gh-ocannl-2710). *)
+      Utils.temp_library_file ~run_id base_name
     else
       (* Kept beside the kernel's [build_files/] source, named apart per process as well as per
          compile, since concurrent processes of one executable share that directory
@@ -1757,16 +1755,16 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
          into it, and the dlclose can drop libgomp itself (loaded only as this object's dependency)
          under its parked workers. Observed as a SIGSEGV shortly after a routine was collected
          (ubuntu CI, PR #97). Leak the mapping instead; kernels are small. A Windows library whose
-         removal is pending therefore stays on disk until a later process's startup sweeps it
-         (gh-ocannl-1268): nothing unmaps it before exit. *)
+         removal is pending therefore stays on disk until a later process's first temporary-library
+         allocation sweeps it (gh-ocannl-1268, gh-ocannl-2710): nothing unmaps it before exit. *)
       ()
   | `Dispatch | `None ->
       let%track7_sexp finalize (lib : library) : unit =
         Dl.dlclose ~handle:lib.lib;
         (* After the unload, never before: Windows deletes a DLL only once nothing maps it. OCaml
            runs no finalisers at exit, so on Windows only a routine collected before exit gets its
-           library removed here; the rest wait for a later process's startup sweep
-           (gh-ocannl-1268). *)
+           library removed here; the rest wait for a later process's first temporary-library
+           allocation sweep (gh-ocannl-1268, gh-ocannl-2710). *)
         if removal_pending then remove lib.libname;
         Alloc_census.count_module_unloaded ()
       in
