@@ -74,9 +74,14 @@ let compile_and_run ~name ~scale ~bias () =
   let%op y = (s *. x) + b in
   Train.set_materialized y.value;
   let comp = Train.forward y in
-  let ctx, compiled = Context.compile ~name ctx comp Ir.Indexing.Empty in
+  let (ctx, compiled), cost =
+    Ir.Compile_cost.with_census (fun () -> Context.compile ~name ctx comp Ir.Indexing.Empty)
+  in
   let ctx = Context.run ctx compiled in
   p ("the child runs on cc (" ^ name ^ ")") (String.equal (Context.backend_name ctx) "cc");
+  p
+    ("the child's compile was cold (" ^ name ^ ")")
+    (cost.Ir.Compile_cost.kernels_compiled > 0 && cost.Ir.Compile_cost.kernels_reused = 0);
   p_alli
     (Printf.sprintf "the child's routine computes %dx + %d (%s)" scale bias name)
     ~min:16
