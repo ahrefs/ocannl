@@ -2060,19 +2060,20 @@ let select_arm_is_load_free scalar =
   in
   fold_scalar ~policy ~hooks ~init:true scalar
 
-(* See the interface: the select a backend may render as a branchless blend (gh-ocannl-1622). Ahead
-   of the read collector, which charges such a select's arms by their union on a blending backend
-   (gh-ocannl-1775). *)
 (* Whether [s] mentions an embedded index syntactically (discarded operands included, [Local_scope]
-   bodies excluded — a lowering guard splices its comparison in place, never behind a scope).
-   Shared by {!speculable_select} and {!unguarded_read_violation}'s [never_blends] check so both
-   agree on which select/gate conditions never blend. *)
+   bodies excluded — a lowering guard splices its comparison in place, never behind a scope, and the
+   only pass minting [Get_local] for an expression ([hoist_cross_statement_cse]) replaces
+   [Local_scope]s, never a guard). Shared by {!speculable_select} and {!unguarded_read_violation}'s
+   [never_blends] check so both agree on which select/gate conditions never blend. *)
 let rec cond_mentions_index (s : scalar_t) =
   match s with
   | Embed_index _ -> true
   | Local_scope _ -> false
   | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:cond_mentions_index s
 
+(* See the interface: the select a backend may render as a branchless blend (gh-ocannl-1622). Ahead
+   of the read collector, which charges such a select's arms by their union on a blending backend
+   (gh-ocannl-1775). *)
 let speculable_select ~(cond : scalar_t) ~(arms : scalar_arg list) =
   (* Whether evaluating [s] RENDERED AT [prec] is safe whatever the select's condition is. The
      precision is the one [C_syntax.pp_scalar_op] renders each operand at -- the operator's own for
@@ -12853,7 +12854,8 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
   let plc = optim_ctx.placements in
   let max_visits = virtualize_settings.max_visits in
   let reduction_cap = virtualize_settings.max_inline_reduction in
-  let exceeds_reduction_cap extent = reduction_cap >= 0 && extent > reduction_cap in
+  let reduction_capped = reduction_cap >= 0 in
+  let exceeds_reduction_cap extent = reduction_capped && extent > reduction_cap in
   let subject_to_visit_cap ~is_complex =
     is_complex || not virtualize_settings.inline_simple_computations
   in
@@ -12985,7 +12987,7 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
         if exceeds_reduction_cap traced.inline_reduction_extent then
           land_on_cap traced Inline_reduction_cap
         else if
-          reduction_cap >= 0 && Lazy.force replay_cap_allowed
+          reduction_capped && Lazy.force replay_cap_allowed
           && (Lazy.force affine_replay_cap) ~cap:reduction_cap tn
         then land_on_cap traced Inline_reduction_cap;
       (* Visit cap (gh-554): the retired tracer's sampled per-cell counts, as an exact-or-upper
