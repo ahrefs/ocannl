@@ -1232,4 +1232,56 @@ let () =
          List.is_empty (unindexed_visits_scalar (scalar_sample ctor))))
     ~f:(fun ctor ->
       let sc = scalar_sample ctor in
-      phys_equal (LL.map_scalar_children ~stmt:Fn.id ~scalar:Fn.id sc) sc)
+      phys_equal (LL.map_scalar_children ~stmt:Fn.id ~scalar:Fn.id sc) sc);
+  (* Row D2: [exists_stmt_children] / [exists_scalar_children] visit the same children in the same
+     order as the folds when returning [false], and stop at the first [true] child. *)
+  let exists_visits_stmt ?(stop_at = -1) c =
+    let log = ref [] in
+    let step v =
+      let idx = List.length !log in
+      log := v :: !log;
+      idx = stop_at
+    in
+    let found =
+      LL.exists_stmt_children
+        ~stmt:(fun s -> step (V_stmt s))
+        ~scalar:(fun s -> step (V_scalar s))
+        ~idx:(fun ix -> step (V_idx ix))
+        c
+    in
+    (found, List.rev !log)
+  in
+  let exists_visits_scalar ?(stop_at = -1) sc =
+    let log = ref [] in
+    let step v =
+      let idx = List.length !log in
+      log := v :: !log;
+      idx = stop_at
+    in
+    let found =
+      LL.exists_scalar_children
+        ~stmt:(fun s -> step (V_stmt s))
+        ~scalar:(fun s -> step (V_scalar s))
+        ~idx:(fun ix -> step (V_idx ix))
+        sc
+    in
+    (found, List.rev !log)
+  in
+  p_all "exists_stmt_children visits the same children in order as fold_stmt_children"
+    all_of_stmt_ctor ~f:(fun ctor ->
+      let st = stmt_sample ctor in
+      let found, visits = exists_visits_stmt st in
+      (not found) && same_visits visits (fold_visits_stmt st));
+  p_all "exists_scalar_children visits the same children in order as fold_scalar_children"
+    all_of_scalar_ctor ~f:(fun ctor ->
+      let sc = scalar_sample ctor in
+      let found, visits = exists_visits_scalar sc in
+      (not found) && same_visits visits (fold_visits_scalar sc));
+  p_all "exists_stmt_children short-circuits at the first matching child" multi_child_stmts
+    ~f:(fun st ->
+      let found, visits = exists_visits_stmt ~stop_at:0 st in
+      found && List.length visits = 1);
+  p_all "exists_scalar_children short-circuits at the first matching child" multi_child_scalars
+    ~f:(fun sc ->
+      let found, visits = exists_visits_scalar ~stop_at:0 sc in
+      found && List.length visits = 1)

@@ -758,6 +758,26 @@ let fold_scalar_children ~(stmt : 'a -> t -> 'a) ~(scalar : 'a -> scalar_t -> 'a
   | Binop (_, (v1, _), (v2, _)) -> scalar (scalar init v1) v2
   | Ternop (_, (v1, _), (v2, _), (v3, _)) -> scalar (scalar (scalar init v1) v2) v3
 
+(* Shared short-circuit signal for [exists_stmt_children] / [exists_scalar_children]; caught before
+   returning so nested calls are re-entrant without per-call exception allocation. *)
+exception Exists_found
+
+let exists_stmt_children ~(stmt : t -> bool) ~(scalar : scalar_t -> bool)
+    ?(idx : (Indexing.axis_index -> bool) option) (c : t) : bool =
+  let check f () x = if f x then Exn.raise_without_backtrace Exists_found in
+  let idx = Option.map idx ~f:check in
+  match fold_stmt_children ~stmt:(check stmt) ~scalar:(check scalar) ?idx ~init:() c with
+  | () -> false
+  | exception Exists_found -> true
+
+let exists_scalar_children ~(stmt : t -> bool) ~(scalar : scalar_t -> bool)
+    ?(idx : (Indexing.axis_index -> bool) option) (sc : scalar_t) : bool =
+  let check f () x = if f x then Exn.raise_without_backtrace Exists_found in
+  let idx = Option.map idx ~f:check in
+  match fold_scalar_children ~stmt:(check stmt) ~scalar:(check scalar) ?idx ~init:() sc with
+  | () -> false
+  | exception Exists_found -> true
+
 let rec map_indices ~fidx (c : t) : t =
   map_stmt_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx c
 
@@ -6869,9 +6889,9 @@ let ienv_extend ienv sym ~from_ ~to_ =
     The result is guard-relative: a statement simplified under a condition is valid only where that
     condition holds, exactly as a statement simplified under a loop range is valid only within it.
     Nothing in [optimize_proc] moves statements across an [If] afterwards
-    ([hoist_cross_statement_cse] descends only into [Seq]/[For_loop] and never lifts a guarded
-    body), and a schedule transform that relocates code owes the same re-derivation it already owes
-    for loop extents (docs/design/schedule-ir-optops.md §2). *)
+    ([hoist_cross_statement_cse] descends only into [Seq]/[For_loop]/[Scan_loop] and never lifts a
+    guarded body), and a schedule transform that relocates code owes the same re-derivation it
+    already owes for loop extents (docs/design/schedule-ir-optops.md §2). *)
 
 (* Integer-affine view of a scalar as [(coefficient, symbol) terms, constant offset]; [None] for
    anything that is not an integer index expression. *)
