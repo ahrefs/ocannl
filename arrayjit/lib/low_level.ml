@@ -8966,25 +8966,19 @@ let has_accumulation (llc : t) : bool =
         true
     | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:(scalar_reads ~read) sc
   in
-  fold_statement_positions ~init:false llc ~statement:(fun _ found stmt ->
-      if found then Access_fold.Prune true
-      else
-        match classify_statement stmt with
-        (* gh-ocannl-696: a loop-carried dependency by construction; gh-466: a dynamic scatter
-           accumulates by construction; [Tile_mma] accumulates by construction. *)
-        | Scan | Dynamic_write _ | Cooperative_write _ -> Prune true
-        | Indexed_write (tn, _) -> (
-            match stmt with
-            | Set { llsc; _ } ->
-                if scalar_reads ~read:(`Tn tn) llsc then Prune true else Continue false
-            | _ -> Continue false)
-        | Local_write -> (
-            match stmt with
-            | Set_local (id, sc) ->
-                if scalar_reads ~read:(`Local id) sc then Prune true else Continue false
-            | _ -> Continue false)
-        | Zero_write _ | Benign | Structural | Local_decl | Guard | Sync_effect | Opaque_effect ->
-            Continue false)
+  let rec loop (c : t) : bool =
+    match classify_statement c with
+    (* gh-ocannl-696: a loop-carried dependency by construction; gh-466: a dynamic scatter
+       accumulates by construction; [Tile_mma] accumulates by construction. *)
+    | Scan | Dynamic_write _ | Cooperative_write _ -> true
+    | Indexed_write (tn, _) -> (
+        match c with Set { llsc; _ } -> scalar_reads ~read:(`Tn tn) llsc | _ -> false)
+    | Local_write -> (
+        match c with Set_local (id, sc) -> scalar_reads ~read:(`Local id) sc | _ -> false)
+    | Zero_write _ | Benign | Structural | Local_decl | Guard | Sync_effect | Opaque_effect ->
+        exists_stmt_children ~stmt:loop ~scalar:(Fn.const false) c
+  in
+  loop llc
 
 exception Impure_scope of string
 
