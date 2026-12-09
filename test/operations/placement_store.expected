@@ -44,6 +44,10 @@ a replay's one search is a schedule-cache replay: true
 a replay's one search tunes the lowering the recorded decision was measured on: true
 after a failed replay, the routine computes the right values: true
 a failed replay is not reported; the arms it falls back to report in position: true
+after a failed replay compile, the routine computes the right values: true
+a replay compile fault fires once, before any public arm report arrives: true
+a failed replay compile is not reported; the fallback arms report Run 1's A and B lowerings in order: true
+after a failed replay compile, the ship is not a placement replay and names the returned routine: true
 the entry the store holds is reproduced by a fresh lowering of its decision: true
 the forced run's routine computes the right values: true
 a forced arm searches both arms whatever the store holds: true
