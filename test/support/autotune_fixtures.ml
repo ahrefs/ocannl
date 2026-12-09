@@ -19,8 +19,8 @@ let queued_batch_depth = Autotune.queued_batch_depth_with_cap ~max_depth:deep_qu
 (* The affine refinement between two batch observations, at the CUDA/HIP cap, without its fit. *)
 let refine_queued_batch_depth_between ~base_depth ~base_ms ~probe_depth ~probe_ms =
   let depth, wall_ms, (_ : Autotune.affine_fit) =
-    Autotune.fit_queued_batch_depth_between_with_cap ~min_depth:1 ~max_depth:deep_queue_cap
-      ~base_depth ~base_ms ~probe_depth ~probe_ms
+    Autotune.fit_queued_batch_depth_between_with_cap ~keep_depth2_base:false
+      ~max_depth:deep_queue_cap ~base_depth ~base_ms ~probe_depth ~probe_ms
   in
   (depth, wall_ms)
 

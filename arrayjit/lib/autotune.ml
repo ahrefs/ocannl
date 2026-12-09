@@ -1293,8 +1293,8 @@ type affine_fit = {
   verdict : fit_verdict;
 }
 
-let fit_queued_batch_depth_between_with_cap ~min_depth ~max_depth ~base_depth ~base_ms ~probe_depth
-    ~probe_ms =
+let fit_queued_batch_depth_between_with_cap ~keep_depth2_base ~max_depth ~base_depth ~base_ms
+    ~probe_depth ~probe_ms =
   let retry_depth =
     if probe_depth >= max_depth / 2 then max_depth
     else Int.min max_depth (Int.max (probe_depth + 1) (2 * probe_depth))
@@ -1317,19 +1317,6 @@ let fit_queued_batch_depth_between_with_cap ~min_depth ~max_depth ~base_depth ~b
       let fixed_ms = base_ms -. (marginal_ms *. Float.of_int base_depth) in
       let fit = fit ~fixed_ms ~marginal_ms in
       let tolerance_ms = fixed_fit_noise_fraction *. Float.max queued_batch_ms base_ms in
-      (* A synchronized single below the target owes a queued batch. Two BATCH observations can
-         nevertheless put the fitted depth-1 wall just above it: their fixed term and the singles'
-         round trip need not agree (gfx1102, gh-ocannl-1184). Keep the measured depth-2 batch when
-         this resolved pair proves that its marginal work still fits the target and its fixed term
-         is below it. Fixed-dominated fits retain their existing marginal-work policy. Returning to
-         the singles would change the objective; refusing would make these ordinary boundary
-         candidates permanently uncacheable. An unresolved fit, or marginal work above the target,
-         establishes no such supported batch and keeps the existing fallback/refusal. *)
-      let min_depth =
-        if base_depth = 2 && Float.(fixed_ms < queued_batch_ms && marginal_ms <= queued_batch_ms)
-        then min_depth
-        else 1
-      in
       if Float.(fixed_ms < -.tolerance_ms) then (retry_depth, Float.nan, fit Fit_negative_fixed)
       else if Float.(fixed_ms >= queued_batch_ms) then
         (* The whole-wall target is unattainable, but a positive depth-separated slope still gives a
@@ -1339,7 +1326,7 @@ let fit_queued_batch_depth_between_with_cap ~min_depth ~max_depth ~base_depth ~b
         let wanted = queued_batch_ms /. marginal_ms in
         let depth =
           if (not (Float.is_finite wanted)) || Float.(wanted >= of_int max_depth) then max_depth
-          else Int.max min_depth (Float.iround_up_exn wanted)
+          else Int.max 1 (Float.iround_up_exn wanted)
         in
         (depth, fixed_ms +. (marginal_ms *. Float.of_int depth), fit Fit_fixed_dominated)
       else if
@@ -1353,9 +1340,22 @@ let fit_queued_batch_depth_between_with_cap ~min_depth ~max_depth ~base_depth ~b
            doubling retries reached depth 4 would be timed in 256 ms batches, whose launch work
            alone is 25 times the target (gh-ocannl-1098). The pair is resolved, so its crossing is
            the answer; the fixed term is below the target here, so the crossing is at least one
-           launch and strictly shallower than the base. *)
-        let crossing = Float.iround_up_exn ((queued_batch_ms -. fixed_ms) /. marginal_ms) in
-        let depth = Int.max min_depth crossing in
+           launch and strictly shallower than the base.
+
+           Exception (gh-ocannl-1184, gfx1102): when [keep_depth2_base] is set (synchronized singles
+           below the target owed a queued batch), a depth-2 base whose marginal work still fits the
+           target is retained rather than projecting back to depth 1. Returning to the singles would
+           change the objective; refusing would make these ordinary boundary candidates permanently
+           uncacheable. Fixed-dominated fits, unresolved fits, and marginal work above the target
+           keep their existing fallback/refusal. *)
+        let crossing =
+          Int.max 1 (Float.iround_up_exn ((queued_batch_ms -. fixed_ms) /. marginal_ms))
+        in
+        let depth =
+          if keep_depth2_base && base_depth = 2 && Float.(marginal_ms <= queued_batch_ms) then
+            Int.max 2 crossing
+          else crossing
+        in
         ( depth,
           fixed_ms +. (marginal_ms *. Float.of_int depth),
           fit (if depth > crossing then Fit_boundary_floor else Fit_shallower_crossing) )
@@ -1842,10 +1842,10 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
   (* The decision metadata a [timing_call] record reports (gh-ocannl-1199): the latest affine fit
      and the validation probes a fit wanting the unmeasured cap directed (gh-ocannl-1144). *)
   let last_fit = ref None and cap_directed_probes = ref 0 in
-  let refine ~min_depth ~base_depth ~base_ms ~probe_depth ~probe_ms =
+  let refine ~keep_depth2_base ~base_depth ~base_ms ~probe_depth ~probe_ms =
     let depth, wall_ms, fit =
-      fit_queued_batch_depth_between_with_cap ~min_depth ~max_depth:queue_depth_cap ~base_depth
-        ~base_ms ~probe_depth ~probe_ms
+      fit_queued_batch_depth_between_with_cap ~keep_depth2_base ~max_depth:queue_depth_cap
+        ~base_depth ~base_ms ~probe_depth ~probe_ms
     in
     last_fit := Some fit;
     (depth, wall_ms)
@@ -1940,7 +1940,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
             let provisional_depth =
               queued_batch_depth_with_cap ~max_depth:queue_depth_cap single_estimate
             in
-            let min_depth = if provisional_depth > 1 then 2 else 1 in
+            let keep_depth2_base = provisional_depth > 1 in
             (* Depth 1 is probed at depth 2 before it is retained: a genuinely slow routine's affine
                pair confirms depth 1, while an inflated synchronized-single window enters the same
                retry path as every other suspect target crossing. *)
@@ -1957,7 +1957,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
             let depth, estimated_batch_wall_ms =
               (* [probe_depth] is at least 2, so this is the affine pair of the synchronized singles
                  (depth 1) and the probe, recorded. *)
-              refine ~min_depth:1 ~base_depth:1 ~base_ms:single_estimate.ms ~probe_depth
+              refine ~keep_depth2_base:false ~base_depth:1 ~base_ms:single_estimate.ms ~probe_depth
                 ~probe_ms:probe.ms
             in
             let confirm_interpolated calibration_dispatches depth ~upper_depth ~upper_ms =
@@ -1967,8 +1967,8 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
                 let measured = probe_batch ~role:Crossing_probe depth in
                 let calibration_dispatches = calibration_dispatches + (measured.samples * depth) in
                 let confirmed_depth, confirmed_wall_ms =
-                  refine ~min_depth ~base_depth:depth ~base_ms:measured.ms ~probe_depth:upper_depth
-                    ~probe_ms:upper_ms
+                  refine ~keep_depth2_base ~base_depth:depth ~base_ms:measured.ms
+                    ~probe_depth:upper_depth ~probe_ms:upper_ms
                 in
                 if confirmed_depth = depth then
                   (calibration_dispatches, depth, measured.ms, Measured_batch)
@@ -2035,7 +2035,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
                   calibration_dispatches + (confirmation.samples * confirmation_depth)
                 in
                 let confirmed_depth, confirmed_wall_ms =
-                  refine ~min_depth ~base_depth:depth ~base_ms:wall_ms
+                  refine ~keep_depth2_base ~base_depth:depth ~base_ms:wall_ms
                     ~probe_depth:confirmation_depth ~probe_ms:confirmation.ms
                 in
                 if confirmed_depth = depth then
@@ -2098,7 +2098,8 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
                   calibration_dispatches + (validation.samples * depth)
                 in
                 let next_depth, next_wall_ms =
-                  refine ~min_depth ~base_depth ~base_ms ~probe_depth:depth ~probe_ms:validation.ms
+                  refine ~keep_depth2_base ~base_depth ~base_ms ~probe_depth:depth
+                    ~probe_ms:validation.ms
                 in
                 if next_depth = base_depth then
                   (* A valid pair can confirm its earlier, already-target-sized observation. Stop
