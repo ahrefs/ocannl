@@ -175,34 +175,73 @@ let () =
    load-bearing. Pinning at runtime is also what keeps this test independent of the configuration it
    runs under: no [OCANNL_VIRTUALIZE_*] override can change its reading, so the stanza has no
    virtualization env keys to declare. *)
+(* Exhaustive record construction and destructuring keep save, pin and restore coupled to
+   [LL.virtualize_settings]: adding a field to the record breaks compilation here until it is
+   saved, pinned and restored too. *)
+let copy_virtualize_settings (src : LL.virtualize_settings) : LL.virtualize_settings =
+  let {
+    LL.max_visits;
+    max_inline_reduction;
+    max_inline_fanin;
+    inline_scalar_constexprs;
+    inline_simple_computations;
+    inline_complex_computations;
+    footprint_materialization;
+  } =
+    src
+  in
+  {
+    LL.max_visits;
+    max_inline_reduction;
+    max_inline_fanin;
+    inline_scalar_constexprs;
+    inline_simple_computations;
+    inline_complex_computations;
+    footprint_materialization;
+  }
+
+let apply_virtualize_settings ~(dst : LL.virtualize_settings) (src : LL.virtualize_settings) =
+  let {
+    LL.max_visits;
+    max_inline_reduction;
+    max_inline_fanin;
+    inline_scalar_constexprs;
+    inline_simple_computations;
+    inline_complex_computations;
+    footprint_materialization;
+  } =
+    src
+  in
+  dst.max_visits <- max_visits;
+  dst.max_inline_reduction <- max_inline_reduction;
+  dst.max_inline_fanin <- max_inline_fanin;
+  dst.inline_scalar_constexprs <- inline_scalar_constexprs;
+  dst.inline_simple_computations <- inline_simple_computations;
+  dst.inline_complex_computations <- inline_complex_computations;
+  dst.footprint_materialization <- footprint_materialization
+
 let with_virtualize_settings ~max_visits f =
   let s = LL.virtualize_settings in
-  let saved =
-    ( s.LL.max_visits,
-      s.LL.max_inline_reduction,
-      s.LL.max_inline_fanin,
-      s.LL.inline_scalar_constexprs,
-      s.LL.inline_simple_computations,
-      s.LL.inline_complex_computations )
+  let saved = copy_virtualize_settings s in
+  let pinned : LL.virtualize_settings =
+    {
+      max_visits;
+      (* The two chain caps disabled outright: neither witness is about recompute cost, and a strict
+         ambient value would materialize the producer before the refusal under test. *)
+      max_inline_reduction = -1;
+      max_inline_fanin = -1;
+      inline_scalar_constexprs = true;
+      (* Off, so the visit cap is always consulted: the [max_visits] pinned above is then the whole
+         policy story, with no bypass deciding a leg behind its back. *)
+      inline_simple_computations = false;
+      inline_complex_computations = true;
+      (* Off, so footprint-scoped materialization cannot redirect a cap hit onto scratch instead of
+         materializing or inlining as the witness tests. *)
+      footprint_materialization = false;
+    }
   in
-  s.LL.max_visits <- max_visits;
-  (* The two chain caps disabled outright: neither witness is about recompute cost, and a strict
-     ambient value would materialize the producer before the refusal under test. *)
-  s.LL.max_inline_reduction <- -1;
-  s.LL.max_inline_fanin <- -1;
-  s.LL.inline_scalar_constexprs <- true;
-  (* Off, so the visit cap is always consulted: the [max_visits] pinned above is then the whole
-     policy story, with no bypass deciding a leg behind its back. *)
-  s.LL.inline_simple_computations <- false;
-  s.LL.inline_complex_computations <- true;
-  Exn.protect ~f ~finally:(fun () ->
-      let mv, mir, mif, isc, isi, ici = saved in
-      s.LL.max_visits <- mv;
-      s.LL.max_inline_reduction <- mir;
-      s.LL.max_inline_fanin <- mif;
-      s.LL.inline_scalar_constexprs <- isc;
-      s.LL.inline_simple_computations <- isi;
-      s.LL.inline_complex_computations <- ici)
+  apply_virtualize_settings ~dst:s pinned;
+  Exn.protect ~f ~finally:(fun () -> apply_virtualize_settings ~dst:s saved)
 
 let () =
   (* Witness 1, store time. [v] is produced, read, and only THEN conditionally overwritten. The
