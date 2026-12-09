@@ -1,0 +1,17 @@
+rekey_scope_ids re-keys base_id inside If condition while leaving unrelated scope ids: true
+rekey_scope_ids re-keys base_id inside Get_dynamic dyn_value while leaving unrelated scope ids: true
+rekey_scope_ids re-keys base_id inside Set_dynamic dyn_value and llsc: true
+rekey_scope_ids re-keys base_id inside Set_from_vec arg: true
+rekey_scope_ids re-keys base_id inside Scan_loop carried.init and body: true
+rekey_scope_ids re-keys base_id inside Tile_mma fallback: true
+widened scope-form Privatize with Get_dynamic contribution re-keys base_id to the f32 tile and executes to [260; 268]: true
+If condition reading base_id inside Local_scope disqualifies widening (bf16 tile, base_id kept) and executes cleanly to 7: true
+Get_dynamic reading base_id inside scope contribution disqualifies widening (bf16 tile, base_id kept) and executes cleanly to 7: true
+sibling If reading base_id leaves sa_level = None so Privatize keeps bf16 tile and base_id: true
+sibling Set_dynamic reading base_id leaves sa_level = None so Privatize keeps bf16 tile and base_id: true
+sibling Set_from_vec reading base_id leaves sa_level = None so Privatize keeps bf16 tile and base_id: true
+executed sibling Declare_local + If + Set_dynamic beside scope update keeps bf16 tile and matches serial values: true
+Scan_loop inside privatized loop declines typed as Illegal_schedule: true
+enclosing If guard reading a scope local declines typed as Illegal_schedule: true
+Set_dynamic inside a Local_scope body fails entry scope purity as untyped Invalid_argument: true
+Set_from_vec inside a Local_scope body fails entry scope purity as untyped Invalid_argument: true

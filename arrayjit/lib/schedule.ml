@@ -2734,6 +2734,30 @@ let record_coalesce app ~outer ~merged =
 let record_partition app ~axis ~segment_indices =
   record_minted app ~axis (fun _ -> List.map segment_indices ~f:(fun s -> (s, Part)))
 
+let rekey_scope_ids ~(base_ids : Low_level.scope_id list) ~(tile : Tn.t) (llc : Low_level.t) :
+    Low_level.t =
+  let open Low_level in
+  match base_ids with
+  | [] -> llc
+  | _ ->
+      let rekey (id : scope_id) =
+        if List.mem base_ids id ~equal:equal_scope_id then { id with tn = tile } else id
+      in
+      let rec go (llc : t) : t =
+        match llc with
+        | Declare_local d -> Declare_local { d with id = rekey d.id }
+        | Set_local (id, v) -> Set_local (rekey id, go_scalar v)
+        | _ -> map_stmt_children ~stmt:go ~scalar:go_scalar llc
+      and go_scalar (v : scalar_t) : scalar_t =
+        match v with
+        | Local_scope sc ->
+            map_scalar_children ~stmt:go ~scalar:go_scalar
+              (Local_scope { sc with id = rekey sc.id })
+        | Get_local id -> Get_local (rekey id)
+        | _ -> map_scalar_children ~stmt:go ~scalar:go_scalar v
+      in
+      go llc
+
 let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : Low_level.optimized =
   let entry = app.entry in
   let open Low_level in
@@ -3555,33 +3579,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
          through [target]'s storage on entry (the round-4 two-axis leg on CUDA read that). Only THE
          scope the peel accepted as the base: another scope keyed to [target] inside the
          contribution is not the accumulator and keeps its typing (round 5). *)
-      let remapped =
-        match widened_scopes with
-        | [] -> remapped
-        | base_ids ->
-            let rekey (id : scope_id) =
-              if List.mem base_ids id ~equal:equal_scope_id then { id with tn = tile } else id
-            in
-            (* Not entered: a guard's condition, a scan, a dynamic or vector write, a dynamic read's
-               value, a tile. *)
-            let rec go (llc : t) : t =
-              match llc with
-              | If _ -> map_stmt_bodies ~stmt:go llc
-              | Scan_loop _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _ -> llc
-              | Declare_local d -> Declare_local { d with id = rekey d.id }
-              | Set_local (id, v) -> Set_local (rekey id, go_scalar v)
-              | _ -> map_stmt_children ~stmt:go ~scalar:go_scalar llc
-            and go_scalar (v : scalar_t) : scalar_t =
-              match v with
-              | Local_scope sc ->
-                  map_scalar_children ~stmt:go ~scalar:go_scalar
-                    (Local_scope { sc with id = rekey sc.id })
-              | Get_local id -> Get_local (rekey id)
-              | Get_dynamic _ -> v
-              | _ -> map_scalar_children ~stmt:go ~scalar:go_scalar v
-            in
-            go remapped
-      in
+      let remapped = rekey_scope_ids ~base_ids:widened_scopes ~tile remapped in
       let remapped =
         match touched with
         | None -> remapped
