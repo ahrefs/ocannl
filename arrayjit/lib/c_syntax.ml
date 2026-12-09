@@ -4497,6 +4497,22 @@ module C_syntax (B : C_syntax_config) = struct
             elide a [Zero_out] loop that the declaration's [= {0}] already covers). *)
     current_kernel_name : string;
     serial_loop_kernel : bool;
+    touched_tns : Tn.t list;
+        (** Set once by [create_render_ctx]: {!Low_level.touched_tns_in_order} of this kernel's
+            rendered IR, reused by [store_order], outlined part-name disambiguation, and cache
+            keying. *)
+    store_order : Tn.t list * Tn.t list;
+        (** Set once by [create_render_ctx]: [(touched, untouched)] entries of
+            [current_traced_store] in canonical {!store_order}, reused by [derive_kparams] and
+            local-array declarations. *)
+    lane_selected_writes : Tn.t list;
+        (** Set once by [create_render_ctx]: {!Low_level.lane_selected_writes} of this kernel's
+            rendered IR, reused by [derive_kparams] and the pooled-pointer prologue. *)
+    inserted_collectives : Low_level.inserted_collective list Lazy.t;
+        (** Memoized once per kernel by [create_render_ctx]: {!Low_level.inserted_collectives} of
+            this kernel's rendered IR for [B.warp_size], forced by [try_lane_all_reduce] and
+            [try_warp_reduce] so non-reduction kernels skip the walk and reductions share one
+            result. *)
     volatile_accumulation_reads : bool ref;
         (** Whether scalar device loads at the current expression-rendering point must use the Metal
             accumulation workaround. Bracketed narrowly by the two recognized accumulating-statement
@@ -9435,26 +9451,24 @@ module C_syntax (B : C_syntax_config) = struct
                      && not (Utils.debug_log_from_routines ()) ->
                   let num_warps = extent / B.warp_size in
                   (* Past one simdgroup: the backend half and the structural half of the one
-                     predicate the schedule's memory estimate reads too. *)
+                     predicate the schedule's memory estimate reads too
+                     ([Low_level.inserted_collectives] derives [Lane_all_reduce_partials] from
+                     [lane_all_reduce_sites]' [lar_cross_simdgroup] for multi-warp extents). *)
                   let cross_simdgroup () =
                     (codegen_capabilities (module B)).lane_all_reduce_workgroup_bytes ~extent ~prec
                     = num_warps * Ops.prec_in_bytes prec
-                    && List.exists
-                         (Low_level.lane_all_reduce_sites
-                            ~reassociable:Online_softmax.reassociable_local
-                            !(ctx.current_kernel_llc)) ~f:(fun site ->
-                           Indexing.equal_symbol site.Low_level.lar_index i
-                           && site.Low_level.lar_cross_simdgroup)
+                    && List.exists (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
+                        Indexing.equal_symbol ic.Low_level.ic_index i
+                        && Low_level.equal_inserted_collective_form ic.Low_level.ic_form
+                             Low_level.Lane_all_reduce_partials
+                        && ic.Low_level.ic_uniform)
                   in
                   (* Within one simdgroup: every lane of the warp must reach the shuffles
                      (gh-ocannl-1334), the question [Low_level.inserted_collectives] answers by
                      listing the butterfly only where it holds -- the listing the validator
                      reads. *)
                   let butterfly () =
-                    List.exists
-                      (Low_level.inserted_collectives
-                         ~reassociable:Online_softmax.reassociable_local ~warp_size:B.warp_size
-                         !(ctx.current_kernel_llc)) ~f:(fun ic ->
+                    List.exists (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
                         Indexing.equal_symbol ic.Low_level.ic_index i
                         && Low_level.equal_inserted_collective_form ic.Low_level.ic_form
                              Low_level.Lane_all_reduce_butterfly
@@ -9737,9 +9751,7 @@ module C_syntax (B : C_syntax_config) = struct
              else (Low_level.Warp_reduce_shuffle, "single-warp")
            in
            match
-             List.filter
-               (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
-                  ~warp_size:warp !(ctx.current_kernel_llc)) ~f:(fun ic ->
+             List.filter (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
                  Indexing.equal_symbol ic.Low_level.ic_index i
                  && Low_level.equal_inserted_collective_form ic.Low_level.ic_form form)
            with
@@ -10353,6 +10365,25 @@ module C_syntax (B : C_syntax_config) = struct
 
   let compile_main ctx llc : PPrint.document = (pp_ll ctx) llc
 
+  (* gh-ocannl-1473: the order the kernel's [traced_store] entries are emitted in -- parameters, the
+     Metal pool-slot table, local declarations. First the entries the code touches, in the order it
+     first touches them ({!Low_level.touched_tns_in_order}); then any it does not (only a kernel
+     holding a [Staged_compilation] callback declares those) in node-creation order. Neither depends
+     on hash-table traversal, whose order follows the nodes' uids: two fresh builds of one program
+     mint different uids for the same nodes, and a traversal of the store listed them differently,
+     so the two builds emitted different kernels (most visibly, Metal bound its pool slots in a
+     different order). The second part's creation order is reproduced by a fresh build too, which
+     constructs its nodes in the same order. *)
+  let store_order ~touched_tns ~(traced_store : Low_level.traced_store) =
+    let touched = List.filter touched_tns ~f:(Hashtbl.mem traced_store) in
+    let seen = Hash_set.of_list (module Tn) touched in
+    let untouched =
+      Hashtbl.keys traced_store
+      |> List.filter ~f:(fun tn -> not (Hash_set.mem seen tn))
+      |> List.sort ~compare:Tn.compare
+    in
+    (touched, untouched)
+
   (** Construct a complete, independent context before any rendering begins. The argument's
       placements and traced store are mandatory, including for body-only rendering. *)
   let create_render_ctx ~name (proc : Low_level.optimized) =
@@ -10369,12 +10400,24 @@ module C_syntax (B : C_syntax_config) = struct
       proc
     in
     let placements = optimize_ctx.Low_level.placements in
+    let touched_tns = Low_level.touched_tns_in_order llc in
+    let store_order = store_order ~touched_tns ~traced_store in
+    let lane_selected_writes = Low_level.lane_selected_writes llc in
+    let inserted_collectives =
+      lazy
+        (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
+           ~warp_size:B.warp_size llc)
+    in
     let ctx =
       {
         current_placements = placements;
         current_traced_store = traced_store;
         current_kernel_name = name;
         serial_loop_kernel = is_serial_loop_kernel llc;
+        touched_tns;
+        store_order;
+        lane_selected_writes;
+        inserted_collectives;
         volatile_accumulation_reads = ref false;
         volatile_accumulation_scope_stack = ref [];
         volatile_read_observers = ref [];
@@ -10476,25 +10519,6 @@ module C_syntax (B : C_syntax_config) = struct
   let zero_out_seen ctx = ctx.zero_out_seen
   let peel_census_enabled ctx = ctx.peel_census_enabled
 
-  (* gh-ocannl-1473: the order the kernel's [traced_store] entries are emitted in -- parameters, the
-     Metal pool-slot table, local declarations. First the entries the code touches, in the order it
-     first touches them ({!Low_level.touched_tns_in_order}); then any it does not (only a kernel
-     holding a [Staged_compilation] callback declares those) in node-creation order. Neither depends
-     on hash-table traversal, whose order follows the nodes' uids: two fresh builds of one program
-     mint different uids for the same nodes, and a traversal of the store listed them differently,
-     so the two builds emitted different kernels (most visibly, Metal bound its pool slots in a
-     different order). The second part's creation order is reproduced by a fresh build too, which
-     constructs its nodes in the same order. *)
-  let store_order ~llc ~(traced_store : Low_level.traced_store) =
-    let touched = List.filter (Low_level.touched_tns_in_order llc) ~f:(Hashtbl.mem traced_store) in
-    let seen = Hash_set.of_list (module Tn) touched in
-    let untouched =
-      Hashtbl.keys traced_store
-      |> List.filter ~f:(fun tn -> not (Hash_set.mem seen tn))
-      |> List.sort ~compare:Tn.compare
-    in
-    (touched, untouched)
-
   (* The [restrict_keyword] qualifier of a kernel pointer to [tn], or none where [tn] is among the
      kernel's {!Low_level.lane_selected_writes}: there one lane stores cells that the workgroup's
      other lanes read after a barrier, and a no-alias pointer licenses the compiler to treat the
@@ -10505,9 +10529,9 @@ module C_syntax (B : C_syntax_config) = struct
   let lane_restrict ~lane_selected tn =
     if List.mem lane_selected tn ~equal:Tn.equal then "" else B.restrict_keyword ^ " "
 
-  let derive_kparams ~llc ~traced_store ~placements ~alias_candidates ~(merge_node : Tn.t option)
-      ~idx_params =
-    let lane_selected = Low_level.lane_selected_writes llc in
+  let derive_kparams ctx ~llc ~alias_candidates ~(merge_node : Tn.t option) ~idx_params =
+    let placements = ctx.current_placements in
+    let lane_selected = ctx.lane_selected_writes in
     (* The materialized in-context nodes the kernel's code touches, in [store_order] (canonical
        across fresh builds, gh-ocannl-1473), with their per-param pointer declaration (used by the
        [`Per_param] style). Touched, not merely stored (gh-ocannl-1391, ahrefs/ocannl#1387):
@@ -10517,7 +10541,7 @@ module C_syntax (B : C_syntax_config) = struct
        per-kernel instrument) cannot get past. Every node [Low_level.touched_tns_in_order] lists is
        one [get_ident] visits. A [Staged_compilation] callback's accesses are invisible to both, so
        a kernel holding one keeps every stored entry. *)
-    let touched, untouched = store_order ~llc ~traced_store in
+    let touched, untouched = ctx.store_order in
     let classify tn =
       let backend_info, is_param =
         let plc = placements in
@@ -10630,7 +10654,11 @@ module C_syntax (B : C_syntax_config) = struct
            spliced_rbw = _;
            source = _;
          } as proc) :
-      (string * kparam_source) list * PPrint.document list * string list * Low_level.launch_dims =
+      (string * kparam_source) list
+      * PPrint.document list
+      * string list
+      * string list
+      * Low_level.launch_dims =
     let open PPrint in
     (* gh-ocannl-678: backends without hardware workgroups/shared memory lower workgroup-shared
        staging and explicit barriers to serial loop-fissioned C code rather than rejecting at
@@ -10768,8 +10796,8 @@ module C_syntax (B : C_syntax_config) = struct
       ~site:"C_syntax.compile_proc: the hardware binding of the kernel's Grid/Workgroup axes"
       ~deferred:!(ctx.current_deferred_lanes);
     let ptr_params, params =
-      derive_kparams ~llc ~traced_store ~placements:optimize_ctx.Low_level.placements
-        ~alias_candidates:optimize_ctx.Low_level.alias_candidates ~merge_node ~idx_params
+      derive_kparams ctx ~llc ~alias_candidates:optimize_ctx.Low_level.alias_candidates ~merge_node
+        ~idx_params
     in
     let body = ref empty in
 
@@ -10847,7 +10875,7 @@ module C_syntax (B : C_syntax_config) = struct
              under which any two nodes accessed by ONE kernel have overlapping live spans and are
              therefore never placed at overlapping offsets. A node one lane writes for its workgroup
              stays unqualified as in the per-param style ([lane_restrict]). *)
-          let lane_selected = Low_level.lane_selected_writes llc in
+          let lane_selected = ctx.lane_selected_writes in
           List.mapi ptr_params ~f:(fun k (_decl, tn) ->
               let typ = B.typ_of_prec (Lazy.force tn.Tn.storage_prec) in
               Printf.sprintf "%s%s* %s%s = (%s%s*)(__pools[__pool_slots[%d]] + __pool_slots[%d]);"
@@ -10923,7 +10951,7 @@ module C_syntax (B : C_syntax_config) = struct
     let outlined_locals = ref [] in
     let declared =
       let plc = ctx.current_placements in
-      let touched, untouched = store_order ~llc ~traced_store in
+      let touched, untouched = ctx.store_order in
       List.filter_map (touched @ untouched) ~f:(fun tn ->
           Option.some_if
             ((not
@@ -11147,12 +11175,9 @@ module C_syntax (B : C_syntax_config) = struct
     (* A part's name is a file-scope symbol of the library, so it must name nothing else the
        library or the kernel does: another routine of the batch ([avoid]), a node of this kernel
        (a parameter or local would shadow the call), a reserved word, builtin or library name. *)
+    let touched_idents = List.map ctx.touched_tns ~f:get_ident in
     let taken =
-      lazy
-        (Hash_set.of_list
-           (module String)
-           (avoid @ routine_ident_blacklist
-           @ List.map (Low_level.touched_tns_in_order llc) ~f:get_ident))
+      lazy (Hash_set.of_list (module String) (avoid @ routine_ident_blacklist @ touched_idents))
     in
     let part_name k =
       let rec free s = if Hash_set.mem (Lazy.force taken) s then free (s ^ "_") else s in
@@ -11221,10 +11246,14 @@ module C_syntax (B : C_syntax_config) = struct
             ^^ hardline ^^ func_doc;
           ]
     in
-    (params, units, List.init (List.length part_docs) ~f:part_name @ minted_bound_names, launch)
+    ( params,
+      units,
+      List.init (List.length part_docs) ~f:part_name @ minted_bound_names,
+      touched_idents,
+      launch )
 
   let compile_proc ~name idx_params proc =
-    let params, units, _, launch = compile_proc_units ~name idx_params proc in
+    let params, units, _, _, launch = compile_proc_units ~name idx_params proc in
     (params, PPrint.separate PPrint.hardline units, launch)
 end
 
@@ -11270,7 +11299,7 @@ struct
 
   type rendered_body = {
     texts : string list;
-    part_names : string list;
+    bound_names : string list;
     compact_definition : string option;
   }
 
@@ -11309,7 +11338,7 @@ struct
     let idx_params = Indexing.bound_symbols bindings in
     let units =
       Array.map2_exn names lowereds ~f:(fun name lowered ->
-          let kparams, documents, part_names, launch =
+          let kparams, documents, part_names, touched_idents, launch =
             Syntax.compile_proc_units ~avoid:(Array.to_list names) ~name idx_params lowered
           in
           let texts = List.map documents ~f:Syntax.render_doc in
@@ -11324,7 +11353,14 @@ struct
               PPrint.ToBuffer.compact buf (PPrint.separate PPrint.hardline documents);
               Some (Buffer.contents buf)
           in
-          ((kparams, name, launch), { texts; part_names; compact_definition }))
+          (* The identifiers this rendering gave the kernel's nodes ([get_ident] visits exactly the
+             nodes [touched_tns_in_order] lists), plus any outlined part names and minted
+             workgroup-staging names. A [Staged_compilation] callback emits text this module does
+             not see, so such a kernel renames none of its node identifiers. *)
+          let bound_names =
+            (if Option.is_some compact_definition then touched_idents else []) @ part_names
+          in
+          ((kparams, name, launch), { texts; bound_names; compact_definition }))
     in
     (* Each document starts at column 0 after a hard line, so rendering them apart and joining them
        with newlines gives the text of rendering them together. *)
@@ -11383,18 +11419,7 @@ struct
     in
     let key_text i =
       let def = snd rendered.(i) and full = assemble [ i ] in
-      let llc = lowereds.(i).Low_level.llc in
       let body = snd units.(i) in
-      (* The identifiers this rendering gave the kernel's nodes ([get_ident] visits exactly the
-         nodes [touched_tns_in_order] lists). A [Staged_compilation] callback emits text this module
-         does not see, so such a kernel renames none of them. *)
-      let bound =
-        Option.value_map body.compact_definition ~default:[] ~f:(fun _ ->
-            List.map (Low_level.touched_tns_in_order llc) ~f:Syntax.get_ident)
-      in
-      (* An outlined kernel's parts are names it declares, renamed like its nodes' (gh-ocannl-1603):
-         they are spelled after the kernel's name, segment index included. *)
-      let bound = bound @ body.part_names in
       let canonical ~bound =
         Kernel_code_cache.canonical_kernel ~kernel_name:names.(i) ~bound
           ~derivations:minted_derivations ~free:Syntax.routine_ident_blacklist
@@ -11404,7 +11429,7 @@ struct
       match String.chop_suffix full ~suffix:def with
       | Some prelude ->
           let key_def = Option.value body.compact_definition ~default:def in
-          prelude ^ canonical ~bound key_def
+          prelude ^ canonical ~bound:body.bound_names key_def
       | None -> canonical ~bound:[] full
     in
     { entries = Array.map rendered ~f:fst; assemble; assemble_units; attribute; key_text }
