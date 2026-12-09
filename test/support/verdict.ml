@@ -825,7 +825,9 @@ let rec teardown () =
     Stdlib.at_exit teardown;
     raise Checks_failed)
 
-(* How many failed checks the teardown line names, and the most of each name it keeps, in bytes. *)
+(* How many failed checks the teardown line names, and the most of each name it keeps, in bytes.
+   [teardown_line]'s doc comment in [verdict.mli] quotes these two numbers; update it if they
+   move. *)
 let teardown_names_shown = 3
 let teardown_name_bytes = 60
 
