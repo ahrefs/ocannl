@@ -5242,10 +5242,11 @@
    cc_toolchain_attribution-macro_label.expected
    cc_toolchain_attribution-macro_label.actual)))
 
-; gh-ocannl-2614, gh-ocannl-2620: pin Builtins_cc's Payne-Hanek trig reduction (compiled under
-; -DARRAYJIT_FORCE_TRIG_REDUCTION on every OS), executed cc f64 and host constant-folded sin/cos
-; (against Ops.interpret_unop everywhere and against Trig_reference on MSVCRT mingw-w64), and
-; non-Windows bit-identity of Ops.interpret_unop with Float.sin/Float.cos.
+; gh-ocannl-2614, gh-ocannl-2617, gh-ocannl-2620: pin Builtins_cc's Payne-Hanek trig reduction
+; (compiled under -DARRAYJIT_FORCE_TRIG_REDUCTION on every OS), executed cc f64 and host
+; constant-folded sin/cos (against Ops.interpret_unop everywhere and against Trig_reference on
+; MSVCRT mingw-w64, plus Test_utils.Generated checks that folded kernels emit no runtime sin/cos
+; call), and direct Ops.interpret_unop accuracy and non-Windows Float.sin/Float.cos bit-identity.
 
 (test
  ; ocannl-backend: cc -- probes the configured host C compiler and executes cc trig kernels.
@@ -5261,6 +5262,8 @@
   ctypes
   ctypes.foreign
   arrayjit.verdict
+  arrayjit.utils
+  test_utils
   ll_test
   trig_reference
   trig_reference_cases
