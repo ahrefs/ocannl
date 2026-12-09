@@ -7790,10 +7790,33 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
               };
           origin = _;
         } as ineq -> (
+        let total () =
+          String.concat ~sep:" / "
+            (total_elems_to_string numerator :: List.map divisors ~f:Dim_var.to_string)
+        in
+        let subst_r = List.map ~f:(subst_row env) r in
         let divided_by = List.map divisors ~f:(fun v -> subst_dim ~keep_affine:true env (Var v)) in
         match collect_factors divided_by with
-        | Some (known_product, residual_vars) ->
-            assert (List.is_empty residual_vars);
+        | Some (_known_product, (_ :: _ as residual_vars)) ->
+            (* Through [Shape], every [Strided_var] total has [divided_by = []], and every divisor
+               variable is closed through Stage 7 before projection derivation; a hand-built call
+               with an unclosed environment can still leave unsolved divisor variables. *)
+            let residual_vars =
+              Utils.unique_keep_first ~equal:equal_dim_var (List.rev residual_vars)
+            in
+            let noun = match residual_vars with [ _ ] -> "variable" | _ -> "variables" in
+            let vars = String.concat ~sep:", " (List.map residual_vars ~f:Dim_var.to_string) in
+            raise
+            @@ Shape_error
+                 ( [%string
+                     "get_proj_equations: Total_elems constraint %{total ()} has unsolved divisor \
+                      %{noun}: %{vars}"],
+                   [
+                     Constraint_failed ineq;
+                     Dim_mismatch (List.map residual_vars ~f:(fun v : dim -> Var v));
+                     Row_mismatch subst_r;
+                   ] )
+        | Some (known_product, []) ->
             let coeff = Utils.safe_force coeff in
             let denom = known_product * denom in
             (* The rows hold [coeff * var / denom] elements, so one step of [var]'s counter advances
@@ -7806,50 +7829,67 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                none of which reaches this function. A hand-built constraint can still state one. *)
             if coeff % denom = 0 then
               let stride = coeff / denom in
-              match rows_to_row_or_vars @@ List.map ~f:(subst_row env) r with
-              | Second _ -> assert false
-              | Either.First { dims; _ } -> (
-                  (* The strided projection [stride * counter] carries the whole flat offset: it
-                     must pair with the innermost axis of dimension > 1, because dim-1 axes'
-                     projections are pinned to [Fixed_idx 0] elsewhere -- pairing with a trailing
-                     dim-1 axis (e.g. a conv kernel's single input channel) would silently collapse
-                     the stride and make every block store at offset 0. All other axes map to
-                     [Sub_axis]; in the row-major flat offset trailing dim-1 axes then multiply the
-                     accumulated offset by 1, so the store offsets are unchanged. *)
-                  let rec split_at_inner rev_dims =
-                    match rev_dims with
-                    | [] -> (None, [])
-                    | (Dim { d = 1; _ } as d1) :: rest ->
-                        let inner, others = split_at_inner rest in
-                        (inner, d1 :: others)
-                    | inner :: rest -> (Some inner, rest)
-                  in
-                  match split_at_inner (List.rev dims) with
-                  | None, all_ones ->
-                      let output = subst_dim ~keep_affine:true env (Var var) in
-                      Iterated (to_proj output)
-                      :: List.map all_ones ~f:(fun d -> Proj_eq (to_proj d, Solved Sub_axis))
-                  | Some inner, other_dims ->
-                      let output = subst_dim ~keep_affine:true env (Var var) in
-                      let input = to_proj inner in
-                      Iterated (to_proj output)
-                      :: Proj_eq
-                           ( to_proj
-                               (Affine { stride; over = output; conv = None; stride_offset = 0 }),
-                             input )
-                      :: List.map other_dims ~f:(fun d -> Proj_eq (to_proj d, Solved Sub_axis)))
-            else
-              let total =
-                String.concat ~sep:" / "
-                  (total_elems_to_string numerator :: List.map divisors ~f:Dim_var.to_string)
+              let open_row_vars =
+                Utils.unique_keep_first ~equal:equal_row_var
+                @@ List.filter_map subst_r ~f:(function
+                  | { bcast = Row_var v; _ } -> Some v
+                  | { bcast = Broadcastable; _ } -> None)
               in
+              if not (List.is_empty open_row_vars) then
+                (* Through [Shape], every row in [r] is closed through Stage 7 before projection
+                   derivation. Hand-built calls with an unclosed environment can leave one or more
+                   open row variables ([rows_to_row_or_vars] previously put a single open row
+                   variable into [Either.First] and dropped its [beg_dims] while asserting on two or
+                   more in [Either.Second]); refuse any open row variable here. *)
+                let noun = match open_row_vars with [ _ ] -> "variable" | _ -> "variables" in
+                let vars =
+                  String.concat ~sep:", "
+                    (List.map open_row_vars ~f:(fun v -> [%string "Row_var %{row_var_id v#Int}"]))
+                in
+                raise
+                @@ Shape_error
+                     ( [%string
+                         "get_proj_equations: Total_elems constraint %{total ()} has unsolved row \
+                          %{noun}: %{vars}"],
+                       [ Constraint_failed ineq; Row_mismatch subst_r ] )
+              else
+                let dims = List.concat_map subst_r ~f:(fun r -> r.beg_dims @ r.dims) in
+                (* The strided projection [stride * counter] carries the whole flat offset: it must
+                   pair with the innermost axis of dimension > 1, because dim-1 axes' projections
+                   are pinned to [Fixed_idx 0] elsewhere -- pairing with a trailing dim-1 axis (e.g.
+                   a conv kernel's single input channel) would silently collapse the stride and make
+                   every block store at offset 0. All other axes map to [Sub_axis]; in the row-major
+                   flat offset trailing dim-1 axes then multiply the accumulated offset by 1, so the
+                   store offsets are unchanged. *)
+                let rec split_at_inner rev_dims =
+                  match rev_dims with
+                  | [] -> (None, [])
+                  | (Dim { d = 1; _ } as d1) :: rest ->
+                      let inner, others = split_at_inner rest in
+                      (inner, d1 :: others)
+                  | inner :: rest -> (Some inner, rest)
+                in
+                match split_at_inner (List.rev dims) with
+                | None, all_ones ->
+                    let output = subst_dim ~keep_affine:true env (Var var) in
+                    Iterated (to_proj output)
+                    :: List.map all_ones ~f:(fun d -> Proj_eq (to_proj d, Solved Sub_axis))
+                | Some inner, other_dims ->
+                    let output = subst_dim ~keep_affine:true env (Var var) in
+                    let input = to_proj inner in
+                    Iterated (to_proj output)
+                    :: Proj_eq
+                         ( to_proj (Affine { stride; over = output; conv = None; stride_offset = 0 }),
+                           input )
+                    :: List.map other_dims ~f:(fun d -> Proj_eq (to_proj d, Solved Sub_axis))
+            else
               raise
               @@ Shape_error
                    ( [%string
-                       "get_proj_equations: Total_elems constraint %{total} cannot be strided: one \
-                        step of the counter covers %{coeff#Int}/%{denom#Int} elements of the rows, \
-                        not a whole number"],
-                     [ Constraint_failed ineq; Row_mismatch (List.map ~f:(subst_row env) r) ] )
+                       "get_proj_equations: Total_elems constraint %{total ()} cannot be strided: \
+                        one step of the counter covers %{coeff#Int}/%{denom#Int} elements of the \
+                        rows, not a whole number"],
+                     [ Constraint_failed ineq; Row_mismatch subst_r ] )
         | None -> [])
     | Dim_size _ | Dim_constr _ | Rows_constr _ -> []
   in
