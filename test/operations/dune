@@ -301,6 +301,7 @@
   (alias runtest-cache_key_agreement)
   (alias runtest-cache_key_agreement-outranked)
   (alias runtest-cc_backend_trace_name)
+  (alias runtest-cc_routine_log_dir_refusal)
   (alias runtest-compile_stages)
   (alias runtest-declared_temporaries-logged)
   (alias runtest-digest_identity_flips)
@@ -4882,6 +4883,35 @@
   (diff
    cc_post_compile_cause-code_signing_debug.expected
    cc_post_compile_cause-code_signing_debug.actual)))
+
+; ahrefs/ocannl#2712: Cc_backend.link_compiled's Log_file_name arm calls Utils.require_artifact_dir
+; so a regular file at log_files surfaces at link time as a Sys_error naming the directory.
+
+(test
+ ; ocannl-backend: cc -- Context.cpu selects cc directly; pins Cc_backend.link_compiled's
+ ; require_artifact_dir guard on a logged routine.
+ (name cc_routine_log_dir_refusal)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules cc_routine_log_dir_refusal)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.context
+  arrayjit.utils
+  arrayjit.verdict)
+ (preprocess
+  (pps ppx_here ppx_ocannl))
+ (action
+  (run
+   %{test}
+   "--ocannl_debug_log_from_routines=true"
+   "--ocannl_log_level=2"
+   "--ocannl_debug_log_to_stream_files=true"
+   "--ocannl_log_main_domain_to_stdout=false"
+   "--ocannl_log_file_stem=cc_routine_log_dir_refusal"
+   "--ocannl_build_files_prefix=cc_routine_log_dir_refusal")))
 
 ; gh-ocannl-1268: a process's startup removes the temporary cc libraries of processes that are gone
 ; (Windows keeps a loaded DLL past its routine's exit) and keeps those of running processes. Two

@@ -1,0 +1,6 @@
+routine logging to stream files is active: true
+linking a logged cc routine with a regular file at log_files raises Sys_error: true
+the refusal names the log directory: true
+the unobstructed logged cc routine computes its values: true
+the unobstructed run creates log_files/<prefix>: true
+the unobstructed run writes the routine's log lines to its stream file: true
