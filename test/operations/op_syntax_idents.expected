@@ -1,0 +1,6 @@
+fresh dialect identifiers are not reserved in Pure_C_config: true
+all five operator-table hooks contribute their identifiers to ident_blacklist: true
+unexpected exceptions in every operator and conversion hook propagate instead of dropping identifiers: true
+Invalid_argument and Utils.User_error refusals are skipped without dropping supported arms: true
+CUDA dialect instantiates under narrowed op_syntax_idents and reserves ocannl_pow_f32 and __hadd: true
+HIP dialect instantiates under narrowed op_syntax_idents and reserves ocannl_sinf: true

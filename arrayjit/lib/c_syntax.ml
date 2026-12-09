@@ -1886,20 +1886,22 @@ let all_precs = Ops.storage_precs
     (gh-ocannl-553). The same holds for [exp], [log], [sqrt], [sin], [cos], [trunc]: unsuffixed in
     MSL, suffixed in C.
 
-    Backends reject some (precision, operator) pairs by raising, either while selecting the renderer
-    or while applying it; those pairs contribute no names. Any escaping exception is swallowed
-    rather than failing the compilation this list only guards. *)
+    Backends reject unsupported (precision, operator) and conversion pairs with [Invalid_argument]
+    or [Utils.User_error], either while selecting the renderer or while applying it; those pairs
+    contribute no names. Any other exception propagates so a renderer bug cannot silently drop
+    reserved identifiers from [ident_blacklist]. *)
 let op_syntax_idents ~ternop_syntax ~binop_syntax ~unop_syntax ~vec_unop_syntax ~convert_precision =
   let names = ref (Set.empty (module String)) in
   let add_string s = List.iter (extract_idents s) ~f:(fun name -> names := Set.add !names name) in
   let arg = PPrint.string "?" in
   let add_doc f =
-    try
-      let buf = Buffer.create 256 in
-      (* A width no rendering reaches keeps identifiers off line boundaries. *)
-      PPrint.ToBuffer.pretty 1.0 1_000_000 buf (f ());
-      add_string (Buffer.contents buf)
-    with _ -> ()
+    match f () with
+    | exception (Invalid_argument _ | Utils.User_error _) -> ()
+    | doc ->
+        let buf = Buffer.create 256 in
+        (* A width no rendering reaches keeps identifiers off line boundaries. *)
+        PPrint.ToBuffer.pretty 1.0 1_000_000 buf doc;
+        add_string (Buffer.contents buf)
   in
   List.iter all_precs ~f:(fun prec ->
       List.iter Ops.all_of_ternop ~f:(fun op ->
@@ -1908,11 +1910,11 @@ let op_syntax_idents ~ternop_syntax ~binop_syntax ~unop_syntax ~vec_unop_syntax 
       List.iter Ops.all_of_unop ~f:(fun op -> add_doc (fun () -> unop_syntax prec op arg));
       List.iter Ops.all_of_vec_unop ~f:(fun op -> add_doc (fun () -> vec_unop_syntax prec op arg));
       List.iter all_precs ~f:(fun to_ ->
-          try
-            let prefix, suffix = convert_precision ~from:prec ~to_ in
-            add_string prefix;
-            add_string suffix
-          with _ -> ()));
+          match convert_precision ~from:prec ~to_ with
+          | exception (Invalid_argument _ | Utils.User_error _) -> ()
+          | prefix, suffix ->
+              add_string prefix;
+              add_string suffix));
   Set.to_list !names
 
 (** What a backend's operator renderings actually emit, checked against the operand-evaluation
