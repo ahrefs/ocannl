@@ -215,27 +215,35 @@ val effective_ops :
     sweep's 4x4 tiles carry 16 chains, so under any cap up to 16 their fills, and a fit over them,
     are the thread-only ones. *)
 
+type fill_result = {
+  cores : int;  (** The [P] the fit was given, the [model_multiprocessors]. *)
+  saturation : int;  (** The fitted [t], the [model_fill_threads]. *)
+  rate : float;
+      (** The full-fill scalar operation rate, operations/s: the normalized [model_issue_rate]. *)
+  max_residual : float;  (** The largest relative error of the fitted line over the points. *)
+  partial_points : int;  (** Points below 0.9 fill under the fitted [t]. *)
+  points : int;  (** The points fitted. *)
+  starved_points : int;
+      (** Points left out as latency-starved: below [starved] of their geometry's best throughput.
+      *)
+  raw_rate : float option;
+      (** The same points' proportional fit over RAW scalar operations — what a fit blind to the
+          launch reads off them. *)
+  raw_residual : float option;
+  uncapped : (int * float) option;
+      (** The best [t] and its largest residual under the [Uncapped] form, beside the capped fit:
+          which form the data prefers. *)
+}
+
 type fill_fit =
-  | Fill_fit of {
-      cores : int;  (** The [P] the fit was given, the [model_multiprocessors]. *)
-      saturation : int;  (** The fitted [t], the [model_fill_threads]. *)
-      rate : float;
-          (** The full-fill scalar operation rate, operations/s: the normalized [model_issue_rate].
-          *)
-      max_residual : float;  (** The largest relative error of the fitted line over the points. *)
-      partial_points : int;  (** Points below 0.9 fill under the fitted [t]. *)
-      points : int;  (** The points fitted. *)
-      starved_points : int;
-          (** Points left out as latency-starved: below [starved] of their geometry's best
-              throughput. *)
-      raw_rate : float option;
-          (** The same points' proportional fit over RAW scalar operations — what a fit blind to the
-              launch reads off them. *)
-      raw_residual : float option;
-      uncapped : (int * float) option;
-          (** The best [t] and its largest residual under the [Uncapped] form, beside the capped
-              fit: which form the data prefers. *)
-    }
+  | Fill_fit of fill_result
+      (** An interior optimum: the winning [saturation] is strictly below the largest fittable
+          candidate in [candidates]. *)
+  | Fill_at_upper_edge of fill_result
+      (** The winning [saturation] is the largest fittable candidate in [candidates] (for example,
+          [2048] on {!default_fill_candidates} or any singleton grid): the grid searched no higher
+          thread count, so a device saturating past that ceiling is capped there. Extend
+          [candidates] upward to distinguish a genuine fit at that edge from saturation above it. *)
   | Fill_unfittable of string
       (** Too few points, a point with tile-MMA work, no finite fit, no geometry whose own points
           both reach and fall below full fill under the best [t] (each series' rate would absorb any
@@ -256,11 +264,14 @@ val fit_fill :
     wider tile reuses more and runs at its own rate while the saturation is the device's; relative,
     as a launch sweep's times span orders of magnitude; through the origin, as the sweep holds the
     operations fixed and an intercept would trade against the rate (the score prices no latency).
-    The candidate with the smallest summed squared relative residuals wins; [rate] is the lead
-    geometry's (the first point's: the seeded sketch's). Points below [starved] (default 1/8) of
-    their geometry's best throughput are left out: a few warps per multiprocessor with no latency
-    hidden sit on a regime the fill does not model, and fitting them inflates [t] until well-filled
-    launches read as partial. The capped and uncapped forms coincide on points whose blocks are no
-    wider than [t]. [fill_chains] is {!effective_ops}'; a cap above the chains any of the points'
-    scalar contexts carry (an uncounted context carries 1) is unfittable: the sweep cannot identify
-    [t] under a credit its own threads never reach (gh-ocannl-1639). *)
+    The candidate with the smallest summed squared relative residuals wins (breaking ties toward the
+    smaller [t]); [rate] is the lead geometry's (the first point's: the seeded sketch's). When the
+    winning candidate is the largest fittable element of [candidates] (independent of list order),
+    the result is {!Fill_at_upper_edge} rather than {!Fill_fit}, after the identifiability checks
+    ([partial_points >= 2] and a straddling geometry) have passed. Points below [starved] (default
+    1/8) of their geometry's best throughput are left out: a few warps per multiprocessor with no
+    latency hidden sit on a regime the fill does not model, and fitting them inflates [t] until
+    well-filled launches read as partial. The capped and uncapped forms coincide on points whose
+    blocks are no wider than [t]. [fill_chains] is {!effective_ops}'; a cap above the chains any of
+    the points' scalar contexts carry (an uncounted context carries 1) is unfittable: the sweep
+    cannot identify [t] under a credit its own threads never reach (gh-ocannl-1639). *)

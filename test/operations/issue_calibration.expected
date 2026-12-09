@@ -19,6 +19,11 @@ a point with tile-MMA work refuses: the fill is a scalar fit: true
 a single geometry whose every point is partial identifies no saturation: true
 the rate is the caller's lead geometry's, whatever the series' names sort to: true
 fewer than three points refuse: true
+a sweep saturating above the default grid reports Fill_at_upper_edge at the grid maximum: true
+extending the grid past the true saturation recovers an interior Fill_fit: true
+a sweep saturating right at the grid maximum also reports Fill_at_upper_edge: true
+the upper-edge check uses the maximum candidate regardless of list order: true
+an unidentifiable sweep whose best candidate is the grid maximum still returns Fill_unfittable: true
 on a GPU backend every launch point is timed, one scalar context of 64-thread blocks: true
 on a GPU backend the launch's blocks grow with the output: true
 without the GPU sketch family the launch sweep refuses: true

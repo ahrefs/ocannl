@@ -152,7 +152,7 @@ let () =
    p label
      (match Cal.fit_fill ~multiprocessors:np sweep with
      | Cal.Fill_fit f -> f.saturation = t && rel label f.rate rate && Float.(f.max_residual < 1e-6)
-     | Cal.Fill_unfittable _ -> false));
+     | Cal.Fill_at_upper_edge _ | Cal.Fill_unfittable _ -> false));
   (* gh-ocannl-1639: the ILP cap. The launch sweep's 4x4 tiles carry 16 chains a thread, so under
      any cap up to 16 the fit is the thread-only one -- [fill_threads] needs no refit -- while a
      sweep of 4-chain threads generated under a cap of 8 is fitted back to [t] only when the fit
@@ -175,7 +175,10 @@ let () =
       same_fit
         (Cal.fit_fill ~fill_chains:l ~multiprocessors:np (chained 16))
         (Cal.fit_fill ~multiprocessors:np sweep));
-  let refused = function Cal.Fill_unfittable _ -> true | Cal.Fill_fit _ -> false in
+  let refused = function
+    | Cal.Fill_unfittable _ -> true
+    | Cal.Fill_fit _ | Cal.Fill_at_upper_edge _ -> false
+  in
   p "a cap above the chains the sweep's threads carry is refused: it cannot identify t under it"
     (refused (Cal.fit_fill ~fill_chains:8 ~multiprocessors:np (chained 4))
     && refused (Cal.fit_fill ~fill_chains:32 ~multiprocessors:np (chained 16)));
@@ -229,20 +232,20 @@ let () =
               lpoint ~blocks:b ~threads:256 ((1 lsl 30) + (b * 8192))))
      with
     | Cal.Fill_unfittable _ -> true
-    | Cal.Fill_fit _ -> false);
+    | Cal.Fill_fit _ | Cal.Fill_at_upper_edge _ -> false);
   p "a point with tile-MMA work refuses: the fill is a scalar fit"
     (match
        Cal.fit_fill ~multiprocessors:np (lpoint ~tile:true ~blocks:4 ~threads:64 (1 lsl 20) :: sweep)
      with
     | Cal.Fill_unfittable _ -> true
-    | Cal.Fill_fit _ -> false);
+    | Cal.Fill_fit _ | Cal.Fill_at_upper_edge _ -> false);
   p "a single geometry whose every point is partial identifies no saturation"
     (match
        Cal.fit_fill ~multiprocessors:np
          (List.map [ 1; 2; 4; 8 ] ~f:(fun b -> lpoint ~blocks:b ~threads:64 (1 lsl 30)))
      with
     | Cal.Fill_unfittable _ -> true
-    | Cal.Fill_fit _ -> false);
+    | Cal.Fill_fit _ | Cal.Fill_at_upper_edge _ -> false);
   (let label = "the rate is the caller's lead geometry's, whatever the series' names sort to" in
    p label
      (let scaled =
@@ -262,7 +265,78 @@ let () =
   p "fewer than three points refuse"
     (match Cal.fit_fill ~multiprocessors:np (List.take sweep 2) with
     | Cal.Fill_unfittable _ -> true
-    | Cal.Fill_fit _ -> false)
+    | Cal.Fill_fit _ | Cal.Fill_at_upper_edge _ -> false);
+  (* gh-ocannl-2647: a fit whose winning saturation is the largest candidate in the grid reports
+     [Fill_at_upper_edge], independent of candidate order, while extending the grid past the true
+     saturation recovers an interior [Fill_fit]. *)
+  let default_grid_max = List.fold Cal.default_fill_candidates ~init:Int.min_value ~f:max in
+  let sweep_for ~np:p_count ~t:t_true ~b64 ~b256 =
+    let mk ~blocks ~threads ops =
+      let contexts = [ context ~blocks ~threads ~ops ~tile:false () ] in
+      let eff = Cal.effective_ops ~multiprocessors:p_count ~fill_threads:t_true contexts in
+      {
+        Cal.lp_geometry = Printf.sprintf "t%d" threads;
+        lp_m = blocks;
+        lp_n = 1;
+        lp_k = 1;
+        lp_contexts = contexts;
+        lp_ms = eff /. rate *. 1e3;
+      }
+    in
+    List.map b64 ~f:(fun b -> mk ~blocks:b ~threads:64 ((1 lsl 31) + (b * 4096)))
+    @ List.map b256 ~f:(fun b -> mk ~blocks:b ~threads:256 ((1 lsl 30) + (b * 8192)))
+  in
+  let np_hi = 16 and t_hi = default_grid_max * 2 in
+  let sweep_hi =
+    sweep_for ~np:np_hi ~t:t_hi ~b64:[ 128; 256; 512; 1024; 2048 ] ~b256:[ 32; 64; 128; 256; 512 ]
+  in
+  p "a sweep saturating above the default grid reports Fill_at_upper_edge at the grid maximum"
+    (match Cal.fit_fill ~multiprocessors:np_hi sweep_hi with
+    | Cal.Fill_at_upper_edge f -> f.saturation = default_grid_max
+    | Cal.Fill_fit _ | Cal.Fill_unfittable _ -> false);
+  (let label = "extending the grid past the true saturation recovers an interior Fill_fit" in
+   let extended =
+     Cal.default_fill_candidates
+     @ [ default_grid_max + (default_grid_max / 2); t_hi; t_hi + (t_hi / 2) ]
+   in
+   p label
+     (match Cal.fit_fill ~candidates:extended ~multiprocessors:np_hi sweep_hi with
+     | Cal.Fill_fit f ->
+         f.saturation = t_hi && rel label f.rate rate && Float.(f.max_residual < 1e-6)
+     | Cal.Fill_at_upper_edge _ | Cal.Fill_unfittable _ -> false));
+  (let label = "a sweep saturating right at the grid maximum also reports Fill_at_upper_edge" in
+   let sweep_at_edge =
+     sweep_for ~np:np_hi ~t:default_grid_max ~b64:[ 64; 128; 256; 512; 1024 ]
+       ~b256:[ 16; 32; 64; 128; 256 ]
+   in
+   p label
+     (match Cal.fit_fill ~multiprocessors:np_hi sweep_at_edge with
+     | Cal.Fill_at_upper_edge f ->
+         f.saturation = default_grid_max && rel label f.rate rate && Float.(f.max_residual < 1e-6)
+     | Cal.Fill_fit _ | Cal.Fill_unfittable _ -> false));
+  p "the upper-edge check uses the maximum candidate regardless of list order"
+    (let above_custom =
+       match Cal.fit_fill ~candidates:[ 96; 64; 48 ] ~multiprocessors:np sweep with
+       | Cal.Fill_at_upper_edge f -> f.saturation = 96
+       | Cal.Fill_fit _ | Cal.Fill_unfittable _ -> false
+     in
+     let interior_last =
+       match Cal.fit_fill ~candidates:[ 64; 256; 128 ] ~multiprocessors:np sweep with
+       | Cal.Fill_fit f -> f.saturation = 128
+       | Cal.Fill_at_upper_edge _ | Cal.Fill_unfittable _ -> false
+     in
+     above_custom && interior_last);
+  p "an unidentifiable sweep whose best candidate is the grid maximum still returns Fill_unfittable"
+    (let unstraddled =
+       (* At P = 16, B*T = 28672 exceeds 16*1536 = 24576 (nonzero SSE for all t <= 1536) yet stays
+          below 0.9 * 16*2048 = 29491.2 (all partial at t = 2048, so 2048 uniquely minimizes SSE but
+          no geometry straddles its knee). *)
+       sweep_for ~np:np_hi ~t:t_hi ~b64:[ 112; 224; 448 ] ~b256:[ 28; 56; 112 ]
+     in
+     match Cal.fit_fill ~multiprocessors:np_hi unstraddled with
+     | Cal.Fill_unfittable why ->
+         String.is_substring why ~substring:(Int.to_string default_grid_max)
+     | Cal.Fill_fit _ | Cal.Fill_at_upper_edge _ -> false)
 
 let gpu_here =
   String.is_substring backend_name ~substring:"cuda"
