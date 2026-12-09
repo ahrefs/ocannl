@@ -8578,11 +8578,6 @@ module C_syntax (B : C_syntax_config) = struct
 
   and mentions_comp ({ i; _ } : loop_ctx) = Indexing.axis_index_mentions_symbol i
 
-  and nonempty_stmts body =
-    List.filter (Low_level.flat_lines [ body ]) ~f:(function
-      | Low_level.Noop | Comment _ -> false
-      | _ -> true)
-
   (* --- The accumulator-width decision of this level (gh-ocannl-754), shared by the
            warp-shuffle ([Workgroup_reduce]), SIMD-grid ([Vectorized]) and localizing-serial
            renderings below. ONE analysis: {!Low_level.peel_accum_nest} over the level's body, then
@@ -8856,7 +8851,7 @@ module C_syntax (B : C_syntax_config) = struct
           if B.vector_file.bytes < 8 || from_ <> 0 || Utils.debug_log_from_routines () then
             raise Vectorization_declined;
           let extent = to_ + 1 in
-          let stmts = nonempty_stmts body in
+          let stmts = Low_level.nonempty_stmts body in
           let sets =
             List.map stmts ~f:(function
               | Low_level.Set { tn; idcs; llsc; _ } -> (tn, idcs, llsc)
@@ -9133,7 +9128,7 @@ module C_syntax (B : C_syntax_config) = struct
                 | Some (Skip_debug_logging | Skip_dead_level) -> raise Vectorization_declined);
                 (`Cell (sa.sa_tn, sa.sa_idcs), sa.sa_op, sa.sa_contrib, Some sa)
             | None -> (
-                match nonempty_stmts body with
+                match Low_level.nonempty_stmts body with
                 | [ Low_level.Set_local (id, llsc) ] -> (
                     match Low_level.accum_local_update_parts ~id llsc with
                     | Some (op, contrib) -> (`Local id, op, contrib, None)
@@ -9413,19 +9408,7 @@ module C_syntax (B : C_syntax_config) = struct
   and try_lane_all_reduce ctx ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
     let open PPrint in
     let extent = to_ - from_ + 1 in
-    let stmts =
-      match nonempty_stmts body with
-      | [
-       Low_level.If
-         {
-           cond = Binop (Ops.Cmplt, (Embed_index (Indexing.Iterator s), _), (Constant c, _)), _;
-           body = guarded;
-         };
-      ]
-        when Indexing.equal_symbol s i && Float.equal c (Float.of_int extent) ->
-          nonempty_stmts guarded
-      | stmts -> stmts
-    in
+    let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
     match stmts with
     | [ Low_level.Set_local (id, llsc) ] when Online_softmax.reassociable_local id.Low_level.tn -> (
         match Low_level.accum_local_update_parts ~id llsc with
@@ -9585,26 +9568,14 @@ module C_syntax (B : C_syntax_config) = struct
     let open PPrint in
     if B.warp_size <= 0 then None
     else
-      let stmts = nonempty_stmts body in
+      let extent = to_ - from_ + 1 in
       (* When this loop's extent is smaller than its slot's launch dimension,
          [guard_annotated_extents] has already wrapped the body in the synthetic launch guard [If (i
-         < extent)]. Strip exactly that shape — it is vacuous with respect to the loop's own
-         iteration space — so a guarded accumulation is still recognized, and then rejected by the
-         extent-coverage check below, instead of silently racing under the hardware-binding fallback
-         (PR #119 review). *)
-      let stmts =
-        match stmts with
-        | [
-         Low_level.If
-           {
-             cond = Binop (Ops.Cmplt, (Embed_index (Indexing.Iterator s), _), (Constant c, _)), _;
-             body = guarded;
-           };
-        ]
-          when Indexing.equal_symbol s i && Float.equal c (Float.of_int (to_ - from_ + 1)) ->
-            nonempty_stmts guarded
-        | _ -> stmts
-      in
+         < extent)]. Strip exactly that shape via {!Low_level.strip_launch_guard} — it is vacuous
+         with respect to the loop's own iteration space — so a guarded accumulation is still
+         recognized, and then rejected by the extent-coverage check below, instead of silently
+         racing under the hardware-binding fallback (PR #119 review). *)
+      let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
       let failure_detail msg =
         "C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i
         ^ " is a recognized accumulation, but the warp-shuffle rendering requires " ^ msg
@@ -9663,7 +9634,6 @@ module C_syntax (B : C_syntax_config) = struct
       | Some ({ sa_tn = tn; sa_idcs = idcs; sa_op = op; sa_contrib = contrib; _ } as sa) ->
           let warp = B.warp_size in
           assert (warp > 1 && Int.is_pow2 warp);
-          let extent = to_ - from_ + 1 in
           (* gh-ocannl-682: the shuffle stages the accumulator at the backend's accumulator
              RESIDENCY ([acc_prec], gh-ocannl-663), not at the node's storage precision — the same
              residency every serial-rendered form of a recognized accumulation holds

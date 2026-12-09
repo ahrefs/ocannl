@@ -724,6 +724,9 @@ val apply_op : Ops.op -> scalar_t array -> scalar_t
 val flat_lines : t list -> t list
 val unflat_lines : t list -> t
 
+val nonempty_stmts : t -> t list
+(** Flattens [llc] along {!Seq} and drops [Noop] and [Comment _] statements. *)
+
 val guarded_accum_scope :
   tn:Tnode.t -> idcs:Indexing.axis_index array -> scalar_t -> scope_id option
 (** gh-ocannl-2500: [Some id] when the value of [Set { tn; idcs; llsc }] is a [Schedule_minted]
@@ -1553,6 +1556,13 @@ val validate_parallel_classified :
 val guard_annotated_extents : should_guard:([ `Grid | `Workgroup ] -> bool) -> t -> t
 (** Wraps bodies of annotated loops whose extent is below their slot's launch dimension in
     [If (index < extent)] guards, for the kinds the backend binds in hardware. *)
+
+val strip_launch_guard : index:Indexing.symbol -> extent:int -> t -> t list
+(** Flattens [body] to its non-empty statements ({!nonempty_stmts}) and, when that is a single
+    vacuous launch guard [If (index < extent)] matching {!guard_annotated_extents}, returns the
+    non-empty statements of the guarded body instead. Shared by [workgroup_reduce_sites],
+    {!serialize_workgroup_barriers}, [C_syntax.try_lane_all_reduce] and [C_syntax.try_warp_reduce]
+    so the four cannot drift apart. *)
 
 (** {2 Optimization} *)
 
