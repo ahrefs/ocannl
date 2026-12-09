@@ -1170,140 +1170,68 @@ let interpret ?(launch = []) ?(strict = false) memory (llc : LL.t) =
 
 (** {1 Structural probes}
 
-    One exhaustive pair of traversals over [Low_level.t] / [scalar_t], from which every counter
-    below is derived. Every new IR constructor is handled HERE, once — three hand-maintained copies
-    of this pair is what gh-ocannl-600 retired. *)
+    Derived from {!Ir.Low_level.Access_fold} under its structural policy (every operand, dead loops,
+    and [Tile_mma] fallbacks visited; [Local_scope] bodies controlled by [~in_scopes]). Statement
+    and scalar descent lives in {!Ir.Low_level.Access_fold}, and write classification in
+    {!Ir.Low_level.classify_statement}, so a new IR constructor is handled in the library once. *)
 
-(* One record of callbacks rather than eight labelled arguments: the traversal below threads them
-   through every recursive call, and a record keeps adding a hook from being an edit to forty call
-   sites. Defaults are the do-nothing hooks, so a caller names only what it cares about. *)
-type hooks = {
-  h_set : Tn.t -> unit;
-  h_get : Tn.t -> unit;
-  h_binop : Ops.binop -> unit;
-  h_ternop : Ops.ternop -> unit;
-  h_scope : LL.scope_id -> unit;
-  h_if : LL.scalar_t -> unit;
-  h_stmt : LL.t -> unit;  (** Every statement, in preorder — the generic hook. *)
-  h_scalar : LL.scalar_t -> unit;  (** Every scalar expression, in preorder. *)
-  h_exit : LL.t -> unit;
-      (** Every statement again, on the way out. What makes an enclosing-context query (which loops
-          a statement sits inside) derivable from this traversal instead of a second one. *)
-  h_in_scopes : bool;
-      (** Whether to descend from a scalar into the statement body of a [Local_scope]. The one
-          scalar-to-statement edge in the IR, and the one a hand-written walk gets wrong: a query
-          that wants "reachable through statement positions alone" (what [Schedule.find_loop] saw
-          before gh-ocannl-668) sets this false, and every other query leaves it true. Deciding it
-          here once is the point — six copies in one test file each decided it independently. *)
-}
+(* Internal helper shared by [walk] and [walk_scalar]. *)
+let walk_access_fold ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar
+    ?on_exit ?(in_scopes = true) () =
+  let open LL.Access_fold in
+  let policy = { structural with local_scopes = (if in_scopes then Visit else Skip) } in
+  let base = hooks () in
+  let statement _ () (stmt : LL.t) =
+    Option.iter on_stmt ~f:(fun f -> f stmt);
+    Option.iter on_set ~f:(fun f ->
+        match LL.classify_statement stmt with
+        | LL.Zero_write tn | LL.Indexed_write (tn, _) | LL.Dynamic_write tn -> f tn
+        | LL.Cooperative_write _ ->
+            (* [Access_fold] descends into [Tile_mma]'s scalar [fallback], which writes [d] and
+               reads [a]/[b] over the same tensor nodes; reporting the tile header's [d] here too
+               would count every write of a tensorized nest twice. *)
+            ()
+        | LL.Benign | LL.Structural | LL.Local_write | LL.Local_decl | LL.Guard | LL.Scan
+        | LL.Sync_effect | LL.Opaque_effect ->
+            ());
+    Option.iter on_if ~f:(fun f -> match stmt with LL.If { cond = c, _; _ } -> f c | _ -> ());
+    Continue ()
+  in
+  let scalar _ () (s : LL.scalar_t) =
+    Option.iter on_scalar ~f:(fun f -> f s);
+    (match s with
+    | LL.Get (tn, _) | LL.Get_dynamic { tn; _ } -> Option.iter on_get ~f:(fun f -> f tn)
+    | LL.Local_scope { id; _ } -> Option.iter on_scope ~f:(fun f -> f id)
+    | LL.Ternop (op, _, _, _) -> Option.iter on_ternop ~f:(fun f -> f op)
+    | LL.Binop (op, _, _) -> Option.iter on_binop ~f:(fun f -> f op)
+    | LL.Constant _ | LL.Constant_bits _ | LL.Get_local _ | LL.Embed_index _ | LL.Get_merge_buffer _
+    | LL.Unop _ ->
+        ());
+    Continue ()
+  in
+  let after_statement =
+    match on_exit with None -> base.after_statement | Some f -> fun _ () stmt -> f stmt
+  in
+  (policy, { base with statement; scalar; after_statement })
 
-let ignore1 _ = ()
-
-let no_hooks =
-  {
-    h_set = ignore1;
-    h_get = ignore1;
-    h_binop = ignore1;
-    h_ternop = ignore1;
-    h_scope = ignore1;
-    h_if = ignore1;
-    h_stmt = ignore1;
-    h_scalar = ignore1;
-    h_exit = ignore1;
-    h_in_scopes = true;
-  }
-
-let rec walk_t h (llc : LL.t) =
-  h.h_stmt llc;
-  (match llc with
-  | LL.Noop | LL.Declare_local _ | LL.Comment _ | LL.Staged_compilation _ | LL.Workgroup_barrier ->
-      ()
-  | LL.Tile_mma { fallback; _ } ->
-      (* Through the fallback, which is a semantically equivalent scalar micro-kernel over the same
-         tensor nodes: reporting the tile's own [d]/[a]/[b] as well would count every operand of a
-         tensorized nest twice. Descending at all is what a walk that stopped at [Tile_mma] missed —
-         the loops, guards and accesses of the fallback are statements like any others. *)
-      walk_t h fallback
-  | LL.Seq (a, b) ->
-      walk_t h a;
-      walk_t h b
-  | LL.For_loop { body; _ } -> walk_t h body
-  | LL.Scan_loop { carried; body; _ } ->
-      List.iter carried ~f:(fun c -> walk_s h c.LL.init);
-      walk_t h body
-  | LL.Zero_out tn -> h.h_set tn
-  | LL.Set { tn; llsc; _ } ->
-      h.h_set tn;
-      walk_s h llsc
-  | LL.Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-      h.h_set tn;
-      walk_s h v;
-      walk_s h llsc
-  | LL.Set_from_vec { tn; arg = s, _; _ } ->
-      h.h_set tn;
-      walk_s h s
-  | LL.Set_local (_, s) -> walk_s h s
-  | LL.If { cond = c, _; body } ->
-      h.h_if c;
-      walk_s h c;
-      walk_t h body);
-  h.h_exit llc
-
-and walk_s h (s : LL.scalar_t) =
-  h.h_scalar s;
-  match s with
-  | LL.Constant _ | LL.Constant_bits _ | LL.Get_local _ | LL.Embed_index _ | LL.Get_merge_buffer _
-    ->
-      ()
-  | LL.Get (tn, _) -> h.h_get tn
-  | LL.Get_dynamic { tn; dyn_value = v, _; _ } ->
-      h.h_get tn;
-      walk_s h v
-  | LL.Local_scope { id; body; _ } ->
-      h.h_scope id;
-      if h.h_in_scopes then walk_t h body
-  | LL.Ternop (op, (a, _), (b, _), (d, _)) ->
-      h.h_ternop op;
-      walk_s h a;
-      walk_s h b;
-      walk_s h d
-  | LL.Binop (op, (a, _), (b, _)) ->
-      h.h_binop op;
-      walk_s h a;
-      walk_s h b
-  | LL.Unop (_, (a, _)) -> walk_s h a
-
-let hooks_of ?(on_set = ignore1) ?(on_get = ignore1) ?(on_binop = ignore1) ?(on_ternop = ignore1)
-    ?(on_scope = ignore1) ?(on_if = ignore1) ?(on_stmt = ignore1) ?(on_scalar = ignore1)
-    ?(on_exit = ignore1) ?(in_scopes = true) () =
-  {
-    h_set = on_set;
-    h_get = on_get;
-    h_binop = on_binop;
-    h_ternop = on_ternop;
-    h_scope = on_scope;
-    h_if = on_if;
-    h_stmt = on_stmt;
-    h_scalar = on_scalar;
-    h_exit = on_exit;
-    h_in_scopes = in_scopes;
-  }
-
-(** [walk] over a statement, with only the callbacks the caller cares about. *)
+(** [walk] over a statement via {!Ir.Low_level.Access_fold.fold}, with only the callbacks the caller
+    cares about. [~in_scopes] (default [true]) controls whether [Local_scope] bodies are entered. *)
 let walk ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar ?on_exit
     ?in_scopes llc =
-  walk_t
-    (hooks_of ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar ?on_exit
-       ?in_scopes ())
-    llc
+  let policy, hooks =
+    walk_access_fold ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar
+      ?on_exit ?in_scopes ()
+  in
+  LL.Access_fold.fold ~policy ~hooks ~init:() llc
 
-(** [walk_scalar] over a scalar expression, likewise. *)
+(** [walk_scalar] over a scalar expression via {!Ir.Low_level.Access_fold.fold_scalar}, likewise. *)
 let walk_scalar ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar ?on_exit
     ?in_scopes s =
-  walk_s
-    (hooks_of ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar ?on_exit
-       ?in_scopes ())
-    s
+  let policy, hooks =
+    walk_access_fold ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar
+      ?on_exit ?in_scopes ()
+  in
+  LL.Access_fold.fold_scalar ~policy ~hooks ~init:() s
 
 (** {2 Node substitution}
 
@@ -1472,8 +1400,8 @@ let census (llc : LL.t) =
     statement positions misses the loops an accumulation mints inside a [Local_scope], and a
     first-match on extent alone silently picks an initialization loop that happens to share the
     extent of the reduction nest one axis out (gh-ocannl-608). Both are decided once here: the scope
-    descent by {!hooks.h_in_scopes}, the disambiguation by making the enclosing loops part of what a
-    query sees. *)
+    descent by {!walk}'s [~in_scopes] (forwarded to {!Ir.Low_level.Access_fold}'s [local_scopes]
+    policy), the disambiguation by making the enclosing loops part of what a query sees. *)
 
 type loop_site = {
   ls_index : Idx.symbol;  (** The symbol the loop binds. *)
@@ -1484,8 +1412,8 @@ type loop_site = {
           initialization loop of the same extent. *)
 }
 
-(** Every [For_loop], in preorder, with its enclosing loops. Derived from the one traversal above
-    via its exit hook, so a new IR constructor is still handled in exactly one place. *)
+(** Every [For_loop], in preorder, with its enclosing loops. Derived from {!walk} via its [~on_exit]
+    hook, so a new IR constructor is still handled once in {!Ir.Low_level.Access_fold}. *)
 let loop_sites ?in_scopes (llc : LL.t) : loop_site list =
   let stack = ref [] and found = ref [] in
   walk ?in_scopes llc
@@ -1829,41 +1757,60 @@ let captured_lowering ?name comp =
     number of [Workgroup_barrier]s: the guards and barriers a shared-memory schedule leaves, read
     off the scheduled IR rather than a GPU dialect's spelling of it. *)
 let guards_and_barriers llc =
-  let stack = ref [] and guards = ref [] and barriers = ref 0 in
-  walk llc
-    ~on_stmt:(function
-      | LL.For_loop { axis; _ } -> stack := axis :: !stack
-      | LL.If _ -> guards := List.rev !stack :: !guards
-      | LL.Workgroup_barrier -> Int.incr barriers
-      | _ -> ())
-    ~on_exit:(function LL.For_loop _ -> stack := List.tl_exn !stack | _ -> ());
-  (List.rev !guards, !barriers)
+  let open LL.Access_fold in
+  let guards, barriers =
+    fold ~policy:structural
+      ~hooks:
+        {
+          (hooks ()) with
+          statement =
+            (fun ctx (guards, barriers) stmt ->
+              match stmt with
+              | LL.If _ ->
+                  let axes = List.rev_filter_map ctx.loops ~f:(fun b -> b.axis) in
+                  Continue (axes :: guards, barriers)
+              | LL.Workgroup_barrier -> Continue (guards, barriers + 1)
+              | _ -> Continue (guards, barriers));
+        }
+      ~init:([], 0) llc
+  in
+  (List.rev guards, barriers)
 
 (** [tile_store_partitions ~tiles llc]: per store into a node of [tiles], in preorder, the number of
     [Workgroup] loops enclosing it and whether its index names every one of them -- a copy
     partitioned across the block's threads (gh-ocannl-1661), where a thread pinned to a
     representative value, or replicating the copy, leaves a workgroup symbol out of the index. *)
 let tile_store_partitions ~tiles llc =
-  let stack = ref [] and stores = ref [] in
+  let open LL.Access_fold in
   let names s (idx : Idx.axis_index) =
     match idx with
     | Idx.Iterator s' -> Idx.equal_symbol s s'
     | Idx.Affine { symbols; _ } -> List.exists symbols ~f:(fun (_, s') -> Idx.equal_symbol s s')
     | Idx.Concat _ | Idx.Fixed_idx _ | Idx.Sub_axis -> false
   in
-  walk llc
-    ~on_stmt:(function
-      | LL.For_loop { index; axis = LL.Workgroup | LL.Workgroup_reduce; _ } ->
-          stack := Some index :: !stack
-      | LL.For_loop _ -> stack := None :: !stack
-      | LL.Set { tn; idcs; _ } when Set.mem tiles tn ->
-          let wg = List.filter_opt !stack in
-          stores :=
-            (List.length wg, List.for_all wg ~f:(fun s -> Array.exists idcs ~f:(names s)))
-            :: !stores
-      | _ -> ())
-    ~on_exit:(function LL.For_loop _ -> stack := List.tl_exn !stack | _ -> ());
-  List.rev !stores
+  let stores =
+    fold ~policy:structural
+      ~hooks:
+        {
+          (hooks ()) with
+          statement =
+            (fun ctx stores stmt ->
+              match stmt with
+              | LL.Set { tn; idcs; _ } when Set.mem tiles tn ->
+                  let wg =
+                    List.filter_map ctx.loops ~f:(fun b ->
+                        match b.axis with
+                        | Some (LL.Workgroup | LL.Workgroup_reduce) -> Some b.index
+                        | _ -> None)
+                  in
+                  Continue
+                    ((List.length wg, List.for_all wg ~f:(fun s -> Array.exists idcs ~f:(names s)))
+                    :: stores)
+              | _ -> Continue stores);
+        }
+      ~init:[] llc
+  in
+  List.rev stores
 
 (* A shuffle-capable C dialect with barriers and shared declarations at 32-lane simdgroups. *)
 module Gpu_like_config = struct
