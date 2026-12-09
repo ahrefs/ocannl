@@ -40,6 +40,9 @@ every call dispatches and reads the same with the decision seam unobserved: true
 a comparison of supported boundary candidates can cache: true
 one genuinely refused candidate still vetoes the whole comparison's cache: true
 a fixed-dominated refusal still vetoes the comparison's cache: true
+keep_depth2_base controls depth-2 retention on the qualifying boundary: true
+keep_depth2_base leaves non-qualifying depth-1 fits at depth 1: true
+over-target singles reaching a depth-2 boundary still settle at depth 1 and reuse singles: true
 a slow candidate settles at depth 1 under either calibration: true
 a depth-1 settle times no fresh window: its window is the calibration's singles: true
 a reused window's reading is the per-launch time: true

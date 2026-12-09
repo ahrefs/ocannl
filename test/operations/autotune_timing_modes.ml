@@ -670,7 +670,82 @@ let () =
   p_all "one genuinely refused candidate still vetoes the whole comparison's cache" refused
     ~f:(fun (_, c) -> not (cacheable (c :: supported)));
   p "a fixed-dominated refusal still vetoes the comparison's cache"
-    (not (cacheable (fixed_dominated :: supported)))
+    (not (cacheable (fixed_dominated :: supported)));
+  (* gh-ocannl-2696: [keep_depth2_base] is the single bit of caller context ([provisional_depth >
+     1]) that the two-point fit lacks. Pin the fit seam directly, and pin the [provisional_depth =
+     1] calibration paths that reach a depth-2 base with [fixed < 10] and [marginal <= 10] yet must
+     still confirm depth 1 and reuse their over-target singles. *)
+  let boundary_pairs =
+    [
+      ("near the target", 1.25, 9.);
+      ("a larger fixed term", 7., 4.);
+      ("marginal work exactly at the target", 0.5, Autotune.queued_batch_ms);
+    ]
+  in
+  p_all "keep_depth2_base controls depth-2 retention on the qualifying boundary" boundary_pairs
+    ~f:(fun (_, fixed, marginal) ->
+      let base_ms = fixed +. (2. *. marginal) and probe_ms = fixed +. (3. *. marginal) in
+      let d_keep, w_keep, fit_keep =
+        Autotune.fit_queued_batch_depth_between_with_cap ~keep_depth2_base:true ~max_depth:cap
+          ~base_depth:2 ~base_ms ~probe_depth:3 ~probe_ms
+      and d_drop, w_drop, fit_drop =
+        Autotune.fit_queued_batch_depth_between_with_cap ~keep_depth2_base:false ~max_depth:cap
+          ~base_depth:2 ~base_ms ~probe_depth:3 ~probe_ms
+      in
+      d_keep = 2 && Float.equal w_keep base_ms
+      && Poly.equal fit_keep.verdict Autotune.Fit_boundary_floor
+      && d_drop = 1
+      && Float.equal w_drop (fixed +. marginal)
+      && Poly.equal fit_drop.verdict Autotune.Fit_shallower_crossing);
+  let non_boundary_pairs =
+    [
+      ("depth-4 shallower crossing", 4, 256., 8, 512., Autotune.Fit_shallower_crossing);
+      ("depth-2 over-target marginal", 2, 21., 3, 31.5, Autotune.Fit_shallower_crossing);
+      ("depth-2 fixed-dominated", 2, 220., 3, 230., Autotune.Fit_fixed_dominated);
+    ]
+  in
+  p_all "keep_depth2_base leaves non-qualifying depth-1 fits at depth 1" non_boundary_pairs
+    ~f:(fun (_, base_depth, base_ms, probe_depth, probe_ms, want_verdict) ->
+      let d_keep, w_keep, fit_keep =
+        Autotune.fit_queued_batch_depth_between_with_cap ~keep_depth2_base:true ~max_depth:cap
+          ~base_depth ~base_ms ~probe_depth ~probe_ms
+      and d_drop, w_drop, fit_drop =
+        Autotune.fit_queued_batch_depth_between_with_cap ~keep_depth2_base:false ~max_depth:cap
+          ~base_depth ~base_ms ~probe_depth ~probe_ms
+      in
+      d_keep = 1 && d_drop = 1 && Float.equal w_keep w_drop
+      && Poly.equal fit_keep.verdict want_verdict
+      && Poly.equal fit_drop.verdict want_verdict);
+  let over_target_singles =
+    [
+      ("provisional fixed-dominated then depth-3 confirmation", 15., 2., 9., [ 2; 3 ]);
+      ("provisional nonpositive marginal then depth-4 validation", 19.5, 1., 9., [ 2; 4 ]);
+    ]
+    |> List.map ~f:(fun (what, single, fixed, marginal, probe_depths) ->
+        (what, single, fixed, marginal, probe_depths, call what ~single ~fixed ~marginal))
+  in
+  p_all "over-target singles reaching a depth-2 boundary still settle at depth 1 and reuse singles"
+    over_target_singles ~f:(fun (_, single, fixed, marginal, probe_depths, c) ->
+      let probed = List.map c.probes ~f:(fun pr -> pr.depth) in
+      let last_probe = List.last_exn probe_depths in
+      List.equal Int.equal probed probe_depths
+      && c.settled_depth = 1 && c.reused_batches = 16 && c.fresh_launches = 0
+      && (not c.reading.unbatched) && Float.equal c.reading.ms single
+      && Option.is_some (Autotune.admitted_timing_ms c.reading)
+      &&
+      match decision c with
+      | Some d -> (
+          d.depth = 1
+          && Poly.equal d.settle Autotune.Measured_batch
+          && Poly.equal d.admission Autotune.Admitted
+          &&
+          match d.fit with
+          | Some f ->
+              Poly.equal f.verdict Autotune.Fit_shallower_crossing
+              && f.base_depth = 2 && f.probe_depth = last_probe && Float.equal f.fixed_ms fixed
+              && Float.equal f.marginal_ms marginal
+          | None -> false)
+      | None -> false)
 
 let () =
   let gpu_cap = Autotune.queue_depth_cap_for_backend Ir.Backend_intf.hip_facts

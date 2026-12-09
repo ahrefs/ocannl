@@ -3526,7 +3526,7 @@ type affine_fit = {
 (** One affine fit of a calibration, as the refinement computed it. *)
 
 val fit_queued_batch_depth_between_with_cap :
-  min_depth:int ->
+  keep_depth2_base:bool ->
   max_depth:int ->
   base_depth:int ->
   base_ms:float ->
@@ -3536,28 +3536,30 @@ val fit_queued_batch_depth_between_with_cap :
 (** Refines a queued depth from two batch observations: the wall minimum [base_ms] of a batch at
     [base_depth] (the synchronized single-launch minimum at depth 1) and [probe_ms] at the deeper
     [probe_depth]. Returns the final depth, at most [max_depth], its estimated whole-batch wall, and
-    the fit that chose it. [min_depth] floors a resolved fit's depth only where the base is a
-    depth-2 batch whose fit puts the fixed term below the target and the marginal work within it
-    (gh-ocannl-1184: the measured depth-2 batch is kept); every other resolved fit floors at 1, so a
-    fit whose marginal work alone exceeds the target can return depth 1 whatever [min_depth] says.
-    The two observations separate fixed synchronization cost from marginal launch cost, so even a
-    shallow provisional batch reaches the ~10 ms contention scale rather than counting a fraction of
-    the fixed cost against every launch. Where a resolved fit's crossing lies between the base and
-    the probe, a probe exactly at the target keeps its depth and one that overshoots is interpolated
-    back inside that bracket; a fixed term at or over the target instead sizes the batch by one
-    target of marginal work, and the returned [verdict] names which branch chose the depth. An
-    already-target-sized [base_ms] is retained only when the pair's inferred fixed component is
-    below the target and no more negative than a quarter of the larger of the target and [base_ms]
-    (the noise tolerance matching the 25% confirmation step, relative to the base's wall since
-    gh-ocannl-1098 so that a slow candidate's slightly superlinear pair still fits), and only when
-    the base is the fit's first target crossing; a resolved base further over the target projects to
-    that crossing instead, shallower than the base. This is the depth-separated confirmation that
-    keeps a shared fixed stall or a physically invalid fit from selecting a shallow final depth
-    while preserving legitimate submit/sync overhead. An unresolved pair requests a doubled retry
-    and returns [nan] for the wall rather than jumping to the cap or labeling the shallow probe as a
-    cap-wall estimate; repeated unresolved batch pairs eventually reach [max_depth], which
-    {!calibrate_and_time_with_retry_observer} then bounds by the deepest depth measured within the
-    target (gh-ocannl-1096). Exposed as the deterministic calibration policy seam for tests. *)
+    the fit that chose it. When [keep_depth2_base] is [true] (synchronized singles below the target
+    owed a queued batch), a resolved shallower-crossing fit whose base is a depth-2 batch with fixed
+    term below the target and marginal work within it retains depth 2 ([Fit_boundary_floor],
+    gh-ocannl-1184) instead of projecting to depth 1; when [keep_depth2_base] is [false], or for any
+    other fit (fixed-dominated, marginal work above the target, or [base_depth <> 2]), a resolved
+    fit floors at 1. The two observations separate fixed synchronization cost from marginal launch
+    cost, so even a shallow provisional batch reaches the ~10 ms contention scale rather than
+    counting a fraction of the fixed cost against every launch. Where a resolved fit's crossing lies
+    between the base and the probe, a probe exactly at the target keeps its depth and one that
+    overshoots is interpolated back inside that bracket; a fixed term at or over the target instead
+    sizes the batch by one target of marginal work, and the returned [verdict] names which branch
+    chose the depth. An already-target-sized [base_ms] is retained only when the pair's inferred
+    fixed component is below the target and no more negative than a quarter of the larger of the
+    target and [base_ms] (the noise tolerance matching the 25% confirmation step, relative to the
+    base's wall since gh-ocannl-1098 so that a slow candidate's slightly superlinear pair still
+    fits), and only when the base is the fit's first target crossing; a resolved base further over
+    the target projects to that crossing instead, shallower than the base. This is the
+    depth-separated confirmation that keeps a shared fixed stall or a physically invalid fit from
+    selecting a shallow final depth while preserving legitimate submit/sync overhead. An unresolved
+    pair requests a doubled retry and returns [nan] for the wall rather than jumping to the cap or
+    labeling the shallow probe as a cap-wall estimate; repeated unresolved batch pairs eventually
+    reach [max_depth], which {!calibrate_and_time_with_retry_observer} then bounds by the deepest
+    depth measured within the target (gh-ocannl-1096). Exposed as the deterministic calibration
+    policy seam for tests. *)
 
 type batch_decision = {
   phase : string option;
