@@ -78,10 +78,6 @@ val total_bytes : summary -> int
 (** [read_bytes + write_bytes]: the "bytes moved" denominator of arithmetic intensity — an
     accumulation's cells are charged once in each direction. *)
 
-val arithmetic_intensity : summary -> float
-(** FLOPs per byte moved, [flops / max 1 (total_bytes)]. Test-only export: no library code outside
-    this module calls it. *)
-
 val footprint_approximate : summary -> bool
 (** [true] when any per-node footprint is an upper bound rather than exact ([fp_approx]) — the byte
     counts over-approximate while the op count may still be exact. *)
@@ -261,7 +257,7 @@ val roofline_seconds :
       are not modeled, nor the launch size (the fill's).
     - Never below the bound: the memory leg is at least the distinct bytes at the
       [peak_memory_bandwidth] ceiling, and the compute leg at least the operations at the
-      [peak_flops] ceiling (a fill is at most 1), so {!ranking_seconds} is at least
+      [peak_flops] ceiling (a fill is at most 1), so {!ranking_seconds_of} is at least
       {!roofline_seconds} over {!analyze}'s counts — and therefore at least any roofline over
       {!completion_floor}. Monotone: raising the capacity, the cache bandwidth, the issue rate, the
       DRAM rate, the tile-MMA rate, the device-gather rate or the transaction rate never raises the
@@ -445,39 +441,6 @@ type staged_copy_context = { sc_blocks : int; sc_threads : int; sc_bytes : float
     [sc_blocks] and [Workgroup] extents to [sc_threads]. [sc_bytes] counts bytes over all executions
     in that context. *)
 
-val staged_copies : is_staged:(Tnode.t -> bool) -> Low_level.t -> staged_copy_context list
-(** The kernel's operand staging copies, per parallel context in first-copy order (contexts with
-    none are absent). A copy is a [Set] into a node [is_staged] holds (the caller's:
-    workgroup-shared and not a fragment) whose value is a plain read of a node it does not hold -- a
-    [Get], behind at most a precision-preserving [Unop] or a [Where] against a constant (a padded
-    tile's fringe guard). Zero fills, reductions into shared scratch, [Set_from_vec] and
-    [Set_dynamic] are not copies. A kernel with a [Tile_mma] statement has none ([mma_rate] prices
-    its staging, fitted on staged tensorized leaves). An [i < c] guard on an enclosing loop from 0
-    counts the iterations it admits; any other guard is taken. For a [BM x BN] scalar blocktile of
-    an [M x N x K] contraction: [M * N * K * (BM + BN) / (BM * BN)] cells times the element width.
-    Test-only export: no library code outside this module calls it. *)
-
-val staged_idle_copies : is_staged:(Tnode.t -> bool) -> Low_level.t -> staged_copy_context list
-(** The workgroup lanes refused by [Workgroup] [i < c] partition guards enclosing operand staging
-    copies, in bytes of the staged node's storage precision, per parallel context in first-copy
-    order (gh-ocannl-2280). [Serial] and [Grid] [i < c] guards reduce both the admitted and
-    workgroup totals equally and contribute no idle bytes; [Where] fringe guards and unguarded
-    copies contribute none; a kernel with a [Tile_mma] statement has none. Test-only export: no
-    library code outside this module calls it. *)
-
-val operand_deliveries :
-  ?is_global:(Tnode.t -> bool) ->
-  is_staged:(Tnode.t -> bool) ->
-  Low_level.t ->
-  staged_copy_context list * staged_copy_context list
-(** Staged copies as above, and, with [is_global], the scheduled scalar operands read directly from
-    global storage (gh-ocannl-2279). Each read uses the source storage width, including repeats of
-    the same cell. A staged copy accounts for its own source. When {!Low_level.decide_accum_width}
-    localizes a raw serial reduction, the census excludes its accumulator reads, including any
-    initial load introduced by code generation. Scope definitions count once per statement or scan
-    initializer. Unknown conditions are taken. Both lists are empty in a [Tile_mma] kernel.
-    Test-only export: no library code outside this module calls it. *)
-
 val filled_staged_bytes : ?fill_model:fill_model -> staged_copy_context list -> float
 (** The delivery bytes as the compute leg divides them by the copy rate: each context's over its
     {!context_fill} under a fill model, the plain sum without one. *)
@@ -486,16 +449,6 @@ type shared_load_context = { sl_blocks : int; sl_threads : int; sl_loads : float
 [@@deriving sexp_of]
 (** Shared loads in one parallel context of a kernel (gh-ocannl-2262), as {!staged_copy_context}:
     [sl_loads] counts cells over all executions in that context. *)
-
-val shared_loads : is_staged:(Tnode.t -> bool) -> Low_level.t -> shared_load_context list
-(** The cells the kernel's threads read from nodes [is_staged] holds, per parallel context, under
-    {!operand_deliveries}' traversal (its operand, scope and guard policies; none in a [Tile_mma]
-    kernel). One cell -- one node at syntactically equal indices -- counts once per straight-line
-    body, one iteration of its innermost enclosing loop (a loop, scan or hoisted scope body starts
-    afresh, a guard does not), at its first read's executions: the register file serves the repeats.
-    A materialized [rm x rn] register tile reads [rm + rn] cells a k-step for its [rm * rn]
-    multiply-adds. An [Unrolled] loop that is not materialized counts each iteration. Test-only
-    export: no library code outside this module calls it. *)
 
 type barrier_context = { br_blocks : int; br_threads : int; br_barriers : float }
 [@@deriving sexp_of]
@@ -506,19 +459,42 @@ type barrier_context = { br_blocks : int; br_threads : int; br_barriers : float 
     2D/3D workgroup decomposition and to whether a barrier sits inside or beside [Workgroup] loops).
 *)
 
-val workgroup_barriers : Low_level.t -> barrier_context list
-(** Explicit {!Low_level.t.Workgroup_barrier} arrivals per parallel context in first-barrier order
-    (gh-ocannl-2516). Skips dead loops ([to_ < from_]) and kernels containing a [Tile_mma] statement
-    ([mma_rate] already prices tensorized staging and barriers). Compiler-inserted collective
-    barriers are outside this census. Test-only export: no library code outside this module calls
-    it. *)
-
 type operand_census = {
   oc_staged : staged_copy_context list;
+      (** Operand staging copies, per parallel context in first-copy order (contexts with none are
+          absent). A copy is a [Set] into a node [is_staged] holds (workgroup-shared and not a
+          fragment) whose value is a plain read of a node it does not hold — a [Get], behind at most
+          a precision-preserving [Unop] or a [Where] against a constant (a padded tile's fringe
+          guard). Zero fills, reductions into shared scratch, [Set_from_vec] and [Set_dynamic] are
+          not copies. An [i < c] guard on an enclosing loop from 0 counts the iterations it admits;
+          any other guard is taken. For a [BM x BN] scalar blocktile of an [M x N x K] contraction:
+          [M * N * K * (BM + BN) / (BM * BN)] cells times the element width. *)
   oc_idle : staged_copy_context list;
+      (** Workgroup lanes refused by [Workgroup] [i < c] partition guards enclosing operand staging
+          copies, in bytes of the staged node's storage precision, per parallel context in
+          first-copy order (gh-ocannl-2280). [Serial] and [Grid] [i < c] guards reduce both the
+          admitted and workgroup totals equally and contribute no idle bytes; [Where] fringe guards
+          and unguarded copies contribute none. *)
   oc_direct : staged_copy_context list;
+      (** With [is_global], the scheduled scalar operands read directly from global storage
+          (gh-ocannl-2279); empty without [is_global]. Each read uses the source storage width,
+          including repeats of the same cell. A staged copy accounts for its own source. When
+          {!Low_level.decide_accum_width} localizes a raw serial reduction, the census excludes its
+          accumulator reads, including any initial load introduced by code generation. Scope
+          definitions count once per statement or scan initializer. Unknown conditions are taken. *)
   oc_shared : shared_load_context list;
+      (** With [shared:true] (default false), the cells the kernel's threads read from nodes
+          [is_staged] holds, per parallel context, under the same operand, scope and guard policies.
+          One cell — one node at syntactically equal indices — counts once per straight-line body,
+          one iteration of its innermost enclosing loop (a loop, scan or hoisted scope body starts
+          afresh, a guard does not), at its first read's executions: the register file serves the
+          repeats. A materialized [rm x rn] register tile reads [rm + rn] cells a k-step for its
+          [rm * rn] multiply-adds. An [Unrolled] loop that is not materialized counts each
+          iteration. *)
   oc_barriers : barrier_context list;
+      (** With [barriers:true] (default false), explicit {!Low_level.t.Workgroup_barrier} arrivals
+          per parallel context in first-barrier order (gh-ocannl-2516). Skips dead loops
+          ([to_ < from_]). Compiler-inserted collective barriers are outside this census. *)
 }
 
 val operand_census :
@@ -528,9 +504,9 @@ val operand_census :
   is_staged:(Tnode.t -> bool) ->
   Low_level.t ->
   operand_census
-(** One traversal for {!operand_deliveries}' two lists ([oc_direct] empty without [is_global]),
-    {!staged_idle_copies} ([oc_idle]), with [shared] (default false) {!shared_loads} ([oc_shared]),
-    and with [barriers] (default false) {!workgroup_barriers} ([oc_barriers]). *)
+(** One traversal collecting all five operand/barrier census lists (see {!operand_census}'s fields
+    for each list's contract). All five lists are empty in a kernel containing a [Tile_mma]
+    statement ([mma_rate] already prices tensorized staging and barriers). *)
 
 val calibration_register_tile : int * int
 (** The register tile [(rm, rn)] the launch sweep fits the issue rate and the saturating thread
@@ -590,10 +566,10 @@ val ranking_seconds_of :
     (default none) are the kernel's {!memory_transactions}, their {!filled_transactions} priced at
     [transaction_rate] (sectors/s) and added to the compute leg (gh-ocannl-1600): without a rate, or
     without an excess, the leg is exactly as before. [staged_copies] (default none) are the kernel's
-    {!staged_copies}. [direct_loads] (default none) are the direct bytes from {!operand_deliveries}.
-    Their {!filled_staged_bytes} are priced at [staged_copy_rate] (bytes/s) and added to the compute
-    leg. Without a positive rate or operand deliveries, the leg is exactly as before. [idle_copies]
-    (default none) are the kernel's {!staged_idle_copies} (gh-ocannl-2280): their
+    {!operand_census}'s [oc_staged]. [direct_loads] (default none) are its [oc_direct]. Their
+    {!filled_staged_bytes} are priced at [staged_copy_rate] (bytes/s) and added to the compute leg.
+    Without a positive rate or operand deliveries, the leg is exactly as before. [idle_copies]
+    (default none) are the kernel's {!operand_census}'s [oc_idle] (gh-ocannl-2280): their
     {!filled_staged_bytes} are priced at [staged_idle_rate] (bytes/s) and added to the compute leg;
     without a positive rate or idle copies, the leg is exactly as before. [shared_loads] (default
     none) are the kernel's {!excess_shared_loads} (gh-ocannl-2262): their {!filled_shared_loads} are
@@ -643,38 +619,6 @@ val ranking_mma_terms :
     (gh-ocannl-1495): each over its [Tile_mma] contexts' fill under a launch model, as counted
     without one. For reports and for fitting the two rates
     ([benchmarks/gh1442_agreement.py --fit-mma]). *)
-
-val ranking_seconds :
-  ?peak_flops:float ->
-  ?peak_memory_bandwidth:float ->
-  ?cache_capacity_bytes:int ->
-  ?cache_bandwidth:float ->
-  ?issue_rate:float ->
-  ?dram_bandwidth:float ->
-  ?mma_rate:float ->
-  ?mma_flops:int ->
-  ?device_gathers:int ->
-  ?device_gather_rate:float ->
-  ?fill_model:fill_model ->
-  ?transaction_rate:float ->
-  ?lane_width:int ->
-  ?max_resident_threads:int ->
-  ?staged_copy_rate:float ->
-  ?staged_idle_rate:float ->
-  ?shared_load_rate:float ->
-  ?barrier_rate:float ->
-  ?is_staged:(Tnode.t -> bool) ->
-  ?is_private:(Tnode.t -> bool) ->
-  is_global:(Tnode.t -> bool) ->
-  Low_level.t ->
-  float option
-(** {!ranking_seconds_of} over {!analyze}, {!launch_contexts} (with [is_private]) when a fill model
-    is given, and, when a capacity or a cache bandwidth is given, {!reuse_traffic}; with both a
-    transaction rate and a lane width, {!memory_transactions}; with [is_staged] and a staged-copy or
-    staged-idle rate, {!staged_copies} / {!staged_idle_copies}; with both a shared-load rate and
-    [is_staged], the {!excess_shared_loads} of {!shared_loads}. A ranking score, not a runtime
-    prediction — and, unlike {!roofline_seconds}, not a lower bound either. Test-only export: no
-    library code outside this module calls it. *)
 
 (** {2 Tile-MMA operand loads (gh-ocannl-1254)}
 
@@ -904,23 +848,8 @@ val instantiation_cost :
     traffic excluded. [placements] (default: empty) is the lineage the read is instantiated against
     — it decides which nested scopes the pipeline retracts to reads and whether a packed-uniform
     producer's counter can serve the lane-extract form; [static_indices] are the routine's. [None]
-    when the inliner refuses the read. Test-only export: no library code outside this module calls
-    it. *)
-
-val recompute_cost :
-  ?static_indices:Indexing.static_symbol list ->
-  Low_level.optimize_ctx ->
-  Tnode.t ->
-  recompute option
-(** One read of a node the lineage stored computations for, through {!instantiation_cost} under the
-    lineage's placements; [None] for a node with none. Nested virtual producers need no expansion: a
-    stored computation carries every producer inlined when it was stored as a nested scope, exactly
-    what a read replays, and a producer read that stayed a read is a read in the emitted code too.
-    The flip-candidate pricer ({!Low_level.recompute_pricer}) reaches the same instantiation through
-    the world [specialize_proc] hands it per node — including, for a node a heuristic cap
-    materialized, the computations the virtualizer's own walk stores once the node is not
-    materialized. Memoized per lineage: partially apply to the context once per compile. Test-only
-    export: no library code outside this module calls it. *)
+    when the inliner refuses the read. The flip-candidate pricer ({!Low_level.recompute_pricer})
+    calls this internally; exported directly so tests pin it against the emitted read. *)
 
 val tile_mma_macs_per_update : int
 (** How many multiply-accumulates of a [Tile_mma] {!fork_join_updates} charges as one scalar update

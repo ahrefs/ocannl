@@ -1110,7 +1110,7 @@ files.
   a change inside `seeded_ranker`, `seeded_default_gate`, or `seeded_segment_judgment`,
   `tools/test-run.sh affected --gpu-gated --referenced-only --since <base>` now mechanically routes
   to those declared CUDA readers (on both CUDA boxes and cc-only Macs). For a change to the
-  `Cost_model` terms the gate's score sums (`operand_deliveries` among them, which are not listed
+  `Cost_model` terms the gate's score sums (`operand_census` among them, which are not listed
   in `seeded-plan`), or when auditing newly added label readers that may lack the marker, use the
   fallback grep
   `git grep -lE 'F_sketch|F_swap|Fissioned_chain\.is_' -- 'test/*.ml' ':!test/support' | xargs tools/test-run.sh aliases`

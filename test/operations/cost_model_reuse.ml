@@ -86,8 +86,8 @@ let requested (o : LL.optimized) =
   (r, of_ dy + of_ x)
 
 let rank ?cache_capacity_bytes ?cache_bandwidth (o : LL.optimized) =
-  CM.ranking_seconds ~peak_flops ~peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
-    ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
+  Cost_model_fixtures.ranking_seconds ~peak_flops ~peak_memory_bandwidth ?cache_capacity_bytes
+    ?cache_bandwidth ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
 
 let bound_of (o : LL.optimized) =
   let s = CM.analyze o.LL.llc in
@@ -270,9 +270,9 @@ and r_gather = 3e10
 let huge = Int.max_value / 2
 
 let rated ?issue_rate ?dram_bandwidth ?(cache_bandwidth = r_cache) (o : LL.optimized) =
-  CM.ranking_seconds ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw ~cache_capacity_bytes:huge
-    ~cache_bandwidth ?issue_rate ?dram_bandwidth ~max_resident_threads:resident
-    ~is_global:(CM.global_in o) o.LL.llc
+  Cost_model_fixtures.ranking_seconds ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw
+    ~cache_capacity_bytes:huge ~cache_bandwidth ?issue_rate ?dram_bandwidth
+    ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
 
 let legs ?issue_rate ?dram_bandwidth ?(scratch = true) (o : LL.optimized) =
   let s = CM.analyze o.LL.llc in
@@ -565,8 +565,8 @@ let () =
   (* The score: at a unit bandwidth and a negligible compute leg, the memory leg is the requested
      bytes -- analyze's total plus x's re-reads -- exactly. *)
   let unit_rank ?cache_capacity_bytes (o : LL.optimized) =
-    CM.ranking_seconds ~peak_flops:1e30 ~peak_memory_bandwidth:1. ?cache_capacity_bytes
-      ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
+    Cost_model_fixtures.ranking_seconds ~peak_flops:1e30 ~peak_memory_bandwidth:1.
+      ?cache_capacity_bytes ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
   in
   let total = CM.total_bytes (CM.analyze serial.LL.llc) in
   p "serial: past an o-iteration the score charges x's re-reads"
@@ -651,7 +651,7 @@ let () =
       let spilling = cc_wgrad ((capacity / per_block) + 2)
       and fitting = cc_wgrad (max 1 (capacity / per_block / 2)) in
       let cc_rank ?cache_capacity_bytes (o : LL.optimized) =
-        CM.ranking_seconds ~peak_flops ~peak_memory_bandwidth ?cache_capacity_bytes
+        Cost_model_fixtures.ranking_seconds ~peak_flops ~peak_memory_bandwidth ?cache_capacity_bytes
           ?max_resident_threads:residency ~is_global:(CM.global_in o) o.LL.llc
       in
       let working_set (o : LL.optimized) =

@@ -529,7 +529,7 @@ type hardware_limits = {
           overrides beat these wherever fidelity matters. *)
   cache_capacity_bytes : int option; [@sexp.option]
       (** [Untimed] (see {!limits_key}): the cache capacity of the cost model's ranking score
-          (gh-ocannl-1253, {!Ir.Cost_model.ranking_seconds}) — once a kernel's working set,
+          (gh-ocannl-1253, {!Ir.Cost_model.ranking_seconds_of}) — once a kernel's working set,
           per-block global read bytes times resident blocks, exceeds it, global reads are charged
           per block rather than as distinct cells. A FITTED constant of that proxy, not the device's
           L2 size: the working set sums per-block footprints that resident blocks share, so the
@@ -556,7 +556,7 @@ type hardware_limits = {
       (** [Untimed]: the effective scalar operation rate, in operations/s ([summary.flops]' units,
           an FMA counting two), of a register-blocktiled kernel, its operand staging included — the
           ranking score's compute leg for scalar work (gh-ocannl-1442,
-          {!Ir.Cost_model.ranking_seconds}), where {!field-peak_flops} stays the bound's ceiling;
+          {!Ir.Cost_model.ranking_seconds_of}), where {!field-peak_flops} stays the bound's ceiling;
           accepted [Tile_mma] work is priced at {!field-mma_rate}. The slope of
           [tools/calibrate_issue_rate.exe]'s sweep of the seeded weight-gradient sketch — or, where
           {!field-fill_threads} is set, the full-fill rate its launch sweep fits jointly with it
@@ -575,8 +575,8 @@ type hardware_limits = {
   mma_rate : float option; [@sexp.option]
       (** [Untimed]: the effective rate, in operations/s (an FMA counting two), of [Tile_mma] work
           the backend's [mma_accepts] hook accepts — the ranking score's compute leg for work on the
-          matrix units (gh-ocannl-1495, {!Ir.Cost_model.ranking_seconds}). A FITTED constant of the
-          emitted tensorized kernels, operand staging and shared-memory loads included, not the
+          matrix units (gh-ocannl-1495, {!Ir.Cost_model.ranking_seconds_of}). A FITTED constant of
+          the emitted tensorized kernels, operand staging and shared-memory loads included, not the
           units' datasheet peak: the geometric mean of the rates the staged tensorized leaves of a
           site achieve ([benchmarks/gh1442_agreement.py --fit-mma]). Read as at most
           {!field-peak_flops}. Overridable by config [model_mma_rate]; [None] where unmeasured,
@@ -652,16 +652,17 @@ type hardware_limits = {
   staged_copy_rate : float option; [@sexp.option]
       (** [Untimed]: how many bytes per second a launch's operand staging copies move into workgroup
           memory -- the rate of the ranking score's staged-copy term (gh-ocannl-1821,
-          {!Ir.Cost_model.staged_copies}): the bytes a scalar blocktile's copies write into its
-          staged tiles over every block and k-step ([M * N * K * (BM + BN) / (BM * BN)] cells), each
-          context's over its fill, added to the compute leg. What orders a site's staged block tiles
-          (64-, 32- and 16-wide) against each other, which the flat compute leg tied and the k-block
-          depth does not explain. Where it resolves, the launch fill also takes the launch tail
-          ({!Ir.Cost_model.context_fill}'s [fm_tail]): the two were fitted together, on top of
-          {!field-issue_rate} -- refit one, refit both. The [auto] seeding gate also prices direct
-          global scalar operand reads at this rate (gh-ocannl-2279). It is the second half of
-          [model_default]'s gate on the coalesced layouts, beside {!field-transaction_rate}, as an
-          alternative to {!field-workgroup_bytes_per_multiprocessor}. A FITTED constant
+          {!Ir.Cost_model.operand_census}'s [oc_staged]): the bytes a scalar blocktile's copies
+          write into its staged tiles over every block and k-step
+          ([M * N * K * (BM + BN) / (BM * BN)] cells), each context's over its fill, added to the
+          compute leg. What orders a site's staged block tiles (64-, 32- and 16-wide) against each
+          other, which the flat compute leg tied and the k-block depth does not explain. Where it
+          resolves, the launch fill also takes the launch tail ({!Ir.Cost_model.context_fill}'s
+          [fm_tail]): the two were fitted together, on top of {!field-issue_rate} -- refit one,
+          refit both. The [auto] seeding gate also prices direct global scalar operand reads at this
+          rate (gh-ocannl-2279). It is the second half of [model_default]'s gate on the coalesced
+          layouts, beside {!field-transaction_rate}, as an alternative to
+          {!field-workgroup_bytes_per_multiprocessor}. A FITTED constant
           ([benchmarks/gh1600_txn_fit.py --staged-rate], [benchmarks/gh1821_geometry_fit.py] on
           listings without the kernels' [stg=]), per device class, in bytes of the staged node's
           storage precision (fitted at f32). Overridable by config [model_staged_copy_rate]; [None]
@@ -672,8 +673,8 @@ type hardware_limits = {
   staged_idle_rate : float option; [@sexp.option]
       (** [Untimed]: how many refused bytes per second a launch's partition-guarded operand staging
           copies pay for workgroup lanes left idle across the phase barrier (gh-ocannl-2280,
-          {!Ir.Cost_model.staged_idle_copies}): when a [Workgroup] [i < c] guard encloses a staged
-          copy (e.g. a 64x64x8/4x4 blocktile whose 16-thread workgroup axis copies an 8-deep
+          {!Ir.Cost_model.operand_census}'s [oc_idle]): when a [Workgroup] [i < c] guard encloses a
+          staged copy (e.g. a 64x64x8/4x4 blocktile whose 16-thread workgroup axis copies an 8-deep
           k-tile), the refused lanes' bytes over their fill are added to the compute leg over this
           rate. A FITTED constant ([benchmarks/gh1600_txn_fit.py --idle-rate]), per device class.
           Overridable by config [model_staged_idle_rate]; [None] where unmeasured, which adds no
@@ -682,9 +683,9 @@ type hardware_limits = {
   shared_load_rate : float option; [@sexp.option]
       (** [Untimed]: how many workgroup-memory cells per second a launch's threads load beyond the
           calibration register tile's reuse -- the rate of the ranking score's register-reuse term
-          (gh-ocannl-2262, {!Ir.Cost_model.shared_loads}): per k-step a thread of an [rm x rn]
-          register tile reads [rm + rn] staged cells for [rm * rn] multiply-adds, and the loads
-          beyond {!Ir.Cost_model.reference_loads_per_op} per scalar operation (the 4x4 tile
+          (gh-ocannl-2262, {!Ir.Cost_model.operand_census}'s [oc_shared]): per k-step a thread of an
+          [rm x rn] register tile reads [rm + rn] staged cells for [rm * rn] multiply-adds, and the
+          loads beyond {!Ir.Cost_model.reference_loads_per_op} per scalar operation (the 4x4 tile
           {!field-issue_rate} was fitted on, whose loads that rate already carries), each context's
           over its fill, are added to the compute leg. What orders a 2x2 register tile against a 4x4
           one at one block tile, which every other term ties. A FITTED constant
@@ -706,15 +707,15 @@ type hardware_limits = {
   barrier_rate : float option; [@sexp.option]
       (** [Untimed]: how many explicit workgroup thread-barriers per second the device retires --
           the rate of the ranking score's workgroup-barrier term (gh-ocannl-2516,
-          {!Ir.Cost_model.workgroup_barriers}): explicit {!Low_level.t.Workgroup_barrier} arrivals
-          scaled by launch [block_threads] over their launch fill, added to the compute leg before
-          occupancy. Separates deeper K-tiles (fewer barriers per output tile) from guard-free
-          shallow K-tiles without confounding block-tile area. A FITTED constant
-          ([benchmarks/gh1600_txn_fit.py --barrier-rate]), per measured device class. Overridable by
-          config [model_barrier_rate]; [None] where unmeasured, which adds no term. Read by the leaf
-          ranking ([model_default], [model_explain], and model-ordered [seeded_params]); the [auto]
-          seeding gate's preset comparison prices no barriers. Same cache identity as
-          {!field-cache_capacity_bytes}. *)
+          {!Ir.Cost_model.operand_census}'s [oc_barriers]): explicit
+          {!Low_level.t.Workgroup_barrier} arrivals scaled by launch [block_threads] over their
+          launch fill, added to the compute leg before occupancy. Separates deeper K-tiles (fewer
+          barriers per output tile) from guard-free shallow K-tiles without confounding block-tile
+          area. A FITTED constant ([benchmarks/gh1600_txn_fit.py --barrier-rate]), per measured
+          device class. Overridable by config [model_barrier_rate]; [None] where unmeasured, which
+          adds no term. Read by the leaf ranking ([model_default], [model_explain], and
+          model-ordered [seeded_params]); the [auto] seeding gate's preset comparison prices no
+          barriers. Same cache identity as {!field-cache_capacity_bytes}. *)
   mma_peak_f16 : mma_peak option; [@sexp.option]
       (** [Reporting] (see {!limits_key}): advisory dense matrix-unit peak for FP16 operands, in
           FLOP/s (FMA counted as two), with its provenance (gh-ocannl-1092). Reporting-only: used by
@@ -1530,8 +1531,8 @@ let metal_facts =
 
     - [Key]: consulted by schedule construction, codegen or timing; it enters the cache key.
     - [Untimed]: read only by the untimed choosers ([Autotune.model_default], the seeding gate,
-      {!Ir.Cost_model.ranking_seconds}); never by anything [Autotune.tune] reaches, and never by a
-      codegen-stage module. It enters neither the key nor the trajectory identity.
+      {!Ir.Cost_model.ranking_seconds_of}); never by anything [Autotune.tune] reaches, and never by
+      a codegen-stage module. It enters neither the key nor the trajectory identity.
     - [Reporting]: advisory reporting-only constants (per-format MMA peaks and the scalar-ALU rule
       for the benchmark report's [kernel %peak] column, gh-ocannl-1092). Never read by schedule
       construction, codegen, timing, [Autotune.tune], [Autotune.model_default], or

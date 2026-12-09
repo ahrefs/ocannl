@@ -257,7 +257,7 @@ let () =
   let case ?expected ~name ~self ~reader ~materialized llc =
     let o = optimize ~materialized ~name llc in
     price_replay ~name ~self ~materialized llc;
-    let priced = CM.recompute_cost o.LL.optimize_ctx self in
+    let priced = Cost_model_fixtures.recompute_cost o.LL.optimize_ctx self in
     let emitted = emitted_read o ~reader ~self in
     show_opt (name ^ ", priced") priced;
     show_opt (name ^ ", emitted") emitted;
@@ -501,7 +501,7 @@ let () =
   in
   let o = optimize ~name:"cmt_chain" llc in
   p "chain: both links virtual" (known_virtual o x1 && known_virtual o x2);
-  let cost = CM.recompute_cost o.LL.optimize_ctx in
+  let cost = Cost_model_fixtures.recompute_cost o.LL.optimize_ctx in
   let c1 = cost x1 and c2 = cost x2 in
   show_opt "x1 = x0 + w1" c1;
   show_opt "x2 = sin(x1), x1 nested" c2;
@@ -532,7 +532,7 @@ let () =
      from the counter generated code is numbered by. *)
   let placements_before = Sexp.to_string (Tn.Placements.sexp_of_t o.LL.optimize_ctx.placements) in
   let (Idx.Symbol before) = Idx.get_symbol () in
-  ignore (CM.recompute_cost o.LL.optimize_ctx x2 : CM.recompute option);
+  ignore (Cost_model_fixtures.recompute_cost o.LL.optimize_ctx x2 : CM.recompute option);
   let (Idx.Symbol after) = Idx.get_symbol () in
   p "pricing draws no symbol from the global counter" (after = before + 1);
   p "pricing leaves the lineage's placements untouched"

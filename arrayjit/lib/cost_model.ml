@@ -703,7 +703,6 @@ let analyze (code : Low_level.t) : summary =
   }
 
 let total_bytes s = s.read_bytes + s.write_bytes
-let arithmetic_intensity s = Float.of_int s.flops /. Float.of_int (max 1 (total_bytes s))
 
 (* {2 The floor (dual) extraction — gh-ocannl-514 phase 3}
 
@@ -1544,17 +1543,6 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
                 { br_blocks = c.sc_blocks; br_threads = c.sc_threads; br_barriers = c.sc_bytes }));
     }
 
-let operand_deliveries ?is_global ~is_staged code =
-  let c = operand_census ?is_global ~is_staged code in
-  (c.oc_staged, c.oc_direct)
-
-let shared_loads ~is_staged code = (operand_census ~shared:true ~is_staged code).oc_shared
-let staged_copies ~is_staged code = fst (operand_deliveries ~is_staged code)
-let staged_idle_copies ~is_staged code = (operand_census ~is_staged code).oc_idle
-
-let workgroup_barriers code =
-  (operand_census ~barriers:true ~is_staged:(fun _ -> false) code).oc_barriers
-
 (* The staged bytes as the compute leg divides them by the copy rate: each context's over its own
    fill under a fill model, as counted without one. *)
 let filled_staged_bytes ?fill_model (copies : staged_copy_context list) =
@@ -2104,44 +2092,6 @@ let ranking_seconds_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes 
   | [] -> None
   | l -> Some (List.reduce_exn l ~f:Float.max)
 
-let ranking_seconds ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
-    ?issue_rate ?dram_bandwidth ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate ?fill_model
-    ?transaction_rate ?lane_width ?max_resident_threads ?staged_copy_rate ?staged_idle_rate
-    ?shared_load_rate ?barrier_rate ?is_staged ?is_private ~is_global (code : Low_level.t) :
-    float option =
-  let s = analyze code in
-  let staged_copies, idle_copies =
-    match is_staged with
-    | Some is_staged when Option.is_some staged_copy_rate || Option.is_some staged_idle_rate ->
-        let c = operand_census ~is_staged code in
-        ( (if Option.is_some staged_copy_rate then c.oc_staged else []),
-          if Option.is_some staged_idle_rate then c.oc_idle else [] )
-    | _ -> ([], [])
-  in
-  let barriers = if Option.is_some barrier_rate then workgroup_barriers code else [] in
-  let contexts = lazy (launch_contexts ?is_private code) in
-  let launch = Option.map fill_model ~f:(fun fm -> (fm, Lazy.force contexts)) in
-  let shared_loads =
-    match (shared_load_rate, is_staged) with
-    | Some _, Some is_staged ->
-        excess_shared_loads (Lazy.force contexts) (shared_loads ~is_staged code)
-    | _ -> []
-  in
-  let transactions =
-    match (transaction_rate, lane_width) with
-    | Some _, Some lane_width -> memory_transactions ~lane_width ~is_global code
-    | _ -> []
-  in
-  let r =
-    match (cache_capacity_bytes, cache_bandwidth) with
-    | None, None -> None
-    | _ -> Some (reuse_traffic ?cache_capacity_bytes ?max_resident_threads ~is_global code)
-  in
-  ranking_seconds_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
-    ?issue_rate ?dram_bandwidth ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate ?launch
-    ~transactions ?transaction_rate ~staged_copies ~idle_copies ?staged_copy_rate ?staged_idle_rate
-    ~shared_loads ?shared_load_rate ~barriers ?barrier_rate s r
-
 (* {2 Tile-MMA operand loads — gh-ocannl-1254}
 
    Not a priced term: a count the untimed choosers break exact ranking ties with. Twins that differ
@@ -2456,14 +2406,6 @@ let instantiation_cost ?(static_indices = []) ?(placements = Tn.Placements.creat
   match Low_level.instantiate_at_synthetic_read ~placements ~static_indices self computations with
   | Error _ -> None
   | Ok code -> Some (cost_of_self ~self (analyze code))
-
-let recompute_cost ?(static_indices = []) (ctx : Low_level.optimize_ctx) : Tn.t -> recompute option
-    =
-  let memo = Hashtbl.create (module Tn) in
-  fun tn ->
-    Hashtbl.find_or_add memo tn ~default:(fun () ->
-        Option.bind (Hashtbl.find ctx.Low_level.computations tn) ~f:(fun computations ->
-            instantiation_cost ~static_indices ~placements:ctx.placements ~self:tn computations))
 
 let modeled_recompute_flops ~static_indices
     (world :

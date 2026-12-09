@@ -655,7 +655,9 @@ let () =
      bytes, and a memory-bound envelope ranks it first (counted at 35 cells, it ranked second). *)
   let y = fresh_tn "Y" [| 28 |] in
   let plain_store = Ll_test.loop_n i 28 (set y [| it i |] (LL.Constant 0.)) in
-  let rank code = CM.ranking_seconds ~peak_memory_bandwidth:1e11 ~is_global:(fun _ -> true) code in
+  let rank code =
+    Cost_model_fixtures.ranking_seconds ~peak_memory_bandwidth:1e11 ~is_global:(fun _ -> true) code
+  in
   Verdict.p
     "  a memory-bound ranking puts the 21-cell strided store ahead of the 28-cell plain store"
     (match (rank strided_store, rank plain_store) with

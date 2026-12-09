@@ -6594,6 +6594,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  cost_model_fixtures
   unix
   arrayjit.autotune
   arrayjit.context
@@ -6667,7 +6668,14 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules cost_model_extraction)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.ir)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  cost_model_fixtures
+  arrayjit.ir)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6706,7 +6714,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules cost_model_floor)
- (libraries base ocannl stdio arrayjit.verdict ll_test)
+ (libraries base ocannl stdio arrayjit.verdict ll_test cost_model_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6736,6 +6744,7 @@
   ocannl
   arrayjit.verdict
   ll_test
+  cost_model_fixtures
   arrayjit.autotune
   arrayjit.context)
  (preprocess
@@ -6789,6 +6798,7 @@
   ocannl
   arrayjit.verdict
   ll_test
+  cost_model_fixtures
   arrayjit.ir
   arrayjit.autotune
   arrayjit.context))
@@ -6808,6 +6818,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  cost_model_fixtures
   tune_counts
   arrayjit.context
   arrayjit.autotune
@@ -6858,6 +6869,7 @@
   arrayjit.verdict
   fresh_process
   ll_test
+  cost_model_fixtures
   arrayjit.autotune
   arrayjit.context
   arrayjit.utils)
@@ -6875,7 +6887,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules cost_model_template)
- (libraries base ocannl stdio arrayjit.verdict ll_test)
+ (libraries base ocannl stdio arrayjit.verdict ll_test cost_model_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12321,6 +12333,7 @@
   ocannl
   arrayjit.verdict
   ll_test
+  cost_model_fixtures
   arrayjit.utils
   arrayjit.autotune
   arrayjit.context)
@@ -17353,6 +17366,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  cost_model_fixtures
   scripted_search
   arrayjit.context
   arrayjit.autotune)
