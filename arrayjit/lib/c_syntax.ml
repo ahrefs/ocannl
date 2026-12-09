@@ -4413,66 +4413,36 @@ module C_syntax (B : C_syntax_config) = struct
           if Low_level.scalar_reads_scope ~id v then
             Hashtbl.set verdicts ~key:id.scope_id ~data:`Bad
     in
-    let rec guarding_reads_sc (llsc : Low_level.scalar_t) =
+    let rec guarding_reads_sc () (llsc : Low_level.scalar_t) =
       match llsc with
       | Low_level.Get_local id -> Hashtbl.set verdicts ~key:id.Low_level.scope_id ~data:`Bad
-      | Local_scope _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
-      | Get_dynamic { dyn_value = v, _; _ } -> guarding_reads_sc v
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          guarding_reads_sc a;
-          guarding_reads_sc b;
-          guarding_reads_sc c
-      | Binop (_, (a, _), (b, _)) ->
-          guarding_reads_sc a;
-          guarding_reads_sc b
-      | Unop (_, (a, _)) -> guarding_reads_sc a
+      | Local_scope _ -> ()
+      | other ->
+          Low_level.fold_scalar_children
+            ~stmt:(fun () _ -> ())
+            ~scalar:guarding_reads_sc ~init:() other
     in
-    let rec scan_sc (llsc : Low_level.scalar_t) =
-      match llsc with
-      | Low_level.Local_scope { body; _ } -> scan body
-      | Get _ | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-          ()
-      | Get_dynamic { dyn_value = v, _; _ } -> scan_sc v
-      | Ternop (_, (a, _), (b, _), (c, _)) ->
-          scan_sc a;
-          scan_sc b;
-          scan_sc c
-      | Binop (_, (a, _), (b, _)) ->
-          scan_sc a;
-          scan_sc b
-      | Unop (_, (a, _)) -> scan_sc a
-    and scan (llc : Low_level.t) =
+    let rec scan_sc () (llsc : Low_level.scalar_t) =
+      Low_level.fold_scalar_children ~stmt:scan ~scalar:scan_sc ~init:() llsc
+    and scan () (llc : Low_level.t) =
       match llc with
-      | Low_level.Seq (a, b) ->
-          scan a;
-          scan b
-      | For_loop { body; _ } -> scan body
-      | Scan_loop { carried; body; _ } ->
+      | Low_level.Scan_loop { carried; body; _ } ->
           (* gh-ocannl-696: the implicit init and rotation are classified like the [Set_local]s they
              render as. A carried update reads [prev] and writes [next], so the classifier sees no
              self-update; the state's residency is decided by [carried_state_scope_ids] (its node's
              storage precision), not here. *)
-          List.iter carried ~f:(fun c -> List.iter (scan_implicit_set_locals c) ~f:scan);
-          scan body
+          List.iter carried ~f:(fun c -> List.iter (scan_implicit_set_locals c) ~f:(scan ()));
+          scan () body
       | If { cond = c, _; body } ->
-          guarding_reads_sc c;
-          scan_sc c;
-          scan body
+          guarding_reads_sc () c;
+          scan_sc () c;
+          scan () body
       | Set_local (id, v) ->
           classify id v;
-          scan_sc v
-      | Set { llsc; _ } -> scan_sc llsc
-      | Set_dynamic { dyn_value = v, _; llsc; _ } ->
-          scan_sc v;
-          scan_sc llsc
-      | Set_from_vec { arg = a, _; _ } -> scan_sc a
-      | Tile_mma { fallback; _ } -> scan fallback
-      | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
-        ->
-          ()
+          scan_sc () v
+      | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:scan_sc ~init:() other
     in
-    Array.iter B.procs ~f:scan;
+    Array.iter B.procs ~f:(scan ());
     let acc = Hash_set.create (module Int) in
     Hashtbl.iteri verdicts ~f:(fun ~key ~data ->
         match data with `Accum _ -> Hash_set.add acc key | `Bad -> ());
