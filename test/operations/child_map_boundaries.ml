@@ -19,12 +19,7 @@ let n = 4
 let mk = Ll.node_factory ~first_id:26870 ~dims:[| n |] ()
 
 let count_scopes_and_reads llc =
-  let scopes = ref 0 and reads = ref 0 in
-  Ll.walk llc ~on_scalar:(function
-    | LL.Local_scope _ -> Int.incr scopes
-    | LL.Get_local _ -> Int.incr reads
-    | _ -> ());
-  (!scopes, !reads)
+  (Ll.count_scopes llc, Ll.count_scalar llc ~f:(function LL.Get_local _ -> true | _ -> false))
 
 let count_scopes_and_reads_scalar llsc =
   let scopes = ref 0 and reads = ref 0 in
@@ -46,13 +41,9 @@ let read_ids_scalar llsc =
   Ll.walk_scalar llsc ~on_scalar:(function LL.Get_local id -> ids := id :: !ids | _ -> ());
   List.rev !ids
 
-let loop_bounds_of sym llc =
-  let found = ref [] in
-  Ll.walk llc ~on_stmt:(function
-    | LL.For_loop { index; from_; to_; _ } when Idx.equal_symbol index sym ->
-        found := (from_, to_) :: !found
-    | _ -> ());
-  List.rev !found
+let loop_extents_of sym llc =
+  List.filter_map (Ll.loop_sites llc) ~f:(fun (site : Ll.loop_site) ->
+      Option.some_if (Idx.equal_symbol site.ls_index sym) site.ls_extent)
 
 let count_reads_of_scalar tn llsc =
   let count = ref 0 in
@@ -200,21 +191,21 @@ let () =
   let full_prog = Ll.loop_n outer_s n (Ll.seq scoped_set tile) in
   let cut_full = Ll.single_trip_loops ~loops:(fun _ -> true) full_prog in
   let cut_scoped = Ll.single_trip_loops ~loops:(fun _ -> true) scoped_prog in
-  let outer_bounds = loop_bounds_of outer_s cut_full
-  and inner_bounds = loop_bounds_of inner_s cut_full
-  and tile_bounds = loop_bounds_of tile_s cut_full in
+  let outer_extents = loop_extents_of outer_s cut_full
+  and inner_extents = loop_extents_of inner_s cut_full
+  and tile_extents = loop_extents_of tile_s cut_full in
   let kept_set = ref false and kept_tile = ref false in
   Ll.walk cut_full ~on_stmt:(function
     | s when phys_equal s scoped_set -> kept_set := true
     | s when phys_equal s tile -> kept_tile := true
     | _ -> ());
   p "(d) single_trip_loops cuts the selected statement-level loop to one trip"
-    (match outer_bounds with [ (0, 0) ] -> true | _ -> false);
+    (List.equal Int.equal outer_extents [ 1 ]);
   p "(d) single_trip_loops keeps the loop inside a Local_scope body at its full trip count"
-    (match inner_bounds with [ (0, hi) ] -> hi = n - 1 | _ -> false);
+    (List.equal Int.equal inner_extents [ n ]);
   p "(d) single_trip_loops keeps the Set carrying the Local_scope physically" !kept_set;
   p "(d) single_trip_loops keeps the loop inside Tile_mma's fallback at its full trip count"
-    (match tile_bounds with [ (0, hi) ] -> hi = n - 1 | _ -> false);
+    (List.equal Int.equal tile_extents [ n ]);
   p "(d) single_trip_loops keeps the Tile_mma statement physically" !kept_tile;
   (* Executed check: outer_s runs 1 trip (cell 0), inner_s runs all 4 trips (1+2+3+4 = 10). *)
   let mem = Hashtbl.of_alist_exn (module Tn) [ (out, Array.create ~len:n (-7.)) ] in
@@ -305,15 +296,17 @@ let () =
       ]
   in
   let opt = Ll.optimize ~name:"cmb_hosted_scan" prog in
-  let scans = ref [] and surviving_for_loops = ref [] in
+  let scans = ref [] in
   Ll.walk opt.LL.llc ~on_stmt:(function
     | LL.Scan_loop { index; body; _ } -> scans := (index, body) :: !scans
-    | LL.For_loop { index; _ } -> surviving_for_loops := index :: !surviving_for_loops
     | _ -> ());
+  let surviving_for_loops =
+    List.map (Ll.loop_sites opt.LL.llc) ~f:(fun (site : Ll.loop_site) -> site.ls_index)
+  in
   p "(f) hosted_constant_inits_to_link_time strips in-kernel writes to both hosted constants"
     (Ll.count_set opt hc_scan = 0 && Ll.count_set opt hc_for = 0);
   p "(f) hosted_constant_inits_to_link_time collapses the emptied For_loop while keeping out's loop"
-    (List.equal Idx.equal_symbol (List.rev !surviving_for_loops) [ i ]);
+    (List.equal Idx.equal_symbol surviving_for_loops [ i ]);
   let scan_kept_empty =
     match !scans with [ (idx, LL.Noop) ] -> Idx.equal_symbol idx t_scan | _ -> false
   in
