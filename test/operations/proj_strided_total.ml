@@ -24,8 +24,10 @@ module Idx = Ir.Indexing
 (* The rows' innermost axis: the strided projection pairs with it. *)
 let x_dim = Row.For_testing.default_dim_with_proj_id ~d:6 ~proj_id:2_636_001
 
-(* An outer axis for multi-row flattening checks: maps to [Sub_axis]. *)
+(* An outer axis and a matching inner axis for multi-row flattening checks: [y_dim] (2) and [z_dim]
+   (3) hold 6 elements together, matching [(4*v)/2] at [v = 3]. *)
 let y_dim = Row.For_testing.default_dim_with_proj_id ~d:2 ~proj_id:2_716_001
+let z_dim = Row.For_testing.default_dim_with_proj_id ~d:3 ~proj_id:2_716_002
 
 let row : Row.t =
   { beg_dims = []; dims = [ x_dim ]; bcast = Broadcastable; prov = Row.empty_provenance }
@@ -138,9 +140,16 @@ let () =
           p "an unsolved divisor variable, (4*v)/w: refused" false
       | exception Row.Shape_error (msg, trace) ->
           Stdio.eprintf "unsolved divisor: Shape_error: %s (not part of the golden)\n" msg;
-          let expected_names = [ "4*v / $"; ":w"; "unsolved divisor variable:" ] in
-          p_all "an unsolved divisor variable, (4*v)/w: refusal names total and variable"
-            expected_names ~f:(fun s -> String.is_substring msg ~substring:s);
+          let marker = "unsolved divisor variable:" in
+          let prefix, suffix =
+            match String.substr_index msg ~pattern:marker with
+            | Some i -> (String.prefix msg i, String.drop_prefix msg (i + String.length marker))
+            | None -> ("", "")
+          in
+          p_all "an unsolved divisor variable, (4*v)/w: refusal names total before marker"
+            [ "4*v / $"; ":w" ] ~f:(fun s -> String.is_substring prefix ~substring:s);
+          p "an unsolved divisor variable, (4*v)/w: refusal lists w after marker"
+            (String.is_substring suffix ~substring:":w");
           check_constraint_failed "an unsolved divisor variable, (4*v)/w" trace;
           p_exists "an unsolved divisor variable, (4*v)/w: trace holds Dim_mismatch [w]" trace
             ~f:(function
@@ -177,16 +186,24 @@ let () =
           p "multiple unsolved divisors: refused" false
       | exception Row.Shape_error (msg, trace) ->
           Stdio.eprintf "multiple unsolved divisors: Shape_error: %s (not part of the golden)\n" msg;
-          let expected_names = [ "unsolved divisor variables:"; ":w_open"; ":u" ] in
-          p_all "multiple unsolved divisors: refusal names both residual variables" expected_names
-            ~f:(fun s -> String.is_substring msg ~substring:s);
+          let marker = "unsolved divisor variables:" in
+          let suffix =
+            match String.substr_index msg ~pattern:marker with
+            | Some i -> String.drop_prefix msg (i + String.length marker)
+            | None -> ""
+          in
+          p_all "multiple unsolved divisors: refusal lists both residual variables after marker"
+            [ ":w_open"; ":u" ] ~f:(fun s -> String.is_substring suffix ~substring:s);
+          p "multiple unsolved divisors: refusal omits solved divisor after marker"
+            (not (String.is_substring suffix ~substring:":w_solved"));
           check_constraint_failed "multiple unsolved divisors" trace;
           p_exists "multiple unsolved divisors: trace holds Dim_mismatch [w_open; u] in order" trace
             ~f:(function
             | Row.Dim_mismatch dims -> List.equal Row.equal_dim dims [ Row.Var w_open; Row.Var u ]
             | _ -> false));
 
-  (* gh-ocannl-2716: positive control for multi-row solved [Row_var]s, including [beg_dims]. *)
+  (* gh-ocannl-2716: positive control for multi-row solved [Row_var]s, including [beg_dims]. The two
+     rows hold [2 * 3 = 6] elements, matching [(4*v)/2] at [v = 3]. *)
   case "two solved row variables flatten beg_dims and dims" (fun () ->
       let rv1 = Row.get_row_var () in
       let rv2 = Row.get_row_var () in
@@ -195,18 +212,21 @@ let () =
       let solved1 : Row.t =
         { beg_dims = [ y_dim ]; dims = []; bcast = Broadcastable; prov = Row.empty_provenance }
       in
+      let solved2 : Row.t =
+        { beg_dims = []; dims = [ z_dim ]; bcast = Broadcastable; prov = Row.empty_provenance }
+      in
       let extra_eqs : Row.constraint_ list =
-        [ Row_eq { r1; r2 = solved1; origin = [] }; Row_eq { r1 = r2; r2 = row; origin = [] } ]
+        [ Row_eq { r1; r2 = solved1; origin = [] }; Row_eq { r1 = r2; r2 = solved2; origin = [] } ]
       in
       let eqs = equations_raw ~rows:[ r1; r2 ] ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs in
       let env = Row.solve_proj_equations eqs ~resolved_padding:[] in
-      let ix = Row.get_dim_index env x_dim
+      let iz = Row.get_dim_index env z_dim
       and iy = Row.get_dim_index env y_dim
       and iv = Row.get_dim_index env v_dim in
-      Stdio.eprintf "solved row vars: x=%s, y=%s, v=%s (not part of the golden)\n"
-        (index_to_string ix) (index_to_string iy) (index_to_string iv);
-      p "two solved row variables: x indexes with stride 2 over v's iterator"
-        (match (ix, iv) with
+      Stdio.eprintf "solved row vars: z=%s, y=%s, v=%s (not part of the golden)\n"
+        (index_to_string iz) (index_to_string iy) (index_to_string iv);
+      p "two solved row variables: inner axis z indexes with stride 2 over v's iterator"
+        (match (iz, iv) with
         | Idx.Affine { symbols = [ (2, s) ]; offset = 0 }, Idx.Iterator s_v ->
             Idx.equal_symbol s s_v
         | _ -> false);
