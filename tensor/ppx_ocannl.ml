@@ -43,4 +43,6 @@ module For_testing = struct
   let is_op_primitive = Ppx_op.is_op_primitive
   let tensor_operand_op_names = Ppx_op.tensor_operand_op_names
   let cd_expr_expander = Ppx_cd.expr_expander
+  let cd_lookup_unary_op = Ppx_cd.lookup_unary_op
+  let cd_lookup_vec_unary_op = Ppx_cd.lookup_vec_unary_op
 end

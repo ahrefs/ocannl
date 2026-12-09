@@ -14,6 +14,8 @@ Ppx_shared.unary_ops matches Ir.Ops.unop_cd_syntax: true
 Ppx_shared.vec_unary_ops matches Ir.Ops.vec_unop_cd_syntax: true
 Ppx_shared.ternary_ops matches Ir.Ops.ternop_cd_syntax: true
 unknown assignment op lists sorted Ppx_shared.assignment_ops keys with neutral hint: true
+unknown unary op lists sorted Ppx_shared.unary_ops keys (including not): true
+unknown vector unary op lists sorted Ppx_shared.vec_unary_ops keys: true
 unknown binary op lists sorted Ppx_shared.binary_ops keys: true
 unknown ternary op lists sorted Ppx_shared.ternary_ops keys (including mul3): true
 control: symbolic operator added to Make_DSL.O without Ppx_shared.operators fails: true

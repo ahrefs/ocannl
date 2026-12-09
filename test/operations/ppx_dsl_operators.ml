@@ -316,10 +316,10 @@ let report_violations ~what errs =
 let unmapped_o_operators = [ "<="; ">"; ">="; "div"; "mul" ]
 
 (* Mapped operators in Ppx_shared.operators whose Make_DSL.O and Make_DSL targets take operands in
-   opposite order: - [**.] -> [pointpow]: handled explicitly by
-   [add_module_qualifier_to_applied_function] (gh-ocannl-2274, gh-ocannl-2320). - [@|] -> [slice]:
-   existing unswapped drift in [add_module_qualifier_to_applied_function]; recorded here rather than
-   fixed in behaviour-preserving row D10. *)
+   opposite order. [**.] -> [pointpow] is handled explicitly by
+   [add_module_qualifier_to_applied_function] (gh-ocannl-2274, gh-ocannl-2320). [@|] -> [slice] is
+   existing unswapped drift in [add_module_qualifier_to_applied_function], recorded here rather than
+   changed in behaviour-preserving row D10. *)
 let swapped_mapped_operators = [ "**."; "@|" ]
 
 (* Names in Ppx_op.tensor_operand_ops that Make_DSL.O does not bind (audit finding TNS-10). *)
@@ -537,26 +537,37 @@ let () =
       report_violations ~what:"ternary_ops" tern_errs;
       p_empty "Ppx_shared.ternary_ops matches Ir.Ops.ternop_cd_syntax" ~over:ir_tern tern_errs);
   Verdict.case "%cd unknown-operator error lists are derived from table keys" (fun () ->
-      let expand_err src =
-        let expr = Ppxlib.Parse.expression (Lexing.from_string src) in
-        let expanded = Ppx.cd_expr_expander ~loc:Ppxlib.Location.none ~path:"test" expr in
-        extract_ocaml_error_strings expanded
-      in
       let expected_csv tbl = String.concat ~sep:", " (sorted (List.map tbl ~f:fst)) in
-      let check_err ~src ~prefix ?(suffix = "") ~tbl () =
+      let check_err_expr ~what ~expr ~prefix ?(suffix = "") ~tbl () =
         let want = prefix ^ expected_csv tbl ^ suffix in
-        match expand_err src with
+        match extract_ocaml_error_strings expr with
         | [ msg ] when String.equal msg want -> true
         | msgs ->
-            eprintf "(not part of the golden) for %S expected [%S], got [%s]\n%!" src want
+            eprintf "(not part of the golden) for %s expected [%S], got [%s]\n%!" what want
               (String.concat ~sep:"; " (List.map msgs ~f:(Printf.sprintf "%S")));
             false
+      in
+      let check_err ~src ~prefix ?suffix ~tbl () =
+        let expr = Ppxlib.Parse.expression (Lexing.from_string src) in
+        let expanded = Ppx.cd_expr_expander ~loc:Ppxlib.Location.none ~path:"test" expr in
+        check_err_expr ~what:src ~expr:expanded ~prefix ?suffix ~tbl ()
       in
       p "unknown assignment op lists sorted Ppx_shared.assignment_ops keys with neutral hint"
         (check_err ~src:"t =? t1"
            ~prefix:"ppx_ocannl %cd: expected an assignment operator, one of: "
            ~suffix:" (`=:`-prefixed forms initialize the target to the neutral element first)"
            ~tbl:(Ppx.assignment_ops ()) ());
+      (* [ppx_cd.ml] guards every unary and vec-unary arm on [Hashtbl.mem] so ordinary OCaml calls
+         like [t =: f t1] stay valid; exercise their defensive error builders directly. *)
+      p "unknown unary op lists sorted Ppx_shared.unary_ops keys (including not)"
+        (let _, expr = Ppx.cd_lookup_unary_op ~loc:Ppxlib.Location.none "bogus_op" in
+         check_err_expr ~what:"lookup_unary_op" ~expr
+           ~prefix:"ppx_ocannl %cd: expected a unary operator, one of: " ~tbl:(Ppx.unary_ops ()) ());
+      p "unknown vector unary op lists sorted Ppx_shared.vec_unary_ops keys"
+        (let _, expr = Ppx.cd_lookup_vec_unary_op ~loc:Ppxlib.Location.none "bogus_op" in
+         check_err_expr ~what:"lookup_vec_unary_op" ~expr
+           ~prefix:"ppx_ocannl %cd: expected a vector unary operator, one of: "
+           ~suffix:"; found: bogus_op" ~tbl:(Ppx.vec_unary_ops ()) ());
       p "unknown binary op lists sorted Ppx_shared.binary_ops keys"
         (check_err ~src:{|t =: bogus_op (t1, t2) ~logic:"."|}
            ~prefix:"ppx_ocannl %cd: expected a binary operator, one of: " ~tbl:(Ppx.binary_ops ())

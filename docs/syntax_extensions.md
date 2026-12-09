@@ -134,7 +134,8 @@ The binary primitive operations:
 | `mod_` | `%` | pointwise | `Mod` | none |
 | `max` | `@^` | pointwise | `Max` | `=@^`, `=:@^` |
 | `min` | `@-` | pointwise | `Min` | `=@-`, `=:@-` |
-| `threefry4x32` | `^^^^` | pointwise | `Threefry4x32` | `=^^^^`, `=:^^^^` |
+| `threefry4x32_crypto` | `^^^^` | pointwise | `Threefry4x32_crypto` | none |
+| `threefry4x32_light` | `^^` | pointwise | `Threefry4x32_light` | none |
 
 The ternary primitive operations:
 

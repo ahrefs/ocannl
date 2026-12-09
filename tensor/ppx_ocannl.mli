@@ -29,4 +29,9 @@ module For_testing : sig
 
   val cd_expr_expander :
     loc:Ppxlib.location -> path:string -> Ppxlib.expression -> Ppxlib.expression
+
+  val cd_lookup_unary_op : loc:Ppxlib.location -> string -> Ppxlib.expression * Ppxlib.expression
+
+  val cd_lookup_vec_unary_op :
+    loc:Ppxlib.location -> string -> Ppxlib.expression * Ppxlib.expression
 end
