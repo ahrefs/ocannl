@@ -232,21 +232,15 @@ let padded_header_length ~alignment len =
   if len > max_header_bytes then
     failwith
       [%string
-        "write_header: unpadded header length %{len#Int} exceeds the format's \
+        "Persistence.padded_header_length: unpadded header length %{len#Int} exceeds the format's \
          %{max_header_bytes#Int}-byte limit"];
   (* [output_binary_int] contributes the 4 bytes preceding the header string. *)
-  let pad =
-    if alignment <= 1 then 0
-    else
-      let rem = (4 + len) % alignment in
-      if rem = 0 then 0 else alignment - rem
-  in
-  let padded_len = len + pad in
+  let padded_len = round_up (4 + len) alignment - 4 in
   if padded_len > max_header_bytes then
     failwith
       [%string
-        "write_header: header length %{padded_len#Int} (unpadded %{len#Int}, alignment \
-         %{alignment#Int}) exceeds the format's %{max_header_bytes#Int}-byte limit"];
+        "Persistence.padded_header_length: header length %{padded_len#Int} (unpadded %{len#Int}, \
+         alignment %{alignment#Int}) exceeds the format's %{max_header_bytes#Int}-byte limit"];
   padded_len
 
 let prepare_header header =

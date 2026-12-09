@@ -121,7 +121,7 @@ let () =
         Ok msg
   in
   let names_limit msg =
-    String.is_substring msg ~substring:"write_header:"
+    String.is_substring msg ~substring:"Persistence.padded_header_length:"
     && String.is_substring msg ~substring:(Int.to_string limit)
   in
   Stdio.printf "=== Exact header-length boundary calculation ===\n";
