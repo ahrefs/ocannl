@@ -71,7 +71,13 @@ w holds Exact [3; 0], then w = { ..v.., a } at Stage1: a has basis default
 [3; 0] = { ..v.., a } (control) at Stage1: a = 0: true
 [3; 0] = { ..v.., a } (control) at Stage1: a has basis default
 { ..v.., a } gets Exact [3; 0] at Stage1: solved
-{ ..v.., a } gets Exact [3; 0] at Stage1: waits, a not sized to 0: true
+{ ..v.., a } gets Exact [3; 0] at Stage1: waits: true
+{ ..v.., a } gets Exact [3; 0] at Stage1: v admits exactly 3: true
+{ ..v.., a } gets Exact [3; 0] at Stage1: a is unsized: true
+{ ..v.., a } gets Exact [3; 0] at Stage1, through Stage4: solved
+{ ..v.., a } gets Exact [3; 0] at Stage1, through Stage4: still waits, a is unsized: true
+{ ..v.., a } gets Exact [3; 0] at Stage1, through Stage5: Shape_error: dimension $35 is sized 0, which only a concatenation component its spec lets be empty may take
+{ ..v.., a } gets Exact [3; 0] at Stage1, through Stage5: refused with a Shape_error: true
 { ..v.., 7 } against Exact [2; 5] at Stage2: Shape_error: solved dimensions for axis: mismatch
 { ..v.., 7 } against Exact [2; 5] at Stage2: refused with a Shape_error: true
 { ..v.., 5 } against Exact [2; 5] (control) at Stage2: solved
@@ -141,7 +147,13 @@ w holds Exact [3; 0], then w = { ..v.., a } at Stage2: a has basis default
 [3; 0] = { ..v.., a } (control) at Stage2: a = 0: true
 [3; 0] = { ..v.., a } (control) at Stage2: a has basis default
 { ..v.., a } gets Exact [3; 0] at Stage2: solved
-{ ..v.., a } gets Exact [3; 0] at Stage2: waits, a not sized to 0: true
+{ ..v.., a } gets Exact [3; 0] at Stage2: waits: true
+{ ..v.., a } gets Exact [3; 0] at Stage2: v admits exactly 3: true
+{ ..v.., a } gets Exact [3; 0] at Stage2: a is unsized: true
+{ ..v.., a } gets Exact [3; 0] at Stage2, through Stage4: solved
+{ ..v.., a } gets Exact [3; 0] at Stage2, through Stage4: still waits, a is unsized: true
+{ ..v.., a } gets Exact [3; 0] at Stage2, through Stage5: Shape_error: dimension $68 is sized 0, which only a concatenation component its spec lets be empty may take
+{ ..v.., a } gets Exact [3; 0] at Stage2, through Stage5: refused with a Shape_error: true
 { ..v.., 7 } against Exact [2; 5] at Stage3: Shape_error: solved dimensions for axis: mismatch
 { ..v.., 7 } against Exact [2; 5] at Stage3: refused with a Shape_error: true
 { ..v.., 5 } against Exact [2; 5] (control) at Stage3: solved
@@ -211,7 +223,13 @@ w holds Exact [3; 0], then w = { ..v.., a } at Stage3: a has basis default
 [3; 0] = { ..v.., a } (control) at Stage3: a = 0: true
 [3; 0] = { ..v.., a } (control) at Stage3: a has basis default
 { ..v.., a } gets Exact [3; 0] at Stage3: solved
-{ ..v.., a } gets Exact [3; 0] at Stage3: waits, a not sized to 0: true
+{ ..v.., a } gets Exact [3; 0] at Stage3: waits: true
+{ ..v.., a } gets Exact [3; 0] at Stage3: v admits exactly 3: true
+{ ..v.., a } gets Exact [3; 0] at Stage3: a is unsized: true
+{ ..v.., a } gets Exact [3; 0] at Stage3, through Stage4: solved
+{ ..v.., a } gets Exact [3; 0] at Stage3, through Stage4: still waits, a is unsized: true
+{ ..v.., a } gets Exact [3; 0] at Stage3, through Stage5: Shape_error: dimension $101 is sized 0, which only a concatenation component its spec lets be empty may take
+{ ..v.., a } gets Exact [3; 0] at Stage3, through Stage5: refused with a Shape_error: true
 { ..v.., 7 } against Exact [2; 5] at Stage5: Shape_error: solved dimensions for axis: mismatch
 { ..v.., 7 } against Exact [2; 5] at Stage5: refused with a Shape_error: true
 { ..v.., 5 } against Exact [2; 5] (control) at Stage5: solved
