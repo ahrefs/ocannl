@@ -8,30 +8,14 @@ open Base
    proxy for the length of the C it renders to. Measured on the lowered code rather than on the
    rendered text because rendering is a single stateful pass -- a kernel is outlined or not before
    it is rendered, never re-rendered. *)
-let rec ir_weight (llc : Low_level.t) : int =
-  match llc with
-  | Noop -> 0
-  | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier -> 1
-  | Seq (a, b) -> ir_weight a + ir_weight b
-  | For_loop { body; _ } -> 1 + ir_weight body
-  | Scan_loop { carried; body; _ } ->
-      1 + ir_weight body
-      + List.sum (module Int) carried ~f:(fun c -> scalar_weight c.Low_level.init)
-  | Set { llsc; _ } -> 1 + scalar_weight llsc
-  | Set_dynamic { dyn_value = v, _; llsc; _ } -> 1 + scalar_weight v + scalar_weight llsc
-  | Set_from_vec { arg = v, _; _ } -> 1 + scalar_weight v
-  | Set_local (_, v) -> 1 + scalar_weight v
-  | If { cond = c, _; body } -> 1 + scalar_weight c + ir_weight body
-  | Tile_mma { fallback; _ } -> 1 + ir_weight fallback
+let rec add_ir_weight acc (llc : Low_level.t) : int =
+  let init = match llc with Noop | Seq _ -> acc | _ -> acc + 1 in
+  Low_level.fold_stmt_children ~stmt:add_ir_weight ~scalar:add_scalar_weight ~init llc
 
-and scalar_weight (sc : Low_level.scalar_t) : int =
-  match sc with
-  | Local_scope { body; _ } -> 1 + ir_weight body
-  | Get_dynamic { dyn_value = v, _; _ } -> 1 + scalar_weight v
-  | Ternop (_, (a, _), (b, _), (c, _)) -> 1 + scalar_weight a + scalar_weight b + scalar_weight c
-  | Binop (_, (a, _), (b, _)) -> 1 + scalar_weight a + scalar_weight b
-  | Unop (_, (a, _)) -> 1 + scalar_weight a
-  | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> 1
+and add_scalar_weight acc (sc : Low_level.scalar_t) : int =
+  Low_level.fold_scalar_children ~stmt:add_ir_weight ~scalar:add_scalar_weight ~init:(acc + 1) sc
+
+let ir_weight llc = add_ir_weight 0 llc
 
 (* The scope locals a statement names anywhere inside it: declared, set, read or carried. *)
 let rec stmt_scope_ids acc (llc : Low_level.t) =
