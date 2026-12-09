@@ -111,6 +111,39 @@ let () =
   let limit = Persistence.max_header_bytes in
   p "max_header_bytes matches the 4-byte signed length field limit"
     (limit = Option.value (Int32.to_int Int32.max_value) ~default:Int.max_value);
+  let padded_refusal ~alignment len =
+    match Persistence.padded_header_length ~alignment len with
+    | n ->
+        Stdio.eprintf "padded_header_length unexpectedly returned %d\n" n;
+        Error ()
+    | exception Failure msg ->
+        Stdio.eprintf "refused: %s\n" msg;
+        Ok msg
+  in
+  let names_limit msg =
+    String.is_substring msg ~substring:"write_header:"
+    && String.is_substring msg ~substring:(Int.to_string limit)
+  in
+  Stdio.printf "=== Exact header-length boundary calculation ===\n";
+  p "accepts an unpadded header of exactly max_header_bytes at alignment 1"
+    (Persistence.padded_header_length ~alignment:1 limit = limit);
+  p "refuses an unpadded header of max_header_bytes + 1 at alignment 1"
+    (match padded_refusal ~alignment:1 (limit + 1) with
+    | Ok msg -> names_limit msg && String.is_substring msg ~substring:(Int.to_string (limit + 1))
+    | Error () -> false);
+  p "refuses a max_header_bytes header whose alignment padding pushes it over the limit"
+    (match padded_refusal ~alignment:32 limit with Ok msg -> names_limit msg | Error () -> false);
+  p "accepts alignment padding that lands on exactly max_header_bytes"
+    (Persistence.padded_header_length ~alignment:(limit + 4) 84 = limit);
+  p "refuses alignment padding one byte past max_header_bytes"
+    (match padded_refusal ~alignment:(limit + 5) 84 with
+    | Ok msg -> names_limit msg && String.is_substring msg ~substring:(Int.to_string (limit + 1))
+    | Error () -> false);
+  p "refuses alignment = Int.max_value without integer overflow"
+    (match padded_refusal ~alignment:Int.max_value 84 with
+    | Ok msg -> names_limit msg
+    | Error () -> false);
+
   let run_write_refusal ~appending ~alignment path =
     let ctx = Context.cpu () in
     let before_bytes = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all in
@@ -127,14 +160,17 @@ let () =
       Array.to_list (Stdlib.Sys.readdir dir)
       |> List.filter ~f:(Utils.Atomic_file.is_staging_file_for ~path)
     in
-    let after_bytes = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all in
+    let after_size = Stdlib.In_channel.with_open_bin path Stdlib.in_channel_length in
     (match outcome with
-    | Ok () ->
-        Stdio.eprintf "save unexpectedly succeeded (file now %d bytes)\n"
-          (String.length after_bytes)
+    | Ok () -> Stdio.eprintf "save unexpectedly succeeded (file now %d bytes)\n" after_size
     | Error (`Failure msg) -> Stdio.eprintf "refused: %s\n" msg
     | Error (`Other msg) -> Stdio.eprintf "raised non-Failure: %s\n" msg);
-    (outcome, String.equal before_bytes after_bytes, staging_left)
+    let unchanged =
+      after_size = String.length before_bytes
+      && String.equal before_bytes
+           (Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all)
+    in
+    (outcome, unchanged, staging_left)
   in
   let sentinel_path = Stdlib.Filename.temp_file "ocannl_header_bound_write" ".ckpt" in
   Exn.protect
@@ -146,42 +182,23 @@ let () =
         (Set.empty (module Ir.Tnode))
         sentinel_path;
 
-      Stdio.printf "=== Writing a header padded to one byte past the 32-bit limit ===\n";
-      (* A tiny header with [alignment = limit + 5] pads to [limit + 1 = 2^31] bytes (plus the 4
-         length bytes equals [alignment]), the smallest length the 32-bit signed field wraps. *)
-      let over_alignment = limit + 5 in
-      let over_len = limit + 1 in
-      let names_over_and_limit = function
-        | Error (`Failure msg) ->
-            String.is_substring msg ~substring:"write_header:"
-            && String.is_substring msg ~substring:(Int.to_string over_len)
-            && String.is_substring msg ~substring:(Int.to_string limit)
-        | _ -> false
-      in
-      let outcome, unchanged, staging =
-        run_write_refusal ~appending:false ~alignment:over_alignment sentinel_path
-      in
-      p "is refused, naming the padded length and the format limit" (names_over_and_limit outcome);
-      p "leaves an existing file untouched" unchanged;
-      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging;
-
-      Stdio.printf "=== Appending with a header padded past the 32-bit limit ===\n";
-      let outcome, unchanged, staging =
-        run_write_refusal ~appending:true ~alignment:over_alignment sentinel_path
-      in
-      p "is refused, naming the padded length and the format limit" (names_over_and_limit outcome);
-      p "leaves the existing checkpoint intact" unchanged;
-      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging;
-
+      (* End-to-end [save] uses [alignment = Int.max_value] so that even if the write-time guard
+         regressed, [String.make] would raise [Invalid_argument] immediately rather than allocating
+         and writing 2 GiB of padding. *)
       Stdio.printf "=== Writing a header with alignment = Int.max_value ===\n";
       let outcome, unchanged, staging =
         run_write_refusal ~appending:false ~alignment:Int.max_value sentinel_path
       in
       p "is refused without integer overflow, naming the format limit"
-        (match outcome with
-        | Error (`Failure msg) ->
-            String.is_substring msg ~substring:"write_header:"
-            && String.is_substring msg ~substring:(Int.to_string limit)
-        | _ -> false);
+        (match outcome with Error (`Failure msg) -> names_limit msg | _ -> false);
+      p "leaves an existing file untouched" unchanged;
+      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging;
+
+      Stdio.printf "=== Appending with alignment = Int.max_value ===\n";
+      let outcome, unchanged, staging =
+        run_write_refusal ~appending:true ~alignment:Int.max_value sentinel_path
+      in
+      p "is refused without integer overflow, naming the format limit"
+        (match outcome with Error (`Failure msg) -> names_limit msg | _ -> false);
       p "leaves the existing checkpoint intact" unchanged;
       p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging)

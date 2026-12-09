@@ -221,23 +221,38 @@ let round_up n alignment =
    [Stdlib.output_binary_int] writes a 4-byte length read back as a signed 32-bit integer by
    [Stdlib.input_binary_int], so refuse before writing anything when the padded header would wrap
    (gh-ocannl-2682). *)
-let prepare_header header =
-  let sexp = sexp_of_checkpoint_header header in
-  let header_str = Sexp.to_string_hum sexp in
-  let len = String.length header_str in
+let padded_header_length ~alignment len =
+  if alignment < 1 then
+    invalid_arg
+      ("Persistence.padded_header_length: alignment must be positive, got "
+     ^ Int.to_string alignment);
+  if len < 0 then
+    invalid_arg
+      ("Persistence.padded_header_length: length must be non-negative, got " ^ Int.to_string len);
+  if len > max_header_bytes then
+    failwith
+      [%string
+        "write_header: unpadded header length %{len#Int} exceeds the format's \
+         %{max_header_bytes#Int}-byte limit"];
   (* [output_binary_int] contributes the 4 bytes preceding the header string. *)
   let pad =
-    if header.alignment <= 1 then 0
+    if alignment <= 1 then 0
     else
-      let rem = (4 + len) % header.alignment in
-      if rem = 0 then 0 else header.alignment - rem
+      let rem = (4 + len) % alignment in
+      if rem = 0 then 0 else alignment - rem
   in
   let padded_len = len + pad in
   if padded_len > max_header_bytes then
     failwith
       [%string
         "write_header: header length %{padded_len#Int} (unpadded %{len#Int}, alignment \
-         %{header.alignment#Int}) exceeds the format's %{max_header_bytes#Int}-byte limit"];
+         %{alignment#Int}) exceeds the format's %{max_header_bytes#Int}-byte limit"];
+  padded_len
+
+let prepare_header header =
+  let sexp = sexp_of_checkpoint_header header in
+  let header_str = Sexp.to_string_hum sexp in
+  let padded_len = padded_header_length ~alignment:header.alignment (String.length header_str) in
   (header_str, padded_len)
 
 let write_header oc ~header_str ~padded_len =

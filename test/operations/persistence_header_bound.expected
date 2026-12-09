@@ -9,15 +9,18 @@ is refused, naming the negative length: true
 === A header of 100,000,001 bytes ===
 is accepted, its metadata read back: true
 max_header_bytes matches the 4-byte signed length field limit: true
-=== Writing a header padded to one byte past the 32-bit limit ===
-is refused, naming the padded length and the format limit: true
+=== Exact header-length boundary calculation ===
+accepts an unpadded header of exactly max_header_bytes at alignment 1: true
+refuses an unpadded header of max_header_bytes + 1 at alignment 1: true
+refuses a max_header_bytes header whose alignment padding pushes it over the limit: true
+accepts alignment padding that lands on exactly max_header_bytes: true
+refuses alignment padding one byte past max_header_bytes: true
+refuses alignment = Int.max_value without integer overflow: true
+=== Writing a header with alignment = Int.max_value ===
+is refused without integer overflow, naming the format limit: true
 leaves an existing file untouched: true
 leaves no staging file behind: true
-=== Appending with a header padded past the 32-bit limit ===
-is refused, naming the padded length and the format limit: true
-leaves the existing checkpoint intact: true
-leaves no staging file behind: true
-=== Writing a header with alignment = Int.max_value ===
+=== Appending with alignment = Int.max_value ===
 is refused without integer overflow, naming the format limit: true
 leaves the existing checkpoint intact: true
 leaves no staging file behind: true

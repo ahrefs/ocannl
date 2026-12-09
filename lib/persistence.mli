@@ -14,6 +14,12 @@ val max_header_bytes : int
     64-bit platforms). {!save} refuses any checkpoint whose padded header would exceed this limit
     before writing to disk. *)
 
+val padded_header_length : alignment:int -> int -> int
+(** [padded_header_length ~alignment len] is the padded header byte count written to the 4-byte
+    length prefix for an unpadded header of [len] bytes at [alignment], so that [4 + padded_len] is
+    a multiple of [alignment]. Raises [Invalid_argument] if [alignment < 1] or [len < 0], and
+    [Failure] if the unpadded or padded length exceeds {!max_header_bytes}. *)
+
 exception Tensor_read_failed of { tensor : string; cause : exn }
 (** Raised by {!save} when reading a node from its context failed with an exception carrying no
     message to prefix (a device's or driver's own, a worker's re-raised failure): [tensor] is the
