@@ -6173,21 +6173,19 @@ let best_ranked_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~sco
       in
       admitted_seeded_candidate ?admit ~first_refusal valid)
 
-(* [Error] names the refusing gate, for the seeding census (gh-ocannl-1407). [capabilities] are the
-   compiling context's, so the family's workgroup-memory refutation charges the tiles as the gate
-   that judges the seeded kernel does ([Sched.kernel_workgroup_bytes], gh-ocannl-1330).
-   gh-ocannl-2516: when the device has rated envelope limits and a launch fill model, ranks the
-   eligible candidates through [segments_ranking] (preserving fallback preference order on exact
-   ties, unrated limits, or absent launch fill). *)
-let seeded_params_judged ?capabilities ~limits ~min_reduction (seg : LL.optimized) :
-    (sketch_params, string) Result.t =
+(* [capabilities] are the compiling context's, so the family's workgroup-memory refutation charges
+   the tiles as the gate that judges the seeded kernel does ([Sched.kernel_workgroup_bytes],
+   gh-ocannl-1330). gh-ocannl-2516: when the device has rated envelope limits and a launch fill
+   model, ranks the eligible candidates through [segments_ranking] (preserving fallback preference
+   order on exact ties, unrated limits, or absent launch fill). *)
+let seeded_params ?capabilities ~limits ~min_reduction (seg : LL.optimized) : sketch_params option =
   let rank_coalesced = model_ranks_coalesced ~limits in
   match seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesced seg with
-  | Error _ as e -> e
+  | Error _ -> None
   | Ok candidates -> (
       let peak_flops, peak_memory_bandwidth = envelope ~limits in
       match (peak_flops, peak_memory_bandwidth, ranking_fill_model ~limits) with
-      | None, None, _ | _, _, None -> Ok (List.hd_exn candidates)
+      | None, None, _ | _, _, None -> Some (List.hd_exn candidates)
       | _, _, Some _ ->
           let caps = Option.value capabilities ~default:Ir.Backend_intf.no_codegen_capabilities in
           let accum_prec = caps.Ir.Backend_intf.accum_prec in
@@ -6197,10 +6195,9 @@ let seeded_params_judged ?capabilities ~limits ~min_reduction (seg : LL.optimize
                  [ post ])
               ~f:fst
           in
-          best_ranked_seeded_candidate ~limits ~accum_prec ~static_indices:[] ~score candidates seg)
-
-let seeded_params ?capabilities ~limits ~min_reduction seg =
-  Result.ok (seeded_params_judged ?capabilities ~limits ~min_reduction seg)
+          Result.ok
+            (best_ranked_seeded_candidate ~limits ~accum_prec ~static_indices:[] ~score candidates
+               seg))
 
 (* The untuned split runs on every hardware-grid backend that admits it (CUDA, HIP, Metal;
    gh-ocannl-1325, gh-ocannl-1412, gh-ocannl-2506). It was CUDA's alone until its first pass ran the
@@ -9685,23 +9682,6 @@ module Make (D : Driver) = struct
         String.is_prefix stored ~prefix:search_shape_settings
         && String.equal stored (Lazy.force search_shape)
       in
-      (* The base stage links nothing and declines nothing: the search compiles the baseline where
-         it times it ([baseline_compile]), and records its decline there. *)
-      let baseline_linked, baseline_decline = (None, None) in
-      (* gh-ocannl-550: a linked baseline is device memory the pool table roots, invisible to the
-         GC, so the search releases it as it would any candidate, once it is timed or where its
-         timing fails. Since gh-ocannl-1666 only the search links one ([baseline_compile]): the
-         paths that do not search hold nothing to release and release nothing: a base compile that
-         links again owes them their releases back (before gh-ocannl-1666 a warm-cache process
-         leaked one full base-candidate pool per [tune] call, the very accumulation gh-ocannl-550
-         was about). A release empties the ref, so the search compiles a baseline exactly where none
-         is linked. *)
-      let baseline_linked = ref baseline_linked in
-      let release_baseline () =
-        Option.iter !baseline_linked ~f:(fun (bctx, _) ->
-            baseline_linked := None;
-            release_quietly ~what:"the baseline compile" bctx)
-      in
       let codegen_tag = SC.codegen_tag ~facts ~limits ~capabilities () in
       let objective = timing_string timing in
       let key_of canon =
@@ -9885,30 +9865,21 @@ module Make (D : Driver) = struct
       let mma_summary c = D.routine_mma c.routine in
       let mma_scalar_fallbacks c = (mma_summary c).Ir.C_syntax.scalar_fallbacks in
       let mma_statements c = (mma_summary c).Ir.C_syntax.statements in
-      (* The decline census outlives the cache branch: the base compile happens before the lookup
-         and can be declined (an injected fault at its [baseline] attempt, gh-ocannl-533) whether or
-         not a cached winner then replays, so a cache-hit report has to carry that rejection too —
-         [baseline_declined] with an empty census would be an internally inconsistent diagnostic
-         (Codex review, PR #271). Since gh-ocannl-1666 a decline of the baseline's own codegen or
-         link arises only in the search ([baseline_compile]), which is where it is recorded. *)
+      (* Since gh-ocannl-1666 the base stage lowers only and never declines codegen or link; a
+         decline of the baseline's own codegen or link arises only in the search
+         ([baseline_compile]), which records it in [declines] and NOT as a [Not_dispatched] refusal
+         — the two are mutually exclusive accounts of one baseline. [declines] outlives the cache
+         branch because [probe_floor] can record a pre-search device-memory refusal before lookup,
+         and every report after a failure reads through [census ()] so a pre-search failure never
+         understates the work already attempted (a declined baseline in particular must not read
+         back as [baseline_declined = false], [declines = []]). *)
       let declines : (Outcome.rejection_key, decline_acc) Hashtbl.Poly.t = Hashtbl.Poly.create () in
-      (* A declined baseline is an ordinary entry in the census: it is the same evidence about the
-         same device as any candidate's rejection, and dropping it would report a smaller
-         [candidates_failed] than the work actually attempted. It is recorded HERE and NOT as a
-         [Not_dispatched] refusal below — the two are mutually exclusive accounts of one baseline,
-         and the gh-ocannl-532 refusal asserts a reason ("binds no hardware dimension") that is not
-         why this baseline did not run. *)
-      Option.iter baseline_decline ~f:(record_decline declines);
-      (* What the call has learned by now: everything after this point reports on top of it, success
-       or failure, so a pre-search failure never understates the work already attempted (a declined
-       baseline in particular must not read back as [baseline_declined = false], [declines =
-       []]). *)
       (* gh-ocannl-1242: why a cache entry under this key did not replay, when it was refused with a
-       typed cause — set by the lookup below and carried by every report after it. *)
+         typed cause — set by the lookup below and carried by every report after it. *)
       let cache_replay_refusal = ref None in
-      (* Whether the baseline was declined, by the base compile or (gh-ocannl-1666) by the search's
-         [baseline_compile], which sets it: every report after a decline says so. *)
-      let baseline_declined_so_far = ref (Option.is_some baseline_decline) in
+      (* Set by the search's [baseline_compile] when it declines (gh-ocannl-1666): every report
+         after a decline says so. *)
+      let baseline_declined_so_far = ref false in
       let census () =
         {
           base_report with
@@ -9935,20 +9906,6 @@ module Make (D : Driver) = struct
           ->
             true
         | _ -> false
-      in
-      let refuse_if_device_memory ~probe = function
-        | Some classified when is_device_memory classified ->
-            logf
-              "%s: REFUSED, the search cannot run: the floor under every schedule does not fit: %s"
-              probe
-              (Outcome.detail_of_cause classified.cause);
-            (* The search is refused on a declined baseline -- the floor's refusal stands for it --
-               which [census] reads off the base compile alone; the baseline's one account is in the
-               census already (its own decline, or the floor's in its place). *)
-            raise_pre_search
-              ~base:{ (census ()) with baseline_declined = true }
-              (Outcome.Classified classified)
-        | Some _ | None -> ()
       in
       (* gh-ocannl-1421: a timing lineage that lowers the routine to another program than the
          caller's can tune nothing the caller can take: every candidate, cached entry and winner
@@ -10032,7 +9989,16 @@ module Make (D : Driver) = struct
               f.lf_replaceable_bytes f.lf_overlap_bytes
         | Error (Outcome.Classified classified) when is_device_memory classified ->
             if account then record_decline declines classified;
-            refuse_if_device_memory ~probe (Some classified)
+            logf
+              "%s: REFUSED, the search cannot run: the floor under every schedule does not fit: %s"
+              probe
+              (Outcome.detail_of_cause classified.cause);
+            (* The search is refused on a declined baseline -- the floor's refusal stands for it --
+               and the baseline's one account is in the census already (its own decline, or the
+               floor's in its place). *)
+            raise_pre_search
+              ~base:{ (census ()) with baseline_declined = true }
+              (Outcome.Classified classified)
         | Error (Outcome.Classified classified) ->
             (* Not the device's memory: no answer to the footprint question, so the search
                proceeds. *)
@@ -10040,16 +10006,11 @@ module Make (D : Driver) = struct
               (Outcome.detail_of_cause classified.cause)
         | Error (Outcome.Fatal _ as failure) -> raise_pre_search ~base:(census ()) failure
       in
-      (* The base compile's own device-memory decline refuses nothing by itself (it bounds no
-         candidate from below, above): the floor answers. Where the baseline was refused before
-         codegen (every GPU backend's), it allocated nothing, and the floor answers in its place. A
-         CPU baseline, deferred (gh-ocannl-1666), is not probed here: its own link in the search
-         ([baseline_compile]) is the first memory evidence, as the base link was, and a refusal
-         there asks the floor; a cache replay's link answers for a hit. *)
-      let probe_for_baseline domain =
-        if Option.exists baseline_decline ~f:is_device_memory then probe_floor ~account:false domain
-        else if !base_undispatched then probe_floor ~account:true domain
-      in
+      (* Where the baseline was refused before codegen (every GPU backend's), it allocated nothing,
+         and the floor answers in its place. A CPU baseline, deferred (gh-ocannl-1666), is not
+         probed here: its own link in the search ([baseline_compile]) is the first memory evidence,
+         and a refusal there asks the floor; a cache replay's link answers for a hit. *)
+      let probe_for_baseline domain = if !base_undispatched then probe_floor ~account:true domain in
       if Option.is_none lineage_refusal then
         probe_for_baseline
           (if Lazy.force shared_replay then Ir.Backend_intf.Every_schedule else Seeded_search);
@@ -10146,12 +10107,12 @@ module Make (D : Driver) = struct
                       timing_decisions = timing_decisions ();
                       candidates_contended = 0;
                       default_refused = false;
-                      (* No search ran, so the only rejection this can carry is the baseline's. *)
-                      candidates_failed = failed_count declines;
-                      baseline_declined = Option.is_some baseline_decline;
+                      (* No search ran and the base stage lowers only (gh-ocannl-1666). *)
+                      candidates_failed = 0;
+                      baseline_declined = false;
                       (* Nothing is timed on a replay, the baseline included. *)
                       baseline_refusal = None;
-                      declines = decline_summaries declines;
+                      declines = [];
                       privatize_drops = [];
                       cache_replay_refusal = None;
                       rounds_run = 0;
@@ -10395,17 +10356,22 @@ module Make (D : Driver) = struct
                 execution_effect = Outcome.No_device_writes;
               }
           in
+          (* gh-ocannl-550: a linked baseline is device memory the pool table roots, invisible to
+             the GC, so the search releases it as it would any candidate, once it is timed or where
+             its timing fails. Since gh-ocannl-1666 only the search links one ([baseline_compile]):
+             paths that do not search hold nothing to release. *)
+          let baseline_linked = ref None in
+          let release_baseline () =
+            Option.iter !baseline_linked ~f:(fun (bctx, _) ->
+                baseline_linked := None;
+                release_quietly ~what:"the baseline compile" bctx)
+          in
           (* gh-ocannl-1666: the serial baseline's compile, here where it is timed and nowhere else
-             -- the base compile only lowered. Not where it is not timed: an undispatched baseline
-             is never compiled, and one the base compile declined (gh-ocannl-533) stays declined.
-             Its record is the [baseline_compile] stage's, attempt [baseline]; its cost on
-             [budget_clock] is the budget projection's evidence beside the base compile's
-             ([budget_compile]). *)
+             -- the base stage only lowered. An undispatched baseline is never compiled. Its record
+             is the [baseline_compile] stage's, attempt [baseline]; its cost on [budget_clock] is
+             the budget projection's evidence beside the base compile's ([budget_compile]). *)
           let baseline_decline =
-            if
-              Option.is_none baseline_decline && Option.is_none !baseline_linked
-              && dispatchable ~is_gpu [ base_opt ]
-            then (
+            if dispatchable ~is_gpu [ base_opt ] then (
               progress_stage "baseline_compile";
               let compiled =
                 budget_compile @@ fun () ->
@@ -10418,7 +10384,7 @@ module Make (D : Driver) = struct
               match compiled with
               | Ok c ->
                   baseline_linked := Some (c.cctx, c.routine);
-                  baseline_decline
+                  None
               | Error (Outcome.Classified classified) ->
                   record_decline declines classified;
                   baseline_declined_so_far := true;
@@ -10428,7 +10394,7 @@ module Make (D : Driver) = struct
                     probe_floor ~account:false Ir.Backend_intf.Seeded_search;
                   Some classified
               | Error (Outcome.Fatal _ as failure) -> raise_pre_search ~base:(census ()) failure)
-            else baseline_decline
+            else None
           in
           (* [None] when the baseline compile was declined (gh-ocannl-533): there is no routine to
              time and none to return, and the search runs on the scheduled candidates alone. *)
