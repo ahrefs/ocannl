@@ -1,0 +1,9 @@
+rank-0 compound node read at [| Fixed_idx 0 |] declines unfolding cleanly: true
+rank-0 leaf-scalar node read at [| Fixed_idx 0 |] declines unfolding cleanly: true
+shared rank-0 compound node read twice at [| Fixed_idx 0 |] declines cleanly: true
+rank-0 compound node read at matching [||] unfolds its definition: true
+1D node read with 2D subscripts declines unfolding cleanly: true
+Assignments.to_low_level emits rank-0 write [||] and rank-1 read [| Fixed_idx 0 |]: true
+Online_softmax block fold fires (2-block scan, sr eliminated) and keeps rank-0 scale definition: true
+Online_softmax fused backward fires through pair unfold on rank-0 scale and eliminates dp/eg/lg: true
+Online_softmax fused backward D declines cleanly on rank-0 mismatch and keeps lg reading scale[0]: true

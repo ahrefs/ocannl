@@ -11444,6 +11444,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2644: Lowered_nests.unfold checks subscript rank equality before Array.zip_exn so a
+; rank-0 node written at [||] and read at [| Fixed_idx 0 |] declines unfolding cleanly.
+
+(test
+ ; ocannl-backend: none -- pure Assignments lowering, Lowered_nests.unfold and Online_softmax rewrite, no execution.
+ (name lowered_nests_unfold_rank)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules lowered_nests_unfold_rank)
+ (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict))
+
 (test
  ; ocannl-backend: none -- pure Markdown link controls.
  (name markdown_link_scan_cases)
