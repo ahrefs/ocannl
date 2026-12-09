@@ -1,0 +1,15 @@
+let available = false
+
+type hook_counts = {
+  set_limit_calls : int;
+  stream_create_calls : int;
+  barrier_overlap : bool;
+  messages : string list;
+}
+
+let unavailable () = failwith "HIP device-open probe requires hipjit"
+let with_open_hook ~barrier:_ _ = unavailable ()
+let live_streams = unavailable
+let printf_fifo_size ~ordinal:_ = unavailable ()
+let num_devices = unavailable
+let get_device_id_unwrapped ~ordinal:_ = unavailable ()

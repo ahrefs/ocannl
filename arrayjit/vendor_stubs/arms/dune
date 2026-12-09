@@ -247,6 +247,36 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; test/operations: the CUDA and HIP device-open probes used by device_open_race.
+
+(copy_files#
+ (files ../../../test/operations/device_open_probe_cuda.mli))
+
+(rule
+ (action
+  (copy#
+   ../../../test/operations/device_open_probe_cuda.real.ml
+   device_open_probe_cuda.ml)))
+
+(library
+ (name device_open_probe_cuda_arm)
+ (modules device_open_probe_cuda)
+ (libraries base unix cudajit_stub cuda_backend_stub_check arrayjit.ir))
+
+(copy_files#
+ (files ../../../test/operations/device_open_probe_hip.mli))
+
+(rule
+ (action
+  (copy#
+   ../../../test/operations/device_open_probe_hip.real.ml
+   device_open_probe_hip.ml)))
+
+(library
+ (name device_open_probe_hip_arm)
+ (modules device_open_probe_hip)
+ (libraries base unix hipjit_stub hip_backend_stub_check arrayjit.ir))
+
 ; test/operations: the WMMA and m16n8k8 floor witness, also names the NVRTC and driver bindings.
 
 (rule

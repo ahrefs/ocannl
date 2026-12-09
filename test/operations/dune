@@ -303,6 +303,7 @@
   (alias runtest-cc_backend_trace_name)
   (alias runtest-compile_stages)
   (alias runtest-declared_temporaries-logged)
+  (alias runtest-device_open_race)
   (alias runtest-digest_identity_flips)
   (alias runtest-env_spelling_gate)
   (alias runtest-fixed_name_temporaries-logged)
@@ -7618,6 +7619,44 @@
  (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2693: concurrent two-domain opens of one CUDA or HIP device ordinal must serialize
+; initialization so printf FIFO setup runs once and only one stream is created (cuda and hip only).
+
+(test
+ (name device_open_race)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules device_open_race device_open_probe_cuda device_open_probe_hip)
+ (libraries
+  base
+  stdio
+  unix
+  fresh_process
+  ll_test
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.context
+  (select
+   device_open_probe_cuda.ml
+   from
+   (cudajit.cuda
+    arrayjit.cuda_backend
+    arrayjit.ir
+    ->
+    device_open_probe_cuda.real.ml)
+   (-> device_open_probe_cuda.missing.ml))
+  (select
+   device_open_probe_hip.ml
+   from
+   (hipjit.hip
+    arrayjit.hip_backend
+    arrayjit.ir
+    ->
+    device_open_probe_hip.real.ml)
+   (-> device_open_probe_hip.missing.ml))))
 
 (executable
  (name digest_completeness)
