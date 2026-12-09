@@ -9995,17 +9995,11 @@ module C_syntax (B : C_syntax_config) = struct
                  saw its bounds, which is why the dead-level decline is the decision's and not the
                  peel's. *)
               let rebuild_hook b = Low_level.For_loop { index = i; from_; to_; body = b; axis } in
-              let rec loop_symbols = function
-                | Low_level.For_loop { index; body; _ } | Scan_loop { index; body; _ } ->
-                    index :: loop_symbols body
-                | If { body; _ } -> loop_symbols body
-                | Seq (left, right) -> loop_symbols left @ loop_symbols right
-                | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_local _
-                | Set_dynamic _ | Set_from_vec _ | Declare_local _ | Workgroup_barrier | Tile_mma _
-                  ->
-                    []
+              let localized_symbols =
+                i
+                :: List.map (Low_level.write_demand (rebuild Low_level.Noop)).binders ~f:(fun b ->
+                    b.Low_level.Access_fold.index)
               in
-              let localized_symbols = i :: loop_symbols (rebuild Low_level.Noop) in
               let scope_body =
                 let opening =
                   match !(ctx.current_localized_zero_seed) with
