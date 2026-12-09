@@ -85,24 +85,22 @@ let of_args args ~machine =
     | ladder -> (vector_registers, ladder)
   in
   (* Bounds BEFORE any product is formed. [Register_tile.check] rejects these values already, but
-     only after computing [rn * lanes] and [rm * rn + rm + rn] in machine ints: at [rn = 2^61] the
-     width wraps to zero, the budget check reads a negative live count, both pass, and [coverage]
-     then evaluates [n mod 0]. The bounds are the machine's own, not a second copy of the rules —
-     every one of them is IMPLIED by a rule [check] enforces, so nothing it would accept is refused
-     here. [live_registers] is [rm * rn + rm + rn], which exceeds each of [rm] and [rn] on its own,
-     so a field over the register budget can never fit it; and [lanes] must be a width the file
-     renders, none of which exceeds the widest. Values below these bounds are left to the renderer,
-     so an ordinary mistake (a [lanes] the ladder does not contain) still reaches the decline
-     diagnostic rather than being second-guessed here. *)
+     the bounds keep [rn * lanes] in range before reaching [coverage] (at [rn = 2^61] the width
+     wraps to zero and [coverage] evaluates [n mod 0]). The bounds are the machine's own, not a
+     second copy of the rules — every one of them is IMPLIED by a rule [check] enforces, so nothing
+     it would accept is refused here. [resident_floor] is [rm * rn + min rm rn + 1], which exceeds
+     each of [rm] and [rn] on its own, so a field over [vector_registers] can never fit the file;
+     and [lanes] must be a width the file renders, none of which exceeds the widest. Values below
+     these bounds are left to the renderer, so an ordinary mistake (a [lanes] the ladder does not
+     contain) still reaches the decline diagnostic rather than being second-guessed here. *)
   let bounded { RT.rm; rn; lanes } ~vector_registers ~ladder =
-    let budget = RT.budget ~vector_registers in
     let widest = List.hd_exn ladder in
     let over name v cap rule =
       if v > cap then
         Bench_args.bad args "%s=%d exceeds %s (%d), which no geometry can pass" name v rule cap
     in
-    over "rm" rm budget "the live-register budget of this vector file";
-    over "rn" rn budget "the live-register budget of this vector file";
+    over "rm" rm vector_registers "the register count of this vector file";
+    over "rn" rn vector_registers "the register count of this vector file";
     over "lanes" lanes widest "the widest vector this file renders at this element size"
   in
   match (Bench_args.flag_value args ~flag:"tile", Bench_args.flag_value args ~flag:"rn") with

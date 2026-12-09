@@ -20,15 +20,18 @@ the largest tile tying a tail-bearing default is seeded: true
 at a single-width file the row count never changes the chosen columns: true
 rm twins: rm2 rn10 lanes4, rm2 rn5 lanes8, rm2 rn10 lanes16, rm2 rn5 lanes8, rm2 rn2 lanes16, rm2 rn5 lanes16, none, none, rm2 rn3 lanes8, rm2 rn10 lanes4, rm2 rn5 lanes4, rm2 rn6 lanes16
 the rm twin takes two rows at the default's width exactly where the default takes four: true
-the rm twin passes the fit rules, and one more vector column would not: true
+the rm twin fits the seeding budget, and one more vector column would exceed it or the column extent: true
 the coverage of a dividing geometry is all full blocks: true
 the coverage of a dividing geometry has no column tail: true
 the coverage of a non-dividing geometry ends in a partial vector and a row band: true
 a column tail of whole vectors is whole: true
 a column extent below one vector has no default and no alternatives: true
 the column cap is the widest four-row tile resident on the register file: true
-the budget is the widest default tile's live-register count: tinyBLAS's 4 x 3 on 16 registers, 4 x 6 on 32: true
+the seeding budget is the widest default tile's live-register count: tinyBLAS's 4 x 3 on 16 registers, 4 x 6 on 32: true
 a file that holds no four-row tile has no default: true
+check accepts a geometry on 8-, 16- and 32-register files iff its resident floor fits: true
+5x5 on 32 registers and 2x6 on 16 are accepted, while 5x6 and 2x7 are refused naming the rule: true
+every geometry within the live-register seeding budget still passes check on real files: true
 every geometry a narrower vector file proposes passes the fit rules of a wider one: true
 a wider file's default whose vector exceeds a narrower file is refused by it, naming the width: true
 a requested geometry renders register-tiled: true
@@ -45,6 +48,8 @@ the unrequested rendering carries the model's default geometry: true
 the unrequested header does not claim a schedule provenance: true
 the two-row twin renders register-tiled under its own header: true
 the two-row twin matches the serial twin bitwise: true
+a tile over the live-register budget whose resident floor fits renders register-tiled: true
+the newly admitted resident-floor tile matches the serial twin bitwise: true
 f32: a site the tile divides in neither dimension renders register-tiled: true
 f32: the header names the column tail and the two-row band: true
 f32: no scalar accumulator is emitted: true

@@ -144,16 +144,16 @@ let () =
   (* Bounds that keep the geometry arithmetic in range. Each is IMPLIED by a rule
      [Register_tile.check] enforces, so the claim is that nothing check would accept is refused here
      — stated against [check] itself, over the values the bound admits. *)
-  let budget = RT.budget ~vector_registers:32 in
+  let reg_cap = file.registers in
   let widest = List.hd_exn (RT.simd_lane_ladder ~vector_bytes:16 ~elt_bytes:4) in
   p_all
     "a count that would wrap the width or the live-register arithmetic is refused, naming the rule"
     [
-      ([ Printf.sprintf "--tile=%d,2,4" (budget + 1) ], "rm");
-      ([ Printf.sprintf "--tile=4,%d,4" (budget + 1) ], "rn");
+      ([ Printf.sprintf "--tile=%d,2,4" (reg_cap + 1) ], "rm");
+      ([ Printf.sprintf "--tile=4,%d,4" (reg_cap + 1) ], "rn");
       ([ Printf.sprintf "--tile=4,2,%d" (widest + 1) ], "lanes");
       ([ "--tile=1,2305843009213693952,4" ], "rn");
-      ([ Printf.sprintf "--rn=%d" (budget + 1) ], "rn");
+      ([ Printf.sprintf "--rn=%d" (reg_cap + 1) ], "rn");
     ]
     ~f:(fun (argv, field) ->
       match refused (fun () -> Bench_tile.of_args (args argv) ~machine) with
@@ -164,7 +164,7 @@ let () =
   (* The bounds cut only values check already refuses: at the bound itself, and one step over it,
      check's own verdict is what the parser's is. *)
   p_all "the parser never refuses an rm that Register_tile.check would take"
-    [ 1; 2; 4; budget - 1; budget; budget + 1 ]
+    [ 1; 2; 4; reg_cap - 1; reg_cap; reg_cap + 1 ]
     ~f:(fun v ->
       let by_check =
         Result.is_error (RT.check ~file ~elt_bytes:4 ~m:64 ~n:512 { RT.rm = v; rn = 2; lanes = 4 })
