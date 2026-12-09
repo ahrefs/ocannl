@@ -99,12 +99,12 @@ type domain = {
   hi : int;  (** ...inclusive. *)
   mutable precs : Ops.prec list;  (** Every precision a mask value was computed or stored at. *)
   mutable values : value list;  (** Every intermediate value, checked representable at the end. *)
-  mutable next_d_id : int;
+  next_d_id : int ref;
 }
 
 let mk_d dom eval_at =
-  let id = dom.next_d_id in
-  dom.next_d_id <- id + 1;
+  let id = !(dom.next_d_id) in
+  Int.incr dom.next_d_id;
   { id; eval_at }
 
 let rec eval_d_with seen d (node : d_node) =
@@ -633,7 +633,7 @@ let find_site rt pos (n : nest) : site option =
             hi = r.to_;
             precs = [ Lazy.force y.Tn.storage_prec ];
             values = [];
-            next_d_id = 0;
+            next_d_id = ref 0;
           }
         in
         let* v, shape = split rt dom ~pos:first ~op s in
@@ -744,7 +744,7 @@ let find_gate rt pos (n : nest) : gate option =
             hi = r.to_;
             precs = [ t_prec ];
             values = [];
-            next_d_id = 0;
+            next_d_id = ref 0;
           }
         in
         let at_p s =

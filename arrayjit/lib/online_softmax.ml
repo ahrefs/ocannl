@@ -831,7 +831,9 @@ let find_backward r (nz : normalizer) : backward option =
             let* env = reads_in voc n [ (sig_dp, di) ] in
             let* sg = sign env n.idcs in
             let* () = Option.some_if (same_roles sg nz.sig_m) () in
-            let* u, aux = unfold r ~stop:[ nz.e; nz.l; dp_tn ] ~before:pos u in
+            let* u_unfolded = unfold r ~stop:[ nz.e; nz.l; dp_tn ] ~before:pos u in
+            let* () = Option.some_if (List.is_empty u_unfolded.bindings) () in
+            let u = u_unfolded.expr and aux = u_unfolded.defs in
             let e_read = function
               | LL.Get (e', ei) -> Tn.equal e' nz.e && Option.is_some (bind env nz.sig_e ei)
               | _ -> false
@@ -1220,9 +1222,10 @@ let find_backward r (nz : normalizer) : backward option =
     let p = get_scope p_node in
     let dp = get_scope dp_node in
     let ds = get_scope ds_node in
-    let* p_val, p_defs =
+    let* unfolded =
       unfold r ~stop:(stop @ [ nz.m; nz.l ]) ~before:emit (Get (p_tn, idcs_of sym sig_p))
     in
+    let p_val = unfolded.expr and p_defs = unfolded.defs and p_bindings = unfolded.bindings in
     (* Every unfolded probability/score-chain producer must stay at [x_prec], or unfolding past a
        narrowing store would skip its storage rounding. *)
     let* () =
@@ -1236,13 +1239,17 @@ let find_backward r (nz : normalizer) : backward option =
        composed read among [p_defs] through [emit] (not merely written before [emit], which would
        miss an overwrite between its original read and [emit]). *)
     let p_reads = ref [] in
-    let* _ =
-      map_scalar ~idx:Option.some
+    let collect_reads s =
+      map_scalar
+        ~local:(fun id -> Some (LL.Get_local id))
+        ~idx:Option.some
         ~get:(fun tn _ ->
           p_reads := tn :: !p_reads;
           None)
-        p_val
+        s
     in
+    let* _ = List.map p_bindings ~f:(fun b -> collect_reads b.rhs) |> Option.all in
+    let* _ = collect_reads p_val in
     let first_read tn =
       List.filter p_defs ~f:(fun p -> Set.mem (reads_at r p) tn) |> List.fold ~init:emit ~f:Int.min
     in
@@ -1253,7 +1260,34 @@ let find_backward r (nz : normalizer) : backward option =
              List.for_all (writers r tn) ~f:(fun w -> w < lo)))
         ()
     in
-    let p_code = [ Declare_local { id = p; needs_init = false }; Set_local (p, p_val) ] in
+    let shared_locals =
+      List.map p_bindings ~f:(fun b ->
+          ( b.id.scope_id,
+            get_scope
+              (scalar_node ~label:(Printf.sprintf "bwd_shared_%d" b.id.scope_id) ~like:b.id.tn prec)
+          ))
+    in
+    let remap s =
+      map_scalar
+        ~local:(fun id ->
+          Option.map (List.Assoc.find shared_locals ~equal:Int.equal id.scope_id) ~f:(fun l ->
+              LL.Get_local l))
+        ~idx:Option.some
+        ~get:(fun _ _ -> None)
+        s
+      |> Option.map ~f:fst
+    in
+    let* binding_stmts =
+      List.map p_bindings ~f:(fun b ->
+          let id = List.Assoc.find_exn shared_locals ~equal:Int.equal b.id.scope_id in
+          let* rhs = remap b.rhs in
+          Some [ Declare_local { id; needs_init = false }; Set_local (id, rhs) ])
+      |> Option.all |> Option.map ~f:List.concat
+    in
+    let* p_val = remap p_val in
+    let p_code =
+      binding_stmts @ [ Declare_local { id = p; needs_init = false }; Set_local (p, p_val) ]
+    in
     if not grad then Some (p_code, p, ds)
     else
       (* [dp]'s value-width loop binds a symbol of its own: one bound by two sibling loops makes the
@@ -1461,18 +1495,23 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
      elementwise chain (the mask's [where], the scale) down to the score reduction. *)
   let canon = List.map (rows_roles @ [ Reduced ]) ~f:(fun r -> (r, Idx.get_symbol ())) in
   let canon_sym role = List.Assoc.find_exn canon ~equal:equal_role role in
-  let* chain, chain_defs =
+  let* unfolded =
     unfold r ~stop:[] ~before:nz.a
       (LL.Get (nz.x, idcs_at (fun r -> Idx.Iterator (canon_sym r)) nz.sig_x))
   in
+  let chain = unfolded.expr and chain_defs = unfolded.defs and chain_bindings = unfolded.bindings in
   let reads = ref [] in
-  let* _ =
-    map_scalar ~idx:Option.some
+  let collect_reads s =
+    map_scalar
+      ~local:(fun id -> Some (LL.Get_local id))
+      ~idx:Option.some
       ~get:(fun tn i ->
         reads := (tn, i) :: !reads;
         None)
-      chain
+      s
   in
+  let* _ = List.map chain_bindings ~f:(fun b -> collect_reads b.rhs) |> Option.all in
+  let* _ = collect_reads chain in
   (* The score reduction: the one node the chain reads that a single product accumulation defines,
      read at one cell. *)
   let is_score tn =
@@ -1716,18 +1755,37 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
       let at = tile j in
       let* term = subst_scalar (sr_sub red) sr_rhs in
       let* term = subst_scalar (canon_sub ~j ~e:none) term in
-      let* chained =
-        subst_scalar (canon_sub ~j ~e:none)
-          ~get:(fun tn _ -> Option.some_if (Tn.equal tn sr) (Get (s_tile, at)))
-          chain
+      let shared_locals =
+        List.map chain_bindings ~f:(fun b ->
+            (b.id.scope_id, local (Printf.sprintf "block_shared_%d" b.id.scope_id) b.id.tn))
       in
+      let rewrite_chain s =
+        subst_scalar
+          ~local:(fun id ->
+            Option.map (List.Assoc.find shared_locals ~equal:Int.equal id.scope_id) ~f:(fun l ->
+                LL.Get_local l))
+          (canon_sub ~j ~e:none)
+          ~get:(fun tn _ -> Option.some_if (Tn.equal tn sr) (Get (s_tile, at)))
+          s
+      in
+      let* binding_stmts =
+        List.map chain_bindings ~f:(fun b ->
+            let id = List.Assoc.find_exn shared_locals ~equal:Int.equal b.id.scope_id in
+            let* rhs = rewrite_chain b.rhs in
+            Some [ Declare_local { id; needs_init = false }; Set_local (id, rhs) ])
+        |> Option.all |> Option.map ~f:List.concat
+      in
+      let* chained = rewrite_chain chain in
       let accumulate =
         List.fold_right red
           ~init:(set s_tile at (binop Ops.Add (Get (s_tile, at)) term))
           ~f:(fun ((lp : loop), s) body ->
             For_loop { index = s; from_ = lp.from_; to_ = lp.to_; body; axis = Serial })
       in
-      let body = unflat_lines [ set s_tile at (Constant 0.); accumulate; set s_tile at chained ] in
+      let body =
+        unflat_lines
+          ([ set s_tile at (Constant 0.); accumulate ] @ binding_stmts @ [ set s_tile at chained ])
+      in
       Some
         ((if sk % bk = 0 then []
           else [ loop_n bk (fun j -> set s_tile (tile j) (Constant Float.neg_infinity)) ])

@@ -44,8 +44,19 @@ rud_operand5: scan survives optimization: true
 rud_operand5: rewritten equals composed bitwise: true
 rud_operand5: rewritten equals host oracle bitwise: true
 rud_operand5: rewrite is idempotent: true
---- leg 5: unfold/chain DAG bounds and dV soundness guards ---
-25-stage score diamond: unfold stays linear, declines block fold, falls back to 2-pass scan: true
+--- leg 5: shared-producer unfolding, DAG bounds, and dV soundness guards ---
+shallow score diamond: block fold fires (one scan, minted tiles): true
+shallow score diamond: zero [seq, seq] buffers written after fold: true
+shallow score diamond: fold output matches composed within 1e-5: true
+shallow bias diamond: fused backward fires: true
+shallow bias diamond: dV binds the shared producer into one local: true
+shallow bias diamond: dV does not read [b1]: true
+shallow bias diamond: dq matches composed within 1e-05: true
+shallow bias diamond: dk matches composed within 1e-05: true
+shallow bias diamond: dv matches composed within 1e-05: true
+25-stage score diamond: block fold fires with linear IR size (< 5000 scalar nodes) and tiles: true
+25-stage score diamond: zero [seq, seq] buffers written after fold: true
+25-stage score diamond: fold output matches base composed within 1e-5: true
 20-link doubling gradient chain: fuses with linear IR size (< 5000 scalar nodes): true
 20-link doubling grad: dq matches composed within 1e-05: true
 20-link doubling grad: dk matches composed within 1e-05: true

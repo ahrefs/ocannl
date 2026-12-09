@@ -684,10 +684,166 @@ let () =
   in
   run_hand_prefix ~name:"rud_operand5" ~op_fn:Float.max ~fill:Float.neg_infinity ~rws llc_op
 
-(* {1 Leg 5: DAG size, storage rounding, and input-overwrite guards} *)
+(* {1 Leg 5: DAG size, shallow and deep diamonds, storage rounding, and input-overwrite guards} *)
 
 let () =
-  printf "--- leg 5: unfold/chain DAG bounds and dV soundness guards ---\n";
+  printf "--- leg 5: shared-producer unfolding, DAG bounds, and dV soundness guards ---\n";
+  (* 5a-fwd: Shallow 1-stage [%op] score diamond ([t = scores * 0.95; masked = where mask (t * t)
+     (-inf)]): [t] has refcount 2, so [unfold] binds [t] once into a local rather than declining or
+     duplicating it; the block fold fires with zero [seq, seq] writes and matches composed. *)
+  let run_shallow_diamond_fwd ~name ~on ~block () =
+    Tensor.unsafe_reinitialize ();
+    with_softmax_gates ~on ~block ~bwd:false (fun () ->
+        let q =
+          NTDSL.init ~l:"q" ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~o:[ leaf_heads; leaf_d ]
+            ~f:(wave 0.1) ()
+        in
+        let k =
+          NTDSL.init ~l:"k" ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~o:[ leaf_heads; leaf_d ]
+            ~f:(wave 0.2) ()
+        in
+        let v =
+          NTDSL.init ~l:"v" ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~o:[ leaf_heads; leaf_e ]
+            ~f:(wave 0.3) ()
+        in
+        let mask = make_causal_mask ~not_pairs:0 () in
+        let%op scores =
+          (q +* k " ... s | h d; ... t | h d => ... s | t -> h" [ "h"; "d" ]) /. sqrt (dim d)
+        in
+        Shape.set_dim h leaf_heads;
+        Shape.set_dim d leaf_d;
+        let%op t = scores *. !.0.95 in
+        let%op masked = where mask (t *. t) !.Float.neg_infinity in
+        let attn = Nn_blocks.softmax ~spec:" ... | t -> ..." () masked in
+        let%op out = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
+        Shape.set_dim e leaf_e;
+        Train.set_materialized out.Tensor.value;
+        let captured = ref None in
+        let ctx = Context.auto () in
+        let ctx, routine =
+          Context.compile ~name
+            ~lowered_transform:(fun o ->
+              captured := Some o;
+              Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+                ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
+            ctx (Train.forward out) Ir.Indexing.Empty
+        in
+        let ctx = Context.run ctx routine in
+        { values = Context.get_values ctx out.Tensor.value; optimized = Option.value_exn !captured })
+  in
+  let comp_sd = run_shallow_diamond_fwd ~name:"rud_sd_fwd_comp" ~on:false ~block:0 () in
+  let fold_sd = run_shallow_diamond_fwd ~name:"rud_sd_fwd_fold" ~on:true ~block:leaf_block () in
+  report "leg 5a shallow diamond, fold" fold_sd.values;
+  p "shallow score diamond: block fold fires (one scan, minted tiles)"
+    (scans_of fold_sd.optimized.LL.llc = 1 && not (Set.is_empty (tiles fold_sd.optimized.LL.llc)));
+  p "shallow score diamond: zero [seq, seq] buffers written after fold"
+    (Set.is_empty (square_buffers ~extent:leaf_seq fold_sd.optimized.LL.llc));
+  p_close "shallow score diamond: fold output matches composed within 1e-5" fold_sd.values
+    comp_sd.values ~tol:(close_tol ~tol:1e-5);
+  (* 5a-bwd: Shallow 1-stage [%op] bias diamond ([b1 = not (ri < co); bias = (b1 * b1) * 0.1;
+     scores2 = scores + bias]) in fused backward: [b1] has refcount 2, so [pair ~stop:[]] binds [b1]
+     once into a local rather than leaving a counted [seq, seq] read. *)
+  let run_shallow_diamond_bwd ~name ~on ~bwd () =
+    Tensor.unsafe_reinitialize ();
+    with_softmax_gates ~on ~block:0 ~bwd (fun () ->
+        let leaf_tensor name salt ~o =
+          Ocannl.Operation.init ~l:name ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~o ~f:(wave salt)
+            ~grad_spec:Tensor.Require_grad ()
+        in
+        let q = leaf_tensor "q" 0.1 ~o:[ leaf_heads; leaf_d ] in
+        let k = leaf_tensor "k" 0.2 ~o:[ leaf_heads; leaf_d ] in
+        let v = leaf_tensor "v" 0.3 ~o:[ leaf_heads; leaf_e ] in
+        let b1 =
+          let ri =
+            NTDSL.range_of_shape ~label:[ "ri" ] ~batch_dims:[ leaf_seq ] ~input_dims:[]
+              ~output_dims:[] ()
+          in
+          let co =
+            NTDSL.range_of_shape ~label:[ "co" ] ~batch_dims:[] ~input_dims:[ leaf_seq ]
+              ~output_dims:[] ()
+          in
+          NTDSL.O.(ri < co)
+        in
+        let bias = NTDSL.O.(b1 *. b1 *. !.0.1) in
+        let mask =
+          NTDSL.init ~l:"leaf_mask" ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~i:[ leaf_seq ] ~o:[]
+            ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
+            ()
+        in
+        let up =
+          NTDSL.init ~l:"up" ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~o:[ leaf_heads; leaf_e ]
+            ~f:(wave 0.4) ()
+        in
+        let%op scores =
+          ((q +* k " ... s | h d; ... t | h d => ... s | t -> h" [ "h"; "d" ]) /. sqrt (dim d))
+          + bias
+        in
+        Shape.set_dim h leaf_heads;
+        Shape.set_dim d leaf_d;
+        let%op masked = where mask scores !.Float.neg_infinity in
+        let attn = Nn_blocks.softmax ~spec:" ... | t -> ..." () masked in
+        let%op o = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
+        Shape.set_dim e leaf_e;
+        let%op loss = (o *. up) ++ "... | ... => 0" in
+        let leaves = [ q; k; v ] in
+        List.iter leaves ~f:(fun t ->
+            Train.set_materialized t.Tensor.value;
+            Train.set_materialized (Option.value_exn t.Tensor.diff).Tensor.grad);
+        let update = Train.grad_update loss in
+        let raw_step = Ir.Assignments.to_low_level update.Ir.Assignments.asgns in
+        let captured = ref None in
+        let ctx = Context.auto () in
+        let ctx, routine =
+          Context.compile ~name
+            ~lowered_transform:(fun o ->
+              captured := Some o;
+              Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+                ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
+            ctx update Ir.Indexing.Empty
+        in
+        let ctx = Context.run ctx routine in
+        let grads =
+          List.map leaves ~f:(fun t ->
+              ( Tn.label_name t.Tensor.value,
+                Context.get_values ctx (Option.value_exn t.Tensor.diff).Tensor.grad ))
+        in
+        (grads, Option.value_exn !captured, raw_step, b1.Tensor.value))
+  in
+  let comp_sdb, _, raw_sdb, b1_tn =
+    run_shallow_diamond_bwd ~name:"rud_sd_bwd_comp" ~on:false ~bwd:false ()
+  in
+  let fused_sdb, opt_sdb, _, _ =
+    run_shallow_diamond_bwd ~name:"rud_sd_bwd_fused" ~on:true ~bwd:true ()
+  in
+  let rewritten_sdb =
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite raw_sdb)
+  in
+  let dv_sdb =
+    List.find_exn (LL.flat_lines [ rewritten_sdb ]) ~f:(fun stmt ->
+        match stmt with
+        | LL.For_loop _ ->
+            List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
+                a.a_write && String.equal (Tn.label_name a.a_tn) "v.grad")
+        | _ -> false)
+  in
+  let dv_binds_shared =
+    B.count_stmt dv_sdb ~f:(function
+      | LL.Declare_local { id; _ } -> String.is_prefix (Tn.label_name id.tn) ~prefix:"bwd_shared_"
+      | _ -> false)
+  in
+  p "shallow bias diamond: fused backward fires" (rowdot_writes opt_sdb.LL.llc = 1);
+  p "shallow bias diamond: dV binds the shared producer into one local" (dv_binds_shared = 1);
+  p_none "shallow bias diamond: dV does not read [b1]" (LL.affine_accesses dv_sdb)
+    ~f:(fun (a : Tn.t Ir.Affine.access) -> (not a.a_write) && Tn.equal a.a_tn b1_tn);
+  grads_agree ~tol:1e-5 ~what:"shallow bias diamond" fused_sdb comp_sdb;
+  (* 5b: 25-stage diamond DAG in [Online_softmax] block fold: [d_0 = score], [d_k = 0.5 * d_{k-1} +
+     0.5 * d_{k-1}]. Binding each shared producer once into a local keeps [unfold] and emitted IR
+     linear in the DAG, so the block fold fires with zero [seq, seq] writes and matches the base
+     composed output. *)
+  let base_fwd =
+    run_attn_fwd ~name:"rud_leg5_fwd_base" ~mask_not_pairs:0 ~extra_score_ops:0 ~on:false ~block:0
+      ()
+  in
   let base = run_attn_bwd ~name:"rud_leg5_base" ~extra_score_ops:0 ~on:false ~bwd:false () in
   let base_stmts = LL.flat_lines [ base.raw_step ] in
   (* Locate the [where(mask, score, -inf)] nest in a raw attention routine. *)
@@ -698,9 +854,6 @@ let () =
             Some (i, m, s)
         | _ -> None)
   in
-  (* 5a: 25-stage diamond DAG in [Online_softmax] block fold: [d_0 = score], [d_k = 0.5 * d_{k-1} +
-     0.5 * d_{k-1}]. Keeping shared non-leaf producers as reads keeps [unfold] O(N) instead of
-     expanding 2^25 nodes, declining the block fold and falling back to the two-pass normalizer. *)
   let w_idx, _, s_tn = find_where base_stmts in
   let s_dims = Lazy.force s_tn.Tn.dims and s_prec = Lazy.force s_tn.Tn.storage_prec in
   let mk_d = B.node_factory ~prec:s_prec ~first_id:264700 ~dims:s_dims () in
@@ -714,9 +867,21 @@ let () =
         let body = B.set next idcs (LL.Binop (Ir.Ops.Add, (term, s_prec), (term, s_prec))) in
         (wrap_loops (Array.to_list syms) body :: acc, next))
   in
+  (* Keep only the forward statements (through the value pass writing [o]) so the block fold removes
+     the unread diamond definitions. *)
+  let o_idx, o_tn =
+    List.find_mapi_exn base_stmts ~f:(fun i stmt ->
+        match split_nest stmt with
+        | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
+          when String.equal (Tn.label_name tn) "o" ->
+            Some (i, tn)
+        | _ -> None)
+  in
+  B.materialize o_tn;
+  let dia_fwd_stmts = List.take base_stmts (o_idx + 1) in
   let dia_llc =
     LL.unflat_lines
-      (List.concat_mapi base_stmts ~f:(fun i stmt ->
+      (List.concat_mapi dia_fwd_stmts ~f:(fun i stmt ->
            if i = w_idx then List.rev diamond_stmts @ [ B.substitute ~from:s_tn ~to_:d_last stmt ]
            else [ stmt ]))
   in
@@ -724,8 +889,18 @@ let () =
     with_softmax_gates ~on:true ~block:leaf_block ~bwd:false (fun () ->
         Online_softmax.rewrite ~auto_block:leaf_block dia_llc)
   in
-  p "25-stage score diamond: unfold stays linear, declines block fold, falls back to 2-pass scan"
-    (scans_of dia_rewritten = 1 && Set.is_empty (tiles dia_rewritten));
+  let dia_scalars = B.count_scalar dia_rewritten ~f:(fun _ -> true) in
+  let dia_opt, dia_vals =
+    B.optimize_and_execute ~name:"rud_dia25_fold" dia_rewritten ~seed:[] ~read:[ o_tn ]
+  in
+  let dia_out = List.hd_exn dia_vals in
+  report "leg 5b 25-stage score diamond, fold" dia_out;
+  p "25-stage score diamond: block fold fires with linear IR size (< 5000 scalar nodes) and tiles"
+    (scans_of dia_rewritten = 1 && (not (Set.is_empty (tiles dia_rewritten))) && dia_scalars < 5000);
+  p "25-stage score diamond: zero [seq, seq] buffers written after fold"
+    (Set.is_empty (square_buffers ~extent:leaf_seq dia_opt.LL.llc));
+  p_close "25-stage score diamond: fold output matches base composed within 1e-5" dia_out
+    base_fwd.values ~tol:(close_tol ~tol:1e-5);
   (* 5b: 20-step gradient chain where each link reads its predecessor twice: [g_k += 0.5 * prev +
      0.5 * prev]. Sequential [Set_local] updates keep emitted IR linear (whereas substituting into
      both reads would produce > 2^20 scalar nodes) and preserve gradients. *)
