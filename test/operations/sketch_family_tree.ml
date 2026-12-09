@@ -494,7 +494,7 @@ let pick_audit ?(is_gpu = false) name ~limits (opt : LL.optimized) =
     }
   in
   let rank (o : LL.optimized) =
-    Ir.Cost_model.ranking_seconds ?peak_flops:limits.peak_flops
+    Cost_model_fixtures.ranking_seconds ?peak_flops:limits.peak_flops
       ?peak_memory_bandwidth:limits.peak_memory_bandwidth ~is_global:(Ir.Cost_model.global_in o)
       o.LL.llc
   in

@@ -349,7 +349,7 @@ let () =
   in
   let base = lowering "cft_model" (make_conv ~tail:true "cmd" ~b:2 ~h:11 ~ic:4 ~oc:8) in
   let rank (o : LL.optimized) =
-    CM.ranking_seconds ?peak_flops:limits.peak_flops
+    Cost_model_fixtures.ranking_seconds ?peak_flops:limits.peak_flops
       ?peak_memory_bandwidth:limits.peak_memory_bandwidth ~is_global:(CM.global_in o) o.LL.llc
   in
   let score segs =
@@ -537,7 +537,7 @@ let envelope limits ~peak_flops ~bandwidth =
   }
 
 let rank_with (limits : Ir.Backend_intf.hardware_limits) (o : LL.optimized) =
-  CM.ranking_seconds ?peak_flops:limits.peak_flops
+  Cost_model_fixtures.ranking_seconds ?peak_flops:limits.peak_flops
     ?peak_memory_bandwidth:limits.peak_memory_bandwidth ~is_global:(CM.global_in o) o.LL.llc
 
 let apply_leaf base p =

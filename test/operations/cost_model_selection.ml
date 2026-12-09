@@ -552,7 +552,7 @@ let () =
                 ~is_cpu:target.Ll_test.is_cpu ~limits:target.Ll_test.limits pre
             in
             let o = Ir.Schedule.apply_classified ~static_indices:[] sched pre in
-            Ir.Cost_model.ranking_seconds ~peak_flops:1e12 ~peak_memory_bandwidth:1e6
+            Cost_model_fixtures.ranking_seconds ~peak_flops:1e12 ~peak_memory_bandwidth:1e6
               ~cache_capacity_bytes:1048576 ~is_global:(Ir.Cost_model.global_in o) o.LL.llc
             |> Option.map ~f:(fun s -> s *. 1e3)
         | `Zeros | `Solo -> None)

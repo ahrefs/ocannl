@@ -33,6 +33,7 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module LL = Ir.Low_level
 module CM = Ir.Cost_model
+module CMF = Cost_model_fixtures
 module BI = Ir.Backend_intf
 
 let fresh_tn =
@@ -84,7 +85,7 @@ let () =
   let nb, nw, ns = (2, 4, 3) in
   let census ?serial_cols ~rm ~rn tag =
     let code, is_staged = tile_kernel ?serial_cols ~tag ~nb ~nw ~ns ~rm ~rn () in
-    (code, is_staged, CM.shared_loads ~is_staged code)
+    (code, is_staged, CMF.shared_loads ~is_staged code)
   in
   let c22, s22, l22 = census ~rm:2 ~rn:2 "crt_22" and c44, s44, l44 = census ~rm:4 ~rn:4 "crt_44" in
   let steps = Float.of_int (nb * nw * ns) in
@@ -97,7 +98,7 @@ let () =
   p "a serial loop recounts its body's cells per iteration"
     (Poly.equal (loads serial) [ (nb, nw, steps *. 6.) ]);
   p_empty "unstaged reads are not shared loads" ~over:l22
-    (CM.shared_loads ~is_staged:(fun _ -> false) c22);
+    (CMF.shared_loads ~is_staged:(fun _ -> false) c22);
   let at tn = (tn, [| fx 0; fx 0 |]) in
   let mma =
     Ll_test.tile_mma
@@ -107,11 +108,11 @@ let () =
       LL.Noop
   in
   p_empty "a Tile_mma kernel has no shared loads (its rate prices them)" ~over:l22
-    (CM.shared_loads ~is_staged:s22 (Ll_test.seq c22 mma));
+    (CMF.shared_loads ~is_staged:s22 (Ll_test.seq c22 mma));
   p "the calibration tile's reference reuse is 1/4 cell per scalar operation"
     (Float.equal CM.reference_loads_per_op 0.25);
   let excess code is_staged =
-    CM.excess_shared_loads (CM.launch_contexts code) (CM.shared_loads ~is_staged code)
+    CM.excess_shared_loads (CM.launch_contexts code) (CMF.shared_loads ~is_staged code)
   in
   p_empty "a 4x4 tile has no loads beyond the reference" ~over:l44 (excess c44 s44);
   (* 4 cells against 1/4 of 4 multiply-adds' 8 operations a step: 2 beyond. *)
@@ -248,7 +249,7 @@ let () =
             in
             if Set.is_empty post.LL.workgroup_shared then None
             else
-              let shared = CM.shared_loads ~is_staged post.LL.llc in
+              let shared = CMF.shared_loads ~is_staged post.LL.llc in
               let cells = List.sum (module Float) shared ~f:(fun l -> l.CM.sl_loads) in
               let expected =
                 Float.of_int (m * n * k / (sp.sk_tm * sp.sk_tn) * (sp.sk_tm + sp.sk_tn))

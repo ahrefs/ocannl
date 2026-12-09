@@ -25,7 +25,7 @@ val stream : ?elems:int -> ?repeats:int -> Context.t -> (string * Autotune.repor
 
 (** {2 Cache-capacity calibration (gh-ocannl-1253)}
 
-    The ranking score ({!Ir.Cost_model.ranking_seconds}) charges an untiled contraction's operand
+    The ranking score ({!Ir.Cost_model.ranking_seconds_of}) charges an untiled contraction's operand
     re-reads once its working set — per-block global read bytes times resident blocks — exceeds a
     capacity. That capacity is a fitted constant of the proxy, not the device's L2 size, so it is
     calibrated the way the bandwidth leg is: by a sweep whose kernels sit on both sides of it. *)

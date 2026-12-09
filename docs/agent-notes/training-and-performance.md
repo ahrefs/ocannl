@@ -222,7 +222,7 @@ files.
   perfect-cache roofline is the lower bound that `tune`'s bound pruning, the keep-fraction
   pre-filter, the agreement warning and the calibration rows read; it scores an untiled contraction
   exactly at its floor however often blocks re-read the operands, so on it no reuse-tiled sketch
-  can ever win. `Cost_model.ranking_seconds` is the untimed choosers' score: global reads
+  can ever win. `Cost_model.ranking_seconds_of` is the untimed choosers' score: global reads
   requested per block (`reuse_traffic`: `access_cells ~fixed` over the non-`Grid` loop box, times
   the blocks), charged in two tiers — at DRAM bandwidth once per-block bytes times resident blocks
   exceed the cache capacity, at the cache bandwidth within it (free re-reads tied the untiled and
@@ -444,7 +444,7 @@ files.
   --regress`) gives log k-steps R^2 0.007 and a zero coefficient beside the others, against 0.71
   for the copy volume per FMA `(BM+BN)/(BM*BN)`; a per-step cost, however small, picks 2x2 leaves
   1.27-1.37x slow at b8. The memory leg's cache term already counted that volume -- `max` hid it
-  under the too-high compute leg. So `Cost_model.staged_copies` counts the bytes the operand
+  under the too-high compute leg. So `Cost_model.operand_census`'s `oc_staged` counts the bytes the operand
   staging copies write into workgroup memory (a `Set` into a non-fragment workgroup-shared node
   from a plain read; an `i < c` partition guard on a loop index counts what it admits, since
   gh-1661's restrict fallback guards half the rows of threads), priced at `staged_copy_rate` in
@@ -461,7 +461,7 @@ files.
   (any of 5e11-8e12 does the same at M1); the admitted+coalesced argmin is then the fastest leaf at
   outproj and qkv b256 and an uncoalesced leaf at b8. On discrete RDNA wave32 HIP (tuf, RX 7700S,
   2026-11-27 exclusive 5-rep window; gh-ocannl-2280), `Cost_model.operand_census`
-  also reports `oc_idle` (`staged_idle_copies`): the
+  also reports `oc_idle`: the
   bytes refused by `Workgroup` `i < c` partition guards enclosing staged copies (`Serial` and `Grid`
   guards shrink both admitted and workgroup counts and emit 0 idle bytes). In `64x64x8/4x4`,
   `if (ty < 8)` / `if (tx < 8)` leaves half the block idle across `__syncthreads()`, so `64x64x8`
@@ -473,14 +473,14 @@ files.
   seeding gate; CUDA and unified HIP keep `staged_idle_rate = None`, and unified HIP keeps
   `staged_copy_rate = None`), putting `outproj` b8/b256 argmin at `64x64x32/4x4 bgrid coal-k`
   (1.001x/1.000x of fastest; model pick 0.56x/0.20x of seeded). BK order within one block tile is
-  modeled by `workgroup_barriers` / `barrier_rate` (below, gh-ocannl-2516); the register-tile and
+  modeled by `oc_barriers` / `barrier_rate` (below, gh-ocannl-2516); the register-tile and
   sub-warp gaps at one block tile are gh-ocannl-2262's terms (below). Re-fit with
   `gh1600_txn_fit.py --staged-rate sweep --listed-staged-rate L [--idle-rate sweep --listed-idle-rate I]`
   on listings carrying `stg=` and `idl=`, judged against the cell's `nostg` arm (`gh1253_cells.sh`,
   which also emits `noidl`).
 - **Explicit workgroup-barrier term and model-ordered untuned seeding (gh-ocannl-2516).**
-  `Cost_model.operand_census` also counts explicit `Workgroup_barrier` executions (`oc_barriers`,
-  `workgroup_barriers`), skipping dead loops and `Tile_mma` kernels and weighting each barrier by
+  `Cost_model.operand_census` also counts explicit `Workgroup_barrier` executions (`oc_barriers`),
+  skipping dead loops and `Tile_mma` kernels and weighting each barrier by
   enclosing non-`Workgroup` (`Grid`, `Serial`, `Scan_loop`) trips times launch `block_threads`,
   divided by `context_fill` (`filled_barriers`) and priced at `barrier_rate` (`model_barrier_rate`,
   `Untimed`, outside the schedule-cache key). This separates `64x64x8/4x4` from larger-`bk`
@@ -532,7 +532,7 @@ files.
   copies, same work, both saturated), while their measured ratio 2x2/4x4 is 1.16-1.28 at 32x32
   (256 against 64 threads) and 0.50-0.53 at 16x16 (64 against 16) on rog, 1.45-1.86 and 0.74-1.0
   on tuf (discrete). Two terms account for both, and neither alone does (the reuse term alone
-  orders rog's 16x16 pair backwards): (1) `Cost_model.shared_loads` counts the distinct staged
+  orders rog's 16x16 pair backwards): (1) `Cost_model.operand_census`'s `oc_shared` counts the distinct staged
   cells a thread reads per straight-line body -- a materialized register tile's `rm + rn` a
   k-step; raw reads count two a multiply-add at every tile, so the dedupe is the term -- and the
   compute leg prices only the loads beyond the calibration tile's reuse (`reference_loads_per_op`,

@@ -31,6 +31,7 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module LL = Ir.Low_level
 module CM = Ir.Cost_model
+module CMF = Cost_model_fixtures
 module BI = Ir.Backend_intf
 
 (* A rate an override probe printed with [%e], compared as a number: the C runtime picks the
@@ -217,12 +218,12 @@ let ctx_list copies = List.map copies ~f:(fun c -> (c.CM.sc_blocks, c.CM.sc_thre
 let () =
   let code, ta = staged_kernel ~tag:"scc_k" ~nb:2 ~nw:4 ~ns:3 in
   let is_staged tn = Ir.Tnode.equal tn ta in
-  let copies = CM.staged_copies ~is_staged code in
+  let copies = CMF.staged_copies ~is_staged code in
   (* 2 blocks x 4 threads x 3 steps, 4-byte cells. *)
   p "the census counts the copy's executions times its width, in its own context"
     (List.equal Poly.equal (ctx_list copies) [ (2, 4, 96.) ]);
   p_empty "nothing is staged where no node is" ~over:copies
-    (CM.staged_copies ~is_staged:(fun _ -> false) code);
+    (CMF.staged_copies ~is_staged:(fun _ -> false) code);
   (* The context fills 2 * 4 / (4 * 64) = 1/32 of the device: 96 * 32 / 8 = 384 s. *)
   let base = legs code in
   let priced = legs ~staged_copies:copies ~staged_copy_rate:8. code in
@@ -249,7 +250,7 @@ let () =
   let k2, ta2 = staged_kernel ~tag:"scc_r2" ~nb:8 ~nw:16 ~ns:2 in
   let code = Ll_test.seq k1 k2 in
   let is_staged tn = Ir.Tnode.equal tn ta1 || Ir.Tnode.equal tn ta2 in
-  let copies = CM.staged_copies ~is_staged code in
+  let copies = CMF.staged_copies ~is_staged code in
   p "two nests, two copy contexts" (List.length copies = 2);
   let stg = CM.filled_staged_bytes ~fill_model:fm copies in
   match
@@ -274,16 +275,16 @@ let () =
   in
   (* 2 of 8 threads, 4-byte cells; 6 of 8 threads refused (24 idle bytes). *)
   p "an outer [w < 4] and an inner [w < 2] admit 2 threads"
-    (List.equal Poly.equal (ctx_list (CM.staged_copies ~is_staged (nested 4 2))) [ (1, 8, 8.) ]);
+    (List.equal Poly.equal (ctx_list (CMF.staged_copies ~is_staged (nested 4 2))) [ (1, 8, 8.) ]);
   p "an outer [w < 2] and an inner [w < 4] admit 2 threads"
-    (List.equal Poly.equal (ctx_list (CM.staged_copies ~is_staged (nested 2 4))) [ (1, 8, 8.) ]);
+    (List.equal Poly.equal (ctx_list (CMF.staged_copies ~is_staged (nested 2 4))) [ (1, 8, 8.) ]);
   p "an outer [w < 4] and an inner [w < 2] report 6 refused workgroup threads as idle"
     (List.equal Poly.equal
-       (ctx_list (CM.staged_idle_copies ~is_staged (nested 4 2)))
+       (ctx_list (CMF.staged_idle_copies ~is_staged (nested 4 2)))
        [ (1, 8, 24.) ]);
   p "an outer [w < 2] and an inner [w < 4] report 6 refused workgroup threads as idle"
     (List.equal Poly.equal
-       (ctx_list (CM.staged_idle_copies ~is_staged (nested 2 4)))
+       (ctx_list (CMF.staged_idle_copies ~is_staged (nested 2 4)))
        [ (1, 8, 24.) ]);
   (* gh-ocannl-2280: Serial and Grid i < c guards reduce admitted and workgroup totals alike (0 idle
      bytes); mixed Serial + Workgroup guards charge only the admitted serial steps' idle lanes, in
@@ -321,14 +322,14 @@ let () =
     Ll_test.loop_n ~axis:LL.Workgroup w nw (Ll_test.set ta [| it w |] rhs)
   in
   p_empty "a Serial i < c guard on a staged copy reports no idle workgroup bytes"
-    ~over:(CM.staged_copies ~is_staged serial_only)
-    (CM.staged_idle_copies ~is_staged serial_only);
+    ~over:(CMF.staged_copies ~is_staged serial_only)
+    (CMF.staged_idle_copies ~is_staged serial_only);
   p_empty "a Grid i < c guard on a staged copy reports no idle workgroup bytes"
-    ~over:(CM.staged_copies ~is_staged grid_only)
-    (CM.staged_idle_copies ~is_staged grid_only);
+    ~over:(CMF.staged_copies ~is_staged grid_only)
+    (CMF.staged_idle_copies ~is_staged grid_only);
   p_empty "a Where fringe guard without a Workgroup If reports no idle workgroup bytes"
-    ~over:(CM.staged_copies ~is_staged fringe_only)
-    (CM.staged_idle_copies ~is_staged fringe_only);
+    ~over:(CMF.staged_copies ~is_staged fringe_only)
+    (CMF.staged_idle_copies ~is_staged fringe_only);
   let check_mixed ~wg_outer =
     let c = CM.operand_census ~is_staged (mixed_order ~wg_outer) in
     (* 2 serial steps x 3 admitted threads x 4 B = 24; 2 serial steps x 5 idle threads x 4 B =
@@ -343,7 +344,7 @@ let () =
   (* Exact leg addition and bitwise-unchanged controls for staged_idle_rate: 1 block x 8 threads
      under fm (4 MPs x 64 threads) has fill 8/256 = 1/32, so 24 idle bytes / (1/32) / 8 = 96 s. *)
   let k_guard = nested 4 2 in
-  let idle_ctxs = CM.staged_idle_copies ~is_staged k_guard in
+  let idle_ctxs = CMF.staged_idle_copies ~is_staged k_guard in
   let base_g = legs k_guard in
   let priced_g = legs ~idle_copies:idle_ctxs ~staged_idle_rate:8. k_guard in
   p "the staged-idle term adds filled idle bytes over the rate to the compute leg, exactly"
@@ -411,7 +412,7 @@ let () =
   let code = Ll_test.seq sibling nest in
   (* 3 threads x 2 steps, 4-byte cells. *)
   p "only the operand copy counts, at the iterations its index guard admits, in its own context"
-    (List.equal Poly.equal (ctx_list (CM.staged_copies ~is_staged code)) [ (1, 4, 24.) ]);
+    (List.equal Poly.equal (ctx_list (CMF.staged_copies ~is_staged code)) [ (1, 4, 24.) ]);
   let d = fresh_tn "scc_m_d" [| 2; 2 |] and ma = fresh_tn "scc_m_a" [| 2; 2 |] in
   let mb = fresh_tn "scc_m_b" [| 2; 2 |] in
   let at tn = (tn, [| Ll_test.fixed 0; Ll_test.fixed 0 |]) in
@@ -420,16 +421,16 @@ let () =
     Ll_test.set ta [| Ll_test.fixed 0 |] (Ll_test.get ma [| Ll_test.fixed 0; Ll_test.fixed 0 |])
   in
   p_empty "a kernel with a Tile_mma statement has no counted copies"
-    ~over:(CM.staged_copies ~is_staged copy)
-    (CM.staged_copies ~is_staged (Ll_test.seq copy mma));
+    ~over:(CMF.staged_copies ~is_staged copy)
+    (CMF.staged_copies ~is_staged (Ll_test.seq copy mma));
   let guarded_copy =
     let w = Ll_test.sym () in
     Ll_test.loop_n ~axis:LL.Workgroup w 4
       (Ll_test.if_ (Ll_test.lt (Ll_test.embed w) (Ll_test.ic 2)) copy)
   in
   p_empty "a kernel with a Tile_mma statement has no counted idle copies"
-    ~over:(CM.staged_idle_copies ~is_staged guarded_copy)
-    (CM.staged_idle_copies ~is_staged (Ll_test.seq guarded_copy mma))
+    ~over:(CMF.staged_idle_copies ~is_staged guarded_copy)
+    (CMF.staged_idle_copies ~is_staged (Ll_test.seq guarded_copy mma))
 
 let () =
   let tail =
@@ -528,7 +529,7 @@ let () =
   in
   let is_staged = Ir.Tnode.equal ta in
   let is_global tn = not (is_staged tn || Ir.Tnode.equal local tn) in
-  let copies code = CM.operand_deliveries ~is_staged ~is_global code in
+  let copies code = CMF.operand_deliveries ~is_staged ~is_global code in
   let plain = body ~mixed:false in
   let staged, direct = copies plain in
   p "a plain reduction pays for each issued operand read of the same cell"
@@ -779,7 +780,7 @@ let () =
         (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered))
         (hermetic lowered)
     in
-    List.sum (module Float) (CM.workgroup_barriers post.LL.llc) ~f:(fun b -> b.CM.br_barriers)
+    List.sum (module Float) (CMF.workgroup_barriers post.LL.llc) ~f:(fun b -> b.CM.br_barriers)
   in
   let find_leaf ~bm ~bn ~bk ~coal =
     List.find_map counted ~f:(fun (sp, _, _, _) ->
@@ -809,7 +810,7 @@ let () =
   let serial n body = Ll_test.loop_n (sym ()) n body in
   let wg n body = Ll_test.loop_n ~axis:LL.Workgroup (sym ()) n body in
   let sum_bar code =
-    List.sum (module Float) (CM.workgroup_barriers code) ~f:(fun b -> b.CM.br_barriers)
+    List.sum (module Float) (CMF.workgroup_barriers code) ~f:(fun b -> b.CM.br_barriers)
   in
   (* 1. Exact count with nested Grid + Serial + Serial + Workgroup: 4 blocks * (16*16=256 threads) *
      3 outer serial * 5 inner serial * 2 barriers = 30720. *)
@@ -864,12 +865,12 @@ let () =
             (Ll_test.tile_mma ~d:(at mma_d) ~a:(at mma_a) ~b:(at mma_b) LL.Noop)))
   in
   p_empty "workgroup_barriers excludes Tile_mma kernels"
-    ~over:(CM.workgroup_barriers ir_2d_inside)
-    (CM.workgroup_barriers mma_ir);
+    ~over:(CMF.workgroup_barriers ir_2d_inside)
+    (CMF.workgroup_barriers mma_ir);
   (* 6. None and Some 0. barrier_rate leave ranking_legs_of bitwise identical; positive rate adds
      exactly filled_barriers / rate. *)
   let s = CM.analyze ir_2d_inside in
-  let bars = CM.workgroup_barriers ir_2d_inside in
+  let bars = CMF.workgroup_barriers ir_2d_inside in
   let leg ?barrier_rate () =
     fst (CM.ranking_legs_of ~peak_flops:1e12 ~issue_rate:1e12 ~barriers:bars ?barrier_rate s None)
   in

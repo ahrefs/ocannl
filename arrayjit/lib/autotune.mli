@@ -2382,8 +2382,8 @@ val mma_peak_leg :
 
 val ranking_capacity : limits:Ir.Backend_intf.hardware_limits -> int option * int option
 (** The cache capacity (bytes) and device residency (threads) the ranking score
-    ({!Ir.Cost_model.ranking_seconds}, gh-ocannl-1253) uses: config [model_cache_capacity] ([none]
-    turns the capacity off) over the backend's advisory [cache_capacity_bytes], and its
+    ({!Ir.Cost_model.ranking_seconds_of}, gh-ocannl-1253) uses: config [model_cache_capacity]
+    ([none] turns the capacity off) over the backend's advisory [cache_capacity_bytes], and its
     [max_resident_threads]. Both are [Untimed] readings of the device description: only the untimed
     choosers and the calibration tools call this, never anything {!tune} reaches. *)
 
@@ -2399,9 +2399,9 @@ val ranking_issue_rate : limits:Ir.Backend_intf.hardware_limits -> float option
 
 val ranking_staged_idle_rate : limits:Ir.Backend_intf.hardware_limits -> float option
 (** The ranking score's staged-idle rate, in refused bytes/s (gh-ocannl-2280,
-    {!Ir.Cost_model.staged_idle_copies}): config [model_staged_idle_rate] ([none]: no staged-idle
-    term) over the backend's advisory [staged_idle_rate]. Read by the leaf ranking, not the [auto]
-    seeding gate. An [Untimed] reading, like {!ranking_capacity}. *)
+    {!Ir.Cost_model.operand_census}'s [oc_idle]): config [model_staged_idle_rate] ([none]: no
+    staged-idle term) over the backend's advisory [staged_idle_rate]. Read by the leaf ranking, not
+    the [auto] seeding gate. An [Untimed] reading, like {!ranking_capacity}. *)
 
 val ranking_shared_load_rate : limits:Ir.Backend_intf.hardware_limits -> float option
 (** The ranking score's shared-load rate, in cells/s (gh-ocannl-2262,
@@ -2417,9 +2417,10 @@ val ranking_fill_lane_width : limits:Ir.Backend_intf.hardware_limits -> int
 
 val ranking_barrier_rate : limits:Ir.Backend_intf.hardware_limits -> float option
 (** The ranking score's workgroup-barrier rate, in explicit thread-barriers/s (gh-ocannl-2516,
-    {!Ir.Cost_model.workgroup_barriers}): config [model_barrier_rate] ([none]: no barrier term) over
-    the backend's advisory [barrier_rate]. Read by the leaf ranking and model-ordered seeding, not
-    the [auto] seeding gate's preset comparison. An [Untimed] reading, like {!ranking_capacity}. *)
+    {!Ir.Cost_model.operand_census}'s [oc_barriers]): config [model_barrier_rate] ([none]: no
+    barrier term) over the backend's advisory [barrier_rate]. Read by the leaf ranking and
+    model-ordered seeding, not the [auto] seeding gate's preset comparison. An [Untimed] reading,
+    like {!ranking_capacity}. *)
 
 val ranking_fill_chains : limits:Ir.Backend_intf.hardware_limits -> int
 (** The launch fill's per-thread ILP cap (gh-ocannl-1639, {!Ir.Cost_model.fill_model}'s
@@ -2706,8 +2707,8 @@ type model_choice = {
       (** The applied winner's roofline lower bound in ms ({!Ir.Cost_model.analyze}'s counts) — not
           a runtime prediction; [None] when selection did not run. *)
   mc_rank_ms : float option;
-      (** The winner's ranking score in ms ({!Ir.Cost_model.ranking_seconds}, gh-ocannl-1253), the
-          quantity the pick minimizes; at least [mc_model_ms], and [None] exactly when it is. *)
+      (** The winner's ranking score in ms ({!Ir.Cost_model.ranking_seconds_of}, gh-ocannl-1253),
+          the quantity the pick minimizes; at least [mc_model_ms], and [None] exactly when it is. *)
   mc_scored : int;
       (** Model evaluations that produced a score (the default pipeline included; the fissioned flow
           also scores per segment). *)
@@ -2919,7 +2920,7 @@ type seed_gate =
       copy_rate : float option;
     }
       (** The [auto] gate: a segment whose {!seeded_params} sketch the ranking score
-          ({!Ir.Cost_model.ranking_seconds}) puts strictly below the default preset of the same
+          ({!Ir.Cost_model.ranking_seconds_of}) puts strictly below the default preset of the same
           segment, scored alone with this cache capacity (bytes; [None]: no DRAM tier) and cache
           bandwidth (bytes/s; [None]: re-reads within capacity uncharged), and the score's own
           scalar issue rate and DRAM rate ({!ranking_issue_rate}, {!ranking_dram_bandwidth}; [None]:
@@ -3145,9 +3146,9 @@ type explain_kernel = {
           (the launch tail stays on at both). *)
   ek_idle_bytes : float;
       (** gh-ocannl-2280: its partition-guarded workgroup idle bytes
-          ({!Ir.Cost_model.staged_idle_copies}) as the compute leg divides them by the staged-idle
-          rate ({!Ir.Cost_model.filled_staged_bytes}), counted whether or not a rate prices them. A
-          listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
+          ({!Ir.Cost_model.operand_census}'s [oc_idle]) as the compute leg divides them by the
+          staged-idle rate ({!Ir.Cost_model.filled_staged_bytes}), counted whether or not a rate
+          prices them. A listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
           [idl * (1/R - 1/L) / occ] to [c]. *)
   ek_shared_loads : float;
       (** gh-ocannl-2262: its shared loads beyond the calibration tile's reuse
@@ -3156,8 +3157,8 @@ type explain_kernel = {
           listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
           [shl * (1/R - 1/L) / occ] to [c]. *)
   ek_barriers : float;
-      (** gh-ocannl-2516: its explicit workgroup thread-barriers
-          ({!Ir.Cost_model.workgroup_barriers}) as the compute leg divides them by the barrier rate
+      (** gh-ocannl-2516: its explicit workgroup thread-barriers ({!Ir.Cost_model.operand_census}'s
+          [oc_barriers]) as the compute leg divides them by the barrier rate
           ({!Ir.Cost_model.filled_barriers}), counted whether or not a rate prices them. A listing
           scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding [bar * (1/R - 1/L) / occ]
           to [c]. *)
@@ -3170,7 +3171,7 @@ type explain = {
       (** The candidate's roofline lower bound ({!Ir.Cost_model.analyze}'s counts), as
           [mc_model_ms]. *)
   ex_rank_ms : float option;
-      (** Its ranking score ({!Ir.Cost_model.ranking_seconds}), the quantity {!model_default}
+      (** Its ranking score ({!Ir.Cost_model.ranking_seconds_of}), the quantity {!model_default}
           minimizes: per kernel the larger of the two legs below, summed. *)
   ex_compute_ms : float option;  (** The compute leg, summed over the kernels. *)
   ex_memory_ms : float option;
@@ -4267,7 +4268,7 @@ module Make (D : Driver) : sig
       the compile's own transform seam, the untuned default pipeline and the sketch families
       (whole-routine, and per-fission-segment substitutions where the search's segmentation splits
       the routine, their unsketched segments on the configured presets, gh-ocannl-1512) are scored
-      with the cost model's ranking score ({!Ir.Cost_model.ranking_seconds}, gh-ocannl-1253: the
+      with the cost model's ranking score ({!Ir.Cost_model.ranking_seconds_of}, gh-ocannl-1253: the
       roofline, with operand re-reads requested per block and charged at DRAM bandwidth once the
       working set exceeds the cache capacity, at the cache bandwidth within it —
       {!ranking_capacity}, {!ranking_cache_bandwidth}), and the argmin schedule is applied — zero

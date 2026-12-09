@@ -3408,9 +3408,10 @@ let ranking_workgroup_capacity ~limits =
   resolve workgroup_capacity_override u.workgroup_capacity
 
 (* The ranking score's staged-copy rate, in bytes/s (gh-ocannl-1821,
-   {!Ir.Cost_model.staged_copies}): config [model_staged_copy_rate] ([none]: no staged-copy term, a
-   continuous launch fill, and no coalesced leaves admitted through it in {!model_default}) over the
-   backend's advisory [staged_copy_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
+   {!Ir.Cost_model.operand_census}'s [oc_staged]): config [model_staged_copy_rate] ([none]: no
+   staged-copy term, a continuous launch fill, and no coalesced leaves admitted through it in
+   {!model_default}) over the backend's advisory [staged_copy_rate]. An [Untimed] reading, like
+   {!ranking_capacity}. *)
 let ranking_staged_copy_rate ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
   resolve staged_copy_rate_override u.copy_rate
@@ -5586,9 +5587,9 @@ type model_choice = {
           did not run (no envelope constants, automatic scheduling disabled, or the default itself
           had no model coverage). *)
   mc_rank_ms : float option;
-      (** The winner's ranking score in ms ({!Ir.Cost_model.ranking_seconds}, gh-ocannl-1253), the
-          quantity the pick minimized; at least [mc_model_ms]. [None] exactly when [mc_model_ms] is.
-      *)
+      (** The winner's ranking score in ms ({!Ir.Cost_model.ranking_seconds_of}, gh-ocannl-1253),
+          the quantity the pick minimized; at least [mc_model_ms]. [None] exactly when [mc_model_ms]
+          is. *)
   mc_scored : int;
       (** Model evaluations that produced a score (the default pipeline included; the fissioned flow
           also scores per segment). *)

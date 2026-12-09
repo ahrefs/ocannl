@@ -46,7 +46,8 @@ let show_summary name (s : CM.summary) =
         (if fp.CM.fp_approx then "approx" else "exact"));
   Stdio.printf "  flops=%d%s read=%d write=%d intensity=%.3f%s\n" s.CM.flops
     (if s.CM.flops_approx then "~" else "")
-    s.CM.read_bytes s.CM.write_bytes (CM.arithmetic_intensity s)
+    s.CM.read_bytes s.CM.write_bytes
+    (Cost_model_fixtures.arithmetic_intensity s)
     (if s.CM.opaque then " OPAQUE" else "")
 
 (* The most distinct cells a gather can read over all runtime data. The cost model may assume

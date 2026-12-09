@@ -212,7 +212,7 @@ let gathers (capabilities : BI.codegen_capabilities) o =
 (* The ranking score [Autotune.model_default] minimizes, under a record's own constants and load
    rule. *)
 let rank ~capabilities (limits : BI.hardware_limits) (o : LL.optimized) =
-  CM.ranking_seconds ?peak_flops:limits.peak_flops
+  Cost_model_fixtures.ranking_seconds ?peak_flops:limits.peak_flops
     ?peak_memory_bandwidth:limits.peak_memory_bandwidth
     ?cache_capacity_bytes:limits.cache_capacity_bytes ?cache_bandwidth:limits.cache_bandwidth
     ?issue_rate:limits.issue_rate ?dram_bandwidth:limits.dram_bandwidth ?mma_rate:limits.mma_rate

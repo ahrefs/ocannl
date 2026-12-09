@@ -332,6 +332,16 @@
  (modules autotune_fixtures)
  (libraries base arrayjit.ir arrayjit.autotune))
 
+; Test-only convenience wrappers over [Ir.Cost_model]'s exported extractions (audit CM-9 remainder,
+; ahrefs/ocannl#2685): single-list [operand_census] wrappers, [arithmetic_intensity],
+; [ranking_seconds], and memoized [recompute_cost].
+
+(library
+ (name cost_model_fixtures)
+ (package neural_nets_lib)
+ (modules cost_model_fixtures)
+ (libraries base arrayjit.ir))
+
 ; The scripted-search harness of the autotune tests: the measurement, attempt and budget-clock
 ; seams, per-search settings and cache-I/O recording around a search whose ranking the test scripts.
 ; A test reading the search's stderr captures it through [stderr_capture].
