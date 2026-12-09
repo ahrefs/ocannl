@@ -8690,19 +8690,13 @@ module C_syntax (B : C_syntax_config) = struct
 
   and scalar_mentions loop (llsc : Low_level.scalar_t) =
     match llsc with
-    | Low_level.Get (_, idcs) | Get_merge_buffer (_, idcs) ->
-        Array.exists idcs ~f:(mentions_comp loop)
-    | Get_dynamic { idcs; dyn_value = v, _; _ } ->
-        Array.exists idcs ~f:(mentions_comp loop) || (scalar_mentions loop) v
     (* Scope-local bodies could bind or mention the index in statement position; conservatively
        ineligible. *)
-    | Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | Embed_index idx -> (mentions_comp loop) idx
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        (scalar_mentions loop) a || (scalar_mentions loop) b || (scalar_mentions loop) c
-    | Binop (_, (a, _), (b, _)) -> (scalar_mentions loop) a || (scalar_mentions loop) b
-    | Unop (_, (a, _)) -> (scalar_mentions loop) a
-    | Constant _ | Constant_bits _ -> false
+    | Low_level.Local_scope _ | Get_local _ -> raise Vectorization_declined
+    | other ->
+        Low_level.exists_scalar_children
+          ~stmt:(fun _ -> false)
+          ~scalar:(scalar_mentions loop) ~idx:(mentions_comp loop) other
 
   and contiguous ({ i; _ } as loop) idcs =
     let n = Array.length idcs in
