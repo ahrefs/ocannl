@@ -683,3 +683,146 @@ let () =
       ()
   in
   run_hand_prefix ~name:"rud_operand5" ~op_fn:Float.max ~fill:Float.neg_infinity ~rws llc_op
+
+(* {1 Leg 5: DAG size, storage rounding, and input-overwrite guards} *)
+
+let () =
+  printf "--- leg 5: unfold/chain DAG bounds and dV soundness guards ---\n";
+  let base = run_attn_bwd ~name:"rud_leg5_base" ~extra_score_ops:0 ~on:false ~bwd:false () in
+  let base_stmts = LL.flat_lines [ base.raw_step ] in
+  (* Locate the [where(mask, score, -inf)] nest in a raw attention routine. *)
+  let find_where stmts =
+    List.find_mapi_exn stmts ~f:(fun i stmt ->
+        match split_nest stmt with
+        | Some (_, _, _, LL.Ternop (Ir.Ops.Where, (LL.Get (m, _), _), (LL.Get (s, _), _), _)) ->
+            Some (i, m, s)
+        | _ -> None)
+  in
+  (* 5a: 25-stage diamond DAG in [Online_softmax] block fold: [d_0 = score], [d_k = 0.5 * d_{k-1} +
+     0.5 * d_{k-1}]. Keeping shared non-leaf producers as reads keeps [unfold] O(N) instead of
+     expanding 2^25 nodes, declining the block fold and falling back to the two-pass normalizer. *)
+  let w_idx, _, s_tn = find_where base_stmts in
+  let s_dims = Lazy.force s_tn.Tn.dims and s_prec = Lazy.force s_tn.Tn.storage_prec in
+  let mk_d = B.node_factory ~prec:s_prec ~first_id:264700 ~dims:s_dims () in
+  let half_c = (B.c 0.5, s_prec) in
+  let diamond_stmts, d_last =
+    List.fold (List.init 25 ~f:Fn.id) ~init:([], s_tn) ~f:(fun (acc, prev) k ->
+        let next = mk_d ("score_dia_" ^ Int.to_string (k + 1)) in
+        let syms = Array.map s_dims ~f:(fun d -> (B.sym (), 0, d - 1)) in
+        let idcs = Array.map syms ~f:(fun (s, _, _) -> Idx.Iterator s) in
+        let term = LL.Binop (Ir.Ops.Mul, half_c, (B.get prev idcs, s_prec)) in
+        let body = B.set next idcs (LL.Binop (Ir.Ops.Add, (term, s_prec), (term, s_prec))) in
+        (wrap_loops (Array.to_list syms) body :: acc, next))
+  in
+  let dia_llc =
+    LL.unflat_lines
+      (List.concat_mapi base_stmts ~f:(fun i stmt ->
+           if i = w_idx then List.rev diamond_stmts @ [ B.substitute ~from:s_tn ~to_:d_last stmt ]
+           else [ stmt ]))
+  in
+  let dia_rewritten =
+    with_softmax_gates ~on:true ~block:leaf_block ~bwd:false (fun () ->
+        Online_softmax.rewrite ~auto_block:leaf_block dia_llc)
+  in
+  p "25-stage score diamond: unfold stays linear, declines block fold, falls back to 2-pass scan"
+    (scans_of dia_rewritten = 1 && Set.is_empty (tiles dia_rewritten));
+  (* 5b: 20-step gradient chain where each link reads its predecessor twice: [g_k += 0.5 * prev +
+     0.5 * prev]. Sequential [Set_local] updates keep emitted IR linear (whereas substituting into
+     both reads would produce > 2^20 scalar nodes) and preserve gradients. *)
+  let e_idx, ng_tn =
+    List.find_mapi_exn base_stmts ~f:(fun i stmt ->
+        match split_nest stmt with
+        | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
+          when Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
+               && String.is_suffix (Tn.label_name tn) ~suffix:".grad" ->
+            let reads =
+              LL.affine_accesses stmt
+              |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) ->
+                  Option.some_if (not a.a_write) a.a_tn)
+            in
+            if
+              List.exists reads ~f:(fun r ->
+                  String.is_prefix (Tn.label_name r) ~prefix:"exp_exp_vals"
+                  && String.is_suffix (Tn.label_name r) ~suffix:".grad")
+            then Some (i, tn)
+            else None
+        | _ -> None)
+  in
+  let ng_reader_idx =
+    List.find_mapi_exn base_stmts ~f:(fun i stmt ->
+        if i <= e_idx then None
+        else if
+          List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
+              (not a.a_write) && Tn.equal a.a_tn ng_tn)
+        then Some i
+        else None)
+  in
+  let ng_dims = Lazy.force ng_tn.Tn.dims and ng_prec = Lazy.force ng_tn.Tn.storage_prec in
+  let mk_g = B.node_factory ~prec:ng_prec ~first_id:264750 ~dims:ng_dims () in
+  let half_g = (B.c 0.5, ng_prec) in
+  let dbl_stmts, g_last =
+    List.fold (List.init 20 ~f:Fn.id) ~init:([], ng_tn) ~f:(fun (acc, prev) k ->
+        let next = mk_g ("dbl_grad_" ^ Int.to_string (k + 1)) in
+        let syms = Array.map ng_dims ~f:(fun d -> (B.sym (), 0, d - 1)) in
+        let idcs = Array.map syms ~f:(fun (s, _, _) -> Idx.Iterator s) in
+        let term = LL.Binop (Ir.Ops.Mul, half_g, (B.get prev idcs, ng_prec)) in
+        let rhs = LL.Binop (Ir.Ops.Add, (term, ng_prec), (term, ng_prec)) in
+        let acc_body =
+          B.set next idcs (LL.Binop (Ir.Ops.Add, (B.get next idcs, ng_prec), (rhs, ng_prec)))
+        in
+        (wrap_loops (Array.to_list syms) acc_body :: B.zero next :: acc, next))
+  in
+  let dbl_llc =
+    LL.unflat_lines
+      (List.concat_mapi base_stmts ~f:(fun i stmt ->
+           if i = e_idx then stmt :: List.rev dbl_stmts
+           else if i = ng_reader_idx then [ B.substitute ~from:ng_tn ~to_:g_last stmt ]
+           else [ stmt ]))
+  in
+  let dbl_rewritten =
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite dbl_llc)
+  in
+  let scalar_nodes = B.count_scalar dbl_rewritten ~f:(fun _ -> true) in
+  p "20-link doubling gradient chain: fuses with linear IR size (< 5000 scalar nodes)"
+    (rowdot_writes dbl_rewritten = 1 && scalar_nodes < 5000);
+  let grad_read = List.map base.grad_tns ~f:snd in
+  let _, dbl_fused_vals =
+    B.optimize_and_execute ~name:"rud_dbl_fused" dbl_rewritten ~seed:[] ~read:grad_read
+  in
+  let named vals = List.map2_exn base.grad_tns vals ~f:(fun (n, _) v -> (n, v)) in
+  grads_agree ~tol:1e-5 ~what:"20-link doubling grad" (named dbl_fused_vals) base.grads;
+  (* 5c: Narrowing f16 intermediate in a deep score chain: [pair] checks unfolded producer
+     precisions and declines backward fusion rather than bypassing the f16 store rounding. *)
+  let comp9 = run_attn_bwd ~name:"rud_leg5_c9" ~extra_score_ops:8 ~on:false ~bwd:false () in
+  let c9_stmts = LL.flat_lines [ comp9.raw_step ] in
+  let w9_idx, m9_tn, s9_tn = find_where c9_stmts in
+  let s9_dims = Lazy.force s9_tn.Tn.dims in
+  let h_copy = B.node_factory ~prec:Ir.Ops.half ~first_id:264800 ~dims:s9_dims () "narrow_s" in
+  let h_stmt =
+    let syms = Array.map s9_dims ~f:(fun d -> (B.sym (), 0, d - 1)) in
+    let idcs = Array.map syms ~f:(fun (s, _, _) -> Idx.Iterator s) in
+    wrap_loops (Array.to_list syms) (B.set h_copy idcs (B.get s9_tn idcs))
+  in
+  let narrow_llc =
+    LL.unflat_lines
+      (List.concat_mapi c9_stmts ~f:(fun i stmt ->
+           if i = w9_idx then [ h_stmt; B.substitute ~from:s9_tn ~to_:h_copy stmt ] else [ stmt ]))
+  in
+  let narrow_rewritten =
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite narrow_llc)
+  in
+  p "narrowing f16 store in deep score chain: backward fusion declines (forward still scans)"
+    (rowdot_writes narrow_rewritten = 0 && scans_of narrow_rewritten = 1);
+  (* 5d: Mask overwritten between its deep score-chain read ([where]) and backward emission: [pair]
+     checks inputs from their first composed read and declines backward fusion. *)
+  let mask_overwrite = B.set m9_tn [| B.fixed 0; B.fixed 0 |] (B.c 0.) in
+  let clobber_llc =
+    LL.unflat_lines
+      (List.concat_mapi c9_stmts ~f:(fun i stmt ->
+           if i = w9_idx then [ stmt; mask_overwrite ] else [ stmt ]))
+  in
+  let clobber_rewritten =
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite clobber_llc)
+  in
+  p "mask overwritten between score-chain read and backward emit: backward fusion declines"
+    (rowdot_writes clobber_rewritten = 0 && scans_of clobber_rewritten = 1)

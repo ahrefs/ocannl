@@ -81,7 +81,8 @@ val unfold :
     constant fills (short of the [stop] nodes) that write their whole node in program order ahead of
     the statement reading them (top-level reads before [before]), with the positions of the
     definitions it went through. Each recursive step follows a single writer at a position strictly
-    below [before], so the recursion terminates without a depth cap. *)
+    below [before], and compound definitions read more than once in the reachable subgraph stay as
+    reads, so unfolding terminates in linear time without a depth cap. *)
 
 (** {1 Index arithmetic} *)
 

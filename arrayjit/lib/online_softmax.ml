@@ -1220,10 +1220,21 @@ let find_backward r (nz : normalizer) : backward option =
     let p = get_scope p_node in
     let dp = get_scope dp_node in
     let ds = get_scope ds_node in
-    let* p_val, _ =
+    let* p_val, p_defs =
       unfold r ~stop:(stop @ [ nz.m; nz.l ]) ~before:emit (Get (p_tn, idcs_of sym sig_p))
     in
-    (* Read where the fused nests run: only nodes final there. *)
+    (* Every unfolded probability/score-chain producer must stay at [x_prec], or unfolding past a
+       narrowing store would skip its storage rounding. *)
+    let* () =
+      Option.some_if
+        (List.for_all p_defs ~f:(fun pos ->
+             Option.for_all (target_of r pos) ~f:(fun tn ->
+                 Ops.equal_prec (Lazy.force tn.Tn.storage_prec) x_prec)))
+        ()
+    in
+    (* Read where the fused nests run: every remaining input must be untouched from its first
+       composed read among [p_defs] through [emit] (not merely written before [emit], which would
+       miss an overwrite between its original read and [emit]). *)
     let p_reads = ref [] in
     let* _ =
       map_scalar ~idx:Option.some
@@ -1232,7 +1243,16 @@ let find_backward r (nz : normalizer) : backward option =
           None)
         p_val
     in
-    let* () = Option.some_if (List.for_all !p_reads ~f:before_emit) () in
+    let first_read tn =
+      List.filter p_defs ~f:(fun p -> Set.mem (reads_at r p) tn) |> List.fold ~init:emit ~f:Int.min
+    in
+    let* () =
+      Option.some_if
+        (List.for_all !p_reads ~f:(fun tn ->
+             let lo = first_read tn in
+             List.for_all (writers r tn) ~f:(fun w -> w < lo)))
+        ()
+    in
     let p_code = [ Declare_local { id = p; needs_init = false }; Set_local (p, p_val) ] in
     if not grad then Some (p_code, p, ds)
     else
@@ -1246,10 +1266,14 @@ let find_backward r (nz : normalizer) : backward option =
       let dp_sym = function Chan 0 -> e_sym | r -> sym r in
       let* dp_term = transplant a_env dp_sym a_rhs in
       let ds0 = mul (Get_local p) (sub (Get_local dp) (Get (d_node, idcs_of sym nz.sig_m))) in
-      let* ds_val =
-        List.fold links ~init:(Some ds0) ~f:(fun expr (_, _, env, rhs, cur, _) ->
-            let* expr = expr in
-            transplant env sym ~get:(side_get cur expr) rhs)
+      (* Emit each gradient link sequentially into [ds] rather than substituting the previous
+         expression at every read of [cur], so a link reading its predecessor twice stays O(links)
+         instead of expanding exponentially. *)
+      let* link_steps =
+        List.map links ~f:(fun (_, _, env, rhs, cur, _) ->
+            let* v = transplant env sym ~get:(side_get cur (Get_local ds)) rhs in
+            Some (Set_local (ds, v)))
+        |> Option.all
       in
       Some
         ( p_code
@@ -1258,8 +1282,9 @@ let find_backward r (nz : normalizer) : backward option =
               Set_local (dp, Constant 0.);
               loop e_sym ext_v (Set_local (dp, add (Get_local dp) dp_term));
               Declare_local { id = ds; needs_init = false };
-              Set_local (ds, ds_val);
-            ],
+              Set_local (ds, ds0);
+            ]
+          @ link_steps,
           p,
           ds )
   in

@@ -178,52 +178,94 @@ let covers_whole (n : nest) =
    [before] -- where the reads being replaced ran -- with the positions of the definitions it went
    through. A definition's target symbols map positionally to the read's indices. Each recursive
    call passes [~before:pos] with [0 <= pos < before], so termination is guaranteed without a depth
-   cap. *)
-let rec unfold r ~stop ~before (s : LL.scalar_t) : (LL.scalar_t * int list) option =
-  let found = ref [] in
-  let get tn idcs =
-    if List.mem stop tn ~equal:Tn.equal then None
-    else
-      match writers r tn with
-      | [ pos ] when pos < before -> (
-          match (r.stmts.(pos), r.nests.(pos)) with
-          | LL.Zero_out _, _ ->
-              found := [ pos ] :: !found;
-              Some (LL.Constant 0.)
-          | _, Some ({ llsc = LL.Constant c; _ } as n) when covers_whole n ->
-              found := [ pos ] :: !found;
-              Some (LL.Constant c)
-          | _, Some n when pointwise n && covers_whole n ->
-              let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
-              let subst =
-                List.filter_map pairs ~f:(function Idx.Iterator s, i -> Some (s, i) | _ -> None)
-              in
-              let plain =
-                Array.length n.idcs = Array.length idcs
-                && List.for_all pairs ~f:(function
-                  | Idx.Iterator _, (Idx.Iterator _ | Idx.Fixed_idx _) -> true
-                  | Idx.Fixed_idx k, Idx.Fixed_idx k' -> k = k'
-                  | _ -> false)
-                && List.length n.loops = List.length subst
-                && List.for_all n.loops ~f:(fun lp ->
-                    List.Assoc.mem subst ~equal:Idx.equal_symbol lp.index)
-              in
-              if not plain then None
-              else
-                let idx = function
-                  | Idx.Iterator s -> List.Assoc.find subst ~equal:Idx.equal_symbol s
-                  | Idx.Fixed_idx _ as i -> Some i
-                  | _ -> None
-                in
-                let* body, _ = map_scalar ~idx ~get:(fun _ _ -> None) n.llsc in
-                let* body, ps = unfold r ~stop ~before:pos body in
-                found := (pos :: ps) :: !found;
-                Some body
-          | _ -> None)
-      | _ -> None
+   cap; compound definitions referenced more than once in the reachable subgraph are kept as reads
+   so tree unfolding stays linear in the routine rather than expanding a diamond DAG
+   exponentially. *)
+let unfold r ~stop ~before (s : LL.scalar_t) : (LL.scalar_t * int list) option =
+  let is_leaf_scalar = function
+    | LL.Constant _ | LL.Constant_bits _ | LL.Embed_index _ -> true
+    | _ -> false
   in
-  let* s, _ = map_scalar ~idx:Option.some ~get s in
-  Some (s, List.concat !found)
+  let refcount = Hashtbl.create (module Int) in
+  let visited = Hash_set.create (module Int) in
+  let rec count ~before (sc : LL.scalar_t) =
+    match sc with
+    | LL.Get (tn, _) -> (
+        if not (List.mem stop tn ~equal:Tn.equal) then
+          match writers r tn with
+          | [ pos ] when pos < before -> (
+              match (r.stmts.(pos), r.nests.(pos)) with
+              | LL.Zero_out _, _ -> ()
+              | _, Some n when pointwise n && covers_whole n && not (is_leaf_scalar n.llsc) ->
+                  Hashtbl.incr refcount pos;
+                  if not (Hash_set.mem visited pos) then (
+                    Hash_set.add visited pos;
+                    count ~before:pos n.llsc)
+              | _ -> ())
+          | _ -> ())
+    | LL.Unop (_, (a, _)) -> count ~before a
+    | LL.Binop (_, (a, _), (b, _)) ->
+        count ~before a;
+        count ~before b
+    | LL.Ternop (_, (a, _), (b, _), (c, _)) ->
+        count ~before a;
+        count ~before b;
+        count ~before c
+    | LL.Embed_index _ | LL.Constant _ | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _
+    | LL.Get_dynamic _ | LL.Get_merge_buffer _ ->
+        ()
+  in
+  count ~before s;
+  let rec go ~before (s : LL.scalar_t) : (LL.scalar_t * int list) option =
+    let found = ref [] in
+    let get tn idcs =
+      if List.mem stop tn ~equal:Tn.equal then None
+      else
+        match writers r tn with
+        | [ pos ] when pos < before -> (
+            match (r.stmts.(pos), r.nests.(pos)) with
+            | LL.Zero_out _, _ ->
+                found := [ pos ] :: !found;
+                Some (LL.Constant 0.)
+            | _, Some ({ llsc = LL.Constant c; _ } as n) when covers_whole n ->
+                found := [ pos ] :: !found;
+                Some (LL.Constant c)
+            | _, Some n
+              when pointwise n && covers_whole n
+                   && (is_leaf_scalar n.llsc
+                      || Hashtbl.find refcount pos |> Option.value ~default:0 <= 1) ->
+                let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
+                let subst =
+                  List.filter_map pairs ~f:(function Idx.Iterator s, i -> Some (s, i) | _ -> None)
+                in
+                let plain =
+                  Array.length n.idcs = Array.length idcs
+                  && List.for_all pairs ~f:(function
+                    | Idx.Iterator _, (Idx.Iterator _ | Idx.Fixed_idx _) -> true
+                    | Idx.Fixed_idx k, Idx.Fixed_idx k' -> k = k'
+                    | _ -> false)
+                  && List.length n.loops = List.length subst
+                  && List.for_all n.loops ~f:(fun lp ->
+                      List.Assoc.mem subst ~equal:Idx.equal_symbol lp.index)
+                in
+                if not plain then None
+                else
+                  let idx = function
+                    | Idx.Iterator s -> List.Assoc.find subst ~equal:Idx.equal_symbol s
+                    | Idx.Fixed_idx _ as i -> Some i
+                    | _ -> None
+                  in
+                  let* body, _ = map_scalar ~idx ~get:(fun _ _ -> None) n.llsc in
+                  let* body, ps = go ~before:pos body in
+                  found := (pos :: ps) :: !found;
+                  Some body
+            | _ -> None)
+        | _ -> None
+    in
+    let* s, _ = map_scalar ~idx:Option.some ~get s in
+    Some (s, List.concat !found)
+  in
+  go ~before s
 
 (* {2 Index arithmetic} *)
 

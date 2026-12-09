@@ -44,3 +44,11 @@ rud_operand5: scan survives optimization: true
 rud_operand5: rewritten equals composed bitwise: true
 rud_operand5: rewritten equals host oracle bitwise: true
 rud_operand5: rewrite is idempotent: true
+--- leg 5: unfold/chain DAG bounds and dV soundness guards ---
+25-stage score diamond: unfold stays linear, declines block fold, falls back to 2-pass scan: true
+20-link doubling gradient chain: fuses with linear IR size (< 5000 scalar nodes): true
+20-link doubling grad: dq matches composed within 1e-05: true
+20-link doubling grad: dk matches composed within 1e-05: true
+20-link doubling grad: dv matches composed within 1e-05: true
+narrowing f16 store in deep score chain: backward fusion declines (forward still scans): true
+mask overwritten between score-chain read and backward emit: backward fusion declines: true
