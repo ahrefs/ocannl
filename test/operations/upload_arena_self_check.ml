@@ -20,7 +20,6 @@ let loc pool_id offset = { BI.pool_id; offset }
 let arena pool_id tenants =
   {
     BI.arena_pool_id = pool_id;
-    arena_mode = None;
     capacity = 64;
     tenants =
       List.map tenants ~f:(fun (tenant, tenant_offset) ->

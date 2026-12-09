@@ -62,6 +62,18 @@ a merge transfer from the reused location carries the survivor's upload: true
 the reused location is recorded as written by the survivor's upload: true
 the release retires the written record of a pool it frees: true
 releasing every leaf leaves no working pools or context owners (reused tail): true
+mixed-intent uploads span None, On_device and Never_virtual: true
+mixed-intent: 24 uploads took at most 1 + ceil(log2 24) working pools: true
+mixed-intent: the uploads' pools hold at most twice the bytes uploaded: true
+mixed-intent: the routine reading every upload linked within Metal's pool binding budget: true
+mixed-intent: every partial sum of every cell's uploads is exact in f32: true
+mixed-intent: the routine sums every upload: true
+mixed-intent: every parameter reads back its own upload: true
+mixed-intent: releasing the upload contexts leaves no working pools or context owners: true
+a None-intent upload reuses spare capacity in an On_device arena: true
+the cross-intent upload reads back its own values: true
+earlier On_device uploads stay intact after cross-intent reuse: true
+releasing cross-intent reuse context leaves no working pools or context owners: true
 device copies
 24 uploads took at most 1 + ceil(log2 24) working pools: true
 the uploads' pools hold at most twice the bytes uploaded: true
@@ -125,3 +137,15 @@ a merge transfer from the reused location carries the survivor's upload: true
 the reused location is recorded as written by the survivor's upload: true
 the release retires the written record of a pool it frees: true
 releasing every leaf leaves no working pools or context owners (reused tail): true
+mixed-intent uploads span None, On_device and Never_virtual: true
+mixed-intent: 24 uploads took at most 1 + ceil(log2 24) working pools: true
+mixed-intent: the uploads' pools hold at most twice the bytes uploaded: true
+mixed-intent: the routine reading every upload linked within Metal's pool binding budget: true
+mixed-intent: every partial sum of every cell's uploads is exact in f32: true
+mixed-intent: the routine sums every upload: true
+mixed-intent: every parameter reads back its own upload: true
+mixed-intent: releasing the upload contexts leaves no working pools or context owners: true
+a None-intent upload reuses spare capacity in an On_device arena: true
+the cross-intent upload reads back its own values: true
+earlier On_device uploads stay intact after cross-intent reuse: true
+releasing cross-intent reuse context leaves no working pools or context owners: true
