@@ -3923,13 +3923,9 @@ module C_syntax (B : C_syntax_config) = struct
   let rec holds_nan_literal (s : Low_level.scalar_t) =
     match s with
     | Constant c -> Float.is_nan c
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        holds_nan_literal a || holds_nan_literal b || holds_nan_literal c
-    | Binop (_, (a, _), (b, _)) -> holds_nan_literal a || holds_nan_literal b
-    | Unop (_, (a, _)) -> holds_nan_literal a
-    | Get_dynamic { dyn_value = v, _; _ } -> holds_nan_literal v
-    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get _ | Constant_bits _ | Embed_index _ ->
-        false
+    | Local_scope _ -> false
+    | other ->
+        Low_level.exists_scalar_children ~stmt:(fun _ -> false) ~scalar:holds_nan_literal other
 
   (* gh-ocannl-2400: whether [llc] is a single-threaded serial-loop kernel (contains at least one
      [Serial] loop and no hardware-parallel [Grid] / [Workgroup] / [Workgroup_reduce] loop). *)
