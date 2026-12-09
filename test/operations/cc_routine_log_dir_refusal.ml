@@ -53,8 +53,8 @@ let () =
   let ctx0 = Context.cpu () in
   Tensor.unsafe_reinitialize ();
   let x = TDSL.ndarray [| 1.0; 2.0 |] ~label:[ "cc_rldr_x" ] ~output_dims:[ 2 ] () in
-  let%op y = x + 1.0 in
-  let lowering = Context.lower ~name:"cc_rldr" ctx0 (Train.forward y) Ir.Indexing.Empty in
+  let%op cc_rldr_y = x + 1.0 in
+  let lowering = Context.lower ~name:"cc_rldr" ctx0 (Train.forward cc_rldr_y) Ir.Indexing.Empty in
   let code = Context.compile_lowered ctx0 lowering in
   in_fresh_dir (fun () ->
       Stdio.Out_channel.write_all "log_files" ~data:"";
@@ -71,7 +71,7 @@ let () =
   let ctx, routine = Context.link code in
   let ctx = Context.run ctx routine in
   Context.sync ctx;
-  let got = Context.get_values ctx y.Tensor.value in
+  let got = Context.get_values ctx cc_rldr_y.Tensor.value in
   p_all2 "the unobstructed logged cc routine computes its values" got [| 2.0; 3.0 |] ~f:Float.equal;
   p "the unobstructed run creates log_files/<prefix>" (is_directory prefixed);
   let stream_lines =
@@ -81,6 +81,6 @@ let () =
         && String.is_suffix file ~suffix:".log")
     |> List.concat_map ~f:(fun f -> Stdio.In_channel.read_lines (Stdlib.Filename.concat prefixed f))
   in
-  let y_name = Ir.Tnode.label_name y.Tensor.value in
+  let y_name = Ir.Tnode.label_name cc_rldr_y.Tensor.value in
   p_exists "the unobstructed run writes the routine's log lines to its stream file" stream_lines
-    ~f:(String.is_substring ~substring:y_name)
+    ~f:(String.is_substring ~substring:(y_name ^ "["))
