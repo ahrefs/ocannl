@@ -1309,14 +1309,17 @@ type operand_census = {
 let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (code : Low_level.t)
     =
   let module Access = Low_level.Access_fold in
-  let rec has_tile_mma (c : Low_level.t) =
-    match c with
-    | Low_level.Tile_mma _ -> true
-    | Seq (a, b) -> has_tile_mma a || has_tile_mma b
-    | For_loop { body; _ } | Scan_loop { body; _ } | If { body; _ } -> has_tile_mma body
-    | _ -> false
+  let rec has_tile_mma found (c : Low_level.t) =
+    if found then true
+    else
+      match c with
+      | Low_level.Tile_mma _ -> true
+      | other ->
+          Low_level.fold_stmt_children ~stmt:has_tile_mma
+            ~scalar:(fun acc _ -> acc)
+            ~init:false other
   in
-  if has_tile_mma code then
+  if has_tile_mma false code then
     { oc_staged = []; oc_idle = []; oc_direct = []; oc_shared = []; oc_barriers = [] }
   else
     let tally () =
