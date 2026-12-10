@@ -10,6 +10,11 @@ duplicate row_var total=6: raises Shape_error: true
 duplicate row_var total=2 with named basis: row closes empty: true
 duplicate row_var total=2 with named basis: flank keeps rgb basis: true
 duplicate row_var total=2 with named basis: no residual: true
+Stage3 duplicate row_var total=6: rejects empty rows: true
+Stage3 duplicate row_var total=1: row closes empty: true
+Stage3 duplicate row_var total=1: no residual: true
+Stage3 duplicate row_var total=2 with held size: flank keeps rgb basis: true
+Stage3 duplicate row_var total=2 with held size: no residual: true
 composite chain (6 hops): counter resolves to stride * (leaf + hops): true
 composite chain (6 hops): row closes to single axis of counter size: true
 composite chain (6 hops): no residual: true
