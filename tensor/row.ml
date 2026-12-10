@@ -2765,7 +2765,9 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
                 in
                 if List.length greater_than_one <= 1 then
                   let ineqs = Row_eq { r1 = row_of_var v r.prov; r2 = glb; origin } :: extras in
-                  (* An unstored total still constrains the counter and all flanks of [r]. *)
+                  (* An unstored total still constrains the counter and all flanks of [r].
+                     [solve_inequalities] reverses the emitted list, so putting the retry before
+                     [Row_eq] ensures the retry sees the closed middle. *)
                   let ineqs =
                     if stored then ineqs else Rows_constr { r = One_row r; constr; origin } :: ineqs
                   in
