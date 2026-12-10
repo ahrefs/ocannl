@@ -588,7 +588,10 @@ let add_mentions index ~vars ~key ~empty =
    so no site outside this module can construct a [Bounds_dim]/[Bounds_row] directly, raise
    [is_in_param] without propagating down [res], add a [res] link under a flagged entry without
    flagging the result and its results, or silently drop [has_uniq_constr_unless] on a rebuild. All
-   four propagating writers live here and share one generic walk. *)
+   four propagating writers live here and share one generic walk. Fresh bounds entries are written
+   only through [set_fresh_dim]/[set_fresh_row], which assert that the key is absent so an existing
+   entry cannot be overwritten with a blank one; [set_dim]/[set_row] stay exported for [solved_*]
+   and [update_bounds_*] (cross-key entry transplants remain outside the type boundary). *)
 module Bounds_env : sig
   (** An entry implements inequalities [res ⊑ v ⊑ opnd] and/or an equality [v = solved]. [res] and
       [opnd] must be sorted using the [@@deriving compare] comparison. *)
@@ -648,16 +651,24 @@ module Bounds_env : sig
   val solved_dim : dim -> dim_entry
   val solved_row : t -> row_entry
 
-  val fresh_bounds_dim :
+  val set_fresh_dim :
+    environment ->
+    key:dim_var ->
     ?has_uniq_constr_unless:dim_var_set option ->
     ?glb:dim option ->
     ?constr:dim_constraint ->
     origin:constraint_origin list ->
     unit ->
-    dim_entry
+    environment
 
-  val fresh_bounds_row :
-    ?glb:t option -> ?constr:row_constraint -> origin:constraint_origin list -> unit -> row_entry
+  val set_fresh_row :
+    environment ->
+    key:row_var ->
+    ?glb:t option ->
+    ?constr:row_constraint ->
+    origin:constraint_origin list ->
+    unit ->
+    environment
 
   val update_bounds_dim :
     dim_entry ->
@@ -825,6 +836,16 @@ end = struct
 
   let fresh_bounds_row ?(glb = None) ?(constr = Unconstrained) ~origin () =
     Bounds_row { is_in_param = false; res = []; opnd = []; glb; constr; origin }
+
+  let set_fresh_dim env ~key ?has_uniq_constr_unless ?glb ?constr ~origin () =
+    if Option.is_some (find_dim env.dim_env key) then
+      invalid_arg "Bounds_env.set_fresh_dim: key already present";
+    set_dim env ~key ~data:(fresh_bounds_dim ?has_uniq_constr_unless ?glb ?constr ~origin ())
+
+  let set_fresh_row env ~key ?glb ?constr ~origin () =
+    if Option.is_some (find_row env.row_env key) then
+      invalid_arg "Bounds_env.set_fresh_row: key already present";
+    set_row env ~key ~data:(fresh_bounds_row ?glb ?constr ~origin ())
 
   let update_bounds_dim entry ?glb ?constr ?origin () =
     match entry with
@@ -2030,9 +2051,7 @@ let mark_total_elems_vars (constr : row_constraint) env : environment =
       match find_dim env.dim_env var with
       | Some (Bounds_dim _ as entry) ->
           set_dim env ~key:var ~data:(add_dim_uniq_constr_unless entry unless_set)
-      | None ->
-          let bounds = fresh_bounds_dim ~has_uniq_constr_unless:(Some unless_set) ~origin:[] () in
-          set_dim env ~key:var ~data:bounds
+      | None -> set_fresh_dim env ~key:var ~has_uniq_constr_unless:(Some unless_set) ~origin:[] ()
       | Some (Solved_dim _) -> env)
   | _ -> env
 
@@ -2112,6 +2131,9 @@ let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dim
 let flank_equations ~origin flank_pairs =
   List.map flank_pairs ~f:(fun (exact, flank) -> Dim_eq { d1 = exact; d2 = flank; origin })
 
+let prov_has_kind kind prov =
+  List.exists prov ~f:(fun (origin : provenance_origin) -> equal_kind origin.kind kind)
+
 (** Helper function to convert a list of rows to either a single row or information about multiple
     row variables. Returns Either.First with a single row if there are zero or one row variables.
     Returns Either.Second with (all_dims, row_vars) if there are multiple row variables, where
@@ -2119,12 +2141,9 @@ let flank_equations ~origin flank_pairs =
     (row_var * provenance) pairs. *)
 let rows_to_row_or_vars (rows : row_group) : (row, dim list * (row_var * provenance) list) Either.t
     =
-  let has_output prov =
-    List.exists prov ~f:(fun (origin : provenance_origin) -> equal_kind origin.kind `Output)
-  in
   let flat (r : row) = r.beg_dims @ r.dims in
   let closed_row all_dims provs =
-    let first_prov = List.find provs ~f:has_output |> Option.value ~default:[] in
+    let first_prov = List.find provs ~f:(prov_has_kind `Output) |> Option.value ~default:[] in
     Either.First { beg_dims = []; dims = all_dims; bcast = Broadcastable; prov = first_prov }
   in
   match rows with
@@ -2565,11 +2584,7 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
           | Some (Solved_row _) -> ([], constr, env, false, false)
           | None ->
               with_reduced (fun reduced ->
-                  ( [],
-                    constr,
-                    set_row env ~key:v ~data:(fresh_bounds_row ~constr:reduced ~origin ()),
-                    true,
-                    false ))
+                  ([], constr, set_fresh_row env ~key:v ~constr:reduced ~origin (), true, false))
           | Some (Bounds_row { constr = Unconstrained; _ } as entry) ->
               with_reduced (fun reduced ->
                   ( [],
@@ -2786,9 +2801,6 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
     : Env_result.t =
   (* Mark variables in Total_elems to prevent premature guessing *)
   let env = mark_total_elems_vars constr env in
-  let has_kind kind prov =
-    List.exists prov ~f:(fun (o : provenance_origin) -> equal_kind o.kind kind)
-  in
   let apply_multi_vars (rows : row_group) all_dims row_vars ~peel_single env : Env_result.t =
     match constr with
     | Exact dims when List.length dims < List.length all_dims ->
@@ -2845,7 +2857,7 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
                   | _ ->
                       Option.map ~f:(fun (_, (v, _)) -> v)
                       @@ List.findi (List.rev row_vars) ~f:(fun _ (_, prov) ->
-                          has_kind `Output prov)
+                          prov_has_kind `Output prov)
               in
               let row_constrs =
                 List.map row_vars ~f:(fun (v, id) ->
@@ -2874,7 +2886,7 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
     (* Handle exact single dimension constraint, preferring non-empty output rows. *)
     match last with
     | { beg_dims = []; dims = []; bcast = Broadcastable; prov = _ } -> continue env
-    | { beg_dims = []; dims = []; bcast = Row_var v; prov } when has_kind `Input prov ->
+    | { beg_dims = []; dims = []; bcast = Row_var v; prov } when prov_has_kind `Input prov ->
         Env_result.prepend
           [
             Row_eq
@@ -2885,7 +2897,7 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
               };
           ]
           (continue env)
-    | { beg_dims = []; dims = []; bcast = Row_var v; prov } when has_kind `Output prov ->
+    | { beg_dims = []; dims = []; bcast = Row_var v; prov } when prov_has_kind `Output prov ->
         Env_result.make
           (Row_eq
              {
@@ -2895,7 +2907,7 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
              }
           :: List.concat_map ~f:(check_empty_row ~origin) prefix)
           env
-    | { dims = _; bcast = Row_var _; prov; _ } when has_kind `Output prov ->
+    | { dims = _; bcast = Row_var _; prov; _ } when prov_has_kind `Output prov ->
         raise
         @@ Shape_error
              ( "apply_rows_constraint: shape too big (non-empty output leading flank)",
@@ -4855,7 +4867,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
              && cyclic ~opnd_v ~ress ->
           let origin = merge_origins origin origin1 in
           ([ Dim_eq { d1 = opnd; d2 = res; origin } ], env)
-      | entry1, entry2 -> (
+      | entry1, entry2 ->
           (* Record the edge [res_v ⊑ opnd_v] on both entries, a variable without one starting from
              a fresh entry; what the edge does not change stays as it was, the [Total_elems] mark
              ([has_uniq_constr_unless], from [mark_total_elems_vars]) included, and only a fresh
@@ -4872,44 +4884,48 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
             Option.merge (stored_origin entry1) (stored_origin entry2) ~f:merge_origins
             |> Option.value_map ~default:origin ~f:(merge_origins origin)
           in
-          let fresh = fresh_bounds_dim ~origin:[] () in
-          match (Option.value entry1 ~default:fresh, Option.value entry2 ~default:fresh) with
-          | Solved_dim _, _ | _, Solved_dim _ -> assert false
-          | (Bounds_dim b1 as in_), Bounds_dim b2 ->
-              (* [glb1 ⊑ res_v ⊑ opnd_v] gives [glb1 ⊑ opnd_v]; its provenance is built only
-                 then. *)
-              let from_glb =
-                Option.to_list b1.glb
-                |> List.map ~f:(fun res ->
-                    let from_ =
-                      [%sexp_of: dim_var * dim_var * dim_entry] (res_v, opnd_v, drop_origin in_)
-                    in
-                    Dim_ineq { res; opnd; from_; origin })
-              in
-              let from_constr1, constr1 =
-                apply_dim_constraint ~source:Opnd ~stage opnd b1.constr env
-              in
-              let from_constr2, constr2 =
-                apply_dim_constraint ~source:Res ~stage res b2.constr env
-              in
-              let env =
-                add_dim_bound_edge env ~res_v ~opnd_v ~res_constr:constr1 ~opnd_constr:constr2
-                  ~origin
-              in
-              let env =
-                if b2.is_in_param then
-                  match Map.find env.param_dims opnd_v with
-                  | None -> env
-                  | Some { direct; inherited } ->
-                      add_param_dim_sites env ~direct:false
-                        (merge_param_sites direct inherited)
-                        [ res_v ]
-                else env
-              in
-              (from_constr1 @ from_constr2 @ from_glb, env)))
+          let from_glb, b1_constr =
+            match entry1 with
+            | Some (Solved_dim _) -> assert false
+            | None -> ([], Unconstrained_dim)
+            | Some (Bounds_dim b1 as in_) ->
+                (* [glb1 ⊑ res_v ⊑ opnd_v] gives [glb1 ⊑ opnd_v]; its provenance is built only
+                   then. *)
+                let from_glb =
+                  Option.to_list b1.glb
+                  |> List.map ~f:(fun res ->
+                      let from_ =
+                        [%sexp_of: dim_var * dim_var * dim_entry] (res_v, opnd_v, drop_origin in_)
+                      in
+                      Dim_ineq { res; opnd; from_; origin })
+                in
+                (from_glb, b1.constr)
+          in
+          let b2_constr, b2_is_in_param =
+            match entry2 with
+            | Some (Solved_dim _) -> assert false
+            | None -> (Unconstrained_dim, false)
+            | Some (Bounds_dim b2) -> (b2.constr, b2.is_in_param)
+          in
+          let from_constr1, constr1 = apply_dim_constraint ~source:Opnd ~stage opnd b1_constr env in
+          let from_constr2, constr2 = apply_dim_constraint ~source:Res ~stage res b2_constr env in
+          let env =
+            add_dim_bound_edge env ~res_v ~opnd_v ~res_constr:constr1 ~opnd_constr:constr2 ~origin
+          in
+          let env =
+            if b2_is_in_param then
+              match Map.find env.param_dims opnd_v with
+              | None -> env
+              | Some { direct; inherited } ->
+                  add_param_dim_sites env ~direct:false
+                    (merge_param_sites direct inherited)
+                    [ res_v ]
+            else env
+          in
+          (from_constr1 @ from_constr2 @ from_glb, env))
   | _, Var opnd_v -> (
       match find_dim env.dim_env opnd_v with
-      | None -> ([], set_dim env ~key:opnd_v ~data:(fresh_bounds_dim ~glb:(Some res) ~origin ()))
+      | None -> ([], set_fresh_dim env ~key:opnd_v ~glb:(Some res) ~origin ())
       | Some (Solved_dim _) -> assert false
       | Some (Bounds_dim { glb = Some glb2; constr = constr2; origin = origin2; _ } as entry) -> (
           let origin = merge_origins origin origin2 in
@@ -5376,7 +5392,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           (ineqs, env)
       | _, Some (Bounds_row { res = res2; _ }) when List.mem ~equal:equal_row_var res2 res_v ->
           (ineqs, env)
-      | entry1, entry2 -> (
+      | entry1, entry2 ->
           (* Record the edge [res_v ⊑ opnd_v] on both entries, a variable without one starting from
              a fresh entry; what the edge does not change stays as it was. The rule (gh-ocannl-2634,
              the maintainer's decision), shared with [solve_dim_ineq]: the parameter flag must not
@@ -5392,22 +5408,30 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
             Option.merge (stored_origin entry1) (stored_origin entry2) ~f:merge_origins
             |> Option.value_map ~default:origin ~f:(merge_origins origin)
           in
-          let fresh = fresh_bounds_row ~origin:[] () in
-          match (Option.value entry1 ~default:fresh, Option.value entry2 ~default:fresh) with
-          | Solved_row _, _ | _, Solved_row _ -> assert false
-          | Bounds_row b1, Bounds_row b2 ->
-              let env = add_row_bound_edge env ~res_v ~opnd_v ~origin in
-              let env =
-                if b2.is_in_param then
-                  match Map.find env.param_rows opnd_v with
-                  | None -> env
-                  | Some { direct; inherited } ->
-                      add_param_row_sites env ~direct:false
-                        (merge_param_sites direct inherited)
-                        [ res_v ]
-                else env
-              in
-              (glb_forward b1.glb @ ineqs, env)))
+          let b1_glb =
+            match entry1 with
+            | Some (Solved_row _) -> assert false
+            | None -> None
+            | Some (Bounds_row b1) -> b1.glb
+          in
+          let b2_is_in_param =
+            match entry2 with
+            | Some (Solved_row _) -> assert false
+            | None -> false
+            | Some (Bounds_row b2) -> b2.is_in_param
+          in
+          let env = add_row_bound_edge env ~res_v ~opnd_v ~origin in
+          let env =
+            if b2_is_in_param then
+              match Map.find env.param_rows opnd_v with
+              | None -> env
+              | Some { direct; inherited } ->
+                  add_param_row_sites env ~direct:false
+                    (merge_param_sites direct inherited)
+                    [ res_v ]
+            else env
+          in
+          (glb_forward b1_glb @ ineqs, env))
   | { bcast = Row_var res_v; dims; _ }, _
     when res_dims_l + res_beg_dims_l < opnd_dims_l + opnd_beg_dims_l ->
       (* The template below commits [rank res_v >= rank opnd_v + deficit] with [deficit > 0]: record
@@ -5480,8 +5504,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
         List.map ws ~f:(fun w -> Row_ineq { res = glb; opnd = row_of_var w opnd.prov; origin })
       in
       match find_row env.row_env opnd_v with
-      | None ->
-          (ineqs, set_row env ~key:opnd_v ~data:(fresh_bounds_row ~glb:(Some r_res) ~origin ()))
+      | None -> (ineqs, set_fresh_row env ~key:opnd_v ~glb:(Some r_res) ~origin ())
       | Some (Bounds_row { opnd = opnd2; glb = None; origin = origin2; _ } as entry) ->
           let origin = merge_origins origin origin2 in
           ( forward_glb_to_operands r_res opnd2 @ ineqs,
@@ -6604,10 +6627,7 @@ let%track5_sexp eliminate_rows_constraint ~deferred_dims stage origin ~glb (rows
   | Either.Second (all_dims, row_vars) -> (
       let rev_row_vars = List.rev row_vars in
       match
-        ( constr,
-          List.findi rev_row_vars ~f:(fun _ (_, prov) ->
-              List.exists prov ~f:(fun (origin : provenance_origin) ->
-                  equal_kind origin.kind `Output)) )
+        (constr, List.findi rev_row_vars ~f:(fun _ (_, prov) -> prov_has_kind `Output prov))
       with
       | Total_elems _, Some (idx, (v, v_prov)) when is_stage3_up stage -> (
           (* TODO: in stage 3, consider restricting to a strided dimension variable case. *)
@@ -7601,16 +7621,13 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           let env =
             match (constr, d) with
             | Unconstrained_dim, _ | _, Dim _ | _, Sym _ | _, Affine _ | _, Concat _ -> env
-            | _, Var v ->
-                let data =
-                  match find_dim env.dim_env v with
-                  | Some (Solved_dim _) -> assert false
-                  | Some (Bounds_dim bounds as entry) ->
-                      let origin = merge_origins origin bounds.origin in
-                      update_bounds_dim entry ~constr ~origin ()
-                  | None -> fresh_bounds_dim ~constr ~origin ()
-                in
-                set_dim env ~key:v ~data
+            | _, Var v -> (
+                match find_dim env.dim_env v with
+                | Some (Solved_dim _) -> assert false
+                | Some (Bounds_dim bounds as entry) ->
+                    let origin = merge_origins origin bounds.origin in
+                    set_dim env ~key:v ~data:(update_bounds_dim entry ~constr ~origin ())
+                | None -> set_fresh_dim env ~key:v ~constr ~origin ())
           in
           (extras, env)
       | Rows_constr { r = rows; constr; origin } ->
