@@ -182,9 +182,9 @@ let () =
         (Set.empty (module Ir.Tnode))
         sentinel_path;
 
-      (* End-to-end [save] uses [alignment = Int.max_value] so that even if [padded_header_length]'s
-         guard regressed, [write_header]'s own ceiling check would raise [Invalid_argument]
-         immediately rather than streaming gigabytes of padding to disk. *)
+      (* End-to-end [save] uses [alignment = Int.max_value]; [write_header] carries a postcondition
+         assertion as a backstop so a regression in [padded_header_length] does not stream gigabytes
+         of padding to disk. *)
       Stdio.printf "=== Writing a header with alignment = Int.max_value ===\n";
       let outcome, unchanged, staging =
         run_write_refusal ~appending:false ~alignment:Int.max_value sentinel_path

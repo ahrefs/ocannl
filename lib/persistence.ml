@@ -257,7 +257,7 @@ let make_padding_writer ~char =
   let chunk = ref "" in
   fun oc count ->
     if count < 0 then
-      invalid_arg ("Persistence.write_padding: negative count " ^ Int.to_string count);
+      invalid_arg ("Persistence.make_padding_writer: negative count " ^ Int.to_string count);
     if count > 0 then (
       let needed = Int.min count padding_chunk_bytes in
       if String.length !chunk < needed then
@@ -273,17 +273,12 @@ let make_padding_writer ~char =
       in
       loop count)
 
-let write_padding oc ~char count = make_padding_writer ~char oc count
-
 let write_header oc ~header_str ~padded_len =
-  (* Enforce the 4-byte length-field ceiling right before writing so a regression in
-     [padded_header_length] fails fast instead of streaming gigabytes of padding to disk. *)
-  if padded_len < String.length header_str || padded_len > max_header_bytes then
-    invalid_arg
-      ("Persistence.write_header: padded_len out of bounds (" ^ Int.to_string padded_len ^ ")");
+  (* [padded_header_length] owns the 4-byte limit; assert its postcondition before streaming. *)
+  assert (String.length header_str <= padded_len && padded_len <= max_header_bytes);
   Stdlib.output_binary_int oc padded_len;
   Stdlib.output_string oc header_str;
-  write_padding oc ~char:' ' (padded_len - String.length header_str)
+  make_padding_writer ~char:' ' oc (padded_len - String.length header_str)
 
 (* The only bound on the header is the file it sits in (gh-ocannl-2654): a length field claiming
    more bytes than follow it is corrupt, and is refused before a buffer of that size is allocated.
