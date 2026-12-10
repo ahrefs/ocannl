@@ -52,6 +52,7 @@ module Device_config = struct
   type runner = {
     mutable owner_device_id : int option;
     queue : Me.CommandQueue.t;
+    log_buffer : (Me.LogState.log_buffer option[@sexp.opaque]);
     event : Me.SharedEvent.t; (* Use SharedEvent for signalling *)
     mutable counter : ullong; (* Next value to signal *)
     mutable fused : (Me.CommandBuffer.t * Me.ComputeCommandEncoder.t) option; [@sexp.opaque]
@@ -395,33 +396,43 @@ module Impl = struct
      command buffer's first report of a GPU hang is classified; see [Metal_failure]. *)
   let classify_failure = Metal_failure.classify_command_buffer_failure ~backend:Device_config.name
 
-  (* Global state for Metal devices. Device discovery is lazy: the singleton [Impl] module
-     initializes at program startup (Backends instantiates it eagerly for nameable types), and
-     enumerating devices there would make runs that never use Metal depend on the Metal runtime
-     (e.g. headless machines). Forced at first device use, where [Context.auto] can catch a failure
-     per call. *)
-  (* Deliberately NOT asserting the array is nonempty: on a Metal-linked machine with no Metal
-     device the assertion fired here, before [get_device] could report [Backend_unavailable], and an
-     [Assert_failure] is never a reason to try the next backend — so an unconfigured [Context.auto]
-     would die instead of falling through to cc (Codex P1 on PR #256). The emptiness is handled
-     where it means something; every indexing use is guarded by an ordinal check. *)
-  let metal_devices : Me.Device.t array Lazy.t = lazy (Me.Device.copy_all_devices ())
+  (* The discovery snapshot and each ordinal's device are published only after initialization
+     succeeds. Readers of the warm path and debug queries never need to take these locks. *)
+  type 'a init_slot = { lock : Stdlib.Mutex.t; published : 'a option Atomic.t }
 
-  (* Captured routine logs per device_id (the device is its own single compute stream). Metal calls
-     log handlers on its own dispatch threads, so the handler is ocaml-metal's native one, which
-     buffers messages C-side and never runs OCaml there (gh-ocannl-1594); [await] drains it on the
-     host thread. *)
-  let stream_logs : (int, Me.LogState.log_buffer) Hashtbl.t = Hashtbl.create (module Int)
+  let init_slot () = { lock = Stdlib.Mutex.create (); published = Atomic.make None }
 
-  (* Device Management *)
-  let num_devs () = Array.length (Lazy.force metal_devices)
-  let devices_cache = lazy (Array.create ~len:(num_devs ()) None)
+  let get_or_init slot ~init =
+    match Atomic.get slot.published with
+    | Some value -> value
+    | None ->
+        Stdlib.Mutex.protect slot.lock (fun () ->
+            match Atomic.get slot.published with
+            | Some value -> value
+            | None ->
+                let value = init () in
+                Atomic.set slot.published (Some value);
+                value)
 
-  (* Builds the device's single compute runner (command queue + sync event), optionally with a
-     debug-log-capturing queue. Returns the runner and the captured-log buffer (if logging is
-     on). *)
+  type discovery = { metal_devices : Me.Device.t array; open_devices : device init_slot array }
+
+  let discovery : discovery init_slot = init_slot ()
+
+  (* Keep discovery off the module initialization path so programs that never use Metal do not need
+     its runtime. An empty snapshot lets [get_device] report the discovery failure that
+     [Context.auto] can fall through on. *)
+  let discover_devices () =
+    get_or_init discovery ~init:(fun () ->
+        let metal_devices = Me.Device.copy_all_devices () in
+        let open_devices = Array.map metal_devices ~f:(fun _ -> init_slot ()) in
+        { metal_devices; open_devices })
+
+  let metal_devices () = (discover_devices ()).metal_devices
+
+  (* Each device is its own single compute stream. The runner owns the queue and its captured log
+     buffer, which Metal's native log handler fills from its dispatch threads. *)
   let spinup_runner metal_device =
-    let queue =
+    let queue, log_buffer =
       if Utils.debug_log_from_routines () then (
         let log_desc = Me.LogStateDescriptor.create () in
         Me.LogStateDescriptor.set_level log_desc Me.LogLevel.Debug;
@@ -432,57 +443,45 @@ module Impl = struct
         let log_buffer = Me.LogState.add_buffered_log_handler log_state in
         let queue_desc = Me.CommandQueueDescriptor.create () in
         Me.CommandQueueDescriptor.set_log_state queue_desc (Some log_state);
-        (* The queue's OCaml value holds the log state, and with it the buffer, through the
-           descriptor's lifetime chain; [stream_logs] holds the buffer too. *)
+        (* The queue's OCaml value holds the log state through the descriptor's lifetime chain. *)
         let created_q = Me.CommandQueue.on_device_with_descriptor metal_device queue_desc in
         (created_q, Some log_buffer))
       else (Me.CommandQueue.on_device metal_device, None)
     in
-    let actual_queue, opt_log_buffer = queue in
-    let shared_event_obj = Me.SharedEvent.on_device metal_device in
-    let counter = Unsigned.ULLong.one in
-    (* Next value = 1 *)
-    ( {
-        owner_device_id = None;
-        queue = actual_queue;
-        event = shared_event_obj;
-        counter;
-        fused = None;
-        committed = 0;
-        in_flight = [];
-        failure = None;
-        abandoned = None;
-      },
-      opt_log_buffer )
+    let event = Me.SharedEvent.on_device metal_device in
+    {
+      owner_device_id = None;
+      queue;
+      log_buffer;
+      event;
+      counter = Unsigned.ULLong.one;
+      fused = None;
+      committed = 0;
+      in_flight = [];
+      failure = None;
+      abandoned = None;
+    }
 
   let get_device ~(ordinal : int) : device =
+    let { metal_devices; open_devices } = discover_devices () in
+    let n = Array.length metal_devices in
     (* See the note in [Cuda_backend.get_device]: no Metal device at all is the discovery failure
        [Context.auto] falls through on; a bad ordinal is a caller error. *)
-    if num_devs () = 0 then
+    if n = 0 then
       raise
       @@ Backend_intf.Backend_unavailable
            { backend = name; detail = "no Metal device on this system" };
-    if ordinal < 0 || num_devs () <= ordinal then
+    if ordinal < 0 || n <= ordinal then
       invalid_arg [%string "Metal_backend.get_device %{ordinal#Int}: invalid ordinal"];
-    let devices_cache = Lazy.force devices_cache in
-    let default () =
-      let metal_device = (Lazy.force metal_devices).(ordinal) in
-      let runner, opt_log_buffer = spinup_runner metal_device in
-      let result_device = make_device metal_device runner ~ordinal in
-      runner.owner_device_id <- Some result_device.device_id;
-      (* The device is its own single compute stream; key captured logs by [device_id]. *)
-      Option.iter opt_log_buffer ~f:(fun log_buffer ->
-          Hashtbl.add_exn stream_logs ~key:result_device.device_id ~data:log_buffer);
-      Stdlib.Gc.finalise (fun (d : device) -> Hashtbl.remove stream_logs d.device_id) result_device;
-      devices_cache.(ordinal) <- Some result_device;
-      result_device
-    in
-    Option.value_or_thunk devices_cache.(ordinal) ~default
+    (* Discovery releases its lock before queue creation, which serializes only this ordinal. *)
+    get_or_init open_devices.(ordinal) ~init:(fun () ->
+        let metal_device = metal_devices.(ordinal) in
+        let runner = spinup_runner metal_device in
+        let device = make_device metal_device runner ~ordinal in
+        runner.owner_device_id <- Some device.device_id;
+        device)
 
-  let num_devices () =
-    (* FIXME: refactor the whole backend interface to use constant num_devices per backend
-       instance *)
-    num_devs ()
+  let num_devices () = Array.length (metal_devices ())
 
   (* --- Event Handling --- *)
   let event_device_id event = event.owner.owner_device_id
@@ -529,7 +528,7 @@ module Impl = struct
        drained by then (it held 10 of 10 runs even without this wait). A message that does arrive
        later is not lost: it is in the next [await]'s drain. *)
     if Utils.debug_log_from_routines () then
-      match Hashtbl.find stream_logs device.device_id with
+      match device.runner.log_buffer with
       | Some log_buffer ->
           (* The drain detaches the batch: if writing it out raises, the batch is lost, never
              written twice. *)
@@ -568,7 +567,7 @@ module Impl = struct
      [Backend_intf.parse_static_properties] for the contract. *)
   let static_properties () =
     let device_properties =
-      Array.mapi (Lazy.force metal_devices) ~f:(fun ordinal device ->
+      Array.mapi (metal_devices ()) ~f:(fun ordinal device ->
           let attributes = Me.Device.get_attributes device in
           Sexp.message "device"
             [
@@ -655,13 +654,12 @@ module Impl = struct
      minimum across devices. [max_threads_per_threadgroup.width] is the device-level 1-D bound;
      a pipeline's [maxTotalThreadsPerThreadgroup] (checked when [link_proc] links the kernel) can
      restrict it further under register pressure. *)
-  (* Memoized behind [lazy] like [metal_devices] itself: device enumeration must not run at
-     backend-module initialization (see the [metal_devices] comment). *)
+  (* Memoized behind [lazy] to keep device queries off the module initialization path. *)
   let hardware_limits =
     let limits =
       lazy
         (let min_over f =
-           Array.map (Lazy.force metal_devices) ~f:(fun d -> f (Me.Device.get_attributes d))
+           Array.map (metal_devices ()) ~f:(fun d -> f (Me.Device.get_attributes d))
            |> Array.min_elt ~compare:Int.compare
          in
          (* The Apple-silicon class (Apple7+: M1 and later). [for_all] is vacuously true on no
@@ -669,8 +667,8 @@ module Impl = struct
             Unreachable in practice (compiling needs a device), but it used to be impossible by the
             discovery assertion, so it is stated rather than assumed. *)
          let apple_silicon =
-           (not (Array.is_empty (Lazy.force metal_devices)))
-           && Array.for_all (Lazy.force metal_devices) ~f:(fun d ->
+           (not (Array.is_empty (metal_devices ())))
+           && Array.for_all (metal_devices ()) ~f:(fun d ->
                Me.Device.supports_family d Me.Device.GPUFamily.Apple7)
          in
          {
@@ -752,7 +750,7 @@ module Impl = struct
               overridable by model_multiprocessors / model_fill_threads. *)
            multiprocessors =
              (let counts =
-                Array.map (Lazy.force metal_devices) ~f:(fun d ->
+                Array.map (metal_devices ()) ~f:(fun d ->
                     gpu_core_count
                       (Unsigned.ULLong.to_int64 (Me.Device.get_attributes d).registry_id))
               in
@@ -794,12 +792,21 @@ module Impl = struct
     fun () -> { (Lazy.force limits) with Backend_intf.codegen_tag = codegen_tag () }
 
   let get_global_debug_info () =
+    let live_stream_logs =
+      match Atomic.get discovery.published with
+      | None -> 0
+      | Some { open_devices; _ } ->
+          Array.count open_devices ~f:(fun slot ->
+              match Atomic.get slot.published with
+              | Some device -> Option.is_some device.runner.log_buffer
+              | None -> false)
+    in
     Sexp.message "metal_global_debug"
       [
         ("live_pools", [%sexp_of: int] @@ Hashtbl.length Slab.pools);
         ("pools_allocated", [%sexp_of: int] @@ Atomic.get Slab.pools_allocated);
         ("pools_freed", [%sexp_of: int] @@ Atomic.get Slab.pools_freed);
-        ("live_stream_logs", [%sexp_of: int] @@ Hashtbl.length stream_logs);
+        ("live_stream_logs", [%sexp_of: int] live_stream_logs);
         ("command_buffers_committed", [%sexp_of: int] @@ Atomic.get command_buffers_committed);
         ("command_buffers_reaped", [%sexp_of: int] @@ Atomic.get command_buffers_reaped);
         ("events_signaled", [%sexp_of: int] @@ Atomic.get events_signaled);
@@ -2202,8 +2209,7 @@ module Impl = struct
   (* Each device's registry ID, by ordinal, read once: [Me.Device.get_attributes] queries every
      attribute and GPU family to answer it, and every resolve keys on it (gh-ocannl-1675). *)
   let registry_ids =
-    lazy
-      (Array.map (Lazy.force metal_devices) ~f:(fun d -> (Me.Device.get_attributes d).registry_id))
+    lazy (Array.map (metal_devices ()) ~f:(fun d -> (Me.Device.get_attributes d).registry_id))
 
   (* Removes the [<name>.part<k>.metal] artifacts an earlier link of this name left, which are not
      this link's. [.part<k>] is a spelling no routine name takes. *)

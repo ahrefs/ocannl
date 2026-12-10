@@ -3,3 +3,5 @@ both contexts from the concurrent open run a routine-logged kernel cleanly with 
 concurrent cold two-domain open of ordinal 0 initializes driver and device once with no race: true
 concurrent guarded and unwrapped open of ordinal 0 under device_init_deadline completes without deadlock and creates one stream: true
 concurrent CUDA opens configure printf FIFO once to at least the requested size: true
+concurrent cold Metal opens share one device and command queue: true
+concurrent Metal opens after discovery share one device and command queue: true
