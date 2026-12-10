@@ -3966,41 +3966,28 @@ let all_rows_w_origin update_step =
 
 let fresh_proj_ids update =
   let resolved_padding = ref [] in
-  let inferred_padding = ref [] in
   let no_padding = Ir.Ops.{ left = 0; right = 0 } in
-  (* [locked = None]: the tensor node's layout is not committed yet — register the shape's padding
-     (if any) as inferred. [locked = Some (arr_opt, _, _)]: the tnode's padding lazy is forced, so
-     the buffer layout is committed — register the TNODE's padding (zeros when unpadded) as resolved
-     for every axis, so that [Row.solve_proj_equations] rejects later demands exceeding it (a
-     forced-at-[None] node registering nothing would silently lose the halo; see
-     [check_and_update_padding]), together with the node's name and whether it committed at
-     creation, so the refusal names the operand and the remedy that applies (gh-ocannl-2041).
+  (* For a tensor node whose padding lazy is already forced (its buffer layout is committed),
+     register the TNODE's padding (zeros when unpadded) as resolved for every axis, so that
+     [Row.solve_proj_equations] rejects later demands exceeding it (a forced-at-[None] node
+     registering nothing would silently lose the halo; see [check_and_update_padding]), together
+     with the node's name and whether it committed at creation, so the refusal names the operand and
+     the remedy that applies (gh-ocannl-2041). Uncommitted shapes register nothing: each step
+     derives only its own padding demand and merges it into the shape's [*_padding] in
+     [derive_projections], without propagating earlier steps' inferred padding across operations.
      [offset] is the axis position within the tnode's padding array (axis order batch;output;input,
      cf. {!to_padding}). Returns the offset advanced past this row. *)
-  let fetch_padding ~locked row row_padding ~offset =
-    let dims = Array.of_list (row.Row.beg_dims @ row.Row.dims) in
-    (match locked with
-    | None ->
-        Option.iter row_padding ~f:(fun padding ->
-            Array.iter2_exn dims padding ~f:(fun d p ->
-                match d with
-                | Row.Dim { proj_id = Some proj_id; _ } | Row.Sym { sym_proj_id = Some proj_id; _ }
-                  ->
-                    inferred_padding := (proj_id, p) :: !inferred_padding
-                | _ -> ()))
-    | Some (locked_arr, operand, at_creation) ->
-        Array.iteri dims ~f:(fun i d ->
-            let p =
-              match locked_arr with
-              | Some arr when offset + i < Array.length arr -> arr.(offset + i)
-              | _ -> no_padding
-            in
-            match d with
-            | Row.Dim { proj_id = Some proj_id; _ } | Row.Sym { sym_proj_id = Some proj_id; _ } ->
-                resolved_padding :=
-                  (proj_id, Row.{ padding = p; operand; at_creation }) :: !resolved_padding
-            | _ -> ()));
-    offset + Array.length dims
+  let register_resolved_padding ~locked_arr ~operand ~at_creation row ~offset =
+    List.fold (row.Row.beg_dims @ row.Row.dims) ~init:offset ~f:(fun i d ->
+        let p =
+          match locked_arr with Some arr when i < Array.length arr -> arr.(i) | _ -> no_padding
+        in
+        (match d with
+        | Row.Dim { proj_id = Some proj_id; _ } | Row.Sym { sym_proj_id = Some proj_id; _ } ->
+            resolved_padding :=
+              (proj_id, Row.{ padding = p; operand; at_creation }) :: !resolved_padding
+        | _ -> ());
+        i + 1)
   in
   let fresh_shape (sh : t) =
     (* Mint in batch, input, output order (labelled arguments evaluate right to left). *)
@@ -4008,14 +3995,14 @@ let fresh_proj_ids update =
     let input = Row.fresh_row_proj sh.input in
     let output = Row.fresh_row_proj sh.output in
     set_rows sh ~batch ~input ~output;
-    let locked =
-      match Ir.Tnode.find ~id:sh.id with
-      | Some tn when Lazy.is_val tn.Ir.Tnode.padding -> (
-          (* [Lazy.is_val] can be true for a lazy currently being forced (forcing it raises
-             [Lazy.Undefined]) — mid-force means this very derivation is part of committing the
-             tnode's layout, so the padding is not settled yet: treat as not locked. *)
-          try
-            let p = Lazy.force tn.Ir.Tnode.padding in
+    match Ir.Tnode.find ~id:sh.id with
+    | Some tn when Lazy.is_val tn.Ir.Tnode.padding -> (
+        (* [Lazy.is_val] can be true for a lazy currently being forced (forcing it raises
+           [Lazy.Undefined]) — mid-force means this very derivation is part of committing the
+           tnode's layout, so the padding is not settled yet: treat as not locked. *)
+        match Lazy.force tn.Ir.Tnode.padding with
+        | exception Lazy.Undefined -> ()
+        | p ->
             (* Reconcile the committed neutral element into the shape: nodes created with an
                already-padded layout (e.g. [wrap_padded]) commit their [padded_value] at creation
                while the shape's [padding_elem] starts unknown — without this, a later
@@ -4038,16 +4025,18 @@ let fresh_proj_ids update =
                               Nn_blocks.max_pool2d_copy)"],
                            [ Shape_mismatch [ sh ] ] ))
             | None -> ());
-            Some
-              ( Option.map ~f:fst p,
-                [%string "#%{tn.Ir.Tnode.id#Int} %{Ir.Tnode.label_name tn}"],
-                tn.Ir.Tnode.layout_at_creation )
-          with Lazy.Undefined -> None)
-      | _ -> None
-    in
-    let offset = fetch_padding ~locked sh.batch sh.batch_padding ~offset:0 in
-    let offset = fetch_padding ~locked sh.output sh.output_padding ~offset in
-    ignore (fetch_padding ~locked sh.input sh.input_padding ~offset : int)
+            let locked_arr = Option.map ~f:fst p in
+            let operand = [%string "#%{tn.Ir.Tnode.id#Int} %{Ir.Tnode.label_name tn}"] in
+            let at_creation = tn.Ir.Tnode.layout_at_creation in
+            let offset =
+              register_resolved_padding ~locked_arr ~operand ~at_creation sh.batch ~offset:0
+            in
+            let offset =
+              register_resolved_padding ~locked_arr ~operand ~at_creation sh.output ~offset
+            in
+            ignore
+              (register_resolved_padding ~locked_arr ~operand ~at_creation sh.input ~offset : int))
+    | _ -> ()
   in
   fresh_shape update.shape;
   (match update.logic with
@@ -4065,7 +4054,7 @@ let fresh_proj_ids update =
       fresh_shape sh2;
       fresh_shape sh3
   | Block { rhses; _ } -> List.iter rhses ~f:fresh_shape);
-  (!resolved_padding, !inferred_padding)
+  !resolved_padding
 
 let%debug4_sexp row_to_dims (row : Row.t) : int array =
   let open Row in
@@ -4209,9 +4198,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
     @@ Utils.User_error "derive_projections: projections already computed for this update_step";
   let original_step = update_step in
   let update_step, dealiased = dealias_operands update_step in
-  let resolved_padding, _old_inferred_padding = fresh_proj_ids update_step in
-  (* We will not use the old inferred padding so that we can derive precisely the padding
-     contributed by this step. *)
+  let resolved_padding = fresh_proj_ids update_step in
   let _debug_update_step : update_step = update_step in
   let sizing = ref [] in
   let (proj_axis_env, zero_perms, ineqs) : proj_axis_env * zero_permissions * Row.constraint_ list =
