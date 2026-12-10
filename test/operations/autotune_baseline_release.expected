@@ -1,0 +1,16 @@
+control: baseline released its working pools before the first candidate compiled: true
+control: baseline released its context before the first candidate compiled: true
+control: baseline pools were freed rather than dropped: true
+control: winner ships and computes the reference values: true
+control: releasing the shipped winner returns live working pools to baseline: true
+control: releasing the shipped winner returns unreleased contexts to baseline: true
+preflight failure: injection fired on the baseline: true
+preflight failure: original preflight exception propagates unwrapped: true
+preflight failure: report records Pre_search_failure at Preflight for baseline: true
+preflight failure: baseline working pools are freed: true
+preflight failure: baseline context is released: true
+preflight failure: baseline pool free ran: true
+non-fatal double failure: Finalize_before_free fired during baseline cleanup: true
+non-fatal double failure: release_quietly absorbs cleanup error and propagates preflight: true
+fatal double failure: Finalize_before_free fired during baseline cleanup: true
+fatal double failure: Sys.Break propagates unwrapped (not Exn.Finally): true

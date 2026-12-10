@@ -10364,90 +10364,98 @@ module Make (D : Driver) = struct
           in
           let baseline_ms =
             match baseline with
-            | Some b ->
+            | Some b -> (
                 (* gh-ocannl-550, gh-ocannl-1326: a linked baseline is device memory the pool table
                    roots, invisible to the GC, so release it as soon as timing finishes or fails —
                    on failure it never reaches the beam, and a caller that contains a write-free
                    preflight decline or backend-classified failure goes on to another arm or
-                   retries. *)
-                Exn.protect
-                  ~finally:(fun () -> release_quietly ~what:"the baseline compile" b.cctx)
-                  ~f:(fun () ->
-                    (* Still uncaught in the sense that matters — the caller sees the same exception
-                       [D.run] would raise, unwrapped and with its own backtrace. The tagging is
-                       only so the report can name the phase (pre-dispatch validation vs. launch vs.
-                       sync) before it propagates.
+                   retries. Release directly rather than through [Exn.protect] so a process-fatal
+                   exception from [release_quietly] (e.g. [Sys.Break]) propagates unwrapped instead
+                   of as [Exn.Finally]. *)
+                let time_baseline () =
+                  (* Still uncaught in the sense that matters — the caller sees the same exception
+                     [D.run] would raise, unwrapped and with its own backtrace. The tagging is only
+                     so the report can name the phase (pre-dispatch validation vs. launch vs. sync)
+                     before it propagates.
 
-                       The lineage effect is NOT optional, though, and it is why this consults the
-                       backend's classifier like the candidate timing below (gh-ocannl-550): a
-                       baseline launch that may have written buffers leaves the lineage unusable,
-                       and a caller that CONTAINS this failure — [Train.tune_placements] does, per
-                       arm — would otherwise go on to time its other arm against buffers the failed
-                       baseline had already modified. Proven write-free, the routine's execution
-                       claim is withdrawn instead; unattributed, the device's state is unknown and
-                       the lineage is condemned, exactly as an unattributed candidate launch failure
-                       condemns it. *)
-                    let condemn phase exn =
-                      match phase with
-                      (* Nothing to judge and nothing to withdraw (gh-ocannl-564): the routine never
-                         ran, and the execution claim is only made after a dispatch. Without this
-                         arm an unsatisfied dependency would fall to [None] below on every C backend
-                         and condemn the lineage the caller is meant to fix and retry in. *)
-                      | Outcome.Preflight -> ()
-                      | _ -> (
-                          match D.failure_classifier b.cctx phase exn with
-                          | Some
-                              { Ir.Schedule_outcome.execution_effect = Outcome.No_device_writes; _ }
-                            ->
-                              D.rollback_execution b.cctx (D.routine_id b.routine)
-                          | Some _ | None ->
-                              D.poison_lineage b.cctx ~routine_name:(D.routine_name b.routine) exn)
-                    in
-                    match
-                      (* Lineage-wide validation, tagged so [condemn] above reads it for what it is
-                         — pre-dispatch, nothing to withdraw — and raised here rather than inside
-                         the timing so a baseline failure keeps propagating as the pre-search
-                         failure it is. This is the site that made the containment gap invisible on
-                         the C backends: the serial baseline is dispatched there, hits this first,
-                         and takes the search down with the caller's error, where a GPU backend
-                         refuses the baseline outright (gh-ocannl-532) and never reaches it
-                         (gh-ocannl-569). *)
-                      Outcome.tag Outcome.Preflight (fun () ->
-                          D.check_lineage_runnable b.cctx b.routine);
-                      (* gh-ocannl-1621: the search's first window, so this takes the snapshot.
-                         Tagged pre-dispatch like the check above: nothing has run, so a failure
-                         here withdraws nothing and condemns nothing, and propagates as the
-                         pre-search failure. *)
-                      Outcome.tag Outcome.Preflight before_timing_window;
-                      progress_stage "baseline_timing";
-                      (* gh-ocannl-1666: the one window that is bounded ({!window_bounded}). *)
-                      time_routine ~label:"baseline" ~on_retry ~on_call:on_baseline_call
-                        ~tag_failures:true ~window_bound_ms:baseline_window_ms ~timing ~repeats
-                        b.cctx b.routine
-                    with
-                    | timing_result -> (
-                        let timing_result =
-                          apply_measurement_seam ~label:"baseline" ~digest:base_digest timing_result
-                        in
-                        baseline_timing_result := Some timing_result;
-                        match admitted_timing_ms timing_result with
-                        | Some ms -> ms
-                        | None ->
-                            let refusal = timing_admission timing_result in
-                            baseline_refusal := Some refusal;
-                            logf "baseline timing refused: %s" (refusal_reason refusal);
-                            Float.infinity)
-                    | exception Outcome.Raised_at (phase, exn, backtrace) ->
-                        condemn phase exn;
-                        emit_pre_search_failure ~base:(census ()) ~phase
-                          ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
-                        Stdlib.Printexc.raise_with_backtrace exn backtrace
-                    | exception exn ->
-                        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                        condemn Outcome.Launch exn;
-                        emit_pre_search_failure ~base:(census ()) ~phase:Outcome.Launch
-                          ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
-                        Stdlib.Printexc.raise_with_backtrace exn backtrace)
+                     The lineage effect is NOT optional, though, and it is why this consults the
+                     backend's classifier like the candidate timing below (gh-ocannl-550): a
+                     baseline launch that may have written buffers leaves the lineage unusable, and
+                     a caller that CONTAINS this failure — [Train.tune_placements] does, per arm —
+                     would otherwise go on to time its other arm against buffers the failed baseline
+                     had already modified. Proven write-free, the routine's execution claim is
+                     withdrawn instead; unattributed, the device's state is unknown and the lineage
+                     is condemned, exactly as an unattributed candidate launch failure condemns
+                     it. *)
+                  let condemn phase exn =
+                    match phase with
+                    (* Nothing to judge and nothing to withdraw (gh-ocannl-564): the routine never
+                       ran, and the execution claim is only made after a dispatch. Without this arm
+                       an unsatisfied dependency would fall to [None] below on every C backend and
+                       condemn the lineage the caller is meant to fix and retry in. *)
+                    | Outcome.Preflight -> ()
+                    | _ -> (
+                        match D.failure_classifier b.cctx phase exn with
+                        | Some
+                            { Ir.Schedule_outcome.execution_effect = Outcome.No_device_writes; _ }
+                          ->
+                            D.rollback_execution b.cctx (D.routine_id b.routine)
+                        | Some _ | None ->
+                            D.poison_lineage b.cctx ~routine_name:(D.routine_name b.routine) exn)
+                  in
+                  match
+                    (* Lineage-wide validation, tagged so [condemn] above reads it for what it is —
+                       pre-dispatch, nothing to withdraw — and raised here rather than inside the
+                       timing so a baseline failure keeps propagating as the pre-search failure it
+                       is. This is the site that made the containment gap invisible on the C
+                       backends: the serial baseline is dispatched there, hits this first, and takes
+                       the search down with the caller's error, where a GPU backend refuses the
+                       baseline outright (gh-ocannl-532) and never reaches it (gh-ocannl-569). *)
+                    Outcome.tag Outcome.Preflight (fun () ->
+                        D.check_lineage_runnable b.cctx b.routine);
+                    (* gh-ocannl-1621: the search's first window, so this takes the snapshot. Tagged
+                       pre-dispatch like the check above: nothing has run, so a failure here
+                       withdraws nothing and condemns nothing, and propagates as the pre-search
+                       failure. *)
+                    Outcome.tag Outcome.Preflight before_timing_window;
+                    progress_stage "baseline_timing";
+                    (* gh-ocannl-1666: the one window that is bounded ({!window_bounded}). *)
+                    time_routine ~label:"baseline" ~on_retry ~on_call:on_baseline_call
+                      ~tag_failures:true ~window_bound_ms:baseline_window_ms ~timing ~repeats b.cctx
+                      b.routine
+                  with
+                  | timing_result -> (
+                      let timing_result =
+                        apply_measurement_seam ~label:"baseline" ~digest:base_digest timing_result
+                      in
+                      baseline_timing_result := Some timing_result;
+                      match admitted_timing_ms timing_result with
+                      | Some ms -> ms
+                      | None ->
+                          let refusal = timing_admission timing_result in
+                          baseline_refusal := Some refusal;
+                          logf "baseline timing refused: %s" (refusal_reason refusal);
+                          Float.infinity)
+                  | exception Outcome.Raised_at (phase, exn, backtrace) ->
+                      condemn phase exn;
+                      emit_pre_search_failure ~base:(census ()) ~phase ~candidate:(Some "baseline")
+                        ~detail:(Exn.to_string exn) ();
+                      Stdlib.Printexc.raise_with_backtrace exn backtrace
+                  | exception exn ->
+                      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                      condemn Outcome.Launch exn;
+                      emit_pre_search_failure ~base:(census ()) ~phase:Outcome.Launch
+                        ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
+                      Stdlib.Printexc.raise_with_backtrace exn backtrace
+                in
+                match time_baseline () with
+                | ms ->
+                    release_quietly ~what:"the baseline compile" b.cctx;
+                    ms
+                | exception exn ->
+                    let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                    release_quietly ~what:"the baseline compile" b.cctx;
+                    Stdlib.Printexc.raise_with_backtrace exn backtrace)
             | None -> Float.infinity
           in
           let baseline_timed = baseline_dispatched && Float.is_finite baseline_ms in
