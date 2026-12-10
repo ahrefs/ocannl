@@ -2547,6 +2547,12 @@ let subst_row_constraint stage env constr =
   subst_row_constraint_impl ~subst_in_dim:(subst_dim env) ~get_dim_val:(get_dim_val env) stage
     constr
 
+(* How an arm of [apply_row_constraint] concludes (gh-ocannl-2772). [Settled] discharges the
+   constraint into what the arm derived. [Pending] waits for more shape inference: the constraint is
+   requeued whole unless the store phase holds it on [r]'s row variable, so an arm that waits cannot
+   drop an unstored constraint (gh-ocannl-2736). *)
+type row_constraint_outcome = Settled of Env_result.t | Pending of constraint_ list * environment
+
 (* Both functions terminate with no depth bound (gh-ocannl-2635, gh-ocannl-2679):
    [apply_row_constraint] recurses at most once (from a [Strided_var] total whose variable is solved
    to a [Num_elems] or [Range_elems] one, which substitution never turns back into a [Strided_var]),
@@ -2617,8 +2623,18 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
                           true,
                           true )))
     in
+    (* The requeue goes first: [solve_inequalities] reverses the emitted list, so the retry sees
+       what the arm derived (the GLB arm's closed middle). *)
+    let conclude = function
+      | Settled result -> result
+      | Pending (derived, env) ->
+          if stored then Env_result.make derived env
+          else Env_result.make (Rows_constr { r = One_row r; constr; origin } :: derived) env
+    in
+    conclude
+    @@
     match (r, constr) with
-    | _ when stored && not updated -> Env_result.make extras env
+    | _ when stored && not updated -> Pending (extras, env)
     | _, Unconstrained -> assert false
     | _, Total_elems { numerator = Strided_var { coeff; var; denom; round_up }; divided_by = []; _ }
       when is_stage2_up stage && Option.is_some (get_dim_val env var) ->
@@ -2631,9 +2647,10 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
             Range_elems { lo = (coeff_val * (v - 1) / denom) + 1; hi = coeff_val * v / denom }
           else Num_elems (coeff_val * v / denom)
         in
-        apply_row_constraint stage origin r
-          (Total_elems { numerator; divided_by = []; keep_axis = false })
-          env
+        Settled
+          (apply_row_constraint stage origin r
+             (Total_elems { numerator; divided_by = []; keep_axis = false })
+             env)
     | ( { beg_dims; dims; bcast = Broadcastable; _ },
         Total_elems { numerator = Strided_var { coeff; var; denom; round_up }; divided_by = []; _ }
       )
@@ -2643,9 +2660,10 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
         let coeff : int = Utils.safe_force coeff in
         match solve_strided_var ~coeff_val:coeff ~denom ~round_up d with
         | Some v ->
-            Env_result.make
-              (Dim_eq { d1 = Var var; d2 = get_default_dim ~d:v (); origin } :: extras)
-              env
+            Settled
+              (Env_result.make
+                 (Dim_eq { d1 = Var var; d2 = get_default_dim ~d:v (); origin } :: extras)
+                 env)
         | None ->
             raise
             @@ Shape_error
@@ -2688,7 +2706,7 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
             | _ -> env
           in
           match (numerator, vars, divided_by) with
-          | Num_elems 1, [], [] -> Env_result.make extras env
+          | Num_elems 1, [], [] -> Settled (Env_result.make extras env)
           | Num_elems _, [], [] ->
               raise
               @@ Shape_error
@@ -2697,7 +2715,7 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
           | Range_elems { lo; hi }, [], [] ->
               (* Slack window: after dividing by the closed rows' product, the remaining total is 1
                  iff the actual total falls within the window. *)
-              if lo <= 1 && 1 <= hi then Env_result.make extras env
+              if lo <= 1 && 1 <= hi then Settled (Env_result.make extras env)
               else
                 let size = if hi < 1 then "big" else "small" in
                 raise
@@ -2705,24 +2723,21 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
                      ( "apply_row_constraint: Total_elems slack window failed, shape is too " ^ size,
                        [ Row_mismatch [ r ] ] )
           | Num_elems n, [ v ], [] | Num_elems n, [], [ v ] ->
-              Env_result.make
-                (Dim_eq { d1 = Var v; d2 = get_default_dim ~d:n (); origin } :: extras)
-                env
+              Settled
+                (Env_result.make
+                   (Dim_eq { d1 = Var v; d2 = get_default_dim ~d:n (); origin } :: extras)
+                   env)
           | Num_elems 1, vs1, vs2 ->
-              Env_result.make
-                (List.map
-                   ~f:(fun v -> Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:46 (); origin })
-                   (vs1 @ vs2)
-                @ extras)
-                env
-          | _ ->
-              if stored then Env_result.make extras env
-              else Env_result.make (Rows_constr { r = One_row r; constr; origin } :: extras) env
-          (* Wait for more shape inference. *)
-        with Given_up ->
-          if stored then Env_result.make extras env
-          else Env_result.make (Rows_constr { r = One_row r; constr; origin } :: extras) env
-            (* Wait for more shape inference. *))
+              Settled
+                (Env_result.make
+                   (List.map
+                      ~f:(fun v ->
+                        Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:46 (); origin })
+                      (vs1 @ vs2)
+                   @ extras)
+                   env)
+          | _ -> Pending (extras, env)
+        with Given_up -> Pending (extras, env))
     (* Once stored, [constr] is what [v] holds: the conjunction of the constraint reduced by [r]'s
        flanks with [v]'s earlier one, no longer a constraint on [r]. Matching it against [r]'s
        flanks would close [v] to empty and pair its dims with the flank axes (gh-ocannl-2632), so a
@@ -2739,16 +2754,18 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
                    "apply_row_constraint: Exact constraint failed, the open row has at least \
                     %{row_len#Int} axes but the constraint has %{exact_len#Int} axes"],
                  [ Row_mismatch [ r ] ] );
-        Env_result.make
-          (Row_eq
-             {
-               r1 = row_of_var v r.prov;
-               r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov = r.prov };
-               origin;
-             }
-           :: List.map2_exn exact_dims (beg_dims @ dims) ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin })
-          @ extras)
-          env
+        Settled
+          (Env_result.make
+             (Row_eq
+                {
+                  r1 = row_of_var v r.prov;
+                  r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov = r.prov };
+                  origin;
+                }
+              :: List.map2_exn exact_dims (beg_dims @ dims) ~f:(fun d1 d2 ->
+                  Dim_eq { d1; d2; origin })
+             @ extras)
+             env)
     | ( { bcast = Row_var v; _ },
         Total_elems { numerator = Strided_var { coeff; var = _; denom; _ }; divided_by = []; _ } )
       when is_stage2_up stage -> (
@@ -2764,33 +2781,21 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
                   List.filter glb_dims ~f:(function Dim { d; _ } -> d > 1 | _ -> false)
                 in
                 if List.length greater_than_one <= 1 then
-                  let ineqs = Row_eq { r1 = row_of_var v r.prov; r2 = glb; origin } :: extras in
-                  (* An unstored total still constrains the counter and all flanks of [r].
-                     [solve_inequalities] reverses the emitted list, so putting the retry before
-                     [Row_eq] ensures the retry sees the closed middle. *)
-                  let ineqs =
-                    if stored then ineqs else Rows_constr { r = One_row r; constr; origin } :: ineqs
-                  in
-                  Env_result.make ineqs env
-                else if stored then Env_result.make extras env
-                else Env_result.make (Rows_constr { r = One_row r; constr; origin } :: extras) env
-            | _ ->
-                if stored then Env_result.make extras env
-                else Env_result.make (Rows_constr { r = One_row r; constr; origin } :: extras) env)
-        | _ ->
-            if stored then Env_result.make extras env
-            else Env_result.make (Rows_constr { r = One_row r; constr; origin } :: extras) env)
-    | { bcast = Row_var _; _ }, _ ->
-        if stored then Env_result.make extras env
-        else Env_result.make (Rows_constr { r = One_row r; constr; origin } :: extras) env
-          (* Wait for more shape inference. *)
+                  (* Closing the middle to its GLB does not discharge the total: an unstored total
+                     still constrains the counter and all flanks of [r], so the arm stays
+                     [Pending]. *)
+                  Pending (Row_eq { r1 = row_of_var v r.prov; r2 = glb; origin } :: extras, env)
+                else Pending (extras, env)
+            | _ -> Pending (extras, env))
+        | _ -> Pending (extras, env))
+    | { bcast = Row_var _; _ }, _ -> Pending (extras, env)
     | { beg_dims; dims; bcast = Broadcastable; _ }, Exact exact_dims -> (
         (* The store phase stores nothing for a closed row. *)
         assert (not stored);
         let row_dims = beg_dims @ dims in
         (* A closed row takes exactly the constraint's axes: no row variable absorbs a surplus. *)
         match List.map2 exact_dims row_dims ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin }) with
-        | Ok eqs -> Env_result.make (eqs @ extras) env
+        | Ok eqs -> Settled (Env_result.make (eqs @ extras) env)
         | Unequal_lengths ->
             let row_len = List.length row_dims and exact_len = List.length exact_dims in
             raise
