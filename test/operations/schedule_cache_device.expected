@@ -5,6 +5,8 @@ identity queries preserve conservative construction limits: true
 the cache key's limits projection preserves the record's field order and values: true
 a concrete context's identity is stable: true
 the available identity contains concrete device facts: true
+CUDA timing identity records the observed driver and NVRTC versions: true
+CUDA timing identity keys the NVIDIA driver build where procfs records one: true
 device, driver and compiler changes independently separate schedule keys: true
 device, driver and compiler changes independently separate placement keys: true
 unavailable identity produces no key for either store: true

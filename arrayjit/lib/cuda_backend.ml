@@ -182,6 +182,23 @@ let cuda_include_options () =
       then [ "-I/usr/local/cuda/include" ]
       else []
 
+(* cuDriverGetVersion reports the driver's CUDA API level. Driver builds that implement the same API
+   can still produce different timings. *)
+let driver_build () = Utils.capability_file "/proc/driver/nvidia/version"
+
+let timing_toolchain () =
+  let api =
+    try Some ("driver_api", [%sexp_of: int] (Cu.driver_get_version ()))
+    with Cu.Cuda_error _ -> None
+  in
+  let nvrtc =
+    try Some ("nvrtc", [%sexp_of: int * int] (Nvrtc.version ())) with Nvrtc.Nvrtc_error _ -> None
+  in
+  let build = Option.map (driver_build ()) ~f:(fun s -> ("driver_build", Sexp.Atom s)) in
+  match List.filter_opt [ api; nvrtc; build ] with
+  | [] -> None
+  | fields -> Some (Sexp.to_string (Sexp.message "cuda_toolchain" fields))
+
 module Impl : sig
   include Ir.Backend_impl.Lowered_backend
 
@@ -2213,8 +2230,6 @@ end = struct
      minimum across devices, so code compiled once is valid wherever it links. *)
   (* Memoized behind [lazy]: driver init and device enumeration must not run at backend-module
      initialization ([num_devices] forces [ensure_initialized]). *)
-  (* Concrete static capabilities separate mixed devices without changing the conservative
-     construction limits. Driver/runtime/header provenance remains a documented separate concern. *)
   let timing_identity (device : device) =
     try
       let attributes = Cu.Device.get_attributes device.dev.dev in
@@ -2245,7 +2260,7 @@ end = struct
                      [%sexp_of: int] attributes.max_registers_per_multiprocessor );
                    ("warp_size", [%sexp_of: int] attributes.warp_size);
                  ]);
-          toolchain_signature = None (* Driver/compiler provenance is tracked in gh-ocannl-1026. *);
+          toolchain_signature = timing_toolchain ();
         }
     with Cu.Cuda_error _ -> None
 
@@ -2601,5 +2616,4 @@ let host_capabilities () =
         (List.find_map (cuda_include_options ()) ~f:(String.chop_prefix ~prefix:"-I")) );
   ]
   @ Option.to_list
-      (Option.map (Utils.capability_file "/proc/driver/nvidia/version") ~f:(fun version ->
-           ("cuda_driver_version", version)))
+      (Option.map (driver_build ()) ~f:(fun version -> ("cuda_driver_version", version)))
