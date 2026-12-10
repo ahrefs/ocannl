@@ -15,7 +15,7 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 #
-# Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 57, 58, 93, 78, 88), #device (75, 76, 77, 91, 106), #hermetic (70).
+# Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 57, 58, 93, 78, 88), #device (75, 76, 77, 91, 106, 128), #hermetic (70).
 #
 # Legs:
 #  29. the dxg width cap is injected, announced on stderr, written into the run
@@ -108,6 +108,11 @@
 #      answers --read=backend (through test/config/config_reads.ml), ocannl_slot_kind asks Test_scan.Slot_kind and
 #      prints the grammar batch_resolve parses, and Slot_kind's config_dirs is
 #      BATCH_CONFIG_DIRS.
+# 128. the constructor probe's OCAMLPARAM reaches the batch's build and the
+#      reachability tool only; the backend readers and device probe build
+#      with it unset, and a helper the probe's edit breaks is rebuilt once
+#      with warnings non-fatal, a failed reader attempt's output kept out of
+#      the run's log.
 #  93 sits after leg 58: a tree carrying a backend marker env_var_deps refuses
 #      (gh-ocannl-1652's chip) is MARKER REFUSED, exit 2, before the slot and
 #      dune -- naming the marker's dune file and line in the digest and the
@@ -1585,6 +1590,80 @@ fi
 if [ -z "$probe_detail" ]; then report 0 "$probe_label"; else report 1 "$probe_label" "$probe_detail"; fi
 }
 harness_leg_run '76: the device probe #device' leg_76
+
+# The fixture stands in for Dune's build products so the runner must issue
+# its helper builds. Slot_kind's own cases pin its diagnostic allowlist, so
+# here the reachability stand-in records the OCAMLPARAM it ran under: the
+# caller's, which it classifies, not the helpers' scrubbed one.
+leg_128() {
+  local label="OCAMLPARAM reaches the requested build and stays out of helper builds"
+  local param='_,warn-error=-a,error-style=short' calls=$TMP/ocamlparam.calls
+  local reach_env=$TMP/ocamlparam.reach-env
+  local build=$TMP/ocamlparam-build readers=./test/config/ocannl_read_config.exe
+  readers="$readers ./test/config/ocannl_slot_kind.exe"
+  mkdir -p "$build/default/test/config"
+  cp "$batch_reader" "$build/default/test/config/ocannl_read_config.exe"
+  cp "$batch_reach" "$build/default/test/config/ocannl_slot_kind.exe"
+
+  : >"$calls"
+  : >"$reach_env"
+  OCAMLPARAM=$param REPEAT_TEST_OCAMLPARAM_CALLS=$calls FAKE_REACH_OCAMLPARAM=$reach_env \
+    DUNE_BUILD_DIR=$build OCANNL_TOOL_READ_CONFIG= OCANNL_TOOL_SLOT_KIND= FAKE_REACH=end \
+    slot_probe ocamlparam-cpu hold cc cc run build @check
+  if [ "$argv_rc" = 0 ] &&
+     [ "$slot_calls" = "execution slot --wait 600 --cpu -- dune build @check" ] &&
+     [ "$(cat "$calls")" = "build $readers: <unset>
+build @check: $param" ] &&
+     [ "$(cat "$reach_env")" = "$param" ]; then
+    report 0 "$label (CPU)"
+  else
+    report 1 "$label (CPU)" \
+      "exit $argv_rc; slot: $slot_calls; dune: $(cat "$calls"); reach saw: $(cat "$reach_env")"
+  fi
+
+  # A probe's edit breaks the scrubbed reader build: the retry relaxes warnings
+  # alone, the reachability tool still classifies the caller's OCAMLPARAM, and
+  # the run's log never sees the failed attempt.
+  : >"$calls"
+  : >"$reach_env"
+  OCAMLPARAM=$param REPEAT_TEST_OCAMLPARAM_CALLS=$calls FAKE_REACH_OCAMLPARAM=$reach_env \
+    REPEAT_TEST_HELPERS_NEED_OCAMLPARAM=1 \
+    DUNE_BUILD_DIR=$build OCANNL_TOOL_READ_CONFIG= OCANNL_TOOL_SLOT_KIND= FAKE_REACH=end \
+    slot_probe ocamlparam-retry hold cc cc run build @check
+  if [ "$argv_rc" = 0 ] &&
+     [ "$slot_calls" = "execution slot --wait 600 --cpu -- dune build @check" ] &&
+     [ "$(cat "$calls")" = "build $readers: <unset>
+build $readers: _,warn-error=-a
+build @check: $param" ] &&
+     [ "$(cat "$reach_env")" = "$param" ] &&
+     [ -f "$argv_dir/log" ] && ! grep -q 'fixture probe constructor' "$argv_dir/log"; then
+    report 0 "$label (reader retry)"
+  else
+    report 1 "$label (reader retry)" \
+      "exit $argv_rc; slot: $slot_calls; dune: $(cat "$calls"); reach saw: $(cat "$reach_env"); log: ${argv_dir:-<none>}/log"
+  fi
+
+  # The GPU path reaches the device probe's build under its slot, which the
+  # probe's edit breaks as it breaks the readers: each is retried once. The
+  # fixture supplies no probe binary, so the runner starts the batch after it.
+  if [ "$(uname -s)" != Darwin ]; then
+    : >"$calls"
+    OCAMLPARAM=$param REPEAT_TEST_OCAMLPARAM_CALLS=$calls REPEAT_TEST_HELPERS_NEED_OCAMLPARAM=1 \
+      DUNE_BUILD_DIR=$build OCANNL_TOOL_READ_CONFIG= OCANNL_TOOL_SLOT_KIND= OCANNL_TOOL_DEVICE_PROBE= \
+      slot_probe ocamlparam-gpu hold hip cc run build @cheap
+    if [ "$argv_rc" = 0 ] &&
+       [ "$(cat "$calls")" = "build $readers: <unset>
+build $readers: _,warn-error=-a
+build ./bin/device_props.exe: <unset>
+build ./bin/device_props.exe: _,warn-error=-a
+build @cheap: $param" ]; then
+      report 0 "$label (GPU fixture)"
+    else
+      report 1 "$label (GPU fixture)" "exit $argv_rc; dune: $(cat "$calls")"
+    fi
+  fi
+}
+harness_leg_run '128: OCAMLPARAM is isolated from helper builds #device' leg_128
 
 # Leg 77: `plan` reports the probe and the per-test cap, and asks no device.
 leg_77() {

@@ -971,10 +971,15 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   The leading `_` in `OCAMLPARAM` appends flags after Dune's dev `-warn-error` so warning 8 stays
   non-fatal without changing profiles; a fresh `--build-dir` keeps `_build/` clean and bypasses
   local memo, while `--cache=disabled` stops Dune's shared cache from restoring compiled objects
-  without re-emitting their warnings on a repeated probe. Because `OCAMLPARAM` is set, `test-run.sh`
-  classifies the batch as unread-backend and takes a normal slot (never wrap it inside a `--cpu`
-  slot on a Linux GPU box). Before reverting the probe edit (so source positions match the compiled
-  files with zero shift; or pass `--root <dir>` for a detached base worktree), run
+  without re-emitting their warnings on a repeated probe. The runner classifies this batch as a
+  plain `@check` (gh-ocannl-2742), so it fits a `--cpu` slot: an `OCAMLPARAM` of only `w`,
+  `warn-error` and `error-style` after a leading `_` keeps the usual backend classification (any
+  other setting makes the batch unread-backend), and `--build-dir` is read as `DUNE_BUILD_DIR` is.
+  It builds its backend readers and device probe without the caller's `OCAMLPARAM`; both link
+  `arrayjit.ir`, so the probe's edit rebuilds them in `_build/`, and a build that fails is retried
+  once with warnings non-fatal, the readers' output kept out of the run's log. Before reverting
+  the probe edit (so source positions match the compiled files with zero shift; or pass
+  `--root <dir>` for a detached base worktree), run
   `dune exec tools/constructor_probe.exe -- report --ctor <Probe_name> --tsv "$(tools/test-run.sh paths run last)/log" > <scratch>/head.tsv`
   (drop `--tsv` for a human summary; `tools/constructor_probe.exe` links only `base`, `stdio` and
   `ppxlib`, so it does not recompile `arrayjit`), revert the probe edit immediately, repeat at base,

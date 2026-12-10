@@ -396,6 +396,8 @@ tools/test-test-run-devices.sh	scripts/process-group.sh
 tools/test-test-run-devices.sh	scripts/setup-ocaml-env.sh
 tools/test-test-run-devices.sh	test/config/config_reads.ml
 tools/test-test-run-devices.sh	test/config/dune
+tools/test-test-run-devices.sh	test/config/ocannl_read_config.ml
+tools/test-test-run-devices.sh	test/config/ocannl_slot_kind.ml
 tools/test-test-run-devices.sh	test/operations/slot_kind_cases.expected
 tools/test-test-run-devices.sh	test/support/slot_kind.ml
 tools/test-test-run-devices.sh	tools/action-durations.sh
@@ -498,9 +500,11 @@ tools/test-test-run-lifecycle.sh	tools/sweep.sh
 tools/test-test-run-lifecycle.sh	tools/test-run.sh
 tools/test-test-run-lifecycle.sh	tools/test-test-run-common.sh
 tools/test-test-run-lifecycle.sh	tools/test-test-run-lifecycle.sh
+tools/test-test-run-options.sh	bin/device_props.ml
 tools/test-test-run-options.sh	scripts/harness-support.sh
 tools/test-test-run-options.sh	scripts/process-group.sh
 tools/test-test-run-options.sh	scripts/setup-ocaml-env.sh
+tools/test-test-run-options.sh	test/config/ocannl_slot_kind.ml
 tools/test-test-run-options.sh	test/operations/codegen_text_inventory.expected
 tools/test-test-run-options.sh	tools/affected-tests.sh
 tools/test-test-run-options.sh	tools/batch-backends.sh

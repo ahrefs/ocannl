@@ -586,9 +586,10 @@ let harmless_flags =
     "--no-config";
   ]
 
-(* Not [--build-dir] (a context-rooted alias such as [@out/default/runtest] then reads as a source
-   directory), [--instrument-with] (it adds and runs a ppx) or [--diff-command] (it runs a program):
-   each is unmodelled (Codex review on PR #1027). *)
+(* Not [--instrument-with] (it adds and runs a ppx) or [--diff-command] (it runs a program): each is
+   unmodelled (Codex review on PR #1027). Nor [--build-dir] here: a context-rooted alias such as
+   [@out/default/runtest] then reads as a source directory, so {!answer} reads it as the build
+   directory it names instead (gh-ocannl-2742). *)
 let harmless_valued =
   [
     "-j";
@@ -1074,6 +1075,17 @@ type answer =
    and the compiler's [OCAMLPARAM], which can name a preprocessor or a ppx. *)
 let unmodelled_dune_env = [ "DUNE_DIFF_COMMAND"; "DUNE_INSTRUMENT_WITH"; "DUNE_ROOT"; "OCAMLPARAM" ]
 
+(* Recognize only OCAMLPARAM's comma syntax with a leading [_] and the diagnostic keys used by
+   compiler probes. Other keys, settings before [_], and alternate separators stay unread. *)
+let ocamlparam_diagnostics_only value =
+  match String.split ~on:',' value with
+  | "_" :: flags ->
+      List.for_all flags ~f:(fun flag ->
+          match String.lsplit2 ~on:'=' flag with
+          | Some (("w" | "warn-error" | "error-style"), _) -> true
+          | _ -> false)
+  | _ -> false
+
 (* Dune's own aliases this models: [runtest] through the stanzas it attaches, [default] and [all] as
    every target, and the ones that build what every batch's compilations already cover. *)
 let builtin_aliases =
@@ -1112,9 +1124,32 @@ let declares_product stanzas ~dir ~file =
   declared [ "executable"; "executables"; "test"; "tests" ] exe_products
   || declared [ "library" ] library_products
 
+(* The argv's one [--build-dir <dir>] (or [--build-dir=<dir>]) ahead of dune's own [--], taken out:
+   the directory it names, and the rest of the argv. A second one, or one with no plain value, is
+   left in place, where {!words} reads it as unmodelled. *)
+let split_build_dir = function
+  | [] -> None
+  | sub :: rest ->
+      let rec go acc = function
+        | [] | "--" :: _ -> None
+        | "--build-dir" :: dir :: rest
+          when (not (String.is_empty dir)) && not (String.is_prefix dir ~prefix:"-") ->
+            Some (dir, List.rev_append acc rest)
+        | w :: rest -> (
+            match String.chop_prefix w ~prefix:"--build-dir=" with
+            | Some dir when not (String.is_empty dir) -> Some (dir, List.rev_append acc rest)
+            | _ -> go (w :: acc) rest)
+      in
+      Option.map (go [] rest) ~f:(fun (dir, rest) -> (dir, sub :: rest))
+
 let answer ?(getenv = Stdlib.Sys.getenv_opt) ?(config_free = config_free_aliases) ?config_files
     ~dune_files argv =
-  let build_dir = Option.value (getenv "DUNE_BUILD_DIR") ~default:"" in
+  (* [--build-dir] moves the build directory as DUNE_BUILD_DIR does, and wins over it. *)
+  let build_dir, argv =
+    match split_build_dir argv with
+    | Some (dir, argv) -> (dir, argv)
+    | None -> (Option.value (getenv "DUNE_BUILD_DIR") ~default:"", argv)
+  in
   (* With the build directory moved to a relative [out], [@out/default/runtest] is a context root,
      not a source directory (Codex review on PR #1027). *)
   let build_root =
@@ -1140,7 +1175,10 @@ let answer ?(getenv = Stdlib.Sys.getenv_opt) ?(config_free = config_free_aliases
   in
   match
     List.find unmodelled_dune_env ~f:(fun v ->
-        not (String.is_empty (Option.value (getenv v) ~default:"")))
+        let value = Option.value (getenv v) ~default:"" in
+        not
+          (String.is_empty value
+          || (String.equal v "OCAMLPARAM" && ocamlparam_diagnostics_only value)))
   with
   | Some v -> Unknown (Printf.sprintf "%s is set, which this does not model" v)
   | None -> (
