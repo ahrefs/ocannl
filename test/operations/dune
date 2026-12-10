@@ -20011,6 +20011,14 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ ; ocannl-backend: none -- builds and inspects Low_level statements only; nothing is compiled or run.
+ (name unflat_lines_noop)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules unflat_lines_noop)
+ (libraries base stdio arrayjit.ir arrayjit.verdict))
+
+(test
  (name uniform_rank_zero)
  (package neural_nets_lib)
  (deps

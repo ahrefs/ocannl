@@ -1,0 +1,9 @@
+empty                -> Noop
+only Noop            -> Noop
+two Noops            -> Noop
+leading              -> a
+interior             -> a; b
+trailing             -> a
+trailing after two   -> a; b
+everywhere           -> a; b
+unflat_lines keeps exactly the non-Noop statements: true

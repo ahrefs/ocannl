@@ -1379,11 +1379,11 @@ let apply_op op args =
 let rec flat_lines ts =
   List.concat_map ts ~f:(function Seq (t1, t2) -> flat_lines [ t1; t2 ] | t -> [ t ])
 
-let rec unflat_lines = function
-  | [] -> Noop
-  | [ llc ] -> llc
-  | Noop :: tl -> unflat_lines tl
-  | llc :: tl -> Seq (llc, unflat_lines tl)
+let unflat_lines lines =
+  (* gh-ocannl-2723: filtering before the singleton case drops a trailing [Noop] too, which a
+     singleton match ahead of the [Noop] skip kept as [Seq (llc, Noop)]. *)
+  let rec seq = function [] -> Noop | [ llc ] -> llc | llc :: tl -> Seq (llc, seq tl) in
+  seq (List.filter lines ~f:(function Noop -> false | _ -> true))
 
 let nonempty_stmts (llc : t) : t list =
   List.filter (flat_lines [ llc ]) ~f:(function Noop | Comment _ -> false | _ -> true)
@@ -7857,15 +7857,7 @@ let simplify_llc static_indices llc =
     let local_scope_body, llsc' =
       match llsc with
       | Local_scope opts ->
-          ( opts.body,
-            Local_scope
-              {
-                opts with
-                body =
-                  unflat_lines
-                  @@ List.filter ~f:(function Comment _ -> false | _ -> true)
-                  @@ flat_lines [ opts.body ];
-              } )
+          (opts.body, Local_scope { opts with body = unflat_lines (nonempty_stmts opts.body) })
       | _ -> (Noop, llsc)
     in
     match llsc' with
