@@ -537,10 +537,16 @@ val write_demand : t -> write_demand
 (** gh-ocannl-2196: where one evaluation reads a contributor -- a [Get]'s index expression, or a
     gather's static indices with its dynamic axis and spliced value. Equal keys name one cell. *)
 module Read_site : sig
-  type t =
+  (** Where a [Get] or a gather reads, as {!direct_read} returns it: [Direct] in {!t} unless one
+      evaluation iterates the site's index. *)
+  type direct =
     | Static of Indexing.axis_index array
     | Gather of { idcs : Indexing.axis_index array; dyn_axis : int; dyn_value : scalar_arg }
-    | Iterated of t
+  [@@deriving compare, sexp_of]
+
+  type t =
+    | Direct of direct
+    | Iterated of direct
         (** The site's index mentions a loop one evaluation iterates -- inside the right-hand side,
             or an enclosing reduction loop absent from the written indices -- so it reads a cell per
             trip, and is charged every alternative. *)
@@ -549,10 +555,10 @@ module Read_site : sig
   include Comparator.S with type t := t
 end
 
-val direct_read : scalar_t -> (Tnode.t * Indexing.axis_index array * Read_site.t) option
+val direct_read : scalar_t -> (Tnode.t * Indexing.axis_index array * Read_site.direct) option
 (** The tensor node a scalar expression reads itself (not through a sub-expression), with its static
-    indices and {!Read_site.t}, or [None] (gh-ocannl-1628). Exhaustive on {!scalar_t}, the scalar
-    twin of {!direct_write}; [Get_merge_buffer] reads the merge buffer rather than the node's
+    indices and {!Read_site.direct}, or [None] (gh-ocannl-1628). Exhaustive on {!scalar_t}, the
+    scalar twin of {!direct_write}; [Get_merge_buffer] reads the merge buffer rather than the node's
     context buffer and returns [None]. *)
 
 type read_charge = {

@@ -1464,12 +1464,22 @@ let virtualize_settings =
    gather's static indices with its spliced value. Two equal keys are one cell, so one setter. *)
 module Read_site = struct
   module T = struct
-    type t =
+    type direct =
       | Static of Indexing.axis_index array
       | Gather of { idcs : Indexing.axis_index array; dyn_axis : int; dyn_value : scalar_arg }
-      | Iterated of t
-          (** The site's index mentions a loop one evaluation iterates: it reads many cells. *)
     [@@deriving compare, sexp_of]
+
+    type t =
+      | Direct of direct
+      | Iterated of direct
+          (** The site's index mentions a loop one evaluation iterates: it reads many cells. *)
+    [@@deriving compare]
+
+    (* A direct site prints as its bare payload, as before [Direct] existed: traced records print
+       [read_charge.sites], and the split is a typing move, not a format change. *)
+    let sexp_of_t = function
+      | Direct d -> sexp_of_direct d
+      | Iterated d -> Sexp.List [ Sexp.Atom "Iterated"; sexp_of_direct d ]
   end
 
   include T
@@ -1477,12 +1487,13 @@ module Read_site = struct
 end
 
 (** The tensor node a scalar expression reads ITSELF -- not through a sub-expression -- with its
-    static indices and {!Read_site.t}, or [None] (gh-ocannl-1628). Exhaustive on purpose: the scalar
-    twin of {!direct_write}, shared by {!eval_reads_traversal} and {!iter_buffer_accesses} so
+    static indices and {!Read_site.direct}, or [None] (gh-ocannl-1628). Exhaustive on purpose: the
+    scalar twin of {!direct_write}, shared by {!eval_reads_traversal} and {!iter_buffer_accesses} so
     buffer-read classification (such as a gather counting its table) cannot drift.
     [Get_merge_buffer] reads the merge buffer, not the node's context buffer, so it returns [None].
 *)
-let direct_read : scalar_t -> (Tn.t * Indexing.axis_index array * Read_site.t) option = function
+let direct_read : scalar_t -> (Tn.t * Indexing.axis_index array * Read_site.direct) option =
+  function
   | Get (tn, idcs) -> Some (tn, idcs, Read_site.Static idcs)
   | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
       Some (tn, idcs, Read_site.Gather { idcs; dyn_axis; dyn_value })
@@ -2171,7 +2182,7 @@ let eval_reads_traversal ~self ~iterated =
            && not (Set.mem acc.e_defining s))
   in
   let contributor ctx acc q idcs site =
-    let site = if iterates ctx acc idcs then Read_site.Iterated site else site in
+    let site = if iterates ctx acc idcs then Read_site.Iterated site else Read_site.Direct site in
     if Tn.equal q self then acc
     else
       let sites =

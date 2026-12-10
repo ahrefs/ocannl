@@ -1199,13 +1199,13 @@ let walk_access_fold ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_s
   in
   let scalar _ () (s : LL.scalar_t) =
     Option.iter on_scalar ~f:(fun f -> f s);
+    Option.iter (LL.direct_read s) ~f:(fun (tn, _, _) -> Option.iter on_get ~f:(fun f -> f tn));
     (match s with
-    | LL.Get (tn, _) | LL.Get_dynamic { tn; _ } -> Option.iter on_get ~f:(fun f -> f tn)
     | LL.Local_scope { id; _ } -> Option.iter on_scope ~f:(fun f -> f id)
     | LL.Ternop (op, _, _, _) -> Option.iter on_ternop ~f:(fun f -> f op)
     | LL.Binop (op, _, _) -> Option.iter on_binop ~f:(fun f -> f op)
-    | LL.Constant _ | LL.Constant_bits _ | LL.Get_local _ | LL.Embed_index _ | LL.Get_merge_buffer _
-    | LL.Unop _ ->
+    | LL.Get _ | LL.Get_dynamic _ | LL.Constant _ | LL.Constant_bits _ | LL.Get_local _
+    | LL.Embed_index _ | LL.Get_merge_buffer _ | LL.Unop _ ->
         ());
     Continue ()
   in

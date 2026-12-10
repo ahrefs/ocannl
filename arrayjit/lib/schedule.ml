@@ -1379,8 +1379,6 @@ let collect_source_accesses ~source (llc : Low_level.t) :
             acc := (idcs, List.rev stack, !scope_at, None) :: !acc
         | Some (tn, _, Read_site.Gather _) when Tn.equal tn source ->
             refuse "Schedule.Stage: dynamically indexed source reads are unsupported"
-        | Some (tn, _, _) when Tn.equal tn source ->
-            refuse "Schedule.Stage: unsupported source read"
         | Some _ | None -> ());
         fold_scalar_children ~stmt:(code stack) ~scalar:(scalar stack) ~init:() llsc
   in
@@ -2901,8 +2899,6 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
             accesses := (idcs, stack, conds) :: !accesses
         | Some (tn, _, Read_site.Gather _) when Tn.equal tn target ->
             refuse "Schedule.Privatize: dynamically indexed target accesses are unsupported"
-        | Some (tn, _, _) when Tn.equal tn target ->
-            refuse "Schedule.Privatize: unsupported target read inside the accumulation loop"
         | Some _ | None -> ());
         fold_scalar_children ~stmt:(scan stack conds) ~scalar:(scan_scalar stack conds) ~init:()
           llsc
@@ -3740,9 +3736,6 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
           | Some (tn, idcs, Read_site.Static _) when Tn.equal tn target -> reads := idcs :: !reads
           | Some (tn, idcs, Read_site.Gather { dyn_axis; _ }) when Tn.equal tn target ->
               dyn_reads := (idcs, dyn_axis) :: !dyn_reads
-          | Some (tn, _, _) when Tn.equal tn target ->
-              refuse
-                "Schedule.Split_reduce: unsupported read of the target inside the reduction loop"
           | Some _ | None -> ());
           fold_scalar_children ~stmt:scan ~scalar:scan_scalar ~init:() llsc
         in
@@ -6930,7 +6923,6 @@ let scan_accesses plc ~local_syms (llc : Low_level.t) : access list =
         (match direct_read llsc with
         | Some (tn, idcs, Read_site.Static _) -> add ~write:false tn idcs
         | Some (tn, idcs, Read_site.Gather { dyn_axis; _ }) -> add ~write:false ~dyn_axis tn idcs
-        | Some (_, _, Read_site.Iterated _) -> raise Bail
         | None -> ());
         fold_scalar_children ~stmt:(code ~depth) ~scalar:(scalar ~depth) ~init:() llsc
   in
