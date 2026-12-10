@@ -2157,8 +2157,10 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
         (* gh-ocannl-1654: a failure from here on discards the child unreleased; its holds are given
            back so the delta's discard ([free_delta]) can reclaim the pools nothing else holds. *)
         match
-          (* gh-ocannl-1445: released with the context the routine's buffers live in. *)
-          Option.iter release_hook ~f:(fun hook -> add_release_hook context.release_hooks hook);
+          (* gh-ocannl-1445: released with the context the routine's buffers live in, by each of its
+             release units (gh-ocannl-2727). The child is fresh, so nothing races this. *)
+          Option.iter release_hook ~f:(fun hook ->
+              context.routine_releases := hook :: !(context.routine_releases));
           let schedule =
             Task.prepend schedule ~work:(fun () ->
                 check_merge_buffer context.device ~code_node:code.expected_merge_node)
@@ -2263,9 +2265,22 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
      concurrent releases and upload forks, so a racing domain neither drops a failed hook nor
      returns before an in-flight hook finishes. Every hook is attempted; only hooks that raise stay
      queued in [ctx.release_hooks], so a retry [Context.release] re-attempts them without re-freeing
-     pools and succeeds as a no-op once every hook has cleared. *)
+     pools and succeeds as a no-op once every hook has cleared. This unit's routine releases join
+     the hooks here, once (gh-ocannl-2727): an upload fork that outlives a released sibling can
+     recapture what the sibling's release dropped, and its own release has to drop that too, while a
+     repeated release of the sibling contributes no routine release of its own and drains whatever
+     the group's queue holds now -- a hook a failure of any unit left there, or one a live sibling
+     registered since -- which may drop a survivor's captures (rebuilt on its next run); only an
+     empty queue makes it a no-op. An action a sibling's failed release left queued is not queued
+     twice. *)
   let run_release_hooks () =
     Stdlib.Mutex.protect ctx.release_hooks.hooks_mutex (fun () ->
+        let mine = !(ctx.routine_releases) in
+        ctx.routine_releases := [];
+        ctx.release_hooks.hooks <-
+          ctx.release_hooks.hooks
+          @ List.filter mine ~f:(fun r ->
+              not (List.mem ctx.release_hooks.hooks r ~equal:phys_equal));
         let hooks = ctx.release_hooks.hooks in
         if not (List.is_empty hooks) then (
           ctx.release_hooks.hooks <- [];

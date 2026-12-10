@@ -2051,12 +2051,26 @@ type ('dev, 'runner, 'event) context = {
   release_hooks : release_hooks;
       (** What a release does besides freeing pools: drop device resources a routine linked into
           this context retains across runs (the CUDA/HIP graph execs of a graph-captured segment
-          batch, gh-ocannl-1445). Shared by a linear upload chain and its upload forks; serialized
-          by {!field-release_hooks.hooks_mutex} across concurrent releases and retries
-          (gh-ocannl-2547). Each hook must be idempotent, must leave its routine runnable
-          (rebuilding what it dropped) since a fork can outlive the value it came from, and must not
-          re-enter [Backends.finalize] or [add_release_hook] on any context sharing the same
-          release-hook group (including a surviving upload fork). Fresh in {!Device.make_child}. *)
+          batch, gh-ocannl-1445, moved in from each unit's {!field-routine_releases}). Shared by a
+          linear upload chain and its upload forks; serialized by {!field-release_hooks.hooks_mutex}
+          across concurrent releases and retries (gh-ocannl-2547). Each hook must be idempotent,
+          must leave its routine runnable (rebuilding what it dropped) since a fork can outlive the
+          value it came from, and must not re-enter [Backends.finalize] or [add_release_hook] on any
+          context sharing the same release-hook group (including a surviving upload fork). Fresh in
+          {!Device.make_child}. *)
+  routine_releases : ((unit -> unit) list ref[@sexp.opaque]);
+      (** This release unit's not yet discharged routine releases (gh-ocannl-2727): the action a
+          routine linked into the lineage returns to drop what it retains across runs (the CUDA/HIP
+          graph execs of a graph-captured segment batch, gh-ocannl-1445). One per release unit,
+          unlike [release_hooks]: every unit that can run the routine can recapture what an earlier
+          release dropped, so each unit's first release that reaches the hooks moves its actions
+          into [release_hooks] (skipping one a sibling's failed release left queued) and runs them
+          there, where a failure stays queued for retry; a repeated release of a released unit
+          contributes no routine release of its own and drains everything [release_hooks] holds now
+          (a hook a failure of any unit left queued, or one a live sibling registered since), which
+          may drop a surviving fork's captures; only an empty queue makes it a no-op. Shared by a
+          linear upload chain; copied into a fresh ref by an upload fork; fresh in
+          {!Device.make_context} and {!Device.make_child}. *)
   optimize_ctx : Low_level.optimize_ctx;
       (** The optimization context threaded through compilation: all OCANNL backends compile through
           the {!Low_level} IR, so this is concretely {!Low_level.optimize_ctx} (the abstraction for
@@ -2199,6 +2213,7 @@ let evolve_with_buffer ctx tn loc =
       finalize_mutex = Stdlib.Mutex.create ();
       released_pool_ids = Set.empty (module Int);
       upload_tip;
+      routine_releases = ref !(ctx.routine_releases);
     })
   else { ctx with ctx_buffers }
 

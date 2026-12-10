@@ -92,7 +92,13 @@ val finalize :
     binder of, and each trimmed arena tenant. Release hooks (e.g. cached graph-exec teardown) run
     after pool cleanup succeeds, serialized by {!Ir.Backend_intf.field-release_hooks.hooks_mutex} so
     concurrent releases or upload-fork retries neither drop a failed hook nor return while a hook is
-    in flight; only hooks that raise remain queued for subsequent retries.
+    in flight; only hooks that raise remain queued for subsequent retries. The routine releases a
+    link left on this release unit ({!Ir.Backend_intf.field-routine_releases}) join the hooks on its
+    first release that reaches them, so each upload fork drops what it recaptured after a sibling's
+    release. A repeated release of a released unit contributes no routine release of its own and
+    drains everything the group's queue holds now: a hook a failure of any unit left queued, or one
+    a live sibling registered since ([Context.add_release_hook]). That drain may drop a surviving
+    fork's captures (the fork rebuilds them on its next run); only an empty queue makes it a no-op.
 
     This is NOT optional if the memory matters (gh-ocannl-550, correcting the note that used to
     stand here). A pool's backend buffer is never garbage-collected, because the backend's private

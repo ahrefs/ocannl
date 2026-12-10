@@ -708,16 +708,22 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
             Some { Hip_timing_phase.ids; padding })
 
   (* gh-ocannl-1445: a graph-captured routine's instantiated graphs, by capture key, in FIFO order
-     for eviction (see [sequence_segments]). Destroyed when the routine's context is released
-     ([destroy_graphs], one of its [release_hooks]) and at process exit, before the device's stream
-     (below), not only on eviction: an undestroyed [hipGraphExec] at exit is what kept ROCr's
-     [SharedSignalPool] leak report coming back with graph capture on (gh-ocannl-1370). *)
+     for eviction (see [sequence_segments]). Destroyed when each release unit of the routine's
+     context is released ([destroy_graphs], one of its [routine_releases]) and at process exit,
+     before the device's stream (below), not only on eviction: an undestroyed [hipGraphExec] at exit
+     is what kept ROCr's [SharedSignalPool] leak report coming back with graph capture on
+     (gh-ocannl-1370). *)
   type graph_cache = {
     graphs_device : device;
     routine_name : string;
     uses_merge_buffer : bool;
     cache : (string, H.Graph.exec) Hashtbl.t;
     order : string Queue.t;
+    mutable undestroyed : (string * H.Graph.exec) list;
+        (** Execs whose destruction raised, with their capture keys, awaiting the next
+            [destroy_graphs] (gh-ocannl-2727). Never replayed, and apart from [cache]: a sibling
+            upload fork can recapture the same key while the destruction is in flight, and the
+            replacement must not shadow the failed exec. *)
     lock : Stdlib.Mutex.t;
         (** Held by every run of the routine and by [destroy_graphs]: upload forks share their
             context's release hooks and can be released from different domains. *)
@@ -731,23 +737,27 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     List.sum
       (module Int)
       (Backend_impl.Weak_registry.live graph_caches)
-      ~f:(fun g -> Stdlib.Mutex.protect g.lock (fun () -> Hashtbl.length g.cache))
+      ~f:(fun g ->
+        Stdlib.Mutex.protect g.lock (fun () -> Hashtbl.length g.cache + List.length g.undestroyed))
 
   (* Idempotent, and the routine stays runnable: its next run captures afresh. The stream is
-     synchronized first, since a cached exec may still have a launch pending on it; the cache is
-     emptied under its lock, and every exec taken out of it is attempted, with any exec whose
-     destruction raised returned to [g.cache]/[g.order] so a retry release destroys it without
-     double-destroying already-freed handles, and the first failure re-raised. *)
+     synchronized first, since a cached exec may still have a launch pending on it; the cache and
+     [g.undestroyed] are emptied under its lock, and every exec taken out of them is attempted
+     outside it, with any exec whose destruction raised moved to [g.undestroyed] so a retry release
+     destroys it without double-destroying already-freed handles, and the first failure re-raised.
+     Not back into [g.cache] (gh-ocannl-2727): a run on a sibling upload fork can capture under the
+     same key meanwhile. *)
   let destroy_graphs g =
     let execs =
       Stdlib.Mutex.protect g.lock (fun () ->
-          if Hashtbl.is_empty g.cache then []
+          if Hashtbl.is_empty g.cache && List.is_empty g.undestroyed then []
           else (
             set_ctx g.graphs_device.dev.primary_context;
             H.Stream.synchronize g.graphs_device.runner;
-            let execs = Hashtbl.to_alist g.cache in
+            let execs = g.undestroyed @ Hashtbl.to_alist g.cache in
             Hashtbl.clear g.cache;
             Queue.clear g.order;
+            g.undestroyed <- [];
             execs))
     in
     let failed = ref [] in
@@ -769,11 +779,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
       ~f:(fun () -> Backend_impl.attempt_each (List.map execs ~f:destroy_one))
       ~finally:(fun () ->
         if not (List.is_empty !failed) then
-          Stdlib.Mutex.protect g.lock (fun () ->
-              List.iter (List.rev !failed) ~f:(fun (key, exec) ->
-                  if not (Hashtbl.mem g.cache key) then (
-                    Hashtbl.set g.cache ~key ~data:exec;
-                    Queue.enqueue g.order key))))
+          Stdlib.Mutex.protect g.lock (fun () -> g.undestroyed <- g.undestroyed @ List.rev !failed))
 
   let () =
     Slab.on_invalidate_merge_slab :=
@@ -1887,6 +1893,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           uses_merge_buffer;
           cache = Hashtbl.create (module String);
           order = Queue.create ();
+          undestroyed = [];
           lock = Stdlib.Mutex.create ();
         }
       in
