@@ -3965,6 +3965,19 @@ let all_rows_w_origin update_step =
 
 (** {3 Projection inference} *)
 
+(** The operand shapes a step's projections index, in [rhs_dims] order, and whether the step derives
+    no projections at all (its [%cd] code indexes for itself). *)
+let projected_operands = function
+  | Broadcast (Defined_by_cd_logic, _, _)
+  | Transpose (Defined_by_cd_logic, _)
+  | Broadcast_tern (Defined_by_cd_logic, _, _, _) ->
+      ([], true)
+  | Terminal _ -> ([], false)
+  | Transpose (_, sh) -> ([ sh ], false)
+  | Broadcast (_, sh1, sh2) -> ([ sh1; sh2 ], false)
+  | Broadcast_tern (_, sh1, sh2, sh3) -> ([ sh1; sh2; sh3 ], false)
+  | Block { rhses; _ } -> (rhses, false)
+
 let fresh_proj_ids update =
   let resolved_padding = ref [] in
   let no_padding = Ir.Ops.{ left = 0; right = 0 } in
@@ -4036,21 +4049,7 @@ let fresh_proj_ids update =
     | _ -> ()
   in
   fresh_shape update.shape;
-  (match update.logic with
-  | Broadcast (Defined_by_cd_logic, _, _)
-  | Transpose (Defined_by_cd_logic, _)
-  | Broadcast_tern (Defined_by_cd_logic, _, _, _) ->
-      ()
-  | Terminal _ -> ()
-  | Transpose (_, sh) -> fresh_shape sh
-  | Broadcast (_, sh1, sh2) ->
-      fresh_shape sh1;
-      fresh_shape sh2
-  | Broadcast_tern (_, sh1, sh2, sh3) ->
-      fresh_shape sh1;
-      fresh_shape sh2;
-      fresh_shape sh3
-  | Block { rhses; _ } -> List.iter rhses ~f:fresh_shape);
+  List.iter (fst (projected_operands update.logic)) ~f:fresh_shape;
   !resolved_padding
 
 let%debug4_sexp row_to_dims (row : Row.t) : int array =
@@ -4152,19 +4151,6 @@ let merge_dealiased_padding copies =
          writing. *)
       set_paddings orig ~batch ~input ~output;
       if Option.is_none orig.padding_elem then set_padding_elem orig copy.padding_elem)
-
-(** The operand shapes a step's projections index, in [rhs_dims] order, and whether the step derives
-    no projections at all (its [%cd] code indexes for itself). *)
-let projected_operands = function
-  | Broadcast (Defined_by_cd_logic, _, _)
-  | Transpose (Defined_by_cd_logic, _)
-  | Broadcast_tern (Defined_by_cd_logic, _, _, _) ->
-      ([], true)
-  | Terminal _ -> ([], false)
-  | Transpose (_, sh) -> ([ sh ], false)
-  | Broadcast (_, sh1, sh2) -> ([ sh1; sh2 ], false)
-  | Broadcast_tern (_, sh1, sh2, sh3) -> ([ sh1; sh2; sh3 ], false)
-  | Block { rhses; _ } -> (rhses, false)
 
 (* The Stage1 solve of projection derivation, its capture sizes [sizing] last (gh-ocannl-2033). A
    size ({!capture_constraints}) stands in for what the operation's closed axes leave open, the
