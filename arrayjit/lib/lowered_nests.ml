@@ -185,19 +185,19 @@ end
 (* The expression a read stands for, unfolded through single-writer elementwise definitions and
    constant fills (short of the [stop] nodes) that write their whole node at a position before
    [before] -- where the reads being replaced ran -- with the positions of the definitions it went
-   through. A definition's target symbols map positionally to the read's indices. Each recursive
-   call passes [~before:pos] with [0 <= pos < before], so termination is guaranteed without a depth
-   cap; compound definitions referenced more than once at the same [(pos, subscripts)] are unfolded
-   once into [bindings] and read via placeholder [Get_local], keeping unfolding linear in the DAG
-   without declining shared intermediates. *)
+   through. A definition's target symbols map positionally to the read's indices (a read whose
+   subscript rank differs from its definition's declines). Each recursive call passes [~before:pos]
+   with [0 <= pos < before], so termination is guaranteed without a depth cap; compound definitions
+   referenced more than once at the same [(pos, subscripts)] are unfolded once into [bindings] and
+   read via placeholder [Get_local], keeping unfolding linear in the DAG without declining shared
+   intermediates. *)
 let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
   let is_leaf_scalar = function
     | LL.Constant _ | LL.Constant_bits _ | LL.Embed_index _ -> true
     | _ -> false
   in
   let instantiate_nest (n : nest) (idcs : Idx.axis_index array) =
-    let* pairs = Array.zip n.idcs idcs in
-    let pairs = Array.to_list pairs in
+    let* pairs = Option.map (Array.zip n.idcs idcs) ~f:Array.to_list in
     let subst =
       List.filter_map pairs ~f:(function Idx.Iterator s, i -> Some (s, i) | _ -> None)
     in
