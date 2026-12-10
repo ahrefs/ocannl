@@ -49,15 +49,15 @@
    THE LISTING (gh-ocannl-2256). [--list-known], a command-line flag rather than a config key (no
    ambient setting turns it on), adds to stderr one [KNOWN] line per program each known entry
    excuses -- the node, the oracle's and the solver's shapes and the cause, from the [judge] the
-   claims use -- and one [SHAPES] line per accepted program, so two runs diff with [diff]. Build,
-   and only on a successful build (a failed one leaves the previous executable in place) run it from
-   [_build/default/test/operations], which finds [ocannl_config] there: [dune build
-   ./test/operations/shape_program_sweep.exe ./test/operations/ocannl_config && (cd
-   _build/default/test/operations && ./shape_program_sweep.exe --list-known 2>/abs/path/listing
+   claims use -- and one outcome line per accepted ([SHAPES]) or refused ([REFUSED]) program, so two
+   runs diff with [diff]. Build, and only on a successful build (a failed one leaves the previous
+   executable in place) run it from [_build/default/test/operations], which finds [ocannl_config]
+   there: [dune build ./test/operations/shape_program_sweep.exe ./test/operations/ocannl_config &&
+   (cd _build/default/test/operations && ./shape_program_sweep.exe --list-known 2>/abs/path/listing
    >/dev/null)], then [grep '^KNOWN <entry> |' /abs/path/listing]. The listing is written even when
    a claim fails (the run then exits 1). Line formats are at [known_line] below. Under the flag
-   stdout gains three claims tying the listing to the judgements; without it stdout and every
-   verdict are the golden's.
+   stdout gains four claims tying the listing to the judgements; without it stdout and every verdict
+   are the golden's.
 
    THE KNOWN LIST ([known] below). An entry excuses only the oracle's shape with axes collapsed to
    1, its draws filling the shape they closed to, at or under its named cause. [reach] additionally
@@ -785,8 +785,9 @@ let show_judgement = function
    per entry as the stderr count gives), in the known list's order then the sweep's: [KNOWN <entry>
    | <case> | %<node> want [<rows>] got [<rows>] | <cause> | also <excuses> | <program>]: [got
    refused] for a refusal; the cause [collapse], [fill <distinct>/<cells>] or [refusal: <message>];
-   [also] the program's other excuses, each with its entry in parentheses, or [-]. Then one [SHAPES]
-   line per accepted program, in the sweep's order: [SHAPES <case> | <judgement> | %<node> [<rows>][
+   [also] the program's other excuses, each with its entry in parentheses, or [-]. Then the outcomes
+   in sweep order: [REFUSED <case> | <message>] for a refused program, with line breaks in the
+   solver message escaped. Accepted programs print [SHAPES <case> | <judgement> | %<node> [<rows>][
    (oracle [<rows>])][ fill <distinct>]; ... | <program>], the oracle's shape only where it differs,
    the fill only for an executed draw. Rows print as [show_rows] does: [batch|input->output]. *)
 
@@ -820,6 +821,11 @@ let shapes_line name prog oracle got j ~(fills : int option array) =
               | _ -> "")
               (Option.value_map fills.(k) ~default:"" ~f:(Printf.sprintf " fill %d")))))
     (show_program prog)
+
+let refusal_message msg =
+  msg
+  |> String.substr_replace_all ~pattern:"\r" ~with_:"\\r"
+  |> String.substr_replace_all ~pattern:"\n" ~with_:"\\n"
 
 (* {2 The generator} *)
 
@@ -1253,7 +1259,8 @@ let () =
       @ List.filter_map judged ~f:(fun (c, j, _) ->
           match c.outcome with
           | Accepted got -> Some (shapes_line c.name c.prog c.oracle got j ~fills:(fills_of c))
-          | _ -> None)
+          | Refused msg -> Some (Printf.sprintf "REFUSED %s | %s" c.name (refusal_message msg))
+          | Crashed _ -> None)
   in
   List.iter listing ~f:(fun line -> Stdio.Out_channel.output_lines Stdio.stderr [ line ]);
   Stdio.Out_channel.flush Stdio.stderr;
@@ -1394,11 +1401,10 @@ let () =
          with
         | Disagrees _ -> true
         | _ -> false));
-  (* Only under [--list-known], so stdout is the golden's without it. The first two pin only the
-     line counts: the lines printed above, counted by their own prefix, against the judgements the
-     counts and claims read. The third pins what an excuse says: a solver shape exactly when the
-     cause is not a refusal, a collapse that differs from the oracle's shape, a fill that falls
-     short of the cells. *)
+  (* Only under [--list-known], so stdout is the golden's without it. The first two pin the line
+     counts against the judgements. The refusal claim pins the case and message in sweep order. The
+     last pins what an excuse says: a solver shape exactly when the cause is not a refusal, a
+     collapse that differs from the oracle's shape, a fill that falls short of the cells. *)
   if list_known then
     Verdict.case "the known listing" (fun () ->
         p_all ~min:(List.length known)
@@ -1409,6 +1415,15 @@ let () =
         p "the listing gives the shapes of every accepted program"
           (List.count listing ~f:(String.is_prefix ~prefix:"SHAPES ")
           = count (fun (c, _, _) -> match c.outcome with Accepted _ -> true | _ -> false));
+        let refused_lines = List.filter listing ~f:(String.is_prefix ~prefix:"REFUSED ") in
+        let expected_refusals =
+          List.filter_map cases ~f:(fun c ->
+              match c.outcome with
+              | Refused msg -> Some ("REFUSED " ^ c.name ^ " | " ^ refusal_message msg)
+              | Accepted _ | Crashed _ -> None)
+        in
+        p "the listing gives every refused program's case and message in sweep order"
+          (List.equal String.equal refused_lines expected_refusals);
         p_all ~min:(List.length known) "every listed excuse is consistent with its cause"
           (List.concat_map judged ~f:(fun (_, j, _) ->
                match j with Known (x, also) -> x :: also | _ -> []))
