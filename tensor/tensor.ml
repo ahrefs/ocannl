@@ -2741,8 +2741,7 @@ let optional_payload ~retrieve ~present ~missing v =
   | First nd -> present nd
   | Second tag -> `Vlist (false, [ `Text (missing ()); `Text tag ])
 
-type array_print_style =
-  [ `Default | `Inline | `Label_layout of (string * int) list | `N5_layout of string ]
+type array_print_style = [ `Default | `Inline | `Label_layout of (string * int) list ]
 [@@deriving sexp_of]
 
 let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~with_grad t =
@@ -2883,7 +2882,6 @@ let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
   let indices =
     match style with
     | `Default -> Shape.default_display_indices sh
-    | `N5_layout priorities -> Shape.parse_n5_layout priorities
     | `Label_layout label_idcs ->
         let inv_labels =
           Array.mapi labels ~f:(fun i l -> (l, i)) |> Array.to_list |> Map.of_alist (module String)
@@ -2950,7 +2948,7 @@ let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
                   ^^ space
                   ^^ Nd.to_doc_inline ~num_batch_axes ~num_input_axes ~num_output_axes ?axes_spec
                        arr
-              | `Default | `N5_layout _ | `Label_layout _ ->
+              | `Default | `Label_layout _ ->
                   let prefix = prefix_str ^ " " ^ grad_txt diff in
                   Nd.to_doc ~prefix ~labels ~indices arr))
       | None -> empty
