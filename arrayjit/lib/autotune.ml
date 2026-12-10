@@ -1348,9 +1348,9 @@ let fit_queued_batch_depth_between_with_cap ~keep_depth2_base ~max_depth ~base_d
            change the objective; refusing would make these ordinary boundary candidates permanently
            uncacheable. Fixed-dominated fits, unresolved fits, and marginal work above the target
            keep their existing fallback/refusal. *)
-        let crossing =
-          Int.max 1 (Float.iround_up_exn ((queued_batch_ms -. fixed_ms) /. marginal_ms))
-        in
+        (* [fixed_ms < queued_batch_ms] and finite positive [marginal_ms] keep the quotient strictly
+           positive (above [Float.min_positive_subnormal_value]), so [iround_up_exn] is >= 1. *)
+        let crossing = Float.iround_up_exn ((queued_batch_ms -. fixed_ms) /. marginal_ms) in
         let depth =
           if keep_depth2_base && base_depth = 2 && Float.(marginal_ms <= queued_batch_ms) then
             Int.max 2 crossing
