@@ -1,0 +1,97 @@
+lone default param alpha: Shape_error: You forgot to specify the hidden dimension(s): parameter "alpha" (output) is left unsized (an unsolved operand variable bound)
+lone default param alpha: refused with a Shape_error: true
+lone default param alpha: message names expected facts: true
+lone default param alpha: message omits old vague text: true
+lone uniform1 param beta: Shape_error: You forgot to specify the hidden dimension(s): parameter "beta" (output) is left unsized (no sizing bound)
+lone uniform1 param beta: refused with a Shape_error: true
+lone uniform1 param beta: message names expected facts: true
+lone uniform1 param beta: message omits old vague text: true
+neg of default param gamma (inherited dim flag): Shape_error: You forgot to specify the hidden dimension(s): parameter "gamma" (output) is left unsized (unsolved operand and result variable bounds)
+neg of default param gamma (inherited dim flag): refused with a Shape_error: true
+neg of default param gamma (inherited dim flag): message names expected facts: true
+neg of default param gamma (inherited dim flag): message omits old vague text: true
+neg of uniform1 param delta (inherited row flag): Shape_error: You forgot to specify the hidden dimension(s): parameter "delta" (output) is left unsized (an unsolved result row bound)
+neg of uniform1 param delta (inherited row flag): refused with a Shape_error: true
+neg of uniform1 param delta (inherited row flag): message names expected facts: true
+neg of uniform1 param delta (inherited row flag): message omits old vague text: true
+empty parameter output in compose: Shape_error: You forgot to specify the hidden dimension(s): parameter "x_hid" (output) closed empty
+empty parameter output in compose: refused with a Shape_error: true
+empty parameter output in compose: message names expected facts: true
+empty parameter output in compose: message omits old vague text: true
+register_parameter_output Var<=Var orders: Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameter "my_weight" (output) is left unsized (unsolved operand variable bounds); Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameter "my_weight" (output) is left unsized (unsolved operand variable bounds)
+register_parameter_output Var<=Var: both orders agree and name parameter and bound: true
+two parameters bounding result orders: Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameters "p_a" (output), "p_b" (output) is left unsized (unsolved operand variable bounds); Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameters "p_a" (output), "p_b" (output) is left unsized (unsolved operand variable bounds)
+two parameters bounding result: both orders agree and list both parameters sorted: true
+equated parameter terminals orders: Shape_error: You forgot to specify the hidden dimension(s): parameters "eq_p" (output), "eq_q" (output) are left unsized (no sizing bound); Shape_error: You forgot to specify the hidden dimension(s): parameters "eq_p" (output), "eq_q" (output) are left unsized (no sizing bound)
+equated parameter terminals: both orders agree and name both parameters: true
+inherited provenance survives demoted operand: Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameter "p_demoted" (output) is left unsized (no sizing bound)
+inherited provenance survives demoted operand: refused with a Shape_error: true
+inherited provenance survives demoted operand: message names expected facts: true
+inherited provenance survives demoted operand: message omits old vague text: true
+pending Total_elems reported on parameter dim: Shape_error: You forgot to specify the hidden dimension(s): parameter "p_tot" (output) is left unsized (an unsolved Total_elems constraint)
+pending Total_elems reported on parameter dim: refused with a Shape_error: true
+pending Total_elems reported on parameter dim: message names expected facts: true
+discharged self-cancelling Total_elems not falsely reported: Shape_error: You forgot to specify the hidden dimension(s): parameter "p_cancelled" (output) is left unsized (no sizing bound)
+discharged self-cancelling Total_elems not falsely reported: refused with a Shape_error: true
+discharged self-cancelling Total_elems not falsely reported: message names expected facts: true
+discharged self-cancelling Total_elems not falsely reported: message omits old vague text: true
+row terminal provenance orders: Shape_error: You forgot to specify the hidden dimension(s): a row constrained by parameter "my_row_param" (output) is left unsized (unsolved operand and result row bounds); Shape_error: You forgot to specify the hidden dimension(s): a row constrained by parameter "my_row_param" (output) is left unsized (unsolved operand and result row bounds)
+row terminal provenance: both orders agree, name parameter and bound, exclude non-param leaf: true
+close_dim_terminal refusal at Stage7: Shape_error: You forgot to specify the hidden dimension(s): parameter "p_term" (batch) is left unsized (no sizing bound)
+close_dim_terminal refusal at Stage7: refused with a Shape_error: true
+close_dim_terminal refusal at Stage7: message names expected facts: true
+close_dim_terminal refusal at Stage7: message omits old vague text: true
+param dim with GLB bound at Stage7: Shape_error: You forgot to specify the hidden dimension(s): parameter "w_glb" (input) is left unsized (GLB 3)
+param dim with GLB bound at Stage7: refused with a Shape_error: true
+param dim with GLB bound at Stage7: message names expected facts: true
+param dim with GLB bound at Stage7: message omits old vague text: true
+wrap ~o:[2; 3; 5] of a 2x3 array (open batch): Shape_error: reduce_row_constraint: Exact constraint failed, the open row has at least 3 axes but the constraint has 2 axes
+wrap ~o:[2; 3; 5] of a 2x3 array (open batch): refused with a Shape_error: true
+wrap ~o:[2; 3; 5] of a 2x3 array (open batch): message names expected facts: true
+wrap ~o:[2; 3; 5] of a 2x3 array (open batch): message omits old vague text: true
+wrap ~o:[3; 5] of a 2x3x5 array (open batch control): solved
+wrap ~o:[3; 5] of a 2x3x5 array (open batch control): solves: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage1: Shape_error: reduce_row_constraint: Exact constraint failed, the open row has at least 3 axes but the constraint has 2 axes
+open row [2]..[3; 5] against Exact [2; 3] at Stage1: refused with a Shape_error: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage1: message names expected facts: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage1: message omits old vague text: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage1: Shape_error: reduce_row_constraint: Exact constraint failed, the open row has at least 4 axes but the constraint has 2 axes
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage1: refused with a Shape_error: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage1: message names expected facts: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage1: message omits old vague text: true
+open row [2]..[5] against Exact [2; 3; 5] (control) at Stage1: solved
+open row [2]..[5] against Exact [2; 3; 5] (control) at Stage1: solves: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage3: Shape_error: reduce_row_constraint: Exact constraint failed, the open row has at least 3 axes but the constraint has 2 axes
+open row [2]..[3; 5] against Exact [2; 3] at Stage3: refused with a Shape_error: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage3: message names expected facts: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage3: message omits old vague text: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage3: Shape_error: reduce_row_constraint: Exact constraint failed, the open row has at least 4 axes but the constraint has 2 axes
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage3: refused with a Shape_error: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage3: message names expected facts: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage3: message omits old vague text: true
+open row [2]..[5] against Exact [2; 3; 5] (control) at Stage3: solved
+open row [2]..[5] against Exact [2; 3; 5] (control) at Stage3: solves: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage5: Shape_error: reduce_row_constraint: Exact constraint failed, the open row has at least 3 axes but the constraint has 2 axes
+open row [2]..[3; 5] against Exact [2; 3] at Stage5: refused with a Shape_error: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage5: message names expected facts: true
+open row [2]..[3; 5] against Exact [2; 3] at Stage5: message omits old vague text: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage5: Shape_error: reduce_row_constraint: Exact constraint failed, the open row has at least 4 axes but the constraint has 2 axes
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage5: refused with a Shape_error: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage5: message names expected facts: true
+open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage5: message omits old vague text: true
+open row [2]..[5] against Exact [2; 3; 5] (control) at Stage5: solved
+open row [2]..[5] against Exact [2; 3; 5] (control) at Stage5: solves: true
+capturing reserved placeholder _1: Shape_error: Capture label "_1" is a reserved placeholder name, not a variable, for spec: __ => 0
+capturing reserved placeholder _1: refused with a Shape_error: true
+capturing reserved placeholder _1: message names expected facts: true
+capturing reserved placeholder _1: message omits old vague text: true
+capturing placeholder _: Shape_error: Capture label "_" is a placeholder, not a variable (each _ is an axis of its own), for spec: __ => 0
+capturing placeholder _: refused with a Shape_error: true
+capturing placeholder _: message names expected facts: true
+capturing placeholder _: message omits old vague text: true
+capturing row variable .._.. (control): solved
+capturing row variable .._.. (control): solves: true
+capturing genuinely absent variable z (control): Shape_error: Variable z not found in environments for spec: __ => 0
+capturing genuinely absent variable z (control): refused with a Shape_error: true
+capturing genuinely absent variable z (control): message names expected facts: true
+capturing genuinely absent variable z (control): message omits old vague text: true

@@ -8,7 +8,7 @@ x(2x3) ++ "i _ => _ i": a result placeholder is not the operand's: has dimension
 x(2x3) ++ "i _ => _ i": a result placeholder is not the operand's: computes the full reduction: true
 einmax1 "__ => 0" backward: only the maximum of x(2x3) receives the gradient: true
 Shape.of_spec "_ _" gives its two axes two dimension variables: true
-capturing _ in x(2x3) ++ "__ => 0": refused: Variable _ not found in environments for spec: __ => 0
+capturing _ in x(2x3) ++ "__ => 0": refused: Capture label "_" is a placeholder, not a variable (each _ is an axis of its own), for spec: __ => 0
 capturing _ in x(2x3) ++ "__ => 0": refused with a shape error: true
-capturing _1 in x(2x3) ++ "__ => 0": refused: Variable _1 not found in environments for spec: __ => 0
+capturing _1 in x(2x3) ++ "__ => 0": refused: Capture label "_1" is a reserved placeholder name, not a variable, for spec: __ => 0
 capturing _1 in x(2x3) ++ "__ => 0": refused with a shape error: true
