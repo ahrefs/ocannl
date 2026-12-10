@@ -2268,9 +2268,11 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
      pools and succeeds as a no-op once every hook has cleared. This unit's routine releases join
      the hooks here, once (gh-ocannl-2727): an upload fork that outlives a released sibling can
      recapture what the sibling's release dropped, and its own release has to drop that too, while a
-     repeated release of the sibling adds nothing: it runs only what is still queued for retry, a
-     failed hook of any unit of the group, which may drop a survivor's captures (rebuilt on its next
-     run). An action a sibling's failed release left queued is not queued twice. *)
+     repeated release of the sibling contributes no routine release of its own and drains whatever
+     the group's queue holds now -- a hook a failure of any unit left there, or one a live sibling
+     registered since -- which may drop a survivor's captures (rebuilt on its next run); only an
+     empty queue makes it a no-op. An action a sibling's failed release left queued is not queued
+     twice. *)
   let run_release_hooks () =
     Stdlib.Mutex.protect ctx.release_hooks.hooks_mutex (fun () ->
         let mine = !(ctx.routine_releases) in
