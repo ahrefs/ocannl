@@ -362,13 +362,14 @@ module Access_fold = struct
 
   let in_order _ acc ~select:_ arms = List.fold arms ~init:acc ~f:(fun acc arm -> arm acc)
   let noop_after_statement _ acc _ = acc
+  let noop_after_scalar _ acc _ = acc
 
   let hooks () =
     {
       statement = (fun _ acc _ -> Continue acc);
       scalar = (fun _ acc _ -> Continue acc);
       after_statement = noop_after_statement;
-      after_scalar = (fun _ acc _ -> acc);
+      after_scalar = noop_after_scalar;
       branches = in_order;
     }
 
@@ -392,9 +393,9 @@ module Access_fold = struct
            renderer never renders has no emission position"
     | _ -> ());
     let emitted = match policy.local_scopes with Emitted e -> Some e | Visit | Skip -> None in
-    (* Skip the post-order wrapper when [after_statement] is untouched so right-associated [Seq]
-       spines stay tail-recursive in O(1) stack. *)
+    (* Skipping the default post-order hooks keeps descent into the final child in tail position. *)
     let has_after_stmt = not (phys_equal hooks.after_statement noop_after_statement) in
+    let has_after_scalar = not (phys_equal hooks.after_scalar noop_after_scalar) in
     let rec stmt ctx acc code =
       match hooks.statement ctx acc code with
       | Prune acc -> acc
@@ -532,49 +533,43 @@ module Access_fold = struct
           match hooks.scalar ctx acc code with
           | Prune acc -> acc
           | Continue acc ->
-              let acc =
-                match code with
-                | Constant _ | Constant_bits _ | Embed_index _ | Get_local _ | Get _
-                | Get_merge_buffer _ ->
-                    acc
-                | Get_dynamic { dyn_value; _ } -> scalar ctx acc (fst dyn_value)
-                | Local_scope { body; _ } -> (
-                    match policy.local_scopes with
-                    | Skip | Emitted _ -> acc
-                    | Visit ->
-                        (* Scope definitions are hoisted out of a gate, but remain inside enclosing
-                           statement guards and, rendered under its condition, a [Where] arm
-                           (gh-ocannl-2145). Discarded operands never reach this point unless the
-                           caller explicitly requested structural traversal. *)
-                        stmt
-                          { ctx with scope_depth = ctx.scope_depth + 1; gated = ctx.arm }
-                          acc body)
-                | Unop (_, a) -> scalar ctx acc (fst a)
-                | Binop (op, a, b) ->
-                    let first, second =
-                      match Ops.binop_conditionality op with
-                      | Ops.Both_operands -> (`Always, `Always)
-                      | Ops.Gated_second -> (`Always, `Gated)
-                      | Ops.Only_first -> (`Always, `Discarded)
-                      | Ops.Only_second -> (`Discarded, `Always)
-                    in
-                    operand ctx (operand ctx acc first a) second b
-                | Ternop (op, a, b, c) -> (
-                    let acc = scalar ctx acc (fst a) in
-                    match Ops.ternop_conditionality op with
-                    | Ops.All_three -> operand ctx (operand ctx acc `Always b) `Always c
-                    | Ops.Cond_and_one_arm -> (
-                        match policy.gated_operands with
-                        | Skip -> acc
-                        | Visit ->
-                            let ctx = { ctx with gated = true; arm = true } in
-                            hooks.branches ctx acc ~select:code
-                              [
-                                (fun acc -> scalar ctx acc (fst b));
-                                (fun acc -> scalar ctx acc (fst c));
-                              ]))
-              in
-              hooks.after_scalar ctx acc code)
+              if has_after_scalar then hooks.after_scalar ctx (descend_scalar ctx acc code) code
+              else descend_scalar ctx acc code)
+    and descend_scalar ctx acc code =
+      match code with
+      | Constant _ | Constant_bits _ | Embed_index _ | Get_local _ | Get _ | Get_merge_buffer _ ->
+          acc
+      | Get_dynamic { dyn_value; _ } -> scalar ctx acc (fst dyn_value)
+      | Local_scope { body; _ } -> (
+          match policy.local_scopes with
+          | Skip | Emitted _ -> acc
+          | Visit ->
+              (* Scope definitions are hoisted out of a gate, but remain inside enclosing statement
+                 guards and, rendered under its condition, a [Where] arm (gh-ocannl-2145). Discarded
+                 operands never reach this point unless the caller explicitly requested structural
+                 traversal. *)
+              stmt { ctx with scope_depth = ctx.scope_depth + 1; gated = ctx.arm } acc body)
+      | Unop (_, a) -> scalar ctx acc (fst a)
+      | Binop (op, a, b) ->
+          let first, second =
+            match Ops.binop_conditionality op with
+            | Ops.Both_operands -> (`Always, `Always)
+            | Ops.Gated_second -> (`Always, `Gated)
+            | Ops.Only_first -> (`Always, `Discarded)
+            | Ops.Only_second -> (`Discarded, `Always)
+          in
+          operand ctx (operand ctx acc first a) second b
+      | Ternop (op, a, b, c) -> (
+          let acc = scalar ctx acc (fst a) in
+          match Ops.ternop_conditionality op with
+          | Ops.All_three -> operand ctx (operand ctx acc `Always b) `Always c
+          | Ops.Cond_and_one_arm -> (
+              match policy.gated_operands with
+              | Skip -> acc
+              | Visit ->
+                  let ctx = { ctx with gated = true; arm = true } in
+                  hooks.branches ctx acc ~select:code
+                    [ (fun acc -> scalar ctx acc (fst b)); (fun acc -> scalar ctx acc (fst c)) ]))
     and operand ctx acc kind arg =
       match kind with
       | `Always -> scalar ctx acc (fst arg)
@@ -2180,6 +2175,7 @@ let eval_reads_traversal ~self ~iterated =
   in
   let hooks =
     {
+      (hooks ()) with
       statement =
         (fun _ acc stmt ->
           match stmt with
@@ -2194,7 +2190,6 @@ let eval_reads_traversal ~self ~iterated =
           | Local_scope _ ->
               Continue { acc with e_cur = empty_charge; e_saved = acc.e_cur :: acc.e_saved }
           | _ -> Continue acc);
-      after_statement = (fun _ acc _ -> acc);
       after_scalar =
         (fun ctx acc sc ->
           match direct_read sc with
