@@ -1415,17 +1415,17 @@ let tolerance_census content =
     and walked as a caller is, so what it writes into its bindings and its own applications are read
     as a caller's are; its [Verdict] resolutions join this source's. A destructured parameter of [f]
     is the parts of what the application supplies ({!parts}), and [?l:None] for a parameter with a
-    default is the default. A module path inside [M] ([M.Sub.f]), an [f] that is no [fun] its body
-    follows, an [f] whose body writes into a binding, or whose own gate reads a binding the walk saw
-    written anywhere (writes this reader does not time against the claim), an [f] handed [?l:e] for
-    a parameter with a default, [e] no literal [None] or [Some _], an [f] exported -- itself or
-    through a submodule -- before a later [include] in [M]'s structure, this source's or another's,
-    of a module whose exports the reader does not know (one it cannot read, or a [struct ... end]
-    holding such an [include]), which may rebind it, a source that does not parse, and a module name
-    no source is compiled as each leave the leg UNCOMPARED, with the reason; so does [L.f] under a
-    module alias of another source ([module L = Ll_test]), which binds no structure in scope. A
-    module name an [open] of a module this reader cannot read rebinds is read as the corpus's source
-    of that name, as a caller's [M.f] is.
+    default is the default. A readable submodule or module alias is followed through its exports,
+    asking the index in the directory where each aliased path was bound. An [f] that is no [fun] its
+    body follows, an [f] whose body writes into a binding, or whose own gate reads a binding the
+    walk saw written anywhere (writes this reader does not time against the claim), an [f] handed
+    [?l:e] for a parameter with a default, [e] no literal [None] or [Some _], an [f] exported --
+    itself or through a submodule -- before a later [include] in [M]'s structure, this source's or
+    another's, of a module whose exports the reader does not know (one it cannot read, or a
+    [struct ... end] holding such an [include]), which may rebind it, a source that does not parse,
+    and a module name no source is compiled as each leave the leg UNCOMPARED, as do opaque module
+    bindings and cyclic re-exports. A module name an [open] of a module this reader cannot read
+    rebinds is read as the corpus's source of that name, as a caller's [M.f] is.
 
     {3 A leg taken out of a value (gh-ocannl-2286)}
 
@@ -1516,6 +1516,9 @@ type gate_module =
           exports and what each denotes: an [open] of it brings them into scope as this source's
           own, so a [let gated_all = Verdict.gated_all] exported from it is still followed to
           [Verdict]'s, and a [module Rows = List] is still [List] (gh-ocannl-1303). *)
+  | External_module of { head : string; members : string list; declared_at : int option }
+      (** An unbound compilation-unit path, with the position where an alias first captured it.
+          Re-exports keep that position for the definitions index's directory selection. *)
   | Other_module
 
 and gate_denotation = {
@@ -1524,6 +1527,18 @@ and gate_denotation = {
       (** Mutable only so that a recursive group's definitions can see each other: they are set once
           the group's own scope exists. *)
 }
+
+(* An unreadable include may replace an earlier alias, including one exported by a nested structure.
+   Its original binding outside the including scope keeps its identity. *)
+let rec hide_external_aliases = function
+  | External_module _ -> Other_module
+  | Local_structure scope ->
+      Local_structure
+        {
+          scope with
+          modules = List.map scope.modules ~f:(fun (n, m) -> (n, hide_external_aliases m));
+        }
+  | other -> other
 
 type gate_reading = {
   form : string;  (** The callee as written: [gated_all], [Verdict.gated_exists], a wrapper. *)
@@ -2408,6 +2423,289 @@ let module_mentions content =
   scan#structure (Read.structure_of content);
   List.sort (Hash_set.to_list found) ~compare:String.compare
 
+(* The two gate readers ask different questions of values but resolve module exports at the same
+   lexical occurrence. An unreadable include gives an export a fresh binding. *)
+class gate_scope =
+  object (self)
+    inherit [gate_denotation, gate_module] Lexical_scope.scoped as super
+    val mutable next_local = 0
+    method hidden_binding = self#local
+
+    method local =
+      next_local <- next_local - 1;
+      { identity = next_local; definition = None }
+
+    (* The binding [prefix.name] denotes, where [prefix] is a structure of this source -- or, while
+       another source is walked, this source itself ({!foreign}) -- and [name] one of its values
+       with a binding of the source (gh-ocannl-2286). *)
+    method structure_member env prefix name =
+      match self#module_path env prefix with
+      | Some (Local_structure { values; _ }) -> List.Assoc.find values name ~equal:String.equal
+      | _ -> None
+
+    (* What a module path denotes to the population side: a collection module, a standard library, a
+       structure of this source, or another module. Whether a claim is [Verdict]'s is
+       {!Verdict_callee}'s question, not this one. *)
+    method module_path env path =
+      match Read.flatten_module_path path with
+      | None -> Some Other_module
+      | Some components ->
+          let head = Lexical_scope.head path in
+          let single = List.length components = 1 in
+          Some
+            (match Map.find env.Lexical_scope.modules head with
+            | Some denotes when single -> denotes
+            | Some (Collection_module _ as collection)
+              when List.for_all (List.tl_exn components) ~f:(fun c ->
+                       List.mem collection_modules c ~equal:String.equal) ->
+                (* [List.Assoc] under an [open Base]. *)
+                collection
+            | Some (External_module m) ->
+                External_module { m with members = m.members @ List.tl_exn components }
+            | Some (Local_structure _ as structure) ->
+                (* [Collections.Rows] for [module Collections = struct module Rows = List end]. *)
+                let rec descend denotes = function
+                  | [] -> denotes
+                  | component :: rest -> (
+                      match denotes with
+                      | Local_structure { modules; _ } -> (
+                          match List.Assoc.find modules component ~equal:String.equal with
+                          | Some inner -> descend inner rest
+                          | None -> Other_module)
+                      | External_module m ->
+                          External_module { m with members = m.members @ (component :: rest) }
+                      | Collection_module _
+                        when List.for_all (component :: rest) ~f:(fun c ->
+                                 List.mem collection_modules c ~equal:String.equal) ->
+                          denotes
+                      | _ -> Other_module)
+                in
+                descend structure (List.tl_exn components)
+            | Some (Standard_library { stdlib })
+              when List.for_all (List.tl_exn components) ~f:(fun c ->
+                       List.mem collection_modules c ~equal:String.equal) ->
+                (* [B.List] under [module B = Base]. *)
+                Collection_module
+                  {
+                    stdlib;
+                    mutable_ =
+                      List.mem mutable_modules (List.last_exn components) ~equal:String.equal;
+                    family = List.last_exn components;
+                  }
+            | Some (Standard_library { stdlib }) ->
+                External_module
+                  {
+                    head = (if stdlib then "Stdlib" else "Base");
+                    members = List.tl_exn components;
+                    declared_at = None;
+                  }
+            | Some _ -> Other_module
+            | None when single && List.mem [ "Base"; "Core" ] head ~equal:String.equal ->
+                Standard_library { stdlib = false }
+            | None when single && List.mem [ "Stdlib"; "Caml" ] head ~equal:String.equal ->
+                Standard_library { stdlib = true }
+            | None ->
+                (* [List], [Base.List], [Stdlib.List], [List.Assoc]: a path through the standard
+                   libraries' collection modules alone. *)
+                let standard = [ "Base"; "Core"; "Stdlib"; "Caml" ] in
+                if
+                  List.for_all components ~f:(fun c ->
+                      List.mem collection_modules c ~equal:String.equal
+                      || List.mem standard c ~equal:String.equal)
+                  && List.mem collection_modules (List.last_exn components) ~equal:String.equal
+                then
+                  Collection_module
+                    {
+                      (* An unqualified [List] is [Stdlib]'s unless an [open Base] in scope rebound
+                         it, which {!opened} records. *)
+                      stdlib = not (List.mem [ "Base"; "Core" ] head ~equal:String.equal);
+                      mutable_ =
+                        List.mem mutable_modules (List.last_exn components) ~equal:String.equal;
+                      family = List.last_exn components;
+                    }
+                else External_module { head; members = List.tl_exn components; declared_at = None })
+
+    method! shadowed = Some Other_module
+
+    (* A structure's exports, each with what it denotes where it is declared: the scope is built up
+       item by item as {!Lexical_scope.scoped} builds it -- bindings, [external]s, modules
+       (recursive ones shadowing their names), opens and includes, an included structure's exports
+       joining its own -- without walking anything, which the main walk does once. A later [open]
+       changes the scope but exports nothing, so an export keeps the denotation its declaration gave
+       it; a later declaration of the same name replaces it. *)
+    method! module_of env module_expr =
+      match module_expr.pmod_desc with
+      | Pmod_ident { txt; loc } -> (
+          match self#module_path env txt with
+          | Some (External_module ({ declared_at = None; _ } as m)) ->
+              Some (External_module { m with declared_at = Some loc.loc_start.pos_cnum })
+          | resolved -> resolved)
+      | Pmod_structure items ->
+          let declared env names =
+            List.map names ~f:(fun name ->
+                ( name,
+                  Option.value_or_thunk (Lexical_scope.lookup env name) ~default:(fun () ->
+                      self#local) ))
+          in
+          let module_exports = ref [] and opaque = ref false in
+          let declared_modules env names =
+            module_exports :=
+              !module_exports
+              @ List.map names ~f:(fun name ->
+                  ( name,
+                    Option.value (Map.find env.Lexical_scope.modules name) ~default:Other_module ))
+          in
+          let _, exports =
+            List.fold items ~init:(env, []) ~f:(fun (env, exports) item ->
+                match item.pstr_desc with
+                | Pstr_value (rec_flag, bindings) ->
+                    let env =
+                      self#bind_group env bindings (self#denotations env rec_flag bindings)
+                    in
+                    ( env,
+                      exports
+                      @ declared env
+                          (Lexical_scope.pattern_vars (List.map bindings ~f:(fun b -> b.pvb_pat)))
+                    )
+                | Pstr_primitive { pval_name = { txt; _ }; _ } ->
+                    let env = Lexical_scope.bind_values env [ txt ] self#local in
+                    (env, exports @ declared env [ txt ])
+                | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } ->
+                    let env = self#bind_module env name pmb_expr in
+                    declared_modules env [ name ];
+                    (env, exports)
+                | Pstr_recmodule declarations ->
+                    let names = List.filter_map declarations ~f:(fun d -> d.pmb_name.txt) in
+                    let env = self#forget env names in
+                    declared_modules env names;
+                    (env, exports)
+                | Pstr_open { popen_expr; _ } ->
+                    ( self#opened ~top:false ~include_:false env (self#module_of env popen_expr),
+                      exports )
+                | Pstr_include { pincl_mod; _ } -> (
+                    let denotes = self#module_of env pincl_mod in
+                    (* An include whose exports are not all known may rebind any name this structure
+                       exported so far, its submodules' included: each becomes a binding of its own
+                       the reader knows nothing of (gh-ocannl-2336, review), in this structure's
+                       exports alone -- the structure it came from keeps its own. *)
+                    let unknown exports =
+                      opaque := true;
+                      let rec forget values modules =
+                        ( List.map values ~f:(fun (name, _) -> (name, self#hidden_binding)),
+                          List.map modules ~f:(function
+                            | name, Local_structure { values; modules; _ } ->
+                                let values, modules = forget values modules in
+                                (name, Local_structure { values; modules; opaque = true })
+                            | name, other -> (name, hide_external_aliases other)) )
+                      in
+                      let values, modules = forget exports !module_exports in
+                      module_exports := modules;
+                      values
+                    in
+                    let opaque_include =
+                      match denotes with
+                      | Some (Local_structure { opaque = included_opaque; _ }) -> included_opaque
+                      | _ -> true
+                    in
+                    let exports = if opaque_include then unknown exports else exports in
+                    (* What follows the include in this structure sees the same fresh bindings: a
+                       later definition's use of an earlier name may be the include's (review). *)
+                    let env =
+                      if opaque_include then
+                        let env =
+                          Lexical_scope.push_frame env
+                            (Map.of_alist_reduce (module String) exports ~f:(fun _ later -> later))
+                        in
+                        (* And its submodules as they now are, forgotten (review). *)
+                        {
+                          env with
+                          Lexical_scope.modules =
+                            List.fold !module_exports ~init:env.Lexical_scope.modules
+                              ~f:(fun modules (name, denotes) ->
+                                Map.set modules ~key:name ~data:denotes);
+                        }
+                      else env
+                    in
+                    ( self#opened ~top:false ~include_:true env denotes,
+                      match denotes with
+                      | Some (Local_structure { values; modules; _ }) ->
+                          module_exports := !module_exports @ modules;
+                          exports @ values
+                      | _ -> exports ))
+                | _ -> (env, exports))
+          in
+          let latest pairs =
+            Map.to_alist (Map.of_alist_reduce (module String) pairs ~f:(fun _ later -> later))
+          in
+          Some
+            (Local_structure
+               { values = latest exports; modules = latest !module_exports; opaque = !opaque })
+      | _ -> super#module_of env module_expr
+
+    (* An [open Base] rebinds every collection module to [Base]'s, and an [open Stdlib] back to
+       [Stdlib]'s, from there to the end of its scope. *)
+    method! opened ~top:_ ~include_ env denotes =
+      let env =
+        match (include_, denotes) with
+        | ( true,
+            (Some (Local_structure { opaque = true; _ } | External_module _ | Other_module) | None)
+          ) ->
+            { env with modules = Map.map env.modules ~f:hide_external_aliases }
+        | _ -> env
+      in
+      match denotes with
+      | Some (Standard_library { stdlib }) ->
+          {
+            env with
+            Lexical_scope.modules =
+              List.fold collection_modules ~init:env.Lexical_scope.modules ~f:(fun modules name ->
+                  Map.set modules ~key:name
+                    ~data:
+                      (Collection_module
+                         {
+                           stdlib;
+                           mutable_ = List.mem mutable_modules name ~equal:String.equal;
+                           family = name;
+                         }));
+          }
+      | Some (Local_structure { values; modules; _ }) ->
+          (* Its names shadow whatever they denoted, a [gated_all] of its own included, and denote
+             what the structure defines them as; so do its modules. *)
+          let env =
+            {
+              env with
+              Lexical_scope.modules =
+                List.fold modules ~init:env.Lexical_scope.modules ~f:(fun known (name, denotes) ->
+                    Map.set known ~key:name ~data:denotes);
+            }
+          in
+          Lexical_scope.push_frame env
+            (Map.of_alist_reduce (module String) values ~f:(fun _ later -> later))
+      | Some (Collection_module _ as collection) ->
+          (* [let open List in map raw ~f], [List.(map raw ~f)]: a marker frame, under which an
+             unqualified callee {!collection_functions} lists and nothing inside the open binds is
+             the module's ({!resolve_callee}). *)
+          Lexical_scope.push_frame env
+            (Map.singleton
+               (module String)
+               opened_collection
+               {
+                 identity = 0;
+                 definition =
+                   Some
+                     ( Ppxlib.Ast_builder.Default.evar ~loc:Ppxlib.Location.none opened_collection,
+                       {
+                         env with
+                         Lexical_scope.modules =
+                           Map.set env.Lexical_scope.modules ~key:opened_collection ~data:collection;
+                       } );
+               })
+      | Some (External_module _ | Other_module) | None ->
+          (* A barrier for {!resolve_callee}: an unqualified name may be this module's. *)
+          Lexical_scope.push_frame env
+            (Map.singleton (module String) opened_collection { identity = 0; definition = None })
+  end
+
 let gate_census ?callers ?(definitions = fun _ _ -> []) content =
   let ast = Read.structure_of content in
   let owners = Verdict_callee.of_structure ast in
@@ -2594,8 +2892,7 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
   binder#structure ast;
   let walker =
     object (self)
-      inherit [gate_denotation, gate_module] Lexical_scope.scoped as super
-      val mutable next_local = 0
+      inherit gate_scope as super
       val mutable quiet = 0
 
       (* Above zero while a function is walked again for the populations of the leg claims its
@@ -2835,263 +3132,15 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
           @ List.map (Hashtbl.find_multi field_writes identity) ~f:(fun (_, written) -> written))
           ~f:(fun (written, env, point) -> if self#before point then Some (written, env) else None)
 
-      method local =
-        next_local <- next_local - 1;
-        { identity = next_local; definition = None }
+      method! hidden_binding =
+        let unknown = self#local in
+        Hash_set.add rebindable unknown.identity;
+        unknown
 
-      (* The binding [prefix.name] denotes, where [prefix] is a structure of this source -- or,
-         while another source is walked, this source itself ({!foreign}) -- and [name] one of its
-         values with a binding of the source (gh-ocannl-2286). *)
       method structure_value env prefix name =
-        match self#module_path env prefix with
-        | Some (Local_structure { values; _ }) -> (
-            match List.Assoc.find values name ~equal:String.equal with
-            | Some { identity; _ } when identity > 0 -> Some identity
-            | _ -> None)
+        match self#structure_member env prefix name with
+        | Some { identity; _ } when identity > 0 -> Some identity
         | _ -> None
-
-      (* What a module path denotes to the population side: a collection module, a standard library,
-         a structure of this source, or another module. Whether a claim is [Verdict]'s is
-         {!Verdict_callee}'s question, not this one. *)
-      method module_path env path =
-        let components = Read.flatten_longident path in
-        let head = Lexical_scope.head path in
-        let single = List.length components = 1 in
-        Some
-          (match Map.find env.Lexical_scope.modules head with
-          | Some denotes when single -> denotes
-          | Some (Collection_module _ as collection)
-            when List.for_all (List.tl_exn components) ~f:(fun c ->
-                     List.mem collection_modules c ~equal:String.equal) ->
-              (* [List.Assoc] under an [open Base]. *)
-              collection
-          | Some (Local_structure _ as structure) ->
-              (* [Collections.Rows] for [module Collections = struct module Rows = List end]. *)
-              let rec descend denotes = function
-                | [] -> denotes
-                | component :: rest -> (
-                    match denotes with
-                    | Local_structure { modules; _ } -> (
-                        match List.Assoc.find modules component ~equal:String.equal with
-                        | Some inner -> descend inner rest
-                        | None -> Other_module)
-                    | Collection_module _
-                      when List.for_all (component :: rest) ~f:(fun c ->
-                               List.mem collection_modules c ~equal:String.equal) ->
-                        denotes
-                    | _ -> Other_module)
-              in
-              descend structure (List.tl_exn components)
-          | Some (Standard_library { stdlib })
-            when List.for_all (List.tl_exn components) ~f:(fun c ->
-                     List.mem collection_modules c ~equal:String.equal) ->
-              (* [B.List] under [module B = Base]. *)
-              Collection_module
-                {
-                  stdlib;
-                  mutable_ = List.mem mutable_modules (List.last_exn components) ~equal:String.equal;
-                  family = List.last_exn components;
-                }
-          | Some _ -> Other_module
-          | None when single && List.mem [ "Base"; "Core" ] head ~equal:String.equal ->
-              Standard_library { stdlib = false }
-          | None when single && List.mem [ "Stdlib"; "Caml" ] head ~equal:String.equal ->
-              Standard_library { stdlib = true }
-          | None ->
-              (* [List], [Base.List], [Stdlib.List], [List.Assoc]: a path through the standard
-                 libraries' collection modules alone. *)
-              let standard = [ "Base"; "Core"; "Stdlib"; "Caml" ] in
-              if
-                List.for_all components ~f:(fun c ->
-                    List.mem collection_modules c ~equal:String.equal
-                    || List.mem standard c ~equal:String.equal)
-                && List.mem collection_modules (List.last_exn components) ~equal:String.equal
-              then
-                Collection_module
-                  {
-                    (* An unqualified [List] is [Stdlib]'s unless an [open Base] in scope rebound
-                       it, which {!opened} records. *)
-                    stdlib = not (List.mem [ "Base"; "Core" ] head ~equal:String.equal);
-                    mutable_ =
-                      List.mem mutable_modules (List.last_exn components) ~equal:String.equal;
-                    family = List.last_exn components;
-                  }
-              else Other_module)
-
-      method! shadowed = Some Other_module
-
-      (* A structure's exports, each with what it denotes where it is declared: the scope is built
-         up item by item as {!Lexical_scope.scoped} builds it -- bindings, [external]s, modules
-         (recursive ones shadowing their names), opens and includes, an included structure's exports
-         joining its own -- without walking anything, which the main walk does once. A later [open]
-         changes the scope but exports nothing, so an export keeps the denotation its declaration
-         gave it; a later declaration of the same name replaces it. *)
-      method! module_of env module_expr =
-        match module_expr.pmod_desc with
-        | Pmod_structure items ->
-            let declared env names =
-              List.map names ~f:(fun name ->
-                  ( name,
-                    Option.value_or_thunk (Lexical_scope.lookup env name) ~default:(fun () ->
-                        self#local) ))
-            in
-            let module_exports = ref [] and opaque = ref false in
-            let declared_modules env names =
-              module_exports :=
-                !module_exports
-                @ List.map names ~f:(fun name ->
-                    ( name,
-                      Option.value (Map.find env.Lexical_scope.modules name) ~default:Other_module
-                    ))
-            in
-            let _, exports =
-              List.fold items ~init:(env, []) ~f:(fun (env, exports) item ->
-                  match item.pstr_desc with
-                  | Pstr_value (rec_flag, bindings) ->
-                      let env =
-                        self#bind_group env bindings (self#denotations env rec_flag bindings)
-                      in
-                      ( env,
-                        exports
-                        @ declared env
-                            (Lexical_scope.pattern_vars (List.map bindings ~f:(fun b -> b.pvb_pat)))
-                      )
-                  | Pstr_primitive { pval_name = { txt; _ }; _ } ->
-                      let env = Lexical_scope.bind_values env [ txt ] self#local in
-                      (env, exports @ declared env [ txt ])
-                  | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } ->
-                      let env = self#bind_module env name pmb_expr in
-                      declared_modules env [ name ];
-                      (env, exports)
-                  | Pstr_recmodule declarations ->
-                      let names = List.filter_map declarations ~f:(fun d -> d.pmb_name.txt) in
-                      let env = self#forget env names in
-                      declared_modules env names;
-                      (env, exports)
-                  | Pstr_open { popen_expr; _ } ->
-                      ( self#opened ~top:false ~include_:false env (self#module_of env popen_expr),
-                        exports )
-                  | Pstr_include { pincl_mod; _ } -> (
-                      let denotes = self#module_of env pincl_mod in
-                      (* An include whose exports are not all known may rebind any name this
-                         structure exported so far, its submodules' included: each becomes a binding
-                         of its own the reader knows nothing of (gh-ocannl-2336, review), in this
-                         structure's exports alone -- the structure it came from keeps its own. *)
-                      let unknown exports =
-                        opaque := true;
-                        let rec forget values modules =
-                          ( List.map values ~f:(fun (name, _) ->
-                                let unknown = self#local in
-                                Hash_set.add rebindable unknown.identity;
-                                (name, unknown)),
-                            List.map modules ~f:(function
-                              | name, Local_structure { values; modules; _ } ->
-                                  let values, modules = forget values modules in
-                                  (name, Local_structure { values; modules; opaque = true })
-                              | other -> other) )
-                        in
-                        let values, modules = forget exports !module_exports in
-                        module_exports := modules;
-                        values
-                      in
-                      let opaque_include =
-                        match denotes with
-                        | Some (Local_structure { opaque = included_opaque; _ }) -> included_opaque
-                        | _ -> true
-                      in
-                      let exports = if opaque_include then unknown exports else exports in
-                      (* What follows the include in this structure sees the same fresh bindings: a
-                         later definition's use of an earlier name may be the include's (review). *)
-                      let env =
-                        if opaque_include then
-                          let env =
-                            Lexical_scope.push_frame env
-                              (Map.of_alist_reduce
-                                 (module String)
-                                 exports
-                                 ~f:(fun _ later -> later))
-                          in
-                          (* And its submodules as they now are, forgotten (review). *)
-                          {
-                            env with
-                            Lexical_scope.modules =
-                              List.fold !module_exports ~init:env.Lexical_scope.modules
-                                ~f:(fun modules (name, denotes) ->
-                                  Map.set modules ~key:name ~data:denotes);
-                          }
-                        else env
-                      in
-                      ( self#opened ~top:false ~include_:true env denotes,
-                        match denotes with
-                        | Some (Local_structure { values; modules; _ }) ->
-                            module_exports := !module_exports @ modules;
-                            exports @ values
-                        | _ -> exports ))
-                  | _ -> (env, exports))
-            in
-            let latest pairs =
-              Map.to_alist (Map.of_alist_reduce (module String) pairs ~f:(fun _ later -> later))
-            in
-            Some
-              (Local_structure
-                 { values = latest exports; modules = latest !module_exports; opaque = !opaque })
-        | _ -> super#module_of env module_expr
-
-      (* An [open Base] rebinds every collection module to [Base]'s, and an [open Stdlib] back to
-         [Stdlib]'s, from there to the end of its scope. *)
-      method! opened ~top:_ ~include_:_ env denotes =
-        match denotes with
-        | Some (Standard_library { stdlib }) ->
-            {
-              env with
-              Lexical_scope.modules =
-                List.fold collection_modules ~init:env.Lexical_scope.modules ~f:(fun modules name ->
-                    Map.set modules ~key:name
-                      ~data:
-                        (Collection_module
-                           {
-                             stdlib;
-                             mutable_ = List.mem mutable_modules name ~equal:String.equal;
-                             family = name;
-                           }));
-            }
-        | Some (Local_structure { values; modules; _ }) ->
-            (* Its names shadow whatever they denoted, a [gated_all] of its own included, and denote
-               what the structure defines them as; so do its modules. *)
-            let env =
-              {
-                env with
-                Lexical_scope.modules =
-                  List.fold modules ~init:env.Lexical_scope.modules ~f:(fun known (name, denotes) ->
-                      Map.set known ~key:name ~data:denotes);
-              }
-            in
-            Lexical_scope.push_frame env
-              (Map.of_alist_reduce (module String) values ~f:(fun _ later -> later))
-        | Some (Collection_module _ as collection) ->
-            (* [let open List in map raw ~f], [List.(map raw ~f)]: a marker frame, under which an
-               unqualified callee {!collection_functions} lists and nothing inside the open binds is
-               the module's ({!resolve_callee}). *)
-            Lexical_scope.push_frame env
-              (Map.singleton
-                 (module String)
-                 opened_collection
-                 {
-                   identity = 0;
-                   definition =
-                     Some
-                       ( Ppxlib.Ast_builder.Default.evar ~loc:Ppxlib.Location.none opened_collection,
-                         {
-                           env with
-                           Lexical_scope.modules =
-                             Map.set env.Lexical_scope.modules ~key:opened_collection
-                               ~data:collection;
-                         } );
-                 })
-        | Some Other_module | None ->
-            (* A barrier for {!resolve_callee}: an unqualified name may be this module's. *)
-            Lexical_scope.push_frame env
-              (Map.singleton (module String) opened_collection { identity = 0; definition = None })
 
       method! binding_denotes env binding =
         let identity = binding.pvb_loc.loc_start.pos_cnum + 1 in
@@ -4101,7 +4150,8 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
                   both (Result.map acc ~f:(gated guard)) (go seen path case_env case.pc_rhs))
           | Pexp_apply (callee, arguments), _ -> (
               match Verdict_callee.resolve_leg owners callee with
-              | Some _ when not (List.is_empty path) -> not_taken_apart ()
+              | Some { ownership = Verdicts | Ambiguous; _ } when not (List.is_empty path) ->
+                  not_taken_apart ()
               | Some { member; ownership = (Verdicts | Ambiguous) as ownership; _ } -> (
                   let ambiguous = Poly.equal ownership Verdict_callee.Ambiguous in
                   let gate =
@@ -4131,9 +4181,9 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
                       Error
                         (Printf.sprintf "its leg is a `%s` application without its outer leg" member)
                   )
-              | Some _ ->
+              | Some { ownership = Free; _ } ->
                   Error "its leg is built by a `leg` or `sub_leg` that is not certainly `Verdict`'s"
-              | None -> (
+              | Some { ownership = Not_verdicts; _ } | None -> (
                   (* A local function's application: what its body returns, each parameter bound to
                      the argument this application supplies (or its default), the others to nothing
                      the reader follows. *)
@@ -4304,30 +4354,44 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
                     follows"
                    spelled where)
         in
-        match (prefix, self#module_path env prefix) with
-        | _, Some (Local_structure { values; _ }) ->
-            Result.map (defined values ~where:"its structure") ~f:List.return
-        | Lident head, Some Other_module when not (Map.mem env.Lexical_scope.modules head) -> (
-            (* Read from the source the name is spelled in: this one, a caller or a definition. *)
-            let spelled_in =
-              List.find_map !caller_spans ~f:(fun (start, stop, source) ->
-                  if start <= at && at < stop then Some source else None)
-            in
-            match definitions spelled_in head with
-            | [] ->
-                Error
-                  (Printf.sprintf
-                     "its leg is the result of `%s`, another module's function, and no source \
-                      handed to the reader is compiled as `%s`"
-                     spelled head)
-            | sources ->
-                Result.all
-                  (List.map sources ~f:(fun (source, text) ->
-                       Result.bind (self#defining_structure ~head source text) ~f:(fun values ->
-                           defined values ~where:(Printf.sprintf "`%s`" source)))))
-        | _ ->
-            Error
-              (Printf.sprintf "its leg is the result of `%s`, another module's function" spelled)
+        let unread () =
+          Error (Printf.sprintf "its leg is the result of `%s`, another module's function" spelled)
+        in
+        let rec follow seen ~where denotes members =
+          match (denotes, members) with
+          | Local_structure { values; _ }, [] -> Result.map (defined values ~where) ~f:List.return
+          | Local_structure { modules; _ }, next :: rest -> (
+              match List.Assoc.find modules next ~equal:String.equal with
+              | Some child -> follow seen ~where child rest
+              | None -> unread ())
+          | External_module { head; members = prefix; declared_at }, _ -> (
+              let at = Option.value declared_at ~default:at in
+              let spelled_in =
+                List.find_map !caller_spans ~f:(fun (start, stop, source) ->
+                    if start <= at && at < stop then Some source else None)
+              in
+              match definitions spelled_in head with
+              | [] ->
+                  Error
+                    (Printf.sprintf
+                       "its leg is the result of `%s`, another module's function, and no source \
+                        handed to the reader is compiled as `%s`"
+                       spelled head)
+              | sources ->
+                  Result.map ~f:List.concat
+                    (Result.all
+                       (List.map sources ~f:(fun (source, text) ->
+                            if Set.mem seen source then unread ()
+                            else
+                              Result.bind (self#defining_structure ~head source text)
+                                ~f:(fun structure ->
+                                  follow (Set.add seen source) ~where:(Printf.sprintf "`%s`" source)
+                                    structure (prefix @ members))))))
+          | _ -> unread ()
+        in
+        match self#module_path env prefix with
+        | Some denotes -> follow (Set.empty (module String)) ~where:"its structure" denotes []
+        | None -> unread ()
 
       (* The values of [source], compiled as the module [head]. A source walked as a caller is read
          as it was walked; any other is parsed once past every source walked or parsed before it,
@@ -4361,13 +4425,10 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
             match parsed with
             | Scanned (structure, scope) ->
                 (* In the scope it was walked in: a caller's binds this source's module. *)
-                let values =
-                  match
-                    self#module_of scope
-                      (Ppxlib.Ast_builder.Default.pmod_structure ~loc:Ppxlib.Location.none structure)
-                  with
-                  | Some (Local_structure { values; _ }) -> values
-                  | _ -> []
+                let exports =
+                  self#module_of scope
+                    (Ppxlib.Ast_builder.Default.pmod_structure ~loc:Ppxlib.Location.none structure)
+                  |> Option.value ~default:Other_module
                 in
                 (* Its named functions that write, or apply one that does, through any number of
                    calls: an application of one is an effect -- into a reference handed to it, say
@@ -4406,7 +4467,7 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
                     close ())
                 in
                 close ();
-                Ok values
+                Ok exports
             | Unparsed report ->
                 Error
                   (Printf.sprintf
@@ -6306,9 +6367,9 @@ let skip_list_census content =
     The other direction has three known places, each loud -- a refusal of a claim that does not
     fold: a cell's writes are not ordered against its reads (above); a configuration reader is
     run-constant whatever it is handed ([Context.hardware_limits ctx] of an element's own [ctx]);
-    and [Sys], [Utils.settings] and the reader names are recognized by spelling, so a module the
-    source binds under one of those names is read as the standard one, unless the path names a
-    binding of that module of the source. *)
+    external reader names remain recognized by their suffix. Source-local modules, their aliases,
+    and their exported values resolve in the scope of the use. Unreadable opens supply no known
+    value names. *)
 
 type run_constancy =
   | Constant  (** A literal, a constructor of constants, a library value. *)
@@ -6487,11 +6548,6 @@ let folded_gate_census content =
      is known. *)
   let writes = Hashtbl.create (module Int) in
   let pending = ref [] in
-  (* The value bindings of the source's own modules, by qualified name ([Gates.on_cpu]), the last
-     binding of a name winning: a qualified path into a module of this source is that binding. By
-     name, not by module identity -- an alias of the module ([module G = Gates]) is not followed. *)
-  let members = Hashtbl.create (module String) in
-  let modules = ref [] in
   let path_of expr =
     match (strip_constraints expr).pexp_desc with
     | Pexp_ident { txt; _ } -> Option.try_with (fun () -> Read.flatten_longident txt)
@@ -6515,15 +6571,7 @@ let folded_gate_census content =
   in
   let walker =
     object (self)
-      inherit [gate_denotation, gate_module] Lexical_scope.scoped as super
-      val mutable next_local = 0
-
-      method local =
-        next_local <- next_local - 1;
-        { identity = next_local; definition = None }
-
-      (* Modules matter here only to {!Verdict_callee}, which resolves the claim. *)
-      method module_path _ _ = None
+      inherit gate_scope as super
 
       method! binding_denotes env binding =
         let identity = binding.pvb_loc.loc_start.pos_cnum + 1 in
@@ -6561,34 +6609,21 @@ let folded_gate_census content =
 
       method! attribute _ attr = attr
 
-      method! module_binding env binding =
-        match binding.pmb_name.txt with
-        | Some name ->
-            modules := name :: !modules;
-            Exn.protect
-              ~f:(fun () -> super#module_binding env binding)
-              ~finally:(fun () -> modules := List.tl_exn !modules)
-        | None -> super#module_binding env binding
+      method source_member env expr =
+        match (strip_constraints expr).pexp_desc with
+        | Pexp_ident { txt = Ldot (prefix, name); _ } -> self#structure_member env prefix name
+        | _ -> None
 
-      method! define ~top env rec_flag bindings ~walk =
-        let denotes = super#define ~top env rec_flag bindings ~walk in
-        (if not (List.is_empty !modules) then
-           let prefix = String.concat ~sep:"." (List.rev !modules) in
-           List.iter2_exn bindings denotes ~f:(fun binding denotation ->
-               Option.iter (Read.pattern_name binding.pvb_pat) ~f:(fun name ->
-                   Hashtbl.set members ~key:(prefix ^ "." ^ name) ~data:denotation)));
-        denotes
-
-      (* The binding a qualified path names in a module of this source. *)
-      method source_member expr =
-        Option.bind (path_of expr) ~f:(fun path ->
-            Hashtbl.find members (String.concat ~sep:"." path))
-
-      (* The path of a callee from outside this source: qualified, or a name nothing here binds. *)
       method external_path env callee =
-        match path_of callee with
-        | Some [ name ] when Option.is_some (Lexical_scope.lookup env name) -> None
-        | path -> path
+        match (strip_constraints callee).pexp_desc with
+        | Pexp_ident { txt = Lident name; _ } when Option.is_some (Lexical_scope.lookup env name) ->
+            None
+        | Pexp_ident { txt = Ldot (prefix, name); _ } -> (
+            match self#module_path env prefix with
+            | Some (External_module { head; members; _ }) -> Some (head :: (members @ [ name ]))
+            | Some (Local_structure _ | Other_module) -> None
+            | _ -> path_of callee)
+        | _ -> path_of callee
 
       (* A standard connective the source does not rebind: bare, or qualified by a standard
          library. *)
@@ -6644,9 +6679,12 @@ let folded_gate_census content =
         | Pexp_constraint (inner, _)
         | Pexp_coerce (inner, _, _)
         | Pexp_sequence (_, inner)
-        | Pexp_open (_, inner)
         | Pexp_newtype (_, inner) ->
             self#constancy env inner
+        | Pexp_open ({ popen_expr; _ }, inner) ->
+            self#constancy
+              (self#opened ~top:false ~include_:false env (self#module_of env popen_expr))
+              inner
         | Pexp_ident { txt = Ppxlib.Longident.Lident name; _ } -> (
             match Lexical_scope.lookup env name with
             | Some { identity; definition = Some (rhs, rhs_env) } ->
@@ -6682,13 +6720,13 @@ let folded_gate_census content =
               (self#constancy env body
               :: List.map cases ~f:(fun case ->
                   self#constancy (self#bind_patterns env [ case.pc_lhs ]) case.pc_rhs))
-        | Pexp_ident _ when Option.is_some (self#source_member expr) -> (
-            match self#source_member expr with
+        | Pexp_ident _ when Option.is_some (self#source_member env expr) -> (
+            match self#source_member env expr with
             | Some { identity; definition = Some (rhs, rhs_env) } ->
                 self#bound_constancy identity rhs rhs_env
             | _ -> Varying)
         | Pexp_ident _ -> (
-            match Option.map (path_of expr) ~f:List.rev with
+            match Option.map (self#external_path env expr) ~f:List.rev with
             | Some (_ :: "Sys" :: _) -> Run_constant
             | Some ("settings" :: "Utils" :: _) -> Run_constant
             | _ -> Constant)
@@ -6735,9 +6773,12 @@ let folded_gate_census content =
         | Pexp_constraint (inner, _)
         | Pexp_coerce (inner, _, _)
         | Pexp_sequence (_, inner)
-        | Pexp_open (_, inner)
         | Pexp_newtype (_, inner) ->
             again env polarity inner
+        | Pexp_open ({ popen_expr; _ }, inner) ->
+            again
+              (self#opened ~top:false ~include_:false env (self#module_of env popen_expr))
+              polarity inner
         | Pexp_let (rec_flag, bindings, body) ->
             again
               (self#bind_group env bindings (self#denotations env rec_flag bindings))

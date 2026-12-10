@@ -768,6 +768,7 @@ accepts a make function that never runs its local function claiming the populati
 refuses a gated wrapper whose caller's gate reads the population it hands in: true
 accepts a gated wrapper taking apart a tuple its caller hands in: true
 accepts a gated wrapper applied twice whose gates each read only the other call's rows: true
+compares a backend-name leg over a census branching on its dialect: true
 refuses a leg read from a field of a record literal gated on the population: true
 accepts a leg read from a field of a record literal gated on an invariant: true
 refuses a leg a helper destructures from the element of an iterated list gated on its rows: true
@@ -788,10 +789,15 @@ names a leg uncompared whose module a caller opens through another module's path
 names a leg uncompared in a submodule whose module another source re-exports: true
 names a leg uncompared whose helper another source also hands on as a value: true
 names a leg uncompared whose helper's module a caller that does not parse may spell: true
+compares a leg returned through a support module re-export: true
+refuses a re-exported helper gated on the rows in its defining directory: true
 accepts a leg another source's function returns, its sub-leg gated on an invariant: true
 refuses a leg another source's function returns, its sub-leg gated on the rows handed in: true
 refuses a leg a caller builds by another source's function from the rows it hands in: true
-names a leg uncompared that is the result of a function under a module alias of another source: true
+compares a leg exported by a readable submodule of another source: true
+refuses a leg returned by an aliased helper gated on its caller's rows: true
+uses the local helper that shadows an alias of another source: true
+leaves an alias hidden by an unknown include uncompared: true
 names a leg uncompared whose function a structure of the source may rebind by a later include: true
 names a leg uncompared whose other-source function writes the reference its gate reads: true
 refuses a leg another source's function gates on a part of a tuple it destructures: true
@@ -901,6 +907,9 @@ refuses a lazy policy-wrapper force after an uninstantiated functor force and an
 refuses a non-allowlisted leg-gate call, an ambient-policy mismatch, a stale leg-gate exemption, and a leg-gate reader that raised: true
 a claim reader's exception on a source that parses reaches the scanner-defect refusal, not the parse one: true
 a syntax matrix cell whose reader raises reads as a reader defect, not a parse failure: true
+refuses a folded gate from a source module through its alias: true
+accepts a folded predicate using a reader defined by a local Sys module: true
+refuses a folded gate imported by an open of a source structure: true
 refuses a negated backend gate folded into a claim's value: true
 refuses a backend gate that is itself a disjunct of the claim: true
 refuses a gate written after the claim it folds: true

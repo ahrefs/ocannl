@@ -3341,8 +3341,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   compared on both sides with that element chosen. A leg that is the RESULT of another source's
   function (`Ll_test.cuda_arm_leg leg arm`) is that function's body, read with the application's
   arguments bound as a local function's is, from the source the index gives as compiled under that
-  module -- the speller's own directory's, else every one of the name (gh-ocannl-2336). A local
-  function or `lazy` a make function runs is its run code. What stays uncompared -- named site by
+  module -- the speller's own directory's, else every one of the name (gh-ocannl-2336).
+  A module alias or re-export such as `Test_utils.Descriptors` is resolved at its declaration, with
+  each hop indexed from its own source. Opaque modules and alias cycles leave the leg uncompared.
+  A local function or `lazy` a make function runs is its run code. What stays uncompared -- named site by
   site on the ratchet's stderr, and REFUSED unless `exempt_uncompared_legs` names its source and
   the reader's reason with a site count and why it stays outside (stale-checked both ways, as
   `exempt_skip_lists` is), so a regression that moves sites back onto the boundary turns the

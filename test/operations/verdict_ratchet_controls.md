@@ -1068,7 +1068,16 @@ byte for byte.
 | What follows an opaque include sees the earlier submodules as forgotten too (Codex round 5) | `verdict_scan.ml`: the post-include scope keeps the earlier modules | Failed: `names a leg uncompared whose other-source function applies a submodule a later include may replace` | `20261119T015943Z-57721` |
 | A body applying a function that writes, through any number of calls, is not followed (Codex round 5) | `verdict_scan.ml`: no writing function read as applied | Failed: `names a leg uncompared whose other-source function hands its gate's reference to a writing helper` | `20261119T020039Z-91316` |
 | A module no source is compiled as leaves the leg uncompared | none: the boundary row, read by the rows above | `names a leg uncompared that is the result of a function of a module no source defines` stays green under every mutation | the runs above |
-| A module alias of another source binds no structure, so the leg stays uncompared (review checkpoint) | none: the boundary row, its callee gating on the rows so that following the alias would refuse it rather than leave it uncompared | `names a leg uncompared that is the result of a function under a module alias of another source` stays green under every mutation | the runs above |
+| The resolved path follows the caller's alias | Base leaves the population-dependent leg uncompared | `refuses a leg returned by an aliased helper gated on its caller's rows` | `20261210T105455Z-57811` |
+| Shadowing a compilation-unit alias selects the inner structure | Near miss for the aliased population gate | `uses the local helper that shadows an alias of another source` | `20261210T105455Z-57811` |
+| An unreadable include can replace an alias | Uncompared boundary beside the resolved alias | `leaves an alias hidden by an unknown include uncompared` | `20261210T105455Z-57811` |
+| A support wrapper exports the indexed module | Base leaves the safe leg uncompared | `compares a leg returned through a support module re-export` | `20261210T105455Z-57811` |
+| The wrapper selects the next definition in its own directory | Base leaves the population-dependent leg uncompared | `refuses a re-exported helper gated on the rows in its defining directory` | `20261210T105455Z-57811` |
+| A readable exported submodule has its own helper binding | Base leaves the leg uncompared | `compares a leg exported by a readable submodule of another source` | `20261210T105751Z-84068` |
+| The name gate is independent of the census's dialect branch | Independent-gate control | `compares a backend-name leg over a census branching on its dialect` | `20261210T105751Z-84068` |
+| A source module alias carries its exported gate | Base misses the fold | `refuses a folded gate from a source module through its alias` | `20261210T105751Z-84068` |
+| A source-local reader has its own binding | Base misclassifies the local call | `accepts a folded predicate using a reader defined by a local Sys module` | `20261210T105751Z-84068` |
+| An open brings the structure's gate into scope | Base misses the fold | `refuses a folded gate imported by an open of a source structure` | `20261210T105751Z-84068` |
 
 ## gh-ocannl-1470 mutation runs
 
