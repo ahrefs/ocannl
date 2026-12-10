@@ -53,18 +53,39 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
           Some (arg_label, pat2expr (strip_constraints#pattern pat))
       | { pparam_desc = Pparam_newtype _; _ } -> None
     in
-    let args = List.filter_map params ~f in
-    let body =
-      Ast_helper.Exp.apply ~loc (pat2expr binding.pvb_pat)
-        (args @ [ (Optional "label", [%expr label]); (Nolabel, [%expr ()]) ])
+    (* The wrapper's [?label] is the tensor label every [O] operation takes. A binding's own
+       parameter labelled [label] would be a second one that shadows it: a caller's [~label] fills
+       the wrapper's and is dropped, or the forwarded call fails to type-check on the wrapper rather
+       than on the user's code (gh-ocannl-2755). Adopting the binding's parameter instead would
+       force the wrapper's [string list option] onto whatever type the binding gave it. *)
+    let label_clash =
+      List.find params ~f:(function
+        | { pparam_desc = Pparam_val ((Labelled "label" | Optional "label"), _, _); _ } -> true
+        | _ -> false)
     in
-    let pvb_expr =
-      {
-        binding.pvb_expr with
-        pexp_desc = Pexp_function (label_p :: params, None, Pfunction_body body);
-      }
-    in
-    { binding with pvb_expr }
+    match label_clash with
+    | Some { pparam_loc = loc; _ } ->
+        let pvb_expr =
+          Ast_builder.Default.pexp_extension ~loc
+          @@ Location.error_extensionf ~loc
+               "%%%%extend_dsls: %s declares a parameter labelled label, which its O wrapper adds \
+                itself as ?label (the tensor label); rename the parameter"
+               (Stdlib.Format.asprintf "%a" Pprintast.pattern binding.pvb_pat)
+        in
+        { binding with pvb_expr }
+    | None ->
+        let args = List.filter_map params ~f in
+        let body =
+          Ast_helper.Exp.apply ~loc (pat2expr binding.pvb_pat)
+            (args @ [ (Optional "label", [%expr label]); (Nolabel, [%expr ()]) ])
+        in
+        let pvb_expr =
+          {
+            binding.pvb_expr with
+            pexp_desc = Pexp_function (label_p :: params, None, Pfunction_body body);
+          }
+        in
+        { binding with pvb_expr }
   in
   let items_for_dsl dsl_name =
     let item_bindings, op_item_bindings =
