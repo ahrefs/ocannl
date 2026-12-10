@@ -313,20 +313,20 @@ let row_nested_binder name ~binder_context nest =
     ~naming:
       [ "Get_local of " ^ local ia (name ^ "_a"); "outside its lexical scope"; binder_context ]
 
+(* A scope over [id] whose body takes two steps, so [C_syntax.collapse_exact_scopes] keeps it: a
+   single-assignment scope renders as an expression where it stands, its definitions with it. *)
+let two_step id v =
+  scope_of ~orig_indices:cell id
+    (seq (LL.Set_local (id, v)) (LL.Set_local (id, add (LL.Get_local id) (c 0.))))
+
 (* gh-ocannl-2258: a scope's local read outside the body that defines it. [a]'s scope sits only
    inside [b]'s body; the renderer declares it inside that body's C block, so a read from statement
    level, or from a sibling body, is an undeclared identifier. Inside its owner it runs, as does
-   [row_body]'s twin, an outer definition read inside a later body. Every body takes two steps, so
-   [C_syntax.collapse_exact_scopes] keeps it: a single-assignment scope renders as an expression
-   where it stands, its definitions with it, and that compiles. *)
+   [row_body]'s twin, an outer definition read inside a later body. Every body is {!two_step}. *)
 let row_nested_only () =
   let name = "lbg_nested_only" in
   let a, b, out, raw = program name in
   let ia = LL.get_scope a and ib = LL.get_scope b in
-  let two_step id v =
-    scope_of ~orig_indices:cell id
-      (seq (LL.Set_local (id, v)) (LL.Set_local (id, add (LL.Get_local id) (c 0.))))
-  in
   let owner = two_step ib (add (two_step ia (c 5.)) (c 1.)) in
   refused name ~raw
     (set out cell (add owner (LL.Get_local ia)))
@@ -353,19 +353,16 @@ let row_nested_only () =
 (* gh-ocannl-2743: a scope's local read by a later statement at the same level. The renderer
    declares a statement's definitions inside that statement's own C block, so a sibling statement --
    a [Set], an [If]'s condition, the same pair inside a loop as [privatize_rekey_scope]'s
-   [prs_sib_ser_if] built it -- names an undeclared identifier. The two-step body keeps
-   [C_syntax.collapse_exact_scopes] from turning the scope into an expression. An [If] whose own
-   condition defines the scope encloses its body in that block, so the body's read runs. *)
+   [prs_sib_ser_if] built it -- names an undeclared identifier. The [If] rows read the local in
+   their condition only, as that reproducer did, so the refusal is the condition's. An [If] whose
+   own condition defines the scope encloses its body in that block, so the body's read runs. *)
 let row_sibling_statement () =
   let name = "lbg_sibling_statement" in
   let a, _, out, raw = program name in
   let ia = LL.get_scope a in
-  let two_step v =
-    scope_of ~orig_indices:cell ia
-      (seq (LL.Set_local (ia, v)) (LL.Set_local (ia, add (LL.Get_local ia) (c 0.))))
-  in
-  let define = set out cell (two_step (c 5.)) in
+  let define = set out cell (two_step ia (c 5.)) in
   let read = set out cell (add (LL.Get_local ia) (c 1.)) in
+  let guarded = if_ (LL.Get_local ia) (set out cell (c 7.)) in
   let naming =
     [
       "Get_local of " ^ local ia (name ^ "_a") ^ " at statement level";
@@ -374,11 +371,9 @@ let row_sibling_statement () =
     ]
   in
   refused name ~raw (seq define read) ~naming;
-  refused (name ^ "_if") ~raw (seq define (if_ (LL.Get_local ia) read)) ~naming;
-  refused (name ^ "_loop") ~raw
-    (loop ~upto:1 (sym ()) (seq define (if_ (LL.Get_local ia) read)))
-    ~naming:[ "Get_local of " ^ local ia (name ^ "_a"); "(gh-ocannl-2743)" ];
-  accepted (name ^ "_condition") ~raw ~out ~want:6. (if_ (two_step (c 5.)) read)
+  refused (name ^ "_if") ~raw (seq define guarded) ~naming;
+  refused (name ^ "_loop") ~raw (loop ~upto:1 (sym ()) (seq define guarded)) ~naming;
+  accepted (name ^ "_condition") ~raw ~out ~want:6. (if_ (two_step ia (c 5.)) read)
 
 let () =
   case "order" (fun () ->

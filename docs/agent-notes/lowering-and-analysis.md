@@ -932,8 +932,10 @@ files.
   conditional definition's body is the block of its group's `if`. The second run is on the
   collapsed tree because a single-assignment scope renders as an expression where it stands, and
   ordering its pre-collapse definition refused code that compiles. `Local_scope` binders
-  themselves are held to body containment only, on that second run (gh-ocannl-2258: every scope
-  body enclosing the definition encloses the access), never to order, because
+  themselves are held to containment only, on that second run (gh-ocannl-2258: every scope body
+  enclosing the definition encloses the access; gh-ocannl-2743: so does the block of the statement
+  rendering it, so a sibling statement cannot read it, while an `If`'s body can read its
+  condition's), never to order, because
   `C_syntax.pp_local_defs` orders them. A binder's diagnostic names every enclosing body,
   innermost first ("in a guard body inside a loop body"), reconstructed from the gate's own stack
   of loop, scan and guard statements filtered to the ones whose body `Access_fold`'s context says

@@ -9086,12 +9086,12 @@ let validate_scope_bodies (llc : t) : unit =
     [emission], on the tree that renders, a [Local_scope] definition is held to containment only
     (gh-ocannl-2258): the scope bodies enclosing it, and the statement rendering it
     (gh-ocannl-2743), must enclose the access, since the renderer declares it inside each of their C
-    blocks however it orders it -- an [If]'s condition and a scan's initializers render in the
-    blocks enclosing their bodies; without [emission], to existence only, since a single-assignment
-    scope the collapse turns into an expression no longer encloses anything, and its definitions
-    then render in an outer statement. Never to order: [C_syntax.pp_local_defs] orders those
-    definitions, and replicating that order here caused false rejections (gh-ocannl-584). Within one
-    statement's block, any definition of the id serves.
+    blocks however it orders it -- an [If]'s condition renders in the block enclosing its body, a
+    scan's initializer in its own [Set_local]'s block, closed ahead of the loop; without [emission],
+    to existence only, since a single-assignment scope the collapse turns into an expression no
+    longer encloses anything, and its definitions then render in an outer statement. Never to order:
+    [C_syntax.pp_local_defs] orders those definitions, and replicating that order here caused false
+    rejections (gh-ocannl-584). Within one statement's block, any definition of the id serves.
 
     A visible explicit declaration must also precede the access in rendering order (gh-ocannl-2100):
     C declares a [Declare_local] where it stands, so a read or write ahead of it in the same block
