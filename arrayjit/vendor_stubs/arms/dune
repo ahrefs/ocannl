@@ -311,6 +311,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(rule
+ (action
+  (copy#
+   ../../../test/operations/schedule_cache_cuda.real.ml
+   schedule_cache_cuda.ml)))
+
+(library
+ (name schedule_cache_cuda_arm)
+ (modules schedule_cache_cuda)
+ (libraries cudajit_stub))
+
 ; test/operations: the host-capability fixture uses the Metal backend without a device.
 
 (rule

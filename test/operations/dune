@@ -15940,6 +15940,17 @@
  (action
   (diff schedule_bench_padded.expected schedule_bench_padded.actual)))
 
+(library
+ (name schedule_cache_cuda)
+ (package neural_nets_lib)
+ (modules schedule_cache_cuda)
+ (libraries
+  (select
+   schedule_cache_cuda.ml
+   from
+   (cudajit.cuda cudajit.nvrtc -> schedule_cache_cuda.real.ml)
+   (-> schedule_cache_cuda.missing.ml))))
+
 (test
  ; cc-vector-width: independent -- a pointwise add seeds no sketch, and the key claims are
  ; self-consistent within one run.
@@ -15965,6 +15976,7 @@
   test_utils
   arrayjit.utils
   arrayjit.context
+  schedule_cache_cuda
   arrayjit.autotune)
  (preprocess
   (pps ppx_here ppx_sexp_conv ppx_ocannl)))

@@ -106,6 +106,20 @@ let () =
   | None ->
       skipped ~aggregation:`Environment ~backend
         "the available identity contains concrete device facts");
+  let cuda = Verdict.leg ~when_:(String.equal backend "cuda") ~on:backend () in
+  in_leg ~leg:cuda "CUDA timing identity records the observed driver and NVRTC versions"
+    (fun label ->
+      let api, nvrtc = Schedule_cache_cuda.versions () in
+      let build = Utils.capability_file "/proc/driver/nvidia/version" in
+      let expected =
+        Sexp.message "cuda_toolchain"
+          ([ ("driver_api", [%sexp_of: int] api); ("nvrtc", [%sexp_of: int * int] nvrtc) ]
+          @ Option.to_list (Option.map build ~f:(fun s -> ("driver_build", Sexp.Atom s))))
+      in
+      p label
+        (Option.equal String.equal
+           (Option.bind (Context.timing_identity ctx) ~f:(fun i -> i.toolchain_signature))
+           (Some (Sexp.to_string expected))));
   let canon = ref None in
   let _, _ =
     Context.compile

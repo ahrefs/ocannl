@@ -3795,9 +3795,11 @@ files.
   limits (gh-ocannl-594): schedule AND placement keys include concrete device capabilities. CUDA/HIP
   key model, architecture, compute resources and static memory/clock properties, not device ordinal
   or backend-wide minima. CPU retains model/host/compiler metadata; macOS CPU/Metal additionally
-  query hardware UUID and OS build, and Metal retains device registry identity. Toolchain metadata
-  is optional and explicitly partial: CUDA driver, selected OpenMP libraries and HIP/rocWMMA headers
-  remain preexisting provenance gaps (gh-ocannl-1026), not reasons to disable supported caches. Outer `None` means
+  query hardware UUID and OS build, and Metal retains device registry identity. CUDA also keys on
+  the driver API level, loaded NVRTC version and NVIDIA driver build from procfs, each when
+  available (gh-ocannl-1026). Without that procfs record two driver builds supporting the same API
+  can still coincide. Selected OpenMP libraries and HIP/rocWMMA headers remain outstanding.
+  Partial toolchain metadata permits caching. Outer `None` means
   concrete device discovery failed and bypasses all shared cache I/O. Execution/tuning remain
   available. `schedule_cache_device` pins device/metadata separation, bypass, and real-backend replay.
   Its `runtest-schedule_cache_device-no_identity` variant supplies a driver whose timing identity
