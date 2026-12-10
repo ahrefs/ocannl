@@ -253,7 +253,7 @@ let test_parameter_refusals () =
                 Row.Terminal_dim (true, Var p, [ param_origin ~name:"p_tot" ~kind:`Output ]);
                 Row.Rows_constr
                   {
-                    r = [ Row.get_row_for_var Row.empty_provenance rv ];
+                    r = One_row (Row.get_row_for_var Row.empty_provenance rv);
                     constr = total;
                     origin = [];
                   };
@@ -293,7 +293,7 @@ let test_parameter_refusals () =
             Row.solve_inequalities ~stage:Stage1
               [
                 Row.Terminal_dim (true, Var p, [ param_origin ~name:"p_cancelled" ~kind:`Output ]);
-                Row.Rows_constr { r = [ r_closed ]; constr = total; origin = [] };
+                Row.Rows_constr { r = One_row r_closed; constr = total; origin = [] };
               ]
               Row.empty_env
           in
@@ -395,7 +395,7 @@ let test_open_row_exact () =
     let constr = Row.Exact (List.map exact ~f:dim) in
     ignore
       (Row.solve_inequalities ~stage
-         [ Row.Rows_constr { r = [ r ]; constr; origin = [] } ]
+         [ Row.Rows_constr { r = One_row r; constr; origin = [] } ]
          Row.empty_env
         : Row.constraint_ list * Row.environment)
   in

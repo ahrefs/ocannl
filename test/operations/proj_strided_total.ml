@@ -71,7 +71,7 @@ let equations ~coeff ~denom ~solved =
     List.map divisors ~f:(fun (w, d) : Row.constraint_ ->
         Dim_eq { d1 = Var w; d2 = Row.get_default_dim ~d (); origin = [] })
   in
-  equations_raw ~rows:[ row ] ~coeff ~denom ~divisors:(List.map divisors ~f:fst) ~extra_eqs
+  equations_raw ~rows:(One_row row) ~coeff ~denom ~divisors:(List.map divisors ~f:fst) ~extra_eqs
 
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 
@@ -134,7 +134,7 @@ let () =
   (* gh-ocannl-2716: unsolved divisor variables ([residual_vars]) in [divided_by]. *)
   case "an unsolved divisor variable, (4*v)/w" (fun () ->
       let w = Row.get_var ~name:"w" () in
-      match equations_raw ~rows:[ row ] ~coeff:4 ~denom:1 ~divisors:[ w ] ~extra_eqs:[] with
+      match equations_raw ~rows:(One_row row) ~coeff:4 ~denom:1 ~divisors:[ w ] ~extra_eqs:[] with
       | eqs ->
           Stdio.eprintf "unsolved divisor: %d equations\n" (List.length eqs);
           p "an unsolved divisor variable, (4*v)/w: refused" false
@@ -178,7 +178,7 @@ let () =
         ]
       in
       match
-        equations_raw ~rows:[ row ] ~coeff:12 ~denom:1 ~divisors:[ w_solved; w_open; w_aff ]
+        equations_raw ~rows:(One_row row) ~coeff:12 ~denom:1 ~divisors:[ w_solved; w_open; w_aff ]
           ~extra_eqs
       with
       | eqs ->
@@ -218,7 +218,7 @@ let () =
       let extra_eqs : Row.constraint_ list =
         [ Row_eq { r1; r2 = solved1; origin = [] }; Row_eq { r1 = r2; r2 = solved2; origin = [] } ]
       in
-      let eqs = equations_raw ~rows:[ r1; r2 ] ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs in
+      let eqs = equations_raw ~rows:(Two_rows (r1, r2)) ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs in
       let env = Row.solve_proj_equations eqs ~resolved_padding:[] in
       let iz = Row.get_dim_index env z_dim
       and iy = Row.get_dim_index env y_dim
@@ -240,7 +240,7 @@ let () =
       let open_row : Row.t =
         { beg_dims = [ x_dim ]; dims = []; bcast = Row_var rv; prov = Row.empty_provenance }
       in
-      match equations_raw ~rows:[ open_row ] ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs:[] with
+      match equations_raw ~rows:(One_row open_row) ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs:[] with
       | eqs ->
           Stdio.eprintf "single open row var: %d equations\n" (List.length eqs);
           p "a single open row variable: refused" false
@@ -265,7 +265,9 @@ let () =
         { beg_dims = []; dims = [ x_dim ]; bcast = Row_var rv1; prov = Row.empty_provenance }
       in
       let open2 = Row.get_row_for_var Row.empty_provenance rv2 in
-      match equations_raw ~rows:[ open1; open2 ] ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs:[] with
+      match
+        equations_raw ~rows:(Two_rows (open1, open2)) ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs:[]
+      with
       | eqs ->
           Stdio.eprintf "two open row vars: %d equations\n" (List.length eqs);
           p "two open row variables: refused" false
@@ -292,7 +294,9 @@ let () =
       let r_solved = Row.get_row_for_var Row.empty_provenance rv_solved in
       let r_open = Row.get_row_for_var Row.empty_provenance rv_open in
       let extra_eqs : Row.constraint_ list = [ Row_eq { r1 = r_solved; r2 = row; origin = [] } ] in
-      match equations_raw ~rows:[ r_solved; r_open ] ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs with
+      match
+        equations_raw ~rows:(Two_rows (r_solved, r_open)) ~coeff:4 ~denom:2 ~divisors:[] ~extra_eqs
+      with
       | eqs ->
           Stdio.eprintf "mixed row vars: %d equations\n" (List.length eqs);
           p "one solved and one open row variable: refused" false

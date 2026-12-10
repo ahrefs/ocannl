@@ -44,7 +44,7 @@ let check_stage5_lazy_force () =
         Row.Row_ineq { res = closed [ dim 2 ]; opnd = open_row v; origin };
         Row.Rows_constr
           {
-            r = [ open_row v ];
+            r = One_row (open_row v);
             constr =
               Total_elems
                 { numerator = Range_elems { lo = 1; hi = 8 }; divided_by = []; keep_axis = false };
@@ -62,7 +62,7 @@ let check_stage5_lazy_force () =
       [
         Row.Rows_constr
           {
-            r = [ r_with_flank ];
+            r = One_row r_with_flank;
             constr =
               Total_elems
                 {
@@ -89,7 +89,7 @@ let check_deferred_closed_total () =
       [
         Row.Rows_constr
           {
-            r = [ closed [ Var a; Var b ] ];
+            r = One_row (closed [ Var a; Var b ]);
             constr = Total_elems { numerator = Num_elems 6; divided_by = []; keep_axis = false };
             origin;
           };
@@ -113,7 +113,7 @@ let check_duplicate_row_var_flatten () =
       [
         Row.Rows_constr
           {
-            r = [ r_v1; r_v1 ];
+            r = Two_rows (r_v1, r_v1);
             constr = Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = false };
             origin;
           };
@@ -135,7 +135,7 @@ let check_duplicate_row_var_flatten () =
            [
              Row.Rows_constr
                {
-                 r = [ r_v2; r_v2 ];
+                 r = Two_rows (r_v2, r_v2);
                  constr =
                    Total_elems { numerator = Num_elems 6; divided_by = []; keep_axis = false };
                  origin;
@@ -158,7 +158,7 @@ let check_duplicate_row_var_flatten () =
       [
         Row.Rows_constr
           {
-            r = [ r_v3; r_v3_x ];
+            r = Two_rows (r_v3, r_v3_x);
             constr = Total_elems { numerator = Num_elems 2; divided_by = []; keep_axis = false };
             origin;
           };
@@ -222,7 +222,7 @@ let check_composite_revisit_chain () =
             d2 = Affine { stride; over = Var chain.(0); conv = None; stride_offset = 0 };
             origin;
           };
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       env
   in
@@ -247,7 +247,7 @@ let check_num_elems_with_glb ~stage =
         Row.Row_ineq { res = closed [ dim 3 ]; opnd = open_row v; origin };
         Row.Rows_constr
           {
-            r = [ open_row v ];
+            r = One_row (open_row v);
             constr =
               Total_elems { numerator = Num_elems 6; divided_by = [ a; b ]; keep_axis = false };
             origin;
@@ -260,7 +260,7 @@ let check_num_elems_with_glb ~stage =
       [
         Row.Rows_constr
           {
-            r = [ open_row v ];
+            r = One_row (open_row v);
             constr = Total_elems { numerator = Num_elems 6; divided_by = []; keep_axis = false };
             origin;
           };
@@ -281,7 +281,7 @@ let check_num_elems_with_glb ~stage =
         Row.Row_ineq { res = closed [ dim 3 ]; opnd = open_row v2; origin };
         Row.Rows_constr
           {
-            r = [ open_row v2 ];
+            r = One_row (open_row v2);
             constr = Total_elems { numerator = Num_elems 12; divided_by = [ x ]; keep_axis = false };
             origin;
           };
@@ -293,7 +293,7 @@ let check_num_elems_with_glb ~stage =
       [
         Row.Rows_constr
           {
-            r = [ open_row v2 ];
+            r = One_row (open_row v2);
             constr = Total_elems { numerator = Num_elems 6; divided_by = []; keep_axis = false };
             origin;
           };
@@ -312,7 +312,7 @@ let check_num_elems_with_glb ~stage =
         Row.Row_ineq { res = closed [ dim 3 ]; opnd = open_row v3; origin };
         Row.Rows_constr
           {
-            r = [ open_row v3 ];
+            r = One_row (open_row v3);
             constr =
               Total_elems { numerator = Num_elems 12; divided_by = [ y; z ]; keep_axis = false };
             origin;
@@ -325,7 +325,7 @@ let check_num_elems_with_glb ~stage =
       [
         Row.Rows_constr
           {
-            r = [ open_row v3 ];
+            r = One_row (open_row v3);
             constr = Total_elems { numerator = Num_elems 6; divided_by = []; keep_axis = false };
             origin;
           };

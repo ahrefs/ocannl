@@ -75,7 +75,7 @@ let check ~stage ~round_up =
             d2 = Affine { stride; over = Var p; conv = None; stride_offset = 0 };
             origin;
           };
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       Row.empty_env
   in
@@ -114,7 +114,7 @@ let check_affine_at_least_dim ~round_up =
             origin;
           };
         Row.Dim_constr { d = Var p; constr = At_least_dim { d_min; sites = [] }; origin };
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       Row.empty_env
   in
@@ -153,7 +153,7 @@ let check_shape_row_affine_at_least_dim ~round_up =
             origin;
           };
         Row.Dim_constr { d = Var p; constr = At_least_dim { d_min; sites = [] }; origin };
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       Row.empty_env
   in
@@ -190,7 +190,7 @@ let check_concat_composite ~discardable ~round_up =
       [
         Row.Dim_eq
           { d1 = Var c; d2 = Concat [ Var p; Row.get_default_dim ~d:fixed_part () ]; origin };
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       init_env
   in
@@ -249,7 +249,7 @@ let check_affine_deferred_window ~round_up =
             origin;
           };
         win_eq;
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       Row.empty_env
   in
@@ -306,7 +306,7 @@ let check_affine_deferred_window_next_guess ~round_up =
             origin;
           };
         win_eq;
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       Row.empty_env
   in
@@ -346,7 +346,7 @@ let check_affine_param_part ~round_up =
             d2 = Affine { stride; over = Var p; conv = None; stride_offset = 0 };
             origin;
           };
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       Row.empty_env
   in
@@ -369,7 +369,7 @@ let check_unclosable_divided_by () =
   in
   let stored, env =
     Row.solve_inequalities ~stage:Stage1
-      [ Row.Rows_constr { r = [ open_row rv ]; constr = total; origin } ]
+      [ Row.Rows_constr { r = One_row (open_row rv); constr = total; origin } ]
       Row.empty_env
   in
   p_empty "unclosable divided_by: Stage1 leaves nothing pending" ~over:[ a; b ] stored;
@@ -389,7 +389,7 @@ let check_exact_param_marks_dims () =
   let rv = Row.get_row_var () in
   let stored, env =
     Row.solve_inequalities ~stage:Stage1
-      [ Row.Rows_constr { r = [ open_row rv ]; constr = Exact [ Var d ]; origin } ]
+      [ Row.Rows_constr { r = One_row (open_row rv); constr = Exact [ Var d ]; origin } ]
       Row.empty_env
   in
   p_empty "exact param: Stage1 leaves nothing pending" ~over:[ d ] stored;
@@ -443,7 +443,7 @@ let check_refuted_glb_solved_round_up () =
         Row.Row_ineq { res = open_row rw; opnd = open_row rv; origin };
         Row.Row_ineq { res = glb_row; opnd = open_row rv; origin };
         Row.Dim_eq { d1 = Var c; d2 = Row.get_default_dim ~d:1 (); origin };
-        Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+        Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
       ]
       Row.empty_env
   in

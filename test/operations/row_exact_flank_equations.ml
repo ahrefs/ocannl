@@ -95,25 +95,31 @@ let solver_cases stage =
    check_refused
      ("{ ..v.., 7 } against Exact [2; 5]" ^ at)
      (solve ~stage
-        [ Row.Rows_constr { r = [ row ~dims:[ dim 7 ] v ]; constr = exact [ 2; 5 ]; origin } ]));
+        [ Row.Rows_constr { r = One_row (row ~dims:[ dim 7 ] v); constr = exact [ 2; 5 ]; origin } ]));
   (let v = fresh () in
    check_solved
      ("{ ..v.., 5 } against Exact [2; 5] (control)" ^ at)
      ~v ~expect_v:[ 2 ] ~vars:[]
      (solve ~stage
-        [ Row.Rows_constr { r = [ row ~dims:[ dim 5 ] v ]; constr = exact [ 2; 5 ]; origin } ]));
+        [ Row.Rows_constr { r = One_row (row ~dims:[ dim 5 ] v); constr = exact [ 2; 5 ]; origin } ]));
   (* The leading flank, as block and stack rows carry it. *)
   (let v = fresh () in
    check_refused
      ("{ 7, ..v.. } against Exact [5; 2]" ^ at)
      (solve ~stage
-        [ Row.Rows_constr { r = [ row ~beg_dims:[ dim 7 ] v ]; constr = exact [ 5; 2 ]; origin } ]));
+        [
+          Row.Rows_constr
+            { r = One_row (row ~beg_dims:[ dim 7 ] v); constr = exact [ 5; 2 ]; origin };
+        ]));
   (let v = fresh () in
    check_solved
      ("{ 5, ..v.. } against Exact [5; 2] (control)" ^ at)
      ~v ~expect_v:[ 2 ] ~vars:[]
      (solve ~stage
-        [ Row.Rows_constr { r = [ row ~beg_dims:[ dim 5 ] v ]; constr = exact [ 5; 2 ]; origin } ]));
+        [
+          Row.Rows_constr
+            { r = One_row (row ~beg_dims:[ dim 5 ] v); constr = exact [ 5; 2 ]; origin };
+        ]));
   (* Variable flanks at both ends are solved to the dims they consume. *)
   (let v = fresh () in
    let a = Row.get_var () and c = Row.get_var () in
@@ -125,7 +131,7 @@ let solver_cases stage =
         [
           Row.Rows_constr
             {
-              r = [ row ~beg_dims:[ Var a ] ~dims:[ Var c ] v ];
+              r = One_row (row ~beg_dims:[ Var a ] ~dims:[ Var c ] v);
               constr = exact [ 3; 2; 5 ];
               origin;
             };
@@ -137,8 +143,8 @@ let solver_cases stage =
    check_refused
      ("v holds Exact [x], then { ..v.., 7 } against Exact [3; 5]" ^ at)
      (solve ~stage
-        ~first:[ Row.Rows_constr { r = [ row v ]; constr = Exact [ Var x ]; origin } ]
-        [ Row.Rows_constr { r = [ row ~dims:[ dim 7 ] v ]; constr = exact [ 3; 5 ]; origin } ]));
+        ~first:[ Row.Rows_constr { r = One_row (row v); constr = Exact [ Var x ]; origin } ]
+        [ Row.Rows_constr { r = One_row (row ~dims:[ dim 7 ] v); constr = exact [ 3; 5 ]; origin } ]));
   (let v = fresh () in
    let x = Row.get_var () and a = Row.get_var () in
    check_solved
@@ -146,21 +152,21 @@ let solver_cases stage =
      ~v ~expect_v:[ 3 ]
      ~vars:[ ("x", x, 3); ("a", a, 5) ]
      (solve ~stage
-        ~first:[ Row.Rows_constr { r = [ row v ]; constr = Exact [ Var x ]; origin } ]
-        [ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = exact [ 3; 5 ]; origin } ]));
+        ~first:[ Row.Rows_constr { r = One_row (row v); constr = Exact [ Var x ]; origin } ]
+        [ Row.Rows_constr { r = One_row (row ~dims:[ Var a ] v); constr = exact [ 3; 5 ]; origin } ]));
   (let v = fresh () in
    check_refused
      ("v holds Total_elems 3, then { ..v.., 7 } against Exact [3; 5]" ^ at)
      (solve ~stage
-        ~first:[ Row.Rows_constr { r = [ row v ]; constr = total_3; origin } ]
-        [ Row.Rows_constr { r = [ row ~dims:[ dim 7 ] v ]; constr = exact [ 3; 5 ]; origin } ]));
+        ~first:[ Row.Rows_constr { r = One_row (row v); constr = total_3; origin } ]
+        [ Row.Rows_constr { r = One_row (row ~dims:[ dim 7 ] v); constr = exact [ 3; 5 ]; origin } ]));
   let v = fresh () in
   check_solved
     ("v holds Total_elems 3, then { ..v.., 5 } against Exact [3; 5] (control)" ^ at)
     ~v ~expect_v:[ 3 ] ~vars:[]
     (solve ~stage
-       ~first:[ Row.Rows_constr { r = [ row v ]; constr = total_3; origin } ]
-       [ Row.Rows_constr { r = [ row ~dims:[ dim 5 ] v ]; constr = exact [ 3; 5 ]; origin } ])
+       ~first:[ Row.Rows_constr { r = One_row (row v); constr = total_3; origin } ]
+       [ Row.Rows_constr { r = One_row (row ~dims:[ dim 5 ] v); constr = exact [ 3; 5 ]; origin } ])
 
 let rgb d = Row.get_dim ~d ~basis:"rgb" ()
 
@@ -176,7 +182,7 @@ let basis_cases stage =
   let check_solved label ~v ~expect_v ~vars f =
     ignore (check_solved label ~v ~expect_v ~vars f : string option list)
   in
-  let data r = Row.Rows_constr { r = [ r ]; constr = exact [ 2; 3 ]; origin } in
+  let data r = Row.Rows_constr { r = One_row r; constr = exact [ 2; 3 ]; origin } in
   let close v = Row.Row_eq { r1 = row v; r2 = closed [ dim 2 ]; origin } in
   List.iter
     [ ("3_rgb", rgb 3, false); ("3 (control)", dim 3, true) ]
@@ -200,7 +206,7 @@ let basis_cases stage =
            | Solved _ -> true
            | Shape_error _ | Other _ -> false)
        else check_refused label (solve ~stage [ data (closed [ dim 2; flank ]) ]));
-      let exact_x x r = Row.Rows_constr { r = [ r ]; constr = Exact [ Var x ]; origin } in
+      let exact_x x r = Row.Rows_constr { r = One_row r; constr = Exact [ Var x ]; origin } in
       let x_is_3 x = Row.Dim_eq { d1 = Var x; d2 = dim 3; origin } in
       (let v = fresh () in
        let x = Row.get_var () in
@@ -253,7 +259,7 @@ let zero_cases stage =
      ~v ~expect_v:[ 3 ]
      ~vars:[ ("a", a, 0) ]
      (solve ~stage
-        ~first:[ Row.Rows_constr { r = [ row w ]; constr = exact [ 3; 0 ]; origin } ]
+        ~first:[ Row.Rows_constr { r = One_row (row w); constr = exact [ 3; 0 ]; origin } ]
         [ Row.Row_eq { r1 = row w; r2 = row ~dims:[ Var a ] v; origin } ]));
   (let v = fresh () in
    let a = Row.get_var () in
@@ -267,7 +273,7 @@ let zero_cases stage =
   let a = Row.get_var () in
   let label = "{ ..v.., a } gets Exact [3; 0]" ^ at in
   let constr =
-    [ Row.Rows_constr { r = [ row ~dims:[ Var a ] v ]; constr = exact [ 3; 0 ]; origin } ]
+    [ Row.Rows_constr { r = One_row (row ~dims:[ Var a ] v); constr = exact [ 3; 0 ]; origin } ]
   in
   match stage with
   | Row.Stage5 -> check_refused_zero label a (solve ~stage constr)
@@ -316,12 +322,12 @@ let zero_cases stage =
    is to flip each refusal to a solve. *)
 let known_gap_cases stage =
   let at = " at " ^ stage_name stage in
-  let exact_c r = Row.Rows_constr { r = [ r ]; constr = exact [ 3; 1 ]; origin } in
-  let total_c r = Row.Rows_constr { r = [ r ]; constr = total_3; origin } in
+  let exact_c r = Row.Rows_constr { r = One_row r; constr = exact [ 3; 1 ]; origin } in
+  let total_c r = Row.Rows_constr { r = One_row r; constr = total_3; origin } in
   let total_1 r =
     Row.Rows_constr
       {
-        r = [ r ];
+        r = One_row r;
         constr = Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = false };
         origin;
       }
@@ -362,7 +368,7 @@ let known_gap_cases stage =
             ~first:[ total_1 (row v) ]
             [
               Row.Rows_constr
-                { r = [ row ~dims:[ Var a ] v ]; constr = Exact [ Var a; dim 1 ]; origin };
+                { r = One_row (row ~dims:[ Var a ] v); constr = Exact [ Var a; dim 1 ]; origin };
             ] );
       ( "{ ..v.., a } holds Total_elems 3, then { ..v.., b } gets Exact [3; 1], then a = b",
         true,

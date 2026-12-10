@@ -24,7 +24,9 @@ let test label axis ~axis_size ~leading =
   let constr =
     Row.Total_elems { numerator = Num_elems (axis_size * 3); divided_by = []; keep_axis = false }
   in
-  let pending, env = solve [ Row.Rows_constr { r = [ open_row ]; constr; origin } ] Row.empty_env in
+  let pending, env =
+    solve [ Row.Rows_constr { r = One_row open_row; constr; origin } ] Row.empty_env
+  in
   p
     (label ^ ": unresolved axis keeps the total pending")
     (match pending with [ Row.Rows_constr _ ] -> true | _ -> false);

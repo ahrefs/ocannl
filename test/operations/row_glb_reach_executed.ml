@@ -539,7 +539,7 @@ let shared_remainders_after_stage6a ~one_block_bound =
         Row.Row_ineq { res = glb; opnd = draw; origin };
         Row.Rows_constr
           {
-            r = [ draw ];
+            r = One_row draw;
             constr =
               Total_elems
                 {
@@ -657,7 +657,7 @@ let late_tail_dims ?(variable_axis = false) () =
         Row.Row_ineq { res = glb; opnd = draw; origin };
         Row.Rows_constr
           {
-            r = [ draw ];
+            r = One_row draw;
             constr =
               Total_elems
                 {

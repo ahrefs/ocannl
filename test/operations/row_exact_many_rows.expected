@@ -1,27 +1,21 @@
-closed x 0: first [], last [5]
-closed x 0: the last output row takes the axis: true
-closed x 0: the first output row closes empty: true
-closed x 16: first [], last [5]
-closed x 16: the last output row takes the axis: true
-closed x 16: the first output row closes empty: true
-closed x 17: first [], last [5]
-closed x 17: the last output row takes the axis: true
-closed x 17: the first output row closes empty: true
-closed x 64: first [], last [5]
-closed x 64: the last output row takes the axis: true
-closed x 64: the first output row closes empty: true
-input x 0: first [], last [5]
-input x 0: the last output row takes the axis: true
-input x 0: the first output row closes empty: true
-input x 16: first [], last [5]
-input x 16: the last output row takes the axis: true
-input x 16: the first output row closes empty: true
-input x 16: every peeled input row closes empty: true
-input x 17: first [], last [5]
-input x 17: the last output row takes the axis: true
-input x 17: the first output row closes empty: true
-input x 17: every peeled input row closes empty: true
-input x 64: first [], last [5]
-input x 64: the last output row takes the axis: true
-input x 64: the first output row closes empty: true
-input x 64: every peeled input row closes empty: true
+two outputs (0 peels): first [], last [5]
+two outputs (0 peels): the last output row takes the axis: true
+two outputs (0 peels): the first output row closes empty: true
+two outputs + closed (1 peel): first [], last [5]
+two outputs + closed (1 peel): the last output row takes the axis: true
+two outputs + closed (1 peel): the first output row closes empty: true
+two outputs + input (1 peel): first [], last [5]
+two outputs + input (1 peel): the last output row takes the axis: true
+two outputs + input (1 peel): the first output row closes empty: true
+two outputs + input (1 peel): the peeled input row closes empty: true
+output + closed + input (1 peel to single var): output [5]
+output + closed + input (1 peel to single var): the surviving output row takes the axis: true
+output + closed + input (1 peel to single var): the trailing input row closes empty: true
+output + input + input (2 peels): output [5]
+output + input + input (2 peels): the surviving output row takes the axis: true
+output + input + input (2 peels): the trailing input row closes empty: true
+output + input + input (2 peels): the middle input row closes empty: true
+shape triple: batch [], output [5], input []
+shape triple: batch closes empty: true
+shape triple: output takes the axis: true
+shape triple: input closes empty: true

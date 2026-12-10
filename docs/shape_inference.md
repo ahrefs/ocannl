@@ -244,13 +244,15 @@ type environment = {
   non_zero_vars : dim_var_set;
 }
 
+type row_group = One_row of t | Two_rows of t * t | Three_rows of t * t * t
+
 type constraint_ =
   | Dim_eq of { d1 : dim; d2 : dim }
   | Row_eq of { r1 : t; r2 : t }
   | Dim_ineq of { res : dim; opnd : dim }
   | Row_ineq of { res : t; opnd : t }
   | Dim_constr of { d : dim; constr : dim_constraint }
-  | Rows_constr of { r : t list; constr : row_constraint }
+  | Rows_constr of { r : row_group; constr : row_constraint }
   | Terminal_dim of dim
   | Terminal_row of t
 ```

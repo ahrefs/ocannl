@@ -115,7 +115,7 @@ let () =
           let d = Row.get_var () in
           let drawn = { rv with dims = [ dim known ] } in
           let bound = closed [ Var d; dim known ] in
-          let counter, total = draw [ drawn ] in
+          let counter, total = draw (One_row drawn) in
           let ineqs, env =
             run stages_to_6
               ( Row.Dim_constr { d = Var d; constr = At_least_dim { d_min = 3; sites = [] }; origin }
@@ -141,7 +141,7 @@ let () =
       let w, rw = open_row () in
       Row.add_resolve_at_use v;
       Row.add_resolve_at_use w;
-      let counter, total = draw [ rv ] in
+      let counter, total = draw (One_row rv) in
       let _left, env =
         solve_all
           (ineq ~res:(closed [ dim 5 ]) ~opnd:rw
@@ -169,11 +169,11 @@ let () =
       let _o, ro = open_row () in
       let _w, rw = open_row () in
       Row.add_resolve_at_use a;
-      let counter, total = draw [ ra; ro ] in
+      let counter, total = draw (Two_rows (ra, ro)) in
       let ineqs, env =
         run [ Stage1; Stage2 ]
           ( ineq ~res:rw ~opnd:ra
-            :: arrange [ total; sized_late [ rw ]; leaf rw; shape_row ra; shape_row ro ],
+            :: arrange [ total; sized_late (One_row rw); leaf rw; shape_row ra; shape_row ro ],
             Row.empty_env )
       in
       pf "sibling, %s: enters stage 3 bounded through a var-var chain only" order
@@ -190,13 +190,13 @@ let () =
       let _b, rb = open_row ~kind:`Batch () in
       let _w, rw = open_row () in
       Row.add_resolve_at_use a;
-      let _counter, total = draw [ ra; ro ] in
+      let _counter, total = draw (Two_rows (ra, ro)) in
       (* The bound on [rb] keeps that row open to stage 5, so [rw] is sized only then. *)
       let _left, env =
         solve_all
           (ineq ~res:rw ~opnd:ra
           :: ineq ~res:(closed [ dim 1 ]) ~opnd:rb
-          :: arrange [ total; sized_late [ rb; rw ]; shape_row ra; shape_row ro ])
+          :: arrange [ total; sized_late (Two_rows (rb, rw)); shape_row ra; shape_row ro ])
       in
       pf "sibling, %s: the size arriving at stage 5 reaches it" order (has_axes env ra [ 5 ]))
 
@@ -206,7 +206,7 @@ let () =
   let a, ra = open_row ~kind:`Batch () in
   let _o, ro = open_row () in
   Row.add_resolve_at_use a;
-  let _counter, total = draw [ ra; ro ] in
+  let _counter, total = draw (Two_rows (ra, ro)) in
   let _left, env =
     solve_all
       [
@@ -248,7 +248,7 @@ let () =
           ineq ~res:{ rw with dims = [ dim 2 ] } ~opnd:rv;
           Row.Rows_constr
             {
-              r = [ rv ];
+              r = One_row rv;
               constr =
                 Total_elems { numerator = Num_elems 6; divided_by = [ divisor ]; keep_axis = false };
               origin;
@@ -264,14 +264,14 @@ let () =
 let () =
   Verdict.case "no bounds" @@ fun () ->
   let _v, rv = open_row () in
-  let counter, total = draw [ rv ] in
+  let counter, total = draw (One_row rv) in
   let _left, env = solve_all [ total; shape_row rv ] in
   p "control, no bounds: one block" (holds_total env rv ~counter ~elems:[ block ])
 
 let () =
   Verdict.case "resolved bound" @@ fun () ->
   let _v, rv = open_row () in
-  let counter, total = draw [ rv ] in
+  let counter, total = draw (One_row rv) in
   let _left, env =
     solve_all [ ineq ~res:(closed [ dim 3; dim 4 ]) ~opnd:rv; total; shape_row rv ]
   in
@@ -280,7 +280,7 @@ let () =
 let () =
   Verdict.case "empty bound" @@ fun () ->
   let _v, rv = open_row () in
-  let counter, total = draw [ rv ] in
+  let counter, total = draw (One_row rv) in
   let _left, env = solve_all [ ineq ~res:(closed []) ~opnd:rv; total; shape_row rv ] in
   p "control, empty bound: one element" (holds_total env rv ~counter ~elems:[])
 
@@ -290,7 +290,7 @@ let () =
       let _o, ro = open_row () in
       let _w, rw = open_row () in
       Row.add_resolve_at_use a;
-      let counter, total = draw [ ra; ro ] in
+      let counter, total = draw (Two_rows (ra, ro)) in
       let _left, env =
         solve_all
           (ineq ~res:rw ~opnd:ra :: arrange [ total; shape_row ra; shape_row ro; shape_row rw ])
@@ -322,7 +322,7 @@ let () =
   Verdict.case "symbolic bound" @@ fun () ->
   let sym, _ = Ir.Indexing.get_static_symbol ~static_range:6 Ir.Indexing.Empty in
   let _v, rv = open_row () in
-  let _counter, total = draw [ { rv with dims = [ dim 4 ] } ] in
+  let _counter, total = draw (One_row { rv with dims = [ dim 4 ] }) in
   let bound = closed [ Row.get_sym_dim sym; dim 4 ] in
   p "a symbolic bound refuses the total, naming why"
     (refused_with "not supported with symbolic dimensions" (fun () ->
@@ -339,8 +339,8 @@ let () =
   Verdict.case "mutual draws" @@ fun () ->
   let _v1, r1 = open_row () in
   let _v2, r2 = open_row () in
-  let c1, total1 = draw [ r1 ] in
-  let c2, total2 = draw [ r2 ] in
+  let c1, total1 = draw (One_row r1) in
+  let c2, total2 = draw (One_row r2) in
   let left, _env =
     solve_all
       [
@@ -372,7 +372,7 @@ let fixed_pair ~n ~bound =
   Row.add_resolve_at_use o;
   ( rb,
     ro,
-    [ ineq ~res:(closed (List.map bound ~f:dim)) ~opnd:ro; fixed_total n [ rb; ro ] ]
+    [ ineq ~res:(closed (List.map bound ~f:dim)) ~opnd:ro; fixed_total n (Two_rows (rb, ro)) ]
     @ [ shape_row rb; shape_row ro ] )
 
 let () =
@@ -401,7 +401,7 @@ let () =
       let o, ro = open_row () in
       Row.add_resolve_at_use o;
       let _left, env =
-        solve_all (arrange [ fixed_total 12 [ rb; ro ]; shape_row rb; shape_row ro ])
+        solve_all (arrange [ fixed_total 12 (Two_rows (rb, ro)); shape_row rb; shape_row ro ])
       in
       pf "control, fixed total, %s: no bound, the output takes it all" order
         (has_axes env ro [ 12 ] && has_axes env rb []))
@@ -425,7 +425,7 @@ let fixed n rv =
   ( [
       Row.Rows_constr
         {
-          r = [ rv ];
+          r = One_row rv;
           constr = Total_elems { numerator = Num_elems n; divided_by = []; keep_axis = false };
           origin;
         };
@@ -440,7 +440,7 @@ let () =
       Verdict.case ("refuted, a draw, flank " ^ name) @@ fun () ->
       let env, rv, rw, counter =
         refuted_by_flank flank (fun rv ->
-            let counter, total = draw [ rv ] in
+            let counter, total = draw (One_row rv) in
             ([ total ], Some counter))
       in
       pf "refuted GLB, a draw, flank %s: fills the flank" name

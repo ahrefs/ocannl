@@ -1238,7 +1238,7 @@ let refuse_unsolved ~where (unsolved : Row.constraint_ list) =
         let composite_total_axis =
           List.find_map unsolved ~f:(function
             | Row.Rows_constr { r; constr = Total_elems _; _ } ->
-                List.find_map r ~f:(fun row ->
+                List.find_map (Row.row_group_to_list r) ~f:(fun row ->
                     List.find (row.Row.beg_dims @ row.dims) ~f:(function
                       | Row.Concat _ | Row.Affine { conv = Some { use_padding = false; _ }; _ } ->
                           true
@@ -1294,7 +1294,7 @@ let previous_of (r : delayed_var_ref) =
 let product_tie ~origin row_var dim_var =
   Row.Rows_constr
     {
-      r = [ Row.get_row_for_var Row.empty_provenance row_var ];
+      r = One_row (Row.get_row_for_var Row.empty_provenance row_var);
       constr =
         Total_elems
           {
@@ -1405,7 +1405,7 @@ let binding_constraints ~for_projections ~as_input ~error_shapes ~previous_bindi
             [
               Row.Rows_constr
                 {
-                  r = [ row_of var ];
+                  r = One_row (row_of var);
                   constr =
                     Row.Total_elems
                       { numerator = Num_elems solved_dim; divided_by = []; keep_axis = false };
@@ -1932,6 +1932,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
       Terminal_row (is_param, cur_sh.output, [ terminal_origin `Output ]);
     ]
   in
+  let rows_of_shape sh = Row.Three_rows (sh.batch, sh.output, sh.input) in
   match logic with
   | Terminal { is_param; logic = Fetch Range_over_offsets } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Constant _) | Data (Broadcast _) } ->
@@ -1942,7 +1943,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
         no_empties,
         Rows_constr
           {
-            r = [ cur_sh.batch; cur_sh.output; cur_sh.input ];
+            r = rows_of_shape cur_sh;
             constr =
               (* [keep_axis]: a 1-element reshape prefers keeping a single dim-1 axis over
                  collapsing to a scalar when nothing else constrains the rows (gh-460). *)
@@ -1973,7 +1974,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
            [
              Rows_constr
                {
-                 r = [ cur_sh.batch; cur_sh.output; cur_sh.input ];
+                 r = rows_of_shape cur_sh;
                  constr =
                    Exact
                      (Ir.Ndarray.dims nd
@@ -2001,7 +2002,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
            [
              Rows_constr
                {
-                 r = [ cur_sh.batch; cur_sh.output; cur_sh.input ];
+                 r = rows_of_shape cur_sh;
                  constr =
                    Exact
                      (* The ndarray is padded as given: the shape's (logical) dims exclude the
@@ -2036,7 +2037,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
         no_empties,
         Rows_constr
           {
-            r = [ cur_sh.batch; cur_sh.output; cur_sh.input ];
+            r = rows_of_shape cur_sh;
             constr = Total_elems { numerator = Num_elems len; divided_by = []; keep_axis = false };
             origin =
               [
@@ -2059,7 +2060,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
              [
                Rows_constr
                  {
-                   r = [ cur_sh.batch; cur_sh.output; cur_sh.input ];
+                   r = rows_of_shape cur_sh;
                    constr =
                      Exact
                        (Lazy.force tn.dims |> Array.to_list |> List.tl_exn
@@ -2571,7 +2572,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
       @@ [
            Rows_constr
              {
-               r = [ sh.batch; sh.output; sh.input ];
+               r = rows_of_shape sh;
                constr = Row.Exact [ Var var ];
                origin =
                  [
@@ -2586,7 +2587,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
              };
            Rows_constr
              {
-               r = [ cur_sh.batch; cur_sh.output; cur_sh.input ];
+               r = rows_of_shape cur_sh;
                constr =
                  Total_elems
                    {
@@ -3517,7 +3518,7 @@ let%track7_sexp set_ref_dim ?basis (delayed_var_ref : delayed_var_ref) (dim : in
           {
             (* TODO: actually, the Row.provenance should be the one of the shape that the row
                variable is in, should be stored in `Row and in env_row_var. *)
-            r = [ Row.get_row_for_var Row.empty_provenance row_var ];
+            r = One_row (Row.get_row_for_var Row.empty_provenance row_var);
             constr = Total_elems { numerator = Num_elems dim; divided_by = []; keep_axis = false };
             origin =
               [
@@ -5365,7 +5366,7 @@ let error_to_string_hum msg trace =
         in
         (dim d ^ " " ^ constr, origin)
     | Rows_constr { r; constr; origin } ->
-        let rows = concat_seq ~sep:" ^ " r ~f:row in
+        let rows = concat_seq ~sep:" ^ " (Row.row_group_to_list r) ~f:row in
         ([%string "%{rows} has %{row_constraint constr}"], origin)
     | Terminal_dim (_, d, origin) -> ("terminal axis " ^ dim d, origin)
     | Terminal_row (_, r, origin) -> ("terminal row " ^ row r, origin)

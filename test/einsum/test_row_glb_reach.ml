@@ -138,7 +138,7 @@ let () =
         let a = fresh ~kind:`Batch () and ro = fresh () and w = fresh () in
         Row.add_resolve_at_use (var_of a);
         Row.add_resolve_at_use (var_of w);
-        let counter, total = draw [ a; ro ] in
+        let counter, total = draw (Two_rows (a, ro)) in
         ( [],
           [ a; ro; w ],
           [ [ ineq (closed [ 5 ]) w; ineq w a ]; [ total ] ],
@@ -204,7 +204,7 @@ let () =
     let u = fresh () in
     Row.add_resolve_at_use (var_of u);
     let r = { (closed []) with dims = [ Row.Var (Row.get_var ()) ] } in
-    let counter, total = draw [ u ] in
+    let counter, total = draw (One_row u) in
     let bounds =
       if concrete_first then [ [ ineq (closed [ 3 ]) u ]; [ ineq r u ] ]
       else [ [ ineq r u ]; [ ineq (closed [ 3 ]) u ] ]
@@ -295,7 +295,7 @@ let () =
   let store ~repeats () =
     let y = { (fresh ()) with Row.dims = [ dim 5 ] } and r = fresh () and u = fresh () in
     Row.add_resolve_at_use (var_of u);
-    let counter, total = draw [ u ] in
+    let counter, total = draw (One_row u) in
     ( [],
       [ u; r; y ],
       [ ineq y r :: List.init repeats ~f:(fun _ -> ineq r u); [ total ] ],
@@ -467,7 +467,7 @@ let () =
         [
           Row.Shape_row (w_batch, origin);
           Row.Shape_row (w_out, origin);
-          draw_with c1 [ w_batch; w_out ];
+          draw_with c1 (Two_rows (w_batch, w_out));
           ineq (closed [ 1 ]) w_batch;
         ]
       else []
@@ -479,7 +479,7 @@ let () =
       if rename_counter then (
         Row.add_resolve_at_use_dim c2;
         ( [
-            draw_with (Row.get_var ()) [ d_ren ];
+            draw_with (Row.get_var ()) (One_row d_ren);
             ineq { (closed []) with dims = [ Var x_ren ] } d_ren;
             Row.Dim_ineq { res = Var c1; opnd = Var c2; from_ = Sexp.Atom "c1<=c2"; origin };
             Row.Dim_ineq { res = Var c3; opnd = Var c1; from_ = Sexp.Atom "c3<=c1"; origin };
@@ -500,8 +500,8 @@ let () =
       @ [
           Row.Shape_row (u, origin);
           Row.Shape_row (v, origin);
-          draw_with c1 [ u ];
-          draw_with c1 [ v ];
+          draw_with c1 (One_row u);
+          draw_with c1 (One_row v);
           ineq { (closed []) with dims = [ Var a ] } u;
           ineq { (closed []) with dims = [ Var b ] } v;
           Row.Dim_constr { d = Var a; constr = At_least_dim { d_min = 9; sites = [] }; origin };
@@ -575,14 +575,16 @@ let () =
              Row.add_resolve_at_use (var_of r);
              let d = Row.Var (Row.get_var ()) in
              ( [
-                 draw_with counter [ r ];
+                 draw_with counter (One_row r);
                  ineq { (closed []) with dims = [ d ] } r;
                  Row.Dim_constr { d; constr = At_least_dim { d_min; sites = [] }; origin };
                ],
                Row.Shape_row (r, origin) )))
     in
     let value = { (closed []) with dims = [ Var (Row.get_var ()) ] } in
-    let total_rows = if reemit then [ w ] else [ fresh ~kind:`Batch (); fresh ~kind:`Input () ] in
+    let total_rows : Row.row_group =
+      if reemit then One_row w else Two_rows (fresh ~kind:`Batch (), fresh ~kind:`Input ())
+    in
     let exact_total =
       Row.Total_elems { numerator = Num_elems 36; divided_by = [ counter ]; keep_axis = false }
     in
@@ -596,7 +598,11 @@ let () =
         let p = fresh () and q = fresh () and other_counter = Row.get_var () in
         Row.add_resolve_at_use (var_of p);
         ( [ Row.Shape_row (p, origin); eq w value ],
-          [ draw_with other_counter [ p ]; draw_with other_counter [ q ]; ineq (closed [ 3 ]) p ] )
+          [
+            draw_with other_counter (One_row p);
+            draw_with other_counter (One_row q);
+            ineq (closed [ 3 ]) p;
+          ] )
     in
     let cs, env =
       Row.solve_inequalities ~stage:Stage1
@@ -620,7 +626,7 @@ let () =
       List.exists cs ~f:(function
         | Row.Rows_constr { r; constr; _ } ->
             reads_counter constr
-            && List.equal Row.equal r (if reemit then [ value ] else total_rows)
+            && Row.equal_row_group r (if reemit then One_row value else total_rows)
         | _ -> false)
     in
     let u_axes = axes env u and v_axes = axes env v in
