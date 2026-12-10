@@ -1104,13 +1104,20 @@ let () =
          x +. (nudge *. Ll_test.cycle_flat ~dims:[| n |] ~modulus:2 ~offset:0. ~stride:1. (cell % n)))
    in
    let seeded, _, _ = gate_seed ~rws () in
-   let row0 = Array.sub (v_adjust seeded) ~pos:0 ~len:n |> Array.to_list in
-   p_exists "gg_wide_payload: distinct f32 payloads share a stored f16 value"
-     (List.concat_mapi row0 ~f:(fun i a ->
-          List.filteri row0 ~f:(fun j _ -> j > i) |> List.map ~f:(fun b -> (a, b))))
-     ~f:(fun (a, b) ->
-       let whole = Float.round_nearest in
-       (not (Float.equal a b)) && Float.equal (whole a) (whole b) && not (Float.equal (whole a) 0.));
+   let adjusted = v_adjust seeded in
+   (* A tie the gate meets: positions [i < j] of one row whose f32 payloads differ, stored as one
+      f16 value in [P], which is the forward's extremum at [j]. *)
+   let f16 = Ir.Ops.round_to_prec Ir.Ops.half in
+   let ties =
+     List.concat_map (List.range 0 rws) ~f:(fun row ->
+         let xs = Array.sub adjusted ~pos:(row * n) ~len:n in
+         let ys = cummax (Array.map xs ~f:f16) in
+         List.concat_map (List.range 0 n) ~f:(fun j ->
+             List.map (List.range 0 j) ~f:(fun i -> (xs.(i), xs.(j), ys.(j)))))
+   in
+   p_exists "gg_wide_payload: distinct f32 payloads store as one f16 extremum of the forward" ties
+     ~f:(fun (a, b, y) ->
+       (not (Float.equal a b)) && Float.equal (f16 a) (f16 b) && Float.equal (f16 b) y);
    left_composed ~v_adjust "gg_wide_payload (the payload is f32, the forward and its gate f16)"
      built;
    let rewritten = Prefix_scan.rewrite llc in
