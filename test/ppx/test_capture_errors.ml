@@ -79,4 +79,7 @@ let%op mixed_valid_invalid x = x ++ "Ab => A" [ "A"; "b" ]
 let%cd cd_upper x = (x ++ "Ab => A" [ "A" ]).forward
 let%cd logic_upper tgt x = tgt =: id x ~logic:"A => A" [ "A" ]
 let%op camel_case_ok x = x ++ "aB, => aB," [ "aB" ]
-let%op valid_ident_absent x = x ++ "a, => a," [ "_a"; "a'" ]
+let%op valid_ident_absent x = x ++ "a => a" [ "_a"; "a'" ]
+let%op uppercase_stride x = x ++ "Stride*o<+k => o"
+let%cd keyword_dilation x = (x ++ "o<+in*k => o").forward
+let%op named_keyword_stride x = einsum1 "in*o<+k => o" x

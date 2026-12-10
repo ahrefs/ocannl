@@ -43,6 +43,9 @@ val is_multichar : string -> bool
     '+', '^', '&', '<', or a '=' that does not begin "=>". In multichar mode axes are separated by
     commas; whitespace does not separate them. *)
 
+val is_multichar_identifier : string -> bool
+(** Whether the entire string is an [IDENT] in the multichar lexer. *)
+
 val multichar_note : what:string -> written:string -> string
 (** The hint, to append to a refusal, that a multi-letter [what] (a row variable's name, a capture
     label) needs multichar mode, spelled as [written]. A single-char spec lexes such a name as one

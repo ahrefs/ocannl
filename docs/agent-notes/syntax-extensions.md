@@ -264,8 +264,8 @@ files.
   `collect_capture_labels` shares the check between `%op` and `%cd`, refuses `"_"` and any label
   that is not a valid OCaml value identifier before building a binder or reference (using
   `Ppxlib.Keyword.is_keyword` plus `"effect"` for OCaml >= 5.3), names the user's spec at the
-  capture literal, and offers multichar mode for every multi-letter label in a single-char spec,
-  even if some letters are absent (unlike Shape's conservative runtime hint).
+  capture literal, and offers multichar mode in a single-char spec when the label has more than
+  one character and the lexer can read it as a multichar identifier (gh-ocannl-2756).
   Rows, affine over/kernel labels, concat components and result-only labels are capturable;
   coefficient identifiers and fixed indices are not. `test/ppx/test_capture_errors.ml` pins the
   errors and accepted expansions; direct operation calls retain Shape's runtime fallback.
@@ -280,3 +280,6 @@ files.
   `?spec_source`, or a runtime spec fails to typecheck ("applied to too many arguments").
   `test/operations/spec_source_refusals` executes each route; `capture_multichar_hint` pins the
   `"ab, => ab,"` repair's captured dimension and rank.
+  Before rebuilding, the PPX checks that a parsed stride or dilation name is an OCaml value
+  identifier (gh-ocannl-2756). The operator and named forms report invalid names at the spec
+  literal. `test/ppx/test_capture_errors.ml` pins these errors and the lexer-gated hint.

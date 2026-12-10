@@ -186,6 +186,23 @@ let ndarray_constant expr =
   in
   (values, List.rev batch_dims, List.rev output_dims, List.rev input_dims)
 
+(* ASCII OCaml value identifier: lowercase or [_] start (excluding the wildcard [_]), followed by
+   alphanumeric, [_] or ['], and not an OCaml keyword ([Ppxlib.Keyword] tracks Ast_502; OCaml >= 5.3
+   also reserves [effect]). Only these can be bound by [pvar] and referenced by [evar] in user code
+   (gh-ocannl-2714). *)
+let is_ocaml_value_ident s =
+  String.length s > 0
+  && (not (String.equal s "_"))
+  && (Char.is_lowercase s.[0] || Char.equal s.[0] '_')
+  && String.for_all s ~f:(fun c -> Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'')
+  && not (Ppxlib.Keyword.is_keyword s || String.equal s "effect")
+
+let is_int_literal s =
+  try
+    ignore (Int.of_string s);
+    true
+  with _ -> false
+
 (** Convert an einsum spec string to an OCaml expression that constructs the runtime string.
 
     This function parses the einsum spec using the Einsum_parser, then reconstructs a runtime string
@@ -197,19 +214,15 @@ let ndarray_constant expr =
 
     Example: ["stride*x=+k; y => z"] where [stride] is a variable, generates an expression that
     evaluates to e.g. ["2*x=+k; y => z"] if [stride = 2]. *)
-let is_int_literal s =
-  try
-    ignore (Int.of_string s);
-    true
-  with _ -> false
-
-let substitute_identifiers_in_einsum_spec ~loc str_input =
+let rebuild_einsum_spec ~loc str_input =
   let open Ast_builder.Default in
   let open Einsum_parser in
-  (* Convert a string that might be an identifier to a runtime int expression *)
-  let int_value_expr s =
+  let exception Invalid_coefficient of string * string in
+  let int_value_expr ~kind s =
     if is_int_literal s then estring ~loc s
-    else [%expr Int.to_string [%e pexp_ident ~loc (Located.mk ~loc (Lident s))]]
+    else if is_ocaml_value_ident s then
+      [%expr Int.to_string [%e pexp_ident ~loc (Located.mk ~loc (Lident s))]]
+    else raise (Invalid_coefficient (kind, s))
   in
   (* Convert use_padding_spec to a string expression *)
   let use_padding_expr = function
@@ -219,7 +232,7 @@ let substitute_identifiers_in_einsum_spec ~loc str_input =
   in
   (* Convert a conv_spec to string segments *)
   let conv_to_segments conv =
-    let dilation_expr = int_value_expr conv.dilation in
+    let dilation_expr = int_value_expr ~kind:"dilation" conv.dilation in
     let padding_expr = use_padding_expr conv.use_padding in
     if String.equal conv.dilation "1" then
       [ padding_expr; estring ~loc "+"; estring ~loc conv.kernel_label ]
@@ -238,7 +251,7 @@ let substitute_identifiers_in_einsum_spec ~loc str_input =
     | Label s -> [ estring ~loc s ]
     | Fixed_index i -> [ estring ~loc (Int.to_string i) ]
     | Affine_spec { stride; over_label; conv; stride_offset } ->
-        let stride_expr = int_value_expr stride in
+        let stride_expr = int_value_expr ~kind:"stride" stride in
         (* The grammar reads the offset between the use_padding marker and the window ([2*o<+1+k]),
            and needs the stride written on a window-less offset form ([1*i+1]: a bare [i+1] does not
            parse) (gh-ocannl-1618). *)
@@ -323,29 +336,37 @@ let substitute_identifiers_in_einsum_spec ~loc str_input =
     | Some _ -> estring ~loc str_input
     | None -> [%expr String.concat ~sep:"" [%e elist ~loc segments]]
   in
-  (* Try to parse as einsum spec *)
-  try
-    let rhs_labels, labels_r = einsum_of_spec str_input in
-    let rhs_segments =
-      List.mapi rhs_labels ~f:(fun i labels ->
-          let segs = parsed_to_segments labels in
-          if i = 0 then segs else [ estring ~loc "; " ] @ segs)
-      |> List.concat
-    in
-    let segments_r = [ estring ~loc " => " ] @ parsed_to_segments labels_r in
-    let all_segments = rhs_segments @ segments_r in
-    concat_segments all_segments
-  with Parse_error _ -> (
-    (* If parsing fails, try as axis_labels_spec *)
+  let build () =
     try
-      let parsed = axis_labels_of_spec str_input in
-      concat_segments (parsed_to_segments parsed)
-    with Parse_error msg ->
-      (* Fall back to returning the original string with an error note *)
-      pexp_extension ~loc @@ Location.error_extensionf ~loc "Failed to parse einsum spec: %s" msg)
+      let rhs_labels, labels_r = einsum_of_spec str_input in
+      let rhs_segments =
+        List.mapi rhs_labels ~f:(fun i labels ->
+            let segs = parsed_to_segments labels in
+            if i = 0 then segs else [ estring ~loc "; " ] @ segs)
+        |> List.concat
+      in
+      let segments_r = [ estring ~loc " => " ] @ parsed_to_segments labels_r in
+      concat_segments (rhs_segments @ segments_r)
+    with Parse_error _ -> concat_segments (parsed_to_segments (axis_labels_of_spec str_input))
+  in
+  match build () with
+  | expression -> Ok expression
+  | exception Parse_error msg -> Error msg
+  | exception Invalid_coefficient (kind, name) ->
+      Ok
+        (pexp_extension ~loc
+        @@ Location.error_extensionf ~loc
+             "ppx_ocannl: einsum %s %S is not a valid OCaml value identifier in spec %S" kind name
+             str_input)
 
-(** The identifiers [substitute_identifiers_in_einsum_spec] reads as integers at run time: the
-    strides and dilations of the spec that are not integer literals. Empty for a spec that does not
+let substitute_identifiers_in_einsum_spec ~loc str_input =
+  match rebuild_einsum_spec ~loc str_input with
+  | Ok expression -> expression
+  | Error msg ->
+      Ast_builder.Default.pexp_extension ~loc
+      @@ Location.error_extensionf ~loc "Failed to parse einsum spec: %s" msg
+
+(** The stride and dilation identifiers that the PPX can substitute. Empty if the spec fails to
     parse. *)
 let einsum_spec_identifiers str_input =
   let open Einsum_parser in
@@ -373,7 +394,7 @@ let einsum_spec_identifiers str_input =
     with Parse_error _ -> (
       try of_parsed (axis_labels_of_spec str_input) with Parse_error _ -> [])
   in
-  List.filter all ~f:(fun s -> not (is_int_literal s))
+  List.filter all ~f:is_ocaml_value_ident
 
 let string_expr ~loc s = Ast_helper.Exp.constant @@ Ast_helper.Const.string ~loc s
 
@@ -626,18 +647,14 @@ let einsum_unary_ops =
     (List.map Einsum_parser.unary_operator_functions ~f:(fun (operator, fn) ->
          (operator, fun loc -> Ast_builder.Default.evar ~loc fn)))
 
-(** The spec a named einsum form's literal reads at run time (gh-ocannl-2060):
-    [substitute_identifiers_in_einsum_spec]'s expression for the literal [spec], when it is not a
-    literal itself -- the spec has a stride or dilation identifier, or a plain [+] window reading
-    [use_padding]. [None] for a spec that reads no runtime value, or does not parse (it keeps its
-    run-time error). *)
-let named_form_runtime_spec (spec : expression) =
+(* Named forms keep their runtime parse error for unparseable specs. A parsed coefficient that
+   cannot name an OCaml value must surface its PPX error here as it does for operators. *)
+let named_form_spec_replacement (spec : expression) =
   match spec.pexp_desc with
   | Pexp_constant (Pconst_string (spec_str, _, _)) -> (
-      let substituted = substitute_identifiers_in_einsum_spec ~loc:spec.pexp_loc spec_str in
-      match substituted.pexp_desc with
-      | Pexp_constant _ | Pexp_extension _ -> None
-      | _ -> Some substituted)
+      match rebuild_einsum_spec ~loc:spec.pexp_loc spec_str with
+      | Ok { pexp_desc = Pexp_constant _; _ } | Error _ -> None
+      | Ok substituted -> Some substituted)
   | _ -> None
 
 let is_named_spec_function (fn : expression) =
@@ -672,9 +689,10 @@ let with_spec_source ~spec_str ~(spec : expression) (e : expression) =
   | _ -> e
 
 (** [e] with the literal spec of a named einsum form substituted as an operator's is, when it reads
-    a runtime value ([named_form_runtime_spec]); with its [~spec_source] ({!with_spec_source});
-    otherwise [e] itself. Both PPXs apply it to the applications they rebuild or pass through, which
-    keep the spec literal as written. *)
+    a runtime value or contains an invalid coefficient name ([named_form_spec_replacement]). Runtime
+    substitutions also carry [~spec_source] ({!with_spec_source}); otherwise [e] itself. Both PPXs
+    apply it to the applications they rebuild or pass through, which keep the spec literal as
+    written. *)
 let substitute_named_form_spec (e : expression) =
   match e.pexp_desc with
   | Pexp_apply (fn, args) when is_named_spec_function fn -> (
@@ -682,7 +700,7 @@ let substitute_named_form_spec (e : expression) =
         List.findi args ~f:(fun _ (label, _) -> match label with Nolabel -> true | _ -> false)
       with
       | Some (i, (_, spec)) -> (
-          match (named_form_runtime_spec spec, spec.pexp_desc) with
+          match (named_form_spec_replacement spec, spec.pexp_desc) with
           | Some substituted, Pexp_constant (Pconst_string (spec_str, _, _)) ->
               let args =
                 List.mapi args ~f:(fun j arg -> if j = i then (Nolabel, substituted) else arg)
@@ -790,17 +808,6 @@ include (
         Some (Set.of_list (module String) (List.concat_map (lhs :: rhses) ~f:slot_labels))
       with Parse_error _ -> None (* The spec substitution reports the parse error itself. *)
 
-    (* ASCII OCaml value identifier: lowercase or [_] start (excluding the wildcard [_]), followed
-       by alphanumeric, [_] or ['], and not an OCaml keyword ([Ppxlib.Keyword] tracks Ast_502; OCaml
-       >= 5.3 also reserves [effect]). Only these can be bound by [pvar] and referenced by [evar] in
-       user code (gh-ocannl-2714). *)
-    let is_ocaml_value_ident s =
-      String.length s > 0
-      && (not (String.equal s "_"))
-      && (Char.is_lowercase s.[0] || Char.equal s.[0] '_')
-      && String.for_all s ~f:(fun c -> Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'')
-      && not (Ppxlib.Keyword.is_keyword s || String.equal s "effect")
-
     let collect_capture_labels ~loc ~spec head rest =
       let spec_labels = capture_labels_in_spec spec in
       let capture_labels = head :: collect_list [] rest in
@@ -856,8 +863,11 @@ include (
               match spec_labels with
               | Some labels when not (Set.mem labels label) ->
                   let hint =
-                    if (not (Einsum_parser.is_multichar spec)) && String.length label > 1 then
-                      Einsum_parser.multichar_note ~what:"capture label" ~written:(label ^ ",")
+                    if
+                      (not (Einsum_parser.is_multichar spec))
+                      && String.length label > 1
+                      && Einsum_parser.is_multichar_identifier label
+                    then Einsum_parser.multichar_note ~what:"capture label" ~written:(label ^ ",")
                     else ""
                   in
                   Ast_builder.Default.pexp_extension ~loc
