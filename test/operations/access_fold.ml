@@ -1235,6 +1235,12 @@ let () =
   let long_binop =
     build_scalar (fun acc -> LL.Binop (Ops.Add, (leaf, single), (acc, single))) depth leaf
   in
+  (* gh-ocannl-2765: every [Where] nests in its final (else) arm. *)
+  let long_where =
+    build_scalar
+      (fun acc -> LL.Ternop (Ops.Where, (leaf, single), (leaf, single), (acc, single)))
+      depth leaf
+  in
   let rec has_barrier = function
     | LL.Workgroup_barrier -> true
     | c -> LL.exists_stmt_children ~stmt:has_barrier ~scalar:(Fn.const false) c
@@ -1257,8 +1263,10 @@ let () =
         hw_axes_tail_ok,
         unop_tail_ok,
         binop_tail_ok,
+        where_tail_ok,
         read_charge_tail_ok,
-        non_tail_overflowed ) =
+        non_tail_overflowed,
+        fold_branches_overflowed ) =
     Exn.protect
       ~finally:(fun () -> Stdlib.Gc.set saved_gc)
       ~f:(fun () ->
@@ -1280,13 +1288,14 @@ let () =
         in
         let hw_axes_tail_ok = List.is_empty (LL.hardware_axes long_seq) in
         let completes f = try f () with Stdlib.Stack_overflow -> false in
-        let scalar_tail_ok code expected =
-          completes (fun () ->
-              let hooks = { (F.hooks ()) with scalar = (fun _ n _ -> F.Continue (n + 1)) } in
-              F.fold_scalar ~policy:F.structural ~hooks ~init:0 code = expected)
+        let count_nodes ?(hooks = F.hooks ()) code =
+          let hooks = { hooks with scalar = (fun _ n _ -> F.Continue (n + 1)) } in
+          F.fold_scalar ~policy:F.structural ~hooks ~init:0 code
         in
+        let scalar_tail_ok code expected = completes (fun () -> count_nodes code = expected) in
         let unop_tail_ok = scalar_tail_ok long_unop (depth + 1) in
         let binop_tail_ok = scalar_tail_ok long_binop ((2 * depth) + 1) in
+        let where_tail_ok = scalar_tail_ok long_where ((3 * depth) + 1) in
         let read_charge_tail_ok =
           completes (fun () -> Set.mem (LL.read_charge_of_proc ~self:out long_seq).loads a)
         in
@@ -1296,14 +1305,27 @@ let () =
             false
           with Stdlib.Stack_overflow -> true
         in
+        (* Negative control: a [branches] reduction that calls the final arm from inside a
+           [List.fold] keeps a frame per nested [Where]. *)
+        let fold_branches_overflowed =
+          let branches _ acc ~select:_ arms =
+            List.fold arms ~init:acc ~f:(fun acc arm -> arm acc)
+          in
+          try
+            ignore (count_nodes ~hooks:{ (F.hooks ()) with branches } long_where : int);
+            false
+          with Stdlib.Stack_overflow -> true
+        in
         ( tail_ok,
           has_accum_tail_ok,
           access_fold_tail_ok,
           hw_axes_tail_ok,
           unop_tail_ok,
           binop_tail_ok,
+          where_tail_ok,
           read_charge_tail_ok,
-          non_tail_overflowed ))
+          non_tail_overflowed,
+          fold_branches_overflowed ))
   in
   p "exists_stmt_children traverses a deep right-associated Seq tail-recursively" tail_ok;
   p "has_accumulation traverses a deep right-associated Seq tail-recursively" has_accum_tail_ok;
@@ -1318,6 +1340,12 @@ let () =
     "Access_fold.fold_scalar without after_scalar visits every node of a deep right-associated \
      Binop"
     binop_tail_ok;
+  p
+    "Access_fold.fold_scalar with the default branches visits every node of a deep right-nested \
+     Where"
+    where_tail_ok;
   p "read_charge_of_proc reaches the final read of a deep right-associated Seq" read_charge_tail_ok;
   p "non-tail fold-plus-exception overflows the same bounded stack (negative control)"
-    non_tail_overflowed
+    non_tail_overflowed;
+  p "a List.fold branches reduction overflows the same bounded stack (negative control)"
+    fold_branches_overflowed

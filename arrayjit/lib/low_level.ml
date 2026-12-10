@@ -360,7 +360,14 @@ module Access_fold = struct
     branches : context -> 'a -> select:scalar_t -> ('a -> 'a) list -> 'a;
   }
 
-  let in_order _ acc ~select:_ arms = List.fold arms ~init:acc ~f:(fun acc arm -> arm acc)
+  (* The final arm runs in tail position, so a right-nested [Where] chain folds in bounded stack
+     (gh-ocannl-2765); a [List.fold] keeps a frame per arm it calls. *)
+  let rec in_order ctx acc ~select arms =
+    match arms with
+    | [] -> acc
+    | [ arm ] -> arm acc
+    | arm :: rest -> in_order ctx (arm acc) ~select rest
+
   let noop_after_statement _ acc _ = acc
   let noop_after_scalar _ acc _ = acc
 
