@@ -130,7 +130,9 @@ let member name = List.mem members name ~equal:String.equal
     Recognised forms (closed, fail-closed):
     - [val <name> : <ty>]: peels [Ptyp_arrow], [Ptyp_poly] and [Ptyp_alias] to the return type; bare
       [leg] ([Lident "leg"]) records [<name>]; a compound return type mentioning [leg] (e.g.
-      [leg option], [leg * ...]) emits an [<unreadable ...>] sentinel so coverage fails loudly.
+      [leg option], [leg * ...]) or a [Ptyp_alias] mentioning [leg] anywhere in [<ty>] (e.g.
+      [?parent:(leg as 'a) -> unit -> 'a]) emits an [<unreadable ...>] sentinel so coverage fails
+      loudly.
     - [type ...]: allowed only when [type leg] remains abstract and no declaration's manifest or
       body mentions [leg]; a non-abstract [type leg] or an alias mentioning [leg] emits an
       [<unreadable ...>] sentinel.
@@ -141,7 +143,7 @@ let member name = List.mem members name ~equal:String.equal
     - Every other signature item (external [include], non-signature [module], [open], [modtype],
       [recmodule], [extension], etc.) emits an [<unreadable ...>] sentinel.
 
-    Deliberately not read: [leg] appearing only in a [val]'s parameter positions (e.g.
+    Deliberately not read: unaliased [leg] appearing only in a [val]'s parameter positions (e.g.
     [in_leg : leg:leg -> ... -> unit], callbacks, or [format4] continuation arguments whose return
     type is a type variable ['a]). *)
 let declared_leg_constructors verdict_mli =
@@ -166,6 +168,22 @@ let declared_leg_constructors verdict_mli =
     (mentions_leg_iter found)#core_type ct;
     !found
   in
+  let core_type_aliases_leg ct =
+    let found = ref false in
+    let iter =
+      object
+        inherit Ast_traverse.iter as super
+
+        method! core_type_desc desc =
+          (match desc with
+          | Ptyp_alias (inner, _) when core_type_mentions_leg inner -> found := true
+          | _ -> ());
+          super#core_type_desc desc
+      end
+    in
+    iter#core_type ct;
+    !found
+  in
   let type_decl_mentions_leg decl =
     let found = ref false in
     (mentions_leg_iter found)#type_declaration decl;
@@ -185,7 +203,7 @@ let declared_leg_constructors verdict_mli =
               let ret = return_type pval_type in
               match ret.ptyp_desc with
               | Ptyp_constr ({ txt = Lident "leg"; _ }, []) -> (seen_modules, txt :: acc)
-              | _ when core_type_mentions_leg ret ->
+              | _ when core_type_mentions_leg ret || core_type_aliases_leg pval_type ->
                   ( seen_modules,
                     Printf.sprintf "<unreadable leg-returning value %s, line %d>" txt
                       pval_loc.loc_start.pos_lnum

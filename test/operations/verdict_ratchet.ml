@@ -3369,41 +3369,44 @@ let leg_constructors_match declared =
   let resolved = List.sort Test_scan.Verdict_callee.leg_constructors ~compare:String.compare in
   (not (List.is_empty sorted)) && List.equal String.equal sorted resolved
 
-(* Edit the same interface the live comparison reads so the controls witness line wrapping and
-   changes to [test/support/verdict.mli] itself. *)
-let run_leg_constructor_coverage_controls verdict_mli =
-  let leg_line =
-    "val leg : ?aggregation:skip_aggregation -> when_:bool -> on:string -> unit -> leg\n"
+(* Self-contained synthetic interfaces so formatter rewrapping of [test/support/verdict.mli] cannot
+   break the controls themselves. *)
+let run_leg_constructor_coverage_controls () =
+  let base_sig ~type_decl ~leg_decl =
+    String.concat ~sep:"\n"
+      [
+        type_decl;
+        "module Claims : sig";
+        "  val p : string -> bool -> unit";
+        "  val in_leg : leg:leg -> string -> (string -> unit) -> unit";
+        "end";
+        "include module type of Claims";
+        leg_decl;
+        "val sub_leg : leg -> when_:bool Lazy.t -> on:string -> leg";
+      ]
   in
-  let edit_ok ~expect_match ~pattern with_ =
-    Option.value_map verdict_mli ~default:false ~f:(fun source ->
-        let edited = String.substr_replace_first source ~pattern ~with_ in
-        (not (String.equal source edited))
-        && Bool.equal
-             (leg_constructors_match (Test_scan.Verdict_callee.declared_leg_constructors edited))
-             expect_match)
+  let wrapped_leg_decl = "val leg :\n  when_:bool ->\n  on:string ->\n  unit ->\n  leg" in
+  let matches_for source =
+    leg_constructors_match (Test_scan.Verdict_callee.declared_leg_constructors source)
   in
+  let base = base_sig ~type_decl:"type leg" ~leg_decl:wrapped_leg_decl in
   [
     ( "discovers a leg constructor whose signature wraps across lines in verdict.mli",
-      edit_ok ~expect_match:true ~pattern:leg_line
-        "val leg :\n\
-        \  ?aggregation:skip_aggregation ->\n\
-        \  when_:bool ->\n\
-        \  on:string ->\n\
-        \  unit ->\n\
-        \  leg\n" );
+      matches_for base );
     ( "refuses an unresolved leg constructor added to verdict.mli",
-      edit_ok ~expect_match:false ~pattern:leg_line
-        (leg_line ^ "val extra_leg_fixture : when_:bool -> on:string -> unit -> leg\n") );
+      not
+        (matches_for (base ^ "\nval extra_leg_fixture : when_:bool -> on:string -> unit -> leg\n"))
+    );
     ( "refuses a leg constructor removed from verdict.mli",
-      edit_ok ~expect_match:false ~pattern:leg_line "" );
-    ( "refuses a compound leg return type, leg type alias, non-abstract type leg, or unreadable \
+      not (matches_for (base_sig ~type_decl:"type leg" ~leg_decl:"")) );
+    ( "refuses a compound leg return, aliased leg type, non-abstract type leg, or unreadable \
        include in verdict.mli",
-      edit_ok ~expect_match:false ~pattern:leg_line
-        (leg_line ^ "val maybe_leg_fixture : when_:bool -> leg option\n")
-      && edit_ok ~expect_match:false ~pattern:leg_line (leg_line ^ "type leg_alias_fixture = leg\n")
-      && edit_ok ~expect_match:false ~pattern:"type leg\n" "type leg = unit\n"
-      && edit_ok ~expect_match:false ~pattern:leg_line (leg_line ^ "include Other_sig\n") );
+      (not (matches_for (base ^ "\nval maybe_leg_fixture : when_:bool -> leg option\n")))
+      && (not
+            (matches_for (base ^ "\nval aliased_leg_fixture : ?parent:(leg as 'a) -> unit -> 'a\n")))
+      && (not (matches_for (base ^ "\ntype leg_alias_fixture = leg\n")))
+      && (not (matches_for (base_sig ~type_decl:"type leg = unit" ~leg_decl:wrapped_leg_decl)))
+      && not (matches_for (base ^ "\ninclude Other_sig\n")) );
   ]
 
 (* {1 One dialect per gated claim (gh-ocannl-997)}
@@ -8725,7 +8728,7 @@ let () =
   let control_results =
     run_quantified_helper_controls () @ run_refusal_controls ()
     @ run_quantifier_coverage_controls verdict_source
-    @ run_leg_constructor_coverage_controls verdict_mli
+    @ run_leg_constructor_coverage_controls ()
     @ [ run_stale_quantified_control () ]
     @ run_shadowed_quantified_controls ()
     @ run_colliding_site_controls () @ run_dialect_pairing_controls ()
