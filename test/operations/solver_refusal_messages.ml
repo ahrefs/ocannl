@@ -74,6 +74,9 @@ let test_parameter_refusals () =
         ~needles:[ "parameter \"alpha\" (output)"; "unsolved operand variable bound" ]
         ~absent:[ "hidden dimension(s) 5" ]
         (close_shape (fun () -> TDSL.param "alpha" ()));
+      check_refused "default param with a punctuated name"
+        ~needles:[ "parameter \"block.weight\" (output)"; "unsolved operand variable bound" ]
+        (close_shape (fun () -> TDSL.param "block.weight" ()));
       check_refused "lone uniform1 param beta"
         ~needles:[ "parameter \"beta\" (output)"; "no sizing bound" ]
         ~absent:[ "hidden dimension(s) 4" ]
@@ -87,13 +90,32 @@ let test_parameter_refusals () =
         ~absent:[ "hidden dimension(s) 4" ]
         (close_shape (fun () -> TDSL.neg (TDSL.param ~param_init:(NTDSL.uniform1 ()) "delta" ()) ()));
       check_refused "empty parameter output in compose"
-        ~needles:[ "parameter \"x_hid\" (output)"; "closed empty" ]
-        ~absent:[ "w_lin" ]
+        ~needles:[ "parameter \"x.hid_layer\" (output)"; "closed empty" ]
+        ~absent:[ "init_label"; "w_lin" ]
         (close_shape (fun () ->
              let c = TDSL.range_of_shape ~output_dims:[ 2 ] () in
              let w = TDSL.param ~param_init:(NTDSL.uniform1 ()) "w_lin" () in
-             let x = TDSL.param ~param_init:(NTDSL.uniform1 ()) "x_hid" () in
-             TDSL.add c (TDSL.matmul w x ()) ())));
+             let param_init ?label:_ = NTDSL.uniform1 () ~label:[ "init_label" ] in
+             let x = Tensor.param ~t:param_init "x.hid" ~more_label:[ "layer" ] () in
+             TDSL.add c (TDSL.matmul w x ()) ()));
+      (* Closing to a concrete use site merges the terminal and bound origins. Inspect the terminal
+         origin there so the test distinguishes an ordinary leaf from a parameter. *)
+      let output_rhs_names = ref [] in
+      let focus (origin : Row.constraint_origin) =
+        if
+          Poly.equal origin.lhs_kind `Output
+          && Option.equal String.equal origin.operation (Some "set_terminal")
+        then output_rhs_names := origin.rhs_name :: !output_rhs_names;
+        false
+      in
+      check_solved "terminal with is_param:false closes to its use site" (fun () ->
+          Row.with_origin_focus focus
+          @@ close_shape (fun () ->
+              let frozen = NTDSL.param ~param_init:(NTDSL.uniform1 ()) "frozen" () in
+              let use_site = NTDSL.range_of_shape ~output_dims:[ 2 ] () in
+              NTDSL.add frozen use_site ()));
+      p_all ~min:1 "terminal with is_param:false uses ordinary output provenance" !output_rhs_names
+        ~f:(String.equal "frozen"));
   Verdict.case "parameter refusals (direct solver)" (fun () ->
       (* Provenance from [register_parameter_output] alone, with empty terminal origin, tested in
          both Var/Var arrival orders. *)
