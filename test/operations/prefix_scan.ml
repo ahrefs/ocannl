@@ -47,6 +47,18 @@ let scans_where ~f (llc : LL.t) =
 let scans llc = scans_where llc ~f:(fun _ -> true)
 let forward_scans llc = scans_where llc ~f:(function LL.Forward -> true | LL.Backward -> false)
 let backward_scans llc = scans_where llc ~f:(function LL.Backward -> true | LL.Forward -> false)
+let scan_steps llc = Ll_test.count_stmt llc ~f:(function LL.Set_local _ -> true | _ -> false)
+
+(* Scan steps folding in their payload through one rounding to [prec], directly over a read of an
+   f32 node, and nothing else around it (gh-ocannl-2730): a doubled rounding does not count. *)
+let rounded_steps ~prec llc =
+  Ll_test.count_stmt llc ~f:(function
+    | LL.Set_local
+        ( _,
+          LL.Binop (_, (LL.Get_local _, _), (LL.Unop (Ir.Ops.Round_prec, (LL.Get (src, _), t)), _))
+        ) ->
+        Ir.Ops.equal_prec t prec && Ir.Ops.equal_prec (Lazy.force src.Tn.storage_prec) Ir.Ops.single
+    | _ -> false)
 
 (* The nodes the code writes that have two axes of extent [n]. *)
 let square_writes (llc : LL.t) =
@@ -596,25 +608,11 @@ let () =
     let want = by_rows wholes and unrounded = by_rows pay in
     (* [x] in [2^(e-1), 2^e) has the narrow ulp [2^(e - sig_bits)]. *)
     let half_ulp x = Float.ldexp 1. (snd (Float.frexp x) - sig_bits - 1) in
-    (* The scan's step folds in the payload: one rounding to [prec], directly over a read of the f32
-       source, and nothing else around it. *)
-    let step = function LL.Set_local _ -> true | _ -> false in
-    let rounded_step = function
-      | LL.Set_local
-          ( _,
-            LL.Binop
-              ( Ir.Ops.Add,
-                (LL.Get_local _, _),
-                (LL.Unop (Ir.Ops.Round_prec, (LL.Get (src, _), t)), _) ) ) ->
-          Ir.Ops.equal_prec t prec
-          && Ir.Ops.equal_prec (Lazy.force src.Tn.storage_prec) Ir.Ops.single
-      | _ -> false
-    in
     report (name ^ ", composed") composed;
     report (name ^ ", rewritten") scanned;
     pf "%s: the rewrite emits one scan" name (scans rewritten = 1);
     pf "%s: the scan reads the payload rounded to %s, once" name (Ir.Ops.prec_string prec)
-      (Ll_test.count_stmt rewritten ~f:step = 1 && Ll_test.count_stmt rewritten ~f:rounded_step = 1);
+      (scan_steps rewritten = 1 && rounded_steps ~prec rewritten = 1);
     pf "%s: the scan survives optimization" name (scans o.LL.llc = 1);
     pf_all2 "%s: rewritten equals the composed execution bitwise" name scanned composed
       ~f:Float.equal;
@@ -1094,7 +1092,7 @@ let () =
   (* An f16 chain over an f32 payload: [C] compares the stored, rounded [P]. The forward scan reads
      the payload rounded to f16 as [P]'s store did (gh-ocannl-2730); the gate still declines, as it
      takes only a plain read of a node stored at [P]'s precision. *)
-  (let ((llc, v, _, _) as built) =
+  (let ((llc, _, _, _) as built) =
      build_gate ~rws ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ~materialize_forward:true ()
    in
    (* Odd positions move by a quarter of the f16 ulp below 1: still distinct in f32, but [P] stores
@@ -1118,10 +1116,8 @@ let () =
    let rewritten = Prefix_scan.rewrite llc in
    p "gg_wide_payload: the forward scan reads the payload rounded to f16"
      (forward_scans rewritten = 1
-     && Ll_test.count_scalar rewritten ~f:(function
-          | LL.Unop (Ir.Ops.Round_prec, (LL.Get (tn, _), Ir.Ops.Half_prec _)) -> Tn.equal tn v
-          | _ -> false)
-        = 1));
+     && scan_steps rewritten = 1
+     && rounded_steps ~prec:Ir.Ops.half rewritten = 1));
   (* The forward's row read at the input position: [Y[i, o]] and [P[i, i, o]], a diagonal walk the
      scan would not follow. *)
   left_composed ~rws:n "gg_row_from_i (the gate reads the forward's row at the input position)"
