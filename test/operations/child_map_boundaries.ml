@@ -1,11 +1,11 @@
 (* ahrefs/ocannl#2687: pin the five Low_level child-map boundaries whose sabotage controls in
    staging#2554 survived the pre-existing suite: (a) CSE does not enter [Tile_mma] (outer and inner
-   statement walks); (b) CSE's inner [Set_dynamic] shares one scope across [dyn_value] and [llsc]
-   without leaking to sibling statements; (d) [Ll_test.single_trip_loops] stays at statement
-   positions (keeps [Local_scope] bodies and [Tile_mma] fallbacks untouched); (e)
-   [Low_level.seed_first_write]'s statement walk stays at statement positions (does not enter scalar
-   positions of other statements); (f) [hosted_constant_inits_to_link_time] keeps an emptied
-   [Scan_loop] rather than collapsing it to [Noop]. *)
+   statement walks); (b) CSE gives a [Set_dynamic]'s index and value separate scopes
+   (ahrefs/ocannl#2744); (d) [Ll_test.single_trip_loops] stays at statement positions (keeps
+   [Local_scope] bodies and [Tile_mma] fallbacks untouched); (e) [Low_level.seed_first_write]'s
+   statement walk stays at statement positions (does not enter scalar positions of other
+   statements); (f) [hosted_constant_inits_to_link_time] keeps an emptied [Scan_loop] rather than
+   collapsing it to [Noop]. *)
 
 open Base
 module LL = Ir.Low_level
@@ -20,26 +20,6 @@ let mk = Ll.node_factory ~first_id:26870 ~dims:[| n |] ()
 
 let count_scopes_and_reads llc =
   (Ll.count_scopes llc, Ll.count_scalar llc ~f:(function LL.Get_local _ -> true | _ -> false))
-
-let count_scopes_and_reads_scalar llsc =
-  let scopes = ref 0 and reads = ref 0 in
-  Ll.walk_scalar llsc ~on_scalar:(function
-    | LL.Local_scope _ -> Int.incr scopes
-    | LL.Get_local _ -> Int.incr reads
-    | _ -> ());
-  (!scopes, !reads)
-
-let scope_ids_scalar llsc =
-  let ids = ref [] in
-  Ll.walk_scalar llsc ~on_scalar:(function
-    | LL.Local_scope { id; _ } -> ids := id :: !ids
-    | _ -> ());
-  List.rev !ids
-
-let read_ids_scalar llsc =
-  let ids = ref [] in
-  Ll.walk_scalar llsc ~on_scalar:(function LL.Get_local id -> ids := id :: !ids | _ -> ());
-  List.rev !ids
 
 let loop_extents_of sym llc =
   List.filter_map (Ll.loop_sites llc) ~f:(fun (site : Ll.loop_site) ->
@@ -104,60 +84,111 @@ let () =
   p "(a) CSE inner walk leaves both duplicate Local_scopes inside the nested Tile_mma"
     (inner_scopes = 2 && inner_reads = 0)
 
-(* --- (b) CSE's inner Set_dynamic shares one scope across dyn_value and llsc --- *)
+(* --- (b) CSE gives each scalar of a Set_dynamic its own scope (ahrefs/ocannl#2744) --- *)
+
+(* (b1) The one shape that used to reach CSE's inner [Set_dynamic] case, a scatter inside a
+   [Local_scope] body, is impure: the pipeline's entry gate refuses it before CSE runs. *)
 let () =
   let a = mk "cse_dyn_a"
   and tbl = mk "cse_dyn_tbl"
   and out = mk "cse_dyn_out"
-  and tmp = mk ~dims:[| 1 |] "cse_dyn_tmp"
   and outer_tmp = mk ~dims:[| 1 |] "cse_dyn_outer" in
-  Ll.virtualize tmp;
   Ll.virtualize outer_tmp;
   let i = Ll.sym () in
-  let id1 = LL.get_scope tmp and id2 = LL.get_scope tmp and id3 = LL.get_scope tmp in
-  let dup id = Ll.scope ~id tmp (Ll.add (Ll.get a [| Ll.iter i |]) (Ll.c 1.)) in
   let outer_id = LL.get_scope outer_tmp in
   let scatter_stmt =
     Ll.scatter ~tn:tbl
       ~idcs:[| Ll.fixed 0 |]
       ~dyn_axis:0
-      ~dyn_value:(dup id1, Ll.single)
-      (Ll.add (dup id2) (Ll.c 2.))
+      ~dyn_value:(Ll.get a [| Ll.iter i |], Ll.single)
+      (Ll.c 2.)
   in
-  let sibling_stmt = LL.Set_local (outer_id, dup id3) in
   let prog =
     Ll.loop_n i n
-      (Ll.set_at out (Ll.iter i) (Ll.scope_of outer_id (Ll.seq scatter_stmt sibling_stmt)))
+      (Ll.set_at out (Ll.iter i)
+         (Ll.scope_of outer_id (Ll.seq scatter_stmt (LL.Set_local (outer_id, Ll.c 1.)))))
   in
-  let post = LL.eliminate_common_subexpressions prog in
-  let found_dyn = ref None and found_sib = ref None in
-  Ll.walk post ~on_stmt:(function
-    | LL.Set_dynamic { dyn_value = dv, _; llsc; _ } -> found_dyn := Some (dv, llsc)
-    | LL.Set_local (id, rhs) when LL.equal_scope_id id outer_id -> found_sib := Some rhs
+  let refused =
+    match LL.validate_scope_bodies prog with
+    | () -> false
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:"Set_dynamic writes"
+  in
+  p "(b1) validate_scope_bodies refuses a Set_dynamic inside a Local_scope body" refused
+
+(* (b2) The scatter [rewrite_one_hot_reductions] mints repeats its index inside the read-back
+   gather. When the index is an inlined computation, the scatter's index and the gather's are the
+   same [Local_scope], which the backend defines once per statement, and CSE keeps them structurally
+   equal rather than sharing them: that equality is what makes the gather the scatter's own
+   read-modify-write ([a_stmt_write], gh-ocannl-1244). *)
+let () =
+  let positions = 4 and classes = 4 and parts = 2 in
+  let labels = mk ~dims:[| positions; parts |] "cse_oh_labels"
+  and g = mk ~dims:[| positions |] "cse_oh_g"
+  and idx = mk ~dims:[| positions |] "cse_oh_idx"
+  and tbl = mk ~dims:[| classes |] "cse_oh_tbl" in
+  Ll.materialize labels;
+  Ll.materialize g;
+  Ll.materialize tbl;
+  Ll.virtualize idx;
+  let i = Ll.sym () and j = Ll.sym () and i' = Ll.sym () and k = Ll.sym () in
+  (* The index is a reduction, so its inlined computation is a loop: a scope that cannot collapse
+     into an expression. *)
+  let raw =
+    Ll.seq
+      (Ll.loop_n i positions
+         (Ll.seq
+            (Ll.set_at idx (Ll.iter i) (Ll.c 0.))
+            (Ll.loop_n j parts
+               (Ll.set_at idx (Ll.iter i)
+                  (Ll.add (Ll.get idx [| Ll.iter i |]) (Ll.get labels [| Ll.iter i; Ll.iter j |]))))))
+      (Ll.loop_n i' positions
+         (Ll.loop_n k classes
+            (Ll.set_at tbl (Ll.iter k)
+               (Ll.add
+                  (Ll.get tbl [| Ll.iter k |])
+                  (Ll.mul
+                     (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed k) (Ll.get idx [| Ll.iter i' |]))
+                     (Ll.get g [| Ll.iter i' |]))))))
+  in
+  let o = Ll.optimize ~name:"cmb_cse_one_hot" raw in
+  let scatters = ref [] in
+  Ll.walk o.LL.llc ~on_stmt:(function
+    | LL.Set_dynamic { dyn_value; llsc; _ } -> scatters := (dyn_value, llsc) :: !scatters
     | _ -> ());
-  let dyn_ok, llsc_reuses_id1 =
-    match !found_dyn with
-    | Some (dv, llsc) -> (
-        match
-          (scope_ids_scalar dv, read_ids_scalar dv, scope_ids_scalar llsc, read_ids_scalar llsc)
-        with
-        | [ dv_id ], [], [], [ read_id ] ->
-            (LL.equal_scope_id dv_id id1, LL.equal_scope_id read_id dv_id)
-        | [ dv_id ], [], _, _ -> (LL.equal_scope_id dv_id id1, false)
-        | _ -> (false, false))
-    | None -> (false, false)
+  let gather_values llsc =
+    let vs = ref [] in
+    Ll.walk_scalar llsc ~on_scalar:(function
+      | LL.Get_dynamic { tn; dyn_value; _ } when Tn.equal tn tbl -> vs := dyn_value :: !vs
+      | _ -> ());
+    !vs
   in
-  let sib_isolated =
-    match !found_sib with
-    | Some rhs ->
-        let s, r = count_scopes_and_reads_scalar rhs in
-        s = 1 && r = 0
-    | None -> false
+  (match !scatters with
+  | [ (((dv, _) as dyn_value), llsc) ] ->
+      p "(b2) the one-hot scatter's index is an inlined computation"
+        (match dv with LL.Local_scope _ -> true | _ -> false);
+      p_exists "(b2) its read-back gather keeps an index structurally equal to the scatter's"
+        (gather_values llsc) ~f:(LL.equal_scalar_arg dyn_value)
+  | _ -> p "(b2) the one-hot reduction is rewritten to a single scatter" false);
+  let accs, _ = LL.affine_relations o.LL.llc in
+  p_exists "(b2) the gather is recorded as the scatter's own read-modify-write" accs
+    ~f:(fun (a : _ Ir.Affine.access) ->
+      Tn.equal a.a_tn tbl && (not a.a_write) && Option.is_some a.a_dyn_axis
+      && Option.is_some a.a_stmt_write);
+  (* Executed against the materialized run of the dense loop: class 3 is selected twice and
+     accumulates both, class 0 once, and index 4 lies past the table, contributing nothing. *)
+  let labels_v = [| 1.; 2.; 0.; 0.; 2.; 2.; 3.; 0. |]
+  and g_v = [| 10.; 200.; 3000.; 40000. |]
+  and tbl_v = [| 1.; 2.; 3.; 4. |] in
+  let mem = Ll.interp_memory [ (labels, labels_v); (g, g_v); (tbl, tbl_v) ] in
+  Ll.interpret mem raw;
+  let expected = Hashtbl.find_exn mem tbl in
+  let got =
+    List.hd_exn
+      (Ll.execute ~name:"cmb_cse_one_hot" o
+         ~seed:[ (labels, labels_v); (g, g_v); (tbl, tbl_v) ]
+         ~read:[ tbl ])
   in
-  p "(b) Set_dynamic dyn_value keeps its representative Local_scope" dyn_ok;
-  p "(b) Set_dynamic llsc replaces its alpha-equal Local_scope with Get_local of dyn_value's id"
-    llsc_reuses_id1;
-  p "(b) Set_dynamic does not leak its scope into the following sibling statement" sib_isolated
+  p_all2 "(b2) the compiled scatter matches the dense one-hot loop" got expected ~f:Float.equal
 
 (* --- (d) Ll_test.single_trip_loops stays at statement positions --- *)
 let () =

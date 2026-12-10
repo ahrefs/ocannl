@@ -8260,19 +8260,23 @@ let eliminate_common_subexpressions llc =
     (* Each statement gets its own scope: codegen wraps in { } when local defs exist, so sibling
        statements can't reference each other's Local_scope declarations. A scan's init and a guard's
        condition are each their own statement for scope-sharing purposes, like a [Set_local]; the
-       guarded body is walked after the condition's definitions are dropped. *)
+       guarded body is walked after the condition's definitions are dropped. Only these can occur in
+       a scope body: a tensor write there ([Set_dynamic] included) is impure, refused by
+       {!validate_scope_bodies} (ahrefs/ocannl#2744). *)
     and own_scope (llsc : scalar_t) : scalar_t = with_saved_seen (fun () -> loop_scalar llsc)
     and loop_proc (llc : t) : t =
       match llc with
       | Tile_mma _ -> llc (* Opaque: no CSE into the cooperative statement or its fallback. *)
-      | Set_dynamic _ ->
-          (* One scope for both scalars: the stored value can read a definition of the dynamic
-             index's. *)
-          with_saved_seen (fun () -> map_stmt_children ~stmt:loop_proc ~scalar:loop_scalar llc)
       | _ -> map_stmt_children ~stmt:loop_proc ~scalar:own_scope llc
     in
     loop_scalar llsc
   in
+  (* A [Set_dynamic]'s index and value get a scope each, though C_syntax renders their definitions
+     in one block (ahrefs/ocannl#2744). The one-hot scatter's read-back gather repeats the scatter's
+     index scope under the same id, which {!Scope_order.plan} defines once, so sharing would save no
+     computation; it would only turn the gather's copy into a [Get_local], and the gather is the
+     scatter's own read-modify-write only while the two indices are structurally equal
+     ({!stmt_write_for_read}, gh-ocannl-1244). *)
   let rec loop_proc (llc : t) : t =
     match llc with
     | Tile_mma _ -> llc
