@@ -91,5 +91,3 @@ type parsed_axis_labels = {
     silently closed to an empty row (even on parameters) when nothing else constrains it — unlike an
     explicitly written ellipsis. The [given_] fields are lists of axis specs of the corresponding
     kind in [labels] where [from_end=true], [given_beg_] where [from_end=false]. *)
-
-let axis_labels parsed = parsed.labels

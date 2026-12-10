@@ -802,13 +802,6 @@ type array_print_style =
         outer rectangle comprises a second-from-end input axis and a second-from-end output axis, if
         available. At least one batch axis is output, when available. The axes that couldn't be
         output are printed at position/dimension [0]. *)
-  | `N5_layout of string
-    (** The string should provide exclusively non-negative integer pseudo-labels, one per axis in
-        the layout of a labels spec. Each is passed to [Ir.Ndarray.render_array] unchanged, so it
-        selects that position of its axis: the axis is not displayed. The priority encoding the name
-        suggests ([0]-[4] as display priorities, [n >= 5] as position [n - 5]) is not implemented,
-        and the spec admits no negative integers, so this layout displays no axis; use
-        [`Label_layout] to display axes. *)
   | `Label_layout of (string * int) list
     (** The association from axis labels to integers. The negative numbers [-5] to [-1] represent
         the priorities of the axes to be printed out, where the priorities correspond to, from

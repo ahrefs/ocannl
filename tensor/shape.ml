@@ -5699,16 +5699,6 @@ let%debug5_sexp default_display_indices (sh : t) : int array =
   let axes = loop 1 axes in
   axis_map_to_dims_index axes
 
-let parse_n5_layout priorities =
-  let f : Einsum_parser.axis_spec -> int = function
-    | Fixed_index i -> i
-    | Label _ -> invalid_arg "parse_n5_layout requires integer-only labels"
-    | Affine_spec _ -> invalid_arg "parse_n5_layout does not support affine expressions"
-    | Concat_spec _ -> invalid_arg "parse_n5_layout does not support concatenation expressions"
-  in
-  let p_labels = Einsum_parser.(axis_labels @@ axis_labels_of_spec priorities) in
-  axis_map_to_dims_index p_labels |> Array.map ~f
-
 (** {2 Shape schemes (gh-ocannl-404)}
 
     A scheme is read off the open session at the end of a trace (inside [Tensor.with_rewind]): the

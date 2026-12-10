@@ -562,10 +562,6 @@ val to_bases_bio : t -> string array * string array * string array
 (** Per-kind dimension bases [(batch, input, output)], so callers can check which row a basis landed
     on rather than only that it appears somewhere in the flattened {!to_bases} list. *)
 
-val parse_n5_layout : string -> int array
-(** Parse a N5_layout priority string (e.g., "0,1,2") into display indices. Only supports integer
-    labels (Fixed_index). *)
-
 (** {2 Shape schemes (gh-ocannl-404)}
 
     The shape-inference half of [Tensor.Scheme]: use that. A scheme is the constraints a traced
