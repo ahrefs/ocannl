@@ -11658,64 +11658,67 @@ let validate_parallel ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_j
     in
     let check_writes () =
       fold_statement_positions ~init:() llc ~statement:(fun ctx () stmt ->
-          match stmt with
-          | Tile_mma { d = d_tn, d_idcs; a = _, a_idcs; b = _, b_idcs; lane; _ } ->
-              (* The cooperating [lane] axis must be a real enclosing [Workgroup]-typed loop: the
-                 launch needs its threads, hardware backends reach the intrinsic on all of them
-                 together, and serial renderers key their once-per-simdgroup guard off its index. *)
-              (match List.Assoc.find slot_of_index ~equal:Indexing.equal_symbol lane with
-              | Some (`Workgroup, _)
-                when List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
-                         Indexing.equal_symbol b.index lane) ->
-                  ()
-              | _ ->
-                  invalid_arg
-                    ("Low_level.validate_parallel: Tile_mma lane " ^ Indexing.symbol_ident lane
-                   ^ " must be bound by an enclosing Workgroup-typed loop"));
-              (* The tile is jointly owned by the simdgroup: per-lane element ownership is
-                 architecture-opaque, so no base index may mention the lane. *)
-              Array.iter
-                (Array.concat [ d_idcs; a_idcs; b_idcs ])
-                ~f:(fun idx ->
-                  if axis_index_mentions_symbol lane idx then
-                    invalid_arg
-                      ("Low_level.validate_parallel: Tile_mma base indices must not mention the \
-                        lane axis " ^ Indexing.symbol_ident lane ^ " (the tile is jointly owned)"));
-              (* The tile store covers the lane slot by decree (the statement is nested under the
-                 lane loop, adding its slot to [covered]); under hardware-thread mode the other
-                 active slots follow the ordinary rule, and under [fork_join] none is counted. *)
-              if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) d_tn;
-              Access_fold.Prune ()
-          | _ -> (
-              match classify_statement stmt with
-              | Zero_write tn ->
-                  let in_grid =
-                    List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
-                        Option.equal equal_axis_type b.axis (Some Grid))
-                  in
-                  if
-                    (in_grid || gpu_coverage_rule)
-                    && (not (List.is_empty active))
-                    && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
-                  then
-                    invalid_arg
-                      ("Low_level.validate_parallel: Zero_out of materialized node "
-                     ^ Tn.debug_name tn
-                     ^ " in a multi-threaded kernel: whole-node zeroing is not distributed across \
-                        hardware threads; zero via per-element writes under the annotated loops \
-                        instead (Schedule.Expand_zero expands the init into a loop nest the same \
-                        geometry ops can annotate)");
-                  Access_fold.Continue ()
-              | Indexed_write (tn, _) | Dynamic_write tn ->
-                  if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) tn;
-                  Access_fold.Continue ()
-              | Cooperative_write { d = d_tn; _ } ->
+          match classify_statement stmt with
+          | Zero_write tn ->
+              let in_grid =
+                List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
+                    Option.equal equal_axis_type b.axis (Some Grid))
+              in
+              if
+                (in_grid || gpu_coverage_rule)
+                && (not (List.is_empty active))
+                && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
+              then
+                invalid_arg
+                  ("Low_level.validate_parallel: Zero_out of materialized node " ^ Tn.debug_name tn
+                 ^ " in a multi-threaded kernel: whole-node zeroing is not distributed across \
+                    hardware threads; zero via per-element writes under the annotated loops \
+                    instead (Schedule.Expand_zero expands the init into a loop nest the same \
+                    geometry ops can annotate)");
+              Access_fold.Continue ()
+          | Indexed_write (tn, _) | Dynamic_write tn ->
+              if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) tn;
+              Access_fold.Continue ()
+          | Cooperative_write { d = d_tn; _ } ->
+              (match stmt with
+              | Tile_mma { d = _, d_idcs; a = _, a_idcs; b = _, b_idcs; lane; _ } ->
+                  (* The cooperating [lane] axis must be a real enclosing [Workgroup]-typed loop:
+                     the launch needs its threads, hardware backends reach the intrinsic on all of
+                     them together, and serial renderers key their once-per-simdgroup guard off its
+                     index. *)
+                  (match List.Assoc.find slot_of_index ~equal:Indexing.equal_symbol lane with
+                  | Some (`Workgroup, _)
+                    when List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
+                             Indexing.equal_symbol b.index lane) ->
+                      ()
+                  | _ ->
+                      invalid_arg
+                        ("Low_level.validate_parallel: Tile_mma lane " ^ Indexing.symbol_ident lane
+                       ^ " must be bound by an enclosing Workgroup-typed loop"));
+                  (* The tile is jointly owned by the simdgroup: per-lane element ownership is
+                     architecture-opaque, so no base index may mention the lane. *)
+                  Array.iter
+                    (Array.concat [ d_idcs; a_idcs; b_idcs ])
+                    ~f:(fun idx ->
+                      if axis_index_mentions_symbol lane idx then
+                        invalid_arg
+                          ("Low_level.validate_parallel: Tile_mma base indices must not mention \
+                            the lane axis " ^ Indexing.symbol_ident lane
+                         ^ " (the tile is jointly owned)"));
+                  (* The tile store covers the lane slot by decree (the statement is nested under
+                     the lane loop, adding its slot to [covered]); under hardware-thread mode the
+                     other active slots follow the ordinary rule, and under [fork_join] none is
+                     counted. *)
                   if gpu_coverage_rule then
-                    check_covered_write ~covered:(covered_for ctx.loops) d_tn;
-                  Access_fold.Prune ()
-              | Benign | Structural | Local_write | Local_decl | Guard | Scan | Sync_effect
-              | Opaque_effect ->
-                  Access_fold.Continue ()))
+                    check_covered_write ~covered:(covered_for ctx.loops) d_tn
+              | _ ->
+                  (* [classify_statement] maps only [Tile_mma] to [Cooperative_write]. *)
+                  invalid_arg
+                    "Low_level.validate_parallel: unexpected non-Tile_mma Cooperative_write");
+              Access_fold.Prune ()
+          | Benign | Structural | Local_write | Local_decl | Guard | Scan | Sync_effect
+          | Opaque_effect ->
+              Access_fold.Continue ())
     in
     check_writes ())
 
