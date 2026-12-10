@@ -17,9 +17,9 @@
    lock-order freedom from deadlock and single initialization.
 
    gh-ocannl-2747: every child sets the printf FIFO size. In a HIP-only leg each child makes one
-   [set_limit] call and either configures the FIFO or, where the runtime refuses
-   [hipLimitPrintfFifoSize] as AMD's ROCm does, warns exactly once on stderr and still opens the
-   device.
+   [set_limit] call, and the driver's status for it decides the rest: [HIP_SUCCESS] requires the
+   configured FIFO size and no warning; [HIP_ERROR_UNSUPPORTED_LIMIT], AMD ROCm's answer, requires
+   exactly one stderr warning and a device that still opens; any other status fails.
 
    gh-ocannl-2746: Metal races opens in fresh children with cold and prewarmed discovery. Device
    identity checks that both callers get the same command queue. *)
@@ -121,6 +121,7 @@ let report_counts ~live_streams (counts : Device_open_probe_common.hook_counts) 
   Stdio.printf "RESULT both_domains_reached_driver_init=%s\n%!"
     (flag counts.both_domains_reached_driver_init);
   Stdio.printf "RESULT set_limit_calls=%d\n%!" counts.set_limit_calls;
+  List.iter counts.set_limit_statuses ~f:(Stdio.printf "RESULT set_limit_status=%s\n%!");
   Stdio.printf "RESULT stream_create_calls=%d\n%!" counts.stream_create_calls;
   Stdio.printf "RESULT both_domains_reached_init=%s\n%!" (flag counts.both_domains_reached_init);
   Stdio.printf "RESULT live_streams=%d\n%!" live_streams
@@ -363,9 +364,14 @@ let () =
       in_leg ~leg:hip_leg
         "concurrent HIP opens with hip_printf_fifo_size set try the limit once and either \
          configure the FIFO or warn exactly once that the runtime refuses it" (fun label ->
+          (* The driver's own answer selects the expectation, so a warning printed after a
+             successful [set_limit] fails the claim, and so does any other status. *)
           let configured_or_warned (exited_0, has, refusals) =
             exited_0 && has "set_limit_calls=1"
-            && (refusals = 1 || (refusals = 0 && has "fifo_at_least_configured=yes"))
+            && (has "set_limit_status=HIP_SUCCESS"
+                && refusals = 0
+                && has "fifo_at_least_configured=yes"
+               || (has "set_limit_status=HIP_ERROR_UNSUPPORTED_LIMIT" && refusals = 1))
           in
           p label
             (configured_or_warned (Lazy.force prewarmed)
