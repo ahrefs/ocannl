@@ -2378,8 +2378,22 @@ val static_intervals : Indexing.static_symbol list -> Interval.t Map.M(Indexing.
 (** The values each static symbol can take, as bind-time validation admits them
     (docs/design/signed-index-precision.md): a symbol [used_as_extent] is a size, ranging over
     [[0, range]]; any other bounded static is an index, ranging over [[0, range - 1]]; an unbounded
-    one (or a non-positive range) is [Interval.top]. The static-symbol environment interval folding
-    starts from, and what [Schedule.Privatize]'s transfer-bounds totality reads for statics. *)
+    one (or a non-positive range) is [Interval.top]. Single owner of the static-symbol range rule:
+    interval folding, the inclusive integer-pair bounds used by [Affine] overlap/coverage queries,
+    and [Schedule.Privatize]'s transfer-bounds totality all read it. *)
+
+val interval_safe_at : Ops.prec -> Interval.t -> bool
+(** Whether [iv] is an exact interval whose values survive {!Interval.at_prec} at [prec] unchanged
+    (and, for non-exact integer upper bounds such as int64/uint64, strictly below the rounded-out
+    endpoint). *)
+
+val axis_index_total :
+  ?prec:Ops.prec -> sym_interval:(Indexing.symbol -> Interval.t) -> Indexing.axis_index -> bool
+(** Whether evaluating [idx] in {!Indexing.Doc_helpers.pp_axis_index} order is overflow-free at
+    [prec] (defaulting to {!Ops.index_prec} [()]): checks each symbol interval, each [coeff * sym]
+    product, every left-associated partial sum and the final offset (including [-offset] for
+    negative offsets, matching [pp_axis_index]'s unary negation rendering). [Sub_axis] and [Concat]
+    return [false]. Single owner shared by [index_comparisons_total] and [Schedule.Privatize]. *)
 
 val canonicalize_sub_accumulations : t -> t
 (** gh-ocannl-2542: rewrite float subtractive self-accumulations [tn[idcs] := tn[idcs] - b] inside a

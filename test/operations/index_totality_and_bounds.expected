@@ -1,0 +1,38 @@
+Direct Point 1a: axis_index_total accepts in-range Iterator at int32: true
+Direct Point 1b: axis_index_total declines out-of-int32 Iterator at int32: true
+Direct Point 1c: axis_index_total declines unbounded Iterator at int32: true
+Direct Point 1d: axis_index_total accepts 2^31 Iterator at int64: true
+Point 2a: Indexing.affine normalizes [(1, s)] + 0 to Iterator s: true
+Point 2b: Indexing.axis_index_of_sexp normalizes [(1, s)] + 0 to Iterator s: true
+Direct Point 3a: axis_index_total accepts 1*s + 1 at boundary [0, Int32.max_value - 1]: true
+Direct Point 3b: axis_index_total declines 1*s + 1 when sum overflows int32: true
+Direct Point 4a: axis_index_total declines Sub_axis: true
+Direct Point 4b: axis_index_total declines Concat: true
+Direct Point 5a: axis_index_total declines Affine with offset = Int32.min_value at int32: true
+Direct Point 5b: axis_index_total accepts Affine with offset = Int32.min_value + 1 at int32: true
+Direct Point 5c: axis_index_total accepts Affine with offset = Int32.min_value at int64: true
+Direct partial-sum: axis_index_total declines overflowing left-associated sum at int32: true
+Point 1a: Privatize refuses bare Iterator whose loop range exceeds int32: true
+Point 1b: Privatize refuses bare Iterator over unbounded static symbol: true
+Point 1c: Privatize accepts bare Iterator over bounded in-range static symbol: true
+Point 1d: simplify_llc retains And on unbounded bare Iterator: true
+Point 1e: simplify_llc retains And on out-of-int32 bare Iterator: true
+Point 1f: simplify_llc promotes And to Mul on bounded in-range bare Iterator: true
+Point 3a: simplify_llc promotes And on in-range 1*s + 1: true
+Point 3b: simplify_llc retains And on overflowing 1*s + 1 (s up to Int32.max_value): true
+Point 3c: Privatize accepts in-range 1*i + 1: true
+Point 3d: Privatize refuses overflowing 1*i + 1 (i up to Int32.max_value): true
+Point 4: Privatize skips Sub_axis on flattened access when remaining axes are total: true
+Point 5a: simplify_llc retains And on Affine with offset = Int32.min_value: true
+Point 5b: simplify_llc promotes And on Affine with offset = Int32.min_value + 1: true
+Point 5c: Privatize refuses Affine with offset = Int32.min_value: true
+static_intervals maps non-positive static ranges (r <= 0) to Interval.top: true
+static_intervals maps positive index r=3 to [0, 2] and extent r=3 to [0, 3]: true
+static_bounds r=0 (index): reads_covered_query declines instead of flipping (0, -1): true
+static_bounds r=-2 (extent): reads_covered_query declines instead of flipping (0, -2): true
+static_bounds r=0 (extent): reads_covered_query matches static_intervals (top/unbounded): true
+static_bounds r=3 (index): [0, 2] covers read at s: true
+static_bounds r=3 (index): [0, 1] does not cover read at s: true
+static_bounds r=3 (extent): [0, 2] does not cover read at s (extent is inclusive [0, 3]): true
+static_bounds r=3 (extent): [0, 3] covers read at s: true
+static_bounds r=2^54 (inexact in float): reads_covered_query declines: true
