@@ -120,6 +120,34 @@ let () =
         (Option.equal String.equal
            (Option.bind (Context.timing_identity ctx) ~f:(fun i -> i.toolchain_signature))
            (Some (Sexp.to_string expected))));
+  (* The claim above derives its driver build through the reader the backend uses, so an absent or
+     unreadable record would pass it vacuously. Where the record exists, the key must carry it. *)
+  let procfs =
+    Verdict.sub_leg ~aggregation:`Environment cuda
+      ~when_:(lazy (Stdlib.Sys.file_exists "/proc/driver/nvidia/version"))
+      ~on:"a host without /proc/driver/nvidia/version"
+  in
+  in_leg ~leg:procfs "CUDA timing identity keys the NVIDIA driver build where procfs records one"
+    (fun label ->
+      (* A non-empty atom follows the field name. [Sexp.to_string] is the machine format: a quoted
+         atom abuts the name ([(driver_build"NVRM ...")]), a bare one follows a space, and an empty
+         atom is [""]. *)
+      let keyed signature =
+        let field = "(driver_build" in
+        match String.substr_index signature ~pattern:field with
+        | None -> false
+        | Some i -> (
+            match String.drop_prefix signature (i + String.length field) with
+            | rest when String.is_prefix rest ~prefix:"\"\"" -> false
+            | rest when String.is_prefix rest ~prefix:"\"" -> true
+            | rest -> (
+                match String.chop_prefix rest ~prefix:" " with
+                | Some atom -> not (String.is_prefix atom ~prefix:")")
+                | None -> false))
+      in
+      p label
+        (Option.value_map ~default:false ~f:keyed
+           (Option.bind (Context.timing_identity ctx) ~f:(fun i -> i.toolchain_signature))));
   let canon = ref None in
   let _, _ =
     Context.compile
