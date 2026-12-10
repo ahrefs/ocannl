@@ -17,7 +17,7 @@ neg of uniform1 param delta (inherited row flag): Shape_error: You forgot to spe
 neg of uniform1 param delta (inherited row flag): refused with a Shape_error: true
 neg of uniform1 param delta (inherited row flag): message names expected facts: true
 neg of uniform1 param delta (inherited row flag): message omits old vague text: true
-empty parameter output in compose: Shape_error: You forgot to specify the hidden dimension(s): parameter "x.hid" (output) closed empty
+empty parameter output in compose: Shape_error: You forgot to specify the hidden dimension(s): parameter "x.hid_layer" (output) closed empty
 empty parameter output in compose: refused with a Shape_error: true
 empty parameter output in compose: message names expected facts: true
 empty parameter output in compose: message omits old vague text: true

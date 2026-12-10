@@ -1767,11 +1767,10 @@ let mark_init_cone (t : t) =
 
 let%debug7_sexp param ?(require_grad = true) ~t (name : string) ?(more_label = []) ?input_dims
     ?output_dims ?input_axes ?output_axes ?deduced () : t =
+  let label = name :: more_label in
   let t =
-    t
-      ?label:(Some (name :: more_label))
-      ?top_down_prec:(Some true) ?batch_dims:(Some []) ?batch_axes:None ?input_dims ?output_dims
-      ?input_axes ?output_axes ?deduced ()
+    t ?label:(Some label) ?top_down_prec:(Some true) ?batch_dims:(Some []) ?batch_axes:None
+      ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
   in
   (* Parameterization writes the value node (memory mode, ownership), the gradient and the shape's
      terminal constraints: a tensor whose inference is closed cannot become a parameter
@@ -1824,7 +1823,7 @@ let%debug7_sexp param ?(require_grad = true) ~t (name : string) ?(more_label = [
   | None -> ());
   Shape.set_terminal
     ~implicit_input:(Option.is_none input_dims && Option.is_none input_axes)
-    ~param_name:name ~is_param:(Option.is_some t.diff) t.shape;
+    ~param_name:(String.concat ~sep:"_" label) ~is_param:(Option.is_some t.diff) t.shape;
   mark_init_cone t;
   remove_fwd_root t;
   !param_postprocess { t with params = Set.singleton (module T) t }

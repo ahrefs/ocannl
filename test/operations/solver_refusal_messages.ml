@@ -90,13 +90,13 @@ let test_parameter_refusals () =
         ~absent:[ "hidden dimension(s) 4" ]
         (close_shape (fun () -> TDSL.neg (TDSL.param ~param_init:(NTDSL.uniform1 ()) "delta" ()) ()));
       check_refused "empty parameter output in compose"
-        ~needles:[ "parameter \"x.hid\" (output)"; "closed empty" ]
+        ~needles:[ "parameter \"x.hid_layer\" (output)"; "closed empty" ]
         ~absent:[ "init_label"; "w_lin" ]
         (close_shape (fun () ->
              let c = TDSL.range_of_shape ~output_dims:[ 2 ] () in
              let w = TDSL.param ~param_init:(NTDSL.uniform1 ()) "w_lin" () in
              let param_init ?label:_ = NTDSL.uniform1 () ~label:[ "init_label" ] in
-             let x = TDSL.param ~param_init "x.hid" () in
+             let x = Tensor.param ~t:param_init "x.hid" ~more_label:[ "layer" ] () in
              TDSL.add c (TDSL.matmul w x ()) ()));
       (* Closing to a concrete use site merges the terminal and bound origins. Inspect the terminal
          origin there so the test distinguishes an ordinary leaf from a parameter. *)
