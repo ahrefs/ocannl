@@ -218,6 +218,43 @@ if mutation != "no-tsv":
                   "false", "false", "false", "refused_unbatched", "", sep="\t", file=rows)
 PY
 chmod +x "$TMP/shims/dune" "$exe"
+# The issue cell's stand-in: a device saturating at 3072 threads per multiprocessor, so the default
+# grid (top 2048) fits at its upper edge, refused unless admitted, while a grid past 3072 fits inside.
+issue_exe="$tree/_build/default/tools/calibrate_issue_rate.exe"
+mkdir -p "$(dirname "$issue_exe")"
+cat >"$issue_exe" <<'PY'
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+flags = []
+for arg in sys.argv[1:]:
+    if arg.startswith("--ocannl_"):
+        key, value = arg.removeprefix("--ocannl_").split("=", 1)
+        print(json.dumps(dict(ocannl_config=1, key=key, value=value, source="commandline",
+                              layer="commandline", profile=None, origin=arg),
+                         separators=(",", ":")), file=sys.stderr)
+    else:
+        flags.append(arg)
+with open(os.environ["CALLS"], "a") as calls:
+    print("issue", *flags, file=calls)
+grid = [int(t) for t in next((f.split("=", 1)[1] for f in flags if f.startswith("--candidates=")),
+                             "16,1024,2048").split(",")]
+if max(grid) > 2**62 - 1:
+    sys.exit(64)  # the tool's usage refusal: Int.of_string rejects a count past OCaml's max_int
+if os.environ.get("STUB_ISSUE") == "crash":
+    sys.exit(2)  # an uncaught exception under valid arguments (no device, a fallen-back sketch)
+fill = min((t for t in grid if t >= 3072), default=max(grid))
+print(f"# fill fit over 8 points: t = {fill} threads per multiprocessor")
+if fill == max(grid):
+    print(f"# WARNING: fitted saturation t = {fill} is at the upper edge of the candidate grid")
+    if "--admit-upper-edge" not in flags:
+        print("# refused: no config-pasteable line for a fill fit at the upper edge of its grid")
+        sys.exit(4)
+print(f"model_issue_rate=1.000000e+12\nmodel_fill_threads={fill}\nmodel_multiprocessors=20")
+PY
+chmod +x "$issue_exe"
 
 sites='wgrad:1,32,32,32 outproj:1,16,32,2,4'
 drive() { # SUBJECT RUN [ENV=VALUE ...]
@@ -1332,5 +1369,62 @@ OUT
     test "$got" = 0
   check 'joint --staged-rate + --barrier-rate off baseline reflects stripped nostg order' \
     grep -qF "off_agreement=0.0% decided=1 off_admitted='W_sketch[many_bar]'@2.000" "$bar_dir/joint_withbar.out"
+fi
+if harness_leg '12: an upper-edge fill fit stops the driver unless admitted; FILL_CANDIDATES extends the grid'; then
+  fill_mode=(COMPARE_AUTO_GATE=0 RANK_ONLY=1 FIT_FILL=1 SITES=wgrad:1,32,32,32)
+  fitted_err=out/rank_wgrad_1x32x32x32_fitted.err
+  stops_at_edge() { # SUBJECT RUN
+    drive "$1" "$2" "${fill_mode[@]}" &&
+      [[ $got == 1 ]] && grep -qxF 'issue --repeats=10' "$TMP/runs/$2/calls" &&
+      ! compgen -G "$TMP/runs/$2/out/rank_*" >/dev/null
+  }
+  stops_on_usage() { # SUBJECT RUN
+    drive "$1" "$2" "${fill_mode[@]}" FILL_CANDIDATES=1024,99999999999999999999 &&
+      [[ $got == 1 ]] && grep -qF 'the issue cell rejected its arguments (exit 64); stopping' \
+        "$TMP/runs/$2/stdout" && ! compgen -G "$TMP/runs/$2/out/rank_*" >/dev/null
+  }
+  check 'an upper-edge fill fit stops the driver before any ranking cell' stops_at_edge "$SRC" edge
+  check 'the stop names both remedies' grep -qF \
+    'extend the grid past it with FILL_CANDIDATES, or set ADMIT_UPPER_EDGE_FILL=1 to rank by it; stopping' \
+    "$TMP/runs/edge/stdout"
+  drive "$SRC" admit "${fill_mode[@]}" ADMIT_UPPER_EDGE_FILL=1
+  check 'an admitted upper-edge fit runs the ranking cells' test "$got" = 0
+  check 'the admission reaches the issue cell' grep -qxF 'issue --repeats=10 --admit-upper-edge' \
+    "$TMP/runs/admit/calls"
+  check 'the admitted capped fill reaches the fitted arm' \
+    grep -qF '"key":"model_fill_threads","value":"2048"' "$TMP/runs/admit/$fitted_err"
+  drive "$SRC" grid "${fill_mode[@]}" FILL_CANDIDATES=1024,2048,3072,4096
+  check 'an extended grid fits inside it and runs the ranking cells' test "$got" = 0
+  check 'the grid reaches the issue cell' grep -qxF 'issue --repeats=10 --candidates=1024,2048,3072,4096' \
+    "$TMP/runs/grid/calls"
+  check 'the interior fill reaches the fitted arm' \
+    grep -qF '"key":"model_fill_threads","value":"3072"' "$TMP/runs/grid/$fitted_err"
+  check 'an issue cell rejecting its arguments stops the driver before any ranking cell' \
+    stops_on_usage "$SRC" overflow
+  runs_on_after_crash() { # SUBJECT RUN
+    drive "$1" "$2" "${fill_mode[@]}" STUB_ISSUE=crash &&
+      [[ $got == 1 ]] && ! grep -qF 'stopping' "$TMP/runs/$2/stdout" &&
+      [[ -s "$TMP/runs/$2/$fitted_err" ]] && ! grep -qF '"key":"model_fill_threads"' "$TMP/runs/$2/$fitted_err"
+  }
+  check 'an issue cell crashing under valid arguments leaves the ranking cells to run without its fit, the run failed' \
+    runs_on_after_crash "$SRC" crash
+  n=0
+  for spec in "${fill_mode[*]} FILL_CANDIDATES=0,2048|FILL_CANDIDATES must be comma-separated positive thread counts" \
+    "${fill_mode[*]} ADMIT_UPPER_EDGE_FILL=yes|ADMIT_UPPER_EDGE_FILL must be 0 or 1" \
+    'COMPARE_AUTO_GATE=0 RANK_ONLY=1 FILL_CANDIDATES=4096|which this mode does not run' \
+    'COMPARE_AUTO_GATE=0 CAPACITY_ONLY=1 ADMIT_UPPER_EDGE_FILL=1|which this mode does not run' \
+    'FILL_CANDIDATES=4096|which this mode does not run'; do
+    read -r -a settings <<<"${spec%%|*}"
+    n=$((n + 1))
+    drive "$SRC" "refuse-fill-$n" "${settings[@]}"
+    check "${spec%%|*} is refused before building" early_exit "refuse-fill-$n"
+    check "${spec%%|*} names the reason" grep -qF "${spec#*|}" "$TMP/runs/refuse-fill-$n/stdout"
+  done
+  no_stop=$(mutant no-stop '{ sub(/\[\[ \$last_rc -eq 4 \]\]/, "false") } { print }') || exit 2
+  expect_rejected 'an upper-edge refusal the driver runs past' "$no_stop" stops_at_edge '^== cell rank_'
+  no_usage_stop=$(mutant no-usage-stop '{ sub(/\[\[ \$last_rc -eq 64 \]\]/, "false") } { print }') || exit 2
+  expect_rejected 'an argument refusal the driver runs past' "$no_usage_stop" stops_on_usage '^== cell rank_'
+  crash_stop=$(mutant crash-stop '{ sub(/\[\[ \$last_rc -eq 64 \]\]/, "[[ $last_rc -eq 2 ]]") } { print }') || exit 2
+  expect_rejected 'a crash read as an argument refusal' "$crash_stop" runs_on_after_crash 'stopping$'
 fi
 finish

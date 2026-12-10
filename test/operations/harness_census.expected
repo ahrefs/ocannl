@@ -59,6 +59,7 @@ benchmarks/test-gh1253-cells.sh	benchmarks/runners/ocannl/bench_rank_site.ml
 benchmarks/test-gh1253-cells.sh	benchmarks/strict_json.py
 benchmarks/test-gh1253-cells.sh	benchmarks/test-gh1253-cells.sh
 benchmarks/test-gh1253-cells.sh	scripts/harness-support.sh
+benchmarks/test-gh1253-cells.sh	tools/calibrate_issue_rate.ml
 benchmarks/test-gh1253-cells.sh	tools/opam-env.sh
 benchmarks/test-gh834-cells.sh	benchmarks/bench_output.py
 benchmarks/test-gh834-cells.sh	benchmarks/box-gate.sh
