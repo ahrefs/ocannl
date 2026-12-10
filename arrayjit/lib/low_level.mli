@@ -1391,14 +1391,15 @@ val validate_local_binders : ?site:string -> ?emission:Access_fold.emission -> t
     its binder, which would otherwise surface as the backend compiler's undeclared identifier.
 
     Under [emission] (the tree that renders), a [Local_scope] binder serves only the accesses that
-    every scope body enclosing it encloses too (gh-ocannl-2258: the renderer declares it inside
-    those bodies' C blocks); a [Declare_local] or scan-carried one must also be lexically visible
-    and precede the access (gh-ocannl-2050, gh-ocannl-2100). It never checks that a [Local_scope]
-    definition is emitted ahead of the access: that order belongs to [C_syntax.pp_local_defs], and a
-    rule second-guessing it rejects valid pipeline output (gh-ocannl-584 review rounds 4-5). A
-    projection's discarded operand is skipped on both sides, as the renderer skips it. Applied by
-    [C_syntax.compile_proc] on the way out, where every pass and schedule transform has run and a
-    as-written routine arrives too. *)
+    its statement and every scope body enclosing it enclose too (gh-ocannl-2258, gh-ocannl-2743: the
+    renderer declares it inside those C blocks, so a sibling statement cannot read it); a
+    [Declare_local] or scan-carried one must also be lexically visible and precede the access
+    (gh-ocannl-2050, gh-ocannl-2100). It never checks that a [Local_scope] definition is emitted
+    ahead of the access: that order belongs to [C_syntax.pp_local_defs], and a rule second-guessing
+    it rejects valid pipeline output (gh-ocannl-584 review rounds 4-5). A projection's discarded
+    operand is skipped on both sides, as the renderer skips it. Applied by [C_syntax.compile_proc]
+    on the way out, where every pass and schedule transform has run and a as-written routine arrives
+    too. *)
 
 val unguarded_read_violation :
   ?inline_single_assignments:bool ->

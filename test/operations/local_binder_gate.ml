@@ -350,6 +350,36 @@ let row_nested_only () =
   accepted (name ^ "_owner") ~raw ~out ~want:10.
     (set out cell (two_step (LL.get_scope b) (add (two_step ia (c 5.)) (LL.Get_local ia))))
 
+(* gh-ocannl-2743: a scope's local read by a later statement at the same level. The renderer
+   declares a statement's definitions inside that statement's own C block, so a sibling statement --
+   a [Set], an [If]'s condition, the same pair inside a loop as [privatize_rekey_scope]'s
+   [prs_sib_ser_if] built it -- names an undeclared identifier. The two-step body keeps
+   [C_syntax.collapse_exact_scopes] from turning the scope into an expression. An [If] whose own
+   condition defines the scope encloses its body in that block, so the body's read runs. *)
+let row_sibling_statement () =
+  let name = "lbg_sibling_statement" in
+  let a, _, out, raw = program name in
+  let ia = LL.get_scope a in
+  let two_step v =
+    scope_of ~orig_indices:cell ia
+      (seq (LL.Set_local (ia, v)) (LL.Set_local (ia, add (LL.Get_local ia) (c 0.))))
+  in
+  let define = set out cell (two_step (c 5.)) in
+  let read = set out cell (add (LL.Get_local ia) (c 1.)) in
+  let naming =
+    [
+      "Get_local of " ^ local ia (name ^ "_a") ^ " at statement level";
+      "defined only in another statement";
+      "(gh-ocannl-2743)";
+    ]
+  in
+  refused name ~raw (seq define read) ~naming;
+  refused (name ^ "_if") ~raw (seq define (if_ (LL.Get_local ia) read)) ~naming;
+  refused (name ^ "_loop") ~raw
+    (loop ~upto:1 (sym ()) (seq define (if_ (LL.Get_local ia) read)))
+    ~naming:[ "Get_local of " ^ local ia (name ^ "_a"); "(gh-ocannl-2743)" ];
+  accepted (name ^ "_condition") ~raw ~out ~want:6. (if_ (two_step (c 5.)) read)
+
 let () =
   case "order" (fun () ->
       row_order "lbg_order" ~binder_context:"Declare_local at statement level" Fn.id);
@@ -390,4 +420,5 @@ let () =
   case "conditional_decl" row_conditional_decl;
   case "set_local_target" row_set_local_target;
   case "nested_only" row_nested_only;
+  case "sibling_statement" row_sibling_statement;
   Stdio.printf "%!"

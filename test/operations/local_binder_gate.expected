@@ -78,3 +78,10 @@ lbg_nested_only: the refusal names the access, the local and where it sits: true
 lbg_nested_only_sibling: the compile gate refuses it: true
 lbg_nested_only_sibling: the refusal names the access, the local and where it sits: true
 lbg_nested_only_owner: the gate leaves it alone, and it runs: true
+lbg_sibling_statement: the compile gate refuses it: true
+lbg_sibling_statement: the refusal names the access, the local and where it sits: true
+lbg_sibling_statement_if: the compile gate refuses it: true
+lbg_sibling_statement_if: the refusal names the access, the local and where it sits: true
+lbg_sibling_statement_loop: the compile gate refuses it: true
+lbg_sibling_statement_loop: the refusal names the access, the local and where it sits: true
+lbg_sibling_statement_condition: the gate leaves it alone, and it runs: true
