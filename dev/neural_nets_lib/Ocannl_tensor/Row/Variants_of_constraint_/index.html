@@ -31,7 +31,7 @@
     <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
     <a href="../index.html#type-constraint_">constraint_</a>)</span>
     <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-rows_constr"><a href="#val-rows_constr" class="anchor"></a><code><span><span class="keyword">val</span> rows_constr : 
-  <span><span>(<span><span class="label">r</span>:<span><a href="../index.html#type-t">t</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span>(<span><span class="label">r</span>:<a href="../index.html#type-row_group">row_group</a> <span class="arrow">&#45;&gt;</span></span>
     <span><span class="label">constr</span>:<a href="../index.html#type-row_constraint">row_constraint</a> <span class="arrow">&#45;&gt;</span></span>
     <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
     <a href="../index.html#type-constraint_">constraint_</a>)</span>
@@ -99,7 +99,7 @@
       <span class="type-var">'acc__6</span>)</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="label">rows_constr</span>:
     <span>(<span><span class="type-var">'acc__6</span> <span class="arrow">&#45;&gt;</span></span>
-      <span><span><span>(<span><span class="label">r</span>:<span><a href="../index.html#type-t">t</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">r</span>:<a href="../index.html#type-row_group">row_group</a> <span class="arrow">&#45;&gt;</span></span>
         <span><span class="label">constr</span>:<a href="../index.html#type-row_constraint">row_constraint</a> <span class="arrow">&#45;&gt;</span></span>
         <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
         <a href="../index.html#type-constraint_">constraint_</a>)</span>
@@ -170,7 +170,7 @@
        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
       <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="label">rows_constr</span>:
-    <span>(<span><span><span>(<span><span class="label">r</span>:<span><a href="../index.html#type-t">t</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+    <span>(<span><span><span>(<span><span class="label">r</span>:<a href="../index.html#type-row_group">row_group</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">constr</span>:<a href="../index.html#type-row_constraint">row_constraint</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
        <a href="../index.html#type-constraint_">constraint_</a>)</span>
@@ -258,12 +258,12 @@
       <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
       <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="label">rows_constr</span>:
-    <span>(<span><span><span>(<span><span class="label">r</span>:<span><a href="../index.html#type-t">t</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+    <span>(<span><span><span>(<span><span class="label">r</span>:<a href="../index.html#type-row_group">row_group</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">constr</span>:<a href="../index.html#type-row_constraint">row_constraint</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
        <a href="../index.html#type-constraint_">constraint_</a>)</span>
        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
-      <span><span class="label">r</span>:<span><a href="../index.html#type-t">t</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">r</span>:<a href="../index.html#type-row_group">row_group</a> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">constr</span>:<a href="../index.html#type-row_constraint">row_constraint</a> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
       <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
@@ -368,13 +368,13 @@
       <span class="type-var">'result__</span>)</span>
       * <span class="type-var">'acc__6</span>)</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="label">rows_constr</span>:
-    <span>(<span><span><span>(<span><span class="label">r</span>:<span><a href="../index.html#type-t">t</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+    <span>(<span><span><span>(<span><span class="label">r</span>:<a href="../index.html#type-row_group">row_group</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">constr</span>:<a href="../index.html#type-row_constraint">row_constraint</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
        <a href="../index.html#type-constraint_">constraint_</a>)</span>
        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="type-var">'acc__6</span> <span class="arrow">&#45;&gt;</span></span>
-      <span>(<span><span class="label">r</span>:<span><a href="../index.html#type-t">t</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">r</span>:<a href="../index.html#type-row_group">row_group</a> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">constr</span>:<a href="../index.html#type-row_constraint">row_constraint</a> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
       <span class="type-var">'result__</span>)</span>
