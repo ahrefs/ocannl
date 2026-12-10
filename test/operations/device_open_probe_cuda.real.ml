@@ -7,6 +7,7 @@ let with_open_hook ~init_barrier ~open_barrier f =
   let previous = !Cu.cuda_call_hook in
   let init_calls = Atomic.make 0 in
   let set_limit_calls = Atomic.make 0 in
+  let set_limit_statuses = ref [] in
   let stream_create_calls = Atomic.make 0 in
   let active = Atomic.make true in
   let msg_lock = Stdlib.Mutex.create () in
@@ -26,7 +27,11 @@ let with_open_hook ~init_barrier ~open_barrier f =
           if String.equal message "cu_init" then (
             Atomic.incr init_calls;
             if init_barrier then on_init_barrier ());
-          if String.is_substring message ~substring:"set_limit" then Atomic.incr set_limit_calls;
+          if String.is_substring message ~substring:"set_limit" then (
+            Atomic.incr set_limit_calls;
+            Stdlib.Mutex.protect msg_lock (fun () ->
+                set_limit_statuses :=
+                  Sexp.to_string (Cu.sexp_of_result status) :: !set_limit_statuses));
           if String.is_prefix message ~prefix:"cu_stream_create" then
             Atomic.incr stream_create_calls;
           if open_barrier && String.equal message "cu_mem_get_info" then on_open_barrier ()));
@@ -39,6 +44,8 @@ let with_open_hook ~init_barrier ~open_barrier f =
           init_calls = Atomic.get init_calls;
           both_domains_reached_driver_init = Atomic.get both_domains_reached_driver_init;
           set_limit_calls = Atomic.get set_limit_calls;
+          set_limit_statuses =
+            Stdlib.Mutex.protect msg_lock (fun () -> List.rev !set_limit_statuses);
           stream_create_calls = Atomic.get stream_create_calls;
           both_domains_reached_init = Atomic.get both_domains_reached_init;
           messages = Stdlib.Mutex.protect msg_lock (fun () -> List.rev !messages);

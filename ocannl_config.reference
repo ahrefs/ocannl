@@ -1544,7 +1544,10 @@
 # If set and relevant, it's the `CU_LIMIT_PRINTF_FIFO_SIZE` CUDA configuration.
 #cuda_printf_fifo_size=
 
-# If set and relevant, it's the `hipLimitPrintfFifoSize` HIP configuration.
+# If set and relevant, it's the `hipLimitPrintfFifoSize` HIP configuration. Only HIP-on-NVIDIA
+# implements that limit: AMD's ROCm runtime refuses it (`HIP_ERROR_UNSUPPORTED_LIMIT`), so there
+# the device opens with ROCm's own FIFO size and the first open prints one warning on stderr
+# (gh-ocannl-2747).
 #hip_printf_fifo_size=
 
 # At process exit, the HIP backend destroys each device's stream, so the ROCm runtime does not

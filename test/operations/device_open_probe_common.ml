@@ -4,6 +4,8 @@ type hook_counts = {
   init_calls : int;
   both_domains_reached_driver_init : bool;
   set_limit_calls : int;
+  set_limit_statuses : string list;
+      (** The driver's status for each [set_limit] call, in call order, as its sexp atom. *)
   stream_create_calls : int;
   both_domains_reached_init : bool;
   messages : string list;
