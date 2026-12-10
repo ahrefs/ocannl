@@ -4011,3 +4011,13 @@ let capability_dir ~requires = function
               (Stdlib.Digest.to_hex (Stdlib.Digest.string (String.concat ~sep:"\n" stamps)))
               8
       | missing -> located ^ "(missing:" ^ String.concat ~sep:"," missing ^ ")")
+
+let files_content_digest files =
+  try
+    Some
+      (Stdlib.Digest.to_hex
+         (Stdlib.Digest.string
+            (String.concat
+               (List.map files ~f:(fun file ->
+                    file ^ "\000" ^ Stdlib.Digest.to_hex (Stdlib.Digest.file file) ^ "\n")))))
+  with Stdlib.Sys_error _ -> None

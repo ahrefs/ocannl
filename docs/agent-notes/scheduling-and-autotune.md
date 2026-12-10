@@ -3807,7 +3807,15 @@ files.
   query hardware UUID and OS build, and Metal retains device registry identity. CUDA also keys on
   the driver API level, loaded NVRTC version and NVIDIA driver build from procfs, each when
   available (gh-ocannl-1026). Without that procfs record two driver builds supporting the same API
-  can still coincide. Selected OpenMP libraries and HIP/rocWMMA headers remain outstanding.
+  can still coincide. HIP keys on hipjit's `Provenance` readings (kernel release/build and amdgpu
+  module, per-device vbios and firmware blocks, the mapped HIP-stack libraries by path/size/mtime)
+  and a content digest of the headers a production-options hiprtc probe of the prelude (rocWMMA
+  included where `mma_supported`) read, since `hipDriverGetVersion` is only `HIP_VERSION`. comgr's
+  compilation cache (default from ROCm 7.2) hides that dependency list unless `AMD_COMGR_CACHE=0`;
+  the backend never sets it, and the header field is then absent. cc under the OpenMP grid keys on
+  the runtime the loader bound: a library built like a kernel asks `dladdr` (Windows:
+  `GetModuleHandleEx`) which image owns `omp_get_max_threads`, and its path and content digest
+  join the signature only when observed, so dispatch/serial signatures are unchanged.
   Partial toolchain metadata permits caching. Outer `None` means
   concrete device discovery failed and bypasses all shared cache I/O. Execution/tuning remain
   available. `schedule_cache_device` pins device/metadata separation, bypass, and real-backend replay.

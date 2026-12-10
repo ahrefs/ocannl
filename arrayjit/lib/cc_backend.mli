@@ -60,10 +60,11 @@ val pool_tag : unit -> string
     transfer to another (gh-ocannl-530), so the tag enters the autotune disk-cache key. *)
 
 val timing_identity : unit -> Ir.Backend_intf.timing_identity option
-(** CPU model and host partition, plus observed compiler target/executable metadata and macOS
-    hardware UUID/OS build when available. OpenMP and non-macOS persistence remain supported.
-    Executable provenance retains the probe cache's path/size/mtime contract; opaque wrappers and
-    separately updated runtime libraries are not completely fingerprinted. *)
+(** CPU model and host partition, plus observed compiler target/executable metadata, macOS hardware
+    UUID/OS build, and, under the OpenMP grid, the path and content digest of the OpenMP runtime the
+    loader binds a kernel-built library to (gh-ocannl-1026), each when available. Executable
+    provenance retains the probe cache's path/size/mtime contract, so an opaque wrapper's compiler
+    is not fingerprinted. *)
 
 type probed_pool_topology = {
   classes : Utils.Cpu_topology.core_class list;

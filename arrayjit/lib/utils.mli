@@ -704,6 +704,11 @@ val capability_dir : requires:string List.t -> String.t option -> String.t
 (** A found directory as a capability record: resolved path, plus missing headers or their digest.
 *)
 
+val files_content_digest : string list -> string option
+(** One digest of the named files' paths and contents, in the given order (gh-ocannl-1026): unlike a
+    size-and-mtime stamp, it moves when a file is replaced by one of equal length under a restored
+    timestamp, as a package manager installs. [None] when any file is unreadable. *)
+
 (** Re-exports the shared datatypes: [Set_O], [safe_lazy], [Tree_map], map-ref helpers, ... *)
 include module type of struct
   include Datatypes

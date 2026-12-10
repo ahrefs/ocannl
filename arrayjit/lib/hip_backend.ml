@@ -1402,24 +1402,62 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   (* Non-tensorized kernels use [Cuda_like_config.Hip.header_prelude] alone. For the tensorized leg,
      the alias makes [hiprtc_options] choose the rocWMMA include path and language mode
      (gh-ocannl-1338). *)
+  let probe_prelude ~with_rocwmma =
+    if with_rocwmma then
+      String.concat ~sep:"\n" (List.map Cuda_like_config.Hip.conditional_includes ~f:snd)
+      ^ "\nusing ocannl_probe_rocwmma_t = rocwmma::float16_t;\n"
+      ^ Cuda_like_config.Hip.header_prelude
+    else Cuda_like_config.Hip.header_prelude
+
   let routine_name_probe ~with_rocwmma () =
     let module Syntax = C_syntax.C_syntax (Hip_syntax_config (struct
       let procs = [||]
     end))
-    in
-    let prelude =
-      if with_rocwmma then
-        String.concat ~sep:"\n" (List.map Cuda_like_config.Hip.conditional_includes ~f:snd)
-        ^ "\nusing ocannl_probe_rocwmma_t = rocwmma::float16_t;\n"
-        ^ Cuda_like_config.Hip.header_prelude
-      else Cuda_like_config.Hip.header_prelude
     in
     let compile source =
       match hip_to_code ~name:"vendor_idents_probe" source with
       | _ -> Ok ()
       | exception Hiprtc.Hiprtc_error { message; _ } -> Error message
     in
-    Syntax.routine_name_probe ~prelude ~compile
+    Syntax.routine_name_probe ~prelude:(probe_prelude ~with_rocwmma) ~compile
+
+  (* gh-ocannl-1026: the header files hiprtc reads for a kernel, as the compiler itself resolved
+     them, digested by content: SDK and rocWMMA headers are upgraded in place, independently of the
+     runtime and hiprtc versions. The probe compiles the prelude kernels compile under with the
+     options [hip_to_code] passes for it, so the files are the ones the include search order selects
+     for real kernels: a scalar kernel's, or with [~with_rocwmma] a tensorized one's, whose rocWMMA
+     include path can shadow a scalar kernel's header. Once per option vector, under a lock, as
+     discovery precedes the first cache lookup of each process. The device set comes as cached
+     [device_attributes]: identity discovery shares the one property read per device
+     (gh-ocannl-2561), where [hiprtc_target_archs] would query again. [Some (0, _)] is a compile
+     that read no header from disk; [None] is a dependency list hiprtc could not give, which comgr's
+     compilation cache causes unless [AMD_COMGR_CACHE=0] (the backend leaves the environment as it
+     found it). *)
+  let observed_headers =
+    let observed = Hashtbl.create (module String) in
+    let lock = Stdlib.Mutex.create () in
+    fun ~with_rocwmma (devices : H.Device.attributes list) ->
+      let hip_src =
+        probe_prelude ~with_rocwmma ^ "\nextern \"C\" __global__ void ocannl_header_probe() {}\n"
+      in
+      let options =
+        hiprtc_options
+          ~target_archs:(List.map devices ~f:(fun a -> a.gcn_arch_name))
+          ~extra_options:(Cuda_like_config.hip_extra_compile_options ())
+          hip_src
+      in
+      let hip_src = with_conditional_includes hip_src in
+      Stdlib.Mutex.protect lock (fun () ->
+          Hashtbl.find_or_add observed (String.concat ~sep:"\000" options) ~default:(fun () ->
+              match
+                Hiprtc.compile_to_code_with_includes ~hip_src ~name:"ocannl_header_probe.hip"
+                  ~options ~with_debug:false
+              with
+              | code ->
+                  Option.bind (Hiprtc.included_files code) ~f:(fun files ->
+                      Option.map (Utils.files_content_digest files) ~f:(fun digest ->
+                          (List.length files, digest)))
+              | exception Hiprtc.Hiprtc_error _ -> None))
 
   module Compile = C_syntax.Compile_driver (Hip_syntax_config)
 
@@ -2139,12 +2177,92 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     in
     Sexp.List (Sexp.Atom "hip_devices" :: Array.to_list device_properties)
 
+  (* [H.Provenance.device_firmware]'s reading -- the vbios and each firmware block amdgpu exposes
+     under the device's PCI directory -- located from the cached attributes, since hipjit's own
+     re-queries the device properties. No entries where sysfs has none (Windows, where the display
+     driver's version covers the firmware). *)
+  let device_firmware (a : H.Device.attributes) =
+    let dir =
+      Printf.sprintf "/sys/bus/pci/devices/%04x:%02x:%02x.0" a.pci_domain_id a.pci_bus_id
+        a.pci_device_id
+    in
+    let fw_dir = Stdlib.Filename.concat dir "fw_version" in
+    let blocks =
+      match Stdlib.Sys.readdir fw_dir with
+      | names -> List.sort (Array.to_list names) ~compare:String.compare
+      | exception Stdlib.Sys_error _ -> []
+    in
+    ("vbios_version", Stdlib.Filename.concat dir "vbios_version")
+    :: List.map blocks ~f:(fun block ->
+        ("fw_version/" ^ block, Stdlib.Filename.concat fw_dir block))
+    |> List.filter_map ~f:(fun (key, path) ->
+        Option.map (Utils.capability_file path) ~f:(fun value -> (key, value)))
+
+  (* gh-ocannl-1026: what the runtime and hiprtc version numbers do not convey.
+     [hipDriverGetVersion] is [HIP_VERSION] on AMD, so the kernel driver comes from hipjit's
+     host-wide reading, the firmware from the device's own sysfs; the HIP-stack libraries are the
+     files the loader mapped, read after the header probe so the lazily loaded comgr and LLVM are
+     among them, and stamped by path, size and mtime -- the compiler-executable boundary, since LLVM
+     alone is hundreds of megabytes. Each observation contributes independently; one hipjit cannot
+     make is absent, not a failure. *)
+  let timing_toolchain (device : device) =
+    let observe f = try f () with H.Hip_error _ | Hiprtc.Hiprtc_error _ -> None in
+    let devices =
+      lazy
+        (List.init (num_devices ()) ~f:(fun ordinal ->
+             device_attributes ~ordinal (H.Device.get ~ordinal)))
+    in
+    let headers name ~with_rocwmma =
+      observe (fun () ->
+          let devices = Lazy.force devices in
+          (* [mma_supported]'s predicate, over the cached attributes. *)
+          if
+            with_rocwmma
+            && not
+                 ((not (List.is_empty devices))
+                 && List.for_all devices ~f:tile_mma_eligible
+                 && Option.is_some (Lazy.force rocwmma_include_dir))
+          then None
+          else
+            Option.map (observed_headers ~with_rocwmma devices) ~f:(fun (count, digest) ->
+                (name, [%sexp_of: int * string] (count, digest))))
+    in
+    (* Probed before the libraries are read, so they include what the compiles loaded. *)
+    let headers =
+      [ headers "headers" ~with_rocwmma:false; headers "rocwmma_headers" ~with_rocwmma:true ]
+    in
+    let entries name = function
+      | [] -> None
+      | l -> Some (name, [%sexp_of: (string * string) list] l)
+    in
+    let library_stamp (library : H.Provenance.library) =
+      ( library.component,
+        match Unix.stat library.path with
+        | st -> Printf.sprintf "%s:%d:%.0f" library.path st.Unix.st_size st.Unix.st_mtime
+        | exception Unix.Unix_error _ -> library.path )
+    in
+    let fields =
+      [
+        observe (fun () -> Some ("runtime", [%sexp_of: int] (H.runtime_get_version ())));
+        observe (fun () -> Some ("hiprtc", [%sexp_of: int * int] (Hiprtc.version ())));
+        entries "driver" (H.Provenance.driver ());
+        observe (fun () ->
+            entries "firmware"
+              (device_firmware (device_attributes ~ordinal:device.ordinal device.dev.dev)));
+        entries "libraries" (List.map (H.Provenance.loaded_libraries ()) ~f:library_stamp);
+      ]
+      @ headers
+    in
+    match List.filter_opt fields with
+    | [] -> None
+    | fields -> Some (Sexp.to_string (Sexp.message "hip_toolchain" fields))
+
   (* Conservative per-workgroup device limits for the schedule layer (schedule-ir-optops §6):
      minimum across devices, so code compiled once is valid wherever it links. *)
   (* Memoized behind [lazy]: driver init and device enumeration must not run at backend-module
      initialization ([num_devices] forces [ensure_initialized]). *)
   (* Concrete static capabilities separate mixed devices without changing the conservative
-     construction limits. Driver/runtime/header provenance remains a documented separate concern. *)
+     construction limits. *)
   let timing_identity (device : device) =
     try
       let attributes = device_attributes ~ordinal:device.ordinal device.dev.dev in
@@ -2177,17 +2295,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                     ("warp_size", [%sexp_of: int] attributes.warp_size);
                   ]
                  @ queue_phase));
-          toolchain_signature =
-            (try
-               let major, minor = Hiprtc.version () in
-               Some
-                 (Sexp.to_string
-                    (Sexp.message "hip_runtime_hiprtc"
-                       [
-                         ("runtime", [%sexp_of: int] (H.runtime_get_version ()));
-                         ("hiprtc", [%sexp_of: int * int] (major, minor));
-                       ]))
-             with H.Hip_error _ | Hiprtc.Hiprtc_error _ -> None);
+          toolchain_signature = timing_toolchain device;
         }
     with H.Hip_error _ -> None
 

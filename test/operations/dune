@@ -16029,7 +16029,8 @@
   arrayjit.context
   schedule_cache_cuda
   arrayjit.autotune
-  sexplib)
+  sexplib
+  unix)
  (preprocess
   (pps ppx_here ppx_sexp_conv ppx_ocannl)))
 
