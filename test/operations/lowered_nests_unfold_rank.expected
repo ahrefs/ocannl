@@ -9,6 +9,7 @@ singleton write and read both use [0]: true
 every lowered copy access has the rank of its buffer: true
 a nonzero subscript on a rank-0 node still raises the indexing mismatch: true
 rank-0 packed store and merge-buffer read both use []: true
+empty packed projection on a singleton slice writes parent[batch, 0]: true
 score scale definition and use both lower at []: true
 Online_softmax block fold fires (2-block scan, sr eliminated) and unfolds the rank-0 scale: true
 Online_softmax fused backward fires through pair unfold on rank-0 scale and eliminates dp/eg/lg: true

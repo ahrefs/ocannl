@@ -33,11 +33,19 @@ let has_write_with_idcs tn expected_idcs (llc : LL.t) =
       | Some n -> Tn.equal n.tn tn && Array.equal Idx.equal_axis_index n.idcs expected_idcs
       | None -> false)
 
-let has_read_with_idcs ?(in_loop = false) tn expected_idcs (llc : LL.t) =
+let has_read_with_idcs tn expected_idcs (llc : LL.t) =
   List.exists (LL.affine_accesses llc) ~f:(fun (a : Tn.t Ir.Affine.access) ->
       (not a.a_write) && Tn.equal a.a_tn tn
-      && ((not in_loop) || not (Ir.Affine.Loop_chain.is_empty a.a_loops))
       && Array.equal Idx.equal_axis_index a.a_map expected_idcs)
+
+let uses_unfolded_scale raw_scale llc =
+  let input = get raw_scale [||] in
+  let doubled = add input input in
+  let open LL.Access_fold in
+  let scalar ctx found value =
+    Continue (found || ((not (List.is_empty ctx.loops)) && LL.equal_scalar_t value doubled))
+  in
+  fold ~policy:structural ~hooks:{ (hooks ()) with scalar } ~init:false llc
 
 let has_nest_writing_and_reading ~target ~read_tn ~read_idcs (llc : LL.t) =
   List.exists (LL.flat_lines [ llc ]) ~f:(fun stmt ->
@@ -150,28 +158,36 @@ let () =
     | exception Invalid_argument msg -> String.is_substring msg ~substring:"indexing mismatch for"
     | _ -> false);
   let bits = (node_factory ~prec:Ops.uint4x32 ~first_id:27310 ~dims:[||] ()) "lnur_bits" in
-  let projections =
-    projections ~components:[||] ~lhs_dims:[||] ~rhs_dims:[| [||] |]
-      ~project_lhs:[| fixed 0 |]
-      ~project_rhs:[| [| fixed 0 |] |]
-      "scalar_packed"
-  in
-  let packed =
+  let packed lhs project_lhs =
+    let projections =
+      projections ~components:[||] ~lhs_dims:(Lazy.force lhs.Tn.dims) ~rhs_dims:[| [||] |]
+        ~project_lhs
+        ~project_rhs:[| [| fixed 0 |] |]
+        "scalar_packed"
+    in
     Asgns.to_low_level
       (Leaf
          (Set_vec_unop
             {
               op = Ops.Uint4x32_to_prec_uniform;
-              lhs = scalar;
+              lhs;
               rhs = Merge_buffer bits;
               projections;
               projections_debug = "scalar_packed";
             }))
   in
   p "rank-0 packed store and merge-buffer read both use []"
-    (match packed with
+    (match packed scalar [| fixed 0 |] with
     | LL.Set_from_vec { tn; idcs = [||]; length = 1; arg = Get_merge_buffer (src, [||]), _; _ } ->
         Tn.equal tn scalar && Tn.equal src bits
+    | _ -> false);
+  let parent = mk ~dims:[| 3; 1 |] "lnur_parent" in
+  let batch_idx, _ = Idx.get_static_symbol ~static_range:3 Idx.Empty in
+  Tn.set_alias_of singleton ~parent ~batch_idx;
+  p "empty packed projection on a singleton slice writes parent[batch, 0]"
+    (match packed singleton [||] with
+    | LL.Set_from_vec { tn; idcs = [| Iterator i; Fixed_idx 0 |]; length = 1; _ } ->
+        Tn.equal tn parent && Idx.equal_symbol i batch_idx.static_symbol
     | _ -> false)
 
 (* {1 Legs 2 & 3: Assignments.to_low_level -> Online_softmax.rewrite} *)
@@ -465,7 +481,7 @@ let () =
     ((match scan_binders folded with [ b ] -> b.from_ = 0 && b.to_ = 1 | _ -> false)
     && (not (is_written h_fold.sr folded))
     && (not (is_written h_fold.scale folded))
-    && has_read_with_idcs h_fold.raw_scale [||] folded);
+    && uses_unfolded_scale h_fold.raw_scale folded);
   (* Leg 3a: fused backward positive control -- exercises pair's unfold on the rank-0 scale and
      proves [find_backward] fires end-to-end when [D] is valid (so Leg 3b genuinely reaches [D]). *)
   let h_valid = build_attention_asgns ~bwd:Valid_d () in
@@ -481,7 +497,7 @@ let () =
     && (not (is_written h_valid.dp fused_valid))
     && (not (is_written h_valid.eg fused_valid))
     && (not (is_written h_valid.lg fused_valid))
-    && has_read_with_idcs ~in_loop:true h_valid.raw_scale [||] fused_valid);
+    && uses_unfolded_scale h_valid.raw_scale fused_valid);
   (* Leg 3b: substituting scale for the derivative factor in D prevents fusion. *)
   let h_bwd = build_attention_asgns ~bwd:Scale_d () in
   let raw_bwd = Asgns.to_low_level h_bwd.asgns in

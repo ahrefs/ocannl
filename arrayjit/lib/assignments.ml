@@ -1613,11 +1613,13 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
              buffer and is excluded from [ctx_buffers] -- would be a write target the backend cannot
              link. The parent is unpadded by alias eligibility, and its precision matches the
              slice's, so [length] (computed from [lhs.storage_prec] above) stays correct. *)
-          let lhs, lhs_idcs = resolve_alias lhs lhs_idcs in
+          (* Restore the singleton coordinate before prepending the slice's batch index:
+             the empty projection on a [1] view addresses parent[batch, 0]. *)
+          let lhs, lhs_idcs = resolve_alias lhs (conform_rank lhs lhs_idcs) in
           Set_from_vec
             {
               tn = lhs;
-              idcs = conform_rank lhs lhs_idcs;
+              idcs = lhs_idcs;
               length;
               vec_unop = op;
               arg = (rhs_ll, Low_level.scalar_precision rhs_ll);
