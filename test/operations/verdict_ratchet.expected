@@ -534,6 +534,10 @@ the shipping ratchet process refuses the planted helper fixture: true
 the shipping ratchet process refuses a quantifier written directly in a native claim: true
 refuses an unclassified quantifier form added to Verdict.Claims: true
 refuses a quantifier classification for an export removed from Verdict.Claims: true
+discovers a leg constructor whose signature wraps across lines in verdict.mli: true
+refuses an unresolved leg constructor added to verdict.mli: true
+refuses a leg constructor removed from verdict.mli: true
+refuses a compound leg return type, leg type alias, non-abstract type leg, or unreadable include in verdict.mli: true
 refuses a stale quantified-helper exemption: true
 a shadowed helper name resolves to two definitions, not one: true
 refuses an exemption key that names both shadowed definitions: true
