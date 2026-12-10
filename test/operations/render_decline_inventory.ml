@@ -349,7 +349,7 @@ let entry_of_bullet bullet =
           Some { entry_key = key; classification })
 
 (* The constructors [oracle_entry] can produce: those constructed in its body or in the body of a
-   top-level binding of [oracle_file] it reaches by unqualified name, transitively. *)
+   top-level binding of [oracle_file] it reaches by lexical binding, transitively. *)
 let oracle_reasons (structure : Ppxlib.structure) =
   let module Scope = Test_scan.Lexical_scope in
   let bodies = Hashtbl.create (module Int) in

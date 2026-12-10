@@ -769,6 +769,7 @@ refuses a gated wrapper whose caller's gate reads the population it hands in: tr
 accepts a gated wrapper taking apart a tuple its caller hands in: true
 accepts a gated wrapper applied twice whose gates each read only the other call's rows: true
 compares a backend-name leg over a census branching on its dialect: true
+compares a dialect-derived leg gate over a census built from that dialect: true
 refuses a leg read from a field of a record literal gated on the population: true
 accepts a leg read from a field of a record literal gated on an invariant: true
 refuses a leg a helper destructures from the element of an iterated list gated on its rows: true

@@ -5122,6 +5122,15 @@ let () = in_leg ~leg "the readings agree" (fun label ->
   match dialect with Some d -> census_claim label d | None -> skipped label)|ocaml},
       [],
       1 );
+    ( "compares a dialect-derived leg gate over a census built from that dialect",
+      {ocaml|open Verdict.Claims
+let backend = Context.backend_name (Context.auto ())
+let dialect = match backend with "metal" -> Some Air | _ -> None
+let rows = match dialect with Some d -> census d | None -> []
+let leg = Verdict.leg ~when_:(Option.is_some dialect) ~on:backend ()
+let () = in_leg ~leg "every census row holds" (fun label -> p_all label rows ~f:Fn.id)|ocaml},
+      [],
+      1 );
     ( "refuses a leg read from a field of a record literal gated on the population",
       {ocaml|open Verdict.Claims
 let () =

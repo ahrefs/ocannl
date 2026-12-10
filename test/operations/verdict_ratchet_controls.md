@@ -1078,6 +1078,7 @@ byte for byte.
 | A source module alias carries its exported gate | Base misses the fold | `refuses a folded gate from a source module through its alias` | `20261210T105751Z-84068` |
 | A source-local reader has its own binding | Base misclassifies the local call | `accepts a folded predicate using a reader defined by a local Sys module` | `20261210T105751Z-84068` |
 | An open brings the structure's gate into scope | Base misses the fold | `refuses a folded gate imported by an open of a source structure` | `20261210T105751Z-84068` |
+| A gate derived from the dialect a census is built from is compared, not refused (review checkpoint: the gh-ocannl-1426 report's shape, reproduced synthetically) | none: the boundary row | `compares a dialect-derived leg gate over a census built from that dialect` | `20261210T152434Z-65788` (macbook-pro) |
 | An unknown include before an alias may bind the aliased name (local review 1) | Base follows the compilation unit and refuses it ambiguously | `leaves an alias declared after an unknown include uncompared` | `20261210T145836Z-76971` (macbook-pro) |
 | An unknown include before a module path may bind its head (local review 1) | Base follows the compilation unit | `leaves a module path spelled after an unknown include uncompared` | `20261210T145836Z-76971` (macbook-pro) |
 | A signature hides a member of the opened structure (local review 2) | Base lets the hidden helper shadow the outer one | `uses the outer helper where a signature hides the opened structure's` | `20261210T145836Z-76971` (macbook-pro) |

@@ -3347,6 +3347,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   an `include` of an unread module is in scope (before or after it), and a structure under a
   signature the reader cannot read leave the leg uncompared; a readable signature exports only what
   it declares.
+  A gate derived from the backend through a census dialect (`Option.is_some dialect`, where the
+  census rows are built by branching on that dialect) is compared, not refused: the population
+  side never reads a scrutinee (`compares a dialect-derived leg gate over a census built from that
+  dialect`). The refusal gh-ocannl-1426 reported from staging#2236 was not reproduced in that shape; if a
+  dialect gate is refused, gate on the backend name directly (`String.equal backend "metal"`,
+  `branchless_select.ml`'s `on_air`) and file the shape.
   A local function or `lazy` a make function runs is its run code. What stays uncompared -- named site by
   site on the ratchet's stderr, and REFUSED unless `exempt_uncompared_legs` names its source and
   the reader's reason with a site count and why it stays outside (stale-checked both ways, as
