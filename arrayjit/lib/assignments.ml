@@ -744,6 +744,25 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
         resolve_alias parent (Array.append [| Iterator static_symbol |] idcs)
     | None -> (tn, idcs)
   in
+  (* Scalar projections can spell the one cell as [] or [0]. Lowered accesses use the rank of the
+     resolved buffer, so consumers can compare or substitute their indices. *)
+  let conform_rank (tn : Tn.t) (idcs : Indexing.axis_index array) =
+    let dims = Lazy.force tn.dims in
+    let idcs =
+      match (idcs, dims) with
+      | [||], [| 1 |] -> [| Indexing.Fixed_idx 0 |]
+      | [| Fixed_idx 0 |], [||] -> [||]
+      | _ -> idcs
+    in
+    (if Array.length idcs <> Array.length dims then
+       let dims = Indexing.dims_to_string dims in
+       let idcs = Sexp.to_string_hum ([%sexp_of: Indexing.axis_index array] idcs) in
+       invalid_arg
+         [%string
+           "Assignments.to_low_level: indexing mismatch for %{Tn.debug_name tn}: shape %{dims} vs. \
+            %{idcs}"]);
+    idcs
+  in
   (* [clamp] (gh-504): when [Some (accum, sizes, conds)], prepend to [conds] the clamp range guards
      of this access, computed on the semantic (pre-padding-shift) indices. *)
   let get ?clamp (buffer : buffer) (idcs : Indexing.axis_index array) : Low_level.scalar_t =
@@ -756,19 +775,7 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
       | Merge_buffer _ -> (buffer, idcs)
     in
     let tn = match buffer with Node tn -> tn | Merge_buffer tn -> tn in
-    let idcs =
-      match (idcs, Lazy.force tn.Tn.dims) with
-      | [||], [| 1 |] -> [| Fixed_idx 0 |]
-      | [| Fixed_idx 0 |], [||] -> idcs
-      | idcs, dims when Array.length idcs = Array.length dims -> idcs
-      | _ ->
-          let dims = Indexing.dims_to_string (Lazy.force tn.Tn.dims) in
-          let idcs = Sexp.to_string_hum ([%sexp_of: Indexing.axis_index array] idcs) in
-          invalid_arg
-            [%string
-              "Assignments.to_low_level: indexing mismatch for %{Tn.debug_name tn}: shape %{dims} \
-               vs. %{idcs}"]
-    in
+    let idcs = conform_rank tn idcs in
     Option.iter clamp ~f:(fun (accum, sizes, conds) ->
         conds := clamp_conds ~accum ~sizes tn idcs @ !conds);
     (* The same projection can be used to access a padded or a non-padded tensor. *)
@@ -781,19 +788,7 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
       (llsc : Low_level.scalar_t) : Low_level.t =
     (* Write-through a slice-alias view goes to the parent buffer (gh-ocannl-293 293a). *)
     let tn, idcs = resolve_alias tn idcs in
-    let idcs =
-      match (idcs, Lazy.force tn.Tn.dims) with
-      | [||], [| 1 |] -> [| Fixed_idx 0 |]
-      | [| Fixed_idx 0 |], [||] -> idcs
-      | idcs, dims when Array.length idcs = Array.length dims -> idcs
-      | _ ->
-          let dims = Indexing.dims_to_string (Lazy.force tn.Tn.dims) in
-          let idcs = Sexp.to_string_hum ([%sexp_of: Indexing.axis_index array] idcs) in
-          invalid_arg
-            [%string
-              "Assignments.to_low_level: indexing mismatch for %{Tn.debug_name tn}: shape %{dims} \
-               vs. %{idcs}"]
-    in
+    let idcs = conform_rank tn idcs in
     Option.iter clamp ~f:(fun (accum, sizes, conds) ->
         let covered_write = ref false in
         conds := clamp_conds ~covered_write ~accum ~sizes tn idcs @ !conds;
@@ -1622,7 +1617,7 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
           Set_from_vec
             {
               tn = lhs;
-              idcs = lhs_idcs;
+              idcs = conform_rank lhs lhs_idcs;
               length;
               vec_unop = op;
               arg = (rhs_ll, Low_level.scalar_precision rhs_ll);

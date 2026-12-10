@@ -1,21 +1,7 @@
-(* gh-ocannl-2644: [Lowered_nests.unfold]'s [instantiate_nest] must check subscript rank equality
-   before zipping [n.idcs] and [idcs], so a rank mismatch declines unfolding cleanly instead of
-   raising [Failure "Array.zip_exn"].
-
-   [Assignments.to_low_level] admits both [[||]] and [[| Fixed_idx 0 |]] for a rank-0 node ([dims =
-   [||]]): a single-writer pointwise definition at [[||]] passes [covers_whole], and a read at [[|
-   Fixed_idx 0 |]] enters [instantiate_nest] with a 0-vs-1 length mismatch. Legs: 1. Direct
-   [Lowered_nests.unfold] on rank-0 mismatches (compound writer, leaf-scalar writer, and shared
-   refcount-2 compound writer exercising both [count] and [go]), a matching rank-0 positive control,
-   and a non-zero 1D-vs-2D mismatch. 2. End-to-end [Assignments.to_low_level] ->
-   [Online_softmax.rewrite] block fold ([find_fold]'s [unfold]) with a rank-0 score scale written at
-   [[||]] and read at [[| Fixed_idx 0 |]], distinguishing the 2-block fold scan ([from_ = 0; to_ =
-   1], [sr] eliminated) from the two-pass 4-key fallback. 3. End-to-end [Assignments.to_low_level]
-   -> [Online_softmax.rewrite] fused backward: (a) valid [D] twin exercises [find_backward]'s [pair]
-   [unfold] on [scale[0]] and fuses ([dp]/[eg]/[lg] eliminated, proving the matcher reaches [D]);
-   (b) identical twin with [D] reading [scale[0]] exercises [find_backward]'s [D] [unfold],
-   declining cleanly without raising while retaining [dp]/[eg]/[lg] and [lg]'s [scale[0]]
-   operand. *)
+(* gh-ocannl-2644: Lowered_nests.unfold can receive hand-built IR. An index-rank mismatch must leave
+   the read intact in both the counting and substitution passes. gh-ocannl-2731: Assignments
+   lowering canonicalizes scalar projections before the attention rewrites inspect their
+   definitions. *)
 
 open Base
 open Ll_builders
@@ -47,9 +33,10 @@ let has_write_with_idcs tn expected_idcs (llc : LL.t) =
       | Some n -> Tn.equal n.tn tn && Array.equal Idx.equal_axis_index n.idcs expected_idcs
       | None -> false)
 
-let has_read_with_idcs tn expected_idcs (llc : LL.t) =
+let has_read_with_idcs ?(in_loop = false) tn expected_idcs (llc : LL.t) =
   List.exists (LL.affine_accesses llc) ~f:(fun (a : Tn.t Ir.Affine.access) ->
       (not a.a_write) && Tn.equal a.a_tn tn
+      && ((not in_loop) || not (Ir.Affine.Loop_chain.is_empty a.a_loops))
       && Array.equal Idx.equal_axis_index a.a_map expected_idcs)
 
 let has_nest_writing_and_reading ~target ~read_tn ~read_idcs (llc : LL.t) =
@@ -60,20 +47,21 @@ let has_nest_writing_and_reading ~target ~read_tn ~read_idcs (llc : LL.t) =
 
 let debug_info spec : Idx.projections_debug = { spec; derived_for = Sexp.Atom spec; trace = [] }
 
+let projections ~components ~lhs_dims ~rhs_dims ~project_lhs ~project_rhs spec =
+  lazy
+    Idx.
+      {
+        components;
+        lhs_dims;
+        rhs_dims;
+        project_lhs;
+        project_rhs;
+        extent_syms = [];
+        debug_info = debug_info spec;
+      }
+
 let accum_leaf ~accum ~lhs ~rhs ~components ~lhs_dims ~rhs_dims ~project_lhs ~project_rhs spec =
-  let projections =
-    lazy
-      Idx.
-        {
-          components;
-          lhs_dims;
-          rhs_dims;
-          project_lhs;
-          project_rhs;
-          extent_syms = [];
-          debug_info = debug_info spec;
-        }
-  in
+  let projections = projections ~components ~lhs_dims ~rhs_dims ~project_lhs ~project_rhs spec in
   Asgns.Leaf
     (Accum_op { initialize_neutral = false; accum; lhs; rhs; projections; projections_debug = spec })
 
@@ -134,12 +122,65 @@ let () =
     | Some { bindings = []; expr; defs = [] } -> LL.equal_scalar_t expr read_vec_2d
     | _ -> false)
 
+(* The two scalar projection spellings address the same cell. Its buffer rank determines which
+   spelling downstream IR consumers see. *)
+let () =
+  let scalar = mk "lnur_scalar" and singleton = mk ~dims:[| 1 |] "lnur_singleton" in
+  let copy lhs rhs lhs_idcs rhs_idcs =
+    accum_leaf ~accum:Ops.Arg2 ~lhs
+      ~rhs:(Unop { op = Ops.Identity; rhs = Node rhs })
+      ~components:[||] ~lhs_dims:(Lazy.force lhs.dims)
+      ~rhs_dims:[| Lazy.force rhs.dims |]
+      ~project_lhs:lhs_idcs ~project_rhs:[| rhs_idcs |] "scalar_copy"
+  in
+  let raw =
+    Asgns.to_low_level
+      (seq_all
+         [ copy scalar singleton [| fixed 0 |] [||]; copy singleton scalar [||] [| fixed 0 |] ])
+  in
+  p "rank-0 scalar write uses []" (has_write_with_idcs scalar [||] raw);
+  p "rank-0 scalar read uses []" (has_read_with_idcs scalar [||] raw);
+  p "singleton write and read both use [0]"
+    (has_write_with_idcs singleton [| fixed 0 |] raw
+    && has_read_with_idcs singleton [| fixed 0 |] raw);
+  p_all "every lowered copy access has the rank of its buffer" (LL.affine_accesses raw) ~f:(fun a ->
+      Array.length a.a_map = Array.length (Lazy.force a.a_tn.dims));
+  p "a nonzero subscript on a rank-0 node still raises the indexing mismatch"
+    (match Asgns.to_low_level (copy singleton scalar [||] [| fixed 1 |]) with
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:"indexing mismatch for"
+    | _ -> false);
+  let bits = (node_factory ~prec:Ops.uint4x32 ~first_id:27310 ~dims:[||] ()) "lnur_bits" in
+  let projections =
+    projections ~components:[||] ~lhs_dims:[||] ~rhs_dims:[| [||] |]
+      ~project_lhs:[| fixed 0 |]
+      ~project_rhs:[| [| fixed 0 |] |]
+      "scalar_packed"
+  in
+  let packed =
+    Asgns.to_low_level
+      (Leaf
+         (Set_vec_unop
+            {
+              op = Ops.Uint4x32_to_prec_uniform;
+              lhs = scalar;
+              rhs = Merge_buffer bits;
+              projections;
+              projections_debug = "scalar_packed";
+            }))
+  in
+  p "rank-0 packed store and merge-buffer read both use []"
+    (match packed with
+    | LL.Set_from_vec { tn; idcs = [||]; length = 1; arg = Get_merge_buffer (src, [||]), _; _ } ->
+        Tn.equal tn scalar && Tn.equal src bits
+    | _ -> false)
+
 (* {1 Legs 2 & 3: Assignments.to_low_level -> Online_softmax.rewrite} *)
 
-type bwd_mode = No_bwd | Valid_d | Mismatched_scale_d
+type bwd_mode = No_bwd | Valid_d | Scale_d
 
 type attention_handles = {
   scale : Tn.t;
+  raw_scale : Tn.t;
   sr : Tn.t;
   dp : Tn.t;
   eg : Tn.t;
@@ -257,7 +298,7 @@ let build_attention_asgns ~(bwd : bwd_mode) () =
   let extra_bwd =
     match bwd with
     | No_bwd -> []
-    | Valid_d | Mismatched_scale_d ->
+    | Valid_d | Scale_d ->
         let d_o = mk ~dims:[| seq; dv |] "lnur_do" in
         let vg = mk ~dims:[| seq; dv |] "lnur_vg" in
         let ng = mk ~dims:[| seq; seq |] "lnur_ng" in
@@ -318,10 +359,9 @@ let build_attention_asgns ~(bwd : bwd_mode) () =
                   ~project_rhs:[| [| iter r_d; iter t_d |]; [| iter r_d; iter t_d |] |]
                   "bwd_d_valid";
               ]
-          | Mismatched_scale_d ->
+          | Scale_d ->
               [
-                (* D reads rank-0 [scale] at [| Fixed_idx 0 |], exercising D's unfold on
-                   mismatch. *)
+                (* A scalar scale in place of the softmax derivative factor. *)
                 fetch_const lg 0. [| seq |];
                 accum_leaf ~accum:Ops.Add ~lhs:lg
                   ~rhs:(Binop { op = Ops.Mul; rhs1 = Node dp; rhs2 = Node scale })
@@ -409,26 +449,24 @@ let build_attention_asgns ~(bwd : bwd_mode) () =
               "bwd_l";
           ]
   in
-  { scale; sr; dp; eg; lg; asgns = seq_all (base_stmts @ extra_bwd) }
+  { scale; raw_scale; sr; dp; eg; lg; asgns = seq_all (base_stmts @ extra_bwd) }
 
 let () =
   (* Leg 2: block fold (find_fold's unfold). *)
   let h_fold = build_attention_asgns ~bwd:No_bwd () in
   let raw = Asgns.to_low_level h_fold.asgns in
-  p "Assignments.to_low_level emits rank-0 write [||] and rank-1 read [| Fixed_idx 0 |]"
-    (has_write_with_idcs h_fold.scale [||] raw && has_read_with_idcs h_fold.scale [| fixed 0 |] raw);
+  p "score scale definition and use both lower at []"
+    (has_write_with_idcs h_fold.scale [||] raw && has_read_with_idcs h_fold.scale [||] raw);
   let folded =
     with_softmax_gates ~on:true ~block:2 ~bwd:false (fun () ->
         Online_softmax.rewrite ~auto_block:2 raw)
   in
-  p
-    "Online_softmax block fold fires (2-block scan, sr eliminated) and keeps rank-0 scale \
-     definition"
+  p "Online_softmax block fold fires (2-block scan, sr eliminated) and unfolds the rank-0 scale"
     ((match scan_binders folded with [ b ] -> b.from_ = 0 && b.to_ = 1 | _ -> false)
     && (not (is_written h_fold.sr folded))
-    && has_write_with_idcs h_fold.scale [||] folded
-    && has_read_with_idcs h_fold.scale [| fixed 0 |] folded);
-  (* Leg 3a: fused backward positive control -- exercises pair's unfold on rank-0 [scale[0]] and
+    && (not (is_written h_fold.scale folded))
+    && has_read_with_idcs h_fold.raw_scale [||] folded);
+  (* Leg 3a: fused backward positive control -- exercises pair's unfold on the rank-0 scale and
      proves [find_backward] fires end-to-end when [D] is valid (so Leg 3b genuinely reaches [D]). *)
   let h_valid = build_attention_asgns ~bwd:Valid_d () in
   let raw_valid = Asgns.to_low_level h_valid.asgns in
@@ -443,23 +481,18 @@ let () =
     && (not (is_written h_valid.dp fused_valid))
     && (not (is_written h_valid.eg fused_valid))
     && (not (is_written h_valid.lg fused_valid))
-    && has_write_with_idcs h_valid.scale [||] fused_valid
-    && has_read_with_idcs h_valid.scale [| fixed 0 |] fused_valid);
-  (* Leg 3b: fused backward D mismatch -- identical to 3a except D reads rank-0 [scale[0]],
-     declining cleanly without raising and keeping [lg]'s [scale[0]] update intact. *)
-  let h_bwd = build_attention_asgns ~bwd:Mismatched_scale_d () in
+    && has_read_with_idcs ~in_loop:true h_valid.raw_scale [||] fused_valid);
+  (* Leg 3b: substituting scale for the derivative factor in D prevents fusion. *)
+  let h_bwd = build_attention_asgns ~bwd:Scale_d () in
   let raw_bwd = Asgns.to_low_level h_bwd.asgns in
   let rewritten_bwd =
     with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
         Online_softmax.rewrite ~auto_block:0 raw_bwd)
   in
-  p
-    "Online_softmax fused backward D declines cleanly on rank-0 mismatch and keeps lg reading \
-     scale[0]"
+  p "Online_softmax declines the scalar D factor and keeps lg reading the scale"
     ((match scan_binders rewritten_bwd with [ b ] -> b.from_ = 0 && b.to_ = 3 | _ -> false)
     && is_written h_bwd.dp rewritten_bwd && is_written h_bwd.eg rewritten_bwd
     && is_written h_bwd.lg rewritten_bwd
     && has_write_with_idcs h_bwd.scale [||] rewritten_bwd
-    && has_nest_writing_and_reading ~target:h_bwd.lg ~read_tn:h_bwd.scale
-         ~read_idcs:[| fixed 0 |]
+    && has_nest_writing_and_reading ~target:h_bwd.lg ~read_tn:h_bwd.scale ~read_idcs:[||]
          rewritten_bwd)
