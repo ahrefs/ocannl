@@ -1290,9 +1290,11 @@ let () =
     let rec build n acc = if n = 0 then acc else build (n - 1) (LL.Seq (LL.Noop, acc)) in
     build depth (LL.Seq (LL.Workgroup_barrier, put (at a)))
   in
-  let long_unop =
-    let rec build n acc = if n = 0 then acc else build (n - 1) (LL.Unop (Ops.Neg, (acc, single))) in
-    build depth (at a)
+  let leaf = at a in
+  let rec build_scalar wrap n acc = if n = 0 then acc else build_scalar wrap (n - 1) (wrap acc) in
+  let long_unop = build_scalar (fun acc -> LL.Unop (Ops.Neg, (acc, single))) depth leaf in
+  let long_binop =
+    build_scalar (fun acc -> LL.Binop (Ops.Add, (leaf, single), (acc, single))) depth leaf
   in
   let rec has_barrier = function
     | LL.Workgroup_barrier -> true
@@ -1314,7 +1316,8 @@ let () =
         has_accum_tail_ok,
         access_fold_tail_ok,
         hw_axes_tail_ok,
-        scalar_tail_ok,
+        unop_tail_ok,
+        binop_tail_ok,
         read_charge_tail_ok,
         non_tail_overflowed ) =
     Exn.protect
@@ -1338,11 +1341,13 @@ let () =
         in
         let hw_axes_tail_ok = List.is_empty (LL.hardware_axes long_seq) in
         let completes f = try f () with Stdlib.Stack_overflow -> false in
-        let scalar_tail_ok =
+        let scalar_tail_ok code expected =
           completes (fun () ->
               let hooks = { (F.hooks ()) with scalar = (fun _ n _ -> F.Continue (n + 1)) } in
-              F.fold_scalar ~policy:F.structural ~hooks ~init:0 long_unop = depth + 1)
+              F.fold_scalar ~policy:F.structural ~hooks ~init:0 code = expected)
         in
+        let unop_tail_ok = scalar_tail_ok long_unop (depth + 1) in
+        let binop_tail_ok = scalar_tail_ok long_binop ((2 * depth) + 1) in
         let read_charge_tail_ok =
           completes (fun () -> Set.mem (LL.read_charge_of_proc ~self:out long_seq).loads a)
         in
@@ -1356,7 +1361,8 @@ let () =
           has_accum_tail_ok,
           access_fold_tail_ok,
           hw_axes_tail_ok,
-          scalar_tail_ok,
+          unop_tail_ok,
+          binop_tail_ok,
           read_charge_tail_ok,
           non_tail_overflowed ))
   in
@@ -1368,7 +1374,11 @@ let () =
     access_fold_tail_ok;
   p "hardware_axes traverses a deep right-associated Seq tail-recursively" hw_axes_tail_ok;
   p "Access_fold.fold_scalar without after_scalar visits every node of a deep Unop chain"
-    scalar_tail_ok;
+    unop_tail_ok;
+  p
+    "Access_fold.fold_scalar without after_scalar visits every node of a deep right-associated \
+     Binop"
+    binop_tail_ok;
   p "read_charge_of_proc reaches the final read of a deep right-associated Seq" read_charge_tail_ok;
   p "non-tail fold-plus-exception overflows the same bounded stack (negative control)"
     non_tail_overflowed

@@ -393,7 +393,8 @@ module Access_fold = struct
            renderer never renders has no emission position"
     | _ -> ());
     let emitted = match policy.local_scopes with Emitted e -> Some e | Visit | Skip -> None in
-    (* Skipping the default post-order hooks keeps descent into the final child in tail position. *)
+    (* Skip the default post-order wrappers to keep [Unop] chains and right-associated [Seq] and
+       [Binop] spines in bounded stack. *)
     let has_after_stmt = not (phys_equal hooks.after_statement noop_after_statement) in
     let has_after_scalar = not (phys_equal hooks.after_scalar noop_after_scalar) in
     let rec stmt ctx acc code =
