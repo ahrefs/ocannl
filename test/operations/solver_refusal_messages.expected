@@ -87,26 +87,36 @@ open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage5: message names expected f
 open row ..[2; 3; 5; 7] against Exact [2; 3] at Stage5: message omits old vague text: true
 open row [2]..[5] against Exact [2; 3; 5] (control) at Stage5: solved
 open row [2]..[5] against Exact [2; 3; 5] (control) at Stage5: solves: true
-open rows [2]..[3], ..[5] against Exact [2; 3] at Stage1: Shape_error: apply_rows_constraint: Exact constraint failed, the open rows have at least 3 axes but the constraint has 2 axes
+open rows [2]..[3], ..[5] against Exact [2; 3] at Stage1: Shape_error: apply_rows_constraint: Exact constraint failed, the rows together have at least 3 axes but the constraint has 2 axes
 open rows [2]..[3], ..[5] against Exact [2; 3] at Stage1: refused with a Shape_error: true
 open rows [2]..[3], ..[5] against Exact [2; 3] at Stage1: message names expected facts: true
 open rows [2]..[3], ..[5] against Exact [2; 3] at Stage1: message omits old vague text: true
-open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage1: Shape_error: apply_rows_constraint: Exact constraint failed, the open rows have at least 4 axes but the constraint has 3 axes
+open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage1: Shape_error: apply_rows_constraint: Exact constraint failed, the rows together have at least 4 axes but the constraint has 3 axes
 open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage1: refused with a Shape_error: true
 open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage1: message names expected facts: true
 open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage1: message omits old vague text: true
-open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage1: solved
-open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage1: solves: true
-open rows [2]..[3], ..[5] against Exact [2; 3] at Stage2: Shape_error: apply_rows_constraint: Exact constraint failed, the open rows have at least 3 axes but the constraint has 2 axes
+empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3] at Stage1: Shape_error: apply_rows_constraint: Exact constraint failed, the rows together have at least 3 axes but the constraint has 2 axes
+empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3] at Stage1: refused with a Shape_error: true
+empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3] at Stage1: message names expected facts: true
+empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3] at Stage1: message omits old vague text: true
+open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage1: 0 pending
+open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage1: the solver leaves none of its input pending: true
+open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage1: each row variable closes empty: true
+open rows [2]..[3], ..[5] against Exact [2; 3] at Stage2: Shape_error: apply_rows_constraint: Exact constraint failed, the rows together have at least 3 axes but the constraint has 2 axes
 open rows [2]..[3], ..[5] against Exact [2; 3] at Stage2: refused with a Shape_error: true
 open rows [2]..[3], ..[5] against Exact [2; 3] at Stage2: message names expected facts: true
 open rows [2]..[3], ..[5] against Exact [2; 3] at Stage2: message omits old vague text: true
-open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage2: Shape_error: apply_rows_constraint: Exact constraint failed, the open rows have at least 4 axes but the constraint has 3 axes
+open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage2: Shape_error: apply_rows_constraint: Exact constraint failed, the rows together have at least 4 axes but the constraint has 3 axes
 open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage2: refused with a Shape_error: true
 open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage2: message names expected facts: true
 open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5] at Stage2: message omits old vague text: true
-open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage2: solved
-open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage2: solves: true
+empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3] at Stage2: Shape_error: apply_rows_constraint: Exact constraint failed, the rows together have at least 3 axes but the constraint has 2 axes
+empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3] at Stage2: refused with a Shape_error: true
+empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3] at Stage2: message names expected facts: true
+empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3] at Stage2: message omits old vague text: true
+open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage2: 0 pending
+open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage2: the solver leaves none of its input pending: true
+open rows ..[2], ..[3] against Exact [2; 3] (control) at Stage2: each row variable closes empty: true
 capturing reserved placeholder _1: Shape_error: Capture label "_1" is a reserved placeholder name, not a variable, for spec: __ => 0
 capturing reserved placeholder _1: refused with a Shape_error: true
 capturing reserved placeholder _1: message names expected facts: true

@@ -2821,7 +2821,7 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
         raise
         @@ Shape_error
              ( [%string
-                 "apply_rows_constraint: Exact constraint failed, the open rows have at least \
+                 "apply_rows_constraint: Exact constraint failed, the rows together have at least \
                   %{rows_len#Int} axes but the constraint has %{exact_len#Int} axes"],
                [ Row_mismatch (row_group_to_list rows) ] )
     | Exact dims when List.length dims = List.length all_dims ->
