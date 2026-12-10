@@ -311,6 +311,28 @@ let meta_namespace m = if String.is_empty m.namespace then Tn.default_namespace 
 let meta_key m = meta_namespace m ^ ":" ^ Int.to_string m.id
 let meta_name m = Tn.ident_prefix (meta_namespace m) ^ Int.to_string m.id
 
+(** Compute the byte length for a tensor's logical payload. *)
+let compute_byte_length ~tensor prec dims padding =
+  let invalid reason = failwith ("checkpoint tensor " ^ tensor ^ ": " ^ reason) in
+  let padding = Option.map padding ~f:fst in
+  let logical_dims =
+    Array.mapi dims ~f:(fun axis d ->
+        if d < 0 then invalid "negative logical dimension";
+        match padding with
+        | Some margins when axis < Array.length margins ->
+            let Ops.{ left; right } = margins.(axis) in
+            if left < 0 || right < 0 then invalid "negative padding";
+            if left > d || right > d - left then invalid "negative logical dimension";
+            d - left - right
+        | _ -> d)
+  in
+  (* A zero axis makes the whole payload empty even if a prefix would overflow. *)
+  if Array.exists logical_dims ~f:(Int.equal 0) then 0
+  else
+    Array.fold logical_dims ~init:(Ops.prec_in_bytes prec) ~f:(fun bytes dim ->
+        if bytes > Int.max_value / dim then invalid "payload size overflows int";
+        bytes * dim)
+
 let validate_header header =
   if header.version <> 1 then
     failwith ("unsupported checkpoint version: " ^ Int.to_string header.version);
@@ -322,7 +344,15 @@ let validate_header header =
   if Set.length unique_ids <> List.length ids then
     failwith "checkpoint contains duplicate tensor IDs";
   if List.contains_dup header.metadata ~compare:(fun (k1, _) (k2, _) -> String.compare k1 k2) then
-    failwith "checkpoint contains duplicate metadata keys"
+    failwith "checkpoint contains duplicate metadata keys";
+  List.iter header.tensors ~f:(fun meta ->
+      let tensor = meta_name meta in
+      let expected = compute_byte_length ~tensor meta.prec meta.dims meta.padding in
+      if meta.byte_length <> expected then
+        failwith
+          [%string
+            "checkpoint tensor %{tensor}: byte_length %{meta.byte_length#Int} does not match \
+             expected payload size %{expected#Int}"])
 
 (** {2 Payload ingestion: mapped or decoded (gh-ocannl-467)} *)
 
@@ -370,11 +400,10 @@ let validate_extents ~path ~ic ~data_start header =
     byte-equivalent, otherwise a fresh buffer decoded from the channel. The format's half of that
     question is what gets passed in. Padding is the only format-level disqualifier: a padded node's
     payload holds just the logical region, which the decoding path scatters into the padded buffer.
-    The recorded [byte_length] going in is byte-compatibility bookkeeping -- the payload has to be
-    exactly the buffer, which also rejects a header claiming a byte length its dimensions and
-    precision do not add up to. Alignment is not automatic either, [?alignment] being the writer's
-    choice: at [~alignment:1] -- the packed layout of pre-alignment-field checkpoints -- a byte
-    payload ahead of a float one leaves the latter at an odd offset, and that one decodes.
+    Header validation has already matched [byte_length] against this logical region. Mapping also
+    depends on the writer's alignment choice: at [~alignment:1] -- the packed layout of
+    pre-alignment-field checkpoints -- a byte payload ahead of a float one leaves the latter at an
+    odd offset, and that one decodes.
 
     The channel is the one the header was read through, which is what {!Nd.ingest_payload} maps
     from: a concurrent atomic save would put a different inode at [reader.path]. *)
@@ -385,20 +414,6 @@ let ingest_payload reader ~debug meta =
       ~byte_offset ~nbytes:meta.byte_length reader.ic
   in
   nd
-
-(** Compute the byte length for a tensor's logical payload. *)
-let compute_byte_length prec dims padding =
-  let n_elems =
-    if Array.is_empty dims then 1
-    else
-      Array.foldi dims ~init:1 ~f:(fun axis acc d ->
-          match padding with
-          | None -> acc * d
-          | Some (padding_arr, _) when axis < Array.length padding_arr ->
-              acc * (d - padding_arr.(axis).Ops.left - padding_arr.(axis).Ops.right)
-          | Some _ -> acc * d)
-  in
-  n_elems * Ops.prec_in_bytes prec
 
 (** {2 Public API} *)
 
@@ -449,7 +464,7 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
         let prec = Lazy.force tn.Tn.storage_prec in
         let dims = Lazy.force tn.Tn.dims in
         let padding = Lazy.force tn.Tn.padding in
-        let byte_length = compute_byte_length prec dims padding in
+        let byte_length = compute_byte_length ~tensor:(Tn.id tn) prec dims padding in
         let meta =
           {
             id = tn.Tn.id;

@@ -42,6 +42,20 @@ let show_refusal = function
 
 let mentions msg substring = String.is_substring msg ~substring
 
+let patch_header path ~pattern ~with_ =
+  let header, payload =
+    Stdlib.In_channel.with_open_bin path (fun ic ->
+        let len = Stdlib.input_binary_int ic in
+        let header = Stdlib.really_input_string ic len in
+        (header, Stdlib.In_channel.input_all ic))
+  in
+  let patched = String.substr_replace_first header ~pattern ~with_ in
+  if String.equal header patched then Verdict.fail ("could not patch checkpoint header: " ^ pattern);
+  Stdlib.Out_channel.with_open_bin path (fun oc ->
+      Stdlib.output_binary_int oc (String.length patched);
+      Stdlib.output_string oc patched;
+      Stdlib.output_string oc payload)
+
 (* A failure the device transfer raises with no message for [save] to prefix, standing for a
    backend's or driver's own exception (a failed command buffer, a driver error, a wedged
    device). *)
@@ -211,25 +225,12 @@ let () =
   Persistence.save ~ctx ~appending:false ~alignment:1
     (Set.singleton (module Tn) replaced)
     overflow_path;
-  let orig_ic = Stdlib.open_in_bin overflow_path in
-  let orig_len = Stdlib.input_binary_int orig_ic in
-  let orig_header = Stdlib.really_input_string orig_ic orig_len in
-  let orig_data = Stdlib.In_channel.input_all orig_ic in
-  Stdlib.close_in orig_ic;
-  let patched_header =
-    String.substr_replace_first orig_header ~pattern:"(byte_length 8)"
-      ~with_:("(byte_length " ^ Int.to_string Int.max_value ^ ")")
-  in
-  p "the test patched the header's byte_length to Int.max_value"
-    (not (String.equal orig_header patched_header));
-  Stdlib.Out_channel.with_open_bin overflow_path (fun oc ->
-      Stdlib.output_binary_int oc (String.length patched_header);
-      Stdlib.output_string oc patched_header;
-      Stdlib.output_string oc orig_data);
+  patch_header overflow_path ~pattern:"(offset 0)"
+    ~with_:("(offset " ^ Int.to_string Int.max_value ^ ")");
   let overflow_bytes = Stdlib.In_channel.with_open_bin overflow_path Stdlib.In_channel.input_all in
   let overflow_append = save_refusal ~ctx ~appending:true [ replaced ] overflow_path in
   show_refusal overflow_append;
-  p "appending save refuses an overflowing byte_length extent"
+  p "appending save refuses an overflowing payload extent"
     (match overflow_append with
     | Some (`Failure, msg) ->
         mentions msg (Tn.id replaced)
@@ -244,8 +245,59 @@ let () =
     | _ -> None
     | exception Failure msg -> Some (`Failure, msg)
   in
-  p "load refuses the same overflowing byte_length extent"
+  p "load refuses the same overflowing payload extent"
     (match (overflow_append, overflow_load) with
     | Some (`Failure, m1), Some (`Failure, m2) -> String.equal m1 m2
     | _ -> false);
-  Stdlib.Sys.remove overflow_path
+  Stdlib.Sys.remove overflow_path;
+
+  Stdio.printf "=== Appending onto a checkpoint with an inconsistent payload size ===\n";
+  let path = tmp_path "wrong_size" in
+  let stored = Set.singleton (module Tn) replaced in
+  let read_file () = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all in
+  let write_checkpoint () = Persistence.save ~ctx ~appending:false ~alignment:1 stored path in
+  let refusal expected check =
+    match check () with
+    | _ -> false
+    | exception Failure msg -> mentions msg (Tn.id replaced) && mentions msg expected
+    | exception exn ->
+        Stdio.eprintf "unexpected refusal: %s\n" (Stdlib.Printexc.to_string exn);
+        false
+  in
+  write_checkpoint ();
+  (* The payload is intact and the shorter declared extent still lies within the file. *)
+  patch_header path ~pattern:"(byte_length 8)" ~with_:"(byte_length 4)";
+  let corrupt = read_file () in
+  let expected = "byte_length 4 does not match expected payload size 8" in
+  p "metadata refuses the inconsistent byte_length from the header alone"
+    (refusal expected (fun () -> Persistence.metadata path));
+  p "load refuses the inconsistent byte_length before ingesting the payload"
+    (refusal expected (fun () -> Persistence.load ~ctx ~prefix_namespace:"corrupt_size" path));
+  p "restore refuses the inconsistent byte_length before ingesting the payload"
+    (refusal expected (fun () -> Persistence.restore ~ctx stored path));
+  let append = save_refusal ~ctx ~appending:true [] path in
+  show_refusal append;
+  p "appending save refuses the inconsistent byte_length before copying it"
+    (match append with
+    | Some (`Failure, msg) -> mentions msg (Tn.id replaced) && mentions msg expected
+    | _ -> false);
+  p "the inconsistent-size file is left as it was" (String.equal (read_file ()) corrupt);
+  write_checkpoint ();
+  (* Two negatives would yield the same product as the valid shape. *)
+  patch_header path ~pattern:"(dims (2))" ~with_:"(dims (-1 -2))";
+  p "metadata refuses negative dimensions even when the product matches"
+    (refusal "negative logical dimension" (fun () -> Persistence.metadata path));
+  write_checkpoint ();
+  patch_header path ~pattern:"(padding none)" ~with_:"(padding (((3 0)) 0))";
+  p "metadata refuses padding that leaves a negative logical dimension"
+    (refusal "negative logical dimension" (fun () -> Persistence.metadata path));
+  write_checkpoint ();
+  patch_header path ~pattern:"(padding none)" ~with_:"(padding (((-1 1)) 0))";
+  p "metadata refuses negative padding even when the margins cancel"
+    (refusal "negative padding" (fun () -> Persistence.metadata path));
+  write_checkpoint ();
+  let wrapping_dim = (1 lsl (Int.num_bits - 2)) + 2 in
+  patch_header path ~pattern:"(dims (2))" ~with_:(Printf.sprintf "(dims (%d))" wrapping_dim);
+  p "metadata refuses dimensions whose byte size would wrap to the recorded length"
+    (refusal "payload size overflows" (fun () -> Persistence.metadata path));
+  Stdlib.Sys.remove path
