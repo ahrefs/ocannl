@@ -33,6 +33,10 @@ module Read = Config_key_scan
 
 type kind = Fail | Claim
 type binding = Module of string option | Value of string option
+
+(* [call_kind] always equals the diagnostic's [kind]; it is repeated here because the site is the
+   whole address the manifest cutover keys on (gh-ocannl-1540), with the ordinal counted per
+   kind. *)
 type site = { bindings : (binding * int) list; call_kind : kind; occurrence : int }
 
 type diagnostic = {
