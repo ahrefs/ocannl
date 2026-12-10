@@ -517,7 +517,65 @@ let () =
     | Some q, Some c ->
         let ops = Float.of_int (CM.analyze mma).CM.flops in
         Float.equal c (ops /. peak) && Float.equal q (ops /. 0.75 /. peak)
-    | _ -> false)
+    | _ -> false);
+  (* Autotune.segments_legs switches [fm_tail] on exactly when [copy_rate] is priced: pin through
+     [Autotune.ranking_legs_ms] against direct [CM.ranking_legs_of] on a 48-block / 32-MP staged
+     kernel (where [fm_tail = true] fills 3/4 vs 1.0). *)
+  let tail_code, tail_ta = staged_kernel ~tag:"scc_at_tail" ~nb:48 ~nw:64 ~ns:2 in
+  let tail_opt =
+    {
+      (Ll_test.optimize ~name:"scc_at_tail_opt" tail_code) with
+      LL.workgroup_shared = Set.singleton (module Ir.Tnode) tail_ta;
+    }
+  in
+  let tail_limits ~copy_rate =
+    {
+      BI.no_hardware_limits with
+      peak_flops = Some peak;
+      peak_memory_bandwidth = Some peak;
+      issue_rate = Some issue;
+      multiprocessors = Some 32;
+      fill_threads = Some 64;
+      staged_copy_rate = copy_rate;
+    }
+  in
+  let tail_s = CM.analyze tail_opt.LL.llc in
+  let tail_ctxs = CM.launch_contexts ~is_private:(CM.private_in tail_opt) tail_opt.LL.llc in
+  let tail_copies =
+    (CM.operand_census ~is_staged:(CM.staged_in tail_opt) tail_opt.LL.llc).oc_staged
+  in
+  let direct_ms ~fm_tail ~copy_rate =
+    let rates =
+      { CM.no_rates with scalar_rate = Some issue; fill = Some { tail with fm_tail }; copy_rate }
+    in
+    let counts =
+      {
+        (CM.counts_of tail_s) with
+        contexts = tail_ctxs;
+        staged_copies = (if Option.is_some copy_rate then tail_copies else []);
+      }
+    in
+    Option.map
+      (CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak rates counts).compute
+      ~f:(fun s -> s *. 1e3)
+  in
+  let autotune_ms ~copy_rate =
+    match
+      Autotune.ranking_legs_ms ~capabilities:BI.no_codegen_capabilities
+        ~limits:(tail_limits ~copy_rate) [ tail_opt ]
+    with
+    | Some (c, _) -> c
+    | None -> None
+  in
+  let at_unpriced = autotune_ms ~copy_rate:None in
+  let at_priced = autotune_ms ~copy_rate:(Some 8.) in
+  let dir_unpriced = direct_ms ~fm_tail:false ~copy_rate:None in
+  let dir_priced_tail = direct_ms ~fm_tail:true ~copy_rate:(Some 8.) in
+  let dir_priced_flat = direct_ms ~fm_tail:false ~copy_rate:(Some 8.) in
+  p "Autotune.ranking_legs_ms switches fm_tail on with staged_copy_rate and off without it"
+    (Option.equal Float.equal at_unpriced dir_unpriced
+    && Option.equal Float.equal at_priced dir_priced_tail
+    && not (Option.equal Float.equal at_priced dir_priced_flat))
 
 let () =
   let half = Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:972_100_000 ~dims:[| 1 |] () in

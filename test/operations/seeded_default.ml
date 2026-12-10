@@ -294,7 +294,8 @@ let () =
   p
     "structural: setting leaf-only rates on a Ranked gate leaves its decisions and gate_tag \
      unchanged"
-    (List.equal String.equal (decisions plan_auto) (decisions plan_leaf_rates)
+    (sketched (decisions plan_auto) >= 1
+    && List.equal String.equal (decisions plan_auto) (decisions plan_leaf_rates)
     && Option.equal String.equal (gate_tag_of plan_auto) (gate_tag_of plan_leaf_rates))
 
 let () =

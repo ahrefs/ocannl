@@ -24,9 +24,45 @@ let shared_loads ~is_staged code = (CM.operand_census ~shared:true ~is_staged co
 let workgroup_barriers code =
   (CM.operand_census ~barriers:true ~is_staged:(fun _ -> false) code).oc_barriers
 
-(* [CM.ranking_seconds_of] over [CM.analyze], [CM.priced_reuse], and [CM.ranking_legs_of]. *)
+(* [CM.ranking_seconds_of] over [CM.analyze], [CM.priced_reuse], and [CM.ranking_legs_of]. This
+   fixture gathers only [summary] and [reuse] (plus caller-supplied [mma_flops] / [device_gathers]),
+   so it rejects any [rates] setting [fill], [sector_rate], [wg_capacity], [copy_rate], [idle_rate],
+   [shared_rate], or [sync_rate] rather than silently pricing them against empty count lists. *)
 let ranking_seconds ?peak_flops ?peak_memory_bandwidth ?(rates = CM.no_rates) ?(mma_flops = 0)
     ?(device_gathers = 0) ?max_resident_threads ~is_global (code : LL.t) : float option =
+  let {
+    CM.capacity = _;
+    cache_rate = _;
+    scalar_rate = _;
+    dram_rate = _;
+    matrix_rate = _;
+    gather_rate = _;
+    fill;
+    sector_rate;
+    wg_capacity;
+    copy_rate;
+    idle_rate;
+    shared_rate;
+    sync_rate;
+  } =
+    rates
+  in
+  let unsupported =
+    List.filter_opt
+      [
+        Option.map fill ~f:(fun _ -> "fill");
+        Option.map sector_rate ~f:(fun _ -> "sector_rate");
+        Option.map wg_capacity ~f:(fun _ -> "wg_capacity");
+        Option.map copy_rate ~f:(fun _ -> "copy_rate");
+        Option.map idle_rate ~f:(fun _ -> "idle_rate");
+        Option.map shared_rate ~f:(fun _ -> "shared_rate");
+        Option.map sync_rate ~f:(fun _ -> "sync_rate");
+      ]
+  in
+  if not (List.is_empty unsupported) then
+    invalid_arg
+      ("Cost_model_fixtures.ranking_seconds does not gather counts for rates field(s): "
+      ^ String.concat ~sep:", " unsupported);
   let summary = CM.analyze code in
   let reuse = CM.priced_reuse ?max_resident_threads ~is_global rates code in
   CM.ranking_seconds_of
