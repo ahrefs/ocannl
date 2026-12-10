@@ -439,6 +439,8 @@ let rec dim_to_string ?var_to_string style = function
 module Row_var = struct
   type t = Row_var of int [@@deriving equal, hash, compare, sexp]
 
+  let to_string (Row_var id) = [%string "Row_var %{id#Int}"]
+
   include Comparator.Make (struct
     type nonrec t = t
 
@@ -454,6 +456,7 @@ end
 type row_var = Row_var.t [@@deriving equal, hash, compare, sexp]
 
 let get_row_var = Row_var.get
+let row_var_id (Row_var.Row_var id) = id
 
 (** A bcast specifies how axes of a single kind in a shape (i.e. the row) can adapt to other shapes.
     [Row_var v] absorbs only the middle gap between [t.beg_dims] and [t.dims]; [Broadcastable] means
@@ -4111,8 +4114,6 @@ let add_used_in_pointwise v =
     note_mutation ();
     used_in_pointwise := Set.add !used_in_pointwise v)
 
-let row_var_id (Row_var.Row_var id) = id
-
 (* Both marks read through aliases: a component equated with a fresh representative is still refused
    here ([is_concat_component]), while one whose class may be guessed to 0 ([closure_guesses_empty],
    [Block]'s discardable vars only) is exempt; structural emptiability alone does not license
@@ -5110,7 +5111,6 @@ let globals_differences
 
 let var_mark () = !uid
 let dim_var_id (v : dim_var) = v.id
-let row_var_id (Row_var.Row_var id) = id
 let discardable_vars env = env.discardable_vars
 let emptiable_vars env = env.emptiable_vars
 let non_zero_vars env = env.non_zero_vars
@@ -8364,10 +8364,7 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                    variable into [Either.First] and dropped its [beg_dims] while asserting on two or
                    more in [Either.Second]); refuse any open row variable here. *)
                 let noun = match open_row_vars with [ _ ] -> "variable" | _ -> "variables" in
-                let vars =
-                  String.concat ~sep:", "
-                    (List.map open_row_vars ~f:(fun v -> [%string "Row_var %{row_var_id v#Int}"]))
-                in
+                let vars = String.concat ~sep:", " (List.map open_row_vars ~f:Row_var.to_string) in
                 raise
                 @@ Shape_error
                      ( [%string
