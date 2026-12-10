@@ -745,9 +745,7 @@ let rec flag_rows_in_param env = function
 (* gh-ocannl-2680: uncapped parameter provenance, carried beside [is_in_param] along terminals,
    substitutions and [res] links so a Stage7 parameter refusal names the parameter(s) regardless of
    arrival order or [max_shape_error_origins]. *)
-let is_param_origin (o : constraint_origin) =
-  String.equal o.rhs_name "(parameter)"
-  || Option.equal String.equal o.operation (Some "set_terminal")
+let is_param_origin (o : constraint_origin) = String.equal o.rhs_name "(parameter)"
 
 let param_sites_of_origin ?(all = false) (origin : constraint_origin list) : param_site list =
   List.filter_map origin ~f:(fun o ->
@@ -761,20 +759,55 @@ let merge_param_sites s1 s2 = List.dedup_and_sort ~compare:compare_param_site (s
 let param_sites_subset ~sub ~sup =
   List.for_all sub ~f:(fun x -> List.mem sup x ~equal:equal_param_site)
 
-let add_param_dim_sites env ~direct sites vs =
+type ('v, 'cmp) param_provenance_ops = {
+  get_map : environment -> ('v, param_provenance, 'cmp) Map.t;
+  set_map : environment -> ('v, param_provenance, 'cmp) Map.t -> environment;
+  find_links : environment -> 'v -> 'v list * 'v list;
+  empty_set : ('v, 'cmp) Set.t;
+  row_vars_of_output : row -> ('v, 'cmp) Set.t;
+}
+
+let dim_param_ops : (dim_var, Dim_var.comparator_witness) param_provenance_ops =
+  {
+    get_map = (fun env -> env.param_dims);
+    set_map = (fun env param_dims -> { env with param_dims });
+    find_links =
+      (fun env v ->
+        match find_dim env.dim_env v with
+        | Some (Bounds_dim { res; opnd; _ }) -> (res, opnd)
+        | _ -> ([], []));
+    empty_set = dim_var_set_empty;
+    row_vars_of_output = (fun r -> dim_vars_of_row r);
+  }
+
+let row_param_ops : (row_var, Row_var.comparator_witness) param_provenance_ops =
+  {
+    get_map = (fun env -> env.param_rows);
+    set_map = (fun env param_rows -> { env with param_rows });
+    find_links =
+      (fun env v ->
+        match find_row env.row_env v with
+        | Some (Bounds_row { res; opnd; _ }) -> (res, opnd)
+        | _ -> ([], []));
+    empty_set = row_var_set_empty;
+    row_vars_of_output =
+      (fun r ->
+        match r.bcast with
+        | Row_var pv -> Set.singleton (module Row_var) pv
+        | Broadcastable -> row_var_set_empty);
+  }
+
+let add_param_sites (ops : ('v, 'cmp) param_provenance_ops) env ~direct sites vs =
   if List.is_empty sites then env
   else
     let rec go env = function
       | [] -> env
       | (v, is_direct) :: rest ->
-          let existing =
-            Map.find env.param_dims v |> Option.value ~default:empty_param_provenance
-          in
+          let map = ops.get_map env in
+          let existing = Map.find map v |> Option.value ~default:empty_param_provenance in
           let already_present =
             if is_direct then param_sites_subset ~sub:sites ~sup:existing.direct
-            else
-              param_sites_subset ~sub:sites ~sup:existing.direct
-              || param_sites_subset ~sub:sites ~sup:(existing.direct @ existing.inherited)
+            else param_sites_subset ~sub:sites ~sup:(existing.direct @ existing.inherited)
           in
           if already_present then go env rest
           else
@@ -782,46 +815,15 @@ let add_param_dim_sites env ~direct sites vs =
               if is_direct then { existing with direct = merge_param_sites sites existing.direct }
               else { existing with inherited = merge_param_sites sites existing.inherited }
             in
-            let env = { env with param_dims = Map.set env.param_dims ~key:v ~data:updated } in
-            let next =
-              match find_dim env.dim_env v with
-              | Some (Bounds_dim { res; _ }) -> List.map res ~f:(fun r -> (r, false)) @ rest
-              | _ -> rest
-            in
+            let env = ops.set_map env (Map.set map ~key:v ~data:updated) in
+            let res, _ = ops.find_links env v in
+            let next = List.map res ~f:(fun r -> (r, false)) @ rest in
             go env next
     in
     go env (List.map vs ~f:(fun v -> (v, direct)))
 
-let add_param_row_sites env ~direct sites vs =
-  if List.is_empty sites then env
-  else
-    let rec go env = function
-      | [] -> env
-      | (v, is_direct) :: rest ->
-          let existing =
-            Map.find env.param_rows v |> Option.value ~default:empty_param_provenance
-          in
-          let already_present =
-            if is_direct then param_sites_subset ~sub:sites ~sup:existing.direct
-            else
-              param_sites_subset ~sub:sites ~sup:existing.direct
-              || param_sites_subset ~sub:sites ~sup:(existing.direct @ existing.inherited)
-          in
-          if already_present then go env rest
-          else
-            let updated =
-              if is_direct then { existing with direct = merge_param_sites sites existing.direct }
-              else { existing with inherited = merge_param_sites sites existing.inherited }
-            in
-            let env = { env with param_rows = Map.set env.param_rows ~key:v ~data:updated } in
-            let next =
-              match find_row env.row_env v with
-              | Some (Bounds_row { res; _ }) -> List.map res ~f:(fun r -> (r, false)) @ rest
-              | _ -> rest
-            in
-            go env next
-    in
-    go env (List.map vs ~f:(fun v -> (v, direct)))
+let add_param_dim_sites = add_param_sites dim_param_ops
+let add_param_row_sites = add_param_sites row_param_ops
 
 let get_dim_val env var =
   match find_dim env.dim_env var with Some (Solved_dim (Dim { d; _ })) -> Some d | _ -> None
@@ -5617,38 +5619,27 @@ let stable_row_to_string (r : row) =
   in
   "[" ^ String.concat ~sep:", " parts ^ "]"
 
-let dim_opnd_closure env v =
+let opnd_closure (ops : ('v, 'cmp) param_provenance_ops) env v =
   let rec go seen = function
     | [] -> seen
     | w :: rest when Set.mem seen w -> go seen rest
-    | w :: rest -> (
+    | w :: rest ->
         let seen = Set.add seen w in
-        match find_dim env.dim_env w with
-        | Some (Bounds_dim { opnd; _ }) -> go seen (opnd @ rest)
-        | _ -> go seen rest)
+        let _, opnd = ops.find_links env w in
+        go seen (opnd @ rest)
   in
-  go dim_var_set_empty [ v ]
+  go ops.empty_set [ v ]
 
-let row_opnd_closure env v =
-  let rec go seen = function
-    | [] -> seen
-    | w :: rest when Set.mem seen w -> go seen rest
-    | w :: rest -> (
-        let seen = Set.add seen w in
-        match find_row env.row_env w with
-        | Some (Bounds_row { opnd; _ }) -> go seen (opnd @ rest)
-        | _ -> go seen rest)
-  in
-  go row_var_set_empty [ v ]
-
-let collect_dim_param_sites ~origin env v =
-  let opnds = dim_opnd_closure env v in
+let collect_param_sites (ops : ('v, 'cmp) param_provenance_ops) ~origin env v =
+  let opnds = opnd_closure ops env v in
   let upstream = Set.remove opnds v in
-  let own = Map.find env.param_dims v |> Option.value ~default:empty_param_provenance in
+  let map = ops.get_map env in
+  let own = Map.find map v |> Option.value ~default:empty_param_provenance in
   let direct_from_outputs =
     List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
         let sized = subst_row env param_r in
-        if Set.mem (dim_vars_of_row sized) v then param_sites_of_origin ~all:true param_origin
+        if Set.mem (ops.row_vars_of_output sized) v then
+          param_sites_of_origin ~all:true param_origin
         else [])
   in
   let direct =
@@ -5657,14 +5648,12 @@ let collect_dim_param_sites ~origin env v =
   in
   let inherited_from_env =
     Set.fold upstream ~init:own.inherited ~f:(fun acc w ->
-        match Map.find env.param_dims w with
-        | None -> acc
-        | Some { direct = d; inherited = i } -> d @ i @ acc)
+        match Map.find map w with None -> acc | Some { direct = d; inherited = i } -> d @ i @ acc)
   in
   let inherited_from_outputs =
     List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
         let sized = subst_row env param_r in
-        if not (Set.is_empty (Set.inter upstream (dim_vars_of_row sized))) then
+        if not (Set.is_empty (Set.inter upstream (ops.row_vars_of_output sized))) then
           param_sites_of_origin ~all:true param_origin
         else [])
   in
@@ -5674,39 +5663,8 @@ let collect_dim_param_sites ~origin env v =
   in
   { direct; inherited }
 
-let collect_row_param_sites ~origin env v =
-  let opnds = row_opnd_closure env v in
-  let upstream = Set.remove opnds v in
-  let own = Map.find env.param_rows v |> Option.value ~default:empty_param_provenance in
-  let direct_from_outputs =
-    List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
-        let sized = subst_row env param_r in
-        match sized.bcast with
-        | Row_var pv when equal_row_var pv v -> param_sites_of_origin ~all:true param_origin
-        | _ -> [])
-  in
-  let direct =
-    List.dedup_and_sort ~compare:compare_param_site
-      (own.direct @ param_sites_of_origin origin @ direct_from_outputs)
-  in
-  let inherited_from_env =
-    Set.fold upstream ~init:own.inherited ~f:(fun acc w ->
-        match Map.find env.param_rows w with
-        | None -> acc
-        | Some { direct = d; inherited = i } -> d @ i @ acc)
-  in
-  let inherited_from_outputs =
-    List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
-        let sized = subst_row env param_r in
-        match sized.bcast with
-        | Row_var pv when Set.mem upstream pv -> param_sites_of_origin ~all:true param_origin
-        | _ -> [])
-  in
-  let inherited =
-    List.dedup_and_sort ~compare:compare_param_site (inherited_from_env @ inherited_from_outputs)
-    |> List.filter ~f:(fun s -> not (List.mem direct s ~equal:equal_param_site))
-  in
-  { direct; inherited }
+let collect_dim_param_sites = collect_param_sites dim_param_ops
+let collect_row_param_sites = collect_param_sites row_param_ops
 
 let format_param_who ~unnamed ~constrained { direct; inherited } =
   match (format_param_sites direct, format_param_sites inherited) with
