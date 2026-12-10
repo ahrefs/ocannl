@@ -301,7 +301,7 @@ module Conv_window : sig
             emission scope) match on [Repeats]. *)
 end
 
-type conv_site = {
+type conv_site = private {
   c_loops : Ir.Indexing.symbol list;
   c_outer : (Ir.Indexing.symbol * int) list;
   c_kernel : Ir.Indexing.symbol list;
@@ -324,7 +324,8 @@ type conv_site = {
 }
 (** A recognized convolution accumulation site (gh-ocannl-493): the implicit-GEMM row, output
     channel and reduction channel, together with outer output and kernel-window loops. [c_axes]
-    retains the spatial access coefficients. Exposed for tests. *)
+    retains the spatial access coefficients. Private: only {!detect_conv} builds one, so a record
+    update cannot change [c_axes] under the [c_window] witness. Exposed for tests. *)
 
 val detect_conv : Ir.Low_level.t -> conv_site option
 (** Recognize a convolution accumulation nest: the output written at plain distinct iterators, one
