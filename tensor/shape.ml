@@ -5253,8 +5253,14 @@ let error_to_string_hum msg trace =
   in
   (* The ids a text spells: a dimension variable [$<id>] (its name, if any, follows as [:<name>]),
      and a tensor of a trace or check, [n<id>] (an unlabeled tensor's name) or [#<id>], whose id
-     comes from the reserved range. A session tensor's id stays: it is the user's to look up. *)
-  let rename_text s =
+     comes from the reserved range. A session tensor's id stays: it is the user's to look up. A name
+     ([in_name]) -- a shape's, a constraint origin's names and operation, a span a message quotes --
+     never spells a dimension variable or [#<id>], nor an id other than as [Int.to_string] spells
+     it, so a declared name such as [block.$12#1099511627776] or [n01099511627776] stays as written
+     (gh-ocannl-2769). A name holds a trace or check tensor as an [n<id>] word, whole or composed
+     ([pspace:n<id>], a scheme's [applied to n<id>, x]); such a word is renamed wherever it stands,
+     as in solver text, since a name's spelling carries no provenance. *)
+  let rename_ids ~in_name s =
     let len = String.length s in
     let buf = Buffer.create len in
     let is_word c = Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'' in
@@ -5263,12 +5269,18 @@ let error_to_string_hum msg trace =
       if i < len then
         let c = s.[i] in
         let starts =
-          match c with '$' | '#' -> true | 'n' -> i = 0 || not (is_word s.[i - 1]) | _ -> false
+          match c with
+          | '$' | '#' -> not in_name
+          | 'n' -> i = 0 || not (is_word s.[i - 1])
+          | _ -> false
         in
         if starts && i + 1 < len && Char.is_digit s.[i + 1] then (
           let j = digits_end (i + 1) in
           let ends_word = j >= len || not (is_word s.[j]) in
-          (match Int.of_string_opt (String.sub s ~pos:(i + 1) ~len:(j - i - 1)) with
+          let digits = String.sub s ~pos:(i + 1) ~len:(j - i - 1) in
+          (match Int.of_string_opt digits with
+          | Some id when in_name && not (String.equal digits (Int.to_string id)) ->
+              Buffer.add_substring buf s ~pos:i ~len:(j - i)
           | Some id when Char.equal c '$' -> Buffer.add_string buf (var_id id)
           | Some id when id >= reserved_id_base && ends_word ->
               Buffer.add_char buf c;
@@ -5281,6 +5293,38 @@ let error_to_string_hum msg trace =
           go (i + 1))
     in
     go 0;
+    Buffer.contents buf
+  in
+  let rename_text = rename_ids ~in_name:false and rename_name = rename_ids ~in_name:true in
+  (* A message quotes what it names -- a parameter, an einsum spec, a capture label -- so a
+     double-quoted span is a name. [Row.format_param_sites] escapes a quote or backslash inside a
+     parameter's name, so a backslash escapes the next character; an unmatched quote quotes nothing.
+     A name a message interpolates unquoted is read as solver text. *)
+  let rename_message s =
+    let len = String.length s in
+    let buf = Buffer.create len in
+    let solver_text ~pos ~until =
+      Buffer.add_string buf (rename_text (String.sub s ~pos ~len:(until - pos)))
+    in
+    (* Just past the closing quote of a span whose contents start at [j]. *)
+    let rec closing j =
+      if j >= len then None
+      else match s.[j] with '"' -> Some (j + 1) | '\\' -> closing (j + 2) | _ -> closing (j + 1)
+    in
+    let rec go start i =
+      if i >= len then solver_text ~pos:start ~until:len
+      else if Char.equal s.[i] '"' then (
+        match closing (i + 1) with
+        | None -> solver_text ~pos:start ~until:len
+        | Some j ->
+            solver_text ~pos:start ~until:i;
+            Buffer.add_char buf '"';
+            Buffer.add_string buf (rename_name (String.sub s ~pos:(i + 1) ~len:(j - i - 2)));
+            Buffer.add_char buf '"';
+            go j j)
+      else go start (i + 1)
+    in
+    go 0 0;
     Buffer.contents buf
   in
   (* Names are given in reading order, so everything below is sequenced: [List.rev_map] applies [f]
@@ -5349,14 +5393,14 @@ let error_to_string_hum msg trace =
     | Shape_row (r, origin) -> ("row " ^ row r, origin)
   in
   let origin (o : Row.constraint_origin) =
-    let name n = if String.is_empty n then "_" else rename_text n in
+    let name n = if String.is_empty n then "_" else rename_name n in
     let lhs, rhs = pair name o.lhs_name o.rhs_name in
-    let op = Option.value_map o.operation ~default:"" ~f:(fun op -> ": " ^ rename_text op) in
+    let op = Option.value_map o.operation ~default:"" ~f:(fun op -> ": " ^ rename_name op) in
     [%string
       "%{lhs} (%{kind_to_string o.lhs_kind}) with %{rhs} (%{kind_to_string o.rhs_kind})%{op}"]
   in
   let shape (sh : t) =
-    let name = rename_text sh.debug_name in
+    let name = rename_name sh.debug_name in
     let b = row sh.batch in
     let i = row sh.input in
     let o = row sh.output in
@@ -5370,7 +5414,7 @@ let error_to_string_hum msg trace =
     | _ -> 3
   in
   let ordered = List.stable_sort trace ~compare:(fun a b -> Int.compare (rank a) (rank b)) in
-  let header = rename_text msg in
+  let header = rename_message msg in
   let lines =
     map_seq ordered ~f:(function
       | Row.Dim_mismatch [ d ] -> [ "the axis: " ^ dim d ]

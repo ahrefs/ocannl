@@ -4088,14 +4088,22 @@ let register_parameter_output r origin =
 
 let kind_name = function `Batch -> "batch" | `Input -> "input" | `Output -> "output"
 
-let format_param_sites = function
+let format_param_sites sites =
+  (* A quoted name escapes its own quotes and backslashes, so [Shape.error_to_string_hum] can tell
+     where it ends (gh-ocannl-2769). *)
+  let quoted name =
+    "\""
+    ^ String.concat_map name ~f:(function '"' -> "\\\"" | '\\' -> "\\\\" | c -> String.of_char c)
+    ^ "\""
+  in
+  match sites with
   | [] -> None
   | [ { param_name; param_kind } ] ->
-      Some ([%string "parameter \"%{param_name}\" (%{kind_name param_kind})"], false)
+      Some ([%string "parameter %{quoted param_name} (%{kind_name param_kind})"], false)
   | sites ->
       let parts =
         List.map sites ~f:(fun { param_name; param_kind } ->
-            [%string "\"%{param_name}\" (%{kind_name param_kind})"])
+            [%string "%{quoted param_name} (%{kind_name param_kind})"])
       in
       Some ("parameters " ^ String.concat ~sep:", " parts, true)
 
