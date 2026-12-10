@@ -11,6 +11,9 @@
 # leg sees (uname, /boot, dpkg), so the item reads alike on any host; skip off Linux and in WSL.
 # Generated-input readiness checks the same device and toolchain on a box with no fixture store.
 # The absent-fixture control covers fixture-loading readiness when recorded bytes are missing.
+# Absolute fixture operands use the supplied file even outside the store, including paths with
+# spaces. Missing or mismatched bytes are GAPs. Relative paths, wrong suffixes and unknown names
+# are usage errors.
 # gh-ocannl-1433: a fresh worktree's drivers find the box's shared venv (route named, and its
 # absence still a GAP), and the fleet's names for the boxes are taken -- pinned against wake-lab.sh's
 # endpoint map and FLEET_BOXES where this host can read them; a fleet box that measures nothing
@@ -437,6 +440,43 @@ if harness_leg 'default kernel'; then
     report 1 'in a WSL guest the item reads skip and the box stays READY' "rc=$rc"
     sed 's/^/      | /' "$TMP/runs/kernel-wsl"
   fi
+fi
+if harness_leg 'absolute fixture paths'; then
+  external="$TMP/external fixtures"
+  mkdir -p "$external"
+  cp "$TMP/fixtures/mlp_small.safetensors" "$external/"
+  check absolute-ready --box rog-nv --fixture "$external/mlp_small.safetensors" \
+    --fixture-dir "$TMP/no-store"
+  if [ "$rc" = 0 ] &&
+     grep -q '^check-box: fixture mlp_small: ok -- .*MATCH' "$TMP/runs/absolute-ready" &&
+     grep -qx 'check-box: rog-nv: READY (10 items)' "$TMP/runs/absolute-ready"; then
+    report 0 'an absolute fixture path with spaces reads READY without a fixture store'
+  else
+    report 1 'an absolute fixture path with spaces reads READY without a fixture store' "rc=$rc"
+    sed 's/^/      | /' "$TMP/runs/absolute-ready"
+  fi
+
+  check absolute-absent --box rog-nv --fixture "$TMP/missing/mlp_small.safetensors"
+  gap_leg 'a missing absolute fixture is a GAP' absolute-absent 'fixture mlp_small'
+  if grep -Fqx "check-box: fixture mlp_small: GAP -- absent from $TMP/missing" "$TMP/runs/absolute-absent" &&
+     grep -Fq "move it into $TMP/missing only on exit 0" "$TMP/runs/absolute-absent"; then
+    report 0 'the missing fixture and its repair name the requested directory'
+  else
+    report 1 'the missing fixture and its repair name the requested directory'
+  fi
+
+  # A good store copy has the same basename, so falling back to the store would return READY.
+  printf 'x' >>"$external/mlp_small.safetensors"
+  check absolute-mismatch --box rog-nv --fixture "$external/mlp_small.safetensors"
+  gap_leg 'a mismatched absolute fixture is a GAP even with a matching store copy' \
+    absolute-mismatch 'fixture mlp_small'
+
+  check relative-path --box rog-nv --fixture fixtures/mlp_small.safetensors
+  usage_leg 'a relative fixture path exits 2' relative-path 'names no spec'
+  check wrong-suffix --box rog-nv --fixture "$external/mlp_small.bin"
+  usage_leg 'an absolute fixture path with a wrong suffix exits 2' wrong-suffix 'must end in \.safetensors'
+  check unknown-workload --box rog-nv --fixture "$external/nosuch.safetensors"
+  usage_leg 'an absolute fixture path for an unknown workload exits 2' unknown-workload 'names no spec'
 fi
 if harness_leg 'gap: fixtures'; then
   mkdir -p "$TMP/empty-store"
