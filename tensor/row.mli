@@ -234,8 +234,11 @@ type constraint_origin = {
 [@@deriving sexp_of]
 
 (** An entry implements inequalities [res ⊑ v ⊑ opnd] and/or an equality [v = solved]. [res] and
-    [opnd] must be sorted using the [@@deriving compare] comparison. *)
-type dim_entry =
+    [opnd] must be sorted using the [@@deriving compare] comparison. Both entry types are [private]:
+    the [is_in_param] propagation invariant ("every [Bounds_*] entry in a flagged entry's [res] is
+    flagged") and [has_uniq_constr_unless] preservation are held by [Row]'s sealed writers
+    (gh-ocannl-2679). *)
+type dim_entry = private
   | Solved_dim of dim
   | Bounds_dim of {
       is_in_param : bool;
@@ -250,7 +253,7 @@ type dim_entry =
     }
 [@@deriving sexp_of]
 
-type row_entry =
+type row_entry = private
   | Solved_row of t
   | Bounds_row of {
       is_in_param : bool;

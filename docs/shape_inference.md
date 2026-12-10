@@ -207,7 +207,7 @@ Stage 6 (see the termination discipline below).
 The actual shape inference combines row polymorphism with (nominal) subtyping, as known in the type inference literature. The subtyping stems merely from the fact that a dimension-1-no-basis axis can be used in the context of any dimension due to per-axis broadcasting. Row polymorphism stems from broadcasting to more axes: for example, when unifying an unknown (shape) row with a known one, we cannot assume that the unknown row will have just the axes of the known one, because maybe the known row is meant to be broadcasted here to more axes. The combination of row polymorphism with nominal subtyping means that the constraints we are solving are inequalities, both inequalities between rows (the `Row.t` type, i.e. the `row` type above), and between axes/dimensions (the `Row.dim` type). We maintain the inequality ordering between variables in the environment and propagate lower bounds along it during simplification. We also maintain a greatest lower bound on the solution.
 
 ```ocaml
-type dim_entry =
+type dim_entry = private
   | Solved_dim of dim
   | Bounds_dim of {
       is_in_param : bool;
@@ -222,9 +222,16 @@ type dim_entry =
       origin : constraint_origin list;
     }
 
-type row_entry =
+type row_entry = private
   | Solved_row of t
-  | Bounds_row of { res : row_var list; opnd : row_var list; glb : t option; constr : row_constraint }
+  | Bounds_row of {
+      is_in_param : bool;
+      res : row_var list;
+      opnd : row_var list;
+      glb : t option;
+      constr : row_constraint;
+      origin : constraint_origin list;
+    }
 
 type dim_env = dim_entry Map.M(Dim_var).t
 type row_env = row_entry Map.M(Row_var).t
