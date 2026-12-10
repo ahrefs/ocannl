@@ -45,7 +45,7 @@ let minted : (Site_key.t, Tn.t) Hashtbl.t Tn.Weak_table.t = Tn.Weak_table.create
 let owners : int Tn.Weak_table.t = Tn.Weak_table.create 16
 let reset () = Tn.Weak_table.reset minted
 let retained () = Tn.live_entries minted + Tn.live_entries owners
-let () = Tn.before_accessibility_snapshot := reset :: !Tn.before_accessibility_snapshot
+let () = Tn.register_before_accessibility_snapshot reset
 let state_owner (tn : Tn.t) = Tn.Weak_table.find_opt owners tn
 
 (* The carried state's precision: the target's widened to f32, f64 kept. A target that is not a

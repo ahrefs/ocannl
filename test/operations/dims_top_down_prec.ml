@@ -1,14 +1,25 @@
 (* gh-ocannl-2026: isolate layout readiness from shape closure. Ordinary dataless frontend leaves
    close inference when their dims are forced; data-backed leaves already have Specified precision.
-   These record copies deliberately supply known layout dimensions without closing the shape, to
-   exercise Tensor.op's guard. No kernels run: the oracle executes precision inference for values
-   and gradients. *)
+   [known_dims] builds a fresh stand-in node with forced dimensions and its own precision cell (and
+   distinct session id, keeping [Tnode.Registry] unambiguous) rather than copying the operand's
+   node, leaving the operand's shape open to exercise Tensor.op's guard. No kernels run: the oracle
+   executes precision inference for values and gradients. *)
 open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Tn = Ir.Tnode
 
-let known_dims tn = { tn with Tn.dims = Lazy.from_val [| 2 |] }
+let known_dims (tn : Tn.t) =
+  let id = Tensor.get_next_id () in
+  Tensor.bump_next_id id;
+  let tn' =
+    Tn.create
+      (Tn.Prec_cell.get tn.delayed_prec_unsafe)
+      ~id ~label:tn.label ~unpadded_dims:(Lazy.from_val [| 2 |]) ~padding:(Lazy.from_val None) ()
+  in
+  ignore (Lazy.force tn'.dims : int array);
+  tn'
+
 let is_double tn = Ir.Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ir.Ops.double
 let grad t = (Option.value_exn t.Tensor.diff).grad
 

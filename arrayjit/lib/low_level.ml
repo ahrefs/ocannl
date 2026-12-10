@@ -14569,9 +14569,7 @@ let fresh_scatter_accum_id =
 
 let scatter_accum_memo : (string, Tn.t) Hashtbl.t Tn.Weak_table.t = Tn.Weak_table.create 16
 let clear_scatter_accum_memo () = Tn.Weak_table.reset scatter_accum_memo
-
-let () =
-  Tn.before_accessibility_snapshot := clear_scatter_accum_memo :: !Tn.before_accessibility_snapshot
+let () = Tn.register_before_accessibility_snapshot clear_scatter_accum_memo
 
 let scatter_accum_node ~(target : Tn.t) (acc_prec : Ops.prec) : Tn.t =
   let bucket =
@@ -15344,8 +15342,7 @@ let clear_analysis_cache () = analysis_cache := []
 
 (* Entries retain their routines' code, hence their tensor nodes: drop them before an accessibility
    snapshot — the diagnostic reports user-code liveness, not cache retention. *)
-let () =
-  Tn.before_accessibility_snapshot := clear_analysis_cache :: !Tn.before_accessibility_snapshot
+let () = Tn.register_before_accessibility_snapshot clear_analysis_cache
 
 let cached_analyze_proc (static_indices : Indexing.static_symbol list) (llc : t) : analysis =
   match analysis_digest static_indices llc with

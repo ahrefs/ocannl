@@ -30,6 +30,20 @@ solving a variable_ref without the shape writer is a type error: true
 solving a variable_ref to a symbol without the shape writer is a type error: true
 committing a role without the shape writer is a type error: true
 the shape writer has no constructor to forge it with: true
-assigning a node's delayed precision is rejected: the field is not mutable: true
+assigning a node's delayed precision is rejected as a private-type write: true
 a node's precision cell offers no raw setter: true
 deserializing a shape is no longer offered: true
+reading and pattern-matching a tensor node's fields compiles: true
+assigning a tensor node's bounds is rejected as a private-type write: true
+assigning a tensor node's memory_mode_intent is rejected as a private-type write: true
+assigning a tensor node's observable is rejected as a private-type write: true
+assigning a tensor node's context_owned is rejected as a private-type write: true
+assigning a tensor node's host_constant is rejected as a private-type write: true
+assigning a tensor node's zero_valid is rejected as a private-type write: true
+assigning a tensor node's alias_of is rejected as a private-type write: true
+assigning a tensor node's slice_of is rejected as a private-type write: true
+assigning a tensor node's backend_info is rejected as a private-type write: true
+assigning a tensor node's code_name is rejected as a private-type write: true
+a record update of a tensor node is rejected as a private-type construction: true
+a record literal of a tensor node is rejected as a private-type construction: true
+a tensor node's before_accessibility_snapshot ref is hidden: true

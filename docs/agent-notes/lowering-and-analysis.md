@@ -160,7 +160,7 @@ files.
   `inline_complex_computations` does, since the rmw exemption changes what the coverage /
   multiplicity queries count. Two traps: (1) caches
   that retain lowered code keep tensor nodes (and, via pool finalizers, buffers) alive — register
-  a clearer in `Tnode.before_accessibility_snapshot`, or `print_accessible_headers` goldens grow
+  a clearer via `Tnode.register_before_accessibility_snapshot`, or `print_accessible_headers` goldens grow
   phantom "accessible" nodes (this is how the cache was caught); (2) on a hit, still re-run
   `pin_device_written_bounds` — its raising writer-after-settled-reader guard must fire regardless
   of caching.

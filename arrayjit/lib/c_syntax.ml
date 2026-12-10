@@ -10556,9 +10556,7 @@ module C_syntax (B : C_syntax_config) = struct
         else if Tn.Placements.known_not_materialized plc tn then ("Local", false)
         else assert false
       in
-      let backend_info = Sexp.Atom backend_info in
-      if not @@ Utils.sexp_mem ~elem:backend_info tn.backend_info then
-        tn.backend_info <- Utils.sexp_append ~elem:backend_info tn.backend_info;
+      Tn.add_backend_info tn (Sexp.Atom backend_info);
       is_param
     in
     (* Every stored entry is classified (the [backend_info] annotation), touched or not. *)
