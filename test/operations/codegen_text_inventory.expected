@@ -921,7 +921,7 @@ test/operations/compile_stages.ml [as-written lowering; run by @test/operations/
 test/operations/context_handle_refusals.ml [through Ll_test.link; run by @test/operations/runtest-context_handle_refusals]
 test/operations/cost_model_template.ml [through Ll_test.execute; run by @test/operations/runtest-cost_model_template]
 test/operations/cpu_fork_join_chains.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-cpu_fork_join_chains]
-test/operations/cpu_vectorized.ml [through Ll_test.execute; run by @test/operations/runtest-cpu_vectorized]
+test/operations/cpu_vectorized.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-cpu_vectorized]
 test/operations/cuda_launch_reservation.ml [as-written lowering; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-cuda_launch_reservation]
 test/operations/declared_temporaries.ml [through Ll_test.link; run by @test/operations/runtest-declared_temporaries-logged, @test/operations/runtest-declared_temporaries-plain]
 test/operations/default_prefill.ml [through Ll_test.link; run by @test/operations/runtest-default_prefill]

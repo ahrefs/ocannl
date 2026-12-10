@@ -18,3 +18,5 @@ cross-statement x[0] dependency: x matches the materialized serial loop: true
 cross-statement x[0] dependency renders with no independence pragma: true
 independent twin matches the materialized serial loop: true
 independent twin keeps the pragma fallback where the backend has one: true
+independent twin is proven independent: true
+staged code leaves the twin's independence unproven: true

@@ -880,8 +880,9 @@ val loop_iterations_independent : plc:Tnode.Placements.t -> Low_level.t -> op_ve
     [Same_thread] across its index. Across statements of the body too: a read of [x[0]] in one
     statement and a write of [x[i]] in another conflict across iterations, which a per-statement
     read-modify-write check ({!Low_level.has_accumulation}) does not see (gh-ocannl-2762).
-    [Op_legal] is a proof; [Op_unknown] (a dynamic or uninterpretable access, an unproven pair) is
-    not. Raises [Invalid_argument] on any other statement. *)
+    [Op_legal] is a proof; [Op_unknown] (a dynamic or uninterpretable access, an unproven pair, or
+    an effect the access rows do not enumerate: staged code, a barrier, a tile MMA) is not. Raises
+    [Invalid_argument] on any other statement. *)
 
 val op_legality : Low_level.optimized -> optop -> op_verdict
 (** gh-494 waypoint 3: the op-legality oracle. A schedule op is a thread-pairing transform over the

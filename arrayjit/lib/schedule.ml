@@ -6349,11 +6349,27 @@ let loops_independent (opt : Low_level.optimized) ~(syms : Indexing.symbol list)
 
 let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
   match loop with
-  | Low_level.For_loop { index; _ } ->
-      loop_verdict ~plc ~syms:[ index ]
-        ~outside:(Hashtbl.create (module Int))
-        ~licensed:(fun _ _ -> false)
-        loop
+  | Low_level.For_loop { index; _ } -> (
+      (* The access rows are the whole proof only when no effect does memory work they do not
+         enumerate. Scope locals are scalars, whose dependencies the C compiler tracks itself under
+         any pragma; a scope body's accesses are rows of their own; a merge-buffer read is an input
+         the loop does not write. *)
+      let opaque (e : _ Affine.statement_effect) =
+        match e.Affine.e_kind with
+        | Affine.Staged -> Some "staged code, whose accesses are not enumerated"
+        | Affine.Barrier -> Some "a workgroup barrier"
+        | Affine.Mma -> Some "a tile MMA construct"
+        | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare | Affine.Scope_body
+        | Affine.Merge_read _ ->
+            None
+      in
+      match List.find_map (snd (Low_level.affine_relations loop)) ~f:opaque with
+      | Some what -> Op_unknown ("the loop holds " ^ what)
+      | None ->
+          loop_verdict ~plc ~syms:[ index ]
+            ~outside:(Hashtbl.create (module Int))
+            ~licensed:(fun _ _ -> false)
+            loop)
   | _ -> invalid_arg "Schedule.loop_iterations_independent: not a For_loop"
 
 (* [Stage] legality: apply the op on a hermetic copy — [apply_stage]'s precondition surface (source

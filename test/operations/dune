@@ -7095,7 +7095,8 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  arrayjit.context
+  pprint)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

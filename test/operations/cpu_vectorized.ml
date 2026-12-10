@@ -302,4 +302,24 @@ let () =
   p_close "independent twin matches the materialized serial loop" (List.nth_exn twin 1)
     (List.nth_exn twin_serial 1) ~tol:(fun _ -> 0.);
   p "independent twin keeps the pragma fallback where the backend has one"
-    (Bool.equal on_cpu (not (pragma_free "independent_vec")))
+    (Bool.equal on_cpu (not (pragma_free "independent_vec")));
+  (* The proof is only as wide as the access rows: an opaque callback's loads and stores are not
+     among them, so staged code beside the twin's statements must leave independence unproven. *)
+  let verdict ~staged =
+    let i = sym () in
+    let at_i = iter i in
+    let stmts =
+      seq
+        (set_at y at_i (add (get w [| aff [ (2, i) ] 0 |]) (tick i)))
+        (set_at x at_i (mul (c 10.) (tick i)))
+    in
+    let body =
+      if staged then seq stmts (LL.Staged_compilation (fun () -> PPrint.empty)) else stmts
+    in
+    Sched.loop_iterations_independent ~plc:(Ir.Tnode.Placements.create ())
+      (loop_n ~axis:LL.Vectorized i n body)
+  in
+  p "independent twin is proven independent"
+    (Sched.equal_op_verdict Sched.Op_legal (verdict ~staged:false));
+  p "staged code leaves the twin's independence unproven"
+    (match verdict ~staged:true with Sched.Op_unknown _ -> true | _ -> false)
