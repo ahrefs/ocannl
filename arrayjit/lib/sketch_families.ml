@@ -896,10 +896,6 @@ let conv_mma_scope (site : conv_site) =
 type pad_role = Sched.pad_role = Pad_row | Pad_column | Pad_reduction
 type seed_pad = { pad_role : pad_role; pad_extent : int; pad_block : int }
 
-let masked_statement_depth_exclusion =
-  "the masked accumulator transfers around a single reduction block: the per-call barriers remain \
-   and there is no next reduction step to prefetch"
-
 let pad_masks_accumulator = Sched.acc_masked
 let seed_pads_mask_accumulator pads = List.exists pads ~f:(fun sp -> Sched.acc_masked sp.pad_role)
 let block_divides c n = c <= n && n % c = 0
@@ -4547,11 +4543,17 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                                                 Sspace.Refuted w
                                             | None ->
                                                 if
-                                                  matmul_acc_masked site ~bm ~bn
-                                                  && not (gpu_mma_pad_scratch site ~bm ~bn ~bk)
+                                                  (* The stages rotate on the inner K block. An
+                                                     outer reduction can keep the accumulator live
+                                                     even when this rotor makes just one trip. *)
+                                                  bk > site.m_nk
+                                                  || bk = site.m_nk
+                                                     && matmul_acc_masked site ~bm ~bn
                                                 then
                                                   Sspace.Excluded
-                                                    ( masked_statement_depth_exclusion,
+                                                    ( "padded geometry with a single inner K \
+                                                       block: no next staging iteration to \
+                                                       prefetch",
                                                       lazy (leaf { base with sk_depth = d }) )
                                                 else if
                                                   Ir.Ops.prec_in_bytes a_prec < 4
@@ -5585,7 +5587,11 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
                                              if acc_masked p0 && not (conv_window_contracts site)
                                              then
                                                Sspace.Excluded
-                                                 (masked_statement_depth_exclusion, lazy twin)
+                                                 ( "the masked accumulator transfers around a \
+                                                    single reduction block: the per-call barriers \
+                                                    remain and there is no next reduction step to \
+                                                    prefetch",
+                                                   lazy twin )
                                              else if not async_wide then
                                                Sspace.Excluded
                                                  ( "below the async arms' 4-byte element floor: \
