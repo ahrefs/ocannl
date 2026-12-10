@@ -486,9 +486,10 @@ let rec read_nodes (s : LL.scalar_t) =
 (* The reduction's operand, with a read of a materialized node replaced by the node's definition
    while the operand is one read: the masked operand of a max ([where tri a (-inf)] stored, then
    reduced) is only visible through its definition. Only through nodes at the target's precision --
-   the definition then computes where the reduction does, at the same width -- each definition ahead
-   of the read it stands for ([dpos < first], so [go] terminates without a depth cap), and only
-   while the nodes the last one reads have no writer between it and the reduction. *)
+   so the copies between are exact, and the one store the unfolding skips, the last definition's,
+   rounds to that precision, which [restore_store_rounding] puts back -- each definition ahead of
+   the read it stands for ([dpos < first], so [go] terminates without a depth cap), and only while
+   the nodes the last one reads have no writer between it and the reduction. *)
 let operand rt ~(y : Tn.t) ~pos rhs =
   let prec = Lazy.force y.Tn.storage_prec in
   let rec go first s =
@@ -596,6 +597,31 @@ let split rt dom ~pos ~op (s : LL.scalar_t) : (LL.scalar_t * triangle) option =
   let* () = representable dom in
   Some (v, t)
 
+(* gh-ocannl-2730: an unfolded definition stored its value at [y]'s precision, which is the value
+   the composed reduction read; the scan computes the payload at the state's precision, wider for a
+   narrow target. A payload whose own precision widens exactly into [y]'s needs nothing. A read (or
+   literal) exact in f32 is rounded to [y]'s precision in one step, as the composed store does: its
+   value arm computes at [y]'s precision or at f32, both exact for it. Anything else declines:
+   arithmetic, which a [Round_prec] cannot hold and a native narrow backend computes narrow in the
+   composed form; and a wider source (f64), which an f32 value arm rounds twice. *)
+let restore_store_rounding ~(y : Tn.t) ~unfolded (payload : LL.scalar_t) =
+  let prec = Lazy.force y.Tn.storage_prec in
+  let* state = state_prec y in
+  if (not unfolded) || Ops.equal_prec state prec then Some payload
+  else
+    let* own =
+      match payload with
+      | LL.Get (src, _) | LL.Get_dynamic { tn = src; _ } -> Some (Lazy.force src.Tn.storage_prec)
+      | LL.Unop (Ops.Round_prec, (_, t)) -> Some t
+      | LL.Constant c when Float.equal (Int32.float_of_bits (Int32.bits_of_float c)) c ->
+          Some Ops.single
+      | _ -> None
+    in
+    if Ops.widens_exactly ~from:own ~to_:prec then Some payload
+    else if Ops.widens_exactly ~from:own ~to_:Ops.single then
+      Some (LL.Unop (Ops.Round_prec, (payload, prec)))
+    else None
+
 let find_site rt pos (n : nest) : site option =
   let* op, rhs = accumulation n in
   let* _ = neutral op in
@@ -643,6 +669,7 @@ let find_site rt pos (n : nest) : site option =
             (fun s -> Option.some_if (Idx.equal_symbol s r.index) (Idx.Iterator q.index))
             v
         in
+        let* payload = restore_store_rounding ~y ~unfolded:(first < pos) payload in
         let rows =
           List.filter n.loops ~f:(fun lp ->
               not (Idx.equal_symbol lp.index r.index || Idx.equal_symbol lp.index q.index))
