@@ -77,41 +77,41 @@ module DSL_modules =
           let open! NTDSL.O in
             fun ?(k= 2.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.pointmul (last_k := k; x) (TDSL.O.(!.) k))
+                (fun () -> NTDSL.pointmul (last_k := k; x) (NTDSL.O.(!.) k))
         and scaled_renamed =
           let open! NTDSL.O in
             fun ?scale:(s= 3.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.pointmul (last_k := s; x) (TDSL.O.(!.) s))
+                (fun () -> NTDSL.pointmul (last_k := s; x) (NTDSL.O.(!.) s))
         and scaled_shadowed =
           let open! NTDSL.O in
             fun ?k:((k : scale_t)= 4.0) (type scale_t) (_tag : scale_t) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.pointmul (last_k := k; x) (TDSL.O.(!.) k))
+                (fun () -> NTDSL.pointmul (last_k := k; x) (NTDSL.O.(!.) k))
         and scaled_pair =
           let open! NTDSL.O in
             fun ?pair:((a, b)= (1.0, 2.0)) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
                    NTDSL.pointmul (last_pair := (a, b); x)
-                     (TDSL.O.(!.) (a +. b)))
+                     (NTDSL.O.(!.) (a +. b)))
         and scaled_dep =
           let open! NTDSL.O in
             fun ?(k= 2.0) ?(m= Float.mul k 3.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.pointmul (last_k := m; x) (TDSL.O.(!.) m))
+                (fun () -> NTDSL.pointmul (last_k := m; x) (NTDSL.O.(!.) m))
         and scaled_counted =
           let open! NTDSL.O in
             fun ?(k= record_default 5.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.pointmul (last_k := k; x) (TDSL.O.(!.) k))
+                (fun () -> NTDSL.pointmul (last_k := k; x) (NTDSL.O.(!.) k))
         and scaled_opt =
           let open! NTDSL.O in
             fun ?k x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
                    NTDSL.pointmul (last_opt := k; x)
-                     (TDSL.O.(!.) (Option.value ~default:1.0 k)))
+                     (NTDSL.O.(!.) (Option.value ~default:1.0 k)))
         module O =
           struct
             include NTDSL.O

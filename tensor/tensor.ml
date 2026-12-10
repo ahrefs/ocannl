@@ -2929,7 +2929,7 @@ let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
             string prefix_str ^^ space
             ^^ Nd.to_doc_inline ~num_batch_axes ~num_input_axes ~num_output_axes ?axes_spec arr
             ^^ if has_grad then break 1 else empty
-        | _ ->
+        | `Default | `Label_layout _ ->
             Nd.to_doc ~prefix:prefix_str ~labels ~indices arr ^^ if has_grad then break 1 else empty
         )
   in

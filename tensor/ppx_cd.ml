@@ -599,7 +599,7 @@ let lookup_unary_op ~loc un_op =
 let lookup_vec_unary_op ~loc vec_un_op =
   loc
   |> Option.value_or_thunk (Hashtbl.find vec_unary_ops vec_un_op) ~default:(fun () loc ->
-      ( [%expr Shape.Uint4x32_to_prec_uniform],
+      ( [%expr Shape.Uint4x32_to_prec],
         Ast_builder.Default.pexp_extension ~loc
         @@ Location.error_extensionf ~loc
              "ppx_ocannl %%cd: expected a vector unary operator, one of: %s; found: %s"
