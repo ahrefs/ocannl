@@ -1466,7 +1466,13 @@ module Read_site = struct
       | Direct of direct
       | Iterated of direct
           (** The site's index mentions a loop one evaluation iterates: it reads many cells. *)
-    [@@deriving compare, sexp_of]
+    [@@deriving compare]
+
+    (* A direct site prints as its bare payload, as before [Direct] existed: traced records print
+       [read_charge.sites], and the split is a typing move, not a format change. *)
+    let sexp_of_t = function
+      | Direct d -> sexp_of_direct d
+      | Iterated d -> Sexp.List [ Sexp.Atom "Iterated"; sexp_of_direct d ]
   end
 
   include T
