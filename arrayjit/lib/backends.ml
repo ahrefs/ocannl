@@ -634,9 +634,9 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
      the capacity the arenas held by this value hold so far, rounded up to the node's alignment so
      that the padding between tenants cannot eat the room the doubling promised. Sibling-only arenas
      do not count (gh-ocannl-1204): [k] forks each uploading one node take [k] exact pools, not a
-     doubling series. Capacities double: [n] consecutive uploads take O(log n) pools, and the unused
-     room is bounded by the capacity already filled. A node over the per-pool cap gets an exact pool
-     of its own, as before.
+     doubling series. When memory allows, capacities double: [n] consecutive uploads take O(log n)
+     pools, and the unused room is bounded by the capacity already filled. A node over the per-pool
+     cap gets an exact pool of its own. If a speculative arena does not fit, try an exact pool.
 
      Returns the location and the [release] that gives it back if the upload fails: a fresh arena is
      freed and forgotten, a bump into an existing one is rolled back (only if still on top, which it
@@ -678,7 +678,20 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
         in
         let pool_id = device.next_pool_id in
         device.next_pool_id <- pool_id + 1;
-        Backend.alloc_pool device ~pool_id ~size_in_bytes:capacity;
+        let allocate size_in_bytes =
+          Resource_fault_injection.hit
+            ~artifact:(Upload_arena { device_id = device.device_id; pool_id; size_in_bytes })
+            Transfer_pool_before_allocate;
+          Backend.alloc_pool device ~pool_id ~size_in_bytes
+        in
+        let capacity =
+          try
+            allocate capacity;
+            capacity
+          with Schedule_outcome.Device_memory_exhausted _ when capacity > size_in_bytes ->
+            allocate size_in_bytes;
+            size_in_bytes
+        in
         (* A transfer destination is a working buffer, just like [allocate_delta]'s working
            slabs. *)
         Alloc_census.record_pool ~device_id:device.device_id ~pool_id ~constant:false

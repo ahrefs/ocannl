@@ -36,6 +36,7 @@ type ownership_phase =
 
 type artifact =
   | Pool of { device_id : int; pool_id : int; constant : bool option }
+  | Upload_arena of { device_id : int; pool_id : int; size_in_bytes : int }
   | Merge_slab of { device_id : int; size_in_bytes : int }
   | Routine of { name : string }
   | Routine_segment of { routine : string; index : int; count : int }
@@ -53,6 +54,8 @@ type point =
   | Delta_unwind_before_free
   | Link_after_delta
   | Link_batch_before_segment
+  | Transfer_pool_before_allocate
+      (** Immediately before each fresh upload arena allocation attempt, with its requested size. *)
   | Transfer_pool_allocated
   | From_host_before_copy
   | From_host_before_await

@@ -646,6 +646,54 @@ module Host = Suite (struct
   let put ctx tn values = Context.set_values ctx tn values
 end)
 
+(* After a large upload fills its arena, a small upload needs only a fraction of the space it would
+   take to double the arena capacity. Give the device room for exactly the small upload. *)
+let () =
+  Verdict.case "exact upload arena retry" (fun () ->
+      let module AC = Ir.Alloc_census in
+      let module FI = Ir.Resource_fault_injection in
+      let large_len = 4 * Host.len in
+      let large = (Host.fresh_of ~n:large_len "svpc_retry_large").Tensor.value in
+      let small = (Host.fresh_of "svpc_retry_small").Tensor.value in
+      let large_values = Array.init large_len ~f:(Host.value 1) in
+      let small_values = Host.values 2 in
+      let elem_bytes = Ir.Ops.prec_in_bytes Ir.Ops.single in
+      let large_bytes = large_len * elem_bytes and small_bytes = Host.len * elem_bytes in
+      let before = AC.snapshot () in
+      let ctx = ref (Context.set_values (Context.auto ()) large large_values) in
+      Exn.protect
+        ~finally:(fun () -> Context.release !ctx)
+        ~f:(fun () ->
+          let attempts = ref [] in
+          let refuse (event : FI.event) =
+            match (event.point, event.artifact) with
+            | Transfer_pool_before_allocate, Upload_arena { size_in_bytes; _ } ->
+                attempts := size_in_bytes :: !attempts;
+                if size_in_bytes > small_bytes then
+                  raise
+                    (Ir.Schedule_outcome.Device_memory_exhausted
+                       {
+                         backend = backend_name;
+                         requested = size_in_bytes;
+                         free = Some small_bytes;
+                         detail = "injected upload arena memory limit";
+                       })
+            | _ -> ()
+          in
+          ctx :=
+            FI.with_event_callback refuse ~f:(fun () -> Context.set_values !ctx small small_values);
+          p "an oversized upload arena is refused and retried once at the exact size"
+            (List.equal Int.equal (List.rev !attempts) [ large_bytes; small_bytes ]);
+          let after = AC.snapshot () in
+          p "only the two exact upload arenas are recorded"
+            (after.live_working_pools - before.live_working_pools = 2
+            && after.live_working_bytes - before.live_working_bytes = large_bytes + small_bytes);
+          p "both uploads read back after the exact-size retry"
+            (Array.equal Float.equal (Context.get_values !ctx large) large_values
+            && Array.equal Float.equal (Context.get_values !ctx small) small_values));
+      Host.releases_everything ~before
+        "the exact-size retry leaves no pools or context owners after release")
+
 let () = Stdio.printf "device copies\n"
 
 module Device = Suite (struct

@@ -20,6 +20,7 @@ type ownership_phase =
 
 type artifact =
   | Pool of { device_id : int; pool_id : int; constant : bool option }
+  | Upload_arena of { device_id : int; pool_id : int; size_in_bytes : int }
   | Merge_slab of { device_id : int; size_in_bytes : int }
   | Routine of { name : string }
   | Routine_segment of { routine : string; index : int; count : int }
@@ -35,6 +36,7 @@ type point =
   | Delta_unwind_before_free
   | Link_after_delta
   | Link_batch_before_segment
+  | Transfer_pool_before_allocate
   | Transfer_pool_allocated
   | From_host_before_copy
   | From_host_before_await
@@ -64,7 +66,8 @@ type event = { point : point; phase : ownership_phase; artifact : artifact }
 [@@deriving sexp, equal]
 
 let phase_of_point = function
-  | Delta_pool_before_allocate | Merge_slab_before_allocate -> Before_allocate
+  | Delta_pool_before_allocate | Transfer_pool_before_allocate | Merge_slab_before_allocate ->
+      Before_allocate
   | Delta_pool_allocated | Transfer_pool_allocated | Cuda_scratch_allocated -> After_allocate
   | From_host_before_copy | To_host_before_copy -> Before_transfer
   | From_host_before_await | Init_from_device_before_await | Transfer_cleanup_before_await
@@ -89,8 +92,8 @@ let is_async_sync_point = function
   | Finalize_before_await ->
       true
   | Delta_pool_before_allocate | Delta_pool_allocated | Delta_unwind_before_free | Link_after_delta
-  | Link_batch_before_segment | Transfer_pool_allocated | From_host_before_copy
-  | To_host_before_copy | Merge_slab_before_allocate | Finalize_before_free
+  | Link_batch_before_segment | Transfer_pool_before_allocate | Transfer_pool_allocated
+  | From_host_before_copy | To_host_before_copy | Merge_slab_before_allocate | Finalize_before_free
   | Schedule_cache_before_lock | Schedule_cache_before_regime_commit | Schedule_cache_before_commit
   | Schedule_cache_before_replay | Autotune_before_winner_replay | Run_before_launch
   | Cuda_scratch_allocated | Cuda_scratch_freed | Graph_capture_begin | Graph_capture_launch

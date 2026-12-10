@@ -74,6 +74,10 @@ a None-intent upload reuses spare capacity in an On_device arena: true
 the cross-intent upload reads back its own values: true
 earlier On_device uploads stay intact after cross-intent reuse: true
 releasing cross-intent reuse context leaves no working pools or context owners: true
+an oversized upload arena is refused and retried once at the exact size: true
+only the two exact upload arenas are recorded: true
+both uploads read back after the exact-size retry: true
+the exact-size retry leaves no pools or context owners after release: true
 device copies
 24 uploads took at most 1 + ceil(log2 24) working pools: true
 the uploads' pools hold at most twice the bytes uploaded: true
