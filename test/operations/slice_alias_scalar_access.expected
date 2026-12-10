@@ -1,0 +1,7 @@
+no lowered access names a slice view itself: true
+[1] view, empty projection: the write lands in the parent's bound row alone: true
+[1] view, empty projection: a read through the write view returns the written value: true
+[1] view, empty projection: a read through the read view returns its bound row's seed: true
+rank-0 view, [0] projection: the write lands in the parent's bound row alone: true
+rank-0 view, [0] projection: a read through the write view returns the written value: true
+rank-0 view, [0] projection: a read through the read view returns its bound row's seed: true

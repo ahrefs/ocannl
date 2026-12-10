@@ -763,6 +763,13 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
             %{idcs}"]);
     idcs
   in
+  (* Conform at the view, before [resolve_alias] prepends its batch index: the parent's rank is the
+     view's plus one ([slice_alias_eligible]), so the empty projection on a [1] view of a [3; 1]
+     parent addresses parent[batch, 0], and [0] on a rank-0 view of a [3] parent addresses
+     parent[batch]. On a node that is no view this is [conform_rank] alone. *)
+  let resolve_view (tn : Tn.t) (idcs : Indexing.axis_index array) =
+    resolve_alias tn (conform_rank tn idcs)
+  in
   (* [clamp] (gh-504): when [Some (accum, sizes, conds)], prepend to [conds] the clamp range guards
      of this access, computed on the semantic (pre-padding-shift) indices. *)
   let get ?clamp (buffer : buffer) (idcs : Indexing.axis_index array) : Low_level.scalar_t =
@@ -770,12 +777,11 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
     let buffer, idcs =
       match buffer with
       | Node tn ->
-          let parent, idcs = resolve_alias tn idcs in
+          let parent, idcs = resolve_view tn idcs in
           (Node parent, idcs)
-      | Merge_buffer _ -> (buffer, idcs)
+      | Merge_buffer tn -> (buffer, conform_rank tn idcs)
     in
     let tn = match buffer with Node tn -> tn | Merge_buffer tn -> tn in
-    let idcs = conform_rank tn idcs in
     Option.iter clamp ~f:(fun (accum, sizes, conds) ->
         conds := clamp_conds ~accum ~sizes tn idcs @ !conds);
     (* The same projection can be used to access a padded or a non-padded tensor. *)
@@ -787,8 +793,7 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
   let set ?clamp ?margin_writes (tn : Tn.t) (idcs : Indexing.axis_index array)
       (llsc : Low_level.scalar_t) : Low_level.t =
     (* Write-through a slice-alias view goes to the parent buffer (gh-ocannl-293 293a). *)
-    let tn, idcs = resolve_alias tn idcs in
-    let idcs = conform_rank tn idcs in
+    let tn, idcs = resolve_view tn idcs in
     Option.iter clamp ~f:(fun (accum, sizes, conds) ->
         let covered_write = ref false in
         conds := clamp_conds ~covered_write ~accum ~sizes tn idcs @ !conds;
@@ -1613,9 +1618,7 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
              buffer and is excluded from [ctx_buffers] -- would be a write target the backend cannot
              link. The parent is unpadded by alias eligibility, and its precision matches the
              slice's, so [length] (computed from [lhs.storage_prec] above) stays correct. *)
-          (* Restore the singleton coordinate before prepending the slice's batch index:
-             the empty projection on a [1] view addresses parent[batch, 0]. *)
-          let lhs, lhs_idcs = resolve_alias lhs (conform_rank lhs lhs_idcs) in
+          let lhs, lhs_idcs = resolve_view lhs lhs_idcs in
           Set_from_vec
             {
               tn = lhs;

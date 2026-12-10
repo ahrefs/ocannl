@@ -17531,6 +17531,24 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2768: scalar get/set through slice-alias views conform the view's rank before its batch
+; index is prepended, executed on hand-built records.
+
+(test
+ (name slice_alias_scalar_access)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules slice_alias_scalar_access)
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.ll_builders
+  arrayjit.verdict
+  arrayjit.context
+  ll_test))
+
 (test
  (name slice_materialization_order)
  (package neural_nets_lib)
