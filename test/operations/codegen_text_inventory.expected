@@ -306,6 +306,7 @@ test/operations/narrow_storage_compute.ml [run by @test/operations/runtest-narro
     "vector_size"
 test/operations/online_softmax_block_mma.ml [run by @test/operations/runtest-online_softmax_block_mma]
     "simdgroup_multiply_accumulate"
+test/operations/op_syntax_idents.ml [renders generated text in memory; run by @test/operations/runtest-op_syntax_idents]
 test/operations/op_table_compile.ml [run by @test/operations/runtest-op_table_compile; also pins text this scan cannot name: untraced callback, opaque aggregate component, mutation or unseen buffer write]
 test/operations/reduction_accumulator_residency.ml [run by @test/operations/runtest-reduction_accumulator_residency; also pins text this scan cannot name: computed fragment, untraced callback]
     " " ^ ...
@@ -757,6 +758,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-n3_fwd_with_prec-unoptimized
 @test/operations/runtest-narrow_storage_compute
 @test/operations/runtest-online_softmax_block_mma
+@test/operations/runtest-op_syntax_idents
 @test/operations/runtest-op_table_compile
 @test/operations/runtest-reduction_accumulator_residency
 @test/operations/runtest-reserved_routine_names

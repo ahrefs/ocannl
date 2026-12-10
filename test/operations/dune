@@ -13260,6 +13260,14 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ ; ocannl-backend: none -- instantiates C_syntax dialects in memory without selecting a backend.
+ (name op_syntax_idents)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules op_syntax_idents)
+ (libraries base pprint arrayjit.ir arrayjit.utils arrayjit.verdict))
+
 ; op_table_compile (gh-ocannl-1731): every in-domain (operator, precision) arm of the selected
 ; backend's operator tables renders and compiles, under every numerics policy's compute precision.
 ; gh-ocannl-1768: its explicit-SIMD and select-blend renderings too, under builtin parameter guards.
