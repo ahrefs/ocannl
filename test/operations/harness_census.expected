@@ -500,6 +500,7 @@ tools/test-test-run-lifecycle.sh	tools/sweep.sh
 tools/test-test-run-lifecycle.sh	tools/test-run.sh
 tools/test-test-run-lifecycle.sh	tools/test-test-run-common.sh
 tools/test-test-run-lifecycle.sh	tools/test-test-run-lifecycle.sh
+tools/test-test-run-options.sh	bin/device_props.ml
 tools/test-test-run-options.sh	scripts/harness-support.sh
 tools/test-test-run-options.sh	scripts/process-group.sh
 tools/test-test-run-options.sh	scripts/setup-ocaml-env.sh

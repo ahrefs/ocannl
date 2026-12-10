@@ -6332,7 +6332,9 @@ case $sub in
       probe_prog=${DUNE_BUILD_DIR:-_build}
       case $probe_prog in /*) ;; *) probe_prog=$PWD/$probe_prog ;; esac
       probe_prog=$probe_prog/default/bin/device_props.exe
-      if ! env -u OCAMLPARAM "$DUNE" build ./bin/device_props.exe </dev/null >"$run_dir/device-probe-build.log" 2>&1 ||
+      # Without the caller's OCAMLPARAM, retried once under a constructor probe
+      # (batch_helper_build, tools/batch-backends.sh).
+      if ! batch_helper_build "$run_dir/device-probe-build.log" "$DUNE" build ./bin/device_props.exe ||
          [ ! -x "$probe_prog" ]; then
         printf 'not probed: %s did not build (%s)\n' "$probe_prog" "$run_dir/device-probe-build.log" \
           >>"$run_dir/device-probe"
