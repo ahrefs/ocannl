@@ -51,14 +51,15 @@
     to flag; that is prose, and prose is not a print. Extension payloads are {e not} skipped — a
     [%cd] or [%expect] payload is code, or is the golden text of one.
 
-    {1 Every claim-shaped literal, not only those applied to a [printf]}
+    {1 Claim-shaped literals and stderr diagnostics}
 
-    What the check fails on is the literal, wherever it sits; which function receives it is reported
-    but decides nothing. The alternative — flag only what is applied to a printing function — is
-    evaded by any wrapper, including the [let p name b = Stdio.printf "%s: %b\n" name b] helpers
-    several tests defined before {!Verdict} existed. Those helpers are the exact population this
-    ratchet exists to keep from regrowing, so a claim-shaped format string in a test source is
-    either an assertion or, by exemption, a documented exception.
+    The check reads claim-shaped literals wherever they sit, including wrappers such as
+    [let p name b = Stdio.printf "%s: %b\n" name b]. One exception covers a decoded literal passed
+    as the first positional argument of a direct call spelled [Stdio.eprintf], [Printf.eprintf], or
+    [Stdlib.Printf.eprintf]. Its head must contain [(not part of the golden)] and end in [=] before
+    the final [%b], allowing whitespace. These diagnostics write to stderr, outside the stdout
+    golden diff. The allowlist is based on the written path, without resolving aliases or shadowing.
+    Other literals still go through the claim check.
 
     {1 Success trailers (gh-ocannl-1449)}
 
@@ -273,6 +274,10 @@ let is_trailer_literal text =
   List.exists (String.split ~on:'\n' text)
     ~f:(String.is_prefix ~prefix:Verdict.success_trailer_prefix)
 
+let is_stderr_printer = function
+  | [ ("Stdio" | "Printf"); "eprintf" ] | [ "Stdlib"; "Printf"; "eprintf" ] -> true
+  | _ -> false
+
 (** [scan content] reads one source. Raises if [content] does not parse: a reader that cannot read
     its input must say so rather than report an empty census. *)
 let scan content =
@@ -301,17 +306,29 @@ let scan content =
                         if is_trailer_literal value then
                           hand_rolled_trailers :=
                             (text.pexp_loc.loc_start.pos_lnum, name) :: !hand_rolled_trailers));
-                List.iter arguments ~f:(fun (_, argument) ->
+                List.iteri arguments ~f:(fun index (label, argument) ->
                     if Option.is_some (Read.string_literal argument) then
-                      Hashtbl.set printers ~key:argument.pexp_loc.loc_start.pos_cnum ~data:name)
+                      let stderr_format =
+                        match (index, label) with
+                        | 0, Nolabel -> is_stderr_printer path
+                        | _ -> false
+                      in
+                      Hashtbl.set printers ~key:argument.pexp_loc.loc_start.pos_cnum
+                        ~data:(name, stderr_format))
             | None -> ())
         | _ -> ());
         (match Read.string_literal expr with
         | Some value -> (
             Int.incr literals;
+            let start = expr.pexp_loc.loc_start in
+            let printer = Hashtbl.find printers start.pos_cnum in
             match claim_site value with
+            | Some (_, _, head)
+              when Option.exists printer ~f:snd
+                   && String.is_suffix (String.rstrip head) ~suffix:"="
+                   && String.is_substring head ~substring:"(not part of the golden)" ->
+                ()
             | Some (label, kind, head) ->
-                let start = expr.pexp_loc.loc_start in
                 sites :=
                   {
                     label;
@@ -321,7 +338,7 @@ let scan content =
                     line = start.pos_lnum;
                     column = start.pos_cnum - start.pos_bol;
                     position = start.pos_cnum;
-                    printer = Hashtbl.find printers start.pos_cnum;
+                    printer = Option.map printer ~f:fst;
                   }
                   :: !sites
             | None -> ())
