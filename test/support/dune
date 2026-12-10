@@ -96,6 +96,14 @@
   arrayjit.ir
   arrayjit.verdict))
 
+(library
+ (name ir_walkers)
+ (package neural_nets_lib)
+ (modules ir_walkers)
+ (libraries arrayjit.ir)
+ (preprocess
+  (pps ppx_enumerate)))
+
 ; Source scanners pay for ppxlib and compiler-libs; runtime tests do not.
 
 (library

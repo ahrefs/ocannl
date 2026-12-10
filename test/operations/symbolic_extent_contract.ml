@@ -42,14 +42,8 @@ let range = 4
 let width = 3
 let extents = [ 0; 2; range ]
 
-let find_accum ?(f = fun _ -> true) asgns =
-  Asgns.find_map_leaves asgns ~f:(fun leaf ->
-      match leaf with
-      | Asgns.Accum_op { rhs; _ } when f rhs -> Some leaf
-      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
-
 let accum_of t =
-  Asgns.Leaf (Option.value_exn ~here:[%here] (find_accum (Train.forward t).Asgns.asgns))
+  Asgns.Leaf (Option.value_exn ~here:[%here] (Ir_walkers.find_accum (Train.forward t).Asgns.asgns))
 
 let non_initializing = function
   | Asgns.Leaf (Accum_op r) -> Asgns.Leaf (Accum_op { r with initialize_neutral = false })
@@ -218,7 +212,7 @@ let () =
   let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad in
   let rev_sides =
     match
-      find_accum
+      Ir_walkers.find_accum
         ~f:(function Asgns.Rev_sides _ -> true | _ -> false)
         (Option.value_exn ~here:[%here] cat.Tensor.diff).Tensor.backprop.Asgns.asgns
     with
