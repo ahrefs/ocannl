@@ -23,9 +23,18 @@ let transform_dsl_binding ~loc ~dsl_name binding =
   in
   (params, { binding with pvb_expr })
 
+(* The parameters a binding's own function declares, seen through the type constraints around it:
+   [((fun ?label x -> ...) : _)] declares [?label] as much as [fun ?label x -> ...] does. A function
+   the body returns is not looked into: its parameters are the returned operation's own. *)
+let rec declared_params expr =
+  match expr.pexp_desc with
+  | Pexp_function (params, _, _) -> params
+  | Pexp_constraint (expr, _) | Pexp_coerce (expr, _, _) -> declared_params expr
+  | _ -> []
+
 (* Module-level expansion: create module bindings for TDSL and NTDSL. *)
 let str_expander ~loc:pstr_loc ~path:_ str_items =
-  let transform_op_binding params binding =
+  let transform_op_binding ~declared params binding =
     let loc = binding.pvb_loc in
     let label_p =
       { pparam_loc = loc; pparam_desc = Pparam_val (Optional "label", None, [%pat? label]) }
@@ -59,7 +68,7 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
        than on the user's code (gh-ocannl-2755). Adopting the binding's parameter instead would
        force the wrapper's [string list option] onto whatever type the binding gave it. *)
     let label_clash =
-      List.find params ~f:(function
+      List.find declared ~f:(function
         | { pparam_desc = Pparam_val ((Labelled "label" | Optional "label"), _, _); _ } -> true
         | _ -> false)
     in
@@ -93,8 +102,9 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
       @@ List.concat_map str_items ~f:(function
         | { pstr_desc = Pstr_value (Nonrecursive, bindings); pstr_loc = loc; _ } ->
             List.map bindings ~f:(fun binding ->
+                let declared = declared_params binding.pvb_expr in
                 let params, binding = transform_dsl_binding ~loc ~dsl_name binding in
-                let op_binding = transform_op_binding params binding in
+                let op_binding = transform_op_binding ~declared params binding in
                 (binding, op_binding))
         | { pstr_loc = loc; _ } ->
             let pat = Ast_helper.Pat.var ~loc { txt = "syntax_error"; loc } in
