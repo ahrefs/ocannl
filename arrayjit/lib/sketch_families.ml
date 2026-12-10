@@ -2728,6 +2728,17 @@ let gpu_mma_fragment (site : matmul_site) ~bm ~bn ~bk =
 let gpu_mma_pad_scratch (site : matmul_site) ~bm ~bn ~bk =
   bk > 0 && matmul_acc_masked site ~bm ~bn && reduction_blocks_repeat site ~bk
 
+(* gh-ocannl-1786: whether the k-block loop a staged geometry's [bk > 0] split mints runs at least
+   twice — the loop a depth twin's stages rotate on. Unlike [reduction_blocks_repeat], an outer
+   contraction loop ([m_ko]) does not count: it keeps the accumulator live but gives the rotor no
+   next block to prefetch. *)
+let inner_k_blocks_repeat (site : matmul_site) ~bk = bk > 0 && blocks_of site.m_nk bk >= 2
+
+(* Whether a staged GPU geometry pads anything: the reduction ([bk] not dividing [m_nk]) or the
+   accumulator's rows or columns ([matmul_acc_masked]). *)
+let gpu_mma_padded (site : matmul_site) ~bm ~bn ~bk =
+  (bk > 0 && site.m_nk % bk <> 0) || matmul_acc_masked site ~bm ~bn
+
 (* gh-ocannl-1706: the CPU whole-triple form ([cpu_mma_sketch_schedule]) sinks its rows and columns
    under the outer contraction loops, which then enclose the [Tile_mma] without indexing the
    accumulator: an [m_ko] loop of two or more iterations contracts it into a [rows x m_nj] fragment.
@@ -4546,9 +4557,8 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                                                   (* The stages rotate on the inner K block. An
                                                      outer reduction can keep the accumulator live
                                                      even when this rotor makes just one trip. *)
-                                                  bk > site.m_nk
-                                                  || bk = site.m_nk
-                                                     && matmul_acc_masked site ~bm ~bn
+                                                  (not (inner_k_blocks_repeat site ~bk))
+                                                  && gpu_mma_padded site ~bm ~bn ~bk
                                                 then
                                                   Sspace.Excluded
                                                     ( "padded geometry with a single inner K \
@@ -5584,13 +5594,18 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
                                          | Some w, _ -> Sspace.Refuted w
                                          | None, (Sspace.Refuted _ as refuted) -> refuted
                                          | None, _ ->
-                                             if acc_masked p0 && not (conv_window_contracts site)
+                                             if
+                                               (* The stages rotate on the kernel-window loop, each
+                                                  trip staging the whole reduction; without one that
+                                                  repeats, a padded twin (any pad, reduction-only
+                                                  included) has nothing to prefetch. *)
+                                               (not (List.is_empty (conv_pads site p0)))
+                                               && not (conv_window_contracts site)
                                              then
                                                Sspace.Excluded
-                                                 ( "the masked accumulator transfers around a \
-                                                    single reduction block: the per-call barriers \
-                                                    remain and there is no next reduction step to \
-                                                    prefetch",
+                                                 ( "padded geometry with no repeating \
+                                                    kernel-window loop: no next staging iteration \
+                                                    to prefetch",
                                                    lazy twin )
                                              else if not async_wide then
                                                Sspace.Excluded

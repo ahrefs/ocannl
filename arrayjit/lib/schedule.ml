@@ -3991,6 +3991,7 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
     to persistent simdgroup fragments; unsupported backend calls keep the local-array fallback. *)
 let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_level.optimized) :
     Low_level.optimized =
+  (* Bound before [let open Low_level], whose [apply_op : Ops.op -> ...] shadows this module's. *)
   let apply_loop_op = apply_op in
   let open Low_level in
   (* [Tensorize] currently identifies one micro-kernel site per scheduled routine. Keep contraction
