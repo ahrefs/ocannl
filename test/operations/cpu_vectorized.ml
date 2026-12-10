@@ -249,3 +249,57 @@ let () =
   let has s = String.is_substring src ~substring:s in
   p "gather with a loop-carried index renders serially"
     (not (has "__builtin_memcpy" || has "reinterpret_cast"))
+
+(* gh-ocannl-2762: a dependency between statements. The first statement reads [x[0]] and the second
+   writes [x[i]], so iteration 0 overwrites the cell every later iteration reads. Neither statement
+   reads its own target, and the explicit SIMD rendering declines the mismatched index vectors, so
+   the loop reaches the pragma fallback, whose independence pragma would let the compiler hoist the
+   [x[0]] load across the stores. The twin reads [w[2i]] instead, a node the loop does not write:
+   independence is provable there, so the fallback still annotates on backends that have pragmas.
+   [x[0]] starts at 100, apart from every value the loop writes; [y]'s per-lane addend distinguishes
+   every store. *)
+let () =
+  let open Ll_test in
+  let n = split_factor in
+  let node = node_factory ~first_id:27620 ~dims:[| n |] () in
+  let x = node "carried_x" in
+  let y = node "carried_y" in
+  let w = node ~dims:[| 2 * n |] "carried_w" in
+  List.iter [ x; y; w ] ~f:materialize;
+  let initial_x = blank n in
+  initial_x.(0) <- 100.;
+  let w_values = Array.init (2 * n) ~f:(fun j -> Float.of_int (1000 + j)) in
+  let run ~name ~carried axis =
+    let i = sym () in
+    let at_i = iter i in
+    let read = if carried then get x [| fixed 0 |] else get w [| aff [ (2, i) ] 0 |] in
+    let body = seq (set_at y at_i (add read (tick i))) (set_at x at_i (mul (c 10.) (tick i))) in
+    let optimized = optimize ~name (loop_n ~axis i n body) in
+    execute ~name optimized
+      ~seed:[ (x, Array.copy initial_x); (y, blank n); (w, w_values) ]
+      ~read:[ x; y ]
+  in
+  let pragma_free name =
+    not (String.is_substring (Generated.main_logic (Generated.read name)) ~substring:"#pragma")
+  in
+  let serial = run ~name:"carried_serial" ~carried:true LL.Serial in
+  let vectorized = run ~name:"carried_vec" ~carried:true LL.Vectorized in
+  let expected_y =
+    Array.init n ~f:(fun j -> (if j = 0 then 100. else 10.) +. Float.of_int (j + 1))
+  in
+  let expected_x = Array.init n ~f:(fun j -> 10. *. Float.of_int (j + 1)) in
+  p_close "serial loop reads x[0] as the first iteration wrote it" (List.nth_exn serial 1)
+    expected_y ~tol:(fun _ -> 0.);
+  p_close "serial loop writes every x[i]" (List.hd_exn serial) expected_x ~tol:(fun _ -> 0.);
+  p_close "cross-statement x[0] dependency: y matches the materialized serial loop"
+    (List.nth_exn vectorized 1) (List.nth_exn serial 1) ~tol:(fun _ -> 0.);
+  p_close "cross-statement x[0] dependency: x matches the materialized serial loop"
+    (List.hd_exn vectorized) (List.hd_exn serial) ~tol:(fun _ -> 0.);
+  p "cross-statement x[0] dependency renders with no independence pragma"
+    (pragma_free "carried_vec");
+  let twin_serial = run ~name:"independent_serial" ~carried:false LL.Serial in
+  let twin = run ~name:"independent_vec" ~carried:false LL.Vectorized in
+  p_close "independent twin matches the materialized serial loop" (List.nth_exn twin 1)
+    (List.nth_exn twin_serial 1) ~tol:(fun _ -> 0.);
+  p "independent twin keeps the pragma fallback where the backend has one"
+    (Bool.equal on_cpu (not (pragma_free "independent_vec")))

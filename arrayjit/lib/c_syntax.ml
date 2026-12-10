@@ -7083,6 +7083,19 @@ module C_syntax (B : C_syntax_config) = struct
                       else
                         match B.vectorize_pragma with
                         | [] -> (serial_loop ctx loop) ()
+                        | _
+                          when (* gh-ocannl-2762: [has_accumulation] sees a statement reading its
+                                  own target; a dependency between statements -- [x[0]] read in one,
+                                  [x[i]] written in another -- needs the affine proof the schedule
+                                  oracle runs for a [Vectorized] retype. Unproven, the loop renders
+                                  serially rather than assert independence. *)
+                               not
+                                 (Schedule.equal_op_verdict Schedule.Op_legal
+                                    (Schedule.loop_iterations_independent
+                                       ~plc:ctx.current_placements
+                                       (Low_level.For_loop { index = i; from_; to_; body; axis })))
+                          ->
+                            (serial_loop ctx loop) ()
                         | lines ->
                             (serial_loop ctx
                                ~leading_doc:(separate_map hardline string lines ^^ hardline)
