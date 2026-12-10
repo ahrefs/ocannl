@@ -276,6 +276,7 @@ struct
   let classify_failure _phase _exn = None
   let bounded_await = None
   let align_timing_queue _device ~await:_ = None
+  let complete_timing_identity _device identity = identity
   let thread_scratch_limit _device = None
 
   let make_context ?(ctx_buffers = Map.empty (module Tnode)) ?optimize_ctx device =
@@ -427,6 +428,13 @@ end
     adding a scheduler) backends based on the {!Low_level} IR. *)
 module type Lowered_backend = sig
   include Backend_device_common
+
+  val complete_timing_identity :
+    device -> Backend_intf.timing_identity -> Backend_intf.timing_identity
+  (** gh-ocannl-1026: adds the toolchain observations that need no driver query -- a compiler probe,
+      file contents -- to what {!Backend_device_common.timing_identity} answered for [device]. The
+      device-init deadline bounds driver queries, so [Backends] calls this outside it, right after
+      the guarded [timing_identity]. Identity by default. *)
 
   val bounded_await : (device -> seconds:float -> bool) option
   (** gh-ocannl-2134: the backend's own body for {!Backend_intf.Backend.await_within}, without the

@@ -6405,6 +6405,10 @@ let exempt_leg_gate_calls : (string * int * string) list =
       1,
       "delegates to Backend_intf.backend_facts.seeds_untuned_default, independent of gradient \
        residency" );
+    ( "test/operations/schedule_cache_device.ml:Schedule_cache_hip.dependency_list_available",
+      1,
+      "asks hiprtc whether it lists the headers of a compile of the test's own header, independent \
+       of the HIP backend's probe of the kernel prelude whose digest the claims check" );
     ( "test/operations/schedule_conv_gemm.ml:Autotune.c_noc",
       1,
       "gh-ocannl-1794 exemplar: reads the conv site's output-channel extent from a fresh lowering \

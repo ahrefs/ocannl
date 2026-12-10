@@ -115,7 +115,7 @@ let read_lines path =
     ~f:(fun () -> Stdio.In_channel.read_lines path)
     ~finally:(fun () -> Stdlib.Sys.remove path)
 
-let run_child ?(extra_flags = []) ~deadline ~mode () =
+let run_child ?(extra_flags = []) ?(extra_env = []) ~deadline ~mode () =
   let exe = Stdlib.Sys.executable_name in
   let out = Stdlib.Filename.temp_file "ocannl-hip-init-" ".out" in
   let err = Stdlib.Filename.temp_file "ocannl-hip-init-" ".err" in
@@ -125,7 +125,8 @@ let run_child ?(extra_flags = []) ~deadline ~mode () =
     Array.of_list
       ((exe :: ("--ocannl_device_init_deadline=" ^ deadline) :: extra_flags) @ [ "child"; mode ])
   in
-  let pid = Unix.create_process exe argv Unix.stdin fd_out fd_err in
+  let env = Array.append (Array.of_list extra_env) (Unix.environment ()) in
+  let pid = Unix.create_process_env exe argv env Unix.stdin fd_out fd_err in
   Unix.close fd_out;
   Unix.close fd_err;
   let _, status = Unix.waitpid [] pid in
@@ -150,9 +151,11 @@ let concurrent_metadata_single_read () =
      guarantees the cold-cache overlap actually ran. *)
   let rec attempt n =
     let status, out, err =
+      (* One visible device: a timing identity reads every device's attributes once, so the
+         single-read pin is per device, and a second GPU would count its own. *)
       run_child
         ~extra_flags:[ "--ocannl_hip_scratch_validation=true" ]
-        ~deadline:"4" ~mode:"concurrent-metadata" ()
+        ~extra_env:[ "HIP_VISIBLE_DEVICES=0" ] ~deadline:"4" ~mode:"concurrent-metadata" ()
     in
     let exited_0 = match status with Unix.WEXITED 0 -> true | _ -> false in
     let says line = List.mem out line ~equal:String.equal in

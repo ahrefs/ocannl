@@ -73,6 +73,27 @@ let () =
   p_none "missing, malformed and placeholder UUIDs decline identity"
     [ ""; registry ""; registry "not-a-uuid"; registry "00000000-0000-0000-0000-000000000000" ]
     ~f:(fun text -> Option.is_some (host text));
+  (* gh-ocannl-1026: a package manager replaces a header by one of equal length and restores its
+     timestamp; only the content can tell the two apart. *)
+  let header = Stdlib.Filename.temp_file "ocannl_header_digest_" ".h" in
+  let { Unix.st_mtime; st_atime; _ } = Unix.stat header in
+  let write data =
+    Stdio.Out_channel.write_all header ~data;
+    Unix.utimes header st_atime st_mtime
+  in
+  write "#define PROBE_VALUE 1\n";
+  let original = Utils.files_content_digest [ header ] in
+  write "#define PROBE_VALUE 2\n";
+  let replaced = Utils.files_content_digest [ header ] in
+  write "#define PROBE_VALUE 1\n";
+  let restored = Utils.files_content_digest [ header ] in
+  Stdlib.Sys.remove header;
+  p "an equal-length header replacement under a restored mtime moves the content digest"
+    (Option.is_some original && not (Option.equal String.equal original replaced));
+  p "unchanged header content keeps the content digest"
+    (Option.is_some original && Option.equal String.equal original restored);
+  p "an unreadable header leaves the content digest unavailable"
+    (Option.is_none (Utils.files_content_digest [ header ]));
   clean cache_dir;
   clean absent_cache_dir;
   let x = TDSL.ndarray [| 1.; 2.; 3.; 4. |] ~label:[ "device_identity_x" ] ~output_dims:[ 4 ] () in
@@ -172,6 +193,165 @@ let () =
         (Option.is_some
            (Option.bind (Context.timing_identity ctx) ~f:(fun i ->
                 Option.bind i.toolchain_signature ~f:driver_build_of_signature))));
+  (* gh-ocannl-1026: each toolchain observation is checked against a source the backend does not
+     read it from -- procfs, the process's own mappings, the file's bytes, the loader's symbol
+     resolution -- so a reader that returned nothing, or a plausible wrong value, fails the
+     claim. *)
+  let observed_signature () =
+    Option.bind (Context.timing_identity ctx) ~f:(fun i -> i.toolchain_signature)
+  in
+  let field name =
+    let fields =
+      match Option.map (observed_signature ()) ~f:Sexplib.Sexp.of_string with
+      | Some (Sexp.List (Sexp.Atom _ :: fields)) | Some (Sexp.List fields) -> fields
+      | _ -> []
+    in
+    List.find_map fields ~f:(function
+      | Sexp.List [ Sexp.Atom key; value ] when String.equal key name -> Some value
+      | Sexp.List (Sexp.Atom key :: (_ :: _ :: _ as values)) when String.equal key name ->
+          Some (Sexp.List values)
+      | _ -> None)
+  in
+  let has_maps = Stdlib.Sys.file_exists "/proc/self/maps" in
+  (* Each mapped file with the address ranges it occupies. *)
+  let mappings () =
+    Stdio.In_channel.read_lines "/proc/self/maps"
+    |> List.filter_map ~f:(fun line ->
+        match (String.lsplit2 line ~on:'/', String.lsplit2 line ~on:' ') with
+        | Some (_, path), Some (range, _) -> (
+            match String.lsplit2 range ~on:'-' with
+            | Some (lo, hi) ->
+                Some ("/" ^ path, (Int64.of_string ("0x" ^ lo), Int64.of_string ("0x" ^ hi)))
+            | None -> None)
+        | _ -> None)
+  in
+  let mapped path =
+    let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
+    List.exists (mappings ()) ~f:(fun (file, _) -> String.equal file resolved)
+  in
+  (* A kernel library is linked shared with [-fopenmp] (no [-static]), which binds the shared
+     runtime, so under the OpenMP grid a provider must be named. *)
+  let openmp_cc =
+    Verdict.leg
+      ~when_:
+        (List.mem [ "cc"; "multidev_cc" ] backend ~equal:String.equal
+        && List.Assoc.find (Context.host_capabilities ()) "parallel_grid" ~equal:String.equal
+           |> Option.equal String.equal (Some "openmp")
+        && has_maps)
+      ~on:(backend ^ " without the OpenMP grid and /proc/self/maps")
+      ()
+  in
+  (* Whether a mapped image itself defines [omp_get_max_threads]: the loader resolves the symbol
+     from it, and the address must fall in that image's own mapping -- the C library, say, maps but
+     defines nothing of OpenMP. *)
+  let defines_openmp file =
+    let maps = mappings () in
+    match Dl.dlopen ~filename:file ~flags:[ Dl.RTLD_NOW; Dl.RTLD_NOLOAD ] with
+    | exception Dl.DL_error _ -> false
+    | handle ->
+        let defines =
+          match Dl.dlsym ~handle ~symbol:"omp_get_max_threads" with
+          | exception Dl.DL_error _ -> false
+          | address ->
+              let address = Int64.of_nativeint address in
+              List.exists maps ~f:(fun (owner, (lo, hi)) ->
+                  String.equal owner file && Int64.(lo <= address) && Int64.(address < hi))
+        in
+        Dl.dlclose ~handle;
+        defines
+  in
+  in_leg ~leg:openmp_cc
+    "cc timing identity names a mapped image defining the OpenMP entry points, by its content"
+    (fun label ->
+      p label
+        (match field "openmp_runtime" with
+        | Some
+            (Sexp.List
+               [
+                 Sexp.List [ Sexp.Atom "path"; Sexp.Atom path ];
+                 Sexp.List [ Sexp.Atom "digest"; Sexp.Atom digest ];
+               ]) ->
+            let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
+            mapped resolved && defines_openmp resolved
+            && String.equal digest (Stdlib.Digest.to_hex (Stdlib.Digest.file path))
+        | _ -> false));
+  let hip = Verdict.leg ~when_:(String.equal backend "hip") ~on:backend () in
+  in_leg
+    ~leg:
+      (Verdict.sub_leg hip
+         ~when_:(lazy (Stdlib.Sys.file_exists "/proc/sys/kernel/osrelease"))
+         ~on:"a host without /proc/sys/kernel/osrelease")
+    "HIP timing identity keys the running kernel's amdgpu driver release"
+    (fun label ->
+      p label
+        (match field "driver" with
+        | Some entries ->
+            List.exists
+              ([%of_sexp: (string * string) list] entries)
+              ~f:(fun (key, value) ->
+                String.equal key "kernel_release"
+                && Option.equal String.equal (Some value)
+                     (Utils.capability_file "/proc/sys/kernel/osrelease"))
+        | None -> false));
+  in_leg
+    ~leg:(Verdict.sub_leg hip ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
+    "HIP timing identity stamps the HIP runtime library the loader mapped"
+    (fun label ->
+      p label
+        (match field "libraries" with
+        | Some entries ->
+            List.exists
+              ([%of_sexp: (string * string) list] entries)
+              ~f:(fun (component, stamp) ->
+                String.equal component "amdhip64"
+                &&
+                match String.rsplit2 stamp ~on:':' with
+                | Some (rest, _) -> (
+                    match String.rsplit2 rest ~on:':' with
+                    | Some (path, _) -> mapped path
+                    | None -> false)
+                | None -> false)
+        | None -> false));
+  (* Whether hiprtc can list a compile's headers at all is asked of hiprtc directly, with a header
+     of the test's own: comgr's compilation cache, or a toolchain ignoring the dependency options,
+     leaves the digest absent by contract. *)
+  let dependencies =
+    Verdict.sub_leg hip
+      ~when_:(lazy (Schedule_cache_hip.dependency_list_available ()))
+      ~on:"a HIP toolchain that lists no compile's headers"
+  in
+  let header_count name =
+    match field name with
+    | Some (Sexp.List [ Sexp.Atom count; Sexp.Atom digest ]) when String.length digest = 32 ->
+        Int.of_string_opt count
+    | _ -> None
+  in
+  in_leg ~leg:dependencies "HIP timing identity digests hiprtc's header dependency list"
+    (fun label -> p label (Option.is_some (header_count "headers")));
+  (* Zero headers is a valid reading where hiprtc's built-in headers serve the prelude; with an SDK
+     include tree on the search path, the prelude's headers come from disk. *)
+  in_leg
+    ~leg:
+      (Verdict.sub_leg dependencies
+         ~when_:
+           (lazy
+             (not
+                (List.Assoc.find (Context.host_capabilities ()) "hip_include" ~equal:String.equal
+                |> Option.equal String.equal (Some "none"))))
+         ~on:"a host whose HIP SDK include tree is absent")
+    "HIP timing identity digests the SDK headers hiprtc read from disk"
+    (fun label -> p label (Option.exists (header_count "headers") ~f:(fun n -> n > 0)));
+  in_leg
+    ~leg:
+      (Verdict.sub_leg dependencies
+         ~when_:(lazy (Option.is_some limits.mma))
+         ~on:"a HIP host that renders no rocWMMA")
+    "HIP timing identity separately digests the headers a rocWMMA kernel reads"
+    (fun label ->
+      p label
+        (match (header_count "headers", header_count "rocwmma_headers") with
+        | Some scalar, Some tensorized -> tensorized > scalar
+        | _ -> false));
   let canon = ref None in
   let _, _ =
     Context.compile
@@ -193,6 +373,8 @@ let () =
       { fixture with device_signature = "model-B:sm40:memory160" };
       { fixture with toolchain_signature = Some "driver-B:compiler-A" };
       { fixture with toolchain_signature = Some "driver-A:compiler-B" };
+      { fixture with toolchain_signature = Some "driver-A:compiler-A:runtime-B" };
+      { fixture with toolchain_signature = Some "driver-A:compiler-A:headers-B" };
     ]
   in
   let key timing_identity =
@@ -223,14 +405,49 @@ let () =
       | [ Some machine; Some human ], Some other ->
           String.equal machine human && not (String.equal machine other)
       | _ -> false);
-  p_pairwise_distinct "device, driver and compiler changes independently separate schedule keys"
+  p_pairwise_distinct
+    "device, driver, compiler, runtime and header changes independently separate schedule keys"
     (List.map identities ~f:(fun i -> Option.value_exn (key (Some i))))
     ~equal:String.equal ~to_string:Fn.id;
-  p_pairwise_distinct "device, driver and compiler changes independently separate placement keys"
+  p_pairwise_distinct
+    "device, driver, compiler, runtime and header changes independently separate placement keys"
     (List.map identities ~f:(fun i -> Option.value_exn (placement_key (Some i))))
     ~equal:String.equal ~to_string:Fn.id;
   p "unavailable identity produces no key for either store"
     (Option.is_none (key None) && Option.is_none (placement_key None));
+  (* gh-ocannl-1026: the value, not only the field. A header every HIP compile includes is rewritten
+     under the same path, length and mtime between two lookups through the normal identity path;
+     restoring its content restores the identity. *)
+  in_leg ~leg:dependencies
+    "a HIP header replaced under its path, size and mtime moves both store keys, and restoring it \
+     restores them" (fun label ->
+      let header = Stdlib.Filename.temp_file "ocannl_identity_probe_" ".h" in
+      let { Unix.st_mtime; st_atime; _ } = Unix.stat header in
+      let write data =
+        Stdio.Out_channel.write_all header ~data;
+        Unix.utimes header st_atime st_mtime
+      in
+      write "#define PROBE_VALUE 1\n";
+      Utils.state_config ~key:"hip_extra_compile_options" ~data:("-include " ^ header);
+      let keys () =
+        let identity = Context.timing_identity ctx in
+        (key identity, placement_key identity)
+      in
+      let original = keys () in
+      write "#define PROBE_VALUE 2\n";
+      let replaced = keys () in
+      write "#define PROBE_VALUE 1\n";
+      let restored = keys () in
+      Utils.unstate_config "hip_extra_compile_options";
+      Stdlib.Sys.remove header;
+      let present (schedule, placement) = Option.is_some schedule && Option.is_some placement in
+      let same (s1, p1) (s2, p2) =
+        Option.equal String.equal s1 s2 && Option.equal String.equal p1 p2
+      in
+      let both_moved (s1, p1) (s2, p2) =
+        (not (Option.equal String.equal s1 s2)) && not (Option.equal String.equal p1 p2)
+      in
+      p label (present original && both_moved original replaced && same original restored));
   let entry = schedule_entry canon backend in
   let placement =
     {

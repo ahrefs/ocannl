@@ -1,6 +1,9 @@
 hardware UUID discovery normalizes case: true
 distinct hardware UUIDs separate otherwise identical hosts: true
 missing, malformed and placeholder UUIDs decline identity: true
+an equal-length header replacement under a restored mtime moves the content digest: true
+unchanged header content keeps the content digest: true
+an unreadable header leaves the content digest unavailable: true
 identity queries preserve conservative construction limits: true
 the cache key's limits projection preserves the record's field order and values: true
 a concrete context's identity is stable: true
@@ -10,10 +13,17 @@ both print layouts of a signature give one driver build: true
 a signature without a non-empty driver build keys none, in either layout: true
 CUDA timing identity records the observed driver and NVRTC versions: true
 CUDA timing identity keys the NVIDIA driver build where procfs records one: true
+cc timing identity names a mapped image defining the OpenMP entry points, by its content: true
+HIP timing identity keys the running kernel's amdgpu driver release: true
+HIP timing identity stamps the HIP runtime library the loader mapped: true
+HIP timing identity digests hiprtc's header dependency list: true
+HIP timing identity digests the SDK headers hiprtc read from disk: true
+HIP timing identity separately digests the headers a rocWMMA kernel reads: true
 both print layouts of a toolchain signature give one schedule key and one placement key: true
-device, driver and compiler changes independently separate schedule keys: true
-device, driver and compiler changes independently separate placement keys: true
+device, driver, compiler, runtime and header changes independently separate schedule keys: true
+device, driver, compiler, runtime and header changes independently separate placement keys: true
 unavailable identity produces no key for either store: true
+a HIP header replaced under its path, size and mtime moves both store keys, and restoring it restores them: true
 concrete identities reach both stores' lock boundary: true
 concrete identity round-trips a schedule entry: true
 concrete identity round-trips a placement entry: true
