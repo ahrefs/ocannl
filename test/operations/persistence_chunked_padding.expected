@@ -1,0 +1,9 @@
+save allocation stays bounded below a single alignment gap: true
+header is padded to the declared alignment: true
+unpadded header sits well before the alignment boundary: true
+every byte of multi-chunk header padding is a space: true
+file length matches three aligned payloads: true
+every byte of multi-chunk inter-payload padding is zero: true
+metadata reads back intact: true
+all three tensors reload: true
+reloaded tensor values match exactly: true

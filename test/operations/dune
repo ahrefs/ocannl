@@ -13663,6 +13663,24 @@
  (modules peel_dead_level)
  (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.ir))
 
+; persistence_chunked_padding pins bounded 1 MiB chunked alignment padding in Persistence.save
+; (both header space padding and inter-payload zero padding) over gaps larger than the chunk size.
+
+(test
+ ; ocannl-backend: cc -- every context is an explicit Context.cpu (), and nothing is compiled.
+ (name persistence_chunked_padding)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules persistence_chunked_padding)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  arrayjit.ir
+  neural_nets_lib.tensor
+  arrayjit.context))
+
 ; persistence_header_bound pins gh-ocannl-2654 and gh-ocannl-2682: a checkpoint header is bounded
 ; by the file it sits in on read, and by the 4-byte signed length field's 2^31 - 1 limit on write;
 ; it writes one ~100 MB checkpoint to the temp directory.

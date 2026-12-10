@@ -249,10 +249,36 @@ let prepare_header header =
   let padded_len = padded_header_length ~alignment:header.alignment (String.length header_str) in
   (header_str, padded_len)
 
+(* Stream alignment padding in bounded chunks so large [~alignment] values never allocate a single
+   string of the full gap, which can approach [max_header_bytes]. *)
+let padding_chunk_bytes = 1 lsl 20
+
+let make_padding_writer ~char =
+  let chunk = ref "" in
+  fun oc count ->
+    if count < 0 then
+      invalid_arg ("Persistence.write_padding: negative count " ^ Int.to_string count);
+    if count > 0 then (
+      let needed = Int.min count padding_chunk_bytes in
+      if String.length !chunk < needed then
+        chunk :=
+          String.make (Int.min padding_chunk_bytes (Int.max needed (2 * String.length !chunk))) char;
+      let buf = !chunk in
+      let buf_len = String.length buf in
+      let rec loop remaining =
+        if remaining > 0 then (
+          let n = Int.min remaining buf_len in
+          Stdlib.output_substring oc buf 0 n;
+          loop (remaining - n))
+      in
+      loop count)
+
+let write_padding oc ~char count = make_padding_writer ~char oc count
+
 let write_header oc ~header_str ~padded_len =
   Stdlib.output_binary_int oc padded_len;
   Stdlib.output_string oc header_str;
-  Stdlib.output_string oc (String.make (padded_len - String.length header_str) ' ')
+  write_padding oc ~char:' ' (padded_len - String.length header_str)
 
 (* The only bound on the header is the file it sits in (gh-ocannl-2654): a length field claiming
    more bytes than follow it is corrupt, and is refused before a buffer of that size is allocated.
@@ -513,11 +539,12 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
      rename a filesystem refuses because this process still has the target mapped. *)
   Utils.Atomic_file.with_channel ~path () ~f:(fun oc ->
       write_header oc ~header_str ~padded_len;
+      let write_zero_padding = make_padding_writer ~char:'\000' in
       let cursor = ref 0 in
       List.iter entries_with_offsets ~f:(fun entry ->
           let meta = match entry with `Existing (m, _) -> m | `New (m, _) -> m in
           (* Fill the alignment gap ahead of this payload. *)
-          Stdlib.output_string oc (String.make (meta.offset - !cursor) '\000');
+          write_zero_padding oc (meta.offset - !cursor);
           (match entry with
           | `Existing (_, payload) -> Stdlib.output_bytes oc payload
           | `New (_, tn) ->
