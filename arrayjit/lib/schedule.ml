@@ -6255,8 +6255,7 @@ let accesses_outside (llc : Low_level.t) ~(skip : Low_level.t) : (int, bool) Has
    ({!loops_independent}'s [cross_nest]). Proven intra-nest violations stay [Op_illegal]
    regardless. *)
 let loop_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bool) Hashtbl.t) ~licensed
-    (loop : Low_level.t) : op_verdict =
-  let accs = Low_level.affine_accesses loop in
+    ~(accs : Tn.t Affine.access list) (loop : Low_level.t) : op_verdict =
   let env = Low_level.loop_ranges loop in
   let range = Affine.Loop_ranges.find env in
   let dup = Affine.Loop_ranges.mem env in
@@ -6339,7 +6338,8 @@ let loops_independent (opt : Low_level.optimized) ~(syms : Indexing.symbol list)
       if cross_nest then accesses_outside opt.Low_level.llc ~skip:loop
       else Hashtbl.create (module Int)
     in
-    loop_verdict ~plc:opt.Low_level.optimize_ctx.placements ~syms ~outside ~licensed loop
+    loop_verdict ~plc:opt.Low_level.optimize_ctx.placements ~syms ~outside ~licensed
+      ~accs:(Low_level.affine_accesses loop) loop
   in
   (* The op annotates or rewrites EVERY loop binding the symbol (a materializing [Unroll] leaves one
      copy per step), so the obligation is the worst of their verdicts, not the first one's. *)
@@ -6349,27 +6349,49 @@ let loops_independent (opt : Low_level.optimized) ~(syms : Indexing.symbol list)
 
 let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
   match loop with
-  | Low_level.For_loop { index; _ } -> (
-      (* The access rows are the whole proof only when no effect does memory work they do not
-         enumerate. Scope locals are scalars, whose dependencies the C compiler tracks itself under
-         any pragma; a scope body's accesses are rows of their own; a merge-buffer read is an input
-         the loop does not write. *)
+  | Low_level.For_loop { index; body; _ } -> (
+      (* The scope locals the loop body binds: each iteration gets its own. *)
+      let bound = Hash_set.create (module Low_level.Scope_id) in
+      let rec stmt () (c : Low_level.t) =
+        (match c with
+        | Low_level.Declare_local { id; _ } -> Hash_set.add bound id
+        | Low_level.Scan_loop { carried; _ } ->
+            List.iter carried ~f:(fun (cr : Low_level.carried) ->
+                Hash_set.add bound cr.prev;
+                Hash_set.add bound cr.next)
+        | _ -> ());
+        Low_level.fold_stmt_children ~stmt ~scalar ~init:() c
+      and scalar () (sc : Low_level.scalar_t) =
+        (match sc with Low_level.Local_scope { id; _ } -> Hash_set.add bound id | _ -> ());
+        Low_level.fold_scalar_children ~stmt ~scalar ~init:() sc
+      in
+      stmt () body;
+      (* The access rows are the whole proof only when no effect carries a value or does memory work
+         they do not enumerate. A local the body binds is fresh per iteration, so only its reads and
+         writes within one iteration meet; a local bound outside the loop and written in it carries
+         its value from one iteration into the next (and out of the loop), which is a dependency
+         however the compiler treats scalars. A scope body's accesses are rows of their own, and a
+         merge-buffer read is an input the loop does not write. *)
       let opaque (e : _ Affine.statement_effect) =
         match e.Affine.e_kind with
         | Affine.Staged -> Some "staged code, whose accesses are not enumerated"
         | Affine.Barrier -> Some "a workgroup barrier"
         | Affine.Mma -> Some "a tile MMA construct"
+        | Affine.Local_write { local_tn; local_id }
+          when not (Hash_set.mem bound { Low_level.tn = local_tn; scope_id = local_id }) ->
+            Some ("a write of the scope local " ^ Tn.debug_name local_tn ^ " bound outside it")
         | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare | Affine.Scope_body
         | Affine.Merge_read _ ->
             None
       in
-      match List.find_map (snd (Low_level.affine_relations loop)) ~f:opaque with
+      let accs, effects = Low_level.affine_relations loop in
+      match List.find_map effects ~f:opaque with
       | Some what -> Op_unknown ("the loop holds " ^ what)
       | None ->
           loop_verdict ~plc ~syms:[ index ]
             ~outside:(Hashtbl.create (module Int))
             ~licensed:(fun _ _ -> false)
-            loop)
+            ~accs loop)
   | _ -> invalid_arg "Schedule.loop_iterations_independent: not a For_loop"
 
 (* [Stage] legality: apply the op on a hermetic copy — [apply_stage]'s precondition surface (source

@@ -20,3 +20,10 @@ independent twin matches the materialized serial loop: true
 independent twin keeps the pragma fallback where the backend has one: true
 independent twin is proven independent: true
 staged code leaves the twin's independence unproven: true
+serial loop carries the outer local into the next iteration: true
+serial loop leaves the outer local at its last write: true
+outer scope local: y matches the materialized serial loop: true
+outer scope local: its final value matches the materialized serial loop: true
+outer scope local renders with no independence pragma: true
+inner scope local: y matches the materialized serial loop: true
+inner scope local keeps the pragma fallback where the backend has one: true
