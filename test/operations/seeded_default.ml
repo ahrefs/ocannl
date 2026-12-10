@@ -740,6 +740,52 @@ let () =
      beats the preset"
     (Option.equal String.equal fallthrough_leaf (Some "gpu 32x32x8/4x4")
     && Option.equal String.equal fallthrough_plan (Some "gpu 32x32x16/2x2"));
+  (* Delivery-mode candidate ordering resolves leaf-only rates (idle_rate, shared_rate, sync_rate)
+     from [limits] and config rather than from the [Ranked] gate record: on a fixture where both
+     32x32x8/4x4 and 32x32x16/2x2 beat the preset and [shared_load_rate] flips their order, varying
+     the gate's leaf-only fields while holding [limits] fixed leaves the picked geometry and
+     [gate_tag] unchanged. *)
+  let order_limits_unpriced =
+    { fallthrough_limits with dram_bandwidth = Some 5.0e8; shared_load_rate = None }
+  in
+  let order_limits_priced = { order_limits_unpriced with shared_load_rate = Some 1.0e6 } in
+  let order_gate_base =
+    {
+      Ir.Cost_model.no_rates with
+      capacity = Some 0;
+      scalar_rate = order_limits_unpriced.issue_rate;
+      dram_rate = order_limits_unpriced.dram_bandwidth;
+      fill = Autotune.ranking_fill_model ~limits:order_limits_unpriced;
+      copy_rate = order_limits_unpriced.staged_copy_rate;
+    }
+  in
+  let order_gate_with_leaf_rates =
+    { order_gate_base with idle_rate = Some 1.0; shared_rate = Some 1.0e6; sync_rate = Some 1.0 }
+  in
+  let order_pick_and_tag ~limits gate =
+    match
+      Autotune.seeded_plan ~seed_gate:(Autotune.Ranked gate) ~facts:cuda_facts ~limits
+        ~accum_prec:Fn.id ~static_indices:[] small_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); sp_start; _ } ->
+        ( List.find_map segs ~f:(function
+            | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+            | _ -> None),
+          Option.map sp_start ~f:(fun s -> s.Autotune.gate_tag) )
+    | _ -> (None, None)
+  in
+  let pick_unpriced, tag_unpriced =
+    order_pick_and_tag ~limits:order_limits_unpriced order_gate_base
+  in
+  let pick_unpriced_leaf, tag_unpriced_leaf =
+    order_pick_and_tag ~limits:order_limits_unpriced order_gate_with_leaf_rates
+  in
+  let pick_priced, _ = order_pick_and_tag ~limits:order_limits_priced order_gate_base in
+  p "delivery-mode Ranked ordering resolves leaf-only rates from limits rather than the gate record"
+    (Option.equal String.equal pick_unpriced (Some "gpu 32x32x16/2x2")
+    && Option.equal String.equal pick_priced (Some "gpu 32x32x8/4x4")
+    && Option.equal String.equal pick_unpriced_leaf pick_unpriced
+    && Option.equal String.equal tag_unpriced_leaf tag_unpriced);
   (* gh-ocannl-2516: the auto gate's preset comparison ignores barrier_rate and staged_idle_rate
      (ocannl_config.reference). Pin with a single fixed eligible candidate (16x16x8/4x4 via thread
      and shared-memory caps) so a geometry change cannot mask admission: even an extreme 1/s barrier

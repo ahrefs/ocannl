@@ -6421,31 +6421,14 @@ let seeded_split ~facts ~min_serial ~static_indices (opt : LL.optimized) =
    included (its CUDA/HIP claim pins this gate's exact count on its chain). A change to the
    [Cost_model] terms the score sums still owes the CUDA run described in
    docs/agent-notes/scheduling-and-autotune.md ("A change to what the [auto] gate seeds"). *)
-(* The two projections of a [Ranked] gate's contract (gh-ocannl-2516, ocannl_config.reference):
-   preset admission clears the three leaf-only rates; delivery-mode candidate ordering reads those
-   three rates and [fill_lane_width] from [limits] and config. *)
-let preset_rates (g : CM.rates) : CM.rates =
-  { g with CM.idle_rate = None; shared_rate = None; sync_rate = None }
-
-let candidate_rates ~limits (g : CM.rates) : CM.rates =
-  if Option.is_some g.CM.copy_rate then
-    let idle_rate = ranking_staged_idle_rate ~limits in
-    let shared_rate = ranking_shared_load_rate ~limits in
-    let sync_rate = ranking_barrier_rate ~limits in
-    let fill =
-      Option.map g.CM.fill ~f:(fun fm ->
-          { fm with CM.fm_lane_width = ranking_fill_lane_width ~limits })
-    in
-    { g with CM.fill; idle_rate; shared_rate; sync_rate }
-  else preset_rates g
-
 let seeded_ranker ~capabilities ~limits ~static_indices (gate : CM.rates) pre =
   let peak_flops, peak_memory_bandwidth = envelope ~limits in
-  let rates = preset_rates gate in
   (* gh-ocannl-2516: keep the auto gate's preset comparison on its documented contract
      (ocannl_config.reference: staged_idle_rate, shared_load_rate, barrier_rate, and fill_lane_width
      govern geometry/candidate ranking, not preset admission) and hoist the preset build + score to
-     once per segment across any fallthrough checks. *)
+     once per segment across any fallthrough checks. Keep this clearing inside [seeded_ranker] so
+     changes to it match the [seeded-plan] GPU-routing marker in [arrayjit/lib/dune]. *)
+  let rates = { gate with CM.idle_rate = None; shared_rate = None; sync_rate = None } in
   let score seg =
     Option.map
       (segments_ranking ~capabilities ~rates ~price_direct_loads:true ~peak_flops
@@ -6501,7 +6484,20 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
           ))
   | Ranked g -> (
       let delivery = Option.is_some g.CM.copy_rate in
-      let rates = candidate_rates ~limits g in
+      (* Keep delivery-mode leaf-rate and lane-width resolution inside [seeded_segment_judgment] so
+         changes to it match the [seeded-plan] GPU-routing marker in [arrayjit/lib/dune]. *)
+      let rates =
+        if delivery then
+          let idle_rate = ranking_staged_idle_rate ~limits in
+          let shared_rate = ranking_shared_load_rate ~limits in
+          let sync_rate = ranking_barrier_rate ~limits in
+          let fill =
+            Option.map g.CM.fill ~f:(fun fm ->
+                { fm with CM.fm_lane_width = ranking_fill_lane_width ~limits })
+          in
+          { g with CM.fill; idle_rate; shared_rate; sync_rate }
+        else { g with CM.idle_rate = None; shared_rate = None; sync_rate = None }
+      in
       let rank_coalesced =
         ranks_coalesced_with ~limits ~fill:rates.CM.fill ~sector_rate:g.CM.sector_rate
           ~wg_capacity:g.CM.wg_capacity ~copy_rate:g.CM.copy_rate
