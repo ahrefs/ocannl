@@ -1921,7 +1921,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
         {
           lhs_name = cur_sh.debug_name;
           lhs_kind = kind;
-          rhs_name = (if is_param then "(parameter)" else cur_sh.debug_name);
+          rhs_name = (if is_param then Row.param_origin_rhs else cur_sh.debug_name);
           rhs_kind = kind;
           operation = Some "terminal";
         }
@@ -3880,7 +3880,7 @@ let set_terminal ?(implicit_input = false) ~is_param (sh : t) =
       {
         lhs_name = sh.debug_name;
         lhs_kind = kind;
-        rhs_name = "(parameter)";
+        rhs_name = Row.param_origin_rhs;
         rhs_kind = kind;
         operation = Some "set_terminal";
       }
@@ -3965,6 +3965,19 @@ let all_rows_w_origin update_step =
 
 (** {3 Projection inference} *)
 
+(** The operand shapes a step's projections index, in [rhs_dims] order, and whether the step derives
+    no projections at all (its [%cd] code indexes for itself). *)
+let projected_operands = function
+  | Broadcast (Defined_by_cd_logic, _, _)
+  | Transpose (Defined_by_cd_logic, _)
+  | Broadcast_tern (Defined_by_cd_logic, _, _, _) ->
+      ([], true)
+  | Terminal _ -> ([], false)
+  | Transpose (_, sh) -> ([ sh ], false)
+  | Broadcast (_, sh1, sh2) -> ([ sh1; sh2 ], false)
+  | Broadcast_tern (_, sh1, sh2, sh3) -> ([ sh1; sh2; sh3 ], false)
+  | Block { rhses; _ } -> (rhses, false)
+
 let fresh_proj_ids update =
   let resolved_padding = ref [] in
   let no_padding = Ir.Ops.{ left = 0; right = 0 } in
@@ -4029,32 +4042,14 @@ let fresh_proj_ids update =
             let locked_arr = Option.map ~f:fst p in
             let operand = [%string "#%{tn.Ir.Tnode.id#Int} %{Ir.Tnode.label_name tn}"] in
             let at_creation = tn.Ir.Tnode.layout_at_creation in
-            let offset =
-              register_resolved_padding ~locked_arr ~operand ~at_creation sh.batch ~offset:0
-            in
-            let offset =
-              register_resolved_padding ~locked_arr ~operand ~at_creation sh.output ~offset
-            in
-            ignore
-              (register_resolved_padding ~locked_arr ~operand ~at_creation sh.input ~offset : int))
+            let register = register_resolved_padding ~locked_arr ~operand ~at_creation in
+            let offset = register sh.batch ~offset:0 in
+            let offset = register sh.output ~offset in
+            ignore (register sh.input ~offset : int))
     | _ -> ()
   in
   fresh_shape update.shape;
-  (match update.logic with
-  | Broadcast (Defined_by_cd_logic, _, _)
-  | Transpose (Defined_by_cd_logic, _)
-  | Broadcast_tern (Defined_by_cd_logic, _, _, _) ->
-      ()
-  | Terminal _ -> ()
-  | Transpose (_, sh) -> fresh_shape sh
-  | Broadcast (_, sh1, sh2) ->
-      fresh_shape sh1;
-      fresh_shape sh2
-  | Broadcast_tern (_, sh1, sh2, sh3) ->
-      fresh_shape sh1;
-      fresh_shape sh2;
-      fresh_shape sh3
-  | Block { rhses; _ } -> List.iter rhses ~f:fresh_shape);
+  List.iter (fst (projected_operands update.logic)) ~f:fresh_shape;
   !resolved_padding
 
 let%debug4_sexp row_to_dims (row : Row.t) : int array =
@@ -4156,19 +4151,6 @@ let merge_dealiased_padding copies =
          writing. *)
       set_paddings orig ~batch ~input ~output;
       if Option.is_none orig.padding_elem then set_padding_elem orig copy.padding_elem)
-
-(** The operand shapes a step's projections index, in [rhs_dims] order, and whether the step derives
-    no projections at all (its [%cd] code indexes for itself). *)
-let projected_operands = function
-  | Broadcast (Defined_by_cd_logic, _, _)
-  | Transpose (Defined_by_cd_logic, _)
-  | Broadcast_tern (Defined_by_cd_logic, _, _, _) ->
-      ([], true)
-  | Terminal _ -> ([], false)
-  | Transpose (_, sh) -> ([ sh ], false)
-  | Broadcast (_, sh1, sh2) -> ([ sh1; sh2 ], false)
-  | Broadcast_tern (_, sh1, sh2, sh3) -> ([ sh1; sh2; sh3 ], false)
-  | Block { rhses; _ } -> (rhses, false)
 
 (* The Stage1 solve of projection derivation, its capture sizes [sizing] last (gh-ocannl-2033). A
    size ({!capture_constraints}) stands in for what the operation's closed axes leave open, the

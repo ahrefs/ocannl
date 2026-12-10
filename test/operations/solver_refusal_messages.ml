@@ -49,7 +49,7 @@ let param_origin ~name ~kind : Row.constraint_origin =
   {
     lhs_name = name;
     lhs_kind = kind;
-    rhs_name = "(parameter)";
+    rhs_name = Row.param_origin_rhs;
     rhs_kind = kind;
     operation = Some "set_terminal";
   }
