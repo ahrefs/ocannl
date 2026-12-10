@@ -8,3 +8,6 @@ cast read uniform across the lanes: every lane matches a materialized twin bitwi
 cast read uniform across the lanes: the rounding runs in lanes: true
 split+vectorized values match the serial twin: true
 affine-indexed vector accesses rendered: true
+serial gather sees the index written by the first iteration: true
+gather with a loop-carried index matches the materialized serial loop: true
+gather with a loop-carried index renders serially: true
