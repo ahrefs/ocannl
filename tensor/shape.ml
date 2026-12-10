@@ -4029,14 +4029,10 @@ let fresh_proj_ids update =
             let locked_arr = Option.map ~f:fst p in
             let operand = [%string "#%{tn.Ir.Tnode.id#Int} %{Ir.Tnode.label_name tn}"] in
             let at_creation = tn.Ir.Tnode.layout_at_creation in
-            let offset =
-              register_resolved_padding ~locked_arr ~operand ~at_creation sh.batch ~offset:0
-            in
-            let offset =
-              register_resolved_padding ~locked_arr ~operand ~at_creation sh.output ~offset
-            in
-            ignore
-              (register_resolved_padding ~locked_arr ~operand ~at_creation sh.input ~offset : int))
+            let register = register_resolved_padding ~locked_arr ~operand ~at_creation in
+            let offset = register sh.batch ~offset:0 in
+            let offset = register sh.output ~offset in
+            ignore (register sh.input ~offset : int))
     | _ -> ()
   in
   fresh_shape update.shape;
