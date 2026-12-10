@@ -2787,9 +2787,10 @@ files.
   leg substitutes a look-alike of the fragment throughout the scheduled program
   (`Ll_test.substitute_optimized`) and pins the refusal, with the enrolled control fusing.
 - **A guard can consume the accumulator** (gh-ocannl-2621). `Fuse_epilogue` checks later
-  statements with `code_touches_tn` and counts merge-buffer reads through `scalar_mentions_tn`.
-  `epilogue_fusion_guard_read` puts the only later read in an `If` condition and pins the
-  refusal for both values of `shared`, with executed controls against a materialized reference.
+  statements with `Low_level.code_mentions_tn` (gh-ocannl-2771), which also counts merge-buffer
+  reads. `epilogue_fusion_guard_read` puts the only later read in an `If` condition and pins the
+  refusal for both values of `shared`, with executed controls against a materialized reference,
+  and pins the helper itself on that guard-only read and on a merge-buffer read.
 - **A masked accumulator persists through a padded scratch tile** (gh-ocannl-1736). The intrinsic
   loads and stores move whole tiles and the masked transfers are not plain copies, so on a staged
   GPU pipeline's loop site the masked tile becomes scratch (`masked_fragments`, workgroup-shared)

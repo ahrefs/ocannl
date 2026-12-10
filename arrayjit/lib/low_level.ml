@@ -3901,6 +3901,7 @@ and proc_mentions ~merge (tn : Tn.t) (llc : t) : bool =
       exists_stmt_children ~stmt:(proc_mentions ~merge tn) ~scalar:(scalar_mentions ~merge tn) llc
 
 let scalar_mentions_tn tn llsc = scalar_mentions ~merge:true tn llsc
+let code_mentions_tn tn llc = proc_mentions ~merge:true tn llc
 
 (* The instantiation half of [inline_computation] (gh-ocannl-1011): [computations] (a
    stored-template list, newest first) replayed at [call_args] as the body of the scope [id], or the

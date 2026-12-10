@@ -4570,13 +4570,6 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
     Option.exists (direct_write llc) ~f:(Tn.equal tn)
     || exists_stmt_children ~stmt:(writes_tn tn) ~scalar:(Fn.const false) llc
   in
-  let rec mentions_in_scalar_operands tn llc =
-    exists_stmt_children ~stmt:(mentions_in_scalar_operands tn) ~scalar:(scalar_mentions_tn tn) llc
-  in
-  let mentions_tn tn llc =
-    (* Fusion also counts merge-buffer reads, which name the node but access a separate buffer. *)
-    code_touches_tn tn llc || mentions_in_scalar_operands tn llc
-  in
   (* --- Statement-level layout: the last top-level statement writing [target] (the reduction), the
      tail immediately after it. --- *)
   let stmts = flat_lines [ opt.llc ] in
@@ -4600,7 +4593,8 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   in
   let tail_stmt = List.nth_exn stmts t_idx in
   List.iteri stmts ~f:(fun i s ->
-      if i > t_idx && mentions_tn target s then
+      (* Fusion also counts merge-buffer reads, which name the node but access a separate buffer. *)
+      if i > t_idx && code_mentions_tn target s then
         fail
           ("the tail is not the sole consumer: a later statement mentions " ^ Tn.debug_name target));
   (* --- Parse and vet the tail: a perfect Serial nest over [target]'s dims, leaf assigning [out] at
@@ -4653,7 +4647,8 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   in
   vet_scalar tail_llsc;
   if not !saw_target then fail "the tail does not read the reduction output";
-  if mentions_tn out red_stmt then fail "the reduction statement already mentions the tail output";
+  if code_mentions_tn out red_stmt then
+    fail "the reduction statement already mentions the tail output";
   List.iter !operands ~f:(fun tn ->
       if writes_tn tn red_stmt then
         fail ("tail operand " ^ Tn.debug_name tn ^ " is written by the reduction statement"));
