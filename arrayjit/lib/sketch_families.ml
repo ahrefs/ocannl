@@ -859,12 +859,30 @@ type conv_axis = {
           time. A nonzero offset can still reach detection from hand-built [Low_level] code. *)
 }
 
+(* gh-ocannl-2774: a detected conv's kernel window repeats -- some window loop runs two or more
+   iterations. Lowering drops extent-1 loops and indexes the axis at a fixed index the matchers
+   refuse, so no lowered conv reaches detection with a single-trip window (a 1x1 window is the
+   matmul family's, test/operations/conv_detection_boundary); [of_axes] refuses the hand-built
+   remainder. [Tensorize]'s contraction on the conv pipelines therefore always finds its loop site,
+   the outermost repeating window loop, and never falls back to the statement site: the readers that
+   rely on it match on [Repeats], so a single-trip conv site would need a constructor of its own. *)
+module Conv_window : sig
+  type t = private Repeats
+
+  val of_axes : conv_axis list -> t option
+end = struct
+  type t = Repeats
+
+  let of_axes axes = Option.some_if (List.exists axes ~f:(fun cx -> cx.cx_nk > 1)) Repeats
+end
+
 type conv_site = {
   c_loops : Idx.symbol list;  (** The accumulation nest's loops, outermost first. *)
   c_outer : (Idx.symbol * int) list;
       (** Loops kept outer, in nest order: batch axes and the non-row output spatial axes. *)
   c_kernel : Idx.symbol list;  (** Kernel-window symbols in nest order (the [k_o] tier). *)
   c_axes : conv_axis list;
+  c_window : Conv_window.t;  (** Some window loop of [c_axes] repeats. *)
   c_row : Idx.symbol;  (** The GEMM row: the conv axis at [d]'s rank-2 position. *)
   c_nrow : int;
   c_oc : Idx.symbol;  (** The GEMM column: [d]'s rank-1 symbol, read by [w] only. *)
@@ -885,7 +903,7 @@ type conv_site = {
 }
 
 let conv_mma_scope (site : conv_site) =
-  mma_scope_of_reduction_extents (List.map site.c_axes ~f:(fun cx -> cx.cx_nk))
+  match site.c_window with Conv_window.Repeats -> Ir.Backend_intf.Mma_fragment_scope
 
 (* gh-ocannl-1736: the GEMM roles a GPU tensorized seed pads, and which of them pad-mask its
    accumulator. [Tensorize] masks the accumulator's fragment transfers along a padded row or column
@@ -942,13 +960,6 @@ let conv_gpu_pad_multiples (site : conv_site) (tm_t, tn_t, tk_t) =
   let pad n t = if n % t = 0 then 0 else t in
   (pad site.c_nrow tm_t, pad site.c_noc tn_t, pad site.c_nred tk_t)
 
-(* gh-ocannl-1601 / gh-ocannl-1856: [Tensorize]'s contraction on the conv pipelines. A loop
-   qualifies where a kernel-window loop has two or more iterations (the outermost one of [outer..;
-   kernel..; row; oc; ic], on both legs); pad masks on the accumulator force the contraction anyway,
-   at the statement site where no window loop qualifies. *)
-let conv_window_contracts (site : conv_site) =
-  Ir.Backend_intf.equal_mma_emission_scope (conv_mma_scope site) Ir.Backend_intf.Mma_fragment_scope
-
 (* Whether a conv geometry masks its accumulator: on the GPU leg a row or column pad ([conv_pads],
    [Pad_reduction] masking nothing), on the CPU leg a row panel [bm] that does not divide the row
    ([cpu_conv_sketch_schedule]'s [pad_to]; its columns are unpadded). *)
@@ -961,13 +972,15 @@ let conv_acc_masked (site : conv_site) (p : sketch_params) =
   if p.sk_gpu then gpu_conv_acc_masked site ~bm:p.sk_bm ~tm:p.sk_tm ~bn:p.sk_bn ~bk:p.sk_bk
   else cpu_conv_acc_masked site ~bm:p.sk_bm
 
-(* Whether every completion of a conv geometry whose masks are [masked] mints the accumulator
-   fragment, and whether it also mints the padded scratch tile: a masked LOOP site of the staged GPU
-   pipeline ([shared_frag], gh-ocannl-1736); the statement site keeps the single masked tile. *)
-let conv_fragment_certain (site : conv_site) ~masked = conv_window_contracts site || masked
+(* gh-ocannl-1601 / gh-ocannl-1856: whether every completion of a conv geometry mints the
+   accumulator fragment -- [Tensorize]'s contraction at the repeating window loop, on both legs --
+   and whether it also mints the padded scratch tile: a masked loop site of the staged GPU pipeline
+   ([shared_frag], gh-ocannl-1736). *)
+let conv_fragment_certain (site : conv_site) =
+  match site.c_window with Conv_window.Repeats -> true
 
 let conv_pad_scratch_certain (site : conv_site) ~gpu ~masked =
-  gpu && conv_window_contracts site && masked
+  match site.c_window with Conv_window.Repeats -> gpu && masked
 
 let conv_seed_pads (site : conv_site) (p : sketch_params) : seed_pad list option =
   if p.sk_gpu && p.sk_mma && p.sk_conv then Some (conv_pads site p) else None
@@ -1096,27 +1109,29 @@ let detect_conv_procedural (llc : LL.t) : conv_site option =
                                     && not (Idx.equal_symbol s oc))
                               in
                               let kernel_order = List.filter loop_syms ~f:is_kernel in
-                              Option.map axes ~f:(fun axes ->
-                                  {
-                                    c_loops = loop_syms;
-                                    c_outer = outer;
-                                    c_kernel = kernel_order;
-                                    c_axes = axes;
-                                    c_row = row_sym;
-                                    c_nrow = nrow;
-                                    c_oc = oc;
-                                    c_noc = noc;
-                                    c_red = red;
-                                    c_nred = nred;
-                                    c_d = d;
-                                    c_d_syms = d_syms;
-                                    c_a = a;
-                                    c_b = b;
-                                    c_a_round = None;
-                                    c_b_round = None;
-                                    c_zeroed = List.exists zeroed ~f:(phys_equal d);
-                                    c_fma = m_fma;
-                                  })
+                              Option.bind axes ~f:(fun axes ->
+                                  Option.map (Conv_window.of_axes axes) ~f:(fun c_window ->
+                                      {
+                                        c_loops = loop_syms;
+                                        c_outer = outer;
+                                        c_kernel = kernel_order;
+                                        c_axes = axes;
+                                        c_window;
+                                        c_row = row_sym;
+                                        c_nrow = nrow;
+                                        c_oc = oc;
+                                        c_noc = noc;
+                                        c_red = red;
+                                        c_nred = nred;
+                                        c_d = d;
+                                        c_d_syms = d_syms;
+                                        c_a = a;
+                                        c_b = b;
+                                        c_a_round = None;
+                                        c_b_round = None;
+                                        c_zeroed = List.exists zeroed ~f:(phys_equal d);
+                                        c_fma = m_fma;
+                                      }))
                           | _ -> None)
                       | _ -> None)
                   | _ -> None)
@@ -1241,27 +1256,30 @@ let detect_conv_affine (llc : LL.t) : conv_site option =
                                 && not (Idx.equal_symbol s oc))
                           in
                           let kernel_order = List.filter loop_syms ~f:is_kernel in
-                          Option.map caxes ~f:(fun caxes ->
-                              {
-                                c_loops = loop_syms;
-                                c_outer = outer;
-                                c_kernel = kernel_order;
-                                c_axes = caxes;
-                                c_row = row_sym;
-                                c_nrow = nrow;
-                                c_oc = oc;
-                                c_noc = noc;
-                                c_red = red;
-                                c_nred = nred;
-                                c_d = d;
-                                c_d_syms = d_syms;
-                                c_a = a;
-                                c_b = b;
-                                c_a_round = None;
-                                c_b_round = None;
-                                c_zeroed = List.exists zeroed ~f:(fun z -> phys_equal z.A.a_tn d);
-                                c_fma = fma_form llc ~stmt_path:w.A.a_path ~d ~di;
-                              })
+                          Option.bind caxes ~f:(fun caxes ->
+                              Option.map (Conv_window.of_axes caxes) ~f:(fun c_window ->
+                                  {
+                                    c_loops = loop_syms;
+                                    c_outer = outer;
+                                    c_kernel = kernel_order;
+                                    c_axes = caxes;
+                                    c_window;
+                                    c_row = row_sym;
+                                    c_nrow = nrow;
+                                    c_oc = oc;
+                                    c_noc = noc;
+                                    c_red = red;
+                                    c_nred = nred;
+                                    c_d = d;
+                                    c_d_syms = d_syms;
+                                    c_a = a;
+                                    c_b = b;
+                                    c_a_round = None;
+                                    c_b_round = None;
+                                    c_zeroed =
+                                      List.exists zeroed ~f:(fun z -> phys_equal z.A.a_tn d);
+                                    c_fma = fma_form llc ~stmt_path:w.A.a_path ~d ~di;
+                                  }))
                       | _ -> None)
                   | _ -> None)
               | _ -> None)
@@ -5203,9 +5221,7 @@ let conv_fragment_bytes (site : conv_site) ~m ~n =
 let cpu_conv_panel_chunk_bytes (site : conv_site) (p : sketch_params) =
   let m = p.sk_bm and n = site.c_noc in
   let tiles = conv_staged_tiles_bytes site ~pack_prec:p.sk_pack_prec ~m ~k:site.c_nred ~n in
-  if conv_fragment_certain site ~masked:(cpu_conv_acc_masked site ~bm:m) then
-    tiles + conv_fragment_bytes site ~m ~n
-  else tiles
+  if conv_fragment_certain site then tiles + conv_fragment_bytes site ~m ~n else tiles
 
 (* The conv family's verdicts on one site, decided once and shared by both fusion flavors: every
    gate below is flavor-independent, so each flavor's subtree reads the same judgments (forced on
@@ -5594,20 +5610,7 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
                                          | Some w, _ -> Sspace.Refuted w
                                          | None, (Sspace.Refuted _ as refuted) -> refuted
                                          | None, _ ->
-                                             if
-                                               (* The stages rotate on the kernel-window loop, each
-                                                  trip staging the whole reduction; without one that
-                                                  repeats, a padded twin (any pad, reduction-only
-                                                  included) has nothing to prefetch. *)
-                                               (not (List.is_empty (conv_pads site p0)))
-                                               && not (conv_window_contracts site)
-                                             then
-                                               Sspace.Excluded
-                                                 ( "padded geometry with no repeating \
-                                                    kernel-window loop: no next staging iteration \
-                                                    to prefetch",
-                                                   lazy twin )
-                                             else if not async_wide then
+                                             if not async_wide then
                                                Sspace.Excluded
                                                  ( "below the async arms' 4-byte element floor: \
                                                     only the synchronous copy would render, so the \
@@ -6117,16 +6120,15 @@ let conv_path_traffic_floor ~(limits : Ir.Backend_intf.hardware_limits) (site : 
   (* gh-ocannl-1601 / gh-ocannl-1856: the accumulator fragment. [Tensorize]'s contraction
      ([Sched.contract_tensorized_accumulator]) mints a fresh [m x n] node at the output's storage
      precision wherever a serial loop of more than one iteration encloses the micro-kernel without
-     indexing the accumulator — on the conv pipelines, the outermost kernel-window loop
-     ([conv_window_contracts]) — and, where no window loop qualifies, at the statement site whenever
-     pad masks force it ([conv_acc_masked]: a site whose every window extent is 1 with a padded row
-     panel, or on the GPU leg a row or column pad). Its init-load writes every slot and its
-     store-back reads every slot, so [analyze] charges it at least one whole fragment written and
-     one read, counted guards-taken. A masked loop site of the staged GPU pipeline also stages it
-     through a padded scratch tile ([pad_scratch], gh-ocannl-1736): a second such node. *)
+     indexing the accumulator — on the conv pipelines, the outermost kernel-window loop, which every
+     detected site has ([conv_fragment_certain]). Its init-load writes every slot and its store-back
+     reads every slot, so [analyze] charges it at least one whole fragment written and one read,
+     counted guards-taken. A masked loop site of the staged GPU pipeline also stages it through a
+     padded scratch tile ([pad_scratch], gh-ocannl-1736; [conv_acc_masked]: on the GPU leg a row or
+     column pad): a second such node. *)
   let accumulator ~gpu ~masked ~m ~n =
     let tile certain = if certain then 2 * conv_fragment_bytes site ~m ~n else 0 in
-    tile (conv_fragment_certain site ~masked) + tile (conv_pad_scratch_certain site ~gpu ~masked)
+    tile (conv_fragment_certain site) + tile (conv_pad_scratch_certain site ~gpu ~masked)
   in
   let tiles ~pack_prec ~m ~k ~n = 2 * conv_staged_tiles_bytes site ~pack_prec ~m ~k ~n in
   let cpu =

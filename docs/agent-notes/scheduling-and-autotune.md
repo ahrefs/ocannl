@@ -471,12 +471,12 @@ files.
   `masked_fragments`, not its label. Since gh-ocannl-1856 the floor also prices the GPU masked
   loop site's second tile (`pad_scratch`, gh-ocannl-1736: `gpu_mma_pad_scratch`, a staged masked
   geometry whose reduction-block loop repeats; on the lattice, a box whose every completion is
-  masked and contracts at a loop; on conv's GPU leg, a masked geometry under a repeating window
-  loop) and conv's mask-forced fragments where no window loop repeats (`conv_fragment_certain` over
-  `conv_acc_masked`: the builders' own row and column pads). The second case is reachable only from
-  hand-built code — lowering drops extent-1 window loops and a lowered 1x1 conv is the matmul
-  family's (`conv_detection_boundary`) — so `conv_family_tree` narrows a lowered conv's window loops
-  to one iteration (`narrow_windows`). `sketch_family_tree`'s `fragment_pins` and
+  masked and contracts at a loop; on conv's GPU leg, a masked geometry, `conv_pad_scratch_certain`
+  over `conv_acc_masked`). Conv has no statement-site case: every detected conv site's window loop
+  repeats (gh-ocannl-2774, the `Conv_window.Repeats` witness in `conv_site`) — lowering drops
+  extent-1 window loops, a lowered 1x1 conv is the matmul family's (`conv_detection_boundary`), and
+  `detect_conv` refuses a hand-built single-trip window (`conv_family_tree`'s `narrow_windows`) —
+  so `conv_fragment_certain` holds on every site. `sketch_family_tree`'s `fragment_pins` and
   `conv_family_tree`'s `contraction_pins` read the scratch structurally (a fresh workgroup-shared
   member of `masked_fragments` beside a fresh `simdgroup_fragments` one) and pin each minted
   accumulator node's charge as an equality; `masked_persistent_fragment` checks the scratch

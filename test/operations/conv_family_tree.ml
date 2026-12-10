@@ -510,10 +510,9 @@ let expected_conv_inc (site : Autotune.conv_site) (p : Autotune.sketch_params) =
   in
   let m, k, n = conv_mkn site p in
   (* gh-ocannl-1601 / gh-ocannl-1856: the accumulator fragment Tensorize's contraction mints across
-     the kernel-window chain, or at the statement site where pad masks force it, [m x n] at the
-     output's storage width, written and read; a masked window-loop site on the GPU leg also stages
-     it through a padded scratch tile of the same size. [contraction_pins] judges both predicates
-     against the applied schedules. *)
+     the kernel-window chain, [m x n] at the output's storage width, written and read; a masked
+     window-loop site on the GPU leg also stages it through a padded scratch tile of the same size.
+     [contraction_pins] judges both predicates against the applied schedules. *)
   let masked = Autotune.conv_acc_masked site p in
   let accumulator certain =
     if certain then
@@ -521,7 +520,7 @@ let expected_conv_inc (site : Autotune.conv_site) (p : Autotune.sketch_params) =
     else 0
   in
   (2 * ((m * k * width site.Autotune.c_a) + (k * n * width site.Autotune.c_b)))
-  + accumulator (Autotune.conv_fragment_certain site ~masked)
+  + accumulator (Autotune.conv_fragment_certain site)
   + accumulator (Autotune.conv_pad_scratch_certain site ~gpu:p.Autotune.sk_gpu ~masked)
 
 let prefixes path =
@@ -610,15 +609,15 @@ let traffic_floor_pins ?(lift = Fn.id) name ~is_gpu ~limits base =
   | _ -> p (name ^ ": the conv family claims the site") false
 
 (* gh-ocannl-1856: the two contraction predicates the increment reads
-   ([Autotune.conv_fragment_certain] over [Autotune.conv_acc_masked], and
-   [Autotune.conv_pad_scratch_certain]) judged against what every applied leaf's
+   ([Autotune.conv_fragment_certain], and [Autotune.conv_pad_scratch_certain] over
+   [Autotune.conv_acc_masked]) judged against what every applied leaf's
    [Schedule.contract_tensorized_accumulator] did, read structurally off the fresh members of the
    applied code's fragment sets, never by label: a contraction minted a fragment exactly where the
    first says, a padded scratch tile (a fresh pad-masked tile in workgroup-shared memory beside a
    fresh persistent fragment) exactly where the second says, and each minted node is charged its [m
    x n] block written and read once, exactly. [regimes] are coverage requirements over the leaves'
    own parameters, each needing an applied witness. *)
-let contraction_pins ?(minting = true) name ~is_gpu ~limits ~regimes base =
+let contraction_pins name ~is_gpu ~limits ~regimes base =
   match
     ( Autotune.detect_conv base.LL.llc,
       Autotune.sketch_family_tree ~is_gpu ~is_cpu:(not is_gpu) ~limits base )
@@ -635,7 +634,7 @@ let contraction_pins ?(minting = true) name ~is_gpu ~limits ~regimes base =
       in
       let scratch_of = Ll_test.pad_scratch_of ~base in
       let masked p = Autotune.conv_acc_masked site p in
-      let fragment_certain p = Autotune.conv_fragment_certain site ~masked:(masked p) in
+      let fragment_certain = Autotune.conv_fragment_certain site in
       let scratch_certain p =
         Autotune.conv_pad_scratch_certain site ~gpu:p.Autotune.sk_gpu ~masked:(masked p)
       in
@@ -643,38 +642,35 @@ let contraction_pins ?(minting = true) name ~is_gpu ~limits ~regimes base =
         "== %s: %d applied leaves; %d contracting and %d staging a pad scratch by the predicates, \
          %d and %d by the schedules ==\n"
         name (List.length applied)
-        (List.count applied ~f:(fun (p, _, _) -> fragment_certain p))
+        (List.count applied ~f:(fun _ -> fragment_certain))
         (List.count applied ~f:(fun (p, _, _) -> scratch_certain p))
         (List.count applied ~f:(fun (_, post, _) -> not (List.is_empty (accumulators post))))
         (List.count applied ~f:(fun (_, post, _) -> Option.is_some (scratch_of post)));
       p_all (name ^ ": a leaf contracts its accumulator exactly where the predicate says") applied
-        ~f:(fun (p, post, _) ->
-          Bool.equal (fragment_certain p) (not (List.is_empty (accumulators post))));
+        ~f:(fun (_, post, _) ->
+          Bool.equal fragment_certain (not (List.is_empty (accumulators post))));
       p_all (name ^ ": a leaf stages a pad scratch tile exactly where the predicate says") applied
         ~f:(fun (p, post, _) -> Bool.equal (scratch_certain p) (Option.is_some (scratch_of post)));
-      (* [minting:false] names the control none of whose leaves contracts, where the charge claim
-         has nothing to judge. *)
-      if minting then
-        p_all
-          (name ^ ": every minted accumulator node is charged its block, written and read once")
-          (List.concat_map applied ~f:(fun (p, post, s) ->
-               List.map (accumulators post) ~f:(fun tn -> (p, tn, s))))
-          ~f:(fun (p, tn, s) ->
-            let m, _, n = conv_mkn site p in
-            Ll_test.charged_once s tn ~m ~n);
+      p_all
+        (name ^ ": every minted accumulator node is charged its block, written and read once")
+        (List.concat_map applied ~f:(fun (p, post, s) ->
+             List.map (accumulators post) ~f:(fun tn -> (p, tn, s))))
+        ~f:(fun (p, tn, s) ->
+          let m, _, n = conv_mkn site p in
+          Ll_test.charged_once s tn ~m ~n);
       List.iter regimes ~f:(fun (regime, f) ->
           let witnesses = List.count applied ~f:(fun (p, _, _) -> f site p) in
           Stdio.printf "  %-56s %d applied leaves\n" regime witnesses;
           p (name ^ ": regime witnessed: " ^ regime) (witnesses > 0))
   | _ -> p (name ^ ": the conv family claims the site") false
 
-(* gh-ocannl-1856: a conv whose every kernel-window loop runs once. Lowering drops extent-1 loops,
+(* gh-ocannl-2774: a conv whose every kernel-window loop runs once. Lowering drops extent-1 loops,
    and the matcher refuses the fixed index that leaves (test/operations/conv_detection_boundary: an
    all-singleton window is the matmul family's), so no lowered graph reaches the conv family with
    one. Hand-built [Low_level] code can: here a lowered 3x3 conv's window loops are narrowed to
-   their first iteration (a valid conv reading one window position), which [Autotune.detect_conv]
-   claims with every window extent 1. There no window loop contracts, and only the pad masks force
-   the fragment, at the statement site. *)
+   their first iteration (a valid conv reading one window position). [Autotune.detect_conv] refuses
+   it too, so every site the conv family claims has a repeating window loop for [Tensorize] to
+   contract at ([Autotune.Conv_window]). *)
 let narrow_windows (base : LL.optimized) =
   let site = Option.value_exn (Autotune.detect_conv base.LL.llc) in
   let window s =
@@ -703,20 +699,12 @@ let () =
   traffic_floor_pins "floor, stride 2, gpu" ~is_gpu:true ~limits:gpu_limits strided;
   traffic_floor_pins "floor, f16 operands packed at f32, cpu" ~is_gpu:false ~limits:narrow_cpu
     narrow;
-  (* gh-ocannl-1856: the contraction predicates against the applied leaves, on the window-loop sites
-     and on their narrowed single-extent twins; and the narrowed twins' floors. *)
+  (* gh-ocannl-1856: the contraction predicates against the applied leaves on the window-loop
+     sites. *)
   let masked_p site p = Autotune.conv_acc_masked site p in
-  let window site = Autotune.conv_fragment_certain site ~masked:false in
-  let regime_masked_window =
-    ("masked, window loop: a fragment", fun site p -> window site && masked_p site p)
+  let regime_masked_window = ("masked, window loop: a fragment", masked_p)
   and regime_unmasked_window =
-    ("unmasked, window loop: a fragment", fun site p -> window site && not (masked_p site p))
-  and regime_masked_single =
-    ( "masked, single-extent window: a mask-forced fragment",
-      fun site p -> (not (window site)) && masked_p site p )
-  and regime_unmasked_single =
-    ( "unmasked, single-extent window: nothing contracts",
-      fun site p -> (not (window site)) && not (masked_p site p) )
+    ("unmasked, window loop: a fragment", fun site p -> not (masked_p site p))
   in
   let gpu_scratch =
     ( "masked GPU window loop: a pad scratch",
@@ -744,29 +732,10 @@ let () =
   contraction_pins "contraction, masked 9-row segment, cpu" ~is_gpu:false ~limits:cpu_limits
     ~regimes:[ regime_masked_window; regime_unmasked_window ]
     masked_seg;
-  let masked1 = narrow_windows masked and dividing1 = narrow_windows dividing in
-  let masked1_seg = narrow_windows masked_seg in
-  p "the narrowed conv is claimed by the conv family with every window extent 1"
-    (Option.is_none (Autotune.detect_matmul masked1.LL.llc)
-    && Option.exists (Autotune.detect_conv masked1.LL.llc) ~f:(fun site ->
-        (not (List.is_empty site.Autotune.c_axes))
-        && List.for_all site.Autotune.c_axes ~f:(fun cx -> cx.Autotune.cx_nk = 1)));
-  traffic_floor_pins "floor, single-extent window, masked 9-row, cpu" ~is_gpu:false
-    ~limits:cpu_limits masked1;
-  traffic_floor_pins "floor, single-extent window, masked 9-row, gpu" ~is_gpu:true
-    ~limits:gpu_limits masked1;
-  traffic_floor_pins "floor, single-extent window, dividing 16-row, cpu" ~is_gpu:false
-    ~limits:cpu_limits dividing1;
-  traffic_floor_pins "floor, single-extent window, masked 9-row segment, cpu" ~is_gpu:false
-    ~limits:cpu_limits masked1_seg;
-  contraction_pins "contraction, single-extent window, masked 9-row segment, cpu" ~is_gpu:false
-    ~limits:cpu_limits
-    ~regimes:[ regime_masked_single; regime_unmasked_single ]
-    masked1_seg;
-  contraction_pins "contraction, single-extent window, masked 9-row, gpu" ~is_gpu:true
-    ~limits:gpu_limits ~regimes:[ regime_masked_single ] masked1;
-  contraction_pins ~minting:false "contraction, single-extent window, dividing 16-row, gpu"
-    ~is_gpu:true ~limits:gpu_limits ~regimes:[ regime_unmasked_single ] dividing1
+  let masked1 = narrow_windows masked in
+  p "the narrowed conv is claimed by neither the conv nor the matmul family"
+    (Option.is_none (Autotune.detect_conv masked1.LL.llc)
+    && Option.is_none (Autotune.detect_matmul masked1.LL.llc))
 
 (* Pruning: the walk on a memory-dominated envelope, with the incumbent strictly between the
    schedule-invariant floor's bound and the largest raised bound ([inc_max - 1] bytes above the
