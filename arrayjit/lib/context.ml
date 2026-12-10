@@ -2564,21 +2564,9 @@ let release_minted ctx =
             unheld
         | Some _ | None -> [])
   in
-  if not (List.is_empty unheld) then
-    let first_failure =
-      List.fold unheld ~init:None ~f:(fun failure h ->
-          match h.release_ancestor () with
-          | () -> failure
-          | exception exn -> (
-              match failure with
-              | Some _ -> failure
-              | None -> Some (exn, Stdlib.Printexc.get_raw_backtrace ())))
-    in
-    match first_failure with
-    | None ->
-        Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () ->
-            Hashtbl.remove table ctx.context_id)
-    | Some (exn, backtrace) -> Stdlib.Printexc.raise_with_backtrace exn backtrace
+  if not (List.is_empty unheld) then (
+    Ir.Backend_impl.attempt_each (List.map unheld ~f:(fun h -> h.release_ancestor));
+    Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () -> Hashtbl.remove table ctx.context_id))
 
 (* Retirement is not rollback: a released routine may have written a surviving ancestor's buffer.
    Its values and write tokens remain valid; only records no live routine can use go. *)
