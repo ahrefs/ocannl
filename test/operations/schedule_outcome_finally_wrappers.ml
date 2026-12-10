@@ -8,7 +8,12 @@
    Each wrapped exception is produced by the real [protect], not built by hand, so the pin follows
    the wrappers' actual raising shape. A fatal member is placed in each half of [Exn.Finally]; the
    ordinary-exception control per wrapper stays recoverable, so a predicate answering [true] for
-   every wrapper fails the controls. *)
+   every wrapper fails the controls.
+
+   [Schedule_outcome.protect] classifies through the same predicates: in a permissive compile-side
+   phase, where an ordinary failure is contained as an [Unclassified] decline, a wrapped interrupt
+   or invalid setting must still come back [Fatal]. The cache-replay exception, which contains an
+   assertion so a stale entry is evicted, covers an unwrapped assertion only. *)
 
 open Base
 open Verdict.Claims
@@ -83,3 +88,48 @@ let () =
     (is_fun_finally_raised ordinary_fun);
   p "control: Fun.Finally_raised ordinary is recoverable"
     (not (holds Outcome.is_process_fatal ordinary_fun || holds Outcome.must_propagate ordinary_fun))
+
+(* Non-strict, [Candidate], [Transform], no backend classifier: the setting [classify_raw] contains
+   any ordinary exception in, so only the fatal arms can answer [Fatal]. *)
+let through_protect ?(strict = false) ?(provenance = Outcome.Candidate) body =
+  match
+    Outcome.protect ~strict ~classify_backend:(fun _ _ -> None) ~provenance ~phase:Transform body
+  with
+  | Ok () -> "completed"
+  | Error (Outcome.Fatal _) -> "fatal"
+  | Error (Outcome.Classified _) -> "contained"
+
+let () =
+  let exn_protect ~f ~finally () =
+    Exn.protect ~f:(fun () -> raise f) ~finally:(fun () -> raise finally)
+  in
+  let fun_protect ~f ~finally () =
+    Stdlib.Fun.protect ~finally:(fun () -> raise finally) (fun () -> raise f)
+  in
+  let is_fatal outcome = String.equal outcome "fatal" in
+  p "protect: Exn.Finally (ordinary, Sys.Break) is fatal"
+    (is_fatal (through_protect (exn_protect ~f:ordinary ~finally:Stdlib.Sys.Break)));
+  p "protect: Exn.Finally (Out_of_memory, ordinary) is fatal"
+    (is_fatal (through_protect (exn_protect ~f:Out_of_memory ~finally:ordinary_cleanup)));
+  p "protect: Exn.Finally (ordinary, Invalid_config_value) is fatal"
+    (is_fatal (through_protect (exn_protect ~f:ordinary ~finally:invalid_config)));
+  p "protect: Fun.Finally_raised Sys.Break is fatal"
+    (is_fatal (through_protect (fun_protect ~f:ordinary ~finally:Stdlib.Sys.Break)));
+  p "protect control: Exn.Finally (ordinary, ordinary) is contained"
+    (String.equal "contained" (through_protect (exn_protect ~f:ordinary ~finally:ordinary_cleanup)));
+  p "protect control: Fun.Finally_raised ordinary is contained"
+    (String.equal "contained" (through_protect (fun_protect ~f:ordinary ~finally:ordinary_cleanup)));
+  (* Under both settings: the permissive one contains any other compile-side [Cache_replay] failure,
+     so only the assertion arm can answer [Fatal] there. The unwrapped assertion is the control
+     showing the replay exception applies at all. *)
+  let assertion = Assert_failure ("cache_replay.ml", 1, 0) in
+  List.iter
+    [ ("strict", true); ("permissive", false) ]
+    ~f:(fun (mode, strict) ->
+      let replay = through_protect ~strict ~provenance:Cache_replay in
+      pf "protect %s cache replay: an unwrapped assertion is contained" mode
+        (String.equal "contained" (replay (fun () -> raise assertion)));
+      pf "protect %s cache replay: Exn.Finally (assertion, ordinary) is fatal" mode
+        (is_fatal (replay (exn_protect ~f:assertion ~finally:ordinary_cleanup)));
+      pf "protect %s cache replay: Fun.Finally_raised assertion is fatal" mode
+        (is_fatal (replay (fun_protect ~f:ordinary ~finally:assertion))))

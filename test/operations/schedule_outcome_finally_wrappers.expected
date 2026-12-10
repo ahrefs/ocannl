@@ -25,3 +25,15 @@ control: Exn.Finally (ordinary, ordinary) is an Exn.Finally: true
 control: Exn.Finally (ordinary, ordinary) is recoverable: true
 control: Fun.Finally_raised ordinary is a Fun.Finally_raised: true
 control: Fun.Finally_raised ordinary is recoverable: true
+protect: Exn.Finally (ordinary, Sys.Break) is fatal: true
+protect: Exn.Finally (Out_of_memory, ordinary) is fatal: true
+protect: Exn.Finally (ordinary, Invalid_config_value) is fatal: true
+protect: Fun.Finally_raised Sys.Break is fatal: true
+protect control: Exn.Finally (ordinary, ordinary) is contained: true
+protect control: Fun.Finally_raised ordinary is contained: true
+protect strict cache replay: an unwrapped assertion is contained: true
+protect strict cache replay: Exn.Finally (assertion, ordinary) is fatal: true
+protect strict cache replay: Fun.Finally_raised assertion is fatal: true
+protect permissive cache replay: an unwrapped assertion is contained: true
+protect permissive cache replay: Exn.Finally (assertion, ordinary) is fatal: true
+protect permissive cache replay: Fun.Finally_raised assertion is fatal: true

@@ -144,13 +144,11 @@ type provenance = Candidate | Cache_replay | Advisory | User_schedule
 let strict_failure_classification =
   lazy (Utils.registered_flag ~arg_name:"strict_failure_classification")
 
-let is_oom_or_interrupt = function Out_of_memory | Stdlib.Sys.Break -> true | _ -> false
-let is_assert_or_stack = function Assert_failure _ | Stack_overflow -> true | _ -> false
-
 (* gh-ocannl-2760: [Exn.protect] raises [Exn.Finally (e, e')] when both [~f] and [~finally] raise,
    and [Fun.protect] raises [Fun.Finally_raised e'] when [~finally] does, so a failure that must
    propagate can arrive as either half of a wrapper; matched only at the top level, it would be
-   contained as recoverable. *)
+   contained as recoverable. The [is_*] predicates below see through both; [classify_raw] uses them
+   for every fatal arm. *)
 let rec through_finally_wrappers is_member exn =
   is_member exn
   ||
@@ -160,16 +158,22 @@ let rec through_finally_wrappers is_member exn =
   | Stdlib.Fun.Finally_raised e -> through_finally_wrappers is_member e
   | _ -> false
 
-let is_unwrapped_process_fatal exn =
-  is_oom_or_interrupt exn || is_assert_or_stack exn
-  || match exn with Link_floor_violation _ -> true | _ -> false
+let is_oom_or_interrupt =
+  through_finally_wrappers (function Out_of_memory | Stdlib.Sys.Break -> true | _ -> false)
 
-let is_process_fatal = through_finally_wrappers is_unwrapped_process_fatal
+let is_unwrapped_assert_or_stack = function Assert_failure _ | Stack_overflow -> true | _ -> false
+let is_assert_or_stack = through_finally_wrappers is_unwrapped_assert_or_stack
 
-let must_propagate =
-  through_finally_wrappers (fun exn ->
-      is_unwrapped_process_fatal exn
-      || match exn with Utils.Invalid_config_value _ -> true | _ -> false)
+let is_link_floor_violation =
+  through_finally_wrappers (function Link_floor_violation _ -> true | _ -> false)
+
+let is_invalid_config =
+  through_finally_wrappers (function Utils.Invalid_config_value _ -> true | _ -> false)
+
+let is_process_fatal exn =
+  is_oom_or_interrupt exn || is_assert_or_stack exn || is_link_floor_violation exn
+
+let must_propagate exn = is_process_fatal exn || is_invalid_config exn
 
 let is_compile_side = function
   | Lowering | Transform | Hardware_limits | Backend_codegen | Backend_compile | Backend_link ->
@@ -202,7 +206,7 @@ let classify_raw ~strict ~classify_backend ~provenance ~phase ~candidate exn bac
      candidate first read it and in whatever phase: contained as a decline -- the permissive
      compile-side branch below would -- the search runs on, crowning candidates that never read the
      key, as though the setting had been honored. *)
-  | Utils.Invalid_config_value _ | Link_floor_violation _ -> fatal ()
+  | _ when is_invalid_config exn || is_link_floor_violation exn -> fatal ()
   (* gh-ocannl-1326: typed at the allocator, so no backend classifier is consulted (HIP has none),
      and an allocation the device refused precedes any dispatch whatever the phase. *)
   | Device_memory_exhausted { requested; free; _ } ->
@@ -235,7 +239,13 @@ let classify_raw ~strict ~classify_backend ~provenance ~phase ~candidate exn bac
               };
           execution_effect = Writes_may_have_occurred;
         }
-  | _ when is_assert_or_stack exn && not (equal_provenance provenance Cache_replay) -> fatal ()
+  (* The cache-replay exception covers the replay's own assertion only: a wrapped one was raised
+     with a cleanup failure, which a stale entry does not explain, so it is fatal under every
+     provenance. *)
+  | _
+    when is_assert_or_stack exn
+         && not (equal_provenance provenance Cache_replay && is_unwrapped_assert_or_stack exn) ->
+      fatal ()
   | _ when is_pre_dispatch phase ->
       (* Not routed through the backend (gh-ocannl-564): this validation is host-side and precedes
          every backend call, so a classifier answering [Writes_may_have_occurred] for an error it
@@ -249,7 +259,7 @@ let classify_raw ~strict ~classify_backend ~provenance ~phase ~candidate exn bac
          pin it to where the failure was actually raised. *)
       | Some classified -> Classified { classified with phase }
       | None ->
-          if equal_provenance provenance Cache_replay && is_assert_or_stack exn then
+          if equal_provenance provenance Cache_replay && is_unwrapped_assert_or_stack exn then
             Classified (unclassified phase exn)
           else if
             (not strict) && is_compile_side phase && not (equal_provenance provenance User_schedule)
