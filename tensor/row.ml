@@ -661,24 +661,33 @@ module Bounds_env : sig
 
   val update_bounds_dim :
     dim_entry ->
-    ?has_uniq_constr_unless:dim_var_set option ->
-    ?remove_res:dim_var ->
-    ?opnd:dim_var list ->
     ?glb:dim option ->
     ?constr:dim_constraint ->
     ?origin:constraint_origin list ->
     unit ->
     dim_entry
 
+  val add_dim_uniq_constr_unless : dim_entry -> dim_var_set -> dim_entry
+
+  val subst_dim_bounds_links :
+    dim_entry ->
+    remove:dim_var ->
+    glb:dim option ->
+    bool * dim_var list * bool * dim_var list * dim_entry
+
   val update_bounds_row :
     row_entry ->
-    ?remove_res:row_var ->
-    ?opnd:row_var list ->
     ?glb:t option ->
     ?constr:row_constraint ->
     ?origin:constraint_origin list ->
     unit ->
     row_entry
+
+  val subst_row_bounds_links :
+    row_entry ->
+    remove:row_var ->
+    glb:t option ->
+    bool * row_var list * bool * row_var list * row_entry
 
   val mark_dim_in_param : environment -> dim_var -> environment
   val mark_row_in_param : environment -> row_var -> environment
@@ -817,45 +826,64 @@ end = struct
   let fresh_bounds_row ?(glb = None) ?(constr = Unconstrained) ~origin () =
     Bounds_row { is_in_param = false; res = []; opnd = []; glb; constr; origin }
 
-  let update_bounds_dim entry ?has_uniq_constr_unless ?remove_res ?opnd ?glb ?constr ?origin () =
+  let update_bounds_dim entry ?glb ?constr ?origin () =
     match entry with
     | Solved_dim _ -> assert false
     | Bounds_dim b ->
-        let res =
-          match remove_res with
-          | None -> b.res
-          | Some v -> List.filter b.res ~f:(fun w -> not (equal_dim_var v w))
-        in
         Bounds_dim
           {
             b with
-            has_uniq_constr_unless =
-              Option.value has_uniq_constr_unless ~default:b.has_uniq_constr_unless;
-            res;
-            opnd = Option.value opnd ~default:b.opnd;
             glb = Option.value glb ~default:b.glb;
             constr = Option.value constr ~default:b.constr;
             origin = Option.value origin ~default:b.origin;
           }
 
-  let update_bounds_row entry ?remove_res ?opnd ?glb ?constr ?origin () =
+  let add_dim_uniq_constr_unless entry unless_set =
+    match entry with
+    | Solved_dim _ -> assert false
+    | Bounds_dim b ->
+        let has_uniq_constr_unless =
+          match b.has_uniq_constr_unless with
+          | None -> Some unless_set
+          | Some existing -> Some (Set.union existing unless_set)
+        in
+        Bounds_dim { b with has_uniq_constr_unless }
+
+  let subst_dim_bounds_links entry ~remove ~glb =
+    match entry with
+    | Solved_dim _ -> assert false
+    | Bounds_dim b ->
+        let res_removed, res = List.partition_tf b.res ~f:(equal_dim_var remove) in
+        let opnd_removed, opnd = List.partition_tf b.opnd ~f:(equal_dim_var remove) in
+        ( not (List.is_empty res_removed),
+          res,
+          not (List.is_empty opnd_removed),
+          opnd,
+          Bounds_dim { b with res; opnd; glb } )
+
+  let update_bounds_row entry ?glb ?constr ?origin () =
     match entry with
     | Solved_row _ -> assert false
     | Bounds_row b ->
-        let res =
-          match remove_res with
-          | None -> b.res
-          | Some v -> List.filter b.res ~f:(fun w -> not (equal_row_var v w))
-        in
         Bounds_row
           {
             b with
-            res;
-            opnd = Option.value opnd ~default:b.opnd;
             glb = Option.value glb ~default:b.glb;
             constr = Option.value constr ~default:b.constr;
             origin = Option.value origin ~default:b.origin;
           }
+
+  let subst_row_bounds_links entry ~remove ~glb =
+    match entry with
+    | Solved_row _ -> assert false
+    | Bounds_row b ->
+        let res_removed, res = List.partition_tf b.res ~f:(equal_row_var remove) in
+        let opnd_removed, opnd = List.partition_tf b.opnd ~f:(equal_row_var remove) in
+        ( not (List.is_empty res_removed),
+          res,
+          not (List.is_empty opnd_removed),
+          opnd,
+          Bounds_row { b with res; opnd; glb } )
 
   (* gh-ocannl-2634: the parameter flag passes down recorded bounds. Each of [vs], and every
      variable a recorded bound places below one ([res] links, transitively), is flagged, so the flag
@@ -1116,8 +1144,15 @@ let row_group_to_list = function
 
 let row_group_map ~f = function
   | One_row r -> One_row (f r)
-  | Two_rows (r1, r2) -> Two_rows (f r1, f r2)
-  | Three_rows (r1, r2, r3) -> Three_rows (f r1, f r2, f r3)
+  | Two_rows (r1, r2) ->
+      let r1 = f r1 in
+      let r2 = f r2 in
+      Two_rows (r1, r2)
+  | Three_rows (r1, r2, r3) ->
+      let r1 = f r1 in
+      let r2 = f r2 in
+      let r3 = f r3 in
+      Three_rows (r1, r2, r3)
 
 type constraint_ =
   | Dim_eq of { d1 : dim; d2 : dim; origin : constraint_origin list }
@@ -1993,14 +2028,8 @@ let mark_total_elems_vars (constr : row_constraint) env : environment =
   | Total_elems { numerator = Strided_var { var; _ }; divided_by; _ } -> (
       let unless_set = Set.of_list (module Dim_var) divided_by in
       match find_dim env.dim_env var with
-      | Some (Bounds_dim bounds as entry) ->
-          let has_uniq_constr_unless =
-            match bounds.has_uniq_constr_unless with
-            | None -> Some unless_set
-            | Some existing -> Some (Set.union existing unless_set)
-          in
-          let bounds = update_bounds_dim entry ~has_uniq_constr_unless () in
-          set_dim env ~key:var ~data:bounds
+      | Some (Bounds_dim _ as entry) ->
+          set_dim env ~key:var ~data:(add_dim_uniq_constr_unless entry unless_set)
       | None ->
           let bounds = fresh_bounds_dim ~has_uniq_constr_unless:(Some unless_set) ~origin:[] () in
           set_dim env ~key:var ~data:bounds
@@ -2184,32 +2213,30 @@ let s_dim_one_in_entry v ~value (in_ : dim_entry) : _ * dim_entry =
   let from_ = lazy ([%sexp_of: dim_var * dim_entry] (v, drop_origin in_)) in
   match in_ with
   | Solved_dim in_ -> ([], solved_dim (s_dim_one v ~value ~in_))
-  | Bounds_dim { res; opnd; glb; origin; _ } ->
-      let find_v side = List.partition_tf side ~f:(equal_dim_var v) in
-      let res_v, res = find_v res in
-      let opnd_v, opnd = find_v opnd in
+  | Bounds_dim { glb; origin; _ } ->
+      let glb_subst = Option.map glb ~f:(fun in_ -> s_dim_one v ~value ~in_) in
+      let had_res, res, had_opnd, opnd, updated =
+        subst_dim_bounds_links in_ ~remove:v ~glb:glb_subst
+      in
       let ineqs0 =
-        match (opnd_v, glb) with
-        | _ :: _, Some glb ->
+        match (had_opnd, glb) with
+        | true, Some glb ->
             [ Dim_ineq { res = glb; opnd = value; from_ = Lazy.force from_; origin } ]
         | _ -> []
       in
       let ineqs1 =
-        if List.is_empty opnd_v then []
+        if not had_opnd then []
         else
           List.map res ~f:(fun res ->
               Dim_ineq { res = Var res; opnd = value; from_ = Lazy.force from_; origin })
       in
       let ineqs2 =
-        if List.is_empty res_v then []
+        if not had_res then []
         else
           List.map opnd ~f:(fun opnd ->
               Dim_ineq { res = value; opnd = Var opnd; from_ = Lazy.force from_; origin })
       in
-      ( ineqs0 @ ineqs1 @ ineqs2,
-        update_bounds_dim in_ ~remove_res:v ~opnd
-          ~glb:(Option.map glb ~f:(fun in_ -> s_dim_one v ~value ~in_))
-          () )
+      (ineqs0 @ ineqs1 @ ineqs2, updated)
 
 let s_dim_one_in_row v ~value in_ =
   {
@@ -2418,20 +2445,21 @@ let s_row_one_in_entry (v : row_var) ~(value : row) ~(in_ : row_entry) :
     constraint_ list * row_entry =
   match in_ with
   | Solved_row in_ -> ([], solved_row (s_row_one v ~value ~in_))
-  | Bounds_row { res; opnd; glb; origin; _ } ->
-      let find_v side = List.partition_tf side ~f:(equal_row_var v) in
-      let res_v, res = find_v res in
-      let opnd_v, opnd = find_v opnd in
+  | Bounds_row { glb; origin; _ } ->
+      let glb_subst = Option.map glb ~f:(fun in_ -> s_row_one v ~value ~in_) in
+      let had_res, res, had_opnd, opnd, updated =
+        subst_row_bounds_links in_ ~remove:v ~glb:glb_subst
+      in
       let reference_ineqs =
         if not !transitive_row_emissions then []
         else
           let ineqs0 =
-            match (opnd_v, glb) with
-            | _ :: _, Some glb -> [ Row_ineq { res = glb; opnd = value; origin } ]
+            match (had_opnd, glb) with
+            | true, Some glb -> [ Row_ineq { res = glb; opnd = value; origin } ]
             | _ -> []
           in
           let ineqs1 =
-            if List.is_empty opnd_v then []
+            if not had_opnd then []
             else
               List.map res ~f:(fun res ->
                   Row_ineq { res = row_of_var res value.prov; opnd = value; origin })
@@ -2440,13 +2468,12 @@ let s_row_one_in_entry (v : row_var) ~(value : row) ~(in_ : row_entry) :
       in
       let past_the_entry = !transitive_row_emissions || not (is_bare_row_var value) in
       let ineqs2 =
-        if List.is_empty res_v || not past_the_entry then []
+        if (not had_res) || not past_the_entry then []
         else
           List.map opnd ~f:(fun opnd ->
               Row_ineq { opnd = row_of_var opnd value.prov; res = value; origin })
       in
-      let glb = Option.map glb ~f:(fun in_ -> s_row_one v ~value ~in_) in
-      (reference_ineqs @ ineqs2, update_bounds_row in_ ~remove_res:v ~opnd ~glb ())
+      (reference_ineqs @ ineqs2, updated)
 
 (* The occurs check's refusal (gh-ocannl-2036): [what] names the relation that no finite value of
    the row variable both rows share satisfies, [surplus] by how many axes one side exceeds the
