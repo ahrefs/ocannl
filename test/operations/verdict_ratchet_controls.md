@@ -1078,6 +1078,15 @@ byte for byte.
 | A source module alias carries its exported gate | Base misses the fold | `refuses a folded gate from a source module through its alias` | `20261210T105751Z-84068` |
 | A source-local reader has its own binding | Base misclassifies the local call | `accepts a folded predicate using a reader defined by a local Sys module` | `20261210T105751Z-84068` |
 | An open brings the structure's gate into scope | Base misses the fold | `refuses a folded gate imported by an open of a source structure` | `20261210T105751Z-84068` |
+| An unknown include before an alias may bind the aliased name (local review 1) | Base follows the compilation unit and refuses it ambiguously | `leaves an alias declared after an unknown include uncompared` | `20261210T145836Z-76971` (macbook-pro) |
+| An unknown include before a module path may bind its head (local review 1) | Base follows the compilation unit | `leaves a module path spelled after an unknown include uncompared` | `20261210T145836Z-76971` (macbook-pro) |
+| A signature hides a member of the opened structure (local review 2) | Base lets the hidden helper shadow the outer one | `uses the outer helper where a signature hides the opened structure's` | `20261210T145836Z-76971` (macbook-pro) |
+| A signature the reader cannot read exports unknown bindings (local review 2) | Base follows the implementation's helper | `leaves a helper of a structure under an unread signature uncompared` | `20261210T145836Z-76971` (macbook-pro) |
+| A signature-hidden member shadows no outer gate in the folded reader (local review 2) | Base misses the fold | `refuses a folded gate a signature-hidden member of an opened structure does not shadow` | `20261210T145836Z-76971` (macbook-pro) |
+| A `let` re-export of a reader is followed in its declaration scope (local review 3) | Base reads the call as computed | `refuses a folded gate read through a source module's re-export of a reader` | `20261210T145836Z-76971` (macbook-pro) |
+| Leaves compare by resolved binding, through a local open (local review 4) | Base refuses the gate's own conjunct | `accepts a gated claim whose gate a local open spells unqualified` | `20261210T145836Z-76971` (macbook-pro) |
+| Same-spelled leaves of different bindings stay distinct (local review 4) | Base drops the fold as the gate's own | `refuses a gated claim whose same-spelled leaf a local open rebinds` | `20261210T145836Z-76971` (macbook-pro) |
+| A qualified exported boolean splits into its disjuncts (local review 5) | Base misses the fold | `refuses a folded gate inside a qualified exported boolean` | `20261210T145836Z-76971` (macbook-pro) |
 
 ## gh-ocannl-1470 mutation runs
 

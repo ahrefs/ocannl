@@ -1424,8 +1424,15 @@ let tolerance_census content =
     another's, of a module whose exports the reader does not know (one it cannot read, or a
     [struct ... end] holding such an [include]), which may rebind it, a source that does not parse,
     and a module name no source is compiled as each leave the leg UNCOMPARED, as do opaque module
-    bindings and cyclic re-exports. A module name an [open] of a module this reader cannot read
-    rebinds is read as the corpus's source of that name, as a caller's [M.f] is.
+    bindings and cyclic re-exports. So does a module path spelled, or an alias of one declared,
+    where an [include] of a module whose exports the reader does not know is in scope -- before the
+    path, which it may bind, or after an alias, which it may rebind (gh-ocannl-1426). A structure
+    constrained by a signature exports what the signature declares and no more; under a signature
+    the reader cannot read (a named module type, a [with], an [include] in it), each member is a
+    binding the reader knows nothing of, and a leg through it is uncompared. A module name an [open]
+    of a module this reader cannot read rebinds is read as the corpus's source of that name, as a
+    caller's [M.f] is: an [open] does not make later paths uncertain the way an [include] does,
+    since the corpus opens unread libraries throughout and an [include] is rare.
 
     {3 A leg taken out of a value (gh-ocannl-2286)}
 
@@ -1516,7 +1523,17 @@ type gate_module =
           exports and what each denotes: an [open] of it brings them into scope as this source's
           own, so a [let gated_all = Verdict.gated_all] exported from it is still followed to
           [Verdict]'s, and a [module Rows = List] is still [List] (gh-ocannl-1303). *)
-  | External_module of { head : string; members : string list; declared_at : int option }
+  | External_module of {
+      head : string;
+      members : string list;
+      declared_at : int option;
+      shadowable : bool;
+          (** An [include] of a module whose exports this reader does not know is in scope where the
+              path was spelled -- before it, rebinding an alias it exported, or after it, possibly
+              binding the head itself -- so the path may not be the compilation unit of that name.
+              The gate reader leaves a leg through it uncompared; the folded reader keeps
+              recognizing an external reader by its suffix. *)
+    }
       (** An unbound compilation-unit path, with the position where an alias first captured it.
           Re-exports keep that position for the definitions index's directory selection. *)
   | Other_module
@@ -1531,7 +1548,7 @@ and gate_denotation = {
 (* An unreadable include may replace an earlier alias, including one exported by a nested structure.
    Its original binding outside the including scope keeps its identity. *)
 let rec hide_external_aliases = function
-  | External_module _ -> Other_module
+  | External_module m -> External_module { m with shadowable = true }
   | Local_structure scope ->
       Local_structure
         {
@@ -1539,6 +1556,10 @@ let rec hide_external_aliases = function
           modules = List.map scope.modules ~f:(fun (n, m) -> (n, hide_external_aliases m));
         }
   | other -> other
+
+(* The key under which {!gate_scope} records, in a scope's module map, that an [include] of a module
+   whose exports it does not know is in scope: no module name is spelled this way. *)
+let opaque_include_marker = "%opaque include"
 
 type gate_reading = {
   form : string;  (** The callee as written: [gated_all], [Verdict.gated_exists], a wrapper. *)
@@ -2498,6 +2519,7 @@ class gate_scope =
                     head = (if stdlib then "Stdlib" else "Base");
                     members = List.tl_exn components;
                     declared_at = None;
+                    shadowable = false;
                   }
             | Some _ -> Other_module
             | None when single && List.mem [ "Base"; "Core" ] head ~equal:String.equal ->
@@ -2523,7 +2545,15 @@ class gate_scope =
                         List.mem mutable_modules (List.last_exn components) ~equal:String.equal;
                       family = List.last_exn components;
                     }
-                else External_module { head; members = List.tl_exn components; declared_at = None })
+                else
+                  External_module
+                    {
+                      head;
+                      members = List.tl_exn components;
+                      declared_at = None;
+                      (* [include Other] then [module L = Legs]: [Legs] may be [Other]'s. *)
+                      shadowable = Map.mem env.Lexical_scope.modules opaque_include_marker;
+                    })
 
     method! shadowed = Some Other_module
 
@@ -2533,8 +2563,68 @@ class gate_scope =
        joining its own -- without walking anything, which the main walk does once. A later [open]
        changes the scope but exports nothing, so an export keeps the denotation its declaration gave
        it; a later declaration of the same name replaces it. *)
+    (* A structure as seen through a signature it is constrained by ([module M : sig ... end = struct
+       ... end]): only the values and modules the signature declares are exported, so a member it
+       hides shadows nothing an [open] of it reaches. A signature the reader cannot read -- a named
+       module type, a [with] constraint, an [include] in it -- may export any member: each becomes a
+       binding of its own the reader knows nothing of, as an unknown [include] leaves it. *)
+    method seen_through structure signature =
+      let rec forget = function
+        | Local_structure { values; modules; _ } ->
+            Local_structure
+              {
+                values = List.map values ~f:(fun (name, _) -> (name, self#hidden_binding));
+                modules = List.map modules ~f:(fun (name, m) -> (name, forget m));
+                opaque = true;
+              }
+        | other -> other
+      in
+      match (structure, signature.pmty_desc) with
+      | Local_structure { values; modules; opaque }, Pmty_signature items
+        when not
+               (List.exists items ~f:(fun item ->
+                    match item.psig_desc with Psig_include _ -> true | _ -> false)) ->
+          let declared_values =
+            List.filter_map items ~f:(fun item ->
+                match item.psig_desc with
+                | Psig_value { pval_name = { txt; _ }; _ } -> Some txt
+                | _ -> None)
+          and declared_modules =
+            List.concat_map items ~f:(fun item ->
+                match item.psig_desc with
+                | Psig_module { pmd_name = { txt = Some name; _ }; pmd_type; _ } ->
+                    [ (name, pmd_type) ]
+                | Psig_recmodule declarations ->
+                    List.filter_map declarations ~f:(fun d ->
+                        Option.map d.pmd_name.txt ~f:(fun name -> (name, d.pmd_type)))
+                | _ -> [])
+          in
+          Local_structure
+            {
+              values =
+                List.map declared_values ~f:(fun name ->
+                    ( name,
+                      Option.value_or_thunk (List.Assoc.find values name ~equal:String.equal)
+                        ~default:(fun () -> self#hidden_binding) ));
+              modules =
+                List.map declared_modules ~f:(fun (name, module_type) ->
+                    ( name,
+                      match List.Assoc.find modules name ~equal:String.equal with
+                      | Some inner -> (
+                          match module_type.pmty_desc with
+                          | Pmty_alias _ -> inner
+                          | _ -> self#seen_through inner module_type)
+                      | None -> Other_module ));
+              opaque;
+            }
+      | Local_structure _, _ -> forget structure
+      | other, _ -> other
+
     method! module_of env module_expr =
       match module_expr.pmod_desc with
+      | Pmod_constraint (inner, signature) ->
+          Option.map (self#module_of env inner) ~f:(fun structure ->
+              self#seen_through structure signature)
       | Pmod_ident { txt; loc } -> (
           match self#module_path env txt with
           | Some (External_module ({ declared_at = None; _ } as m)) ->
@@ -2650,7 +2740,13 @@ class gate_scope =
         | ( true,
             (Some (Local_structure { opaque = true; _ } | External_module _ | Other_module) | None)
           ) ->
-            { env with modules = Map.map env.modules ~f:hide_external_aliases }
+            {
+              env with
+              modules =
+                Map.set
+                  (Map.map env.modules ~f:hide_external_aliases)
+                  ~key:opaque_include_marker ~data:Other_module;
+            }
         | _ -> env
       in
       match denotes with
@@ -4364,7 +4460,13 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
               match List.Assoc.find modules next ~equal:String.equal with
               | Some child -> follow seen ~where child rest
               | None -> unread ())
-          | External_module { head; members = prefix; declared_at }, _ -> (
+          | External_module { shadowable = true; _ }, _ ->
+              Error
+                (Printf.sprintf
+                   "its leg is the result of `%s`, whose module an `include` of a module the \
+                    reader does not read may bind"
+                   spelled)
+          | External_module { head; members = prefix; declared_at; shadowable = false }, _ -> (
               let at = Option.value declared_at ~default:at in
               let spelled_in =
                 List.find_map !caller_spans ~f:(fun (start, stop, source) ->
@@ -6368,8 +6470,12 @@ let skip_list_census content =
     fold: a cell's writes are not ordered against its reads (above); a configuration reader is
     run-constant whatever it is handed ([Context.hardware_limits ctx] of an element's own [ctx]);
     external reader names remain recognized by their suffix. Source-local modules, their aliases,
-    and their exported values resolve in the scope of the use. Unreadable opens supply no known
-    value names. *)
+    and their exported values resolve in the scope of the use, a structure constrained by a
+    signature exporting what the signature declares. A callee bound by [let f = g], locally or in a
+    structure of the source, is [g] resolved where that binding is written, so a re-exported reader
+    is still a reader. A qualified path into a structure of the source is split into its disjuncts
+    as a name is, and two leaves are the same disjunct when they resolve to one binding, however
+    each is spelled. Unreadable opens supply no known value names. *)
 
 type run_constancy =
   | Constant  (** A literal, a constructor of constants, a library value. *)
@@ -6625,6 +6731,28 @@ let folded_gate_census content =
             | _ -> path_of callee)
         | _ -> path_of callee
 
+      (* The binding a name or a qualified path into a structure of this source denotes in [env]. *)
+      method bound env expr =
+        match (strip_constraints expr).pexp_desc with
+        | Pexp_ident { txt = Lident name; _ } -> Lexical_scope.lookup env name
+        | Pexp_ident { txt = Ldot (prefix, name); _ } -> self#structure_member env prefix name
+        | _ -> None
+
+      (* What a callee re-exports, in the scope it is declared in: through each [let f = g] the
+         source binds it by -- in a structure ([module Cfg = struct let getenv = Sys.getenv end]) or
+         locally -- to the path it renames, the last of them resolved where it is spelled. *)
+      method aliased env callee =
+        let rec go fuel env callee =
+          match self#bound env callee with
+          | Some { definition = Some (rhs, rhs_env); _ }
+            when fuel > 0
+                 && match (strip_constraints rhs).pexp_desc with Pexp_ident _ -> true | _ -> false
+            ->
+              go (fuel - 1) rhs_env (strip_constraints rhs)
+          | _ -> (callee, env)
+        in
+        go 16 env callee
+
       (* A standard connective the source does not rebind: bare, or qualified by a standard
          library. *)
       method connective env callee names =
@@ -6731,7 +6859,8 @@ let folded_gate_census content =
             | Some ("settings" :: "Utils" :: _) -> Run_constant
             | _ -> Constant)
         | Pexp_apply (callee, arguments) -> (
-            match self#external_path env callee with
+            let callee, callee_env = self#aliased env callee in
+            match self#external_path callee_env callee with
             | Some path when List.mem configuration_readers (List.last_exn path) ~equal:String.equal
               ->
                 Run_constant
@@ -6783,8 +6912,10 @@ let folded_gate_census content =
             again
               (self#bind_group env bindings (self#denotations env rec_flag bindings))
               polarity body
-        | Pexp_ident { txt = Ppxlib.Longident.Lident name; _ } -> (
-            match Lexical_scope.lookup env name with
+        | Pexp_ident _ -> (
+            (* A name, or a qualified path into a structure of this source ([Gates.ok]), whose
+               binding's right-hand side is split as the name's own would be. *)
+            match self#bound env expr with
             | Some { identity; definition = Some (rhs, rhs_env) }
               when not (Hash_set.mem seen identity) -> (
                 Hash_set.add seen identity;
@@ -6897,19 +7028,28 @@ let folded_gate_census content =
                   self#bodies env predicate ~seen:(Hash_set.create (module Int))
               | _ -> [])
 
-      (* Whether two disjunct leaves are the same expression: one binding, where both are names. *)
+      (* Whether two disjunct leaves are the same expression: one binding, where both are names or
+         paths into structures of this source, however each is spelled ([on_cpu] under an [open
+         Gates] and [Gates.on_cpu] are one); one external path, where neither names a binding of the
+         source; otherwise the same text, each path resolving to nothing the reader knows. *)
       method same_leaf (a, a_env) (b, b_env) =
         let print e = Ppxlib.Pprintast.string_of_expression e in
-        match (a.pexp_desc, b.pexp_desc) with
-        | ( Pexp_ident { txt = Ppxlib.Longident.Lident x; _ },
-            Pexp_ident { txt = Ppxlib.Longident.Lident y; _ } ) -> (
-            String.equal x y
-            &&
-            match (Lexical_scope.lookup a_env x, Lexical_scope.lookup b_env y) with
-            | Some { identity = i; _ }, Some { identity = j; _ } -> i = j
-            | None, None -> true
-            | _ -> false)
-        | _ -> String.equal (print a) (print b)
+        let resolved env e =
+          match (strip_constraints e).pexp_desc with
+          | Pexp_ident _ -> (
+              match self#bound env e with
+              | Some { identity; _ } -> `Binding identity
+              | None -> (
+                  match self#external_path env e with
+                  | Some path -> `External path
+                  | None -> `Unknown))
+          | _ -> `Unknown
+        in
+        match (resolved a_env a, resolved b_env b) with
+        | `Binding i, `Binding j -> i = j
+        | `External p, `External q -> List.equal String.equal p q
+        | `Unknown, `Unknown -> String.equal (print a) (print b)
+        | _ -> false
 
       method! expression env expr =
         (match expr.pexp_desc with

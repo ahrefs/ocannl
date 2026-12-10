@@ -5408,6 +5408,36 @@ let check ~leg rows = in_leg ~leg "all rows pass" (fun label -> p_all label rows
       [],
       [ "uncompared in_leg" ],
       0 );
+    ( "leaves an alias declared after an unknown include uncompared",
+      "include Other\nmodule L = Legs\n" ^ claim_under "L.rows_leg leg rows",
+      legs rows_leg,
+      [],
+      [ "uncompared in_leg" ],
+      0 );
+    ( "leaves a module path spelled after an unknown include uncompared",
+      "include Other\n" ^ claim_under "Legs.rows_leg leg rows",
+      legs rows_leg,
+      [],
+      [ "uncompared in_leg" ],
+      0 );
+    ( "uses the outer helper where a signature hides the opened structure's",
+      {ocaml|let rows_leg leg _ = leg
+module Hidden : sig end = struct
+  let rows_leg leg xs = Verdict.sub_leg leg ~when_:(lazy (not (List.is_empty xs))) ~on:"no rows"
+end
+open Hidden
+|ocaml}
+      ^ claim_under "rows_leg leg rows",
+      none,
+      [],
+      [],
+      1 );
+    ( "leaves a helper of a structure under an unread signature uncompared",
+      "module L : Legs_sig = struct " ^ rows_leg ^ " end\n" ^ claim_under "L.rows_leg leg rows",
+      none,
+      [],
+      [ "uncompared in_leg" ],
+      0 );
     ( "names a leg uncompared whose function a structure of the source may rebind by a later include",
       {ocaml|open Verdict.Claims
 module Legs = struct
@@ -7616,6 +7646,36 @@ let () = p "the rows agree" (Sys.getenv "flag" || check (Context.auto ()))|ocaml
 open Gates
 let () = p "the rows agree" (gpu || check (Context.auto ()))|ocaml},
         [ "not (gpu)" ] );
+      ( "refuses a folded gate a signature-hidden member of an opened structure does not shadow",
+        {ocaml|let gpu = on_gpu
+module Gates : sig val other : bool end = struct
+  let gpu = check (Context.auto ())
+  let other = true
+end
+open Gates
+let () = p "the rows agree" (gpu || check (Context.auto ()))|ocaml},
+        [ "not (gpu)" ] );
+      ( "refuses a folded gate read through a source module's re-export of a reader",
+        {ocaml|module Cfg = struct let getenv = Sys.getenv end
+let () = p "the rows agree" (String.equal (Cfg.getenv "flag") "on" || check (Context.auto ()))|ocaml},
+        [ {|not (String.equal (Cfg.getenv "flag") "on")|} ] );
+      ( "accepts a gated claim whose gate a local open spells unqualified",
+        {ocaml|module Gates = struct let cpu = on_cpu end
+let () =
+  gated ~when_:Gates.cpu ~on:backend_name "the census renders tiled"
+    (let open Gates in (not cpu) || census_ok (Context.auto ()))|ocaml},
+        [] );
+      ( "refuses a gated claim whose same-spelled leaf a local open rebinds",
+        {ocaml|module G = struct let cpu = on_cpu end
+module Shadow = struct module G = struct let cpu = on_gpu end end
+let () =
+  gated ~when_:G.cpu ~on:backend_name "the census renders tiled"
+    (let open Shadow in (not G.cpu) || census_ok (Context.auto ()))|ocaml},
+        [ "G.cpu" ] );
+      ( "refuses a folded gate inside a qualified exported boolean",
+        {ocaml|module Checks = struct let ok = on_gpu || check (Context.auto ()) end
+let () = p "the rows agree" Checks.ok|ocaml},
+        [ "not (on_gpu)" ] );
       ( "refuses a negated backend gate folded into a claim's value",
         {ocaml|let () = p "the census renders tiled" ((not on_cpu) || census_ok (Context.auto ()))|ocaml},
         [ "on_cpu" ] );

@@ -3343,7 +3343,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   arguments bound as a local function's is, from the source the index gives as compiled under that
   module -- the speller's own directory's, else every one of the name (gh-ocannl-2336).
   A module alias or re-export such as `Test_utils.Descriptors` is resolved at its declaration, with
-  each hop indexed from its own source. Opaque modules and alias cycles leave the leg uncompared.
+  each hop indexed from its own source. Opaque modules, alias cycles, a path or alias spelled where
+  an `include` of an unread module is in scope (before or after it), and a structure under a
+  signature the reader cannot read leave the leg uncompared; a readable signature exports only what
+  it declares.
   A local function or `lazy` a make function runs is its run code. What stays uncompared -- named site by
   site on the ratchet's stderr, and REFUSED unless `exempt_uncompared_legs` names its source and
   the reader's reason with a site count and why it stays outside (stale-checked both ways, as
