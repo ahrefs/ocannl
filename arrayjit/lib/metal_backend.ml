@@ -95,6 +95,13 @@ let command_buffers_committed = Atomic.make 0
 let command_buffers_reaped = Atomic.make 0
 let events_signaled = Atomic.make 0
 
+(* Test-only (gh-ocannl-2764): told, on the calling domain, when a device open is about to create
+   its command queue (inside the ordinal's initialization lock) and when one finds that lock
+   held. *)
+type device_open_event = Creating_queue | Waiting_for_open
+
+let device_open_test_hook : (device_open_event -> unit) option ref = ref None
+
 let track_allocation (buffer : Me.Buffer.t) =
   (* Relying on ARC + finalizer on the payload record *)
   let size = Me.Resource.get_allocated_size (Me.Buffer.super buffer) in
@@ -402,17 +409,34 @@ module Impl = struct
 
   let init_slot () = { lock = Stdlib.Mutex.create (); published = Atomic.make None }
 
-  let get_or_init slot ~init =
+  external reraise : exn -> 'a = "%reraise"
+
+  (* [on_contended] runs, before blocking, when the slot is unpublished and its lock is held. The
+     critical section is built before the lock is taken and entered with nothing allocated in
+     between, as [Stdlib.Mutex.protect] does, so an asynchronous exception ([Sys.Break]) cannot
+     leave the lock held. *)
+  let get_or_init ?(on_contended = fun () -> ()) slot ~init =
     match Atomic.get slot.published with
     | Some value -> value
-    | None ->
-        Stdlib.Mutex.protect slot.lock (fun () ->
-            match Atomic.get slot.published with
-            | Some value -> value
-            | None ->
-                let value = init () in
-                Atomic.set slot.published (Some value);
-                value)
+    | None -> (
+        let critical () =
+          match Atomic.get slot.published with
+          | Some value -> value
+          | None ->
+              let value = init () in
+              Atomic.set slot.published (Some value);
+              value
+        in
+        if not (Stdlib.Mutex.try_lock slot.lock) then (
+          on_contended ();
+          Stdlib.Mutex.lock slot.lock);
+        match critical () with
+        | value ->
+            Stdlib.Mutex.unlock slot.lock;
+            value
+        | exception e ->
+            Stdlib.Mutex.unlock slot.lock;
+            reraise e)
 
   (* A value computed on first use that several domains may ask for at once: [lazy] would raise
      [Lazy.Undefined] in a domain forcing a suspension another domain is still forcing
@@ -439,6 +463,7 @@ module Impl = struct
   (* Each device is its own single compute stream. The runner owns the queue and its captured log
      buffer, which Metal's native log handler fills from its dispatch threads. *)
   let spinup_runner metal_device =
+    Option.iter !device_open_test_hook ~f:(fun hook -> hook Creating_queue);
     let queue, log_buffer =
       if Utils.debug_log_from_routines () then (
         let log_desc = Me.LogStateDescriptor.create () in
@@ -481,7 +506,10 @@ module Impl = struct
     if ordinal < 0 || n <= ordinal then
       invalid_arg [%string "Metal_backend.get_device %{ordinal#Int}: invalid ordinal"];
     (* Discovery releases its lock before queue creation, which serializes only this ordinal. *)
-    get_or_init open_devices.(ordinal) ~init:(fun () ->
+    get_or_init open_devices.(ordinal)
+      ~on_contended:(fun () ->
+        Option.iter !device_open_test_hook ~f:(fun hook -> hook Waiting_for_open))
+      ~init:(fun () ->
         let metal_device = metal_devices.(ordinal) in
         let runner = spinup_runner metal_device in
         let device = make_device metal_device runner ~ordinal in

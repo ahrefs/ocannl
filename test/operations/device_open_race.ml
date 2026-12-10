@@ -22,7 +22,11 @@
    exactly one stderr warning and a device that still opens; any other status fails.
 
    gh-ocannl-2746: Metal races opens in fresh children with cold and prewarmed discovery. Device
-   identity checks that both callers get the same command queue. *)
+   identity checks that both callers get the same command queue. gh-ocannl-2764: a rendezvous at
+   queue creation ([Device_open_probe_metal]) holds the first opener there until its peer is seen
+   waiting for the ordinal's lock or creating a queue of its own, so the verdict no longer depends
+   on how the scheduler interleaves the two domains; the claims require one queue creation and a
+   peer seen waiting. *)
 
 open Base
 open Verdict.Claims
@@ -187,15 +191,22 @@ let child_deadline_open_race () =
       Stdio.printf "RESULT same_device=%s\n%!" (flag same_device)
 
 let child_metal_open_race ~prewarm () =
+  if not Device_open_probe_metal.available then failwith "probe library missing for backend: metal";
   let (Backends.Packed_impl impl) = Backends.impl_of_backend Backends.Metal in
   let (module B) = impl.bi_module in
   if prewarm then ignore (B.num_devices () : int);
-  let open_device () = B.get_device ~ordinal:0 in
-  let res_a, res_b = run_two_domains open_device open_device in
+  let (res_a, res_b), counts =
+    Device_open_probe_metal.with_open_rendezvous (fun racing ->
+        let open_device () = racing (fun () -> B.get_device ~ordinal:0) in
+        run_two_domains open_device open_device)
+  in
   report_open_error "domain_a" res_a;
   report_open_error "domain_b" res_b;
   let same_device = match (res_a, res_b) with Ok a, Ok b -> phys_equal a b | _ -> false in
-  Stdio.printf "RESULT same_device=%s\n%!" (flag same_device)
+  Stdio.printf "RESULT same_device=%s\n%!" (flag same_device);
+  Stdio.printf "RESULT queue_creation_calls=%d\n%!" counts.queue_creations;
+  Stdio.printf "RESULT peer_at_queue_creation=%s\n%!"
+    (Device_open_probe_metal.peer_name counts.peer)
 
 (* Bounded child runner on POSIX so a deadlock or wedged driver under [device_init_deadline=0] fails
    the claim rather than hanging Dune indefinitely. Falls back to [Fresh_process.run] on Windows
@@ -378,11 +389,14 @@ let () =
             && configured_or_warned (Lazy.force cold)
             && configured_or_warned (Lazy.force with_deadline)));
       let metal_leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name () in
+      let one_queue_creation has =
+        has "queue_creation_calls=1" && has "peer_at_queue_creation=waiting"
+      in
       in_leg ~leg:metal_leg "concurrent cold Metal opens share one device and command queue"
         (fun label ->
           let exited_0, has, _ = run_child ~deadline:"0" ~mode:"metal-cold-open-race" in
-          p label (exited_0 && has "same_device=yes"));
+          p label (exited_0 && has "same_device=yes" && one_queue_creation has));
       in_leg ~leg:metal_leg
         "concurrent Metal opens after discovery share one device and command queue" (fun label ->
           let exited_0, has, _ = run_child ~deadline:"0" ~mode:"metal-prewarmed-open-race" in
-          p label (exited_0 && has "same_device=yes"))
+          p label (exited_0 && has "same_device=yes" && one_queue_creation has))
