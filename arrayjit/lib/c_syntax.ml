@@ -8729,11 +8729,15 @@ module C_syntax (B : C_syntax_config) = struct
     | None -> ()
 
   and no_written_reads ~written (llsc : Low_level.scalar_t) =
+    let check_node tn = if Hashtbl.mem written tn.Tn.uid then raise Vectorization_declined in
     match llsc with
-    | Low_level.Get (tn, _) | Get_merge_buffer (tn, _) | Get_dynamic { tn; _ } ->
-        if Hashtbl.mem written tn.Tn.uid then raise Vectorization_declined
+    | Low_level.Get (tn, _) | Get_merge_buffer (tn, _) -> check_node tn
+    | Get_dynamic { tn; dyn_value = idx, _; _ } ->
+        check_node tn;
+        no_written_reads ~written idx
     | Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | other ->
+    | Constant _ | Constant_bits _ | Embed_index _ -> ()
+    | (Unop _ | Binop _ | Ternop _) as other ->
         Low_level.fold_scalar_children
           ~stmt:(fun () _ -> ())
           ~scalar:(fun () sc -> no_written_reads ~written sc)

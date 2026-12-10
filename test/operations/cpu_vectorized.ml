@@ -206,3 +206,46 @@ let () =
        (* Eligible on GPU: dims and the Affine coefficient are lane multiples, so the packed
           rendering emits reinterpret_cast float4_t loads/stores (gh-ocannl-463). *)
        has "reinterpret_cast" && has "float4_t" && not (has "vector_size"))
+
+(* Updating [out[0]] in the first iteration changes the gather index from 1 to 2. A splat would read
+   row 1 for every lane in its first chunk. The per-lane addend distinguishes every store, and the
+   untouched cells start at the sentinel. *)
+let () =
+  let open Ll_test in
+  let n = split_factor in
+  let node = node_factory ~first_id:27200 ~dims:[| n |] () in
+  let out = node "gather_out" in
+  let offsets = node "gather_offsets" in
+  let table_values = [| 9.; 1.; 4. |] in
+  let table = node ~dims:[| Array.length table_values |] "gather_table" in
+  List.iter [ out; offsets; table ] ~f:materialize;
+  let initial = blank n in
+  initial.(0) <- 1.;
+  let offset_values = Array.init n ~f:(fun i -> Float.of_int (i + 1)) in
+  let seed = [ (out, initial); (offsets, offset_values); (table, table_values) ] in
+  let run ~name axis =
+    let i = sym () in
+    let at_i = iter i in
+    let gathered =
+      gather ~tn:table
+        ~idcs:[| fixed 0 |]
+        ~dyn_axis:0
+        ~dyn_value:(get out [| fixed 0 |], Ir.Ops.single)
+    in
+    let body = set_at out at_i (add gathered (get offsets [| at_i |])) in
+    let optimized = optimize ~name (loop_n ~axis i n body) in
+    List.hd_exn (execute ~name optimized ~seed ~read:[ out ])
+  in
+  let serial = run ~name:"simd_gather_serial" LL.Serial in
+  let vectorized = run ~name:"simd_gather" LL.Vectorized in
+  let expected =
+    Array.mapi offset_values ~f:(fun i offset -> (if i = 0 then 1. else 4.) +. offset)
+  in
+  p_close "serial gather sees the index written by the first iteration" serial expected
+    ~tol:(fun _ -> 0.);
+  p_close "gather with a loop-carried index matches the materialized serial loop" vectorized serial
+    ~tol:(fun _ -> 0.);
+  let src = Generated.main_logic (Generated.read "simd_gather") in
+  let has s = String.is_substring src ~substring:s in
+  p "gather with a loop-carried index renders serially"
+    (not (has "__builtin_memcpy" || has "reinterpret_cast"))
