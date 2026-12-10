@@ -5,6 +5,8 @@ control: an oracle site marked render-only finds [disagrees]: true
 control: a literal site marked paired finds [disagrees]: true
 control: an oracle site paired with another constructor finds [disagrees]: true
 control: an oracle site whose constructor op_legality only matches, built where it does not reach finds [unconsulted]: true
+control: a parameter that shadows an oracle helper finds [unconsulted]: true
+control: a reason built only by a later shadowing helper finds [unconsulted]: true
 control: an entry no site raises finds [stale]: true
 control: an entry with neither label finds [unlabelled]: true
 control: an empty render-only reason finds [unlabelled]: true

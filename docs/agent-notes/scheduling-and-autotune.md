@@ -1588,7 +1588,7 @@ files.
   can state the fact. `render_decline_inventory` (in `@scans`) parses every `arrayjit/lib` source
   and this section, and fails on a decline no entry classifies, an entry no site raises, a "paired"
   entry over a literal site or a "render-only" one over an oracle-built site, a paired constructor
-  no code `op_legality` reaches in `schedule.ml` (by name, transitively) constructs any more, a
+  no code `op_legality` reaches in `schedule.ml` (by lexical binding, transitively) constructs any more, a
   cause it cannot read, a `Cause_at` anywhere whose phase is not a spelled-out constructor, a module
   bound under the oracle's name `Schedule` (which would make a `Schedule.*_cause` call name
   something else), an exception rebinding `Cause_at` under another name, and a `C_syntax` `Cause_at`

@@ -21,9 +21,10 @@
 
    And an oracle site's constructor must be one the oracle can still produce: [X] is constructed (as
    an expression, not matched) in the body of [op_legality] or of a top-level binding of
-   [oracle_file] that body reaches by name, transitively. Reaching is by unqualified reference, an
-   over-approximation of calling; a constructor built only in a nested module, or only outside
-   [oracle_file], is not reached and the site fails as unconsulted -- loudly, never passed.
+   [oracle_file] that body reaches by unqualified reference to the binding in scope, transitively.
+   Opens and includes introduce no known helper exports here. A reference is an over-approximation
+   of calling; a constructor built only in a nested module, or only outside [oracle_file], is not
+   reached and the site fails as unconsulted -- loudly, never passed.
 
    A [Backend_codegen] cause the scan cannot key (a variable, a computed check name) fails: a new
    decline has to be written in one of the readable forms, which is what makes it countable. So does
@@ -348,50 +349,62 @@ let entry_of_bullet bullet =
           Some { entry_key = key; classification })
 
 (* The constructors [oracle_entry] can produce: those constructed in its body or in the body of a
-   top-level binding of [oracle_file] it reaches by unqualified name, transitively. *)
+   top-level binding of [oracle_file] it reaches by lexical binding, transitively. *)
 let oracle_reasons (structure : Ppxlib.structure) =
-  let rec bound_name (p : Ppxlib.pattern) =
-    match p.ppat_desc with
-    | Ppat_var { txt; _ } -> Some txt
-    | Ppat_constraint (p, _) -> bound_name p
-    | _ -> None
-  in
-  let bodies = Hashtbl.create (module String) in
-  List.iter structure ~f:(fun (item : Ppxlib.structure_item) ->
-      match item.pstr_desc with
-      | Pstr_value (_, bindings) ->
-          List.iter bindings ~f:(fun (vb : Ppxlib.value_binding) ->
-              Option.iter (bound_name vb.pvb_pat) ~f:(fun name ->
-                  Hashtbl.add_multi bodies ~key:name ~data:vb.pvb_expr))
-      | _ -> ());
-  let refs_and_constructors body =
-    let refs = ref [] and constructors = ref [] in
-    let iterator =
-      object
-        inherit Ast_traverse.iter as super
+  let module Scope = Test_scan.Lexical_scope in
+  let bodies = Hashtbl.create (module Int) in
+  let references = Hashtbl.create (module Int) in
+  let entry = ref None in
+  let resolver =
+    object
+      inherit [int option, unit] Scope.scoped as super
+      method local = None
+      method module_path _ _ = None
 
-        method! expression e =
-          (match e.pexp_desc with
-          | Pexp_ident { txt = Lident name; _ } -> refs := name :: !refs
-          | Pexp_construct ({ txt; _ }, _) -> constructors := last_component txt :: !constructors
-          | _ -> ());
-          super#expression e
-      end
-    in
-    iterator#expression body;
-    (!refs, !constructors)
+      method! let_denotes vb =
+        Option.map (Read.pattern_name vb.pvb_pat) ~f:(fun _ -> vb.pvb_loc.loc_start.pos_cnum)
+
+      method! define ~top env flag bindings ~walk =
+        if top then
+          List.iter bindings ~f:(fun (vb : Ppxlib.value_binding) ->
+              Hashtbl.set bodies ~key:vb.pvb_loc.loc_start.pos_cnum ~data:vb.pvb_expr);
+        super#define ~top env flag bindings ~walk
+
+      method! ident env ident =
+        match ident.txt with
+        | Lident name ->
+            Option.iter
+              (Option.join (Scope.lookup env name))
+              ~f:(fun binding ->
+                Hashtbl.set references ~key:ident.loc.loc_start.pos_cnum ~data:binding)
+        | _ -> ()
+
+      method! finished env = entry := Option.join (Scope.lookup env oracle_entry)
+    end
   in
-  let reached = Hash_set.create (module String) in
-  let reasons = Hash_set.create (module String) in
-  let rec visit name =
-    if not (Hash_set.mem reached name) then (
-      Hash_set.add reached name;
-      List.iter (Hashtbl.find_multi bodies name) ~f:(fun body ->
-          let refs, constructors = refs_and_constructors body in
-          List.iter constructors ~f:(Hash_set.add reasons);
-          List.iter refs ~f:(fun r -> if Hashtbl.mem bodies r then visit r)))
+  ignore
+    (resolver#structure { Scope.frames = []; modules = Map.empty (module String) } structure
+      : Ppxlib.structure);
+  let reached = Hash_set.create (module Int) and reasons = Hash_set.create (module String) in
+  let reader =
+    object (self)
+      inherit Ast_traverse.iter as super
+
+      method visit binding =
+        if not (Hash_set.mem reached binding) then (
+          Hash_set.add reached binding;
+          Option.iter (Hashtbl.find bodies binding) ~f:self#expression)
+
+      method! expression expr =
+        (match expr.pexp_desc with
+        | Pexp_ident ident ->
+            Option.iter (Hashtbl.find references ident.loc.loc_start.pos_cnum) ~f:self#visit
+        | Pexp_construct ({ txt; _ }, _) -> Hash_set.add reasons (last_component txt)
+        | _ -> ());
+        super#expression expr
+    end
   in
-  visit oracle_entry;
+  Option.iter !entry ~f:reader#visit;
   reasons
 
 let agrees site entry =
@@ -510,6 +523,25 @@ let control_cases =
           ^ "let unreached () = Ctor { t = 1 }\n\
              let feature (Ctor _) = \"f\"\n\
              let op_legality r = feature r" );
+      ],
+      note ctor_paired,
+      [ "unconsulted" ] );
+    ( "a parameter that shadows an oracle helper",
+      [
+        ("a.ml", oracle);
+        ( oracle_file,
+          reason_and_cause ^ "let reason () = Ctor { t = 1 }\nlet op_legality reason = reason ()" );
+      ],
+      note ctor_paired,
+      [ "unconsulted" ] );
+    ( "a reason built only by a later shadowing helper",
+      [
+        ("a.ml", oracle);
+        ( oracle_file,
+          reason_and_cause
+          ^ "let reason () = None\n\
+             let op_legality () = reason ()\n\
+             let reason () = Some (Ctor { t = 1 })" );
       ],
       note ctor_paired,
       [ "unconsulted" ] );

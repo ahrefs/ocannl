@@ -5113,6 +5113,24 @@ let run { rows; leg } = in_leg ~leg "all rows pass" (fun label -> p_all label ro
 |ocaml}
   in
   [
+    ( "compares a backend-name leg over a census branching on its dialect",
+      {ocaml|open Verdict.Claims
+let backend = Context.backend_name (Context.auto ())
+let dialect = match backend with "metal" -> Some Air | _ -> None
+let leg = Verdict.leg ~when_:(String.equal backend "metal") ~on:backend ()
+let () = in_leg ~leg "the readings agree" (fun label ->
+  match dialect with Some d -> census_claim label d | None -> skipped label)|ocaml},
+      [],
+      1 );
+    ( "compares a dialect-derived leg gate over a census built from that dialect",
+      {ocaml|open Verdict.Claims
+let backend = Context.backend_name (Context.auto ())
+let dialect = match backend with "metal" -> Some Air | _ -> None
+let rows = match dialect with Some d -> census d | None -> []
+let leg = Verdict.leg ~when_:(Option.is_some dialect) ~on:backend ()
+let () = in_leg ~leg "every census row holds" (fun label -> p_all label rows ~f:Fn.id)|ocaml},
+      [],
+      1 );
     ( "refuses a leg read from a field of a record literal gated on the population",
       {ocaml|open Verdict.Claims
 let () =
@@ -5374,15 +5392,58 @@ let check ~leg rows = in_leg ~leg "all rows pass" (fun label -> p_all label rows
       ],
       [ "rows [applied in caller.ml]" ],
       1 );
-    ( "names a leg uncompared that is the result of a function under a module alias of another \
-       source",
-      {ocaml|open Verdict.Claims
-module L = Legs
-let () =
-  let leg = Verdict.leg ~when_:on_gpu ~on:backend_name () in
-  let rows = probe () in
-  in_leg ~leg:(L.rows_leg leg rows) "all rows pass" (fun label -> p_all label rows ~f:Fn.id)|ocaml},
+    ( "compares a leg exported by a readable submodule of another source",
+      claim_under "Legs.Sub.rows_leg leg rows",
+      legs ("module Sub = struct " ^ rows_leg ^ " end"),
+      [],
+      [ "rows" ],
+      1 );
+    ( "refuses a leg returned by an aliased helper gated on its caller's rows",
+      "module L = Legs\n" ^ claim_under "L.rows_leg leg rows",
       legs rows_leg,
+      [],
+      [ "rows" ],
+      1 );
+    ( "uses the local helper that shadows an alias of another source",
+      "module L = Legs\nmodule Shadow = struct\nmodule L = struct let rows_leg leg _ = leg end\n"
+      ^ claim_under "L.rows_leg leg rows" ^ "\nend",
+      legs rows_leg,
+      [],
+      [],
+      1 );
+    ( "leaves an alias hidden by an unknown include uncompared",
+      "module L = Legs\ninclude Other\n" ^ claim_under "L.rows_leg leg rows",
+      legs rows_leg,
+      [],
+      [ "uncompared in_leg" ],
+      0 );
+    ( "leaves an alias declared after an unknown include uncompared",
+      "include Other\nmodule L = Legs\n" ^ claim_under "L.rows_leg leg rows",
+      legs rows_leg,
+      [],
+      [ "uncompared in_leg" ],
+      0 );
+    ( "leaves a module path spelled after an unknown include uncompared",
+      "include Other\n" ^ claim_under "Legs.rows_leg leg rows",
+      legs rows_leg,
+      [],
+      [ "uncompared in_leg" ],
+      0 );
+    ( "uses the outer helper where a signature hides the opened structure's",
+      {ocaml|let rows_leg leg _ = leg
+module Hidden : sig end = struct
+  let rows_leg leg xs = Verdict.sub_leg leg ~when_:(lazy (not (List.is_empty xs))) ~on:"no rows"
+end
+open Hidden
+|ocaml}
+      ^ claim_under "rows_leg leg rows",
+      none,
+      [],
+      [],
+      1 );
+    ( "leaves a helper of a structure under an unread signature uncompared",
+      "module L : Legs_sig = struct " ^ rows_leg ^ " end\n" ^ claim_under "L.rows_leg leg rows",
+      none,
       [],
       [ "uncompared in_leg" ],
       0 );
@@ -5649,6 +5710,33 @@ let run_gate_population_controls () =
       compared_row ~family:"leg cross-source"
         ~callers:{ Scan.module_name = "Checks"; sources }
         (label, source, expected, compared))
+  @ (let test_docs ~gate =
+       Printf.sprintf "let leg rows = Verdict.leg ~when_:(%s) ~on:\"Windows\" ()" gate
+     in
+     let fixture =
+       {ocaml|open Verdict.Claims
+module Descriptors = Test_utils.Descriptors
+let () =
+  let rows = probe () in
+  in_leg ~leg:(Descriptors.leg rows) "every row holds" (fun label -> p_all label rows ~f:Fn.id)|ocaml}
+     in
+     List.map
+       [
+         ("compares a leg returned through a support module re-export", "not Stdlib.Sys.win32", []);
+         ( "refuses a re-exported helper gated on the rows in its defining directory",
+           "not (List.is_empty rows)",
+           [ "rows" ] );
+       ]
+       ~f:(fun (label, gate, expected) ->
+         let definitions spelled_in = function
+           | "Test_utils" -> [ ("support/test_utils.ml", "module Descriptors = Descriptors") ]
+           | "Descriptors" when Option.equal String.equal spelled_in (Some "support/test_utils.ml")
+             ->
+               [ ("support/descriptors.ml", test_docs ~gate) ]
+           | "Descriptors" -> [ ("other/descriptors.ml", "let leg = 0") ]
+           | _ -> []
+         in
+         compared_row ~family:"leg module exports" ~definitions (label, fixture, expected, 1)))
   @ List.map leg_definition_controls
       ~f:(fun (label, source, defining, sources, expected, compared) ->
         compared_row ~family:"leg cross-source"
@@ -7557,6 +7645,58 @@ let folded_gate_controls =
   List.map
     ~f:(fun (label, body, expected) -> (label, folded_gate_prelude ^ body, expected))
     [
+      ( "refuses a folded gate from a source module through its alias",
+        {ocaml|module Gates = struct let gpu = on_gpu end
+module Alias = Gates
+let () = p "the rows agree" (Alias.gpu || check (Context.auto ()))|ocaml},
+        [ "not (Alias.gpu)" ] );
+      ( "accepts a folded predicate using a reader defined by a local Sys module",
+        {ocaml|module Sys = struct let getenv _ = probe (Context.auto ()) end
+let () = p "the rows agree" (Sys.getenv "flag" || check (Context.auto ()))|ocaml},
+        [] );
+      ( "refuses a folded gate imported by an open of a source structure",
+        {ocaml|module Gates = struct let gpu = on_gpu end
+open Gates
+let () = p "the rows agree" (gpu || check (Context.auto ()))|ocaml},
+        [ "not (gpu)" ] );
+      ( "refuses a folded gate a signature-hidden member of an opened structure does not shadow",
+        {ocaml|let gpu = on_gpu
+module Gates : sig val other : bool end = struct
+  let gpu = check (Context.auto ())
+  let other = true
+end
+open Gates
+let () = p "the rows agree" (gpu || check (Context.auto ()))|ocaml},
+        [ "not (gpu)" ] );
+      ( "refuses a folded gate read through a source module's re-export of a reader",
+        {ocaml|module Cfg = struct let getenv = Sys.getenv end
+let () = p "the rows agree" (String.equal (Cfg.getenv "flag") "on" || check (Context.auto ()))|ocaml},
+        [ {|not (String.equal (Cfg.getenv "flag") "on")|} ] );
+      ( "refuses a folded gate read through a long chain of reader re-exports",
+        (* Longer than any depth bound a resolver might have taken: the chain resolves whatever its
+           length (Codex review round 1). *)
+        "let read_0 = Sys.getenv\n"
+        ^ String.concat
+            (List.init 40 ~f:(fun i -> Printf.sprintf "let read_%d = read_%d\n" (i + 1) i))
+        ^ {ocaml|let () = p "the rows agree" (String.equal (read_40 "flag") "on" || check (Context.auto ()))|ocaml},
+        [ {|not (String.equal (read_40 "flag") "on")|} ] );
+      ( "accepts a gated claim whose gate a local open spells unqualified",
+        {ocaml|module Gates = struct let cpu = on_cpu end
+let () =
+  gated ~when_:Gates.cpu ~on:backend_name "the census renders tiled"
+    (let open Gates in (not cpu) || census_ok (Context.auto ()))|ocaml},
+        [] );
+      ( "refuses a gated claim whose same-spelled leaf a local open rebinds",
+        {ocaml|module G = struct let cpu = on_cpu end
+module Shadow = struct module G = struct let cpu = on_gpu end end
+let () =
+  gated ~when_:G.cpu ~on:backend_name "the census renders tiled"
+    (let open Shadow in (not G.cpu) || census_ok (Context.auto ()))|ocaml},
+        [ "G.cpu" ] );
+      ( "refuses a folded gate inside a qualified exported boolean",
+        {ocaml|module Checks = struct let ok = on_gpu || check (Context.auto ()) end
+let () = p "the rows agree" Checks.ok|ocaml},
+        [ "not (on_gpu)" ] );
       ( "refuses a negated backend gate folded into a claim's value",
         {ocaml|let () = p "the census renders tiled" ((not on_cpu) || census_ok (Context.auto ()))|ocaml},
         [ "on_cpu" ] );
