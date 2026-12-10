@@ -5253,13 +5253,13 @@ let error_to_string_hum msg trace =
   in
   (* The ids a text spells: a dimension variable [$<id>] (its name, if any, follows as [:<name>]),
      and a tensor of a trace or check, [n<id>] (an unlabeled tensor's name) or [#<id>], whose id
-     comes from the reserved range. A session tensor's id stays: it is the user's to look up. An id
-     is spelled as [Int.to_string] spells it, so [n01099511627776] is no id. A name ([in_name]) -- a
-     shape's, a constraint origin's names and operation, a span a message quotes -- never spells a
-     dimension variable or [#<id>]; it holds a trace or check tensor only as that tensor's name,
-     whole or composed into a producer's name ([pspace:n<id>], a scheme's [applied to n<id>, x]).
-     The rest of a name was written by a person, so a declared name such as
-     [block.$12#1099511627776] stays as written (gh-ocannl-2769). *)
+     comes from the reserved range. A session tensor's id stays: it is the user's to look up. A name
+     ([in_name]) -- a shape's, a constraint origin's names and operation, a span a message quotes --
+     never spells a dimension variable or [#<id>], nor an id other than as [Int.to_string] spells
+     it, so a declared name such as [block.$12#1099511627776] or [n01099511627776] stays as written
+     (gh-ocannl-2769). A name holds a trace or check tensor as an [n<id>] word, whole or composed
+     ([pspace:n<id>], a scheme's [applied to n<id>, x]); such a word is renamed wherever it stands,
+     as in solver text, since a name's spelling carries no provenance. *)
   let rename_ids ~in_name s =
     let len = String.length s in
     let buf = Buffer.create len in
@@ -5279,7 +5279,7 @@ let error_to_string_hum msg trace =
           let ends_word = j >= len || not (is_word s.[j]) in
           let digits = String.sub s ~pos:(i + 1) ~len:(j - i - 1) in
           (match Int.of_string_opt digits with
-          | Some id when not (String.equal digits (Int.to_string id)) ->
+          | Some id when in_name && not (String.equal digits (Int.to_string id)) ->
               Buffer.add_substring buf s ~pos:i ~len:(j - i)
           | Some id when Char.equal c '$' -> Buffer.add_string buf (var_id id)
           | Some id when id >= reserved_id_base && ends_word ->
