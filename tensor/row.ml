@@ -850,6 +850,39 @@ type constraint_ =
   | Shape_row of t * constraint_origin list
 [@@deriving compare, equal, sexp_of, variants]
 
+(* Sealed result of the row-constraint application and elimination family (gh-ocannl-2679,
+   gh-ocannl-2629): prevents accidentally dropping the updated environment via [fst], field
+   projection, wildcard record patterns, or a helper returning bare [constraint_ list]. Callers
+   inside the family thread [env] through the combinators below; [to_pair] is used only at the
+   [unify_row] and [process_constraint] boundaries. *)
+module Env_result : sig
+  type t [@@deriving sexp_of]
+
+  val make : constraint_ list -> environment -> t
+  val prepend : constraint_ list -> t -> t
+  val append : t -> constraint_ list -> t
+  val bind : t -> f:(constraint_ list -> environment -> t) -> t
+  val fold_concat_map : environment -> 'a list -> f:(environment -> 'a -> t) -> t
+  val to_pair : t -> constraint_ list * environment
+end = struct
+  type t = { ineqs : constraint_ list; env : environment } [@@deriving sexp_of]
+
+  let make ineqs env = { ineqs; env }
+  let prepend prefix { ineqs; env } = { ineqs = prefix @ ineqs; env }
+  let append { ineqs; env } suffix = { ineqs = ineqs @ suffix; env }
+  let bind { ineqs; env } ~f = f ineqs env
+
+  let fold_concat_map env xs ~f =
+    let env, chunks =
+      List.fold_map xs ~init:env ~f:(fun env x ->
+          let { ineqs; env } = f env x in
+          (env, ineqs))
+    in
+    { ineqs = List.concat chunks; env }
+
+  let to_pair { ineqs; env } = (ineqs, env)
+end
+
 (** Drops the [origin] field from a [constraint_] to avoid redundant information when storing as
     sexp. *)
 let drop_constraint_origin (c : constraint_) : constraint_ =
@@ -2218,7 +2251,7 @@ let subst_row_constraint stage env constr =
    only once, from a [Strided_var] total whose variable is solved to a [Num_elems] or [Range_elems]
    one, which substitution never turns back into a [Strided_var]. *)
 let%track5_sexp rec apply_rows_constraint ~stage origin (rows : row list) (constr : row_constraint)
-    env : constraint_ list * _ =
+    env : Env_result.t =
   (* Mark variables in Total_elems to prevent premature guessing *)
   let env = mark_total_elems_vars constr env in
   match rows_to_row_or_vars rows with
@@ -2242,13 +2275,14 @@ let%track5_sexp rec apply_rows_constraint ~stage origin (rows : row list) (const
                     origin;
                   })
           in
-          (dim_eqs @ row_eqs, env)
+          Env_result.make (dim_eqs @ row_eqs) env
       | Total_elems { numerator = Num_elems n; divided_by; keep_axis } -> (
           (* Case 3: Total_elems with known numerator *)
           fail_if_total_elems_over_sym all_dims;
           match collect_factors all_dims with
           | None ->
-              ([ Rows_constr { r = rows; constr; origin } ], env) (* Give up on complex cases *)
+              Env_result.make [ Rows_constr { r = rows; constr; origin } ] env
+              (* Give up on complex cases *)
           | Some (known_product, product_vars) ->
               (* Move divided_by variables to the other side by combining with product_vars *)
               let all_product_vars = product_vars @ divided_by in
@@ -2296,10 +2330,10 @@ let%track5_sexp rec apply_rows_constraint ~stage origin (rows : row list) (const
                           origin;
                         })
                 in
-                (var_eqs @ row_constrs, env)
+                Env_result.make (var_eqs @ row_constrs) env
               else
                 (* Cannot deduce no_further_axes, return unchanged *)
-                ([ Rows_constr { r = rows; constr; origin } ], env))
+                Env_result.make [ Rows_constr { r = rows; constr; origin } ] env)
       | Exact [ single_dim ] -> (
           (* Handle exact single dimension constraint, preferring non-empty output rows. *)
           match List.rev rows with
@@ -2308,28 +2342,28 @@ let%track5_sexp rec apply_rows_constraint ~stage origin (rows : row list) (const
           | { beg_dims = []; dims = []; bcast = Row_var v; prov } :: more_rows
             when List.exists prov ~f:(fun (origin : provenance_origin) ->
                      equal_kind origin.kind `Input) ->
-              let more_eqs, env =
-                apply_rows_constraint ~stage origin (List.rev more_rows) constr env
-              in
-              ( Row_eq
-                  {
-                    r1 = row_of_var v prov;
-                    r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
-                    origin;
-                  }
-                :: more_eqs,
-                env )
+              Env_result.prepend
+                [
+                  Row_eq
+                    {
+                      r1 = row_of_var v prov;
+                      r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
+                      origin;
+                    };
+                ]
+                (apply_rows_constraint ~stage origin (List.rev more_rows) constr env)
           | { beg_dims = []; dims = []; bcast = Row_var v; prov } :: more_rows
             when List.exists prov ~f:(fun (origin : provenance_origin) ->
                      equal_kind origin.kind `Output) ->
-              ( Row_eq
-                  {
-                    r1 = row_of_var v prov;
-                    r2 = { beg_dims = []; dims = [ single_dim ]; bcast = Broadcastable; prov };
-                    origin;
-                  }
-                :: List.concat_map ~f:(check_empty_row ~origin) more_rows,
-                env )
+              Env_result.make
+                (Row_eq
+                   {
+                     r1 = row_of_var v prov;
+                     r2 = { beg_dims = []; dims = [ single_dim ]; bcast = Broadcastable; prov };
+                     origin;
+                   }
+                :: List.concat_map ~f:(check_empty_row ~origin) more_rows)
+                env
           | { dims = _; bcast = Row_var _; prov; _ } :: _
             when List.exists prov ~f:(fun (origin : provenance_origin) ->
                      equal_kind origin.kind `Output) ->
@@ -2339,11 +2373,10 @@ let%track5_sexp rec apply_rows_constraint ~stage origin (rows : row list) (const
                      [ Row_mismatch rows ] )
           | _ -> raise @@ Shape_error ("apply_rows_constraint: shape too big", [ Row_mismatch rows ])
           )
-      | _ -> ([ Rows_constr { r = rows; constr; origin } ], env))
+      | _ -> Env_result.make [ Rows_constr { r = rows; constr; origin } ] env)
 
-and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : constraint_ list * _
-    =
-  if is_unconstrained constr then ([], env)
+and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : Env_result.t =
+  if is_unconstrained constr then Env_result.make [] env
   else
     (* Mark variables in Total_elems to prevent premature guessing *)
     let env = mark_total_elems_vars constr env in
@@ -2421,7 +2454,7 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
                           true )))
     in
     match (r, constr) with
-    | _ when stored && not updated -> (extras, env)
+    | _ when stored && not updated -> Env_result.make extras env
     | _, Unconstrained -> assert false
     | _, Total_elems { numerator = Strided_var { coeff; var; denom; round_up }; divided_by = []; _ }
       when is_stage2_up stage && Option.is_some (get_dim_val env var) ->
@@ -2445,7 +2478,10 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
         let (d : int), _ = Option.value_exn (collect_factors (beg_dims @ dims)) in
         let coeff : int = Utils.safe_force coeff in
         match solve_strided_var ~coeff_val:coeff ~denom ~round_up d with
-        | Some v -> (Dim_eq { d1 = Var var; d2 = get_default_dim ~d:v (); origin } :: extras, env)
+        | Some v ->
+            Env_result.make
+              (Dim_eq { d1 = Var var; d2 = get_default_dim ~d:v (); origin } :: extras)
+              env
         | None ->
             raise
             @@ Shape_error
@@ -2488,7 +2524,7 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
             | _ -> env
           in
           match (numerator, vars, divided_by) with
-          | Num_elems 1, [], [] -> (extras, env)
+          | Num_elems 1, [], [] -> Env_result.make extras env
           | Num_elems _, [], [] ->
               raise
               @@ Shape_error
@@ -2497,7 +2533,7 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
           | Range_elems { lo; hi }, [], [] ->
               (* Slack window: after dividing by the closed rows' product, the remaining total is 1
                  iff the actual total falls within the window. *)
-              if lo <= 1 && 1 <= hi then (extras, env)
+              if lo <= 1 && 1 <= hi then Env_result.make extras env
               else
                 let size = if hi < 1 then "big" else "small" in
                 raise
@@ -2505,23 +2541,24 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
                      ( "apply_row_constraint: Total_elems slack window failed, shape is too " ^ size,
                        [ Row_mismatch [ r ] ] )
           | Num_elems n, [ v ], [] | Num_elems n, [], [ v ] ->
-              (Dim_eq { d1 = Var v; d2 = get_default_dim ~d:n (); origin } :: extras, env)
+              Env_result.make
+                (Dim_eq { d1 = Var v; d2 = get_default_dim ~d:n (); origin } :: extras)
+                env
           | Num_elems 1, vs1, vs2 ->
-              ( List.map
-                  ~f:(fun v -> Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:46 (); origin })
-                  (vs1 @ vs2)
-                @ extras,
-                env )
+              Env_result.make
+                (List.map
+                   ~f:(fun v -> Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d:1 ~site:46 (); origin })
+                   (vs1 @ vs2)
+                @ extras)
+                env
           | _ ->
-              if stored then (extras, env)
-              else
-                ( Rows_constr { r = [ r ]; constr; origin } :: extras,
-                  env (* Wait for more shape inference. *) )
+              if stored then Env_result.make extras env
+              else Env_result.make (Rows_constr { r = [ r ]; constr; origin } :: extras) env
+          (* Wait for more shape inference. *)
         with Given_up ->
-          if stored then (extras, env)
-          else
-            ( Rows_constr { r = [ r ]; constr; origin } :: extras,
-              env (* Wait for more shape inference. *) ))
+          if stored then Env_result.make extras env
+          else Env_result.make (Rows_constr { r = [ r ]; constr; origin } :: extras) env
+            (* Wait for more shape inference. *))
     (* Once stored, [constr] is what [v] holds: the conjunction of the constraint reduced by [r]'s
        flanks with [v]'s earlier one, no longer a constraint on [r]. Matching it against [r]'s
        flanks would close [v] to empty and pair its dims with the flank axes (gh-ocannl-2632), so a
@@ -2538,15 +2575,16 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
                    "apply_row_constraint: Exact constraint failed, the open row has at least \
                     %{row_len#Int} axes but the constraint has %{exact_len#Int} axes"],
                  [ Row_mismatch [ r ] ] );
-        ( Row_eq
-            {
-              r1 = row_of_var v r.prov;
-              r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov = r.prov };
-              origin;
-            }
-          :: List.map2_exn exact_dims (beg_dims @ dims) ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin })
-          @ extras,
-          env )
+        Env_result.make
+          (Row_eq
+             {
+               r1 = row_of_var v r.prov;
+               r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov = r.prov };
+               origin;
+             }
+           :: List.map2_exn exact_dims (beg_dims @ dims) ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin })
+          @ extras)
+          env
     | ( { bcast = Row_var v; _ },
         Total_elems { numerator = Strided_var { coeff; var = _; denom; _ }; divided_by = []; _ } )
       when is_stage2_up stage -> (
@@ -2562,27 +2600,28 @@ and apply_row_constraint stage origin (r : row) (constr : row_constraint) env : 
                   List.filter glb_dims ~f:(function Dim { d; _ } -> d > 1 | _ -> false)
                 in
                 if List.length greater_than_one <= 1 then
-                  (Row_eq { r1 = row_of_var v r.prov; r2 = glb; origin } :: extras, env)
-                else if stored then (extras, env)
-                else (Rows_constr { r = [ r ]; constr; origin } :: extras, env)
+                  Env_result.make
+                    (Row_eq { r1 = row_of_var v r.prov; r2 = glb; origin } :: extras)
+                    env
+                else if stored then Env_result.make extras env
+                else Env_result.make (Rows_constr { r = [ r ]; constr; origin } :: extras) env
             | _ ->
-                if stored then (extras, env)
-                else (Rows_constr { r = [ r ]; constr; origin } :: extras, env))
+                if stored then Env_result.make extras env
+                else Env_result.make (Rows_constr { r = [ r ]; constr; origin } :: extras) env)
         | _ ->
-            if stored then (extras, env)
-            else (Rows_constr { r = [ r ]; constr; origin } :: extras, env))
+            if stored then Env_result.make extras env
+            else Env_result.make (Rows_constr { r = [ r ]; constr; origin } :: extras) env)
     | { bcast = Row_var _; _ }, _ ->
-        if stored then (extras, env)
-        else
-          ( Rows_constr { r = [ r ]; constr; origin } :: extras,
-            env (* Wait for more shape inference. *) )
+        if stored then Env_result.make extras env
+        else Env_result.make (Rows_constr { r = [ r ]; constr; origin } :: extras) env
+          (* Wait for more shape inference. *)
     | { beg_dims; dims; bcast = Broadcastable; _ }, Exact exact_dims -> (
         (* The store phase stores nothing for a closed row. *)
         assert (not stored);
         let row_dims = beg_dims @ dims in
         (* A closed row takes exactly the constraint's axes: no row variable absorbs a surplus. *)
         match List.map2 exact_dims row_dims ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin }) with
-        | Ok eqs -> (eqs @ extras, env)
+        | Ok eqs -> Env_result.make (eqs @ extras) env
         | Unequal_lengths ->
             let row_len = List.length row_dims and exact_len = List.length exact_dims in
             raise
@@ -4434,7 +4473,9 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                       Row_ineq { opnd = row_of_var opnd value.prov; res = r2; origin } :: !ineqs);
                 Option.iter glb ~f:(fun glb ->
                     ineqs := Row_ineq { res = glb; opnd = r2; origin } :: !ineqs);
-                let extras, env = apply_row_constraint stage origin value constr env in
+                let extras, env =
+                  Env_result.to_pair (apply_row_constraint stage origin value constr env)
+                in
                 ineqs := extras @ !ineqs;
                 env)
               else env
@@ -6046,7 +6087,7 @@ let close_to_glb_by_role ?own env origin ~r1 ~glb =
    or solves at least one variable, so recursion depth is bounded by the count of unsolved dimension
    variables in [env]. *)
 let%track5_sexp rec eliminate_rows_constraint ~deferred_dims stage origin ~glb (rows : row list)
-    (constr : row_constraint) env : constraint_ list * environment =
+    (constr : row_constraint) env : Env_result.t =
   match rows_to_row_or_vars rows with
   | Either.First single_row ->
       eliminate_row_constraint ~deferred_dims stage origin ~glb single_row constr env
@@ -6111,11 +6152,12 @@ let%track5_sexp rec eliminate_rows_constraint ~deferred_dims stage origin ~glb (
           in
           match kept_bounded_short with
           | Some glb ->
-              ( [
+              Env_result.make
+                [
                   Row_eq { r1 = row_of_var v v_prov; r2 = glb; origin };
                   Rows_constr { r = rows; constr; origin };
-                ],
-                env )
+                ]
+                env
           | None ->
               let may_close_early = (not round_up_numerator) || is_stage5_up stage in
               let other_eqs : constraint_ list =
@@ -6152,21 +6194,19 @@ let%track5_sexp rec eliminate_rows_constraint ~deferred_dims stage origin ~glb (
                   | Either.First single_row -> single_row
                   | Either.Second _ -> assert false
                 in
-                let ineqs, env =
-                  eliminate_row_constraint ~deferred_dims stage origin ~glb single_row constr env
-                in
-                (other_eqs @ ineqs, env)
+                Env_result.prepend other_eqs
+                  (eliminate_row_constraint ~deferred_dims stage origin ~glb single_row constr env)
               else if flatten_now then
                 (* [v] repeats in [rows], so [other_eqs] closes [v] itself empty; emit [Rows_constr]
                    before [other_eqs] so [solve_inequalities]'s [List.rev] runs [other_eqs] first on
                    the next pass, avoiding both a false fixpoint and binding a flank variable to
                    [default] before a same-pass named-basis equation. *)
-                (Rows_constr { r = rows; constr; origin } :: other_eqs, env)
-              else (other_eqs @ [ Rows_constr { r = rows; constr; origin } ], env))
-      | _ -> ([ Rows_constr { r = rows; constr; origin } ], env))
+                Env_result.make (Rows_constr { r = rows; constr; origin } :: other_eqs) env
+              else Env_result.make (other_eqs @ [ Rows_constr { r = rows; constr; origin } ]) env)
+      | _ -> Env_result.make [ Rows_constr { r = rows; constr; origin } ] env)
 
 and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r : row)
-    (constr : row_constraint) env : constraint_ list * environment =
+    (constr : row_constraint) env : Env_result.t =
   (* A stored [Strided_var] over a composite counter stays symbolic in [row_env] when a part solves
      outside the composite-parts arm (e.g. Stage7's fixed-index prepass), so [close_row_terminal]
      and [process_shape_row] can pass a stale constraint whose counter is already concrete
@@ -6180,16 +6220,12 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
      once directly rather than recursing through [eliminate_rows_constraint], which spun on
      unchanged deferrals until the old [depth > 4] guard stopped it (gh-ocannl-2678). *)
   let keep_constr () =
-    let ineqs, env = apply_row_constraint stage origin r constr env in
-    let env, ineqs =
-      List.fold_map ineqs ~init:env ~f:(fun env -> function
-        | Rows_constr { r = [ ({ bcast = Broadcastable; _ } as r') ]; constr = constr'; origin }
-          when not (is_broadcastable r.bcast) ->
-            let ineqs, env = apply_row_constraint stage origin r' constr' env in
-            (env, ineqs)
-        | ineq -> (env, [ ineq ]))
-    in
-    (List.concat ineqs, env)
+    Env_result.bind (apply_row_constraint stage origin r constr env) ~f:(fun ineqs env ->
+        Env_result.fold_concat_map env ineqs ~f:(fun env -> function
+          | Rows_constr { r = [ ({ bcast = Broadcastable; _ } as r') ]; constr = constr'; origin }
+            when not (is_broadcastable r.bcast) ->
+              apply_row_constraint stage origin r' constr' env
+          | ineq -> Env_result.make [ ineq ] env))
   in
   match r with
   | { bcast = Broadcastable; _ } -> keep_constr ()
@@ -6282,7 +6318,7 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
           (* The row's composite axes must resolve before reducing its total. This also precedes the
              composite-numerator hold below (gh-ocannl-2159): do not guess numerator parts while the
              row's own factors are unavailable. *)
-          ([ Rows_constr { r = [ r ]; constr; origin } ], env)
+          Env_result.make [ Rows_constr { r = [ r ]; constr; origin } ] env
       | Total_elems { numerator; divided_by; keep_axis }, _no_flank_pairs -> (
           let _divided_by : dim_var list = divided_by in
           (* Row-variable elimination runs at late stages only: an open total under a round-up slack
@@ -6301,7 +6337,8 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
               (* Identity-reshape preference (gh-460): a 1-element data terminal whose rows received
                  no other shape information keeps a single dim-1 axis instead of collapsing to a
                  scalar. *)
-              ( [
+              Env_result.make
+                [
                   Row_eq
                     {
                       r1;
@@ -6314,44 +6351,48 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                         };
                       origin;
                     };
-                ],
-                env )
+                ]
+                env
           | Num_elems 1, vs, _ when is_stage5_up stage ->
-              ( no_further_axes ~guess:false ()
+              Env_result.make
+                (no_further_axes ~guess:false ()
                 :: List.map vs ~f:(fun v ->
                     let d2 = get_bcast_dim ~d:1 ~site:54 () in
-                    Dim_eq { d1 = Var v; d2; origin }),
-                env )
+                    Dim_eq { d1 = Var v; d2; origin }))
+                env
           | Num_elems d, [], None when d <> 1 && is_stage3_up stage ->
               let dim = get_default_dim ~d ~site:55 () in
-              ( [
+              Env_result.make
+                [
                   Row_eq
                     {
                       r1;
                       r2 = { beg_dims = []; dims = [ dim ]; bcast = Broadcastable; prov };
                       origin;
                     };
-                ],
-                env )
+                ]
+                env
           | Num_elems d, [], Some { dims; _ } when d <> 1 && last_dim_is dims (( = ) d) ->
               let dim = get_default_dim ~d ~site:56 () in
-              ( [
+              Env_result.make
+                [
                   Row_eq
                     {
                       r1;
                       r2 = { beg_dims = []; dims = [ dim ]; bcast = Broadcastable; prov };
                       origin;
                     };
-                ],
-                env )
+                ]
+                env
           | Num_elems _, [], Some flank when from_refuted && is_stage3_up stage ->
               (* gh-ocannl-2035: the flank of a refuted GLB holding the total (exact or within the
                  round-up slack range). *)
-              ([ Row_eq { r1; r2 = flank; origin } ], env)
+              Env_result.make [ Row_eq { r1; r2 = flank; origin } ] env
           | Num_elems d, [ dv ], None when is_stage4_up stage ->
-              ( no_further_axes ~guess:true ()
-                :: [ Dim_eq { d1 = Var dv; d2 = get_default_dim ~d (); origin } ],
-                env )
+              Env_result.make
+                (no_further_axes ~guess:true ()
+                :: [ Dim_eq { d1 = Var dv; d2 = get_default_dim ~d (); origin } ])
+                env
           | Num_elems d, [ v ], Some ({ dims; _ } as r2)
             when last_dim_is dims (fun d2 -> d % d2 = 0) ->
               let d2 = match List.last dims with Some (Dim { d; _ }) -> d | _ -> assert false in
@@ -6359,7 +6400,9 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                 if d = d2 && is_stage5_up stage then no_further_axes ~guess:false ()
                 else Row_eq { r1; r2; origin }
               in
-              (row_eq :: [ Dim_eq { d1 = Var v; d2 = get_default_dim ~d:(d / d2) (); origin } ], env)
+              Env_result.make
+                (row_eq :: [ Dim_eq { d1 = Var v; d2 = get_default_dim ~d:(d / d2) (); origin } ])
+                env
           | Strided_var { round_up = true; _ }, [], _ when glb_pending && not (is_stage7 stage) ->
               (* gh-509 task 5: the row variable has registered bounds that have not resolved yet
                  (e.g. a composite parameter initializer over an inferred shape, where the bounds
@@ -6376,7 +6419,9 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                  and [Shape.refuse_unsolved] reports it. Nothing can size a symbolic extent. *)
               let pending = Option.value_exn pending_glb in
               fail_if_total_elems_over_sym (pending.beg_dims @ pending.dims);
-              ([ Rows_constr { r = [ r ]; constr; origin }; Shape_row (pending, origin) ], env)
+              Env_result.make
+                [ Rows_constr { r = [ r ]; constr; origin }; Shape_row (pending, origin) ]
+                env
           | Strided_var { coeff; var; denom; round_up = true }, [], None
             when is_stage5_up stage && denom > 1 && denom % Utils.safe_force coeff <> 0 ->
               (* Round-up totality: the known-axes product [denom] is not a multiple of [coeff];
@@ -6385,7 +6430,9 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                  is consumed partially. *)
               let coeff = Utils.safe_force coeff in
               let d2 = get_default_dim ~d:((denom + coeff - 1) / coeff) () in
-              ([ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:false () ], env)
+              Env_result.make
+                [ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:false () ]
+                env
           | Strided_var { coeff; var; denom; _ }, [], None
             when is_stage5_up stage
                  && (Utils.safe_force coeff > denom || denom % Utils.safe_force coeff <> 0) ->
@@ -6394,7 +6441,8 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
               let d = denom / gcd in
               let d2 = get_default_dim ~d () in
               let d3 = get_default_dim ~d:(coeff / gcd) () in
-              ( [
+              Env_result.make
+                [
                   Dim_eq { d1 = Var var; d2; origin };
                   Row_eq
                     {
@@ -6402,8 +6450,8 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                       r2 = { beg_dims = []; dims = [ d3 ]; bcast = Broadcastable; prov };
                       origin;
                     };
-                ],
-                env )
+                ]
+                env
           | Strided_var { coeff; var; denom; round_up }, [], _
             when is_stage6_up stage
                  && denom % Utils.safe_force coeff = 0
@@ -6452,12 +6500,12 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                           (pending @ more, env))
                     in
                     let pending, env = apply_equations part_eqs env in
-                    let more, env =
-                      eliminate_row_constraint ~deferred_dims stage origin ~glb:None
-                        (subst_row env r) constr env
-                    in
-                    let more, env = apply_equations more env in
-                    (pending @ more, env)
+                    Env_result.bind
+                      (eliminate_row_constraint ~deferred_dims stage origin ~glb:None
+                         (subst_row env r) constr env)
+                      ~f:(fun more env ->
+                        let more, env = apply_equations more env in
+                        Env_result.make (pending @ more) env)
                   else if
                     is_stage7 stage
                     && not (Set.is_empty (Set.inter deferred_dims (vars_of_dim dim)))
@@ -6465,22 +6513,25 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                     (* Keep an explicit revisit until the window settles. Storing the constraint
                        alone can lose that visit; appending a fresh [Shape_row] on every retry
                        prevents cyclic windows from reaching the final fixpoint. *)
-                    ([ Rows_constr { r = [ r ]; constr; origin } ], env)
+                    Env_result.make [ Rows_constr { r = [ r ]; constr; origin } ] env
                   else if is_stage7 stage then
-                    ( [
+                    Env_result.make
+                      [
                         Rows_constr { r = [ r ]; constr; origin };
                         Shape_row
                           ({ beg_dims = []; dims = [ dim ]; bcast = Broadcastable; prov }, origin);
-                      ],
-                      env )
+                      ]
+                      env
                   else keep_constr ()
               | _ ->
                   let d2 = get_default_dim ~d:(denom / Utils.safe_force coeff) () in
                   if dim_var_is_in_param var env then
                     raise @@ unresolved_param_dim_error env var [ Dim_mismatch [ Var var ] ]
                   else if Set.mem deferred_dims var then keep_constr ()
-                  else ([ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:true () ], env)
-              )
+                  else
+                    Env_result.make
+                      [ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:true () ]
+                      env)
           | ( Strided_var { coeff; var; denom; round_up },
               [],
               Some ({ beg_dims = glb_beg; dims = glb_dims; bcast = _; prov = glb_prov } as glb) )
@@ -6496,7 +6547,7 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
               | Some (known_product, []) ->
                   let coeff_val = Utils.safe_force coeff in
                   if (not round_up) && coeff_val > denom * known_product then
-                    ([ Row_eq { r1; r2 = glb; origin } ], env)
+                    Env_result.make [ Row_eq { r1; r2 = glb; origin } ] env
                   else
                     (* Equate the row variable to the dimensions of the GLB, and compute var from
                        the total elements *)
@@ -6505,7 +6556,8 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                       | Some v -> v
                       | None -> known_product * denom / coeff_val
                     in
-                    ( [
+                    Env_result.make
+                      [
                         Row_eq
                           {
                             r1;
@@ -6519,8 +6571,8 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
                             origin;
                           };
                         Dim_eq { d1 = Var var; d2 = get_default_dim ~d:var_value (); origin };
-                      ],
-                      env )
+                      ]
+                      env
               | _ -> keep_constr ())
           | Strided_var { coeff; _ }, _, _ when is_stage5_up stage ->
               (* Not the catch-all's twin (pinned by [row_elimination_arms], gh-ocannl-2678):
@@ -6530,10 +6582,11 @@ and eliminate_row_constraint ~deferred_dims stage origin ~(glb : row option) (r 
               keep_constr ()
           | _ -> keep_constr ())
       | Exact dims, flank_pairs ->
-          ( Row_eq { r1; r2 = { beg_dims = []; dims; bcast = Broadcastable; prov }; origin }
-            :: flank_equations ~origin flank_pairs,
-            env )
-      | Unconstrained, _ -> ([], env))
+          Env_result.make
+            (Row_eq { r1; r2 = { beg_dims = []; dims; bcast = Broadcastable; prov }; origin }
+            :: flank_equations ~origin flank_pairs)
+            env
+      | Unconstrained, _ -> Env_result.make [] env)
 
 (* A row's entry as closing it may read it: a GLB {!rank_refutes_glb} puts out of the variable's
    reach is no target to close it to (gh-ocannl-1955). Its flank still bounds the variable's last
@@ -6573,13 +6626,14 @@ let update_dim_is_param ~origin d is_p env =
     | _ -> env
 
 let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param origin env
-    ({ beg_dims; dims; bcast; prov } as _r : row) : constraint_ list * _ =
+    ({ beg_dims; dims; bcast; prov } as _r : row) : Env_result.t =
   let suffix () = List.map dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) in
   match bcast with
   | Broadcastable ->
-      ( (if is_stage6_up stage then []
-         else List.map beg_dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) @ suffix ()),
-        env )
+      Env_result.make
+        (if is_stage6_up stage then []
+         else List.map beg_dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) @ suffix ())
+        env
   | Row_var v -> (
       let term_dims () =
         List.map beg_dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) @ suffix ()
@@ -6599,71 +6653,72 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
               @@ unresolved_param_row_error
                    ~origin:(if is_param then origin else [])
                    env v [ Row_mismatch [ _r ] ]
-            else (Terminal_row (is_param, r1, origin) :: term_dims (), env)
+            else Env_result.make (Terminal_row (is_param, r1, origin) :: term_dims ()) env
           else (
             [%log6 "terminal row: closing", (_r : row)];
-            (no_further_axes :: term_dims (), env))
+            Env_result.make (no_further_axes :: term_dims ()) env)
       | Some (Bounds_row { glb = None; constr; _ })
         when is_stage2_up stage && not (equal_row_constraint constr Unconstrained) ->
           (* The environment is the elimination's: the composite-parts arm applies its equations to
              it in place and returns only their residue (gh-ocannl-2629). *)
-          let ineqs, env =
+          Env_result.bind
             (* This is the constraint on the row variable, not on the original row. *)
-            try eliminate_row_constraint ~deferred_dims stage origin r1 ~glb:None constr env
-            with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r1 ] :: trace)
-          in
-          (* Keep [Terminal_row] until elimination closes [v] in place or hands [v] off to a
-             [Rows_constr] on the worklist (gh-ocannl-2690). Dropping it at Stage6a lost the revisit
-             for any total still open there (a [Concat] counter, a deferred or [At_least_dim]/param
-             [Affine] part, a pending refuted-GLB flank, or an underdetermined divisor list) and
-             dropped [is_param] propagation onto dims exposed by a closing [Row_eq]. Ordering
-             [keep_terminal] before [ineqs] (reversed by [solve_inequalities]) lets a closing
-             [Row_eq] run first on the next pass so [Terminal_row] then hits the [Broadcastable] arm
-             and drops cleanly; dropping when [v] already solved in place avoids a false fixpoint
-             leaving a solved [Terminal_row] pending; dropping on a [Rows_constr] handoff avoids
-             duplicating that [Rows_constr] each pass. *)
-          let solved_r1 = subst_row env r1 in
-          let newly_exposed = solved_r1.beg_dims @ solved_r1.dims in
-          let env =
-            List.fold newly_exposed ~init:env ~f:(fun env d ->
-                update_dim_is_param ~origin d is_param env)
-          in
-          let solved_term_dims =
-            if is_stage6_up stage then []
-            else List.map newly_exposed ~f:(fun d -> Terminal_dim (is_param, d, origin))
-          in
-          let keep_terminal =
-            match solved_r1.bcast with
-            | Broadcastable -> []
-            | Row_var v' ->
-                let handed_off =
-                  List.exists ineqs ~f:(function
-                    | Rows_constr { r = rows; _ } ->
-                        List.exists rows ~f:(function
-                          | { bcast = Row_var v2; _ } -> equal_row_var v' v2
-                          | { bcast = Broadcastable; _ } -> false)
-                    | _ -> false)
-                in
-                if handed_off && is_stage7 stage then []
-                else [ Terminal_row (is_param, row_of_var v' prov, origin) ]
-          in
-          (keep_terminal @ solved_term_dims @ term_dims () @ ineqs, env)
+            (try eliminate_row_constraint ~deferred_dims stage origin r1 ~glb:None constr env
+             with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r1 ] :: trace))
+            ~f:(fun ineqs env ->
+              (* Keep [Terminal_row] until elimination closes [v] in place or hands [v] off to a
+                 [Rows_constr] on the worklist (gh-ocannl-2690). Dropping it at Stage6a lost the
+                 revisit for any total still open there (a [Concat] counter, a deferred or
+                 [At_least_dim]/param [Affine] part, a pending refuted-GLB flank, or an
+                 underdetermined divisor list) and dropped [is_param] propagation onto dims exposed
+                 by a closing [Row_eq]. Ordering [keep_terminal] before [ineqs] (reversed by
+                 [solve_inequalities]) lets a closing [Row_eq] run first on the next pass so
+                 [Terminal_row] then hits the [Broadcastable] arm and drops cleanly; dropping when
+                 [v] already solved in place avoids a false fixpoint leaving a solved [Terminal_row]
+                 pending; dropping on a [Rows_constr] handoff avoids duplicating that [Rows_constr]
+                 each pass. *)
+              let solved_r1 = subst_row env r1 in
+              let newly_exposed = solved_r1.beg_dims @ solved_r1.dims in
+              let env =
+                List.fold newly_exposed ~init:env ~f:(fun env d ->
+                    update_dim_is_param ~origin d is_param env)
+              in
+              let solved_term_dims =
+                if is_stage6_up stage then []
+                else List.map newly_exposed ~f:(fun d -> Terminal_dim (is_param, d, origin))
+              in
+              let keep_terminal =
+                match solved_r1.bcast with
+                | Broadcastable -> []
+                | Row_var v' ->
+                    let handed_off =
+                      List.exists ineqs ~f:(function
+                        | Rows_constr { r = rows; _ } ->
+                            List.exists rows ~f:(function
+                              | { bcast = Row_var v2; _ } -> equal_row_var v' v2
+                              | { bcast = Broadcastable; _ } -> false)
+                        | _ -> false)
+                    in
+                    if handed_off && is_stage7 stage then []
+                    else [ Terminal_row (is_param, row_of_var v' prov, origin) ]
+              in
+              Env_result.make (keep_terminal @ solved_term_dims @ term_dims () @ ineqs) env)
       | Some (Solved_row _) -> assert false
       | Some (Bounds_row { glb = Some _; constr = Total_elems { numerator = Num_elems 1; _ }; _ })
         when is_stage3_up stage ->
-          (term_dims (), env)
+          Env_result.make (term_dims ()) env
       | Some (Bounds_row { glb = Some glb; origin = glb_origin; _ }) when is_stage3_up stage ->
           let origin = merge_origins origin glb_origin in
           let closing = close_to_glb_by_role env origin ~r1 ~glb in
           (* Keep the original terminal until substitution exposes its actual axes. A terminal on
              the equation's remainder can instead mark an initializer's private axes. *)
           if is_param && not (is_stage7 stage) then
-            (closing @ [ Terminal_row (true, _r, origin) ], env)
-          else (closing @ term_dims (), env)
-      | _ when is_stage6_up stage -> ([], env)
+            Env_result.make (closing @ [ Terminal_row (true, _r, origin) ]) env
+          else Env_result.make (closing @ term_dims ()) env
+      | _ when is_stage6_up stage -> Env_result.make [] env
       | _ ->
           [%log6 "terminal row: keeping", (_r : row), "as", (r1 : row)];
-          (Terminal_row (is_param, r1, origin) :: term_dims (), env))
+          Env_result.make (Terminal_row (is_param, r1, origin) :: term_dims ()) env)
 
 let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr =
   let guess_dim () =
@@ -6704,7 +6759,7 @@ let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr 
   | _ -> None
 
 let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) origin env
-    ({ beg_dims; dims; bcast; prov } as r : row) : constraint_ list * _ =
+    ({ beg_dims; dims; bcast; prov } as r : row) : Env_result.t =
   let final = is_stage7 stage in
   let rec finalize_dim_bounds = function
     | Dim _ | Sym _ -> []
@@ -6758,7 +6813,7 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
           [ Shape_row (r, origin) ]
         else []
       in
-      (keep @ process_dims beg_dims @ process_dims dims, env)
+      Env_result.make (keep @ process_dims beg_dims @ process_dims dims) env
   | Row_var v -> (
       let dim_eqs = process_dims beg_dims @ process_dims dims in
       let r1 : row = row_of_var v prov in
@@ -6771,14 +6826,14 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
       match entry_for_closing env v with
       | Some (Bounds_row { glb = None; is_in_param = true; _ })
         when (not (is_safe_to_guess v)) && not final ->
-          (Shape_row (r, origin) :: dim_eqs, env)
+          Env_result.make (Shape_row (r, origin) :: dim_eqs) env
       | Some (Bounds_row { glb = Some _; constr = Unconstrained; is_in_param; _ })
         when equal_stage stage Stage6a && not (is_in_param || is_resolve_at_use v) ->
           (* An operation result closes after its arguments (gh-ocannl-2126). Closed here, while a
              row that resolves at its use sites under it is still taking its bound, the result would
              end with fewer axes than its own operand, refusing a satisfiable program ("Too many
              axes in an operand", [(u + v) *. c] with two draws). *)
-          (Shape_row (r, origin) :: dim_eqs, env)
+          Env_result.make (Shape_row (r, origin) :: dim_eqs) env
       | Some (Bounds_row { glb = Some glb; constr = Unconstrained; is_in_param; _ })
         when is_stage6_up stage ->
           (* gh-ocannl-544: only rows that resolve at use sites (terminal rows of leaves and
@@ -6789,11 +6844,11 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
             if is_in_param || is_resolve_at_use v then close_to_glb_by_role env origin ~r1 ~glb
             else [ Row_eq { r1; r2 = empty_broadcastable; origin } ]
           in
-          (keep @ closing @ dim_eqs, env)
+          Env_result.make (keep @ closing @ dim_eqs) env
       | Some (Bounds_row { constr = Unconstrained; _ }) when not final ->
-          (Shape_row (r, origin) :: dim_eqs, env)
+          Env_result.make (Shape_row (r, origin) :: dim_eqs) env
       | Some (Bounds_row { constr = Unconstrained; _ }) when final ->
-          (keep @ (Row_eq { r1; r2 = empty_broadcastable; origin } :: dim_eqs), env)
+          Env_result.make (keep @ (Row_eq { r1; r2 = empty_broadcastable; origin } :: dim_eqs)) env
       | Some
           (Bounds_row
              {
@@ -6808,7 +6863,7 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
                _;
              }) ->
           (* That's a greatest-lower-bound (most specific) value for a row. *)
-          (keep @ (Row_eq { r1; r2 = glb; origin } :: dim_eqs), env)
+          Env_result.make (keep @ (Row_eq { r1; r2 = glb; origin } :: dim_eqs)) env
       | Some (Bounds_row { glb = Some glb; constr; is_in_param; _ })
         when is_packed_draw_constr constr && is_stage6_up stage
              && (is_in_param || is_resolve_at_use v)
@@ -6846,16 +6901,17 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
           let closing =
             close_to_glb_by_role ~own:(dim_has_use_bound ~minimum env) env origin ~r1 ~glb
           in
-          (keep @ closing @ dim_eqs, env)
+          Env_result.make (keep @ closing @ dim_eqs) env
       | Some (Bounds_row { glb; constr; _ }) ->
-          let ineqs, env =
+          let res =
             try eliminate_row_constraint ~deferred_dims stage origin r1 ~glb constr env
             with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r1 ] :: trace)
           in
-          (keep @ ineqs @ dim_eqs, env)
+          Env_result.prepend keep (Env_result.append res dim_eqs)
       | Some (Solved_row _) -> assert false
-      | _ when final -> (keep @ (Row_eq { r1; r2 = empty_broadcastable; origin } :: dim_eqs), env)
-      | _ -> (Shape_row (r, origin) :: dim_eqs, env))
+      | _ when final ->
+          Env_result.make (keep @ (Row_eq { r1; r2 = empty_broadcastable; origin } :: dim_eqs)) env
+      | _ -> Env_result.make (Shape_row (r, origin) :: dim_eqs) env)
 
 let empty_env =
   {
@@ -7478,13 +7534,11 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           let constr : row_constraint = subst_row_constraint stage env constr in
           reapply_rows_constr := false;
           let substituted_rows = List.map rows ~f:(subst_row env) in
-          let (more_ineqs : constraint_ list), env =
-            if is_stage3_up stage then
-              eliminate_rows_constraint ~deferred_dims stage origin ~glb:None substituted_rows
-                constr env
-            else apply_rows_constraint ~stage origin substituted_rows constr env
-          in
-          (more_ineqs, env)
+          Env_result.to_pair
+            (if is_stage3_up stage then
+               eliminate_rows_constraint ~deferred_dims stage origin ~glb:None substituted_rows
+                 constr env
+             else apply_rows_constraint ~stage origin substituted_rows constr env)
       | Terminal_dim (is_param, d, origin) ->
           let env = update_dim_is_param ~origin d is_param env in
           let d = subst_dim env d in
@@ -7516,9 +7570,10 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           (* Terminal (leaf and parameter) rows resolve at their use sites — protect them from the
              close-down default of [process_shape_row] (gh-ocannl-544). *)
           (match r.bcast with Row_var v -> add_resolve_at_use v | Broadcastable -> ());
-          close_row_terminal ~deferred_dims ~stage ~is_param origin env r
+          Env_result.to_pair (close_row_terminal ~deferred_dims ~stage ~is_param origin env r)
       | Shape_row (r, origin) ->
-          process_shape_row ~deferred_dims ~held_totals ~stage origin env @@ subst_row env r
+          Env_result.to_pair
+            (process_shape_row ~deferred_dims ~held_totals ~stage origin env @@ subst_row env r)
     in
 
     (* Fold function that processes constraint, propagates origin, and handles errors *)
