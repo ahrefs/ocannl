@@ -6038,22 +6038,21 @@ module C_syntax (B : C_syntax_config) = struct
           go () body
       | Zero_out tn -> access ~write:true ~kind:`Whole tn [||]
       | Set { tn; idcs; _ } ->
-          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
+          descend llc;
           access ~write:true ~kind:`Exact tn idcs
       | Set_dynamic { tn; _ } ->
-          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
+          descend llc;
           access ~write:true ~kind:`Whole tn [||]
       | Set_from_vec { tn; idcs; length; _ } ->
-          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc;
+          descend llc;
           access ~write:true ~kind:(`Vec length) tn idcs
       | Set_local (id, _) ->
           on_stmt (`Set_local id);
-          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc
+          descend llc
       | Declare_local { id; _ } -> on_stmt (`Declare_local id)
       (* Exhaustive on statement effects so a new constructor forces a Grid-safety decision while
          shared child descent stays in [fold_stmt_children]. *)
-      | Noop | Comment _ | Seq _ | For_loop _ | If _ | Tile_mma _ ->
-          Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc
+      | Noop | Comment _ | Seq _ | For_loop _ | If _ | Tile_mma _ -> descend llc
     and go_sc () (llsc : Low_level.scalar_t) =
       (match llsc with
       | Local_scope { id; _ } -> on_stmt (`Declare_local id)
@@ -6065,7 +6064,7 @@ module C_syntax (B : C_syntax_config) = struct
       | Binop _ | Ternop _ ->
           ());
       Low_level.fold_scalar_children ~stmt:go ~scalar:go_sc ~init:() llsc
-    in
+    and descend llc = Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc in
     go () root
 
   (* Per-local access info under a candidate pool-parallel Grid loop's body. *)
