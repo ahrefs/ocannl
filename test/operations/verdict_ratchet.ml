@@ -7668,6 +7668,14 @@ let () = p "the rows agree" (gpu || check (Context.auto ()))|ocaml},
         {ocaml|module Cfg = struct let getenv = Sys.getenv end
 let () = p "the rows agree" (String.equal (Cfg.getenv "flag") "on" || check (Context.auto ()))|ocaml},
         [ {|not (String.equal (Cfg.getenv "flag") "on")|} ] );
+      ( "refuses a folded gate read through a long chain of reader re-exports",
+        (* Longer than any depth bound a resolver might have taken: the chain resolves whatever its
+           length (Codex review round 1). *)
+        "let read_0 = Sys.getenv\n"
+        ^ String.concat
+            (List.init 40 ~f:(fun i -> Printf.sprintf "let read_%d = read_%d\n" (i + 1) i))
+        ^ {ocaml|let () = p "the rows agree" (String.equal (read_40 "flag") "on" || check (Context.auto ()))|ocaml},
+        [ {|not (String.equal (read_40 "flag") "on")|} ] );
       ( "accepts a gated claim whose gate a local open spells unqualified",
         {ocaml|module Gates = struct let cpu = on_cpu end
 let () =

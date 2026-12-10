@@ -917,6 +917,7 @@ accepts a folded predicate using a reader defined by a local Sys module: true
 refuses a folded gate imported by an open of a source structure: true
 refuses a folded gate a signature-hidden member of an opened structure does not shadow: true
 refuses a folded gate read through a source module's re-export of a reader: true
+refuses a folded gate read through a long chain of reader re-exports: true
 accepts a gated claim whose gate a local open spells unqualified: true
 refuses a gated claim whose same-spelled leaf a local open rebinds: true
 refuses a folded gate inside a qualified exported boolean: true

@@ -6742,16 +6742,20 @@ let folded_gate_census content =
          source binds it by -- in a structure ([module Cfg = struct let getenv = Sys.getenv end]) or
          locally -- to the path it renames, the last of them resolved where it is spelled. *)
       method aliased env callee =
-        let rec go fuel env callee =
+        (* Each binding is followed once: a chain of any length resolves, and a cycle stops at the
+           binding that closes it, which is the test's own computation. *)
+        let seen = Hash_set.create (module Int) in
+        let rec go env callee =
           match self#bound env callee with
-          | Some { definition = Some (rhs, rhs_env); _ }
-            when fuel > 0
+          | Some { identity; definition = Some (rhs, rhs_env) }
+            when (not (Hash_set.mem seen identity))
                  && match (strip_constraints rhs).pexp_desc with Pexp_ident _ -> true | _ -> false
             ->
-              go (fuel - 1) rhs_env (strip_constraints rhs)
+              Hash_set.add seen identity;
+              go rhs_env (strip_constraints rhs)
           | _ -> (callee, env)
         in
-        go 16 env callee
+        go env callee
 
       (* A standard connective the source does not rebind: bare, or qualified by a standard
          library. *)
