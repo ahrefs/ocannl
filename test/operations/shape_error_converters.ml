@@ -56,10 +56,13 @@ let () =
         && String.is_substring before ~substring:"first_attempt"
         && String.is_substring before ~substring:"2 vs 3"))
 
-(* Declared names spelling a solver variable [$<id>] and a reserved tensor id [#<id>]: neither was
-   allocated, so both stay as written. *)
+(* Declared names spelling a solver variable [$<id>] and reserved tensor ids [#<id>], [n<id>]:
+   nothing was allocated, so they stay as written. A trace or check tensor's generated name is the
+   same [n<id>] as a whole name, and is renamed. *)
 let literal_name = "block.$12"
-let reserved_looking_name = "block.$12#" ^ Int.to_string Shape.reserved_id_base
+let reserved = Int.to_string Shape.reserved_id_base
+let reserved_looking_name = "block.$12#" ^ reserved ^ ".n" ^ reserved
+let generated_name = "n" ^ reserved
 
 (* The parameter's output row closes empty: the message quotes the declared name, the trace's origin
    names it, and its row variable is the only solver variable, so it is ['a]. *)
@@ -131,6 +134,26 @@ let caught_equated_parameters () =
       assert false
   | exception (Row.Shape_error _ as exn) -> exn
 
+(* What [Row.check_parameter_outputs] raises for a parameter known by its tensor's generated name:
+   the message quotes it and the parameter origin names it. *)
+let generated_parameter_empty () =
+  let row : Row.t =
+    { beg_dims = []; dims = []; bcast = Row_var (Row.get_row_var ()); prov = Row.empty_provenance }
+  in
+  let origin : Row.constraint_origin =
+    {
+      lhs_name = generated_name;
+      lhs_kind = `Output;
+      rhs_name = Row.param_origin_rhs;
+      rhs_kind = `Output;
+      operation = Some "terminal";
+    }
+  in
+  Row.Shape_error
+    ( "You forgot to specify the hidden dimension(s): parameter \"" ^ generated_name
+      ^ "\" (output) closed empty",
+      [ Row.Constraint_failed (Row.Terminal_row (true, row, [ origin ])) ] )
+
 let check_literal_kept ~what ~name:literal ~occurrences ~solver_var exn =
   Stdio.printf "error_to_string_hum, %s:\n%s\n" what (human exn);
   List.iter (("error_to_string_hum", human) :: renderers) ~f:(fun (name, render) ->
@@ -144,7 +167,7 @@ let check_literal_kept ~what ~name:literal ~occurrences ~solver_var exn =
         (String.is_substring text ~substring:solver_var);
       p_none ~min:1
         (what ^ ": " ^ name ^ " leaves no raw or renamed spelling of the declared ids")
-        [ "block.'"; "$"; "#'"; "'b" ]
+        [ "block.'"; "$"; "#'"; "n'"; "'b" ]
         ~f:(fun needle ->
           String.is_substring
             (String.substr_replace_all text ~pattern:literal ~with_:"")
@@ -161,3 +184,13 @@ let () =
   p "parameters with a quoted name: the message escapes the quote and keeps both names"
     (String.is_substring (human equated)
        ~substring:("parameters \"a\\\"b\" (output), \"" ^ literal_name ^ "\" (output)"))
+
+let () =
+  let exn = generated_parameter_empty () in
+  Stdio.printf "error_to_string_hum, generated parameter name:\n%s\n" (human exn);
+  List.iter (("error_to_string_hum", human) :: renderers) ~f:(fun (name, render) ->
+      let text = render exn in
+      p
+        ("generated parameter name: " ^ name ^ " renames it n'1 in the message and the origin")
+        (List.length (String.substr_index_all text ~may_overlap:false ~pattern:"n'1") = 2
+        && not (String.is_substring text ~substring:reserved)))

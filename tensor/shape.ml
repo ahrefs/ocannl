@@ -5253,13 +5253,8 @@ let error_to_string_hum msg trace =
   in
   (* The ids a text spells: a dimension variable [$<id>] (its name, if any, follows as [:<name>]),
      and a tensor of a trace or check, [n<id>] (an unlabeled tensor's name) or [#<id>], whose id
-     comes from the reserved range. A session tensor's id stays: it is the user's to look up. Only
-     text the solver composes spells a dimension variable; a name ([dim_vars:false]) -- a shape's,
-     an origin's names and operation -- is kept as written, apart from a reserved tensor id
-     (gh-ocannl-2769). A declared parameter name such as [block.$12#1099511627776] allocated no id
-     at all, so it is copied whole: below, a quoted span of the message and a parameter origin's
-     [lhs_name]. *)
-  let rename_ids ~dim_vars s =
+     comes from the reserved range. A session tensor's id stays: it is the user's to look up. *)
+  let rename_text s =
     let len = String.length s in
     let buf = Buffer.create len in
     let is_word c = Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'' in
@@ -5268,11 +5263,7 @@ let error_to_string_hum msg trace =
       if i < len then
         let c = s.[i] in
         let starts =
-          match c with
-          | '$' -> dim_vars
-          | '#' -> true
-          | 'n' -> i = 0 || not (is_word s.[i - 1])
-          | _ -> false
+          match c with '$' | '#' -> true | 'n' -> i = 0 || not (is_word s.[i - 1]) | _ -> false
         in
         if starts && i + 1 < len && Char.is_digit s.[i + 1] then (
           let j = digits_end (i + 1) in
@@ -5292,11 +5283,28 @@ let error_to_string_hum msg trace =
     go 0;
     Buffer.contents buf
   in
-  let rename_text = rename_ids ~dim_vars:true and rename_name = rename_ids ~dim_vars:false in
+  (* A name -- a shape's, a constraint origin's names and operation, a span a message quotes --
+     never spells a dimension variable, and it names a tensor of a trace or check only by being that
+     tensor's generated name as a whole, [n<id>] or [n<id>.grad]. Anything else in a name was
+     written by a person, so a declared name such as [block.$12#1099511627776] stays as written
+     (gh-ocannl-2769). *)
+  let rename_name name =
+    let base, grad =
+      match String.chop_suffix name ~suffix:".grad" with
+      | Some base -> (base, ".grad")
+      | None -> (name, "")
+    in
+    let digits = String.chop_prefix base ~prefix:"n" in
+    let id =
+      Option.bind digits ~f:(fun d ->
+          if String.for_all d ~f:Char.is_digit then Int.of_string_opt d else None)
+    in
+    match id with Some id when id >= reserved_id_base -> "n'" ^ tensor_id id ^ grad | _ -> name
+  in
   (* A message quotes what it names -- a parameter, an einsum spec, a capture label -- so a
-     double-quoted span is a name, copied as written. [Row.format_param_sites] escapes a quote or
-     backslash inside a parameter's name, so a backslash escapes the next character; an unmatched
-     quote quotes nothing. A name a message interpolates unquoted is read as solver text. *)
+     double-quoted span is a name. [Row.format_param_sites] escapes a quote or backslash inside a
+     parameter's name, so a backslash escapes the next character; an unmatched quote quotes nothing.
+     A name a message interpolates unquoted is read as solver text. *)
   let rename_message s =
     let len = String.length s in
     let buf = Buffer.create len in
@@ -5315,7 +5323,9 @@ let error_to_string_hum msg trace =
         | None -> solver_text ~pos:start ~until:len
         | Some j ->
             solver_text ~pos:start ~until:i;
-            Buffer.add_substring buf s ~pos:i ~len:(j - i);
+            Buffer.add_char buf '"';
+            Buffer.add_string buf (rename_name (String.sub s ~pos:(i + 1) ~len:(j - i - 2)));
+            Buffer.add_char buf '"';
             go j j)
       else go start (i + 1)
     in
@@ -5389,11 +5399,7 @@ let error_to_string_hum msg trace =
   in
   let origin (o : Row.constraint_origin) =
     let name n = if String.is_empty n then "_" else rename_name n in
-    (* A parameter origin's [lhs_name] is the declared name, which allocated no id. *)
-    let lhs, rhs =
-      if Row.is_param_origin o && not (String.is_empty o.lhs_name) then (o.lhs_name, name o.rhs_name)
-      else pair name o.lhs_name o.rhs_name
-    in
+    let lhs, rhs = pair name o.lhs_name o.rhs_name in
     let op = Option.value_map o.operation ~default:"" ~f:(fun op -> ": " ^ rename_name op) in
     [%string
       "%{lhs} (%{kind_to_string o.lhs_kind}) with %{rhs} (%{kind_to_string o.rhs_kind})%{op}"]

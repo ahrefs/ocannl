@@ -19,10 +19,10 @@ sexp_of_exn preserves the first exception after a later solve: true
 Exn.to_string preserves the first exception after a later solve: true
 Printexc.to_string preserves the first exception after a later solve: true
 error_to_string_hum, empty parameter output:
-You forgot to specify the hidden dimension(s): parameter "block.$12#1099511627776" (output) closed empty
+You forgot to specify the hidden dimension(s): parameter "block.$12#1099511627776.n1099511627776" (output) closed empty
   the row: ()
   failed constraint: terminal row ..'a..
-    from block.$12#1099511627776 (output) with (parameter) (output): set_terminal
+    from block.$12#1099511627776.n1099511627776 (output) with (parameter) (output): set_terminal
 empty parameter output: error_to_string_hum keeps the declared name in every place it appears: true
 empty parameter output: error_to_string_hum names the solver's variable 'a: true
 empty parameter output: error_to_string_hum leaves no raw or renamed spelling of the declared ids: true
@@ -69,3 +69,11 @@ parameters with a quoted name: Printexc.to_string keeps the declared name in eve
 parameters with a quoted name: Printexc.to_string names the solver's variable 'a: true
 parameters with a quoted name: Printexc.to_string leaves no raw or renamed spelling of the declared ids: true
 parameters with a quoted name: the message escapes the quote and keeps both names: true
+error_to_string_hum, generated parameter name:
+You forgot to specify the hidden dimension(s): parameter "n'1" (output) closed empty
+  failed constraint: terminal row ..'a..
+    from n'1 (output) with (parameter) (output): terminal
+generated parameter name: error_to_string_hum renames it n'1 in the message and the origin: true
+generated parameter name: sexp_of_exn renames it n'1 in the message and the origin: true
+generated parameter name: Exn.to_string renames it n'1 in the message and the origin: true
+generated parameter name: Printexc.to_string renames it n'1 in the message and the origin: true
