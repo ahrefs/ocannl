@@ -10,6 +10,7 @@ both print layouts of a signature give one driver build: true
 a signature without a non-empty driver build keys none, in either layout: true
 CUDA timing identity records the observed driver and NVRTC versions: true
 CUDA timing identity keys the NVIDIA driver build where procfs records one: true
+both print layouts of a toolchain signature give one schedule key and one placement key: true
 device, driver and compiler changes independently separate schedule keys: true
 device, driver and compiler changes independently separate placement keys: true
 unavailable identity produces no key for either store: true

@@ -155,9 +155,10 @@ let () =
           @ Option.to_list (Option.map build ~f:(fun s -> ("driver_build", Sexp.Atom s))))
       in
       p label
-        (Option.equal String.equal
-           (Option.bind (Context.timing_identity ctx) ~f:(fun i -> i.toolchain_signature))
-           (Some (Sexp.to_string expected))));
+        (Option.equal Sexp.equal
+           (Option.bind (Context.timing_identity ctx) ~f:(fun i ->
+                Option.map i.toolchain_signature ~f:Sexplib.Sexp.of_string))
+           (Some expected)));
   (* The claim above derives its driver build through the reader the backend uses, so an absent or
      unreadable record would pass it vacuously. Where the record exists, the key must carry it. *)
   let procfs =
@@ -204,6 +205,24 @@ let () =
       ~facts:(Context.backend_facts_of_name backend)
       ~timing_identity ~limits ~capabilities canon ~backend
   in
+  (* gh-ocannl-2770: the key reads the signature's structure, so both layouts of one signature share
+     a key, while a different driver build still separates it. *)
+  let layout_keys key =
+    List.map
+      (layouts (signature (Some procfs_build)))
+      ~f:(fun text -> key (Some { fixture with toolchain_signature = Some text }))
+  in
+  let other_build_key key =
+    key
+      (Some
+         { fixture with toolchain_signature = Some (Sexp.to_string (signature (Some "620.70.06"))) })
+  in
+  p_all "both print layouts of a toolchain signature give one schedule key and one placement key"
+    [ key; placement_key ] ~f:(fun key ->
+      match (layout_keys key, other_build_key key) with
+      | [ Some machine; Some human ], Some other ->
+          String.equal machine human && not (String.equal machine other)
+      | _ -> false);
   p_pairwise_distinct "device, driver and compiler changes independently separate schedule keys"
     (List.map identities ~f:(fun i -> Option.value_exn (key (Some i))))
     ~equal:String.equal ~to_string:Fn.id;
