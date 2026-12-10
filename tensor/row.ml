@@ -2743,18 +2743,15 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
        flanks with [v]'s earlier one, no longer a constraint on [r]. Matching it against [r]'s
        flanks would close [v] to empty and pair its dims with the flank axes (gh-ocannl-2632), so a
        stored [Exact] takes the [Row_var] arm below, which returns what the store phase derived (the
-       flank equations among it), as for a first store. *)
+       flank equations among it), as for a first store.
+
+       Equality, not [>=]: a row longer than the constraint never gets here. The store phase reduces
+       against every [v] but a [Solved_row] one, and [reduce_row_constraint] refuses the longer row
+       naming both counts; every caller passes a row substituted in the [env] it passes, and
+       [unify_row]'s one [Solved_row] write comes after its call (gh-ocannl-2740). A solved [v]
+       would wait below and be refused on its substituted retry. *)
     | { beg_dims; dims; bcast = Row_var v; _ }, Exact exact_dims
-      when (not stored) && List.length beg_dims + List.length dims >= List.length exact_dims ->
-        let row_len = List.length beg_dims + List.length dims
-        and exact_len = List.length exact_dims in
-        if row_len > exact_len then
-          raise
-          @@ Shape_error
-               ( [%string
-                   "apply_row_constraint: Exact constraint failed, the open row has at least \
-                    %{row_len#Int} axes but the constraint has %{exact_len#Int} axes"],
-                 [ Row_mismatch [ r ] ] );
+      when (not stored) && List.length beg_dims + List.length dims = List.length exact_dims ->
         Settled
           (Env_result.make
              (Row_eq
@@ -2820,9 +2817,12 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
     match constr with
     | Exact dims when List.length dims < List.length all_dims ->
         (* Case 1: Exact dims has fewer axes than all_dims - raise mismatch *)
+        let rows_len = List.length all_dims and exact_len = List.length dims in
         raise
         @@ Shape_error
-             ( "apply_rows_constraint: Exact constraint has too few axes",
+             ( [%string
+                 "apply_rows_constraint: Exact constraint failed, the open rows have at least \
+                  %{rows_len#Int} axes but the constraint has %{exact_len#Int} axes"],
                [ Row_mismatch (row_group_to_list rows) ] )
     | Exact dims when List.length dims = List.length all_dims ->
         (* Case 2: Exact dims has same length as all_dims - derive pairwise equations *)

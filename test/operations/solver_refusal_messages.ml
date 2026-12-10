@@ -439,7 +439,39 @@ let test_open_row_exact () =
             (solver_open ~stage ~beg:[] ~dims:[ 2; 3; 5; 7 ] ~exact:[ 2; 3 ]);
           check_solved
             ("open row [2]..[5] against Exact [2; 3; 5] (control)" ^ at)
-            (solver_open ~stage ~beg:[ 2 ] ~dims:[ 5 ] ~exact:[ 2; 3; 5 ])))
+            (solver_open ~stage ~beg:[ 2 ] ~dims:[ 5 ] ~exact:[ 2; 3; 5 ])));
+  (* gh-ocannl-2740: [apply_rows_constraint]'s refusal of a multi-variable row group longer than its
+     [Exact] names both counts too. Below Stage3 a [Rows_constr] reaches it directly; from Stage3
+     [eliminate_rows_constraint] takes the group instead. *)
+  let solver_rows ~stage rows ~exact () =
+    Row.reset_transient ();
+    let rows =
+      match List.map rows ~f:(fun (beg, dims) -> open_row ~beg ~dims) with
+      | [ r1; r2 ] -> Row.Two_rows (r1, r2)
+      | [ r1; r2; r3 ] -> Row.Three_rows (r1, r2, r3)
+      | _ -> invalid_arg "solver_rows: two or three rows"
+    in
+    let constr = Row.Exact (List.map exact ~f:dim) in
+    ignore
+      (Row.solve_inequalities ~stage
+         [ Row.Rows_constr { r = rows; constr; origin = [] } ]
+         Row.empty_env
+        : Row.constraint_ list * Row.environment)
+  in
+  Verdict.case "multi-row Exact length" (fun () ->
+      List.iter [ Row.Stage1; Stage2 ] ~f:(fun stage ->
+          let at = " at " ^ stage_name stage in
+          check_refused
+            ("open rows [2]..[3], ..[5] against Exact [2; 3]" ^ at)
+            ~needles:[ "3 axes"; "2 axes" ] ~absent:[ "too few axes" ]
+            (solver_rows ~stage [ ([ 2 ], [ 3 ]); ([], [ 5 ]) ] ~exact:[ 2; 3 ]);
+          check_refused
+            ("open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5]" ^ at)
+            ~needles:[ "4 axes"; "3 axes" ] ~absent:[ "too few axes" ]
+            (solver_rows ~stage [ ([], [ 2 ]); ([], [ 3 ]); ([], [ 5; 7 ]) ] ~exact:[ 2; 3; 5 ]);
+          check_solved
+            ("open rows ..[2], ..[3] against Exact [2; 3] (control)" ^ at)
+            (solver_rows ~stage [ ([], [ 2 ]); ([], [ 3 ]) ] ~exact:[ 2; 3 ])))
 
 let test_placeholder_capture () =
   let capture ?(spec = "__ => 0") name () =
