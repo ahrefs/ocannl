@@ -1215,3 +1215,14 @@ evaluated outside an enclosing `Test_utils.with_*` policy wrapper.
 | Base quantifier reader sees only the parent's token lookup | `refuses a stdout probe token that can pass on an empty population` | `accepts a stdout probe token with a nonempty population witness`; `accepts a stdout probe token that explicitly permits empty input`; `accepts separate stdout tokens for independently checked rows` | `20261124T163220Z-47713` (mac-studio, cc) |
 | Prior reader leaves a sequential or let-bound passing Boolean opaque (the strengthened HIP fixture above also failed at its DSL binding) | `refuses a tuple component that passes after printing a skip diagnostic` | computed tuple twin above | `20261124T165635Z-97426` (mac-studio, cc) |
 | The DSL extension enclosing the tuple-producing condition is opaque to the folded-gate analysis | `refuses a folded tuple component in a DSL binding continuation` | computed tuple twin above; `leaves a scalar passing arm with setup outside tuple projection` | `20261124T171221Z-88828` (mac-studio, cc) |
+
+### Leg-constructor interface discovery (post-1-task-24)
+
+`Verdict_callee.declared_leg_constructors` walks the parsed `test/support/verdict.mli` signature
+rather than line suffixes in `test/support/verdict.ml`.
+
+| Mechanism | Mutation | Control(s) | Run |
+|---|---|---|---|
+| Parsed interface ignores line wrapping in `verdict.ml` and `verdict.mli` | Base line-suffix scan on wrapped “let leg … :\n leg =” in `verdict.ml` (`20261210T061505Z-14280`, exit 1; passes with fix `20261210T061911Z-32209`); `verdict_callee.ml`: ignore multi-line `Psig_value` | `discovers a leg constructor whose signature wraps across lines in verdict.mli` | `20261210T062055Z-85027` (mac-studio, cc) |
+| Unresolved additions and removals in `verdict.mli` fail equality | `verdict_ratchet.ml`: `leg_constructors_match` forced true | `refuses an unresolved leg constructor added to verdict.mli`; `refuses a leg constructor removed from verdict.mli` | `20261210T062210Z-68833` (mac-studio, cc) |
+| Compound return types, parameter/type aliases of `leg`, non-abstract “type leg”, and external includes fail closed | `verdict_callee.ml`: fail-closed sentinels dropped (and `core_type_aliases_leg` disabled) | `refuses a compound leg return, aliased leg type, non-abstract type leg, or unreadable include in verdict.mli` | `20261210T062342Z-21521`, `20261210T064455Z-27708` (mac-studio, cc) |

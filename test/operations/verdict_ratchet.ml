@@ -3364,6 +3364,51 @@ let run_quantifier_coverage_controls verdict_source =
       refuses_edit "" );
   ]
 
+let leg_constructors_match declared =
+  let sorted = List.sort declared ~compare:String.compare in
+  let resolved = List.sort Test_scan.Verdict_callee.leg_constructors ~compare:String.compare in
+  (not (List.is_empty sorted)) && List.equal String.equal sorted resolved
+
+(* Self-contained synthetic interfaces so formatter rewrapping of [test/support/verdict.mli] cannot
+   break the controls themselves. *)
+let run_leg_constructor_coverage_controls () =
+  let base_sig ~type_decl ~leg_decl =
+    String.concat ~sep:"\n"
+      [
+        type_decl;
+        "module Claims : sig";
+        "  val p : string -> bool -> unit";
+        "  val in_leg : leg:leg -> string -> (string -> unit) -> unit";
+        "end";
+        "include module type of Claims";
+        leg_decl;
+        "val sub_leg : leg -> when_:bool Lazy.t -> on:string -> leg";
+      ]
+  in
+  let wrapped_leg_decl = "val leg :\n  when_:bool ->\n  on:string ->\n  unit ->\n  leg" in
+  let matches_for source =
+    leg_constructors_match (Test_scan.Verdict_callee.declared_leg_constructors source)
+  in
+  let base = base_sig ~type_decl:"type leg" ~leg_decl:wrapped_leg_decl in
+  [
+    ( "discovers a leg constructor whose signature wraps across lines in verdict.mli",
+      matches_for base );
+    ( "refuses an unresolved leg constructor added to verdict.mli",
+      not
+        (matches_for (base ^ "\nval extra_leg_fixture : when_:bool -> on:string -> unit -> leg\n"))
+    );
+    ( "refuses a leg constructor removed from verdict.mli",
+      not (matches_for (base_sig ~type_decl:"type leg" ~leg_decl:"")) );
+    ( "refuses a compound leg return, aliased leg type, non-abstract type leg, or unreadable \
+       include in verdict.mli",
+      (not (matches_for (base ^ "\nval maybe_leg_fixture : when_:bool -> leg option\n")))
+      && (not
+            (matches_for (base ^ "\nval aliased_leg_fixture : ?parent:(leg as 'a) -> unit -> 'a\n")))
+      && (not (matches_for (base ^ "\ntype leg_alias_fixture = leg\n")))
+      && (not (matches_for (base_sig ~type_decl:"type leg = unit" ~leg_decl:wrapped_leg_decl)))
+      && not (matches_for (base ^ "\ninclude Other_sig\n")) );
+  ]
+
 (* {1 One dialect per gated claim (gh-ocannl-997)}
 
    [Verdict.skipped] prints [Verdict.p]'s line, [<claim>: true], and never [pass_fail]'s [<claim>:
@@ -8677,9 +8722,13 @@ let () =
   let verdict_source =
     Option.map (Map.find on_disk "test/support/verdict.ml") ~f:In_channel.read_all
   in
+  let verdict_mli =
+    Option.map (Map.find on_disk "test/support/verdict.mli") ~f:In_channel.read_all
+  in
   let control_results =
     run_quantified_helper_controls () @ run_refusal_controls ()
     @ run_quantifier_coverage_controls verdict_source
+    @ run_leg_constructor_coverage_controls ()
     @ [ run_stale_quantified_control () ]
     @ run_shadowed_quantified_controls ()
     @ run_colliding_site_controls () @ run_dialect_pairing_controls ()
@@ -9127,28 +9176,19 @@ let () =
       (String.concat ~sep:"; " claims_members)
       (String.concat ~sep:"; " leg_judged);
   Verdict.p "and the leg reader judges every member Verdict.Claims exports" leg_judges_every_member;
-  (* The leg constructors it resolves, held equal to the top-level functions of
-     test/support/verdict.ml declared to return a [leg]. *)
+  (* The leg constructors it resolves, held equal to the values of test/support/verdict.mli whose
+     return type is [leg] ({!Test_scan.Verdict_callee.declared_leg_constructors}). *)
   let declared_leg_constructors =
-    Option.value_map (Map.find on_disk "test/support/verdict.ml") ~default:[] ~f:(fun path ->
-        In_channel.read_lines path
-        |> List.filter_map ~f:(fun line ->
-            match String.chop_prefix line ~prefix:"let " with
-            | Some rest when String.is_suffix line ~suffix:": leg =" ->
-                List.hd (String.split rest ~on:' ')
-            | _ -> None))
+    Option.value_map verdict_mli ~default:[] ~f:Test_scan.Verdict_callee.declared_leg_constructors
     |> List.sort ~compare:String.compare
   in
   let resolved_leg_constructors =
     List.sort Test_scan.Verdict_callee.leg_constructors ~compare:String.compare
   in
-  let resolves_every_leg_constructor =
-    (not (List.is_empty declared_leg_constructors))
-    && List.equal String.equal declared_leg_constructors resolved_leg_constructors
-  in
+  let resolves_every_leg_constructor = leg_constructors_match declared_leg_constructors in
   if not resolves_every_leg_constructor then
     eprintf
-      "test/support/verdict.ml declares the leg constructors [%s]; Verdict_callee resolves [%s]\n"
+      "test/support/verdict.mli declares the leg constructors [%s]; Verdict_callee resolves [%s]\n"
       (String.concat ~sep:"; " declared_leg_constructors)
       (String.concat ~sep:"; " resolved_leg_constructors);
   Verdict.p "and the claim-name resolver resolves every leg constructor Verdict declares"

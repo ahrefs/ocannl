@@ -20230,6 +20230,7 @@
   (alias runtest-env_spelling_gate)
   ocannl_config
   verdict_ratchet_controls.md
+  ../../test/support/verdict.mli
   (glob_files_rec ../../test/*.ml)
   (glob_files_rec ../../arrayjit/test/*.ml))
  (action

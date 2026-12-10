@@ -122,11 +122,133 @@ let members =
 
 let member name = List.mem members name ~equal:String.equal
 
+(** The leg constructors declared in [test/support/verdict.mli], read from the parsed interface
+    ([Ppxlib.Parse.interface]) rather than from line suffixes in [verdict.ml]: [type leg] is
+    abstract in [verdict.mli], so every exported leg constructor must declare return type [leg]
+    there regardless of how [verdict.ml] or [verdict.mli] is wrapped or annotated.
+
+    Recognised forms (closed, fail-closed):
+    - [val <name> : <ty>]: peels [Ptyp_arrow], [Ptyp_poly] and [Ptyp_alias] to the return type; bare
+      [leg] ([Lident "leg"]) records [<name>]; a compound return type mentioning [leg] (e.g.
+      [leg option], [leg * ...]) or a [Ptyp_alias] mentioning [leg] anywhere in [<ty>] (e.g.
+      [?parent:(leg as 'a) -> unit -> 'a]) emits an [<unreadable ...>] sentinel so coverage fails
+      loudly.
+    - [type ...]: allowed only when [type leg] remains abstract and no declaration's manifest or
+      body mentions [leg]; a non-abstract [type leg] or an alias mentioning [leg] emits an
+      [<unreadable ...>] sentinel.
+    - [module <Name> : sig ... end]: its signature items are walked under the same rules, and
+      [<Name>] is recorded so a subsequent [include module type of <Name>] is recognised without
+      re-walking or double-counting.
+    - [Psig_attribute] (odoc comments and attributes) and [Psig_exception]: ignored.
+    - Every other signature item (external [include], non-signature [module], [open], [modtype],
+      [recmodule], [extension], etc.) emits an [<unreadable ...>] sentinel.
+
+    Deliberately not read: unaliased [leg] appearing only in a [val]'s parameter positions (e.g.
+    [in_leg : leg:leg -> ... -> unit], callbacks, or [format4] continuation arguments whose return
+    type is a type variable ['a]). *)
+let declared_leg_constructors verdict_mli =
+  let rec return_type (ct : core_type) =
+    match ct.ptyp_desc with
+    | Ptyp_arrow (_, _, rhs) -> return_type rhs
+    | Ptyp_poly (_, inner) -> return_type inner
+    | Ptyp_alias (inner, _) -> return_type inner
+    | _ -> ct
+  in
+  let mentions_leg_iter found =
+    object
+      inherit Ast_traverse.iter as super
+
+      method! core_type_desc desc =
+        (match desc with Ptyp_constr ({ txt = Lident "leg"; _ }, _) -> found := true | _ -> ());
+        super#core_type_desc desc
+    end
+  in
+  let core_type_mentions_leg ct =
+    let found = ref false in
+    (mentions_leg_iter found)#core_type ct;
+    !found
+  in
+  let core_type_aliases_leg ct =
+    let found = ref false in
+    let iter =
+      object
+        inherit Ast_traverse.iter as super
+
+        method! core_type_desc desc =
+          (match desc with
+          | Ptyp_alias (inner, _) when core_type_mentions_leg inner -> found := true
+          | _ -> ());
+          super#core_type_desc desc
+      end
+    in
+    iter#core_type ct;
+    !found
+  in
+  let type_decl_mentions_leg decl =
+    let found = ref false in
+    (mentions_leg_iter found)#type_declaration decl;
+    !found
+  in
+  let non_abstract_leg decl =
+    String.equal decl.ptype_name.txt "leg"
+    && (Option.is_some decl.ptype_manifest
+       || match decl.ptype_kind with Ptype_abstract -> false | _ -> true)
+  in
+  let rec walk_items ~seen_modules items =
+    let _, found_rev =
+      List.fold items ~init:(seen_modules, []) ~f:(fun (seen_modules, acc) item ->
+          let line = item.psig_loc.loc_start.pos_lnum in
+          match item.psig_desc with
+          | Psig_value { pval_name = { txt; _ }; pval_type; pval_loc; _ } -> (
+              let ret = return_type pval_type in
+              match ret.ptyp_desc with
+              | Ptyp_constr ({ txt = Lident "leg"; _ }, []) -> (seen_modules, txt :: acc)
+              | _ when core_type_mentions_leg ret || core_type_aliases_leg pval_type ->
+                  ( seen_modules,
+                    Printf.sprintf "<unreadable leg-returning value %s, line %d>" txt
+                      pval_loc.loc_start.pos_lnum
+                    :: acc )
+              | _ -> (seen_modules, acc))
+          | Psig_type (_, decls) ->
+              if List.exists decls ~f:non_abstract_leg then
+                ( seen_modules,
+                  Printf.sprintf "<unreadable non-abstract type leg, line %d>" line :: acc )
+              else if List.exists decls ~f:type_decl_mentions_leg then
+                (seen_modules, Printf.sprintf "<unreadable leg type alias, line %d>" line :: acc)
+              else (seen_modules, acc)
+          | Psig_module
+              {
+                pmd_name = { txt = Some name; _ };
+                pmd_type = { pmty_desc = Pmty_signature inner; _ };
+                _;
+              } ->
+              let nested = walk_items ~seen_modules inner in
+              (Set.add seen_modules name, List.rev_append nested acc)
+          | Psig_include
+              {
+                pincl_mod =
+                  {
+                    pmty_desc = Pmty_typeof { pmod_desc = Pmod_ident { txt = Lident name; _ }; _ };
+                    _;
+                  };
+                _;
+              }
+            when Set.mem seen_modules name ->
+              (seen_modules, acc)
+          | Psig_attribute _ | Psig_exception _ -> (seen_modules, acc)
+          | _ -> (seen_modules, Printf.sprintf "<unreadable signature item, line %d>" line :: acc))
+    in
+    List.rev found_rev
+  in
+  walk_items
+    ~seen_modules:(Set.empty (module String))
+    (Parse.interface (Lexing.from_string verdict_mli))
+
 (** The functions of [Verdict] that build a leg ({!Verdict.leg}, {!Verdict.sub_leg}), which
     [Verdict.Claims] does not export: decided apart from {!members}, and only QUALIFIED
     ([Verdict.leg], [V.sub_leg] under [module V = Verdict]), since an unqualified [leg] is the name
-    every test binds its leg to (gh-ocannl-1794). Held equal by [verdict_ratchet] to the top-level
-    functions of [test/support/verdict.ml] that return a [leg]. *)
+    every test binds its leg to (gh-ocannl-1794). Held equal by [verdict_ratchet] to the values of
+    [test/support/verdict.mli] whose return type is [leg] ({!declared_leg_constructors}). *)
 let leg_constructors = [ "leg"; "sub_leg" ]
 
 (** Libraries whose exports this resolver knows: no claim name, and no module named [Verdict]. *)
