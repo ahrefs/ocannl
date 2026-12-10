@@ -7731,6 +7731,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             settle_window ~merge_pairs (held :: kept) rest)
       | held :: rest -> settle_window ~merge_pairs (held :: kept) rest
     in
+    let pass_env = env in
     let ineqs', env = List.fold ineqs ~init:([], env) ~f in
     let ineqs' = List.rev ineqs' in
     let settle () =
@@ -7738,14 +7739,42 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Some _ as settled -> settled
       | None -> settle_window ~merge_pairs:true [] ineqs'
     in
-    let at_fixpoint () =
-      (* Sizes claim no basis: let ordinary equalities and bounds supply it first. But a held size
-         is still information that can solve a window, so spend it BEFORE any settling choice. Keep
-         the window-closing retry state when a size makes progress. *)
+    (* A pass can rebuild equal bindings. An unchanged key set keeps its tree shape, so check only
+       paths the pass rebuilt. *)
+    let rec equal_bindings ~equal_key ~equal_entry before after =
+      phys_equal before after
+      ||
+      match (before, after) with
+      | Utils.Tree_map.Node a, Utils.Tree_map.Node b ->
+          equal_key a.key b.key
+          && (phys_equal a.value b.value || equal_entry a.value b.value)
+          && equal_bindings ~equal_key ~equal_entry a.left b.left
+          && equal_bindings ~equal_key ~equal_entry a.right b.right
+      | _ -> false
+    in
+    let row_without_origin = function
+      | Bounds_row _ as entry -> update_bounds_row entry ~origin:[] ()
+      | Solved_row _ as entry -> entry
+    in
+    let bindings_unchanged next_env =
+      equal_bindings ~equal_key:equal_dim_var
+        ~equal_entry:(fun a b -> equal_dim_entry (drop_origin a) (drop_origin b))
+        pass_env.dim_env next_env.dim_env
+      && equal_bindings ~equal_key:equal_row_var
+           ~equal_entry:(fun a b -> equal_row_entry (row_without_origin a) (row_without_origin b))
+           pass_env.row_env next_env.row_env
+    in
+    let finish_pass () =
+      (* Give held sizes their turn once the ordinary worklist stops changing. A size can select its
+         use-site basis before a retry of an arithmetic total would choose a default. *)
       let sizes', sized_env = List.fold sizes ~init:([], env) ~f in
       let sizes' = List.rev sizes' in
-      if not (List.equal equal_constraint_up_to_origin sizes' sizes) then
-        solve ~extra_total_vars ~unblocked_dims (ineqs' @ sizes') sized_env
+      (* An unchanged constraint can still gain information from a binding solved later in the pass.
+         Retry it before spending any window or closing choice. *)
+      if
+        (not (List.equal equal_constraint_up_to_origin sizes' sizes))
+        || ((not (List.is_empty ineqs')) && not (bindings_unchanged sized_env))
+      then solve ~extra_total_vars ~unblocked_dims (ineqs' @ sizes') sized_env
       else
         match if is_stage2_up stage then settle () else None with
         | Some (ineqs', env) -> solve ~extra_total_vars ~unblocked_dims (ineqs' @ sizes) env
@@ -7767,7 +7796,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             | None -> (ineqs' @ sizes, env))
     in
     if List.is_empty ineqs' || List.equal equal_constraint_up_to_origin ineqs' ineqs then
-      at_fixpoint ()
+      finish_pass ()
     else solve ~extra_total_vars ~unblocked_dims (ineqs' @ sizes) env
   in
   (* gh-ocannl-1961: what closes a draw's rows reads the environment, which mid-pass lies: a solved

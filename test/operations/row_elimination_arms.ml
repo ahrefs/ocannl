@@ -174,6 +174,63 @@ let check_duplicate_row_var_flatten () =
     | _ -> false);
   p_empty "duplicate row_var total=2 with named basis: no residual" ~over:[ v3 ] pending3
 
+(* At Stage3 the non-flattening arm emits the total ahead of its closing equation on the next pass.
+   The repeated total still needs checking after that equation closes the row. *)
+let check_duplicate_row_total_at_stage3 () =
+  let solve numerator =
+    Row.reset_transient ();
+    let v = Row.get_row_var () in
+    let row = Row.get_row_for_var (Row.provenance ~sh_id:1 ~kind:`Output) v in
+    let pending, env =
+      Row.solve_inequalities ~stage:Stage3
+        [
+          Row.Rows_constr
+            {
+              r = Two_rows (row, row);
+              constr =
+                Total_elems { numerator = Num_elems numerator; divided_by = []; keep_axis = false };
+              origin;
+            };
+        ]
+        Row.empty_env
+    in
+    (v, pending, solved_sizes env v)
+  in
+  let refused =
+    match solve 6 with
+    | exception Row.Shape_error (message, _) ->
+        String.is_substring message ~substring:"Total_elems constraint failed, shape is too small"
+    | _ -> false
+  in
+  p "Stage3 duplicate row_var total=6: rejects empty rows" refused;
+  let v, pending, sizes = solve 1 in
+  p "Stage3 duplicate row_var total=1: row closes empty"
+    ([%equal: int option list option] sizes (Some []));
+  p_empty "Stage3 duplicate row_var total=1: no residual" ~over:[ v ] pending;
+  Row.reset_transient ();
+  let v = Row.get_row_var () and x = Row.get_var () in
+  let row = Row.get_row_for_var (Row.provenance ~sh_id:1 ~kind:`Output) v in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage3
+      [
+        Row.Rows_constr
+          {
+            r = Two_rows (row, { row with dims = [ Var x ] });
+            constr = Total_elems { numerator = Num_elems 2; divided_by = []; keep_axis = false };
+            origin;
+          };
+        Row.Dim_ineq
+          { res = Row.get_dim ~d:2 ~basis:"rgb" (); opnd = Var x; from_ = Sexp.List []; origin };
+        Row.Dim_size { dim = Var x; size = 2; origin };
+      ]
+      Row.empty_env
+  in
+  p "Stage3 duplicate row_var total=2 with held size: flank keeps rgb basis"
+    (match Row.get_dim_from_env env x with
+    | Some (Dim { d = 2; basis = "rgb"; _ }) -> true
+    | _ -> false);
+  p_empty "Stage3 duplicate row_var total=2 with held size: no residual" ~over:[ v ] pending
+
 (* Arm 2c: a chain of 6 composite-part closes in [eliminate_row_constraint] (exceeding the old depth
    4 bound) terminates by solving one dimension variable per step. *)
 let check_composite_revisit_chain () =
@@ -341,6 +398,7 @@ let () =
   Verdict.case "stage5 strided_var lazy force" check_stage5_lazy_force;
   Verdict.case "deferred closed total at Stage3" check_deferred_closed_total;
   Verdict.case "duplicate row_var in flatten_now at Stage5" check_duplicate_row_var_flatten;
+  Verdict.case "duplicate row_var at the Stage3 fixpoint" check_duplicate_row_total_at_stage3;
   Verdict.case "composite revisit chain past depth 4" check_composite_revisit_chain;
   List.iter [ Row.Stage3; Stage5 ] ~f:(fun stage ->
       Verdict.case
