@@ -246,21 +246,7 @@ let () =
     (Option.for_all
        (plan ~backend:"cuda" ~min_reduction:(nb * ns * 2))
        ~f:(fun c -> c.Ll_test.sketched = 0 && c.refined = 0));
-  let ranked capacity =
-    Autotune.Ranked
-      {
-        capacity;
-        cache_rate = None;
-        scalar_rate = None;
-        dram_rate = None;
-        matrix_rate = None;
-        gather_rate = None;
-        fill = None;
-        sector_rate = None;
-        wg_capacity = None;
-        copy_rate = None;
-      }
-  in
+  let ranked capacity = Autotune.Ranked { Ir.Cost_model.no_rates with capacity } in
   let decisions plan =
     match plan with
     | Some { Autotune.sp_segments = Some (_, ds); _ } ->
@@ -288,7 +274,28 @@ let () =
   p
     "structural: on rated limits, below capacity the auto gate seeds fewer segments than threshold \
      32"
-    (sketched d_cached < sketched d32)
+    (sketched d_cached < sketched d32);
+  let ranked_with_leaf_rates =
+    Autotune.Ranked
+      {
+        Ir.Cost_model.no_rates with
+        capacity = Some 0;
+        idle_rate = Some 1.0;
+        shared_rate = Some 1.0;
+        sync_rate = Some 1.0;
+      }
+  in
+  let plan_auto = derive ~limits:rated ~seed_gate:(ranked (Some 0)) "cuda" in
+  let plan_leaf_rates = derive ~limits:rated ~seed_gate:ranked_with_leaf_rates "cuda" in
+  let gate_tag_of plan =
+    Option.bind plan ~f:(fun p -> p.Autotune.sp_start)
+    |> Option.map ~f:(fun s -> s.Autotune.gate_tag)
+  in
+  p
+    "structural: setting leaf-only rates on a Ranked gate leaves its decisions and gate_tag \
+     unchanged"
+    (List.equal String.equal (decisions plan_auto) (decisions plan_leaf_rates)
+    && Option.equal String.equal (gate_tag_of plan_auto) (gate_tag_of plan_leaf_rates))
 
 let () =
   let w_default, b_default = run Context.compile in
@@ -333,36 +340,10 @@ let () =
   in
   let _, r32 = seeded ~min_reduction:32 in
   let (w_auto, b_auto), r_auto =
-    seeded_gated
-      (Autotune.Ranked
-         {
-           capacity = Some 0;
-           cache_rate = None;
-           scalar_rate = None;
-           dram_rate = None;
-           matrix_rate = None;
-           gather_rate = None;
-           fill = None;
-           sector_rate = None;
-           wg_capacity = None;
-           copy_rate = None;
-         })
+    seeded_gated (Autotune.Ranked { Ir.Cost_model.no_rates with capacity = Some 0 })
   in
   let _, r_auto_cached =
-    seeded_gated
-      (Autotune.Ranked
-         {
-           capacity = Some Int.max_value;
-           cache_rate = None;
-           scalar_rate = None;
-           dram_rate = None;
-           matrix_rate = None;
-           gather_rate = None;
-           fill = None;
-           sector_rate = None;
-           wg_capacity = None;
-           copy_rate = None;
-         })
+    seeded_gated (Autotune.Ranked { Ir.Cost_model.no_rates with capacity = Some Int.max_value })
   in
   List.iter (census r_auto) ~f:(fun (at, label) ->
       Stdio.eprintf "auto seeded: unit %d %s (not part of the golden)\n" at label);
@@ -730,15 +711,11 @@ let () =
   let fallthrough_gate =
     Autotune.Ranked
       {
+        Ir.Cost_model.no_rates with
         capacity = Some 0;
-        cache_rate = None;
         scalar_rate = fallthrough_limits.issue_rate;
         dram_rate = fallthrough_limits.dram_bandwidth;
-        matrix_rate = None;
-        gather_rate = None;
         fill = Autotune.ranking_fill_model ~limits:fallthrough_limits;
-        sector_rate = None;
-        wg_capacity = None;
         copy_rate = fallthrough_limits.staged_copy_rate;
       }
   in
@@ -784,15 +761,11 @@ let () =
   let fixed_gate limits =
     Autotune.Ranked
       {
+        Ir.Cost_model.no_rates with
         capacity = Some 0;
-        cache_rate = None;
         scalar_rate = limits.issue_rate;
         dram_rate = limits.dram_bandwidth;
-        matrix_rate = None;
-        gather_rate = None;
         fill = Autotune.ranking_fill_model ~limits;
-        sector_rate = None;
-        wg_capacity = None;
         copy_rate = limits.staged_copy_rate;
       }
   in
@@ -862,15 +835,10 @@ let () =
   let idle_gate =
     Autotune.Ranked
       {
+        Ir.Cost_model.no_rates with
         capacity = Some 0;
-        cache_rate = None;
         scalar_rate = idle_limits_off.issue_rate;
         dram_rate = idle_limits_off.dram_bandwidth;
-        matrix_rate = None;
-        gather_rate = None;
-        fill = None;
-        sector_rate = None;
-        wg_capacity = None;
         copy_rate = idle_limits_off.staged_copy_rate;
       }
   in

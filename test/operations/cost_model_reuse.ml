@@ -491,15 +491,13 @@ let () =
       ~seed_gate:
         (Autotune.Ranked
            {
+             CM.no_rates with
              capacity = Some 0;
-             cache_rate = None;
              scalar_rate;
              dram_rate;
              matrix_rate;
              gather_rate;
-             fill = None;
              sector_rate;
-             wg_capacity = None;
              copy_rate;
            })
       ~facts:Ir.Backend_intf.cuda_facts ~limits:rated_limits ~accum_prec:Fn.id ~static_indices:[]
