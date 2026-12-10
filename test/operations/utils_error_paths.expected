@@ -10,6 +10,8 @@ arg failed: the reader's report starts a line: true
 arg failed: the backtrace header is a line of its own: true
 arg failed: the join's report starts a line: true
 arg failed: no report line holds a literal backslash-n: true
+the processor raises while the window unwinds: true
+the next window runs without the failed processor: true
 the log directory is log_files/<prefix>: true
 a missing log directory is created, with its parent: true
 a writer's log directory, once created, is required without error: true

@@ -3777,6 +3777,18 @@ let capture_stdout_logs_window arg =
           Stdlib.Printexc.raise_with_backtrace exn (Stdlib.Printexc.get_raw_backtrace ())
     in
 
+    let process_captured_logs () =
+      Exn.protect
+        ~finally:(fun () -> captured_log_processors := [])
+        ~f:(fun () ->
+          if not (Atomic.get reader_domain_failed) then
+            let captured_output = List.rev !collected_logs_ref in
+            List.iter (List.rev !captured_log_processors)
+              ~f:(fun { log_processor_prefix; process_logs } ->
+                process_logs
+                @@ List.filter_map captured_output
+                     ~f:(String.chop_prefix ~prefix:log_processor_prefix)))
+    in
     let reader_domain = Domain.spawn reader_domain_logic in
 
     let result =
@@ -3803,15 +3815,7 @@ let capture_stdout_logs_window arg =
            Stdio.eprintf "Exception while joining reader domain (arg failed): %s\n%!"
              (Exn.to_string e));
 
-        (if not (Atomic.get reader_domain_failed) then
-           let captured_output = List.rev !collected_logs_ref in
-           List.iter (List.rev !captured_log_processors)
-             ~f:(fun { log_processor_prefix; process_logs } ->
-               process_logs
-               @@ List.filter_map captured_output
-                    ~f:(String.chop_prefix ~prefix:log_processor_prefix)));
-        captured_log_processors := [];
-        (* Clear processors *)
+        process_captured_logs ();
         Stdlib.Printexc.raise_with_backtrace exn (Stdlib.Printexc.get_raw_backtrace ())
     in
 
@@ -3836,18 +3840,7 @@ let capture_stdout_logs_window arg =
        if Atomic.get reader_domain_failed then
          Stdlib.Printexc.raise_with_backtrace e (Stdlib.Printexc.get_raw_backtrace ()));
 
-    if not (Atomic.get reader_domain_failed) then
-      let captured_output = List.rev !collected_logs_ref in
-      Exn.protect
-        ~f:(fun () ->
-          (* Process captured logs by processors first. *)
-          List.iter (List.rev !captured_log_processors)
-            ~f:(fun { log_processor_prefix; process_logs } ->
-              process_logs
-              @@ List.filter_map captured_output
-                   ~f:(String.chop_prefix ~prefix:log_processor_prefix)))
-        ~finally:(fun () -> captured_log_processors := [])
-    else captured_log_processors := [] (* Clear processors if reader failed *);
+    process_captured_logs ();
     result)
 
 let capture_stdout_logs arg =
