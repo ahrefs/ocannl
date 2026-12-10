@@ -83,7 +83,7 @@ let reset () = Tn.Weak_table.reset minted
 let minted_for (like : Tn.t) =
   Tn.memo_bucket minted like ~create:(fun () -> Hashtbl.create (module Minted_key))
 
-let () = Tn.before_accessibility_snapshot := reset :: !Tn.before_accessibility_snapshot
+let () = Tn.register_before_accessibility_snapshot reset
 
 (* Memoized per [like], label AND precision: one scalar per role and width, so a request at another
    precision is a node of its own rather than the first request's node at the wrong width. *)

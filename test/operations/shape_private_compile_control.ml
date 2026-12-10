@@ -195,13 +195,62 @@ let () =
   rejected "the shape writer has no constructor to forge it with"
     "let forge : Ir.Indexing.shape_writer = Ir.Indexing.Shape_writer\n"
     [ "Unbound"; "constructor"; "Ir"; "Indexing"; "Shape_writer" ];
-  rejected "assigning a node's delayed precision is rejected: the field is not mutable"
+  rejected "assigning a node's delayed precision is rejected as a private-type write"
     "let write (tn : tnode) = tn.delayed_prec_unsafe <- tn.delayed_prec_unsafe\n"
-    [ "The"; "record"; "field"; "delayed_prec_unsafe"; "is"; "not"; "mutable" ];
+    (private_write "delayed_prec_unsafe");
   rejected "a node's precision cell offers no raw setter"
     "let write (tn : tnode) = Ir.Tnode.Prec_cell.set tn.delayed_prec_unsafe (Ir.Tnode.Specified \
      Ir.Ops.half)\n"
     [ "Unbound"; "value"; "Ir"; "Tnode"; "Prec_cell"; "set" ];
   rejected "deserializing a shape is no longer offered"
     "let parse = Ocannl_tensor.Shape.t_of_sexp\n"
-    [ "Unbound"; "value"; "Ocannl_tensor"; "Shape"; "t_of_sexp" ]
+    [ "Unbound"; "value"; "Ocannl_tensor"; "Shape"; "t_of_sexp" ];
+  (* Row E5 (FND-15): Tnode.t is a private record, so construction and mutation go through Tnode. *)
+  let tnode_pos, tnode_pos_log =
+    compile ~compiler ~include_dirs
+      (prelude
+     ^ "let read_tn (tn : tnode) =\n\
+       \  tn.id >= 0 && tn.uid >= 0 && tn.observable && tn.context_owned && tn.host_constant\n\
+       \  && tn.zero_valid && Option.is_none tn.memory_mode_intent && Option.is_none tn.alias_of\n\
+       \  && Option.is_none tn.slice_of && Option.is_none tn.code_name\n\
+        let match_tn (tn : tnode) = match tn with { observable; bounds = _; backend_info = _; _ } \
+        -> observable\n\
+        let mutate_tn (tn : tnode) =\n\
+       \  Ir.Tnode.add_backend_info tn (Base.Sexp.Atom \"x\");\n\
+       \  Ir.Tnode.register_before_accessibility_snapshot (fun () -> ())\n")
+  in
+  if not (Poly.equal tnode_pos (Unix.WEXITED 0)) then eprintf "%s" tnode_pos_log;
+  p "reading and pattern-matching a tensor node's fields compiles"
+    (Poly.equal tnode_pos (Unix.WEXITED 0));
+  List.iter
+    [
+      "bounds";
+      "memory_mode_intent";
+      "observable";
+      "context_owned";
+      "host_constant";
+      "zero_valid";
+      "alias_of";
+      "slice_of";
+      "backend_info";
+      "code_name";
+    ] ~f:(fun field ->
+      rejected
+        (Printf.sprintf "assigning a tensor node's %s is rejected as a private-type write" field)
+        (Printf.sprintf "let write (tn : tnode) = tn.%s <- tn.%s\n" field field)
+        (private_write field));
+  rejected "a record update of a tensor node is rejected as a private-type construction"
+    "let copy (tn : tnode) : tnode = { tn with id = 0 }\n" private_construction;
+  rejected "a record literal of a tensor node is rejected as a private-type construction"
+    "let forge (tn : tnode) : tnode =\n\
+    \  { storage_prec = tn.storage_prec; dims = tn.dims; padding = tn.padding;\n\
+    \    precision_from_data = false; layout_at_creation = false;\n\
+    \    size_in_bytes = tn.size_in_bytes; id = 0; namespace = \"ocannl\"; uid = 0; label = [];\n\
+    \    delayed_prec_unsafe = tn.delayed_prec_unsafe; bounds = Ir.Tnode.Bounds_unknown;\n\
+    \    memory_mode_intent = None; observable = false; context_owned = false;\n\
+    \    host_constant = false; zero_valid = false; alias_of = None; slice_of = None;\n\
+    \    backend_info = tn.backend_info; code_name = None }\n"
+    private_construction;
+  rejected "a tensor node's before_accessibility_snapshot ref is hidden"
+    "let hook = Ir.Tnode.before_accessibility_snapshot\n"
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "before_accessibility_snapshot" ]

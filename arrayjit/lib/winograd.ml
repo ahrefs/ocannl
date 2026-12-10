@@ -54,7 +54,7 @@ let fresh_id =
    session reset through the tier's [Rewrites.reset]. *)
 let minted : (string, Tn.t) Hashtbl.t Tn.Weak_table.t = Tn.Weak_table.create 16
 let reset () = Tn.Weak_table.reset minted
-let () = Tn.before_accessibility_snapshot := reset :: !Tn.before_accessibility_snapshot
+let () = Tn.register_before_accessibility_snapshot reset
 
 (* The identities this module minted, by role: the membership is the marker, which no public field
    of a node can forge. Keyed by the node, so it lasts as long as the node. *)

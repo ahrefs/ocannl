@@ -109,18 +109,6 @@ let exempt_zero_reference_exports =
        whose own doc says what it decides; Metal's literal hook now calls the latter. *)
     "Ops.integer_value_fits";
     "Schedulers.cpu_mma_limits";
-    "Tnode.bounds_scan_worthwhile";
-    "Tnode.current_namespace";
-    "Tnode.fresh_uid";
-    "Tnode.hash";
-    "Tnode.hash_t";
-    "Tnode.initial_default_prec";
-    "Tnode.is_alphanum_";
-    "Tnode.known_not_materialized";
-    "Tnode.log_accessible_headers";
-    "Tnode.scan_host_bounds";
-    "Tnode.transition_memory_mode";
-    "Tnode.validate_padded_numel_contract";
     (* gh-ocannl-1009 widened the census to lib/, the user-facing recipe library. gh-ocannl-1010
        then gave its recipe modules (Train, Parallel, Calibrate, Mixed_prec, Precision_policy)
        explicit interfaces, which took them out of this census, and decided that [Nn_blocks] gets
