@@ -2376,11 +2376,13 @@ val interval_of_loop_range : from_:int -> to_:int -> Interval.t
 
 val static_intervals : Indexing.static_symbol list -> Interval.t Map.M(Indexing.Symbol).t
 (** The values each static symbol can take, as bind-time validation admits them
-    (docs/design/signed-index-precision.md): a symbol [used_as_extent] is a size, ranging over
-    [[0, range]]; any other bounded static is an index, ranging over [[0, range - 1]]; an unbounded
-    one (or a non-positive range) is [Interval.top]. Single owner of the static-symbol range rule:
-    interval folding, the inclusive integer-pair bounds used by [Affine] overlap/coverage queries,
-    and [Schedule.Privatize]'s transfer-bounds totality all read it. *)
+    (docs/design/signed-index-precision.md): a symbol [used_as_extent] with [range >= 0] is a size,
+    ranging over [[0, range]] (including singleton [[0, 0]] at [range = 0]); any other static with
+    [range > 0] is an index, ranging over [[0, range - 1]]; an unbounded one (or an empty declared
+    range: [range < 0], or [range <= 0] when not [used_as_extent]) is [Interval.top]. Single owner
+    of the static-symbol range rule: interval folding, the inclusive integer-pair bounds used by
+    [Affine] overlap/coverage queries, and [Schedule.Privatize]'s transfer-bounds totality all read
+    it. *)
 
 val interval_safe_at : Ops.prec -> Interval.t -> bool
 (** Whether [iv] is an exact interval whose values survive {!Interval.at_prec} at [prec] unchanged

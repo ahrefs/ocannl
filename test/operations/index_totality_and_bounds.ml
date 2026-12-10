@@ -299,14 +299,19 @@ let () =
     | `Covered_rmw_exempt _ | `Unknown _ -> false
   in
   let s_zero_idx = Idx.make_static_symbol ~static_range:0 (sym ()) in
+  let s_neg_idx = Idx.make_static_symbol ~static_range:(-2) (sym ()) in
   let s_neg_ext = Idx.make_static_symbol ~static_range:(-2) ~used_as:`Extent (sym ()) in
   let s_zero_ext = Idx.make_static_symbol ~static_range:0 ~used_as:`Extent (sym ()) in
   let s_pos_idx = Idx.make_static_symbol ~static_range:3 (sym ()) in
   let s_pos_ext = Idx.make_static_symbol ~static_range:3 ~used_as:`Extent (sym ()) in
-  let ivs = LL.static_intervals [ s_zero_idx; s_neg_ext; s_zero_ext; s_pos_idx; s_pos_ext ] in
-  p_all "static_intervals maps non-positive static ranges (r <= 0) to Interval.top"
-    [ s_zero_idx; s_neg_ext; s_zero_ext ] ~f:(fun ss ->
+  let ivs =
+    LL.static_intervals [ s_zero_idx; s_neg_idx; s_neg_ext; s_zero_ext; s_pos_idx; s_pos_ext ]
+  in
+  p_all "static_intervals maps empty declared static ranges to Interval.top"
+    [ s_zero_idx; s_neg_idx; s_neg_ext ] ~f:(fun ss ->
       Iv.is_top (Map.find_exn ivs ss.Idx.static_symbol));
+  p "static_intervals maps r=0 extent to singleton [0, 0]"
+    (Iv.equal (Map.find_exn ivs s_zero_ext.static_symbol) (Iv.of_int_range 0 0));
   p "static_intervals maps positive index r=3 to [0, 2] and extent r=3 to [0, 3]"
     (Iv.equal (Map.find_exn ivs s_pos_idx.static_symbol) (Iv.of_int_range 0 2)
     && Iv.equal (Map.find_exn ivs s_pos_ext.static_symbol) (Iv.of_int_range 0 3));
@@ -318,10 +323,9 @@ let () =
     (not
        (check_covered ~static_indices:[ s_neg_ext ] ~write_upto:2
           ~read_idx:(aff [ (1, s_neg_ext.static_symbol) ] 2)));
-  p "static_bounds r=0 (extent): reads_covered_query matches static_intervals (top/unbounded)"
-    (not
-       (check_covered ~static_indices:[ s_zero_ext ] ~write_upto:0
-          ~read_idx:(iter s_zero_ext.static_symbol)));
+  p "static_bounds r=0 (extent): preserves exact [0, 0] coverage"
+    (check_covered ~static_indices:[ s_zero_ext ] ~write_upto:0
+       ~read_idx:(iter s_zero_ext.static_symbol));
   p "static_bounds r=3 (index): [0, 2] covers read at s"
     (check_covered ~static_indices:[ s_pos_idx ] ~write_upto:2
        ~read_idx:(iter s_pos_idx.static_symbol));
@@ -336,7 +340,14 @@ let () =
   p "static_bounds r=3 (extent): [0, 3] covers read at s"
     (check_covered ~static_indices:[ s_pos_ext ] ~write_upto:3
        ~read_idx:(iter s_pos_ext.static_symbol));
-  let s_huge = Idx.make_static_symbol ~static_range:(1 lsl 54) (sym ()) in
-  p "static_bounds r=2^54 (inexact in float): reads_covered_query declines"
+  let s_exact_hi = Idx.make_static_symbol ~static_range:(1 lsl 52) (sym ()) in
+  let s_inexact_hi = Idx.make_static_symbol ~static_range:(1 lsl 54) (sym ()) in
+  p "static_bounds r=2^52 (exact in float): matching write covers read at s"
+    (check_covered ~static_indices:[ s_exact_hi ]
+       ~write_upto:((1 lsl 52) - 1)
+       ~read_idx:(iter s_exact_hi.static_symbol));
+  p "static_bounds r=2^54 (inexact in float): matching write declines because static_bounds is None"
     (not
-       (check_covered ~static_indices:[ s_huge ] ~write_upto:3 ~read_idx:(iter s_huge.static_symbol)))
+       (check_covered ~static_indices:[ s_inexact_hi ]
+          ~write_upto:((1 lsl 54) - 1)
+          ~read_idx:(iter s_inexact_hi.static_symbol)))

@@ -2375,13 +2375,13 @@ let static_intervals (static_indices : Indexing.static_symbol list) =
     ~f:(fun env { Indexing.static_symbol; static_range; used_as_extent; used_as_slice = _ } ->
       (* [static_range] is a declared-bounds slot ([None] = unbounded, hence top); see
          docs/design/signed-index-precision.md on bind-time validation. A symbolic extent (gh-490)
-         is a size, bind-validated inclusively: its value ranges over [0, range]. Non-positive
-         ranges ([r <= 0]) stay [Interval.top] (sound over-approximation; bind validation rejects
-         every value when [not used_as_extent] or [r < 0], and permits only [0] when [used_as_extent
-         && r = 0]). *)
+         is a size, bind-validated inclusively: its value ranges over [0, range] for any [range >=
+         0] (including singleton [0, 0] at [range = 0]). Empty declared ranges ([range < 0], or
+         [range <= 0] when not [used_as_extent] — bind validation rejects every value) stay
+         [Interval.top]. *)
       let iv =
         match static_range with
-        | Some range when range > 0 && used_as_extent -> Interval.of_int_range 0 range
+        | Some range when range >= 0 && used_as_extent -> Interval.of_int_range 0 range
         | Some range when range > 0 -> Interval.of_int_range 0 (range - 1)
         | _ -> Interval.top
       in
@@ -2397,9 +2397,9 @@ let sym_int_bounds sym_env s =
   | _ -> None
 
 (* Inclusive value bounds of a static symbol, derived from {!static_intervals} (gh-ocannl-2573): a
-   positive [used_as_extent] range gives [(0, r)], any other positive range gives [(0, r - 1)], and
-   unbounded, non-positive ([r <= 0]), or inexact ([>= 2^53]) ranges return [None] so [Affine] never
-   receives an inverted [(lo > hi)] pair. *)
+   [used_as_extent] range with [r >= 0] gives [(0, r)], any other positive range gives [(0, r - 1)],
+   and unbounded, empty ([r < 0], or [r <= 0] when not [used_as_extent]), or inexact ([>= 2^53])
+   ranges return [None] so [Affine] never receives an inverted [(lo > hi)] pair. *)
 let static_bounds (static_indices : Indexing.static_symbol list) =
   let env = static_intervals static_indices in
   fun s -> sym_int_bounds env s

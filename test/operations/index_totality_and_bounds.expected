@@ -26,13 +26,15 @@ Point 4: Privatize skips Sub_axis on flattened access when remaining axes are to
 Point 5a: simplify_llc retains And on Affine with offset = Int32.min_value: true
 Point 5b: simplify_llc promotes And on Affine with offset = Int32.min_value + 1: true
 Point 5c: Privatize refuses Affine with offset = Int32.min_value: true
-static_intervals maps non-positive static ranges (r <= 0) to Interval.top: true
+static_intervals maps empty declared static ranges to Interval.top: true
+static_intervals maps r=0 extent to singleton [0, 0]: true
 static_intervals maps positive index r=3 to [0, 2] and extent r=3 to [0, 3]: true
 static_bounds r=0 (index): reads_covered_query declines instead of flipping (0, -1): true
 static_bounds r=-2 (extent): reads_covered_query declines instead of flipping (0, -2): true
-static_bounds r=0 (extent): reads_covered_query matches static_intervals (top/unbounded): true
+static_bounds r=0 (extent): preserves exact [0, 0] coverage: true
 static_bounds r=3 (index): [0, 2] covers read at s: true
 static_bounds r=3 (index): [0, 1] does not cover read at s: true
 static_bounds r=3 (extent): [0, 2] does not cover read at s (extent is inclusive [0, 3]): true
 static_bounds r=3 (extent): [0, 3] covers read at s: true
-static_bounds r=2^54 (inexact in float): reads_covered_query declines: true
+static_bounds r=2^52 (exact in float): matching write covers read at s: true
+static_bounds r=2^54 (inexact in float): matching write declines because static_bounds is None: true
