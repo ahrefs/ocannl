@@ -614,6 +614,8 @@ FAKE_FW
 chmod +x "$fake_fw"
 export SLOT_RECORD=$TMP/slot-record FAKE_FW_CALLS=$TMP/fw-calls
 unset FAIL_MEMBER FAIL_SIGNAL SKIP_MEMBER
+# The default-wait legs need an unset value. The override leg supplies its own.
+unset OCANNL_TOOL_SLOT_WAIT
 slot_run() { # [VAR=VALUE...] -- SUBJECT_ARG...
   local env_args=()
   while [ "$1" != -- ]; do env_args+=("$1"); shift; done
