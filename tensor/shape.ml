@@ -2051,20 +2051,21 @@ let%debug4_sexp get_inequalities ?projection_sizing
               ];
           }
         :: mark_terminal ~is_param )
-  | Terminal { is_param; logic = Fetch (Slice { sliced = tn; batch_idx = _ }) } ->
-      if Lazy.is_val tn.dims then
-        ( dim_map_empty,
-          no_empties,
-          (if for_projections then []
-           else
-             [
-               Rows_constr
+  | Terminal { is_param; logic = Fetch (Slice { sliced = tn; batch_idx = _ }) } -> (
+      if for_projections || not (Lazy.is_val tn.dims) then defaults @@ mark_terminal ~is_param
+      else
+        match Array.to_list (Lazy.force tn.dims) with
+        | [] ->
+            raise
+            @@ Row.Shape_error
+                 ( [%string "Slice requires a leading axis, but %{Tn.label_name tn} is a 0-D tensor"],
+                   [] )
+        | _ :: dims ->
+            defaults
+              (Rows_constr
                  {
                    r = rows_of_shape cur_sh;
-                   constr =
-                     Exact
-                       (Lazy.force tn.dims |> Array.to_list |> List.tl_exn
-                       |> List.map ~f:(fun d -> get_default_dim ~d ()));
+                   constr = Exact (List.map dims ~f:(fun d -> get_default_dim ~d ()));
                    origin =
                      [
                        {
@@ -2075,10 +2076,8 @@ let%debug4_sexp get_inequalities ?projection_sizing
                          operation = Some "Slice";
                        };
                      ];
-                 };
-             ])
-          @ mark_terminal ~is_param )
-      else defaults @@ mark_terminal ~is_param
+                 }
+              :: mark_terminal ~is_param))
   | Terminal { is_param; logic = Fetch (Embed_symbol _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Embed_dim _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch Embed_self_id } -> defaults @@ mark_terminal ~is_param

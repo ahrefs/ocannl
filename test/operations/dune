@@ -15828,6 +15828,14 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ ; ocannl-backend: none -- scalar slice shape refusal without lowering or execution.
+ (name scalar_slice_refusal)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules scalar_slice_refusal)
+ (libraries ocannl stdio arrayjit.verdict))
+
+(test
  ; gh-ocannl-1134: a Scan_loop nest is a companion of the GPU sketch sharing its kernel.
  (name scan_companion_coverage)
  (package neural_nets_lib)
