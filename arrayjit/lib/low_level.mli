@@ -2458,6 +2458,12 @@ val rewrite_one_hot_reductions : ?static_indices:Indexing.static_symbol list -> 
 val scalar_mentions_tn : Tnode.t -> scalar_t -> bool
 (** Whether a scalar reads the node, descending into scope bodies and dynamic index values. *)
 
+val code_mentions_tn : Tnode.t -> t -> bool
+(** The statement-body counterpart of {!scalar_mentions_tn}: any write of the node, or any read of
+    it in a scalar the body holds, guard conditions and scan initializers included. Unlike
+    {!code_touches_tn} it counts a [Get_merge_buffer] read of the node, which names the node but
+    reads a separate staging buffer. Equally blind to a [Staged_compilation] callback's accesses. *)
+
 val eliminate_common_subexpressions : t -> t
 (** Eliminates common subexpressions within each statement's scalar expression tree. Replaces
     duplicate [Local_scope] nodes (structurally identical modulo [scope_id]) with [Get_local]

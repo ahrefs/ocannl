@@ -7,3 +7,6 @@ shared=true: a later guard reading the accumulator refuses fusion: true
 shared=true: the guard reading the tail output allows the requested placement: true
 shared=true: fused control matches the materialized run: true
 shared=true: unfused guard and tail match the materialized run: true
+code_mentions_tn sees a read in a guard's condition only: true
+code_mentions_tn counts a merge-buffer read: true
+code_touches_tn does not count that merge-buffer read: true
