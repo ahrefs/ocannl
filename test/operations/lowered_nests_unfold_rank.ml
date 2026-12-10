@@ -188,7 +188,30 @@ let () =
     (match packed singleton [||] with
     | LL.Set_from_vec { tn; idcs = [| Iterator i; Fixed_idx 0 |]; length = 1; _ } ->
         Tn.equal tn parent && Idx.equal_symbol i batch_idx.static_symbol
-    | _ -> false)
+    | _ -> false);
+  (* gh-ocannl-2768: scalar [set] and [get] conform at the view too, for both spellings: the empty
+     projection on the [1] view, and [0] on a rank-0 view of a [3] parent. *)
+  let scalar_view = mk "lnur_scalar_view" and vector_parent = mk ~dims:[| 3 |] "lnur_vec_parent" in
+  Tn.set_alias_of scalar_view ~parent:vector_parent ~batch_idx;
+  let b = iter batch_idx.static_symbol in
+  let through_views =
+    Asgns.to_low_level
+      (seq_all
+         [
+           copy singleton scalar [||] [||];
+           copy scalar singleton [||] [||];
+           copy scalar_view scalar [| fixed 0 |] [||];
+           copy scalar scalar_view [||] [| fixed 0 |];
+         ])
+  in
+  p "empty get/set projections on a singleton slice address parent[batch, 0]"
+    (has_write_with_idcs parent [| b; fixed 0 |] through_views
+    && has_read_with_idcs parent [| b; fixed 0 |] through_views);
+  p "[0] get/set projections on a rank-0 slice address parent[batch]"
+    (has_write_with_idcs vector_parent [| b |] through_views
+    && has_read_with_idcs vector_parent [| b |] through_views);
+  p "no lowered access names a slice view itself"
+    (Option.is_none (LL.slice_alias_violation through_views))
 
 (* {1 Legs 2 & 3: Assignments.to_low_level -> Online_softmax.rewrite} *)
 
