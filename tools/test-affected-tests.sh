@@ -1677,6 +1677,12 @@ if harness_leg 'named let extension'; then
   reach_control 'a named let extension reaches its caller and source reader' \
     '^let(?:%$ext_ident)?\s+' '^let\s+' --referenced-only HEAD -- \
     "${local_readers[@]}" -- "${local_readers[@]}" @t2/runtest-gen-v1 @t2/runtest-scenario_x @t2/slow-gen
+  # The shared pattern's mutant also renames helper chunks; restoring only the
+  # hunk reader's old head test shows that reader is what ranks the neighbour last.
+  old_hunk_head='return [$1] if $l =~ /^let\s+(?:rec\s+)?(?:%\w+\s+)?([a-z_][\w'"'"']*)\b(?!\s*,)/'
+  reach_control 'the hunk reader is what ranks a named let extension by its value' \
+    'return [$1] if code_of($l) =~ $named_let' "$old_hunk_head" --referenced-only HEAD -- \
+    "${local_readers[@]}" -- "${local_readers[@]}" @t2/runtest-gen-v1 @t2/runtest-scenario_x @t2/slow-gen
   # A comment between the first name and the comma must not hide the pattern:
   # the edit supplies `unused` too, so the whole module counts.
   printf 'let%%track6_sexp used (* the pair *), unused =\n  ((fun n -> n + 1), 2)\n' >"$repo/lib/helper.ml"
