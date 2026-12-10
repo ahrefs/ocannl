@@ -135,5 +135,7 @@ Access_fold.fold without after_statement traverses a deep right-associated Seq t
 hardware_axes traverses a deep right-associated Seq tail-recursively: true
 Access_fold.fold_scalar without after_scalar visits every node of a deep Unop chain: true
 Access_fold.fold_scalar without after_scalar visits every node of a deep right-associated Binop: true
+Access_fold.fold_scalar with the default branches visits every node of a deep right-nested Where: true
 read_charge_of_proc reaches the final read of a deep right-associated Seq: true
 non-tail fold-plus-exception overflows the same bounded stack (negative control): true
+a List.fold branches reduction overflows the same bounded stack (negative control): true
