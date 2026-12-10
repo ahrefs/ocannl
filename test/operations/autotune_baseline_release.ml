@@ -1,16 +1,16 @@
 (* Baseline cleanup ownership and unwrapped process-fatal propagation around [Autotune.Make.tune]'s
    search-branch baseline timing.
 
-   Pinned across four legs on [cc] (where the serial baseline is compiled and dispatched): -
-   Uninjected control: baseline releases its working pool and context before candidate attempts
-   begin, and the search ships a routine computing the reference values. - Fault-injected baseline
-   preflight failure: [Autotune.tune] propagates the preflight exception unwrapped, reports
-   [Pre_search_failure], and releases the baseline's working pool and context. - Double failure
-   (non-fatal cleanup error): [release_quietly] absorbs a non-fatal error during
-   [Finalize_before_free] so the original preflight exception still propagates unwrapped. - Double
-   failure (process-fatal cleanup error): a [Stdlib.Sys.Break] raised during [Finalize_before_free]
-   after a baseline preflight failure escapes unwrapped rather than as [Base.Exn.Finally], so
-   callers such as [Train.tune_placements] still recognize it as fatal. *)
+   Pinned across four legs on [cc], where the serial baseline is compiled and dispatched. The first
+   leg is an uninjected control: the baseline releases its working pool and context before candidate
+   attempts begin, and the search ships a routine computing the reference values. The second leg
+   injects a baseline preflight failure and checks that [Autotune.tune] propagates it unwrapped,
+   reports [Pre_search_failure], and releases the baseline's working pool and context. The third leg
+   adds a non-fatal error during [Finalize_before_free], checking that [release_quietly] absorbs it
+   so the original preflight exception still propagates unwrapped. The fourth leg raises
+   [Stdlib.Sys.Break] during [Finalize_before_free] after a baseline preflight failure, checking
+   that the process-fatal interrupt escapes unwrapped rather than as [Base.Exn.Finally] so callers
+   such as [Train.tune_placements] still recognize it as fatal. *)
 
 open Base
 open Ocannl
@@ -124,6 +124,7 @@ let () =
     (after_fail.Ir.Alloc_census.pools_freed > before_fail.Ir.Alloc_census.pools_freed);
 
   (* --- Leg 3: double failure with non-fatal release error keeps original exception --- *)
+  let parent_nf = Context.cpu () in
   let preflights_nf = ref 0 and free_hits_nf = ref 0 in
   let kept_original =
     Autotune.Seam.with_value Autotune.on_candidate_preflight
@@ -139,19 +140,21 @@ let () =
             | _ -> ())
           ~f:(fun () ->
             match
-              Autotune.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:"" (Context.cpu ()) comp
+              Autotune.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:"" parent_nf comp
                 Ir.Indexing.Empty
             with
             | _ -> false
             | exception Injected_preflight -> true
             | exception _ -> false))
   in
+  Context.release parent_nf;
   p "non-fatal double failure: Finalize_before_free fired during baseline cleanup"
     (!free_hits_nf = 1);
   p "non-fatal double failure: release_quietly absorbs cleanup error and propagates preflight"
     kept_original;
 
   (* --- Leg 4: double failure with process-fatal Sys.Break propagates Sys.Break unwrapped --- *)
+  let parent_fatal = Context.cpu () in
   let preflights_fatal = ref 0 and free_hits_fatal = ref 0 in
   let propagated_break =
     Autotune.Seam.with_value Autotune.on_candidate_preflight
@@ -167,7 +170,7 @@ let () =
             | _ -> ())
           ~f:(fun () ->
             match
-              Autotune.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:"" (Context.cpu ()) comp
+              Autotune.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:"" parent_fatal comp
                 Ir.Indexing.Empty
             with
             | _ -> false
@@ -177,5 +180,6 @@ let () =
                   (Exn.to_string exn);
                 false))
   in
+  Context.release parent_fatal;
   p "fatal double failure: Finalize_before_free fired during baseline cleanup" (!free_hits_fatal = 1);
   p "fatal double failure: Sys.Break propagates unwrapped (not Exn.Finally)" propagated_break
