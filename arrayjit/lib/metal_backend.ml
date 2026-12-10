@@ -414,6 +414,13 @@ module Impl = struct
                 Atomic.set slot.published (Some value);
                 value)
 
+  (* A value computed on first use that several domains may ask for at once: [lazy] would raise
+     [Lazy.Undefined] in a domain forcing a suspension another domain is still forcing
+     (gh-ocannl-2764). Nothing is kept when [init] raises; the next call runs it again. *)
+  let once init =
+    let slot = init_slot () in
+    fun () -> get_or_init slot ~init
+
   type discovery = { metal_devices : Me.Device.t array; open_devices : device init_slot array }
 
   let discovery : discovery init_slot = init_slot ()
@@ -637,7 +644,7 @@ module Impl = struct
        and all-or-nothing decision live in [Compiler_options.metal_math_api], injectable in its
        GPU-free test; [Metal_math_api_runtime] owns the one real query shared with the standalone
        probe. *)
-    lazy (Metal_math_api_runtime.get ())
+    once Metal_math_api_runtime.get
 
   (* gh-ocannl-2406: Metal contraction pin, read per call so in-process changes apply to
      [hardware_limits], [C_syntax_config.compiler_contraction_off] and [render] alike. *)
@@ -654,9 +661,10 @@ module Impl = struct
      minimum across devices. [max_threads_per_threadgroup.width] is the device-level 1-D bound;
      a pipeline's [maxTotalThreadsPerThreadgroup] (checked when [link_proc] links the kernel) can
      restrict it further under register pressure. *)
-  (* Memoized behind [lazy] to keep device queries off the module initialization path. *)
+  (* Memoized behind [lazy] to keep device queries off the module initialization path, and forced
+     only by [once], which serializes the first callers. *)
   let hardware_limits =
-    let limits =
+    let suspended_limits =
       lazy
         (let min_over f =
            Array.map (metal_devices ()) ~f:(fun d -> f (Me.Device.get_attributes d))
@@ -786,10 +794,10 @@ module Impl = struct
          })
     in
     let codegen_tag () =
-      Compiler_options.metal_regime_tag ~contraction_off:(contraction_off ())
-        (Lazy.force runtime_math_api)
+      Compiler_options.metal_regime_tag ~contraction_off:(contraction_off ()) (runtime_math_api ())
     in
-    fun () -> { (Lazy.force limits) with Backend_intf.codegen_tag = codegen_tag () }
+    let limits = once (fun () -> Lazy.force suspended_limits) in
+    fun () -> { (limits ()) with Backend_intf.codegen_tag = codegen_tag () }
 
   let get_global_debug_info () =
     let live_stream_logs =
@@ -1976,14 +1984,13 @@ module Impl = struct
         diagnosed_at (i + String.length prefix))
 
   (* The compile options of a compile made now, under the current routine-logging setting. *)
-  let metal_option_state () = Compiler_options.metal_of_run ~math_api:(Lazy.force runtime_math_api)
+  let metal_option_state () = Compiler_options.metal_of_run ~math_api:(runtime_math_api ())
 
   (* The compile options a link compiles [k] under, computed once per link: what the kernel code
      cache keys on is what [compile_metal_source] applies. The routine-logging part is the one the
      source was rendered under, not the setting at link time. *)
   let kernels_option_state (k : kernels) =
-    Compiler_options.metal ~routine_logging:k.routine_logging
-      ~math_api:(Lazy.force runtime_math_api)
+    Compiler_options.metal ~routine_logging:k.routine_logging ~math_api:(runtime_math_api ())
 
   (* Writes [source] as the [<name>.metal] build artifact when debug files are on: the extension is
      the backend's stated [source_extension] fact, which test-side readers are held equal to. *)
@@ -2190,17 +2197,20 @@ module Impl = struct
      shows a library's source and a reused kernel's would be another routine's text: every link then
      compiles one library of all its kernels, as before. *)
   let kernel_cache_capacity_bytes =
-    lazy
-      (let mib = Utils.get_global_arg ~default:"64" ~arg_name:"metal_kernel_cache_mib" in
-       match Int.of_string_opt (String.strip mib) with
-       | Some m when m >= 0 -> m * 1024 * 1024
-       | _ ->
-           raise
-           @@ Utils.User_error
-                ("metal_kernel_cache_mib must be a non-negative integer (MiB); found: " ^ mib))
+    let suspended =
+      lazy
+        (let mib = Utils.get_global_arg ~default:"64" ~arg_name:"metal_kernel_cache_mib" in
+         match Int.of_string_opt (String.strip mib) with
+         | Some m when m >= 0 -> m * 1024 * 1024
+         | _ ->
+             raise
+             @@ Utils.User_error
+                  ("metal_kernel_cache_mib must be a non-negative integer (MiB); found: " ^ mib))
+    in
+    once (fun () -> Lazy.force suspended)
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
-    Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)
+    Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
 
   (* Held from the cache lookups to the publication of what they missed, so two domains linking the
      same kernels cannot both miss and both compile them. *)
@@ -2209,7 +2219,8 @@ module Impl = struct
   (* Each device's registry ID, by ordinal, read once: [Me.Device.get_attributes] queries every
      attribute and GPU family to answer it, and every resolve keys on it (gh-ocannl-1675). *)
   let registry_ids =
-    lazy (Array.map (metal_devices ()) ~f:(fun d -> (Me.Device.get_attributes d).registry_id))
+    once (fun () ->
+        Array.map (metal_devices ()) ~f:(fun d -> (Me.Device.get_attributes d).registry_id))
 
   (* Removes the [<name>.part<k>.metal] artifacts an earlier link of this name left, which are not
      this link's. [.part<k>] is a spelling no routine name takes. *)
@@ -2260,7 +2271,7 @@ module Impl = struct
           let program, _ = compile_group ~group:0 ~n_groups:1 all in
           Array.map k.symbols ~f:(fun symbol -> (program, symbol)))
     else
-      let registry_id = (Lazy.force registry_ids).(device.ordinal) in
+      let registry_id = (registry_ids ()).(device.ordinal) in
       let options =
         [
           Compiler_options.render_metal option_state;
