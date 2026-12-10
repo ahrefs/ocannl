@@ -1,4 +1,5 @@
-(* Two error paths of [Utils] (ahrefs/ocannl#2649, audit findings FND-D1 and FND-D2).
+(* Error paths of [Utils] (ahrefs/ocannl#2649, audit findings FND-D1 and FND-D2, and
+   ahrefs/ocannl#2754).
 
    1. The stdout-capture window's failure reports. When the reader domain of
    [Utils.capture_stdout_logs] fails, it reports the exception and its backtrace on stderr, and the
@@ -6,7 +7,11 @@
    fail by pointing file descriptor 1 at a file opened read-only: the window forwards a line that is
    not a log line to the original stdout, and that write fails. Both joining paths are run, with the
    window's body returning and raising. Their formats once spelled the newlines as a literal
-   backslash-n, so everything ran together on one line.
+   backslash-n, so everything ran together on one line. A processor registered before the reader
+   fails must never run, including in a later window.
+
+   A processor can also raise while processing logs from a failed window body. Its registration must
+   be cleared before the next window opens.
 
    2. The artifacts directories. [Utils.log_files_dir] creates [log_files/<prefix>/], and the base
    alone when only the prefix's directory is missing, by explicit checks: they were [assert]s used
@@ -38,7 +43,7 @@ let with_unwritable_stdout f =
       Exn.protect ~finally:(fun () -> Unix.close fd) ~f:(fun () -> Unix.dup2 fd Unix.stdout);
       f ())
 
-let failing_window ~body_raises =
+let with_stdout_capture f =
   let saved_log = Utils.settings.debug_log_from_routines
   and saved_level = Utils.settings.log_level in
   Exn.protect
@@ -50,18 +55,22 @@ let failing_window ~body_raises =
       Utils.settings.debug_log_from_routines <- true;
       Utils.settings.log_level <- 2;
       (* Capture can be turned off; this is about the capture, so it is on here. *)
-      Utils.with_stated_config [ ("never_capture_stdout", "false") ] @@ fun () ->
-      (* Not echoed: the expected reports would read as failures in a green build's output. A failed
-         claim below prints them instead. *)
-      Stderr_capture.capture ~echo:false (fun () ->
-          with_unwritable_stdout (fun () ->
-              match
-                Utils.capture_stdout_logs (fun () ->
-                    Stdio.print_string "a line that is not a log line\n";
-                    if body_raises then failwith "the window's body failed")
-              with
-              | () -> false
-              | exception _ -> true)))
+      Utils.with_stated_config [ ("never_capture_stdout", "false") ] f)
+
+let failing_window ~body_raises ~process_logs =
+  with_stdout_capture @@ fun () ->
+  (* Not echoed: the expected reports would read as failures in a green build's output. A failed
+     claim below prints them instead. *)
+  Stderr_capture.capture ~echo:false (fun () ->
+      with_unwritable_stdout (fun () ->
+          match
+            Utils.capture_stdout_logs (fun () ->
+                Utils.add_log_processor ~prefix:"test" process_logs;
+                Stdio.print_string "a line that is not a log line\n";
+                if body_raises then failwith "the window's body failed")
+          with
+          | () -> false
+          | exception _ -> true))
 
 let starts_with prefix line = String.is_prefix line ~prefix
 
@@ -69,7 +78,10 @@ let () =
   List.iter
     [ (false, "arg succeeded"); (true, "arg failed") ]
     ~f:(fun (body_raises, path) ->
-      let raised, text = failing_window ~body_raises in
+      let processor_ran = ref false in
+      let raised, text =
+        failing_window ~body_raises ~process_logs:(fun _ -> processor_ran := true)
+      in
       let lines = String.split_lines text in
       let failed_before = List.length (Verdict.failed_checks ()) in
       pf "%s: the window raises" path raised;
@@ -90,8 +102,26 @@ let () =
         (label "no report line holds a literal backslash-n")
         lines
         ~f:(String.is_substring ~substring:"\\n");
+      with_stdout_capture (fun () -> Utils.capture_stdout_logs (fun () -> ()));
+      p (label "a processor registered before reader failure never runs") (not !processor_ran);
       if List.length (Verdict.failed_checks ()) > failed_before then
         List.iter lines ~f:(Stdio.eprintf "%s: captured stderr: %s\n" path))
+
+let () =
+  with_stdout_capture @@ fun () ->
+  let exception Body_failed in
+  let exception Processor_failed in
+  let processor_failed f =
+    match Utils.capture_stdout_logs f with () -> false | exception Processor_failed -> true
+  in
+  let raised =
+    processor_failed (fun () ->
+        Utils.add_log_processor ~prefix:"test" (fun _ -> raise Processor_failed);
+        raise Body_failed)
+  in
+  (* The exception witnesses that the processor ran during unwinding. *)
+  p "the processor raises while the window unwinds" raised;
+  p "the next window runs without the failed processor" (not (processor_failed (fun () -> ())))
 
 let rec remove_tree path =
   if Stdlib.Sys.is_directory path then (
