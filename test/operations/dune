@@ -8241,6 +8241,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ (name epilogue_fusion_guard_read)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules epilogue_fusion_guard_read)
+ (libraries base ocannl stdio arrayjit.verdict ll_test)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-1844: Fuse_epilogue's dependence check over the store-back site's enclosing loops, on
 ; hand-built fragment and whole-K programs executed through Ll_test.interpret.
 

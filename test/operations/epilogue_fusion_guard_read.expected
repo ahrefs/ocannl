@@ -1,0 +1,9 @@
+materialized run takes both branches and computes the tail: true
+shared=false: a later guard reading the accumulator refuses fusion: true
+shared=false: the guard reading the tail output allows the requested placement: true
+shared=false: fused control matches the materialized run: true
+shared=false: unfused guard and tail match the materialized run: true
+shared=true: a later guard reading the accumulator refuses fusion: true
+shared=true: the guard reading the tail output allows the requested placement: true
+shared=true: fused control matches the materialized run: true
+shared=true: unfused guard and tail match the materialized run: true

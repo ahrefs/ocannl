@@ -4556,28 +4556,12 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
     Option.exists (direct_write llc) ~f:(Tn.equal tn)
     || exists_stmt_children ~stmt:(writes_tn tn) ~scalar:(Fn.const false) llc
   in
-  let rec mentions_tn tn = function
-    | Zero_out t -> Tn.equal t tn
-    | Set { tn = t; llsc; _ } -> Tn.equal t tn || scalar_mentions tn llsc
-    | Set_dynamic { tn = t; dyn_value = v, _; llsc; _ } ->
-        Tn.equal t tn || scalar_mentions tn v || scalar_mentions tn llsc
-    | Set_from_vec { tn = t; arg = a, _; _ } -> Tn.equal t tn || scalar_mentions tn a
-    | Set_local (_, llsc) -> scalar_mentions tn llsc
-    | Tile_mma { d = d, _; a = a, _; b = b, _; fallback; _ } ->
-        Tn.equal d tn || Tn.equal a tn || Tn.equal b tn || mentions_tn tn fallback
-    | Seq (a, b) -> mentions_tn tn a || mentions_tn tn b
-    | For_loop { body; _ } | If { body; _ } -> mentions_tn tn body
-    | Scan_loop { carried; body; _ } ->
-        List.exists carried ~f:(fun c -> scalar_mentions tn c.init) || mentions_tn tn body
-    | Noop | Comment _ | Staged_compilation _ | Declare_local _ | Workgroup_barrier -> false
-  and scalar_mentions tn = function
-    | Get (t, _) | Get_dynamic { tn = t; _ } | Get_merge_buffer (t, _) -> Tn.equal t tn
-    | Local_scope { body; _ } -> mentions_tn tn body
-    | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ -> false
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar_mentions tn a || scalar_mentions tn b || scalar_mentions tn c
-    | Binop (_, (a, _), (b, _)) -> scalar_mentions tn a || scalar_mentions tn b
-    | Unop (_, (a, _)) -> scalar_mentions tn a
+  let rec mentions_in_scalar_operands tn llc =
+    exists_stmt_children ~stmt:(mentions_in_scalar_operands tn) ~scalar:(scalar_mentions_tn tn) llc
+  in
+  let mentions_tn tn llc =
+    (* Fusion also counts merge-buffer reads, which name the node but access a separate buffer. *)
+    code_touches_tn tn llc || mentions_in_scalar_operands tn llc
   in
   (* --- Statement-level layout: the last top-level statement writing [target] (the reduction), the
      tail immediately after it. --- *)
