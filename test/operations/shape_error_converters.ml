@@ -56,16 +56,19 @@ let () =
         && String.is_substring before ~substring:"first_attempt"
         && String.is_substring before ~substring:"2 vs 3"))
 
+(* Declared names spelling a solver variable [$<id>] and a reserved tensor id [#<id>]: neither was
+   allocated, so both stay as written. *)
+let literal_name = "block.$12"
+let reserved_looking_name = "block.$12#" ^ Int.to_string Shape.reserved_id_base
+
 (* The parameter's output row closes empty: the message quotes the declared name, the trace's origin
    names it, and its row variable is the only solver variable, so it is ['a]. *)
-let literal_name = "block.$12"
-
 let caught_empty_parameter () =
   Tensor.unsafe_reinitialize ();
   match
     let c = TDSL.range_of_shape ~output_dims:[ 2 ] () in
     let w = TDSL.param ~param_init:(NTDSL.uniform1 ()) "w_lin" () in
-    let x = TDSL.param ~param_init:(NTDSL.uniform1 ()) literal_name () in
+    let x = TDSL.param ~param_init:(NTDSL.uniform1 ()) reserved_looking_name () in
     Shape.to_dims (TDSL.add c (TDSL.matmul w x ()) ()).Tensor.shape
   with
   | _ ->
@@ -91,27 +94,70 @@ let scheme_origin_conflict () =
     ( "solved dimensions for axis: mismatch",
       [ Row.Constraint_failed (Row.Dim_eq { d1; d2; origin = [ origin ] }) ] )
 
-let check_literal_kept ~what ~occurrences ~solver_var exn =
+(* Two parameters bound one axis left unsized, so one message lists both; the first name holds a
+   double quote, which must not end its quoted span early and expose the second name. *)
+let quoting_name = "a\"b"
+
+let caught_equated_parameters () =
+  Tensor.unsafe_reinitialize ();
+  let param_origin name : Row.constraint_origin list =
+    [
+      {
+        lhs_name = name;
+        lhs_kind = `Output;
+        rhs_name = Row.param_origin_rhs;
+        rhs_kind = `Output;
+        operation = Some "set_terminal";
+      };
+    ]
+  in
+  let p = Row.get_var () and q = Row.get_var () in
+  let constraints =
+    [
+      Row.Dim_eq { d1 = Var p; d2 = Var q; origin = [] };
+      Row.Terminal_dim (true, Var p, param_origin quoting_name);
+      Row.Terminal_dim (true, Var q, param_origin literal_name);
+    ]
+  in
+  let row : Row.t =
+    { beg_dims = []; dims = [ Var q ]; bcast = Broadcastable; prov = Row.empty_provenance }
+  in
+  match
+    let _, env = Row.solve_inequalities ~stage:Stage1 constraints Row.empty_env in
+    Row.solve_inequalities ~stage:Stage7 [ Row.Shape_row (row, []) ] env
+  with
+  | _ ->
+      Verdict.fail "an unsized parameter axis unexpectedly closed";
+      assert false
+  | exception (Row.Shape_error _ as exn) -> exn
+
+let check_literal_kept ~what ~name:literal ~occurrences ~solver_var exn =
   Stdio.printf "error_to_string_hum, %s:\n%s\n" what (human exn);
   List.iter (("error_to_string_hum", human) :: renderers) ~f:(fun (name, render) ->
       let text = render exn in
       p
         (what ^ ": " ^ name ^ " keeps the declared name in every place it appears")
-        (List.length (String.substr_index_all text ~may_overlap:false ~pattern:literal_name)
+        (List.length (String.substr_index_all text ~may_overlap:false ~pattern:literal)
         = occurrences);
       p
         (what ^ ": " ^ name ^ " names the solver's variable 'a")
         (String.is_substring text ~substring:solver_var);
       p_none ~min:1
-        (what ^ ": " ^ name ^ " leaves no raw or renamed spelling of the declared id")
-        [ "block.'"; "$"; "'b" ]
+        (what ^ ": " ^ name ^ " leaves no raw or renamed spelling of the declared ids")
+        [ "block.'"; "$"; "#'"; "'b" ]
         ~f:(fun needle ->
           String.is_substring
-            (String.substr_replace_all text ~pattern:literal_name ~with_:"")
+            (String.substr_replace_all text ~pattern:literal ~with_:"")
             ~substring:needle))
 
 let () =
-  check_literal_kept ~what:"empty parameter output" ~occurrences:2 ~solver_var:"terminal row ..'a.."
-    (caught_empty_parameter ());
-  check_literal_kept ~what:"scheme origin" ~occurrences:2 ~solver_var:"failed constraint: 'a = 3"
-    (scheme_origin_conflict ())
+  check_literal_kept ~what:"empty parameter output" ~name:reserved_looking_name ~occurrences:2
+    ~solver_var:"terminal row ..'a.." (caught_empty_parameter ());
+  check_literal_kept ~what:"scheme origin" ~name:literal_name ~occurrences:2
+    ~solver_var:"failed constraint: 'a = 3" (scheme_origin_conflict ());
+  let equated = caught_equated_parameters () in
+  check_literal_kept ~what:"parameters with a quoted name" ~name:literal_name ~occurrences:1
+    ~solver_var:"'a" equated;
+  p "parameters with a quoted name: the message escapes the quote and keeps both names"
+    (String.is_substring (human equated)
+       ~substring:("parameters \"a\\\"b\" (output), \"" ^ literal_name ^ "\" (output)"))

@@ -5254,9 +5254,11 @@ let error_to_string_hum msg trace =
   (* The ids a text spells: a dimension variable [$<id>] (its name, if any, follows as [:<name>]),
      and a tensor of a trace or check, [n<id>] (an unlabeled tensor's name) or [#<id>], whose id
      comes from the reserved range. A session tensor's id stays: it is the user's to look up. Only
-     text the solver composes spells a dimension variable; a name ([dim_vars:false]) -- a label, an
-     einsum spec, an origin's operation, a declared parameter name such as [block.$12] -- is kept as
-     written, apart from a reserved tensor id (gh-ocannl-2769). *)
+     text the solver composes spells a dimension variable; a name ([dim_vars:false]) -- a shape's,
+     an origin's names and operation -- is kept as written, apart from a reserved tensor id
+     (gh-ocannl-2769). A declared parameter name such as [block.$12#1099511627776] allocated no id
+     at all, so it is copied whole: below, a quoted span of the message and a parameter origin's
+     [lhs_name]. *)
   let rename_ids ~dim_vars s =
     let len = String.length s in
     let buf = Buffer.create len in
@@ -5291,25 +5293,34 @@ let error_to_string_hum msg trace =
     Buffer.contents buf
   in
   let rename_text = rename_ids ~dim_vars:true and rename_name = rename_ids ~dim_vars:false in
-  (* A message quotes what it names verbatim -- a parameter, an einsum spec, a capture label -- so a
-     double-quoted span is a name. An unmatched quote quotes nothing. The quoting is not escaped, so
-     a name containing a double quote ends its span early, and a name a message interpolates
-     unquoted is read as solver text. *)
+  (* A message quotes what it names -- a parameter, an einsum spec, a capture label -- so a
+     double-quoted span is a name, copied as written. [Row.format_param_sites] escapes a quote or
+     backslash inside a parameter's name, so a backslash escapes the next character; an unmatched
+     quote quotes nothing. A name a message interpolates unquoted is read as solver text. *)
   let rename_message s =
-    let rec spans acc s =
-      match String.lsplit2 s ~on:'"' with
-      | None -> List.rev (rename_text s :: acc)
-      | Some (before, after) -> (
-          match String.lsplit2 after ~on:'"' with
-          | None ->
-              let before = rename_text before in
-              List.rev (rename_text after :: "\"" :: before :: acc)
-          | Some (quoted, rest) ->
-              let before = rename_text before in
-              let quoted = rename_name quoted in
-              spans (("\"" ^ quoted ^ "\"") :: before :: acc) rest)
+    let len = String.length s in
+    let buf = Buffer.create len in
+    let solver_text ~pos ~until =
+      Buffer.add_string buf (rename_text (String.sub s ~pos ~len:(until - pos)))
     in
-    String.concat (spans [] s)
+    (* Just past the closing quote of a span whose contents start at [j]. *)
+    let rec closing j =
+      if j >= len then None
+      else match s.[j] with '"' -> Some (j + 1) | '\\' -> closing (j + 2) | _ -> closing (j + 1)
+    in
+    let rec go start i =
+      if i >= len then solver_text ~pos:start ~until:len
+      else if Char.equal s.[i] '"' then (
+        match closing (i + 1) with
+        | None -> solver_text ~pos:start ~until:len
+        | Some j ->
+            solver_text ~pos:start ~until:i;
+            Buffer.add_substring buf s ~pos:i ~len:(j - i);
+            go j j)
+      else go start (i + 1)
+    in
+    go 0 0;
+    Buffer.contents buf
   in
   (* Names are given in reading order, so everything below is sequenced: [List.rev_map] applies [f]
      front to back, while OCaml evaluates a list literal's (and [%string]'s) parts back to front. *)
@@ -5378,7 +5389,11 @@ let error_to_string_hum msg trace =
   in
   let origin (o : Row.constraint_origin) =
     let name n = if String.is_empty n then "_" else rename_name n in
-    let lhs, rhs = pair name o.lhs_name o.rhs_name in
+    (* A parameter origin's [lhs_name] is the declared name, which allocated no id. *)
+    let lhs, rhs =
+      if Row.is_param_origin o && not (String.is_empty o.lhs_name) then (o.lhs_name, name o.rhs_name)
+      else pair name o.lhs_name o.rhs_name
+    in
     let op = Option.value_map o.operation ~default:"" ~f:(fun op -> ": " ^ rename_name op) in
     [%string
       "%{lhs} (%{kind_to_string o.lhs_kind}) with %{rhs} (%{kind_to_string o.rhs_kind})%{op}"]
