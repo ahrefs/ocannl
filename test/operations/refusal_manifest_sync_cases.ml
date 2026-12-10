@@ -98,6 +98,55 @@ module B = struct let check () = fail "same" end|ocaml}
   p "identical refusal text at six nested, repeated, and anonymous sites has six addresses"
     (let addresses = sites scoped in
      List.length addresses = 6 && not (List.contains_dup addresses ~compare:Poly.compare));
+  (* Uniqueness alone would pass if the two [let () =] bindings shared an ordinal and only the call
+     ordinal told them apart: pin every address, so each anonymous binding has its own ordinal and
+     each holds its scope's first call. *)
+  p "the six addresses are each binding's own ordinal and call ordinal"
+    (let module_ name = (Scan.Module (Some name), 1) in
+     let value name ordinal = (Scan.Value name, ordinal) in
+     let at bindings occurrence = { Scan.bindings; call_kind = Scan.Fail; occurrence } in
+     let check = value (Some "check") 1 in
+     Poly.equal (sites scoped)
+       [
+         at [ module_ "A"; check; value (Some "inner") 1 ] 1;
+         at [ module_ "A"; check ] 1;
+         at [ module_ "A"; check ] 2;
+         at [ module_ "A"; value None 1 ] 1;
+         at [ module_ "A"; value None 2 ] 1;
+         at [ module_ "B"; check ] 1;
+       ]);
+  let operands =
+    {|let control () =
+  let* costs = fail "operand failure" and* plan = fail "second operand failure" in
+  fail "continuation failure"|}
+  in
+  p "a binding operator's operands are their patterns' bindings and its continuation is not"
+    (let control = (Scan.Value (Some "control"), 1) in
+     match sites operands with
+     | [ costs; plan; continuation ] ->
+         Poly.equal costs.bindings [ control; (Scan.Value (Some "costs"), 1) ]
+         && Poly.equal plan.bindings [ control; (Scan.Value (Some "plan"), 1) ]
+         && Poly.equal continuation.bindings [ control ]
+         && continuation.occurrence = 1
+     | _ -> false);
+  let functor_source =
+    {|let before () = fail "before the functor"
+module Make (X : sig end) = struct let check () = fail "functor failure" end
+let after () = fail "after the functor"
+|}
+  in
+  let included = functor_source ^ "include Make (struct end)\n" in
+  let formats source = List.map (Scan.diagnostics source) ~f:(fun d -> d.Scan.format) in
+  let site_of source format =
+    List.find_map (Scan.diagnostics source) ~f:(fun d ->
+        Option.some_if (String.equal d.Scan.format format) d.Scan.site)
+  in
+  p "a functor inlined at its include keeps its own site and its extraction order"
+    (Poly.equal (formats included) [ "before the functor"; "after the functor"; "functor failure" ]
+    && Poly.equal (site_of included "functor failure") (site_of functor_source "functor failure")
+    && Option.value_map (site_of included "functor failure") ~default:false ~f:(fun site ->
+        Poly.equal site.bindings [ (Scan.Module (Some "Make"), 1); (Scan.Value (Some "check"), 1) ])
+    );
   let nested =
     {|let control () =
   let inner () = fail "nested failure" in

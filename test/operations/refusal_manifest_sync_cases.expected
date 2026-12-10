@@ -2,6 +2,9 @@ rewording the Extra control preserves its one diagnostic site: true
 a computed reason still occupies its call position before the next failure: true
 a literal format taking either conditional reason retains the original refusal site: true
 identical refusal text at six nested, repeated, and anonymous sites has six addresses: true
+the six addresses are each binding's own ordinal and call ordinal: true
+a binding operator's operands are their patterns' bindings and its continuation is not: true
+a functor inlined at its include keeps its own site and its extraction order: true
 an unrelated earlier binding leaves every site in a nested control unchanged: true
 only the local module's definition belongs to its scope: true
 a preceding failure leaves a claim at its own distinct site: true

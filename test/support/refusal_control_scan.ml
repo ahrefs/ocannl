@@ -13,9 +13,10 @@
 
     Each call has an address within the parsed source: its enclosing module and value bindings, then
     its occurrence among recognized applications of the same kind in that scope. Bindings with the
-    same name (including unnamed patterns) are numbered among their siblings. A computed message
-    occupies a call position even though it contributes no format. Inserting a preceding call of the
-    same kind in the same scope can change the ordinal.
+    same name (including unnamed patterns) are numbered among their siblings; a [let*]/[and*]
+    operand is a binding of its pattern, and a functor inlined at its [include] keeps the functor's
+    module in the path. A computed message occupies a call position even though it contributes no
+    format. Inserting a preceding call of the same kind in the same scope can change the ordinal.
 
     Formats are reduced to a stable literal fragment. Code-shaped tokens (underscores or qualified
     names) win; otherwise the longest three-word run does. Values substituted by the failing run
@@ -318,6 +319,11 @@ let diagnostics content =
       method! value_binding binding =
         within (Value (Read.pattern_name binding.pvb_pat)) (fun () -> super#value_binding binding)
 
+      (* A [let*] or [and*] operand is that pattern's binding; the continuation stays in the
+         enclosing scope, as a plain [let]'s body does. *)
+      method! binding_op operand =
+        within (Value (Read.pattern_name operand.pbop_pat)) (fun () -> super#binding_op operand)
+
       (* A documentation comment is an attribute carrying a string. It is prose about a refusal,
          never the application that emits one. *)
       method! attribute _ = ()
@@ -353,7 +359,13 @@ let diagnostics content =
         | _ -> super#expression expression
     end
   in
-  iterator#structure (Read.structure_of content);
+  (* A functor a top-level [include] inlines keeps its own module in the path, as it would without
+     the [include]; its body is still read in place, so the extraction order is unchanged. *)
+  Read.Parse.implementation (Lexing.from_string content)
+  |> Read.instantiations
+  |> List.iter ~f:(function
+    | `Item item -> iterator#structure_item item
+    | `Inlined (name, items) -> within (Module (Some name)) (fun () -> iterator#structure items));
   List.rev !found
 
 let marker diagnostic =

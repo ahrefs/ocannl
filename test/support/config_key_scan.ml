@@ -93,8 +93,9 @@ let longident_of expr =
     dropped, so the body is read once. Only a functor included exactly once is inlined: two
     instantiations would read one body twice, and a functor no top-level [include] applies stays
     opaque, as before. A functor nested in another module, or applied anywhere but a top-level
-    [include], is left alone. *)
-let inline_instantiation structure =
+    [include], is left alone. {!instantiations} keeps each inlined body grouped under the functor it
+    came from, for a scan that addresses sites by their source module path. *)
+let instantiations structure =
   let rec unwrap module_expr =
     match module_expr.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> module_expr
   in
@@ -126,11 +127,17 @@ let inline_instantiation structure =
     List.Assoc.mem functors name ~equal:String.equal
     && List.count included ~f:(String.equal name) = 1
   in
-  List.concat_map structure ~f:(fun item ->
+  List.filter_map structure ~f:(fun item ->
       match (functor_of item, applied item) with
-      | Some (name, _), _ when inlined name -> []
-      | _, Some name when inlined name -> List.Assoc.find_exn functors name ~equal:String.equal
-      | _ -> [ item ])
+      | Some (name, _), _ when inlined name -> None
+      | _, Some name when inlined name ->
+          Some (`Inlined (name, List.Assoc.find_exn functors name ~equal:String.equal))
+      | _ -> Some (`Item item))
+
+let inline_instantiation structure =
+  List.concat_map (instantiations structure) ~f:(function
+    | `Item item -> [ item ]
+    | `Inlined (_, items) -> items)
 
 (** Raises if [content] does not parse: a scan that cannot read its input must say so rather than
     report an empty census. A top-level [include] of a functor the file defines reads as its body
