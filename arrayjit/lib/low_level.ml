@@ -11711,7 +11711,10 @@ let validate_parallel ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_j
                      counted. *)
                   if gpu_coverage_rule then
                     check_covered_write ~covered:(covered_for ctx.loops) d_tn
-              | _ -> assert false);
+              | _ ->
+                  (* [classify_statement] maps only [Tile_mma] to [Cooperative_write]. *)
+                  invalid_arg
+                    "Low_level.validate_parallel: unexpected non-Tile_mma Cooperative_write");
               Access_fold.Prune ()
           | Benign | Structural | Local_write | Local_decl | Guard | Scan | Sync_effect
           | Opaque_effect ->
@@ -13947,10 +13950,6 @@ let validate_operand_precisions ?(site = "Low_level.validate_operand_precisions"
    run-time [debug_check_lane_bounds] check. *)
 let lane_bounds_violation ?(comp_prec = Fn.id) (llc : t) : string option =
   let exception Lane_bounds_malformed of string in
-  let tn_prec (tn : Tn.t) =
-    ignore (Lazy.force tn.Tn.dims);
-    tn_prec tn
-  in
   let where_str ~tn ~scope =
     match (tn, scope) with
     | Some tn, None -> "tensor node " ^ Tn.debug_name tn

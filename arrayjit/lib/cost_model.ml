@@ -1653,16 +1653,9 @@ type transaction_context = {
 }
 [@@deriving sexp_of]
 
-let rec without_tile_mma (c : Low_level.t) : Low_level.t =
-  match c with
-  | Low_level.Seq (a, b) -> Low_level.Seq (without_tile_mma a, without_tile_mma b)
-  | For_loop r -> For_loop { r with body = without_tile_mma r.body }
-  | Scan_loop r -> Scan_loop { r with body = without_tile_mma r.body }
-  | If r -> If { r with body = without_tile_mma r.body }
-  | Tile_mma _ -> Noop
-  | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_dynamic _ | Set_from_vec _
-  | Set_local _ | Declare_local _ | Workgroup_barrier ->
-      c
+let rec without_tile_mma : Low_level.t -> Low_level.t = function
+  | Low_level.Tile_mma _ -> Low_level.Noop
+  | other -> Low_level.map_stmt_bodies ~stmt:without_tile_mma other
 
 let rec gcd a b = if b = 0 then a else gcd b (a % b)
 
@@ -2312,15 +2305,12 @@ let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list
   in
   find_regions () opt.Low_level.llc;
   let sites = ref [] in
-  let rec go ~scale ~env (c : Low_level.t) =
+  let rec go ~scale ~env () (c : Low_level.t) =
     match c with
-    | Low_level.Seq (c1, c2) ->
-        go ~scale ~env c1;
-        go ~scale ~env c2
-    | For_loop { index; from_; to_; body; _ } | Scan_loop { index; from_; to_; body; _ } ->
+    | Low_level.For_loop { index; from_; to_; body; _ } | Scan_loop { index; from_; to_; body; _ }
+      ->
         let extent = max 0 (to_ - from_ + 1) in
-        go ~scale:(scale * extent) ~env:((index, extent) :: env) body
-    | If { body; _ } -> go ~scale ~env body
+        go ~scale:(scale * extent) ~env:((index, extent) :: env) () body
     | Tile_mma
         {
           d = d_tn, d_idcs;
@@ -2379,11 +2369,10 @@ let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list
           | _ -> None
         in
         sites := { ms_stmt = c; ms_scale = scale; ms_lanes = lanes; ms_scope = scope } :: !sites
-    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Set _ | Set_dynamic _ | Set_from_vec _
-    | Set_local _ | Declare_local _ | Workgroup_barrier ->
-        ()
+    | other ->
+        Low_level.fold_stmt_children ~stmt:(go ~scale ~env) ~scalar:(fun () _ -> ()) ~init:() other
   in
-  go ~scale:1 ~env:[] opt.Low_level.llc;
+  go ~scale:1 ~env:[] () opt.Low_level.llc;
   List.rev !sites
 
 (* Per [Tile_mma] statement the walk reaches: its executions per lane group and, per operand, its
