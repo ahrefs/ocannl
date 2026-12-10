@@ -1,3 +1,10 @@
+rewording the Extra control preserves its one diagnostic site: true
+a computed reason still occupies its call position before the next failure: true
+a literal format taking either conditional reason retains the original refusal site: true
+identical refusal text at six nested, repeated, and anonymous sites has six addresses: true
+an unrelated earlier binding leaves every site in a nested control unchanged: true
+only the local module's definition belongs to its scope: true
+a preceding failure leaves a claim at its own distinct site: true
 a list aligned with itself pairs, drops and inserts nothing: true
 an element replaced between two kept ones pairs with its replacement: true
 two adjacent replacements pair in order: true
