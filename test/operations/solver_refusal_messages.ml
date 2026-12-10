@@ -131,7 +131,8 @@ let test_parameter_refusals () =
         (match (o1, o2) with
         | Shape_error m1, Shape_error m2 ->
             String.equal m1 m2
-            && String.is_substring m1 ~substring:"parameter \"my_weight\" (output)"
+            && String.is_substring m1
+                 ~substring:"an axis constrained by parameter \"my_weight\" (output)"
             && String.is_substring m1 ~substring:"unsolved operand variable bounds"
         | _ -> false);
       (* Two distinct parameters bounding one result axis, in both arrival orders: sorted &
@@ -166,14 +167,46 @@ let test_parameter_refusals () =
         (match (t1, t2) with
         | Shape_error m1, Shape_error m2 ->
             String.equal m1 m2
-            && String.is_substring m1 ~substring:"parameters \"p_a\" (output), \"p_b\" (output) are"
+            && String.is_substring m1
+                 ~substring:"an axis constrained by parameters \"p_a\" (output), \"p_b\" (output)"
             && String.is_substring m1 ~substring:"unsolved operand variable bounds"
         | _ -> false);
+      (* Late [Terminal_dim] arriving after [p = q] attaches provenance to the substituted [q] so
+         both orders name both parameters. *)
+      let run_eq_order eq_first =
+        Tensor.unsafe_reinitialize ();
+        let p = Row.get_var () and q = Row.get_var () in
+        let eq = Row.Dim_eq { d1 = Var p; d2 = Var q; origin = [] } in
+        let tp = Row.Terminal_dim (true, Var p, [ param_origin ~name:"eq_p" ~kind:`Output ]) in
+        let tq = Row.Terminal_dim (true, Var q, [ param_origin ~name:"eq_q" ~kind:`Output ]) in
+        let _, env =
+          Row.solve_inequalities ~stage:Stage1
+            (if eq_first then [ eq; tp; tq ] else [ tp; tq; eq ])
+            Row.empty_env
+        in
+        let q_row : Row.t =
+          { beg_dims = []; dims = [ Var q ]; bcast = Broadcastable; prov = Row.empty_provenance }
+        in
+        outcome (fun () ->
+            ignore
+              (Row.solve_inequalities ~stage:Stage7 [ Row.Shape_row (q_row, []) ] env
+                : Row.constraint_ list * Row.environment))
+      in
+      let eq1 = run_eq_order true and eq2 = run_eq_order false in
+      Stdio.printf "equated parameter terminals orders: %s; %s\n" (describe eq1) (describe eq2);
+      p "equated parameter terminals: both orders agree and name both parameters"
+        (match (eq1, eq2) with
+        | Shape_error m1, Shape_error m2 ->
+            String.equal m1 m2
+            && String.is_substring m1
+                 ~substring:"parameters \"eq_p\" (output), \"eq_q\" (output) are left unsized"
+        | _ -> false);
       (* Provenance survives even when the operand parameter axis is later demoted to 1_(bcast_if_1)
-         and removed from [a.opnd]. *)
+         and removed from [a.opnd]; the message describes [a] as constrained by the parameter rather
+         than blaming the already-sized parameter itself. *)
       check_refused "inherited provenance survives demoted operand"
-        ~needles:[ "parameter \"p_demoted\" (output)"; "no sizing bound" ]
-        ~absent:[ "hidden dimension(s) 5" ] (fun () ->
+        ~needles:[ "an axis constrained by parameter \"p_demoted\" (output)"; "no sizing bound" ]
+        ~absent:[ "hidden dimension(s) 5"; ": parameter \"p_demoted\"" ] (fun () ->
           Tensor.unsafe_reinitialize ();
           let a = Row.get_var () and p = Row.get_var () in
           let _, env =
@@ -191,6 +224,81 @@ let test_parameter_refusals () =
           in
           ignore
             (Row.solve_inequalities ~stage:Stage7 [ Row.Shape_row (a_row, []) ] env
+              : Row.constraint_ list * Row.environment));
+      (* A still-pending [Total_elems] reports it; a discharged self-cancelling [Total_elems] (which
+         leaves [has_uniq_constr_unless] set) does not falsely claim one remains. *)
+      check_refused "pending Total_elems reported on parameter dim"
+        ~needles:[ "parameter \"p_tot\" (output)"; "an unsolved Total_elems constraint" ] (fun () ->
+          Tensor.unsafe_reinitialize ();
+          let p = Row.get_var () and u = Row.get_var () in
+          let rv = Row.get_row_var () in
+          let total : Row.row_constraint =
+            Total_elems
+              {
+                numerator =
+                  Strided_var
+                    {
+                      coeff = Utils.safe_value "gh-ocannl-2680" 4;
+                      var = p;
+                      denom = 1;
+                      round_up = false;
+                    };
+                divided_by = [ u ];
+                keep_axis = false;
+              }
+          in
+          let _, env =
+            Row.solve_inequalities ~stage:Stage1
+              [
+                Row.Terminal_dim (true, Var p, [ param_origin ~name:"p_tot" ~kind:`Output ]);
+                Row.Rows_constr
+                  {
+                    r = [ Row.get_row_for_var Row.empty_provenance rv ];
+                    constr = total;
+                    origin = [];
+                  };
+              ]
+              Row.empty_env
+          in
+          let p_row : Row.t =
+            { beg_dims = []; dims = [ Var p ]; bcast = Broadcastable; prov = Row.empty_provenance }
+          in
+          ignore
+            (Row.solve_inequalities ~stage:Stage7 [ Row.Shape_row (p_row, []) ] env
+              : Row.constraint_ list * Row.environment));
+      check_refused "discharged self-cancelling Total_elems not falsely reported"
+        ~needles:[ "parameter \"p_cancelled\" (output)"; "no sizing bound" ]
+        ~absent:[ "Total_elems" ] (fun () ->
+          Tensor.unsafe_reinitialize ();
+          let p = Row.get_var () in
+          let total : Row.row_constraint =
+            Total_elems
+              {
+                numerator =
+                  Strided_var
+                    {
+                      coeff = Utils.safe_value "gh-ocannl-2680" 1;
+                      var = p;
+                      denom = 1;
+                      round_up = false;
+                    };
+                divided_by = [];
+                keep_axis = false;
+              }
+          in
+          let r_closed : Row.t =
+            { beg_dims = []; dims = [ Var p ]; bcast = Broadcastable; prov = Row.empty_provenance }
+          in
+          let _, env =
+            Row.solve_inequalities ~stage:Stage1
+              [
+                Row.Terminal_dim (true, Var p, [ param_origin ~name:"p_cancelled" ~kind:`Output ]);
+                Row.Rows_constr { r = [ r_closed ]; constr = total; origin = [] };
+              ]
+              Row.empty_env
+          in
+          ignore
+            (Row.solve_inequalities ~stage:Stage7 [ Row.Shape_row (r_closed, []) ] env
               : Row.constraint_ list * Row.environment));
       (* Row-level terminal provenance in both arrival orders, with a non-parameter leaf terminal
          whose name must NOT be reported as a parameter. *)
@@ -228,7 +336,8 @@ let test_parameter_refusals () =
         (match (r1, r2) with
         | Shape_error m1, Shape_error m2 ->
             String.equal m1 m2
-            && String.is_substring m1 ~substring:"parameter \"my_row_param\" (output)"
+            && String.is_substring m1
+                 ~substring:"a row constrained by parameter \"my_row_param\" (output)"
             && String.is_substring m1 ~substring:"unsolved operand and result row bounds"
             && not (String.is_substring m1 ~substring:"leaf_not_param")
         | _ -> false);
@@ -311,14 +420,14 @@ let test_open_row_exact () =
             (solver_open ~stage ~beg:[ 2 ] ~dims:[ 5 ] ~exact:[ 2; 3; 5 ])))
 
 let test_placeholder_capture () =
-  let capture name () =
+  let capture ?(spec = "__ => 0") name () =
     Tensor.unsafe_reinitialize ();
     let x =
       Tensor.ndarray ~grad_spec:Tensor.Prohibit_grad [| 1.; 2.; 3.; 4.; 5.; 6. |] ~batch_dims:[]
         ~input_dims:[] ~output_dims:[ 2; 3 ] ()
     in
     let r = Shape.get_variable_ref name in
-    let t = TDSL.einsum1 ~capture_dims:[ r ] "__ => 0" x () in
+    let t = TDSL.einsum1 ~capture_dims:[ r ] spec x () in
     ignore (Shape.to_dims t.Tensor.shape : int array)
   in
   Verdict.case "placeholder capture refusal" (fun () ->
@@ -327,6 +436,7 @@ let test_placeholder_capture () =
         ~absent:[ "not found" ] (capture "_1");
       check_refused "capturing placeholder _" ~needles:[ "\"_\""; "placeholder" ]
         ~absent:[ "not found" ] (capture "_");
+      check_solved "capturing row variable .._.. (control)" (capture ~spec:".._.. => .._.." "_");
       check_refused "capturing genuinely absent variable z (control)"
         ~needles:[ "Variable z not found" ] ~absent:[ "placeholder" ] (capture "z"))
 

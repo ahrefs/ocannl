@@ -651,6 +651,11 @@ let row_entry_row_mentions : row_entry -> row_var_set = function
 
 type param_site = { param_name : string; param_kind : kind } [@@deriving equal, compare, sexp_of]
 
+type param_provenance = { direct : param_site list; inherited : param_site list }
+[@@deriving sexp_of]
+
+let empty_param_provenance = { direct = []; inherited = [] }
+
 type environment = {
   dim_env : dim_env;
   row_env : row_env;
@@ -662,8 +667,8 @@ type environment = {
   rows_mentioning_row : row_var_set Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
   pending_dims : dim_var_set; [@sexp_drop_if fun _ -> true]
   pending_rows : row_var_set; [@sexp_drop_if fun _ -> true]
-  param_dims : param_site list Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
-  param_rows : param_site list Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
+  param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
+  param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
 }
 [@@deriving sexp_of]
 (** The environment is only in resolved wrt. variables that are solved: [v -> Solved ...] do not
@@ -756,53 +761,67 @@ let merge_param_sites s1 s2 = List.dedup_and_sort ~compare:compare_param_site (s
 let param_sites_subset ~sub ~sup =
   List.for_all sub ~f:(fun x -> List.mem sup x ~equal:equal_param_site)
 
-let add_param_dim_sites env sites vs =
+let add_param_dim_sites env ~direct sites vs =
   if List.is_empty sites then env
   else
     let rec go env = function
       | [] -> env
-      | v :: rest ->
-          let existing = Map.find env.param_dims v |> Option.value ~default:[] in
-          if param_sites_subset ~sub:sites ~sup:existing then go env rest
+      | (v, is_direct) :: rest ->
+          let existing =
+            Map.find env.param_dims v |> Option.value ~default:empty_param_provenance
+          in
+          let already_present =
+            if is_direct then param_sites_subset ~sub:sites ~sup:existing.direct
+            else
+              param_sites_subset ~sub:sites ~sup:existing.direct
+              || param_sites_subset ~sub:sites ~sup:(existing.direct @ existing.inherited)
+          in
+          if already_present then go env rest
           else
-            let env =
-              {
-                env with
-                param_dims = Map.set env.param_dims ~key:v ~data:(merge_param_sites sites existing);
-              }
+            let updated =
+              if is_direct then { existing with direct = merge_param_sites sites existing.direct }
+              else { existing with inherited = merge_param_sites sites existing.inherited }
             in
+            let env = { env with param_dims = Map.set env.param_dims ~key:v ~data:updated } in
             let next =
               match find_dim env.dim_env v with
-              | Some (Bounds_dim { res; _ }) -> res @ rest
+              | Some (Bounds_dim { res; _ }) -> List.map res ~f:(fun r -> (r, false)) @ rest
               | _ -> rest
             in
             go env next
     in
-    go env vs
+    go env (List.map vs ~f:(fun v -> (v, direct)))
 
-let add_param_row_sites env sites vs =
+let add_param_row_sites env ~direct sites vs =
   if List.is_empty sites then env
   else
     let rec go env = function
       | [] -> env
-      | v :: rest ->
-          let existing = Map.find env.param_rows v |> Option.value ~default:[] in
-          if param_sites_subset ~sub:sites ~sup:existing then go env rest
+      | (v, is_direct) :: rest ->
+          let existing =
+            Map.find env.param_rows v |> Option.value ~default:empty_param_provenance
+          in
+          let already_present =
+            if is_direct then param_sites_subset ~sub:sites ~sup:existing.direct
+            else
+              param_sites_subset ~sub:sites ~sup:existing.direct
+              || param_sites_subset ~sub:sites ~sup:(existing.direct @ existing.inherited)
+          in
+          if already_present then go env rest
           else
-            let env =
-              {
-                env with
-                param_rows = Map.set env.param_rows ~key:v ~data:(merge_param_sites sites existing);
-              }
+            let updated =
+              if is_direct then { existing with direct = merge_param_sites sites existing.direct }
+              else { existing with inherited = merge_param_sites sites existing.inherited }
             in
+            let env = { env with param_rows = Map.set env.param_rows ~key:v ~data:updated } in
             let next =
               match find_row env.row_env v with
-              | Some (Bounds_row { res; _ }) -> res @ rest
+              | Some (Bounds_row { res; _ }) -> List.map res ~f:(fun r -> (r, false)) @ rest
               | _ -> rest
             in
             go env next
     in
-    go env vs
+    go env (List.map vs ~f:(fun v -> (v, direct)))
 
 let get_dim_val env var =
   match find_dim env.dim_env var with Some (Solved_dim (Dim { d; _ })) -> Some d | _ -> None
@@ -2962,7 +2981,10 @@ let record_dim_solution env v ~value (dim_env, dim_visited) (row_env, row_visite
   let env =
     match Map.find env.param_dims v with
     | None -> env
-    | Some sites -> add_param_dim_sites env sites (Set.to_list (vars_of_dim value))
+    | Some { direct; inherited } ->
+        let targets = Set.to_list (vars_of_dim value) in
+        let env = add_param_dim_sites env ~direct:true direct targets in
+        add_param_dim_sites env ~direct:false inherited targets
   in
   let env =
     {
@@ -4265,14 +4287,17 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
               let env =
                 match Map.find env.param_rows v with
                 | None -> env
-                | Some sites ->
+                | Some { direct; inherited } ->
                     let value = subst_row env value in
-                    let env =
-                      match value.bcast with
-                      | Row_var u -> add_param_row_sites env sites [ u ]
-                      | Broadcastable -> env
+                    let transfer ~direct sites env =
+                      let env =
+                        match value.bcast with
+                        | Row_var u -> add_param_row_sites env ~direct sites [ u ]
+                        | Broadcastable -> env
+                      in
+                      add_param_dim_sites env ~direct sites (Set.to_list (dim_vars_of_row value))
                     in
-                    add_param_dim_sites env sites (Set.to_list (dim_vars_of_row value))
+                    env |> transfer ~direct:true direct |> transfer ~direct:false inherited
               in
               let env = { env with rows_mentioning_row = Map.remove env.rows_mentioning_row v } in
               (constr, set_row env ~key:v ~data:(Solved_row value)))
@@ -4575,7 +4600,10 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                 if b2.is_in_param then
                   match Map.find env.param_dims opnd_v with
                   | None -> env
-                  | Some sites -> add_param_dim_sites env sites [ res_v ]
+                  | Some { direct; inherited } ->
+                      add_param_dim_sites env ~direct:false
+                        (merge_param_sites direct inherited)
+                        [ res_v ]
                 else env
               in
               (from_constr1 @ from_constr2 @ from_glb, env)))
@@ -5155,7 +5183,10 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                 if b2.is_in_param then
                   match Map.find env.param_rows opnd_v with
                   | None -> env
-                  | Some sites -> add_param_row_sites env sites [ res_v ]
+                  | Some { direct; inherited } ->
+                      add_param_row_sites env ~direct:false
+                        (merge_param_sites direct inherited)
+                        [ res_v ]
                 else env
               in
               (glb_forward b1.glb @ ineqs, env)))
@@ -5612,35 +5643,87 @@ let row_opnd_closure env v =
 
 let collect_dim_param_sites ~origin env v =
   let opnds = dim_opnd_closure env v in
-  let from_env =
-    Set.fold opnds ~init:[] ~f:(fun acc w ->
-        match Map.find env.param_dims w with None -> acc | Some sites -> sites @ acc)
-  in
-  let from_origin = param_sites_of_origin origin in
-  let from_outputs =
+  let upstream = Set.remove opnds v in
+  let own = Map.find env.param_dims v |> Option.value ~default:empty_param_provenance in
+  let direct_from_outputs =
     List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
         let sized = subst_row env param_r in
-        if not (Set.is_empty (Set.inter opnds (dim_vars_of_row sized))) then
+        if Set.mem (dim_vars_of_row sized) v then param_sites_of_origin ~all:true param_origin
+        else [])
+  in
+  let direct =
+    List.dedup_and_sort ~compare:compare_param_site
+      (own.direct @ param_sites_of_origin origin @ direct_from_outputs)
+  in
+  let inherited_from_env =
+    Set.fold upstream ~init:own.inherited ~f:(fun acc w ->
+        match Map.find env.param_dims w with
+        | None -> acc
+        | Some { direct = d; inherited = i } -> d @ i @ acc)
+  in
+  let inherited_from_outputs =
+    List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
+        let sized = subst_row env param_r in
+        if not (Set.is_empty (Set.inter upstream (dim_vars_of_row sized))) then
           param_sites_of_origin ~all:true param_origin
         else [])
   in
-  List.dedup_and_sort ~compare:compare_param_site (from_env @ from_origin @ from_outputs)
+  let inherited =
+    List.dedup_and_sort ~compare:compare_param_site (inherited_from_env @ inherited_from_outputs)
+    |> List.filter ~f:(fun s -> not (List.mem direct s ~equal:equal_param_site))
+  in
+  { direct; inherited }
 
 let collect_row_param_sites ~origin env v =
   let opnds = row_opnd_closure env v in
-  let from_env =
-    Set.fold opnds ~init:[] ~f:(fun acc w ->
-        match Map.find env.param_rows w with None -> acc | Some sites -> sites @ acc)
-  in
-  let from_origin = param_sites_of_origin origin in
-  let from_outputs =
+  let upstream = Set.remove opnds v in
+  let own = Map.find env.param_rows v |> Option.value ~default:empty_param_provenance in
+  let direct_from_outputs =
     List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
         let sized = subst_row env param_r in
         match sized.bcast with
-        | Row_var pv when Set.mem opnds pv -> param_sites_of_origin ~all:true param_origin
+        | Row_var pv when equal_row_var pv v -> param_sites_of_origin ~all:true param_origin
         | _ -> [])
   in
-  List.dedup_and_sort ~compare:compare_param_site (from_env @ from_origin @ from_outputs)
+  let direct =
+    List.dedup_and_sort ~compare:compare_param_site
+      (own.direct @ param_sites_of_origin origin @ direct_from_outputs)
+  in
+  let inherited_from_env =
+    Set.fold upstream ~init:own.inherited ~f:(fun acc w ->
+        match Map.find env.param_rows w with
+        | None -> acc
+        | Some { direct = d; inherited = i } -> d @ i @ acc)
+  in
+  let inherited_from_outputs =
+    List.concat_map !parameter_outputs ~f:(fun (param_r, param_origin) ->
+        let sized = subst_row env param_r in
+        match sized.bcast with
+        | Row_var pv when Set.mem upstream pv -> param_sites_of_origin ~all:true param_origin
+        | _ -> [])
+  in
+  let inherited =
+    List.dedup_and_sort ~compare:compare_param_site (inherited_from_env @ inherited_from_outputs)
+    |> List.filter ~f:(fun s -> not (List.mem direct s ~equal:equal_param_site))
+  in
+  { direct; inherited }
+
+let format_param_who ~unnamed ~constrained { direct; inherited } =
+  match (format_param_sites direct, format_param_sites inherited) with
+  | Some (d, plural), None -> (d, plural)
+  | Some (d, plural), Some (i, _) -> ([%string "%{d} (also constrained by %{i})"], plural)
+  | None, Some (i, _) -> ([%string "%{constrained} constrained by %{i}"], false)
+  | None, None -> (unnamed, false)
+
+let has_pending_total_elems env v =
+  match Map.find env.rows_mentioning_dim v with
+  | None -> false
+  | Some rvs ->
+      Set.exists rvs ~f:(fun rv ->
+          match find_row env.row_env rv with
+          | Some (Bounds_row { constr = Total_elems _ as constr; _ }) ->
+              Set.mem (row_constraint_dim_vars constr) v
+          | _ -> false)
 
 let describe_var_bounds ~noun ~opnd ~res =
   match (opnd, res) with
@@ -5685,18 +5768,17 @@ let unresolved_param_dim_error ?(origin = []) env v trace =
           with_dim_trace v trace )
   | entry ->
       let who, plural =
-        match format_param_sites (collect_dim_param_sites ~origin env v) with
-        | Some pair -> pair
-        | None -> ("an unnamed parameter axis", false)
+        format_param_who ~unnamed:"an unnamed parameter axis" ~constrained:"an axis"
+          (collect_dim_param_sites ~origin env v)
       in
       let verb = if plural then "are" else "is" in
       let bounds =
         match entry with
-        | Some (Bounds_dim { glb; opnd; res; has_uniq_constr_unless; _ }) ->
+        | Some (Bounds_dim { glb; opnd; res; _ }) ->
             List.filter_opt
               [
                 Option.map glb ~f:(fun d -> "GLB " ^ stable_dim_to_string (subst_dim env d));
-                Option.map has_uniq_constr_unless ~f:(fun _ -> "an unsolved Total_elems constraint");
+                Option.some_if (has_pending_total_elems env v) "an unsolved Total_elems constraint";
                 describe_var_bounds ~noun:"variable" ~opnd ~res;
               ]
         | _ -> []
@@ -5712,9 +5794,8 @@ let unresolved_param_dim_error ?(origin = []) env v trace =
 
 let unresolved_param_row_error ?(origin = []) env v trace =
   let who, plural =
-    match format_param_sites (collect_row_param_sites ~origin env v) with
-    | Some pair -> pair
-    | None -> ("an unnamed parameter row", false)
+    format_param_who ~unnamed:"an unnamed parameter row" ~constrained:"a row"
+      (collect_row_param_sites ~origin env v)
   in
   let verb = if plural then "are" else "is" in
   let bounds =
@@ -6530,7 +6611,7 @@ let update_dim_is_param ~origin d is_p env =
           | Some (Bounds_dim _) -> flag_dims_in_param env [ v ]
           | _ -> env
         in
-        add_param_dim_sites env (param_sites_of_origin origin) [ v ]
+        add_param_dim_sites env ~direct:true (param_sites_of_origin origin) [ v ]
     | _ -> env
 
 let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param origin env
@@ -6856,7 +6937,7 @@ let update_row_is_param ~origin r is_p env =
           | Some (Bounds_row _) -> flag_rows_in_param env [ v ]
           | _ -> env
         in
-        add_param_row_sites env (param_sites_of_origin origin) [ v ]
+        add_param_row_sites env ~direct:true (param_sites_of_origin origin) [ v ]
     | _ -> env
 
 let is_draw_total = function
@@ -7449,6 +7530,12 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Terminal_dim (is_param, d, origin) ->
           let env = update_dim_is_param ~origin d is_param env in
           let d = subst_dim env d in
+          let env =
+            if is_param then
+              add_param_dim_sites env ~direct:true (param_sites_of_origin origin)
+                (Set.to_list (vars_of_dim d))
+            else env
+          in
           (* Terminal (leaf and parameter) axes resolve at their use sites — protect them from the
              minimal-guess default of [eliminate_dim_entry] (gh-ocannl-544). *)
           Set.iter (vars_of_dim d) ~f:add_resolve_at_use_dim;
@@ -7461,6 +7548,12 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           let env =
             List.fold (r.beg_dims @ r.dims) ~init:env ~f:(fun env d ->
                 update_dim_is_param ~origin d is_param env)
+          in
+          let env =
+            if is_param then
+              add_param_dim_sites env ~direct:true (param_sites_of_origin origin)
+                (Set.to_list (dim_vars_of_row r))
+            else env
           in
           (* Terminal (leaf and parameter) rows resolve at their use sites — protect them from the
              close-down default of [process_shape_row] (gh-ocannl-544). *)

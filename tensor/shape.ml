@@ -1484,14 +1484,7 @@ let split_capture_label_hint ~spec ~dim_var_env label =
 let check_capture_labels ~(spec : einsum_spec) ~dim_var_env ~row_var_env ~error_shapes dim_refs =
   List.iter dim_refs ~f:(fun delayed_ref ->
       let label = delayed_ref.var_ref.ref_label in
-      if String.equal label "_" then
-        raise
-        @@ Row.Shape_error
-             ( [%string
-                 "Capture label \"_\" is a placeholder, not a variable (each _ is an axis of its \
-                  own), for spec: %{spec_text spec}"],
-               [ Shape_mismatch error_shapes ] )
-      else if is_placeholder_name label then
+      if is_placeholder_name label then
         raise
         @@ Row.Shape_error
              ( [%string
@@ -1499,11 +1492,19 @@ let check_capture_labels ~(spec : einsum_spec) ~dim_var_env ~row_var_env ~error_
                   spec: %{spec_text spec}"],
                [ Shape_mismatch error_shapes ] )
       else if not (Hashtbl.mem dim_var_env label || Hashtbl.mem row_var_env label) then
-        raise
-        @@ Row.Shape_error
-             ( "Variable " ^ label ^ " not found in environments for spec: " ^ spec_text spec
-               ^ split_capture_label_hint ~spec:spec.exec ~dim_var_env label,
-               [ Shape_mismatch error_shapes ] ))
+        if String.equal label "_" then
+          raise
+          @@ Row.Shape_error
+               ( [%string
+                   "Capture label \"_\" is a placeholder, not a variable (each _ is an axis of its \
+                    own), for spec: %{spec_text spec}"],
+                 [ Shape_mismatch error_shapes ] )
+        else
+          raise
+          @@ Row.Shape_error
+               ( "Variable " ^ label ^ " not found in environments for spec: " ^ spec_text spec
+                 ^ split_capture_label_hint ~spec:spec.exec ~dim_var_env label,
+                 [ Shape_mismatch error_shapes ] ))
 
 (** Shared helper: bind each [delayed_var_ref] to the dim/row variable resolved for its label in
     [dim_var_env]/[row_var_env]. Returns the constraints the binding implies
