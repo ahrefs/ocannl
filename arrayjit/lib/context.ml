@@ -631,24 +631,16 @@ type link_payload = {
   lp_outputs : Set.M(Tn).t;
 }
 
-type census =
-  Ir.C_syntax.mma_summary
-  * Ir.C_syntax.peel_summary
-  * Ir.C_syntax.render_summary
-  * Ir.C_syntax.volatility_summary
-  * Ir.C_syntax.grid_summary
-  * Ir.Low_level.optimized list
-  * Ir.Compiled_kernels.record list
-
-(* What a compile's codegen collects, before any link: [census] less the device compiler's
-   per-kernel figures, which a backend may only have at link time. *)
-type render_census =
-  Ir.C_syntax.mma_summary
-  * Ir.C_syntax.peel_summary
-  * Ir.C_syntax.render_summary
-  * Ir.C_syntax.volatility_summary
-  * Ir.C_syntax.grid_summary
-  * Ir.Low_level.optimized list
+(* What a compile's codegen collects, before any link: the routine's census less the device
+   compiler's per-kernel figures, which a backend may only have at link time. *)
+type render_census = {
+  rc_mma : Ir.C_syntax.mma_summary;
+  rc_peel : Ir.C_syntax.peel_summary;
+  rc_render : Ir.C_syntax.render_summary;
+  rc_volatility : Ir.C_syntax.volatility_summary;
+  rc_grid : Ir.C_syntax.grid_summary;
+  rc_segments : Ir.Low_level.optimized list;
+}
 
 (* The stage between a program and its compiled code: the backend's lowering together with what the
    lineage needs of the program it came from. *)
@@ -749,7 +741,15 @@ let finish_link ctx comp wrapped
       lp_inputs = backend_inputs;
       lp_merge_buffer_input = merge_buffer_input;
       lp_outputs = backend_outputs;
-    } ((mma, peel, render, volatility, grid, segments, compiled_kernels) : census) =
+    }
+    {
+      rc_mma = mma;
+      rc_peel = peel;
+      rc_render = render;
+      rc_volatility = volatility;
+      rc_grid = grid;
+      rc_segments = segments;
+    } compiled_kernels =
   (* Allocate unique ID from shared ledger *)
   let id = ctx.ledger.next_id in
   ctx.ledger.next_id <- id + 1;
@@ -1424,7 +1424,8 @@ let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) =
          [Grid] loops rendered on the CPU pool, and why each other one stayed serial. And the device
          compiler's per-kernel figures (gh-ocannl-1530), where the backend compiles here; a link
          adds the ones it compiles ([link_code]). *)
-      let ((((((backend_code, mma), peel), render), volatility), grid), segments), compile_kernels =
+      let ( ((((((backend_code, rc_mma), rc_peel), rc_render), rc_volatility), rc_grid), rc_segments),
+            compile_kernels ) =
         Ir.Compiled_kernels.with_census @@ fun () ->
         Backends.with_segments_census @@ fun () ->
         Ir.C_syntax.with_grid_census @@ fun () ->
@@ -1443,7 +1444,7 @@ let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) =
       {
         cd_ctx = ctx;
         cd_program = comp;
-        cd_render = (mma, peel, render, volatility, grid, segments);
+        cd_render = { rc_mma; rc_peel; rc_render; rc_volatility; rc_grid; rc_segments };
         cd_compile_kernels = compile_kernels;
         cd_kernels = Atomic.make None;
         cd_link =
@@ -1460,7 +1461,8 @@ let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) =
       }
 
 (* The backend half of a link: the working pools allocated and the context rewrapped, with the
-   census the routine reports. Every link of one code reports the kernels of its first. *)
+   per-kernel figures the routine reports. Every link of one code reports the kernels of its
+   first. *)
 let link_code (code : code) =
   let (wrapped, payload), link_kernels = Ir.Compiled_kernels.with_census code.cd_link in
   let kernels =
@@ -1471,8 +1473,7 @@ let link_code (code : code) =
         Atomic.set code.cd_kernels (Some kernels);
         kernels
   in
-  let mma, peel, render, volatility, grid, segments = code.cd_render in
-  (wrapped, payload, ((mma, peel, render, volatility, grid, segments, kernels) : census))
+  (wrapped, payload, kernels)
 
 let protect_stage ~classify_backend ~provenance ?candidate phase f =
   Ir.Schedule_outcome.protect ~classify_backend ~provenance ~phase ?candidate f
@@ -1480,8 +1481,8 @@ let protect_stage ~classify_backend ~provenance ?candidate phase f =
 (* The ledger half of a link, outside the classified region: its failures are the lineage's own. *)
 let finish_code_link (code : code) = function
   | Error failure -> Error failure
-  | Ok (wrapped, payload, census) ->
-      Ok (finish_link code.cd_ctx code.cd_program wrapped payload census)
+  | Ok (wrapped, payload, kernels) ->
+      Ok (finish_link code.cd_ctx code.cd_program wrapped payload code.cd_render kernels)
 
 let compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx comp bindings =
   (* Raised, not returned as an outcome: a dead handle is the caller's error, not a property of any
@@ -2563,21 +2564,9 @@ let release_minted ctx =
             unheld
         | Some _ | None -> [])
   in
-  if not (List.is_empty unheld) then
-    let first_failure =
-      List.fold unheld ~init:None ~f:(fun failure h ->
-          match h.release_ancestor () with
-          | () -> failure
-          | exception exn -> (
-              match failure with
-              | Some _ -> failure
-              | None -> Some (exn, Stdlib.Printexc.get_raw_backtrace ())))
-    in
-    match first_failure with
-    | None ->
-        Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () ->
-            Hashtbl.remove table ctx.context_id)
-    | Some (exn, backtrace) -> Stdlib.Printexc.raise_with_backtrace exn backtrace
+  if not (List.is_empty unheld) then (
+    Ir.Backend_impl.attempt_each (List.map unheld ~f:(fun h -> h.release_ancestor));
+    Stdlib.Mutex.protect ctx.ledger.release_mutex (fun () -> Hashtbl.remove table ctx.context_id))
 
 (* Retirement is not rollback: a released routine may have written a surviving ancestor's buffer.
    Its values and write tokens remain valid; only records no live routine can use go. *)
