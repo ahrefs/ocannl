@@ -5253,8 +5253,11 @@ let error_to_string_hum msg trace =
   in
   (* The ids a text spells: a dimension variable [$<id>] (its name, if any, follows as [:<name>]),
      and a tensor of a trace or check, [n<id>] (an unlabeled tensor's name) or [#<id>], whose id
-     comes from the reserved range. A session tensor's id stays: it is the user's to look up. *)
-  let rename_text s =
+     comes from the reserved range. A session tensor's id stays: it is the user's to look up. Only
+     text the solver composes spells a dimension variable; a name ([dim_vars:false]) -- a label, an
+     einsum spec, an origin's operation, a declared parameter name such as [block.$12] -- is kept as
+     written, apart from a reserved tensor id (gh-ocannl-2769). *)
+  let rename_ids ~dim_vars s =
     let len = String.length s in
     let buf = Buffer.create len in
     let is_word c = Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'' in
@@ -5263,7 +5266,11 @@ let error_to_string_hum msg trace =
       if i < len then
         let c = s.[i] in
         let starts =
-          match c with '$' | '#' -> true | 'n' -> i = 0 || not (is_word s.[i - 1]) | _ -> false
+          match c with
+          | '$' -> dim_vars
+          | '#' -> true
+          | 'n' -> i = 0 || not (is_word s.[i - 1])
+          | _ -> false
         in
         if starts && i + 1 < len && Char.is_digit s.[i + 1] then (
           let j = digits_end (i + 1) in
@@ -5282,6 +5289,27 @@ let error_to_string_hum msg trace =
     in
     go 0;
     Buffer.contents buf
+  in
+  let rename_text = rename_ids ~dim_vars:true and rename_name = rename_ids ~dim_vars:false in
+  (* A message quotes what it names verbatim -- a parameter, an einsum spec, a capture label -- so a
+     double-quoted span is a name. An unmatched quote quotes nothing. The quoting is not escaped, so
+     a name containing a double quote ends its span early, and a name a message interpolates
+     unquoted is read as solver text. *)
+  let rename_message s =
+    let rec spans acc s =
+      match String.lsplit2 s ~on:'"' with
+      | None -> List.rev (rename_text s :: acc)
+      | Some (before, after) -> (
+          match String.lsplit2 after ~on:'"' with
+          | None ->
+              let before = rename_text before in
+              List.rev (rename_text after :: "\"" :: before :: acc)
+          | Some (quoted, rest) ->
+              let before = rename_text before in
+              let quoted = rename_name quoted in
+              spans (("\"" ^ quoted ^ "\"") :: before :: acc) rest)
+    in
+    String.concat (spans [] s)
   in
   (* Names are given in reading order, so everything below is sequenced: [List.rev_map] applies [f]
      front to back, while OCaml evaluates a list literal's (and [%string]'s) parts back to front. *)
@@ -5349,14 +5377,14 @@ let error_to_string_hum msg trace =
     | Shape_row (r, origin) -> ("row " ^ row r, origin)
   in
   let origin (o : Row.constraint_origin) =
-    let name n = if String.is_empty n then "_" else rename_text n in
+    let name n = if String.is_empty n then "_" else rename_name n in
     let lhs, rhs = pair name o.lhs_name o.rhs_name in
-    let op = Option.value_map o.operation ~default:"" ~f:(fun op -> ": " ^ rename_text op) in
+    let op = Option.value_map o.operation ~default:"" ~f:(fun op -> ": " ^ rename_name op) in
     [%string
       "%{lhs} (%{kind_to_string o.lhs_kind}) with %{rhs} (%{kind_to_string o.rhs_kind})%{op}"]
   in
   let shape (sh : t) =
-    let name = rename_text sh.debug_name in
+    let name = rename_name sh.debug_name in
     let b = row sh.batch in
     let i = row sh.input in
     let o = row sh.output in
@@ -5370,7 +5398,7 @@ let error_to_string_hum msg trace =
     | _ -> 3
   in
   let ordered = List.stable_sort trace ~compare:(fun a b -> Int.compare (rank a) (rank b)) in
-  let header = rename_text msg in
+  let header = rename_message msg in
   let lines =
     map_seq ordered ~f:(function
       | Row.Dim_mismatch [ d ] -> [ "the axis: " ^ dim d ]

@@ -406,10 +406,12 @@ val error_to_string_hum : string -> Row.error_trace list -> string
     ..['b].., followed by [:<name>] for a named dimension variable), and a tensor of a trace or a
     check, whose id comes from the reserved range, by first appearance too ([n'1], [#'1]), so the
     text depends on neither the session's id counters nor the reserved ones; a session tensor keeps
-    its id. This is what [Printexc.to_string] -- and so the toplevel -- prints for a
-    [Row.Shape_error] (prefixed ["Shape_error: "]), and what its sexp converter ([Exn.to_string])
-    carries, one atom per line; the setting [shape_error_full_sexp=true] restores the full
-    constraint sexp to both. *)
+    its id. A name -- a shape's, a constraint origin's names and operation, or a span the message
+    quotes in double quotes (a declared parameter name, an einsum spec) -- is kept as written but
+    for a reserved tensor id, so a declared name such as ["block.$12"] is not read as a variable.
+    This is what [Printexc.to_string] -- and so the toplevel -- prints for a [Row.Shape_error]
+    (prefixed ["Shape_error: "]), and what its sexp converter ([Exn.to_string]) carries, one atom
+    per line; the setting [shape_error_full_sexp=true] restores the full constraint sexp to both. *)
 
 val with_taint_on_failure : describe:(exn -> string) -> (unit -> 'a) -> 'a
 (** Runs [f]; if it raises after the session was mutated, taints the session with [describe exn],

@@ -18,3 +18,36 @@ Printexc.to_string prints the second payload: true
 sexp_of_exn preserves the first exception after a later solve: true
 Exn.to_string preserves the first exception after a later solve: true
 Printexc.to_string preserves the first exception after a later solve: true
+error_to_string_hum, empty parameter output:
+You forgot to specify the hidden dimension(s): parameter "block.$12" (output) closed empty
+  the row: ()
+  failed constraint: terminal row ..'a..
+    from block.$12 (output) with (parameter) (output): set_terminal
+empty parameter output: error_to_string_hum keeps the declared name in every place it appears: true
+empty parameter output: error_to_string_hum names the solver's variable 'a: true
+empty parameter output: error_to_string_hum leaves no raw or renamed spelling of the declared id: true
+empty parameter output: sexp_of_exn keeps the declared name in every place it appears: true
+empty parameter output: sexp_of_exn names the solver's variable 'a: true
+empty parameter output: sexp_of_exn leaves no raw or renamed spelling of the declared id: true
+empty parameter output: Exn.to_string keeps the declared name in every place it appears: true
+empty parameter output: Exn.to_string names the solver's variable 'a: true
+empty parameter output: Exn.to_string leaves no raw or renamed spelling of the declared id: true
+empty parameter output: Printexc.to_string keeps the declared name in every place it appears: true
+empty parameter output: Printexc.to_string names the solver's variable 'a: true
+empty parameter output: Printexc.to_string leaves no raw or renamed spelling of the declared id: true
+error_to_string_hum, scheme origin:
+solved dimensions for axis: mismatch
+  failed constraint: 'a = 3
+    from block.$12 (output) with use_site (output): the shape scheme block.$12 applied to application #1
+scheme origin: error_to_string_hum keeps the declared name in every place it appears: true
+scheme origin: error_to_string_hum names the solver's variable 'a: true
+scheme origin: error_to_string_hum leaves no raw or renamed spelling of the declared id: true
+scheme origin: sexp_of_exn keeps the declared name in every place it appears: true
+scheme origin: sexp_of_exn names the solver's variable 'a: true
+scheme origin: sexp_of_exn leaves no raw or renamed spelling of the declared id: true
+scheme origin: Exn.to_string keeps the declared name in every place it appears: true
+scheme origin: Exn.to_string names the solver's variable 'a: true
+scheme origin: Exn.to_string leaves no raw or renamed spelling of the declared id: true
+scheme origin: Printexc.to_string keeps the declared name in every place it appears: true
+scheme origin: Printexc.to_string names the solver's variable 'a: true
+scheme origin: Printexc.to_string leaves no raw or renamed spelling of the declared id: true
