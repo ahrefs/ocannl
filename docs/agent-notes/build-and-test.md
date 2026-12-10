@@ -4645,7 +4645,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     re-export of it read through the module making the re-export -- nor, when git's hunks place
     every changed line in top-level definitions, one of those definitions -- is LINK-ONLY: printed
     last, named on stderr, left off by `--referenced-only` (a flag of the whole call: any position
-    before `--`). A changed line inside a `type` touches the type's name, the constructors and
+    before `--`). A hunk in a named `let%ext` or `let%ext rec` binding counts by its value
+    name, including for the explicit first-tier prepush batch (gh-ocannl-1585).
+    A changed line inside a `type` touches the type's name, the constructors and
     fields that line names, and what ppx derivers make of the name; an attribute line, the whole
     module. What made the cut blunt before gh-ocannl-1651: a helper library counted whole, so a
     test calling one `Ll_test` function named every module any of its ~90 definitions or comments
