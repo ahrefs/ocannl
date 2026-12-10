@@ -48,6 +48,12 @@
 #                      score of each candidate under the fitted rates and with both rates off (the
 #                      capacity and cache tier as fitted either way); benchmarks/gh1442_agreement.py
 #                      joins them into OUT/rank_<site>_agreement.txt.
+# FILL_CANDIDATES=T1,T2,... (gh-ocannl-2734) is the issue cell's fill-fit grid of saturating
+# thread counts (calibrate_issue_rate's --candidates; its default grid otherwise). A fill fit at the
+# grid's upper edge only bounds the saturation from below, so the issue cell refuses it (exit 4, no
+# fitted line) and the driver stops before any later cell ranks by it: extend the grid past that
+# edge with FILL_CANDIDATES, or set ADMIT_UPPER_EDGE_FILL=1 to pass the capped fit on
+# (--admit-upper-edge). Both are refused in a mode that runs no issue cell.
 # CAPACITY_ONLY=1 (gh-ocannl-1687) runs the bandwidth and calibrate cells alone and stops: the
 # DRAM rate and the cache capacity, and nothing else. It is the only mode BACKEND cc takes: cc's
 # advisory model_cache_capacity is that cell's fit, on the plain default pipeline, whose Grid
@@ -282,6 +288,29 @@ metal)
   exit 2
   ;;
 esac
+# gh-ocannl-2734: the issue cell's fill-fit grid and its upper-edge admission.
+issue_fit=()
+if [[ -n "${FILL_CANDIDATES:-}" ]]; then
+  if [[ ! $FILL_CANDIDATES =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]]; then
+    echo "$0: FILL_CANDIDATES must be comma-separated positive thread counts, got '$FILL_CANDIDATES'" >&2
+    exit 2
+  fi
+  issue_fit+=("--candidates=$FILL_CANDIDATES")
+fi
+case "${ADMIT_UPPER_EDGE_FILL:-0}" in
+0) ;;
+1) issue_fit+=(--admit-upper-edge) ;;
+*)
+  echo "$0: ADMIT_UPPER_EDGE_FILL must be 0 or 1, got '$ADMIT_UPPER_EDGE_FILL'" >&2
+  exit 2
+  ;;
+esac
+if [[ -n "${FILL_CANDIDATES:-}" || ${ADMIT_UPPER_EDGE_FILL:-0} == 1 ]] &&
+  [[ $compare_gate == 1 || -n "$rows_dir" || ${CAPACITY_ONLY:-0} == 1 ||
+    ( ${RANK_ONLY:-0} == 1 && ${FIT_FILL:-0} != 1 ) ]]; then
+  echo "$0: FILL_CANDIDATES and ADMIT_UPPER_EDGE_FILL shape the issue cell's fill fit, which this mode does not run" >&2
+  exit 2
+fi
 if [[ -e "$out" ]] && [[ -n "$(ls -A "$out" 2>/dev/null)" ]]; then
   echo "$0: $out exists and is not empty" >&2
   exit 2
@@ -321,6 +350,7 @@ rank_site=$root/_build/default/benchmarks/runners/ocannl/bench_rank_site.exe
 
 failed=0
 last_ok=false
+last_rc=0
 # [cell NAME [env] [NAME=VALUE]... EXE ARGS...]: one cell of the shared runner, its stated runner
 # modes the leading NAME=VALUE words.
 cell() {
@@ -331,6 +361,7 @@ cell() {
   run_with_launcher_identity python3 "$root/benchmarks/cells.py" cell --backend "$backend" --dir "$out/$name" \
     --stdout "$out/$name.out" --stderr "$out/$name.err" --timeout "$cap" -- \
     ${pick_env[@]+"${pick_env[@]}"} "$@" || rc=$?
+  last_rc=$rc
   if [[ $rc -eq 0 ]]; then
     echo "   ok"
     last_ok=true
@@ -393,6 +424,11 @@ fitted_arm=fitted
 # The issue cell's fitted constants: the rate always, the launch fill's two when its fit held.
 issue_flags() {
   local rate fill mp
+  if [[ $last_rc -eq 4 ]]; then
+    echo "gh1253_cells: the issue cell refused a fill fit at the upper edge of its candidate grid;" \
+      "extend the grid past it with FILL_CANDIDATES, or set ADMIT_UPPER_EDGE_FILL=1 to rank by it; stopping"
+    exit 1
+  fi
   rate=$(fitted model_issue_rate "$out/issue.out")
   fill=$(fitted model_fill_threads "$out/issue.out")
   mp=$(fitted model_multiprocessors "$out/issue.out")
@@ -410,7 +446,8 @@ elif [[ ${RANK_ONLY:-0} == 1 ]]; then
   if [[ ${FIT_FILL:-0} == 1 ]]; then
     fitted_arm=fitted
     # The cap under fit reaches the calibration too: its fit refuses a cap its sweep cannot identify.
-    cell issue "$issue" --repeats=10 ${mp_flag[@]+"${mp_flag[@]}"} ${ilp_flag[@]+"${ilp_flag[@]}"}
+    cell issue "$issue" --repeats=10 ${mp_flag[@]+"${mp_flag[@]}"} ${issue_fit[@]+"${issue_fit[@]}"} \
+      ${ilp_flag[@]+"${ilp_flag[@]}"}
     issue_flags
     echo "   FIT_FILL: listing and pick cells under ${model[*]:-the shipped constants}"
   fi
@@ -450,7 +487,7 @@ else
   fi
   # The capacity and cache tier as fitted, without the rates: the ceilings arm of the agreement cells.
   tiers=(${model[@]+"${model[@]}"})
-  cell issue "$issue" --repeats=10 ${mp_flag[@]+"${mp_flag[@]}"} \
+  cell issue "$issue" --repeats=10 ${mp_flag[@]+"${mp_flag[@]}"} ${issue_fit[@]+"${issue_fit[@]}"} \
     ${model[@]+"${model[@]}"}
   issue_flags
   echo "   model flags for the wgrad cells: ${model[*]:-none}"

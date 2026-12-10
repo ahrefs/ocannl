@@ -10,18 +10,24 @@
    issue rate (the normalized [model_issue_rate]).
 
    Usage: dune exec tools/calibrate_issue_rate.exe -- [--m=N] [--n=N] [--ks=K1,K2,...] [--repeats=N]
-   [--multiprocessors=P] [--sizes=S1,S2,...] [--no-launch] [--ocannl_* flags]
+   [--multiprocessors=P] [--sizes=S1,S2,...] [--candidates=T1,T2,...] [--admit-upper-edge]
+   [--no-launch] [--ocannl_* flags]
 
    [--multiprocessors] is required where the device reports none (a Metal GPU with no IORegistry
-   [gpu-core-count], gh-ocannl-1638); elsewhere it overrides the device's count. Stdout is the two
-   tables, then the fits under [#] comment lines -- the raw fit, the fill fit with its residual
-   (plus a warning if the fitted saturation sits at the upper edge of the candidate grid), the
-   uncapped form's best residual beside it, and the k-sweep predicted under the fill fit -- and
-   config-pasteable lines: [model_issue_rate=] (when the fill fit succeeds, the reduction-extent
-   sweep's slope over its kernel's fill-normalized operations, or the launch sweep's lead rate where
-   there is no such sweep; the raw slope otherwise), [model_fill_threads=] and
-   [model_multiprocessors=] when it succeeds. Exit 1 when no rate fits. Calibrate on an otherwise
-   idle device: the fits read times. Startup chatter goes to stderr. *)
+   [gpu-core-count], gh-ocannl-1638); elsewhere it overrides the device's count. [--candidates] is
+   the fill fit's grid of saturating thread counts ([Ocannl.Calibrate.default_fill_candidates] when
+   absent). Stdout is the two tables, then the fits under [#] comment lines -- the raw fit, the fill
+   fit with its residual (plus a warning if the fitted saturation sits at the upper edge of the
+   candidate grid), the uncapped form's best residual beside it, and the k-sweep predicted under the
+   fill fit -- and config-pasteable lines: [model_issue_rate=] (when the fill fit succeeds, the
+   reduction-extent sweep's slope over its kernel's fill-normalized operations, or the launch
+   sweep's lead rate where there is no such sweep; the raw slope otherwise), [model_fill_threads=]
+   and [model_multiprocessors=] when it succeeds. Exit 1 when no rate fits. Exit 4, with no
+   config-pasteable line, when the fill fit sits at the upper edge of its grid (gh-ocannl-2734):
+   that saturation is only a lower bound, and a pasted [model_fill_threads=] would cap the device
+   there; extend [--candidates] past it, or pass [--admit-upper-edge] to emit the capped fit as a
+   success. Calibrate on an otherwise idle device: the fits read times. Startup chatter goes to
+   stderr. *)
 
 open Base
 module Cal = Ocannl.Calibrate
@@ -29,7 +35,8 @@ module Cal = Ocannl.Calibrate
 let usage () =
   Stdio.eprintf
     "usage: calibrate_issue_rate [--m=N] [--n=N] [--ks=K1,K2,...] [--repeats=N] \
-     [--multiprocessors=P] [--sizes=S1,S2,...] [--no-launch] [--ocannl_* flags]\n";
+     [--multiprocessors=P] [--sizes=S1,S2,...] [--candidates=T1,T2,...] [--admit-upper-edge] \
+     [--no-launch] [--ocannl_* flags]\n";
   Stdlib.exit 2
 
 let int_list s =
@@ -41,6 +48,7 @@ let () =
   let args = List.tl_exn (Array.to_list (Sys.get_argv ())) in
   let m = ref None and n = ref None and ks = ref None and repeats = ref None in
   let multiprocessors = ref None and sizes = ref None and launch = ref true in
+  let candidates = ref None and admit_upper_edge = ref false in
   List.iter args ~f:(fun a ->
       let int_flag prefix =
         Option.map (String.chop_prefix a ~prefix) ~f:(fun v ->
@@ -52,16 +60,19 @@ let () =
           int_flag "--repeats=",
           int_flag "--multiprocessors=",
           String.chop_prefix a ~prefix:"--ks=",
-          String.chop_prefix a ~prefix:"--sizes=" )
+          String.chop_prefix a ~prefix:"--sizes=",
+          String.chop_prefix a ~prefix:"--candidates=" )
       with
-      | Some v, _, _, _, _, _ -> m := Some v
-      | _, Some v, _, _, _, _ -> n := Some v
-      | _, _, Some v, _, _, _ -> repeats := Some v
-      | _, _, _, Some v, _, _ -> multiprocessors := Some v
-      | _, _, _, _, Some l, _ -> ks := Some (int_list l)
-      | _, _, _, _, _, Some l -> sizes := Some (int_list l)
-      | None, None, None, None, None, None ->
+      | Some v, _, _, _, _, _, _ -> m := Some v
+      | _, Some v, _, _, _, _, _ -> n := Some v
+      | _, _, Some v, _, _, _, _ -> repeats := Some v
+      | _, _, _, Some v, _, _, _ -> multiprocessors := Some v
+      | _, _, _, _, Some l, _, _ -> ks := Some (int_list l)
+      | _, _, _, _, _, Some l, _ -> sizes := Some (int_list l)
+      | _, _, _, _, _, _, Some l -> candidates := Some (int_list l)
+      | None, None, None, None, None, None, None ->
           if String.equal a "--no-launch" then launch := false
+          else if String.equal a "--admit-upper-edge" then admit_upper_edge := true
           else if not (Utils.cmdline_arg_is_config_key a) then usage ());
   let ctx = Context.auto () in
   let backend = Context.backend_name ctx in
@@ -170,12 +181,21 @@ let () =
                     /. f.rate *. 1e3));
             Some (f.rate, f.saturation, f.cores)
           in
-          match Cal.fit_fill ~fill_chains ~multiprocessors:p lpoints with
+          match Cal.fit_fill ?candidates:!candidates ~fill_chains ~multiprocessors:p lpoints with
           | Cal.Fill_unfittable why ->
               Stdio.printf "# launch sweep (%d points): no fill fit: %s\n" (List.length lpoints) why;
               None
           | Cal.Fill_fit f -> report_fill ~at_upper_edge:false f
-          | Cal.Fill_at_upper_edge f -> report_fill ~at_upper_edge:true f)
+          | Cal.Fill_at_upper_edge f ->
+              let fill = report_fill ~at_upper_edge:true f in
+              if not !admit_upper_edge then (
+                Stdio.printf
+                  "# refused: no config-pasteable line for a fill fit at the upper edge of its \
+                   grid; extend it past %d with --candidates=T1,T2,..., or pass --admit-upper-edge \
+                   to emit it\n"
+                  f.saturation;
+                Stdlib.exit 4);
+              fill)
   in
   match (fill, raw) with
   | Some (lead_rate, saturation, cores), _ ->
