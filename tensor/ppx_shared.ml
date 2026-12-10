@@ -1054,13 +1054,15 @@ let operators =
       ("<>", "ne");
     ]
 
+let dsl_o_op ~loc ~dsl_name op =
+  let loc = { loc with loc_ghost = true } in
+  let txt = Ldot (Ldot (Lident dsl_name, "O"), op) in
+  Ast_builder.Default.pexp_ident ~loc { txt; loc }
+
 (* [Ppx_op.translate] applies this head in [**.]'s infix order, base then exponent, keeping a
    literal exponent a float rather than a tensor. Its ghost location tells it from a qualified [**.]
    the user wrote, which keeps its explicit qualifier. *)
-let power_head ~loc ~dsl_name =
-  let loc = { loc with loc_ghost = true } in
-  let txt = Ldot (Ldot (Lident dsl_name, "O"), "**.") in
-  Ast_builder.Default.pexp_ident ~loc { txt; loc }
+let power_head ~loc ~dsl_name = dsl_o_op ~loc ~dsl_name "**."
 
 let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     ?(is_primitive = fun _ -> false) ?(before_translation = false) expr =

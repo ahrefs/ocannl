@@ -151,6 +151,9 @@ val ndarray_op :
 val operators : (string, string) Hashtbl.t
 (** Maps [Operation.Make_DSL.O] operator spellings to their [Operation.Make_DSL] function names. *)
 
+val dsl_o_op : loc:location -> dsl_name:string -> string -> expression
+(** The active DSL's [O.<op>] head with a ghost location. *)
+
 val power_head : loc:location -> dsl_name:string -> expression
 (** The active DSL's [O.( **. )] head, applied in base-then-exponent order. *)
 

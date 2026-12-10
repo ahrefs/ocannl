@@ -7,9 +7,6 @@ let dsl_path dsl_name field = Ldot (Lident dsl_name, field)
 let dsl_fn ~loc dsl_name field =
   Ast_builder.Default.pexp_ident ~loc { txt = dsl_path dsl_name field; loc }
 
-let dsl_o_op ~loc dsl_name op =
-  Ast_builder.Default.pexp_ident ~loc { txt = Ldot (dsl_path dsl_name "O", op); loc }
-
 let dsl_open_o ~loc dsl_name expr =
   let popen_expr = Ast_helper.Mod.ident ~loc { txt = dsl_path dsl_name "O"; loc } in
   Ast_helper.Exp.open_ ~loc
@@ -191,7 +188,7 @@ let late_binder ~late construct pat =
 
 (* The value of an inline declaration whose initializer is a constant: a float or integer literal,
    or the float or integer a [!.] or [!..] embeds. The declaration is then [param]'s constant fill,
-   whose shape is inferred: [TDSL.O.( !. )] would be a [Tensor.t] of its own shape, not the
+   whose shape is inferred: [<dsl>.O.( !. )] would be a [Tensor.t] of its own shape, not the
    [Tensor.op_fun] an initializer must be. *)
 let constant_param_value = function
   | { pexp_desc = Pexp_constant (Pconst_float _); _ } as value -> Some value
@@ -1125,8 +1122,8 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr !.[%e? expr1]] ->
       (* Hardcoding the patterns for (!.), (!..), and ( **. ) to avoid treating the constants as
          already tensors. *)
-      (no_vbs, [%expr [%e dsl_o_op ~loc dsl_name "!."] [%e expr1]])
-  | [%expr !..[%e? expr1]] -> (no_vbs, [%expr [%e dsl_o_op ~loc dsl_name "!.."] [%e expr1]])
+      (no_vbs, [%expr [%e dsl_o_op ~loc ~dsl_name "!."] [%e expr1]])
+  | [%expr !..[%e? expr1]] -> (no_vbs, [%expr [%e dsl_o_op ~loc ~dsl_name "!.."] [%e expr1]])
   | [%expr [%e? base] **. [%e? exponent]] ->
       let vbs, base = loop base in
       let exponent =
