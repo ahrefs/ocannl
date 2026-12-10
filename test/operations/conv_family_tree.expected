@@ -333,6 +333,7 @@ contraction, masked 9-row segment, cpu: regime witnessed: masked, window loop: a
   unmasked, window loop: a fragment                        2 applied leaves
 contraction, masked 9-row segment, cpu: regime witnessed: unmasked, window loop: a fragment: true
 the narrowed conv is claimed by neither the conv nor the matmul family: true
+the conv with only its outer window loop narrowed is still claimed, one window extent 1: true
 == pruning, dividing 16-row, cpu: 2 scored leaves, 2 with a bound at the incumbent; the walk scores 0, the zero-increment walk 2 ==
 pruning, dividing 16-row, cpu: some leaf's raised bound reaches the incumbent: true
 pruning, dividing 16-row, cpu: no leaf whose bound reaches the incumbent is admitted to scoring: true

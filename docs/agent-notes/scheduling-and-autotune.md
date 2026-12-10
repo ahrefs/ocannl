@@ -452,9 +452,9 @@ files.
   composed floor at every prefix, the bound against the ranking score): on every fixture the two
   `Stage` tiles are charged EXACTLY the increment. Since gh-ocannl-1601 the increment also prices
   `Tensorize`'s accumulator fragment (`rows x noc_p` at the output's width, written and read) where
-  every completion contracts: on conv, a window loop of two or more iterations (the contraction
-  site is the outermost kernel-window loop — `detect_conv` does NOT refuse singleton windows, so
-  the condition is explicit). On matmul one predicate says where (gh-ocannl-1706,
+  every completion contracts: on conv, every detected site (the contraction site is the outermost
+  repeating kernel-window loop, which `detect_conv`'s `Conv_window.Repeats` witness guarantees;
+  see below). On matmul one predicate says where (gh-ocannl-1706,
   `matmul_fragment_certain`, built from the pieces the builders' loop order and staging read): a
   reduction-block loop of two or more iterations enclosing the micro-kernel without indexing the
   accumulator — an outer `m_ko` loop on every tensorized form (the whole-triple row block and the

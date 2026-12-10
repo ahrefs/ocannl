@@ -670,12 +670,15 @@ let contraction_pins name ~is_gpu ~limits ~regimes base =
    one. Hand-built [Low_level] code can: here a lowered 3x3 conv's window loops are narrowed to
    their first iteration (a valid conv reading one window position). [Autotune.detect_conv] refuses
    it too, so every site the conv family claims has a repeating window loop for [Tensorize] to
-   contract at ([Autotune.Conv_window]). *)
-let narrow_windows (base : LL.optimized) =
+   contract at ([Autotune.Conv_window]). The invariant is that SOME window loop repeats:
+   [~outer_only] narrows only the outermost one, a nest the matcher still claims. *)
+let narrow_windows ?(outer_only = false) (base : LL.optimized) =
   let site = Option.value_exn (Autotune.detect_conv base.LL.llc) in
-  let window s =
-    List.exists site.Autotune.c_axes ~f:(fun cx -> Ir.Indexing.equal_symbol cx.Autotune.cx_k s)
+  let narrowed =
+    if outer_only then [ List.hd_exn site.Autotune.c_kernel ]
+    else List.map site.Autotune.c_axes ~f:(fun cx -> cx.Autotune.cx_k)
   in
+  let window s = List.mem narrowed s ~equal:Ir.Indexing.equal_symbol in
   { (scratch base) with LL.llc = Ll_test.single_trip_loops ~loops:window base.LL.llc }
 
 let () =
@@ -735,7 +738,12 @@ let () =
   let masked1 = narrow_windows masked in
   p "the narrowed conv is claimed by neither the conv nor the matmul family"
     (Option.is_none (Autotune.detect_conv masked1.LL.llc)
-    && Option.is_none (Autotune.detect_matmul masked1.LL.llc))
+    && Option.is_none (Autotune.detect_matmul masked1.LL.llc));
+  let outer1 = narrow_windows ~outer_only:true masked in
+  p "the conv with only its outer window loop narrowed is still claimed, one window extent 1"
+    (Option.exists (Autotune.detect_conv outer1.LL.llc) ~f:(fun site ->
+         List.count site.Autotune.c_axes ~f:(fun cx -> cx.Autotune.cx_nk = 1) = 1
+         && List.exists site.Autotune.c_axes ~f:(fun cx -> cx.Autotune.cx_nk > 1)))
 
 (* Pruning: the walk on a memory-dominated envelope, with the incumbent strictly between the
    schedule-invariant floor's bound and the largest raised bound ([inc_max - 1] bytes above the
