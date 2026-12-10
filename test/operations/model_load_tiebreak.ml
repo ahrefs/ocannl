@@ -211,14 +211,22 @@ let gathers (capabilities : BI.codegen_capabilities) o =
 
 (* The ranking score [Autotune.model_default] minimizes, under a record's own constants and load
    rule. *)
+let rates_of (limits : BI.hardware_limits) =
+  {
+    CM.no_rates with
+    capacity = limits.cache_capacity_bytes;
+    cache_rate = limits.cache_bandwidth;
+    scalar_rate = limits.issue_rate;
+    dram_rate = limits.dram_bandwidth;
+    matrix_rate = limits.mma_rate;
+    gather_rate = limits.device_gather_rate;
+  }
+
 let rank ~capabilities (limits : BI.hardware_limits) (o : LL.optimized) =
   Cost_model_fixtures.ranking_seconds ?peak_flops:limits.peak_flops
-    ?peak_memory_bandwidth:limits.peak_memory_bandwidth
-    ?cache_capacity_bytes:limits.cache_capacity_bytes ?cache_bandwidth:limits.cache_bandwidth
-    ?issue_rate:limits.issue_rate ?dram_bandwidth:limits.dram_bandwidth ?mma_rate:limits.mma_rate
+    ?peak_memory_bandwidth:limits.peak_memory_bandwidth ~rates:(rates_of limits)
     ~mma_flops:(accepted capabilities o) ~device_gathers:(gathers capabilities o)
-    ?device_gather_rate:limits.device_gather_rate ?max_resident_threads:limits.max_resident_threads
-    ~is_global:(CM.global_in o) o.LL.llc
+    ?max_resident_threads:limits.max_resident_threads ~is_global:(CM.global_in o) o.LL.llc
 
 (* The two legs of one kernel's score, under the same constants. *)
 let legs_with ~capabilities (limits : BI.hardware_limits) ?(issue_rate = limits.issue_rate)
@@ -227,12 +235,20 @@ let legs_with ~capabilities (limits : BI.hardware_limits) ?(issue_rate = limits.
     CM.reuse_traffic ?max_resident_threads:limits.max_resident_threads ~is_global:(CM.global_in o)
       o.LL.llc
   in
-  CM.ranking_legs_of ?peak_flops:limits.peak_flops
-    ?peak_memory_bandwidth:limits.peak_memory_bandwidth
-    ?cache_capacity_bytes:limits.cache_capacity_bytes ?cache_bandwidth:limits.cache_bandwidth
-    ?issue_rate ?dram_bandwidth:limits.dram_bandwidth ?mma_rate ~mma_flops:(accepted capabilities o)
-    ~device_gathers:(gathers capabilities o) ?device_gather_rate:limits.device_gather_rate
-    (CM.analyze o.LL.llc) (Some r)
+  let rates = { (rates_of limits) with scalar_rate = issue_rate; matrix_rate = mma_rate } in
+  let counts =
+    {
+      (CM.counts_of (CM.analyze o.LL.llc)) with
+      reuse = Some r;
+      mma_flops = accepted capabilities o;
+      device_gathers = gathers capabilities o;
+    }
+  in
+  let { CM.compute; memory } =
+    CM.ranking_legs_of ?peak_flops:limits.peak_flops
+      ?peak_memory_bandwidth:limits.peak_memory_bandwidth rates counts
+  in
+  (compute, memory)
 
 let score ~capabilities limits segs =
   List.fold segs ~init:(Some 0.) ~f:(fun acc o ->

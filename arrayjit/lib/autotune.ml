@@ -3466,8 +3466,7 @@ let fill_model_at ~limits ~lane_width : CM.fill_model option =
 let ranking_fill_model ~limits = fill_model_at ~limits ~lane_width:(ranking_fill_lane_width ~limits)
 
 type kernel_legs = {
-  kl_compute : float option;
-  kl_memory : float option;
+  kl_legs : CM.legs;
   kl_spilled : bool;
   kl_fill : float;
       (** gh-ocannl-1479: the kernel's scalar launch fill ({!Ir.Cost_model.launch_fill}), 1 without
@@ -3578,6 +3577,23 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
     | Some _, Some resident, Some fm -> Some (resident / max 1 fm.CM.fm_multiprocessors)
     | _ -> None
   in
+  let rates : CM.rates =
+    {
+      CM.capacity = cache_capacity_bytes;
+      cache_rate = cache_bandwidth;
+      scalar_rate = issue_rate;
+      dram_rate = dram_bandwidth;
+      matrix_rate = mma_rate;
+      gather_rate = device_gather_rate;
+      fill = fill_model;
+      sector_rate = transaction_rate;
+      wg_capacity = workgroup_capacity;
+      copy_rate = staged_copy_rate;
+      idle_rate = staged_idle_rate;
+      shared_rate = shared_load_rate;
+      sync_rate = barrier_rate;
+    }
+  in
   let summaries = List.map segs ~f:(fun o -> (o, CM.analyze o.LL.llc)) in
   match summaries_roofline ~peak_flops ~peak_memory_bandwidth (List.map summaries ~f:snd) with
   | None -> None
@@ -3586,19 +3602,12 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
         ( bound,
           List.map summaries ~f:(fun (o, s) ->
               let reuse =
-                match (cache_capacity_bytes, cache_bandwidth) with
-                | None, None -> None
-                | _ ->
-                    Some
-                      (CM.reuse_traffic ?cache_capacity_bytes ?max_resident_threads
-                         ~is_global:(CM.global_in o) o.LL.llc)
+                CM.priced_reuse ?max_resident_threads ~is_global:(CM.global_in o) rates o.LL.llc
               in
               (* gh-ocannl-1479: the compute nests' own launches, whether or not the cache tiers are
                  on. *)
-              let launch =
-                Option.map fill_model ~f:(fun fm ->
-                    (fm, CM.launch_contexts ~is_private:(CM.private_in o) o.LL.llc))
-              in
+              let contexts = lazy (CM.launch_contexts ~is_private:(CM.private_in o) o.LL.llc) in
+              let launch_contexts = if Option.is_some fill_model then Lazy.force contexts else [] in
               (* gh-ocannl-1442: tile-MMA work runs on the matrix units only where the backend's own
                  hook accepts it; without the capabilities to ask, all of it is priced as scalar
                  work. gh-ocannl-1495: the per-lane gathers its operands issue from device memory,
@@ -3683,11 +3692,6 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                 | None when (not count_shared) && (not count_idle) && not count_barriers ->
                     ([], [], [], [], [])
                 | _ ->
-                    let is_staged tn =
-                      Set.mem o.LL.workgroup_shared tn
-                      && (not (Set.mem o.LL.simdgroup_fragments tn))
-                      && not (Set.mem o.LL.masked_fragments tn)
-                    in
                     let is_global =
                       if price_direct_loads && Option.is_some staged_copy_rate then
                         Some (CM.global_in o)
@@ -3695,17 +3699,11 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                     in
                     let census =
                       CM.operand_census ?is_global ~shared:count_shared ~barriers:count_barriers
-                        ~is_staged o.LL.llc
+                        ~is_staged:(CM.staged_in o) o.LL.llc
                     in
                     let shared_loads =
                       if List.is_empty census.oc_shared then []
-                      else
-                        let contexts =
-                          match launch with
-                          | Some (_, contexts) -> contexts
-                          | None -> CM.launch_contexts ~is_private:(CM.private_in o) o.LL.llc
-                        in
-                        CM.excess_shared_loads contexts census.oc_shared
+                      else CM.excess_shared_loads (Lazy.force contexts) census.oc_shared
                     in
                     ( (if Option.is_some staged_copy_rate then census.oc_staged else []),
                       (if count_idle then census.oc_idle else []),
@@ -3713,21 +3711,25 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                       shared_loads,
                       if count_barriers then census.oc_barriers else [] )
               in
-              let kl_compute, kl_memory =
-                CM.ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes
-                  ?cache_bandwidth ?issue_rate ?dram_bandwidth ?mma_rate ~mma_flops ~device_gathers
-                  ?device_gather_rate ?launch ~transactions ?transaction_rate ~staged_copies
-                  ~idle_copies:(if Option.is_some staged_idle_rate then idle_copies else [])
-                  ~direct_loads ?staged_copy_rate ?staged_idle_rate
-                  ~shared_loads:(if Option.is_some shared_load_rate then shared_loads else [])
-                  ?shared_load_rate
-                  ~barriers:(if Option.is_some barrier_rate then barriers else [])
-                  ?barrier_rate ?occupancy s reuse
+              let counts : CM.counts =
+                {
+                  summary = s;
+                  reuse;
+                  contexts = launch_contexts;
+                  mma_flops;
+                  device_gathers;
+                  transactions;
+                  staged_copies;
+                  idle_copies;
+                  direct_loads;
+                  shared_loads;
+                  barriers;
+                  occupancy;
+                }
               in
-              let filled ts = CM.filled_transactions ?fill_model:(Option.map launch ~f:fst) ts in
-              let kl_mma_work, kl_device_gathers =
-                CM.ranking_mma_terms ~mma_flops ~device_gathers ?launch s
-              in
+              let kl_legs = CM.ranking_legs_of ?peak_flops ?peak_memory_bandwidth rates counts in
+              let filled ts = CM.filled_transactions ?fill_model ts in
+              let kl_mma_work, kl_device_gathers = CM.ranking_mma_terms rates counts in
               {
                 kl_mma_work;
                 kl_device_gathers;
@@ -3738,29 +3740,22 @@ let segments_legs ?capabilities ?capacity ?cache_bandwidth ?issue_rate ?dram_ban
                   (if count_transactions && Option.is_some lane_width then
                      List.map [ 64; 128 ] ~f:(fun b -> (b, filled (count (Some b))))
                    else []);
-                kl_staged_bytes =
-                  CM.filled_staged_bytes ?fill_model:(Option.map launch ~f:fst) staged_copies;
-                kl_idle_bytes =
-                  CM.filled_staged_bytes ?fill_model:(Option.map launch ~f:fst) idle_copies;
-                kl_shared_loads =
-                  CM.filled_shared_loads ?fill_model:(Option.map launch ~f:fst) shared_loads;
-                kl_barriers = CM.filled_barriers ?fill_model:(Option.map launch ~f:fst) barriers;
+                kl_staged_bytes = CM.filled_staged_bytes ?fill_model staged_copies;
+                kl_idle_bytes = CM.filled_staged_bytes ?fill_model idle_copies;
+                kl_shared_loads = CM.filled_shared_loads ?fill_model shared_loads;
+                kl_barriers = CM.filled_barriers ?fill_model barriers;
                 kl_workgroup_bytes = workgroup_bytes;
                 kl_block_threads = block_threads;
                 kl_occupancy = Option.value occupancy ~default:1.;
-                kl_compute;
-                kl_memory;
+                kl_legs;
                 kl_spilled = Option.exists reuse ~f:(CM.spills ?cache_capacity_bytes);
                 kl_fill =
-                  Option.value_map launch ~default:1. ~f:(fun (fm, contexts) ->
-                      CM.launch_fill fm contexts);
+                  Option.value_map fill_model ~default:1. ~f:(fun fm ->
+                      CM.launch_fill fm launch_contexts);
               }) )
 
 (* A kernel's ranking score: the larger leg ({!Ir.Cost_model.ranking_seconds_of}). *)
-let kernel_rank { kl_compute; kl_memory; _ } =
-  match List.filter_opt [ kl_compute; kl_memory ] with
-  | [] -> 0.
-  | legs -> List.reduce_exn legs ~f:Float.max
+let kernel_rank { kl_legs; _ } = Option.value ~default:0. (CM.ranking_seconds_of kl_legs)
 
 (* The ranking score summed over a candidate's kernels, beside the roofline lower bound of the same
    kernels ([summaries_roofline]'s): [(rank, bound)], [rank >= bound] by
@@ -3791,7 +3786,7 @@ let ranking_legs_ms ?capabilities ~limits segs =
         List.fold legs ~init:(Some 0.) ~f:(fun acc l ->
             Option.map2 acc (f l) ~f:(fun a b -> a +. (b *. 1e3)))
       in
-      (sum (fun l -> l.kl_compute), sum (fun l -> l.kl_memory)))
+      (sum (fun l -> l.kl_legs.CM.compute), sum (fun l -> l.kl_legs.CM.memory)))
 
 let model_score ~static_indices ~limits (opt : LL.optimized) (sched : Sched.schedule) : float option
     =
@@ -8722,8 +8717,8 @@ module Make (D : Driver) = struct
           {
             ex_floor_ms = Some (bound *. 1e3);
             ex_rank_ms = Some (List.fold legs ~init:0. ~f:(fun acc l -> acc +. kernel_rank l) *. 1e3);
-            ex_compute_ms = ms (total (fun l -> l.kl_compute));
-            ex_memory_ms = ms (total (fun l -> l.kl_memory));
+            ex_compute_ms = ms (total (fun l -> l.kl_legs.CM.compute));
+            ex_memory_ms = ms (total (fun l -> l.kl_legs.CM.memory));
             ex_spilled = Some (List.exists legs ~f:(fun l -> l.kl_spilled));
             ex_fills = Some (List.map legs ~f:(fun l -> l.kl_fill));
             ex_mma_work = Some (List.map legs ~f:(fun l -> l.kl_mma_work));
@@ -8732,8 +8727,8 @@ module Make (D : Driver) = struct
               Some
                 (List.map legs ~f:(fun l ->
                      {
-                       ek_compute_ms = ms l.kl_compute;
-                       ek_memory_ms = ms l.kl_memory;
+                       ek_compute_ms = ms l.kl_legs.CM.compute;
+                       ek_memory_ms = ms l.kl_legs.CM.memory;
                        ek_transactions = l.kl_transactions;
                        ek_transactions_uncovered = l.kl_transactions_uncovered;
                        ek_transactions_by_sector = l.kl_transactions_by_sector;

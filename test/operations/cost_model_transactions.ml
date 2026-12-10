@@ -286,10 +286,24 @@ let () =
   in
   let s = CM.analyze code in
   let transactions = CM.memory_transactions ~lane_width:32 ~is_global:all_global code in
-  let compute ?launch ?transactions ?transaction_rate ?occupancy () =
-    fst
-      (CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak ~issue_rate:issue ?launch
-         ?transactions ?transaction_rate ?occupancy s None)
+  let compute ?launch ?(transactions = []) ?transaction_rate ?occupancy () =
+    let rates =
+      {
+        CM.no_rates with
+        scalar_rate = Some issue;
+        fill = Option.map launch ~f:fst;
+        sector_rate = transaction_rate;
+      }
+    in
+    let counts =
+      {
+        (CM.counts_of s) with
+        contexts = Option.value_map launch ~default:[] ~f:snd;
+        transactions;
+        occupancy;
+      }
+    in
+    (CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak rates counts).compute
   in
   let eq = Option.equal Float.equal in
   p "the kernel's excess is 2 blocks of a 28-excess column read" (Float.equal (excess code) 56.);

@@ -954,6 +954,11 @@ let private_in (opt : Low_level.optimized) (tn : Tn.t) =
   Tn.Placements.is_local_peek opt.Low_level.optimize_ctx.Low_level.placements tn
   && not (Set.mem opt.Low_level.workgroup_shared tn)
 
+let staged_in (opt : Low_level.optimized) (tn : Tn.t) =
+  Set.mem opt.Low_level.workgroup_shared tn
+  && (not (Set.mem opt.Low_level.simdgroup_fragments tn))
+  && not (Set.mem opt.Low_level.masked_fragments tn)
+
 (* Each loop symbol's hardware axis, from the statement-level loops. Symbols this walk does not
    reach — the loops of an inlined [Local_scope] body, a [Scan_loop] index — read as serial: they
    are iterated inside one work item. *)
@@ -1935,18 +1940,123 @@ let filled_mma_terms ?launch ~mma ~gathers () =
       (filled_work fm contexts ~tile:true mma, filled_work fm contexts ~tile:true gathers)
   | None -> (mma, gathers)
 
-let ranking_mma_terms ?(mma_flops = 0) ?(device_gathers = 0) ?launch (s : summary) =
+type rates = {
+  capacity : int option;
+  cache_rate : float option;
+  scalar_rate : float option;
+  dram_rate : float option;
+  matrix_rate : float option;
+  gather_rate : float option;
+  fill : fill_model option;
+  sector_rate : float option;
+  wg_capacity : int option;
+  copy_rate : float option;
+  idle_rate : float option;
+  shared_rate : float option;
+  sync_rate : float option;
+}
+[@@deriving sexp_of]
+
+let no_rates =
+  {
+    capacity = None;
+    cache_rate = None;
+    scalar_rate = None;
+    dram_rate = None;
+    matrix_rate = None;
+    gather_rate = None;
+    fill = None;
+    sector_rate = None;
+    wg_capacity = None;
+    copy_rate = None;
+    idle_rate = None;
+    shared_rate = None;
+    sync_rate = None;
+  }
+
+let priced_reuse ?max_resident_threads ~is_global (rates : rates) (code : Low_level.t) =
+  match (rates.capacity, rates.cache_rate) with
+  | None, None -> None
+  | _ ->
+      Some
+        (reuse_traffic ?cache_capacity_bytes:rates.capacity ?max_resident_threads ~is_global code)
+
+type counts = {
+  summary : summary;
+  reuse : reuse option;
+  contexts : launch_context list;
+  mma_flops : int;
+  device_gathers : int;
+  transactions : transaction_context list;
+  staged_copies : staged_copy_context list;
+  idle_copies : staged_copy_context list;
+  direct_loads : staged_copy_context list;
+  shared_loads : shared_load_context list;
+  barriers : barrier_context list;
+  occupancy : float option;
+}
+[@@deriving sexp_of]
+
+let counts_of (summary : summary) =
+  {
+    summary;
+    reuse = None;
+    contexts = [];
+    mma_flops = 0;
+    device_gathers = 0;
+    transactions = [];
+    staged_copies = [];
+    idle_copies = [];
+    direct_loads = [];
+    shared_loads = [];
+    barriers = [];
+    occupancy = None;
+  }
+
+type legs = { compute : float option; memory : float option } [@@deriving sexp_of]
+
+let ranking_mma_terms (rates : rates) (counts : counts) =
+  let launch = Option.map rates.fill ~f:(fun fm -> (fm, counts.contexts)) in
   filled_mma_terms ?launch
-    ~mma:(Float.of_int (min (max 0 mma_flops) s.flops))
-    ~gathers:(Float.of_int (max 0 device_gathers))
+    ~mma:(Float.of_int (min (max 0 counts.mma_flops) counts.summary.flops))
+    ~gathers:(Float.of_int (max 0 counts.device_gathers))
     ()
 
-let ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
-    ?issue_rate ?dram_bandwidth ?mma_rate ?(mma_flops = 0) ?(device_gathers = 0) ?device_gather_rate
-    ?launch ?(transactions = []) ?transaction_rate ?(staged_copies = []) ?(idle_copies = [])
-    ?(direct_loads = []) ?staged_copy_rate ?staged_idle_rate ?(shared_loads = []) ?shared_load_rate
-    ?(barriers = []) ?barrier_rate ?occupancy (s : summary) (r : reuse option) :
-    float option * float option =
+let ranking_legs_of ?peak_flops ?peak_memory_bandwidth (rates : rates) (counts : counts) : legs =
+  let {
+    capacity = cache_capacity_bytes;
+    cache_rate = cache_bandwidth;
+    scalar_rate = issue_rate;
+    dram_rate = dram_bandwidth;
+    matrix_rate = mma_rate;
+    gather_rate = device_gather_rate;
+    fill;
+    sector_rate = transaction_rate;
+    wg_capacity = _;
+    copy_rate = staged_copy_rate;
+    idle_rate = staged_idle_rate;
+    shared_rate = shared_load_rate;
+    sync_rate = barrier_rate;
+  } =
+    rates
+  in
+  let {
+    summary = s;
+    reuse = r;
+    contexts;
+    mma_flops;
+    device_gathers;
+    transactions;
+    staged_copies;
+    idle_copies;
+    direct_loads;
+    shared_loads;
+    barriers;
+    occupancy;
+  } =
+    counts
+  in
+  let launch = Option.map fill ~f:(fun fm -> (fm, contexts)) in
   let total = Float.of_int (total_bytes s) in
   let memory =
     Option.map peak_memory_bandwidth ~f:(fun ceiling ->
@@ -2075,19 +2185,9 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?ca
               let scalar = Float.of_int s.flops -. mma in
               with_gathers ((scalar /. issue) +. (mma_filled /. matrix)))
   in
-  (compute, memory)
+  { compute; memory }
 
-let ranking_seconds_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
-    ?issue_rate ?dram_bandwidth ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate ?launch
-    ?transactions ?transaction_rate ?staged_copies ?idle_copies ?direct_loads ?staged_copy_rate
-    ?staged_idle_rate ?shared_loads ?shared_load_rate ?barriers ?barrier_rate ?occupancy
-    (s : summary) (r : reuse option) : float option =
-  let compute, memory =
-    ranking_legs_of ?peak_flops ?peak_memory_bandwidth ?cache_capacity_bytes ?cache_bandwidth
-      ?issue_rate ?dram_bandwidth ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate ?launch
-      ?transactions ?transaction_rate ?staged_copies ?idle_copies ?direct_loads ?staged_copy_rate
-      ?staged_idle_rate ?shared_loads ?shared_load_rate ?barriers ?barrier_rate ?occupancy s r
-  in
+let ranking_seconds_of { compute; memory } : float option =
   match List.filter_opt [ compute; memory ] with
   | [] -> None
   | l -> Some (List.reduce_exn l ~f:Float.max)

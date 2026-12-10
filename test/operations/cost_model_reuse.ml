@@ -86,8 +86,9 @@ let requested (o : LL.optimized) =
   (r, of_ dy + of_ x)
 
 let rank ?cache_capacity_bytes ?cache_bandwidth (o : LL.optimized) =
-  Cost_model_fixtures.ranking_seconds ~peak_flops ~peak_memory_bandwidth ?cache_capacity_bytes
-    ?cache_bandwidth ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
+  let rates = { CM.no_rates with capacity = cache_capacity_bytes; cache_rate = cache_bandwidth } in
+  Cost_model_fixtures.ranking_seconds ~peak_flops ~peak_memory_bandwidth ~rates
+    ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
 
 let bound_of (o : LL.optimized) =
   let s = CM.analyze o.LL.llc in
@@ -270,16 +271,36 @@ and r_gather = 3e10
 let huge = Int.max_value / 2
 
 let rated ?issue_rate ?dram_bandwidth ?(cache_bandwidth = r_cache) (o : LL.optimized) =
-  Cost_model_fixtures.ranking_seconds ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw
-    ~cache_capacity_bytes:huge ~cache_bandwidth ?issue_rate ?dram_bandwidth
+  let rates =
+    {
+      CM.no_rates with
+      capacity = Some huge;
+      cache_rate = Some cache_bandwidth;
+      scalar_rate = issue_rate;
+      dram_rate = dram_bandwidth;
+    }
+  in
+  Cost_model_fixtures.ranking_seconds ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw ~rates
     ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
 
 let legs ?issue_rate ?dram_bandwidth ?(scratch = true) (o : LL.optimized) =
   let s = CM.analyze o.LL.llc in
   let r = CM.reuse_traffic ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc in
   let r = if scratch then r else { r with CM.ru_scratch = [] } in
-  CM.ranking_legs_of ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw ~cache_capacity_bytes:huge
-    ~cache_bandwidth:r_cache ?issue_rate ?dram_bandwidth s (Some r)
+  let rates =
+    {
+      CM.no_rates with
+      capacity = Some huge;
+      cache_rate = Some r_cache;
+      scalar_rate = issue_rate;
+      dram_rate = dram_bandwidth;
+    }
+  in
+  let { CM.compute; memory } =
+    CM.ranking_legs_of ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw rates
+      { (CM.counts_of s) with reuse = Some r }
+  in
+  (compute, memory)
 
 let c_bound (o : LL.optimized) =
   let s = CM.analyze o.LL.llc in
@@ -384,8 +405,9 @@ let () =
       opaque = false;
     }
   in
-  let compute ?issue_rate ?mma_flops s =
-    fst (CM.ranking_legs_of ~peak_flops:c_flops ?issue_rate ?mma_flops s None)
+  let compute ?issue_rate ?(mma_flops = 0) s =
+    let rates = { CM.no_rates with scalar_rate = issue_rate } in
+    (CM.ranking_legs_of ~peak_flops:c_flops rates { (CM.counts_of s) with mma_flops }).compute
   in
   p "an all-accepted-tile-MMA kernel's compute leg does not depend on the issue rate"
     (eq
@@ -399,9 +421,20 @@ let () =
        (compute ~issue_rate:r_issue ~mma_flops:1_000_000 (summary ~flops:1_000_000)));
   (* gh-ocannl-1495: the accepted work at the tile-MMA rate, and the device gathers at theirs. The
      expected values are the same float expressions in the same order, so equality is exact. *)
-  let legs_of ?issue_rate ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate s =
-    CM.ranking_legs_of ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw ?issue_rate ?mma_rate
-      ?mma_flops ?device_gathers ?device_gather_rate s None
+  let legs_of ?issue_rate ?mma_rate ?(mma_flops = 0) ?(device_gathers = 0) ?device_gather_rate s =
+    let rates =
+      {
+        CM.no_rates with
+        scalar_rate = issue_rate;
+        matrix_rate = mma_rate;
+        gather_rate = device_gather_rate;
+      }
+    in
+    let { CM.compute; memory } =
+      CM.ranking_legs_of ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw rates
+        { (CM.counts_of s) with mma_flops; device_gathers }
+    in
+    (compute, memory)
   in
   let compute ?issue_rate ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate s =
     fst (legs_of ?issue_rate ?mma_rate ?mma_flops ?device_gathers ?device_gather_rate s)
@@ -565,8 +598,9 @@ let () =
   (* The score: at a unit bandwidth and a negligible compute leg, the memory leg is the requested
      bytes -- analyze's total plus x's re-reads -- exactly. *)
   let unit_rank ?cache_capacity_bytes (o : LL.optimized) =
-    Cost_model_fixtures.ranking_seconds ~peak_flops:1e30 ~peak_memory_bandwidth:1.
-      ?cache_capacity_bytes ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
+    let rates = { CM.no_rates with capacity = cache_capacity_bytes } in
+    Cost_model_fixtures.ranking_seconds ~peak_flops:1e30 ~peak_memory_bandwidth:1. ~rates
+      ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
   in
   let total = CM.total_bytes (CM.analyze serial.LL.llc) in
   p "serial: past an o-iteration the score charges x's re-reads"
@@ -651,7 +685,8 @@ let () =
       let spilling = cc_wgrad ((capacity / per_block) + 2)
       and fitting = cc_wgrad (max 1 (capacity / per_block / 2)) in
       let cc_rank ?cache_capacity_bytes (o : LL.optimized) =
-        Cost_model_fixtures.ranking_seconds ~peak_flops ~peak_memory_bandwidth ?cache_capacity_bytes
+        let rates = { CM.no_rates with capacity = cache_capacity_bytes } in
+        Cost_model_fixtures.ranking_seconds ~peak_flops ~peak_memory_bandwidth ~rates
           ?max_resident_threads:residency ~is_global:(CM.global_in o) o.LL.llc
       in
       let working_set (o : LL.optimized) =

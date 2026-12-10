@@ -205,12 +205,30 @@ let staged_kernel ~tag ~nb ~nw ~ns =
 let peak = 1024.
 let issue = 256.
 
-let legs ?staged_copies ?idle_copies ?direct_loads ?staged_copy_rate ?staged_idle_rate ?(fill = fm)
-    code =
-  CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak ~issue_rate:issue
-    ~launch:(fill, CM.launch_contexts code)
-    ?staged_copies ?idle_copies ?direct_loads ?staged_copy_rate ?staged_idle_rate (CM.analyze code)
-    None
+let legs ?(staged_copies = []) ?(idle_copies = []) ?(direct_loads = []) ?staged_copy_rate
+    ?staged_idle_rate ?(fill = fm) code =
+  let rates =
+    {
+      CM.no_rates with
+      scalar_rate = Some issue;
+      fill = Some fill;
+      copy_rate = staged_copy_rate;
+      idle_rate = staged_idle_rate;
+    }
+  in
+  let counts =
+    {
+      (CM.counts_of (CM.analyze code)) with
+      contexts = CM.launch_contexts code;
+      staged_copies;
+      idle_copies;
+      direct_loads;
+    }
+  in
+  let { CM.compute; memory } =
+    CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak rates counts
+  in
+  (compute, memory)
 
 let legs_equal (c1, m1) (c2, m2) = Option.equal Float.equal c1 c2 && Option.equal Float.equal m1 m2
 let ctx_list copies = List.map copies ~f:(fun c -> (c.CM.sc_blocks, c.CM.sc_threads, c.CM.sc_bytes))
@@ -479,11 +497,11 @@ let () =
   in
   let mma_leg fill =
     let s = CM.analyze mma in
-    fst
-      (CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak ~issue_rate:issue
-         ~mma_flops:s.CM.flops
-         ~launch:(fill, CM.launch_contexts mma)
-         s None)
+    let rates = { CM.no_rates with scalar_rate = Some issue; fill = Some fill } in
+    let counts =
+      { (CM.counts_of s) with contexts = CM.launch_contexts mma; mma_flops = s.CM.flops }
+    in
+    (CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak rates counts).compute
   in
   let one_lane =
     {
@@ -872,7 +890,9 @@ let () =
   let s = CM.analyze ir_2d_inside in
   let bars = CMF.workgroup_barriers ir_2d_inside in
   let leg ?barrier_rate () =
-    fst (CM.ranking_legs_of ~peak_flops:1e12 ~issue_rate:1e12 ~barriers:bars ?barrier_rate s None)
+    let rates = { CM.no_rates with scalar_rate = Some 1e12; sync_rate = barrier_rate } in
+    let counts = { (CM.counts_of s) with barriers = bars } in
+    (CM.ranking_legs_of ~peak_flops:1e12 rates counts).compute
   in
   let l_none = leg () and l_zero = leg ~barrier_rate:0. () and l_pos = leg ~barrier_rate:1e9 () in
   p "None and 0. barrier_rate leave ranking_legs_of bitwise identical"

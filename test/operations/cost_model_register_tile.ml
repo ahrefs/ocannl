@@ -120,10 +120,22 @@ let () =
     (Poly.equal (loads (excess c22 s22)) [ (nb, nw, steps *. 2.) ]);
   (* The legs: the 2-by-4 context fills 8 / (4 * 64) = 1/32 of the device. *)
   let peak = 1024. and issue = 256. in
-  let legs ?shared_loads ?shared_load_rate ?(fill = fm) code =
-    CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak ~issue_rate:issue
-      ~launch:(fill, CM.launch_contexts code)
-      ?shared_loads ?shared_load_rate (CM.analyze code) None
+  let legs ?(shared_loads = []) ?shared_load_rate ?(fill = fm) code =
+    let rates =
+      {
+        CM.no_rates with
+        scalar_rate = Some issue;
+        fill = Some fill;
+        shared_rate = shared_load_rate;
+      }
+    in
+    let counts =
+      { (CM.counts_of (CM.analyze code)) with contexts = CM.launch_contexts code; shared_loads }
+    in
+    let { CM.compute; memory } =
+      CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak rates counts
+    in
+    (compute, memory)
   in
   let legs_equal (c1, m1) (c2, m2) =
     Option.equal Float.equal c1 c2 && Option.equal Float.equal m1 m2
