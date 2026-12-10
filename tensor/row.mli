@@ -233,6 +233,10 @@ type constraint_origin = {
 }
 [@@deriving sexp_of]
 
+val param_origin_rhs : string
+(** Sentinel [rhs_name] on {!constraint_origin} entries that mark a parameter terminal, recognized
+    by the solver's uncapped parameter provenance tracking (gh-ocannl-2680). *)
+
 (** An entry implements inequalities [res ⊑ v ⊑ opnd] and/or an equality [v = solved]. [res] and
     [opnd] must be sorted using the [@@deriving compare] comparison. Both entry types are [private]:
     the [is_in_param] propagation invariant ("every [Bounds_*] entry in a flagged entry's [res] is

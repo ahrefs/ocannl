@@ -1066,7 +1066,8 @@ include Bounds_env
 (* gh-ocannl-2680: uncapped parameter provenance, carried beside [is_in_param] along terminals,
    substitutions and [res] links so a Stage7 parameter refusal names the parameter(s) regardless of
    arrival order or [max_shape_error_origins]. *)
-let is_param_origin (o : constraint_origin) = String.equal o.rhs_name "(parameter)"
+let param_origin_rhs = "(parameter)"
+let is_param_origin (o : constraint_origin) = String.equal o.rhs_name param_origin_rhs
 
 let param_sites_of_origin ?(all = false) (origin : constraint_origin list) : param_site list =
   List.filter_map origin ~f:(fun o ->

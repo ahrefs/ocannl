@@ -1921,7 +1921,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
         {
           lhs_name = cur_sh.debug_name;
           lhs_kind = kind;
-          rhs_name = (if is_param then "(parameter)" else cur_sh.debug_name);
+          rhs_name = (if is_param then Row.param_origin_rhs else cur_sh.debug_name);
           rhs_kind = kind;
           operation = Some "terminal";
         }
@@ -3880,7 +3880,7 @@ let set_terminal ?(implicit_input = false) ~is_param (sh : t) =
       {
         lhs_name = sh.debug_name;
         lhs_kind = kind;
-        rhs_name = "(parameter)";
+        rhs_name = Row.param_origin_rhs;
         rhs_kind = kind;
         operation = Some "set_terminal";
       }
