@@ -3991,6 +3991,8 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
     to persistent simdgroup fragments; unsupported backend calls keep the local-array fallback. *)
 let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_level.optimized) :
     Low_level.optimized =
+  (* Bound before [let open Low_level], whose [apply_op : Ops.op -> ...] shadows this module's. *)
+  let apply_loop_op = apply_op in
   let open Low_level in
   (* [Tensorize] currently identifies one micro-kernel site per scheduled routine. Keep contraction
      single-shot to avoid conflating independent accumulator lifetimes if multi-site tensorization
@@ -4004,13 +4006,13 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
 
      On a GPU pipeline (recognized by staged workgroup-shared tiles) the masked tile is placed in
      workgroup-shared memory, where the intrinsics can load it (per-thread [Local] arrays they
-     cannot), with barriers bracketing its lane-0 transfers. At the loop site it is a padded SCRATCH
-     tile staging a second, unmasked fragment (gh-ocannl-1736): lane 0 copies the whole scratch tile
-     into the fragment before the reduction and back after it, the plain region a backend's fragment
-     hook holds in registers across the whole reduction — one load and one store per output tile,
-     where accumulating in the shared tile itself paid a load/store round-trip and a barrier pair
-     per reduction step. Where the hook declines, the renderer's fallbacks address the scratch tile:
-     the per-statement intrinsics against it (the former per-step round-trip), or the lane-0 scalar
+     cannot), with barriers bracketing its transfers. At the loop site it is a padded SCRATCH tile
+     staging a second, unmasked fragment (gh-ocannl-1736): lane 0 copies the whole scratch tile into
+     the fragment before the reduction and back after it, the plain region a backend's fragment hook
+     holds in registers across the whole reduction — one load and one store per output tile, where
+     accumulating in the shared tile itself paid a load/store round-trip and a barrier pair per
+     reduction step. Where the hook declines, the renderer's fallbacks address the scratch tile: the
+     per-statement intrinsics against it (the former per-step round-trip), or the lane-0 scalar
      fallback through the fragment as a local array. The statement site keeps the single masked
      tile: its region would bracket one [Tile_mma], holding nothing across steps. Off a GPU pipeline
      the masked tile is a local array, as before. *)
@@ -4193,14 +4195,14 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
             }
         in
         promoted := Some (fragment, scratch);
-        (* A shared fragment's transfers are lane 0's alone, so they are not aligned with the
-           per-lane geometry the site's companions take ([companion_geometry]): a sibling zeroing or
-           producer wrote [target]'s cells from every lane just before the init-load, and a
-           companion reads them from every lane right after the store-back. The outer barriers order
-           both, as the renderer's lane-0 fallback of a register-resident fragment scope does
-           ([C_syntax]'s [render_mma_fragment_scope]). Without the trailing one, CUDA's unfused
-           pad-masked conv seeds read the target before lane 0 stored it (gh-ocannl-1598: observed
-           at 64 out-channels over a 32-lane workgroup, cifar_resnet's stage-3 convs). *)
+        (* A shared fragment's transfers can have different owners from the per-lane geometry the
+           site's companions take ([companion_geometry]): a sibling zeroing or producer wrote
+           [target]'s cells from every lane just before the init-load, and a companion reads them
+           from every lane right after the store-back. The outer barriers order both, as the
+           renderer's lane-0 fallback of a register-resident fragment scope does ([C_syntax]'s
+           [render_mma_fragment_scope]). Without the trailing one, CUDA's unfused pad-masked conv
+           seeds read the target before lane 0 stored it (gh-ocannl-1598: observed at 64
+           out-channels over a 32-lane workgroup, cifar_resnet's stage-3 convs). *)
         let reduction =
           match scratch with
           | None -> [ reloop body ]
@@ -4241,10 +4243,22 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
               [ copy ~into:fragment ~from:scratch; reloop body; copy ~into:scratch ~from:fragment ]
         in
         let tile = Option.value scratch ~default:fragment in
+        let init = transfer ~tile ~into_fragment:true in
+        let init =
+          match scratch with
+          | None -> lane0 simd_width init
+          | Some _ ->
+              (* Split also guards the final partial chunk, including a tile narrower than the
+                 workgroup. Its substitution covers the target, scratch and pad masks. *)
+              let columns, _, _ =
+                split ~axis:fj ~factor:simd_width ~outer:Serial ~inner:Workgroup
+              in
+              apply_loop_op init columns
+        in
         Some
           (unflat_lines
              ((if shared_frag then [ Workgroup_barrier ] else [])
-             @ [ lane0 simd_width (transfer ~tile ~into_fragment:true) ]
+             @ [ init ]
              @ (if shared_frag then [ Workgroup_barrier ] else [])
              @ reduction
              @ (if shared_frag then [ Workgroup_barrier ] else [])

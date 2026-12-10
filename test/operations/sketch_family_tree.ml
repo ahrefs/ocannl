@@ -74,8 +74,8 @@ let gpu_plain_limits =
   }
 
 (* Staged-layout and pipelining advertisements switch on the twin seeding: a swizzled twin per
-   staged seed whose tile rows span power-of-two 16-byte units, and a depth twin per fully dividing
-   staged seed. *)
+   staged seed whose tile rows span power-of-two 16-byte units, and depth twins for eligible staged
+   geometries, including padded loop sites. *)
 let gpu_full_limits =
   {
     Ir.Backend_intf.no_hardware_limits with
@@ -1102,6 +1102,8 @@ let () =
     section "out-projection gpu staged+depth" ~is_gpu:true ~is_cpu:false ~limits:gpu_full_limits
       opt_o
   in
+  Verdict.p_all "out-projection: a padded depth twin has another inner K block to prefetch"
+    o_gpu_seeds ~f:(fun p -> p.Autotune.sk_depth = 1 || p.Autotune.sk_bk < ee);
   tree_section "out-projection cpu" ~is_gpu:false ~is_cpu:true ~limits:cpu_limits opt_o o_cpu_seeds;
   tree_section "out-projection gpu staged+depth" ~is_gpu:true ~is_cpu:false ~limits:gpu_full_limits
     opt_o o_gpu_seeds;
