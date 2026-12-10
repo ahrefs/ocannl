@@ -381,7 +381,10 @@ files.
   `upload_slot` bump-packs them first-fit into `context.upload_arenas`: first arena exact, later
   ones doubling. The doubling sums only arenas the uploading value holds a tenant of: summing the
   whole lineage made `k` simultaneously held forks, each uploading one node, mint `2^k - 1` nodes'
-  worth (gh-ocannl-1204). The arenas are shared by the values `evolve_with_buffer` derives (one `finalized`
+  worth (gh-ocannl-1204). When the speculative capacity hits typed device OOM, `upload_slot`
+  retries once at the node's exact size and records the capacity that succeeded (gh-ocannl-2749).
+  `set_values_pool_coalescing` injects a limit that fits the smaller upload after a full arena.
+  The arenas are shared by the values `evolve_with_buffer` derives (one `finalized`
   flag along a linear chain) and fresh in `make_child`. Uploading into an earlier value forks an
   independent release flag; `upload_arenas.pool_owners` reference-counts the pools those sibling
   leaves share (gh-ocannl-1173). Linear uploads supersede their intermediate values without retaining
