@@ -2,6 +2,9 @@ lone default param alpha: Shape_error: You forgot to specify the hidden dimensio
 lone default param alpha: refused with a Shape_error: true
 lone default param alpha: message names expected facts: true
 lone default param alpha: message omits old vague text: true
+default param with a punctuated name: Shape_error: You forgot to specify the hidden dimension(s): parameter "block.weight" (output) is left unsized (an unsolved operand variable bound)
+default param with a punctuated name: refused with a Shape_error: true
+default param with a punctuated name: message names expected facts: true
 lone uniform1 param beta: Shape_error: You forgot to specify the hidden dimension(s): parameter "beta" (output) is left unsized (no sizing bound)
 lone uniform1 param beta: refused with a Shape_error: true
 lone uniform1 param beta: message names expected facts: true
@@ -14,10 +17,13 @@ neg of uniform1 param delta (inherited row flag): Shape_error: You forgot to spe
 neg of uniform1 param delta (inherited row flag): refused with a Shape_error: true
 neg of uniform1 param delta (inherited row flag): message names expected facts: true
 neg of uniform1 param delta (inherited row flag): message omits old vague text: true
-empty parameter output in compose: Shape_error: You forgot to specify the hidden dimension(s): parameter "x_hid" (output) closed empty
+empty parameter output in compose: Shape_error: You forgot to specify the hidden dimension(s): parameter "x.hid" (output) closed empty
 empty parameter output in compose: refused with a Shape_error: true
 empty parameter output in compose: message names expected facts: true
 empty parameter output in compose: message omits old vague text: true
+terminal with is_param:false closes to its use site: solved
+terminal with is_param:false closes to its use site: solves: true
+terminal with is_param:false uses ordinary output provenance: true
 register_parameter_output Var<=Var orders: Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameter "my_weight" (output) is left unsized (unsolved operand variable bounds); Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameter "my_weight" (output) is left unsized (unsolved operand variable bounds)
 register_parameter_output Var<=Var: both orders agree and name parameter and bound: true
 two parameters bounding result orders: Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameters "p_a" (output), "p_b" (output) is left unsized (unsolved operand variable bounds); Shape_error: You forgot to specify the hidden dimension(s): an axis constrained by parameters "p_a" (output), "p_b" (output) is left unsized (unsolved operand variable bounds)

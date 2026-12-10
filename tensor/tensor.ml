@@ -1824,7 +1824,7 @@ let%debug7_sexp param ?(require_grad = true) ~t (name : string) ?(more_label = [
   | None -> ());
   Shape.set_terminal
     ~implicit_input:(Option.is_none input_dims && Option.is_none input_axes)
-    ~is_param:(Option.is_some t.diff) t.shape;
+    ~param_name:name ~is_param:(Option.is_some t.diff) t.shape;
   mark_init_cone t;
   remove_fwd_root t;
   !param_postprocess { t with params = Set.singleton (module T) t }

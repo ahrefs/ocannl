@@ -3873,17 +3873,12 @@ let set_scale ~factor delayed_ref_large delayed_ref_small =
             (* Defensive: already caught by the top-of-function row guard. *)
             assert false)
 
-let set_terminal ?(implicit_input = false) ~is_param (sh : t) =
+let set_terminal ?(implicit_input = false) ?param_name ~is_param (sh : t) =
   mark_unused sh.id;
+  let lhs_name = Option.value param_name ~default:sh.debug_name in
+  let rhs_name = if is_param then Row.param_origin_rhs else sh.debug_name in
   let get_origin kind =
-    Row.
-      {
-        lhs_name = sh.debug_name;
-        lhs_kind = kind;
-        rhs_name = Row.param_origin_rhs;
-        rhs_kind = kind;
-        operation = Some "set_terminal";
-      }
+    Row.{ lhs_name; lhs_kind = kind; rhs_name; rhs_kind = kind; operation = Some "set_terminal" }
   in
   if is_param then (
     Row.register_parameter_output sh.output [ get_origin `Output ];
