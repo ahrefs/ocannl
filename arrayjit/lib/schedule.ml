@@ -482,14 +482,11 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
   let llc =
     rewrite_loop ~what:"Schedule.Tensorize" ~sym:i llc ~f:(fun ifc ->
         if simd_width <= 0 then refuse "Schedule.Tensorize: simd_width must be positive";
-        let strip body =
-          List.filter (flat_lines [ body ]) ~f:(function Noop | Comment _ -> false | _ -> true)
-        in
         (* Pad/remainder guards may wrap the inner loops or the accumulation itself; skim them off,
            collecting the conditions for mask parsing below. *)
         let guard_conds = ref [] in
         let rec skim body =
-          match strip body with
+          match nonempty_stmts body with
           | [ If { cond = c, _; body } ] ->
               guard_conds := c :: !guard_conds;
               skim body
@@ -4069,11 +4066,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
   let fallback_axes fallback =
     match fallback with
     | For_loop { index = i; body; _ } -> (
-        match
-          List.filter (flat_lines [ body ]) ~f:(function Noop | Comment _ -> false | _ -> true)
-        with
-        | [ For_loop { index = j; _ } ] -> Some (i, j)
-        | _ -> None)
+        match nonempty_stmts body with [ For_loop { index = j; _ } ] -> Some (i, j) | _ -> None)
     | _ -> None
   in
   let add_symbol idx s =
@@ -4589,7 +4582,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   (* --- Statement-level layout: the last top-level statement writing [target] (the reduction), the
      tail immediately after it. --- *)
   let stmts = flat_lines [ opt.llc ] in
-  let is_real = function Noop | Comment _ -> false | _ -> true in
+  let is_real s = match classify_statement s with Benign -> false | _ -> true in
   let writer_idcs =
     List.filter_mapi stmts ~f:(fun i s -> if is_real s && writes_tn target s then Some i else None)
   in
@@ -4616,7 +4609,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
      the identity tuple, elementwise, all reads of [target] at that same tuple. --- *)
   let rec parse_tail loops = function
     | For_loop { index; from_ = 0; to_; axis = Serial; body; _ } -> (
-        match List.filter (flat_lines [ body ]) ~f:is_real with
+        match nonempty_stmts body with
         | [ single ] -> parse_tail ((index, to_ + 1) :: loops) single
         | _ -> fail "the epilogue tail must be a perfect nest with a single statement per level")
     | Set { tn; idcs; llsc; debug } -> (List.rev loops, tn, idcs, llsc, debug)
@@ -5273,11 +5266,6 @@ let accumulated_product ~tn ~idcs (llsc : Low_level.scalar_t) =
   in
   Option.both (read x) (read y)
 
-let non_trivial stmts =
-  List.filter (Low_level.flat_lines stmts) ~f:(function
-    | Low_level.Noop | Low_level.Comment _ -> false
-    | _ -> true)
-
 let mentions_sym sym idcs = Array.exists idcs ~f:(Indexing.axis_index_mentions_symbol sym)
 
 (* The score nest of the fold's scan body: [for j { S[j] := 0; for d { S[j] += x * y }; S[j] :=
@@ -5288,14 +5276,14 @@ let fold_score_nest ~s_tile (stmt : Low_level.t) =
   | For_loop { index = j; from_ = 0; to_; body; axis = Serial } -> (
       let at = [| Indexing.Iterator j |] in
       let is_cell tn idcs = Tn.equal tn s_tile && Array.equal Indexing.equal_axis_index idcs at in
-      match non_trivial [ body ] with
+      match nonempty_stmts body with
       | [
        Set { tn = z; idcs = zi; llsc = Constant 0.; _ };
        For_loop { index = d; from_ = 0; to_ = d_to; body = acc; axis = Serial };
        Set { tn = c; idcs = ci; llsc = chain; _ };
       ]
         when is_cell z zi && is_cell c ci -> (
-          match non_trivial [ acc ] with
+          match nonempty_stmts acc with
           | [ Set { tn; idcs; llsc; _ } ] when is_cell tn idcs ->
               let* x, y = accumulated_product ~tn ~idcs llsc in
               Some (j, to_, d, d_to, x, y, chain)
@@ -5308,9 +5296,9 @@ let fold_value_nest ~s_tile ~u_tile (stmt : Low_level.t) =
   let open Low_level in
   match stmt with
   | For_loop { index = e; from_ = 0; to_ = e_to; body; axis = Serial } -> (
-      match non_trivial [ body ] with
+      match nonempty_stmts body with
       | [ For_loop { index = j; from_ = 0; to_ = j_to; body; axis = Serial } ] -> (
-          match non_trivial [ body ] with
+          match nonempty_stmts body with
           | [ Set { tn; idcs = [| Indexing.Iterator e' |]; llsc; _ } ]
             when Tn.equal tn u_tile && Indexing.equal_symbol e e' -> (
               let* x, y = accumulated_product ~tn ~idcs:[| Indexing.Iterator e |] llsc in
@@ -5334,7 +5322,7 @@ let find_fold_site (stmt : Low_level.t) : fold_site option =
         let fl =
           { index = fc.index; from_ = fc.from_; to_ = fc.to_; body = fc.body; axis = fc.axis }
         in
-        match non_trivial [ fc.body ] with
+        match nonempty_stmts fc.body with
         | [ (For_loop _ as inner) ] -> descend (fl :: rows) inner
         | body -> Some (List.rev (fl :: rows), body))
     | _ -> None
@@ -5342,7 +5330,7 @@ let find_fold_site (stmt : Low_level.t) : fold_site option =
   let* rows, body = descend [] stmt in
   let init_of = function
     | For_loop { index; from_ = 0; body; axis = Serial; _ } -> (
-        match non_trivial [ body ] with
+        match nonempty_stmts body with
         | [ Set { tn; idcs = [| Indexing.Iterator i |]; llsc = Constant 0.; _ } ]
           when Indexing.equal_symbol i index ->
             Option.map (Online_softmax.fold_tile_role tn) ~f:(fun role -> (role, tn))
@@ -5358,7 +5346,7 @@ let find_fold_site (stmt : Low_level.t) : fold_site option =
         | (`Numerator, u), (`Scores, s) | (`Scores, s), (`Numerator, u) -> Some (s, u)
         | _ -> None
       in
-      let stmts = non_trivial [ sc.body ] in
+      let stmts = nonempty_stmts sc.body in
       let* _, _, _, _, x, y, _ = List.find_map stmts ~f:(fold_score_nest ~s_tile) in
       (* The query row: the loop exactly one score operand indexes -- the one not reading the key
          block. *)
@@ -5413,7 +5401,7 @@ let rec retile ~pairs (llc : Low_level.t) : Low_level.t =
 let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_level.optimized =
   let open Low_level in
   let fail msg = refuse ("Schedule.Fold_mma: " ^ msg) in
-  let stmts = non_trivial [ opt.llc ] in
+  let stmts = nonempty_stmts opt.llc in
   let site =
     match
       List.filter_map stmts ~f:(fun stmt ->
@@ -5611,7 +5599,7 @@ let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_
                 sc with
                 carried =
                   List.map sc.carried ~f:(fun c -> { c with init = map_scalar ~fidx:q_sub c.init });
-                body = unflat_lines (List.concat_map (non_trivial [ sc.body ]) ~f:body_stmt);
+                body = unflat_lines (List.concat_map (nonempty_stmts sc.body) ~f:body_stmt);
               };
           ]
       | stmt -> [ per_row stmt ])
@@ -6495,11 +6483,6 @@ let fragment_tiles ~(into : Tn.t -> bool) (c : Low_level.t) : Low_level.t list =
   in
   List.rev (go [] c)
 
-let nonempty_lines (c : Low_level.t) : Low_level.t list =
-  List.filter (Low_level.flat_lines [ c ]) ~f:(function
-    | Low_level.Noop | Low_level.Comment _ -> false
-    | _ -> true)
-
 let recognize_fragment_scope ~(fragments : Set.M(Tn).t) (c : Low_level.t) :
     Low_level.fragment_region option =
   Option.filter (Low_level.fragment_region c) ~f:(fun r ->
@@ -6568,7 +6551,7 @@ let fragment_scope_violations (opt : Low_level.optimized) : fragment_scope_viola
       match c with
       | Tile_mma _ -> ()
       | Seq _ ->
-          let lines = Array.of_list (nonempty_lines c) in
+          let lines = Array.of_list (nonempty_stmts c) in
           let len = Array.length lines in
           Array.iteri lines ~f:(fun p s ->
               match Low_level.fragment_transfer ~into_fragment:true s with
@@ -7004,9 +6987,6 @@ let rec loops_in (llc : Low_level.t) =
 and scalar_loops (llsc : Low_level.scalar_t) =
   Low_level.exists_scalar_children ~stmt:loops_in ~scalar:scalar_loops llsc
 
-let strip_comments stmts =
-  List.filter stmts ~f:(function Low_level.Noop | Low_level.Comment _ -> false | _ -> true)
-
 (* A preamble REDUCTION (gh-ocannl-1124): one serial loop from 0 whose body is a single loop-free
    accumulation into a scope local, [for e { acc := acc op contrib(e) }] -- the fused attention
    backward's [dp = sum_e dO . v] ahead of the dQ and dK nests' channel loop. Its symbol and extent.
@@ -7022,7 +7002,7 @@ let strip_comments stmts =
 let preamble_reduction (llc : Low_level.t) : (Indexing.symbol * int) option =
   match llc with
   | For_loop { index; from_ = 0; to_; body; axis = Serial } when to_ >= 0 -> (
-      match strip_comments (Low_level.flat_lines [ body ]) with
+      match Low_level.nonempty_stmts body with
       | [ Set_local (id, llsc) ]
         when Online_softmax.reassociable_local id.Low_level.tn
              && (not (scalar_loops llsc))
@@ -7061,7 +7041,7 @@ let path_loops ?(lanes = false) ?(preamble_reductions = false) (nest : Low_level
     match llc with
     | For_loop fc -> (
         let acc = llc :: acc in
-        match strip_comments (flat_lines [ fc.body ]) with
+        match nonempty_stmts fc.body with
         | [ single ] -> go single acc
         | stmts when lanes -> (
             match List.rev stmts with
@@ -7083,7 +7063,7 @@ let lane_preamble_reductions ~lane (nest : Low_level.t) : (Indexing.symbol * int
   let path = path_loops ~lanes:true ~preamble_reductions:true nest in
   List.concat_map path ~f:(function
     | For_loop fc -> (
-        match List.rev (strip_comments (flat_lines [ fc.body ])) with
+        match List.rev (nonempty_stmts fc.body) with
         | For_loop inner :: (_ :: _ as rev_preamble) when Indexing.equal_symbol inner.index lane ->
             List.filter_map (List.rev rev_preamble) ~f:preamble_reduction
         | _ -> [])
@@ -8238,7 +8218,9 @@ let fold_mma_schedule ~(limits : Backend_intf.hardware_limits) (opt : Low_level.
       ~equal:Backend_intf.equal_mma_format_triple
   in
   let* site =
-    match non_trivial [ opt.Low_level.llc ] with [ stmt ] -> find_fold_site stmt | _ -> None
+    match Low_level.nonempty_stmts opt.Low_level.llc with
+    | [ stmt ] -> find_fold_site stmt
+    | _ -> None
   in
   let q_loop =
     List.find_exn site.fs_rows ~f:(fun r -> Indexing.equal_symbol r.index site.fs_query)
@@ -8246,7 +8228,7 @@ let fold_mma_schedule ~(limits : Backend_intf.hardware_limits) (opt : Low_level.
   let f32 (tn : Tn.t) = Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single in
   let scan_stmts =
     List.concat_map site.fs_body ~f:(function
-      | Low_level.Scan_loop sc -> non_trivial [ sc.body ]
+      | Low_level.Scan_loop sc -> Low_level.nonempty_stmts sc.body
       | _ -> [])
   in
   let* _, j_to, _, d_to, (x_tn, _), (y_tn, _), _ =
@@ -9133,9 +9115,7 @@ let mapping_of_loops extents (sched : schedule) : int * int =
    statement's own loops. *)
 let statement_mappings (llc : Low_level.t) (sched : schedule) : (int * int) list =
   let open Low_level in
-  let stmts =
-    List.filter (flat_lines [ llc ]) ~f:(function Noop | Comment _ -> false | _ -> true)
-  in
+  let stmts = nonempty_stmts llc in
   List.map stmts ~f:(fun stmt ->
       let extents = Hashtbl.create (module Indexing.Symbol) in
       let rec loops () (llc : t) =
@@ -9334,7 +9314,7 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
      when it is opaque to the analysis -- splits the zero off whenever it may touch the node (review
      round 2): the zero then shares the serial unit's fate instead of the preceding segment's. *)
   let scratch_zero (u : funit) =
-    match List.filter u.f_stmts ~f:(function Low_level.Noop | Comment _ -> false | _ -> true) with
+    match List.concat_map u.f_stmts ~f:Low_level.nonempty_stmts with
     | [ Low_level.Zero_out tn ] when not (Tn.Placements.is_materialized_peek plc tn) -> Some tn
     | _ -> None
   in
