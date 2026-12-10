@@ -449,7 +449,10 @@ files.
   terminal through `update_dim_is_param`/`update_row_is_param` -- passes down the recorded `res`
   links (`flag_dims_in_param`, `flag_rows_in_param`), so a flagged entry's results are always
   flagged. Every rebuild of an existing dimension entry keeps its `Total_elems` mark
-  (`has_uniq_constr_unless`), by record update; only a fresh entry starts unmarked.
+  (`has_uniq_constr_unless`), by record update; only a fresh entry starts unmarked. Both rules are
+  now held by type (gh-ocannl-2679): `dim_entry` and `row_entry` are `private` (sealed inside
+  `Bounds_env` in `tensor/row.ml`), so only `mark_*_in_param` and `add_*_bound_edge` can raise
+  `is_in_param` or add to `res`, and `update_bounds_*` preserves the flag and mark.
   `test/operations/row_var_var_bounds` pins both rules in both arrival orders; later
   decompositions of these solvers must keep them.
 - Implicit (omitted) row specs are shared and safe-to-guess; an explicit `...` stays strict; row

@@ -1085,7 +1085,7 @@ let test_plain_concat_bounds () =
         let total v n : Row.constraint_ =
           Row.Rows_constr
             {
-              r = [ closed [ Row.Var v; Row.Var w ] ];
+              r = One_row (closed [ Row.Var v; Row.Var w ]);
               constr = Total_elems { numerator = Num_elems n; divided_by = []; keep_axis = false };
               origin = dummy_origin;
             }

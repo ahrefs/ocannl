@@ -41,7 +41,7 @@ let repeated ~n ~w_size ~rest =
   let _, env =
     solve
       [
-        Row.Rows_constr { r = [ open_row [ Var w ] r1 ]; constr = total n; origin };
+        Row.Rows_constr { r = One_row (open_row [ Var w ] r1); constr = total n; origin };
         Row_eq { r1 = open_row [] r1; r2 = open_row [ Var w ] r2; origin };
       ]
   in
@@ -79,7 +79,9 @@ let test_closed_row () =
   Stdio.printf "A closed row against two divided_by variables:\n";
   let w = Row.get_var () and v = Row.get_var () in
   let cs =
-    [ Row.Rows_constr { r = [ closed_row [] ]; constr = total ~divided_by:[ w; v ] 1; origin } ]
+    [
+      Row.Rows_constr { r = One_row (closed_row []); constr = total ~divided_by:[ w; v ] 1; origin };
+    ]
   in
   let remaining, env = solve cs in
   p "1 / (w * v) over the empty row solves w = v = 1" (is_value env w 1 && is_value env v 1);
@@ -89,7 +91,7 @@ let test_closed_row () =
       solve
         [
           Row.Rows_constr
-            { r = [ closed_row [ dim 4 ] ]; constr = total ~divided_by:[ w; w ] 6; origin };
+            { r = One_row (closed_row [ dim 4 ]); constr = total ~divided_by:[ w; w ] 6; origin };
         ])
 
 let () =

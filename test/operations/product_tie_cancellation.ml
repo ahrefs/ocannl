@@ -141,14 +141,14 @@ let value env v = Row.get_dim_val env v
 
 (* The hand-built constraint leaves [v] free and nothing to wait on. *)
 let discharged name constr row v =
-  let cs = [ Row.Rows_constr { r = [ row ]; constr; origin } ] in
+  let cs = [ Row.Rows_constr { r = One_row row; constr; origin } ] in
   let remaining, env = solve cs in
   p name (Option.is_none (value env v));
   p_empty (name ^ ", nothing left to wait on") ~over:cs remaining
 
 let refused name constr row =
   refused_with name ~sub:"Total_elems" (fun () ->
-      ignore (solve [ Row.Rows_constr { r = [ row ]; constr; origin } ]))
+      ignore (solve [ Row.Rows_constr { r = One_row row; constr; origin } ]))
 
 let test_on_hand_built_constraints () =
   Stdio.printf "Hand-built constraints:\n";
@@ -172,7 +172,7 @@ let test_on_hand_built_constraints () =
       [
         Rows_constr
           {
-            r = [ closed_row [ Var w; Var v ] ];
+            r = One_row (closed_row [ Var w; Var v ]);
             constr = strided ~coeff:1 ~denom:1 ~divided_by:[] v;
             origin;
           };
@@ -186,7 +186,7 @@ let test_on_hand_built_constraints () =
       [
         Rows_constr
           {
-            r = [ closed_row [] ];
+            r = One_row (closed_row []);
             constr = strided ~round_up:true ~coeff:2 ~denom:1 ~divided_by:[ v ] v;
             origin;
           };
@@ -198,7 +198,7 @@ let test_on_hand_built_constraints () =
     [
       Row.Rows_constr
         {
-          r = [ closed_row [ Var v ] ];
+          r = One_row (closed_row [ Var v ]);
           constr = strided ~coeff:1 ~denom:1 ~divided_by:[] v;
           origin;
         };
@@ -216,7 +216,7 @@ let test_on_hand_built_constraints () =
   let cs =
     [
       Row.Rows_constr
-        { r = [ open_row ]; constr = strided ~coeff:1 ~denom:1 ~divided_by:[] u; origin };
+        { r = One_row open_row; constr = strided ~coeff:1 ~denom:1 ~divided_by:[] u; origin };
       Terminal_row (false, open_row, origin);
     ]
   in
@@ -244,7 +244,7 @@ let packed_coefficient_waits () =
         keep_axis = false;
       }
   in
-  let cs = [ Row.Rows_constr { r = [ closed_row [ dim 9 ] ]; constr; origin } ] in
+  let cs = [ Row.Rows_constr { r = One_row (closed_row [ dim 9 ]); constr; origin } ] in
   let remaining, env = solve cs in
   p "Stage1 leaves the packed coefficient unread and its block count unsolved"
     (!forced = 0 && Option.is_none (value env v));

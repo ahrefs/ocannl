@@ -26,7 +26,9 @@ let check label ~stage ~constr ~want =
   let vars = List.map want ~f:(fun _ -> Row.get_var ()) in
   let row = closed (List.map vars ~f:(fun v -> Row.Var v)) in
   let pending, env =
-    Row.solve_inequalities ~stage [ Row.Rows_constr { r = [ row ]; constr; origin } ] Row.empty_env
+    Row.solve_inequalities ~stage
+      [ Row.Rows_constr { r = One_row row; constr; origin } ]
+      Row.empty_env
   in
   p_all2
     (label ^ ": every variable takes its own size")

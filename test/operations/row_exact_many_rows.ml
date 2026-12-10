@@ -2,15 +2,14 @@ open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 
-(* gh-ocannl-2635: [apply_rows_constraint] answers an [Exact] of one axis over rows with several row
-   variables by peeling the last row while it is empty: a closed empty row is dropped, an empty
-   input-kind row variable is closed empty, then the rest is solved again. Each peel recursed one
-   level deeper, and a guard at depth 16 returned no constraints and the unchanged environment: the
-   constraint was neither applied nor retained, so the output row variable stayed open. The
-   recursion needs no bound, since every peel shortens the row list. Each case puts two empty
-   output-kind row variables in front of [n] peelable rows; the last output variable must take the
-   one axis and the first must close empty, for every [n], below the old bound and past it. These
-   are solver tests, with no backend. *)
+(* gh-ocannl-2635, gh-ocannl-2679: [apply_rows_constraint] answers an [Exact] of one axis over a
+   multi-variable [Row.row_group] by peeling trailing empty rows: a closed empty row is dropped, an
+   empty input-kind row variable is closed empty, and the remaining prefix is solved structurally.
+   [Row.row_group] bounds [Rows_constr.r] to at most three rows ([One_row | Two_rows | Three_rows])
+   by construction, making the old 19+/66-row hand-built lists unrepresentable at compile time and
+   making [apply_rows_constraint] non-recursive (at most two peels: [Three_rows] -> [Two_rows] ->
+   [One_row]). These cases pin every representable peel shape of [row_group]. Solver tests, with no
+   backend. *)
 
 let origin : Row.constraint_origin list = []
 let size = 5
@@ -36,24 +35,23 @@ let show = function
       ^ String.concat ~sep:"; " (List.map sizes ~f:(Option.value_map ~default:"?" ~f:Int.to_string))
       ^ "]"
 
-let check ~peel ~n =
-  let label = Printf.sprintf "%s x %d" peel n in
+let constr = Row.Exact [ Row.get_default_dim ~d:size () ]
+
+let check_two_outputs ~peel_kind ~label =
   Row.reset_transient ();
   let first, a = empty_var ~sh_id:1 `Output in
   let last, b = empty_var ~sh_id:2 `Output in
-  let peeled, peeled_vars =
-    List.unzip
-    @@ List.init n ~f:(fun i ->
-        match peel with
-        | "closed" -> (closed_empty, None)
-        | _ ->
-            let r, v = empty_var ~sh_id:(3 + i) `Input in
-            (r, Some v))
+  let rows, peeled_var =
+    match peel_kind with
+    | `None -> (Row.Two_rows (first, last), None)
+    | `Closed -> (Row.Three_rows (first, last, closed_empty), None)
+    | `Input ->
+        let inp, v = empty_var ~sh_id:3 `Input in
+        (Row.Three_rows (first, last, inp), Some v)
   in
-  let constr = Row.Exact [ Row.get_default_dim ~d:size () ] in
   let _pending, env =
     Row.solve_inequalities ~stage:Stage1
-      [ Row.Rows_constr { r = first :: last :: peeled; constr; origin } ]
+      [ Row.Rows_constr { r = rows; constr; origin } ]
       Row.empty_env
   in
   Stdio.printf "%s: first %s, last %s\n" label
@@ -65,13 +63,75 @@ let check ~peel ~n =
   p
     (label ^ ": the first output row closes empty")
     ([%equal: int option list option] (solved_sizes env a) (Some []));
-  match List.filter_opt peeled_vars with
-  | [] -> (* Closed rows, or no rows peeled: no input variable to close. *) ()
-  | input_vars ->
-      p_all (label ^ ": every peeled input row closes empty") input_vars ~f:(fun v ->
-          [%equal: int option list option] (solved_sizes env v) (Some []))
+  Option.iter peeled_var ~f:(fun v ->
+      p
+        (label ^ ": the peeled input row closes empty")
+        ([%equal: int option list option] (solved_sizes env v) (Some [])))
 
-(* 16 peels stayed under the old guard; 17 is the first that reached it. *)
+(* Two peels from [Three_rows] down to [One_row], or one peel dropping to a single open row: the
+   peeled inputs close empty at Stage1 and the surviving output variable receives [Exact [size]],
+   closing to [size] through the closing stages. *)
+let check_peel_to_single ~mid_kind ~label =
+  Row.reset_transient ();
+  let out, o = empty_var ~sh_id:1 `Output in
+  let inp_last, i_last = empty_var ~sh_id:3 `Input in
+  let rows, mid_var =
+    match mid_kind with
+    | `Closed -> (Row.Three_rows (out, closed_empty, inp_last), None)
+    | `Input ->
+        let mid, v = empty_var ~sh_id:2 `Input in
+        (Row.Three_rows (out, mid, inp_last), Some v)
+  in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      [ Row.Rows_constr { r = rows; constr; origin }; Row.Shape_row (out, origin) ]
+      Row.empty_env
+  in
+  let _pending, env =
+    Row.solve_closing_stages
+      ~stages:[ Stage2; Stage3; Stage4; Stage5; Stage6a; Stage6b; Stage7 ]
+      pending env
+  in
+  Stdio.printf "%s: output %s\n" label (show (solved_sizes env o));
+  p
+    (label ^ ": the surviving output row takes the axis")
+    ([%equal: int option list option] (solved_sizes env o) (Some [ Some size ]));
+  p
+    (label ^ ": the trailing input row closes empty")
+    ([%equal: int option list option] (solved_sizes env i_last) (Some []));
+  Option.iter mid_var ~f:(fun v ->
+      p
+        (label ^ ": the middle input row closes empty")
+        ([%equal: int option list option] (solved_sizes env v) (Some [])))
+
+(* The [Shape] layout: [Three_rows (batch, output, input)]. *)
+let check_shape_triple () =
+  Row.reset_transient ();
+  let batch, b = empty_var ~sh_id:1 `Batch in
+  let out, o = empty_var ~sh_id:2 `Output in
+  let inp, i = empty_var ~sh_id:3 `Input in
+  let _pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      [ Row.Rows_constr { r = Three_rows (batch, out, inp); constr; origin } ]
+      Row.empty_env
+  in
+  Stdio.printf "shape triple: batch %s, output %s, input %s\n"
+    (show (solved_sizes env b))
+    (show (solved_sizes env o))
+    (show (solved_sizes env i));
+  p "shape triple: batch closes empty"
+    ([%equal: int option list option] (solved_sizes env b) (Some []));
+  p "shape triple: output takes the axis"
+    ([%equal: int option list option] (solved_sizes env o) (Some [ Some size ]));
+  p "shape triple: input closes empty"
+    ([%equal: int option list option] (solved_sizes env i) (Some []))
+
 let () =
-  List.iter [ "closed"; "input" ] ~f:(fun peel ->
-      Verdict.case peel (fun () -> List.iter [ 0; 16; 17; 64 ] ~f:(fun n -> check ~peel ~n)))
+  Verdict.case "two outputs" (fun () ->
+      check_two_outputs ~peel_kind:`None ~label:"two outputs (0 peels)";
+      check_two_outputs ~peel_kind:`Closed ~label:"two outputs + closed (1 peel)";
+      check_two_outputs ~peel_kind:`Input ~label:"two outputs + input (1 peel)");
+  Verdict.case "peel to single" (fun () ->
+      check_peel_to_single ~mid_kind:`Closed ~label:"output + closed + input (1 peel to single var)";
+      check_peel_to_single ~mid_kind:`Input ~label:"output + input + input (2 peels)");
+  Verdict.case "shape triple" check_shape_triple

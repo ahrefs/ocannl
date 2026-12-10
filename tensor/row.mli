@@ -234,8 +234,11 @@ type constraint_origin = {
 [@@deriving sexp_of]
 
 (** An entry implements inequalities [res ⊑ v ⊑ opnd] and/or an equality [v = solved]. [res] and
-    [opnd] must be sorted using the [@@deriving compare] comparison. *)
-type dim_entry =
+    [opnd] must be sorted using the [@@deriving compare] comparison. Both entry types are [private]:
+    the [is_in_param] propagation invariant ("every [Bounds_*] entry in a flagged entry's [res] is
+    flagged") and [has_uniq_constr_unless] preservation are held by [Row]'s sealed writers
+    (gh-ocannl-2679). *)
+type dim_entry = private
   | Solved_dim of dim
   | Bounds_dim of {
       is_in_param : bool;
@@ -250,7 +253,7 @@ type dim_entry =
     }
 [@@deriving sexp_of]
 
-type row_entry =
+type row_entry = private
   | Solved_row of t
   | Bounds_row of {
       is_in_param : bool;
@@ -262,6 +265,15 @@ type row_entry =
     }
 [@@deriving sexp_of]
 
+(** The non-empty group of at most three rows a {!Rows_constr} constrains: a single row, a pair, or
+    a shape's three rows ([batch; output; input]). Bounding the group in the type eliminates
+    arbitrary-length lists and makes the single-axis [Exact] peel structurally non-recursive
+    (gh-ocannl-2679, gh-ocannl-2635). *)
+type row_group = One_row of t | Two_rows of t * t | Three_rows of t * t * t
+[@@deriving compare, equal, sexp_of]
+
+val row_group_to_list : row_group -> t list
+
 type constraint_ =
   | Dim_eq of { d1 : dim; d2 : dim; origin : constraint_origin list }
   | Dim_size of { dim : dim; size : int; origin : constraint_origin list }
@@ -271,7 +283,7 @@ type constraint_ =
   | Dim_ineq of { res : dim; opnd : dim; from_ : Sexp.t; origin : constraint_origin list }
   | Row_ineq of { res : t; opnd : t; origin : constraint_origin list }
   | Dim_constr of { d : dim; constr : dim_constraint; origin : constraint_origin list }
-  | Rows_constr of { r : t list; constr : row_constraint; origin : constraint_origin list }
+  | Rows_constr of { r : row_group; constr : row_constraint; origin : constraint_origin list }
       (** The constraint applies to the concatenation of the rows. Note: broadcasting does not
           affect the constraint (i.e. there is no "subtyping", it resembles Row_eq). *)
   | Terminal_dim of bool * dim * constraint_origin list

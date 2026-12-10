@@ -222,7 +222,7 @@ let mark_cases stage =
       [
         Row.Rows_constr
           {
-            r = [ Row.get_row_for_var Row.empty_provenance (Row.get_row_var ()) ];
+            r = One_row (Row.get_row_for_var Row.empty_provenance (Row.get_row_var ()));
             constr = total;
             origin;
           };

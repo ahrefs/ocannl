@@ -269,7 +269,7 @@ let () =
             in
             let _, env =
               solve_steps
-                [ [ Row.Rows_constr { r = [ row_var r ]; constr; origin } ] ]
+                [ [ Row.Rows_constr { r = One_row (row_var r); constr; origin } ] ]
                 Row.empty_env
             in
             let xs, env' = dim_chain ~newest_first:true ~len:50 ~value:(dim 2) () in
@@ -300,7 +300,7 @@ let () =
           Row.Total_elems { numerator = Num_elems 12; divided_by = [ x; y ]; keep_axis = false }
         in
         let start =
-          if row then [ [ Row.Rows_constr { r = [ row_var r ]; constr; origin } ] ] else []
+          if row then [ [ Row.Rows_constr { r = One_row (row_var r); constr; origin } ] ] else []
         in
         let unrelated = List.init 51 ~f:(fun i -> [ eq (Var (Row.get_var ())) (dim (i + 1)) ]) in
         let _, env = solve_steps (start @ unrelated) Row.empty_env in
@@ -331,7 +331,7 @@ let () =
           solve_steps
             [
               [
-                Row.Rows_constr { r = [ row_var r ]; constr; origin };
+                Row.Rows_constr { r = One_row (row_var r); constr; origin };
                 Row.Shape_row (row_var r, origin);
               ];
               [ eq (Var x) (dim 3) ];

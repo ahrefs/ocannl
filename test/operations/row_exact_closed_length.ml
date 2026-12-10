@@ -61,12 +61,12 @@ let closed dims : Row.t =
 let stage_name stage = Sexp.to_string (Row.sexp_of_stage stage)
 
 (* Direct solver: an [Exact] over two closed rows, as [wrap]'s batch and output rows. *)
-let solver_case ~stage ~rows ~exact () =
+let solver_case ~stage ~rows:(r1, r2) ~exact () =
   Row.reset_transient ();
   let constr = Row.Exact (List.map exact ~f:dim) in
   let _pending, _env =
     Row.solve_inequalities ~stage
-      [ Row.Rows_constr { r = List.map rows ~f:closed; constr; origin } ]
+      [ Row.Rows_constr { r = Two_rows (closed r1, closed r2); constr; origin } ]
       Row.empty_env
   in
   ()
@@ -87,11 +87,11 @@ let () =
           check_refused
             ("closed rows [2] [3] against Exact [2; 3; 5]" ^ at)
             ~row_len:2 ~exact_len:3
-            (solver_case ~stage ~rows:[ [ 2 ]; [ 3 ] ] ~exact:[ 2; 3; 5 ]);
+            (solver_case ~stage ~rows:([ 2 ], [ 3 ]) ~exact:[ 2; 3; 5 ]);
           check_refused
             ("closed rows [2] [3; 5] against Exact [2; 3]" ^ at)
             ~row_len:3 ~exact_len:2
-            (solver_case ~stage ~rows:[ [ 2 ]; [ 3; 5 ] ] ~exact:[ 2; 3 ]);
+            (solver_case ~stage ~rows:([ 2 ], [ 3; 5 ]) ~exact:[ 2; 3 ]);
           check_solved
             ("closed rows [2] [3; 5] against Exact [2; 3; 5] (control)" ^ at)
-            (solver_case ~stage ~rows:[ [ 2 ]; [ 3; 5 ] ] ~exact:[ 2; 3; 5 ])))
+            (solver_case ~stage ~rows:([ 2 ], [ 3; 5 ]) ~exact:[ 2; 3; 5 ])))

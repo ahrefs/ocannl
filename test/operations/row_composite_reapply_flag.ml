@@ -60,7 +60,7 @@ let check ~stage ~same_pass =
     [
       Row.Dim_eq
         { d1 = Var c; d2 = Affine { stride; over = Var p; conv = None; stride_offset = 0 }; origin };
-      Row.Rows_constr { r = [ open_row rv ]; constr = total; origin };
+      Row.Rows_constr { r = One_row (open_row rv); constr = total; origin };
     ]
   in
   let pending, env =

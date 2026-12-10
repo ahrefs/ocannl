@@ -69,7 +69,7 @@ let check ~label ~stage ~stored ~solve_first ~flank ~incoming ~expect_v ~expect_
              [
                Row.Rows_constr
                  {
-                   r = [ open_row v ];
+                   r = One_row (open_row v);
                    constr = exact (List.map vars ~f:(fun x -> Row.Var x));
                    origin;
                  };
@@ -91,7 +91,7 @@ let check ~label ~stage ~stored ~solve_first ~flank ~incoming ~expect_v ~expect_
          [
            Row.Rows_constr
              {
-               r = [ open_row ~dims:flank_dims v ];
+               r = One_row (open_row ~dims:flank_dims v);
                constr = exact (List.map incoming ~f:dim);
                origin;
              };
@@ -121,8 +121,8 @@ let check_row_eq ~stage =
     ~stage
     ~first:
       [
-        Row.Rows_constr { r = [ open_row w ]; constr = exact [ dim 3; dim 5 ]; origin };
-        Row.Rows_constr { r = [ open_row v ]; constr = exact [ Var x ]; origin };
+        Row.Rows_constr { r = One_row (open_row w); constr = exact [ dim 3; dim 5 ]; origin };
+        Row.Rows_constr { r = One_row (open_row v); constr = exact [ Var x ]; origin };
       ]
     ~second:[ Row.Row_eq { r1 = open_row w; r2 = open_row ~dims:[ dim 5 ] v; origin } ]
     ~v ~expect_v:[ 3 ]
@@ -139,7 +139,7 @@ let check_total ~stage =
       [
         Row.Rows_constr
           {
-            r = [ open_row v ];
+            r = One_row (open_row v);
             constr = Total_elems { numerator = Num_elems 3; divided_by = []; keep_axis = false };
             origin;
           };
@@ -147,7 +147,7 @@ let check_total ~stage =
     ~second:
       [
         Row.Rows_constr
-          { r = [ open_row ~dims:[ dim 5 ] v ]; constr = exact [ dim 3; dim 5 ]; origin };
+          { r = One_row (open_row ~dims:[ dim 5 ] v); constr = exact [ dim 3; dim 5 ]; origin };
       ]
     ~v ~expect_v:[ 3 ] ~expect_vars:[]
 

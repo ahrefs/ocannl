@@ -35,7 +35,7 @@ let test ~early =
         let solve stage cs env = Row.solve_inequalities ~stage cs env in
         let pending, env =
           solve Stage1
-            (Row.Rows_constr { r = [ r ]; constr; origin } :: (if early then [ shape ] else []))
+            (Row.Rows_constr { r = One_row r; constr; origin } :: (if early then [ shape ] else []))
             Row.empty_env
         in
         let pending, env =

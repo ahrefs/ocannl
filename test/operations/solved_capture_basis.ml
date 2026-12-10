@@ -204,7 +204,7 @@ let () =
           Dim_size { dim = Var n; size = 1; origin = [] };
           Rows_constr
             {
-              r = [ row ];
+              r = One_row row;
               constr = Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = false };
               origin = [];
             };
