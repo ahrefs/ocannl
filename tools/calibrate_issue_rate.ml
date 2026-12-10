@@ -22,12 +22,13 @@
    fill fit -- and config-pasteable lines: [model_issue_rate=] (when the fill fit succeeds, the
    reduction-extent sweep's slope over its kernel's fill-normalized operations, or the launch
    sweep's lead rate where there is no such sweep; the raw slope otherwise), [model_fill_threads=]
-   and [model_multiprocessors=] when it succeeds. Exit 1 when no rate fits. Exit 4, with no
-   config-pasteable line, when the fill fit sits at the upper edge of its grid (gh-ocannl-2734):
-   that saturation is only a lower bound, and a pasted [model_fill_threads=] would cap the device
-   there; extend [--candidates] past it, or pass [--admit-upper-edge] to emit the capped fit as a
-   success. Calibrate on an otherwise idle device: the fits read times. Startup chatter goes to
-   stderr. *)
+   and [model_multiprocessors=] when it succeeds. Exit 64 (EX_USAGE) on an argument it rejects --
+   distinct from the 2 of an uncaught exception, so a caller can tell the two apart. Exit 1 when no
+   rate fits. Exit 4, with no config-pasteable line, when the fill fit sits at the upper edge of its
+   grid (gh-ocannl-2734): that saturation is only a lower bound, and a pasted [model_fill_threads=]
+   would cap the device there; extend [--candidates] past it, or pass [--admit-upper-edge] to emit
+   the capped fit as a success. Calibrate on an otherwise idle device: the fits read times. Startup
+   chatter goes to stderr. *)
 
 open Base
 module Cal = Ocannl.Calibrate
@@ -37,7 +38,7 @@ let usage () =
     "usage: calibrate_issue_rate [--m=N] [--n=N] [--ks=K1,K2,...] [--repeats=N] \
      [--multiprocessors=P] [--sizes=S1,S2,...] [--candidates=T1,T2,...] [--admit-upper-edge] \
      [--no-launch] [--ocannl_* flags]\n";
-  Stdlib.exit 2
+  Stdlib.exit 64
 
 let int_list s =
   match List.map (String.split s ~on:',') ~f:Int.of_string with

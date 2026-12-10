@@ -429,10 +429,12 @@ issue_flags() {
       "extend the grid past it with FILL_CANDIDATES, or set ADMIT_UPPER_EDGE_FILL=1 to rank by it; stopping"
     exit 1
   fi
-  # Its usage refusal: arguments this driver passed (a FILL_CANDIDATES count past the tool's
-  # integers, say) were rejected, so no requested fit exists to rank by.
-  if [[ $last_rc -eq 2 ]]; then
-    echo "gh1253_cells: the issue cell rejected its arguments (exit 2); stopping"
+  # Its usage refusal (64, EX_USAGE): arguments this driver passed (a FILL_CANDIDATES count past
+  # the tool's integers, say) were rejected, so no requested fit exists to rank by. Any other
+  # failure -- an uncaught exception's 2 included -- leaves the later cells under the shipped
+  # constants, counted failed, as every calibration cell does.
+  if [[ $last_rc -eq 64 ]]; then
+    echo "gh1253_cells: the issue cell rejected its arguments (exit 64); stopping"
     exit 1
   fi
   rate=$(fitted model_issue_rate "$out/issue.out")
