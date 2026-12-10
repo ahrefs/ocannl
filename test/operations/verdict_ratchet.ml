@@ -6296,6 +6296,10 @@ let exempt_leg_gate_calls : (string * int * string) list =
       2,
       "reads hardware_limits.mma's advertised fragment-scope tiles to gate masked-fragment \
        execution legs" );
+    ( "test/operations/masked_persistent_fragment.ml:Ir.Backend_intf.mma_pipeline_depths",
+      1,
+      "reads the device's advertised staging depths independently of whether padded geometries \
+       actually seed and execute a rotating twin" );
     ( "test/operations/model_seeded_anchor.ml:Autotune.model_seeding",
       2,
       "checks the untuned-seeding configuration gate for the CUDA stand-in target before comparing \

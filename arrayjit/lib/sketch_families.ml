@@ -896,6 +896,10 @@ let conv_mma_scope (site : conv_site) =
 type pad_role = Sched.pad_role = Pad_row | Pad_column | Pad_reduction
 type seed_pad = { pad_role : pad_role; pad_extent : int; pad_block : int }
 
+let masked_statement_depth_exclusion =
+  "the masked accumulator transfers around a single reduction block: the per-call barriers remain \
+   and there is no next reduction step to prefetch"
+
 let pad_masks_accumulator = Sched.acc_masked
 let seed_pads_mask_accumulator pads = List.exists pads ~f:(fun sp -> Sched.acc_masked sp.pad_role)
 let block_divides c n = c <= n && n % c = 0
@@ -4543,18 +4547,11 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                                                 Sspace.Refuted w
                                             | None ->
                                                 if
-                                                  not
-                                                    (divides bm site.m_ni && divides bn site.m_nj
-                                                   && divides bk site.m_nk)
+                                                  matmul_acc_masked site ~bm ~bn
+                                                  && not (gpu_mma_pad_scratch site ~bm ~bn ~bk)
                                                 then
                                                   Sspace.Excluded
-                                                    ( "padded site (row, column or reduction pad): \
-                                                       a conservative policy pending measurement, \
-                                                       not a hardware limit; the twin was judged \
-                                                       (Codex P2 on PR #303) on the \
-                                                       barrier-bracketed per-call arm, which a \
-                                                       masked loop-site accumulator no longer \
-                                                       takes (gh-ocannl-1736)",
+                                                    ( masked_statement_depth_exclusion,
                                                       lazy (leaf { base with sk_depth = d }) )
                                                 else if
                                                   Ir.Ops.prec_in_bytes a_prec < 4
@@ -5524,8 +5521,6 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
                     (* A geometry whose [Tensorize] masks the accumulator: a column pad, or a row
                        pad or row block that does not divide the row extent. *)
                     let acc_masked p = seed_pads_mask_accumulator (conv_pads site p) in
-                    (* A geometry with any pad: the accumulator masks, or a reduction pad. *)
-                    let masked p = not (List.is_empty (conv_pads site p)) in
                     (* Depth twins ride the async arms' element floor (Codex P2 on PR #317, as in
                        the matmul sketch): staged tiles of sub-4-byte elements render the portable
                        synchronous form only. *)
@@ -5587,17 +5582,10 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
                                          | Some w, _ -> Sspace.Refuted w
                                          | None, (Sspace.Refuted _ as refuted) -> refuted
                                          | None, _ ->
-                                             if masked p0 then
+                                             if acc_masked p0 && not (conv_window_contracts site)
+                                             then
                                                Sspace.Excluded
-                                                 ( "padded flavor (row, column or reduction pad): \
-                                                    a conservative policy pending measurement, not \
-                                                    a hardware limit; the twin was judged (Codex \
-                                                    P2 on PR #303) on the barrier-bracketed \
-                                                    per-call arm, whose leading bracket sits \
-                                                    between the prefetch and the compute, which a \
-                                                    masked loop-site accumulator no longer takes \
-                                                    (gh-ocannl-1736)",
-                                                   lazy twin )
+                                                 (masked_statement_depth_exclusion, lazy twin)
                                              else if not async_wide then
                                                Sspace.Excluded
                                                  ( "below the async arms' 4-byte element floor: \

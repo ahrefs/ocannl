@@ -2794,6 +2794,9 @@ files.
   The statement site and CPU keep one tile. The persistent path is census-visible (`fragment_scopes`)
   and changes f16-output numerics (narrowed once per tile, not per k block); `masked_persistent_fragment`
   pins both, and the seeding census names the forcing role (`Autotune.seeding_seed_pads`).
+  The outer init splits scratch columns across workgroup lanes, including the last partial group.
+  A depth twin can seed through row or column padding when the contraction spans a reduction loop.
+  A masked statement site keeps its per-call boundary and has no next reduction step to prefetch.
 - **The padded GEBP's k guard was the rest of the excess** (gh-ocannl-1631). With k padded, the
   packing nests store `Where (bk*k_o + k_i < nk)` per A~/B~ element in EVERY k block. `Bench_gebp`
   now `Partition`s `k_o` at its last full block (what `Pad`'s contract prescribes); the full

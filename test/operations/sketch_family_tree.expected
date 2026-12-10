@@ -211,7 +211,7 @@ cpu simd32: every lifted pad-waste exclusion re-proposes only seeds at the thres
 gpu staged+depth: no proposed seed pads at the threshold times its menu's least-padded seed: true
 gpu staged+depth: lifting the pad-waste policy proposes the proposed seeds plus the excluded ones: true
 gpu staged+depth: a site every geometry divides excludes nothing on pad waste: true
-== awkward 20^3 gpu: 10 seeds ==
+== awkward 20^3 gpu: 11 seeds ==
 tree leaves = flat enumeration: true
 -- refuted --
   fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk0: bm=16 does not divide m=20
@@ -219,9 +219,8 @@ tree leaves = flat enumeration: true
   fusion=fused: Schedule.Fuse_epilogue: no statement follows the reduction over awk
 -- excluded --
   fusion=unfused > pipeline=blocktile > geometry=bm64 bn64 bk8 tm4 tn4: pad waste: padding m=20 to 64, n=20 to 64, k=20 to 24 does 12.29x the site's work, 4.00x the 3.07x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
-  fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk32 > twin=depth2: padded site (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)
-  fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk32 > twin=depth2: padded site (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)
-  fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk16 > twin=depth2: padded site (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)
+  fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk32 > twin=depth2: the masked accumulator transfers around a single reduction block: the per-call barriers remain and there is no next reduction step to prefetch
+  fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk32 > twin=depth2: the masked accumulator transfers around a single reduction block: the per-call barriers remain and there is no next reduction step to prefetch
   fusion=unfused > pipeline=tensorized > geometry=lattice: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search
 == awkward 20^3 cpu: 3 seeds ==
 tree leaves = flat enumeration: true
@@ -254,7 +253,7 @@ tree leaves = flat enumeration: true
   fusion=unfused > pipeline=tensorized > tensorized-form=packed > packing-shape=hoisted > geometry=bm64 bn128 bk256: pad waste: padding m=20 to 64, n=20 to 128, k=20 to 256 does 262.14x the site's work, 102.40x the 2.56x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > tensorized-form=packed > packing-shape=hoisted-grid-pack-rest: both operands are hoistable: nothing is left to pack in-kernel, the shape degenerates to hoisted-grid
   fusion=unfused > pipeline=tensorized > tensorized-form=packed > packing-shape=grid-pack-rest: a hoistable operand exists: the hoisted shapes cover the one-dispatch role without per-chunk re-packing
-== awkward 20^3 gpu pad waste (threshold 2x the menu's least): 10 seeds proposed, 1 excluded ==
+== awkward 20^3 gpu pad waste (threshold 2x the menu's least): 11 seeds proposed, 1 excluded ==
    12.29x (4.00x its menu's least)  gpu:true mma:false simd:0  bm:64  bn:64  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
 awkward 20^3 gpu: no proposed seed pads at the threshold times its menu's least-padded seed: true
 awkward 20^3 gpu: lifting the pad-waste policy proposes the proposed seeds plus the excluded ones: true
@@ -475,7 +474,7 @@ lifted-lattice search over the refuted family: 2 expanded, 0 scored, 3 refuted
  3  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:false packrest:false epi:false swz:- depth:1 tile:rm4 rn2 lanes8
  4  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:false epi:false swz:- depth:1
  5  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:false epi:false swz:- depth:1 tile:rm4 rn2 lanes8
-== out-projection gpu staged+depth: 14 seeds ==
+== out-projection gpu staged+depth: 16 seeds ==
  0  gpu:true mma:false simd:0  bm:64  bn:64  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  1  gpu:true mma:false simd:0  bm:32  bn:32  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  2  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
@@ -488,8 +487,10 @@ lifted-lattice search over the refuted family: 2 expanded, 0 scored, 3 refuted
  9  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:2 tn:2 hoist:false grid:false packrest:false epi:false swz:- depth:1
 10  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
 11  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
-12  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
-13  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
+12  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:2
+13  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
+14  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
+15  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:2
 == out-projection cpu tree: 14 choice nodes, depth 6 ==
 fusion = unfused
   pipeline = blocktile
@@ -579,7 +580,8 @@ fusion = unfused
           * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
         twin = swizzled
           * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
-        twin = depth2  [excluded: padded site (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)]
+        twin = depth2
+          * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:2
       geometry = lattice  [excluded: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search]
     batch = batch-grid
       geometry = bm16 bn32 bk0  [refuted: unstaged full-K block: innermost contraction extent k=12 (of K=48 over 2 loops) is not a multiple of the intrinsic tile k=8]
@@ -591,10 +593,11 @@ fusion = unfused
           * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
         twin = swizzled
           * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
-        twin = depth2  [excluded: padded site (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)]
+        twin = depth2
+          * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:2
       geometry = lattice  [excluded: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search]
 fusion = fused  [refuted: Schedule.Fuse_epilogue: no statement follows the reduction over oproj]
-last leaf's decision path: fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm32 bn32 bk16 > twin=swizzled
+last leaf's decision path: fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm32 bn32 bk16 > twin=depth2
 tree leaves = flat enumeration: true
 == out-projection cpu verdicts ==
 -- refuted --
@@ -634,11 +637,9 @@ tree leaves = flat enumeration: true
 -- excluded --
   fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=bm16 bn32 bk32: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=bm32 bn32 bk32: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
-  fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=bm32 bn32 bk16 > twin=depth2: padded site (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)
   fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=lattice: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search
   fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm16 bn32 bk32: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm32 bn32 bk32: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
-  fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm32 bn32 bk16 > twin=depth2: padded site (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)
   fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=lattice: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search
 == fusable tail gpu: 32 seeds (16 unfused + 16 fused), 17 choice nodes, depth 4 ==
 fusion = unfused
@@ -883,9 +884,9 @@ cpu awkward 20^3: regime witnessed: padded rows, serial shape: a mask-forced fra
 == cpu awkward 20^3 pick audit: 3 leaves scored exhaustively; the walk scores 1 (2 fathomed), the floor-only walk 3 ==
 cpu awkward 20^3 pick audit: the walk's pick is the exhaustive first argmin: true
 cpu awkward 20^3 pick audit: the raised bound scores no more leaves than the floor alone: true
-== gpu awkward 20^3: certain-traffic increments over 10 leaf paths ==
+== gpu awkward 20^3: certain-traffic increments over 11 leaf paths ==
   levels on the leaf paths: fusion, geometry, pipeline, twin
-  priced above the schedule-invariant floor: 10; max increment 24576 bytes
+  priced above the schedule-invariant floor: 11; max increment 24576 bytes
 gpu awkward 20^3: every leaf's increment is the traffic its own parameters imply: true
 gpu awkward 20^3: the increment is monotone along every path's prefixes: true
 gpu awkward 20^3: the staging commitments price above the floor: true
@@ -894,25 +895,25 @@ gpu awkward 20^3: every leaf path commits its pipeline's shape level: true
     fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk32 > twin=plain
   unpriced geometry          (none in this tree)
   lattice leaf               (none in this tree)
-== gpu awkward 20^3: 10 leaf paths, 10 applied; floor 4800 bytes ==
+== gpu awkward 20^3: 11 leaf paths, 11 applied; floor 4800 bytes ==
 gpu awkward 20^3: the freshly minted nodes are charged at least the increment: true
 gpu awkward 20^3: at every prefix the composed floor is within the leaf's analyzed bytes: true
-== gpu awkward 20^3: 6 tensorized leaves, 6 applied, 0 refused; 6 contracting by the predicate, 6 contracted ==
+== gpu awkward 20^3: 7 tensorized leaves, 7 applied, 0 refused; 7 contracting by the predicate, 7 contracted ==
 gpu awkward 20^3: a tensorized leaf contracts its accumulator exactly where the predicate says: true
 gpu awkward 20^3: a contracting leaf's fragment is charged its block, written and read once: true
-  2 staging a pad scratch by the predicate, 2 staged one
+  3 staging a pad scratch by the predicate, 3 staged one
 gpu awkward 20^3: a tensorized leaf stages a pad scratch tile exactly where the predicate says: true
 gpu awkward 20^3: a pad scratch tile is charged its block, written and read once: true
   padded, one k block: a mask-forced fragment, no pad scratch 4 applied leaves
 gpu awkward 20^3: regime witnessed: padded, one k block: a mask-forced fragment, no pad scratch: true
-  padded, k blocks repeat: a fragment and a pad scratch 2 applied leaves
+  padded, k blocks repeat: a fragment and a pad scratch 3 applied leaves
 gpu awkward 20^3: regime witnessed: padded, k blocks repeat: a fragment and a pad scratch: true
-== gpu awkward 20^3 pick audit: 10 leaves scored exhaustively; the walk scores 4 (3 fathomed), the floor-only walk 10 ==
+== gpu awkward 20^3 pick audit: 11 leaves scored exhaustively; the walk scores 4 (3 fathomed), the floor-only walk 11 ==
 gpu awkward 20^3 pick audit: the walk's pick is the exhaustive first argmin: true
 gpu awkward 20^3 pick audit: the raised bound scores no more leaves than the floor alone: true
-== gpu column-only pad: certain-traffic increments over 10 leaf paths ==
+== gpu column-only pad: certain-traffic increments over 11 leaf paths ==
   levels on the leaf paths: fusion, geometry, pipeline, twin
-  priced above the schedule-invariant floor: 10; max increment 24576 bytes
+  priced above the schedule-invariant floor: 11; max increment 24576 bytes
 gpu column-only pad: every leaf's increment is the traffic its own parameters imply: true
 gpu column-only pad: the increment is monotone along every path's prefixes: true
 gpu column-only pad: the staging commitments price above the floor: true
@@ -921,25 +922,25 @@ gpu column-only pad: every leaf path commits its pipeline's shape level: true
     fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk32 > twin=plain
   unpriced geometry          (none in this tree)
   lattice leaf               (none in this tree)
-== gpu column-only pad: 10 leaf paths, 10 applied; floor 11840 bytes ==
+== gpu column-only pad: 11 leaf paths, 11 applied; floor 11840 bytes ==
 gpu column-only pad: the freshly minted nodes are charged at least the increment: true
 gpu column-only pad: at every prefix the composed floor is within the leaf's analyzed bytes: true
-== gpu column-only pad: 6 tensorized leaves, 6 applied, 0 refused; 6 contracting by the predicate, 6 contracted ==
+== gpu column-only pad: 7 tensorized leaves, 7 applied, 0 refused; 7 contracting by the predicate, 7 contracted ==
 gpu column-only pad: a tensorized leaf contracts its accumulator exactly where the predicate says: true
 gpu column-only pad: a contracting leaf's fragment is charged its block, written and read once: true
-  2 staging a pad scratch by the predicate, 2 staged one
+  3 staging a pad scratch by the predicate, 3 staged one
 gpu column-only pad: a tensorized leaf stages a pad scratch tile exactly where the predicate says: true
 gpu column-only pad: a pad scratch tile is charged its block, written and read once: true
   column pad, one k block: a mask-forced fragment, no pad scratch 4 applied leaves
 gpu column-only pad: regime witnessed: column pad, one k block: a mask-forced fragment, no pad scratch: true
-  column pad, k blocks repeat: a fragment and a pad scratch 2 applied leaves
+  column pad, k blocks repeat: a fragment and a pad scratch 3 applied leaves
 gpu column-only pad: regime witnessed: column pad, k blocks repeat: a fragment and a pad scratch: true
-== gpu column-only pad pick audit: 10 leaves scored exhaustively; the walk scores 4 (3 fathomed), the floor-only walk 10 ==
+== gpu column-only pad pick audit: 11 leaves scored exhaustively; the walk scores 4 (3 fathomed), the floor-only walk 11 ==
 gpu column-only pad pick audit: the walk's pick is the exhaustive first argmin: true
 gpu column-only pad pick audit: the raised bound scores no more leaves than the floor alone: true
-== gpu row-only pad: certain-traffic increments over 10 leaf paths ==
+== gpu row-only pad: certain-traffic increments over 13 leaf paths ==
   levels on the leaf paths: fusion, geometry, pipeline, twin
-  priced above the schedule-invariant floor: 10; max increment 32768 bytes
+  priced above the schedule-invariant floor: 13; max increment 32768 bytes
 gpu row-only pad: every leaf's increment is the traffic its own parameters imply: true
 gpu row-only pad: the increment is monotone along every path's prefixes: true
 gpu row-only pad: the staging commitments price above the floor: true
@@ -948,23 +949,23 @@ gpu row-only pad: every leaf path commits its pipeline's shape level: true
     fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk32 > twin=plain
   unpriced geometry          (none in this tree)
   lattice leaf               (none in this tree)
-== gpu row-only pad: 10 leaf paths, 10 applied; floor 26624 bytes ==
+== gpu row-only pad: 13 leaf paths, 13 applied; floor 26624 bytes ==
 gpu row-only pad: the freshly minted nodes are charged at least the increment: true
 gpu row-only pad: at every prefix the composed floor is within the leaf's analyzed bytes: true
-== gpu row-only pad: 6 tensorized leaves, 6 applied, 0 refused; 6 contracting by the predicate, 6 contracted ==
+== gpu row-only pad: 9 tensorized leaves, 9 applied, 0 refused; 9 contracting by the predicate, 9 contracted ==
 gpu row-only pad: a tensorized leaf contracts its accumulator exactly where the predicate says: true
 gpu row-only pad: a contracting leaf's fragment is charged its block, written and read once: true
-  6 staging a pad scratch by the predicate, 6 staged one
+  9 staging a pad scratch by the predicate, 9 staged one
 gpu row-only pad: a tensorized leaf stages a pad scratch tile exactly where the predicate says: true
 gpu row-only pad: a pad scratch tile is charged its block, written and read once: true
-  row pad, k blocks repeat: a fragment and a pad scratch 6 applied leaves
+  row pad, k blocks repeat: a fragment and a pad scratch 9 applied leaves
 gpu row-only pad: regime witnessed: row pad, k blocks repeat: a fragment and a pad scratch: true
-== gpu row-only pad pick audit: 10 leaves scored exhaustively; the walk scores 4 (3 fathomed), the floor-only walk 10 ==
+== gpu row-only pad pick audit: 13 leaves scored exhaustively; the walk scores 4 (3 fathomed), the floor-only walk 13 ==
 gpu row-only pad pick audit: the walk's pick is the exhaustive first argmin: true
 gpu row-only pad pick audit: the raised bound scores no more leaves than the floor alone: true
-== gpu outer contraction, padded: certain-traffic increments over 10 leaf paths ==
+== gpu outer contraction, padded: certain-traffic increments over 13 leaf paths ==
   levels on the leaf paths: fusion, geometry, pipeline, twin
-  priced above the schedule-invariant floor: 10; max increment 32768 bytes
+  priced above the schedule-invariant floor: 13; max increment 32768 bytes
 gpu outer contraction, padded: every leaf's increment is the traffic its own parameters imply: true
 gpu outer contraction, padded: the increment is monotone along every path's prefixes: true
 gpu outer contraction, padded: the staging commitments price above the floor: true
@@ -973,18 +974,18 @@ gpu outer contraction, padded: every leaf path commits its pipeline's shape leve
     fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk32 > twin=plain
   unpriced geometry          (none in this tree)
   lattice leaf               (none in this tree)
-== gpu outer contraction, padded: 10 leaf paths, 10 applied; floor 26624 bytes ==
+== gpu outer contraction, padded: 13 leaf paths, 13 applied; floor 26624 bytes ==
 gpu outer contraction, padded: the freshly minted nodes are charged at least the increment: true
 gpu outer contraction, padded: at every prefix the composed floor is within the leaf's analyzed bytes: true
-== gpu outer contraction, padded: 6 tensorized leaves, 6 applied, 0 refused; 6 contracting by the predicate, 6 contracted ==
+== gpu outer contraction, padded: 9 tensorized leaves, 9 applied, 0 refused; 9 contracting by the predicate, 9 contracted ==
 gpu outer contraction, padded: a tensorized leaf contracts its accumulator exactly where the predicate says: true
 gpu outer contraction, padded: a contracting leaf's fragment is charged its block, written and read once: true
-  6 staging a pad scratch by the predicate, 6 staged one
+  9 staging a pad scratch by the predicate, 9 staged one
 gpu outer contraction, padded: a tensorized leaf stages a pad scratch tile exactly where the predicate says: true
 gpu outer contraction, padded: a pad scratch tile is charged its block, written and read once: true
-  row pad, one k block under the outer loop: a fragment and a pad scratch 4 applied leaves
+  row pad, one k block under the outer loop: a fragment and a pad scratch 6 applied leaves
 gpu outer contraction, padded: regime witnessed: row pad, one k block under the outer loop: a fragment and a pad scratch: true
-== gpu outer contraction, padded pick audit: 10 leaves scored exhaustively; the walk scores 4 (3 fathomed), the floor-only walk 10 ==
+== gpu outer contraction, padded pick audit: 13 leaves scored exhaustively; the walk scores 4 (3 fathomed), the floor-only walk 13 ==
 gpu outer contraction, padded pick audit: the walk's pick is the exhaustive first argmin: true
 gpu outer contraction, padded pick audit: the raised bound scores no more leaves than the floor alone: true
 == cpu k-only pad: certain-traffic increments over 6 leaf paths ==

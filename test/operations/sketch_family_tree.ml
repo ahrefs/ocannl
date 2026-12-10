@@ -74,8 +74,8 @@ let gpu_plain_limits =
   }
 
 (* Staged-layout and pipelining advertisements switch on the twin seeding: a swizzled twin per
-   staged seed whose tile rows span power-of-two 16-byte units, and a depth twin per fully dividing
-   staged seed. *)
+   staged seed whose tile rows span power-of-two 16-byte units, and depth twins for eligible staged
+   geometries, including padded loop sites. *)
 let gpu_full_limits =
   {
     Ir.Backend_intf.no_hardware_limits with

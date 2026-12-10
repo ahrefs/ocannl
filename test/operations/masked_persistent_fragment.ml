@@ -117,8 +117,7 @@ type seed = {
   applied : LL.optimized option;  (** [None]: the schedule did not apply. *)
 }
 
-let seeds_of ~d_prec (lowering : LL.optimized) =
-  let limits = seed_limits ~d_prec in
+let seeds_of ~limits (lowering : LL.optimized) =
   let family, sps = Autotune.family_seeding ~is_gpu:true ~is_cpu:false ~limits lowering in
   List.map sps ~f:(fun sp ->
       let label = Autotune.sketch_params_label sp in
@@ -172,6 +171,14 @@ let structural_claims tag lowering (seeds : seed list) =
               && List.is_empty (Sched.fragment_scope_violations opt)
           | Statement_site | Unmasked -> false)
       | None -> false);
+  p_all (tag ^ ": every loop-site scratch init distributes its columns across workgroup lanes")
+    (List.filter seeds ~f:loop_site) ~f:(fun s ->
+      let opt = Option.value_exn s.applied in
+      let stores = Ll_test.tile_store_partitions ~tiles:opt.LL.masked_fragments opt.LL.llc in
+      (* The other write into scratch is the canonical whole-fragment store. *)
+      List.exists stores ~f:(function
+        | 1, true -> true
+        | _ -> false));
   (* A masked seed marks a persistent fragment exactly when its contraction landed at the loop site:
      the statement site keeps its single masked tile. *)
   p_all
@@ -197,11 +204,10 @@ let structural_claims tag lowering (seeds : seed list) =
       Bool.equal census applied)
 
 (* Compile [t] under [transform], run twice, read [t] back with the routine's mma census. *)
-let run ~name ~transform (t : Tensor.t) =
+let run_comp ~name ~transform (t : Tensor.t) comp =
   Train.set_materialized t.Tensor.value;
   let ctx, routine =
-    Context.compile ~lowered_transform:transform (Context.auto ())
-      (named name (Train.forward t))
+    Context.compile ~lowered_transform:transform (Context.auto ()) (named name comp)
       Ir.Indexing.Empty
   in
   let ctx = Context.run ctx routine in
@@ -209,6 +215,8 @@ let run ~name ~transform (t : Tensor.t) =
   let got = Context.get_values ctx t.Tensor.value in
   Context.release ctx;
   (got, routine.Context.mma)
+
+let run ~name ~transform t = run_comp ~name ~transform t (Train.forward t)
 
 type executed = {
   ex_seed : seed;
@@ -275,12 +283,41 @@ let mb_f =
   Ll_test.operand ~b:[] ~o:[ n ] ~i:[ n ]
     (Ll_test.weighted ~weights:[| 5; 11 |] ~modulus:7 ~offset:0. ~stride:1.)
 
-let make_matmul ~d_prec tag =
-  let a = NTDSL.init ~l:(tag ^ "a") ~prec:half ~i:[ n ] ~o:[ n ] ~f:ma_f () in
-  let b = NTDSL.init ~l:(tag ^ "b") ~prec:half ~i:[ n ] ~o:[ n ] ~f:mb_f () in
+let make_matmul ~prec ~d_prec tag =
+  let a = NTDSL.init ~l:(tag ^ "a") ~prec ~i:[ n ] ~o:[ n ] ~f:ma_f () in
+  let b = NTDSL.init ~l:(tag ^ "b") ~prec ~i:[ n ] ~o:[ n ] ~f:mb_f () in
   let%op c = a * b in
   Ir.Tnode.update_prec c.Tensor.value d_prec;
   c
+
+(* Without the matmul's normal zeroing, a missing or permuted init load survives accumulation. The
+   serial and scheduled routines both accumulate twice. *)
+let accumulating_matmul tag =
+  let a = NTDSL.init ~l:(tag ^ "a") ~prec:half ~i:[ n ] ~o:[ n ] ~f:ma_f () in
+  let b = NTDSL.init ~l:(tag ^ "b") ~prec:half ~i:[ n ] ~o:[ n ] ~f:mb_f () in
+  let d =
+    NTDSL.init ~mutable_:true ~l:(tag ^ "d") ~prec:single ~i:[ n ] ~o:[ n ]
+      ~f:(fun idx -> Float.of_int (1 + (n * idx.(0)) + idx.(1)))
+      ()
+  in
+  (d, [%cd d =+ a * b ~logic:"@"])
+
+let accumulating_claim ~leg =
+  in_leg ~leg "masked scratch preserves every cell of a prefilled materialized accumulator"
+    (fun label ->
+      let run_accum name transform =
+        let d, comp = accumulating_matmul name in
+        run_comp ~name ~transform d comp
+      in
+      let want, _ = run_accum "acc_ref" (fun o -> [ o ]) in
+      let _, probe = accumulating_matmul "acc_probe" in
+      let opt = Ll_test.captured_lowering ~name:"acc_probe" probe in
+      let seed = List.find_exn (seeds_of ~limits:(seed_limits ~d_prec:single) opt) ~f:loop_site in
+      let got, _ =
+        run_accum "acc_masked" (fun o ->
+            [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:seed.sp o) o ])
+      in
+      p_all2 label got want ~f:Float.equal)
 
 (* --- The f16 x f16 -> f32 conv: 6 x 6 output over 8 in-channels, a 3x3 window, 20 out-channels,
    batch 2 -- neither the 6 rows nor the 20 out-channels a multiple of any backend's tile. --- *)
@@ -298,9 +335,9 @@ let ck_f =
   Ll_test.operand ~b:[] ~o:[ oc ] ~i:[ 3; 3; ic ]
     (Ll_test.weighted ~weights:[| 2; 1; 1; 3 |] ~modulus:4 ~offset:0. ~stride:1.)
 
-let make_conv tag =
-  let x = NTDSL.init ~l:(tag ^ "x") ~prec:half ~b:[ 2 ] ~o:[ rows + 2; rows + 2; ic ] ~f:cx_f () in
-  let kern = NTDSL.init ~l:(tag ^ "k") ~prec:half ~i:[ 3; 3; ic ] ~o:[ oc ] ~f:ck_f () in
+let make_conv ~prec tag =
+  let x = NTDSL.init ~l:(tag ^ "x") ~prec ~b:[ 2 ] ~o:[ rows + 2; rows + 2; ic ] ~f:cx_f () in
+  let kern = NTDSL.init ~l:(tag ^ "k") ~prec ~i:[ 3; 3; ic ] ~o:[ oc ] ~f:ck_f () in
   let%op pr =
     x +* "...| 1*oh<+kh, 1*ow<+kw, ..ic..; |kh, kw, ..ic.. -> ..oc.. => ...| oh, ow, ..oc.." kern
   in
@@ -358,7 +395,7 @@ let narrow_claims () =
     wide (fun () ->
         Ll_test.captured_lowering ~name:(tag ^ "_probe") (Train.forward (make_narrow (tag ^ "p"))))
   in
-  let seeds = wide (fun () -> seeds_of ~d_prec:half lowering) in
+  let seeds = wide (fun () -> seeds_of ~limits:(seed_limits ~d_prec:half) lowering) in
   structural_claims tag lowering seeds;
   p_all
     (tag
@@ -409,6 +446,8 @@ let () =
     Verdict.leg ~when_:(gpu_advertises ~d_prec:single) ~on:(backend_name ^ " (no f16->f32 tile)") ()
   in
 
+  accumulating_claim ~leg:f32_leg;
+
   (* Every partial sum of both f32 reductions is exact whatever the association, so each correct
      rendering returns the reference's bits. *)
   let mm_products = Ll_test.matmul_products ~m:n ~n ~k:n ma_f mb_f in
@@ -418,7 +457,10 @@ let () =
         *. ck_f [| o.(3); r.(0); r.(1); r.(2) |])
   in
   List.iter
-    [ ("mm", make_matmul ~d_prec:single, mm_products); ("cv", make_conv, cv_products) ]
+    [
+      ("mm", make_matmul ~prec:half ~d_prec:single, mm_products);
+      ("cv", make_conv ~prec:half, cv_products);
+    ]
     ~f:(fun (tag, make, products) ->
       p_all
         (tag ^ ": every partial sum is exact in f32")
@@ -427,7 +469,7 @@ let () =
       let lowering =
         Ll_test.captured_lowering ~name:(tag ^ "_probe") (Train.forward (make (tag ^ "p")))
       in
-      let seeds = seeds_of ~d_prec:single lowering in
+      let seeds = seeds_of ~limits:(seed_limits ~d_prec:single) lowering in
       structural_claims tag lowering seeds;
       let want = reference ~make tag in
       p_all2
@@ -438,3 +480,50 @@ let () =
       executed_claims ~leg:f32_leg ~tag ~d_prec:single ~want (lazy (execute ~tag ~make seeds)))
 
 let () = narrow_claims ()
+
+(* Half-precision operands cannot buy the four-byte async copy. The integer inputs here stay exact
+   in tf32 as well as f32. *)
+let () =
+  Test_utils.with_policy
+    (fun p -> { p with Ir.Numerics.tf32_matmuls = true })
+    (fun () ->
+      let can_run =
+        on_gpu
+        && Option.exists host_limits.BI.mma ~f:(fun mma ->
+            List.mem mma.BI.mma_pipeline_depths 2 ~equal:Int.equal)
+        && Poly.equal
+             (Ll_test.tensorized_capability ~is_gpu:true ~is_cpu:false ~limits:host_limits
+                ~a_prec:single ~b_prec:single ~d_prec:single)
+             `Advertised
+      in
+      let limits =
+        if can_run then host_limits
+        else
+          let limits = Ll_test.f32_mma_limits in
+          {
+            limits with
+            mma = Option.map limits.mma ~f:(fun m -> { m with mma_pipeline_depths = [ 2 ] });
+          }
+      in
+      let leg = Verdict.leg ~when_:can_run ~on:(backend_name ^ " (no f32 depth-2 tile)") () in
+      List.iter
+        [ ("pd_mm", make_matmul ~prec:single ~d_prec:single); ("pd_cv", make_conv ~prec:single) ]
+        ~f:(fun (tag, make) ->
+          let opt =
+            Ll_test.captured_lowering ~name:(tag ^ "_probe") (Train.forward (make (tag ^ "p")))
+          in
+          let seeds = seeds_of ~limits opt in
+          let rotating_twin s =
+            s.sp.Autotune.sk_depth = 2 && loop_site s
+            && Option.exists s.applied ~f:(fun o ->
+                Map.exists o.LL.pipelined ~f:(fun t -> t.LL.pt_depth = 2))
+          in
+          p_exists
+            (tag ^ ": a proposed masked loop-site twin applies with rotating depth-2 tiles")
+            seeds ~f:rotating_twin;
+          in_leg ~leg (tag ^ ": the padded depth-2 twin matches its materialized reference")
+            (fun label ->
+              let want = Lazy.force (reference ~make tag) in
+              let runs = execute ~tag ~make (Option.to_list (List.find seeds ~f:rotating_twin)) in
+              p_all label runs ~f:(fun r ->
+                  r.census.Ir.C_syntax.fragment_scopes > 0 && Array.equal Float.equal r.got want))))

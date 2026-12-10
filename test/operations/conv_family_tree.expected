@@ -30,9 +30,11 @@
         conv-rows = rows-bm32  [refuted: row block gives fewer than two blocks of the 9 rows]
       conv-staging = pipelined
         conv-rows = rows-whole
-          twin = depth2  [excluded: padded flavor (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, whose leading bracket sits between the prefetch and the compute, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)]
+          twin = depth2
+            * gpu:true simd:32 bm:0  bn:0 bk:8 tm:8 grid:false epi:false depth:2
         conv-rows = rows-bm8
-          twin = depth2  [excluded: padded flavor (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, whose leading bracket sits between the prefetch and the compute, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)]
+          twin = depth2
+            * gpu:true simd:32 bm:8  bn:0 bk:8 tm:0 grid:false epi:false depth:2
         conv-rows = rows-bm16  [refuted: row block gives fewer than two blocks of the 9 rows]
         conv-rows = rows-bm32  [refuted: row block gives fewer than two blocks of the 9 rows]
   fusion = fused  [refuted: Schedule.Fuse_epilogue: no statement follows the reduction over y]
@@ -146,9 +148,11 @@ tail, CPU: the fused Grid flavor is a leaf: true
         conv-rows = rows-bm32  [refuted: row block gives fewer than two blocks of the 9 rows]
       conv-staging = pipelined
         conv-rows = rows-whole
-          twin = depth2  [excluded: padded flavor (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, whose leading bracket sits between the prefetch and the compute, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)]
+          twin = depth2
+            * gpu:true simd:32 bm:0  bn:0 bk:8 tm:8 grid:false epi:true depth:2
         conv-rows = rows-bm8
-          twin = depth2  [excluded: padded flavor (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, whose leading bracket sits between the prefetch and the compute, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)]
+          twin = depth2
+            * gpu:true simd:32 bm:8  bn:0 bk:8 tm:0 grid:false epi:true depth:2
         conv-rows = rows-bm16  [refuted: row block gives fewer than two blocks of the 9 rows]
         conv-rows = rows-bm32  [refuted: row block gives fewer than two blocks of the 9 rows]
 9x9 conv + bias/relu tail, GPU: the tree's leaves are the seed list: true
@@ -206,9 +210,11 @@ pad waste: the lowered threshold is in force: true
         conv-rows = rows-bm32  [refuted: row block gives fewer than two blocks of the 20 rows]
       conv-staging = pipelined
         conv-rows = rows-whole
-          twin = depth2  [excluded: padded flavor (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, whose leading bracket sits between the prefetch and the compute, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)]
+          twin = depth2
+            * gpu:true simd:32 bm:0  bn:0 bk:0 tm:8 grid:false epi:false depth:2
         conv-rows = rows-bm8
-          twin = depth2  [excluded: padded flavor (row, column or reduction pad): a conservative policy pending measurement, not a hardware limit; the twin was judged (Codex P2 on PR #303) on the barrier-bracketed per-call arm, whose leading bracket sits between the prefetch and the compute, which a masked loop-site accumulator no longer takes (gh-ocannl-1736)]
+          twin = depth2
+            * gpu:true simd:32 bm:8  bn:0 bk:0 tm:0 grid:false epi:false depth:2
         conv-rows = rows-bm16  [excluded: pad waste: padding row=20 to 32 does 1.60x the site's work, 1.33x the 1.20x of this menu's least-padded geometry, at or above the 1.25x search-economy threshold (config autotune_pad_waste_max)]
         conv-rows = rows-bm32  [refuted: row block gives fewer than two blocks of the 20 rows]
   fusion = fused  [refuted: Schedule.Fuse_epilogue: no statement follows the reduction over y]
@@ -224,7 +230,7 @@ floor, masked 9-row, cpu: every leaf's schedule applies: true
 floor, masked 9-row, cpu: the freshly minted nodes are charged at least the increment: true
 floor, masked 9-row, cpu: at every prefix the composed floor is within the leaf's analyzed bytes: true
 floor, masked 9-row, cpu: every leaf's bound is within its ranking score: true
-== floor, masked 9-row, gpu: 2 leaf paths (2 on the gpu leg), 2 applied; floor 10208 bytes; increments 2048 3584 ==
+== floor, masked 9-row, gpu: 4 leaf paths (4 on the gpu leg), 4 applied; floor 10208 bytes; increments 2048 3584 ==
 floor, masked 9-row, gpu: every leaf's increment is the traffic its own parameters imply: true
 floor, masked 9-row, gpu: a leaf on the target's leg prices above the floor: true
 floor, masked 9-row, gpu: the increment is monotone along every path's prefixes: true
@@ -264,7 +270,7 @@ floor, bias/relu tail, cpu, lifted: every leaf's schedule applies: true
 floor, bias/relu tail, cpu, lifted: the freshly minted nodes are charged at least the increment: true
 floor, bias/relu tail, cpu, lifted: at every prefix the composed floor is within the leaf's analyzed bytes: true
 floor, bias/relu tail, cpu, lifted: every leaf's bound is within its ranking score: true
-== floor, bias/relu tail, gpu: 2 leaf paths (2 on the gpu leg), 2 applied; floor 20608 bytes; increments 2048 3584 ==
+== floor, bias/relu tail, gpu: 4 leaf paths (4 on the gpu leg), 4 applied; floor 20608 bytes; increments 2048 3584 ==
 floor, bias/relu tail, gpu: every leaf's increment is the traffic its own parameters imply: true
 floor, bias/relu tail, gpu: a leaf on the target's leg prices above the floor: true
 floor, bias/relu tail, gpu: the increment is monotone along every path's prefixes: true
@@ -280,7 +286,7 @@ floor, stride 2, cpu: every leaf's schedule applies: true
 floor, stride 2, cpu: the freshly minted nodes are charged at least the increment: true
 floor, stride 2, cpu: at every prefix the composed floor is within the leaf's analyzed bytes: true
 floor, stride 2, cpu: every leaf's bound is within its ranking score: true
-== floor, stride 2, gpu: 2 leaf paths (2 on the gpu leg), 2 applied; floor 36928 bytes; increments 2048 3584 ==
+== floor, stride 2, gpu: 4 leaf paths (4 on the gpu leg), 4 applied; floor 36928 bytes; increments 2048 3584 ==
 floor, stride 2, gpu: every leaf's increment is the traffic its own parameters imply: true
 floor, stride 2, gpu: a leaf on the target's leg prices above the floor: true
 floor, stride 2, gpu: the increment is monotone along every path's prefixes: true
@@ -296,13 +302,13 @@ floor, f16 operands packed at f32, cpu: every leaf's schedule applies: true
 floor, f16 operands packed at f32, cpu: the freshly minted nodes are charged at least the increment: true
 floor, f16 operands packed at f32, cpu: at every prefix the composed floor is within the leaf's analyzed bytes: true
 floor, f16 operands packed at f32, cpu: every leaf's bound is within its ranking score: true
-== contraction, masked 9-row, gpu: 2 applied leaves; 2 contracting and 2 staging a pad scratch by the predicates, 2 and 2 by the schedules ==
+== contraction, masked 9-row, gpu: 4 applied leaves; 4 contracting and 4 staging a pad scratch by the predicates, 4 and 4 by the schedules ==
 contraction, masked 9-row, gpu: a leaf contracts its accumulator exactly where the predicate says: true
 contraction, masked 9-row, gpu: a leaf stages a pad scratch tile exactly where the predicate says: true
 contraction, masked 9-row, gpu: every minted accumulator node is charged its block, written and read once: true
-  masked, window loop: a fragment                          2 applied leaves
+  masked, window loop: a fragment                          4 applied leaves
 contraction, masked 9-row, gpu: regime witnessed: masked, window loop: a fragment: true
-  masked GPU window loop: a pad scratch                    2 applied leaves
+  masked GPU window loop: a pad scratch                    4 applied leaves
 contraction, masked 9-row, gpu: regime witnessed: masked GPU window loop: a pad scratch: true
 == contraction, dividing 16-row, gpu: 4 applied leaves; 4 contracting and 0 staging a pad scratch by the predicates, 4 and 0 by the schedules ==
 contraction, dividing 16-row, gpu: a leaf contracts its accumulator exactly where the predicate says: true

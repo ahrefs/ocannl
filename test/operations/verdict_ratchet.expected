@@ -83,6 +83,7 @@ Non-allowlisted leg-gate calls exempted, with the reason each is exempted:
   test/operations/launch_predicate_parity.ml:Autotune.detect_conv (1 site) -- reads the conv site's operand/output precision nodes from the test fixture lowering for Ll_test.tensorized_matmul_capability, independent of the sketch seed list under test
   test/operations/launch_predicate_parity.ml:Ir.Low_level.llc (1 site) -- reads the lowered IR body of the conv test fixture passed to Autotune.detect_conv
   test/operations/masked_persistent_fragment.ml:Autotune.mma_tile_for_precisions_in_scope (2 sites) -- reads hardware_limits.mma's advertised fragment-scope tiles to gate masked-fragment execution legs
+  test/operations/masked_persistent_fragment.ml:Ir.Backend_intf.mma_pipeline_depths (1 site) -- reads the device's advertised staging depths independently of whether padded geometries actually seed and execute a rotating twin
   test/operations/model_seeded_anchor.ml:Autotune.model_seeding (2 sites) -- checks the untuned-seeding configuration gate for the CUDA stand-in target before comparing model_pick against seeded_plan
   test/operations/model_seeded_anchor.ml:Autotune.mt_facts (1 site) -- field projection off Ll_test.cuda_model_target's static stand-in target record
   test/operations/model_seeded_anchor.ml:Autotune.mt_limits (1 site) -- field projection off Ll_test.cuda_model_target's static stand-in target record
