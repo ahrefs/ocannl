@@ -7,6 +7,9 @@ let dsl_path dsl_name field = Ldot (Lident dsl_name, field)
 let dsl_fn ~loc dsl_name field =
   Ast_builder.Default.pexp_ident ~loc { txt = dsl_path dsl_name field; loc }
 
+let dsl_o_op ~loc dsl_name op =
+  Ast_builder.Default.pexp_ident ~loc { txt = Ldot (dsl_path dsl_name "O", op); loc }
+
 let dsl_open_o ~loc dsl_name expr =
   let popen_expr = Ast_helper.Mod.ident ~loc { txt = dsl_path dsl_name "O"; loc } in
   Ast_helper.Exp.open_ ~loc
@@ -1122,8 +1125,8 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr !.[%e? expr1]] ->
       (* Hardcoding the patterns for (!.), (!..), and ( **. ) to avoid treating the constants as
          already tensors. *)
-      (no_vbs, [%expr TDSL.O.( !. ) [%e expr1]])
-  | [%expr !..[%e? expr1]] -> (no_vbs, [%expr TDSL.O.( !.. ) [%e expr1]])
+      (no_vbs, [%expr [%e dsl_o_op ~loc dsl_name "!."] [%e expr1]])
+  | [%expr !..[%e? expr1]] -> (no_vbs, [%expr [%e dsl_o_op ~loc dsl_name "!.."] [%e expr1]])
   | [%expr [%e? base] **. [%e? exponent]] ->
       let vbs, base = loop base in
       let exponent =
