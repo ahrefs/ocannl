@@ -15,10 +15,14 @@
    independently; asserts one driver init, only one domain reaching each cold-init hook, and one
    stream. 3. [deadline-open-race] ([device_init_deadline=10]): races a guarded
    [Context.cuda]/[Context.hip] call against an unwrapped [Impl.get_device] call under the active
-   watchdog deadline to verify lock-order freedom from deadlock and single initialization. *)
+   watchdog deadline to verify lock-order freedom from deadlock and single initialization.
+
+   gh-ocannl-2746: Metal races opens in fresh children with cold and prewarmed discovery. Device
+   identity checks that both callers get the same command queue. *)
 
 open Base
 open Verdict.Claims
+module Backends = Context.Backends
 
 let fifo_bytes = 2_097_152
 let child_timeout_s = 60.0
@@ -68,6 +72,10 @@ let run_two_domains f_a f_b =
   let res_a = try Ok (f_a ()) with exn -> Error (Exn.to_string exn) in
   let res_b = Stdlib.Domain.join dom_b in
   (res_a, res_b)
+
+let report_open_error tag = function
+  | Ok _ -> ()
+  | Error msg -> Stdio.eprintf "%s error=%s (not part of the golden)\n%!" tag msg
 
 let run_logged_kernel ~ctx ~first_id ~name =
   let n = 4 in
@@ -123,12 +131,8 @@ let child_open_race ~prewarm ~run_kernels () =
         P.with_open_hook ~init_barrier:(not prewarm) ~open_barrier:true (fun () ->
             run_two_domains open_ctx open_ctx)
       in
-      let report_err tag = function
-        | Ok _ -> ()
-        | Error msg -> Stdio.eprintf "%s error=%s (not part of the golden)\n%!" tag msg
-      in
-      report_err "domain_a" res_a;
-      report_err "domain_b" res_b;
+      report_open_error "domain_a" res_a;
+      report_open_error "domain_b" res_b;
       let both_ok = Result.is_ok res_a && Result.is_ok res_b in
       Stdio.printf "RESULT both_ok=%s\n%!" (flag both_ok);
       report_counts ~live_streams:(P.live_streams ()) counts;
@@ -167,6 +171,17 @@ let child_deadline_open_race () =
         | Error _ -> false
       in
       Stdio.printf "RESULT same_device=%s\n%!" (flag same_device)
+
+let child_metal_open_race ~prewarm () =
+  let (Backends.Packed_impl impl) = Backends.impl_of_backend Backends.Metal in
+  let (module B) = impl.bi_module in
+  if prewarm then ignore (B.num_devices () : int);
+  let open_device () = B.get_device ~ordinal:0 in
+  let res_a, res_b = run_two_domains open_device open_device in
+  report_open_error "domain_a" res_a;
+  report_open_error "domain_b" res_b;
+  let same_device = match (res_a, res_b) with Ok a, Ok b -> phys_equal a b | _ -> false in
+  Stdio.printf "RESULT same_device=%s\n%!" (flag same_device)
 
 (* Bounded child runner on POSIX so a deadlock or wedged driver under [device_init_deadline=0] fails
    the claim rather than hanging Dune indefinitely. Falls back to [Fresh_process.run] on Windows
@@ -227,12 +242,15 @@ let run_child ~deadline ~mode =
     match backend_name with
     | "cuda" -> [ "--ocannl_cuda_printf_fifo_size=" ^ Int.to_string fifo_bytes ]
     | "hip" -> [ "--ocannl_hip_printf_fifo_size=" ]
+    | "metal" -> []
     | other -> failwith ("unexpected backend: " ^ other)
   in
   let args =
     [
       "--ocannl_backend=" ^ backend_name;
-      "--ocannl_debug_log_from_routines=true";
+      (* Metal shader logging requires macOS 15. The race only needs an ordinary queue. *)
+      (if String.equal backend_name "metal" then "--ocannl_debug_log_from_routines=false"
+       else "--ocannl_debug_log_from_routines=true");
       "--ocannl_log_level=2";
       "--ocannl_debug_log_to_stream_files=false";
       "--ocannl_device_init_deadline=" ^ deadline;
@@ -265,6 +283,8 @@ let () =
   | [ "child"; "prewarmed-open-race" ] -> child_open_race ~prewarm:true ~run_kernels:true ()
   | [ "child"; "cold-open-race" ] -> child_open_race ~prewarm:false ~run_kernels:false ()
   | [ "child"; "deadline-open-race" ] -> child_deadline_open_race ()
+  | [ "child"; "metal-prewarmed-open-race" ] -> child_metal_open_race ~prewarm:true ()
+  | [ "child"; "metal-cold-open-race" ] -> child_metal_open_race ~prewarm:false ()
   | _ ->
       Stdio.eprintf "backend: %s (not part of the golden)\n%!" backend_name;
       let leg =
@@ -321,4 +341,13 @@ let () =
             && has_p "fifo_at_least_configured=yes"
             && has_c "set_limit_calls=1"
             && has_c "fifo_at_least_configured=yes"
-            && has_d "set_limit_calls=1"))
+            && has_d "set_limit_calls=1"));
+      let metal_leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name () in
+      in_leg ~leg:metal_leg "concurrent cold Metal opens share one device and command queue"
+        (fun label ->
+          let exited_0, has = run_child ~deadline:"0" ~mode:"metal-cold-open-race" in
+          p label (exited_0 && has "same_device=yes"));
+      in_leg ~leg:metal_leg
+        "concurrent Metal opens after discovery share one device and command queue" (fun label ->
+          let exited_0, has = run_child ~deadline:"0" ~mode:"metal-prewarmed-open-race" in
+          p label (exited_0 && has "same_device=yes"))
