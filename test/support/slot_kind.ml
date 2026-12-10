@@ -1074,6 +1074,17 @@ type answer =
    and the compiler's [OCAMLPARAM], which can name a preprocessor or a ppx. *)
 let unmodelled_dune_env = [ "DUNE_DIFF_COMMAND"; "DUNE_INSTRUMENT_WITH"; "DUNE_ROOT"; "OCAMLPARAM" ]
 
+(* Recognize only OCAMLPARAM's comma syntax with a leading [_] and the diagnostic keys used by
+   compiler probes. Other keys, settings before [_], and alternate separators stay unread. *)
+let ocamlparam_diagnostics_only value =
+  match String.split ~on:',' value with
+  | "_" :: flags ->
+      List.for_all flags ~f:(fun flag ->
+          match String.lsplit2 ~on:'=' flag with
+          | Some (("w" | "warn-error" | "error-style"), _) -> true
+          | _ -> false)
+  | _ -> false
+
 (* Dune's own aliases this models: [runtest] through the stanzas it attaches, [default] and [all] as
    every target, and the ones that build what every batch's compilations already cover. *)
 let builtin_aliases =
@@ -1140,7 +1151,10 @@ let answer ?(getenv = Stdlib.Sys.getenv_opt) ?(config_free = config_free_aliases
   in
   match
     List.find unmodelled_dune_env ~f:(fun v ->
-        not (String.is_empty (Option.value (getenv v) ~default:"")))
+        let value = Option.value (getenv v) ~default:"" in
+        not
+          (String.is_empty value
+          || (String.equal v "OCAMLPARAM" && ocamlparam_diagnostics_only value)))
   with
   | Some v -> Unknown (Printf.sprintf "%s is set, which this does not model" v)
   | None -> (

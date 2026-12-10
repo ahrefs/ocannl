@@ -292,4 +292,5 @@ an alias rooted in a moved build directory is every backend: true
 DUNE_DIFF_COMMAND set makes a batch every backend: true
 DUNE_INSTRUMENT_WITH set makes a batch every backend: true
 DUNE_ROOT set makes a batch every backend: true
-OCAMLPARAM set makes a batch every backend: true
+diagnostic OCAMLPARAM preserves the @check backend classification: true
+unmodelled OCAMLPARAM makes a batch every backend: true

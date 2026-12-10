@@ -756,6 +756,9 @@ if [ -n "${REPEAT_TEST_MKBUILD:-}" ]; then
   done
 fi
 printf '%s\n' "$*" >>"$REPEAT_TEST_CALLS"
+if [ -n "${REPEAT_TEST_OCAMLPARAM_CALLS:-}" ]; then
+  printf '%s: %s\n' "$*" "${OCAMLPARAM-<unset>}" >>"$REPEAT_TEST_OCAMLPARAM_CALLS"
+fi
 if [ -n "${REPEAT_TEST_WAIT_PREFIX:-}" ] \
    && { [ -z "${REPEAT_TEST_WAIT_AT:-}" ] || [ "$REPEAT_TEST_WAIT_AT" = "$n" ]; }; then
   : >"$REPEAT_TEST_WAIT_PREFIX.ready"

@@ -925,8 +925,7 @@ let () =
   in
   p "an alias rooted in a moved build directory is every backend" moved;
   (* ... and the environment twins of the options that run a program. *)
-  List.iter [ "DUNE_DIFF_COMMAND"; "DUNE_INSTRUMENT_WITH"; "DUNE_ROOT"; "OCAMLPARAM" ]
-    ~f:(fun var ->
+  List.iter [ "DUNE_DIFF_COMMAND"; "DUNE_INSTRUMENT_WITH"; "DUNE_ROOT" ] ~f:(fun var ->
       let unknown =
         match
           Slot_kind.answer
@@ -936,4 +935,18 @@ let () =
         | Slot_kind.Unknown _ -> true
         | Slot_kind.Reaches _ | Slot_kind.Refused _ -> false
       in
-      p (Printf.sprintf "%s set makes a batch every backend" var) unknown)
+      p (Printf.sprintf "%s set makes a batch every backend" var) unknown);
+  let check_with_ocamlparam value =
+    Slot_kind.answer
+      ~getenv:(fun v -> if String.equal v "OCAMLPARAM" then value else None)
+      ~dune_files:tree [ "build"; "@check" ]
+  in
+  let clean_check = check_with_ocamlparam None in
+  p_all "diagnostic OCAMLPARAM preserves the @check backend classification"
+    [ "_,warn-error=-a,error-style=short"; "_,w=+4"; "_" ] ~f:(fun value ->
+      Poly.equal clean_check (check_with_ocamlparam (Some value)));
+  p_all "unmodelled OCAMLPARAM makes a batch every backend"
+    [ "x"; "pp=preprocessor,_"; "_,w=+4,ppx=rewriter"; ";_;pp=preprocessor" ] ~f:(fun value ->
+      match check_with_ocamlparam (Some value) with
+      | Slot_kind.Unknown _ -> true
+      | Slot_kind.Reaches _ | Slot_kind.Refused _ -> false)

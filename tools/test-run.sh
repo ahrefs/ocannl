@@ -6332,7 +6332,7 @@ case $sub in
       probe_prog=${DUNE_BUILD_DIR:-_build}
       case $probe_prog in /*) ;; *) probe_prog=$PWD/$probe_prog ;; esac
       probe_prog=$probe_prog/default/bin/device_props.exe
-      if ! "$DUNE" build ./bin/device_props.exe </dev/null >"$run_dir/device-probe-build.log" 2>&1 ||
+      if ! env -u OCAMLPARAM "$DUNE" build ./bin/device_props.exe </dev/null >"$run_dir/device-probe-build.log" 2>&1 ||
          [ ! -x "$probe_prog" ]; then
         printf 'not probed: %s did not build (%s)\n' "$probe_prog" "$run_dir/device-probe-build.log" \
           >>"$run_dir/device-probe"

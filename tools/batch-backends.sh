@@ -61,6 +61,9 @@
 # their libraries are the batch's own anyway. OCANNL_TOOL_READ_CONFIG and
 # OCANNL_TOOL_SLOT_KIND (both, or neither) name stand-ins for them, which is
 # how tools/test-test-run.sh drives this without a build.
+# The readers build without the caller's OCAMLPARAM so a diagnostic probe
+# affects only the requested build. Slot_kind still classifies the caller's
+# environment, including its closed allowlist of OCAMLPARAM diagnostics.
 
 # The directories whose `ocannl_config` a test run can read, relative to the
 # repository root: the shared test configuration, and arrayjit's own.
@@ -154,7 +157,7 @@ batch_resolve() { # <dune> <log> dune-argv...
   if [ -z "$batch_unknown" ]; then
     if [ -n "${OCANNL_TOOL_READ_CONFIG:-}" ] && [ -n "${OCANNL_TOOL_SLOT_KIND:-}" ]; then
       reader=$OCANNL_TOOL_READ_CONFIG reach=$OCANNL_TOOL_SLOT_KIND
-    elif "$dune" build ./test/config/ocannl_read_config.exe ./test/config/ocannl_slot_kind.exe \
+    elif env -u OCAMLPARAM "$dune" build ./test/config/ocannl_read_config.exe ./test/config/ocannl_slot_kind.exe \
            </dev/null >>"$log" 2>&1; then
       # Where dune just put them: DUNE_BUILD_DIR moves the build tree (as
       # tools/ci-compiler-test.sh does), and a copy left under _build/default

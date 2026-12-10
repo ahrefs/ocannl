@@ -396,6 +396,8 @@ tools/test-test-run-devices.sh	scripts/process-group.sh
 tools/test-test-run-devices.sh	scripts/setup-ocaml-env.sh
 tools/test-test-run-devices.sh	test/config/config_reads.ml
 tools/test-test-run-devices.sh	test/config/dune
+tools/test-test-run-devices.sh	test/config/ocannl_read_config.ml
+tools/test-test-run-devices.sh	test/config/ocannl_slot_kind.ml
 tools/test-test-run-devices.sh	test/operations/slot_kind_cases.expected
 tools/test-test-run-devices.sh	test/support/slot_kind.ml
 tools/test-test-run-devices.sh	tools/action-durations.sh
