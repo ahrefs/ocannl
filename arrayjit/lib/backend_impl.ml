@@ -292,6 +292,7 @@ struct
       upload_tip = ref ctx_buffers;
       upload_arenas = fresh_upload_arenas ();
       release_hooks = fresh_release_hooks ();
+      routine_releases = ref [];
       optimize_ctx;
       held_constant_pools = Set.empty (module Int);
       constant_root = Atomic.fetch_and_add next_constant_root 1;
@@ -314,6 +315,7 @@ struct
       upload_tip = ref ctx_buffers;
       upload_arenas = fresh_upload_arenas ();
       release_hooks = fresh_release_hooks ();
+      routine_releases = ref [];
       optimize_ctx;
       held_constant_pools =
         hold_constants parent.device
@@ -482,6 +484,7 @@ module type Lowered_backend = sig
 
       The second component is the combined task's release: it drops what the task retains across
       runs on the device (CUDA/HIP: the cached instantiated graphs, gh-ocannl-1445), and runs when
-      the routine's context is released (it becomes one of the context's [release_hooks]). It must
-      be idempotent and leave the task runnable, rebuilding on its next run. *)
+      each release unit of the routine's context is released (it becomes one of the context's
+      [routine_releases]). It must be idempotent and leave the task runnable, rebuilding on its next
+      run. *)
 end

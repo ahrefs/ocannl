@@ -424,8 +424,12 @@ files.
   Fallback paths (logging on, capture rejected, config off) are plain per-segment launches —
   same-stream FIFO makes the generic event chain redundant on CUDA/HIP.
 - The instantiated graphs belong to the routine's context (gh-ocannl-1445): `sequence_segments`
-  returns a release action beside the task, `Backends.link` adds it to the child context's
-  `release_hooks`, and `Backends.finalize` runs the hooks once the pools are freed, outside the
+  returns a release action beside the task, `Backends.link` puts it in the child context's
+  `routine_releases` — one copy per release unit, copied into an upload fork's fresh ref, moved
+  into the shared `release_hooks` (skipping one a sibling's failed release left queued) by the
+  unit's first release, so a fork that recaptures after its sibling's release drops that capture at
+  its own, and a repeated release leaves a survivor's captures alone (gh-ocannl-2727) — and
+  `Backends.finalize` runs the hooks once the pools are freed, outside the
   retryable cleanup: a failing hook neither keeps the pools rooted nor resets the `finalized` flag
   over freed pools. Hooks are idempotent and leave the routine able to recapture, since an upload
   fork shares the list and can outlive the value released; `finalize_mutex` (per release unit) holds
@@ -439,7 +443,9 @@ files.
   retirement and `minted_holds` bookkeeping without holding the lock across recursive ancestor
   releases (gh-ocannl-2547; guard `test/operations/release_hooks_concurrent_retry`), so hooks must
   not re-enter `finalize` or `Context.add_release_hook` on any context sharing the same release-hook
-  group (including a surviving upload fork). Every cache still alive at exit
+  group (including a surviving upload fork). An exec whose destruction raised parks in the cache's
+  `undestroyed` list, never back in the replay table, where a sibling fork's same-key recapture
+  would shadow it (gh-ocannl-2727); `live_graph_execs` counts both. Every cache still alive at exit
   is destroyed by the backend's `at_exit` teardown, on HIP before the stream. The caches are held
   through `Backend_impl.Weak_registry`, so a routine dropped without a release is still collected,
   its graphs by cudajit's and hipjit's own finalizers. `live_graph_execs` in the backend's global

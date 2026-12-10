@@ -1796,16 +1796,21 @@ end = struct
     (lowered_bindings, procs)
 
   (* gh-ocannl-1445: a graph-captured routine's instantiated graphs, by capture key, in FIFO order
-     for eviction. Destroyed when the routine's context is released ([destroy_graphs], one of its
-     [release_hooks]) and at process exit (below), not only on eviction: a cached exec otherwise
-     lived as long as its routine's task, and to the end of the process for a routine nobody
-     dropped. *)
+     for eviction. Destroyed when each release unit of the routine's context is released
+     ([destroy_graphs], one of its [routine_releases]) and at process exit (below), not only on
+     eviction: a cached exec otherwise lived as long as its routine's task, and to the end of the
+     process for a routine nobody dropped. *)
   type graph_cache = {
     graphs_device : device;
     routine_name : string;
     uses_merge_buffer : bool;
     cache : (string, Cu.Graph.exec) Hashtbl.t;
     order : string Queue.t;
+    mutable undestroyed : (string * Cu.Graph.exec) list;
+        (** Execs whose destruction raised, with their capture keys, awaiting the next
+            [destroy_graphs] (gh-ocannl-2727). Never replayed, and apart from [cache]: a sibling
+            upload fork can recapture the same key while the destruction is in flight, and the
+            replacement must not shadow the failed exec. *)
     lock : Stdlib.Mutex.t;
         (** Held by every run of the routine and by [destroy_graphs]: upload forks share their
             context's release hooks and can be released from different domains. *)
@@ -1819,23 +1824,27 @@ end = struct
     List.sum
       (module Int)
       (Backend_impl.Weak_registry.live graph_caches)
-      ~f:(fun g -> Stdlib.Mutex.protect g.lock (fun () -> Hashtbl.length g.cache))
+      ~f:(fun g ->
+        Stdlib.Mutex.protect g.lock (fun () -> Hashtbl.length g.cache + List.length g.undestroyed))
 
   (* Idempotent, and the routine stays runnable: its next run captures afresh. The stream is
-     synchronized first, since a cached exec may still have a launch pending on it; the cache is
-     emptied under its lock, and every exec taken out of it is attempted, with any exec whose
-     destruction raised returned to [g.cache]/[g.order] so a retry release destroys it without
-     double-destroying already-freed handles, and the first failure re-raised. *)
+     synchronized first, since a cached exec may still have a launch pending on it; the cache and
+     [g.undestroyed] are emptied under its lock, and every exec taken out of them is attempted
+     outside it, with any exec whose destruction raised moved to [g.undestroyed] so a retry release
+     destroys it without double-destroying already-freed handles, and the first failure re-raised.
+     Not back into [g.cache] (gh-ocannl-2727): a run on a sibling upload fork can capture under the
+     same key meanwhile. *)
   let destroy_graphs g =
     let execs =
       Stdlib.Mutex.protect g.lock (fun () ->
-          if Hashtbl.is_empty g.cache then []
+          if Hashtbl.is_empty g.cache && List.is_empty g.undestroyed then []
           else (
             set_ctx g.graphs_device.dev.primary_context;
             Cu.Stream.synchronize g.graphs_device.runner;
-            let execs = Hashtbl.to_alist g.cache in
+            let execs = g.undestroyed @ Hashtbl.to_alist g.cache in
             Hashtbl.clear g.cache;
             Queue.clear g.order;
+            g.undestroyed <- [];
             execs))
     in
     let failed = ref [] in
@@ -1857,11 +1866,7 @@ end = struct
       ~f:(fun () -> Backend_impl.attempt_each (List.map execs ~f:destroy_one))
       ~finally:(fun () ->
         if not (List.is_empty !failed) then
-          Stdlib.Mutex.protect g.lock (fun () ->
-              List.iter (List.rev !failed) ~f:(fun (key, exec) ->
-                  if not (Hashtbl.mem g.cache key) then (
-                    Hashtbl.set g.cache ~key ~data:exec;
-                    Queue.enqueue g.order key))))
+          Stdlib.Mutex.protect g.lock (fun () -> g.undestroyed <- g.undestroyed @ List.rev !failed))
 
   let () =
     Slab.on_invalidate_merge_slab :=
@@ -1958,6 +1963,7 @@ end = struct
           uses_merge_buffer;
           cache = Hashtbl.create (module String);
           order = Queue.create ();
+          undestroyed = [];
           lock = Stdlib.Mutex.create ();
         }
       in

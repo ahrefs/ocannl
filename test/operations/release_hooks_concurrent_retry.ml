@@ -35,8 +35,12 @@
    reads succeed, a concurrent [Context.add_release_hook] probe and sibling [Context.release] wait
    behind [hooks_mutex], and the sibling retries only the failed exec key; (11b) 20-trial concurrent
    failing upload-fork stress race proving zero dropped hooks, exact per-domain injected failures,
-   and zero leaked graph execs; and (11c) an uninjected concurrent upload-fork control proving exact
-   single destruction. *)
+   and zero leaked graph execs; (11c) an uninjected concurrent upload-fork control proving exact
+   single destruction; (11d, gh-ocannl-2727) a sibling fork recapturing the key whose destruction is
+   failing, proving the failed exec stays owned beside the replacement until a retry destroys both;
+   and (11e, gh-ocannl-2727) a surviving fork's capture after its sibling's successful release,
+   proving the survivor's own release destroys it while the sibling's repeated release leaves it
+   alone. *)
 
 open Base
 open Verdict.Claims
@@ -1599,6 +1603,190 @@ let () =
           && !third_hits = 0
           && ac1.AC.live_working_pools = ac0.AC.live_working_pools
           && ac1.AC.live_constant_pools = ac0.AC.live_constant_pools
-          && Verdict.within label got (expected_b_out 1) ~tol))
+          && Verdict.within label got (expected_b_out 1) ~tol));
+
+    (* 11d (gh-ocannl-2727): a sibling fork recaptures the very key whose destruction is failing.
+       Domain A's release of [f1] pauses at [Graph_exec_before_destroy] for the only cached exec,
+       outside [graph_cache.lock]; Domain B runs the routine on [f2] at the same binding, which
+       captures a replacement under that key, syncs and reads it, and only then is A's destruction
+       failed. Both execs must stay owned (counted live, neither destroyed), [f2] replays the
+       replacement without a further capture, and a retry release of [f1] destroys both. Without a
+       home for the failed exec beside the replay table it is stranded: the retry destroys one exec
+       of the two created. *)
+    in_leg ~leg:gpu_graph_leg
+      "scenario 11d (gpu sibling recapture during failing destroy_graphs): the failed exec stays \
+       owned beside the sibling's same-key replacement and a retry destroys both" (fun label ->
+        let live0 = count ctx0 "live_graph_execs" in
+        let created0 = count ctx0 "graph_execs_created" in
+        let destroyed0 = count ctx0 "graph_execs_destroyed" in
+        let ac0 = AC.snapshot () in
+        let routine_name = "rh_gpu_11d" in
+        let idx_sym, b_out, compiled, routine = compile_gpu_routine ~name:routine_name in
+        let compiled = run_at compiled routine idx_sym 2 in
+        Context.sync compiled;
+        let created_cached = count ctx0 "graph_execs_created" in
+        let f1 =
+          Context.from_host compiled (make_node "rh_gpu_11d_u1") (make_nd "rh_gpu_11d_nd1")
+        in
+        let f2 =
+          Context.from_host compiled (make_node "rh_gpu_11d_u2") (make_nd "rh_gpu_11d_nd2")
+        in
+        let a_paused = Atomic.make false in
+        let sibling_done = Atomic.make false in
+        let sibling_done_before_fail = ref false in
+        let hits_a = ref 0 in
+        let dom_b =
+          Stdlib.Domain.spawn (fun () ->
+              if not (await_flag ~seconds:5.0 a_paused) then Error "domain A never paused"
+              else
+                Exn.protect
+                  ~finally:(fun () -> Atomic.set sibling_done true)
+                  ~f:(fun () ->
+                    match
+                      let f2 = run_at f2 routine idx_sym 2 in
+                      Context.sync f2;
+                      Context.get_values f2 b_out
+                    with
+                    | vals -> Ok vals
+                    | exception exn -> Error (Exn.to_string exn)))
+        in
+        let res_a =
+          FI.with_event_callback
+            (fun ev ->
+              match (ev.point, ev.artifact) with
+              | FI.Graph_exec_before_destroy, FI.Graph_capture { routine = r; _ }
+                when String.equal r routine_name ->
+                  Int.incr hits_a;
+                  Atomic.set a_paused true;
+                  sibling_done_before_fail := await_flag ~seconds:30.0 sibling_done;
+                  failwith "rh_gpu_11d domain A destroy failure"
+              | _ -> ())
+            ~f:(fun () -> catch_context_release f1)
+        in
+        let res_b = Stdlib.Domain.join dom_b in
+        let live_after_fail = count ctx0 "live_graph_execs" in
+        let created_after_fail = count ctx0 "graph_execs_created" in
+        let destroyed_after_fail = count ctx0 "graph_execs_destroyed" in
+        let f2 = run_at f2 routine idx_sym 2 in
+        Context.sync f2;
+        let replay_vals = Context.get_values f2 b_out in
+        let created_after_replay = count ctx0 "graph_execs_created" in
+        let retry_hits = ref 0 in
+        let res_retry =
+          FI.with_callback
+            (function FI.Graph_exec_before_destroy -> Int.incr retry_hits | _ -> ())
+            ~f:(fun () -> catch_context_release f1)
+        in
+        let live_after_retry = count ctx0 "live_graph_execs" in
+        let destroyed_after_retry = count ctx0 "graph_execs_destroyed" in
+        let f2_hits = ref 0 in
+        let res_f2 =
+          FI.with_callback
+            (function FI.Graph_exec_before_destroy -> Int.incr f2_hits | _ -> ())
+            ~f:(fun () -> catch_context_release f2)
+        in
+        let created1 = count ctx0 "graph_execs_created" in
+        let destroyed1 = count ctx0 "graph_execs_destroyed" in
+        let ac1 = AC.snapshot () in
+        Stdio.eprintf
+          "(not part of the golden) scenario11d (%s): live=%d->%d->%d created_delta=%d->%d->%d \
+           destroyed_delta=%d->%d->%d hits_a=%d retry_hits=%d f2_hits=%d sibling_first=%b a=%s b=%s\n\
+           %!"
+          backend live0 live_after_fail live_after_retry (created_cached - created0)
+          (created_after_fail - created0) (created1 - created0)
+          (destroyed_after_fail - destroyed0)
+          (destroyed_after_retry - destroyed0)
+          (destroyed1 - destroyed0) !hits_a !retry_hits !f2_hits !sibling_done_before_fail
+          (match res_a with Ok () -> "ok" | Error m -> "err:" ^ m)
+          (match res_b with Ok _ -> "ok" | Error m -> "err:" ^ m);
+        p label
+          (created_cached = created0 + 1
+          && !hits_a = 1 && !sibling_done_before_fail
+          && (match res_a with
+            | Error msg -> String.equal msg "rh_gpu_11d domain A destroy failure"
+            | Ok () -> false)
+          && created_after_fail = created0 + 2
+          && destroyed_after_fail = destroyed0
+          && live_after_fail = live0 + 2
+          && created_after_replay = created_after_fail
+          && Result.is_ok res_retry && !retry_hits = 2
+          && destroyed_after_retry = destroyed0 + 2
+          && live_after_retry = live0 && Result.is_ok res_f2 && !f2_hits = 0
+          && created1 - created0 = destroyed1 - destroyed0
+          && ac1.AC.live_working_pools = ac0.AC.live_working_pools
+          && ac1.AC.live_constant_pools = ac0.AC.live_constant_pools
+          && (match res_b with
+            | Ok vals ->
+                Verdict.within ~what_ran:"sibling capture" label vals (expected_b_out 2) ~tol
+            | Error _ -> false)
+          && Verdict.within ~what_ran:"sibling replay" label replay_vals (expected_b_out 2) ~tol));
+
+    (* 11e (gh-ocannl-2727): an upload fork that outlives a successful release of its sibling and
+       then runs the routine recaptures; its own release must destroy that capture, while a repeated
+       release of the already-released sibling stays a no-op that leaves the survivor's capture
+       alone. With one shared release action drained by the first release, the survivor's capture
+       stayed live until garbage collection or exit. *)
+    in_leg ~leg:gpu_graph_leg
+      "scenario 11e (gpu surviving upload fork): a capture after the sibling's release is \
+       destroyed by the survivor's own release, and the sibling's repeated release leaves it alone"
+      (fun label ->
+        let live0 = count ctx0 "live_graph_execs" in
+        let created0 = count ctx0 "graph_execs_created" in
+        let destroyed0 = count ctx0 "graph_execs_destroyed" in
+        let ac0 = AC.snapshot () in
+        let routine_name = "rh_gpu_11e" in
+        let idx_sym, b_out, compiled, routine = compile_gpu_routine ~name:routine_name in
+        let compiled = run_at compiled routine idx_sym 3 in
+        Context.sync compiled;
+        let f1 =
+          Context.from_host compiled (make_node "rh_gpu_11e_u1") (make_nd "rh_gpu_11e_nd1")
+        in
+        let f2 =
+          Context.from_host compiled (make_node "rh_gpu_11e_u2") (make_nd "rh_gpu_11e_nd2")
+        in
+        let release_counting ctx =
+          let hits = ref 0 in
+          let res =
+            FI.with_callback
+              (function FI.Graph_exec_before_destroy -> Int.incr hits | _ -> ())
+              ~f:(fun () -> catch_context_release ctx)
+          in
+          (Result.is_ok res, !hits)
+        in
+        let ok1, hits1 = release_counting f1 in
+        let live_after_f1 = count ctx0 "live_graph_execs" in
+        let destroyed_after_f1 = count ctx0 "graph_execs_destroyed" in
+        let f2 = run_at f2 routine idx_sym 3 in
+        Context.sync f2;
+        let survivor_vals = Context.get_values f2 b_out in
+        let live_recaptured = count ctx0 "live_graph_execs" in
+        let created_recaptured = count ctx0 "graph_execs_created" in
+        let ok_repeat, hits_repeat = release_counting f1 in
+        let live_after_repeat = count ctx0 "live_graph_execs" in
+        let ok2, hits2 = release_counting f2 in
+        let live_after_f2 = count ctx0 "live_graph_execs" in
+        let destroyed_after_f2 = count ctx0 "graph_execs_destroyed" in
+        let ok_again, hits_again = release_counting f2 in
+        let ac1 = AC.snapshot () in
+        Stdio.eprintf
+          "(not part of the golden) scenario11e (%s): live=%d->%d->%d->%d->%d created_delta=%d \
+           destroyed_delta=%d->%d hits=%d,%d,%d,%d\n\
+           %!"
+          backend live0 live_after_f1 live_recaptured live_after_repeat live_after_f2
+          (created_recaptured - created0) (destroyed_after_f1 - destroyed0)
+          (destroyed_after_f2 - destroyed0) hits1 hits_repeat hits2 hits_again;
+        p label
+          (ok1 && hits1 = 1 && live_after_f1 = live0
+          && destroyed_after_f1 = destroyed0 + 1
+          && created_recaptured = created0 + 2
+          && live_recaptured = live0 + 1
+          && ok_repeat && hits_repeat = 0
+          && live_after_repeat = live0 + 1
+          && ok2 && hits2 = 1 && live_after_f2 = live0
+          && destroyed_after_f2 = destroyed0 + 2
+          && ok_again && hits_again = 0
+          && ac1.AC.live_working_pools = ac0.AC.live_working_pools
+          && ac1.AC.live_constant_pools = ac0.AC.live_constant_pools
+          && Verdict.within ~what_ran:"survivor" label survivor_vals (expected_b_out 3) ~tol))
   in
   ()
