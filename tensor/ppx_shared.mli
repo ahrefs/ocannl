@@ -16,12 +16,13 @@ val ndarray_constant :
 (** Parses an ndarray literal into its flat values and batch, output, input [(dim, basis)] axes. *)
 
 val substitute_identifiers_in_einsum_spec : loc:location -> string -> expression
-(** An expression building an einsum or axis-labels spec, reading identifier strides at run time. A
-    spec that reads no runtime value is returned as the literal the user wrote (gh-ocannl-2163). *)
+(** An expression building an einsum or axis-labels spec, reading stride and dilation identifiers at
+    run time. A spec that reads no runtime value is returned as the literal the user wrote
+    (gh-ocannl-2163). A parse error or invalid coefficient identifier yields an error expression. *)
 
 val einsum_spec_identifiers : string -> string list
 (** The identifiers [substitute_identifiers_in_einsum_spec] reads as integers at run time: the
-    strides and dilations that are not integer literals. Empty for a spec that does not parse. *)
+    strides and dilations that name OCaml values. Empty for a spec that does not parse. *)
 
 val string_expr : loc:location -> string -> expression
 (** The string literal expression [s] at [loc]. *)
@@ -88,9 +89,8 @@ val with_spec_source : spec_str:string -> spec:expression -> expression -> expre
 val substitute_named_form_spec : expression -> expression
 (** The application of a named einsum form with its literal spec substituted as an operator's is
     ({!substitute_identifiers_in_einsum_spec}), when the spec reads a runtime value: a stride or
-    dilation identifier, or a plain [+] window reading [use_padding] (gh-ocannl-2060). Anything
-    else, a spec reading no runtime value or one that does not parse included, is returned as it is.
-*)
+    dilation identifier, or a plain [+] window reading [use_padding] (gh-ocannl-2060). Invalid
+    coefficient names yield an error expression. Other specs keep their original expression. *)
 
 val is_primitive_op : string -> bool
 (** Whether a name is in {!binary_ops}, {!unary_ops} or {!ternary_ops}. *)

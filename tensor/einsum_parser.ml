@@ -28,6 +28,7 @@ let operators_with_generated_specs =
 
 (* Helper to determine if input uses multichar mode *)
 let is_multichar = Lexer.is_multichar
+let is_multichar_identifier s = Lexer.is_multichar_identifier (Lexing.from_string s)
 
 (* The name in a [...name..] (optionally [...name,..]) misspelling of the row variable [..name..].
    Such text never parses: after an ellipsis a row continues only with axes, and [..] opens a named

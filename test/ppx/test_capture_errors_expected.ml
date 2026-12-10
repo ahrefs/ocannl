@@ -1290,18 +1290,55 @@ let valid_ident_absent =
     let __ocannl_body x =
       let _a =
         [%ocaml.error
-          "ppx_ocannl: capture label \"_a\" is absent from einsum spec \"a, => a,\""] in
+          "ppx_ocannl: capture label \"_a\" is absent from einsum spec \"a => a\""] in
       let a' =
         [%ocaml.error
-          "ppx_ocannl: capture label \"a'\" is absent from einsum spec \"a, => a,\""] in
+          "ppx_ocannl: capture label \"a'\" is absent from einsum spec \"a => a\""] in
       einsum1
         ?label:(Some
                   (List.concat
                      [["valid_ident_absent"];
                      (x.Tensor.value).Ir.Tnode.label]))
-        ~capture_dims:[_a; a'] "a, => a," x in
+        ~capture_dims:[_a; a'] "a => a" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"valid_ident_absent" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let uppercase_stride =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ?label:(Some
+                  (List.concat
+                     [["uppercase_stride"]; (x.Tensor.value).Ir.Tnode.label]))
+        ([%ocaml.error
+           "ppx_ocannl: einsum stride \"Stride\" is not a valid OCaml value identifier in spec \"Stride*o<+k => o\""])
+        x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"uppercase_stride" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let keyword_dilation =
+  let open! NTDSL.O in
+    fun x ->
+      Tensor.consume_forward_code
+        (einsum1
+           ([%ocaml.error
+              "ppx_ocannl: einsum dilation \"in\" is not a valid OCaml value identifier in spec \"o<+in*k => o\""])
+           x)
+let named_keyword_stride =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      einsum1
+        ([%ocaml.error
+           "ppx_ocannl: einsum stride \"in\" is not a valid OCaml value identifier in spec \"in*o<+k => o\""])
+        x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"named_keyword_stride" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
     fun x ->
       Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]

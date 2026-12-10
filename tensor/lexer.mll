@@ -20,6 +20,7 @@ let white = [' ' '\t' '\r' '\n']
 let alpha = ['a'-'z' 'A'-'Z']
 let digit = ['0'-'9']
 let alphanum = alpha | digit | '_'
+let identifier = alpha alphanum*
 
 (* Main lexer for multicharacter mode *)
 rule multichar_token = parse
@@ -39,7 +40,7 @@ rule multichar_token = parse
   | '='              { EQUALS }
   | '<'              { LESS_THAN }
   | digit+ as n      { INT (int_of_string n) }
-  | alpha alphanum* as id
+  | identifier as id
                      { IDENT id }
   | eof              { EOF }
   | _ as c           { raise (Syntax_error ("Unexpected character in multichar mode: " ^ String.make 1 c)) }
@@ -60,6 +61,10 @@ and single_char_token = parse
   | alpha as c       { IDENT (String.make 1 c) }
   | eof              { EOF }
   | _ as c           { raise (Syntax_error ("Unexpected character in single-char mode: " ^ String.make 1 c)) }
+
+and is_multichar_identifier = parse
+  | identifier eof   { true }
+  | _ | eof          { false }
 
 {
 (* The first character that puts [spec] in multichar mode, if any: one of [, * + ^ & <], or a

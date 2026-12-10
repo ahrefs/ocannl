@@ -880,11 +880,13 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
         [%e? expr1]
-        ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }] [%e? expr2])]
+        ([%e?
+           { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
+           [%e? expr2])]
     when String.contains spec_str '>' && Hashtbl.mem einsum_binary_ops op_ident ->
       let vbs1, e1 = loop expr1 in
       let vbs2, e2 = loop expr2 in
-      let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
       ( reduce_vbss [ vbs1; vbs2 ],
         with_spec_source ~spec_str ~spec
           [%expr
@@ -893,11 +895,13 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
         [%e? expr1]
-        ([%e? expr2] [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }])]
+        ([%e? expr2]
+           [%e?
+             { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }])]
     when String.contains spec_str '>' && Hashtbl.mem einsum_binary_ops op_ident ->
       let vbs1, e1 = loop expr1 in
       let vbs2, e2 = loop expr2 in
-      let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
       ( reduce_vbss [ vbs1; vbs2 ],
         with_spec_source ~spec_str ~spec
           [%expr
@@ -916,10 +920,10 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
         [%e? expr1]
-        [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]]
+        [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]]
     when String.contains spec_str '>' && Hashtbl.mem einsum_unary_ops op_ident ->
       let vbs1, e1 = loop expr1 in
-      let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
       ( vbs1,
         with_spec_source ~spec_str ~spec
           [%expr
@@ -928,7 +932,7 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
         [%e? expr1]
-        [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]]
+        [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]]
     when String.contains spec_str '>'
          && String.equal op_ident Einsum_parser.concat_operator_with_generated_specs ->
       let vbs1, rhses =
@@ -940,7 +944,7 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
             let vbs, e = loop expr1 in
             (vbs, [ e ])
       in
-      let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
       ( vbs1,
         in_source_order ~loc ~prefix:component_prefix rhses ~f:(fun rhses ->
             with_spec_source ~spec_str ~spec
@@ -950,7 +954,8 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
         [%e? expr1]
-        ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
+        ([%e?
+           { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
            ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest]))]
     when String.contains spec_str '>'
          && String.equal op_ident Einsum_parser.concat_operator_with_generated_specs ->
@@ -964,7 +969,7 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
             let vbs, e = loop expr1 in
             (vbs, [ e ])
       in
-      let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
       let combined_vbs = reduce_vbss [ vbs1; capture_vbs ] in
       ( combined_vbs,
         in_source_order ~loc ~prefix:component_prefix rhses ~f:(fun rhses ->
@@ -976,14 +981,15 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
         [%e? expr1]
-        ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
+        ([%e?
+           { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
            ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest])
            [%e? expr2])]
     when String.contains spec_str '>' && Hashtbl.mem einsum_binary_ops op_ident ->
       let capture_vbs, capture_dims_expr = collect_capture_labels ~loc ~spec:spec_str head rest in
       let vbs1, e1 = loop expr1 in
       let vbs2, e2 = loop expr2 in
-      let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
       let combined_vbs = reduce_vbss [ vbs1; vbs2; capture_vbs ] in
       ( combined_vbs,
         with_spec_source ~spec_str ~spec
@@ -995,13 +1001,14 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
         [%e? expr1]
         ([%e? expr2]
-           [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
+           [%e?
+             { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
            ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest]))]
     when String.contains spec_str '>' && Hashtbl.mem einsum_binary_ops op_ident ->
       let capture_vbs, capture_dims_expr = collect_capture_labels ~loc ~spec:spec_str head rest in
       let vbs1, e1 = loop expr1 in
       let vbs2, e2 = loop expr2 in
-      let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
       let combined_vbs = reduce_vbss [ vbs1; vbs2; capture_vbs ] in
       ( combined_vbs,
         with_spec_source ~spec_str ~spec
@@ -1012,12 +1019,13 @@ let rec translate ~dsl_name ~num_configs ~is_toplevel ?(in_block = false) ?schem
   | [%expr
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
         [%e? expr1]
-        ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
+        ([%e?
+           { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
            ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest]))]
     when String.contains spec_str '>' && Hashtbl.mem einsum_unary_ops op_ident ->
       let capture_vbs, capture_dims_expr = collect_capture_labels ~loc ~spec:spec_str head rest in
       let vbs1, e1 = loop expr1 in
-      let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
       let combined_vbs = reduce_vbss [ vbs1; capture_vbs ] in
       ( combined_vbs,
         with_spec_source ~spec_str ~spec

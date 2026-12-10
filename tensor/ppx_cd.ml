@@ -1307,11 +1307,13 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr
         [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
           [%e? expr1]
-          ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }] [%e? expr2])]
+          ([%e?
+             { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
+             [%e? expr2])]
       when String.contains spec_str '>' && Hashtbl.mem einsum_binary_ops op_ident ->
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
-        let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+        let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
         let slot = List.hd_exn @@ List.sort [ res1.slot; res2.slot ] ~compare:compare_slots in
         {
           vbs = reduce_vbss [ res1.vbs; res2.vbs ];
@@ -1327,12 +1329,18 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr
         [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
           [%e? expr1]
-          ([%e? expr2] [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }])]
+          ([%e? expr2]
+             [%e?
+               {
+                 pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _));
+                 pexp_loc = spec_loc;
+                 _;
+               }])]
       when String.contains spec_str '>' && Hashtbl.mem einsum_binary_ops op_ident ->
         (* Need duplication because of pattern matching restriction. *)
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
-        let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+        let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
         let slot = List.hd_exn @@ List.sort [ res1.slot; res2.slot ] ~compare:compare_slots in
         {
           vbs = reduce_vbss [ res1.vbs; res2.vbs ];
@@ -1348,14 +1356,15 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr
         [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
           [%e? expr1]
-          ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
+          ([%e?
+             { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
              ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest])
              [%e? expr2])]
       when String.contains spec_str '>' && Hashtbl.mem einsum_binary_ops op_ident ->
         let capture_vbs, capture_dims_expr = collect_capture_labels ~loc ~spec:spec_str head rest in
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
-        let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+        let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
         let slot = List.hd_exn @@ List.sort [ res1.slot; res2.slot ] ~compare:compare_slots in
         {
           vbs = reduce_vbss [ res1.vbs; res2.vbs; capture_vbs ];
@@ -1372,13 +1381,18 @@ let translate ?ident_label (expr : expression) : result =
         [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
           [%e? expr1]
           ([%e? expr2]
-             [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
+             [%e?
+               {
+                 pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _));
+                 pexp_loc = spec_loc;
+                 _;
+               }]
              ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest]))]
       when String.contains spec_str '>' && Hashtbl.mem einsum_binary_ops op_ident ->
         let capture_vbs, capture_dims_expr = collect_capture_labels ~loc ~spec:spec_str head rest in
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
-        let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+        let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
         let slot = List.hd_exn @@ List.sort [ res1.slot; res2.slot ] ~compare:compare_slots in
         {
           vbs = reduce_vbss [ res1.vbs; res2.vbs; capture_vbs ];
@@ -1406,10 +1420,11 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr
         [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
           [%e? expr1]
-          [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]]
+          [%e?
+            { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]]
       when String.contains spec_str '>' && Hashtbl.mem einsum_unary_ops op_ident ->
         let res1 = loop ~proj_in_scope expr1 in
-        let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+        let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
         {
           res1 with
           typ = Tensor;
@@ -1420,12 +1435,13 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr
         [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
           [%e? expr1]
-          ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
+          ([%e?
+             { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
              ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest]))]
       when String.contains spec_str '>' && Hashtbl.mem einsum_unary_ops op_ident ->
         let capture_vbs, capture_dims_expr = collect_capture_labels ~loc ~spec:spec_str head rest in
         let res1 = loop ~proj_in_scope expr1 in
-        let spec = substitute_identifiers_in_einsum_spec ~loc spec_str in
+        let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
         {
           vbs = reduce_vbss [ res1.vbs; capture_vbs ];
           typ = Tensor;
