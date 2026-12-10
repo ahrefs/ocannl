@@ -2549,8 +2549,9 @@ let subst_row_constraint stage env constr =
 
 (* How an arm of [apply_row_constraint] concludes (gh-ocannl-2772). [Settled] discharges the
    constraint into what the arm derived. [Pending] waits for more shape inference: the constraint is
-   requeued whole unless the store phase holds it on [r]'s row variable, so an arm that waits cannot
-   drop an unstored constraint (gh-ocannl-2736). *)
+   requeued whole unless the store phase already retained it -- on [r]'s row variable, or as the
+   whole-row [Rows_constr] it puts in [extras] when the reduction gives up (gh-ocannl-2127) -- so an
+   arm that waits cannot drop an unretained constraint (gh-ocannl-2736). *)
 type row_constraint_outcome = Settled of Env_result.t | Pending of constraint_ list * environment
 
 (* Both functions terminate with no depth bound (gh-ocannl-2635, gh-ocannl-2679):
