@@ -2224,33 +2224,16 @@ type seed_gate =
   | Min_reduction of int
       (** gh-ocannl-1324's threshold: a site whose reduction extent (see {!seeded_params}) is at
           least this; [0] disables the seeding. *)
-  | Ranked of {
-      capacity : int option;
-      cache_rate : float option;
-      scalar_rate : float option;
-      dram_rate : float option;
-      matrix_rate : float option;
-      gather_rate : float option;
-      fill : Ir.Cost_model.fill_model option;
-      sector_rate : float option;
-      wg_capacity : int option;
-      copy_rate : float option;
-    }
+  | Ranked of Ir.Cost_model.rates
       (** The [auto] gate: a segment whose {!seeded_params} sketch the ranking score
           ({!Ir.Cost_model.ranking_seconds_of}) puts strictly below the default preset of the same
-          segment, scored alone with this cache capacity (bytes; [None]: no DRAM tier) and cache
-          bandwidth (bytes/s; [None]: re-reads within capacity uncharged), and the score's own
-          scalar issue rate and DRAM rate ({!ranking_issue_rate}, {!ranking_dram_bandwidth}; [None]:
-          the envelope's ceilings, gh-ocannl-1442), its tile-MMA and device-gather rates
-          ([ranking_mma_rate], [ranking_device_gather_rate]; [None]: the [peak_flops] ceiling and no
-          gather term, gh-ocannl-1495), and its launch fill ({!ranking_fill_model}; [None]: no
-          launch fill, gh-ocannl-1479), and its memory-transaction rate ([ranking_transaction_rate];
-          [None]: no transaction term, gh-ocannl-1600) and its occupancy factor's capacity
-          ([ranking_workgroup_capacity]; [None]: no occupancy factor). The delivery rate
-          ([ranking_staged_copy_rate]) prices both the staged copies and the direct global operand
-          reads on either schedule (gh-ocannl-2279). [None] omits that term and uses continuous
-          launch fill. The geometry and the numerics-preserving candidate set are {!seeded_params}'
-          either way. *)
+          segment, scored alone under these {!Ir.Cost_model.rates} (with
+          {!Ir.Cost_model.rates.copy_rate} pricing both staged copies and direct global operand
+          reads on either schedule, gh-ocannl-2279; [None] omits that term and uses continuous
+          launch fill). The three leaf-only fields ([idle_rate], [shared_rate], [sync_rate]) are
+          ignored on a gate: preset admission clears them, and delivery-mode candidate ordering
+          reads them from [limits] and config. The geometry and the numerics-preserving candidate
+          set are {!seeded_params}' either way. *)
 
 val seed_gate_setting : unit -> [ `Auto of [ `Delivery | `Legacy ] | `Threshold of int ]
 (** The configured [gpu_default_sketch_min_reduction], unresolved: [`Auto] (either pricing) or a

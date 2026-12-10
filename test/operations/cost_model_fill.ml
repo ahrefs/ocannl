@@ -86,9 +86,15 @@ let peak = 1024. (* operations/s and bytes/s: powers of two keep the quotients e
 let issue = 256.
 
 let compute ?launch ?(mma_flops = 0) code =
-  fst
-    (CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak ~issue_rate:issue ~mma_flops
-       ?launch (CM.analyze code) None)
+  let rates = { CM.no_rates with scalar_rate = Some issue; fill = Option.map launch ~f:fst } in
+  let counts =
+    {
+      (CM.counts_of (CM.analyze code)) with
+      contexts = Option.value_map launch ~default:[] ~f:snd;
+      mma_flops;
+    }
+  in
+  (CM.ranking_legs_of ~peak_flops:peak ~peak_memory_bandwidth:peak rates counts).compute
 
 let filled ?mma_flops code = compute ?mma_flops ~launch:(fm, CM.launch_contexts code) code
 

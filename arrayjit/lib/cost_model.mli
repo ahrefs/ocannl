@@ -290,6 +290,10 @@ val private_in : Low_level.optimized -> Tnode.t -> bool
     workgroup-shared tile -- where {!launch_contexts}' accumulation chains may live
     (gh-ocannl-1639). *)
 
+val staged_in : Low_level.optimized -> Tnode.t -> bool
+(** Whether a node is a staged operand tile under the specialization's metadata: workgroup-shared
+    and neither a [simdgroup_fragments] nor a [masked_fragments] accumulator. *)
+
 val reuse_traffic :
   ?cache_capacity_bytes:int ->
   ?max_resident_threads:int ->
@@ -529,95 +533,108 @@ val filled_shared_loads : ?fill_model:fill_model -> shared_load_context list -> 
 val filled_barriers : ?fill_model:fill_model -> barrier_context list -> float
 (** As {!filled_staged_bytes}, over workgroup barriers (gh-ocannl-2516). *)
 
-val ranking_seconds_of :
-  ?peak_flops:float ->
-  ?peak_memory_bandwidth:float ->
-  ?cache_capacity_bytes:int ->
-  ?cache_bandwidth:float ->
-  ?issue_rate:float ->
-  ?dram_bandwidth:float ->
-  ?mma_rate:float ->
-  ?mma_flops:int ->
-  ?device_gathers:int ->
-  ?device_gather_rate:float ->
-  ?launch:fill_model * launch_context list ->
-  ?transactions:transaction_context list ->
-  ?transaction_rate:float ->
-  ?staged_copies:staged_copy_context list ->
-  ?idle_copies:staged_copy_context list ->
-  ?direct_loads:staged_copy_context list ->
-  ?staged_copy_rate:float ->
-  ?staged_idle_rate:float ->
-  ?shared_loads:shared_load_context list ->
-  ?shared_load_rate:float ->
-  ?barriers:barrier_context list ->
-  ?barrier_rate:float ->
-  ?occupancy:float ->
-  summary ->
-  reuse option ->
-  float option
-(** The ranking score of one kernel from its extractions: the larger of the compute leg and the
-    two-tier memory leg (section contract; [None] for the reuse means no per-block charge, the
-    roofline). Bandwidths in bytes/s, the issue and tile-MMA rates in operations/s. [mma_flops]
-    (default 0) is the summary's tile-MMA work the backend accepts ({!accepted_tile_mma_flops}),
-    capped at its operations; [device_gathers] (default 0) its accepted statements' per-lane device
-    gathers ({!device_operand_gathers}), priced at [device_gather_rate] (gathers/s). [launch] is the
-    device's fill model and the kernel's {!launch_contexts} (absent: no launch fill). [transactions]
-    (default none) are the kernel's {!memory_transactions}, their {!filled_transactions} priced at
-    [transaction_rate] (sectors/s) and added to the compute leg (gh-ocannl-1600): without a rate, or
-    without an excess, the leg is exactly as before. [staged_copies] (default none) are the kernel's
-    {!operand_census}'s [oc_staged]. [direct_loads] (default none) are its [oc_direct]. Their
-    {!filled_staged_bytes} are priced at [staged_copy_rate] (bytes/s) and added to the compute leg.
-    Without a positive rate or operand deliveries, the leg is exactly as before. [idle_copies]
-    (default none) are the kernel's {!operand_census}'s [oc_idle] (gh-ocannl-2280): their
-    {!filled_staged_bytes} are priced at [staged_idle_rate] (bytes/s) and added to the compute leg;
-    without a positive rate or idle copies, the leg is exactly as before. [shared_loads] (default
-    none) are the kernel's {!excess_shared_loads} (gh-ocannl-2262): their {!filled_shared_loads} are
-    priced at [shared_load_rate] (loads/s) and added to the compute leg; without a positive rate or
-    an excess, the leg is exactly as before. [occupancy] (default none) is the kernel's
-    {!occupancy}: below 1, the compute leg is divided by it; absent or 1, unchanged. [None] when
-    neither peak is given. *)
+type rates = {
+  capacity : int option;  (** Cache working-set capacity in bytes ([None]: no DRAM spill tier). *)
+  cache_rate : float option;
+      (** Within-capacity cache re-read bandwidth in bytes/s ([None]: re-reads within capacity
+          uncharged). *)
+  scalar_rate : float option;
+      (** Effective scalar issue rate in operations/s, capped at [peak_flops] ([None]: ceiling). *)
+  dram_rate : float option;
+      (** Achieved DRAM bandwidth in bytes/s, capped at [peak_memory_bandwidth] ([None]: ceiling).
+      *)
+  matrix_rate : float option;
+      (** Effective accepted [Tile_mma] rate in operations/s, capped at [peak_flops] ([None]:
+          ceiling). *)
+  gather_rate : float option;
+      (** Device-memory per-lane operand gather rate in gathers/s ([None]: no gather term). *)
+  fill : fill_model option;  (** Launch fill model ({!context_fill}; [None]: no launch fill). *)
+  sector_rate : float option;
+      (** Excess memory-transaction rate in sectors/s ([None]: no transaction term, gh-ocannl-1600).
+      *)
+  wg_capacity : int option;
+      (** Workgroup-shared bytes per multiprocessor for {!occupancy} ([None]: no table occupancy).
+          Consulted when gathering {!field-counts.occupancy}, not by {!ranking_legs_of} itself. *)
+  copy_rate : float option;
+      (** Operand delivery rate in bytes/s pricing {!field-counts.staged_copies} and
+          {!field-counts.direct_loads} ([None]: no delivery term, gh-ocannl-1821/2279). *)
+  idle_rate : float option;
+      (** Partition-guarded workgroup idle rate in bytes/s pricing {!field-counts.idle_copies}
+          ([None]: no idle term, gh-ocannl-2280). *)
+  shared_rate : float option;
+      (** Excess shared-load rate in loads/s pricing {!field-counts.shared_loads} ([None]: no
+          shared-load term, gh-ocannl-2262). *)
+  sync_rate : float option;
+      (** Explicit workgroup-barrier rate in thread-barriers/s pricing {!field-counts.barriers}
+          ([None]: no barrier term, gh-ocannl-2516). *)
+}
+[@@deriving sexp_of]
+(** The device's untimed ranking readings (section contract). Field names match
+    {!Backend_intf.untimed_limits} except [capacity] ([cache_capacity]) and [wg_capacity]
+    ([workgroup_capacity]), which keep the [Autotune.seed_gate] tag spelling, so none collide with
+    {!Backend_intf.hardware_limits}'s [Untimed] labels. Envelope ceilings ([peak_flops],
+    [peak_memory_bandwidth]) travel separately as optional arguments to {!ranking_legs_of}, matching
+    {!roofline_seconds}. *)
 
-val ranking_legs_of :
-  ?peak_flops:float ->
-  ?peak_memory_bandwidth:float ->
-  ?cache_capacity_bytes:int ->
-  ?cache_bandwidth:float ->
-  ?issue_rate:float ->
-  ?dram_bandwidth:float ->
-  ?mma_rate:float ->
-  ?mma_flops:int ->
-  ?device_gathers:int ->
-  ?device_gather_rate:float ->
-  ?launch:fill_model * launch_context list ->
-  ?transactions:transaction_context list ->
-  ?transaction_rate:float ->
-  ?staged_copies:staged_copy_context list ->
-  ?idle_copies:staged_copy_context list ->
-  ?direct_loads:staged_copy_context list ->
-  ?staged_copy_rate:float ->
-  ?staged_idle_rate:float ->
-  ?shared_loads:shared_load_context list ->
-  ?shared_load_rate:float ->
-  ?barriers:barrier_context list ->
-  ?barrier_rate:float ->
-  ?occupancy:float ->
-  summary ->
-  reuse option ->
-  float option * float option
-(** The two legs {!ranking_seconds_of} takes the larger of: [(compute, memory)] in seconds, each
-    [None] when its peak is not given. For reports that explain a score ([Autotune.model_explain]).
-*)
+val no_rates : rates
+(** All-absent {!rates}: every reading [None], pricing distinct cells and operations at the envelope
+    ceilings with no fill, cache, or delivery terms. *)
 
-val ranking_mma_terms :
-  ?mma_flops:int ->
-  ?device_gathers:int ->
-  ?launch:fill_model * launch_context list ->
-  summary ->
-  float * float
-(** The accepted tile-MMA work and the device gathers as the compute leg divides them by their rates
-    (gh-ocannl-1495): each over its [Tile_mma] contexts' fill under a launch model, as counted
-    without one. For reports and for fitting the two rates
+val priced_reuse :
+  ?max_resident_threads:int -> is_global:(Tnode.t -> bool) -> rates -> Low_level.t -> reuse option
+(** {!reuse_traffic} when [rates] prices either a cache capacity or a cache bandwidth, and [None]
+    when both are [None]. *)
+
+type counts = {
+  summary : summary;  (** The kernel's distinct-cell and operation summary ({!analyze}). *)
+  reuse : reuse option;
+      (** Per-block read charge and working set ({!priced_reuse}; [None]: distinct-cell roofline).
+      *)
+  contexts : launch_context list;
+      (** Op-carrying parallel contexts ({!launch_contexts}); read only when {!field-rates.fill} is
+          [Some _]. *)
+  mma_flops : int;
+      (** Accepted [Tile_mma] operations ({!accepted_tile_mma_flops}), capped at [summary.flops]. *)
+  device_gathers : int;
+      (** Accepted [Tile_mma] per-lane device gathers ({!device_operand_gathers}). *)
+  transactions : transaction_context list;
+      (** Excess memory transactions ({!memory_transactions}). *)
+  staged_copies : staged_copy_context list;
+      (** Operand staging copies ({!operand_census}'s [oc_staged]). *)
+  idle_copies : staged_copy_context list;
+      (** Partition-guarded workgroup idle bytes ({!operand_census}'s [oc_idle]). *)
+  direct_loads : staged_copy_context list;
+      (** Direct global operand reads ({!operand_census}'s [oc_direct]). *)
+  shared_loads : shared_load_context list;  (** Excess shared loads ({!excess_shared_loads}). *)
+  barriers : barrier_context list;
+      (** Explicit workgroup barriers ({!operand_census}'s [oc_barriers]). *)
+  occupancy : float option;
+      (** Kernel {!occupancy}: below 1, the compute leg is divided by it; [None] or [>= 1],
+          unchanged. *)
+}
+[@@deriving sexp_of]
+(** One kernel's extractions as {!ranking_legs_of} consumes them. *)
+
+val counts_of : summary -> counts
+(** {!counts} carrying only [summary], with every other count zero, empty, or [None]. *)
+
+type legs = { compute : float option; memory : float option } [@@deriving sexp_of]
+(** The two ranking legs in seconds: each [None] when its envelope ceiling is absent. *)
+
+val ranking_legs_of : ?peak_flops:float -> ?peak_memory_bandwidth:float -> rates -> counts -> legs
+(** The ranking score's two legs in seconds from a kernel's extractions (section contract). Each
+    optional term in {!counts} is added to the compute leg only when its rate in {!rates} is
+    positive and the term is positive; without a positive rate or a non-empty count, the leg is
+    unchanged. *)
+
+val ranking_seconds_of : legs -> float option
+(** The ranking score of one kernel: the larger of {!field-legs.compute} and {!field-legs.memory} in
+    seconds, or [None] when neither ceiling was given (section contract). *)
+
+val ranking_mma_terms : rates -> counts -> float * float
+(** The accepted tile-MMA work and the device gathers as {!ranking_legs_of} divides them by their
+    rates (gh-ocannl-1495): each over its [Tile_mma] contexts' fill under {!field-rates.fill}, as
+    counted without one. For reports and for fitting the two rates
     ([benchmarks/gh1442_agreement.py --fit-mma]). *)
 
 (** {2 Tile-MMA operand loads (gh-ocannl-1254)}

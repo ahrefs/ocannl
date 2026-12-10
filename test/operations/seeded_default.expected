@@ -4,6 +4,7 @@ structural control: the same derivation for cc derives no plan: true
 structural control: above every reduction extent the plan derived for cuda seeds nothing: true
 structural: on rated limits, past capacity the auto gate decides for cuda what threshold 32 decides: true
 structural: on rated limits, below capacity the auto gate seeds fewer segments than threshold 32: true
+structural: setting leaf-only rates on a Ranked gate leaves its decisions and gate_tag unchanged: true
 on CUDA/HIP the seeded default seeds a segment at a threshold below the weight gradient's reduction: true
 on CUDA/HIP it cuts the bias gradient's companion away from the weight gradient to seed it: true
 on CUDA/HIP the seeded routine compiles without falling back to the default: true
@@ -45,6 +46,7 @@ gh2516: seeded_plan on rog_like outproj b256 picks 64x64x64/4x4 bgrid coal-k: tr
 gh2516: unrated negative control falls back to 64x64x8/4x4 bgrid: true
 gh2516: threshold 0 still refuses seeding: true
 gh2516: Ranked seeding falls through past a top leaf that loses the auto gate to one that beats the preset: true
+delivery-mode Ranked ordering resolves leaf-only rates from limits rather than the gate record: true
 gh2516: auto gate preset comparison ignores barrier_rate on a fixed leaf: true
 gh2516: guarded wgrad 64x64x8/4x4 leaf reports strictly positive staged_idle_copies: true
 gh2516: auto gate preset comparison ignores staged_idle_rate on a guarded fixed leaf: true

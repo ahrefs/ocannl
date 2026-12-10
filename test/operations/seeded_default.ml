@@ -246,21 +246,7 @@ let () =
     (Option.for_all
        (plan ~backend:"cuda" ~min_reduction:(nb * ns * 2))
        ~f:(fun c -> c.Ll_test.sketched = 0 && c.refined = 0));
-  let ranked capacity =
-    Autotune.Ranked
-      {
-        capacity;
-        cache_rate = None;
-        scalar_rate = None;
-        dram_rate = None;
-        matrix_rate = None;
-        gather_rate = None;
-        fill = None;
-        sector_rate = None;
-        wg_capacity = None;
-        copy_rate = None;
-      }
-  in
+  let ranked capacity = Autotune.Ranked { Ir.Cost_model.no_rates with capacity } in
   let decisions plan =
     match plan with
     | Some { Autotune.sp_segments = Some (_, ds); _ } ->
@@ -288,7 +274,29 @@ let () =
   p
     "structural: on rated limits, below capacity the auto gate seeds fewer segments than threshold \
      32"
-    (sketched d_cached < sketched d32)
+    (sketched d_cached < sketched d32);
+  let ranked_with_leaf_rates =
+    Autotune.Ranked
+      {
+        Ir.Cost_model.no_rates with
+        capacity = Some 0;
+        idle_rate = Some 1.0;
+        shared_rate = Some 1.0;
+        sync_rate = Some 1.0;
+      }
+  in
+  let plan_auto = derive ~limits:rated ~seed_gate:(ranked (Some 0)) "cuda" in
+  let plan_leaf_rates = derive ~limits:rated ~seed_gate:ranked_with_leaf_rates "cuda" in
+  let gate_tag_of plan =
+    Option.bind plan ~f:(fun p -> p.Autotune.sp_start)
+    |> Option.map ~f:(fun s -> s.Autotune.gate_tag)
+  in
+  p
+    "structural: setting leaf-only rates on a Ranked gate leaves its decisions and gate_tag \
+     unchanged"
+    (sketched (decisions plan_auto) >= 1
+    && List.equal String.equal (decisions plan_auto) (decisions plan_leaf_rates)
+    && Option.equal String.equal (gate_tag_of plan_auto) (gate_tag_of plan_leaf_rates))
 
 let () =
   let w_default, b_default = run Context.compile in
@@ -333,36 +341,10 @@ let () =
   in
   let _, r32 = seeded ~min_reduction:32 in
   let (w_auto, b_auto), r_auto =
-    seeded_gated
-      (Autotune.Ranked
-         {
-           capacity = Some 0;
-           cache_rate = None;
-           scalar_rate = None;
-           dram_rate = None;
-           matrix_rate = None;
-           gather_rate = None;
-           fill = None;
-           sector_rate = None;
-           wg_capacity = None;
-           copy_rate = None;
-         })
+    seeded_gated (Autotune.Ranked { Ir.Cost_model.no_rates with capacity = Some 0 })
   in
   let _, r_auto_cached =
-    seeded_gated
-      (Autotune.Ranked
-         {
-           capacity = Some Int.max_value;
-           cache_rate = None;
-           scalar_rate = None;
-           dram_rate = None;
-           matrix_rate = None;
-           gather_rate = None;
-           fill = None;
-           sector_rate = None;
-           wg_capacity = None;
-           copy_rate = None;
-         })
+    seeded_gated (Autotune.Ranked { Ir.Cost_model.no_rates with capacity = Some Int.max_value })
   in
   List.iter (census r_auto) ~f:(fun (at, label) ->
       Stdio.eprintf "auto seeded: unit %d %s (not part of the golden)\n" at label);
@@ -730,15 +712,11 @@ let () =
   let fallthrough_gate =
     Autotune.Ranked
       {
+        Ir.Cost_model.no_rates with
         capacity = Some 0;
-        cache_rate = None;
         scalar_rate = fallthrough_limits.issue_rate;
         dram_rate = fallthrough_limits.dram_bandwidth;
-        matrix_rate = None;
-        gather_rate = None;
         fill = Autotune.ranking_fill_model ~limits:fallthrough_limits;
-        sector_rate = None;
-        wg_capacity = None;
         copy_rate = fallthrough_limits.staged_copy_rate;
       }
   in
@@ -763,6 +741,52 @@ let () =
      beats the preset"
     (Option.equal String.equal fallthrough_leaf (Some "gpu 32x32x8/4x4")
     && Option.equal String.equal fallthrough_plan (Some "gpu 32x32x16/2x2"));
+  (* Delivery-mode candidate ordering resolves leaf-only rates (idle_rate, shared_rate, sync_rate)
+     from [limits] and config rather than from the [Ranked] gate record: on a fixture where both
+     32x32x8/4x4 and 32x32x16/2x2 beat the preset and [shared_load_rate] flips their order, varying
+     the gate's leaf-only fields while holding [limits] fixed leaves the picked geometry and
+     [gate_tag] unchanged. *)
+  let order_limits_unpriced =
+    { fallthrough_limits with dram_bandwidth = Some 5.0e8; shared_load_rate = None }
+  in
+  let order_limits_priced = { order_limits_unpriced with shared_load_rate = Some 1.0e6 } in
+  let order_gate_base =
+    {
+      Ir.Cost_model.no_rates with
+      capacity = Some 0;
+      scalar_rate = order_limits_unpriced.issue_rate;
+      dram_rate = order_limits_unpriced.dram_bandwidth;
+      fill = Autotune.ranking_fill_model ~limits:order_limits_unpriced;
+      copy_rate = order_limits_unpriced.staged_copy_rate;
+    }
+  in
+  let order_gate_with_leaf_rates =
+    { order_gate_base with idle_rate = Some 1.0; shared_rate = Some 1.0e6; sync_rate = Some 1.0 }
+  in
+  let order_pick_and_tag ~limits gate =
+    match
+      Autotune.seeded_plan ~seed_gate:(Autotune.Ranked gate) ~facts:cuda_facts ~limits
+        ~accum_prec:Fn.id ~static_indices:[] small_base
+    with
+    | Some { Autotune.sp_segments = Some (_, segs); sp_start; _ } ->
+        ( List.find_map segs ~f:(function
+            | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+            | _ -> None),
+          Option.map sp_start ~f:(fun s -> s.Autotune.gate_tag) )
+    | _ -> (None, None)
+  in
+  let pick_unpriced, tag_unpriced =
+    order_pick_and_tag ~limits:order_limits_unpriced order_gate_base
+  in
+  let pick_unpriced_leaf, tag_unpriced_leaf =
+    order_pick_and_tag ~limits:order_limits_unpriced order_gate_with_leaf_rates
+  in
+  let pick_priced, _ = order_pick_and_tag ~limits:order_limits_priced order_gate_base in
+  p "delivery-mode Ranked ordering resolves leaf-only rates from limits rather than the gate record"
+    (Option.equal String.equal pick_unpriced (Some "gpu 32x32x16/2x2")
+    && Option.equal String.equal pick_priced (Some "gpu 32x32x8/4x4")
+    && Option.equal String.equal pick_unpriced_leaf pick_unpriced
+    && Option.equal String.equal tag_unpriced_leaf tag_unpriced);
   (* gh-ocannl-2516: the auto gate's preset comparison ignores barrier_rate and staged_idle_rate
      (ocannl_config.reference). Pin with a single fixed eligible candidate (16x16x8/4x4 via thread
      and shared-memory caps) so a geometry change cannot mask admission: even an extreme 1/s barrier
@@ -784,15 +808,11 @@ let () =
   let fixed_gate limits =
     Autotune.Ranked
       {
+        Ir.Cost_model.no_rates with
         capacity = Some 0;
-        cache_rate = None;
         scalar_rate = limits.issue_rate;
         dram_rate = limits.dram_bandwidth;
-        matrix_rate = None;
-        gather_rate = None;
         fill = Autotune.ranking_fill_model ~limits;
-        sector_rate = None;
-        wg_capacity = None;
         copy_rate = limits.staged_copy_rate;
       }
   in
@@ -862,15 +882,10 @@ let () =
   let idle_gate =
     Autotune.Ranked
       {
+        Ir.Cost_model.no_rates with
         capacity = Some 0;
-        cache_rate = None;
         scalar_rate = idle_limits_off.issue_rate;
         dram_rate = idle_limits_off.dram_bandwidth;
-        matrix_rate = None;
-        gather_rate = None;
-        fill = None;
-        sector_rate = None;
-        wg_capacity = None;
         copy_rate = idle_limits_off.staged_copy_rate;
       }
   in

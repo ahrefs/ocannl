@@ -30,6 +30,7 @@ and at a saturated multiple of P: true
 unsaturated, the busiest multiprocessor's two blocks still fit its issue: no tail: true
 64 blocks of 256 threads over 46 multiprocessors fill 32/46: true
 the tail reaches the tile-MMA leg through the same fill: 48 one-lane blocks over 32, 4/3x: true
+Autotune.ranking_legs_ms switches fm_tail on with staged_copy_rate and off without it: true
 a plain reduction pays for each issued operand read of the same cell: true
 a guard, a pointwise self-read and a packed operand each issue their own load: true
 a mixed reduction charges the guarded copy once and each direct global read: true
