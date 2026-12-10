@@ -2764,9 +2764,12 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
                   List.filter glb_dims ~f:(function Dim { d; _ } -> d > 1 | _ -> false)
                 in
                 if List.length greater_than_one <= 1 then
-                  Env_result.make
-                    (Row_eq { r1 = row_of_var v r.prov; r2 = glb; origin } :: extras)
-                    env
+                  let ineqs = Row_eq { r1 = row_of_var v r.prov; r2 = glb; origin } :: extras in
+                  (* An unstored total still constrains the counter and all flanks of [r]. *)
+                  let ineqs =
+                    if stored then ineqs else Rows_constr { r = One_row r; constr; origin } :: ineqs
+                  in
+                  Env_result.make ineqs env
                 else if stored then Env_result.make extras env
                 else Env_result.make (Rows_constr { r = One_row r; constr; origin } :: extras) env
             | _ ->

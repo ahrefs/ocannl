@@ -15751,6 +15751,16 @@
  (preprocess
   (pps ppx_compare)))
 
+; gh-ocannl-2736: closing an open row to its GLB retains an unstored strided total.
+
+(test
+ (name row_strided_glb_total)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ ; ocannl-backend: none -- solver-only constraints, no execution backend.
+ (modules row_strided_glb_total)
+ (libraries base ocannl arrayjit.verdict arrayjit.utils))
+
 ; gh-ocannl-2127: totals over unresolved sums and valid windows remain pending.
 
 (test
