@@ -8,14 +8,18 @@
    [get_device ~ordinal:0], with a driver-hook rendezvous right before the printf FIFO check;
    asserts only one domain reaches cold device init, one stream creation, one live stream, and clean
    execution of a routine-logged kernel on both returned contexts (plus one [set_limit] call and the
-   configured FIFO size in a CUDA-only leg; on HIP, ROCm returns [HIP_ERROR_UNSUPPORTED_LIMIT] for
-   [hipLimitPrintfFifoSize], so the HIP child clears [hip_printf_fifo_size]). 2. [cold-open-race]
-   ([device_init_deadline=0]): starts completely cold (no prior [num_devices]) with a rendezvous at
-   both driver init ([cu_init]/[hip_init]) and pre-FIFO device init so both locks are exercised
-   independently; asserts one driver init, only one domain reaching each cold-init hook, and one
-   stream. 3. [deadline-open-race] ([device_init_deadline=10]): races a guarded
-   [Context.cuda]/[Context.hip] call against an unwrapped [Impl.get_device] call under the active
-   watchdog deadline to verify lock-order freedom from deadlock and single initialization.
+   configured FIFO size in a CUDA-only leg). 2. [cold-open-race] ([device_init_deadline=0]): starts
+   completely cold (no prior [num_devices]) with a rendezvous at both driver init
+   ([cu_init]/[hip_init]) and pre-FIFO device init so both locks are exercised independently;
+   asserts one driver init, only one domain reaching each cold-init hook, and one stream. 3.
+   [deadline-open-race] ([device_init_deadline=10]): races a guarded [Context.cuda]/[Context.hip]
+   call against an unwrapped [Impl.get_device] call under the active watchdog deadline to verify
+   lock-order freedom from deadlock and single initialization.
+
+   gh-ocannl-2747: every child sets the printf FIFO size. In a HIP-only leg each child makes one
+   [set_limit] call and either configures the FIFO or, where the runtime refuses
+   [hipLimitPrintfFifoSize] as AMD's ROCm does, warns exactly once on stderr and still opens the
+   device.
 
    gh-ocannl-2746: Metal races opens in fresh children with cold and prewarmed discovery. Device
    identity checks that both callers get the same command queue. *)
@@ -121,6 +125,17 @@ let report_counts ~live_streams (counts : Device_open_probe_common.hook_counts) 
   Stdio.printf "RESULT both_domains_reached_init=%s\n%!" (flag counts.both_domains_reached_init);
   Stdio.printf "RESULT live_streams=%d\n%!" live_streams
 
+let report_fifo_size printf_fifo_size =
+  match printf_fifo_size ~ordinal:0 with
+  | fifo ->
+      Stdio.eprintf "observed_fifo_size=%d (not part of the golden)\n%!" fifo;
+      Stdio.printf "RESULT fifo_at_least_configured=%s\n%!" (flag (fifo >= fifo_bytes))
+  | exception exn ->
+      (* A runtime refusing to set the limit may refuse to read it as well; the HIP claim then rests
+         on the refusal warning instead. *)
+      Stdio.eprintf "printf FIFO size unreadable: %s (not part of the golden)\n%!"
+        (String.substr_replace_all (Exn.to_string exn) ~pattern:"\n" ~with_:" ")
+
 let child_open_race ~prewarm ~run_kernels () =
   match probe_for_backend () with
   | None -> failwith ("unexpected backend for child: " ^ backend_name)
@@ -137,10 +152,7 @@ let child_open_race ~prewarm ~run_kernels () =
       Stdio.printf "RESULT both_ok=%s\n%!" (flag both_ok);
       report_counts ~live_streams:(P.live_streams ()) counts;
       if both_ok then (
-        if String.equal backend_name "cuda" then (
-          let fifo = P.printf_fifo_size ~ordinal:0 in
-          Stdio.eprintf "observed_fifo_size=%d (not part of the golden)\n%!" fifo;
-          Stdio.printf "RESULT fifo_at_least_configured=%s\n%!" (flag (fifo >= fifo_bytes)));
+        report_fifo_size P.printf_fifo_size;
         if run_kernels then
           let ctx_a = Result.ok_or_failwith res_a and ctx_b = Result.ok_or_failwith res_b in
           let ok_a = run_logged_kernel ~ctx:ctx_a ~first_id:10 ~name:"dor_ctx_a" in
@@ -165,6 +177,7 @@ let child_deadline_open_race () =
       | Error msg -> Stdio.eprintf "unwrapped error=%s (not part of the golden)\n%!" msg);
       Stdio.printf "RESULT both_ok=%s\n%!" (flag both_ok);
       report_counts ~live_streams:(P.live_streams ()) counts;
+      if both_ok then report_fifo_size P.printf_fifo_size;
       let same_device =
         match res_b with
         | Ok id_b -> Int.equal id_b (P.get_device_id_unwrapped ~ordinal:0)
@@ -233,15 +246,14 @@ let run_process_capped ~cap_s args =
         let status, timed_out = reap () in
         (status, Stdio.In_channel.read_all out_path, Stdio.In_channel.read_all err_path, timed_out))
 
+(* The HIP backend's one-time notice that the runtime refused [hip_printf_fifo_size]. *)
+let fifo_refusal_marker = "hip: ignoring hip_printf_fifo_size="
+
 let run_child ~deadline ~mode =
-  (* AMD ROCm rejects [hipDeviceSetLimit(hipLimitPrintfFifoSize, ...)] with
-     [HIP_ERROR_UNSUPPORTED_LIMIT] (observed on minix-amd-linux), so the HIP leg explicitly clears
-     [hip_printf_fifo_size] (overriding ambient env and config file) while still exercising the same
-     [get_device] critical-section rendezvous right before the FIFO guard and stream creation. *)
   let fifo_args =
     match backend_name with
     | "cuda" -> [ "--ocannl_cuda_printf_fifo_size=" ^ Int.to_string fifo_bytes ]
-    | "hip" -> [ "--ocannl_hip_printf_fifo_size=" ]
+    | "hip" -> [ "--ocannl_hip_printf_fifo_size=" ^ Int.to_string fifo_bytes ]
     | "metal" -> []
     | other -> failwith ("unexpected backend: " ^ other)
   in
@@ -272,7 +284,10 @@ let run_child ~deadline ~mode =
   let exited_0 = (not timed_out) && match status with Unix.WEXITED 0 -> true | _ -> false in
   let lines = String.split_lines stdout in
   let has line = List.mem lines ("RESULT " ^ line) ~equal:String.equal in
-  (exited_0, has)
+  let fifo_refusals =
+    List.count (String.split_lines stderr) ~f:(String.is_prefix ~prefix:fifo_refusal_marker)
+  in
+  (exited_0, has, fifo_refusals)
 
 let () =
   let positional =
@@ -295,13 +310,16 @@ let () =
       let cuda_leg =
         Verdict.sub_leg leg ~when_:(lazy (String.equal backend_name "cuda")) ~on:backend_name
       in
+      let hip_leg =
+        Verdict.sub_leg leg ~when_:(lazy (String.equal backend_name "hip")) ~on:backend_name
+      in
       let prewarmed = lazy (run_child ~deadline:"0" ~mode:"prewarmed-open-race") in
       let cold = lazy (run_child ~deadline:"0" ~mode:"cold-open-race") in
       let with_deadline = lazy (run_child ~deadline:"10" ~mode:"deadline-open-race") in
       in_leg ~leg
         "concurrent prewarmed two-domain open of ordinal 0 initializes once and creates one stream"
         (fun label ->
-          let exited_0, has = Lazy.force prewarmed in
+          let exited_0, has, _ = Lazy.force prewarmed in
           p label
             (exited_0 && has "both_ok=yes" && has "init_calls=0"
             && has "both_domains_reached_driver_init=no"
@@ -310,12 +328,12 @@ let () =
       in_leg ~leg
         "both contexts from the concurrent open run a routine-logged kernel cleanly with exact \
          values" (fun label ->
-          let exited_0, has = Lazy.force prewarmed in
+          let exited_0, has, _ = Lazy.force prewarmed in
           p label (exited_0 && has "kernels_ok=yes"));
       in_leg ~leg
         "concurrent cold two-domain open of ordinal 0 initializes driver and device once with no \
          race" (fun label ->
-          let exited_0, has = Lazy.force cold in
+          let exited_0, has, _ = Lazy.force cold in
           p label
             (exited_0 && has "both_ok=yes" && has "init_calls=1"
             && has "both_domains_reached_driver_init=no"
@@ -324,7 +342,7 @@ let () =
       in_leg ~leg
         "concurrent guarded and unwrapped open of ordinal 0 under device_init_deadline completes \
          without deadlock and creates one stream" (fun label ->
-          let exited_0, has = Lazy.force with_deadline in
+          let exited_0, has, _ = Lazy.force with_deadline in
           p label
             (exited_0 && has "both_ok=yes" && has "init_calls=1"
             && has "both_domains_reached_driver_init=no"
@@ -333,21 +351,32 @@ let () =
       in_leg ~leg:cuda_leg
         "concurrent CUDA opens configure printf FIFO once to at least the requested size"
         (fun label ->
-          let ex_p, has_p = Lazy.force prewarmed in
-          let ex_c, has_c = Lazy.force cold in
-          let ex_d, has_d = Lazy.force with_deadline in
+          let ex_p, has_p, _ = Lazy.force prewarmed in
+          let ex_c, has_c, _ = Lazy.force cold in
+          let ex_d, has_d, _ = Lazy.force with_deadline in
           p label
             (ex_p && ex_c && ex_d && has_p "set_limit_calls=1"
             && has_p "fifo_at_least_configured=yes"
             && has_c "set_limit_calls=1"
             && has_c "fifo_at_least_configured=yes"
             && has_d "set_limit_calls=1"));
+      in_leg ~leg:hip_leg
+        "concurrent HIP opens with hip_printf_fifo_size set try the limit once and either \
+         configure the FIFO or warn exactly once that the runtime refuses it" (fun label ->
+          let configured_or_warned (exited_0, has, refusals) =
+            exited_0 && has "set_limit_calls=1"
+            && (refusals = 1 || (refusals = 0 && has "fifo_at_least_configured=yes"))
+          in
+          p label
+            (configured_or_warned (Lazy.force prewarmed)
+            && configured_or_warned (Lazy.force cold)
+            && configured_or_warned (Lazy.force with_deadline)));
       let metal_leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name () in
       in_leg ~leg:metal_leg "concurrent cold Metal opens share one device and command queue"
         (fun label ->
-          let exited_0, has = run_child ~deadline:"0" ~mode:"metal-cold-open-race" in
+          let exited_0, has, _ = run_child ~deadline:"0" ~mode:"metal-cold-open-race" in
           p label (exited_0 && has "same_device=yes"));
       in_leg ~leg:metal_leg
         "concurrent Metal opens after discovery share one device and command queue" (fun label ->
-          let exited_0, has = run_child ~deadline:"0" ~mode:"metal-prewarmed-open-race" in
+          let exited_0, has, _ = run_child ~deadline:"0" ~mode:"metal-prewarmed-open-race" in
           p label (exited_0 && has "same_device=yes"))

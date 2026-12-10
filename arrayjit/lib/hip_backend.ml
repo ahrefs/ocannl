@@ -353,6 +353,7 @@ end = struct
   let devices : (int, device) Hashtbl.t = Hashtbl.create (module Int)
   let published_devices : device list Atomic.t = Atomic.make []
   let ordinal_inits : (int, ordinal_init) Hashtbl.t = Hashtbl.create (module Int)
+  let printf_fifo_refusal_reported = Atomic.make false
 
   let ordinal_init_state ordinal =
     Stdlib.Mutex.protect devices_lock (fun () ->
@@ -874,7 +875,24 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                   Stdlib.Mutex.protect devices_lock (fun () ->
                       Int.of_string_opt
                       @@ Utils.get_global_arg ~arg_name:"hip_printf_fifo_size" ~default:"")
-                  |> Option.iter ~f:H.Context.(set_limit PRINTF_FIFO_SIZE);
+                  |> Option.iter ~f:(fun size ->
+                      try H.Context.(set_limit PRINTF_FIFO_SIZE) size
+                      with
+                      | H.Hip_error { status; message }
+                      when match H.sexp_of_result status with
+                           | Sexp.Atom "HIP_ERROR_UNSUPPORTED_LIMIT" -> true
+                           | _ -> false
+                      ->
+                        (* gh-ocannl-2747: AMD's ROCm runtime does not implement
+                           [hipLimitPrintfFifoSize] (HIP-on-NVIDIA does). The key only sizes a debug
+                           buffer, so its refusal must not fail the device open; the runtime keeps
+                           its own FIFO size. Every ordinal refuses alike, so say it once. *)
+                        if not (Atomic.exchange printf_fifo_refusal_reported true) then
+                          Stdio.eprintf
+                            "hip: ignoring hip_printf_fifo_size=%d: the HIP runtime does not \
+                             support hipLimitPrintfFifoSize (%s: HIP_ERROR_UNSUPPORTED_LIMIT)\n\
+                             %!"
+                            size message);
                 init_state.fifo_initialized <- true;
                 (* gh-ocannl-1370: an assertions-enabled ROCr prints one [time stamps may be
                    invalid.] per recorded event, and events need a device and its stream, so the C
