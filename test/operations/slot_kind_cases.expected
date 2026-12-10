@@ -80,6 +80,12 @@ build --display short @c/runtest         names nothing + reads config
 build --display short @c/runtest reaches no GPU stanza: true
 runtest -j 4 c                           names nothing + reads config
 runtest -j 4 c reaches no GPU stanza: true
+build --build-dir /scratch/probe-build @c/runtest names nothing + reads config
+build --build-dir /scratch/probe-build @c/runtest reaches no GPU stanza: true
+build --cache=disabled --build-dir=/scratch/probe-build -j 4 @c/runtest names nothing + reads config
+build --cache=disabled --build-dir=/scratch/probe-build -j 4 @c/runtest reaches no GPU stanza: true
+build --build-dir out @c/runtest         names nothing + reads config
+build --build-dir out @c/runtest reaches no GPU stanza: true
 build                                    names cuda,cc,hip,metal + reads config
 build can hold a GPU: true
 promote                                  names nothing
@@ -90,8 +96,12 @@ install                                  unknown: it carries `install`, which th
 install can hold a GPU: true
 build @c/revdep-runtest                  unknown: no stanza carries @c/revdep-runtest, and it is no dune alias this models
 build @c/revdep-runtest can hold a GPU: true
-build --build-dir out @out/default/runtest unknown: it carries `--build-dir`, which this does not model (it could change what is built)
+build --build-dir out @out/default/runtest unknown: it carries `@out/default/runtest`, which this does not model (it could change what is built)
 build --build-dir out @out/default/runtest can hold a GPU: true
+build --build-dir=out @out/default/runtest unknown: it carries `@out/default/runtest`, which this does not model (it could change what is built)
+build --build-dir=out @out/default/runtest can hold a GPU: true
+build --build-dir out --build-dir=other @c/runtest unknown: it carries `--build-dir=other`, which this does not model (it could change what is built)
+build --build-dir out --build-dir=other @c/runtest can hold a GPU: true
 build --instrument-with bisect_ppx @c/runtest unknown: it carries `--instrument-with`, which this does not model (it could change what is built)
 build --instrument-with bisect_ppx @c/runtest can hold a GPU: true
 build --diff-command=cmp @c/runtest      unknown: it carries `--diff-command=cmp`, which this does not model (it could change what is built)
@@ -292,5 +302,7 @@ an alias rooted in a moved build directory is every backend: true
 DUNE_DIFF_COMMAND set makes a batch every backend: true
 DUNE_INSTRUMENT_WITH set makes a batch every backend: true
 DUNE_ROOT set makes a batch every backend: true
+a plain @check reaches what it names: true
 diagnostic OCAMLPARAM preserves the @check backend classification: true
+the constructor probe's invocation keeps the @check backend classification: true
 unmodelled OCAMLPARAM makes a batch every backend: true

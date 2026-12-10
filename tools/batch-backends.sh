@@ -61,9 +61,15 @@
 # their libraries are the batch's own anyway. OCANNL_TOOL_READ_CONFIG and
 # OCANNL_TOOL_SLOT_KIND (both, or neither) name stand-ins for them, which is
 # how tools/test-test-run.sh drives this without a build.
-# The readers build without the caller's OCAMLPARAM so a diagnostic probe
-# affects only the requested build. Slot_kind still classifies the caller's
-# environment, including its closed allowlist of OCAMLPARAM diagnostics.
+# The readers build without the caller's OCAMLPARAM (gh-ocannl-2742), so its
+# flags reach only the requested build; Slot_kind still classifies the
+# caller's environment, including its closed allowlist of OCAMLPARAM
+# diagnostics. They link test_scan and through it arrayjit.ir, so the
+# constructor probe's temporary constructor (docs/agent-notes/build-and-test.md)
+# rebuilds them with warning 8 fatal: where the caller set OCAMLPARAM, a build
+# that failed is retried once with warnings non-fatal -- a value chosen here,
+# never the caller's. Their output reaches the run's log only when they did
+# not build, so a probe's warnings there are the requested build's alone.
 
 # The directories whose `ocannl_config` a test run can read, relative to the
 # repository root: the shared test configuration, and arrayjit's own.
@@ -130,6 +136,21 @@ batch_box_has_hazard() {
 # it found. <dune> builds the readers, and its output is appended to <log>.
 # The readers' answers go through files beside <log>, not pipes: a reader that
 # leaves a background descendant holding its output must not hold the read.
+batch_build_readers() { # <dune> <log>
+  local dune=$1 out=$2.readers rc
+  local -a compiler_env=(-u OCAMLPARAM)
+  while :; do
+    rc=0
+    env "${compiler_env[@]}" "$dune" build ./test/config/ocannl_read_config.exe ./test/config/ocannl_slot_kind.exe \
+      </dev/null >"$out" 2>&1 || rc=$?
+    { [ "$rc" != 0 ] && [ -n "${OCAMLPARAM:-}" ] && [ "${compiler_env[0]}" = -u ]; } || break
+    compiler_env=(OCAMLPARAM=_,warn-error=-a)
+  done
+  [ "$rc" = 0 ] || cat "$out" >>"$2"
+  rm -f "$out"
+  return "$rc"
+}
+
 batch_resolve() { # <dune> <log> dune-argv...
   local dune=$1 log=$2 a v reader reach out line rest b ended= d reads=
   shift 2
@@ -157,8 +178,7 @@ batch_resolve() { # <dune> <log> dune-argv...
   if [ -z "$batch_unknown" ]; then
     if [ -n "${OCANNL_TOOL_READ_CONFIG:-}" ] && [ -n "${OCANNL_TOOL_SLOT_KIND:-}" ]; then
       reader=$OCANNL_TOOL_READ_CONFIG reach=$OCANNL_TOOL_SLOT_KIND
-    elif env -u OCAMLPARAM "$dune" build ./test/config/ocannl_read_config.exe ./test/config/ocannl_slot_kind.exe \
-           </dev/null >>"$log" 2>&1; then
+    elif batch_build_readers "$dune" "$log"; then
       # Where dune just put them: DUNE_BUILD_DIR moves the build tree (as
       # tools/ci-compiler-test.sh does), and a copy left under _build/default
       # would be missing -- or stale (Codex review round 4 on PR #803).

@@ -759,6 +759,15 @@ printf '%s\n' "$*" >>"$REPEAT_TEST_CALLS"
 if [ -n "${REPEAT_TEST_OCAMLPARAM_CALLS:-}" ]; then
   printf '%s: %s\n' "$*" "${OCAMLPARAM-<unset>}" >>"$REPEAT_TEST_OCAMLPARAM_CALLS"
 fi
+# Readers a constructor probe's edit breaks (leg 128): warning 8 is fatal unless
+# OCAMLPARAM relaxes it.
+if [ -n "${REPEAT_TEST_READERS_NEED_OCAMLPARAM:-}" ] && [ -z "${OCAMLPARAM:-}" ]; then
+  case " $* " in
+    *' ./test/config/ocannl_slot_kind.exe '*)
+      echo 'Error (warning 8 [partial-match]): the fixture probe constructor' >&2
+      exit 1 ;;
+  esac
+fi
 if [ -n "${REPEAT_TEST_WAIT_PREFIX:-}" ] \
    && { [ -z "${REPEAT_TEST_WAIT_AT:-}" ] || [ "$REPEAT_TEST_WAIT_AT" = "$n" ]; }; then
   : >"$REPEAT_TEST_WAIT_PREFIX.ready"

@@ -503,6 +503,7 @@ tools/test-test-run-lifecycle.sh	tools/test-test-run-lifecycle.sh
 tools/test-test-run-options.sh	scripts/harness-support.sh
 tools/test-test-run-options.sh	scripts/process-group.sh
 tools/test-test-run-options.sh	scripts/setup-ocaml-env.sh
+tools/test-test-run-options.sh	test/config/ocannl_slot_kind.ml
 tools/test-test-run-options.sh	test/operations/codegen_text_inventory.expected
 tools/test-test-run-options.sh	tools/affected-tests.sh
 tools/test-test-run-options.sh	tools/batch-backends.sh

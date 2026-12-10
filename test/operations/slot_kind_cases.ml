@@ -237,6 +237,11 @@ let cases =
     ("build -j8 --force --profile=release @c/runtest", `Cpu);
     ("build --display short @c/runtest", `Cpu);
     ("runtest -j 4 c", `Cpu);
+    (* ...and a build directory moved where no alias here is rooted, as DUNE_BUILD_DIR moves it, in
+       either spelling (gh-ocannl-2742: the constructor probe's fresh build directory). *)
+    ("build --build-dir /scratch/probe-build @c/runtest", `Cpu);
+    ("build --cache=disabled --build-dir=/scratch/probe-build -j 4 @c/runtest", `Cpu);
+    ("build --build-dir out @c/runtest", `Cpu);
     (* No target is the default alias everywhere. *)
     ("build", `Gpu);
     (* A subcommand that runs no test reaches nothing. *)
@@ -250,6 +255,8 @@ let cases =
        context-rooted aliases read as source directories), an instrumentation ppx, a diff
        program. *)
     ("build --build-dir out @out/default/runtest", `Gpu);
+    ("build --build-dir=out @out/default/runtest", `Gpu);
+    ("build --build-dir out --build-dir=other @c/runtest", `Gpu);
     ("build --instrument-with bisect_ppx @c/runtest", `Gpu);
     ("build --diff-command=cmp @c/runtest", `Gpu);
     ("exec ./x.exe", `Gpu);
@@ -936,15 +943,34 @@ let () =
         | Slot_kind.Reaches _ | Slot_kind.Refused _ -> false
       in
       p (Printf.sprintf "%s set makes a batch every backend" var) unknown);
-  let check_with_ocamlparam value =
+  let check_with_ocamlparam ?(argv = [ "build"; "@check" ]) value =
     Slot_kind.answer
       ~getenv:(fun v -> if String.equal v "OCAMLPARAM" then value else None)
-      ~dune_files:tree [ "build"; "@check" ]
+      ~dune_files:tree argv
   in
   let clean_check = check_with_ocamlparam None in
+  p "a plain @check reaches what it names"
+    (match clean_check with
+    | Slot_kind.Reaches _ -> true
+    | Slot_kind.Unknown _ | Slot_kind.Refused _ -> false);
   p_all "diagnostic OCAMLPARAM preserves the @check backend classification"
     [ "_,warn-error=-a,error-style=short"; "_,w=+4"; "_" ] ~f:(fun value ->
       Poly.equal clean_check (check_with_ocamlparam (Some value)));
+  (* The constructor probe as docs/agent-notes/build-and-test.md spells it. *)
+  p "the constructor probe's invocation keeps the @check backend classification"
+    (Poly.equal clean_check
+       (check_with_ocamlparam
+          ~argv:
+            [
+              "build";
+              "--cache=disabled";
+              "--build-dir";
+              "/scratch/probe-build";
+              "@check";
+              "-j";
+              "4";
+            ]
+          (Some "_,warn-error=-a,error-style=short")));
   p_all "unmodelled OCAMLPARAM makes a batch every backend"
     [ "x"; "pp=preprocessor,_"; "_,w=+4,ppx=rewriter"; ";_;pp=preprocessor" ] ~f:(fun value ->
       match check_with_ocamlparam (Some value) with

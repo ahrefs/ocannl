@@ -109,7 +109,9 @@
 #      prints the grammar batch_resolve parses, and Slot_kind's config_dirs is
 #      BATCH_CONFIG_DIRS.
 # 128. the constructor probe's OCAMLPARAM reaches the batch's build only;
-#      the backend readers and device probe build with it unset.
+#      the backend readers and device probe build with it unset, and readers
+#      the probe's edit breaks are rebuilt once with warnings non-fatal, the
+#      failed attempt's output kept out of the run's log.
 #  93 sits after leg 58: a tree carrying a backend marker env_var_deps refuses
 #      (gh-ocannl-1652's chip) is MARKER REFUSED, exit 2, before the slot and
 #      dune -- naming the marker's dune file and line in the digest and the
@@ -1609,6 +1611,25 @@ build @check: $param" ]; then
     report 0 "$label (CPU)"
   else
     report 1 "$label (CPU)" "exit $argv_rc; slot: $slot_calls; dune: $(cat "$calls")"
+  fi
+
+  # A probe's edit breaks the scrubbed reader build: the retry relaxes warnings
+  # alone, the batch keeps its CPU slot, and the run's log never sees the
+  # failed attempt.
+  : >"$calls"
+  OCAMLPARAM=$param REPEAT_TEST_OCAMLPARAM_CALLS=$calls REPEAT_TEST_READERS_NEED_OCAMLPARAM=1 \
+    DUNE_BUILD_DIR=$build OCANNL_TOOL_READ_CONFIG= OCANNL_TOOL_SLOT_KIND= FAKE_REACH=end \
+    slot_probe ocamlparam-retry hold cc cc run build @check
+  if [ "$argv_rc" = 0 ] &&
+     [ "$slot_calls" = "execution slot --wait 600 --cpu -- dune build @check" ] &&
+     [ "$(cat "$calls")" = "build $readers: <unset>
+build $readers: _,warn-error=-a
+build @check: $param" ] &&
+     [ -f "$argv_dir/log" ] && ! grep -q 'fixture probe constructor' "$argv_dir/log"; then
+    report 0 "$label (reader retry)"
+  else
+    report 1 "$label (reader retry)" \
+      "exit $argv_rc; slot: $slot_calls; dune: $(cat "$calls"); log: ${argv_dir:-<none>}/log"
   fi
 
   # The GPU path reaches a second helper build under its slot. The fixture
