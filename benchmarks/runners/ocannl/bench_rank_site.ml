@@ -29,6 +29,44 @@ open Base
 open Ocannl
 open Ocannl.Operation.DSL_modules
 
+let with_candidate_sources ctx run =
+  if not Utils.settings.output_debug_files_in_build_directory then run ()
+  else
+    let extension = (Context.backend_facts ctx).Ir.Backend_intf.source_extension in
+    let output_dir =
+      lazy (Stdlib.Filename.temp_dir ~temp_dir:(Utils.build_files_dir ()) "rank-site-" "")
+    in
+    let latest_compile = ref None in
+    Autotune.install_compile_observer (fun record -> latest_compile := Some record);
+    let seam = Autotune.on_candidate_timed in
+    let previous = Autotune.Seam.get seam in
+    Autotune.Seam.with_value seam
+      (fun name ~timed_so_far ->
+        previous name ~timed_so_far;
+        (* The admitted timing follows its compile synchronously. The next compile can overwrite the
+           shared artifact, including when it compiles a finalist or the winner. *)
+        let record = Option.value_exn !latest_compile in
+        let kernels = record.Autotune.compile_cost.kernels in
+        if kernels = 0 || not (String.equal record.compile_verdict "compiled") then
+          failwith "bench_rank_site: admitted timing has no compiled source";
+        let artifact_name =
+          if kernels = 1 then name
+          else
+            (* The backends name the full batch source by the common prefix of its kernel names. *)
+            let segment = Ir.Kernel_code_cache.segment_kernel_name ~routine:name in
+            String.common_prefix2 (segment 0) (segment 1)
+        in
+        let label = record.compile_attempt in
+        let digest = Stdlib.Digest.(to_hex (string label)) in
+        let filename = Utils.routine_artifact_name ~suffix:("-" ^ digest) ~extension label in
+        let path = Stdlib.Filename.concat (Lazy.force output_dir) filename in
+        let data =
+          Stdio.In_channel.read_all (Utils.routine_artifact_lookup ~extension artifact_name)
+        in
+        Stdio.Out_channel.write_all path ~data;
+        Stdio.eprintf "rank-site: source label=%S path=%S\n%!" label path)
+      run
+
 let () =
   Bench_harness.install_timing_trace ();
   let site = Option.value (Stdlib.Sys.getenv_opt "BENCH_SITE") ~default:"wgrad" in
@@ -203,9 +241,10 @@ let () =
       Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_PHASE_TRACE") (Some "1")
     in
     let run_tune () =
-      Autotune.tune ~search:true ~rounds:0 ~cache_dir:"" ~name
-        ~report:(fun r -> report := Some r)
-        ctx comp Ir.Indexing.Empty
+      with_candidate_sources ctx (fun () ->
+          Autotune.tune ~search:true ~rounds:0 ~cache_dir:"" ~name
+            ~report:(fun r -> report := Some r)
+            ctx comp Ir.Indexing.Empty)
     in
     let _ctx, _routine =
       if not phase_trace then run_tune ()
