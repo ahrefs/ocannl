@@ -291,11 +291,22 @@ type conv_axis = {
   cx_offset : int;  (** Padding offset on the input access ([<= 0] for padded convs). *)
 }
 
-type conv_site = {
+module Conv_window : sig
+  type t = private
+    | Repeats
+        (** A detected conv's kernel window repeats: some window loop runs two or more iterations
+            (gh-ocannl-2774). Only {!detect_conv} mints it, so [Tensorize]'s accumulator contraction
+            on the conv pipelines always has its loop site, never the statement site: the readers
+            that rely on that ({!conv_fragment_certain}, {!conv_pad_scratch_certain}, the conv MMA
+            emission scope) match on [Repeats]. *)
+end
+
+type conv_site = private {
   c_loops : Ir.Indexing.symbol list;
   c_outer : (Ir.Indexing.symbol * int) list;
   c_kernel : Ir.Indexing.symbol list;
   c_axes : conv_axis list;
+  c_window : Conv_window.t;
   c_row : Ir.Indexing.symbol;
   c_nrow : int;
   c_oc : Ir.Indexing.symbol;
@@ -313,7 +324,8 @@ type conv_site = {
 }
 (** A recognized convolution accumulation site (gh-ocannl-493): the implicit-GEMM row, output
     channel and reduction channel, together with outer output and kernel-window loops. [c_axes]
-    retains the spatial access coefficients. Exposed for tests. *)
+    retains the spatial access coefficients. Private: only {!detect_conv} builds one, so a record
+    update cannot change [c_axes] under the [c_window] witness. Exposed for tests. *)
 
 val detect_conv : Ir.Low_level.t -> conv_site option
 (** Recognize a convolution accumulation nest: the output written at plain distinct iterators, one
@@ -332,9 +344,11 @@ val detect_conv : Ir.Low_level.t -> conv_site option
     input channel or a k-by-1 window (the kernel is no longer read at plain iterators; with one
     input channel no reduction-channel loop remains for [Tensorize (row, oc, ic)]). A channel row of
     several axes is refused too (exactly one reduction channel). An all-singleton window (1x1, any
-    stride) is a plain GEMM: {!detect_matmul} owns it. Refused sites get no matmul or conv sketch
-    seeds (the preset and split-reduce candidates are unaffected);
-    [test/operations/conv_detection_boundary] is the witness. *)
+    stride) is a plain GEMM: {!detect_matmul} owns it. Hand-built code can keep the window loops at
+    one iteration each; such a nest is refused as well, so every detected site's window repeats
+    ({!Conv_window.t}). Refused sites get no matmul or conv sketch seeds (the preset and
+    split-reduce candidates are unaffected); [test/operations/conv_detection_boundary] is the
+    witness. *)
 
 (** {2 Judging capability and launch geometry}
 
@@ -849,10 +863,10 @@ val conv_acc_masked : conv_site -> sketch_params -> bool
     reduction pad masks nothing), a row panel not dividing the row on the CPU leg — what the
     builders pad (gh-ocannl-1856). Exposed for tests. *)
 
-val conv_fragment_certain : conv_site -> masked:bool -> bool
-(** Whether every completion of a conv geometry with accumulator masks [masked] mints the
-    accumulator fragment: a kernel-window loop of two or more iterations, or the masks, which force
-    the contraction at the statement site (gh-ocannl-1601, gh-ocannl-1856). *)
+val conv_fragment_certain : conv_site -> bool
+(** Whether every completion of a conv geometry mints the accumulator fragment: always, contracted
+    at the window loop every detected site repeats ({!Conv_window.t}; gh-ocannl-1601,
+    gh-ocannl-1856). *)
 
 val conv_pad_scratch_certain : conv_site -> gpu:bool -> masked:bool -> bool
 (** Whether it also mints the padded scratch tile: a masked window-loop site on the GPU leg
