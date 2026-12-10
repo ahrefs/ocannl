@@ -276,6 +276,11 @@ let make_padding_writer ~char =
 let write_padding oc ~char count = make_padding_writer ~char oc count
 
 let write_header oc ~header_str ~padded_len =
+  (* Enforce the 4-byte length-field ceiling right before writing so a regression in
+     [padded_header_length] fails fast instead of streaming gigabytes of padding to disk. *)
+  if padded_len < String.length header_str || padded_len > max_header_bytes then
+    invalid_arg
+      ("Persistence.write_header: padded_len out of bounds (" ^ Int.to_string padded_len ^ ")");
   Stdlib.output_binary_int oc padded_len;
   Stdlib.output_string oc header_str;
   write_padding oc ~char:' ' (padded_len - String.length header_str)

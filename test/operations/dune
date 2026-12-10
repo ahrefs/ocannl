@@ -13677,6 +13677,7 @@
   ocannl
   stdio
   arrayjit.verdict
+  gc_witness
   arrayjit.ir
   neural_nets_lib.tensor
   arrayjit.context))
