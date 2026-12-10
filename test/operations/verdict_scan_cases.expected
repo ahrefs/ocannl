@@ -38,6 +38,9 @@ ok: not a claim -- a trailing per cent neither crashes the scan nor vanishes
 ok: not a claim -- a nested format is not read as a bare boolean
 ok: source -- a claim applied to a printing function names it
 ok: source -- the receiver is reported as written
+ok: source -- tagged formats passed directly to stderr printers
+ok: source -- the tag does not exempt stdout or an unresolved printer
+ok: source -- stderr exemption is confined to tagged equals formats
 ok: source -- a claim handed to a wrapper is still a claim
 ok: source -- a claim bound to a name, applied to nothing
 ok: source -- a claim inside a list is reached

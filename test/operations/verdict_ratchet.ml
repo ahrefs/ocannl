@@ -30,11 +30,8 @@
    `data_parallel`, `shard_transfer`, `test_buffer_loc` and a dozen more. Neither hole showed up as
    a failure. Both showed up as a clean report.
 
-   A descriptive `%b` print therefore has one escape hatch left, not two. Carrying a second
-   conversion no longer works, because a computed label carries one by construction; what remains is
-   a named exemption below with the reason the line is not an assertion. The list is short, and the
-   reason it stays short is structural: a print whose boolean is not a verdict is a census row or a
-   table, and those rarely END on the boolean.
+   [Verdict_scan] owns the format rule and its tagged stderr exception. Descriptive rows and tables
+   that match the claim shape need a named exemption below with the reason for it.
 
    gh-ocannl-801 closes the same escape hatch one level deeper. A parity or collection quantifier
    can sit in a file-local helper, with only [p "claim" (close got want)] left at the claim site.
@@ -220,10 +217,6 @@ let exempt_computed_sites =
       "the body of `Verdict.p` itself -- the claim printer every converted site routes THROUGH, \
        which is the one place in the tree where printing `<label>: <bool>` is the gate rather than \
        a way around it" );
-    ( "test/operations/flip_bound_pruning.ml:bound pruning (not part of the golden): incumbent=%g \
-       ms, timed=%d refused=%d, searches=%d, inline=%d, decisive=",
-      "the evidence census on stderr: false means undecided, reported through Verdict.skipped; a \
-       decisive observation is checked by the adjacent pruning claim" );
     ( "test/operations/affine_extraction.ml:%s %s parallelizable: ",
       "the per-symbol parallelizability table: a reduced axis is legitimately not parallelizable, \
        so `false` is a fact the golden pins rather than a defect" );

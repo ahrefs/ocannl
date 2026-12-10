@@ -117,6 +117,28 @@ let source_cases =
       {ocaml|open Stdio
 let () = eprintf "fused: %b\n" true|ocaml},
       [ ("fused", Some "eprintf") ] );
+    ( "tagged formats passed directly to stderr printers",
+      {ocaml|let () = Stdio.eprintf "run %d (not part of the golden): replayed=%b\n%!" 2 true
+let () = Printf.eprintf "(not part of the golden) replayed= %b\n" true
+let () = Stdlib.Printf.eprintf "(not part of the golden) replayed=%b\n" true|ocaml},
+      [] );
+    ( "the tag does not exempt stdout or an unresolved printer",
+      {ocaml|module Other = struct let eprintf = Stdio.printf end
+let () = Stdio.printf "(not part of the golden) replayed=%b\n%!" true
+let () = Other.eprintf "(not part of the golden) replayed=%b\n" true|ocaml},
+      [
+        ("(not part of the golden) replayed", Some "Stdio.printf");
+        ("(not part of the golden) replayed", Some "Other.eprintf");
+      ] );
+    ( "stderr exemption is confined to tagged equals formats",
+      {ocaml|let () = Stdio.eprintf "replayed=%b\n" true
+let () = Stdio.eprintf "(not part of the golden) replayed: %b\n" true
+let () = Stdio.eprintf "%s" "(not part of the golden) replayed=%b\n"|ocaml},
+      [
+        ("replayed", Some "Stdio.eprintf");
+        ("(not part of the golden) replayed", Some "Stdio.eprintf");
+        ("(not part of the golden) replayed", Some "Stdio.eprintf");
+      ] );
     (* The wrapper is why the check is about the literal and not about the call: a `let p name b =
        printf "%s: %b\n" name b` helper is what these sites looked like before Verdict existed, and
        pointing the scan at printing functions alone would miss every claim routed through one. *)
@@ -163,7 +185,7 @@ let () = eprintf "fused: %b\n" true|ocaml},
 let refusal_corpus =
   [
     ( "test/self_decided.ml",
-      {ocaml|let () = Stdio.printf "decided: %b\n" true
+      {ocaml|let () = Stdio.printf "(not part of the golden) replayed=%b\n%!" true
 let () = print_endline "OK: planted trailer"
 |ocaml}
     );
