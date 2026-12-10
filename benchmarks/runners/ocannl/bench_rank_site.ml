@@ -29,13 +29,16 @@ open Base
 open Ocannl
 open Ocannl.Operation.DSL_modules
 
-let with_candidate_sources ctx run =
-  if not Utils.settings.output_debug_files_in_build_directory then run ()
+let with_candidate_sources ctx ~name run =
+  if not Utils.settings.output_debug_files_in_build_directory then run name
   else
     let extension = (Context.backend_facts ctx).Ir.Backend_intf.source_extension in
-    let output_dir =
-      lazy (Stdlib.Filename.temp_dir ~temp_dir:(Utils.build_files_dir ()) "rank-site-" "")
-    in
+    let run_suffix = Printf.sprintf "%d_%s" (Utils.os_process_id ()) (Utils.process_nonce ()) in
+    let output_dir = Utils.build_file ("rank_site_" ^ run_suffix) in
+    Unix.mkdir output_dir 0o700;
+    (* The fresh directory also gives the backend source its own routine name. A shared routine name
+       lets another debug run replace the source before we copy it. *)
+    let compile_name = name ^ "_" ^ run_suffix in
     let latest_compile = ref None in
     Autotune.install_compile_observer (fun record -> latest_compile := Some record);
     let seam = Autotune.on_candidate_timed in
@@ -59,13 +62,13 @@ let with_candidate_sources ctx run =
         let label = record.compile_attempt in
         let digest = Stdlib.Digest.(to_hex (string label)) in
         let filename = Utils.routine_artifact_name ~suffix:("-" ^ digest) ~extension label in
-        let path = Stdlib.Filename.concat (Lazy.force output_dir) filename in
+        let path = Stdlib.Filename.concat output_dir filename in
         let data =
           Stdio.In_channel.read_all (Utils.routine_artifact_lookup ~extension artifact_name)
         in
         Stdio.Out_channel.write_all path ~data;
         Stdio.eprintf "rank-site: source label=%S path=%S\n%!" label path)
-      run
+      (fun () -> run compile_name)
 
 let () =
   Bench_harness.install_timing_trace ();
@@ -241,7 +244,7 @@ let () =
       Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_PHASE_TRACE") (Some "1")
     in
     let run_tune () =
-      with_candidate_sources ctx (fun () ->
+      with_candidate_sources ctx ~name (fun name ->
           Autotune.tune ~search:true ~rounds:0 ~cache_dir:"" ~name
             ~report:(fun r -> report := Some r)
             ctx comp Ir.Indexing.Empty)
