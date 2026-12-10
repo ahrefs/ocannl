@@ -5487,10 +5487,11 @@
 ; controls in staging#2554 survived the pre-existing suite.
 
 (test
- ; ocannl-backend: none -- tests Low_level rewriters and Ll_test.interpret without a backend context.
  (name child_map_boundaries)
  (package neural_nets_lib)
- (deps ocannl_config)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
  (modules child_map_boundaries)
  (libraries base arrayjit.ir arrayjit.verdict ll_test))
 

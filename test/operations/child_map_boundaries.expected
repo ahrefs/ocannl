@@ -3,9 +3,11 @@
 (a) CSE outer walk leaves both duplicate Local_scopes inside Tile_mma's fallback: true
 (a) CSE inner walk returns a nested Tile_mma physically unchanged: true
 (a) CSE inner walk leaves both duplicate Local_scopes inside the nested Tile_mma: true
-(b) Set_dynamic dyn_value keeps its representative Local_scope: true
-(b) Set_dynamic llsc replaces its alpha-equal Local_scope with Get_local of dyn_value's id: true
-(b) Set_dynamic does not leak its scope into the following sibling statement: true
+(b1) validate_scope_bodies refuses a Set_dynamic inside a Local_scope body: true
+(b2) the one-hot scatter's index is an inlined computation: true
+(b2) its read-back gather keeps an index structurally equal to the scatter's: true
+(b2) the gather is recorded as the scatter's own read-modify-write: true
+(b2) the compiled scatter matches the dense one-hot loop: true
 (d) single_trip_loops cuts the selected statement-level loop to one trip: true
 (d) single_trip_loops keeps the loop inside a Local_scope body at its full trip count: true
 (d) single_trip_loops keeps the Set carrying the Local_scope physically: true

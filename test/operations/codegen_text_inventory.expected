@@ -915,6 +915,7 @@ test/operations/cc_kernel_outline.ml [through Ll_test.execute; run by @test/oper
 test/operations/cc_march_census.ml [through Ll_test.link; run by @test/operations/runtest-cc_march_census-emission, @test/operations/runtest-cc_march_census-emission-outlined, @test/operations/runtest-cc_march_census-w16_native_foreign, @test/operations/runtest-cc_march_census-w16_native_host, @test/operations/runtest-cc_march_census-w16_wide_foreign, @test/operations/runtest-cc_march_census-w16_wide_host, @test/operations/runtest-cc_march_census-w32_native_foreign, @test/operations/runtest-cc_march_census-w32_native_host, @test/operations/runtest-cc_march_census-w32_wide_foreign, @test/operations/runtest-cc_march_census-w32_wide_host, @test/operations/runtest-cc_march_census-w64_native_foreign, @test/operations/runtest-cc_march_census-w64_native_host, @test/operations/runtest-cc_march_census-w64_wide_foreign, @test/operations/runtest-cc_march_census-w64_wide_host]
 test/operations/cc_trig_reduction.ml [through Ll_test.execute; run by @test/operations/runtest-cc_trig_reduction]
 test/operations/cc_workgroup_shared_staging.ml [as-written lowering; run by @test/operations/runtest-cc_workgroup_shared_staging]
+test/operations/child_map_boundaries.ml [through Ll_test.execute; run by @test/operations/runtest-child_map_boundaries]
 test/operations/codegen_fma_precision.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-codegen_fma_precision]
 test/operations/compile_failure_declines.ml [staged callback; as-written lowering; run by @test/operations/runtest-compile_failure_declines]
 test/operations/compile_stages.ml [as-written lowering; run by @test/operations/runtest-compile_stages]
@@ -1080,6 +1081,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-cc_march_census-w64_wide_host
 @test/operations/runtest-cc_trig_reduction
 @test/operations/runtest-cc_workgroup_shared_staging
+@test/operations/runtest-child_map_boundaries
 @test/operations/runtest-codegen_fma_precision
 @test/operations/runtest-compile_failure_declines
 @test/operations/runtest-compile_stages
