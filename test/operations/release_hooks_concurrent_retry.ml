@@ -1290,6 +1290,14 @@ let () =
       Idx.find_exn routine.Context.bindings idx_sym := idx_val;
       Context.run ctx routine
     in
+    (* No run of the routine writes it ([expected_b_out] is at least 12): a value check after a run
+       that follows [overwrite] reads that run's own launch, not an earlier run's output left in the
+       buffer the upload forks share. *)
+    let sentinel = Array.create ~len:8 (-7.) in
+    let overwrite ctx b_out =
+      let ctx = Context.set_values ctx b_out sentinel in
+      (ctx, Array.equal Float.equal (Context.get_values ctx b_out) sentinel)
+    in
 
     (* 11a: deterministic in-flight partial [destroy_graphs] failure across two cached graph execs
        on upload forks [f1] and [f2]. While Domain A pauses inside [destroy_graphs] holding
@@ -1631,6 +1639,7 @@ let () =
         let f2 =
           Context.from_host compiled (make_node "rh_gpu_11d_u2") (make_nd "rh_gpu_11d_nd2")
         in
+        let f2, cleared_capture = overwrite f2 b_out in
         let a_paused = Atomic.make false in
         let sibling_done = Atomic.make false in
         let sibling_done_before_fail = ref false in
@@ -1667,6 +1676,7 @@ let () =
         let live_after_fail = count ctx0 "live_graph_execs" in
         let created_after_fail = count ctx0 "graph_execs_created" in
         let destroyed_after_fail = count ctx0 "graph_execs_destroyed" in
+        let f2, cleared_replay = overwrite f2 b_out in
         let f2 = run_at f2 routine idx_sym 2 in
         Context.sync f2;
         let replay_vals = Context.get_values f2 b_out in
@@ -1701,7 +1711,7 @@ let () =
           (match res_b with Ok _ -> "ok" | Error m -> "err:" ^ m);
         p label
           (created_cached = created0 + 1
-          && !hits_a = 1 && !sibling_done_before_fail
+          && cleared_capture && cleared_replay && !hits_a = 1 && !sibling_done_before_fail
           && (match res_a with
             | Error msg -> String.equal msg "rh_gpu_11d domain A destroy failure"
             | Ok () -> false)
@@ -1756,6 +1766,7 @@ let () =
         let ok1, hits1 = release_counting f1 in
         let live_after_f1 = count ctx0 "live_graph_execs" in
         let destroyed_after_f1 = count ctx0 "graph_execs_destroyed" in
+        let f2, cleared = overwrite f2 b_out in
         let f2 = run_at f2 routine idx_sym 3 in
         Context.sync f2;
         let survivor_vals = Context.get_values f2 b_out in
@@ -1776,7 +1787,7 @@ let () =
           (created_recaptured - created0) (destroyed_after_f1 - destroyed0)
           (destroyed_after_f2 - destroyed0) hits1 hits_repeat hits2 hits_again;
         p label
-          (ok1 && hits1 = 1 && live_after_f1 = live0
+          (ok1 && cleared && hits1 = 1 && live_after_f1 = live0
           && destroyed_after_f1 = destroyed0 + 1
           && created_recaptured = created0 + 2
           && live_recaptured = live0 + 1
@@ -1787,6 +1798,99 @@ let () =
           && ok_again && hits_again = 0
           && ac1.AC.live_working_pools = ac0.AC.live_working_pools
           && ac1.AC.live_constant_pools = ac0.AC.live_constant_pools
-          && Verdict.within ~what_ran:"survivor" label survivor_vals (expected_b_out 3) ~tol))
+          && Verdict.within ~what_ran:"survivor" label survivor_vals (expected_b_out 3) ~tol));
+
+    (* 11f (gh-ocannl-2727): the retry contract across three upload forks. [f1] releases cleanly;
+       [f2] recaptures and its release fails, leaving its routine release queued; [f3] recaptures
+       the same key. A repeated release of the released [f1] is then a retry, not a no-op: it runs
+       the queued release, which destroys the failed exec and [f3]'s live replacement. [f3] stays
+       runnable (it captures afresh), its own release destroys that capture, and a later retry of
+       [f2] finds nothing left. Every exec created is destroyed exactly once, none stranded. *)
+    in_leg ~leg:gpu_graph_leg
+      "scenario 11f (gpu three upload forks): a repeated release retries a sibling's queued failed \
+       release, the survivor recaptures and its own release destroys that, nothing stranded"
+      (fun label ->
+        let live0 = count ctx0 "live_graph_execs" in
+        let created0 = count ctx0 "graph_execs_created" in
+        let destroyed0 = count ctx0 "graph_execs_destroyed" in
+        let ac0 = AC.snapshot () in
+        let routine_name = "rh_gpu_11f" in
+        let idx_sym, b_out, compiled, routine = compile_gpu_routine ~name:routine_name in
+        let compiled = run_at compiled routine idx_sym 1 in
+        Context.sync compiled;
+        let f1 =
+          Context.from_host compiled (make_node "rh_gpu_11f_u1") (make_nd "rh_gpu_11f_nd1")
+        in
+        let f2 =
+          Context.from_host compiled (make_node "rh_gpu_11f_u2") (make_nd "rh_gpu_11f_nd2")
+        in
+        let f3 =
+          Context.from_host compiled (make_node "rh_gpu_11f_u3") (make_nd "rh_gpu_11f_nd3")
+        in
+        let release_counting ?fail ctx =
+          let hits = ref 0 in
+          let res =
+            FI.with_callback
+              (function
+                | FI.Graph_exec_before_destroy -> (
+                    Int.incr hits;
+                    match fail with Some msg -> failwith msg | None -> ())
+                | _ -> ())
+              ~f:(fun () -> catch_context_release ctx)
+          in
+          (res, !hits)
+        in
+        let capture_on ctx =
+          let ctx, cleared = overwrite ctx b_out in
+          let ctx = run_at ctx routine idx_sym 1 in
+          Context.sync ctx;
+          (ctx, cleared, Context.get_values ctx b_out)
+        in
+        let res1, hits1 = release_counting f1 in
+        let f2, cleared2, vals2 = capture_on f2 in
+        let res2, hits2 = release_counting ~fail:"rh_gpu_11f f2 destroy failure" f2 in
+        let live_after_f2 = count ctx0 "live_graph_execs" in
+        let f3, cleared3, vals3 = capture_on f3 in
+        let live_before_retry = count ctx0 "live_graph_execs" in
+        let created_before_retry = count ctx0 "graph_execs_created" in
+        let res_retry, hits_retry = release_counting f1 in
+        let live_after_retry = count ctx0 "live_graph_execs" in
+        let destroyed_after_retry = count ctx0 "graph_execs_destroyed" in
+        let f3, cleared3', vals3' = capture_on f3 in
+        let res3, hits3 = release_counting f3 in
+        let res2', hits2' = release_counting f2 in
+        let live1 = count ctx0 "live_graph_execs" in
+        let created1 = count ctx0 "graph_execs_created" in
+        let destroyed1 = count ctx0 "graph_execs_destroyed" in
+        let ac1 = AC.snapshot () in
+        Stdio.eprintf
+          "(not part of the golden) scenario11f (%s): live=%d->%d->%d->%d created_delta=%d->%d \
+           destroyed_delta=%d->%d hits=%d,%d,%d,%d,%d\n\
+           %!"
+          backend live_after_f2 live_before_retry live_after_retry live1
+          (created_before_retry - created0) (created1 - created0)
+          (destroyed_after_retry - destroyed0)
+          (destroyed1 - destroyed0) hits1 hits2 hits_retry hits3 hits2';
+        p label
+          (Result.is_ok res1 && hits1 = 1 && cleared2
+          && (match res2 with
+            | Error msg -> String.equal msg "rh_gpu_11f f2 destroy failure"
+            | Ok () -> false)
+          && hits2 = 1
+          && live_after_f2 = live0 + 1
+          && cleared3
+          && live_before_retry = live0 + 2
+          && created_before_retry = created0 + 3
+          && Result.is_ok res_retry && hits_retry = 2 && live_after_retry = live0
+          && destroyed_after_retry = destroyed0 + 3
+          && cleared3' && Result.is_ok res3 && hits3 = 1 && Result.is_ok res2' && hits2' = 0
+          && live1 = live0
+          && created1 = created0 + 4
+          && destroyed1 = destroyed0 + 4
+          && ac1.AC.live_working_pools = ac0.AC.live_working_pools
+          && ac1.AC.live_constant_pools = ac0.AC.live_constant_pools
+          && Verdict.within ~what_ran:"f2 capture" label vals2 (expected_b_out 1) ~tol
+          && Verdict.within ~what_ran:"f3 capture" label vals3 (expected_b_out 1) ~tol
+          && Verdict.within ~what_ran:"f3 recapture" label vals3' (expected_b_out 1) ~tol))
   in
   ()

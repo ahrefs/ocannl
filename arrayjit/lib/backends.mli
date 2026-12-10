@@ -95,7 +95,9 @@ val finalize :
     in flight; only hooks that raise remain queued for subsequent retries. The routine releases a
     link left on this release unit ({!Ir.Backend_intf.field-routine_releases}) join the hooks on its
     first release that reaches them, so each upload fork drops what it recaptured after a sibling's
-    release, and a repeated release of a released unit leaves a surviving fork's captures alone.
+    release; a repeated release of a released unit adds no routine release of its own, so with
+    nothing queued for retry it leaves a surviving fork's captures alone (a queued failed hook of
+    any unit of the group is retried, and may drop them; the fork rebuilds them on its next run).
 
     This is NOT optional if the memory matters (gh-ocannl-550, correcting the note that used to
     stand here). A pool's backend buffer is never garbage-collected, because the backend's private

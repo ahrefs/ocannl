@@ -34,3 +34,4 @@ scenario 11b (gpu upload-fork destroy_graphs stress): zero dropped hooks, silent
 scenario 11c (gpu upload-fork control): uninjected concurrent fork releases destroy each cached graph exec exactly once with no pool leak: true
 scenario 11d (gpu sibling recapture during failing destroy_graphs): the failed exec stays owned beside the sibling's same-key replacement and a retry destroys both: true
 scenario 11e (gpu surviving upload fork): a capture after the sibling's release is destroyed by the survivor's own release, and the sibling's repeated release leaves it alone: true
+scenario 11f (gpu three upload forks): a repeated release retries a sibling's queued failed release, the survivor recaptures and its own release destroys that, nothing stranded: true
