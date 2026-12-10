@@ -6879,15 +6879,15 @@ let interval_safe_at prec iv =
      constant can be an exact float at that endpoint without being a valid integer. *)
   && (dtype.exact || Float.(iv.hi < dtype.hi))
 
-(* gh-ocannl-2573: totality of an axis index expression at [prec] (default [Ops.index_prec ()]).
-   Checks every symbol range, multiplication, left-associated partial sum and offset in the order
+(* gh-ocannl-2573: totality of an axis index expression at [prec]. Checks every symbol range,
+   multiplication, left-associated partial sum and offset in the order
    [Indexing.Doc_helpers.pp_axis_index] emits: a final in-range sum can hide an overflowing partial
    sum, and a negative offset is rendered as unary [-] applied to [-offset] so [-offset] must also
    fit at [prec] (declining [Int32.min_value] at [int32]). Use only exact intervals; unknown or
    rounded bounds decline, including large int64 domains rather than treating their rounded dtype
    endpoint as representable. [Sub_axis] and [Concat] decline (callers handling flattened
    coordinates skip [Sub_axis] themselves). *)
-let axis_index_total ?(prec = Ops.index_prec ()) ~sym_interval = function
+let axis_index_total ~prec ~sym_interval = function
   | Indexing.Fixed_idx i -> interval_safe_at prec (Interval.of_int i)
   | Iterator s -> interval_safe_at prec (sym_interval s)
   | Affine { symbols; offset } ->

@@ -2390,12 +2390,12 @@ val interval_safe_at : Ops.prec -> Interval.t -> bool
     endpoint). *)
 
 val axis_index_total :
-  ?prec:Ops.prec -> sym_interval:(Indexing.symbol -> Interval.t) -> Indexing.axis_index -> bool
+  prec:Ops.prec -> sym_interval:(Indexing.symbol -> Interval.t) -> Indexing.axis_index -> bool
 (** Whether evaluating [idx] in {!Indexing.Doc_helpers.pp_axis_index} order is overflow-free at
-    [prec] (defaulting to {!Ops.index_prec} [()]): checks each symbol interval, each [coeff * sym]
-    product, every left-associated partial sum and the final offset (including [-offset] for
-    negative offsets, matching [pp_axis_index]'s unary negation rendering). [Sub_axis] and [Concat]
-    return [false]. Single owner shared by [index_comparisons_total] and [Schedule.Privatize]. *)
+    [prec]: checks each symbol interval, each [coeff * sym] product, every left-associated partial
+    sum and the final offset (including [-offset] for negative offsets, matching [pp_axis_index]'s
+    unary negation rendering). [Sub_axis] and [Concat] return [false]. Single owner shared by
+    [index_comparisons_total] and [Schedule.Privatize]. *)
 
 val canonicalize_sub_accumulations : t -> t
 (** gh-ocannl-2542: rewrite float subtractive self-accumulations [tn[idcs] := tn[idcs] - b] inside a
