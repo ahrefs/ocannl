@@ -48,8 +48,9 @@
       max is stored before it is reduced), provided nothing the definition reads is written between
       it and the reduction. For a target narrower than its state (f16, bf16, fp8) the scan keeps the
       rounding that definition's store performed (gh-ocannl-2730): a payload exact at [y]'s
-      precision stays as it is, a read or literal exact in f32 is read rounded to [y]'s precision
-      ({!Ops.Round_prec}), and any other payload -- computed, or an f64 source -- declines.
+      precision stays as it is, a literal or a read of a declared non-virtual node exact in f32 is
+      read rounded to [y]'s precision ({!Ops.Round_prec}), and any other payload -- computed, a
+      source the optimizer may inline, an f64 source -- declines.
 
     Everything else -- a band, a shifted or anti-diagonal triangle, a mask varying with a row, two
     reduced loops, ranges that differ, a guard or clamp, a mask in mutable host data or computed by

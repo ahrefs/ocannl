@@ -120,6 +120,13 @@ ps_narrow_f16_copy (through a same-precision copy): rewritten equals the compose
 ps_narrow_f16_copy (through a same-precision copy): rewritten equals the host oracle: true
 ps_narrow_f16_copy (through a same-precision copy): the unrounded payloads' sum is more than half an ulp off somewhere: true
 ps_narrow_f16_copy (through a same-precision copy): the rewrite is idempotent: true
+ps_narrow_f16_computed (a computed, materialized f32 source): the rewrite emits one scan: true
+ps_narrow_f16_computed (a computed, materialized f32 source): the scan reads the payload rounded to half, once: true
+ps_narrow_f16_computed (a computed, materialized f32 source): the scan survives optimization: true
+ps_narrow_f16_computed (a computed, materialized f32 source): rewritten equals the composed execution bitwise: true
+ps_narrow_f16_computed (a computed, materialized f32 source): rewritten equals the host oracle: true
+ps_narrow_f16_computed (a computed, materialized f32 source): the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_f16_computed (a computed, materialized f32 source): the rewrite is idempotent: true
 --- leg 4: near misses are left alone ---
 a shifted triangle (r <= q + 1): left alone: true
 a band (r <= q and q - r < 3): left alone: true
@@ -137,6 +144,7 @@ a rejected arm that is zero only before f32 rounding: left alone: true
 staged code ahead of the reduction (it may write what the proof read): left alone: true
 a copy unfolded through a definition written after the copy: left alone: true
 an f16 stored operand computing its payload (a rounding cannot hold the arithmetic): left alone: true
+an f16 stored operand over a virtual f32 source: left alone: true
 an f16 stored operand over an f64 payload (an f32 value arm rounds it twice): left alone: true
 a min whose rejected cells are 0, not +inf: left alone: true
 --- leg 5: an infinite payload ---
@@ -217,6 +225,7 @@ gg_prec (the gate's product is f16, the target f32): the gate is left composed: 
 gg_prec (the gate's product is f16, the target f32): rewritten equals the composed execution bitwise: true
 gg_narrow (the gate's equality is f16, the extremum f32): the gate is left composed: true
 gg_narrow (the gate's equality is f16, the extremum f32): rewritten equals the composed execution bitwise: true
+gg_wide_payload: distinct f32 payloads share a stored f16 value: true
 gg_wide_payload (the payload is f32, the forward and its gate f16): the gate is left composed: true
 gg_wide_payload (the payload is f32, the forward and its gate f16): rewritten equals the composed execution bitwise: true
 gg_wide_payload: the forward scan reads the payload rounded to f16: true
