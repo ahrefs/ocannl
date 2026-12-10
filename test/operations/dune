@@ -10466,6 +10466,19 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2573: single-owner axis_index_total (five divergence points between Low_level and
+; Schedule.Privatize) and static_bounds derived from static_intervals (r <= 0 edge).
+
+(test
+ ; ocannl-backend: none -- links no backend: pure-IR totality and static-range tests.
+ (name index_totality_and_bounds)
+ (package neural_nets_lib)
+ (action
+  (run %{test} --ocannl_large_models=false))
+ (deps ocannl_config)
+ (modules index_totality_and_bounds)
+ (libraries base sexplib arrayjit.ir arrayjit.ll_builders arrayjit.verdict))
+
 ; gh-ocannl-1624: the shape writer the Indexing setters take, claimed in a process that links no
 ; Shape (capture_per_call holds the refusal where Shape holds it), and Tnode's sealed precision.
 

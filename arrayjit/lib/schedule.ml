@@ -3187,19 +3187,13 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                  ^ " cannot track per-cell writes inside a pure scope body; apply Privatize before \
                     materializing Unroll/Partition")
             | _ -> ());
-      (* gh-ocannl-2546: when [dropped_conds] is non-empty, [transfer] hoists [0 <= src_idcs.(a) &&
-         src_idcs.(a) < tgt_dims.(a)] outside the dropped update guards. Require every hoisted
-         coordinate's affine arithmetic and bound to stay representable at [Ops.index_prec ()]
-         throughout the transfer's active domain (matching [Indexing.Doc_helpers.pp_axis_index]
-         order and [Low_level.index_comparisons_total]), so the bounds check itself cannot overflow
-         on an iteration the original guard skipped. *)
+      (* gh-ocannl-2546, gh-ocannl-2573: when [dropped_conds] is non-empty, [transfer] hoists [0 <=
+         src_idcs.(a) && src_idcs.(a) < tgt_dims.(a)] outside the dropped update guards. Require
+         every hoisted coordinate's affine arithmetic and bound to stay representable at
+         [Ops.index_prec ()] throughout the transfer's active domain
+         ({!Low_level.axis_index_total}), so the bounds check itself cannot overflow on an iteration
+         the original guard skipped. *)
       (if not (List.is_empty dropped_conds) then
-         let safe_at prec iv =
-           let dtype = Interval.dtype_range prec in
-           iv.Interval.exact
-           && Interval.equal (Interval.at_prec prec iv) iv
-           && (dtype.exact || Float.(iv.hi < dtype.hi))
-         in
          let sym_interval s =
            match inner_loop s with
            | Some fl -> Low_level.interval_of_loop_range ~from_:fl.from_ ~to_:fl.to_
@@ -3209,49 +3203,15 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                | None -> (
                    match Map.find static_bounds s with Some iv -> iv | None -> Interval.top))
          in
-         let index_total = function
-           | Indexing.Sub_axis -> true
-           | Indexing.Fixed_idx i -> safe_at iprec (Interval.of_int i)
-           | Indexing.Iterator _ ->
-               (* Single index-typed variable: rendered with no arithmetic, total at [iprec]. *)
-               true
-           | Indexing.Affine { symbols = [ (1, _) ]; offset = 0 } ->
-               (* Rendered identically to [Iterator]: no arithmetic, total at [iprec]. *)
-               true
-           | Indexing.Affine { symbols; offset } ->
-               let term (coeff, s) =
-                 let c = Interval.of_int coeff and v = sym_interval s in
-                 if coeff = 1 then Option.some_if (safe_at iprec v) v
-                 else
-                   let product = Interval.mul c v in
-                   if safe_at iprec c && safe_at iprec v && safe_at iprec product then Some product
-                   else None
-               in
-               let sum =
-                 match symbols with
-                 | [] -> Some (Interval.of_int 0)
-                 | first :: rest ->
-                     List.fold rest ~init:(term first) ~f:(fun acc item ->
-                         match Option.both acc (term item) with
-                         | None -> None
-                         | Some (a, b) ->
-                             let sum = Interval.add a b in
-                             Option.some_if (safe_at iprec sum) sum)
-               in
-               let off = Interval.of_int offset in
-               let off_ok =
-                 safe_at iprec off && (offset >= 0 || safe_at iprec (Interval.neg off))
-               in
-               off_ok
-               && Option.value_map sum ~default:false ~f:(fun sum ->
-                   match symbols with [] -> true | _ -> safe_at iprec (Interval.add sum off))
-           | Indexing.Concat _ -> false
-         in
          Array.iteri idcs0 ~f:(fun a idx ->
              match idx with
              | Indexing.Sub_axis -> ()
              | _ ->
-                 if not (index_total idx && safe_at iprec (Interval.of_int tgt_dims.(a))) then
+                 if
+                   not
+                     (Low_level.axis_index_total ~prec:iprec ~sym_interval idx
+                     && Low_level.interval_safe_at iprec (Interval.of_int tgt_dims.(a)))
+                 then
                    refuse ~check:"privatize_transfer_index_overflow"
                      ("Schedule.Privatize: target index on axis " ^ Int.to_string a ^ " of "
                     ^ Tn.debug_name target
@@ -3316,7 +3276,7 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
                               ~f:(check_range ~lo:ip_lo ~hi:ip_hi)
                         | Indexing.Affine { symbols; offset } ->
                             (* Match [Indexing.Doc_helpers.pp_axis_index] width and order (mirroring
-                               [Low_level.index_comparisons_total]): each [coeff * sym] product and
+                               [Low_level.axis_index_total]): each [coeff * sym] product and
                                left-associated partial sum runs at [Ops.index_prec ()], then [+
                                offset] is added last at [Ops.index_prec ()], and only the final
                                index converts to the condition's precision. *)

@@ -2369,15 +2369,40 @@ let resolve_alternatives ~blends ~expand (c : read_charge) : Set.M(Tn).t list =
 let resolve_charge ~blends ~expand (c : read_charge) : Set.M(Tn).t list =
   widest_alternatives (resolve_alternatives ~blends ~expand:(fun acc q -> [ expand acc q ]) c)
 
-(* Inclusive value bounds of a static symbol, matching the runtime validation of static bindings
-   ([Indexing]): a symbol [used_as_extent] takes values in [0, r] (extents size buffers), while a
-   plain static is a strict index in [0, r) — universalizing a read over the impossible cell [r]
-   would spuriously decline coverage of fully-covered static-slice routines. *)
-let static_bounds (static_indices : Indexing.static_symbol list) s =
-  List.find_map static_indices ~f:(fun ss ->
-      if Indexing.equal_symbol ss.Indexing.static_symbol s then
-        Option.map ss.static_range ~f:(fun r -> if ss.used_as_extent then (0, r) else (0, r - 1))
-      else None)
+let static_intervals (static_indices : Indexing.static_symbol list) =
+  List.fold static_indices
+    ~init:(Map.empty (module Indexing.Symbol))
+    ~f:(fun env { Indexing.static_symbol; static_range; used_as_extent; used_as_slice = _ } ->
+      (* [static_range] is a declared-bounds slot ([None] = unbounded, hence top); see
+         docs/design/signed-index-precision.md on bind-time validation. A symbolic extent (gh-490)
+         is a size, bind-validated inclusively: its value ranges over [0, range] for any [range >=
+         0] (including singleton [0, 0] at [range = 0]). Empty declared ranges ([range < 0], or
+         [range <= 0] when not [used_as_extent] — bind validation rejects every value) stay
+         [Interval.top]. *)
+      let iv =
+        match static_range with
+        | Some range when range >= 0 && used_as_extent -> Interval.of_int_range 0 range
+        | Some range when range > 0 -> Interval.of_int_range 0 (range - 1)
+        | _ -> Interval.top
+      in
+      Map.set env ~key:static_symbol ~data:iv)
+
+(* Exact integer bounds of a symbol under [sym_env]; [None] when unbounded or inexact (loop ranges
+   and bounded static indices below [2^53] qualify). *)
+let sym_int_bounds sym_env s =
+  match Map.find sym_env s with
+  | Some { Interval.integral = true; exact = true; lo; hi }
+    when Float.is_finite lo && Float.is_finite hi ->
+      Some (Float.to_int lo, Float.to_int hi)
+  | _ -> None
+
+(* Inclusive value bounds of a static symbol, derived from {!static_intervals} (gh-ocannl-2573): a
+   [used_as_extent] range with [r >= 0] gives [(0, r)], any other positive range gives [(0, r - 1)],
+   and unbounded, empty ([r < 0], or [r <= 0] when not [used_as_extent]), or inexact ([>= 2^53])
+   ranges return [None] so [Affine] never receives an inverted [(lo > hi)] pair. *)
+let static_bounds (static_indices : Indexing.static_symbol list) =
+  let env = static_intervals static_indices in
+  fun s -> sym_int_bounds env s
 
 (* gh-ocannl-2228: the write a setter statement makes, as the affine engine reads it -- the fields
    {!Affine.may_touch_same_cell} consults: the map, the enclosing loops (outermost first) and a
@@ -6670,21 +6695,6 @@ let without_node_bounds f =
   Stdlib.Domain.DLS.set suppress_node_bounds true;
   Exn.protect ~f ~finally:(fun () -> Stdlib.Domain.DLS.set suppress_node_bounds prior)
 
-let static_intervals (static_indices : Indexing.static_symbol list) =
-  List.fold static_indices
-    ~init:(Map.empty (module Indexing.Symbol))
-    ~f:(fun env { Indexing.static_symbol; static_range; used_as_extent; used_as_slice = _ } ->
-      (* [static_range] is a declared-bounds slot ([None] = unbounded, hence top); see
-         docs/design/signed-index-precision.md on bind-time validation. A symbolic extent (gh-490)
-         is a size, bind-validated inclusively: its value ranges over [0, range]. *)
-      let iv =
-        match static_range with
-        | Some range when range > 0 && used_as_extent -> Interval.of_int_range 0 range
-        | Some range when range > 0 -> Interval.of_int_range 0 (range - 1)
-        | _ -> Interval.top
-      in
-      Map.set env ~key:static_symbol ~data:iv)
-
 let ienv_of_static_indices ?node_bounds (static_indices : Indexing.static_symbol list) =
   let node_bounds =
     match node_bounds with Some b -> b | None -> not (Stdlib.Domain.DLS.get suppress_node_bounds)
@@ -6732,15 +6742,6 @@ let affine_terms_of_scalar (sc : scalar_t) : ((int * Indexing.symbol) list * int
   | Embed_index (Indexing.Iterator s) -> Some ([ (1, s) ], 0)
   | Embed_index (Indexing.Affine { symbols; offset }) ->
       Some (Indexing.coalesce_affine_terms symbols, offset)
-  | _ -> None
-
-(* Exact integer bounds of a symbol under [sym_env]; [None] when unbounded or inexact (loop ranges
-   and bounded static indices always qualify). *)
-let sym_int_bounds sym_env s =
-  match Map.find sym_env s with
-  | Some { Interval.integral = true; exact = true; lo; hi }
-    when Float.is_finite lo && Float.is_finite hi ->
-      Some (Float.to_int lo, Float.to_int hi)
   | _ -> None
 
 (* Floor resp. ceiling division, for a nonzero divisor of either sign ([/] truncates towards zero
@@ -6870,49 +6871,69 @@ let interval_of_index ienv (idx : Indexing.axis_index) : Interval.t =
           Interval.add acc (Interval.mul (Interval.of_int coeff) (interval_of_symbol ienv s)))
   | Concat _ -> Interval.top (* Eliminated during lowering; conservative if ever reached. *)
 
-(* Eager comparison evaluation must be total, not merely free of reads/effects. Check every
-   multiplication and left-associated addition that [Indexing.Doc_helpers.pp_axis_index] emits,
-   including the final offset: a final in-range sum can hide an overflowing partial sum. Use only
-   exact intervals here; unknown/rounded bounds decline the promotion. This also conservatively
-   declines large int64 domains rather than treating their rounded dtype endpoint as representable.
-   No non-negativity assumption is needed, including for negative solved indices. *)
-let index_comparisons_total ~ienv ~prec (sc : scalar_t) =
-  let safe_at prec iv =
-    let dtype = Interval.dtype_range prec in
-    iv.Interval.exact
-    && Interval.equal (Interval.at_prec prec iv) iv
-    (* The non-exact int64/uint64 upper dtype endpoint is rounded OUT of the type's range. A numeric
-       constant can be an exact float at that endpoint without being a valid integer. *)
-    && (dtype.exact || Float.(iv.hi < dtype.hi))
-  in
-  let ip = Ops.index_prec () in
-  let index_total = function
-    | Indexing.Fixed_idx i -> safe_at ip (Interval.of_int i)
-    | Iterator s -> safe_at ip (interval_of_symbol ienv s)
-    | Affine { symbols; offset } ->
-        let term (coeff, s) =
-          let c = Interval.of_int coeff and v = interval_of_symbol ienv s in
+let interval_safe_at prec iv =
+  let dtype = Interval.dtype_range prec in
+  iv.Interval.exact
+  && Interval.equal (Interval.at_prec prec iv) iv
+  (* The non-exact int64/uint64 upper dtype endpoint is rounded OUT of the type's range. A numeric
+     constant can be an exact float at that endpoint without being a valid integer. *)
+  && (dtype.exact || Float.(iv.hi < dtype.hi))
+
+(* gh-ocannl-2573: totality of an axis index expression at [prec]. Checks every symbol range,
+   multiplication, left-associated partial sum and offset in the order
+   [Indexing.Doc_helpers.pp_axis_index] emits: a final in-range sum can hide an overflowing partial
+   sum, and a negative offset is rendered as unary [-] applied to [-offset] so [-offset] must also
+   fit at [prec] (declining [Int32.min_value] at [int32]). Use only exact intervals; unknown or
+   rounded bounds decline, including large int64 domains rather than treating their rounded dtype
+   endpoint as representable. [Sub_axis] and [Concat] decline (callers handling flattened
+   coordinates skip [Sub_axis] themselves). *)
+let axis_index_total ~prec ~sym_interval = function
+  | Indexing.Fixed_idx i -> interval_safe_at prec (Interval.of_int i)
+  | Iterator s -> interval_safe_at prec (sym_interval s)
+  | Affine { symbols; offset } ->
+      let term (coeff, s) =
+        let c = Interval.of_int coeff and v = sym_interval s in
+        if coeff = 1 then Option.some_if (interval_safe_at prec v) v
+        else
           let product = Interval.mul c v in
-          if safe_at ip c && safe_at ip v && safe_at ip product then Some product else None
-        in
-        let sum =
-          List.fold symbols
-            ~init:(Some (Interval.of_int 0))
-            ~f:(fun acc item ->
-              match Option.both acc (term item) with
-              | None -> None
-              | Some (a, b) ->
-                  let sum = Interval.add a b in
-                  Option.some_if (safe_at ip sum) sum)
-        in
-        let off = Interval.of_int offset in
-        safe_at ip off
-        && Option.value_map sum ~default:false ~f:(fun sum -> safe_at ip (Interval.add sum off))
-    | Sub_axis | Concat _ -> false
-  in
+          if interval_safe_at prec c && interval_safe_at prec v && interval_safe_at prec product
+          then Some product
+          else None
+      in
+      let sum =
+        match symbols with
+        | [] -> Some (Interval.of_int 0)
+        | first :: rest ->
+            List.fold rest ~init:(term first) ~f:(fun acc item ->
+                match Option.both acc (term item) with
+                | None -> None
+                | Some (a, b) ->
+                    let sum = Interval.add a b in
+                    Option.some_if (interval_safe_at prec sum) sum)
+      in
+      let off = Interval.of_int offset in
+      let off_ok =
+        interval_safe_at prec off && (offset >= 0 || interval_safe_at prec (Interval.neg off))
+      in
+      off_ok
+      && Option.value_map sum ~default:false ~f:(fun sum ->
+          match symbols with
+          | [] -> true
+          | _ -> offset = 0 || interval_safe_at prec (Interval.add sum off))
+  | Sub_axis | Concat _ -> false
+
+(* Eager comparison evaluation must be total, not merely free of reads/effects. Delegates each
+   embedded index's arithmetic to {!axis_index_total} at [Ops.index_prec ()] and additionally checks
+   that the resulting value survives conversion to [prec]. No non-negativity assumption is needed,
+   including for negative solved indices. *)
+let index_comparisons_total ~ienv ~prec (sc : scalar_t) =
+  let ip = Ops.index_prec () in
+  let sym_interval = interval_of_symbol ienv in
   let value_total = function
-    | Embed_index idx -> index_total idx && safe_at prec (interval_of_index ienv idx)
-    | Constant c -> safe_at prec (Interval.point c)
+    | Embed_index idx ->
+        axis_index_total ~prec:ip ~sym_interval idx
+        && interval_safe_at prec (interval_of_index ienv idx)
+    | Constant c -> interval_safe_at prec (Interval.point c)
     | _ -> false
   in
   let comparison_total = function
@@ -10902,8 +10923,7 @@ let within_accum_box ~loop_ranges ~dominating_guards coords =
               (* These subtractions must be exact before a guard can prove a bound. *)
               let limit = Int.max_value / 4 in
               offset >= -limit && offset <= limit && size <= limit
-              && index_comparisons_total ~ienv:env ~prec:ip
-                   (Binop (Ops.Cmple, (Embed_index index, ip), (Embed_index index, ip)))
+              && axis_index_total ~prec:ip ~sym_interval:(interval_of_symbol env) index
               &&
               let lo, hi = List.fold guards ~init:(lower, upper) ~f:restrict in
               lo && hi))
