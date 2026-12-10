@@ -1677,7 +1677,16 @@ if harness_leg 'named let extension'; then
   reach_control 'a named let extension reaches its caller and source reader' \
     '^let(?:%$ext_ident)?\s+' '^let\s+' --referenced-only HEAD -- \
     "${local_readers[@]}" -- "${local_readers[@]}" @t2/runtest-gen-v1 @t2/runtest-scenario_x @t2/slow-gen
-  git_q reset -q --hard HEAD~1 || exit 2
+  # A comment between the first name and the comma must not hide the pattern:
+  # the edit supplies `unused` too, so the whole module counts.
+  printf 'let%%track6_sexp used (* the pair *), unused =\n  ((fun n -> n + 1), 2)\n' >"$repo/lib/helper.ml"
+  git_q commit -qam named-let-extension-pattern || exit 2
+  sed 's/, 2)/, 3)/' "$repo/lib/helper.ml" >"$TMP/edited-helper.ml"
+  cp "$TMP/edited-helper.ml" "$repo/lib/helper.ml"
+  reach_control 'a commented let extension pattern counts the whole module' \
+    'code_of($l) =~ $named_let' '$l =~ $named_let' --referenced-only HEAD -- \
+    "${local_readers[@]}" @t2/runtest-gen-v1 @t2/runtest-scenario_x @t2/slow-gen -- "${local_readers[@]}"
+  git_q reset -q --hard HEAD~2 || exit 2
 fi
 
 if harness_leg 'negative controls'; then

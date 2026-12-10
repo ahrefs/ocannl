@@ -125,8 +125,9 @@
 # Internal `--for-prepush` leaves off that link-only tier for this diff alone.
 # The first tier still counts and runs normally (e.g. rules reading the files).
 # Named value heads in the definition ranking include column-zero let%ext
-# and let%ext rec with an identifier extension (possibly dotted). Other
-# forms such as let[@inline] keep the whole-module hunk fallback.
+# and let%ext rec with an identifier extension (possibly dotted), read with
+# comments blanked so that `let%ext x (* c *), y` stays a pattern binding.
+# Other forms such as let[@inline] keep the whole-module hunk fallback.
 #
 # What dune is asked (each answer is checked against the forms listed below,
 # and an answer of any other form stops the run, exit 2):
@@ -5611,7 +5612,7 @@ sub enclosing_def {   # -> [NAME...], or undef: the whole module
       return type_names($t, $changed);
     }
     return undef if $l =~ /^(?:type|and)\b/;
-    return [$1] if $l =~ $named_let && $1 ne "_";
+    return [$1] if code_of($l) =~ $named_let && $1 ne "_";   # `x (* c *), y` is a pattern
     return [$1] if $l =~ /^let\s+(?:rec\s+)?\(\s*([^\s()]+)\s*\)/;   # an operator
     return [$1] if $l =~ /^(?:val|external)\s+([a-z_][\w']*)/ || $l =~ /^val\s+\(\s*([^\s()]+)\s*\)/;
     return [$1] if $l =~ /^(?:module|class|exception)\s+(?:rec\s+|type\s+)?([A-Za-z_][\w']*)/;
