@@ -429,6 +429,12 @@ issue_flags() {
       "extend the grid past it with FILL_CANDIDATES, or set ADMIT_UPPER_EDGE_FILL=1 to rank by it; stopping"
     exit 1
   fi
+  # Its usage refusal: arguments this driver passed (a FILL_CANDIDATES count past the tool's
+  # integers, say) were rejected, so no requested fit exists to rank by.
+  if [[ $last_rc -eq 2 ]]; then
+    echo "gh1253_cells: the issue cell rejected its arguments (exit 2); stopping"
+    exit 1
+  fi
   rate=$(fitted model_issue_rate "$out/issue.out")
   fill=$(fitted model_fill_threads "$out/issue.out")
   mp=$(fitted model_multiprocessors "$out/issue.out")

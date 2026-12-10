@@ -241,6 +241,8 @@ with open(os.environ["CALLS"], "a") as calls:
     print("issue", *flags, file=calls)
 grid = [int(t) for t in next((f.split("=", 1)[1] for f in flags if f.startswith("--candidates=")),
                              "16,1024,2048").split(",")]
+if max(grid) > 2**62 - 1:
+    sys.exit(2)  # the tool's Int.of_string refuses a count past OCaml's max_int
 fill = min((t for t in grid if t >= 3072), default=max(grid))
 print(f"# fill fit over 8 points: t = {fill} threads per multiprocessor")
 if fill == max(grid):
@@ -1374,6 +1376,11 @@ if harness_leg '12: an upper-edge fill fit stops the driver unless admitted; FIL
       [[ $got == 1 ]] && grep -qxF 'issue --repeats=10' "$TMP/runs/$2/calls" &&
       ! compgen -G "$TMP/runs/$2/out/rank_*" >/dev/null
   }
+  stops_on_usage() { # SUBJECT RUN
+    drive "$1" "$2" "${fill_mode[@]}" FILL_CANDIDATES=1024,99999999999999999999 &&
+      [[ $got == 1 ]] && grep -qF 'the issue cell rejected its arguments (exit 2); stopping' \
+        "$TMP/runs/$2/stdout" && ! compgen -G "$TMP/runs/$2/out/rank_*" >/dev/null
+  }
   check 'an upper-edge fill fit stops the driver before any ranking cell' stops_at_edge "$SRC" edge
   check 'the stop names both remedies' grep -qF \
     'extend the grid past it with FILL_CANDIDATES, or set ADMIT_UPPER_EDGE_FILL=1 to rank by it; stopping' \
@@ -1390,6 +1397,8 @@ if harness_leg '12: an upper-edge fill fit stops the driver unless admitted; FIL
     "$TMP/runs/grid/calls"
   check 'the interior fill reaches the fitted arm' \
     grep -qF '"key":"model_fill_threads","value":"3072"' "$TMP/runs/grid/$fitted_err"
+  check 'an issue cell rejecting its arguments stops the driver before any ranking cell' \
+    stops_on_usage "$SRC" overflow
   n=0
   for spec in "${fill_mode[*]} FILL_CANDIDATES=0,2048|FILL_CANDIDATES must be comma-separated positive thread counts" \
     "${fill_mode[*]} ADMIT_UPPER_EDGE_FILL=yes|ADMIT_UPPER_EDGE_FILL must be 0 or 1" \
@@ -1404,5 +1413,7 @@ if harness_leg '12: an upper-edge fill fit stops the driver unless admitted; FIL
   done
   no_stop=$(mutant no-stop '{ sub(/\[\[ \$last_rc -eq 4 \]\]/, "false") } { print }') || exit 2
   expect_rejected 'an upper-edge refusal the driver runs past' "$no_stop" stops_at_edge '^== cell rank_'
+  no_usage_stop=$(mutant no-usage-stop '{ sub(/\[\[ \$last_rc -eq 2 \]\]/, "false") } { print }') || exit 2
+  expect_rejected 'an argument refusal the driver runs past' "$no_usage_stop" stops_on_usage '^== cell rank_'
 fi
 finish
