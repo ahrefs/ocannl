@@ -1849,6 +1849,16 @@ both `cifar_resnet` and `cifar_resnet_b1` absent from the store (gh-ocannl-1825)
   runner adopts the mode with two calls, `Bench_splice.from_env` before compiling and
   `Bench_splice.replay_guarded` around the compile;
   `test/operations/bench_splice_dirs` pins the arms' contents and every refusal.
+- **Save ranked kernel sources from `bench_rank_site`** (gh-ocannl-1848). Run with
+  `BENCH_TUNE=1 OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY=true` to save the full generated
+  source for each candidate admitted to the timing ranking, including a dispatched baseline. The
+  files go under `build_files/bench_rank_site/rank_site_*/` in a fresh directory for the run.
+  The generated routine and its symbols carry the run suffix so simultaneous runs can use the
+  same debug tree. Set a distinct `OCANNL_BUILD_FILES_PREFIX` for each run you want to compare,
+  so every run gets its own debug tree and startup cleanup.
+  Each filename uses the cleaned candidate label, a digest of the original label and the
+  backend's source extension. Stderr maps the exact calibration label to its file with a
+  `rank-site: source` line. Candidates listed only by the cost model have no compiled source.
 - **Re-timing a shipped routine reports a spread, not one minimum** (gh-ocannl-1524). The site
   runners that time what a compile shipped -- `bench_strided_1x1`'s arms, `bench_rank_site`'s
   pick against its untuned plan, `bench_wgrad`'s whole routine -- used to take one min-of-N
