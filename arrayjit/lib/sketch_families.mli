@@ -200,15 +200,24 @@ type sketch_params = {
           on every other pipeline and on standard padded leaves. *)
 }
 [@@deriving sexp]
+(** Parameters of one sketch seed candidate (matmul or convolution). Exposed for tests (the seeding
+    pre-filter of gh-ocannl-479 and the mixed grid-outermost shape of gh-ocannl-473 are asserted on
+    directly). *)
 
 type matmul_site = {
   m_i : Ir.Indexing.symbol;
   m_j : Ir.Indexing.symbol;
-  m_k : Ir.Indexing.symbol;  (** Innermost contraction loop, of extent [m_nk]. *)
+  m_k : Ir.Indexing.symbol;
+      (** The innermost contraction loop — the one a pipeline's k-split divides; its extent is
+          [m_nk]. *)
   m_ni : int;
   m_nj : int;
   m_nk : int;
-  m_ko : (Ir.Indexing.symbol * int) list;  (** Enclosing contraction loops in nest order. *)
+  m_ko : (Ir.Indexing.symbol * int) list;
+      (** Contraction loops enclosing [m_k], in nest order (gh-ocannl-683): a multi-axis contraction
+          — attention's out projection, whose weight carries two input axes — is a k-loop lowering
+          has already split, and every pipeline treats these as k-block loops above the one its own
+          k-split mints. Empty on single-axis contractions. *)
   m_bo : (Ir.Indexing.symbol * int) list;  (** Batch loops outside the row loop. *)
   m_bi : (Ir.Indexing.symbol * int) list;  (** Batch loops inside the row loop. *)
   m_row_axis : int;
@@ -229,35 +238,57 @@ type matmul_site = {
   m_fma : bool;
   m_guarded : bool;
 }
-(** The matmul site separates the innermost contraction from its enclosing contraction and batch
-    loops. Extents and operand roles are read from the serial lowering. *)
+(** A recognized matmul accumulation site: separates the innermost contraction from its enclosing
+    contraction and batch loops, with extents and operand roles read from the serial lowering.
+    Exposed for tests (gh-ocannl-683 asserts on the contraction nest directly). *)
 
 val detect_matmul : Ir.Low_level.t -> matmul_site option
-(** Recognize an all-serial matmul accumulation; [None] when its access relations cannot supply
-    distinct row, column and contraction roles. *)
+(** Recognize a matmul accumulation nest: a perfectly nested all-serial accumulation whose
+    contraction loops are the innermost suffix absent from the accumulator's index map, every other
+    loop owning a distinct accumulator axis, with the 2-D tile roles assigned per
+    [classify_matmul]'s operand rules and everything else batch; [None] when its access relations
+    cannot supply distinct row, column and contraction roles. Reads off the extracted access
+    relations like {!detect_conv}, with the same [legality_crosscheck] soak. Exposed for tests. *)
 
 val detect_matmul_canonical :
   Ir.Low_level.optimized -> (matmul_site * Ir.Schedule.schedule * Ir.Low_level.optimized) option
-(** The site with its enabling-interchange prefix and the code it was detected on (gh-ocannl-1183);
-    see {!Autotune.detect_matmul_canonical}. *)
+(** The matmul site every seeding and schedule-construction entry point uses (gh-ocannl-1183): the
+    site, the enabling-interchange prefix every schedule built from it carries, and the code it was
+    detected on. The prefix is empty, and the code the argument, for a site {!detect_matmul} finds;
+    otherwise it is an adjacent-[Swap] chain, each [Op_legal], sinking the contraction loops of the
+    first accumulation-of-a-product statement below its write loops (the backward contractions
+    backprop lowers with the contraction loops outermost or interleaved), and the code is the
+    interchanged one. [None] when the plain matcher fails and {!detect_conv} succeeds: the conv
+    family keeps its segments. Exposed for tests. *)
 
 val reduction_sink :
   ?admit_narrow:bool ->
   accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
   Ir.Low_level.optimized ->
   Ir.Schedule.schedule
-(** The adjacent-[Swap] chain sinking each accumulation's reduction loops below its write loops
-    (gh-ocannl-1348), statement by statement, every [Swap] [Op_legal]; empty where no statement
-    qualifies. See {!Autotune.reduction_sink}. *)
+(** The interchange {!Autotune.seeded_default} gives a segment it does not seed (gh-ocannl-1348):
+    for each perfectly nested serial accumulation whose reduction loops (those absent from the
+    accumulator's index map) enclose a write loop, the adjacent-[Swap] chain of
+    {!detect_matmul_canonical}'s contraction sink, taking the reduction loops below the write loops
+    in their original relative order, so the default preset maps the write loops and code generation
+    keeps the accumulator in a register instead of reading and writing device memory every step.
+    Statement by statement, each chain kept only when every [Swap] is [Op_legal] after the chains
+    kept before it. A statement qualifies only when every write loop owns an accumulator axis as a
+    plain iterator (so the interchange keeps each cell's summation order: values are unchanged
+    bitwise) and its storage precision is its own accumulator precision under [accum_prec] -- or,
+    with [admit_narrow] (default [false]; {!Autotune.seeded_default}'s [seed_narrow],
+    gh-ocannl-1405), also where [accum_prec] widens it: the summation order is still kept, but the
+    cell then rounds to its storage once rather than after every step. Empty where nothing
+    qualifies. Exposed for tests. *)
 
 type conv_axis = {
-  cx_o : Ir.Indexing.symbol;  (** Output spatial iterator. *)
+  cx_o : Ir.Indexing.symbol;  (** Output spatial symbol (a plain iterator of the output). *)
   cx_no : int;
-  cx_k : Ir.Indexing.symbol;  (** Kernel-window iterator. *)
+  cx_k : Ir.Indexing.symbol;  (** Kernel-window symbol (read by the kernel, not the output). *)
   cx_nk : int;
   cx_stride : int;
   cx_dilation : int;
-  cx_offset : int;  (** Offset in the affine input access. *)
+  cx_offset : int;  (** Padding offset on the input access ([<= 0] for padded convs). *)
 }
 
 type conv_site = {
@@ -280,12 +311,30 @@ type conv_site = {
   c_zeroed : bool;
   c_fma : bool;
 }
-(** The implicit-GEMM row, output channel and reduction channel, together with outer output and
-    kernel-window loops. [c_axes] retains the spatial access coefficients. *)
+(** A recognized convolution accumulation site (gh-ocannl-493): the implicit-GEMM row, output
+    channel and reduction channel, together with outer output and kernel-window loops. [c_axes]
+    retains the spatial access coefficients. Exposed for tests. *)
 
 val detect_conv : Ir.Low_level.t -> conv_site option
-(** Recognize an implicit-GEMM convolution with affine spatial accesses. Singleton axes whose loops
-    lowering removed are refused; a 1x1 window belongs to {!detect_matmul}. *)
+(** Recognize a convolution accumulation nest: the output written at plain distinct iterators, one
+    operand carrying affine components that mix an output symbol with a kernel-window symbol (the
+    projections carry the strides, dilations, and padding offsets), the other operand reading the
+    kernel window, exactly one out-channel and one reduction-channel symbol, with the out-channel at
+    the output's last axis and a conv axis at its second-to-last (the implicit-GEMM row). Reads off
+    the extracted access relations ([Ir.Low_level.affine_accesses] — the gh-494 artifact the
+    op-legality oracle also consumes); under config [legality_crosscheck] the retained procedural
+    matcher runs alongside and any divergence raises. Exposed for tests.
+
+    {b Boundary} (gh-ocannl-912): rank-generic — any number of batch axes and of spatial axes (1-D,
+    2-D, 3-D) beyond the row become outer loops — but it refuses every SINGLETON axis, because
+    lowering drops extent-1 loops and indexes the axis at a literal [Fixed_idx]: a batch of one or
+    an output spatial extent of one (the output is no longer written at plain iterators), a single
+    input channel or a k-by-1 window (the kernel is no longer read at plain iterators; with one
+    input channel no reduction-channel loop remains for [Tensorize (row, oc, ic)]). A channel row of
+    several axes is refused too (exactly one reduction channel). An all-singleton window (1x1, any
+    stride) is a plain GEMM: {!detect_matmul} owns it. Refused sites get no matmul or conv sketch
+    seeds (the preset and split-reduce candidates are unaffected);
+    [test/operations/conv_detection_boundary] is the witness. *)
 
 (** {2 Judging capability and launch geometry}
 
@@ -293,12 +342,24 @@ val detect_conv : Ir.Low_level.t -> conv_site option
     constructing or compiling a candidate. *)
 
 val matmul_launch_geometry : matmul_site -> sketch_params -> Ir.Schedule.launch_geometry
-(** Predict a GPU matmul seed's grid and workgroup extents from its site and parameters. CPU
-    parameters return {!Ir.Schedule.unknown_launch_geometry}. *)
+(** The launch geometry a GPU matmul seed will have, predicted from the parameters alone
+    (gh-ocannl-709) — the grid's row-block [.y] extent and folded batch [.z] product, and the
+    workgroup's register-split extents — so seeding can consult the same
+    {!Ir.Schedule.launch_geometry_excess} the pre-driver gate does and never propose a candidate the
+    device would refuse. {!Ir.Schedule.unknown_launch_geometry} for parameters that name no block
+    geometry (every CPU pipeline: the C backends render annotated loops serially). Exposed for
+    tests, which cross-check the prediction against an applied schedule's
+    {!Ir.Low_level.launch_dims} — a prediction that drifted from what the builders emit would
+    withhold legal candidates. *)
 
 val conv_launch_geometry : conv_site -> sketch_params -> Ir.Schedule.launch_geometry
-(** Predict the GPU convolution seed's launch geometry, as a lower bound on the applied schedule.
-    CPU parameters return {!Ir.Schedule.unknown_launch_geometry}. *)
+(** The launch geometry a GPU convolution seed will have (gh-ocannl-739): the site's outer output
+    loops followed by the blocked flavor's row-block loop in grid nest order, and the tensorization
+    lane as the sole workgroup loop. This lets convolution seeding consult
+    {!Ir.Schedule.launch_geometry_excess} before compiling a candidate. The prediction is a lower
+    bound on the applied schedule's geometry; tests derive a real conv site through
+    {!Ir.Schedule.fission_scheduled} and cross-check every GPU seed against
+    {!Ir.Low_level.launch_dims}. {!Ir.Schedule.unknown_launch_geometry} for CPU parameters. *)
 
 val mma_format_triples :
   a_prec:Ir.Ops.prec ->
@@ -308,8 +369,11 @@ val mma_format_triples :
   * Ir.Backend_intf.mma_input_format
   * Ir.Backend_intf.mma_input_format)
   list
-(** Operand and accumulator format triples in policy preference order, for lookup in the backend's
-    advertised tiles and staged layouts. *)
+(** The (operand, operand, accumulator) format triples a site with these storage precisions resolves
+    to, in preference order — the key the typed seeds look up in [mma_format_tiles] and
+    [mma_staged_layouts]. Single-precision operands read as tf32 first only under
+    {!Ir.Numerics.t.tf32_matmuls}. Exposed for tests, which derive the storage precisions of an
+    advertised triple from it rather than restating the format table. *)
 
 val tensorized_capability_refutation :
   is_gpu:bool ->
@@ -319,13 +383,15 @@ val tensorized_capability_refutation :
   b_prec:Ir.Ops.prec ->
   d_prec:Ir.Ops.prec ->
   string option
-(** Why backend capabilities or configuration withhold tensorized candidates, before any geometry or
-    site structure is considered. [None] admits the family, subject to its later site and geometry
-    checks. *)
-
-val matmul_mma_scope : matmul_site -> bk:int -> Ir.Backend_intf.mma_emission_scope
-(** The accumulator lifetime of a matmul candidate: enclosing contraction loops and, for [bk > 0],
-    the staged reduction blocks determine whether it spans multiple statements. *)
+(** Why the backend and the configuration withhold the tensorized family from a matmul site with
+    these operand and destination storage precisions, before any geometry or site structure is
+    consulted — [None] when they do not (gh-ocannl-1115). {!matmul_sketch_tree} refutes its
+    tensorized branch with exactly this witness. On GPU: routine logging, an mma lane wider than the
+    workgroup, no advertised format tile; on CPU, the register tiling's shape-independent rules: a
+    usable vector file, two lanes at the compute precision, uniform vector-capable compute
+    precisions, a register file holding a four-row tile ({!Ir.Register_tile.rn_cap}), routine
+    logging. Exposed so a test claims a tensorized seed's PRESENCE exactly where the seeder's own
+    capability judgment admits it, never gating on the seed list under test. *)
 
 val mma_tile_for_precisions_in_scope :
   Ir.Backend_intf.mma_capability ->
@@ -334,51 +400,120 @@ val mma_tile_for_precisions_in_scope :
   b_prec:Ir.Ops.prec ->
   d_prec:Ir.Ops.prec ->
   (int * int * int) option
-(** Resolve the policy-selected advertised tile, withholding unsupported wide-accumulator lifetimes.
-    Used by the placement enablement analysis for its whole-contraction candidate. *)
+(** The advertised intrinsic tile a site with these storage precisions seeds in this emission scope
+    under the current policy, [None] where the descriptor withholds it (no advertised format triple,
+    or a wide-accumulator lifetime the scope lists exclude). Used by the placement enablement
+    analysis for its whole-contraction candidate, and exposed for tests: it is the descriptor's
+    verdict as seeding reads it, which [cuda_mma_cutoffs] compares against the arm resolver's floors
+    at every cutoff (gh-ocannl-1214). *)
 
 (** {2 Enumerating and refining the candidate families}
 
     Decisions carry data; labels are for display. The search can refine lazy subtrees, lift geometry
     exclusions and price committed traffic without parsing labels. *)
 
-(** Each level commits to one pipeline, packing, geometry or fusion decision. [path] records these
-    commitments in outermost-first order; [to_label] and [render_path] only render them. *)
 module Family_decision : sig
+  (** {1 What a commitment on the matmul family tree is (gh-ocannl-591)}
+
+      The family tree's levels commit to values of {!t}, not to display strings. A consumer that
+      reads a decision back off a path — the certain-traffic floor {!sketch_path_traffic_floor}, the
+      lattice lift {!lift_geometry_lattice}, a ranking or profitability pass over the search's
+      paths, the tests — matches on the datum. {!to_label} is the rendering, used by logs, decline
+      reports and goldens; nothing parses it back, so rewording a label (or renaming a level, which
+      {!level} derives from the datum) changes what is printed and nothing else.
+
+      This replaced a [Printf.sprintf] / [Scanf.sscanf] protocol whose failure mode was silent: a
+      reworded geometry label made every scan arm fall through, so the traffic floor's increment was
+      [0] on every path — a sound bound, so nothing raised, no golden moved, and the family bound
+      quietly stopped differentiating the tree. *)
+
   type geometry = { g_bm : int; g_bn : int; g_bk : int; g_tm : int; g_tn : int }
+  (** A committed tile geometry. Which fields are meaningful is the {!geometry_choice} constructor's
+      business: [g_bm]/[g_bk] always; [g_bn] is [0] for {!Cpu_packed}'s unsplit full column extent
+      and the mma lane width for {!Gpu_mma}; [g_tm]/[g_tn] are the per-thread tile of
+      {!Gpu_blocktile} and [0] elsewhere. [g_bk = 0] in {!Gpu_mma} is the unstaged full-K block. *)
 
   type geometry_choice =
     | Gpu_blocktile of geometry
+        (** The GPU scalar blocktile menu: both operand tiles staged in kernel. *)
     | Gpu_mma of geometry
-    | Cpu_blocktile of int
+        (** The GPU tensorized menu: [g_bk > 0] stages both operand tiles in kernel, [g_bk = 0] is
+            the unstaged full-K block. *)
+    | Cpu_blocktile of int  (** The CPU blocktile menu's single block size (bm = bn = bk). *)
     | Cpu_packed of geometry
+        (** The CPU packed composition; what it costs depends on the {!Packing_shape} above it. *)
     | Lattice
+        (** The staged tile-size lattice beyond the curated menu (gh-ocannl-514 phase 5), excluded
+            by default policy and lifted by {!lift_geometry_lattice}; its axes commit as
+            {!Lattice_box}. *)
 
+  (** One committed decision. Each constructor belongs to exactly one level ({!level}) and carries
+      the whole identity of the commitment: no consumer needs the level name, or the label, to know
+      what was decided. *)
   type t =
     | Family of [ `Matmul | `Conv ]
+        (** The combined view's root ({!sketch_family_tree}, gh-ocannl-1488): which family the
+            site's own shape admits, the other refuted with its witness. The per-family trees
+            ({!matmul_sketch_tree}, {!conv_sketch_tree}) carry no such level. *)
     | Fusion of [ `Unfused | `Fused ]
-    | Pipeline of [ `Blocktile | `Tensorized ]
+        (** A family's root: the epilogue-fusion flavor (gh-ocannl-613). *)
+    | Pipeline of [ `Blocktile | `Tensorized ]  (** Which composed pipeline. *)
     | Batch of [ `Serial | `Grid | `Grid_inner ]
+        (** The batch-geometry twin (gh-ocannl-643), GPU only; [`Grid_inner] binds the interior
+            batch loops inside the row blocks (gh-ocannl-728, [sk_batch_inner]). *)
     | Packing of [ `In_kernel | `Hoisted ]
-    | Geometry of geometry_choice
+        (** The CPU blocktile pipeline's link-time packing twin (gh-ocannl-470). *)
+    | Geometry of geometry_choice  (** The tile geometry, per the pipeline's own menu. *)
     | Lattice_box of { lb_axis : [ `Bm | `Bk ]; lb_lo : int; lb_hi : int }
+        (** One binary interval refinement of a lattice axis: the value range still open below the
+            commitment, [lb_lo = lb_hi] at a singleton. A box prices at [lb_lo], its most favorable
+            corner. *)
     | Twin of [ `Plain | `Swizzled | `Depth of int | `No_bank_pad ]
-    | Tensorized_form of [ `Whole_triple | `Packed ]
+        (** The per-staged-geometry twins: the swizzled staged layout, the pipelined depths, and the
+            unpadded bank-stride sibling emitted when +16 B padding drops a saturated residency tier
+            (gh-ocannl-2518). *)
+    | Tensorized_form of [ `Whole_triple | `Packed ]  (** The CPU tensorized composition. *)
     | Row_block of int
+        (** The CPU whole-triple row block; [0] is the unsplit form, [> 0] a pool-rendered Grid
+            split. *)
     | Packing_shape of
         [ `Serial | `Hoisted | `Hoisted_grid | `Hoisted_grid_pack_rest | `Grid_pack_rest | `Grid ]
+        (** Which CPU packed composition: where the panels are packed (in kernel, at link time, per
+            Grid chunk) — what makes a packed geometry's traffic additional or merely relocated. *)
     | Register_tile of Ir.Register_tile.t option
+        (** The CPU tensorized micro-kernel's C-tile geometry (gh-ocannl-619): [None] is the
+            renderer's own ranking-model choice, [Some] a schedule-carried alternative the renderer
+            honours exactly. The level appears only where {!Ir.Register_tile.alternatives} offers
+            one. *)
     | Conv_leg of [ `Cpu | `Gpu ]
+        (** The conv family's route (gh-ocannl-697): the CPU register-tiled implicit-GEMM pipeline
+            or the GPU staged one; the leg the backend kind does not take is refuted. *)
     | Conv_shape of [ `Serial | `Grid | `Row_block of int ]
+        (** The CPU conv pipeline's flavor: serial, Grid-parallel, or row panels of that many rows
+            (gh-ocannl-500). *)
     | Conv_staging of [ `Plain | `Pipelined ]
+        (** The GPU conv pipeline's staging: single-copy tiles, or rotating copies whose depth the
+            [twin] level below each geometry commits (gh-ocannl-487). *)
     | Conv_rows of int
+        (** The GPU conv geometry: the GEMM row in Grid blocks of that many rows, [0] the whole
+            (intrinsic-tile padded) extent. *)
 
   type path = (string * t) list
+  (** What {!Ir.Schedule_space.enumerate} and the [~path] of {!Ir.Schedule_space.search} carry at
+      this label type: the committed vector, outermost level first. The [string] is the level's
+      display name; the decision is the identity. *)
 
   val equal : t -> t -> bool
+
   val level : t -> string
+  (** The level a decision belongs to — the name {!Ir.Schedule_space.Choice} carries. Derived from
+      the datum, so a node's level and its children's identities cannot drift apart. *)
+
   val to_label : t -> string
+  (** The display rendering. Nothing reads it back. *)
+
   val render_path : path -> string
+  (** A path as ["level=label > level=label > …"], for logs and reports. *)
 end
 
 val matmul_sketch_tree :
@@ -388,16 +523,26 @@ val matmul_sketch_tree :
   limits:Ir.Backend_intf.hardware_limits ->
   Ir.Low_level.optimized ->
   (Family_decision.t, sketch_params) Ir.Schedule_space.tree option
-(** The lazy matmul family, including unfused and epilogue-fused flavors; [None] when no site is
-    recognized. Refutations carry statically decidable builder failures. The workgroup-memory
-    refutations charge what the gate charges a seed's built kernel
-    ([Schedule.kernel_workgroup_bytes] over the staged tiles, the masked accumulator tile, and in
-    the fused tensorized flavor the fusion target [Fuse_epilogue] places in workgroup memory; the
-    tile-MMA scratch on staged and unstaged tensorized geometries alike, gh-ocannl-1530):
-    [capabilities] (the compiling context's [codegen_capabilities], through the autotuner's driver)
-    supplies the backend's allocation rounding and tile-MMA scratch; the default,
-    {!Ir.Backend_intf.no_codegen_capabilities}, charges the exact tile sizes alone — a weaker floor,
-    never a wrong one (gh-ocannl-1255). *)
+(** The lazy matmul sketch family as a refinement tree (gh-ocannl-514 phase 1): decision levels —
+    epilogue fusion, pipeline, packing shape, geometry, twins — whose lazily-refined choices depend
+    on earlier commitments, and whose {!Ir.Schedule_space.leaves} are exactly the family's
+    {!sketch_seed_params}, in enumeration order. [None] when no matmul site is detected. The root
+    level is the [Fuse_epilogue] flavor (gh-ocannl-613): [unfused] first, then [fused] — refuted
+    with the fusion recognizer's reason ([Schedule.fuse_epilogue_witness]) when the site's output
+    feeds no fusable tail — so the twins enumerate after every unfused leaf and each flavor's
+    construction-time verdicts are its own (gh-ocannl-577: companion coverage can pass fused where
+    it fails unfused). Statically-decidable builder preconditions refute at the pipeline level —
+    above the geometry menus and the tile lattice, so a family whose every completion must fail its
+    candidate build never expands (gh-ocannl-577). The workgroup-memory refutations charge what the
+    gate charges a seed's built kernel ([Schedule.kernel_workgroup_bytes] over the staged tiles, the
+    masked accumulator tile, and in the fused tensorized flavor the fusion target [Fuse_epilogue]
+    places in workgroup memory; the tile-MMA scratch on staged and unstaged tensorized geometries
+    alike, gh-ocannl-1530): [capabilities] (the compiling context's [codegen_capabilities], through
+    the autotuner's driver) supplies the backend's allocation rounding and tile-MMA scratch; the
+    default, {!Ir.Backend_intf.no_codegen_capabilities}, charges the exact tile sizes alone — a
+    weaker floor, never a wrong one (gh-ocannl-1255). The conv family is its own tree under the same
+    root, {!conv_sketch_tree} (gh-ocannl-697). Exposed for tests and as the phase-4 search driver's
+    entry into the family space. *)
 
 val conv_sketch_tree :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
@@ -411,7 +556,8 @@ val conv_sketch_tree :
     own preconditions; below it the [conv-leg] (CPU, then GPU, the other refuted), the CPU
     [conv-shape] menu, and the GPU [conv-staging] then [conv-rows] menus with the pipelined
     geometries' depth [twin]s. Every leaf is judged against the launch caps
-    ([launch_geometry_refutation]'s witness). [capabilities] as for {!matmul_sketch_tree}. *)
+    ([launch_geometry_refutation]'s witness). [capabilities] as for {!matmul_sketch_tree}. Exposed
+    for tests. *)
 
 val sketch_family_tree :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
@@ -421,12 +567,13 @@ val sketch_family_tree :
   Ir.Low_level.optimized ->
   (Family_decision.t, sketch_params) Ir.Schedule_space.tree option
 (** The combined view (gh-ocannl-1488): a [family = matmul | conv] root above the tree of whichever
-    family claims the lowering — the matmul family where a matmul site is detected (directly or
-    through the enabling interchange), else the convolution family — unforced below that family's
-    root; [None] when neither does. Each family is judged on the site's own shape: the other child
-    is refuted with {!no_matmul_site_witness} or {!no_conv_site_witness}, or with the
+    family claims the lowering — the matmul family ({!matmul_sketch_tree}) where a matmul site is
+    detected (directly or through the enabling interchange), else the convolution family
+    ({!conv_sketch_tree}) — unforced below that family's root; [None] when neither does. Each family
+    is judged on the site's own shape, so the family choice is a decision with a witness: the other
+    child is refuted with {!no_matmul_site_witness} or {!no_conv_site_witness}, or with the
     matmul-precedence witness should both detectors claim the site. {!sketch_seed_params} is its
-    leaves. *)
+    leaves, and {!Autotune.model_family_search} walks it. *)
 
 val no_matmul_site_witness : string
 (** The combined view's refutation of the matmul family on a lowering with no matmul site. *)
@@ -441,10 +588,37 @@ val sketch_seed_params :
   limits:Ir.Backend_intf.hardware_limits ->
   Ir.Low_level.optimized ->
   sketch_params list
-(** The composed seed list: {!Ir.Schedule_space.leaves} of {!sketch_family_tree}, fused twins
-    included. Empty when neither family detects a site. *)
+(** The composed seed list proposed for the given lowering: parameterized instantiations of the
+    composed pipelines with dividing tile sizes, pre-filtered against rules that statically imply a
+    declined rendering (gh-ocannl-479) — on GPU backends: the (operand, operand, accumulator) format
+    tile advertised by [limits.mma.mma_format_tiles], including policy-enabled TF32 and excluding
+    combinations the backend supports at one accumulator width but not the other (gh-ocannl-545:
+    CUDA's bf16 has no wmma accumulator of its own); on the C backends: operand-precision uniformity
+    (f32/f64), the fused accumulation form, micro-kernel column extent at least one vector of lanes
+    ([limits.simd_vector]), and transposed-B storage for shapes that read B in place. Builder
+    preconditions the schedule builders settle identically for every tile completion — the
+    zero-expansion row-axis rule, and the GPU sketches' companion-coverage rule per fusion flavor —
+    also pre-filter here, as the family tree's construction-time refutations (gh-ocannl-577): a seed
+    list never proposes a candidate that statically must fail its build. This list {e is}
+    {!Ir.Schedule_space.leaves} of {!sketch_family_tree} — the matmul family's tree where a matmul
+    site is detected, else the convolution family's (gh-ocannl-697) — epilogue twins included, empty
+    when neither family detects a site. [capabilities] is the compiling context's
+    [Context.codegen_capabilities]: the workgroup-memory refutations charge the staged tiles by it
+    as the gate does ([Schedule.kernel_workgroup_bytes]: allocation rounding, tile-MMA scratch,
+    gh-ocannl-1255); the default charges exact tile sizes, a weaker floor. Exposed for tests. *)
 
-(** {2 The seeding census (gh-ocannl-1407)} *)
+(** {2 The seeding census (gh-ocannl-1407)}
+
+    Seeding refusals are decided before a candidate exists, so the decline report and
+    [schedule_log_declines] (render and compile declines) cannot hold them. The census reads them
+    off the judgment the seeds come from; config [autotune_log_seeding] prints it for every lowering
+    {!Autotune.tune} and {!Autotune.model_default} seed, and one line per segment of the plan the
+    untuned seeded default chooses.
+
+    The census is the families' seeding. A driver's own filters and lifts after it are not seeding
+    gates and are not in it: {!Autotune.tune}'s keep-fraction model pre-filter, and
+    {!Autotune.model_default}'s numerics restriction on CUDA/HIP and its geometry-lattice lift
+    (which re-proposes branches the head line counts in [excluded=N]). *)
 
 type family_seeding =
   | Seeding_matmul of {
@@ -518,34 +692,25 @@ val seeding_census_lines : where:string -> seeding_census -> string list
     census taken with [~coalesced:true], one line per coalesced layout (its refusal, or its seed
     count and the leaves' distinct geometries, gh-ocannl-1459), and the lowering's conv nests.
     Before the coalesced lines, one line per distinct pad reason among the seeds, with its seed
-    count: the roles {!seeding_seed_pads} names (gh-ocannl-1736). *)
+    count: the roles {!seeding_seed_pads} names (gh-ocannl-1736). On the same prefix,
+    [autotune_log_seeding] also reports [gate] and [plan] when {!Autotune.seeded_plan} derives a
+    plan or retains the configured preset, and [preset-digest] when {!Autotune.tune} resolves the
+    configured preset's timing identity (gh-ocannl-2335). *)
 
 (** gh-ocannl-1736: a GEMM role a GPU tensorized seed pads. A row or column pad masks the
-    accumulator's fragment transfers; a reduction pad masks nothing. *)
+    accumulator's fragment transfers; a reduction pad masks nothing ([Tensorize] discharges its
+    guard against the zero-fringe staged tiles). *)
 type pad_role = Ir.Schedule.pad_role = Pad_row | Pad_column | Pad_reduction
 
 type seed_pad = { pad_role : pad_role; pad_extent : int; pad_block : int }
+(** One padded role: the site's extent along it and the block it pads to. *)
 
 val pad_masks_accumulator : pad_role -> bool
 
 val seeding_seed_pads : family_seeding -> sketch_params -> seed_pad list option
 (** The roles a seed pads, judged on its family's site by the predicates the seeding charges the
-    masked accumulator tile's workgroup memory by; [None] for a seed they do not judge. *)
-
-val coalesce_reduction_pair :
-  ?static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  outer:Ir.Indexing.symbol ->
-  inner:Ir.Indexing.symbol ->
-  (Ir.Indexing.symbol * Ir.Low_level.optimized) option
-(** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.constructor-Coalesce},
-    as the merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None]
-    where the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does
-    not read it as two adjacent plain iterators over unpadded axes. A split-reduce site it prepares
-    records the pair in [sr_coalesce], so the candidate's prelude replays the same op (under the
-    same merged symbol) before the split. The one preparation of a reduction pair: the split-reduce
-    sites of a two-loop band ([Autotune.split_reduce_sites]) and the contraction layout
-    ([Coalesce_contraction], gh-ocannl-1279) both prepare through it. *)
+    masked accumulator tile's workgroup memory by; the census's pad lines print them. [None] for a
+    seed they do not judge: a CPU or scalar seed, or a coalesced layout's. *)
 
 val coalesce_prefix :
   layout:coalesce_layout -> Ir.Low_level.optimized -> Ir.Schedule.schedule option
@@ -554,12 +719,12 @@ val coalesce_prefix :
     when the site's output is zeroed in the routine, by that [Zero_out]'s expansion with its last
     two loops coalesced alike — or, for a covering per-cell zero nest (a GPU fission segment's
     folded zero, gh-ocannl-1175), by that nest's own coalescing. [Coalesce_contraction]
-    (gh-ocannl-1279): [Coalesce (last m_ko, m_k)] alone, prepared by {!coalesce_reduction_pair}, and
+    (gh-ocannl-1279): [Coalesce (last m_ko, m_k)] alone, prepared by [coalesce_reduction_pair], and
     kept only when the prepared code re-detects as the expected site — the merged loop as [m_k] over
     the pair's product, the pair gone from [m_ko], every output role unchanged. [None] when there is
     no such pair, or when the op declines (a per-head operand, a padded inner axis, a weight storing
     the pair apart, any access not reading the pair as adjacent plain iterators) — probed on a
-    hermetic copy. Mints fresh symbols, which the returned ops carry. *)
+    hermetic copy. Mints fresh symbols, which the returned ops carry. Exposed for tests. *)
 
 val bank_pad_drops_residency_tier :
   limits:Ir.Backend_intf.hardware_limits ->
@@ -579,27 +744,48 @@ val coalesced_seed_params :
   limits:Ir.Backend_intf.hardware_limits ->
   Ir.Low_level.optimized ->
   sketch_params list
-(** The coalesced tuner branch, beside {!sketch_seed_params}: per layout (columns, then
-    contraction), the matmul family's GPU leaves enumerated over the code {!coalesce_prefix}
-    produces — every refutation judged on the coalesced site — each stamped
-    [sk_coalesce = Some layout]. Which leaves follows from what the layout flattens: the columns
-    layout flattens the accumulator, so it keeps the unfused scalar-blocktile leaves; the
-    contraction layout flattens only the operands, which every pipeline it seeds stages first, so it
-    admits the scalar and the STAGED tensorized leaves and both their [Fuse_epilogue] twins
-    (gh-ocannl-1459; its mma menu has no unstaged geometry, whose in-place flattened reads
-    [Tensorize] declines). Empty off GPU and where no prefix applies. *)
+(** The coalesced tuner branch, which {!Autotune.tune} seeds beside {!sketch_seed_params}'s
+    candidates, whole-routine and per fission segment: per layout (columns, then contraction), the
+    matmul family's GPU leaves enumerated over the code {!coalesce_prefix} produces — every
+    refutation judged on the coalesced site — each stamped [sk_coalesce = Some layout]. Which leaves
+    follows from what the layout flattens: the columns layout flattens the accumulator, so it keeps
+    the unfused scalar-blocktile leaves; the contraction layout flattens only the operands, which
+    every pipeline it seeds stages first, so it admits the scalar and the STAGED tensorized leaves
+    and both their [Fuse_epilogue] twins (gh-ocannl-1459; its mma menu has no unstaged geometry,
+    whose in-place flattened reads [Tensorize] declines). Empty off GPU and where no prefix applies.
+    Its winners persist as ordinary saved schedules whose leading
+    {!Ir.Schedule.constructor-Coalesce} ops name their loops structurally. *)
 
 val geometry_lattice_witness : string
-(** The exclusion witness for tile-lattice alternatives beyond the curated geometry menus. *)
+(** The exclusion witness marking the tile-size lattice branches beyond the curated geometry menus
+    (gh-ocannl-514 phase 5): binary interval refinements over the staged tile sizes — every
+    intrinsic-tile multiple of the row block crossed with every staged depth block — whose boxes
+    carry corner-judged verdicts (a workgroup-memory floor at the most favorable corner refutes the
+    whole box pre-expansion). {!Ir.Schedule_space.leaves} never enumerates an excluded branch, so
+    the tuner's seed lists are unchanged by the lattice's existence. *)
 
 val pad_waste_max : unit -> float
-(** The pad-waste threshold the geometry menus judge against (config [autotune_pad_waste_max]). *)
+(** The pad-waste threshold of the matmul family's geometry menus (gh-ocannl-740), as this process
+    resolves config [autotune_pad_waste_max] (at least 1; a malformed or NaN value raises
+    [Utils.Invalid_config_value], gh-ocannl-1332). A geometry's pad-waste ratio is its padded work
+    over the site's: the product, over the axes it pads to its block sizes, of padded over real
+    extent. A geometry whose ratio is at least this many times that of the least-padded geometry its
+    own menu proposes is {!Ir.Schedule_space.child.Excluded} with a witness naming both ratios:
+    valid, never proposed by default, re-proposed exactly by {!Ir.Schedule_space.lift_excluded}. The
+    least-padded geometry is never excluded, and legality refutations take precedence. Judged in the
+    GPU blocktile menu, the GPU tensorized curated menu and the CPU packed menu of each packing
+    shape, and in the conv family's CPU shape menu and GPU row-geometry menus (gh-ocannl-1393),
+    where nothing is excluded at the default threshold: a row block needs two or more blocks, so its
+    waste stays under 2x, and the GPU channel pads are site-wide, so they cancel. Exposed so a test
+    judges the tree against the threshold the tree was built with. *)
 
 val lift_pad_waste :
   (Family_decision.t, sketch_params) Ir.Schedule_space.tree ->
   (Family_decision.t, sketch_params) Ir.Schedule_space.tree
-(** Lift the pad-waste exclusions, preserving laziness, other exclusions and legality refutations.
-*)
+(** Lift every {!pad_waste_max} exclusion in the family tree (gh-ocannl-740), as
+    {!lift_geometry_lattice} lifts the lattice: laziness preserved, the lifted geometries still
+    subject to legality, other policies' exclusions kept. Its {!Ir.Schedule_space.leaves} are what
+    the menus may propose with the pad-waste economy off. *)
 
 val lift_cpu_companions :
   (Family_decision.t, sketch_params) Ir.Schedule_space.tree ->
@@ -612,8 +798,11 @@ val lift_cpu_companions :
 val lift_geometry_lattice :
   (Family_decision.t, sketch_params) Ir.Schedule_space.tree ->
   (Family_decision.t, sketch_params) Ir.Schedule_space.tree
-(** Lift geometry-lattice exclusions by their decision, preserving laziness, other exclusions and
-    legality refutations. *)
+(** Lift every geometry-lattice exclusion — the branches whose decision is
+    [Family_decision.Geometry Lattice], identified by that datum rather than by the exclusion's
+    prose witness — preserving the laziness of everything else; lifted branches remain subject to
+    legality (the box refutations), and other exclusions stay excluded. {!Autotune.model_default}'s
+    family search applies this under config [model_default_geometry_lattice]. Exposed for tests. *)
 
 val cpu_pack_grid_outermost : sk_grid:bool -> sk_hoist:bool -> sk_pack_rest:bool -> bool
 (** Whether the CPU packed composition keeps its row-block loop outermost — above the
@@ -695,13 +884,34 @@ val cpu_mma_grid_updates_bound :
 
 val sketch_path_traffic_floor :
   limits:Ir.Backend_intf.hardware_limits -> Ir.Low_level.optimized -> Family_decision.path -> int
-(** Additional bytes every completion below a path must move beyond
-    {!Ir.Cost_model.completion_floor}: the matmul family's staged geometries, and the conv family's
-    two staged operand tiles once its row geometry commits (gh-ocannl-1489), plus the accumulator
-    fragment [Tensorize]'s contraction mints wherever it is certain (gh-ocannl-1601; on the matmul
-    family, {!matmul_fragment_certain}, gh-ocannl-1676, gh-ocannl-1706). Detection runs at partial
-    application, in the claiming family's order; an unrecognized site or an uncommitted staging
-    decision contributes zero. *)
+(** The certain-traffic increment (bytes) of a family-tree decision path (gh-ocannl-514 phase 5):
+    traffic every completion below the path moves beyond the schedule-invariant
+    {!Ir.Cost_model.completion_floor}, read off the path's committed staging decisions as {e data}
+    ({!Family_decision}, gh-ocannl-591; the decision also says which pipeline minted it, so the
+    caller's backend kind is not needed alongside the path) — a committed staged geometry
+    contributes its operand tiles' distinct-cell footprints exactly as {!Ir.Cost_model.analyze}
+    charges them on every leaf (in-kernel GPU stages read and write; CPU packed panels only under
+    in-kernel [serial] packing — a hoisted panel replaces the original operand's reads rather than
+    adding traffic), and a lattice box contributes its most favorable (smallest-tiles) corner priced
+    at the same per-format intrinsic tile the lattice is built from, so the increment is monotone in
+    refinement. On a conv lowering (no matmul site, a {!detect_conv} one — the family that claims
+    it, gh-ocannl-1489) a committed row geometry ([conv-shape] on the CPU leg, [conv-rows] on the
+    GPU leg) contributes both staged operand tiles, written and read, at the tiles' own precisions
+    (the CPU packing precision where it widens; GPU reduction and column extents padded to the
+    selected format's intrinsic tile), one copy whatever the pipelined depth; every prefix above the
+    row geometry prices [0]. Both families add [Tensorize]'s accumulator fragment, written and read
+    at the output's storage width, where every completion below the path contracts the accumulator
+    (gh-ocannl-1601): a conv row geometry whose window has a loop of two or more iterations
+    ([rows x out-channels]), a staged GPU mma geometry whose reduction runs in two or more blocks
+    ([bm x bn]; a lattice box only once its largest [bk] leaves two blocks), and wherever
+    {!matmul_fragment_certain} says every completion contracts: an outer contraction loop of two or
+    more iterations, the grid-outermost CPU packed shapes' repeated reduction blocks, pad masks on a
+    staged row or column, the CPU whole-triple row block under an outer contraction loop
+    (gh-ocannl-1676, gh-ocannl-1706). [0] when neither family has a site or nothing is certain.
+    Composed with the floor's legs, this is what makes the family bound non-uniform across the tree
+    — the schedule-invariant floor differentiates only placements (phase 3), the increments
+    differentiate the sketch-geometry subtrees. Detection runs once at partial application; the
+    returned closure is cheap per path. Exposed for tests. *)
 
 (** {2 Constructing schedules and inspecting reductions} *)
 
@@ -710,13 +920,16 @@ val sketch_schedule :
   p:sketch_params ->
   Ir.Low_level.optimized ->
   Ir.Schedule.schedule
-(** Re-detect the site and instantiate the composed pipeline. A builder precondition that does not
-    hold -- no site of the family's kind is recognized, or the parameters do not fit -- is refused
-    typed, as [Ir.Schedule_outcome.Cause_at (Transform, cause)] ([Illegal_schedule] at check
-    ["Autotune.sketch"], or [Unsupported] for a companion-coverage or output-rank limitation); any
-    other exception escaping the builder is a builder bug and propagates untyped, fatal under
-    [strict_failure_classification] (gh-ocannl-1390). [accum_prec] is the rendering backend's
-    accumulator resolution, used for scalar privatization. *)
+(** Re-detect the site and instantiate the composed pipeline a seed parameterizes. A builder
+    precondition that does not hold -- no site of the family's kind is recognized, or the parameters
+    do not fit -- is refused typed, as [Ir.Schedule_outcome.Cause_at (Transform, cause)]
+    ([Illegal_schedule] at check ["Autotune.sketch"], or [Unsupported] for a companion-coverage or
+    output-rank limitation); any other exception escaping the builder is a builder bug and
+    propagates untyped, fatal under [strict_failure_classification] (gh-ocannl-1390). [accum_prec]
+    is the rendering backend's accumulator resolution
+    ([(Context.codegen_capabilities ctx).accum_prec]): the scalar pipelines' [Privatize] mints its
+    tile at it ({!Ir.Schedule.privatize}, gh-ocannl-1116). Exposed for tests (the pad-composition
+    seeding of gh-ocannl-485 is executed directly). *)
 
 val with_sketch_builder_fault : (sketch_params -> unit) -> (unit -> 'a) -> 'a
 (** Test seam (gh-ocannl-1390), the sketch-level twin of {!Ir.Schedule.with_transform_fault}:
@@ -724,6 +937,31 @@ val with_sketch_builder_fault : (sketch_params -> unit) -> (unit -> 'a) -> 'a
     start of each {!sketch_schedule}, inside the builder, so a test can make the builder raise what
     a builder bug raises. The calling domain's previous fault is restored on return or exception;
     the default is a no-op. *)
+
+(**/**)
+
+(* Harness-internal helpers consumed by [autotune.ml]; hidden from published docs while included
+   through [Sketch_families]' signature. *)
+
+val matmul_mma_scope : matmul_site -> bk:int -> Ir.Backend_intf.mma_emission_scope
+(** The accumulator lifetime of a matmul candidate: enclosing contraction loops and, for [bk > 0],
+    the staged reduction blocks determine whether it spans multiple statements. Used by
+    {!Autotune}'s placement enablement analysis. *)
+
+val coalesce_reduction_pair :
+  ?static_indices:Ir.Indexing.static_symbol list ->
+  Ir.Low_level.optimized ->
+  outer:Ir.Indexing.symbol ->
+  inner:Ir.Indexing.symbol ->
+  (Ir.Indexing.symbol * Ir.Low_level.optimized) option
+(** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.constructor-Coalesce},
+    as the merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None]
+    where the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does
+    not read it as two adjacent plain iterators over unpadded axes. A split-reduce site it prepares
+    records the pair in [sr_coalesce], so the candidate's prelude replays the same op (under the
+    same merged symbol) before the split. The one preparation of a reduction pair: the split-reduce
+    sites of a two-loop band ([Autotune.split_reduce_sites]) and the contraction layout
+    ([Coalesce_contraction], gh-ocannl-1279) both prepare through it. *)
 
 val collect_gets : Ir.Low_level.scalar_t -> (Ir.Tnode.t * Ir.Indexing.axis_index array) list
 (** Collect ordinary reads through scalar arithmetic, retaining their index maps. Dynamic reads

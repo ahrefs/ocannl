@@ -8,3 +8,6 @@ unknown Autotune hook is refused: true
 unknown nested Autotune submodule hook is refused: true
 malformed pipe-table row is refused: true
 unclosed backtick in table row is refused: true
+included sibling .mli hooks resolve: true
+without sibling resolution, included hooks are refused (negative control): true
+unknown member of included sibling submodule is refused: true

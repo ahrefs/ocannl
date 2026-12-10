@@ -9,9 +9,11 @@ module Scan = Test_scan.Resource_fault_inventory_scan
 let points = [ "Point_a"; "Point_b" ]
 let fi_exports = Set.of_list (module String) [ "with_callback"; "hit" ]
 
-let autotune_exports =
-  Scan.mli_exports
-    {|
+let autotune_mli =
+  {|
+include module type of struct
+  include Sketch_families
+end
 val on_candidate_measured : unit -> unit
 module Seam : sig
   val with_hook : unit -> unit
@@ -21,6 +23,20 @@ module Make (D : sig end) : sig
 end
 include module type of Make (struct end)
 |}
+
+let resolve_module = function
+  | "Sketch_families" ->
+      Some
+        {|
+val with_sketch_builder_fault : (unit -> unit) -> (unit -> 'a) -> 'a
+module Family_decision : sig
+  type t
+end
+|}
+  | _ -> None
+
+let autotune_exports = Scan.mli_exports ~resolve_module autotune_mli
+let autotune_exports_unresolved = Scan.mli_exports autotune_mli
 
 let existing_files =
   Set.of_list (module String) [ "test/operations/real_test.ml"; "arrayjit/test/other_test.ml" ]
@@ -123,4 +139,29 @@ let () =
   p "unclosed backtick in table row is refused"
     (List.exists (run unclosed).findings ~f:(function
       | Scan.Unclosed_backtick _ -> true
+      | _ -> false));
+
+  (* 8. Included sibling .mli hooks (include module type of struct include Sketch_families end) *)
+  let included_hook_doc =
+    valid_doc
+    ^ "| Seam J | Sketch fault | Covered: `test/operations/real_test.ml` uses \
+       `Autotune.with_sketch_builder_fault` and `Autotune.Family_decision.t`. | None. |\n"
+  in
+  p_empty "included sibling .mli hooks resolve" ~over:points (run included_hook_doc).findings;
+  let unresolved =
+    Scan.check ~points ~fi_exports ~autotune_exports:autotune_exports_unresolved
+      ~file_exists:(Set.mem existing_files) included_hook_doc
+  in
+  p "without sibling resolution, included hooks are refused (negative control)"
+    (List.exists unresolved.findings ~f:(function
+      | Scan.Unknown_autotune_hook { token = "Autotune.with_sketch_builder_fault"; _ } -> true
+      | _ -> false));
+  let bad_included_nested =
+    valid_doc
+    ^ "| Seam J2 | Bad included nested hook | Covered: `test/operations/real_test.ml` uses \
+       `Autotune.Family_decision.nonexistent`. | None. |\n"
+  in
+  p "unknown member of included sibling submodule is refused"
+    (List.exists (run bad_included_nested).findings ~f:(function
+      | Scan.Unknown_autotune_hook { token = "Autotune.Family_decision.nonexistent"; _ } -> true
       | _ -> false))

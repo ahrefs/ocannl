@@ -26,8 +26,12 @@
       ["arrayjit/test/"] in that cell.
     - {b Cited [Autotune.*] hooks}: every backticked token starting with ["Autotune."] in a table
       row must name a full qualified value, module, type, or exception path (including nested
-      submodules such as [Autotune.Seam.<name>]) declared in [arrayjit/lib/autotune.mli] (parsed via
-      [Ppxlib.Parse.interface]).
+      submodules such as [Autotune.Seam.<name>] or [Autotune.Family_decision.<name>]) declared in
+      [arrayjit/lib/autotune.mli] (parsed via [Ppxlib.Parse.interface]), expanding same-file
+      [include module type of F (...)] declarations and sibling [.mli] includes of the form
+      [include module type of struct include M end] / [include module type of M] when
+      [~resolve_module] resolves [M] (in [test/operations/resource_fault_inventory_scan.ml], sibling
+      files in the same directory such as [arrayjit/lib/sketch_families.mli]).
 
     Deliberately out of scope: relative Markdown links (enforced by [markdown_links]), prose outside
     the pipe table, bare unbackticked identifiers, and runtime test execution. *)
@@ -72,12 +76,11 @@ let derived_points () =
 
 (** Collects all value, module, type, and exception paths declared in an OCaml [.mli] signature,
     retaining nested module qualification (e.g. ["Seam.with_hook"]) and expanding
-    [include module type of F (...)] against module signatures declared in the same [.mli]. *)
-let mli_exports content =
-  let lexbuf = Lexing.from_string content in
-  let sig_items = Ppxlib.Parse.interface lexbuf in
+    [include module type of F (...)] against module signatures declared in the same [.mli], as well
+    as [include module type of struct include M end] / [include module type of M] against external
+    [.mli] signatures supplied by [~resolve_module]. *)
+let mli_exports ?(resolve_module = fun _ -> None) content =
   let names = Hash_set.create (module String) in
-  let module_bodies : (string, Ppxlib.module_type) Hashtbl.t = Hashtbl.create (module String) in
   let add prefix name =
     let qualified =
       match prefix with [] -> name | _ -> String.concat ~sep:"." (List.rev (name :: prefix))
@@ -90,39 +93,57 @@ let mli_exports content =
     | Pmod_apply (fn, _) -> module_head_name fn
     | _ -> None
   in
-  let rec visit_sig prefix items =
-    List.iter items ~f:(fun (item : Ppxlib.signature_item) ->
-        match item.psig_desc with
-        | Psig_value vd -> add prefix vd.pval_name.txt
-        | Psig_type (_, tds) -> List.iter tds ~f:(fun td -> add prefix td.ptype_name.txt)
-        | Psig_exception te -> add prefix te.ptyexn_constructor.pext_name.txt
-        | Psig_module md -> (
-            match md.pmd_name.txt with
-            | Some mod_name ->
-                add prefix mod_name;
-                if List.is_empty prefix then
-                  Hashtbl.set module_bodies ~key:mod_name ~data:md.pmd_type;
-                visit_mty (mod_name :: prefix) md.pmd_type
-            | None -> visit_mty prefix md.pmd_type)
-        | Psig_modtype mtd ->
-            add prefix mtd.pmtd_name.txt;
-            Option.iter mtd.pmtd_type ~f:(visit_mty (mtd.pmtd_name.txt :: prefix))
-        | Psig_include id -> visit_mty prefix id.pincl_mod
-        | _ -> ())
-  and visit_mty prefix (mty : Ppxlib.module_type) =
-    match mty.pmty_desc with
-    | Pmty_signature items -> visit_sig prefix items
-    | Pmty_functor (_, body) -> visit_mty prefix body
-    | Pmty_with (body, _) -> visit_mty prefix body
-    | Pmty_typeof me -> (
-        match me.pmod_desc with
-        | Pmod_constraint (_, body) -> visit_mty prefix body
-        | _ ->
-            Option.iter (module_head_name me) ~f:(fun mod_name ->
-                Option.iter (Hashtbl.find module_bodies mod_name) ~f:(visit_mty prefix)))
-    | _ -> ()
+  let rec visit_interface ~visiting prefix content =
+    let lexbuf = Lexing.from_string content in
+    let sig_items = Ppxlib.Parse.interface lexbuf in
+    let module_bodies : (string, Ppxlib.module_type) Hashtbl.t = Hashtbl.create (module String) in
+    let rec visit_sig prefix items =
+      List.iter items ~f:(fun (item : Ppxlib.signature_item) ->
+          match item.psig_desc with
+          | Psig_value vd -> add prefix vd.pval_name.txt
+          | Psig_type (_, tds) -> List.iter tds ~f:(fun td -> add prefix td.ptype_name.txt)
+          | Psig_exception te -> add prefix te.ptyexn_constructor.pext_name.txt
+          | Psig_module md -> (
+              match md.pmd_name.txt with
+              | Some mod_name ->
+                  add prefix mod_name;
+                  if List.is_empty prefix then
+                    Hashtbl.set module_bodies ~key:mod_name ~data:md.pmd_type;
+                  visit_mty (mod_name :: prefix) md.pmd_type
+              | None -> visit_mty prefix md.pmd_type)
+          | Psig_modtype mtd ->
+              add prefix mtd.pmtd_name.txt;
+              Option.iter mtd.pmtd_type ~f:(visit_mty (mtd.pmtd_name.txt :: prefix))
+          | Psig_include id -> visit_mty prefix id.pincl_mod
+          | _ -> ())
+    and visit_included_me prefix (me : Ppxlib.module_expr) =
+      match me.pmod_desc with
+      | Pmod_constraint (_, body) -> visit_mty prefix body
+      | Pmod_structure items ->
+          List.iter items ~f:(fun (sitem : Ppxlib.structure_item) ->
+              match sitem.pstr_desc with
+              | Pstr_include { pincl_mod; _ } -> visit_included_me prefix pincl_mod
+              | _ -> ())
+      | _ ->
+          Option.iter (module_head_name me) ~f:(fun mod_name ->
+              match Hashtbl.find module_bodies mod_name with
+              | Some body -> visit_mty prefix body
+              | None ->
+                  if not (Set.mem visiting mod_name) then
+                    Option.iter (resolve_module mod_name) ~f:(fun included_content ->
+                        visit_interface ~visiting:(Set.add visiting mod_name) prefix
+                          included_content))
+    and visit_mty prefix (mty : Ppxlib.module_type) =
+      match mty.pmty_desc with
+      | Pmty_signature items -> visit_sig prefix items
+      | Pmty_functor (_, body) -> visit_mty prefix body
+      | Pmty_with (body, _) -> visit_mty prefix body
+      | Pmty_typeof me -> visit_included_me prefix me
+      | _ -> ()
+    in
+    visit_sig prefix sig_items
   in
-  visit_sig [] sig_items;
+  visit_interface ~visiting:(Set.empty (module String)) [] content;
   Set.of_list (module String) (Hash_set.to_list names)
 
 let is_separator_cell cell =
