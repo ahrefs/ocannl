@@ -1661,6 +1661,25 @@ reach_control() { # LABEL FROM TO ARGS... -- SHIPPING... -- MUTANT...
   run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return
   expect_mutant "$label" 0 "$@"
 }
+if harness_leg 'named let extension'; then
+  # t_core calls the edited function. The executable behind gen-v1 and its
+  # variants also links Helper, but calls only the unchanged neighbour. Both
+  # name Helper through Core's re-export, which the git-forms leg's trunk
+  # commit replaces (gh-ocannl-2356), so this leg writes it itself.
+  printf 'module H = Helper\n' >"$repo/lib/core.ml"
+  printf 'let%%track6_sexp rec used n =\n  if n = 0 then 1 else used (n - 1)\nlet unused = 2\n' >"$repo/lib/helper.ml"
+  printf 'let () = ignore (Core.H.used 0)\n' >"$repo/t1/t_core.ml"
+  printf 'let () = ignore Core.H.unused\n' >"$repo/t2/gen.ml"
+  git_q commit -qam named-let-extension || exit 2
+  sed 's/then 1/then 3/' "$repo/lib/helper.ml" >"$TMP/edited-helper.ml"
+  cp "$TMP/edited-helper.ml" "$repo/lib/helper.ml"
+  local_readers=(@t1/runtest-t_core @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scan @t5/slow-usesh)
+  reach_control 'a named let extension reaches its caller and source reader' \
+    '^let(?:%$ext_ident)?\s+' '^let\s+' --referenced-only HEAD -- \
+    "${local_readers[@]}" -- "${local_readers[@]}" @t2/runtest-gen-v1 @t2/runtest-scenario_x @t2/slow-gen
+  git_q reset -q --hard HEAD~1 || exit 2
+fi
+
 if harness_leg 'negative controls'; then
   # shellcheck disable=SC2086
   control 'a rule'"'"'s glob over sources is what lists the scan' \

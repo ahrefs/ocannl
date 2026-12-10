@@ -124,6 +124,9 @@
 # ordinary list still prints it, but only the first tier counts for width.
 # Internal `--for-prepush` leaves off that link-only tier for this diff alone.
 # The first tier still counts and runs normally (e.g. rules reading the files).
+# Named value heads in the definition ranking include column-zero let%ext
+# and let%ext rec with an identifier extension (possibly dotted). Other
+# forms such as let[@inline] keep the whole-module hunk fallback.
 #
 # What dune is asked (each answer is checked against the forms listed below,
 # and an answer of any other form stops the run, exit 2):
@@ -5339,6 +5342,7 @@ sub code_of {   # OCaml text with every comment blanked, newlines kept; strings 
   return $out;
 }
 my %chunk_cache;
+my $named_let = qr/^let(?:%$ext_ident)?\s+(?:rec\s+)?([a-z_][\w']*)(?![\w']|\s*,)/;
 sub def_chunks {   # FILE -> [{ names => [NAME...] or undef (always counted), tok => {TOKEN => 1} }]
   my ($f) = @_;
   return $chunk_cache{$f} //= do {
@@ -5361,7 +5365,7 @@ sub def_chunks {   # FILE -> [{ names => [NAME...] or undef (always counted), to
       if ($at_boundary && $l =~ /^[^\s)\]}|]/ && $l !~ /^(?:end|done|in|then|else|with)\b/) {
         push @chunks, $cur if $cur;
         my ($name, $type);
-        $name = $1 if $l =~ /^let(?:%\w+)?\s+(?:rec\s+)?([a-z_][\w']*)\b(?!\s*,)/ && $1 ne "_";
+        $name = $1 if $l =~ $named_let && $1 ne "_";
         $name = $1 if $l =~ /^(?:val|external)\s+([a-z_][\w']*)/;
         $name = $1 if $l =~ /^(?:module|class|exception)\s+(?:rec\s+|type\s+)?([A-Za-z_][\w']*)/;
         ($name, $type) = ($1, 1) if $l =~ /^type\s+(?:nonrec\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([a-z_][\w']*)/;
@@ -5607,7 +5611,7 @@ sub enclosing_def {   # -> [NAME...], or undef: the whole module
       return type_names($t, $changed);
     }
     return undef if $l =~ /^(?:type|and)\b/;
-    return [$1] if $l =~ /^let\s+(?:rec\s+)?(?:%\w+\s+)?([a-z_][\w']*)\b(?!\s*,)/ && $1 ne "_";
+    return [$1] if $l =~ $named_let && $1 ne "_";
     return [$1] if $l =~ /^let\s+(?:rec\s+)?\(\s*([^\s()]+)\s*\)/;   # an operator
     return [$1] if $l =~ /^(?:val|external)\s+([a-z_][\w']*)/ || $l =~ /^val\s+\(\s*([^\s()]+)\s*\)/;
     return [$1] if $l =~ /^(?:module|class|exception)\s+(?:rec\s+|type\s+)?([A-Za-z_][\w']*)/;
