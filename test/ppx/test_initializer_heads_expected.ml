@@ -249,3 +249,77 @@ let _ =
     number_let_local, number_object_local, number_object_field, named_binary,
     named_unary, named_ternary, binary_head, binary_both, ternary_head,
     ternary_both)
+let record_operand order name operand = order := (name :: (!order)); operand
+let slice_initializer order source idx =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let __slice_arg1 = record_operand order "index" idx in
+                         NTDSL.slice __slice_arg1
+                           (record_operand order "source" source))) "w") () in
+    w
+module DSL_modules =
+  struct
+    module Ir = Ir
+    module Shape = Shape
+    module Tensor = Tensor
+    module TDSL =
+      struct
+        include TDSL
+        let take_slice =
+          let open! TDSL.O in
+            fun ~order ~idx source ->
+              let __slice_arg1 = record_operand order "index" idx in
+              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                (fun () ->
+                   TDSL.slice __slice_arg1
+                     (record_operand order "source" source))
+        module O =
+          struct
+            include TDSL.O
+            let take_slice ?label ~order ~idx source =
+              take_slice ~order ~idx source ?label ()
+          end
+      end
+    module NTDSL =
+      struct
+        include NTDSL
+        let take_slice =
+          let open! NTDSL.O in
+            fun ~order ~idx source ->
+              let __slice_arg1 = record_operand order "index" idx in
+              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                (fun () ->
+                   NTDSL.slice __slice_arg1
+                     (record_operand order "source" source))
+        module O =
+          struct
+            include NTDSL.O
+            let take_slice ?label ~order ~idx source =
+              take_slice ~order ~idx source ?label ()
+          end
+      end
+  end
+let check_slice name make_slice =
+  let order = ref [] in
+  let (idx, _) =
+    Ir.Indexing.get_static_symbol ~static_range:2 Ir.Indexing.Empty in
+  let source =
+    NTDSL.ndarray [|1.0;2.0;3.0;4.0|] ~batch_dims:[2] ~output_dims:[2] () in
+  let sliced = make_slice order source idx in
+  Verdict.Claims.pf "%s evaluates the index once before the source" name
+    (List.equal String.equal (List.rev (!order)) ["index"; "source"]);
+  Verdict.Claims.pf "%s slices the supplied tensor at the supplied index"
+    name
+    (match Ir.Tnode.slice_of sliced.Tensor.value with
+     | Some (parent, index) ->
+         (parent == source.Tensor.value) && (index == idx)
+     | None -> false)
+let () =
+  check_slice "initializer" slice_initializer;
+  check_slice "TDSL helper"
+    (fun order source idx -> DSL_modules.TDSL.O.take_slice ~order ~idx source);
+  check_slice "NTDSL helper"
+    (fun order source idx ->
+       DSL_modules.NTDSL.O.take_slice ~order ~idx source)

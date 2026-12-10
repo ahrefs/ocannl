@@ -1,3 +1,9 @@
 object method reads the preceding field value 3: true
 object initializer reads the preceding field value 3: true
 inherit alias selects the parent method value 7: true
+initializer evaluates the index once before the source: true
+initializer slices the supplied tensor at the supplied index: true
+TDSL helper evaluates the index once before the source: true
+TDSL helper slices the supplied tensor at the supplied index: true
+NTDSL helper evaluates the index once before the source: true
+NTDSL helper slices the supplied tensor at the supplied index: true

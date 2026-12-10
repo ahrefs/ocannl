@@ -1149,7 +1149,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
               | [ exponent; base ] -> pointpow exponent base
               | _ -> expr)
         | _ -> expr)
-    | Pexp_apply (_, _) ->
+    | Pexp_apply (_, _) -> (
         let fn, args = decompose_app expr [] in
         let qualified_fn = qualify_if_needed fn in
         let args =
@@ -1165,7 +1165,23 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
                 | _ -> true)
           | _ -> args
         in
-        Ast_builder.Default.pexp_apply ~loc qualified_fn args
+        let apply args = Ast_builder.Default.pexp_apply ~loc qualified_fn args in
+        let is_positional = function Nolabel, _ -> true | _ -> false in
+        match fn.pexp_desc with
+        | Pexp_ident { txt = Lident "@|"; _ } -> (
+            let positional, labelled = List.partition_tf args ~f:is_positional in
+            match positional with
+            | [ (_, source); (_, index) ] ->
+                (* [(@|)] declares its optional label first, so OCaml evaluates the index, then the
+                   source, then the label, regardless of where the label was passed. [slice] takes
+                   the index first and declares its label after both operands. *)
+                let labels, values = List.unzip labelled in
+                in_source_order ~loc ~prefix:"__slice_arg" (index :: source :: values) ~f:(function
+                  | index :: source :: values ->
+                      apply (List.zip_exn labels values @ [ (Nolabel, index); (Nolabel, source) ])
+                  | _ -> apply args)
+            | _ -> apply args)
+        | _ -> apply args)
     | Pexp_ifthenelse (cond, then_expr, else_expr) ->
         let processed_then = process_expr then_expr in
         let processed_else = Option.map else_expr ~f:process_expr in

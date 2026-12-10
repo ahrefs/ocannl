@@ -316,10 +316,8 @@ let report_violations ~what errs =
 let unmapped_o_operators = [ "<="; ">"; ">="; "div"; "mul" ]
 
 (* Mapped operators in Ppx_shared.operators whose Make_DSL.O and Make_DSL targets take operands in
-   opposite order. [**.] -> [pointpow] is handled explicitly by
-   [add_module_qualifier_to_applied_function] (gh-ocannl-2274, gh-ocannl-2320). [@|] -> [slice] is
-   existing unswapped drift in [add_module_qualifier_to_applied_function], recorded here rather than
-   changed in behaviour-preserving row D10. *)
+   opposite order. [add_module_qualifier_to_applied_function] swaps [**.] -> [pointpow]
+   (gh-ocannl-2274, gh-ocannl-2320) and [@|] -> [slice] (gh-ocannl-2757). *)
 let swapped_mapped_operators = [ "**."; "@|" ]
 
 (* Names in Ppx_op.tensor_operand_ops that Make_DSL.O does not bind (audit finding TNS-10). *)

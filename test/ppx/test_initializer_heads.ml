@@ -159,3 +159,33 @@ let _ =
     binary_both,
     ternary_head,
     ternary_both )
+
+let record_operand order name operand =
+  order := name :: !order;
+  operand
+
+let slice_initializer order source idx =
+  [%op { w = [%oc record_operand order "source" source] @| [%oc record_operand order "index" idx] }]
+
+[%%extend_dsls
+let take_slice ~order ~idx source =
+  [%oc record_operand order "source" source] @| [%oc record_operand order "index" idx]]
+
+let check_slice name make_slice =
+  let order = ref [] in
+  let idx, _ = Ir.Indexing.get_static_symbol ~static_range:2 Ir.Indexing.Empty in
+  let source = NTDSL.ndarray [| 1.0; 2.0; 3.0; 4.0 |] ~batch_dims:[ 2 ] ~output_dims:[ 2 ] () in
+  let sliced = make_slice order source idx in
+  Verdict.Claims.pf "%s evaluates the index once before the source" name
+    (List.equal String.equal (List.rev !order) [ "index"; "source" ]);
+  Verdict.Claims.pf "%s slices the supplied tensor at the supplied index" name
+    (match Ir.Tnode.slice_of sliced.Tensor.value with
+    | Some (parent, index) -> parent == source.Tensor.value && index == idx
+    | None -> false)
+
+let () =
+  check_slice "initializer" slice_initializer;
+  check_slice "TDSL helper" (fun order source idx ->
+      DSL_modules.TDSL.O.take_slice ~order ~idx source);
+  check_slice "NTDSL helper" (fun order source idx ->
+      DSL_modules.NTDSL.O.take_slice ~order ~idx source)
