@@ -11,6 +11,13 @@
     and callee names are syntactic. Attribute payloads, computed messages, claim wrappers, and other
     forwarding expressions are outside the wrapper check.
 
+    Each call has an address within the parsed source: its enclosing module and value bindings, then
+    its occurrence among recognized applications of the same kind in that scope. Bindings with the
+    same name (including unnamed patterns) are numbered among their siblings; a [let*]/[and*]
+    operand is a binding of its pattern, and a functor inlined at its [include] keeps the functor's
+    module in the path. A computed message occupies a call position even though it contributes no
+    format. Inserting a preceding call of the same kind in the same scope can change the ordinal.
+
     Formats are reduced to a stable literal fragment. Code-shaped tokens (underscores or qualified
     names) win; otherwise the longest three-word run does. Values substituted by the failing run
     decide nothing. Thus an [(include_subdirs %s)] refusal contributes [include_subdirs], while a
@@ -25,7 +32,21 @@ module Digest = Stdlib.Digest
 module Read = Config_key_scan
 
 type kind = Fail | Claim
-type diagnostic = { line : int; fragment : string; format : string; identity : string; kind : kind }
+type binding = Module of string option | Value of string option
+
+(* [call_kind] always equals the diagnostic's [kind]; it is repeated here because the site is the
+   whole address the manifest cutover keys on (gh-ocannl-1540), with the ordinal counted per
+   kind. *)
+type site = { bindings : (binding * int) list; call_kind : kind; occurrence : int }
+
+type diagnostic = {
+  line : int;
+  fragment : string;
+  format : string;
+  identity : string;
+  kind : kind;
+  site : site;
+}
 
 let normalize text =
   String.split_on_chars text ~on:[ ' '; '\t'; '\r'; '\n' ]
@@ -281,10 +302,31 @@ let unrecognized_wrappers content =
   List.rev !found
 
 let diagnostics content =
-  let found = ref [] in
+  let found = ref [] and path = ref [] in
+  let bindings = Hashtbl.Poly.create () and calls = Hashtbl.Poly.create () in
+  let next counts key =
+    Hashtbl.update_and_return counts key ~f:(fun previous -> 1 + Option.value previous ~default:0)
+  in
+  let within binding visit =
+    let parent = !path in
+    path := (binding, next bindings (parent, binding)) :: parent;
+    visit ();
+    path := parent
+  in
   let iterator =
-    object
+    object (self)
       inherit Ast_traverse.iter as super
+
+      method! module_binding binding =
+        within (Module binding.pmb_name.txt) (fun () -> super#module_binding binding)
+
+      method! value_binding binding =
+        within (Value (Read.pattern_name binding.pvb_pat)) (fun () -> super#value_binding binding)
+
+      (* A [let*] or [and*] operand is that pattern's binding; the continuation stays in the
+         enclosing scope, as a plain [let]'s body does. *)
+      method! binding_op operand =
+        within (Value (Read.pattern_name operand.pbop_pat)) (fun () -> super#binding_op operand)
 
       (* A documentation comment is an attribute carrying a string. It is prose about a refusal,
          never the application that emits one. *)
@@ -293,13 +335,15 @@ let diagnostics content =
       method! expression expression =
         (match diagnostic_argument expression with
         | Some (callee, argument) -> (
+            let kind = if is_direct_failure callee then Fail else Claim in
+            let occurrence = next calls (!path, kind) in
             match format_of argument with
             | None -> ()
             | Some format -> (
                 match fragment_of_format format with
                 | Some fragment ->
                     let identity = Digest.string (normalize format) |> Digest.to_hex in
-                    let kind = if is_direct_failure callee then Fail else Claim in
+                    let site = { bindings = List.rev !path; call_kind = kind; occurrence } in
                     found :=
                       {
                         line = expression.pexp_loc.loc_start.pos_lnum;
@@ -307,14 +351,25 @@ let diagnostics content =
                         format;
                         identity;
                         kind;
+                        site;
                       }
                       :: !found
                 | None -> ()))
         | None -> ());
-        super#expression expression
+        match expression.pexp_desc with
+        | Pexp_letmodule (name, module_, body) ->
+            within (Module name.txt) (fun () -> self#module_expr module_);
+            self#expression body
+        | _ -> super#expression expression
     end
   in
-  iterator#structure (Read.structure_of content);
+  (* A functor a top-level [include] inlines keeps its own module in the path, as it would without
+     the [include]; its body is still read in place, so the extraction order is unchanged. *)
+  Read.Parse.implementation (Lexing.from_string content)
+  |> Read.instantiations
+  |> List.iter ~f:(function
+    | `Item item -> iterator#structure_item item
+    | `Inlined (name, items) -> within (Module (Some name)) (fun () -> iterator#structure items));
   List.rev !found
 
 let marker diagnostic =

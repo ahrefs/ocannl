@@ -813,7 +813,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   The catalogue audit reports the binding's name and line for an alias or a parameter-forwarding
   wrapper with another name, including the scanner idiom `Printf.ksprintf Verdict.fail`.
   Forwarding wrappers around Verdict claims stay outside the wrapper audit. Dynamic strings
-  returned by helpers stay outside literal extraction. The recognized wrapper forms are defined
+  returned by helpers stay outside literal extraction. Each extracted diagnostic also carries a
+  source-local site (gh-ocannl-1540). Its binding path and same-kind call ordinal survive wording
+  edits; a computed reason still occupies its call position. The manifest keys and runtime
+  evidence currently use the format identity. The recognized wrapper forms are defined
   in `test/support/refusal_control_scan.ml`. Exact extraction exemptions,
   when one is deliberate, are stale-checked.
   An accumulating scanner can construct a literal-format refusal with

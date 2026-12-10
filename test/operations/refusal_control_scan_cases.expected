@@ -1223,3 +1223,13 @@ a Claims item other than a plain binding is unreadable, never assumed judged: tr
 a Verdict source declaring no Claims structure is refused, not read as empty: true
 each section head is bound once, on one line holding its compiled value verbatim, with no quote or backslash in it: true
 a head wrapped onto two lines, bound twice, or holding an escape is not: true
+rewording the Extra control preserves its one diagnostic site: true
+a computed reason still occupies its call position before the next failure: true
+a literal format taking either conditional reason retains the original refusal site: true
+identical refusal text at six nested, repeated, and anonymous sites has six addresses: true
+the six addresses are each binding's own ordinal and call ordinal: true
+a binding operator's operands are their patterns' bindings and its continuation is not: true
+a functor inlined at its include keeps its own site and its extraction order: true
+an unrelated earlier binding leaves every site in a nested control unchanged: true
+only the local module's definition belongs to its scope: true
+a preceding failure leaves a claim at its own distinct site: true
