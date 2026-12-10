@@ -81,21 +81,18 @@ let () =
       ]
   in
   let llc = Asgns.to_low_level ~static_indices asgns in
-  p_none "no lowered access names a slice view itself" [ w; r; vw; vr ] ~f:(fun v ->
-      LL.code_touches_tn v llc);
+  p "no lowered access names a slice view itself" (Option.is_none (LL.slice_alias_violation llc));
   let materialized =
     [ parent; src; through_write; read_back; vparent; vsrc; vthrough_write; vread_back ]
   in
   List.iter materialized ~f:Ll_test.materialize;
   let name = "sasa_scalar_views" in
-  let ctx, routine =
-    Ll_test.link ~bindings ~name (Ll_test.optimize ~materialized ~static_indices ~name llc)
-  in
-  Idx.find_exn routine.Context.bindings write_sym := write_row;
-  Idx.find_exn routine.Context.bindings read_sym := read_row;
   let rows base = Array.init 3 ~f:(fun i -> base +. Float.of_int i) in
   let ctx =
-    Ll_test.run_linked (ctx, routine)
+    Ll_test.run ~bindings
+      ~launch:[ (write_sym, write_row); (read_sym, read_row) ]
+      ~name
+      (Ll_test.optimize ~materialized ~static_indices ~name llc)
       ~seed:[ (parent, rows 10.); (src, [| 7.5 |]); (vparent, rows 20.); (vsrc, [| 9.25 |]) ]
   in
   let got tn = Context.get_values ctx tn in

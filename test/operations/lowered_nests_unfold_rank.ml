@@ -210,8 +210,8 @@ let () =
   p "[0] get/set projections on a rank-0 slice address parent[batch]"
     (has_write_with_idcs vector_parent [| b |] through_views
     && has_read_with_idcs vector_parent [| b |] through_views);
-  p_none "no lowered access names a slice view itself" [ singleton; scalar_view ] ~f:(fun view ->
-      LL.code_touches_tn view through_views)
+  p "no lowered access names a slice view itself"
+    (Option.is_none (LL.slice_alias_violation through_views))
 
 (* {1 Legs 2 & 3: Assignments.to_low_level -> Online_softmax.rewrite} *)
 
