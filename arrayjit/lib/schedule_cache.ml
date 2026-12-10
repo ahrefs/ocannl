@@ -913,6 +913,19 @@ let key_components = [ "digest"; "backend"; "numerics"; "codegen"; "pool"; "devi
 *)
 let queued_objective_version = 3
 
+(* gh-ocannl-2770: a structured toolchain signature is keyed by its structure, not by the layout
+   that printed it. A list-parsing signature is re-printed in [Sexp.to_string]'s machine layout; an
+   atom or an unparsable string stays byte for byte. Every backend that builds a structured
+   signature already prints it with [Sexp.to_string], so the keys it mints are unchanged. *)
+let keyed_timing_identity (identity : Backend_intf.timing_identity) =
+  let canonical signature =
+    match Sexplib.Sexp.of_string signature with
+    | Sexp.List _ as sexp -> Sexp.to_string sexp
+    | Sexp.Atom _ -> signature
+    | exception (Failure _ | Sexplib.Sexp.Parse_error _) -> signature
+  in
+  { identity with toolchain_signature = Option.map identity.toolchain_signature ~f:canonical }
+
 (* Each component of the key under its name, in [key_components] order, an empty rendering kept:
    what [cache_key] concatenates, and what a check comparing two keys component by component reads
    (gh-ocannl-596: a flip has to move the component its classification names, not merely the
@@ -945,7 +958,8 @@ let cache_key_components ?objective ~timing_identity ~(limits : Backend_intf.har
             "d"
             ^ Stdlib.Digest.to_hex
                 (Stdlib.Digest.string
-                   (Sexp.to_string (Backend_intf.sexp_of_timing_identity identity)))
+                   (Sexp.to_string
+                      (Backend_intf.sexp_of_timing_identity (keyed_timing_identity identity))))
         | "timing" -> "t" ^ objective
         | other -> invalid_arg ("Schedule_cache.cache_key: unhandled key component " ^ other)
       in
