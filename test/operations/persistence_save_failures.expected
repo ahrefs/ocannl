@@ -19,7 +19,16 @@ keeping the damaged tensor is refused by validate_extents up front: true
 appending save and load report the exact same refusal: true
 a non-appending save still overwrites the truncated file with a readable checkpoint: true
 === Appending onto a checkpoint with an overflowing payload extent ===
-the test patched the header's byte_length to Int.max_value: true
-appending save refuses an overflowing byte_length extent: true
+appending save refuses an overflowing payload extent: true
 the overflowing-extent file is left as it was: true
-load refuses the same overflowing byte_length extent: true
+load refuses the same overflowing payload extent: true
+=== Appending onto a checkpoint with an inconsistent payload size ===
+metadata refuses the inconsistent byte_length from the header alone: true
+load refuses the inconsistent byte_length before ingesting the payload: true
+restore refuses the inconsistent byte_length before ingesting the payload: true
+appending save refuses the inconsistent byte_length before copying it: true
+the inconsistent-size file is left as it was: true
+metadata refuses negative dimensions even when the product matches: true
+metadata refuses padding that leaves a negative logical dimension: true
+metadata refuses negative padding even when the margins cancel: true
+metadata refuses dimensions whose byte size would wrap to the recorded length: true
