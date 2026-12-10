@@ -56,12 +56,12 @@ let () =
         && String.is_substring before ~substring:"first_attempt"
         && String.is_substring before ~substring:"2 vs 3"))
 
-(* Declared names spelling a solver variable [$<id>] and reserved tensor ids [#<id>], [n<id>]:
-   nothing was allocated, so they stay as written. A trace or check tensor's generated name is the
-   same [n<id>] as a whole name, and is renamed. *)
+(* Declared names spelling a solver variable [$<id>], a reserved tensor id [#<id>] and [n0<id>],
+   which no allocated id spells: nothing was allocated, so they stay as written. A trace or check
+   tensor's generated name [n<id>], whole or composed into a producer's name, is renamed. *)
 let literal_name = "block.$12"
 let reserved = Int.to_string Shape.reserved_id_base
-let reserved_looking_name = "block.$12#" ^ reserved ^ ".n" ^ reserved
+let reserved_looking_name = "n0" ^ reserved ^ ".block.$12#" ^ reserved
 let generated_name = "n" ^ reserved
 
 (* The parameter's output row closes empty: the message quotes the declared name, the trace's origin
@@ -80,15 +80,17 @@ let caught_empty_parameter () =
   | exception (Row.Shape_error _ as exn) -> exn
 
 (* An origin's operation names what related the tensors, here a scheme that carries the declared
-   name; the solver's variable beside it is the only one, so it is ['a]. *)
+   name, applied ([Tensor.Scheme.application_name]) to a check's unlabeled tensor and [x]; the other
+   side is that tensor's product-space proxy ([Shape.product_space_shape]). The solver's variable
+   beside them is the only one, so it is ['a], and the tensor is [n'1] in both places. *)
 let scheme_origin_conflict () =
   let origin : Row.constraint_origin =
     {
       lhs_name = literal_name;
       lhs_kind = `Output;
-      rhs_name = "use_site";
+      rhs_name = "pspace:" ^ generated_name;
       rhs_kind = `Output;
-      operation = Some ("the shape scheme " ^ literal_name ^ " applied to application #1");
+      operation = Some ("the shape scheme " ^ literal_name ^ " applied to " ^ generated_name ^ ", x");
     }
   in
   let d1 = Row.Var (Row.get_var ()) in
@@ -154,7 +156,7 @@ let generated_parameter_empty () =
       ^ "\" (output) closed empty",
       [ Row.Constraint_failed (Row.Terminal_row (true, row, [ origin ])) ] )
 
-let check_literal_kept ~what ~name:literal ~occurrences ~solver_var exn =
+let check_literal_kept ?(generated = []) ~what ~name:literal ~occurrences ~solver_var exn =
   Stdio.printf "error_to_string_hum, %s:\n%s\n" what (human exn);
   List.iter (("error_to_string_hum", human) :: renderers) ~f:(fun (name, render) ->
       let text = render exn in
@@ -167,16 +169,22 @@ let check_literal_kept ~what ~name:literal ~occurrences ~solver_var exn =
         (String.is_substring text ~substring:solver_var);
       p_none ~min:1
         (what ^ ": " ^ name ^ " leaves no raw or renamed spelling of the declared ids")
-        [ "block.'"; "$"; "#'"; "n'"; "'b" ]
+        ([ "block.'"; "$"; "#'"; "'b"; reserved ] @ if List.is_empty generated then [ "n'" ] else [])
         ~f:(fun needle ->
           String.is_substring
             (String.substr_replace_all text ~pattern:literal ~with_:"")
-            ~substring:needle))
+            ~substring:needle);
+      if not (List.is_empty generated) then
+        p_all ~min:1
+          (what ^ ": " ^ name ^ " names the check's tensor n'1 where it appears")
+          generated
+          ~f:(fun needle -> String.is_substring text ~substring:needle))
 
 let () =
   check_literal_kept ~what:"empty parameter output" ~name:reserved_looking_name ~occurrences:2
     ~solver_var:"terminal row ..'a.." (caught_empty_parameter ());
   check_literal_kept ~what:"scheme origin" ~name:literal_name ~occurrences:2
+    ~generated:[ "pspace:n'1 (output)"; "applied to n'1, x" ]
     ~solver_var:"failed constraint: 'a = 3" (scheme_origin_conflict ());
   let equated = caught_equated_parameters () in
   check_literal_kept ~what:"parameters with a quoted name" ~name:literal_name ~occurrences:1

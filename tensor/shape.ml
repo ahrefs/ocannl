@@ -5253,8 +5253,14 @@ let error_to_string_hum msg trace =
   in
   (* The ids a text spells: a dimension variable [$<id>] (its name, if any, follows as [:<name>]),
      and a tensor of a trace or check, [n<id>] (an unlabeled tensor's name) or [#<id>], whose id
-     comes from the reserved range. A session tensor's id stays: it is the user's to look up. *)
-  let rename_text s =
+     comes from the reserved range. A session tensor's id stays: it is the user's to look up. An id
+     is spelled as [Int.to_string] spells it, so [n01099511627776] is no id. A name ([in_name]) -- a
+     shape's, a constraint origin's names and operation, a span a message quotes -- never spells a
+     dimension variable or [#<id>]; it holds a trace or check tensor only as that tensor's name,
+     whole or composed into a producer's name ([pspace:n<id>], a scheme's [applied to n<id>, x]).
+     The rest of a name was written by a person, so a declared name such as
+     [block.$12#1099511627776] stays as written (gh-ocannl-2769). *)
+  let rename_ids ~in_name s =
     let len = String.length s in
     let buf = Buffer.create len in
     let is_word c = Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'' in
@@ -5263,12 +5269,18 @@ let error_to_string_hum msg trace =
       if i < len then
         let c = s.[i] in
         let starts =
-          match c with '$' | '#' -> true | 'n' -> i = 0 || not (is_word s.[i - 1]) | _ -> false
+          match c with
+          | '$' | '#' -> not in_name
+          | 'n' -> i = 0 || not (is_word s.[i - 1])
+          | _ -> false
         in
         if starts && i + 1 < len && Char.is_digit s.[i + 1] then (
           let j = digits_end (i + 1) in
           let ends_word = j >= len || not (is_word s.[j]) in
-          (match Int.of_string_opt (String.sub s ~pos:(i + 1) ~len:(j - i - 1)) with
+          let digits = String.sub s ~pos:(i + 1) ~len:(j - i - 1) in
+          (match Int.of_string_opt digits with
+          | Some id when not (String.equal digits (Int.to_string id)) ->
+              Buffer.add_substring buf s ~pos:i ~len:(j - i)
           | Some id when Char.equal c '$' -> Buffer.add_string buf (var_id id)
           | Some id when id >= reserved_id_base && ends_word ->
               Buffer.add_char buf c;
@@ -5283,24 +5295,7 @@ let error_to_string_hum msg trace =
     go 0;
     Buffer.contents buf
   in
-  (* A name -- a shape's, a constraint origin's names and operation, a span a message quotes --
-     never spells a dimension variable, and it names a tensor of a trace or check only by being that
-     tensor's generated name as a whole, [n<id>] or [n<id>.grad]. Anything else in a name was
-     written by a person, so a declared name such as [block.$12#1099511627776] stays as written
-     (gh-ocannl-2769). *)
-  let rename_name name =
-    let base, grad =
-      match String.chop_suffix name ~suffix:".grad" with
-      | Some base -> (base, ".grad")
-      | None -> (name, "")
-    in
-    let digits = String.chop_prefix base ~prefix:"n" in
-    let id =
-      Option.bind digits ~f:(fun d ->
-          if String.for_all d ~f:Char.is_digit then Int.of_string_opt d else None)
-    in
-    match id with Some id when id >= reserved_id_base -> "n'" ^ tensor_id id ^ grad | _ -> name
-  in
+  let rename_text = rename_ids ~in_name:false and rename_name = rename_ids ~in_name:true in
   (* A message quotes what it names -- a parameter, an einsum spec, a capture label -- so a
      double-quoted span is a name. [Row.format_param_sites] escapes a quote or backslash inside a
      parameter's name, so a backslash escapes the next character; an unmatched quote quotes nothing.

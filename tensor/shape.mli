@@ -407,8 +407,8 @@ val error_to_string_hum : string -> Row.error_trace list -> string
     check, whose id comes from the reserved range, by first appearance too ([n'1], [#'1]), so the
     text depends on neither the session's id counters nor the reserved ones; a session tensor keeps
     its id. A name -- a shape's, a constraint origin's names and operation, or a span the message
-    quotes in double quotes (a parameter name, an einsum spec) -- is kept as written unless it is a
-    trace or check tensor's whole generated name, so a declared name such as ["block.$12"] is not
+    quotes in double quotes (a parameter name, an einsum spec) -- is kept as written but for the
+    generated names of trace or check tensors in it, so a declared name such as ["block.$12"] is not
     read as a variable. This is what [Printexc.to_string] -- and so the toplevel -- prints for a
     [Row.Shape_error] (prefixed ["Shape_error: "]), and what its sexp converter ([Exn.to_string])
     carries, one atom per line; the setting [shape_error_full_sexp=true] restores the full
