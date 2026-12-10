@@ -786,11 +786,10 @@ let show_judgement = function
    | <case> | %<node> want [<rows>] got [<rows>] | <cause> | also <excuses> | <program>]: [got
    refused] for a refusal; the cause [collapse], [fill <distinct>/<cells>] or [refusal: <message>];
    [also] the program's other excuses, each with its entry in parentheses, or [-]. Then the outcomes
-   in sweep order: [REFUSED <case> | <message>] for a refused program, with [String.escaped] keeping
-   the solver message on one line. Accepted programs print [SHAPES <case> | <judgement> | %<node>
-   [<rows>][ (oracle [<rows>])][ fill <distinct>]; ... | <program>], the oracle's shape only where
-   it differs, the fill only for an executed draw. Rows print as [show_rows] does:
-   [batch|input->output]. *)
+   in sweep order: [REFUSED <case> | <message>] for a refused program, with line breaks in the
+   solver message escaped. Accepted programs print [SHAPES <case> | <judgement> | %<node> [<rows>][
+   (oracle [<rows>])][ fill <distinct>]; ... | <program>], the oracle's shape only where it differs,
+   the fill only for an executed draw. Rows print as [show_rows] does: [batch|input->output]. *)
 
 let show_cause = function
   | Collapse -> "collapse"
@@ -822,6 +821,11 @@ let shapes_line name prog oracle got j ~(fills : int option array) =
               | _ -> "")
               (Option.value_map fills.(k) ~default:"" ~f:(Printf.sprintf " fill %d")))))
     (show_program prog)
+
+let refusal_message msg =
+  msg
+  |> String.substr_replace_all ~pattern:"\r" ~with_:"\\r"
+  |> String.substr_replace_all ~pattern:"\n" ~with_:"\\n"
 
 (* {2 The generator} *)
 
@@ -1255,7 +1259,7 @@ let () =
       @ List.filter_map judged ~f:(fun (c, j, _) ->
           match c.outcome with
           | Accepted got -> Some (shapes_line c.name c.prog c.oracle got j ~fills:(fills_of c))
-          | Refused msg -> Some (Printf.sprintf "REFUSED %s | %s" c.name (String.escaped msg))
+          | Refused msg -> Some (Printf.sprintf "REFUSED %s | %s" c.name (refusal_message msg))
           | Crashed _ -> None)
   in
   List.iter listing ~f:(fun line -> Stdio.Out_channel.output_lines Stdio.stderr [ line ]);
@@ -1415,7 +1419,7 @@ let () =
         let expected_refusals =
           List.filter_map cases ~f:(fun c ->
               match c.outcome with
-              | Refused msg -> Some ("REFUSED " ^ c.name ^ " | " ^ String.escaped msg)
+              | Refused msg -> Some ("REFUSED " ^ c.name ^ " | " ^ refusal_message msg)
               | Accepted _ | Crashed _ -> None)
         in
         p "the listing gives every refused program's case and message in sweep order"
