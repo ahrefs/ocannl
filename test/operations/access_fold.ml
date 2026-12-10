@@ -1,5 +1,6 @@
 open Base
 open Ll_builders
+open Ir_walkers
 open Verdict.Claims
 module F = LL.Access_fold
 
@@ -767,41 +768,6 @@ let () =
    ([map_indices] / [map_scalar_indices]), and [serialize_workgroup_barriers]' loop-variant
    conditional-sync unrolling ([subst_symbol_const] with binder shadowing and [Embed_index] constant
    folding). *)
-type stmt_ctor =
-  | C_noop
-  | C_comment
-  | C_seq
-  | C_for_loop
-  | C_set_local
-  | C_declare_local
-  | C_if
-  | C_scan_loop
-  | C_workgroup_barrier
-  | C_staged_compilation
-  | C_zero_out
-  | C_set
-  | C_set_from_vec
-  | C_set_dynamic
-  | C_tile_mma
-[@@deriving enumerate]
-
-let ctor_of_t : LL.t -> stmt_ctor = function
-  | LL.Noop -> C_noop
-  | LL.Comment _ -> C_comment
-  | LL.Seq _ -> C_seq
-  | LL.For_loop _ -> C_for_loop
-  | LL.Set_local _ -> C_set_local
-  | LL.Declare_local _ -> C_declare_local
-  | LL.If _ -> C_if
-  | LL.Scan_loop _ -> C_scan_loop
-  | LL.Workgroup_barrier -> C_workgroup_barrier
-  | LL.Staged_compilation _ -> C_staged_compilation
-  | LL.Zero_out _ -> C_zero_out
-  | LL.Set _ -> C_set
-  | LL.Set_from_vec _ -> C_set_from_vec
-  | LL.Set_dynamic _ -> C_set_dynamic
-  | LL.Tile_mma _ -> C_tile_mma
-
 let () =
   let i = sym () and j = sym () and k = sym () and lane = sym () in
   let c_ = mk "cls_c" and d_ = mk "cls_d" in
@@ -1017,33 +983,6 @@ let sexp_of_visit = function
   | V_scalar s -> LL.sexp_of_scalar_t s
   | V_idx i -> Idx.sexp_of_axis_index i
 
-type scalar_ctor =
-  | C_local_scope
-  | C_get_local
-  | C_get
-  | C_get_dynamic
-  | C_get_merge_buffer
-  | C_ternop
-  | C_binop
-  | C_unop
-  | C_constant
-  | C_constant_bits
-  | C_embed_index
-[@@deriving enumerate]
-
-let ctor_of_scalar : LL.scalar_t -> scalar_ctor = function
-  | LL.Local_scope _ -> C_local_scope
-  | LL.Get_local _ -> C_get_local
-  | LL.Get _ -> C_get
-  | LL.Get_dynamic _ -> C_get_dynamic
-  | LL.Get_merge_buffer _ -> C_get_merge_buffer
-  | LL.Ternop _ -> C_ternop
-  | LL.Binop _ -> C_binop
-  | LL.Unop _ -> C_unop
-  | LL.Constant _ -> C_constant
-  | LL.Constant_bits _ -> C_constant_bits
-  | LL.Embed_index _ -> C_embed_index
-
 let () =
   let mk2 = mk ~dims:[| 4; 4 |] in
   let n_a = mk "d1_a" and n_b = mk "d1_b" and n_c = mk "d1_c" and n_d = mk "d1_d" in
@@ -1055,7 +994,7 @@ let () =
   virtualize st2;
   let cr1 = carry ~init:(rd n_a) st1 and cr2 = carry ~init:(rd n_b) st2 in
   let sc_id = LL.get_scope n_d in
-  (* One sample per constructor, from the exhaustive inventories above, so a new constructor forces
+  (* One sample per constructor, from the shared exhaustive inventories, so a new constructor forces
      a sample here. Multi-child samples have pairwise distinct children. *)
   let stmt_sample : stmt_ctor -> LL.t = function
     | C_seq -> seq (set_at w2 (iter i) (rd n_a)) (set_at w2 (iter j) (rd n_b))

@@ -32,12 +32,6 @@ module LL = Ir.Low_level
 module Tn = Ir.Tnode
 open Verdict.Claims
 
-let find_accum ~f asgns =
-  Asgns.find_map_leaves asgns ~f:(fun leaf ->
-      match leaf with
-      | Asgns.Accum_op { rhs; _ } when f rhs -> Some leaf
-      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
-
 let rejection f = match f () with () -> None | exception Utils.User_error msg -> Some msg
 
 let says rejection substring =
@@ -172,7 +166,7 @@ let () =
   let extent, bindings, u, v, _cat, loss = concat ~range:2 in
   let micro = Train.grad_update ~accum_steps:1 loss in
   p "the concatenation's gradient lowers through a Rev_sides scatter"
-    (Option.is_some (find_accum ~f:is_rev_sides micro.Asgns.asgns));
+    (Option.is_some (Ir_walkers.find_accum ~f:is_rev_sides micro.Asgns.asgns));
   let ctx = Train.init_params (Context.auto ()) bindings loss in
   let ctx, zero_r = Train.to_routine ctx bindings (Train.zero_params_grads loss) in
   let ctx, micro_r = Train.to_routine ctx bindings micro in
@@ -205,8 +199,12 @@ let () =
   let extent, bindings, u, v, cat, loss = concat ~range:1 in
   let static_indices = Idx.bound_symbols bindings in
   let micro = Train.grad_update ~accum_steps:1 loss in
-  let block = Option.value_exn ~here:[%here] (find_accum ~f:is_block micro.Asgns.asgns) in
-  let rev_sides = Option.value_exn ~here:[%here] (find_accum ~f:is_rev_sides micro.Asgns.asgns) in
+  let block =
+    Option.value_exn ~here:[%here] (Ir_walkers.find_accum ~f:is_block micro.Asgns.asgns)
+  in
+  let rev_sides =
+    Option.value_exn ~here:[%here] (Ir_walkers.find_accum ~f:is_rev_sides micro.Asgns.asgns)
+  in
   let refused accum =
     rejection (fun () -> ignore (Asgns.to_low_level ~static_indices (Leaf accum) : LL.t))
   in

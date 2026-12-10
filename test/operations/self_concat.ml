@@ -30,13 +30,6 @@ module Idx = Ir.Indexing
 module LL = Ir.Low_level
 open Verdict.Claims
 
-(* The first [Accum_op] of [asgns] whose right-hand side satisfies [f]. *)
-let find_accum ~f asgns =
-  Asgns.find_map_leaves asgns ~f:(fun leaf ->
-      match leaf with
-      | Asgns.Accum_op { rhs; _ } when f rhs -> Some leaf
-      | Asgns.Accum_op _ | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
-
 let ndarray ~grad dims values =
   Tensor.ndarray
     ~grad_spec:(if grad then Tensor.Require_grad else Tensor.Prohibit_grad)
@@ -73,14 +66,16 @@ let concat_case ~label ~segments ~operands ~make =
   let weight = ndarray ~grad:false [ rows; total ] w in
   let block_projections =
     match
-      find_accum cat.Tensor.forward.Asgns.asgns ~f:(function Asgns.Block _ -> true | _ -> false)
+      Ir_walkers.find_accum cat.Tensor.forward.Asgns.asgns ~f:(function
+        | Asgns.Block _ -> true
+        | _ -> false)
     with
     | Some (Asgns.Accum_op { projections; _ }) -> projections
     | _ -> failwith "expected the concatenation's Block forward"
   in
   let scatter =
     Option.value_exn ~here:[%here]
-      (find_accum (Option.value_exn ~here:[%here] cat.Tensor.diff).Tensor.backprop.asgns
+      (Ir_walkers.find_accum (Option.value_exn ~here:[%here] cat.Tensor.diff).Tensor.backprop.asgns
          ~f:(function
         | Asgns.Rev_sides _ -> true
         | _ -> false))

@@ -24,10 +24,6 @@ module LL = Ir.Low_level
 module Tn = Ir.Tnode
 open Verdict.Claims
 
-let find_accum asgns =
-  Asgns.find_map_leaves asgns ~f:(fun leaf ->
-      match leaf with Asgns.Accum_op _ -> Some leaf | Asgns.Set_vec_unop _ | Asgns.Fetch _ -> None)
-
 let rejection f = match f () with () -> None | exception Utils.User_error msg -> Some msg
 
 (* Harness misuse, which [Ll_test] reports as [Invalid_argument] rather than as a user error. *)
@@ -60,7 +56,7 @@ let sum_over_symbolic_axis ~range =
   Shape.set_sym_dim s extent;
   Train.set_materialized y.Tensor.value;
   let fwd = Train.forward y in
-  let accum = Option.value_exn ~here:[%here] (find_accum fwd.Asgns.asgns) in
+  let accum = Option.value_exn ~here:[%here] (Ir_walkers.find_accum fwd.Asgns.asgns) in
   let projections =
     match accum with
     | Asgns.Accum_op { projections; _ } -> Lazy.force projections

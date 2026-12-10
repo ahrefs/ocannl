@@ -636,9 +636,8 @@
   arrayjit.ir
   arrayjit.ll_builders
   arrayjit.verdict
-  read_charges)
- (preprocess
-  (pps ppx_enumerate)))
+  read_charges
+  ir_walkers))
 
 ; gh-ocannl-878: real-graph maximum-one reachability and executed index-zero-write probe.
 
@@ -654,6 +653,7 @@
   ocannl
   arrayjit.verdict
   ll_test
+  ir_walkers
   arrayjit.utils
   arrayjit.context)
  (preprocess
@@ -16999,7 +16999,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules self_concat)
- (libraries base ocannl arrayjit.verdict ll_test arrayjit.context)
+ (libraries base ocannl arrayjit.verdict ll_test ir_walkers arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18126,6 +18126,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  ir_walkers
   arrayjit.utils
   arrayjit.context)
  (preprocess
@@ -18141,7 +18142,14 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules symbolic_extent_contract)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  ir_walkers
+  arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
