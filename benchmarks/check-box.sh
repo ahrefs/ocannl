@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check, never provision, what a measurement box needs before it measures (gh-ocannl-1062).
 #
-#   benchmarks/check-box.sh --box BOX [--fixture NAME]... [--fixture-dir DIR] [--venv DIR]
+#   benchmarks/check-box.sh --box BOX [--fixture NAME|ABSOLUTE_PATH]... [--fixture-dir DIR] [--venv DIR]
 #                           [--digests FILE] [--box-only]
 #   benchmarks/check-box.sh --box BOX --generated-inputs [--venv DIR] [--digests FILE] [--box-only]
 #   benchmarks/check-box.sh --fleet-names    # the fleet's box names, `<name> <box>` lines, and
@@ -28,8 +28,10 @@
 #     fleet_row below, gh-ocannl-1433, gh-ocannl-1832), which a line before the items resolves
 #     to its box; the verdict names the box. A fleet box that measures nothing (mapped to `-`
 #     in fleet_row) is refused by name, as no measurement box.
-#   - NAME: the stem of a spec in benchmarks/workloads/*.json (`gpt2_mini_train`, not the file
-#     name). Without --fixture, every fixture DIGESTS records under BOX's origin is required.
+#   - NAME: the stem of a spec in benchmarks/workloads/*.json (`gpt2_mini_train`).
+#     ABSOLUTE_PATH: an absolute path to NAME.safetensors, including outside this checkout.
+#     --fixture-dir supplies the store for stems and default lookup. Relative paths are refused.
+#     Without --fixture, every fixture DIGESTS records under BOX's origin is required.
 #   - --generated-inputs: for drivers that create every input in memory. Uses the declared box
 #     roster in DIGESTS and skips checking workload specs, fixture coverage and fixture bytes.
 #     It refuses --fixture and --fixture-dir. The environment and device checks still apply.
@@ -166,7 +168,6 @@ command -v perl >/dev/null 2>&1 || die "no perl on PATH (the device smoke is bou
 [ -r "$digests" ] || die "cannot read $digests"
 if [ "$generated_inputs" = 0 ]; then
   fixture_dir=${fixture_dir:-$here/fixtures}
-  [ -d "$fixture_dir" ] || die "no fixture directory $fixture_dir"
 fi
 
 declared=$(python3 "$here/fixture_digest.py" --list-declared-measurement-boxes --digests "$digests") ||
@@ -186,6 +187,7 @@ profile=$(box_profile "$box") ||
 device=${profile% *} toolchain=${profile#* }
 
 prepare_fixtures() {
+  local i path
   workloads=()
   for spec in "$here"/workloads/*.json; do
     [ -f "$spec" ] || continue
@@ -205,13 +207,32 @@ for name, rows in sorted(fixture_digest.read_digests(sys.argv[1]).items()):
       "$digests" "$box") || die "cannot read the entries of $digests"
     while IFS= read -r name; do [ -z "$name" ] || fixtures+=("$name"); done <<<"$recorded"
     [ ${#fixtures[@]} -gt 0 ] || die "$digests records no fixture for $box: name the ones to check with --fixture"
-  else
-    for name in "${fixtures[@]}"; do
+  fi
+
+  # DIGESTS identifies the workload by name, while the byte check reads the selected file.
+  fixture_paths=()
+  for i in "${!fixtures[@]}"; do
+    name=${fixtures[$i]}
+    case $name in
+      /*.safetensors)
+        path=$name
+        name=${name##*/}
+        name=${name%.safetensors}
+        ;;
+      /*) die "--fixture '$name' must end in .safetensors for an absolute path" ;;
+      *)
+        [ -d "$fixture_dir" ] || die "no fixture directory $fixture_dir"
+        path=$fixture_dir/$name.safetensors
+        ;;
+    esac
+    if [ "$fixtures_given" != 0 ]; then
       found=0
       for w in "${workloads[@]}"; do [ "$w" = "$name" ] && found=1; done
-      [ "$found" = 1 ] || die "--fixture '$name' names no spec in $here/workloads (give the stem: gpt2_mini_train)"
-    done
-  fi
+      [ "$found" = 1 ] || die "--fixture '${fixtures[$i]}' names no spec in $here/workloads (give a stem or an absolute path to STEM.safetensors)"
+    fi
+    fixtures[$i]=$name
+    fixture_paths[$i]=$path
+  done
 
   # The by-name completeness check (gh-ocannl-1356's --check-names): which of the names covered have
   # no row of this box's in DIGESTS, whatever bytes are on disk. Covered: the required fixtures and,
@@ -445,18 +466,23 @@ default_kernel() {
 default_kernel
 
 check_fixtures() {
+  local i path dir remove_unrequested=
   if [ -z "$unrecorded" ]; then
     item fixture-records ok "$digests has a row of $box's for each of the ${#named[@]} fixture names checked (by name)"
   else
+    [ "$fixtures_given" != 0 ] || remove_unrequested=", or take the file out of $fixture_dir"
     item fixture-records GAP "$digests has no row of $box's for: $(printf '%s' "$unrecorded" | tr '\n' ' ')" \
-      "record a copy of recorded bytes as $box's (python3 benchmarks/fixture_digest.py --record-matching --origin $box --digests $digests <its file>; it refuses bytes no row records) and land the row, or take the file out of $fixture_dir -- never regenerate to pass"
+      "record a copy of recorded bytes as $box's (python3 benchmarks/fixture_digest.py --record-matching --origin $box --digests $digests <its file>; it refuses bytes no row records) and land the row$remove_unrequested -- never regenerate to pass"
   fi
 
-  for name in "${fixtures[@]}"; do
-    path=$fixture_dir/$name.safetensors
+  for i in "${!fixtures[@]}"; do
+    name=${fixtures[$i]}
+    path=${fixture_paths[$i]}
     if [ ! -e "$path" ]; then
-      item "fixture $name" GAP "absent from $fixture_dir" \
-        "fetch $box's bytes from the anchor into scratch (mac-studio:~/ocannl-staging/benchmarks/fixtures/by-origin/$box/$name.safetensors if present, else its top-level $name.safetensors), run python3 benchmarks/fixture_digest.py --check --expect-origin $box on the copy, and move it into $fixture_dir only on exit 0 (benchmarks/README.md, 'Where each box's fixture bytes are kept'); install-linux.sh --bench-venv copies only the top level, so it cannot supply a by-origin copy -- never regenerate to pass"
+      dir=${path%/*}
+      dir=${dir:-/}
+      item "fixture $name" GAP "absent from $dir" \
+        "fetch $box's bytes from the anchor into scratch (mac-studio:~/ocannl-staging/benchmarks/fixtures/by-origin/$box/$name.safetensors if present, else its top-level $name.safetensors), run python3 benchmarks/fixture_digest.py --check --expect-origin $box on the copy, and move it into $dir only on exit 0 (benchmarks/README.md, 'Where each box's fixture bytes are kept'); install-linux.sh --bench-venv copies only the top level, so it cannot supply a by-origin copy -- never regenerate to pass"
     elif out=$(python3 "$here/fixture_digest.py" --check --digests "$digests" "$path" 2>&1); then
       # Some box's recorded bytes, so measurable; whether they are THIS box's is the reports'
       # origin field, said here too because a box whose own row no longer describes its bytes
