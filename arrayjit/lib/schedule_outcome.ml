@@ -147,12 +147,29 @@ let strict_failure_classification =
 let is_oom_or_interrupt = function Out_of_memory | Stdlib.Sys.Break -> true | _ -> false
 let is_assert_or_stack = function Assert_failure _ | Stack_overflow -> true | _ -> false
 
-let is_process_fatal exn =
+(* gh-ocannl-2760: [Exn.protect] raises [Exn.Finally (e, e')] when both [~f] and [~finally] raise,
+   and [Fun.protect] raises [Fun.Finally_raised e'] when [~finally] does, so a failure that must
+   propagate can arrive as either half of a wrapper; matched only at the top level, it would be
+   contained as recoverable. *)
+let rec through_finally_wrappers is_member exn =
+  is_member exn
+  ||
+  match exn with
+  | Exn.Finally (e, e') ->
+      through_finally_wrappers is_member e || through_finally_wrappers is_member e'
+  | Stdlib.Fun.Finally_raised e -> through_finally_wrappers is_member e
+  | _ -> false
+
+let is_unwrapped_process_fatal exn =
   is_oom_or_interrupt exn || is_assert_or_stack exn
   || match exn with Link_floor_violation _ -> true | _ -> false
 
-let must_propagate exn =
-  is_process_fatal exn || match exn with Utils.Invalid_config_value _ -> true | _ -> false
+let is_process_fatal = through_finally_wrappers is_unwrapped_process_fatal
+
+let must_propagate =
+  through_finally_wrappers (fun exn ->
+      is_unwrapped_process_fatal exn
+      || match exn with Utils.Invalid_config_value _ -> true | _ -> false)
 
 let is_compile_side = function
   | Lowering | Transform | Hardware_limits | Backend_codegen | Backend_compile | Backend_link ->

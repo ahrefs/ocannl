@@ -16381,6 +16381,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2760: is_process_fatal and must_propagate see a fatal failure or an invalid setting
+; through Base.Exn.Finally and Stdlib.Fun.Finally_raised, with an ordinary control per wrapper.
+
+(test
+ ; ocannl-backend: none -- classifies exceptions raised by Exn.protect and Fun.protect; opens no device.
+ (name schedule_outcome_finally_wrappers)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules schedule_outcome_finally_wrappers)
+ (libraries base arrayjit.ir arrayjit.utils arrayjit.verdict))
+
 (test
  (name schedule_pack_mma_matmul)
  (package neural_nets_lib)

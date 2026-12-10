@@ -1,0 +1,27 @@
+Exn.protect wraps Sys.Break from ~finally in Exn.Finally: true
+Exn.Finally (ordinary, Sys.Break) is process-fatal: true
+Exn.Finally (ordinary, Sys.Break) must propagate: true
+Exn.protect wraps Sys.Break from ~f in Exn.Finally: true
+Exn.Finally (Sys.Break, ordinary) is process-fatal: true
+Exn.Finally (Sys.Break, ordinary) must propagate: true
+Fun.protect wraps Sys.Break from ~finally in Fun.Finally_raised: true
+Fun.Finally_raised Sys.Break is process-fatal: true
+Fun.Finally_raised Sys.Break must propagate: true
+Exn.protect wraps Out_of_memory from ~finally in Exn.Finally: true
+Exn.Finally (ordinary, Out_of_memory) is process-fatal: true
+Exn.Finally (ordinary, Out_of_memory) must propagate: true
+Exn.protect wraps Out_of_memory from ~f in Exn.Finally: true
+Exn.Finally (Out_of_memory, ordinary) is process-fatal: true
+Exn.Finally (Out_of_memory, ordinary) must propagate: true
+Fun.protect wraps Out_of_memory from ~finally in Fun.Finally_raised: true
+Fun.Finally_raised Out_of_memory is process-fatal: true
+Fun.Finally_raised Out_of_memory must propagate: true
+Exn.Finally (ordinary, Invalid_config_value) must propagate: true
+Exn.Finally (ordinary, Invalid_config_value) is not process-fatal: true
+Fun.Finally_raised Invalid_config_value must propagate: true
+Fun.Finally_raised Invalid_config_value is not process-fatal: true
+Fun.Finally_raised (Exn.Finally (ordinary, Sys.Break)) is process-fatal: true
+control: Exn.Finally (ordinary, ordinary) is an Exn.Finally: true
+control: Exn.Finally (ordinary, ordinary) is recoverable: true
+control: Fun.Finally_raised ordinary is a Fun.Finally_raised: true
+control: Fun.Finally_raised ordinary is recoverable: true
