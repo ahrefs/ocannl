@@ -17,3 +17,14 @@ sparse_mapi calls f on the targets in mapi's order: true
 sparse_mapi leaves the entries mapi restricted to the targets leaves: true
 sparse_mapi keeps the tree's shape: true
 sparse_mapi without targets returns the tree itself: true
+add on a bound key keeps the tree's shape: true
+equal_sharing holds after an add rebinding equal data: true
+equal_sharing reads only the rebound key's data: true
+equal_sharing reads only the keys on the rebound key's search path: true
+equal_sharing sees an add changing one key's data: true
+equal_sharing sees an added key: true
+map keeps the tree's shape: true
+equal_sharing holds after a map to equal data: true
+equal_sharing compares every binding a map rebuilt: true
+insertion order changes the tree's shape: true
+equal_sharing reads differently shaped trees as different, whatever their bindings: true

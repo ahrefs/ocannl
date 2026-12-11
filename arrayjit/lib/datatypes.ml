@@ -197,6 +197,24 @@ module Tree_map = struct
 
   let to_alist t = List.rev (fold t ~init:[] ~f:(fun ~key ~data acc -> (key, data) :: acc))
 
+  (** [equal_sharing ~equal_key ~equal_data a b] compares two trees node by node, skipping
+      physically equal subtrees and values, so comparing a map with one derived from it costs only
+      the paths the derivation rebuilt. [true] means the same bindings. [false] means the bindings
+      differ or the trees' shapes do: it is exact for trees of one shape, which every pair with one
+      key set related by [add], [map], [mapi] or [sparse_mapi] is, since [add] on a bound key
+      replaces that node in place, the others keep the shape, and nothing removes a key. Trees built
+      independently can hold the same bindings in different shapes; compare their [to_alist]s. *)
+  let rec equal_sharing ~equal_key ~equal_data a b =
+    phys_equal a b
+    ||
+    match (a, b) with
+    | Node a, Node b ->
+        equal_key a.key b.key
+        && (phys_equal a.value b.value || equal_data a.value b.value)
+        && equal_sharing ~equal_key ~equal_data a.left b.left
+        && equal_sharing ~equal_key ~equal_data a.right b.right
+    | _ -> false
+
   let of_alist ~compare lst =
     List.fold lst ~init:Empty ~f:(fun acc (key, data) -> add ~compare ~key ~data acc)
 
