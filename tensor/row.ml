@@ -6049,11 +6049,11 @@ let counter_accepts_blocks env counter blocks =
       | At_least_dim { d_min; _ } -> blocks >= d_min)
   | Some _ -> false
 
-(* The variables [v]'s entry links it to: its [res] and [opnd] bounds and its GLB's variables, or
-   its solution's. A bound component is closed under these links. *)
-let bound_links env v =
+(* The variables a dimension variable's [entry] links it to: its [res] and [opnd] bounds and its
+   GLB's variables, or its solution's. A bound component is closed under these links. *)
+let bound_links env (entry : dim_entry option) =
   let vars d = Set.to_list (vars_of_dim (subst_dim env d)) in
-  match find_dim env.dim_env v with
+  match entry with
   | Some (Bounds_dim { res; opnd; glb; _ }) -> res @ opnd @ Option.value_map glb ~default:[] ~f:vars
   | Some (Solved_dim d) -> vars d
   | None -> []
@@ -6068,7 +6068,7 @@ let in_param_bound_component env v =
     | v :: rest -> (
         match find_dim env.dim_env v with
         | Some (Bounds_dim { is_in_param = true; _ }) -> true
-        | _ -> go (Set.add seen v) (bound_links env v @ rest))
+        | entry -> go (Set.add seen v) (bound_links env entry @ rest))
   in
   go dim_var_set_empty [ v ]
 
@@ -7298,7 +7298,8 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       let rec parameter_bounds seen = function
         | [] -> seen
         | v :: rest when Set.mem seen v -> parameter_bounds seen rest
-        | v :: rest -> parameter_bounds (Set.add seen v) (bound_links env v @ rest)
+        | v :: rest ->
+            parameter_bounds (Set.add seen v) (bound_links env (find_dim env.dim_env v) @ rest)
       in
       let parameter_axes =
         List.filter_map entries ~f:(function
@@ -8981,6 +8982,14 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       let repr = repr_of p in
       Utils.mref_add_missing projs repr ~f:(fun () -> Idx.(Iterator (get_symbol ()))));
 
+  (* Whether two indices index alike: an [Iterator] equals the [Concat] of that one iterator. *)
+  let same_index idx1 idx2 =
+    Idx.equal_axis_index idx1 idx2
+    ||
+    match (idx1, idx2) with
+    | Idx.Iterator s, Idx.Concat [ s' ] | Idx.Concat [ s' ], Idx.Iterator s -> Idx.equal_symbol s s'
+    | _ -> false
+  in
   (* Process deferred concat targets: build Concat indices from component iterators *)
   List.iter !p_concat_targets ~f:(fun (target_pid, proj_dims) ->
       let target_repr = repr_of target_pid in
@@ -9002,14 +9011,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       match Map.find !projs target_repr with
       | None -> projs := Map.set !projs ~key:target_repr ~data:expected_idx
       | Some existing_idx ->
-          let ok =
-            Idx.equal_axis_index existing_idx expected_idx
-            ||
-            match (existing_idx, expected_idx) with
-            | Idx.Iterator s, Idx.Concat [ s' ] when Idx.equal_symbol s s' -> true
-            | _ -> false
-          in
-          if not ok then
+          if not (same_index existing_idx expected_idx) then
             raise
             @@ Shape_error
                  ( [%string
@@ -9048,17 +9050,9 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
      and of the concat targets existed (so a window over another window's target read as an unknown
      projection), under a catch-all: every error was swallowed, and a window equated to an index it
      does not reach passed silently. Checked last, nothing here fails on a consistent program, so
-     nothing is caught. An [Iterator] equals the [Concat] of that one iterator, as in the
-     concat-target pass. A [Concat] side comes from an axis that did not close to a plain [Dim]:
-     hand-built equations, since a symbolic component is refused by [get_proj_equations]
-     (gh-ocannl-1971). *)
-  let same_index idx1 idx2 =
-    Idx.equal_axis_index idx1 idx2
-    ||
-    match (idx1, idx2) with
-    | Idx.Iterator s, Idx.Concat [ s' ] | Idx.Concat [ s' ], Idx.Iterator s -> Idx.equal_symbol s s'
-    | _ -> false
-  in
+     nothing is caught. Indices compare by [same_index], as in the concat-target pass. A [Concat]
+     side comes from an axis that did not close to a plain [Dim]: hand-built equations, since a
+     symbolic component is refused by [get_proj_equations] (gh-ocannl-1971). *)
   List.iter (List.rev !verify_when_solved1) ~f:(fun (idx, proj) ->
       let proj_idx = get_proj_index proj_env proj in
       if not @@ same_index idx proj_idx then
