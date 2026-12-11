@@ -550,7 +550,7 @@ let collect_neutral_elem (asgns : t) : float option =
 
 let limit_constant_fill_size () =
   let value = Utils.get_global_arg ~default:"16" ~arg_name:"limit_constant_fill_size" in
-  match Int.of_string_opt (String.strip value) with
+  match Int.of_string_opt value with
   | Some limit -> limit
   | None ->
       raise
