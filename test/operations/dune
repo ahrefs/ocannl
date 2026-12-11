@@ -7709,7 +7709,11 @@
  (deps
   ocannl_config
   (env_var OCANNL_BACKEND))
- (modules device_open_race device_open_probe_cuda device_open_probe_hip)
+ (modules
+  device_open_race
+  device_open_probe_cuda
+  device_open_probe_hip
+  device_open_probe_metal)
  (libraries
   base
   stdio
@@ -7739,7 +7743,12 @@
     arrayjit.ir
     ->
     device_open_probe_hip.real.ml)
-   (-> device_open_probe_hip.missing.ml))))
+   (-> device_open_probe_hip.missing.ml))
+  (select
+   device_open_probe_metal.ml
+   from
+   (arrayjit.metal_backend -> device_open_probe_metal.real.ml)
+   (-> device_open_probe_metal.missing.ml))))
 
 (executable
  (name digest_completeness)

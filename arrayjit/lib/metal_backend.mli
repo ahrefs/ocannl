@@ -28,3 +28,17 @@ val with_select_rendering_policy :
 val with_select_rendering : blend:bool -> (unit -> 'a) -> 'a * string list
 (** Shorthand for {!with_select_rendering_policy} with [Blend_speculable] when [blend] is true and
     [No_blend] otherwise (gh-ocannl-2326, gh-ocannl-2400). *)
+
+(** What {!device_open_test_hook} is told. *)
+type device_open_event =
+  | Creating_queue
+      (** A device open, holding the ordinal's initialization lock, is about to create its command
+          queue. *)
+  | Waiting_for_open
+      (** A device open found the ordinal unopened and its initialization lock held, and is about to
+          block on it. *)
+
+val device_open_test_hook : (device_open_event -> unit) option ref
+(** Test-only: when set, called on the opening domain at each {!device_open_event} -- so a
+    concurrent-open probe can hold the first opener at queue creation until its peer's outcome is
+    observable (gh-ocannl-2764). *)
