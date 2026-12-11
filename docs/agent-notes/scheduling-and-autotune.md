@@ -3814,10 +3814,10 @@ files.
   is only `HIP_VERSION`. The probes run at every lookup, once per architecture in the device set
   (a kernel compiles for whichever device is current), since only the compiler can say what a
   compile would read now; the successful ones' file lists are unioned and the architectures that
-  gave none, or whose listed files cannot be read, are listed in `headers_unavailable`. An
-  observation that changes within a process (availability included, the first one too) advances an
-  epoch the HIP kernel code cache keys on, so code compiled before the change is not reused under
-  the new identity; headers changed and changed back between two lookups are not observed. HIP splits the identity at the device-init
+  gave none, or whose listed files cannot be read, are listed in `headers_unavailable`; each
+  target's digest is taken at its own read and the digests combined. Each completed lookup starts a
+  new generation of the HIP kernel code cache (an epoch in its keys): code reused under an identity
+  was compiled after that identity's lookup, while a search's candidates still share each other's. HIP splits the identity at the device-init
   deadline: `timing_identity` (guarded) makes the driver queries and records them, with the device
   set the probes target, in its signature; `complete_timing_identity`, which `Backends` runs after
   it unbounded, reads that back, compiles and reads files. comgr's compilation cache (default from

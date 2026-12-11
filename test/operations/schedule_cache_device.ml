@@ -804,6 +804,25 @@ let () =
         (reused.kernels > 0 && reused.kernels_compiled = 0
         && recompiled.kernels = reused.kernels
         && recompiled.kernels_compiled = recompiled.kernels));
+  (* The ordinary-compile-then-search sequence, headers unchanged: code an ordinary compile cached
+     before a lookup is not reused after it, so a search never times code built against headers its
+     identity did not observe. *)
+  in_leg ~leg:hip
+    "after any identity lookup, the same computation recompiles instead of reusing code compiled \
+     before it" (fun label ->
+      let compiled () =
+        snd
+          (Ir.Compile_cost.with_census (fun () ->
+               ignore (Context.compile (Context.auto ()) comp Ir.Indexing.Empty)))
+      in
+      ignore (compiled () : Ir.Compile_cost.t);
+      let reused = compiled () in
+      ignore (Context.timing_identity ctx : BI.timing_identity option);
+      let after_lookup = compiled () in
+      p label
+        (reused.kernels > 0 && reused.kernels_compiled = 0
+        && after_lookup.kernels = reused.kernels
+        && after_lookup.kernels_compiled = after_lookup.kernels));
   in_leg ~leg:dependencies
     "after an identity lookup sees a selected header go missing, the same computation does not \
      reuse the code compiled with it" (fun label ->

@@ -860,6 +860,10 @@ files.
   (`Utils.with_runtime_debug`) the cache is bypassed: a code object's debug info names the file it
   was compiled from, which the next compile of the routine rewrites. Within a search the winner's
   compile hits the cache, so the shipped code is the timed code.
+- Each completed HIP timing-identity lookup starts a new cache generation (an epoch joins the keys
+  once a process has looked one up, gh-ocannl-1026): code reused under an identity was compiled
+  after its lookup, against the headers it observed. A search looks up before its candidates, so
+  they still share code; reuse across searches does not survive a lookup.
 - The `.hip` build artifact stays the routine's FULL generated source whatever was compiled (tests
   read it through `Generated`); `.hsaco`/`.hip_log` belong to the program actually compiled, and
   `.hip_log` opens with `kernel code cache: compiled k of n kernels`. Guards: `kernel_code_cache` (the cache, any backend), `gpu_kernel_cache` (reuse on HIP and CUDA,

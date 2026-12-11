@@ -1451,17 +1451,14 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      environment as it found it), as does a missing hiprtc or a header one target rejects. [Some (0,
      _)] is a compile that read no header from disk.
 
-     An observation (digest and unavailable architectures) other than the one this process last saw
-     for the same probe -- the first one included, since kernels compiled before any lookup were
-     compiled against headers no lookup saw -- advances [header_epoch], which the kernel code cache
-     keys on: code compiled before a change is not reused after it, under the identity that
-     describes the new headers. Headers changed and changed back between two lookups, with a compile
-     in between, are a change no lookup observed: outside what the identity can see. *)
+     Each completed lookup starts a new generation of the kernel code cache ([header_epoch], in its
+     keys): code reused under an identity was compiled after that identity's lookup, so against the
+     headers it observed, however they changed before. A timing search looks its identity up before
+     compiling candidates, which still share each other's code. *)
   let header_epoch = Atomic.make 0
 
   let observed_headers =
     let lock = Stdlib.Mutex.create () in
-    let last_digests = Hashtbl.create (module String) in
     fun ~with_rocwmma ~target_archs ->
       Stdlib.Mutex.protect lock (fun () ->
           let hip_src =
@@ -1483,32 +1480,36 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
             | code -> Hiprtc.included_files code
             | exception (Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _) -> None
           in
-          (* An architecture contributes when its listed files can be read; one whose compile or
-             files cannot be read is named unavailable on its own. *)
+          (* Each architecture is digested at its own read and contributes on its own; one whose
+             compile or files cannot be read is named unavailable. The successful per-target digests
+             are combined in architecture order, with no second read of the files. *)
           let read, unavailable =
             List.partition_map (List.dedup_and_sort target_archs ~compare:String.compare)
               ~f:(fun arch ->
-                match read_by arch with
-                | Some files when Option.is_some (Utils.files_content_digest files) -> First files
-                | _ -> Second arch)
+                match
+                  Option.bind (read_by arch) ~f:(fun files ->
+                      Option.map (Utils.files_content_digest files) ~f:(fun digest ->
+                          (files, digest)))
+                with
+                | Some (files, digest) -> First (arch, files, digest)
+                | None -> Second arch)
           in
-          let files = List.dedup_and_sort (List.concat read) ~compare:String.compare in
           let observed =
             if List.is_empty read then None
             else
-              Option.map (Utils.files_content_digest files) ~f:(fun digest ->
-                  (List.length files, digest))
+              let files =
+                List.dedup_and_sort
+                  (List.concat_map read ~f:(fun (_, files, _) -> files))
+                  ~compare:String.compare
+              in
+              Some
+                ( List.length files,
+                  Stdlib.Digest.to_hex
+                    (Stdlib.Digest.string
+                       (String.concat
+                          (List.map read ~f:(fun (arch, _, digest) -> arch ^ "\000" ^ digest ^ "\n"))))
+                )
           in
-          (* The whole observation, availability included: losing a dependency list is a change
-             too. *)
-          let state =
-            String.concat ~sep:"|" (Option.value_map observed ~default:"-" ~f:snd :: unavailable)
-          in
-          let key = String.concat ~sep:"\000" options in
-          (match Hashtbl.find last_digests key with
-          | Some last when String.equal last state -> ()
-          | _ -> Atomic.incr header_epoch);
-          Hashtbl.set last_digests ~key ~data:state;
           (observed, unavailable))
 
   module Compile = C_syntax.Compile_driver (Hip_syntax_config)
@@ -1660,8 +1661,8 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         Array.init n ~f:(fun i -> hiprtc_options ~target_archs ~extra_options (r.assemble [ i ]))
       in
       let keys =
-        (* [header_epoch]: code compiled before a header change the identity observed is not reused
-           after it. Absent until one is seen, so the keys are otherwise as before. *)
+        (* [header_epoch]: code compiled before the latest timing-identity lookup is not reused
+           after it. Absent until a process's first lookup, so its keys are otherwise as before. *)
         let epoch =
           match Atomic.get header_epoch with
           | 0 -> []
@@ -2275,6 +2276,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     try f () with H.Hip_error _ | Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _ -> None
 
   let complete_timing_identity (device : device) (identity : Backend_intf.timing_identity) =
+    Atomic.incr header_epoch;
     let recorded =
       match Option.map identity.toolchain_signature ~f:Sexplib.Sexp.of_string with
       | Some (Sexp.List (Sexp.Atom "hip_toolchain" :: fields)) -> fields
