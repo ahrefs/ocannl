@@ -325,8 +325,8 @@ let meta_key m = key_of ~namespace:(meta_namespace m) ~id:m.id
 let meta_name m = Tn.ident_prefix (meta_namespace m) ^ Int.to_string m.id
 
 (** Compute the byte length for a tensor's logical payload. *)
-let compute_byte_length ~tensor prec dims padding =
-  let invalid reason = failwith ("checkpoint tensor " ^ tensor ^ ": " ^ reason) in
+let compute_byte_length ~subject prec dims padding =
+  let invalid reason = failwith (subject ^ ": " ^ reason) in
   let padding = Option.map padding ~f:fst in
   let logical_dims =
     Array.mapi dims ~f:(fun axis d ->
@@ -346,26 +346,28 @@ let compute_byte_length ~tensor prec dims padding =
         if bytes > Int.max_value / dim then invalid "payload size overflows int";
         bytes * dim)
 
-let validate_header header =
+(* Every refusal names the file, as {!validate_extents}' does: a user holding several checkpoints
+   must be able to tell which one is corrupt. *)
+let validate_header ~path header =
+  let refuse reason = failwith ("checkpoint " ^ path ^ ": " ^ reason) in
   if header.version <> 1 then
-    failwith ("unsupported checkpoint version: " ^ Int.to_string header.version);
+    refuse ("unsupported checkpoint version: " ^ Int.to_string header.version);
   if header.alignment < 1 then
-    failwith ("invalid checkpoint payload alignment: " ^ Int.to_string header.alignment);
+    refuse ("invalid checkpoint payload alignment: " ^ Int.to_string header.alignment);
   (* Check for duplicate (namespace, id) pairs *)
   let ids = List.map header.tensors ~f:meta_key in
   let unique_ids = Set.of_list (module String) ids in
-  if Set.length unique_ids <> List.length ids then
-    failwith "checkpoint contains duplicate tensor IDs";
+  if Set.length unique_ids <> List.length ids then refuse "duplicate tensor IDs";
   if List.contains_dup header.metadata ~compare:(fun (k1, _) (k2, _) -> String.compare k1 k2) then
-    failwith "checkpoint contains duplicate metadata keys";
+    refuse "duplicate metadata keys";
   List.iter header.tensors ~f:(fun meta ->
-      let tensor = meta_name meta in
-      let expected = compute_byte_length ~tensor meta.prec meta.dims meta.padding in
+      let subject = "checkpoint " ^ path ^ ": tensor " ^ meta_name meta in
+      let expected = compute_byte_length ~subject meta.prec meta.dims meta.padding in
       if meta.byte_length <> expected then
         failwith
           [%string
-            "checkpoint tensor %{tensor}: byte_length %{meta.byte_length#Int} does not match \
-             expected payload size %{expected#Int}"])
+            "%{subject}: byte_length %{meta.byte_length#Int} does not match expected payload size \
+             %{expected#Int}"])
 
 (** {2 Payload ingestion: mapped or decoded (gh-ocannl-467)} *)
 
@@ -411,7 +413,7 @@ let with_checked_header ?check_metadata path ~after_open ~f =
   Stdlib.In_channel.with_open_bin path @@ fun ic ->
   let opened = after_open () in
   let header = read_header ic in
-  validate_header header;
+  validate_header ~path header;
   Option.iter check_metadata ~f:(fun check -> check header.metadata);
   let data_start = Stdlib.pos_in ic in
   validate_extents ~path ~ic ~data_start header;
@@ -485,7 +487,9 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
         let prec = Lazy.force tn.Tn.storage_prec in
         let dims = Lazy.force tn.Tn.dims in
         let padding = Lazy.force tn.Tn.padding in
-        let byte_length = compute_byte_length ~tensor:(Tn.id tn) prec dims padding in
+        let byte_length =
+          compute_byte_length ~subject:("checkpoint tensor " ^ Tn.id tn) prec dims padding
+        in
         let meta =
           {
             id = tn.Tn.id;
@@ -598,7 +602,7 @@ let metadata path =
     ~finally:(fun () -> Stdlib.close_in_noerr ic)
     ~f:(fun () ->
       let header = read_header ic in
-      validate_header header;
+      validate_header ~path header;
       header.metadata)
 
 let load ~ctx ?prefix_namespace ?mmap path =
