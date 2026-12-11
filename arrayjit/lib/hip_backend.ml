@@ -2276,7 +2276,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     try f () with H.Hip_error _ | Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _ -> None
 
   let complete_timing_identity (device : device) (identity : Backend_intf.timing_identity) =
-    Atomic.incr header_epoch;
     let recorded =
       match Option.map identity.toolchain_signature ~f:Sexplib.Sexp.of_string with
       | Some (Sexp.List (Sexp.Atom "hip_toolchain" :: fields)) -> fields
@@ -2343,14 +2342,20 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         ]
       @ headers
     in
-    match recorded @ observed with
-    | [] -> identity
-    | fields ->
-        {
-          identity with
-          toolchain_signature =
-            Some (Sexp.to_string (Sexp.List (Sexp.Atom "hip_toolchain" :: fields)));
-        }
+    let completed =
+      match recorded @ observed with
+      | [] -> identity
+      | fields ->
+          {
+            identity with
+            toolchain_signature =
+              Some (Sexp.to_string (Sexp.List (Sexp.Atom "hip_toolchain" :: fields)));
+          }
+    in
+    (* Last, once every observation is in: a compile racing this lookup caches its code under the
+       generation before it, which the identity returned here never reuses. *)
+    Atomic.incr header_epoch;
+    completed
 
   (* The guarded half: the versions, and the device set the probes compile for -- each device's
      architecture and whether it renders rocWMMA tiles. *)
