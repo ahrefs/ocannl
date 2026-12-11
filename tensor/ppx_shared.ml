@@ -1058,8 +1058,11 @@ let operators =
       ("-", "sub");
       ("~-", "neg");
       ("/.", "pointdiv");
+      ("mul", "pointmul");
+      ("div", "pointdiv");
       ("@|", "slice");
       ("<", "lt");
+      ("<=", "le");
       ("=", "eq");
       ("<>", "ne");
     ]

@@ -130,6 +130,12 @@ let () =
 let named_binary source other = [%op { w = add source other }]
 let named_unary source = [%op { w = relu source }]
 let named_ternary source = [%op { w = fma source 2.0 3.0 }]
+
+(* The named [O] spellings that [Make_DSL] calls by another name (ahrefs/ocannl#2758). *)
+let named_mul source other = [%op { w = mul source other }]
+let named_div source other = [%op { w = div source other }]
+let named_le source other = [%op { w = source <= other }]
+let named_exp2 source = [%op { w = exp2 source }]
 let binary_head x y = [%op (add : _) (x, y)]
 let binary_both x y = [%op (add : _) ((x, y) : Tensor.t * Tensor.t)]
 let ternary_head x = [%op (fma : _) (x, 2.0, 3.0)]
@@ -155,6 +161,10 @@ let _ =
     named_binary,
     named_unary,
     named_ternary,
+    named_mul,
+    named_div,
+    named_le,
+    named_exp2,
     binary_head,
     binary_both,
     ternary_head,
@@ -170,6 +180,14 @@ let slice_initializer order source idx =
 [%%extend_dsls
 let take_slice ~order ~idx source =
   [%oc record_operand order "source" source] @| [%oc record_operand order "index" idx]]
+
+(* [%extend_dsls] qualifies before translation, through the same table. A module of its own keeps
+   [take_slice]'s [DSL_modules] in scope below. *)
+module Extended_mul = struct
+  [%%extend_dsls let scaled_product factor source = mul source factor]
+
+  let _ = (DSL_modules.TDSL.O.scaled_product, DSL_modules.NTDSL.O.scaled_product)
+end
 
 let check_slice name make_slice =
   let order = ref [] in
