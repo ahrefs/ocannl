@@ -4,9 +4,10 @@
    is why the CUDA and HIP opens used to serialize their read under their own device lock. Domains
    started together read fresh keys through [Utils.get_global_arg]:
 
-   1. Every domain reads every key of one set under the one default, each starting at its own
-   offset, so the domains insert distinct new keys at the same time. No read may fail, and every key
-   must end up marked as read: an insert lost to a concurrent table resize drops a key.
+   1. Each domain reads its own disjoint set of keys under one default, so the domains insert
+   distinct new keys at the same time and each key is read exactly once. No read may fail, and every
+   key must end up marked as read: an insert lost to a concurrent table resize drops a key, and no
+   later read of it can put it back.
 
    2. The domains read every key of a second set in the same order, half under one default and half
    under another, so the first reads of a key race. Exactly one default may be accepted per key and
@@ -21,7 +22,11 @@ open Verdict.Claims
 
 let num_domains = 8
 let keys_per_set = 4096
-let shared_keys = Array.init keys_per_set ~f:(Printf.sprintf "gh2748_probe_shared_%d")
+
+let fresh_keys =
+  Array.init num_domains ~f:(fun d ->
+      Array.init keys_per_set ~f:(Printf.sprintf "gh2748_probe_fresh_%d_%d" d))
+
 let contested_keys = Array.init keys_per_set ~f:(Printf.sprintf "gh2748_probe_contested_%d")
 let defaults = [| "left"; "right" |]
 
@@ -64,19 +69,14 @@ let read ~default key =
   | exception e -> Failed (Exn.to_string e)
 
 let () =
-  let shared_reads =
-    run_together (fun d ->
-        let offset = d * keys_per_set / num_domains in
-        Array.init keys_per_set ~f:(fun i ->
-            read ~default:"shared" shared_keys.((offset + i) % keys_per_set)))
-  in
+  let fresh_reads = run_together (fun d -> Array.map fresh_keys.(d) ~f:(read ~default:"fresh")) in
   p_all ~min:(num_domains * keys_per_set)
     "every concurrent read of a key under its one default returns that default"
-    (List.concat_map shared_reads ~f:Array.to_list) ~f:(function
-    | Read value -> String.equal value "shared"
+    (List.concat_map fresh_reads ~f:Array.to_list) ~f:(function
+    | Read value -> String.equal value "fresh"
     | Refused | Failed _ -> false);
-  p_all ~min:keys_per_set "every key read concurrently is marked as read"
-    (Array.to_list shared_keys)
+  p_all ~min:(num_domains * keys_per_set) "every key read concurrently is marked as read"
+    (Array.to_list (Array.concat (Array.to_list fresh_keys)))
     ~f:(Hash_set.mem Utils.accessed_global_args);
   let contested_reads =
     run_together (fun d -> Array.map contested_keys ~f:(read ~default:defaults.(d % 2)))
