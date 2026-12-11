@@ -126,11 +126,9 @@ Site -- lib/train.ml, set_materialized:
   28:set-materialized
 Site -- lib/train.ml, set_virtual:
   29:set-virtual
-Site -- tensor/tensor.ml, bits:
+Site -- tensor/tensor.ml, literal:
   24:literal-constant
 Site -- tensor/tensor.ml, ndarray:
-  24:literal-constant
-Site -- tensor/tensor.ml, number:
   24:literal-constant
 Site -- tensor/tensor.ml, param:
   241:param-value

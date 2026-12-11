@@ -1,13 +1,12 @@
 creator: Tnode.create
 creator: Tnode.create_from_padded
 creator: Tnode.create_with_reshape
+tensor/tensor.ml: in mint_grad_node, Tnode.create -> g: noted
 tensor/tensor.ml: in op, Tnode.create -> tn: noted
 tensor/tensor.ml: in op, Tnode.create_with_reshape -> tn, init: noted
 tensor/tensor.ml: in op, Tnode.create_from_padded -> tn, init: noted
 tensor/tensor.ml: in op, Tnode.create_from_padded -> tn, init: noted
 tensor/tensor.ml: in op, Tnode.create -> v: noted
-tensor/tensor.ml: in op, Tnode.create -> g: noted
-tensor/tensor.ml: in force_param_diff, Tnode.create -> g: noted
 the scan derives Tnode.create as a creator: true
 the scan follows a pair-returning creation into a noted variable of tensor.ml: true
 

@@ -529,6 +529,14 @@ let record_checkpoint () =
   "the closure's record: run at the commit of a successful finish_inference, and to re-anchor \
    after a rewind or a session reset"]
 
+(* A scoped restore that a closure happened inside: the closure checkpointed the scope's state, so
+   the globals the scope puts back are the closed state's too (gh-ocannl-1301). *)
+let restate_closure_globals f =
+  last_closure := { !last_closure with ck_globals = f !last_closure.ck_globals }
+[@@mutation_serial.boundary
+  "a scoped restore's correction of a closure taken inside its scope: the closed state holds what \
+   the scope restores"]
+
 let () = Shape.set_on_closure record_checkpoint
 
 (* The nodes discarded by rewinds, with the provenance of the rewind that discarded each, held
@@ -605,16 +613,8 @@ let with_unchanged_roots ~f =
       (* The closure restarted the record; what [f] handed out since is undone with the maps. *)
       handouts.fwd_out <- Set.empty (module Int);
       handouts.bprop_out <- Set.empty (module Int);
-      last_closure :=
-        {
-          !last_closure with
-          ck_globals =
-            {
-              !last_closure.ck_globals with
-              g_forward_roots = fwd_roots;
-              g_backprop_roots = bprop_roots;
-            };
-        });
+      restate_closure_globals (fun g ->
+          { g with g_forward_roots = fwd_roots; g_backprop_roots = bprop_roots }));
     (* A root's code can only have been taken inside [f] if it was a root at entry, and a root is by
        construction not yet taken: restoring the maps restores the markers. *)
     List.iter (Weak_root.live fwd_roots) ~f:(fun t -> t.consumption.fwd <- Not_handed_out);
@@ -970,6 +970,22 @@ let register_constant_host_init tn values =
 let debug_gc_backprop_roots =
   lazy (Utils.get_global_flag ~default:false ~arg_name:"debug_gc_backprop_roots")
 
+(* A fresh gradient node for the tensor labelled [label], of [shape]. A gradient is an accumulator:
+   zero is its correct entry value, so a separately compiled routine may read it before any backprop
+   wrote it (gh-ocannl-1462). *)
+let mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape =
+  let grad_id = session_state.next_id in
+  session_state.next_id <- session_state.next_id + 1;
+  let g =
+    Tn.create ?stated delayed_prec ~id:grad_id ~label:("grad" :: label) ~unpadded_dims
+      ~padding:(lazy (Shape.to_padding shape))
+      ()
+  in
+  Tn.mark_zero_valid g;
+  note_open_node g;
+  Shape.register_node_shape g shape;
+  g
+
 (* [terminal_backprop] (gh-ocannl-1724): the tensor's backprop is terminal by construction -- set by
    {!term}, whose [grad_asn] is the constant [empty_comp] -- so it owns no backprop fragment, and a
    later consumer finding it no longer a backprop root generates no requirement for it. Parameters
@@ -1291,16 +1307,7 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
     let get ti = Option.map ti.diff ~f:(fun d -> d.grad) in
     let delayed_prec = delayed_prec_for !default_grad_prec get in
     let stated = stated_for get in
-    let grad_id = session_state.next_id in
-    session_state.next_id <- session_state.next_id + 1;
-    let g =
-      Tn.create ?stated delayed_prec ~id:grad_id ~label:("grad" :: label) ~unpadded_dims
-        ~padding:(lazy (Shape.to_padding shape))
-        ()
-    in
-    (* A gradient is an accumulator: zero is its correct entry value, so a separately compiled
-       routine may read it before any backprop wrote it (gh-ocannl-1462). *)
-    Tn.mark_zero_valid g;
+    let g = mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape in
     (* A differentiable term's gradient (a [Require_grad] leaf: an optimized input, a saliency
        target) has no reader inside its routine -- no backprop code reads a terminal gradient -- so
        its only readers are the host and later routines (an optimizer step). Declare the observation
@@ -1313,8 +1320,6 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
     if terminal_backprop then (
       Tn.set_observable g;
       Tn.set_observable t.value);
-    note_open_node g;
-    Shape.register_node_shape g shape;
     (* Apply delayed top-down precision updates to parameter gradient subtensors *)
     List.iter top_down_ts ~f:(fun ti ->
         Option.iter ti.diff ~f:(fun d -> update_infer_prec ti d.grad g.Tn.storage_prec));
@@ -1586,18 +1591,22 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_pr
 
 let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix:"."
 
-let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c : t =
-  (* Note: broadcastable scalar basis ([bcast_if_1], the broadcast top) by default, so a scalar
-     constant broadcasts into a parameter of any shape rather than fusing as a fixed atom. *)
-  let label = float_to_label c :: label in
-  let fetch_op = Ir.Assignments.Constant c in
-  let t = term ~label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op in
+(* A scalar literal: an effectively constant term with one output axis. Its basis is broadcastable
+   ([bcast_if_1], the broadcast top) by default, so a scalar constant broadcasts into a parameter of
+   any shape rather than fusing as a fixed atom. *)
+let literal ~label ?(axis_basis = Row.bcast_if_1) ~grad_spec fetch_op =
   let t =
-    match axis_basis with
-    | None -> t ~output_axes:[ (Row.bcast_if_1, 1) ] ()
-    | Some axis_basis -> t ~output_axes:[ (axis_basis, 1) ] ()
+    term ~label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
+      ~output_axes:[ (axis_basis, 1) ]
+      ()
   in
   Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
+  t
+
+let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c : t =
+  let t =
+    literal ~label:(float_to_label c :: label) ?axis_basis ~grad_spec (Ir.Assignments.Constant c)
+  in
   (* A literal is top-down: it takes its consumer's precision, as every term with no data of its own
      does (gh-ocannl-2028). Lowering refuses one past [check_half_prec_constants_cutoff] at a <=
      fp16 slot ([Low_level]'s [check_fp16]), under every session default, so no bump to single
@@ -1606,16 +1615,8 @@ let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c 
 
 let%track7_sexp bits ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) i : t =
   (* Use Constant_bits for exact bit representation, primarily for uint4x32 *)
-  let label = Int64.to_string i :: label in
-  let fetch_op = Ir.Assignments.Constant_bits i in
-  let t = term ~label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op in
-  let t =
-    match axis_basis with
-    | None -> t ~output_axes:[ (Row.bcast_if_1, 1) ] ()
-    | Some axis_basis -> t ~output_axes:[ (axis_basis, 1) ] ()
-  in
-  Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
-  t
+  literal ~label:(Int64.to_string i :: label) ?axis_basis ~grad_spec
+    (Ir.Assignments.Constant_bits i)
 
 let constant_fill ?prec ~debug values =
   let n = Array.length values in
@@ -1697,17 +1698,10 @@ let param_value_init ~require_grad values =
 
 let force_param_diff t =
   Option.iter t.diff ~f:(fun _ -> remove_bprop_root t);
-  let grad_id = session_state.next_id in
-  session_state.next_id <- session_state.next_id + 1;
   let g =
-    Tn.create (Tn.Default !default_grad_prec) ~id:grad_id ~label:("grad" :: t.value.label)
-      ~unpadded_dims:(lazy_to_dims t.shape)
-      ~padding:(lazy (Shape.to_padding t.shape))
-      ()
+    mint_grad_node (Tn.Default !default_grad_prec) ~label:t.value.label
+      ~unpadded_dims:(lazy_to_dims t.shape) t.shape
   in
-  Tn.mark_zero_valid g;
-  note_open_node g;
-  Shape.register_node_shape g t.shape;
   let diff =
     {
       grad = g;
@@ -2002,11 +1996,7 @@ let with_saved_random_seed f =
       (* A closure inside [f] checkpointed [f]'s scoped seed: the restored one is the closed state's
          (gh-ocannl-1301). *)
       if not (phys_equal !last_closure closure) then
-        last_closure :=
-          {
-            !last_closure with
-            ck_globals = { !last_closure.ck_globals with g_random_seed = saved };
-          })
+        restate_closure_globals (fun g -> { g with g_random_seed = saved }))
     ()
 [@@mutation_serial.boundary
   "a scoped restore: puts back the seed saved at entry, on return and on a raise alike"]
@@ -2133,15 +2123,19 @@ let rewind_impl ?omit ?reason ck =
 
 let rewind ?reason ck = rewind_impl ?reason ck
 
+(* Rewinds the work that failed with [exn] (backtrace [bt]) and re-raises it. [exn] wins over the
+   rewind: a checkpoint the work invalidated (by closing inference) cannot be rewound to, and the
+   session keeps whatever taint the work left, naming its failure. *)
+let rewind_and_reraise ck exn bt =
+  (try rewind ck with Session_error _ -> ());
+  Stdlib.Printexc.raise_with_backtrace exn bt
+
 let with_checkpoint ?label f =
   let ck = checkpoint ?label () in
   try f ()
   with exn ->
     let bt = Stdlib.Printexc.get_raw_backtrace () in
-    (* [f]'s exception wins: a checkpoint [f] invalidated (by closing inference) cannot be rewound
-       to, and the session keeps whatever taint [f] left, naming its failure. *)
-    (try rewind ck with Session_error _ -> ());
-    Stdlib.Printexc.raise_with_backtrace exn bt
+    rewind_and_reraise ck exn bt
 
 let with_rewind ?label f =
   let ck = checkpoint ?label () in
@@ -2152,8 +2146,7 @@ let with_rewind ?label f =
       result
   | exception exn ->
       let bt = Stdlib.Printexc.get_raw_backtrace () in
-      (try rewind ck with Session_error _ -> ());
-      Stdlib.Printexc.raise_with_backtrace exn bt
+      rewind_and_reraise ck exn bt
 
 (** {2 Shape schemes (gh-ocannl-404)} *)
 
@@ -2445,8 +2438,7 @@ module Scheme = struct
               (* A contradiction that does not depend on the arguments: loud, naming the
                  function. *)
               let bt = Stdlib.Printexc.get_raw_backtrace () in
-              (try rewind ck with Session_error _ -> ());
-              Stdlib.Printexc.raise_with_backtrace exn bt
+              rewind_and_reraise ck exn bt
           | exception (Shape.Untraceable_scheme msg as exn) ->
               let bt = Stdlib.Printexc.get_raw_backtrace () in
               rewind_or_reraise ?site:(site_phrase ()) s ck exn bt;
