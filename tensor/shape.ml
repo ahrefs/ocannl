@@ -4279,20 +4279,17 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   let rhs_dims = Array.of_list_map ~f:to_dims_impl rhs in
   let all_dims : Row.dim list = List.concat_map ~f:dims_of @@ (lhs :: rhs) in
   (* Note: the ordering will affect performance of naive backends. *)
-  let all_product_projs : (Row.proj_id * int) list =
-    Utils.unique_keep_first ~equal:(fun (p, _) (q, _) -> Row.equal_proj_id p q)
+  let all_product_projs : (Row.proj_id * int * Idx.symbol) list =
+    Utils.unique_keep_first ~equal:(fun (p, _, _) (q, _, _) -> Row.equal_proj_id p q)
     @@ List.filter_map all_dims ~f:(Row.get_product_proj proj_env)
   in
   (* Deduplicate by iterator symbol. When Conv_input with d=1 over dimension is used, multiple
      proj_ids can share the same iterator (e.g., input height and kernel height). We keep the first
      occurrence for each unique iterator symbol. *)
-  let all_product_projs_with_iters =
-    List.map all_product_projs ~f:(fun (p, d) -> (p, d, Row.proj_to_iterator_exn proj_env p))
-  in
   let unique_by_iterator =
     Utils.unique_keep_first
       ~equal:(fun (_, _, s1) (_, _, s2) -> Idx.equal_symbol s1 s2)
-      all_product_projs_with_iters
+      all_product_projs
   in
   (* gh-490 symbolic extents: associate each symbolic axis's product iterator with the axis's static
      symbol. The product-space entry is the maximum extent; lowering guards loop bodies with
@@ -4305,10 +4302,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
       List.filter_map all_dims ~f:(fun dim ->
           match dim with
           | Row.Sym { sym; _ } ->
-              let iter =
-                Option.bind (Row.get_product_proj proj_env dim) ~f:(fun (p, _) ->
-                    try Some (Row.proj_to_iterator_exn proj_env p) with Invalid_argument _ -> None)
-              in
+              let iter = Option.map (Row.get_product_proj proj_env dim) ~f:(fun (_, _, s) -> s) in
               Some (iter, sym)
           | _ -> None)
       |> List.dedup_and_sort ~compare:[%compare: Idx.symbol option * Idx.static_symbol]

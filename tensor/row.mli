@@ -485,15 +485,15 @@ val solve_proj_equations :
 
 val get_proj_index : proj_env -> proj -> Ir.Indexing.axis_index
 val get_dim_index : proj_env -> dim -> Ir.Indexing.axis_index
-val get_product_proj : proj_env -> dim -> (proj_id * int) option
+
+val get_product_proj : proj_env -> dim -> (proj_id * int * Ir.Indexing.symbol) option
+(** [get_product_proj proj_env dim] is [Some (repr, d, iterator)] when [dim] is iterated over the
+    product space: its projection class's representative, its extent and its iterator. Note that
+    symbols go through substitution when lowering, so these iterators are not the same as the ones
+    in the generated code. *)
 
 val get_dim_padding : proj_env -> dim -> axis_padding option
 (** [resolved_padding] from [proj_env] is ignored (it is meant for verification only). *)
-
-val proj_to_iterator_exn : proj_env -> proj_id -> Ir.Indexing.symbol
-(** [proj_to_iterator_exn proj_env p] returns the iterator for [p] in [proj_env]. Raises
-    [Invalid_argument] if [p] is not an iterator. Note that symbols go through substitution when
-    lowering, so these iterators are not the same as the ones in the generated code. *)
 
 val product_dim_iterators : proj_env -> (proj_id * int * Ir.Indexing.symbol) list
 (** Iterated projections, including concat components with dim 1. *)

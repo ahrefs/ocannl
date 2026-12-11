@@ -8241,22 +8241,30 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
     proj_equation list =
   (* The difference between to_proj and dim_to_proj is that here we do not have a projection
      environment. *)
-  let rec to_proj : dim -> proj = function
-    | Var v when Map.mem proj_axis_env v -> Solved (Map.find_exn proj_axis_env v)
-    | Dim { d = 0; _ } -> Solved (Fixed_idx 0)
-    | Dim ({ proj_id = Some proj_id; _ } as solved_dim) -> Proj (proj_id, solved_dim)
-    | Dim { d = 1; proj_id = None; _ } ->
+  (* [where] names the conversion in its refusals. *)
+  let dim_leaf ~where (solved_dim : solved_dim) : proj =
+    match solved_dim with
+    | { d = 0; _ } -> Solved (Fixed_idx 0)
+    | { proj_id = Some proj_id; _ } -> Proj (proj_id, solved_dim)
+    | { d = 1; proj_id = None; _ } ->
         (* d=1 dims created during constraint solving don't need iteration *)
         Solved (Fixed_idx 0)
-    | Dim { d; basis; proj_id = None; _ } ->
+    | { d; basis; proj_id = None; _ } ->
         raise
         @@ Shape_error
-             ("to_proj: Dim without proj_id (d=" ^ Int.to_string d ^ ", basis=" ^ basis ^ ")", [])
-    | Sym ({ sym_proj_id = Some proj_id; _ } as s) ->
+             (where ^ ": Dim without proj_id (d=" ^ Int.to_string d ^ ", basis=" ^ basis ^ ")", [])
+  in
+  let sym_leaf ~where (s : sym_dim) : proj =
+    match s.sym_proj_id with
+    | Some proj_id ->
         (* Symbolic axes iterate at their maximum extent until launch-time binding lands. *)
         Proj (proj_id, solved_dim_of_sym s)
-    | Sym ({ sym_proj_id = None; _ } as s) ->
-        raise @@ Shape_error ("to_proj: Sym without proj_id", [ Dim_mismatch [ Sym s ] ])
+    | None -> raise @@ Shape_error (where ^ ": Sym without proj_id", [ Dim_mismatch [ Sym s ] ])
+  in
+  let rec to_proj : dim -> proj = function
+    | Var v when Map.mem proj_axis_env v -> Solved (Map.find_exn proj_axis_env v)
+    | Dim solved_dim -> dim_leaf ~where:"to_proj" solved_dim
+    | Sym s -> sym_leaf ~where:"to_proj" s
     | Affine { stride; over; conv = None; stride_offset } ->
         (* Strided iteration: no convolution *)
         Conv_input { stride; over = to_proj over; conv = None; stride_offset; target_id = None }
@@ -8296,20 +8304,8 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
           }
     | d -> (
         match subst_dim ~keep_affine:true env d with
-        | Dim { d = 0; _ } -> Solved (Fixed_idx 0)
-        | Dim ({ proj_id = Some proj_id; _ } as solved_dim) -> Proj (proj_id, solved_dim)
-        | Dim { d = 1; proj_id = None; _ } ->
-            (* d=1 dims created during constraint solving don't need iteration *)
-            Solved (Fixed_idx 0)
-        | Dim { d; basis; proj_id = None; _ } ->
-            raise
-            @@ Shape_error
-                 ( "to_proj (subst): Dim without proj_id (d=" ^ Int.to_string d ^ ", basis=" ^ basis
-                   ^ ")",
-                   [] )
-        | Sym ({ sym_proj_id = Some proj_id; _ } as s) -> Proj (proj_id, solved_dim_of_sym s)
-        | Sym ({ sym_proj_id = None; _ } as s) ->
-            raise @@ Shape_error ("to_proj (subst): Sym without proj_id", [ Dim_mismatch [ Sym s ] ])
+        | Dim solved_dim -> dim_leaf ~where:"to_proj (subst)" solved_dim
+        | Sym s -> sym_leaf ~where:"to_proj (subst)" s
         | Var v when Map.mem proj_axis_env v -> Solved (Map.find_exn proj_axis_env v)
         | Var v -> Var v
         | Affine _ as affine -> to_proj affine
@@ -8488,33 +8484,38 @@ let unknown_projection proj_id d =
   @@ Shape_error
        ([%string "projection_of_solved_dims: unknown projection: %{proj_id#Proj_id} %{d#Int}"], [])
 
+let proj_repr proj_env p =
+  fst @@ Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:p ~rank:0
+
+(* The index of an axis whose projection id is [proj_id] and extent [d]: its class's index, or the
+   one position an extent of at most one has. *)
+let index_of_proj_id proj_env proj_id d =
+  match (d, Map.find proj_env.proj_to_index (proj_repr proj_env proj_id)) with
+  | _, Some i -> i
+  | (0 | 1), None -> Idx.Fixed_idx 0
+  | _ -> unknown_projection proj_id d
+
+(* Adds [coeff] times [idx] to the affine index accumulated in [symbols] and [offset]. *)
+let add_scaled ~symbols ~offset coeff : Idx.axis_index -> unit = function
+  | Idx.Fixed_idx i -> offset := !offset + (coeff * i)
+  | Idx.Sub_axis -> ()
+  | Idx.Iterator s -> symbols := (coeff, s) :: !symbols
+  | Idx.Affine { symbols = syms; offset = idx_offset } ->
+      symbols := List.map syms ~f:(fun (c, s) -> (coeff * c, s)) @ !symbols;
+      offset := !offset + (coeff * idx_offset)
+  | Idx.Concat syms -> symbols := List.map syms ~f:(fun s -> (coeff, s)) @ !symbols
+
 let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_index =
   let rec loop (proj : proj) : Idx.axis_index =
     match proj with
-    | Proj (proj_id, { d; _ }) -> (
-        let repr, _ =
-          Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:proj_id ~rank:0
-        in
-        match (d, Map.find proj_env.proj_to_index repr) with
-        | _, Some i -> i
-        | (0 | 1), None -> Idx.Fixed_idx 0
-        | _ -> unknown_projection proj_id d)
+    | Proj (proj_id, { d; _ }) -> index_of_proj_id proj_env proj_id d
     | Solved idx -> idx
     | Conv_input { stride; over; conv = None; stride_offset; target_id = _ } ->
         (* Strided iteration: skip kernel computation since no convolution *)
         let over_idx = loop over in
         let symbols = ref [] in
         let offset = ref stride_offset in
-
-        (* Expand over index - multiply by stride *)
-        (match over_idx with
-        | Idx.Fixed_idx i -> offset := !offset + (stride * i)
-        | Idx.Sub_axis -> ()
-        | Idx.Iterator s -> symbols := (stride, s) :: !symbols
-        | Idx.Affine { symbols = over_syms; offset = over_offset } ->
-            symbols := List.map over_syms ~f:(fun (c, s) -> (stride * c, s)) @ !symbols;
-            offset := !offset + (stride * over_offset)
-        | Idx.Concat syms -> symbols := List.map syms ~f:(fun s -> (stride, s)) @ !symbols);
+        add_scaled ~symbols ~offset stride over_idx;
 
         Idx.affine ~symbols:!symbols ~offset:!offset
     | Conv_input
@@ -8529,25 +8530,8 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
         let kernel_idx = loop kernel in
         let symbols = ref [] in
         let offset = ref stride_offset in
-
-        (* Expand over index - multiply by stride *)
-        (match over_idx with
-        | Idx.Fixed_idx i -> offset := !offset + (stride * i)
-        | Idx.Sub_axis -> ()
-        | Idx.Iterator s -> symbols := (stride, s) :: !symbols
-        | Idx.Affine { symbols = over_syms; offset = over_offset } ->
-            symbols := List.map over_syms ~f:(fun (c, s) -> (stride * c, s)) @ !symbols;
-            offset := !offset + (stride * over_offset)
-        | Idx.Concat syms -> symbols := List.map syms ~f:(fun s -> (stride, s)) @ !symbols);
-
-        (match kernel_idx with
-        | Idx.Fixed_idx i -> offset := !offset + (dilation * i)
-        | Idx.Sub_axis -> ()
-        | Idx.Iterator s -> symbols := (dilation, s) :: !symbols
-        | Idx.Affine { symbols = kernel_syms; offset = kernel_offset } ->
-            symbols := List.map kernel_syms ~f:(fun (c, s) -> (dilation * c, s)) @ !symbols;
-            offset := !offset + (dilation * kernel_offset)
-        | Idx.Concat syms -> symbols := List.map syms ~f:(fun s -> (dilation, s)) @ !symbols);
+        add_scaled ~symbols ~offset stride over_idx;
+        add_scaled ~symbols ~offset dilation kernel_idx;
 
         (* Subtract padding if use_padding is true *)
         let offset =
@@ -8567,9 +8551,7 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
 
             (* Check and update padding based on projection ID from over *)
             (let check_and_update_padding proj_id =
-               let repr, _ =
-                 Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:proj_id ~rank:0
-               in
+               let repr = proj_repr proj_env proj_id in
                let exceeded =
                  List.find
                    (Option.value ~default:[] @@ Map.find proj_env.resolved_padding repr)
@@ -8626,10 +8608,7 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
         (* For concatenation, collect all component iterators *)
         let syms =
           List.concat_map proj_dims ~f:(fun (proj_id, { d; _ }) ->
-              let repr, _ =
-                Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:proj_id ~rank:0
-              in
-              match (d, Map.find proj_env.proj_to_index repr) with
+              match (d, Map.find proj_env.proj_to_index (proj_repr proj_env proj_id)) with
               | _, Some (Idx.Iterator s) -> [ s ]
               | (0 | 1), _ -> []
               | _, Some (Idx.Fixed_idx _) -> []
@@ -8729,14 +8708,7 @@ let get_dim_index proj_env =
              ( "projection_of_solved_dims: still not fully inferred for variable "
                ^ Sexp.to_string_hum ([%sexp_of: dim_var] v),
                [ Dim_mismatch [ dim ] ] )
-    | Dim { proj_id = Some proj_id; d; _ } -> (
-        let repr, _ =
-          Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:proj_id ~rank:0
-        in
-        match (d, Map.find proj_env.proj_to_index repr) with
-        | _, Some i -> i
-        | (0 | 1), None -> Fixed_idx 0
-        | _ -> unknown_projection proj_id d)
+    | Dim { proj_id = Some proj_id; d; _ } -> index_of_proj_id proj_env proj_id d
     | Affine _ as dim -> get_proj_index proj_env (dim_to_proj proj_env dim)
     | Concat _ as dim -> get_proj_index proj_env (dim_to_proj proj_env dim)
   in
@@ -8982,14 +8954,10 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
         Set.mem named_reprs (repr_of p) || not (Set.mem shifted_components p));
   let projs = ref @@ Map.empty (module Proj_id) in
   let concat_reprs =
-    Set.of_list
-      (module Proj_id)
-      (Set.to_list !p_concat_components
-      |> List.map ~f:(fun p ->
-          fst @@ Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0))
+    Set.of_list (module Proj_id) (Set.to_list !p_concat_components |> List.map ~f:repr_of)
   in
   List.iter !p_solved ~f:(fun (p, idx) ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       if Idx.equal_axis_index idx (Idx.Fixed_idx 0) && Set.mem concat_reprs repr then ()
       else
         Utils.mref_add projs ~key:repr ~data:idx ~or_:(fun idx2 ->
@@ -9007,7 +8975,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   let conv_input_targets =
     Set.of_list (module Proj_id)
     @@ List.filter_map !p_conv_input ~f:(fun (p, _) ->
-        let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+        let repr = repr_of p in
         Some repr)
   in
   (* Likewise, a concatenated axis gets its index -- [Concat] over its components' iterators -- from
@@ -9019,11 +8987,11 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   let concat_target_reprs =
     Set.of_list (module Proj_id)
     @@ List.filter_map all_concat_targets ~f:(fun (p, _) ->
-        let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+        let repr = repr_of p in
         if Set.mem concat_reprs repr then None else Some repr)
   in
   List.iter !p_dims ~f:(fun (p, d) ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       (* Include d=1 if it's a concat component - they need iterators for proper Concat indexing *)
       let needs_iterator = Idx.iterated d || (d = 1 && Set.mem !p_concat_components p) in
       if needs_iterator && (not @@ Map.mem !projs repr) && not (Set.mem concat_target_reprs repr)
@@ -9038,12 +9006,12 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
                         %{d2#Int}"],
                      [] )));
   List.iter concat_dims ~f:(fun (p, d) ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       if not @@ Map.mem !product_dim repr then product_dim := Map.set !product_dim ~key:repr ~data:d);
   (* Create fresh iterators for product dimensions, EXCEPT for those that will get their index from
      Conv_input (they will be processed later). *)
   Map.iteri !product_dim ~f:(fun ~key:p ~data:_ ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       if not (Set.mem conv_input_targets repr) then
         Utils.mref_add_missing projs repr ~f:(fun () -> Idx.(Iterator (get_symbol ()))));
   Set.iter concat_reprs ~f:(fun repr ->
@@ -9060,8 +9028,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
        locked buffer read through it, so every entry is kept, and the check names the first that the
        demand exceeds (gh-ocannl-2041). *)
     Map.of_alist_multi (module Proj_id)
-    @@ List.map resolved_padding ~f:(fun (p, committed) ->
-        (fst @@ Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0, committed))
+    @@ List.map resolved_padding ~f:(fun (p, committed) -> (repr_of p, committed))
   in
   let inferred_padding = Hashtbl.create (module Proj_id) in
 
@@ -9107,17 +9074,15 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   (* Now create fresh iterators for product dimensions that still don't have an index. This is done
      after p_conv_input processing so Conv_input projections don't conflict. *)
   Map.iteri !product_dim ~f:(fun ~key:p ~data:_ ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       Utils.mref_add_missing projs repr ~f:(fun () -> Idx.(Iterator (get_symbol ()))));
 
   (* Process deferred concat targets: build Concat indices from component iterators *)
   List.iter !p_concat_targets ~f:(fun (target_pid, proj_dims) ->
-      let target_repr, _ =
-        Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:target_pid ~rank:0
-      in
+      let target_repr = repr_of target_pid in
       let syms =
         List.filter_map proj_dims ~f:(fun (pid, { d; _ }) ->
-            let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:pid ~rank:0 in
+            let repr = repr_of pid in
             match Map.find !projs repr with
             | Some (Idx.Iterator s) -> Some s
             | Some (Idx.Fixed_idx 0) when d = 0 -> None (* d=0 is invalid dimension, skip *)
@@ -9209,9 +9174,6 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
                [ Index_mismatch [ idx1; idx2 ]; Projection_mismatch [ proj1; proj2 ] ] ));
   proj_env
 
-let proj_repr proj_env p =
-  fst @@ Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:p ~rank:0
-
 let rec get_product_proj proj_env dim =
   match dim with
   | Sym s -> get_product_proj proj_env (Dim (solved_dim_of_sym s))
@@ -9220,7 +9182,7 @@ let rec get_product_proj proj_env dim =
       if not (Map.mem proj_env.product_dim repr) then None
       else
         match Map.find proj_env.proj_to_index repr with
-        | Some (Iterator _) -> Some (repr, d)
+        | Some (Iterator s) -> Some (repr, d, s)
         | _ -> None)
   | Dim { proj_id = None; _ } -> None
   | Var v ->
@@ -9238,11 +9200,6 @@ let%debug6_sexp get_dim_padding (proj_env : proj_env) (dim : dim) : axis_padding
       let repr = proj_repr proj_env proj_id in
       Hashtbl.find proj_env.inferred_padding repr
   | _ -> assert false
-
-let proj_to_iterator_exn proj_env p =
-  match Map.find_exn proj_env.proj_to_index (proj_repr proj_env p) with
-  | Iterator s -> s
-  | _ -> invalid_arg "proj_to_iterator_exn"
 
 let product_dim_iterators proj_env =
   Map.to_alist proj_env.product_dim
