@@ -31,8 +31,9 @@ type fetch_op =
       (** Fills in the numbers where the rightmost axis is contiguous. Primes shape inference to
           require the assigned tensor to have the same number of elements as the array, but in case
           of "leaky" shape inference, will loop over the values. This unrolls all assignments and
-          should be used only for small arrays. Consider using {!Context.set_values} instead for
-          larger arrays. *)
+          should be used only for small arrays: a larger array is host data, which [Tensor] makes of
+          a literal longer than [limit_constant_fill_size]. A node to be written from the host
+          ([Context.set_values]) is data-backed, not a literal. *)
   | Range_over_offsets
       (** Fills in the offset number of each cell, i.e. how many cells away it is from the
           beginning, in the logical representation of the tensor node. (The actual in-memory
@@ -1768,8 +1769,10 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
           @@ Utils.User_error
                [%string
                  "Constant_fill size is too large to unroll for %{Tn.debug_name array} (size: \
-                  %{size#Int}, limit: %{limit_constant_fill_size#Int}), either increase \
-                  ocannl_limit_constant_fill_size or use Context.set_values instead"];
+                  %{size#Int}, limit: %{limit_constant_fill_size#Int}): either increase \
+                  ocannl_limit_constant_fill_size, or build the values as host data -- a literal \
+                  built while the limit is below its size is host-backed, and a node to be set \
+                  with Context.set_values is built as mutable data (Operation.init ~mutable_:true)"];
         default_padding_before array
         @@ Low_level.unroll_dims dims ~body:(fun idcs ~offset ->
             set array idcs @@ Constant values.(offset % size))
