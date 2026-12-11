@@ -376,13 +376,13 @@ let%op layer_norm ~label ?(epsilon = 1e-5) () x =
   (* gamma and beta are learned, but initialized to good defaults *)
   ({ gamma = 1. } *. normalized) + { beta = 0. }
 
-let%op transformer_encoder_block ~label ~num_heads ~d_k ~d_v ~d_ff ?(epsilon = 1e-5)
+let%op transformer_encoder_block ~label ~num_heads ~d_k ~d_v ~d_ff ?epsilon
     ?(pos_embed = No_pos_embed) () =
   let mha = multi_head_attention ~label:("mha" :: label) ~num_heads ~d_k ~d_v ~pos_embed () in
   (* Standard 2-layer FFN: expand to d_ff then contract back to d_model *)
   let ffn = mlp ~label:("ffn" :: label) ~hid_dims:[ d_ff ] () in
-  let ln1 = layer_norm ~label:("ln1" :: label) ~epsilon () in
-  let ln2 = layer_norm ~label:("ln2" :: label) ~epsilon () in
+  let ln1 = layer_norm ~label:("ln1" :: label) ?epsilon () in
+  let ln2 = layer_norm ~label:("ln2" :: label) ?epsilon () in
   fun ~(train_step : Tensor.t option) input ->
     let x1 = ln1 (input + mha ~train_step input) in
     ln2 (x1 + ffn x1)
@@ -390,15 +390,15 @@ let%op transformer_encoder_block ~label ~num_heads ~d_k ~d_v ~d_ff ?(epsilon = 1
 (** Decoder-only transformer block: masked self-attention + FFN with post-norm LayerNorm. Like
     {!transformer_encoder_block} but accepts a [~mask] parameter for causal masking. No
     cross-attention — suitable for autoregressive language models. *)
-let%op decoder_only_block ~label ~num_heads ~d_k ~d_v ~d_ff ?(epsilon = 1e-5) ?(dropout_rate = 0.0)
+let%op decoder_only_block ~label ~num_heads ~d_k ~d_v ~d_ff ?epsilon ?(dropout_rate = 0.0)
     ?mask_fill ?(pos_embed = No_pos_embed) () =
   let masked_mha =
     multi_head_attention ~label:("masked_mha" :: label) ~num_heads ~d_k ~d_v ~dropout_rate
       ?mask_fill ~pos_embed ()
   in
   let ffn = mlp ~label:("ffn" :: label) ~hid_dims:[ d_ff ] () in
-  let ln1 = layer_norm ~label:("ln1" :: label) ~epsilon () in
-  let ln2 = layer_norm ~label:("ln2" :: label) ~epsilon () in
+  let ln1 = layer_norm ~label:("ln1" :: label) ?epsilon () in
+  let ln2 = layer_norm ~label:("ln2" :: label) ?epsilon () in
   fun ~(train_step : Tensor.t option) x ~(mask : Tensor.t) ->
     let x1 = ln1 (x + masked_mha ~train_step ~mask x) in
     ln2 (x1 + ffn x1)
@@ -433,7 +433,7 @@ let%op cross_attention ~label ~num_heads ~d_k ~d_v ?temperature ?(dropout_rate =
   let attn_weights = dropout ~rate:dropout_rate () ~train_step attn_weights in
   { w_o } * (attn_weights +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ])
 
-let%op transformer_decoder_block ~label ~num_heads ~d_k ~d_v ~d_ff ?(epsilon = 1e-5) ?mask_fill
+let%op transformer_decoder_block ~label ~num_heads ~d_k ~d_v ~d_ff ?epsilon ?mask_fill
     ?(pos_embed = No_pos_embed) () =
   (* RoPE is applied to self-attention only, not cross-attention. *)
   let masked_mha =
@@ -443,32 +443,32 @@ let%op transformer_decoder_block ~label ~num_heads ~d_k ~d_v ~d_ff ?(epsilon = 1
   let cross_mha = cross_attention ~label:("cross_mha" :: label) ~num_heads ~d_k ~d_v () in
   (* Standard 2-layer FFN: expand to d_ff then contract back to d_model *)
   let ffn = mlp ~label:("ffn" :: label) ~hid_dims:[ d_ff ] () in
-  let ln1 = layer_norm ~label:("ln1" :: label) ~epsilon () in
-  let ln2 = layer_norm ~label:("ln2" :: label) ~epsilon () in
-  let ln3 = layer_norm ~label:("ln3" :: label) ~epsilon () in
+  let ln1 = layer_norm ~label:("ln1" :: label) ?epsilon () in
+  let ln2 = layer_norm ~label:("ln2" :: label) ?epsilon () in
+  let ln3 = layer_norm ~label:("ln3" :: label) ?epsilon () in
   fun ~(train_step : Tensor.t option) target ~(enc_output : Tensor.t) ~(mask : Tensor.t) ->
     let x1 = ln1 (target + masked_mha ~train_step ~mask target) in
     let x2 = ln2 (x1 + cross_mha ~train_step x1 ~enc_output) in
     ln3 (x2 + ffn x2)
 
-let%op transformer_encoder ~label ~num_layers ~num_heads ~d_k ~d_v ~d_ff ?(epsilon = 1e-5)
+let%op transformer_encoder ~label ~num_layers ~num_heads ~d_k ~d_v ~d_ff ?epsilon
     ?(pos_embed = No_pos_embed) () =
   let layers =
     List.init num_layers ~f:(fun i ->
         transformer_encoder_block
           ~label:(("layer" ^ Int.to_string i) :: label)
-          ~num_heads ~d_k ~d_v ~d_ff ~epsilon ~pos_embed ())
+          ~num_heads ~d_k ~d_v ~d_ff ?epsilon ~pos_embed ())
   in
   fun ~(train_step : Tensor.t option) x ->
     List.fold layers ~init:x ~f:(fun x layer -> layer ~train_step x)
 
-let%op transformer_decoder ~label ~num_layers ~num_heads ~d_k ~d_v ~d_ff ?(epsilon = 1e-5)
-    ?mask_fill ?(pos_embed = No_pos_embed) () =
+let%op transformer_decoder ~label ~num_layers ~num_heads ~d_k ~d_v ~d_ff ?epsilon ?mask_fill
+    ?(pos_embed = No_pos_embed) () =
   let layers =
     List.init num_layers ~f:(fun i ->
         transformer_decoder_block
           ~label:(("layer" ^ Int.to_string i) :: label)
-          ~num_heads ~d_k ~d_v ~d_ff ~epsilon ?mask_fill ~pos_embed ())
+          ~num_heads ~d_k ~d_v ~d_ff ?epsilon ?mask_fill ~pos_embed ())
   in
   fun ~(train_step : Tensor.t option) target ~(enc_output : Tensor.t) ~(mask : Tensor.t) ->
     List.fold layers ~init:target ~f:(fun x layer -> layer ~train_step x ~enc_output ~mask)
