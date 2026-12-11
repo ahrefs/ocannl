@@ -5,3 +5,11 @@ bias gradient: every record of the probed code reads as it did before the probes
 embedding scatter: the applied copy holds the partials' record, minted there: true
 embedding scatter: the probed code's store holds the same nodes after the probes: true
 embedding scatter: every record of the probed code reads as it did before the probes: true
+hoisted stage: schedule_legality of the split and the stage: leaves its input's nodes and records as they were: true
+hoisted stage: op_legality of the stage over the split: leaves its input's nodes and records as they were: true
+hoisted stage: the applied copy holds the packed tile's record, minted there: true
+hoisted stage: the probed code's store holds the same nodes after the probes: true
+hoisted stage: every record of the probed code reads as it did before the probes: true
+scatter packets: the applied copy holds the scatter mask's record, minted there: true
+scatter packets: the probed code's store holds the same nodes after the probes: true
+scatter packets: every record of the probed code reads as it did before the probes: true
