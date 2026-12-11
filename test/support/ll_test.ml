@@ -1164,6 +1164,13 @@ let interpret ?(launch = []) ?(strict = false) memory (llc : LL.t) =
   in
   stmt (env_of launch) llc
 
+(** [scalar_fallbacks llc] is [llc] with each [Tile_mma] replaced by its scalar fallback, which
+    computes the same cells: the form {!interpret} and [optimize] take. *)
+let rec scalar_fallbacks (llc : LL.t) : LL.t =
+  match llc with
+  | LL.Tile_mma { fallback; _ } -> scalar_fallbacks fallback
+  | _ -> LL.map_stmt_bodies ~stmt:scalar_fallbacks llc
+
 (** {1 Claims}
 
     A hand-built-IR test reaches the claim surface the same way every other test does, by

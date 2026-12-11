@@ -27,7 +27,7 @@
    control guards on another node: it is contracted, and its values match.
 
    Values are small integers, compared exactly, through [Ll_test.interpret] (a [Tile_mma] through
-   its scalar fallback). *)
+   its scalar fallback); [interpret_gather_parity] pins its gather reading to a compiled routine. *)
 
 open Base
 open Ocannl.Operation.DSL_modules
@@ -36,22 +36,15 @@ open Verdict.Claims
 module Sched = Ir.Schedule
 
 let node = node_factory ~first_id:2721000 ~dims:[| 2 |] ()
-let seq_all = function [] -> LL.Noop | s :: tl -> List.fold tl ~init:s ~f:seq
 
 let scope_ids llc =
   let ids = ref [] in
   walk llc ~on_scope:(fun (id : LL.scope_id) -> ids := id :: !ids);
   List.rev !ids
 
-(* The interpreter does not take a [Tile_mma]; its scalar fallback computes the same cells. *)
-let rec unmma (llc : LL.t) : LL.t =
-  match llc with
-  | LL.Tile_mma { fallback; _ } -> unmma fallback
-  | _ -> LL.map_stmt_bodies ~stmt:unmma llc
-
 let interpreted ~inputs ~read llc =
   let memory = interp_memory inputs in
-  interpret memory (unmma llc);
+  interpret memory (scalar_fallbacks llc);
   Array.concat (List.map read ~f:(fun tn -> Array.copy (Hashtbl.find_exn memory tn)))
 
 let refusal f =
@@ -106,7 +99,8 @@ let () =
   p "written_nodes still counts the guarded body's write" (Set.mem written other)
 
 (* [bound_inside]: [for over: acc[0] += 1; if (scope { local = 0; for s: if (s < 1) local += acc[0]
-   } < 100) obs[over] = 1]. The guarded read sits under [s < 1], the write under no guard. *)
+   } < 2) obs[over] = 1]. The guarded read sits under [s < 1], the write under no guard. The scope
+   reads 1, then 2, so the guard takes both branches only if the read happens. *)
 let () =
   let acc = node ~dims:[| 1 |] "priv_acc" and obs = node "priv_obs" and tmp = node "priv_scope" in
   List.iter [ acc; obs ] ~f:materialize;
@@ -115,11 +109,11 @@ let () =
   let id = LL.get_scope tmp in
   let program cond =
     loop_n over 2
-      (seq_all
+      (LL.unflat_lines
          [
            set acc [| fixed 0 |] (add (get acc [| fixed 0 |]) (c 1.));
            set obs [| iter over |] (c 0.);
-           if_ (cmp_at Ops.single Ops.Cmplt cond (c 100.)) (set obs [| iter over |] (c 1.));
+           if_ (cmp_at Ops.single Ops.Cmplt cond (c 2.)) (set obs [| iter over |] (c 1.));
          ])
   in
   let scoped =
@@ -140,7 +134,7 @@ let () =
     (Option.exists refused ~f:(String.is_substring ~substring:"sit under differing If guards"));
   p_all2 "the program reads the accumulator inside the condition"
     (interpreted ~inputs:[ (acc, [| 0. |]) ] ~read:[ acc; obs ] scoped)
-    [| 2.; 1.; 1. |] ~f:Float.equal
+    [| 2.; 1.; 0. |] ~f:Float.equal
 
 (* [touches_outside_tile]: [for r: (d += a * b over i, j, k); obs[r] = <a read of d>], tensorized at
    [i, j, k]. The read of [d] between the nest's runs is either a guard's condition or a gather's

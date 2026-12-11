@@ -10731,6 +10731,17 @@
   (env_var OCANNL_BACKEND))
  (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context))
 
+; gh-ocannl-2721: Ll_test.interpret's Get_dynamic reading, pinned to the configured backend.
+
+(test
+ (name interpret_gather_parity)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules interpret_gather_parity)
+ (libraries base ocannl arrayjit.verdict ll_test))
+
 ; gh-ocannl-2538: isolated kernel JSON identity (written tensors and launch geometry) on a live
 ; fixture where a companion tensor moves between launches and launch ordinals swap.
 
