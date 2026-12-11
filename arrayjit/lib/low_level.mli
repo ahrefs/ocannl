@@ -2036,11 +2036,12 @@ val hermetic_copy : ?optimize_ctx:optimize_ctx -> optimized -> optimized
     builds, and the passes of [specialize_proc] (placement decisions, reconciliation, hosted
     constant inits, among others) -- but [specialize_proc] takes its own {!copy_traced_store} at
     entry, so those writes stay in its private copy whoever calls it; no schedule transform calls
-    it. No type enforces this; [test/operations/probe_record_isolation] pins it for [Split_reduce]
-    under the split-reduce probes, the scatter form included; for the packed tile and the scatter
-    mask it is held by reading. A transform that must update an existing node's record breaks the
-    invariant, and its probes must take {!copy_traced_store} instead. Row Y5 of gh-ocannl-2666
-    (immutable analysis records) retires both copies and the question. *)
+    it. No type enforces this; [test/operations/probe_record_isolation] pins it for each of the
+    three: [Split_reduce] under the split-reduce probes (the scatter form included), a hoisted
+    [Stage] under its legality probes, and the scatter mask under the tuner's packetized fission. A
+    transform that must update an existing node's record breaks the invariant, and its probes must
+    take {!copy_traced_store} instead. Row Y5 of gh-ocannl-2666 (immutable analysis records) retires
+    both copies and the question. *)
 
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)

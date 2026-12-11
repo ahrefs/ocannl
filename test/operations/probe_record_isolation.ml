@@ -4,23 +4,31 @@
    one it minted in the same application -- the invariant stated beside [hermetic_copy] in
    low_level.mli.
 
-   Two legs, each over code lowered as a compile would hand it to its transform, each snapshotting
-   every traced record before its probes and reading them again after. The first runs the
-   split-reduce search's probes over a bias gradient [for b, s, o: g[o] += dy[b,s,o]]:
-   [Autotune.split_reduce_sites] (which runs the split and its interchanges on hermetic copies),
-   then [Sched.schedule_legality] and [Sched.op_legality] over the site's prelude, and the prelude
-   applied to a hermetic copy, which mints the partials' record in the copy only. The second runs
-   the probes of a [Split_reduce] of an embedding gradient's scatter (the gh-466 form), which WRITES
-   the record of the partials it mints ([zeroed_out]): [Sched.split_reduce_hoist],
-   [Sched.op_legality], [Sched.schedule_legality], and the op applied to a hermetic copy.
+   Four legs over the three record-writing transforms of schedule.ml, each over code lowered as a
+   compile would hand it to its transform, each snapshotting every traced record before its probes
+   and reading them again after. The first runs the split-reduce search's probes over a bias
+   gradient [for b, s, o: g[o] += dy[b,s,o]]: [Autotune.split_reduce_sites] (which runs the split
+   and its interchanges on hermetic copies), then [Sched.schedule_legality] and [Sched.op_legality]
+   over the site's prelude, and the prelude applied to a hermetic copy, which mints the partials'
+   record in the copy only. The second runs the probes of a [Split_reduce] of an embedding
+   gradient's scatter (the gh-466 form), which WRITES the record of the partials it mints
+   ([zeroed_out]): [Sched.split_reduce_hoist], [Sched.op_legality], [Sched.schedule_legality], and
+   the op applied to a hermetic copy. The third (gh-ocannl-2692) runs a hoisted [Stage] of a
+   host-initialized constant behind a [Split] of its loop, which WRITES the record of the packed
+   tile it mints ([read_only]): [Sched.schedule_legality] of the pair, [Sched.op_legality] of the
+   stage over the split applied to a hermetic copy (whose records are still the probed code's), and
+   the pair applied to a hermetic copy. The fourth (gh-ocannl-2692) runs the tuner's packetized
+   fission ([Sched.fission_segmented ~scatter_packets:true] under the GPU preset, on a hermetic
+   copy, as the autotuner's sketch derivation does) over an id-selected embedding scatter, whose
+   row-owned rewrite WRITES the record of the scatter mask it mints ([has_assignment],
+   [read_by_other], [is_accessing]).
 
-   Discriminating: each leg's applied copy holds the partials' minted record, which the probed code
-   does not, and the second leg's reads [zeroed_out]. Isolation: after the probes, the probed code's
+   Discriminating: each leg's applied copy holds its minted node's record, which the probed code
+   does not, showing the fields its transform writes. Isolation: after the probes, the probed code's
    store holds the same nodes and every record reads as before them; a transform writing an existing
    node's record would move one, through whichever copy it wrote. The verdicts the probes return are
-   not this test's business. Not covered: the other two record-writing transforms, [Stage]'s packed
-   tile ([read_only]) and the scatter-mask rewrite -- the invariant holds there by reading.
-   Structural only: nothing here runs. *)
+   not this test's business. Structural only: nothing here runs; the fourth leg schedules for a GPU
+   (the GPU preset under no hardware limits) whatever the backend. *)
 
 open Base
 open Ocannl
@@ -52,19 +60,22 @@ let records (store : LL.traced_store) =
   |> List.map ~f:(fun (tn, r) -> (tn.Ir.Tnode.uid, reading r))
   |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
 
-let is_partials (tn : Ir.Tnode.t) = List.mem tn.Ir.Tnode.label "partials" ~equal:String.equal
+let labelled label (tn : Ir.Tnode.t) = List.mem tn.Ir.Tnode.label label ~equal:String.equal
 
-(* [probes opt] runs a leg's probes on [opt] and returns its op(s) applied to a hermetic copy;
-   [minted_ok] is what the partials' record minted in that copy must show. *)
-let leg ~name ~minted_ok (opt : LL.optimized) ~probes =
+(* [probes opt] runs a leg's probes on [opt] and returns the code its transform(s) produced on
+   hermetic copies; [minted] is the label of the node the transform mints, how the claim names its
+   record, and what that record must show there. *)
+let leg ~name ~minted:(label, what, minted_ok) (opt : LL.optimized) ~probes =
   let before = records opt.LL.traced_store in
-  let applied : LL.optimized = probes opt in
+  let applied : LL.optimized list = probes opt in
   let minted =
-    Hashtbl.to_alist applied.LL.traced_store
+    List.concat_map applied ~f:(fun (a : LL.optimized) -> Hashtbl.to_alist a.LL.traced_store)
     |> List.filter ~f:(fun (tn, _) -> not (Hashtbl.mem opt.LL.traced_store tn))
   in
-  p_exists (name ^ ": the applied copy holds the partials' record, minted there") minted
-    ~f:(fun (tn, r) -> is_partials tn && minted_ok r);
+  p_exists
+    (name ^ ": the applied copy holds " ^ what ^ ", minted there")
+    minted
+    ~f:(fun (tn, r) -> labelled label tn && minted_ok r);
   let after = records opt.LL.traced_store in
   p
     (name ^ ": the probed code's store holds the same nodes after the probes")
@@ -106,7 +117,7 @@ let () =
   Train.set_materialized g;
   let opt = capture (named "pri_bias" (Train.grad_update loss)) in
   leg ~name:"bias gradient"
-    ~minted_ok:(fun _ -> true)
+    ~minted:("partials", "the partials' record", fun _ -> true)
     opt
     ~probes:(fun opt ->
       match
@@ -115,13 +126,13 @@ let () =
       with
       | None ->
           p "the bias gradient is a split-reduce site" false;
-          opt
+          []
       | Some site ->
           p "the bias gradient is a split-reduce site" true;
           let prelude = Autotune.split_reduce_prelude [ (site, 32) ] in
           ignore (Sched.schedule_legality opt prelude : (Sched.optop * Sched.op_verdict) list);
           List.iter prelude ~f:(fun op -> ignore (Sched.op_legality opt op : Sched.op_verdict));
-          Sched.apply prelude (LL.hermetic_copy opt))
+          [ Sched.apply prelude (LL.hermetic_copy opt) ])
 
 (* Leg 2: [schedule_split_reduce]'s embedding fixture; its gradient is a [Set_dynamic] scatter. *)
 let vocab = 5
@@ -160,7 +171,7 @@ let () =
   let opt = capture ~ctx (named "pri_embedding" (Train.grad_update loss)) in
   Context.release ctx;
   leg ~name:"embedding scatter"
-    ~minted_ok:(fun r -> r.LL.zeroed_out)
+    ~minted:("partials", "the partials' record", fun r -> r.LL.zeroed_out)
     opt
     ~probes:(fun opt ->
       let stmt = List.find_exn (LL.flat_lines [ opt.LL.llc ]) ~f:(has_scatter grad) in
@@ -169,4 +180,99 @@ let () =
       ignore (Sched.split_reduce_hoist opt op : Ir.Indexing.symbol list);
       ignore (Sched.op_legality opt op : Sched.op_verdict);
       ignore (Sched.schedule_legality opt [ op ] : (Sched.optop * Sched.op_verdict) list);
-      Sched.apply [ op ] (LL.hermetic_copy opt))
+      [ Sched.apply [ op ] (LL.hermetic_copy opt) ])
+
+(* Leg 3: [frozen_master_pack]'s panel shape: a materialized host-initialized constant read by a
+   pointwise op, its loop split by 16 and the inner loop the tile loop of a hoisted stage. *)
+let stage_n = 64
+
+let () =
+  let m =
+    NTDSL.ndarray (values ~n:stage_n ~stride:211) ~label:[ "pri_m" ] ~output_dims:[ stage_n ]
+      ~top_down_prec:false ()
+  in
+  Ir.Tnode.update_prec m.Tensor.value Ir.Ops.single;
+  Train.set_materialized m.Tensor.value;
+  let%op pri_sq = m *. m in
+  Train.set_materialized pri_sq.Tensor.value;
+  let opt = capture (named "pri_stage" (Train.forward pri_sq)) in
+  leg ~name:"hoisted stage"
+    ~minted:("packed", "the packed tile's record", fun r -> r.LL.read_only)
+    opt
+    ~probes:(fun opt ->
+      let axis =
+        match List.find_exn (Ll_test.nest_paths opt.LL.llc) ~f:(fun p -> List.length p = 1) with
+        | [ i ] -> i
+        | _ -> assert false
+      in
+      let split, _, inner = Sched.split ~axis ~factor:16 ~outer:LL.Serial ~inner:LL.Serial in
+      let stage =
+        Sched.Stage
+          {
+            source = m.Tensor.value;
+            tile_loops = [ inner ];
+            shared = false;
+            cooperative = None;
+            hoisted = true;
+            swizzle = None;
+            pad_stride = None;
+            pipeline_depth = 1;
+            tile_prec = None;
+          }
+      in
+      ignore (Sched.schedule_legality opt [ split; stage ] : (Sched.optop * Sched.op_verdict) list);
+      ignore
+        (Sched.op_legality (Sched.apply [ split ] (LL.hermetic_copy opt)) stage : Sched.op_verdict);
+      [ Sched.apply [ split; stage ] (LL.hermetic_copy opt) ])
+
+(* Leg 4: [autotune_seeded_singles]'s scatter fixture: an embedding gradient selected by uint32 ids,
+   sized for the row-owned rewrite (32 to 1024 channels, at least 32 rows and 128 tokens). *)
+let limits = Ir.Backend_intf.no_hardware_limits
+
+let () =
+  let batch = 2 and seq = 64 and vocab = 64 and d_model = 32 in
+  let ids =
+    let open Stdlib.Bigarray in
+    let g = Genarray.create Int32 c_layout [| batch; seq |] in
+    for b = 0 to batch - 1 do
+      for s = 0 to seq - 1 do
+        Genarray.set g [| b; s |] (Int32.of_int_trunc (((b * seq) + s) % vocab))
+      done
+    done;
+    TDSL.wrap ~l:"pri_sp_ids" ~b:[ batch; seq ] ~o:[] (Ir.Ndarray.as_array Ir.Ops.Uint32 g) ()
+  in
+  let onehot = Nn_blocks.one_hot_of_ids ~num_classes:vocab ids in
+  let wte =
+    Operation.init ~l:"pri_sp_wte" ~prec:Ir.Ops.single ~i:[ vocab ] ~o:[ d_model ]
+      ~f:(fun _ -> 0.)
+      ~grad_spec:Tensor.Require_grad ()
+  in
+  let coeff =
+    NTDSL.ndarray
+      (values ~n:(batch * seq * d_model) ~stride:389)
+      ~label:[ "pri_sp_coeff" ] ~batch_dims:[ batch; seq ] ~output_dims:[ d_model ] ()
+  in
+  let%op pri_sp_emb = wte * onehot in
+  let%op pri_sp_loss = (pri_sp_emb *. coeff) ++ "...|... => |->0" in
+  Train.set_materialized (Option.value_exn ~here:[%here] wte.Tensor.diff).Tensor.grad;
+  let opt = capture (named "pri_scatter_packets" (Train.grad_update pri_sp_loss)) in
+  (* The rewrite's parallelism floor is a config key; state its reference value so an ambient
+     setting cannot make the leg decline. *)
+  Utils.with_stated_config
+    [ ("gpu_schedule_min_parallel", "64") ]
+    (fun () ->
+      leg ~name:"scatter packets"
+        ~minted:
+          ( "scatter_mask",
+            "the scatter mask's record",
+            fun r -> r.LL.has_assignment && r.LL.read_by_other && r.LL.is_accessing )
+        opt
+        ~probes:(fun opt ->
+          let _, tuples =
+            Sched.fission_segmented ~scatter_packets:true ~promote_locals:true
+              ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits)
+              ~preset:(Sched.default_gpu ~limits) ~zero_sched:(Sched.zero_expansion ~limits)
+              ~static_indices:(Ir.Indexing.bound_symbols Ir.Indexing.Empty)
+              (LL.hermetic_copy opt)
+          in
+          List.concat_map tuples ~f:(fun (_, pre, _, post) -> [ pre; post ])))

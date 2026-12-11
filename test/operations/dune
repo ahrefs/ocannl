@@ -14259,7 +14259,8 @@
  (modules privatize_rekey_scope)
  (libraries base stdio arrayjit.verdict ll_test test_utils arrayjit.ir))
 
-; gh-ocannl-2625: the split-reduce probes, run on Low_level.hermetic_copy, leave the probed
+; gh-ocannl-2625, gh-ocannl-2692: the probes of the three record-writing schedule transforms
+; (Split_reduce, hoisted Stage, scatter packets), run on Low_level.hermetic_copy, leave the probed
 ; code's traced records as they were.
 
 (test
@@ -14274,6 +14275,7 @@
   ocannl
   arrayjit.verdict
   ll_test
+  arrayjit.utils
   arrayjit.context
   arrayjit.autotune)
  (preprocess
