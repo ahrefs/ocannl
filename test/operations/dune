@@ -13622,7 +13622,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules packed_prec_probe)
- (libraries base pprint arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
+ (libraries base arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
 
 (test
  ; cc-vector-width: independent -- claims are cache-key completeness and search/replay outcomes,
