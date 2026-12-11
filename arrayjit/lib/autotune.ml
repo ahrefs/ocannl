@@ -3407,9 +3407,10 @@ let ranking_transaction_rate ~limits =
 
 (* The ranking score's occupancy policy (gh-ocannl-1600, {!Ir.Cost_model.occupancy}): config
    [model_workgroup_bytes_per_multiprocessor] -- workgroup bytes per multiprocessor, or [none]: no
-   occupancy factor, the residency fallback included, and no coalesced leaves in {!model_default} --
-   over the backend's advisory [workgroup_bytes_per_multiprocessor]; a backend that publishes no
-   table (CUDA) leaves the residency fallback ([Auto], gh-ocannl-2516). An [Untimed] reading, like
+   occupancy factor, the residency fallback included, and so no occupancy route to coalesced leaves
+   in {!model_default} ({!ranks_coalesced_with}'s staged-copy route stays) -- over the backend's
+   advisory [workgroup_bytes_per_multiprocessor]; a backend that publishes no table (CUDA) leaves
+   the residency fallback ([Auto], gh-ocannl-2516). An [Untimed] reading, like
    {!ranking_capacity}. *)
 let ranking_workgroup_capacity ~limits : CM.occupancy_policy =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in

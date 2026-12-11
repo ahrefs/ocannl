@@ -123,7 +123,12 @@ let () =
     let r_wav = comp opt_wave limits_with_residency /. comp opt_wave limits_no_residency in
     Stdio.printf "%.6f %.6f %.6f\n%!" r_big r_bnd r_wav;
     Stdlib.exit 0);
-  if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "noocc-gate-tag" then (
+  if
+    Array.length Stdlib.Sys.argv >= 2
+    && List.mem
+         [ "noocc-gate-tag"; "explicit-policy-gate-tag" ]
+         Stdlib.Sys.argv.(1) ~equal:String.equal
+  then (
     let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
     let w = NTDSL.init ~l:"gt_w" ~prec:Ir.Ops.single ~o:[ 64 ] ~i:[ 64 ] ~f:cell () in
     let x = NTDSL.init ~l:"gt_x" ~prec:Ir.Ops.single ~o:[ 64 ] ~i:[ 64 ] ~f:cell () in
@@ -155,15 +160,34 @@ let () =
         workgroup_bytes_per_multiprocessor = None;
       }
     in
-    let tag =
+    let tag ?(seed_gate = Autotune.Min_reduction 32) () =
       match
-        Autotune.seeded_plan ~min_reduction:32 ~facts:BI.cuda_facts ~limits:cuda_like
-          ~accum_prec:Fn.id ~static_indices:[] base
+        Autotune.seeded_plan ~seed_gate ~facts:BI.cuda_facts ~limits:cuda_like ~accum_prec:Fn.id
+          ~static_indices:[] base
       with
       | Some { Autotune.sp_start = Some { gate_tag; _ }; _ } -> gate_tag
       | _ -> "none"
     in
-    Stdio.printf "%s\n%!" tag;
+    (if String.equal Stdlib.Sys.argv.(1) "noocc-gate-tag" then Stdio.printf "%s\n%!" (tag ())
+     else
+       (* gh-ocannl-2724: a caller's explicit occupancy policy, on a gate otherwise priced like
+          [cuda_like]'s readings. *)
+       let explicit wg_capacity =
+         tag
+           ~seed_gate:
+             (Autotune.Ranked
+                {
+                  Ir.Cost_model.no_rates.preset with
+                  capacity = Some 0;
+                  scalar_rate = cuda_like.issue_rate;
+                  dram_rate = cuda_like.dram_bandwidth;
+                  fill = Autotune.ranking_fill_model ~limits:cuda_like;
+                  wg_capacity;
+                })
+           ()
+       in
+       List.iter [ Ir.Cost_model.Auto; Capacity 65536; Disabled ] ~f:(fun wg ->
+           Stdio.printf "%s\n%!" (explicit wg)));
     Stdlib.exit 0)
 
 let fresh_tn =
@@ -1038,4 +1062,43 @@ let () =
         && (not (String.equal off "none"))
         && (not (String.equal d off))
         && String.is_substring off ~substring:"occ=off"
+    | _ -> false);
+  (* gh-ocannl-2724: an explicit occupancy policy on a [Ranked] gate is authoritative -- the
+     resolved form a caller passes, where on master an explicit [wg_capacity = None] consulted
+     [model_workgroup_bytes_per_multiprocessor] again. Under [none] only the configured gate (above)
+     resolves to [Disabled]; an explicit [Auto] keeps the residency fallback and its tag, and each
+     explicit policy tags the same with and without the key. *)
+  let explicit_tags flags =
+    let ((status, stdout, _) as child) = Fresh_process.run ("explicit-policy-gate-tag" :: flags) in
+    match (status, String.split_lines stdout) with
+    | Unix.WEXITED 0, [ auto; capacity; disabled ] -> Some (auto, capacity, disabled)
+    | _ ->
+        Fresh_process.report ~label:"explicit-policy-gate-tag" child;
+        None
+  in
+  let explicit_default = explicit_tags [ "--ocannl_model_workgroup_bytes_per_multiprocessor=" ] in
+  let explicit_off = explicit_tags [ "--ocannl_model_workgroup_bytes_per_multiprocessor=none" ] in
+  let occ_off tag = String.is_substring tag ~substring:"occ=off" in
+  List.iter
+    [ ("default", explicit_default); ("none", explicit_off) ]
+    ~f:(fun (key, tags) ->
+      Option.iter tags ~f:(fun (a, c, d) ->
+          Stdio.eprintf
+            "explicit-policy tags under %s: Auto [%s] Capacity [%s] Disabled [%s] (not part of the \
+             golden)\n"
+            key a c d));
+  p
+    "an explicit occupancy policy on a Ranked gate is authoritative: under \
+     model_workgroup_bytes_per_multiprocessor=none an explicit Auto or capacity keeps its tag, and \
+     only Disabled tags occ=off"
+    (match (explicit_default, explicit_off) with
+    | Some (auto, capacity, disabled), Some (auto_off, capacity_off, disabled_off) ->
+        let derived t = not (String.is_empty t || String.equal t "none") in
+        derived auto && derived capacity && derived disabled && String.equal auto auto_off
+        && String.equal capacity capacity_off
+        && String.equal disabled disabled_off
+        && (not (occ_off auto))
+        && (not (occ_off capacity))
+        && String.is_substring capacity ~substring:"wg_capacity=65536"
+        && occ_off disabled
     | _ -> false)
