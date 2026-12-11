@@ -2229,6 +2229,15 @@ let rows_to_row_or_vars (rows : row_group) : (row, dim list * (row_var * provena
 
 let row_of_var v prov = { beg_dims = []; dims = []; bcast = Row_var v; prov }
 
+(* The equation closing the row variable [v] to no axes. *)
+let close_row_var_empty ~origin v prov =
+  Row_eq
+    {
+      r1 = row_of_var v prov;
+      r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
+      origin;
+    }
+
 let unsolved_constraints env =
   let dims = Utils.Tree_map.to_alist env.dim_env in
   let rows = Utils.Tree_map.to_alist env.row_env in
@@ -2258,15 +2267,7 @@ let check_empty_row ~origin r =
       else
         raise @@ Shape_error ("check_empty_row: row is not empty (beg_dims)", [ Row_mismatch [ r ] ])
   | Row_var v ->
-      if List.is_empty r.beg_dims then
-        [
-          Row_eq
-            {
-              r1 = row_of_var v r.prov;
-              r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov = r.prov };
-              origin;
-            };
-        ]
+      if List.is_empty r.beg_dims then [ close_row_var_empty ~origin v r.prov ]
       else raise @@ Shape_error ("check_empty_row: row is not empty", [ Row_mismatch [ r ] ])
 
 let s_dim_one_in_entry v ~value (in_ : dim_entry) : _ * dim_entry =
@@ -2784,12 +2785,7 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
       when (not stored) && List.length beg_dims + List.length dims = List.length exact_dims ->
         Settled
           (Env_result.make
-             (Row_eq
-                {
-                  r1 = row_of_var v r.prov;
-                  r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov = r.prov };
-                  origin;
-                }
+             (close_row_var_empty ~origin v r.prov
               :: List.map2_exn exact_dims (beg_dims @ dims) ~f:(fun d1 d2 ->
                   Dim_eq { d1; d2; origin })
              @ extras)
@@ -2857,15 +2853,7 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
     | Exact dims when List.length dims = List.length all_dims ->
         (* Case 2: Exact dims has same length as all_dims - derive pairwise equations *)
         let dim_eqs = List.map2_exn dims all_dims ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin }) in
-        let row_eqs =
-          List.map row_vars ~f:(fun (v, prov) ->
-              Row_eq
-                {
-                  r1 = row_of_var v prov;
-                  r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
-                  origin;
-                })
-        in
+        let row_eqs = List.map row_vars ~f:(fun (v, prov) -> close_row_var_empty ~origin v prov) in
         Env_result.make (dim_eqs @ row_eqs) env
     | Total_elems { numerator = Num_elems n; divided_by; keep_axis } -> (
         (* Case 3: Total_elems with known numerator *)
@@ -2932,16 +2920,7 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : row_group) (constr :
     match last with
     | { beg_dims = []; dims = []; bcast = Broadcastable; prov = _ } -> continue env
     | { beg_dims = []; dims = []; bcast = Row_var v; prov } when prov_has_kind `Input prov ->
-        Env_result.prepend
-          [
-            Row_eq
-              {
-                r1 = row_of_var v prov;
-                r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
-                origin;
-              };
-          ]
-          (continue env)
+        Env_result.prepend [ close_row_var_empty ~origin v prov ] (continue env)
     | { beg_dims = []; dims = []; bcast = Row_var v; prov } when prov_has_kind `Output prov ->
         Env_result.make
           (Row_eq
@@ -3525,6 +3504,7 @@ let zero_waits ~stage held env v =
 let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : constraint_ list * _ =
   let dim1 : dim = subst_dim env @@ fst eq and dim2 : dim = subst_dim env @@ snd eq in
   let held = Dim_eq { d1 = dim1; d2 = dim2; origin } in
+  let mismatch msg = Shape_error (msg, [ Dim_mismatch [ dim1; dim2 ] ]) in
   (* Two windows over one extent say their inputs coincide, and their outputs need not: the basis
      rule is not injective, so [1_(bcast_if_1)] and [1_default] under [default] kernels both derive
      a [default] input. The size equation is a whole-dim equation, which would equate the outputs'
@@ -3558,7 +3538,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
               settling.settled <- true;
               (held :: constrs, env')))
     | `Defer -> ([ held ], env)
-    | `Refuse msg -> raise @@ Shape_error (msg, [ Dim_mismatch [ dim1; dim2 ] ])
+    | `Refuse msg -> raise @@ mismatch msg
   in
   (* Several tags satisfy the equation. [default] suits every window, but a bound on the variable or
      a nested window can rule it out, so it goes first and the rest follow. A candidate must bind
@@ -3599,12 +3579,26 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
         settling.settled <- Option.is_some fit;
         match fit with None -> ([ held ], env) | Some result -> result)
   in
+  (* The bases a solved side leaves the open one: none refuses the equation with [conflict], one
+     decides it, and [settle_open] tries several in turn. *)
+  let solve_by_bases ~conflict ~solve ?(settle = solve) bases =
+    match bases with
+    | [] -> raise @@ mismatch conflict
+    | [ basis ] -> solve basis
+    | bases -> settle_open bases ~solve:settle
+  in
+  (* Settling a window's output on [basis] solves it, then re-unifies the equation it sizes. *)
+  let then_reunify solve basis =
+    let constrs, env = solve basis in
+    let more, env = unify_dim ~stage origin (dim1, dim2) env in
+    (constrs @ more, env)
+  in
   match (dim1, dim2) with
   | Dim { d = d1; basis = b1; _ }, Dim { d = d2; basis = b2; _ } when not (String.equal b1 b2) ->
       (* Strict equality checks sizes too, even against the broadcast top. Do not blame its tag when
          the extents already disagree (gh-ocannl-2132). *)
       let reason = if d1 = d2 then "different bases" else "different sizes" in
-      raise @@ Shape_error ("solved dimensions for axis: " ^ reason, [ Dim_mismatch [ dim1; dim2 ] ])
+      raise @@ mismatch ("solved dimensions for axis: " ^ reason)
   | Dim { d = d1; basis = _; _ }, Dim { d = d2; basis = _; _ } when d1 = d2 ->
       (* Basis is total now: equality of two solved dims requires both equal size and equal tag (the
          preceding arm already rejected unequal tags). There is no unspecified ([None]) side to
@@ -3617,10 +3611,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
          requiring equal basis tags). Distinct symbols and [Sym] vs. concrete [Dim] fall through to
          the final mismatch arm. *)
       if String.equal b1 b2 then ([], env)
-      else
-        raise
-        @@ Shape_error
-             ("solved dimensions for axis: different bases", [ Dim_mismatch [ dim1; dim2 ] ])
+      else raise @@ mismatch "solved dimensions for axis: different bases"
   | Var v1, Var v2 when equal_dim_var v1 v2 -> ([], env)
   (* Two arms, not an or-pattern: a guard failing on the first alternative would skip the second. An
      arm that rewrites the equation into an equivalent one passes [settling] on, so a window or a
@@ -3644,23 +3635,11 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       if s.d >= 0 && s.d % stride = 0 then
         let d = s.d / stride in
         let solve_over basis = unify_dim ?settling ~stage origin (get_dim ~d ~basis (), over) env in
-        match
-          window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
-              String.equal (stride_input_basis ~stride extent) s.basis)
-        with
-        | [] ->
-            raise
-            @@ Shape_error ("stride: conflicting dimension bases", [ Dim_mismatch [ dim1; dim2 ] ])
-        | [ basis ] -> solve_over basis
-        | bases ->
-            settle_open bases ~solve:(fun basis ->
-                let constrs, env = solve_over basis in
-                let more, env = unify_dim ~stage origin (dim1, dim2) env in
-                (constrs @ more, env))
-      else
-        raise
-        @@ Shape_error
-             ("solved dimensions for axis: incompatible stride", [ Dim_mismatch [ dim1; dim2 ] ])
+        solve_by_bases ~conflict:"stride: conflicting dimension bases" ~solve:solve_over
+          ~settle:(then_reunify solve_over)
+          (window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
+               String.equal (stride_input_basis ~stride extent) s.basis))
+      else raise @@ mismatch "solved dimensions for axis: incompatible stride"
   | ( Affine
         { stride; over = Dim s; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ },
       dim )
@@ -3684,22 +3663,11 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       if numerator >= 0 && numerator % stride = 0 then
         let d = (numerator / stride) + 1 in
         let solve_over basis = unify_dim ?settling ~stage origin (get_dim ~d ~basis (), over) env in
-        match window_output_bases ~size:d ~input:s ~kernel:k with
-        | [] ->
-            raise
-            @@ Shape_error
-                 ( "convolution: conflicting dimension bases between stride and kernel",
-                   [ Dim_mismatch [ dim1; dim2 ] ] )
-        | [ basis ] -> solve_over basis
-        | bases ->
-            settle_open bases ~solve:(fun basis ->
-                let constrs, env = solve_over basis in
-                let more, env = unify_dim ~stage origin (dim1, dim2) env in
-                (constrs @ more, env))
-      else
-        raise
-        @@ Shape_error
-             ("solved dimensions for axis: incompatible stride", [ Dim_mismatch [ dim1; dim2 ] ])
+        solve_by_bases
+          ~conflict:"convolution: conflicting dimension bases between stride and kernel"
+          ~solve:solve_over ~settle:(then_reunify solve_over)
+          (window_output_bases ~size:d ~input:s ~kernel:k)
+      else raise @@ mismatch "solved dimensions for axis: incompatible stride"
   | Affine { stride; over = Dim s; conv = Some { dilation; kernel; use_padding = false }; _ }, Dim i
   | Dim i, Affine { stride; over = Dim s; conv = Some { dilation; kernel; use_padding = false }; _ }
     -> (
@@ -3707,7 +3675,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
          effective_kernel_span effective_kernel_span = input_size - stride * (output_size - 1) *)
       let span = i.d - (stride * (s.d - 1)) in
       match kernel_size_of_span ~dilation ~span with
-      | Some k -> (
+      | Some k ->
           (* The sizes pick the kernel's size, and the rule its tag, as for an open output. The
              equation is re-unified with the kernel solved, for the identity's basis
              (gh-ocannl-1824: a kernel solved before the equation met the solved arms' check, one
@@ -3728,19 +3696,11 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
             | _ when phys_equal env' env -> ([ held ], env')
             | _ -> (constrs @ [ held ], env')
           in
-          match window_kernel_bases ~stride ~dilation ~size:k ~input:i ~extent:s with
-          | [] ->
-              raise
-              @@ Shape_error
-                   ( "convolution: conflicting dimension bases between stride and kernel",
-                     [ Dim_mismatch [ dim1; dim2 ] ] )
-          | [ basis ] -> solve_kernel basis
-          | bases -> settle_open bases ~solve:solve_kernel)
-      | None ->
-          raise
-          @@ Shape_error
-               ( "solved dimensions for axis: cannot infer kernel dimension",
-                 [ Dim_mismatch [ dim1; dim2 ] ] ))
+          solve_by_bases
+            ~conflict:"convolution: conflicting dimension bases between stride and kernel"
+            ~solve:solve_kernel
+            (window_kernel_bases ~stride ~dilation ~size:k ~input:i ~extent:s)
+      | None -> raise @@ mismatch "solved dimensions for axis: cannot infer kernel dimension")
   | ( Affine { stride = s1; over = o1; conv = None | Some { use_padding = true; _ }; _ },
       Affine { stride = s2; over = o2; conv = None | Some { use_padding = true; _ }; _ } ) ->
       (* A padded window or a plain affine reads [input = s * o = s * (o - 1) + s]: its span is its
@@ -3893,12 +3853,10 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       let basis_of solved =
         match reduce_solved_basis solved with
         | Some b -> b
-        | None ->
-            raise
-            @@ Shape_error ("concat: conflicting dimension bases", [ Dim_mismatch [ dim1; dim2 ] ])
+        | None -> raise @@ mismatch "concat: conflicting dimension bases"
       in
       let basis_x = basis_of solved_x and basis_y = basis_of solved_y in
-      let exceed () = raise @@ Shape_error (concat_excess_msg, [ Dim_mismatch [ dim1; dim2 ] ]) in
+      let exceed () = raise @@ mismatch concat_excess_msg in
       match (rest_x, rest_y) with
       | [], [] ->
           unify_dim ~stage origin
@@ -3972,9 +3930,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
             (not (String.equal basis_x default_basis))
             && (not (String.equal basis_y default_basis))
             && not (String.equal basis_x basis_y)
-          then
-            raise
-            @@ Shape_error ("concat: conflicting dimension bases", [ Dim_mismatch [ dim1; dim2 ] ]);
+          then raise @@ mismatch "concat: conflicting dimension bases";
           let with_residual rest sum basis =
             let r = sum - common in
             let claims = not (String.equal basis default_basis) in
@@ -3995,15 +3951,11 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       let solved_basis =
         match reduce_solved_basis solved with
         | Some b -> b
-        | None ->
-            raise
-            @@ Shape_error ("concat: conflicting dimension bases", [ Dim_mismatch [ dim1; dim2 ] ])
+        | None -> raise @@ mismatch "concat: conflicting dimension bases"
       in
       let residual = n.d - sum in
-      if residual < 0 then raise @@ Shape_error (concat_excess_msg, [ Dim_mismatch [ dim1; dim2 ] ]);
-      let conflict () =
-        raise @@ Shape_error ("concat: conflicting dimension bases", [ Dim_mismatch [ dim1; dim2 ] ])
-      in
+      if residual < 0 then raise @@ mismatch concat_excess_msg;
+      let conflict () = raise @@ mismatch "concat: conflicting dimension bases" in
       (* The residual takes [n]'s own tag, the only basis the whole sum can meet [n] under once
          solved: a solved claim other than [n]'s is refused now, as the fully solved arm below
          refuses it later, [n]'s [default] included (gh-ocannl-2191; merging the claim into the
@@ -4083,17 +4035,14 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       (* gh-490 v1: reconciling a concatenation's component sum with a symbolic extent requires
          symbolic arithmetic; fail fast rather than defer forever. (A concat whose components cancel
          structurally against another concat's [Sym] components is already handled above.) *)
-      raise
-      @@ Shape_error
-           ( "concat axis cannot be equated with a symbolic dimension",
-             [ Dim_mismatch [ dim1; dim2 ] ] )
+      raise @@ mismatch "concat axis cannot be equated with a symbolic dimension"
   | Concat _, _ | _, Concat _ ->
       (* Concat against a not-yet-reducible dimension (e.g. an unresolved affine): defer rather than
          reject, so a later substitution can make progress. *)
       ([ Dim_eq { d1 = dim1; d2 = dim2; origin } ], env)
-  | dim1, dim2 ->
+  | _ ->
       (* Note: at the unify_dim phase, it's strict equality (no broadcasting). *)
-      raise @@ Shape_error ("solved dimensions for axis: mismatch", [ Dim_mismatch [ dim1; dim2 ] ])
+      raise @@ mismatch "solved dimensions for axis: mismatch"
 
 let drop_from_end l n = List.rev @@ List.drop (List.rev l) n
 let take_from_end (l : dim list) (n : int) : dim list = List.rev @@ List.take (List.rev l) n
@@ -4137,6 +4086,10 @@ let format_param_sites sites =
       in
       Some ("parameters " ^ String.concat ~sep:", " parts, true)
 
+(* The refusal of parameter axes nothing sized; [what] names them and what became of them. *)
+let hidden_dims_error what trace =
+  Shape_error ("You forgot to specify the hidden dimension(s): " ^ what, trace)
+
 let check_parameter_outputs env =
   List.iter !parameter_outputs ~f:(fun (r, origin) ->
       let sized = subst_row env r in
@@ -4147,9 +4100,8 @@ let check_parameter_outputs env =
           | None -> "parameter output row"
         in
         raise
-        @@ Shape_error
-             ( [%string "You forgot to specify the hidden dimension(s): %{who} closed empty"],
-               [ Constraint_failed (Terminal_row (true, r, origin)); Row_mismatch [ sized ] ] ))
+        @@ hidden_dims_error (who ^ " closed empty")
+             [ Constraint_failed (Terminal_row (true, r, origin)); Row_mismatch [ sized ] ])
 
 let used_in_spec_or_compose = ref (Set.empty (module Row_var))
 let used_in_pointwise = ref (Set.empty (module Row_var))
@@ -4551,16 +4503,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
              closing binding must come SECOND here to be processed FIRST next round (same idiom as
              [solve_row_ineq]'s stage-6 branch); otherwise the re-emitted equation reproduces the
              pair against the still-unsolved variable and the fixpoint stalls. *)
-          ( [
-              Row_eq { r1; r2; origin };
-              Row_eq
-                {
-                  r1 = row_of_var v1 r1.prov;
-                  r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov = r1.prov };
-                  origin;
-                };
-            ],
-            env )
+          ([ Row_eq { r1; r2; origin }; close_row_var_empty ~origin v1 r1.prov ], env)
         else ([ Row_eq { r1; r2; origin } ], env)
       else
         let result = unify_suffix ([], env) dims1 dims2 @@ min dims1_l dims2_l in
@@ -5385,15 +5328,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
   match (res, opnd) with
   | ({ bcast = Row_var v; prov; _ }, _ | _, { bcast = Row_var v; prov; _ }) when is_stage6b_up stage
     ->
-      ( Row_ineq { res; opnd; origin }
-        :: Row_eq
-             {
-               r1 = row_of_var v prov;
-               r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
-               origin;
-             }
-        :: ineqs,
-        env )
+      (Row_ineq { res; opnd; origin } :: close_row_var_empty ~origin v prov :: ineqs, env)
   | res, opnd when equal_row res opnd -> ([], env)
   | { bcast = Row_var res_v; _ }, { bcast = Row_var opnd_v; _ } when equal_row_var res_v opnd_v ->
       let res_l = res_dims_l + res_beg_dims_l and opnd_l = opnd_dims_l + opnd_beg_dims_l in
@@ -5632,9 +5567,6 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                     stride_offset = _;
                   },
                 Dim s' )
-              when (stride * (s.d - 1)) + effective_kernel_span ~dilation ~kernel_size:k.d <> s'.d
-              ->
-                get_bcast_dim ~d:1 ~site:50 ()
             | ( Dim s',
                 Affine
                   {
@@ -5936,6 +5868,12 @@ let with_dim_trace v trace =
   | Dim_mismatch [ Var v' ] :: _ when equal_dim_var v v' -> trace
   | _ -> Dim_mismatch [ Var v ] :: trace
 
+(* [bounds] describes what sizing bounds the parameter axes [who] still have. *)
+let left_unsized_error ~who ~plural bounds trace =
+  let verb = if plural then "are" else "is" in
+  let bound_desc = match bounds with [] -> "no sizing bound" | xs -> String.concat ~sep:", " xs in
+  hidden_dims_error [%string "%{who} %{verb} left unsized (%{bound_desc})"] trace
+
 (* gh-ocannl-1508, gh-ocannl-2680: a parameter dimension still open at the final stage. When what
    kept it open is a fixed-index lower bound -- [At_least_dim] is minted only for the fixed-index
    axes of einsum specs ([Shape.einsum_slot_spec_to_dims_bio]) -- the generic "hidden dimension"
@@ -5968,7 +5906,6 @@ let unresolved_param_dim_error ?(origin = []) env v trace =
         format_param_who ~unnamed:"an unnamed parameter axis" ~constrained:"an axis"
           (collect_dim_param_sites ~origin env v)
       in
-      let verb = if plural then "are" else "is" in
       let bounds =
         match entry with
         | Some (Bounds_dim { glb; opnd; res; _ }) ->
@@ -5980,21 +5917,13 @@ let unresolved_param_dim_error ?(origin = []) env v trace =
               ]
         | _ -> []
       in
-      let bound_desc =
-        match bounds with [] -> "no sizing bound" | xs -> String.concat ~sep:", " xs
-      in
-      Shape_error
-        ( [%string
-            "You forgot to specify the hidden dimension(s): %{who} %{verb} left unsized \
-             (%{bound_desc})"],
-          with_dim_trace v trace )
+      left_unsized_error ~who ~plural bounds (with_dim_trace v trace)
 
 let unresolved_param_row_error ?(origin = []) env v trace =
   let who, plural =
     format_param_who ~unnamed:"an unnamed parameter row" ~constrained:"a row"
       (collect_row_param_sites ~origin env v)
   in
-  let verb = if plural then "are" else "is" in
   let bounds =
     match find_row env.row_env v with
     | Some (Bounds_row { glb; constr; opnd; res; _ }) ->
@@ -6014,11 +5943,7 @@ let unresolved_param_row_error ?(origin = []) env v trace =
           ]
     | _ -> []
   in
-  let bound_desc = match bounds with [] -> "no sizing bound" | xs -> String.concat ~sep:", " xs in
-  Shape_error
-    ( [%string
-        "You forgot to specify the hidden dimension(s): %{who} %{verb} left unsized (%{bound_desc})"],
-      trace )
+  left_unsized_error ~who ~plural bounds trace
 
 let%debug5_sexp rec close_dim_terminal ~deferred_dims ~(stage : stage) ~is_param origin env
     (dim : dim) : constraint_ list =
@@ -6124,6 +6049,15 @@ let counter_accepts_blocks env counter blocks =
       | At_least_dim { d_min; _ } -> blocks >= d_min)
   | Some _ -> false
 
+(* The variables a dimension variable's [entry] links it to: its [res] and [opnd] bounds and its
+   GLB's variables, or its solution's. A bound component is closed under these links. *)
+let bound_links env (entry : dim_entry option) =
+  let vars d = Set.to_list (vars_of_dim (subst_dim env d)) in
+  match entry with
+  | Some (Bounds_dim { res; opnd; glb; _ }) -> res @ opnd @ Option.value_map glb ~default:[] ~f:vars
+  | Some (Solved_dim d) -> vars d
+  | None -> []
+
 (* gh-ocannl-2370: whether [v]'s unresolved bound component, through [res], [opnd] and GLB links,
    reaches a parameter's axis. Stage 7 does not close such an axis to its minimum first
    (gh-ocannl-2236), so the minimum is no prediction of its size. *)
@@ -6132,14 +6066,9 @@ let in_param_bound_component env v =
     | [] -> false
     | v :: rest when Set.mem seen v -> go seen rest
     | v :: rest -> (
-        let seen = Set.add seen v in
-        let vars d = Set.to_list (vars_of_dim (subst_dim env d)) in
         match find_dim env.dim_env v with
         | Some (Bounds_dim { is_in_param = true; _ }) -> true
-        | Some (Bounds_dim { res; opnd; glb; _ }) ->
-            go seen (res @ opnd @ Option.value_map glb ~default:[] ~f:vars @ rest)
-        | Some (Solved_dim d) -> go seen (vars d @ rest)
-        | None -> go seen rest)
+        | entry -> go (Set.add seen v) (bound_links env entry @ rest))
   in
   go dim_var_set_empty [ v ]
 
@@ -6272,6 +6201,70 @@ let close_to_glb_by_role ?own env origin ~r1 ~glb =
   | None -> [ Row_eq { r1; r2 = glb; origin } ]
   | Some (template, ineqs) -> Row_eq { r1; r2 = template; origin } :: ineqs
 
+(* [eliminate_row_constraint]'s reading of the GLB of [v]'s row, whose flanks are [beg_dims] and
+   [dims]: [(glb, pending_glb, from_refuted)]. [glb] is the GLB its arms inspect. [pending_glb] is
+   the bound the round-up arms must wait for: an open tail is as unresolved as a variable in a
+   flank, since axes may still arrive there (gh-ocannl-1961). [from_refuted]: [glb] is a refuted
+   GLB's flank. *)
+let%track5_sexp elimination_glb env v ~beg_dims ~dims (constr : row_constraint) (glb : row option) :
+    row option * row option * bool =
+  (* If glb is not provided from context, try to get it from the row environment. This is critical
+     for non-terminal shapes where GLBs are populated through inequalities but wouldn't otherwise be
+     available until Stage 6. However, we only use the environment GLB if it has fully resolved
+     dimensions (no dimension variables), as partially resolved GLBs can prevent proper constraint
+     resolution. *)
+  let flanks_known (glb : row) = known_dims_product (glb.beg_dims @ glb.dims) in
+  let unless_tail_open (glb : row) = Option.some_if (not (is_broadcastable glb.bcast)) glb in
+  (* gh-ocannl-2035: a GLB the rank facts refute says nothing about [v]'s rank, but its trailing
+     flank still bounds [v]'s last axes, as [v]'s alignment against it does at any rank. A row that
+     must take axes reads that flank, or the axes it takes can contradict it: a draw fills it, and a
+     fixed total takes it when it holds the total. A row free to close empty has no use for it. *)
+  let refuted_flank (glb : row) =
+    let flank : row = { beg_dims = []; dims = glb.dims; bcast = Broadcastable; prov = glb.prov } in
+    match
+      ( glb.dims,
+        try Some (fst @@ reduce_row_constraint constr ~beg_dims ~dims)
+        with Shape_error _ | Given_up -> None )
+    with
+    | [], _ -> None
+    | _, Some (Total_elems { numerator = Strided_var { round_up = true; _ }; divided_by = []; _ })
+      ->
+        Some flank
+    | _, Some (Total_elems { numerator = Num_elems n; divided_by = []; _ }) -> (
+        match collect_factors glb.dims with Some (d, []) when d = n -> Some flank | _ -> None)
+    | _, Some (Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; _ }) -> (
+        match collect_factors glb.dims with
+        | Some (d, []) when lo <= d && d <= hi -> Some flank
+        | _ -> None)
+    | _ -> None
+  in
+  match glb with
+  | Some ctx_glb ->
+      (* gh-ocannl-1868: a GLB handed down by the caller can be as unresolved as one read from the
+         environment below. It stays available to the arms that only inspect its shape, but the
+         round-up arms must not take it for settled. *)
+      let ctx_glb = subst_row env ctx_glb in
+      ( Some ctx_glb,
+        (if flanks_known ctx_glb then unless_tail_open ctx_glb else Some ctx_glb),
+        false )
+  | None -> (
+      match find_row env.row_env v with
+      | Some (Bounds_row { glb = Some env_glb; _ }) ->
+          (* We need to substitute environment dimensions into the GLB to see if it's resolved *)
+          let env_glb = subst_row env env_glb in
+          if rank_refutes_glb v env_glb then
+            match refuted_flank env_glb with
+            | Some flank when flanks_known flank -> (Some flank, None, true)
+            | Some flank -> (None, Some flank, false)
+            | None -> (None, None, false)
+          else if flanks_known env_glb then (Some env_glb, unless_tail_open env_glb, false)
+          else
+            (* GLB has unresolved dimension variables or collect_factors failed: bounds exist but
+               are still pending (gh-509 task 5) -- round-up guesses below must wait for them to
+               resolve rather than committing prematurely. *)
+            (None, Some env_glb, false)
+      | _ -> (None, None, false))
+
 (* Both elimination functions terminate with no depth bound (gh-ocannl-2678):
    [eliminate_rows_constraint] is non-recursive -- in [flatten_now], when [v] is unique among
    [row_vars], flattening every sibling leaves one [Row_var] and dispatches directly to
@@ -6311,73 +6304,7 @@ let%track5_sexp rec eliminate_row_constraint ~deferred_dims stage origin ~(glb :
   | { bcast = Broadcastable; _ } -> keep_constr ()
   | { beg_dims; dims; bcast = Row_var v; prov } -> (
       let r1 = row_of_var v prov in
-      (* If glb is not provided from context, try to get it from the row environment. This is
-         critical for non-terminal shapes where GLBs are populated through inequalities but wouldn't
-         otherwise be available until Stage 6. However, we only use the environment GLB if it has
-         fully resolved dimensions (no dimension variables), as partially resolved GLBs can prevent
-         proper constraint resolution. *)
-      let flanks_known (glb : row) = known_dims_product (glb.beg_dims @ glb.dims) in
-      let unless_tail_open (glb : row) = Option.some_if (not (is_broadcastable glb.bcast)) glb in
-      (* gh-ocannl-2035: a GLB the rank facts refute says nothing about [v]'s rank, but its trailing
-         flank still bounds [v]'s last axes, as [v]'s alignment against it does at any rank. A row
-         that must take axes reads that flank, or the axes it takes can contradict it: a draw fills
-         it, and a fixed total takes it when it holds the total. A row free to close empty has no
-         use for it. *)
-      let refuted_flank (glb : row) =
-        let flank : row =
-          { beg_dims = []; dims = glb.dims; bcast = Broadcastable; prov = glb.prov }
-        in
-        match
-          ( glb.dims,
-            try Some (fst @@ reduce_row_constraint constr ~beg_dims ~dims)
-            with Shape_error _ | Given_up -> None )
-        with
-        | [], _ -> None
-        | ( _,
-            Some
-              (Total_elems { numerator = Strided_var { round_up = true; _ }; divided_by = []; _ }) )
-          ->
-            Some flank
-        | _, Some (Total_elems { numerator = Num_elems n; divided_by = []; _ }) -> (
-            match collect_factors glb.dims with Some (d, []) when d = n -> Some flank | _ -> None)
-        | _, Some (Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; _ }) -> (
-            match collect_factors glb.dims with
-            | Some (d, []) when lo <= d && d <= hi -> Some flank
-            | _ -> None)
-        | _ -> None
-      in
-      (* [pending_glb]: the bound the round-up arms must wait for. An open tail is as unresolved as
-         a variable in a flank: axes may still arrive there (gh-ocannl-1961). [from_refuted]: [glb]
-         is a refuted GLB's flank. *)
-      let glb, pending_glb, from_refuted =
-        match glb with
-        | Some ctx_glb ->
-            (* gh-ocannl-1868: a GLB handed down by the caller can be as unresolved as one read from
-               the environment below. It stays available to the arms that only inspect its shape,
-               but the round-up arms must not take it for settled. *)
-            let ctx_glb = subst_row env ctx_glb in
-            ( Some ctx_glb,
-              (if flanks_known ctx_glb then unless_tail_open ctx_glb else Some ctx_glb),
-              false )
-        | None -> (
-            match find_row env.row_env v with
-            | Some (Bounds_row { glb = Some env_glb; _ }) ->
-                (* We need to substitute environment dimensions into the GLB to see if it's
-                   resolved *)
-                let env_glb = subst_row env env_glb in
-                if rank_refutes_glb v env_glb then
-                  match refuted_flank env_glb with
-                  | Some flank when flanks_known flank -> (Some flank, None, true)
-                  | Some flank -> (None, Some flank, false)
-                  | None -> (None, None, false)
-                else if flanks_known env_glb then (Some env_glb, unless_tail_open env_glb, false)
-                else
-                  (* GLB has unresolved dimension variables or collect_factors failed: bounds exist
-                     but are still pending (gh-509 task 5) -- round-up guesses below must wait for
-                     them to resolve rather than committing prematurely. *)
-                  (None, Some env_glb, false)
-            | _ -> (None, None, false))
-      in
+      let glb, pending_glb, from_refuted = elimination_glb env v ~beg_dims ~dims constr glb in
       let glb_pending = Option.is_some pending_glb in
       let glb_has_axes =
         Option.exists glb ~f:(fun glb -> not (List.is_empty (glb.beg_dims @ glb.dims)))
@@ -6390,7 +6317,7 @@ let%track5_sexp rec eliminate_row_constraint ~deferred_dims stage origin ~(glb :
         if guess then opt_row_error ();
         (* Close the bare row variable to empty Broadcastable; the original row's beg_dims is
            preserved at substitution time by s_row_one's uniform composition. *)
-        Row_eq { r1; r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov }; origin }
+        close_row_var_empty ~origin v prov
       in
       (* Note: the reduced constraint applies to just the row variable. *)
       match reduce_row_constraint constr ~beg_dims ~dims with
@@ -6742,15 +6669,7 @@ let%track5_sexp eliminate_rows_constraint ~deferred_dims stage origin ~glb (rows
               let other_eqs : constraint_ list =
                 List.concat_map other_vars ~f:(fun ((v, prov) as vp) ->
                     if unconditional_close || (may_close_early && closeable vp) then
-                      let r1 = row_of_var v prov in
-                      [
-                        Row_eq
-                          {
-                            r1;
-                            r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov };
-                            origin;
-                          };
-                      ]
+                      [ close_row_var_empty ~origin v prov ]
                     else [])
               in
               let kept_is_unique =
@@ -6819,9 +6738,7 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
       let r1 : row = row_of_var v prov in
       (* Close the bare row variable to empty Broadcastable; the original row's beg_dims is
          preserved through substitution via s_row_one's uniform composition. *)
-      let no_further_axes =
-        Row_eq { r1; r2 = { beg_dims = []; dims = []; bcast = Broadcastable; prov }; origin }
-      in
+      let no_further_axes = close_row_var_empty ~origin v prov in
       match entry_for_closing env v with
       | Some (Bounds_row { is_in_param; glb = None; constr = Unconstrained; _ })
         when is_stage4_up stage ->
@@ -6995,7 +6912,6 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
   | Row_var v -> (
       let dim_eqs = process_dims beg_dims @ process_dims dims in
       let r1 : row = row_of_var v prov in
-      let empty_broadcastable : row = { beg_dims = []; dims = []; bcast = Broadcastable; prov } in
       (* When an arm closes the row variable but the row still has unresolved dim vars (whose
          elimination may be deferred to a later stage, e.g. the [At_least_dim 1] guess-to-1 at stage
          7), re-emit the [Shape_row] so those vars get revisited: consuming the constraint here
@@ -7020,13 +6936,13 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
              broadcast the result in, not silently widen it (the gh-ocannl-540 cast-twin trap). *)
           let closing =
             if is_in_param || is_resolve_at_use v then close_to_glb_by_role env origin ~r1 ~glb
-            else [ Row_eq { r1; r2 = empty_broadcastable; origin } ]
+            else [ close_row_var_empty ~origin v prov ]
           in
           Env_result.make (keep @ closing @ dim_eqs) env
       | Some (Bounds_row { constr = Unconstrained; _ }) when not final ->
           Env_result.make (Shape_row (r, origin) :: dim_eqs) env
       | Some (Bounds_row { constr = Unconstrained; _ }) when final ->
-          Env_result.make (keep @ (Row_eq { r1; r2 = empty_broadcastable; origin } :: dim_eqs)) env
+          Env_result.make (keep @ (close_row_var_empty ~origin v prov :: dim_eqs)) env
       | Some
           (Bounds_row
              {
@@ -7087,8 +7003,7 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
           in
           Env_result.prepend keep (Env_result.append res dim_eqs)
       | Some (Solved_row _) -> assert false
-      | _ when final ->
-          Env_result.make (keep @ (Row_eq { r1; r2 = empty_broadcastable; origin } :: dim_eqs)) env
+      | _ when final -> Env_result.make (keep @ (close_row_var_empty ~origin v prov :: dim_eqs)) env
       | _ -> Env_result.make (Shape_row (r, origin) :: dim_eqs) env)
 
 let empty_env =
@@ -7384,17 +7299,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
         | [] -> seen
         | v :: rest when Set.mem seen v -> parameter_bounds seen rest
         | v :: rest ->
-            let seen = Set.add seen v in
-            let more =
-              match find_dim env.dim_env v with
-              | Some (Bounds_dim { res; opnd; glb; _ }) ->
-                  res @ opnd
-                  @ Option.value_map glb ~default:[] ~f:(fun d ->
-                      Set.to_list (vars_of_dim (subst_dim env d)))
-              | Some (Solved_dim d) -> Set.to_list (vars_of_dim (subst_dim env d))
-              | None -> []
-            in
-            parameter_bounds seen (more @ rest)
+            parameter_bounds (Set.add seen v) (bound_links env (find_dim env.dim_env v) @ rest)
       in
       let parameter_axes =
         List.filter_map entries ~f:(function
@@ -8241,22 +8146,30 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
     proj_equation list =
   (* The difference between to_proj and dim_to_proj is that here we do not have a projection
      environment. *)
-  let rec to_proj : dim -> proj = function
-    | Var v when Map.mem proj_axis_env v -> Solved (Map.find_exn proj_axis_env v)
-    | Dim { d = 0; _ } -> Solved (Fixed_idx 0)
-    | Dim ({ proj_id = Some proj_id; _ } as solved_dim) -> Proj (proj_id, solved_dim)
-    | Dim { d = 1; proj_id = None; _ } ->
+  (* [where] names the conversion in its refusals. *)
+  let dim_leaf ~where (solved_dim : solved_dim) : proj =
+    match solved_dim with
+    | { d = 0; _ } -> Solved (Fixed_idx 0)
+    | { proj_id = Some proj_id; _ } -> Proj (proj_id, solved_dim)
+    | { d = 1; proj_id = None; _ } ->
         (* d=1 dims created during constraint solving don't need iteration *)
         Solved (Fixed_idx 0)
-    | Dim { d; basis; proj_id = None; _ } ->
+    | { d; basis; proj_id = None; _ } ->
         raise
         @@ Shape_error
-             ("to_proj: Dim without proj_id (d=" ^ Int.to_string d ^ ", basis=" ^ basis ^ ")", [])
-    | Sym ({ sym_proj_id = Some proj_id; _ } as s) ->
+             (where ^ ": Dim without proj_id (d=" ^ Int.to_string d ^ ", basis=" ^ basis ^ ")", [])
+  in
+  let sym_leaf ~where (s : sym_dim) : proj =
+    match s.sym_proj_id with
+    | Some proj_id ->
         (* Symbolic axes iterate at their maximum extent until launch-time binding lands. *)
         Proj (proj_id, solved_dim_of_sym s)
-    | Sym ({ sym_proj_id = None; _ } as s) ->
-        raise @@ Shape_error ("to_proj: Sym without proj_id", [ Dim_mismatch [ Sym s ] ])
+    | None -> raise @@ Shape_error (where ^ ": Sym without proj_id", [ Dim_mismatch [ Sym s ] ])
+  in
+  let rec to_proj : dim -> proj = function
+    | Var v when Map.mem proj_axis_env v -> Solved (Map.find_exn proj_axis_env v)
+    | Dim solved_dim -> dim_leaf ~where:"to_proj" solved_dim
+    | Sym s -> sym_leaf ~where:"to_proj" s
     | Affine { stride; over; conv = None; stride_offset } ->
         (* Strided iteration: no convolution *)
         Conv_input { stride; over = to_proj over; conv = None; stride_offset; target_id = None }
@@ -8296,20 +8209,8 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
           }
     | d -> (
         match subst_dim ~keep_affine:true env d with
-        | Dim { d = 0; _ } -> Solved (Fixed_idx 0)
-        | Dim ({ proj_id = Some proj_id; _ } as solved_dim) -> Proj (proj_id, solved_dim)
-        | Dim { d = 1; proj_id = None; _ } ->
-            (* d=1 dims created during constraint solving don't need iteration *)
-            Solved (Fixed_idx 0)
-        | Dim { d; basis; proj_id = None; _ } ->
-            raise
-            @@ Shape_error
-                 ( "to_proj (subst): Dim without proj_id (d=" ^ Int.to_string d ^ ", basis=" ^ basis
-                   ^ ")",
-                   [] )
-        | Sym ({ sym_proj_id = Some proj_id; _ } as s) -> Proj (proj_id, solved_dim_of_sym s)
-        | Sym ({ sym_proj_id = None; _ } as s) ->
-            raise @@ Shape_error ("to_proj (subst): Sym without proj_id", [ Dim_mismatch [ Sym s ] ])
+        | Dim solved_dim -> dim_leaf ~where:"to_proj (subst)" solved_dim
+        | Sym s -> sym_leaf ~where:"to_proj (subst)" s
         | Var v when Map.mem proj_axis_env v -> Solved (Map.find_exn proj_axis_env v)
         | Var v -> Var v
         | Affine _ as affine -> to_proj affine
@@ -8488,33 +8389,38 @@ let unknown_projection proj_id d =
   @@ Shape_error
        ([%string "projection_of_solved_dims: unknown projection: %{proj_id#Proj_id} %{d#Int}"], [])
 
+let proj_repr proj_env p =
+  fst @@ Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:p ~rank:0
+
+(* The index of an axis whose projection id is [proj_id] and extent [d]: its class's index, or the
+   one position an extent of at most one has. *)
+let index_of_proj_id proj_env proj_id d =
+  match (d, Map.find proj_env.proj_to_index (proj_repr proj_env proj_id)) with
+  | _, Some i -> i
+  | (0 | 1), None -> Idx.Fixed_idx 0
+  | _ -> unknown_projection proj_id d
+
+(* Adds [coeff] times [idx] to the affine index accumulated in [symbols] and [offset]. *)
+let add_scaled ~symbols ~offset coeff : Idx.axis_index -> unit = function
+  | Idx.Fixed_idx i -> offset := !offset + (coeff * i)
+  | Idx.Sub_axis -> ()
+  | Idx.Iterator s -> symbols := (coeff, s) :: !symbols
+  | Idx.Affine { symbols = syms; offset = idx_offset } ->
+      symbols := List.map syms ~f:(fun (c, s) -> (coeff * c, s)) @ !symbols;
+      offset := !offset + (coeff * idx_offset)
+  | Idx.Concat syms -> symbols := List.map syms ~f:(fun s -> (coeff, s)) @ !symbols
+
 let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_index =
   let rec loop (proj : proj) : Idx.axis_index =
     match proj with
-    | Proj (proj_id, { d; _ }) -> (
-        let repr, _ =
-          Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:proj_id ~rank:0
-        in
-        match (d, Map.find proj_env.proj_to_index repr) with
-        | _, Some i -> i
-        | (0 | 1), None -> Idx.Fixed_idx 0
-        | _ -> unknown_projection proj_id d)
+    | Proj (proj_id, { d; _ }) -> index_of_proj_id proj_env proj_id d
     | Solved idx -> idx
     | Conv_input { stride; over; conv = None; stride_offset; target_id = _ } ->
         (* Strided iteration: skip kernel computation since no convolution *)
         let over_idx = loop over in
         let symbols = ref [] in
         let offset = ref stride_offset in
-
-        (* Expand over index - multiply by stride *)
-        (match over_idx with
-        | Idx.Fixed_idx i -> offset := !offset + (stride * i)
-        | Idx.Sub_axis -> ()
-        | Idx.Iterator s -> symbols := (stride, s) :: !symbols
-        | Idx.Affine { symbols = over_syms; offset = over_offset } ->
-            symbols := List.map over_syms ~f:(fun (c, s) -> (stride * c, s)) @ !symbols;
-            offset := !offset + (stride * over_offset)
-        | Idx.Concat syms -> symbols := List.map syms ~f:(fun s -> (stride, s)) @ !symbols);
+        add_scaled ~symbols ~offset stride over_idx;
 
         Idx.affine ~symbols:!symbols ~offset:!offset
     | Conv_input
@@ -8529,25 +8435,8 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
         let kernel_idx = loop kernel in
         let symbols = ref [] in
         let offset = ref stride_offset in
-
-        (* Expand over index - multiply by stride *)
-        (match over_idx with
-        | Idx.Fixed_idx i -> offset := !offset + (stride * i)
-        | Idx.Sub_axis -> ()
-        | Idx.Iterator s -> symbols := (stride, s) :: !symbols
-        | Idx.Affine { symbols = over_syms; offset = over_offset } ->
-            symbols := List.map over_syms ~f:(fun (c, s) -> (stride * c, s)) @ !symbols;
-            offset := !offset + (stride * over_offset)
-        | Idx.Concat syms -> symbols := List.map syms ~f:(fun s -> (stride, s)) @ !symbols);
-
-        (match kernel_idx with
-        | Idx.Fixed_idx i -> offset := !offset + (dilation * i)
-        | Idx.Sub_axis -> ()
-        | Idx.Iterator s -> symbols := (dilation, s) :: !symbols
-        | Idx.Affine { symbols = kernel_syms; offset = kernel_offset } ->
-            symbols := List.map kernel_syms ~f:(fun (c, s) -> (dilation * c, s)) @ !symbols;
-            offset := !offset + (dilation * kernel_offset)
-        | Idx.Concat syms -> symbols := List.map syms ~f:(fun s -> (dilation, s)) @ !symbols);
+        add_scaled ~symbols ~offset stride over_idx;
+        add_scaled ~symbols ~offset dilation kernel_idx;
 
         (* Subtract padding if use_padding is true *)
         let offset =
@@ -8567,9 +8456,7 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
 
             (* Check and update padding based on projection ID from over *)
             (let check_and_update_padding proj_id =
-               let repr, _ =
-                 Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:proj_id ~rank:0
-               in
+               let repr = proj_repr proj_env proj_id in
                let exceeded =
                  List.find
                    (Option.value ~default:[] @@ Map.find proj_env.resolved_padding repr)
@@ -8626,10 +8513,7 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
         (* For concatenation, collect all component iterators *)
         let syms =
           List.concat_map proj_dims ~f:(fun (proj_id, { d; _ }) ->
-              let repr, _ =
-                Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:proj_id ~rank:0
-              in
-              match (d, Map.find proj_env.proj_to_index repr) with
+              match (d, Map.find proj_env.proj_to_index (proj_repr proj_env proj_id)) with
               | _, Some (Idx.Iterator s) -> [ s ]
               | (0 | 1), _ -> []
               | _, Some (Idx.Fixed_idx _) -> []
@@ -8729,14 +8613,7 @@ let get_dim_index proj_env =
              ( "projection_of_solved_dims: still not fully inferred for variable "
                ^ Sexp.to_string_hum ([%sexp_of: dim_var] v),
                [ Dim_mismatch [ dim ] ] )
-    | Dim { proj_id = Some proj_id; d; _ } -> (
-        let repr, _ =
-          Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:proj_id ~rank:0
-        in
-        match (d, Map.find proj_env.proj_to_index repr) with
-        | _, Some i -> i
-        | (0 | 1), None -> Fixed_idx 0
-        | _ -> unknown_projection proj_id d)
+    | Dim { proj_id = Some proj_id; d; _ } -> index_of_proj_id proj_env proj_id d
     | Affine _ as dim -> get_proj_index proj_env (dim_to_proj proj_env dim)
     | Concat _ as dim -> get_proj_index proj_env (dim_to_proj proj_env dim)
   in
@@ -8982,14 +8859,10 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
         Set.mem named_reprs (repr_of p) || not (Set.mem shifted_components p));
   let projs = ref @@ Map.empty (module Proj_id) in
   let concat_reprs =
-    Set.of_list
-      (module Proj_id)
-      (Set.to_list !p_concat_components
-      |> List.map ~f:(fun p ->
-          fst @@ Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0))
+    Set.of_list (module Proj_id) (Set.to_list !p_concat_components |> List.map ~f:repr_of)
   in
   List.iter !p_solved ~f:(fun (p, idx) ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       if Idx.equal_axis_index idx (Idx.Fixed_idx 0) && Set.mem concat_reprs repr then ()
       else
         Utils.mref_add projs ~key:repr ~data:idx ~or_:(fun idx2 ->
@@ -9007,7 +8880,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   let conv_input_targets =
     Set.of_list (module Proj_id)
     @@ List.filter_map !p_conv_input ~f:(fun (p, _) ->
-        let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+        let repr = repr_of p in
         Some repr)
   in
   (* Likewise, a concatenated axis gets its index -- [Concat] over its components' iterators -- from
@@ -9019,11 +8892,11 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   let concat_target_reprs =
     Set.of_list (module Proj_id)
     @@ List.filter_map all_concat_targets ~f:(fun (p, _) ->
-        let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+        let repr = repr_of p in
         if Set.mem concat_reprs repr then None else Some repr)
   in
   List.iter !p_dims ~f:(fun (p, d) ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       (* Include d=1 if it's a concat component - they need iterators for proper Concat indexing *)
       let needs_iterator = Idx.iterated d || (d = 1 && Set.mem !p_concat_components p) in
       if needs_iterator && (not @@ Map.mem !projs repr) && not (Set.mem concat_target_reprs repr)
@@ -9038,12 +8911,12 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
                         %{d2#Int}"],
                      [] )));
   List.iter concat_dims ~f:(fun (p, d) ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       if not @@ Map.mem !product_dim repr then product_dim := Map.set !product_dim ~key:repr ~data:d);
   (* Create fresh iterators for product dimensions, EXCEPT for those that will get their index from
      Conv_input (they will be processed later). *)
   Map.iteri !product_dim ~f:(fun ~key:p ~data:_ ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       if not (Set.mem conv_input_targets repr) then
         Utils.mref_add_missing projs repr ~f:(fun () -> Idx.(Iterator (get_symbol ()))));
   Set.iter concat_reprs ~f:(fun repr ->
@@ -9060,8 +8933,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
        locked buffer read through it, so every entry is kept, and the check names the first that the
        demand exceeds (gh-ocannl-2041). *)
     Map.of_alist_multi (module Proj_id)
-    @@ List.map resolved_padding ~f:(fun (p, committed) ->
-        (fst @@ Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0, committed))
+    @@ List.map resolved_padding ~f:(fun (p, committed) -> (repr_of p, committed))
   in
   let inferred_padding = Hashtbl.create (module Proj_id) in
 
@@ -9107,17 +8979,23 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   (* Now create fresh iterators for product dimensions that still don't have an index. This is done
      after p_conv_input processing so Conv_input projections don't conflict. *)
   Map.iteri !product_dim ~f:(fun ~key:p ~data:_ ->
-      let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+      let repr = repr_of p in
       Utils.mref_add_missing projs repr ~f:(fun () -> Idx.(Iterator (get_symbol ()))));
 
+  (* Whether two indices index alike: an [Iterator] equals the [Concat] of that one iterator. *)
+  let same_index idx1 idx2 =
+    Idx.equal_axis_index idx1 idx2
+    ||
+    match (idx1, idx2) with
+    | Idx.Iterator s, Idx.Concat [ s' ] | Idx.Concat [ s' ], Idx.Iterator s -> Idx.equal_symbol s s'
+    | _ -> false
+  in
   (* Process deferred concat targets: build Concat indices from component iterators *)
   List.iter !p_concat_targets ~f:(fun (target_pid, proj_dims) ->
-      let target_repr, _ =
-        Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:target_pid ~rank:0
-      in
+      let target_repr = repr_of target_pid in
       let syms =
         List.filter_map proj_dims ~f:(fun (pid, { d; _ }) ->
-            let repr, _ = Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:pid ~rank:0 in
+            let repr = repr_of pid in
             match Map.find !projs repr with
             | Some (Idx.Iterator s) -> Some s
             | Some (Idx.Fixed_idx 0) when d = 0 -> None (* d=0 is invalid dimension, skip *)
@@ -9133,14 +9011,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       match Map.find !projs target_repr with
       | None -> projs := Map.set !projs ~key:target_repr ~data:expected_idx
       | Some existing_idx ->
-          let ok =
-            Idx.equal_axis_index existing_idx expected_idx
-            ||
-            match (existing_idx, expected_idx) with
-            | Idx.Iterator s, Idx.Concat [ s' ] when Idx.equal_symbol s s' -> true
-            | _ -> false
-          in
-          if not ok then
+          if not (same_index existing_idx expected_idx) then
             raise
             @@ Shape_error
                  ( [%string
@@ -9179,17 +9050,9 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
      and of the concat targets existed (so a window over another window's target read as an unknown
      projection), under a catch-all: every error was swallowed, and a window equated to an index it
      does not reach passed silently. Checked last, nothing here fails on a consistent program, so
-     nothing is caught. An [Iterator] equals the [Concat] of that one iterator, as in the
-     concat-target pass. A [Concat] side comes from an axis that did not close to a plain [Dim]:
-     hand-built equations, since a symbolic component is refused by [get_proj_equations]
-     (gh-ocannl-1971). *)
-  let same_index idx1 idx2 =
-    Idx.equal_axis_index idx1 idx2
-    ||
-    match (idx1, idx2) with
-    | Idx.Iterator s, Idx.Concat [ s' ] | Idx.Concat [ s' ], Idx.Iterator s -> Idx.equal_symbol s s'
-    | _ -> false
-  in
+     nothing is caught. Indices compare by [same_index], as in the concat-target pass. A [Concat]
+     side comes from an axis that did not close to a plain [Dim]: hand-built equations, since a
+     symbolic component is refused by [get_proj_equations] (gh-ocannl-1971). *)
   List.iter (List.rev !verify_when_solved1) ~f:(fun (idx, proj) ->
       let proj_idx = get_proj_index proj_env proj in
       if not @@ same_index idx proj_idx then
@@ -9209,9 +9072,6 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
                [ Index_mismatch [ idx1; idx2 ]; Projection_mismatch [ proj1; proj2 ] ] ));
   proj_env
 
-let proj_repr proj_env p =
-  fst @@ Utils.union_find ~equal:Proj_id.equal proj_env.proj_classes ~key:p ~rank:0
-
 let rec get_product_proj proj_env dim =
   match dim with
   | Sym s -> get_product_proj proj_env (Dim (solved_dim_of_sym s))
@@ -9220,7 +9080,7 @@ let rec get_product_proj proj_env dim =
       if not (Map.mem proj_env.product_dim repr) then None
       else
         match Map.find proj_env.proj_to_index repr with
-        | Some (Iterator _) -> Some (repr, d)
+        | Some (Iterator s) -> Some (repr, d, s)
         | _ -> None)
   | Dim { proj_id = None; _ } -> None
   | Var v ->
@@ -9238,11 +9098,6 @@ let%debug6_sexp get_dim_padding (proj_env : proj_env) (dim : dim) : axis_padding
       let repr = proj_repr proj_env proj_id in
       Hashtbl.find proj_env.inferred_padding repr
   | _ -> assert false
-
-let proj_to_iterator_exn proj_env p =
-  match Map.find_exn proj_env.proj_to_index (proj_repr proj_env p) with
-  | Iterator s -> s
-  | _ -> invalid_arg "proj_to_iterator_exn"
 
 let product_dim_iterators proj_env =
   Map.to_alist proj_env.product_dim
