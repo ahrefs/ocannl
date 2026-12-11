@@ -397,7 +397,6 @@ let refresh_scopes (llc : Low_level.t) : Low_level.t =
   let rec collect () llc =
     match llc with
     | Declare_local { id; _ } -> bind id
-    | If { body; _ } -> collect () body
     | Scan_loop { carried; body; _ } ->
         (* gh-ocannl-696: the carried pair is a declaration of the construct -- a duplicated scan
            needs fresh state locals like a duplicated [Declare_local]. *)
@@ -1529,7 +1528,6 @@ let written_nodes (llc : Low_level.t) : Set.M(Tn).t =
     match llc with
     (* [Tile_mma] counts atomically as its write; its scalar fallback is not entered. *)
     | Tile_mma { d = tn, _; _ } -> Set.add acc tn
-    | If { body; _ } -> code acc body
     | _ ->
         let init = Option.fold (direct_write llc) ~init:acc ~f:Set.add in
         fold_stmt_children ~stmt:code ~scalar ~init llc
@@ -2954,7 +2952,6 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
         let rec go acc llc =
           match llc with
           | Tile_mma _ -> acc
-          | If { body; _ } -> go acc body
           | _ ->
               let init =
                 match llc with
@@ -4024,17 +4021,15 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
   let rec touches_outside_tile target = function
     | Tile_mma { d = tn, _; lane = l; fallback; _ } ->
         (not (Tn.equal tn target && same_lane l)) && touches_outside_tile target fallback
-    | If { body; _ } -> touches_outside_tile target body
     | llc ->
         Option.exists (direct_write llc) ~f:(Tn.equal target)
         || exists_stmt_children ~stmt:(touches_outside_tile target) ~scalar:(scalar_touches target)
              llc
+  (* A gather of another node still reads [target] if its [dyn_value] does (gh-ocannl-2721). *)
   and scalar_touches target llsc =
-    match direct_read llsc with
-    | Some (tn, _, _) -> Tn.equal tn target
-    | None ->
-        exists_scalar_children ~stmt:(touches_outside_tile target) ~scalar:(scalar_touches target)
-          llsc
+    Option.exists (direct_read llsc) ~f:(fun (tn, _, _) -> Tn.equal tn target)
+    || exists_scalar_children ~stmt:(touches_outside_tile target) ~scalar:(scalar_touches target)
+         llsc
   in
   let rec lane_extent = function
     | For_loop { index; from_; to_; axis = Workgroup; _ } when same_lane index ->

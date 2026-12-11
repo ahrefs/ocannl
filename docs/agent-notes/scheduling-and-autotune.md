@@ -2791,6 +2791,13 @@ files.
   reads. `epilogue_fusion_guard_read` puts the only later read in an `If` condition and pins the
   refusal for both values of `shared`, with executed controls against a materialized reference,
   and pins the helper itself on that guard-only read and on a merge-buffer read.
+- **A walker's `If` arm reads the condition too** (gh-ocannl-2721). The child folds
+  (`Low_level.fold_stmt_children`, `exists_stmt_children`) visit an `If`'s condition before its
+  body, and a `Get_dynamic`'s `dyn_value`; an `If { body; _ }` arm skips the condition. Skips like
+  that let `Tensorize`'s contraction hold the accumulator in a fragment across a guard or a
+  gather index reading it, and gave a materializing `Unroll`'s copies one shared id for a scope in
+  a condition. `schedule_condition_walkers` pins one case per walker; the `written_nodes` and
+  `Privatize` cases are unreachable through a schedule (scope bodies hold no tensor writes).
 - **A masked accumulator persists through a padded scratch tile** (gh-ocannl-1736). The intrinsic
   loads and stores move whole tiles and the masked transfers are not plain copies, so on a staged
   GPU pipeline's loop site the masked tile becomes scratch (`masked_fragments`, workgroup-shared)

@@ -1,0 +1,18 @@
+the unrolled program keeps the condition's scope in both copies (2): true
+the copies' condition scopes have distinct ids: true
+the original takes both branches: true
+the unrolled program matches the original: true
+written_nodes counts a write inside a guard condition's scope body: true
+written_nodes still counts the guarded body's write: true
+Privatize refuses a target read under a guard bound inside a condition's scope: true
+the program reads the accumulator inside the condition: true
+Tensorize applies to the guarded program: true
+the accumulator is not contracted around a loop whose guard condition reads it: true
+the original takes both branches of the guard: true
+the tensorized program matches the original: true
+control: Tensorize applies to the program guarded on another node: true
+control: the accumulator is contracted around a loop whose guard reads another node: true
+control: the original computes the product and takes the guard: true
+control: the contracted program matches the original: true
+Tensorize applies to the gathering program: true
+the accumulator is not contracted around a loop whose gather's dyn_value reads it: true

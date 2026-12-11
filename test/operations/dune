@@ -16256,6 +16256,20 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2721: the If-condition and Get_dynamic.dyn_value children of Schedule's read-only
+; walkers (refresh_scopes, written_nodes, Privatize's bound_inside, touches_outside_tile).
+
+(test
+ ; ocannl-backend: none -- hand-built IR judged by Schedule and run by Ll_test.interpret; nothing
+ ; compiles or runs on a backend.
+ (name schedule_condition_walkers)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules schedule_condition_walkers)
+ (libraries base ocannl stdio arrayjit.verdict ll_test)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 (test
  (name schedule_contraction_nest)
  (package neural_nets_lib)
