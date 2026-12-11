@@ -2799,12 +2799,17 @@ let diagn_log_file fname = log_file_in ~scope:(artifacts_subdir ()) fname
    for. A running owner's library stays, as in the cleanup above; before this process's first
    temporary-library allocation, one under this process's own OS id was left by a predecessor that
    had the id. So does a library written less than [temp_library_sweep_min_age] ago: its owner may
-   be running where this process cannot see it, between linking the library and loading it. *)
+   be running where this process cannot see it, between linking the library and loading it. The
+   entry is read with [lstat] and must be a regular file, as a compile writes: in a shared temp
+   directory, a symlink carrying such a name would otherwise be judged by its target's age, and a
+   directory or other special file is not a library at all, so any non-regular entry stays. *)
 let sweep_temp_libraries () =
   let temp_dir = Stdlib.Filename.get_temp_dir_name () in
-  let past_load_window path =
-    try Float.(Unix.gettimeofday () - (Unix.stat path).Unix.st_mtime > temp_library_sweep_min_age)
-    with Unix.Unix_error _ -> false
+  let aged_regular_file path =
+    match Unix.lstat path with
+    | { Unix.st_kind = Unix.S_REG; st_mtime; _ } ->
+        Float.(Unix.gettimeofday () - st_mtime > temp_library_sweep_min_age)
+    | _ | (exception Unix.Unix_error _) -> false
   in
   match Stdlib.Sys.readdir temp_dir with
   | exception Stdlib.Sys_error _ -> ()
@@ -2812,7 +2817,7 @@ let sweep_temp_libraries () =
       Array.iter entries ~f:(fun fname ->
           let path = Stdlib.Filename.concat temp_dir fname in
           match parse_temp_library_name fname with
-          | Some owner when (not (library_owner_running owner)) && past_load_window path -> (
+          | Some owner when (not (library_owner_running owner)) && aged_regular_file path -> (
               try Stdlib.Sys.remove path with Stdlib.Sys_error _ -> ())
           | Some _ | None -> ())
 

@@ -17,11 +17,13 @@
    (an OS id no process can have), one of its own (a running process) -- both aged past the minimum
    age -- a fresh library of the gone process, an aged one of it named after a routine whose name is
    too long for a file name, a library whose run-id-bearing name records no owner, a file of the
-   same shape as the first but without OCANNL's marker (another program's), and an unrelated
-   library. It then starts: - a no-compile child linking [Utils], which must remove nothing; - a
-   child compiling a kept library ([output_dlls_in_build_directory=true]), which must remove
-   nothing; - a first compiling child that compiles a routine (triggering the one-time sweep, which
-   must remove only the aged departed libraries), then plants another aged departed library and
+   same shape as the first but without OCANNL's marker (another program's), an unrelated library,
+   and entries a compile never writes under an aged departed library's name (gh-ocannl-2753): a
+   directory, a symlink to an aged regular file and, off Windows, a FIFO. It then starts: - a
+   no-compile child linking [Utils], which must remove nothing; - a child compiling a kept library
+   ([output_dlls_in_build_directory=true]), which must remove nothing; - a first compiling child
+   that compiles a routine (triggering the one-time sweep, which must remove only the aged departed
+   libraries, leaving the non-regular entries), then plants another aged departed library and
    compiles a distinct second routine (proving a second temporary-library allocation in the same
    process does not re-sweep); - a second compiling child, whose first temporary-library allocation
    must remove the late departed library and -- on Windows, once aged -- every loaded library the
@@ -130,7 +132,12 @@ let parent () =
   in
   let dir = make_temp_dir "ocannl-gh1268-" in
   let kept_workdir = make_temp_dir "ocannl-gh1268-kept-" in
-  let present name = Stdlib.Sys.file_exists (Stdlib.Filename.concat dir name) in
+  (* By the entry's own [lstat]: a planted symlink is present whatever its target. *)
+  let present name =
+    match Unix.lstat (Stdlib.Filename.concat dir name) with
+    | _ -> true
+    | exception Unix.Unix_error _ -> false
+  in
   let listing () = Stdlib.Sys.readdir dir |> Array.to_list |> List.sort ~compare:String.compare in
   let departed = plant_temp_library ~dir ~pid:departed_pid ~nonce:"0badf00d" () in
   let departed_fresh = plant_temp_library ~dir ~pid:departed_pid ~nonce:"0badf00d" () in
@@ -154,6 +161,30 @@ let parent () =
   let unrelated = "unrelated" ^ library_extension in
   List.iter [ ownerless; unrelated ] ~f:(fun f ->
       Stdio.Out_channel.write_all (Stdlib.Filename.concat dir f) ~data:f);
+  (* Entries under an aged departed library's name that are not regular files. Following the symlink
+     would find its aged target past the load window, and the FIFO and the directory are aged
+     themselves, so only the sweep's [lstat] kind check keeps them. A host that cannot make the
+     entry (a Windows process without the symlink privilege; Windows has no FIFOs) plants none. *)
+  let can_symlink = (not Sys.win32) || Unix.has_symlink () in
+  let can_mkfifo = not Sys.win32 in
+  let plant_non_regular make =
+    let name = plant_temp_library ~dir ~pid:departed_pid ~nonce:"0badf00d" () in
+    let path = Stdlib.Filename.concat dir name in
+    Stdlib.Sys.remove path;
+    make path;
+    name
+  in
+  let departed_dir = plant_non_regular (fun path -> Unix.mkdir path 0o700) in
+  let symlink_target = "symlink-target" in
+  Stdio.Out_channel.write_all (Stdlib.Filename.concat dir symlink_target) ~data:symlink_target;
+  let departed_symlink =
+    if can_symlink then Some (plant_non_regular (Unix.symlink symlink_target)) else None
+  in
+  let departed_fifo =
+    if can_mkfifo then Some (plant_non_regular (fun path -> Unix.mkfifo path 0o600)) else None
+  in
+  List.iter (symlink_target :: departed_dir :: Option.to_list departed_fifo) ~f:(age dir);
+  let non_regular = departed_dir :: List.filter_opt [ departed_symlink; departed_fifo ] in
   let owner_of name = Utils.parse_temp_library_name name in
   p_all "the planted temporary libraries name their owners"
     [ departed; departed_fresh; running; departed_long ] ~f:(fun f -> Option.is_some (owner_of f));
@@ -211,6 +242,7 @@ let parent () =
   in
   let planted =
     [ departed; departed_fresh; running; departed_long; ownerless; foreign; unrelated ]
+    @ (symlink_target :: non_regular)
   in
   Exn.protect
     ~finally:(fun () ->
@@ -256,6 +288,15 @@ let parent () =
         (present departed_fresh);
       p_all "the sweep left the ownerless, the unmarked and the unrelated library alone"
         [ ownerless; foreign; unrelated ] ~f:present;
+      p "the sweep left a directory named like an aged departed library alone"
+        (present departed_dir);
+      gated ~aggregation:`Environment ~when_:can_symlink
+        ~on:"a Windows host without the symlink privilege"
+        "the sweep left a symlink named like a departed library, pointing at an aged file, alone"
+        (Option.exists departed_symlink ~f:present);
+      gated ~aggregation:`Environment ~when_:can_mkfifo ~on:"Windows, which has no FIFOs"
+        "the sweep left a FIFO named like an aged departed library alone"
+        (Option.exists departed_fifo ~f:present);
       let is_late_departed f =
         Option.exists (owner_of f) ~f:(fun { Utils.kernel_name; owner_pid; _ } ->
             String.equal kernel_name late_routine && owner_pid = departed_pid)
