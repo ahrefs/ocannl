@@ -70,20 +70,26 @@ let sexp_of_tensor_meta m =
       Sexp.List [ Sexp.Atom "byte_length"; Sexp.Atom (Int.to_string m.byte_length) ];
     ]
 
-let tensor_meta_of_sexp sexp =
+(* The header's records are lists of [(key value)] pairs: returns the pairs, and the lookup of a
+   required one. [reader] names the parser in the refusals. *)
+let sexp_record ~reader sexp =
   let fields =
     match sexp with
     | Sexp.List fields ->
         List.map fields ~f:(function
           | Sexp.List [ Sexp.Atom key; value ] -> (key, value)
-          | _ -> failwith "tensor_meta_of_sexp: expected (key value) pair")
-    | _ -> failwith "tensor_meta_of_sexp: expected list"
+          | _ -> failwith (reader ^ ": expected (key value) pair"))
+    | _ -> failwith (reader ^ ": expected list")
   in
   let find key =
     match List.Assoc.find fields key ~equal:String.equal with
     | Some v -> v
-    | None -> failwith ("tensor_meta_of_sexp: missing field " ^ key)
+    | None -> failwith (reader ^ ": missing field " ^ key)
   in
+  (fields, find)
+
+let tensor_meta_of_sexp sexp =
+  let _fields, find = sexp_record ~reader:"tensor_meta_of_sexp" sexp in
   let id = match find "id" with Sexp.Atom s -> Int.of_string s | _ -> failwith "bad id" in
   let namespace = match find "namespace" with Sexp.Atom s -> s | _ -> failwith "bad namespace" in
   let label =
@@ -153,19 +159,7 @@ let sexp_of_checkpoint_header h =
       ])
 
 let checkpoint_header_of_sexp sexp =
-  let fields =
-    match sexp with
-    | Sexp.List fields ->
-        List.map fields ~f:(function
-          | Sexp.List [ Sexp.Atom key; value ] -> (key, value)
-          | _ -> failwith "checkpoint_header_of_sexp: expected (key value) pair")
-    | _ -> failwith "checkpoint_header_of_sexp: expected list"
-  in
-  let find key =
-    match List.Assoc.find fields key ~equal:String.equal with
-    | Some v -> v
-    | None -> failwith ("checkpoint_header_of_sexp: missing field " ^ key)
-  in
+  let fields, find = sexp_record ~reader:"checkpoint_header_of_sexp" sexp in
   let version =
     match find "version" with Sexp.Atom s -> Int.of_string s | _ -> failwith "bad version"
   in
@@ -305,10 +299,13 @@ let read_header ic =
   let sexp = Sexplib.Sexp.of_string header_str in
   checkpoint_header_of_sexp sexp
 
-(* Pre-namespace checkpoints wrote namespace = "". The namespace charset excludes ':', so this key
-   encoding is injective. *)
+(* The namespace charset excludes ':', so this key encoding is injective. *)
+let key_of ~namespace ~id = namespace ^ ":" ^ Int.to_string id
+let node_key tn = key_of ~namespace:tn.Tn.namespace ~id:tn.Tn.id
+
+(* Pre-namespace checkpoints wrote namespace = "". *)
 let meta_namespace m = if String.is_empty m.namespace then Tn.default_namespace else m.namespace
-let meta_key m = meta_namespace m ^ ":" ^ Int.to_string m.id
+let meta_key m = key_of ~namespace:(meta_namespace m) ~id:m.id
 let meta_name m = Tn.ident_prefix (meta_namespace m) ^ Int.to_string m.id
 
 (** Compute the byte length for a tensor's logical payload. *)
@@ -369,16 +366,7 @@ let validate_header header =
 let mmap_by_default = lazy (Utils.get_global_flag ~default:true ~arg_name:"checkpoint_load_mmap")
 let use_mmap = function Some flag -> flag | None -> Lazy.force mmap_by_default
 
-type payload_reader = {
-  path : string;  (** For error messages only: the payloads are addressed through [ic]. *)
-  ic : Stdlib.in_channel;
-  data_start : int;
-  mmap : bool;
-}
-
-let open_reader ?mmap path =
-  let ic = Stdlib.open_in_bin path in
-  { path; ic; data_start = 0; mmap = use_mmap mmap }
+type payload_reader = { ic : Stdlib.in_channel; data_start : int; mmap : bool }
 
 (* The payload extents are checked against the file size up front: mapping past the end of a file is
    an error worth reporting against the checkpoint rather than a partially-read buffer. An appending
@@ -396,6 +384,23 @@ let validate_extents ~path ~ic ~data_start header =
           ("checkpoint " ^ path ^ ": the payload of tensor " ^ meta_name meta
          ^ " extends past the end of the file"))
 
+(* The frame of every read of a checkpoint's payloads: open [path], run [after_open], read and
+   validate its header, run [check_metadata] on it, check the payload extents, then [f] with
+   [after_open]'s result -- the payloads are read through the same channel, so header and payloads
+   are one snapshot even if a concurrent atomic save replaces the directory entry. The channel is
+   closed on every path, a refusal included. [after_open] is where a reader resolves a process-
+   lifetime setting such as {!use_mmap}: only once the file has opened, so that a failed open
+   neither fixes the setting nor reports it in place of the missing file. *)
+let with_checked_header ?check_metadata path ~after_open ~f =
+  Stdlib.In_channel.with_open_bin path @@ fun ic ->
+  let opened = after_open () in
+  let header = read_header ic in
+  validate_header header;
+  Option.iter check_metadata ~f:(fun check -> check header.metadata);
+  let data_start = Stdlib.pos_in ic in
+  validate_extents ~path ~ic ~data_start header;
+  f ~ic ~data_start opened header
+
 (** Ingests one tensor's payload through {!Nd.ingest_payload}: a mapping of the file where that is
     byte-equivalent, otherwise a fresh buffer decoded from the channel. The format's half of that
     question is what gets passed in. Padding is the only format-level disqualifier: a padded node's
@@ -406,7 +411,7 @@ let validate_extents ~path ~ic ~data_start header =
     odd offset, and that one decodes.
 
     The channel is the one the header was read through, which is what {!Nd.ingest_payload} maps
-    from: a concurrent atomic save would put a different inode at [reader.path]. *)
+    from: a concurrent atomic save would put a different inode at the checkpoint's path. *)
 let ingest_payload reader ~debug meta =
   let byte_offset = reader.data_start + meta.offset in
   let nd, (_ : Nd.ingestion) =
@@ -484,33 +489,27 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
   let existing_metadata = ref [] in
   let all_entries =
     if appending && Stdlib.Sys.file_exists path then begin
-      (* The channel is closed on every path, a corrupt existing checkpoint's refusal included. *)
-      Stdlib.In_channel.with_open_bin path @@ fun ic ->
-      let existing_header = read_header ic in
-      validate_header existing_header;
-      (* Read the data offset for seeking *)
-      let data_start = Stdlib.pos_in ic in
-      validate_extents ~path ~ic ~data_start existing_header;
-      existing_metadata := existing_header.metadata;
-      (* Read existing binary payloads for non-overlapping tensors *)
-      let new_ids =
-        Set.of_list (module String) (List.map new_entries ~f:(fun (m, _) -> meta_key m))
-      in
-      let kept_entries =
-        List.filter_map existing_header.tensors ~f:(fun meta ->
-            if Set.mem new_ids (meta_key meta) then None
-            else begin
-              (* Read the existing payload *)
-              Stdlib.seek_in ic (data_start + meta.offset);
-              let payload = Bytes.create meta.byte_length in
-              (try Stdlib.really_input ic payload 0 meta.byte_length
-               with End_of_file ->
-                 failwith ("save: failed to read existing payload for tensor " ^ meta_name meta));
-              Some (`Existing (meta, payload))
-            end)
-      in
-      let new_tagged = List.map new_entries ~f:(fun (m, tn) -> `New (m, tn)) in
-      kept_entries @ new_tagged
+      with_checked_header path ~after_open:Fn.id ~f:(fun ~ic ~data_start () existing_header ->
+          existing_metadata := existing_header.metadata;
+          (* Read existing binary payloads for non-overlapping tensors *)
+          let new_ids =
+            Set.of_list (module String) (List.map new_entries ~f:(fun (m, _) -> meta_key m))
+          in
+          let kept_entries =
+            List.filter_map existing_header.tensors ~f:(fun meta ->
+                if Set.mem new_ids (meta_key meta) then None
+                else begin
+                  (* Read the existing payload *)
+                  Stdlib.seek_in ic (data_start + meta.offset);
+                  let payload = Bytes.create meta.byte_length in
+                  (try Stdlib.really_input ic payload 0 meta.byte_length
+                   with End_of_file ->
+                     failwith ("save: failed to read existing payload for tensor " ^ meta_name meta));
+                  Some (`Existing (meta, payload))
+                end)
+          in
+          let new_tagged = List.map new_entries ~f:(fun (m, tn) -> `New (m, tn)) in
+          kept_entries @ new_tagged)
     end
     else List.map new_entries ~f:(fun (m, tn) -> `New (m, tn))
   in
@@ -593,14 +592,10 @@ let load ~ctx ?prefix_namespace ?mmap path =
     | None -> meta_namespace meta
     | Some p -> p ^ "__" ^ meta_namespace meta
   in
-  let reader = open_reader ?mmap path in
-  let ic = reader.ic in
-  let result =
-    match
-      let header = read_header ic in
-      validate_header header;
-      let reader = { reader with data_start = Stdlib.pos_in ic } in
-      validate_extents ~path:reader.path ~ic:reader.ic ~data_start:reader.data_start header;
+  with_checked_header path
+    ~after_open:(fun () -> use_mmap mmap)
+    ~f:(fun ~ic ~data_start mmap header ->
+      let reader = { ic; data_start; mmap } in
       (* Pre-check: verify no ID clashes before creating anything *)
       List.iter header.tensors ~f:(fun meta ->
           match Tn.find_namespaced ~namespace:(target_namespace meta) ~id:meta.id with
@@ -632,66 +627,45 @@ let load ~ctx ?prefix_namespace ?mmap path =
       if !max_id >= 0 then Ocannl_tensor.Tensor.bump_next_id !max_id;
       (* Upload each loaded node into the context, returning the updated context. *)
       let ctx = List.fold loaded ~init:ctx ~f:(fun ctx (tn, nd) -> Context.from_host ctx tn nd) in
-      (ctx, Set.of_list (module Tn) (List.map loaded ~f:fst))
-    with
-    | result ->
-        Stdlib.close_in ic;
-        result
-    | exception exn ->
-        Stdlib.close_in_noerr ic;
-        raise exn
-  in
-  result
+      (ctx, Set.of_list (module Tn) (List.map loaded ~f:fst)))
 
 let restore ~ctx ?mmap ?check_metadata t_set path =
   if Set.is_empty t_set && Option.is_none check_metadata then ctx
   else begin
-    let reader = open_reader ?mmap path in
-    let ic = reader.ic in
-    match
-      let header = read_header ic in
-      validate_header header;
-      (* Read through the same channel as the payloads: a concurrent atomic save replaces the
-         directory entry, not this open file, so the metadata and the tensors are one snapshot. *)
-      Option.iter check_metadata ~f:(fun check -> check header.metadata);
-      let reader = { reader with data_start = Stdlib.pos_in ic } in
-      validate_extents ~path:reader.path ~ic:reader.ic ~data_start:reader.data_start header;
-      (* Build lookup map *)
-      let file_tensors =
-        Map.of_alist_exn (module String) (List.map header.tensors ~f:(fun m -> (meta_key m, m)))
-      in
-      let tn_key tn = tn.Tn.namespace ^ ":" ^ Int.to_string tn.Tn.id in
-      Set.fold t_set ~init:ctx ~f:(fun ctx tn ->
-          match Map.find file_tensors (tn_key tn) with
-          | None -> failwith ("restore: tensor " ^ Tn.id tn ^ " not found in checkpoint")
-          | Some meta ->
-              (* Verify precision matches *)
-              let tn_prec = Lazy.force tn.Tn.storage_prec in
-              if not (Ops.equal_prec tn_prec meta.prec) then
-                failwith ("restore: precision mismatch for tensor " ^ Tn.id tn);
-              (* Verify padded dims match *)
-              let tn_dims = Lazy.force tn.Tn.dims in
-              if not (Array.equal Int.equal tn_dims meta.dims) then
-                failwith ("restore: dimension mismatch for tensor " ^ Tn.id tn);
-              (* Verify padding matches *)
-              let tn_padding = Lazy.force tn.Tn.padding in
-              let padding_equal =
-                match (tn_padding, meta.padding) with
-                | None, None -> true
-                | Some (p1, v1), Some (p2, v2) ->
-                    Array.equal Ops.equal_axis_padding p1 p2 && Float.equal v1 v2
-                | _ -> false
-              in
-              if not padding_equal then failwith ("restore: padding mismatch for tensor " ^ Tn.id tn);
-              (* Ingest the payload as a host buffer and upload it into the context's device buffer
-                 (gh-ocannl-333). *)
-              let nd = ingest_payload reader ~debug:"restored" meta in
-              Context.from_host ctx tn nd)
-    with
-    | ctx ->
-        Stdlib.close_in ic;
-        ctx
-    | exception exn ->
-        Stdlib.close_in_noerr ic;
-        raise exn
+    (* The metadata is checked through the same channel as the payloads are read: one snapshot. *)
+    with_checked_header ?check_metadata path
+      ~after_open:(fun () -> use_mmap mmap)
+      ~f:(fun ~ic ~data_start mmap header ->
+        let reader = { ic; data_start; mmap } in
+        (* Build lookup map *)
+        let file_tensors =
+          Map.of_alist_exn (module String) (List.map header.tensors ~f:(fun m -> (meta_key m, m)))
+        in
+        Set.fold t_set ~init:ctx ~f:(fun ctx tn ->
+            match Map.find file_tensors (node_key tn) with
+            | None -> failwith ("restore: tensor " ^ Tn.id tn ^ " not found in checkpoint")
+            | Some meta ->
+                (* Verify precision matches *)
+                let tn_prec = Lazy.force tn.Tn.storage_prec in
+                if not (Ops.equal_prec tn_prec meta.prec) then
+                  failwith ("restore: precision mismatch for tensor " ^ Tn.id tn);
+                (* Verify padded dims match *)
+                let tn_dims = Lazy.force tn.Tn.dims in
+                if not (Array.equal Int.equal tn_dims meta.dims) then
+                  failwith ("restore: dimension mismatch for tensor " ^ Tn.id tn);
+                (* Verify padding matches *)
+                let tn_padding = Lazy.force tn.Tn.padding in
+                let padding_equal =
+                  match (tn_padding, meta.padding) with
+                  | None, None -> true
+                  | Some (p1, v1), Some (p2, v2) ->
+                      Array.equal Ops.equal_axis_padding p1 p2 && Float.equal v1 v2
+                  | _ -> false
+                in
+                if not padding_equal then
+                  failwith ("restore: padding mismatch for tensor " ^ Tn.id tn);
+                (* Ingest the payload as a host buffer and upload it into the context's device
+                   buffer (gh-ocannl-333). *)
+                let nd = ingest_payload reader ~debug:"restored" meta in
+                Context.from_host ctx tn nd))
   end

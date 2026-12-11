@@ -62,9 +62,7 @@ let extra_prefix = "extra."
    missing the optimizer moments would restore the parameters and silently restart the moments from
    their initialization, which is a different run. *)
 let state_keys state =
-  Set.to_list state
-  |> List.map ~f:(fun tn -> tn.Tn.namespace ^ ":" ^ Int.to_string tn.Tn.id)
-  |> List.sort ~compare:String.compare
+  Set.to_list state |> List.map ~f:Persistence.node_key |> List.sort ~compare:String.compare
 
 let hex_of_string s = String.concat_map s ~f:(fun c -> Printf.sprintf "%02x" (Char.to_int c))
 

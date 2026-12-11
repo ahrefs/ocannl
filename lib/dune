@@ -40,6 +40,7 @@
   checkpoint
   precision_policy
   mixed_prec
-  safetensors)
+  safetensors
+  state_codec)
  (modes best)
  (c_library_flags -lpthread))
