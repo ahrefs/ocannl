@@ -178,9 +178,13 @@ let test_glb_merge_solving_operand () =
        Row.empty_env
    with
   | exception Row.Shape_error _ -> fail "[B(3) <= vv], [[vv; B(2)] <= vv] was refused"
-  | leftover, env ->
+  | [], env when String.equal (binding env vv) "3(bcast_if_1)" ->
       Stdio.printf
-        "  PASS: [B(3) <= vv], [[vv; B(2)] <= vv] at stage 4 is accepted, %d left, vv = %s\n"
+        "  PASS: [B(3) <= vv], [[vv; B(2)] <= vv] at stage 4 is accepted, vv = 3(bcast_if_1)\n"
+  | leftover, env ->
+      fail
+        "[B(3) <= vv], [[vv; B(2)] <= vv] (expected solved with vv = 3(bcast_if_1), got %d left, \
+         vv = %s)"
         (List.length leftover) (binding env vv));
   let dim d = Row.get_dim ~d ~basis:"default" () in
   let vv = Row.get_var () in
