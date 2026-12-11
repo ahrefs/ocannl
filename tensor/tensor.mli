@@ -211,7 +211,8 @@ val unop :
   ?grad_spec:grad_spec ->
   t ->
   op_fun
-(** See {!binop} -- same comments apply. *)
+(** See {!binop} -- same comments apply. A [Shape.Uint4x32_to_prec transpose_op] converts to the
+    result's precision, whatever precision it carries: see {!unop_by_result_prec}. *)
 
 val unop_by_result_prec :
   ?op_label:string ->

@@ -1548,10 +1548,14 @@ let%track7_sexp unop_by_result_prec ?op_label ~transpose_op ~op_asn ~grad_asn ?g
 let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec t1
     ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
     ?deduced () : t =
-  unop_by_result_prec ?op_label
-    ~transpose_op:(fun _ -> transpose_op)
-    ~op_asn ~grad_asn ?grad_spec t1 ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
-    ?output_dims ?input_axes ?output_axes ?deduced ()
+  (* A packed conversion's factor is the result's precision, whatever precision it was given. *)
+  let transpose_op result_prec =
+    match transpose_op with
+    | Shape.Uint4x32_to_prec _ -> Shape.Uint4x32_to_prec result_prec
+    | _ -> transpose_op
+  in
+  unop_by_result_prec ?op_label ~transpose_op ~op_asn ~grad_asn ?grad_spec t1 ?label ?top_down_prec
+    ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
 
 let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_prec = true)
     ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () : t =
