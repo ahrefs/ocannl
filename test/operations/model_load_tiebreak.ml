@@ -214,12 +214,16 @@ let gathers (capabilities : BI.codegen_capabilities) o =
 let rates_of (limits : BI.hardware_limits) =
   {
     CM.no_rates with
-    capacity = limits.cache_capacity_bytes;
-    cache_rate = limits.cache_bandwidth;
-    scalar_rate = limits.issue_rate;
-    dram_rate = limits.dram_bandwidth;
-    matrix_rate = limits.mma_rate;
-    gather_rate = limits.device_gather_rate;
+    preset =
+      {
+        CM.no_rates.preset with
+        capacity = limits.cache_capacity_bytes;
+        cache_rate = limits.cache_bandwidth;
+        scalar_rate = limits.issue_rate;
+        dram_rate = limits.dram_bandwidth;
+        matrix_rate = limits.mma_rate;
+        gather_rate = limits.device_gather_rate;
+      };
   }
 
 let rank ~capabilities (limits : BI.hardware_limits) (o : LL.optimized) =
@@ -235,7 +239,10 @@ let legs_with ~capabilities (limits : BI.hardware_limits) ?(issue_rate = limits.
     CM.reuse_traffic ?max_resident_threads:limits.max_resident_threads ~is_global:(CM.global_in o)
       o.LL.llc
   in
-  let rates = { (rates_of limits) with scalar_rate = issue_rate; matrix_rate = mma_rate } in
+  let rates =
+    let r = rates_of limits in
+    { r with preset = { r.preset with scalar_rate = issue_rate; matrix_rate = mma_rate } }
+  in
   let counts =
     {
       (CM.counts_of (CM.analyze o.LL.llc)) with

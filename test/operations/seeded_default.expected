@@ -4,7 +4,7 @@ structural control: the same derivation for cc derives no plan: true
 structural control: above every reduction extent the plan derived for cuda seeds nothing: true
 structural: on rated limits, past capacity the auto gate decides for cuda what threshold 32 decides: true
 structural: on rated limits, below capacity the auto gate seeds fewer segments than threshold 32: true
-structural: setting leaf-only rates on a Ranked gate leaves its decisions and gate_tag unchanged: true
+structural: an explicit Disabled occupancy policy tags the staffed start occ=off, Auto and a capacity table do not: true
 on CUDA/HIP the seeded default seeds a segment at a threshold below the weight gradient's reduction: true
 on CUDA/HIP it cuts the bias gradient's companion away from the weight gradient to seed it: true
 on CUDA/HIP the seeded routine compiles without falling back to the default: true

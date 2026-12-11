@@ -2224,16 +2224,16 @@ type seed_gate =
   | Min_reduction of int
       (** gh-ocannl-1324's threshold: a site whose reduction extent (see {!seeded_params}) is at
           least this; [0] disables the seeding. *)
-  | Ranked of Ir.Cost_model.rates
+  | Ranked of Ir.Cost_model.preset_rates
       (** The [auto] gate: a segment whose {!seeded_params} sketch the ranking score
           ({!Ir.Cost_model.ranking_seconds_of}) puts strictly below the default preset of the same
-          segment, scored alone under these {!Ir.Cost_model.rates} (with
-          {!Ir.Cost_model.rates.copy_rate} pricing both staged copies and direct global operand
-          reads on either schedule, gh-ocannl-2279; [None] omits that term and uses continuous
-          launch fill). The three leaf-only fields ([idle_rate], [shared_rate], [sync_rate]) are
-          ignored on a gate: preset admission clears them, and delivery-mode candidate ordering
-          reads them from [limits] and config. The geometry and the numerics-preserving candidate
-          set are {!seeded_params}' either way. *)
+          segment, scored alone under these {!Ir.Cost_model.preset_rates} (with
+          {!Ir.Cost_model.preset_rates.copy_rate} pricing both staged copies and direct global
+          operand reads on either schedule, gh-ocannl-2279; [None] omits that term and uses
+          continuous launch fill). The rates that only order candidates ({!Ir.Cost_model.rates}'
+          [idle_rate], [shared_rate], [sync_rate]) are not the gate's: preset admission prices none
+          of them, and delivery-mode candidate ordering reads them from [limits] and config. The
+          geometry and the numerics-preserving candidate set are {!seeded_params}' either way. *)
 
 val seed_gate_setting : unit -> [ `Auto of [ `Delivery | `Legacy ] | `Threshold of int ]
 (** The configured [gpu_default_sketch_min_reduction], unresolved: [`Auto] (either pricing) or a

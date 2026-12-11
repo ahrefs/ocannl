@@ -26,21 +26,25 @@ let workgroup_barriers code =
 
 (* [CM.ranking_seconds_of] over [CM.analyze], [CM.priced_reuse], and [CM.ranking_legs_of]. This
    fixture gathers only [summary] and [reuse] (plus caller-supplied [mma_flops] / [device_gathers]),
-   so it rejects any [rates] setting [fill], [sector_rate], [wg_capacity], [copy_rate], [idle_rate],
-   [shared_rate], or [sync_rate] rather than silently pricing them against empty count lists. *)
+   so it rejects any [rates] setting [fill], [sector_rate], a [wg_capacity] table, [copy_rate],
+   [idle_rate], [shared_rate], or [sync_rate] rather than silently pricing them against empty count
+   lists. *)
 let ranking_seconds ?peak_flops ?peak_memory_bandwidth ?(rates = CM.no_rates) ?(mma_flops = 0)
     ?(device_gathers = 0) ?max_resident_threads ~is_global (code : LL.t) : float option =
   let {
-    CM.capacity = _;
-    cache_rate = _;
-    scalar_rate = _;
-    dram_rate = _;
-    matrix_rate = _;
-    gather_rate = _;
-    fill;
-    sector_rate;
-    wg_capacity;
-    copy_rate;
+    CM.preset =
+      {
+        capacity = _;
+        cache_rate = _;
+        scalar_rate = _;
+        dram_rate = _;
+        matrix_rate = _;
+        gather_rate = _;
+        fill;
+        sector_rate;
+        wg_capacity;
+        copy_rate;
+      };
     idle_rate;
     shared_rate;
     sync_rate;
@@ -52,7 +56,7 @@ let ranking_seconds ?peak_flops ?peak_memory_bandwidth ?(rates = CM.no_rates) ?(
       [
         Option.map fill ~f:(fun _ -> "fill");
         Option.map sector_rate ~f:(fun _ -> "sector_rate");
-        Option.map wg_capacity ~f:(fun _ -> "wg_capacity");
+        (match wg_capacity with Capacity _ -> Some "wg_capacity" | Auto | Disabled -> None);
         Option.map copy_rate ~f:(fun _ -> "copy_rate");
         Option.map idle_rate ~f:(fun _ -> "idle_rate");
         Option.map shared_rate ~f:(fun _ -> "shared_rate");

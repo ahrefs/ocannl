@@ -124,8 +124,7 @@ let () =
     let rates =
       {
         CM.no_rates with
-        scalar_rate = Some issue;
-        fill = Some fill;
+        preset = { CM.no_rates.preset with scalar_rate = Some issue; fill = Some fill };
         shared_rate = shared_load_rate;
       }
     in

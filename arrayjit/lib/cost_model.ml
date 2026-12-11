@@ -1933,7 +1933,9 @@ let filled_mma_terms ?launch ~mma ~gathers () =
       (filled_work fm contexts ~tile:true mma, filled_work fm contexts ~tile:true gathers)
   | None -> (mma, gathers)
 
-type rates = {
+type occupancy_policy = Auto | Capacity of int | Disabled [@@deriving sexp_of]
+
+type preset_rates = {
   capacity : int option;
   cache_rate : float option;
   scalar_rate : float option;
@@ -1942,8 +1944,13 @@ type rates = {
   gather_rate : float option;
   fill : fill_model option;
   sector_rate : float option;
-  wg_capacity : int option;
+  wg_capacity : occupancy_policy;
   copy_rate : float option;
+}
+[@@deriving sexp_of]
+
+type rates = {
+  preset : preset_rates;
   idle_rate : float option;
   shared_rate : float option;
   sync_rate : float option;
@@ -1952,27 +1959,31 @@ type rates = {
 
 let no_rates =
   {
-    capacity = None;
-    cache_rate = None;
-    scalar_rate = None;
-    dram_rate = None;
-    matrix_rate = None;
-    gather_rate = None;
-    fill = None;
-    sector_rate = None;
-    wg_capacity = None;
-    copy_rate = None;
+    preset =
+      {
+        capacity = None;
+        cache_rate = None;
+        scalar_rate = None;
+        dram_rate = None;
+        matrix_rate = None;
+        gather_rate = None;
+        fill = None;
+        sector_rate = None;
+        wg_capacity = Auto;
+        copy_rate = None;
+      };
     idle_rate = None;
     shared_rate = None;
     sync_rate = None;
   }
 
 let priced_reuse ?max_resident_threads ~is_global (rates : rates) (code : Low_level.t) =
-  match (rates.capacity, rates.cache_rate) with
+  match (rates.preset.capacity, rates.preset.cache_rate) with
   | None, None -> None
   | _ ->
       Some
-        (reuse_traffic ?cache_capacity_bytes:rates.capacity ?max_resident_threads ~is_global code)
+        (reuse_traffic ?cache_capacity_bytes:rates.preset.capacity ?max_resident_threads ~is_global
+           code)
 
 type counts = {
   summary : summary;
@@ -2009,7 +2020,7 @@ let counts_of (summary : summary) =
 type legs = { compute : float option; memory : float option } [@@deriving sexp_of]
 
 let ranking_mma_terms (rates : rates) (counts : counts) =
-  let launch = Option.map rates.fill ~f:(fun fm -> (fm, counts.contexts)) in
+  let launch = Option.map rates.preset.fill ~f:(fun fm -> (fm, counts.contexts)) in
   filled_mma_terms ?launch
     ~mma:(Float.of_int (min (max 0 counts.mma_flops) counts.summary.flops))
     ~gathers:(Float.of_int (max 0 counts.device_gathers))
@@ -2017,16 +2028,19 @@ let ranking_mma_terms (rates : rates) (counts : counts) =
 
 let ranking_legs_of ?peak_flops ?peak_memory_bandwidth (rates : rates) (counts : counts) : legs =
   let {
-    capacity = cache_capacity_bytes;
-    cache_rate = cache_bandwidth;
-    scalar_rate = issue_rate;
-    dram_rate = dram_bandwidth;
-    matrix_rate = mma_rate;
-    gather_rate = device_gather_rate;
-    fill;
-    sector_rate = transaction_rate;
-    wg_capacity = _;
-    copy_rate = staged_copy_rate;
+    preset =
+      {
+        capacity = cache_capacity_bytes;
+        cache_rate = cache_bandwidth;
+        scalar_rate = issue_rate;
+        dram_rate = dram_bandwidth;
+        matrix_rate = mma_rate;
+        gather_rate = device_gather_rate;
+        fill;
+        sector_rate = transaction_rate;
+        wg_capacity = _;
+        copy_rate = staged_copy_rate;
+      };
     idle_rate = staged_idle_rate;
     shared_rate = shared_load_rate;
     sync_rate = barrier_rate;

@@ -290,9 +290,13 @@ let () =
     let rates =
       {
         CM.no_rates with
-        scalar_rate = Some issue;
-        fill = Option.map launch ~f:fst;
-        sector_rate = transaction_rate;
+        preset =
+          {
+            CM.no_rates.preset with
+            scalar_rate = Some issue;
+            fill = Option.map launch ~f:fst;
+            sector_rate = transaction_rate;
+          };
       }
     in
     let counts =

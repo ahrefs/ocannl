@@ -210,9 +210,13 @@ let legs ?(staged_copies = []) ?(idle_copies = []) ?(direct_loads = []) ?staged_
   let rates =
     {
       CM.no_rates with
-      scalar_rate = Some issue;
-      fill = Some fill;
-      copy_rate = staged_copy_rate;
+      preset =
+        {
+          CM.no_rates.preset with
+          scalar_rate = Some issue;
+          fill = Some fill;
+          copy_rate = staged_copy_rate;
+        };
       idle_rate = staged_idle_rate;
     }
   in
@@ -497,7 +501,12 @@ let () =
   in
   let mma_leg fill =
     let s = CM.analyze mma in
-    let rates = { CM.no_rates with scalar_rate = Some issue; fill = Some fill } in
+    let rates =
+      {
+        CM.no_rates with
+        preset = { CM.no_rates.preset with scalar_rate = Some issue; fill = Some fill };
+      }
+    in
     let counts =
       { (CM.counts_of s) with contexts = CM.launch_contexts mma; mma_flops = s.CM.flops }
     in
@@ -546,7 +555,16 @@ let () =
   in
   let direct_ms ~fm_tail ~copy_rate =
     let rates =
-      { CM.no_rates with scalar_rate = Some issue; fill = Some { tail with fm_tail }; copy_rate }
+      {
+        CM.no_rates with
+        preset =
+          {
+            CM.no_rates.preset with
+            scalar_rate = Some issue;
+            fill = Some { tail with fm_tail };
+            copy_rate;
+          };
+      }
     in
     let counts =
       {
@@ -948,7 +966,13 @@ let () =
   let s = CM.analyze ir_2d_inside in
   let bars = CMF.workgroup_barriers ir_2d_inside in
   let leg ?barrier_rate () =
-    let rates = { CM.no_rates with scalar_rate = Some 1e12; sync_rate = barrier_rate } in
+    let rates =
+      {
+        CM.no_rates with
+        preset = { CM.no_rates.preset with scalar_rate = Some 1e12 };
+        sync_rate = barrier_rate;
+      }
+    in
     let counts = { (CM.counts_of s) with barriers = bars } in
     (CM.ranking_legs_of ~peak_flops:1e12 rates counts).compute
   in
