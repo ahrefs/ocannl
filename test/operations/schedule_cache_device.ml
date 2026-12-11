@@ -105,7 +105,7 @@ let entry_address ~symbol file =
       Dl.dlclose ~handle;
       address
 
-(* The image the loader attributes [address] to ([dladdr]), portably: [None] where it names none. *)
+(* The image the loader attributes [address] to ([dladdr]): [None] where it names none. *)
 module Dl_info = struct
   open Ctypes
 
@@ -120,12 +120,17 @@ module Dl_info = struct
 end
 
 let image_owning address =
-  let dladdr = Foreign.foreign "dladdr" Ctypes.(ptr void @-> ptr Dl_info.t @-> returning int) in
-  let info = Ctypes.make Dl_info.t in
-  if dladdr (Ctypes.ptr_of_raw_address address) (Ctypes.addr info) = 0 then None
+  (* POSIX only: native Windows has no [dladdr], so the claims gated on it skip there. *)
+  if Stdlib.Sys.win32 then None
   else
-    Option.map (Ctypes.getf info Dl_info.fname) ~f:(fun path ->
-        try Unix.realpath path with Unix.Unix_error _ -> path)
+    match Foreign.foreign "dladdr" Ctypes.(ptr void @-> ptr Dl_info.t @-> returning int) with
+    | exception Dl.DL_error _ -> None
+    | dladdr ->
+        let info = Ctypes.make Dl_info.t in
+        if dladdr (Ctypes.ptr_of_raw_address address) (Ctypes.addr info) = 0 then None
+        else
+          Option.map (Ctypes.getf info Dl_info.fname) ~f:(fun path ->
+              try Unix.realpath path with Unix.Unix_error _ -> path)
 
 (* gh-ocannl-1026: fixtures that need a fresh process -- an environment the backend reads once
    (LD_PRELOAD, HIP_PATH), or a first use no earlier query has warmed. A child prints each identity
