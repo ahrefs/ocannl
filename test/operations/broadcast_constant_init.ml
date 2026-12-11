@@ -322,13 +322,27 @@ let independent_parameters limit =
   values ctx2 y [| 8.; 10.; 12. |] "releasing one context preserves the other context's forward";
   Context.release ctx2
 
+(* The setting's one reader parses the value as stated: text that is no integer, a stray space
+   included, is refused naming the key. *)
+let limit_parse () =
+  let key = "limit_constant_fill_size" in
+  let read data =
+    Utils.with_stated_config
+      [ (key, data) ]
+      (fun () ->
+        match Ir.Assignments.limit_constant_fill_size () with
+        | limit -> `Limit limit
+        | exception Utils.Invalid_config_value { key = refused; _ } -> `Refused refused)
+  in
+  p "fill limit 16 reads as 16" (Poly.equal (read "16") (`Limit 16));
+  p "fill limit with a trailing space is refused naming the key"
+    (Poly.equal (read "16 ") (`Refused key));
+  p "fill limit abc is refused naming the key" (Poly.equal (read "abc") (`Refused key))
+
 let () =
   List.iter [ 1; 0 ] ~f:(fun limit ->
       Utils.state_config ~key:"limit_constant_fill_size" ~data:(Int.to_string limit);
-      p "configured limit is effective"
-        (String.equal
-           (Utils.get_global_arg ~default:"16" ~arg_name:"limit_constant_fill_size")
-           (Int.to_string limit));
+      p "configured limit is effective" (Ir.Assignments.limit_constant_fill_size () = limit);
       List.iter [ 0.; 3. ] ~f:(scalar limit);
       scalar_root limit;
       inferred limit;
@@ -343,4 +357,5 @@ let () =
       [| { left = 1; right = 0 }; { left = 2; right = 1 }; { left = 0; right = 0 } |]);
   allocation_witness_rank1 ();
   allocation_witness_rank3 ();
-  allocation_witness_multi_value ()
+  allocation_witness_multi_value ();
+  limit_parse ()

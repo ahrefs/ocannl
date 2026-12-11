@@ -103,3 +103,6 @@ witness forces the host initializer itself: true
 witness buffer carries committed padding: true
 padded multi-value host fill allocates under 512 heap words, whatever its cell count: true
 multi-value host buffer holds the values row-major inside neutral margins: true
+fill limit 16 reads as 16: true
+fill limit with a trailing space is refused naming the key: true
+fill limit abc is refused naming the key: true
