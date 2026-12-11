@@ -217,15 +217,23 @@ let () =
   p_all2 "control: the contracted program matches the original"
     (interpreted ~inputs ~read:[ d; obs ] result.LL.llc)
     want ~f:Float.equal;
+  (* The gathered row of [a] is [d[0][0] > 20]: row 0 after the first run, row 1 after the
+     second. *)
   let gather_read ~d ~a ~obs ~r =
     set obs
       [| iter r |]
       (gather ~tn:a
          ~idcs:[| fixed 0; fixed 0 |]
          ~dyn_axis:0
-         ~dyn_value:(get d [| fixed 0; fixed 0 |], Ops.single))
+         ~dyn_value:(cmp_at Ops.single Ops.Cmplt (c 20.) (get d [| fixed 0; fixed 0 |]), Ops.single))
   in
-  let _, result, refused, _, _, _, _ = tensorized ~name:"scw_gather" ~read_of_d:gather_read in
+  let opt, result, refused, d, a, b, obs = tensorized ~name:"scw_gather" ~read_of_d:gather_read in
   p "Tensorize applies to the gathering program" (Option.is_none refused);
   p "the accumulator is not contracted around a loop whose gather's dyn_value reads it"
-    (not (contracted result))
+    (not (contracted result));
+  let inputs = seeds ~d ~a ~b in
+  let want = interpreted ~inputs ~read:[ d; obs ] opt.LL.llc in
+  p_all2 "the original gathers rows 0 and 1" want [| 38.; 44.; 86.; 100.; 1.; 3. |] ~f:Float.equal;
+  p_all2 "the tensorized gathering program matches the original"
+    (interpreted ~inputs ~read:[ d; obs ] result.LL.llc)
+    want ~f:Float.equal

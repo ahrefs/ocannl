@@ -16,3 +16,5 @@ control: the original computes the product and takes the guard: true
 control: the contracted program matches the original: true
 Tensorize applies to the gathering program: true
 the accumulator is not contracted around a loop whose gather's dyn_value reads it: true
+the original gathers rows 0 and 1: true
+the tensorized gathering program matches the original: true

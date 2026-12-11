@@ -1109,15 +1109,22 @@ let interpret ?(launch = []) ?(strict = false) memory (llc : LL.t) =
     | LL.Tile_mma _ -> interp_fault "a Tile_mma"
     | LL.Workgroup_barrier -> interp_fault "a Workgroup_barrier"
     | LL.Staged_compilation _ -> interp_fault "a Staged_compilation"
+  and read env tn idcs =
+    let off = offset env tn idcs in
+    let v = (cells tn).(off) in
+    if Float.is_nan v && not !probing then
+      interp_fault "a read of unwritten cell %d of %s" off (Tn.label_name tn);
+    if Float.is_nan v then 0. else v
   and scalar env : LL.scalar_t -> float = function
     | LL.Constant v -> v
     | LL.Embed_index idx -> Float.of_int (index env idx)
-    | LL.Get (tn, idcs) ->
-        let off = offset env tn idcs in
-        let v = (cells tn).(off) in
-        if Float.is_nan v && not !probing then
-          interp_fault "a read of unwritten cell %d of %s" off (Tn.label_name tn);
-        if Float.is_nan v then 0. else v
+    | LL.Get (tn, idcs) -> read env tn idcs
+    | LL.Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, _ } ->
+        (* Codegen casts the value to the index type, truncating, and uses it as the [dyn_axis]
+           row. *)
+        let row = Float.to_int (scalar env v) in
+        read env tn
+          (Array.mapi idcs ~f:(fun a idx -> if a = dyn_axis then Idx.Fixed_idx row else idx))
     | LL.Get_local id -> local id
     | LL.Local_scope { id; body; orig_indices = _; mint = _ } ->
         Hashtbl.remove locals id;
@@ -1137,7 +1144,6 @@ let interpret ?(launch = []) ?(strict = false) memory (llc : LL.t) =
             Ops.interpret_binop op (scalar env a) (scalar env b))
     | LL.Unop (op, (a, _)) -> Ops.interpret_unop op (scalar env a)
     | LL.Constant_bits _ -> interp_fault "a Constant_bits"
-    | LL.Get_dynamic _ -> interp_fault "a Get_dynamic"
     | LL.Get_merge_buffer _ -> interp_fault "a Get_merge_buffer"
   (* Evaluates a discarded arm a blending backend evaluates too, for its addresses alone (see
      [~strict]). *)
