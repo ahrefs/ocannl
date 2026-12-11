@@ -142,6 +142,19 @@ let split_minor (v : coord array) : coord array * coord =
   in
   (Array.sub v ~pos:0 ~len:m, merge (Array.to_list (Array.sub v ~pos:m ~len:(k - m))))
 
+(* Whether a run of [len] consecutive flat cells starting at the [minor] coordinate stays inside it
+   for every symbol in [range], or nothing lies outside it ([outer] is empty): the run cannot carry
+   into an outer coordinate. *)
+let run_stays_in_minor ~range ~len outer minor =
+  Array.is_empty outer
+  ||
+  match minor with
+  | Known k -> (
+      match interval ~range (k.terms, k.offset) with
+      | Some (lo, hi) -> lo >= 0 && hi + len <= k.size
+      | None -> false)
+  | Unknown _ -> false
+
 (* A vector store's opacity. The run is [len] consecutive FLAT cells ([Set_from_vec]), so it moves
    along the minor coordinate and could carry into the outer ones: the minor coordinate becomes
    [Unknown] when the run provably stays inside it (or nothing lies outside it), otherwise the whole
@@ -153,16 +166,7 @@ let apply_vec ~range (vec : vec_view) (v : coord array) : coord array =
   if len <= 1 || Array.is_empty v then v
   else
     let outer, minor = split_minor v in
-    let no_spill () =
-      Array.is_empty outer
-      ||
-      match minor with
-      | Known k -> (
-          match interval ~range (k.terms, k.offset) with
-          | Some (lo, hi) -> lo >= 0 && hi + len <= k.size
-          | None -> false)
-      | Unknown _ -> false
-    in
+    let no_spill () = run_stays_in_minor ~range ~len outer minor in
     let opaque () =
       if no_spill () then Array.append outer [| to_unknown minor |]
       else [| to_unknown (merge (Array.to_list v)) |]
@@ -805,24 +809,15 @@ let fiber_cardinality_ub ~(domain : (Idx.symbol * int) list) (idcs : Idx.axis_in
    built WITHOUT [?vec] — the run as one more term of one known coordinate, where {!apply_vec}'s
    [Run] makes that coordinate opaque (the pair queries need the opacity; the cardinality counts do
    not). The run moves along the minor coordinate ({!split_minor}); where it provably stays inside
-   it (apply_vec's own no-spill test, every symbol's range known), the cells are the tuples [(outer,
-   minor + t)] for [t < len]; otherwise the run can carry into the outer coordinates, and the cells
-   are the merged flat index plus [t]. [Some (v', r)]: the regrouped view and the position of the
-   coordinate [t] adds to; [None] when that coordinate is not known. *)
+   it ({!run_stays_in_minor}, every symbol's range known), the cells are the tuples [(outer, minor +
+   t)] for [t < len]; otherwise the run can carry into the outer coordinates, and the cells are the
+   merged flat index plus [t]. [Some (v', r)]: the regrouped view and the position of the coordinate
+   [t] adds to; [None] when that coordinate is not known. *)
 let vec_run_frame ~range ~len (v : coord array) : (coord array * int) option =
   if len <= 1 || Array.is_empty v then None
   else
     let outer, minor = split_minor v in
-    let no_spill =
-      Array.is_empty outer
-      ||
-      match minor with
-      | Known k -> (
-          match interval ~range (k.terms, k.offset) with
-          | Some (lo, hi) -> lo >= 0 && hi + len <= k.size
-          | None -> false)
-      | Unknown _ -> false
-    in
+    let no_spill = run_stays_in_minor ~range ~len outer minor in
     if no_spill then
       match minor with
       | Known _ -> Some (Array.append outer [| minor |], Array.length outer)
@@ -1009,6 +1004,18 @@ let ap_of_form ~exact terms offset : ap option =
       in
       if exact && not dense then None else Some { ap_lo = lo; ap_hi = hi; ap_step = g }
 
+(* The blocks of a product space: one symbol of each component, the last component's first. With
+   [max], [None] once the count would pass it. *)
+let product_blocks ?max (components : Idx.component array) =
+  Array.fold components ~init:(Some [ [] ]) ~f:(fun blocks comp ->
+      Option.bind blocks ~f:(fun blocks ->
+          match max with
+          | Some max when List.length blocks > max / List.length comp -> None
+          | _ ->
+              Some
+                (List.concat_map blocks ~f:(fun block ->
+                     List.map comp ~f:(fun (_, s) -> s :: block)))))
+
 (** Prove coverage of the actual row-major cell addresses, rather than counting symbols. A complete
     concat component is one dense coordinate (its segments run sequentially); singleton components
     are independent bounded coordinates. Reusing a coordinate coalesces its coefficients, preserving
@@ -1117,9 +1124,8 @@ let is_surjective (proj : Idx.projections) =
          available producer; unused reduction components may provide an existential witness. *)
       if not (Array.is_empty proj.project_rhs) then begin
         let blocks =
-          Array.fold proj.components ~init:[ [] ] ~f:(fun blocks comp ->
-              if List.length blocks > 1024 / List.length comp then raise Unknown;
-              List.concat_map blocks ~f:(fun block -> List.map comp ~f:(fun (_, s) -> s :: block)))
+          Option.value_or_thunk (product_blocks ~max:1024 proj.components) ~default:(fun () ->
+              raise Unknown)
           |> List.map ~f:(fun block -> Array.of_list_rev block)
           |> List.filter ~f:(fun block ->
               Hashtbl.for_alli choices ~f:(fun ~key:i ~data:syms ->
@@ -1175,9 +1181,7 @@ let is_surjective (proj : Idx.projections) =
 let is_injective (proj : Idx.projections) =
   let all_product_iterators = Set.of_list (module Idx.Symbol) (Idx.all_iterators proj) in
   let product_iterator_sets =
-    Array.fold proj.Idx.components ~init:[ [] ] ~f:(fun acc comp ->
-        List.concat_map acc ~f:(fun combination ->
-            List.map comp ~f:(fun (_, s) -> s :: combination)))
+    Option.value_exn (product_blocks proj.Idx.components)
     |> List.map ~f:(Set.of_list (module Idx.Symbol))
   in
   (* Per-symbol loop width (range), derived from the product space. Symbols absent from the product

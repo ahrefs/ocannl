@@ -135,16 +135,14 @@ let to_d dom = function
 
 (* The exact-integer reach of a precision: every integer of at most this magnitude is representable,
    so index arithmetic within it computes exactly; and whether it holds infinities (a log-mask's
-   rejected cells). The signed index precisions are what a selector annotated at index precision
-   computes in. Other precisions decline. *)
+   rejected cells). The float reach is {!Ops.float_exact_int_limit}'s; fp8 declines, since that
+   bound covers e4m3, whose format holds no infinities. The signed index precisions are what a
+   selector annotated at index precision computes in. Other precisions decline. *)
 let exact_bound = function
-  | Ops.Double_prec _ -> Some (9007199254740992., true)
-  | Ops.Single_prec _ -> Some (16777216., true)
-  | Ops.Half_prec _ -> Some (2048., true)
-  | Ops.Bfloat16_prec _ -> Some (256., true)
+  | Ops.Fp8_prec _ -> None
   | Ops.Int32_prec _ -> Some (2147483647., false)
-  | Ops.Int64_prec _ -> Some (9007199254740992., false)
-  | _ -> None
+  | Ops.Int64_prec _ -> Some (Ops.exact_int_cutoff, false)
+  | p -> Option.map (Ops.float_exact_int_limit p) ~f:(fun limit -> (limit, true))
 
 let representable dom =
   let* bound, infinities =
@@ -422,9 +420,7 @@ let triangle dom (sel : int -> bool) =
     ~f:(fun (p, t) -> Option.some_if (is p) t)
 
 let neutral = function
-  | Ops.Add -> Some 0.
-  | Ops.Max -> Some Float.neg_infinity
-  | Ops.Min -> Some Float.infinity
+  | (Ops.Add | Ops.Max | Ops.Min) as op -> Some (Ops.neutral_elem op)
   | _ -> None
 
 (* [reduction] with [Min] among the commutative operators. *)
