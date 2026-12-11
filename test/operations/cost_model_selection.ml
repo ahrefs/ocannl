@@ -553,7 +553,11 @@ let () =
             in
             let o = Ir.Schedule.apply_classified ~static_indices:[] sched pre in
             Cost_model_fixtures.ranking_seconds ~peak_flops:1e12 ~peak_memory_bandwidth:1e6
-              ~rates:{ Ir.Cost_model.no_rates with capacity = Some 1048576 }
+              ~rates:
+                {
+                  Ir.Cost_model.no_rates with
+                  preset = { Ir.Cost_model.no_rates.preset with capacity = Some 1048576 };
+                }
               ~is_global:(Ir.Cost_model.global_in o) o.LL.llc
             |> Option.map ~f:(fun s -> s *. 1e3)
         | `Zeros | `Solo -> None)

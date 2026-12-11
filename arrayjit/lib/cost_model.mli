@@ -533,7 +533,23 @@ val filled_shared_loads : ?fill_model:fill_model -> shared_load_context list -> 
 val filled_barriers : ?fill_model:fill_model -> barrier_context list -> float
 (** As {!filled_staged_bytes}, over workgroup barriers (gh-ocannl-2516). *)
 
-type rates = {
+(** The workgroup-capacity reading {!field-preset_rates.wg_capacity} states, already resolved
+    (gh-ocannl-2724): what occupancy the score gathers ({!field-counts.occupancy}), read by the
+    caller that gathers it, not by {!ranking_legs_of}. *)
+type occupancy_policy =
+  | Auto
+      (** No capacity table (CUDA publishes none): where the limits publish a workgroup residency
+          and the rates a fill model, the occupancy falls back to the residency saturation the
+          kernel's shared memory and grid allow (gh-ocannl-2516). *)
+  | Capacity of int
+      (** Workgroup-shared bytes per multiprocessor: table {!occupancy} where the device's resident
+          threads resolve, and as [Auto] where they do not. *)
+  | Disabled
+      (** No occupancy factor, the residency fallback included
+          ([model_workgroup_bytes_per_multiprocessor=none]). *)
+[@@deriving sexp_of]
+
+type preset_rates = {
   capacity : int option;  (** Cache working-set capacity in bytes ([None]: no DRAM spill tier). *)
   cache_rate : float option;
       (** Within-capacity cache re-read bandwidth in bytes/s ([None]: re-reads within capacity
@@ -552,12 +568,17 @@ type rates = {
   sector_rate : float option;
       (** Excess memory-transaction rate in sectors/s ([None]: no transaction term, gh-ocannl-1600).
       *)
-  wg_capacity : int option;
-      (** Workgroup-shared bytes per multiprocessor for {!occupancy} ([None]: no table occupancy).
-          Consulted when gathering {!field-counts.occupancy}, not by {!ranking_legs_of} itself. *)
+  wg_capacity : occupancy_policy;  (** The occupancy the score gathers. *)
   copy_rate : float option;
       (** Operand delivery rate in bytes/s pricing {!field-counts.staged_copies} and
           {!field-counts.direct_loads} ([None]: no delivery term, gh-ocannl-1821/2279). *)
+}
+[@@deriving sexp_of]
+(** The readings the [auto] seeding gate prices a sketch against its preset with
+    ([Autotune.seed_gate]'s [Ranked]); {!rates} adds the three that only order candidates. *)
+
+type rates = {
+  preset : preset_rates;
   idle_rate : float option;
       (** Partition-guarded workgroup idle rate in bytes/s pricing {!field-counts.idle_copies}
           ([None]: no idle term, gh-ocannl-2280). *)
@@ -569,16 +590,17 @@ type rates = {
           ([None]: no barrier term, gh-ocannl-2516). *)
 }
 [@@deriving sexp_of]
-(** The device's untimed ranking readings (section contract). Field names match
-    {!Backend_intf.untimed_limits} except [capacity] ([cache_capacity]) and [wg_capacity]
-    ([workgroup_capacity]), which keep the [Autotune.seed_gate] tag spelling, so none collide with
-    {!Backend_intf.hardware_limits}'s [Untimed] labels. Envelope ceilings ([peak_flops],
-    [peak_memory_bandwidth]) travel separately as optional arguments to {!ranking_legs_of}, matching
-    {!roofline_seconds}. *)
+(** The device's untimed ranking readings (section contract): the {!preset_rates} and the three that
+    only order candidates. Field names match {!Backend_intf.untimed_limits} except [capacity]
+    ([cache_capacity]) and [wg_capacity] ([workgroup_capacity]), which keep the [Autotune.seed_gate]
+    tag spelling, so none collide with {!Backend_intf.hardware_limits}'s [Untimed] labels. Envelope
+    ceilings ([peak_flops], [peak_memory_bandwidth]) travel separately as optional arguments to
+    {!ranking_legs_of}, matching {!roofline_seconds}. *)
 
 val no_rates : rates
-(** All-absent {!rates}: every reading [None], pricing distinct cells and operations at the envelope
-    ceilings with no fill, cache, or delivery terms. *)
+(** All-absent {!rates}: every reading [None] and [wg_capacity = Auto], pricing distinct cells and
+    operations at the envelope ceilings with no fill, cache, or delivery terms (no fill model, so no
+    occupancy either). *)
 
 val priced_reuse :
   ?max_resident_threads:int -> is_global:(Tnode.t -> bool) -> rates -> Low_level.t -> reuse option
@@ -591,8 +613,8 @@ type counts = {
       (** Per-block read charge and working set ({!priced_reuse}; [None]: distinct-cell roofline).
       *)
   contexts : launch_context list;
-      (** Op-carrying parallel contexts ({!launch_contexts}); read only when {!field-rates.fill} is
-          [Some _]. *)
+      (** Op-carrying parallel contexts ({!launch_contexts}); read only when
+          {!field-preset_rates.fill} is [Some _]. *)
   mma_flops : int;
       (** Accepted [Tile_mma] operations ({!accepted_tile_mma_flops}), capped at [summary.flops]. *)
   device_gathers : int;
@@ -633,8 +655,8 @@ val ranking_seconds_of : legs -> float option
 
 val ranking_mma_terms : rates -> counts -> float * float
 (** The accepted tile-MMA work and the device gathers as {!ranking_legs_of} divides them by their
-    rates (gh-ocannl-1495): each over its [Tile_mma] contexts' fill under {!field-rates.fill}, as
-    counted without one. For reports and for fitting the two rates
+    rates (gh-ocannl-1495): each over its [Tile_mma] contexts' fill under
+    {!field-preset_rates.fill}, as counted without one. For reports and for fitting the two rates
     ([benchmarks/gh1442_agreement.py --fit-mma]). *)
 
 (** {2 Tile-MMA operand loads (gh-ocannl-1254)}

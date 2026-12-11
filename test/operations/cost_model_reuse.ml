@@ -86,7 +86,13 @@ let requested (o : LL.optimized) =
   (r, of_ dy + of_ x)
 
 let rank ?cache_capacity_bytes ?cache_bandwidth (o : LL.optimized) =
-  let rates = { CM.no_rates with capacity = cache_capacity_bytes; cache_rate = cache_bandwidth } in
+  let rates =
+    {
+      CM.no_rates with
+      preset =
+        { CM.no_rates.preset with capacity = cache_capacity_bytes; cache_rate = cache_bandwidth };
+    }
+  in
   Cost_model_fixtures.ranking_seconds ~peak_flops ~peak_memory_bandwidth ~rates
     ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
 
@@ -274,10 +280,14 @@ let rated ?issue_rate ?dram_bandwidth ?(cache_bandwidth = r_cache) (o : LL.optim
   let rates =
     {
       CM.no_rates with
-      capacity = Some huge;
-      cache_rate = Some cache_bandwidth;
-      scalar_rate = issue_rate;
-      dram_rate = dram_bandwidth;
+      preset =
+        {
+          CM.no_rates.preset with
+          capacity = Some huge;
+          cache_rate = Some cache_bandwidth;
+          scalar_rate = issue_rate;
+          dram_rate = dram_bandwidth;
+        };
     }
   in
   Cost_model_fixtures.ranking_seconds ~peak_flops:c_flops ~peak_memory_bandwidth:c_bw ~rates
@@ -290,10 +300,14 @@ let legs ?issue_rate ?dram_bandwidth ?(scratch = true) (o : LL.optimized) =
   let rates =
     {
       CM.no_rates with
-      capacity = Some huge;
-      cache_rate = Some r_cache;
-      scalar_rate = issue_rate;
-      dram_rate = dram_bandwidth;
+      preset =
+        {
+          CM.no_rates.preset with
+          capacity = Some huge;
+          cache_rate = Some r_cache;
+          scalar_rate = issue_rate;
+          dram_rate = dram_bandwidth;
+        };
     }
   in
   let { CM.compute; memory } =
@@ -406,7 +420,9 @@ let () =
     }
   in
   let compute ?issue_rate ?(mma_flops = 0) s =
-    let rates = { CM.no_rates with scalar_rate = issue_rate } in
+    let rates =
+      { CM.no_rates with preset = { CM.no_rates.preset with scalar_rate = issue_rate } }
+    in
     (CM.ranking_legs_of ~peak_flops:c_flops rates { (CM.counts_of s) with mma_flops }).compute
   in
   p "an all-accepted-tile-MMA kernel's compute leg does not depend on the issue rate"
@@ -425,9 +441,13 @@ let () =
     let rates =
       {
         CM.no_rates with
-        scalar_rate = issue_rate;
-        matrix_rate = mma_rate;
-        gather_rate = device_gather_rate;
+        preset =
+          {
+            CM.no_rates.preset with
+            scalar_rate = issue_rate;
+            matrix_rate = mma_rate;
+            gather_rate = device_gather_rate;
+          };
       }
     in
     let { CM.compute; memory } =
@@ -491,7 +511,7 @@ let () =
       ~seed_gate:
         (Autotune.Ranked
            {
-             CM.no_rates with
+             CM.no_rates.preset with
              capacity = Some 0;
              scalar_rate;
              dram_rate;
@@ -596,7 +616,9 @@ let () =
   (* The score: at a unit bandwidth and a negligible compute leg, the memory leg is the requested
      bytes -- analyze's total plus x's re-reads -- exactly. *)
   let unit_rank ?cache_capacity_bytes (o : LL.optimized) =
-    let rates = { CM.no_rates with capacity = cache_capacity_bytes } in
+    let rates =
+      { CM.no_rates with preset = { CM.no_rates.preset with capacity = cache_capacity_bytes } }
+    in
     Cost_model_fixtures.ranking_seconds ~peak_flops:1e30 ~peak_memory_bandwidth:1. ~rates
       ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
   in
@@ -683,7 +705,9 @@ let () =
       let spilling = cc_wgrad ((capacity / per_block) + 2)
       and fitting = cc_wgrad (max 1 (capacity / per_block / 2)) in
       let cc_rank ?cache_capacity_bytes (o : LL.optimized) =
-        let rates = { CM.no_rates with capacity = cache_capacity_bytes } in
+        let rates =
+          { CM.no_rates with preset = { CM.no_rates.preset with capacity = cache_capacity_bytes } }
+        in
         Cost_model_fixtures.ranking_seconds ~peak_flops ~peak_memory_bandwidth ~rates
           ?max_resident_threads:residency ~is_global:(CM.global_in o) o.LL.llc
       in

@@ -61,3 +61,4 @@ empty model_barrier_rate resolves to the backend's advisory barrier_rate: true
 residency saturation fallback charges per-block reserve and wave tails (2x at 35 KiB, 4/3x at 24,832 B + 1 KiB reserve, 4/3x at 6-block/5-cap wave tail): true
 model_workgroup_bytes_per_multiprocessor=none disables the residency saturation fallback: true
 model_workgroup_bytes_per_multiprocessor=none produces a distinct staffed-start gate_tag: true
+an explicit occupancy policy on a Ranked gate is authoritative: under model_workgroup_bytes_per_multiprocessor=none an explicit Auto or capacity keeps its tag, and only Disabled tags occ=off: true

@@ -246,7 +246,7 @@ let () =
     (Option.for_all
        (plan ~backend:"cuda" ~min_reduction:(nb * ns * 2))
        ~f:(fun c -> c.Ll_test.sketched = 0 && c.refined = 0));
-  let ranked capacity = Autotune.Ranked { Ir.Cost_model.no_rates with capacity } in
+  let ranked capacity = Autotune.Ranked { Ir.Cost_model.no_rates.preset with capacity } in
   let decisions plan =
     match plan with
     | Some { Autotune.sp_segments = Some (_, ds); _ } ->
@@ -275,28 +275,24 @@ let () =
     "structural: on rated limits, below capacity the auto gate seeds fewer segments than threshold \
      32"
     (sketched d_cached < sketched d32);
-  let ranked_with_leaf_rates =
-    Autotune.Ranked
-      {
-        Ir.Cost_model.no_rates with
-        capacity = Some 0;
-        idle_rate = Some 1.0;
-        shared_rate = Some 1.0;
-        sync_rate = Some 1.0;
-      }
-  in
-  let plan_auto = derive ~limits:rated ~seed_gate:(ranked (Some 0)) "cuda" in
-  let plan_leaf_rates = derive ~limits:rated ~seed_gate:ranked_with_leaf_rates "cuda" in
-  let gate_tag_of plan =
-    Option.bind plan ~f:(fun p -> p.Autotune.sp_start)
-    |> Option.map ~f:(fun s -> s.Autotune.gate_tag)
+  (* gh-ocannl-2724: a caller's occupancy policy reaches the staffed start's gate_tag, which joins
+     the search trajectory's identity: an explicit [Disabled] tags [occ=off], where [Auto] (the
+     residency fallback) and a capacity table do not. Each policy must derive a staffed start, so a
+     missing one cannot pass for a missing tag. *)
+  let occ_off wg_capacity =
+    derive ~limits:rated
+      ~seed_gate:
+        (Autotune.Ranked { Ir.Cost_model.no_rates.preset with capacity = Some 0; wg_capacity })
+      "cuda"
+    |> Option.bind ~f:(fun p -> p.Autotune.sp_start)
+    |> Option.map ~f:(fun s -> String.is_substring s.Autotune.gate_tag ~substring:"occ=off")
   in
   p
-    "structural: setting leaf-only rates on a Ranked gate leaves its decisions and gate_tag \
-     unchanged"
-    (sketched (decisions plan_auto) >= 1
-    && List.equal String.equal (decisions plan_auto) (decisions plan_leaf_rates)
-    && Option.equal String.equal (gate_tag_of plan_auto) (gate_tag_of plan_leaf_rates))
+    "structural: an explicit Disabled occupancy policy tags the staffed start occ=off, Auto and a \
+     capacity table do not"
+    (Option.equal Bool.equal (occ_off Disabled) (Some true)
+    && Option.equal Bool.equal (occ_off Auto) (Some false)
+    && Option.equal Bool.equal (occ_off (Capacity 65536)) (Some false))
 
 let () =
   let w_default, b_default = run Context.compile in
@@ -341,10 +337,11 @@ let () =
   in
   let _, r32 = seeded ~min_reduction:32 in
   let (w_auto, b_auto), r_auto =
-    seeded_gated (Autotune.Ranked { Ir.Cost_model.no_rates with capacity = Some 0 })
+    seeded_gated (Autotune.Ranked { Ir.Cost_model.no_rates.preset with capacity = Some 0 })
   in
   let _, r_auto_cached =
-    seeded_gated (Autotune.Ranked { Ir.Cost_model.no_rates with capacity = Some Int.max_value })
+    seeded_gated
+      (Autotune.Ranked { Ir.Cost_model.no_rates.preset with capacity = Some Int.max_value })
   in
   List.iter (census r_auto) ~f:(fun (at, label) ->
       Stdio.eprintf "auto seeded: unit %d %s (not part of the golden)\n" at label);
@@ -712,7 +709,7 @@ let () =
   let fallthrough_gate =
     Autotune.Ranked
       {
-        Ir.Cost_model.no_rates with
+        Ir.Cost_model.no_rates.preset with
         capacity = Some 0;
         scalar_rate = fallthrough_limits.issue_rate;
         dram_rate = fallthrough_limits.dram_bandwidth;
@@ -742,17 +739,16 @@ let () =
     (Option.equal String.equal fallthrough_leaf (Some "gpu 32x32x8/4x4")
     && Option.equal String.equal fallthrough_plan (Some "gpu 32x32x16/2x2"));
   (* Delivery-mode candidate ordering resolves leaf-only rates (idle_rate, shared_rate, sync_rate)
-     from [limits] and config rather than from the [Ranked] gate record: on a fixture where both
-     32x32x8/4x4 and 32x32x16/2x2 beat the preset and [shared_load_rate] flips their order, varying
-     the gate's leaf-only fields while holding [limits] fixed leaves the picked geometry and
-     [gate_tag] unchanged. *)
+     from [limits] and config -- the [Ranked] gate record carries none (gh-ocannl-2724): on a
+     fixture where both 32x32x8/4x4 and 32x32x16/2x2 beat the preset, pricing [shared_load_rate] in
+     [limits] under one gate flips their order. *)
   let order_limits_unpriced =
     { fallthrough_limits with dram_bandwidth = Some 5.0e8; shared_load_rate = None }
   in
   let order_limits_priced = { order_limits_unpriced with shared_load_rate = Some 1.0e6 } in
   let order_gate_base =
     {
-      Ir.Cost_model.no_rates with
+      Ir.Cost_model.no_rates.preset with
       capacity = Some 0;
       scalar_rate = order_limits_unpriced.issue_rate;
       dram_rate = order_limits_unpriced.dram_bandwidth;
@@ -760,33 +756,22 @@ let () =
       copy_rate = order_limits_unpriced.staged_copy_rate;
     }
   in
-  let order_gate_with_leaf_rates =
-    { order_gate_base with idle_rate = Some 1.0; shared_rate = Some 1.0e6; sync_rate = Some 1.0 }
-  in
-  let order_pick_and_tag ~limits gate =
+  let order_pick ~limits gate =
     match
       Autotune.seeded_plan ~seed_gate:(Autotune.Ranked gate) ~facts:cuda_facts ~limits
         ~accum_prec:Fn.id ~static_indices:[] small_base
     with
-    | Some { Autotune.sp_segments = Some (_, segs); sp_start; _ } ->
-        ( List.find_map segs ~f:(function
-            | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
-            | _ -> None),
-          Option.map sp_start ~f:(fun s -> s.Autotune.gate_tag) )
-    | _ -> (None, None)
+    | Some { Autotune.sp_segments = Some (_, segs); _ } ->
+        List.find_map segs ~f:(function
+          | Autotune.Seeded_sketch { params; _ } -> Some (Autotune.sketch_params_label params)
+          | _ -> None)
+    | _ -> None
   in
-  let pick_unpriced, tag_unpriced =
-    order_pick_and_tag ~limits:order_limits_unpriced order_gate_base
-  in
-  let pick_unpriced_leaf, tag_unpriced_leaf =
-    order_pick_and_tag ~limits:order_limits_unpriced order_gate_with_leaf_rates
-  in
-  let pick_priced, _ = order_pick_and_tag ~limits:order_limits_priced order_gate_base in
+  let pick_unpriced = order_pick ~limits:order_limits_unpriced order_gate_base in
+  let pick_priced = order_pick ~limits:order_limits_priced order_gate_base in
   p "delivery-mode Ranked ordering resolves leaf-only rates from limits rather than the gate record"
     (Option.equal String.equal pick_unpriced (Some "gpu 32x32x16/2x2")
-    && Option.equal String.equal pick_priced (Some "gpu 32x32x8/4x4")
-    && Option.equal String.equal pick_unpriced_leaf pick_unpriced
-    && Option.equal String.equal tag_unpriced_leaf tag_unpriced);
+    && Option.equal String.equal pick_priced (Some "gpu 32x32x8/4x4"));
   (* gh-ocannl-2516: the auto gate's preset comparison ignores barrier_rate and staged_idle_rate
      (ocannl_config.reference). Pin with a single fixed eligible candidate (16x16x8/4x4 via thread
      and shared-memory caps) so a geometry change cannot mask admission: even an extreme 1/s barrier
@@ -808,7 +793,7 @@ let () =
   let fixed_gate limits =
     Autotune.Ranked
       {
-        Ir.Cost_model.no_rates with
+        Ir.Cost_model.no_rates.preset with
         capacity = Some 0;
         scalar_rate = limits.issue_rate;
         dram_rate = limits.dram_bandwidth;
@@ -882,7 +867,7 @@ let () =
   let idle_gate =
     Autotune.Ranked
       {
-        Ir.Cost_model.no_rates with
+        Ir.Cost_model.no_rates.preset with
         capacity = Some 0;
         scalar_rate = idle_limits_off.issue_rate;
         dram_rate = idle_limits_off.dram_bandwidth;
