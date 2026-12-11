@@ -7311,6 +7311,22 @@ let concat_bounded_waiting ~parameter_axes ineqs env =
         | _ -> [])
     | _ -> [])
 
+(* The fixpoint test of [solve_inequalities]: a pass can rebuild equal bindings, and an origin alone
+   is no progress. A pass derives [after] from [before] by [Tree_map]'s adds and maps, so
+   [equal_sharing] is exact here. *)
+let bindings_unchanged =
+  let equal_dim_data a b = equal_dim_entry (drop_origin a) (drop_origin b) in
+  let row_without_origin = function
+    | Bounds_row _ as entry -> update_bounds_row entry ~origin:[] ()
+    | Solved_row _ as entry -> entry
+  in
+  let equal_row_data a b = equal_row_entry (row_without_origin a) (row_without_origin b) in
+  fun before after ->
+    Utils.Tree_map.equal_sharing ~equal_key:equal_dim_var ~equal_data:equal_dim_data before.dim_env
+      after.dim_env
+    && Utils.Tree_map.equal_sharing ~equal_key:equal_row_var ~equal_data:equal_row_data
+         before.row_env after.row_env
+
 let%debug4_sexp rec solve_inequalities ~(stage : stage)
     ?(discardable_vars : dim_var_set = dim_var_set_empty)
     ?(emptiable_vars : dim_var_set = dim_var_set_empty)
@@ -7758,31 +7774,6 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Some _ as settled -> settled
       | None -> settle_window ~merge_pairs:true [] ineqs'
     in
-    (* A pass can rebuild equal bindings. An unchanged key set keeps its tree shape, so check only
-       paths the pass rebuilt. *)
-    let rec equal_bindings ~equal_key ~equal_entry before after =
-      phys_equal before after
-      ||
-      match (before, after) with
-      | Utils.Tree_map.Node a, Utils.Tree_map.Node b ->
-          equal_key a.key b.key
-          && (phys_equal a.value b.value || equal_entry a.value b.value)
-          && equal_bindings ~equal_key ~equal_entry a.left b.left
-          && equal_bindings ~equal_key ~equal_entry a.right b.right
-      | _ -> false
-    in
-    let row_without_origin = function
-      | Bounds_row _ as entry -> update_bounds_row entry ~origin:[] ()
-      | Solved_row _ as entry -> entry
-    in
-    let bindings_unchanged next_env =
-      equal_bindings ~equal_key:equal_dim_var
-        ~equal_entry:(fun a b -> equal_dim_entry (drop_origin a) (drop_origin b))
-        pass_env.dim_env next_env.dim_env
-      && equal_bindings ~equal_key:equal_row_var
-           ~equal_entry:(fun a b -> equal_row_entry (row_without_origin a) (row_without_origin b))
-           pass_env.row_env next_env.row_env
-    in
     let finish_pass () =
       (* Give held sizes their turn once the ordinary worklist stops changing. A size can select its
          use-site basis before a retry of an arithmetic total would choose a default. *)
@@ -7792,7 +7783,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
          Retry it before spending any window or closing choice. *)
       if
         (not (List.equal equal_constraint_up_to_origin sizes' sizes))
-        || ((not (List.is_empty ineqs')) && not (bindings_unchanged sized_env))
+        || ((not (List.is_empty ineqs')) && not (bindings_unchanged pass_env sized_env))
       then solve ~extra_total_vars ~unblocked_dims (ineqs' @ sizes') sized_env
       else
         match if is_stage2_up stage then settle () else None with
