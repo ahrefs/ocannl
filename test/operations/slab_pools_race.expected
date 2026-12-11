@@ -1,0 +1,3 @@
+a domain reading the slab-pool table from inside the driver hook of another domain's native free answers at once and sees the slab and its bytes gone: true
+a free whose driver hook raises after the native free leaves no entry or counted bytes, before and after its retry, which makes no second native free: true
+four domains allocating, resolving and freeing their own slabs while a fifth reads the table lose no entry, the reader resolves and counts every slab while all are live, and the byte count returns to its baseline: true

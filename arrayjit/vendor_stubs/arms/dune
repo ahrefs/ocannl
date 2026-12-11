@@ -301,6 +301,36 @@
  (modules device_open_probe_metal)
  (libraries base metal_backend_stub_check))
 
+; test/operations: the CUDA and HIP slab-pool probes used by slab_pools_race.
+
+(copy_files#
+ (files ../../../test/operations/slab_pools_probe_cuda.mli))
+
+(rule
+ (action
+  (copy#
+   ../../../test/operations/slab_pools_probe_cuda.real.ml
+   slab_pools_probe_cuda.ml)))
+
+(library
+ (name slab_pools_probe_cuda_arm)
+ (modules slab_pools_probe_cuda)
+ (libraries base cudajit_stub cuda_backend_stub_check arrayjit.ir))
+
+(copy_files#
+ (files ../../../test/operations/slab_pools_probe_hip.mli))
+
+(rule
+ (action
+  (copy#
+   ../../../test/operations/slab_pools_probe_hip.real.ml
+   slab_pools_probe_hip.ml)))
+
+(library
+ (name slab_pools_probe_hip_arm)
+ (modules slab_pools_probe_hip)
+ (libraries base hipjit_stub hip_backend_stub_check arrayjit.ir))
+
 ; test/operations: the WMMA and m16n8k8 floor witness, also names the NVRTC and driver bindings.
 
 (rule

@@ -1,0 +1,9 @@
+let available = false
+let free_message = ""
+let unavailable () = failwith "HIP slab-pool probe requires hipjit"
+let alloc_pool ~pool_id:_ ~size_in_bytes:_ = unavailable ()
+let free_pool ~pool_id:_ = unavailable ()
+let has_pool ~pool_id:_ = unavailable ()
+let resolve ~pool_id:_ = unavailable ()
+let used_memory = unavailable
+let with_driver_hook _ _ = unavailable ()
