@@ -163,10 +163,8 @@ let parent () =
       Stdio.Out_channel.write_all (Stdlib.Filename.concat dir f) ~data:f);
   (* Entries under an aged departed library's name that are not regular files. Following the symlink
      would find its aged target past the load window, and the FIFO and the directory are aged
-     themselves, so only the sweep's [lstat] kind check keeps them. A host that cannot make the
-     entry (a Windows process without the symlink privilege; Windows has no FIFOs) plants none. *)
-  let can_symlink = (not Sys.win32) || Unix.has_symlink () in
-  let can_mkfifo = not Sys.win32 in
+     themselves, so only the sweep's [lstat] kind check keeps them. Where [dir]'s filesystem or this
+     process cannot make the entry, none is planted. *)
   let plant_non_regular make =
     let name = plant_temp_library ~dir ~pid:departed_pid ~nonce:"0badf00d" () in
     let path = Stdlib.Filename.concat dir name in
@@ -177,6 +175,21 @@ let parent () =
   let departed_dir = plant_non_regular (fun path -> Unix.mkdir path 0o700) in
   let symlink_target = "symlink-target" in
   Stdio.Out_channel.write_all (Stdlib.Filename.concat dir symlink_target) ~data:symlink_target;
+  (* Whether [dir] takes the entry: a probe under a name of its own, removed at once, so the gate
+     reads the host and never the fixtures the claims are about. A refusal of the capability (a
+     Windows process without the symlink privilege, a filesystem without symlinks or FIFOs) closes
+     the gate; any other error fails the test. *)
+  let can_make make =
+    let probe = Stdlib.Filename.concat dir "capability-probe" in
+    match make probe with
+    | () ->
+        Stdlib.Sys.remove probe;
+        true
+    | exception Unix.Unix_error ((EACCES | EPERM | ENOSYS | EOPNOTSUPP), _, _) -> false
+    | exception Unix.Unix_error _ when Sys.win32 && not (Unix.has_symlink ()) -> false
+  in
+  let can_symlink = can_make (Unix.symlink symlink_target) in
+  let can_mkfifo = (not Sys.win32) && can_make (fun path -> Unix.mkfifo path 0o600) in
   let departed_symlink =
     if can_symlink then Some (plant_non_regular (Unix.symlink symlink_target)) else None
   in
@@ -291,10 +304,11 @@ let parent () =
       p "the sweep left a directory named like an aged departed library alone"
         (present departed_dir);
       gated ~aggregation:`Environment ~when_:can_symlink
-        ~on:"a Windows host without the symlink privilege"
+        ~on:"a temp directory this process cannot make symlinks in"
         "the sweep left a symlink named like a departed library, pointing at an aged file, alone"
         (Option.exists departed_symlink ~f:present);
-      gated ~aggregation:`Environment ~when_:can_mkfifo ~on:"Windows, which has no FIFOs"
+      gated ~aggregation:`Environment ~when_:can_mkfifo
+        ~on:"Windows, or a temp filesystem without FIFOs"
         "the sweep left a FIFO named like an aged departed library alone"
         (Option.exists departed_fifo ~f:present);
       let is_late_departed f =
