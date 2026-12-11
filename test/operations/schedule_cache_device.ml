@@ -76,7 +76,8 @@ let () =
       Stdlib.exit 0
   | [ _; "child"; "hip-tree" ] ->
       let ctx = Context.auto () in
-      (* Two first lookups at once, then a rocWMMA-only header edited in place. *)
+      (* Two first lookups at once, then a rocWMMA-only header edited in place where the tree has
+         one. *)
       let other = Stdlib.Domain.spawn (fun () -> Context.timing_identity ctx) in
       let mine = Context.timing_identity ctx in
       print_identity mine;
@@ -86,13 +87,14 @@ let () =
           (Stdlib.Sys.getenv "LOCALAPPDATA")
           "hip_path_link/include/rocwmma/rocwmma.hpp"
       in
-      let { Unix.st_atime; st_mtime; _ } = Unix.stat header in
-      Stdio.Out_channel.write_all header
-        ~data:
-          (String.substr_replace_all
-             (Stdio.In_channel.read_all header)
-             ~pattern:"// ocannl-probe-A" ~with_:"// ocannl-probe-B");
-      Unix.utimes header st_atime st_mtime;
+      if Stdlib.Sys.file_exists header then (
+        let { Unix.st_atime; st_mtime; _ } = Unix.stat header in
+        Stdio.Out_channel.write_all header
+          ~data:
+            (String.substr_replace_all
+               (Stdio.In_channel.read_all header)
+               ~pattern:"// ocannl-probe-A" ~with_:"// ocannl-probe-B");
+        Unix.utimes header st_atime st_mtime);
       print_identity (Context.timing_identity ctx);
       Stdlib.exit 0
   | _ -> ()
@@ -633,41 +635,48 @@ let () =
      hiprtc reads the installed headers ahead of an [-I] copy (its dependency list says so). The
      child looks up its first identity on two domains at once, then edits a rocWMMA header in place
      (same length and mtime) and looks up again. *)
-  let sdk_include =
+  let located_capability name =
+    List.Assoc.find (Context.host_capabilities ()) name ~equal:String.equal
+    |> Option.bind ~f:(fun record -> Option.map (String.lsplit2 record ~on:'#') ~f:fst)
+    |> Option.map ~f:(fun located ->
+        match String.substr_index located ~pattern:"=>" with
+        | Some i -> String.prefix located i
+        | None -> located)
+  in
+  (* rocWMMA is copied, and edited by the child, only where it lives in the SDK tree: elsewhere
+     ([ROCWMMA_PATH]) or absent, the child still makes its first lookups. *)
+  let rocwmma_in_sdk =
     lazy
-      (List.Assoc.find (Context.host_capabilities ()) "hip_include" ~equal:String.equal
-      |> Option.bind ~f:(fun record -> Option.map (String.lsplit2 record ~on:'#') ~f:fst)
-      |> Option.map ~f:(fun located ->
-          match String.substr_index located ~pattern:"=>" with
-          | Some i -> String.prefix located i
-          | None -> located))
+      (Option.is_some (located_capability "hip_include")
+      && Option.equal String.equal
+           (located_capability "hip_include")
+           (located_capability "rocwmma_include"))
   in
   let hip_tree =
     lazy
       (let root = Stdlib.Filename.temp_dir "ocannl_sdk_tree_" "" in
        let link = Stdlib.Filename.concat root "hip_path_link" in
        let include_dir = Stdlib.Filename.concat link "include" in
-       let sdk = Option.value_exn (Lazy.force sdk_include) in
+       let sdk = Option.value_exn (located_capability "hip_include") in
        Unix.mkdir link 0o755;
        Unix.mkdir include_dir 0o755;
        Unix.symlink (Stdlib.Filename.concat sdk "hip") (Stdlib.Filename.concat include_dir "hip");
        let copied =
-         Stdlib.Sys.command
-           (Printf.sprintf "cp -R %s %s"
-              (Stdlib.Filename.quote (Stdlib.Filename.concat sdk "rocwmma"))
-              (Stdlib.Filename.quote include_dir))
-         = 0
+         Lazy.force rocwmma_in_sdk
+         && Stdlib.Sys.command
+              (Printf.sprintf "cp -R %s %s"
+                 (Stdlib.Filename.quote (Stdlib.Filename.concat sdk "rocwmma"))
+                 (Stdlib.Filename.quote include_dir))
+            = 0
        in
-       let header = Stdlib.Filename.concat include_dir "rocwmma/rocwmma.hpp" in
        if copied then
-         Stdio.Out_channel.with_file ~append:true header ~f:(fun oc ->
+         Stdio.Out_channel.with_file ~append:true
+           (Stdlib.Filename.concat include_dir "rocwmma/rocwmma.hpp") ~f:(fun oc ->
              Stdio.Out_channel.output_string oc "\n// ocannl-probe-A\n");
        let identities =
-         if copied then
-           child_identities ~unset:[ "HIP_PATH"; "ROCWMMA_PATH" ]
-             ~env:[ "LOCALAPPDATA=" ^ root ]
-             "hip-tree"
-         else []
+         child_identities ~unset:[ "HIP_PATH"; "ROCWMMA_PATH" ]
+           ~env:[ "LOCALAPPDATA=" ^ root ]
+           "hip-tree"
        in
        ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote root) : int);
        identities)
@@ -680,8 +689,8 @@ let () =
   in_leg
     ~leg:
       (Verdict.sub_leg dependencies
-         ~when_:(lazy (Option.is_some limits.mma))
-         ~on:"a HIP host that renders no rocWMMA")
+         ~when_:(lazy (Option.is_some limits.mma && Lazy.force rocwmma_in_sdk))
+         ~on:"a HIP host that renders no rocWMMA from its SDK tree")
     "a rocWMMA-only header edited in place moves the rocWMMA digest and both store keys, not the \
      scalar digest"
     (fun label ->
