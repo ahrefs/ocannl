@@ -249,3 +249,138 @@ let () =
   let has s = String.is_substring src ~substring:s in
   p "gather with a loop-carried index renders serially"
     (not (has "__builtin_memcpy" || has "reinterpret_cast"))
+
+(* gh-ocannl-2762: a dependency between statements. The first statement reads [x[0]] and the second
+   writes [x[i]], so iteration 0 overwrites the cell every later iteration reads. Neither statement
+   reads its own target, and the explicit SIMD rendering declines the mismatched index vectors, so
+   the loop reaches the pragma fallback, whose independence pragma would let the compiler hoist the
+   [x[0]] load across the stores. The twin reads [w[2i]] instead, a node the loop does not write:
+   independence is provable there, so the fallback still annotates on backends that have pragmas.
+   [x[0]] starts at 100, apart from every value the loop writes; [y]'s per-lane addend distinguishes
+   every store. *)
+let () =
+  let open Ll_test in
+  let n = split_factor in
+  let node = node_factory ~first_id:27620 ~dims:[| n |] () in
+  let x = node "carried_x" in
+  let y = node "carried_y" in
+  let w = node ~dims:[| 2 * n |] "carried_w" in
+  List.iter [ x; y; w ] ~f:materialize;
+  let initial_x = blank n in
+  initial_x.(0) <- 100.;
+  let w_values = Array.init (2 * n) ~f:(fun j -> Float.of_int (1000 + j)) in
+  let run ~name ~carried axis =
+    let i = sym () in
+    let at_i = iter i in
+    let read = if carried then get x [| fixed 0 |] else get w [| aff [ (2, i) ] 0 |] in
+    let body = seq (set_at y at_i (add read (tick i))) (set_at x at_i (mul (c 10.) (tick i))) in
+    let optimized = optimize ~name (loop_n ~axis i n body) in
+    execute ~name optimized
+      ~seed:[ (x, Array.copy initial_x); (y, blank n); (w, w_values) ]
+      ~read:[ x; y ]
+  in
+  let pragma_free name =
+    not (String.is_substring (Generated.main_logic (Generated.read name)) ~substring:"#pragma")
+  in
+  let serial = run ~name:"carried_serial" ~carried:true LL.Serial in
+  let vectorized = run ~name:"carried_vec" ~carried:true LL.Vectorized in
+  let expected_y =
+    Array.init n ~f:(fun j -> (if j = 0 then 100. else 10.) +. Float.of_int (j + 1))
+  in
+  let expected_x = Array.init n ~f:(fun j -> 10. *. Float.of_int (j + 1)) in
+  p_close "serial loop reads x[0] as the first iteration wrote it" (List.nth_exn serial 1)
+    expected_y ~tol:(fun _ -> 0.);
+  p_close "serial loop writes every x[i]" (List.hd_exn serial) expected_x ~tol:(fun _ -> 0.);
+  p_close "cross-statement x[0] dependency: y matches the materialized serial loop"
+    (List.nth_exn vectorized 1) (List.nth_exn serial 1) ~tol:(fun _ -> 0.);
+  p_close "cross-statement x[0] dependency: x matches the materialized serial loop"
+    (List.hd_exn vectorized) (List.hd_exn serial) ~tol:(fun _ -> 0.);
+  p "cross-statement x[0] dependency renders with no independence pragma"
+    (pragma_free "carried_vec");
+  let twin_serial = run ~name:"independent_serial" ~carried:false LL.Serial in
+  let twin = run ~name:"independent_vec" ~carried:false LL.Vectorized in
+  p_close "independent twin matches the materialized serial loop" (List.nth_exn twin 1)
+    (List.nth_exn twin_serial 1) ~tol:(fun _ -> 0.);
+  p "independent twin keeps the pragma fallback where the backend has one"
+    (Bool.equal on_cpu (not (pragma_free "independent_vec")));
+  (* The proof is only as wide as the access rows: an opaque callback's loads and stores are not
+     among them, so staged code beside the twin's statements must leave independence unproven. *)
+  let verdict ~staged =
+    let i = sym () in
+    let at_i = iter i in
+    let stmts =
+      seq
+        (set_at y at_i (add (get w [| aff [ (2, i) ] 0 |]) (tick i)))
+        (set_at x at_i (mul (c 10.) (tick i)))
+    in
+    let body =
+      if staged then seq stmts (LL.Staged_compilation (fun () -> PPrint.empty)) else stmts
+    in
+    Sched.loop_iterations_independent ~plc:(Ir.Tnode.Placements.create ())
+      (loop_n ~axis:LL.Vectorized i n body)
+  in
+  p "independent twin is proven independent"
+    (Sched.equal_op_verdict Sched.Op_legal (verdict ~staged:false));
+  p "staged code leaves the twin's independence unproven"
+    (match verdict ~staged:true with Sched.Op_unknown _ -> true | _ -> false)
+
+(* A scope local bound outside the loop carries a value from each iteration into the next: [y[i] =
+   s; s = i + 1] stores 100 (the value before the loop) and then [i] at every later [i], and [s]
+   leaves the loop as [n]. No statement reads its own target and the tensor accesses are disjoint,
+   so only the local's binding site separates it from the twin below, which binds [t] inside the
+   body and keeps the pragma where the backend has one. The program is executed as written
+   ([optimize_scoped]): the optimizer would rewrite the local away. *)
+let () =
+  let open Ll_test in
+  let n = split_factor in
+  let node = node_factory ~first_id:27640 ~dims:[| n |] () in
+  let y = node "outer_local_y" in
+  let out = node ~dims:[| 1 |] "outer_local_out" in
+  let local_tn = node ~dims:[| 1 |] "outer_local_s" in
+  List.iter [ y; out ] ~f:materialize;
+  virtualize local_tn;
+  let run ~name ~outer axis =
+    let i = sym () in
+    let at_i = iter i in
+    let raw = seq (loop_n i n (set_at y at_i (tick i))) (set_at out (fixed 0) (c 0.)) in
+    let s = LL.get_scope local_tn in
+    let scoped =
+      if outer then
+        seq (declare_local s)
+          (seq
+             (LL.Set_local (s, c 100.))
+             (seq
+                (loop_n ~axis i n (seq (set_at y at_i (LL.Get_local s)) (LL.Set_local (s, tick i))))
+                (set_at out (fixed 0) (LL.Get_local s))))
+      else
+        seq
+          (loop_n ~axis i n
+             (seq (declare_local s)
+                (seq (LL.Set_local (s, tick i)) (set_at y at_i (LL.Get_local s)))))
+          (set_at out (fixed 0) (c 0.))
+    in
+    let optimized = optimize_scoped ~materialized:[ y; out ] ~name ~raw scoped in
+    execute ~name optimized ~seed:[ (y, blank n); (out, blank 1) ] ~read:[ y; out ]
+  in
+  let pragma_free name =
+    not (String.is_substring (Generated.main_logic (Generated.read name)) ~substring:"#pragma")
+  in
+  let serial = run ~name:"outer_local_serial" ~outer:true LL.Serial in
+  let vectorized = run ~name:"outer_local_vec" ~outer:true LL.Vectorized in
+  let expected_y = Array.init n ~f:(fun j -> if j = 0 then 100. else Float.of_int j) in
+  p_close "serial loop carries the outer local into the next iteration" (List.hd_exn serial)
+    expected_y ~tol:(fun _ -> 0.);
+  p_close "serial loop leaves the outer local at its last write" (List.nth_exn serial 1)
+    [| Float.of_int n |]
+    ~tol:(fun _ -> 0.);
+  p_close "outer scope local: y matches the materialized serial loop" (List.hd_exn vectorized)
+    (List.hd_exn serial) ~tol:(fun _ -> 0.);
+  p_close "outer scope local: its final value matches the materialized serial loop"
+    (List.nth_exn vectorized 1) (List.nth_exn serial 1) ~tol:(fun _ -> 0.);
+  p "outer scope local renders with no independence pragma" (pragma_free "outer_local_vec");
+  let twin_serial = run ~name:"inner_local_serial" ~outer:false LL.Serial in
+  let twin = run ~name:"inner_local_vec" ~outer:false LL.Vectorized in
+  p_close "inner scope local: y matches the materialized serial loop" (List.hd_exn twin)
+    (List.hd_exn twin_serial) ~tol:(fun _ -> 0.);
+  p "inner scope local keeps the pragma fallback where the backend has one"
+    (Bool.equal on_cpu (not (pragma_free "inner_local_vec")))

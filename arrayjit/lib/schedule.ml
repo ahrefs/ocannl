@@ -6236,98 +6236,151 @@ let accesses_outside (llc : Low_level.t) ~(skip : Low_level.t) : (int, bool) Has
   stmt () llc;
   outside
 
-(* Iteration independence of the loop bound by [pairs]'s symbols (all paired with themselves:
-   same-nest thread identity). [licensed w x] exempts a conflicting pair from the obligation
-   (reduction reassociation under an explicit license). With [cross_nest] (hardware annotations,
-   which interleave sibling statements' threads), a node shared across the loop's statement boundary
-   with a write on either side downgrades the proof to [Op_unknown]: such pairs need the
-   aligned-mapping analysis of the default annotator, which the single-op oracle does not model.
-   Proven intra-nest violations stay [Op_illegal] regardless. *)
+(* Iteration independence of one loop [loop] over [syms] (each paired with itself: same-nest thread
+   identity). [licensed w x] exempts a conflicting pair from the obligation (reduction reassociation
+   under an explicit license). [outside] maps the uid of each node accessed outside [loop] to
+   whether it is written there; a node it holds downgrades the proof to [Op_unknown]
+   ({!loops_independent}'s [cross_nest]). Proven intra-nest violations stay [Op_illegal]
+   regardless. *)
+let loop_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bool) Hashtbl.t) ~licensed
+    ~(accs : Tn.t Affine.access list) (loop : Low_level.t) : op_verdict =
+  let env = Low_level.loop_ranges loop in
+  let range = Affine.Loop_ranges.find env in
+  let dup = Affine.Loop_ranges.mem env in
+  let pairs = List.map syms ~f:(fun s -> (s, s)) in
+  let extent s = match range s with Some (lo, hi) -> hi - lo + 1 | None -> 1 in
+  List.fold
+    (accesses_by_node accs ~node:(fun a -> a.Affine.a_tn))
+    ~init:Op_legal
+    ~f:(fun v accs ->
+      let tn = (List.hd_exn accs).Affine.a_tn in
+      let uid = tn.Tn.uid in
+      let writes = List.filter accs ~f:(fun a -> a.Affine.a_write) in
+      let written_outside = Option.value (Hashtbl.find outside uid) ~default:false in
+      if List.is_empty writes then
+        if written_outside then
+          combine_verdicts v
+            (Op_unknown
+               (Tn.debug_name tn
+              ^ ": written outside the parallelized statement (cross-nest alignment not modeled)"))
+        else v
+      else
+        let is_mat = Tn.Placements.is_materialized_peek plc tn in
+        (* Proven violation: an unguarded, interpretable write of a materialized node whose map
+           provably avoids some parallel symbol of extent > 1 — every iteration of that loop
+           rewrites the same cells of genuinely shared memory. *)
+        let illegal =
+          is_mat
+          && List.find writes ~f:(fun w ->
+                 acc_interpretable w && (not w.a_guarded)
+                 && (not (licensed w w))
+                 && List.exists syms ~f:(fun s ->
+                     extent s > 1 && not (Array.exists w.a_map ~f:(mentions_axis s))))
+             |> Option.is_some
+        in
+        if illegal then
+          combine_verdicts v
+            (Op_illegal
+               (Tn.debug_name tn
+              ^ ": a write provably independent of a parallelized loop rewrites the same cells on \
+                 every iteration"))
+        else if not (List.for_all accs ~f:acc_interpretable) then
+          combine_verdicts v
+            (Op_unknown (Tn.debug_name tn ^ ": statically unknown access under the loop"))
+        else
+          let node_v =
+            List.fold writes ~init:Op_legal ~f:(fun nv w ->
+                List.fold accs ~init:nv ~f:(fun nv x ->
+                    if licensed w x then nv
+                    else
+                      let dims = Lazy.force tn.Tn.dims in
+                      match
+                        Affine.pair_conflict ~left_range:range ~right_range:range ~dup_left:dup
+                          ~dup_right:dup ~pairs
+                          ~left:(Affine.view ~dims w.Affine.a_map)
+                          ~right:(Affine.view ~dims x.Affine.a_map)
+                      with
+                      | Affine.Disjoint | Affine.Same_thread -> nv
+                      | Affine.Cross_thread wit ->
+                          combine_verdicts nv (Op_unknown (Tn.debug_name tn ^ ": " ^ wit))))
+          in
+          let node_v =
+            if equal_op_verdict node_v Op_legal && Hashtbl.mem outside uid then
+              Op_unknown
+                (Tn.debug_name tn
+               ^ ": also accessed outside the parallelized statement (cross-nest alignment not \
+                  modeled)")
+            else node_v
+          in
+          combine_verdicts v node_v)
+
+(* {!loop_verdict} over every loop binding [syms]' first symbol. With [cross_nest] (hardware
+   annotations, which interleave sibling statements' threads), a node shared across the loop's
+   statement boundary with a write on either side downgrades the proof to [Op_unknown]: such pairs
+   need the aligned-mapping analysis of the default annotator, which the single-op oracle does not
+   model. *)
 let loops_independent (opt : Low_level.optimized) ~(syms : Indexing.symbol list) ~cross_nest
     ~licensed : op_verdict =
-  let open Low_level in
-  let plc = opt.optimize_ctx.placements in
   let verdict_of loop =
-    let accs = Low_level.affine_accesses loop in
-    let env = Low_level.loop_ranges loop in
-    let range = Affine.Loop_ranges.find env in
-    let dup = Affine.Loop_ranges.mem env in
-    let pairs = List.map syms ~f:(fun s -> (s, s)) in
-    let extent s = match range s with Some (lo, hi) -> hi - lo + 1 | None -> 1 in
     let outside =
-      if cross_nest then accesses_outside opt.llc ~skip:loop else Hashtbl.create (module Int)
+      if cross_nest then accesses_outside opt.Low_level.llc ~skip:loop
+      else Hashtbl.create (module Int)
     in
-    List.fold
-      (accesses_by_node accs ~node:(fun a -> a.Affine.a_tn))
-      ~init:Op_legal
-      ~f:(fun v accs ->
-        let tn = (List.hd_exn accs).Affine.a_tn in
-        let uid = tn.Tn.uid in
-        let writes = List.filter accs ~f:(fun a -> a.Affine.a_write) in
-        let written_outside = Option.value (Hashtbl.find outside uid) ~default:false in
-        if List.is_empty writes then
-          if written_outside then
-            combine_verdicts v
-              (Op_unknown
-                 (Tn.debug_name tn
-                ^ ": written outside the parallelized statement (cross-nest alignment not modeled)"
-                 ))
-          else v
-        else
-          let is_mat = Tn.Placements.is_materialized_peek plc tn in
-          (* Proven violation: an unguarded, interpretable write of a materialized node whose map
-             provably avoids some parallel symbol of extent > 1 — every iteration of that loop
-             rewrites the same cells of genuinely shared memory. *)
-          let illegal =
-            is_mat
-            && List.find writes ~f:(fun w ->
-                   acc_interpretable w && (not w.a_guarded)
-                   && (not (licensed w w))
-                   && List.exists syms ~f:(fun s ->
-                       extent s > 1 && not (Array.exists w.a_map ~f:(mentions_axis s))))
-               |> Option.is_some
-          in
-          if illegal then
-            combine_verdicts v
-              (Op_illegal
-                 (Tn.debug_name tn
-                ^ ": a write provably independent of a parallelized loop rewrites the same cells \
-                   on every iteration"))
-          else if not (List.for_all accs ~f:acc_interpretable) then
-            combine_verdicts v
-              (Op_unknown (Tn.debug_name tn ^ ": statically unknown access under the loop"))
-          else
-            let node_v =
-              List.fold writes ~init:Op_legal ~f:(fun nv w ->
-                  List.fold accs ~init:nv ~f:(fun nv x ->
-                      if licensed w x then nv
-                      else
-                        let dims = Lazy.force tn.Tn.dims in
-                        match
-                          Affine.pair_conflict ~left_range:range ~right_range:range ~dup_left:dup
-                            ~dup_right:dup ~pairs
-                            ~left:(Affine.view ~dims w.Affine.a_map)
-                            ~right:(Affine.view ~dims x.Affine.a_map)
-                        with
-                        | Affine.Disjoint | Affine.Same_thread -> nv
-                        | Affine.Cross_thread wit ->
-                            combine_verdicts nv (Op_unknown (Tn.debug_name tn ^ ": " ^ wit))))
-            in
-            let node_v =
-              if equal_op_verdict node_v Op_legal && Hashtbl.mem outside uid then
-                Op_unknown
-                  (Tn.debug_name tn
-                 ^ ": also accessed outside the parallelized statement (cross-nest alignment not \
-                    modeled)")
-              else node_v
-            in
-            combine_verdicts v node_v)
+    loop_verdict ~plc:opt.Low_level.optimize_ctx.placements ~syms ~outside ~licensed
+      ~accs:(Low_level.affine_accesses loop) loop
   in
   (* The op annotates or rewrites EVERY loop binding the symbol (a materializing [Unroll] leaves one
      copy per step), so the obligation is the worst of their verdicts, not the first one's. *)
-  match find_loops (List.hd_exn syms) opt.llc with
+  match find_loops (List.hd_exn syms) opt.Low_level.llc with
   | [] -> Op_unknown ("no loop binds " ^ Indexing.symbol_ident (List.hd_exn syms))
   | loops -> List.fold loops ~init:Op_legal ~f:(fun v loop -> combine_verdicts v (verdict_of loop))
+
+let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
+  match loop with
+  | Low_level.For_loop { index; body; _ } -> (
+      (* The scope locals the loop body binds: each iteration gets its own. *)
+      let bound = Hash_set.create (module Low_level.Scope_id) in
+      let rec stmt () (c : Low_level.t) =
+        (match c with
+        | Low_level.Declare_local { id; _ } -> Hash_set.add bound id
+        | Low_level.Scan_loop { carried; _ } ->
+            List.iter carried ~f:(fun (cr : Low_level.carried) ->
+                Hash_set.add bound cr.prev;
+                Hash_set.add bound cr.next)
+        | _ -> ());
+        Low_level.fold_stmt_children ~stmt ~scalar ~init:() c
+      and scalar () (sc : Low_level.scalar_t) =
+        (match sc with Low_level.Local_scope { id; _ } -> Hash_set.add bound id | _ -> ());
+        Low_level.fold_scalar_children ~stmt ~scalar ~init:() sc
+      in
+      stmt () body;
+      (* The access rows are the whole proof only when no effect carries a value or does memory work
+         they do not enumerate. A local the body binds is fresh per iteration, so only its reads and
+         writes within one iteration meet; a local bound outside the loop and written in it carries
+         its value from one iteration into the next (and out of the loop), which is a dependency
+         however the compiler treats scalars. A scope body's accesses are rows of their own, and a
+         merge-buffer read is an input the loop does not write. *)
+      let opaque (e : _ Affine.statement_effect) =
+        match e.Affine.e_kind with
+        | Affine.Staged -> Some "staged code, whose accesses are not enumerated"
+        | Affine.Barrier -> Some "a workgroup barrier"
+        | Affine.Mma -> Some "a tile MMA construct"
+        | Affine.Local_write { local_tn; local_id }
+          when not (Hash_set.mem bound { Low_level.tn = local_tn; scope_id = local_id }) ->
+            Some ("a write of the scope local " ^ Tn.debug_name local_tn ^ " bound outside it")
+        | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare | Affine.Scope_body
+        | Affine.Merge_read _ ->
+            None
+      in
+      let accs, effects = Low_level.affine_relations loop in
+      match List.find_map effects ~f:opaque with
+      | Some what -> Op_unknown ("the loop holds " ^ what)
+      | None ->
+          loop_verdict ~plc ~syms:[ index ]
+            ~outside:(Hashtbl.create (module Int))
+            ~licensed:(fun _ _ -> false)
+            ~accs loop)
+  | _ -> invalid_arg "Schedule.loop_iterations_independent: not a For_loop"
 
 (* [Stage] legality: apply the op on a hermetic copy — [apply_stage]'s precondition surface (source
    unwritten and its staged reads statically through one index vector, tile loops

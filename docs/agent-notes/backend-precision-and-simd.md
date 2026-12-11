@@ -643,7 +643,10 @@ files.
   bodies update the scope local), else repeated bodies each doing a global RMW; `Vectorized` ->
   `try_vectorize_reduce`'s SIMD accumulator grid + epilogue, else (accumulating body) the localized
   scope or plain serial loop — never the pragma'd loop, whose independence assertion a loop-carried
-  accumulation does not satisfy; `Workgroup_reduce` -> `try_warp_reduce`'s shuffle tree, else the
+  accumulation does not satisfy; a non-accumulating body gets the pragma'd loop only when
+  `Schedule.loop_iterations_independent` proves it, else the plain serial loop (gh-ocannl-2762: a
+  read of `x[0]` beside a write of `x[i]` in another statement, which GCC's `ivdep` miscompiles);
+  `Workgroup_reduce` -> `try_warp_reduce`'s shuffle tree, else the
   hardware binding, else localized scope / serial; `Workgroup` -> hardware binding, else localized
   scope / serial; `Grid` -> the pool-rendered parallel loop or the hardware binding, whose fallback
   is the plain `serial_loop` and NOT the localizing one — the one arm that can serialize without

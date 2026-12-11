@@ -873,6 +873,18 @@ val written_nodes : Low_level.t -> Set.M(Tnode).t
 (** The nodes the code writes: [Set]-family and [Zero_out] statements, [Tile_mma] accumulators, and
     the statements inside [Local_scope] bodies and scan-loop inits. *)
 
+val loop_iterations_independent : plc:Tnode.Placements.t -> Low_level.t -> op_verdict
+(** Whether the iterations of one [For_loop] may run as concurrent SIMD lanes: {!op_legality}'s
+    [Vectorized]-retype query over that loop alone, without the reduction-reassociation license, so
+    every write-involving access pair of every node the loop writes must be [Disjoint] or
+    [Same_thread] across its index. Across statements of the body too: a read of [x[0]] in one
+    statement and a write of [x[i]] in another conflict across iterations, which a per-statement
+    read-modify-write check ({!Low_level.has_accumulation}) does not see (gh-ocannl-2762).
+    [Op_legal] is a proof; [Op_unknown] (a dynamic or uninterpretable access, an unproven pair, or
+    an effect the access rows do not enumerate: staged code, a barrier, a tile MMA, or a write of a
+    scope local the loop body does not bind, which carries its value across iterations) is not.
+    Raises [Invalid_argument] on any other statement. *)
+
 val op_legality : Low_level.optimized -> optop -> op_verdict
 (** gh-494 waypoint 3: the op-legality oracle. A schedule op is a thread-pairing transform over the
     routine's access relations; its obligation is decided by the {!Affine} queries — pairing the

@@ -11,3 +11,19 @@ affine-indexed vector accesses rendered: true
 serial gather sees the index written by the first iteration: true
 gather with a loop-carried index matches the materialized serial loop: true
 gather with a loop-carried index renders serially: true
+serial loop reads x[0] as the first iteration wrote it: true
+serial loop writes every x[i]: true
+cross-statement x[0] dependency: y matches the materialized serial loop: true
+cross-statement x[0] dependency: x matches the materialized serial loop: true
+cross-statement x[0] dependency renders with no independence pragma: true
+independent twin matches the materialized serial loop: true
+independent twin keeps the pragma fallback where the backend has one: true
+independent twin is proven independent: true
+staged code leaves the twin's independence unproven: true
+serial loop carries the outer local into the next iteration: true
+serial loop leaves the outer local at its last write: true
+outer scope local: y matches the materialized serial loop: true
+outer scope local: its final value matches the materialized serial loop: true
+outer scope local renders with no independence pragma: true
+inner scope local: y matches the materialized serial loop: true
+inner scope local keeps the pragma fallback where the backend has one: true
