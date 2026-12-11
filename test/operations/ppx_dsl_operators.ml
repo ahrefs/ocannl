@@ -328,8 +328,10 @@ let unmapped_o_operators =
 let swapped_mapped_operators = [ "**."; "@|" ]
 
 (* Names in Ppx_op.tensor_operand_ops that Make_DSL.O does not bind: the shared [%cd] pointwise
-   spellings, which [%op] code reaches only through a user's [%extend_dsls] extension of [O], whose
-   operands are tensors as in [%cd]. *)
+   spellings, whose operands are tensors when a user's [%extend_dsls] extension of [O] binds them.
+   The evidence reads the spelling before OCaml resolves it, so a local OCaml function of the same
+   name ([mul3] over integers in [op_binary_names]) also has its labelled operands read as tensors:
+   a known false positive, kept to leave classification unchanged (ahrefs/ocannl#2758). *)
 let extra_tensor_operand_ops =
   [ (* [%cd]'s [Min]. *) "@-"; (* [%cd]'s [Max]. *) "@^"; (* [%cd]'s [Mul3]. *) "mul3" ]
 
