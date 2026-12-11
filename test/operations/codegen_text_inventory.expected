@@ -1274,6 +1274,7 @@ test/operations/cuda_pool_probe.real.ml [calls cuda's compiler; run by @test/ope
 test/operations/cuda_wmma_floor.real.ml [calls cuda's compiler; run by @test/operations/runtest-cuda_wmma_floor]
 test/operations/metal_builtins_emulation.ml [calls cc's compiler; run by @test/operations/runtest-metal_builtins_emulation]
 test/operations/runtime_power_fast_math_emulation.ml [calls cc's compiler; run by @test/operations/runtest-runtime_power_fast_math_emulation]
+test/operations/schedule_cache_device.ml [calls cc's compiler; run by @test/operations/runtest-schedule_cache_device, @test/operations/runtest-schedule_cache_device-no_identity]
 test/operations/schedule_pad.ml [calls cc's compiler; run by @test/operations/runtest-schedule_pad, @test/operations/runtest-schedule_pad-contract_off]
 
 == of those, the aliases by the backend whose compiler they call ==
@@ -1303,6 +1304,8 @@ cc:
   @test/operations/runtest-cuda_like_builtins_emulation
   @test/operations/runtest-metal_builtins_emulation
   @test/operations/runtest-runtime_power_fast_math_emulation
+  @test/operations/runtest-schedule_cache_device
+  @test/operations/runtest-schedule_cache_device-no_identity
   @test/operations/runtest-schedule_pad
   @test/operations/runtest-schedule_pad-contract_off
 cuda:

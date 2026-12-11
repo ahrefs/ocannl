@@ -3810,20 +3810,20 @@ files.
   can still coincide. HIP keys on hipjit's `Provenance.driver` (kernel release/build, amdgpu
   module), the device's vbios and firmware blocks from sysfs, the mapped HIP-stack libraries by
   path/size/mtime, and content digests of the headers a production-options hiprtc probe of the
-  scalar prelude, and separately of the rocWMMA prelude where `mma_supported`, read for the
-  device's own `--offload-arch`; `hipDriverGetVersion` is only `HIP_VERSION`. A probe's
-  dependency list is reused only while its files digest the same and no `-I` directory searched
-  before a listed file's has gained an entry on its path (directory mtimes); otherwise, and after a
-  failed probe, it compiles again. HIP splits the identity at the device-init deadline:
-  `timing_identity` (guarded) makes the driver queries and records them, with the device set the
-  probes target, in its signature; `complete_timing_identity`, which `Backends` runs after it
-  unbounded, reads that back, compiles and reads files.
-  comgr's compilation cache (default from ROCm 7.2) hides the dependency list unless
-  `AMD_COMGR_CACHE=0`; the backend never sets it, and the header fields are then absent. cc under
-  the OpenMP grid keys on the runtime the loader bound: a library built like a kernel asks `dladdr`
-  (Windows: `GetModuleHandleEx` on a `dllimport` declaration) which image owns
-  `omp_get_max_threads`, and its path and content digest join the signature only when observed,
-  so dispatch/serial signatures are unchanged.
+  scalar prelude, and separately of the rocWMMA prelude where `mma_supported`, read; `hipDriverGetVersion`
+  is only `HIP_VERSION`. The probes run at every lookup, once per architecture in the device set
+  (a kernel compiles for whichever device is current), since only the compiler can say what a
+  compile would read now; their file lists are unioned. HIP splits the identity at the device-init
+  deadline: `timing_identity` (guarded) makes the driver queries and records them, with the device
+  set the probes target, in its signature; `complete_timing_identity`, which `Backends` runs after
+  it unbounded, reads that back, compiles and reads files. comgr's compilation cache (default from
+  ROCm 7.2) hides the dependency list unless `AMD_COMGR_CACHE=0`; the backend never sets it, and
+  the header fields are then absent. With `HIP_PATH` set, hiprtc reads the installed headers ahead
+  of an `-I` tree (its dependency list names them), so a test redirecting the SDK goes through
+  `LOCALAPPDATA/hip_path_link`. cc under the OpenMP grid keys on the runtime the loader bound: a
+  library built like a kernel asks `dladdr` (Windows: `GetModuleHandleEx` on a `dllimport`
+  declaration) which image owns `omp_get_max_threads`, and its path and content digest join the
+  signature only when observed, so dispatch/serial signatures are unchanged.
   Partial toolchain metadata permits caching. Outer `None` means
   concrete device discovery failed and bypasses all shared cache I/O. Execution/tuning remain
   available. `schedule_cache_device` pins device/metadata separation, bypass, and real-backend replay.

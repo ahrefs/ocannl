@@ -186,20 +186,33 @@ end
    caller has to agree with, and tools/fp8_soak.ml is one -- a soak that guessed its own include
    path would report the HIP arm ready and then fail to compile its kernel wherever the SDK does not
    sit where the guess looked (Codex P2 on PR #463, for the CUDA side of the same program). *)
-let hip_sdk_include_dir =
-  lazy
-    (let candidates =
-       (match Sys.getenv "LOCALAPPDATA" with Some l -> [ l ^ "/hip_path_link" ] | None -> [])
-       @ (match Sys.getenv "HIP_PATH" with Some p -> [ p ] | None -> [])
-       @ [ "/opt/rocm"; "/usr" ]
-     in
-     List.find_map candidates ~f:(fun p ->
-         if Stdlib.Sys.file_exists (p ^ "/include/hip/hip_fp16.h") then
-           Some (String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c) (p ^ "/include"))
-         else None))
+(* gh-ocannl-1026: a once-computed value any domain may ask for first. Two domains forcing one OCaml
+   [lazy] at once raise [Lazy.Undefined], and a timing-identity lookup, a compile and a capability
+   query can each be the first to ask for an include directory. *)
+let synchronized_once compute =
+  let lock = Stdlib.Mutex.create () and value = ref None in
+  fun () ->
+    Stdlib.Mutex.protect lock (fun () ->
+        match !value with
+        | Some v -> v
+        | None ->
+            let v = compute () in
+            value := Some v;
+            v)
 
-let hip_include_options () =
-  match Lazy.force hip_sdk_include_dir with Some d -> [ "-I" ^ d ] | None -> []
+let hip_sdk_include_dir =
+  synchronized_once (fun () ->
+      let candidates =
+        (match Sys.getenv "LOCALAPPDATA" with Some l -> [ l ^ "/hip_path_link" ] | None -> [])
+        @ (match Sys.getenv "HIP_PATH" with Some p -> [ p ] | None -> [])
+        @ [ "/opt/rocm"; "/usr" ]
+      in
+      List.find_map candidates ~f:(fun p ->
+          if Stdlib.Sys.file_exists (p ^ "/include/hip/hip_fp16.h") then
+            Some (String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c) (p ^ "/include"))
+          else None))
+
+let hip_include_options () = match hip_sdk_include_dir () with Some d -> [ "-I" ^ d ] | None -> []
 
 (* The two guarded narrowing helpers HIP emits in place of a bare cast (gh-ocannl-647), as SOURCE
    TEXT, so a caller sweeping them sweeps the shipped definitions rather than a transcription of
@@ -232,23 +245,23 @@ let fp8_guard_source () =
    unreachable when the headers are absent. So require an internal header too; [types.hpp] is one
    rocwmma.hpp pulls in unconditionally. *)
 let rocwmma_include_dir =
-  lazy
-    (let candidates =
-       (match Sys.getenv "ROCWMMA_PATH" with
-         | Some p -> [ p; p ^ "/include"; p ^ "/library/include" ]
-         | None -> [])
-       @ (match Sys.getenv "LOCALAPPDATA" with
-         | Some l -> [ l ^ "/rocwmma/library/include" ]
-         | None -> [])
-       @ match Lazy.force hip_sdk_include_dir with Some d -> [ d ] | None -> []
-     in
-     List.find candidates ~f:(fun p ->
-         Stdlib.Sys.file_exists (p ^ "/rocwmma/rocwmma.hpp")
-         && Stdlib.Sys.file_exists (p ^ "/rocwmma/internal/types.hpp"))
-     |> Option.map ~f:(String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c)))
+  synchronized_once (fun () ->
+      let candidates =
+        (match Sys.getenv "ROCWMMA_PATH" with
+          | Some p -> [ p; p ^ "/include"; p ^ "/library/include" ]
+          | None -> [])
+        @ (match Sys.getenv "LOCALAPPDATA" with
+          | Some l -> [ l ^ "/rocwmma/library/include" ]
+          | None -> [])
+        @ match hip_sdk_include_dir () with Some d -> [ d ] | None -> []
+      in
+      List.find candidates ~f:(fun p ->
+          Stdlib.Sys.file_exists (p ^ "/rocwmma/rocwmma.hpp")
+          && Stdlib.Sys.file_exists (p ^ "/rocwmma/internal/types.hpp"))
+      |> Option.map ~f:(String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c)))
 
 let rocwmma_include_options () =
-  Option.to_list (Option.map (Lazy.force rocwmma_include_dir) ~f:(fun d -> "-I" ^ d))
+  Option.to_list (Option.map (rocwmma_include_dir ()) ~f:(fun d -> "-I" ^ d))
 
 let hip_probe_include_options () =
   List.stable_dedup (hip_include_options () @ rocwmma_include_options ()) ~compare:String.compare
@@ -262,14 +275,14 @@ let host_capabilities () =
     ( "hip_include",
       Utils.capability_dir
         ~requires:(Cuda_like_config.Hip.prelude_headers ())
-        (Lazy.force hip_sdk_include_dir) );
+        (hip_sdk_include_dir ()) );
     ( "rocwmma_include",
       Utils.capability_dir
         ~requires:
           (Cuda_like_config.Hip.conditional_headers ()
           (* The completeness half of [rocwmma_include_dir]'s own probe. *)
           @ [ "rocwmma/internal/types.hpp" ])
-        (Lazy.force rocwmma_include_dir) );
+        (rocwmma_include_dir ()) );
     ( "hiprtc",
       try
         let major, minor = Hiprtc.version () in
@@ -442,8 +455,7 @@ end = struct
                 (Array.init n ~f:(fun ordinal -> H.Device.get_attributes (H.Device.get ~ordinal)))
                 ~f:tile_mma_eligible))
 
-  let mma_supported () =
-    Lazy.force all_rdna_wave32 && Option.is_some (Lazy.force rocwmma_include_dir)
+  let mma_supported () = Lazy.force all_rdna_wave32 && Option.is_some (rocwmma_include_dir ())
 
   (* Compilation is backend-wide, not per-context. A compiled artifact may link on any device, so
      the guard must cover the linkable set even when HIPRTC's implicit current-device target is a
@@ -1426,93 +1438,47 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      runtime and hiprtc versions. The probe compiles the prelude kernels compile under with the
      options [hip_to_code] passes for it, so the files are the ones the include search order selects
      for real kernels: a scalar kernel's, or with [~with_rocwmma] a tensorized one's, whose rocWMMA
-     include path can shadow a scalar kernel's header. The probe names [arch], the identity's
-     device, whose predefined macros can select headers; [target_archs] is the whole device set,
-     which the options depend on. It makes no driver query (gh-ocannl-2561).
+     include path can shadow a scalar kernel's header. [target_archs] is the device set as the
+     guarded half recorded it, so the probe makes no driver query (gh-ocannl-2561).
 
-     A probe's dependency list is reused only while it still describes what a compile would read:
-     the files' contents digest the same, and no file has appeared where the [-I] search would find
-     it first ([shadow_stamps]). Otherwise, as after a probe that failed, it compiles again, so an
-     edit that adds an include, or a newly installed header that shadows one, moves the identity at
-     the next lookup. [Some (0, _)] is a compile that read no header from disk; [None] is a
-     dependency list hiprtc could not give, which comgr's compilation cache causes unless
-     [AMD_COMGR_CACHE=0] (the backend leaves the environment as it found it), or hiprtc missing
-     altogether. One lock covers option construction too: it forces the include-directory lazies,
-     which two domains must not force at once. *)
-  type header_probe = { files : string list; digest : string; shadows : string list }
-
-  (* Directory mtimes that move when the search could select a file it did not: creating an entry
-     moves its directory's mtime. Stamped are each [-I] directory, each read file's directory --
-     where an SDK upgrade installs a header that a [__has_include] then finds -- and, for each file
-     found under an [-I] directory, the deepest existing ancestor of its relative path under every
-     earlier one, where a newly installed header would shadow it. A header appearing in a
-     subdirectory holding no read file is outside them. *)
-  let shadow_stamps ~include_dirs files =
-    let rec stamp path =
-      match Unix.stat path with
-      | st -> Some (Printf.sprintf "%s:%.6f" path st.Unix.st_mtime)
-      | exception Unix.Unix_error _ ->
-          let parent = Stdlib.Filename.dirname path in
-          if String.equal parent path then None else stamp parent
-    in
-    let shadowing =
-      List.concat_map files ~f:(fun file ->
-          match
-            List.findi include_dirs ~f:(fun _ dir -> String.is_prefix file ~prefix:(dir ^ "/"))
-          with
-          | None -> []
-          | Some (i, dir) ->
-              let relative = String.drop_prefix file (String.length dir + 1) in
-              List.filter_map (List.take include_dirs i) ~f:(fun earlier ->
-                  if String.equal earlier dir then None
-                  else stamp (Stdlib.Filename.concat earlier relative)))
-    in
-    List.filter_map (include_dirs @ List.map files ~f:Stdlib.Filename.dirname) ~f:stamp @ shadowing
-    |> List.dedup_and_sort ~compare:String.compare
-
+     Asked again at every lookup, for every architecture in the set: only the compiler can say what
+     a compile would read now -- a header installed anywhere on the search path, under any
+     timestamp, or newly found by a [__has_include] -- and a kernel compiles for whichever device is
+     current, whose predefined macros can select headers. Each lookup thus costs a compile per
+     architecture, outside the device-init deadline. The union of what they read is digested. [Some
+     (0, _)] is a compile that read no header from disk; [None] is a dependency list hiprtc could
+     not give, which comgr's compilation cache causes unless [AMD_COMGR_CACHE=0] (the backend leaves
+     the environment as it found it), or hiprtc missing altogether. *)
   let observed_headers =
-    let observed = Hashtbl.create (module String) in
     let lock = Stdlib.Mutex.create () in
-    fun ~with_rocwmma ~arch ~target_archs ->
+    fun ~with_rocwmma ~target_archs ->
       Stdlib.Mutex.protect lock (fun () ->
           let hip_src =
             probe_prelude ~with_rocwmma
             ^ "\nextern \"C\" __global__ void ocannl_header_probe() {}\n"
           in
           let options =
-            ("--offload-arch=" ^ arch)
-            :: hiprtc_options ~target_archs
-                 ~extra_options:(Cuda_like_config.hip_extra_compile_options ())
-                 hip_src
+            hiprtc_options ~target_archs
+              ~extra_options:(Cuda_like_config.hip_extra_compile_options ())
+              hip_src
           in
-          let include_dirs = List.filter_map options ~f:(String.chop_prefix ~prefix:"-I") in
           let hip_src = with_conditional_includes hip_src in
-          let key = String.concat ~sep:"\000" options in
-          let still_current probe =
-            Option.equal String.equal (Utils.files_content_digest probe.files) (Some probe.digest)
-            && List.equal String.equal (shadow_stamps ~include_dirs probe.files) probe.shadows
+          let read_by arch =
+            match
+              Hiprtc.compile_to_code_with_includes ~hip_src ~name:"ocannl_header_probe.hip"
+                ~options:(("--offload-arch=" ^ arch) :: options)
+                ~with_debug:false
+            with
+            | code -> Hiprtc.included_files code
+            | exception (Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _) -> None
           in
-          let probe =
-            match Hashtbl.find observed key with
-            | Some probe when still_current probe -> Some probe
-            | _ ->
-                let probe =
-                  match
-                    Hiprtc.compile_to_code_with_includes ~hip_src ~name:"ocannl_header_probe.hip"
-                      ~options ~with_debug:false
-                  with
-                  | code ->
-                      Option.bind (Hiprtc.included_files code) ~f:(fun files ->
-                          Option.map (Utils.files_content_digest files) ~f:(fun digest ->
-                              { files; digest; shadows = shadow_stamps ~include_dirs files }))
-                  | exception (Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _) -> None
-                in
-                (match probe with
-                | Some probe -> Hashtbl.set observed ~key ~data:probe
-                | None -> Hashtbl.remove observed key);
-                probe
-          in
-          Option.map probe ~f:(fun probe -> (List.length probe.files, probe.digest)))
+          Option.bind
+            (Option.all
+               (List.map (List.dedup_and_sort target_archs ~compare:String.compare) ~f:read_by))
+            ~f:(fun lists ->
+              let files = List.dedup_and_sort (List.concat lists) ~compare:String.compare in
+              Option.map (Utils.files_content_digest files) ~f:(fun digest ->
+                  (List.length files, digest))))
 
   module Compile = C_syntax.Compile_driver (Hip_syntax_config)
 
@@ -2291,13 +2257,11 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                 && not
                      ((not (List.is_empty targets))
                      && List.for_all targets ~f:snd
-                     && Option.is_some (Lazy.force rocwmma_include_dir))
+                     && Option.is_some (rocwmma_include_dir ()))
               then None
               else
                 Option.map
-                  (observed_headers ~with_rocwmma
-                     ~arch:(fst (List.nth_exn targets device.ordinal))
-                     ~target_archs:(List.map targets ~f:fst))
+                  (observed_headers ~with_rocwmma ~target_archs:(List.map targets ~f:fst))
                   ~f:(fun (count, digest) -> field name ([%sexp_of: int * string] (count, digest)))))
     in
     (* Probed before the libraries are read, so they include what the compiles loaded. *)

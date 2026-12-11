@@ -27,7 +27,7 @@ let force_no_identity =
      identifies the mode that actually ran. *)
   match (mode, Array.to_list Stdlib.Sys.argv) with
   | "no-identity", [ _; "no-identity" ] -> true
-  | "device-identity", ([ _ ] | [ _; "device-identity" ]) -> false
+  | "device-identity", ([ _ ] | [ _; "device-identity" ] | [ _; "child"; _ ]) -> false
   | _ -> failwith "the timing-identity mode and action argument disagree"
 
 let timing_identity, tune =
@@ -58,6 +58,75 @@ let driver_build_of_signature signature =
             Some build
         | _ -> None)
   | _ -> None
+
+(* gh-ocannl-1026: fixtures that need a fresh process -- an environment the backend reads once
+   (LD_PRELOAD, HIP_PATH), or a first use no earlier query has warmed. A child prints each identity
+   it observes as [identity<TAB>device<TAB>toolchain] ([-] for none) and makes no claim. *)
+let print_identity (identity : BI.timing_identity option) =
+  Stdio.printf "identity\t%s\t%s\n%!"
+    (Option.value_map identity ~default:"-" ~f:(fun i -> i.device_signature))
+    (Option.value (Option.bind identity ~f:(fun i -> i.toolchain_signature)) ~default:"-")
+
+let () =
+  match Array.to_list Stdlib.Sys.argv with
+  | [ _; "child"; "openmp-preload" ] ->
+      print_identity (Context.timing_identity (Context.auto ()));
+      Stdlib.exit 0
+  | [ _; "child"; "hip-tree" ] ->
+      let ctx = Context.auto () in
+      (* Two first lookups at once, then a rocWMMA-only header edited in place. *)
+      let other = Stdlib.Domain.spawn (fun () -> Context.timing_identity ctx) in
+      let mine = Context.timing_identity ctx in
+      print_identity mine;
+      print_identity (Stdlib.Domain.join other);
+      let header =
+        Stdlib.Filename.concat
+          (Stdlib.Sys.getenv "LOCALAPPDATA")
+          "hip_path_link/include/rocwmma/rocwmma.hpp"
+      in
+      let { Unix.st_atime; st_mtime; _ } = Unix.stat header in
+      Stdio.Out_channel.write_all header
+        ~data:
+          (String.substr_replace_all
+             (Stdio.In_channel.read_all header)
+             ~pattern:"// ocannl-probe-A" ~with_:"// ocannl-probe-B");
+      Unix.utimes header st_atime st_mtime;
+      print_identity (Context.timing_identity ctx);
+      Stdlib.exit 0
+  | _ -> ()
+
+(* Runs this executable as [child mode] with [env] prepended, and reads the identities it
+   printed. *)
+let child_identities ?(unset = []) ~env mode =
+  let out = Stdlib.Filename.temp_file "ocannl_identity_child_" ".out" in
+  let fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
+  let exe = Stdlib.Sys.executable_name in
+  let pid =
+    Unix.create_process_env exe [| exe; "child"; mode |]
+      (Array.append (Array.of_list env)
+         (Array.filter (Unix.environment ()) ~f:(fun binding ->
+              not (List.exists unset ~f:(fun name -> String.is_prefix binding ~prefix:(name ^ "="))))))
+      Unix.stdin fd Unix.stderr
+  in
+  Unix.close fd;
+  let _, status = Unix.waitpid [] pid in
+  let lines = Stdio.In_channel.read_lines out in
+  Stdlib.Sys.remove out;
+  match status with
+  | Unix.WEXITED 0 ->
+      List.filter_map lines ~f:(fun line ->
+          match String.split line ~on:'\t' with
+          | [ "identity"; "-"; _ ] -> Some None
+          | [ "identity"; device; toolchain ] ->
+              Some
+                (Some
+                   {
+                     BI.device_signature = device;
+                     toolchain_signature =
+                       Option.some_if (not (String.equal toolchain "-")) toolchain;
+                   })
+          | _ -> None)
+  | _ -> []
 
 let () =
   let registry uuid = "  \"IOPlatformUUID\" = \"" ^ uuid ^ "\"\n" in
@@ -288,6 +357,39 @@ let () =
              Option.exists (openmp_entry resolved) ~f:(fun address ->
                  List.exists (mappings ()) ~f:(fun (owner, (lo, hi)) ->
                      String.equal owner resolved && Int64.(lo <= address) && Int64.(address < hi))))));
+  (* Two images defining the entry point: a test-built one preloaded, beside the libgomp/libomp the
+     probe's [-fopenmp] link loads. The loader binds the probe's import to the preloaded one, so the
+     identity must name it, not merely some image defining the symbol. *)
+  in_leg
+    ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
+    "with a second OpenMP entry point preloaded, cc timing identity names the image the import \
+     bound to"
+    (fun label ->
+      let dir = Stdlib.Filename.temp_dir "ocannl_openmp_preload_" "" in
+      let source = Stdlib.Filename.concat dir "preload.c" in
+      let library = Stdlib.Filename.concat dir "libocannl_preload.so" in
+      Stdio.Out_channel.write_all source ~data:"int omp_get_max_threads(void) { return 1; }\n";
+      let built =
+        Stdlib.Sys.command
+          (Printf.sprintf "%s -shared -fPIC -o %s %s"
+             (Context.Cc_backend.compiler_command ())
+             (Stdlib.Filename.quote library) (Stdlib.Filename.quote source))
+        = 0
+      in
+      let named =
+        if not built then None
+        else
+          match child_identities ~env:[ "LD_PRELOAD=" ^ library ] "openmp-preload" with
+          | [ Some identity ] -> (
+              match field_of identity.toolchain_signature "openmp_runtime" with
+              | Some (Sexp.List [ Sexp.List [ Sexp.Atom "path"; Sexp.Atom path ]; _ ]) ->
+                  Some (try Unix.realpath path with Unix.Unix_error _ -> path)
+              | _ -> None)
+          | _ -> None
+      in
+      let expected = try Unix.realpath library with Unix.Unix_error _ -> library in
+      ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
+      p label (Option.equal String.equal named (Some expected)));
   let hip = Verdict.leg ~when_:(String.equal backend "hip") ~on:backend () in
   in_leg
     ~leg:
@@ -500,7 +602,9 @@ let () =
      digest, and restoring it restores them" (fun label ->
       let original, replaced, restored, _, _, _, _ = Lazy.force edits in
       let (_, (headers, rocwmma)), (_, (headers', rocwmma')) = (original, replaced) in
-      let digest_moved a b = Option.is_some a && not (Option.equal Sexp.equal a b) in
+      let digest_moved a b =
+        Option.is_some a && Option.is_some b && not (Option.equal Sexp.equal a b)
+      in
       p label
         (keys_moved original replaced && digest_moved headers headers'
         && (if Option.is_some limits.mma then digest_moved rocwmma rocwmma'
@@ -521,13 +625,81 @@ let () =
     "a HIP header that an include probe newly finds installed moves both store keys" (fun label ->
       let _, _, _, _, _, _, (absent, present) = Lazy.force edits in
       p label (keys_moved absent present));
-  (* Two cold-path lookups at once on separate domains: one probe lock serializes the include
-     discovery both force. *)
-  in_leg ~leg:hip "two simultaneous HIP identity lookups agree" (fun label ->
-      let other = Stdlib.Domain.spawn (fun () -> Context.timing_identity ctx) in
-      let mine = Context.timing_identity ctx in
-      let theirs = Stdlib.Domain.join other in
-      p label (Option.is_some mine && Option.equal BI.equal_timing_identity mine theirs));
+  (* A fresh process with a test-owned SDK tree -- the installed HIP headers linked in, and a
+     writable copy of rocWMMA, which only a tensorized compile reads -- reached through
+     [LOCALAPPDATA/hip_path_link], the backend's first SDK candidate. Not [HIP_PATH]: with it set,
+     hiprtc reads the installed headers ahead of an [-I] copy (its dependency list says so). The
+     child looks up its first identity on two domains at once, then edits a rocWMMA header in place
+     (same length and mtime) and looks up again. *)
+  let sdk_include =
+    lazy
+      (List.Assoc.find (Context.host_capabilities ()) "hip_include" ~equal:String.equal
+      |> Option.bind ~f:(fun record -> Option.map (String.lsplit2 record ~on:'#') ~f:fst)
+      |> Option.map ~f:(fun located ->
+          match String.substr_index located ~pattern:"=>" with
+          | Some i -> String.prefix located i
+          | None -> located))
+  in
+  let hip_tree =
+    lazy
+      (let root = Stdlib.Filename.temp_dir "ocannl_sdk_tree_" "" in
+       let link = Stdlib.Filename.concat root "hip_path_link" in
+       let include_dir = Stdlib.Filename.concat link "include" in
+       let sdk = Option.value_exn (Lazy.force sdk_include) in
+       Unix.mkdir link 0o755;
+       Unix.mkdir include_dir 0o755;
+       Unix.symlink (Stdlib.Filename.concat sdk "hip") (Stdlib.Filename.concat include_dir "hip");
+       let copied =
+         Stdlib.Sys.command
+           (Printf.sprintf "cp -R %s %s"
+              (Stdlib.Filename.quote (Stdlib.Filename.concat sdk "rocwmma"))
+              (Stdlib.Filename.quote include_dir))
+         = 0
+       in
+       let header = Stdlib.Filename.concat include_dir "rocwmma/rocwmma.hpp" in
+       if copied then
+         Stdio.Out_channel.with_file ~append:true header ~f:(fun oc ->
+             Stdio.Out_channel.output_string oc "\n// ocannl-probe-A\n");
+       let identities =
+         if copied then
+           child_identities ~unset:[ "HIP_PATH"; "ROCWMMA_PATH" ]
+             ~env:[ "LOCALAPPDATA=" ^ root ]
+             "hip-tree"
+         else []
+       in
+       ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote root) : int);
+       identities)
+  in
+  in_leg ~leg:hip "a fresh process's first HIP identity lookups, made at once, agree" (fun label ->
+      p label
+        (match Lazy.force hip_tree with
+        | Some first :: Some second :: _ -> BI.equal_timing_identity first second
+        | _ -> false));
+  in_leg
+    ~leg:
+      (Verdict.sub_leg dependencies
+         ~when_:(lazy (Option.is_some limits.mma))
+         ~on:"a HIP host that renders no rocWMMA")
+    "a rocWMMA-only header edited in place moves the rocWMMA digest and both store keys, not the \
+     scalar digest"
+    (fun label ->
+      p label
+        (match Lazy.force hip_tree with
+        | [ Some before; _; Some after ] ->
+            let digest (identity : BI.timing_identity) name =
+              field_of identity.toolchain_signature name
+            in
+            Option.is_some (digest before "rocwmma_headers")
+            && Option.is_some (digest after "rocwmma_headers")
+            && (not
+                  (Option.equal Sexp.equal (digest before "rocwmma_headers")
+                     (digest after "rocwmma_headers")))
+            && Option.is_some (digest before "headers")
+            && Option.equal Sexp.equal (digest before "headers") (digest after "headers")
+            && keys_moved
+                 ((key (Some before), placement_key (Some before)), ())
+                 ((key (Some after), placement_key (Some after)), ())
+        | _ -> false));
   let entry = schedule_entry canon backend in
   let placement =
     {
