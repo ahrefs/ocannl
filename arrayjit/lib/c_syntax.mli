@@ -1306,10 +1306,12 @@ module Result_type_probes : sig
   (** A string every probe's failure message carries, so a test can tell a result-type failure from
       another compile failure. *)
 
-  val with_probes : ?claim:claim -> (unit -> 'a) -> 'a
-  (** [with_probes ?claim f] runs [f] with every kernel rendered in it probed wherever [claim]
-      (default {!Low_level.typed_at}) holds. A test seam: kernels are never probed outside it. A
-      test passes another [claim] to show that a probe fails on a type it does not hold. *)
+  val with_probes : ?claim:claim -> ?asserted:(Ops.prec -> Ops.prec) -> (unit -> 'a) -> 'a
+  (** [with_probes ?claim ?asserted f] runs [f] with every kernel rendered in it probed wherever
+      [claim] (default {!Low_level.typed_at}) holds, each probe asserting the type of [asserted]
+      applied to the node's precision (default the identity). A test seam: kernels are never probed
+      outside it. A test passes another [claim], or an [asserted] naming a type the node does not
+      have, to show that a backend's compiler refuses a probe on a type it does not hold. *)
 
   val emitted : unit -> int
   (** How many probes the kernels rendered in this process carried. *)

@@ -9,8 +9,9 @@
    [__hmax] / [__hmin], which a [bool] operand reaches through more than one conversion: those two
    precisions are a leg closed there. Single precision calls [fmaxf] / [fminf] on every backend.
 
-   The operands differ per element so that each result row has both a [0] and a [1]: a constant
-   result could not tell a wrong comparison from a right one. *)
+   The pairs are asymmetric, so the expected rows tell the comparisons apart: spelling [<] or [<=]
+   as any other comparison, or swapping [Max] with [Min], changes a row, and each row holds both a
+   [0] and a [1], so a constant result fails too. *)
 
 open Base
 open Ocannl
@@ -44,30 +45,33 @@ let () =
         lazy
           (let a = TDSL.ndarray [| 1.; 2.; 3.; 4. |] ~label:[ "a" ] ~output_dims:[ 4 ] () in
            let b = TDSL.ndarray [| 2.; 2.; 1.; 4. |] ~label:[ "b" ] ~output_dims:[ 4 ] () in
-           let%op lt = a < b in
-           let%op gt = b < a in
-           let%op le = a <= b in
-           let%op ge = b <= a in
-           let mx = pointwise "max" max_asn lt gt () in
-           let mn = pointwise "min" min_asn le ge () in
-           List.iter [ lt; gt; le; ge; mx; mn ] ~f:(fun t -> Tn.update_prec t.Tensor.value prec);
+           let c = TDSL.ndarray [| 0.; 3.; 0.; 0. |] ~label:[ "c" ] ~output_dims:[ 4 ] () in
+           let%op lt_ab = a < b in
+           let%op lt_ac = a < c in
+           let%op le_ab = a <= b in
+           let%op le_ca = c <= a in
+           let mx = pointwise "max" max_asn lt_ab lt_ac () in
+           let mn = pointwise "min" min_asn le_ab le_ca () in
+           List.iter [ lt_ab; lt_ac; le_ab; le_ca; mx; mn ] ~f:(fun t ->
+               Tn.update_prec t.Tensor.value prec);
            ctx := Train.forward_once !ctx mx;
            ctx := Train.forward_once !ctx mn;
            let placements = Context.placements !ctx in
-           ( List.map [ lt; gt; le; ge ] ~f:(fun t ->
+           ( List.map [ lt_ab; lt_ac; le_ab; le_ca ] ~f:(fun t ->
                  Tn.Placements.known_virtual placements t.Tensor.value),
              Context.get_values !ctx mx.Tensor.value,
              Context.get_values !ctx mn.Tensor.value ))
       in
       (* Inlined, the comparison is the [fmax] / [fmin] operand itself: what the issue is about. *)
-      List.iteri [ "a < b"; "b < a"; "a <= b"; "b <= a" ] ~f:(fun i what ->
+      List.iteri [ "a < b"; "a < c"; "a <= b"; "c <= a" ] ~f:(fun i what ->
           Verdict.in_leg ~leg (Printf.sprintf "%s: %s is virtual" name what) (fun label ->
               let virtual_flags, _, _ = Lazy.force comparisons in
               p label (List.nth_exn virtual_flags i)));
-      (* [max (a < b) (b < a)] is [a <> b]; [min (a <= b) (b <= a)] is [a = b]. *)
-      Verdict.in_leg ~leg (name ^ ": max (a < b) (b < a) is a <> b") (fun label ->
+      (* a = [1; 2; 3; 4], b = [2; 2; 1; 4], c = [0; 3; 0; 0]: [a < b] = [1; 0; 0; 0], [a < c] = [0;
+         1; 0; 0], [a <= b] = [1; 1; 0; 1], [c <= a] = [1; 0; 1; 1]. *)
+      Verdict.in_leg ~leg (name ^ ": max (a < b) (a < c) is [1; 1; 0; 0]") (fun label ->
           let _, got, _ = Lazy.force comparisons in
-          p_all2 label got [| 1.; 0.; 1.; 0. |] ~f:Float.equal);
-      Verdict.in_leg ~leg (name ^ ": min (a <= b) (b <= a) is a = b") (fun label ->
+          p_all2 label got [| 1.; 1.; 0.; 0. |] ~f:Float.equal);
+      Verdict.in_leg ~leg (name ^ ": min (a <= b) (c <= a) is [1; 0; 0; 1]") (fun label ->
           let _, _, got = Lazy.force comparisons in
-          p_all2 label got [| 0.; 1.; 0.; 1. |] ~f:Float.equal))
+          p_all2 label got [| 1.; 0.; 0.; 1. |] ~f:Float.equal))

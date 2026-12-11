@@ -1,18 +1,18 @@
 single: a < b is virtual: true
-single: b < a is virtual: true
+single: a < c is virtual: true
 single: a <= b is virtual: true
-single: b <= a is virtual: true
-single: max (a < b) (b < a) is a <> b: true
-single: min (a <= b) (b <= a) is a = b: true
+single: c <= a is virtual: true
+single: max (a < b) (a < c) is [1; 1; 0; 0]: true
+single: min (a <= b) (c <= a) is [1; 0; 0; 1]: true
 half: a < b is virtual: true
-half: b < a is virtual: true
+half: a < c is virtual: true
 half: a <= b is virtual: true
-half: b <= a is virtual: true
-half: max (a < b) (b < a) is a <> b: true
-half: min (a <= b) (b <= a) is a = b: true
+half: c <= a is virtual: true
+half: max (a < b) (a < c) is [1; 1; 0; 0]: true
+half: min (a <= b) (c <= a) is [1; 0; 0; 1]: true
 bfloat16: a < b is virtual: true
-bfloat16: b < a is virtual: true
+bfloat16: a < c is virtual: true
 bfloat16: a <= b is virtual: true
-bfloat16: b <= a is virtual: true
-bfloat16: max (a < b) (b < a) is a <> b: true
-bfloat16: min (a <= b) (b <= a) is a = b: true
+bfloat16: c <= a is virtual: true
+bfloat16: max (a < b) (a < c) is [1; 1; 0; 0]: true
+bfloat16: min (a <= b) (c <= a) is [1; 0; 0; 1]: true
