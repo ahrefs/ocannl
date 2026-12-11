@@ -20,6 +20,11 @@ val padded_header_length : alignment:int -> int -> int
     a multiple of [alignment]. Raises [Invalid_argument] if [alignment < 1] or [len < 0], and
     [Failure] if the unpadded or padded length exceeds {!max_header_bytes}. *)
 
+val node_key : Ir.Tnode.t -> string
+(** A node's identity as a checkpoint matches it: its namespace and id, as [namespace:id].
+    {!restore} finds a node's payload by it, and [Checkpoint] records its state set as these keys.
+*)
+
 exception Tensor_read_failed of { tensor : string; cause : exn }
 (** Raised by {!save} when reading a node from its context failed with an exception carrying no
     message to prefix (a device's or driver's own, a worker's re-raised failure): [tensor] is the

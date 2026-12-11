@@ -31,12 +31,34 @@ let checked_ic t what =
   if t.closed then failwith [%string "Safetensors.%{what} %{t.path}: the file has been closed"];
   t.ic
 
-let dtype_size = function
-  | "F64" | "I64" | "U64" -> 8
-  | "F32" | "I32" | "U32" -> 4
-  | "F16" | "BF16" | "I16" | "U16" -> 2
-  | "I8" | "U8" | "BOOL" | "F8_E4M3" | "F8_E5M2" -> 1
-  | dtype -> failwith [%string "Safetensors: unknown dtype %{dtype}"]
+(* The safetensors dtypes that name the same bit layout as an OCANNL precision. The absent ones
+   would each be a reinterpretation rather than a naming: I8/I16 are signed where [byte]/[uint16]
+   are not, and F8_E4M3 is a different 8-bit float from OCANNL's [fp8], which is e5m2. BOOL is 0/1
+   bytes, which [byte] reads as the floats 0. and 1. *)
+let prec_of_dtype = function
+  | "F64" -> Some Ir.Ops.double
+  | "F32" -> Some Ir.Ops.single
+  | "F16" -> Some Ir.Ops.half
+  | "BF16" -> Some Ir.Ops.bfloat16
+  | "F8_E5M2" -> Some Ir.Ops.fp8
+  | "I64" -> Some Ir.Ops.int64
+  | "U64" -> Some Ir.Ops.uint64
+  | "I32" -> Some Ir.Ops.int32
+  | "U32" -> Some Ir.Ops.uint32
+  | "U16" -> Some Ir.Ops.uint16
+  | "U8" | "BOOL" -> Some Ir.Ops.byte
+  | _ -> None
+
+(* A dtype naming a precision's layout has that precision's element size; only the dtypes no
+   precision names are sized here, so that [read] can still check their payloads' extents. *)
+let dtype_size dtype =
+  match prec_of_dtype dtype with
+  | Some prec -> Ir.Ops.prec_in_bytes prec
+  | None -> (
+      match dtype with
+      | "I16" -> 2
+      | "I8" | "F8_E4M3" -> 1
+      | _ -> failwith [%string "Safetensors: unknown dtype %{dtype}"])
 
 let fail_json path what json =
   failwith
@@ -156,24 +178,6 @@ let read path =
 
 (** {2 Payload ingestion: mapped or decoded (gh-ocannl-587)} *)
 
-(* The safetensors dtypes that name the same bit layout as an OCANNL precision. The absent ones
-   would each be a reinterpretation rather than a naming: I8/I16 are signed where [byte]/[uint16]
-   are not, and F8_E4M3 is a different 8-bit float from OCANNL's [fp8], which is e5m2. BOOL is 0/1
-   bytes, which [byte] reads as the floats 0. and 1. *)
-let prec_of_dtype = function
-  | "F64" -> Some Ir.Ops.double
-  | "F32" -> Some Ir.Ops.single
-  | "F16" -> Some Ir.Ops.half
-  | "BF16" -> Some Ir.Ops.bfloat16
-  | "F8_E5M2" -> Some Ir.Ops.fp8
-  | "I64" -> Some Ir.Ops.int64
-  | "U64" -> Some Ir.Ops.uint64
-  | "I32" -> Some Ir.Ops.int32
-  | "U32" -> Some Ir.Ops.uint32
-  | "U16" -> Some Ir.Ops.uint16
-  | "U8" | "BOOL" -> Some Ir.Ops.byte
-  | _ -> None
-
 (* A payload can be mapped when the file's bytes ARE the host buffer's bytes. The format does that
    half: it fixes little-endian order and contiguous, unpadded payloads, and [read] has already
    checked that the ranges tile the byte buffer. The rest is {!Ir.Ndarray.ingest_payload}'s, which
@@ -199,14 +203,6 @@ let to_ndarray ?prec t name =
   in
   let ic = checked_ic t "to_ndarray" in
   let dims = match shape with [] -> [| 1 |] | dims -> Array.of_list dims in
-  let numel = Array.fold dims ~init:1 ~f:( * ) in
-  (* [read] checked this against [dtype_size]; restating it against the precision actually being
-     ingested is what keeps a mapping from running past the payload if the two tables drift. *)
-  if nbytes <> numel * Ir.Ops.prec_in_bytes payload_prec then
-    failwith
-      [%string
-        "Safetensors.to_ndarray %{t.path}: tensor %{name} has %{nbytes#Int} bytes, but \
-         %{numel#Int} elements of %{dtype} need %{(numel * Ir.Ops.prec_in_bytes payload_prec)#Int}"];
   let byte_offset = t.buffer_start + offset in
   let nd, (_ : Ir.Ndarray.ingestion) =
     (* The channel the header was read through, not a fresh open of [t.path]: the offsets and
