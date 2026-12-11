@@ -26,17 +26,30 @@ let contested_keys = Array.init keys_per_set ~f:(Printf.sprintf "gh2748_probe_co
 let defaults = [| "left"; "right" |]
 
 (* Every domain spins here until all have arrived, so the reads overlap rather than run one domain
-   after another. *)
+   after another. The main domain is one of them, so the spawns stay within a runtime cap of
+   [num_domains]; a spawn that fails anyway releases the barrier and joins the workers already
+   started before its exception propagates. *)
 let run_together (work : int -> 'a) : 'a list =
   let arrived = Atomic.make 0 in
-  List.init num_domains ~f:(fun d ->
-      Stdlib.Domain.spawn (fun () ->
-          Atomic.incr arrived;
-          while Atomic.get arrived < num_domains do
-            Stdlib.Domain.cpu_relax ()
-          done;
-          work d))
-  |> List.map ~f:Stdlib.Domain.join
+  let participate d =
+    Atomic.incr arrived;
+    while Atomic.get arrived < num_domains do
+      Stdlib.Domain.cpu_relax ()
+    done;
+    work d
+  in
+  let started = ref [] in
+  (try
+     for d = 1 to num_domains - 1 do
+       started := Stdlib.Domain.spawn (fun () -> participate d) :: !started
+     done
+   with e ->
+     let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+     Atomic.set arrived num_domains;
+     List.iter !started ~f:(fun worker -> ignore (Stdlib.Domain.join worker : 'a));
+     Stdlib.Printexc.raise_with_backtrace e backtrace);
+  let own = participate 0 in
+  own :: List.rev_map !started ~f:Stdlib.Domain.join
 
 type outcome = Read of string | Refused | Failed of string
 
