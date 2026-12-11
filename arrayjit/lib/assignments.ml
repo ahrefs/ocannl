@@ -822,6 +822,10 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
                    });
            ]
   in
+  (* The fill of a padded node's margins with its committed value; nothing for an unpadded node. *)
+  let margin_fill tn =
+    match Tn.get_padding tn with Some (_, v) -> reset_padding_regions tn v | None -> []
+  in
   (* gh-ocannl-1496: the margins a writer stored into through a covered (unguarded) window write --
      the padding positions' contributions of a padded window's transpose -- are restored to the
      committed value right after its loop nest, so that the contract the leading resets serve holds
@@ -834,14 +838,44 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
      made the statements follow the order the nodes were created in). *)
   let margin_restores (margin_writes : Tn.t list ref) : Low_level.t list =
     List.stable_dedup (List.rev !margin_writes) ~compare:Tn.compare
-    |> List.concat_map ~f:(fun tn ->
-        match Tn.get_padding tn with Some (_, v) -> reset_padding_regions tn v | None -> [])
+    |> List.concat_map ~f:margin_fill
   in
-  let default_padding_before array llc =
-    let padding_loops =
-      match Tn.get_padding array with Some (_, v) -> reset_padding_regions array v | None -> []
+  (* An accumulation's nest between the margin fills of the nodes it writes ([padding_resets]) and
+     the restores of the margins its window writes landed in. *)
+  let with_margin_fills ~padding_resets ~margin_writes for_loops =
+    let restores = margin_restores margin_writes in
+    if List.is_empty padding_resets && List.is_empty restores then for_loops
+    else Low_level.unflat_lines (padding_resets @ [ for_loops ] @ restores)
+  in
+  let default_padding_before array llc = Low_level.unflat_lines @@ margin_fill array @ [ llc ] in
+  (* [fill array dims value] stores [value idcs] at every cell of [array], after its margin fill. *)
+  let fill array dims value =
+    default_padding_before array
+    @@ Low_level.loop_over_dims dims ~body:(fun idcs -> set array idcs (value idcs))
+  in
+  (* The two accumulation walkers' statement, [loop_accum]'s and [loop_accum_rev]'s alike. A read
+     clamped out of range ([rhs_conds]) contributes the accumulation identity: exactly the semantics
+     of a padded window spec, so clamping is semantically exact (gh-504). The target [tn] is stored
+     to when [store_only], else read ([current]) and accumulated into; an out-of-range write target
+     ([lhs_conds], the transposed clamp of a backward scatter) skips the whole statement. *)
+  let accumulate ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes ~store_only tn idcs
+      ~current value : Low_level.t =
+    let value =
+      match !rhs_conds with
+      | [] -> value
+      | conds ->
+          let cond, _ = and_all conds in
+          Low_level.apply_op (Ops.Ternop Ops.Where)
+            [| cond; value; Low_level.neutral_scalar (Lazy.force tn.Tn.storage_prec) accum |]
     in
-    Low_level.unflat_lines @@ padding_loops @ [ llc ]
+    let clamp = (accum, fresh_sizes, lhs_conds) in
+    let stmt =
+      if store_only then set ~clamp ~margin_writes tn idcs value
+      else
+        set ~clamp ~margin_writes tn idcs
+        @@ Low_level.apply_op (Ops.Binop accum) [| current (); value |]
+    in
+    match !lhs_conds with [] -> stmt | conds -> Low_level.If { cond = and_all conds; body = stmt }
   in
   (* gh-ocannl-764: the product-loop machinery, written once. [Empty_block] is raised while
      substituting an index that needs a product iterator the current block did not descend into --
@@ -1160,53 +1194,34 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
              block as empty would leave the result at its initialization, a silent wrong value. *)
           let arity = match op with Ops.Ternop _ -> 3 | Binop _ -> 2 | Unop _ -> 1 in
           let rhs2 =
-            try apply_op op rhses_ll with
-            | Invalid_argument _ when Array.length rhses_ll < arity ->
-                let missing =
-                  Array.filter_mapi present ~f:(fun i present ->
-                      Option.some_if (not present) (Int.to_string (i + 1)))
-                  |> String.concat_array ~sep:", "
-                in
-                raise
-                @@ Utils.User_error
-                     [%string
-                       "Concatenation in einsum spec \"%{projections.debug_info.spec}\" of \
-                        %{Tn.debug_name lhs}: operand(s) %{missing} (counted from 1) take no part \
-                        in the block of %{describe_block ()}, but the operation combines \
-                        %{arity#Int} operands at every position it writes. A position of a \
-                        concatenated axis lies in one segment, and an operand that does not use \
-                        that segment has nothing there to combine. To place tensors side by side \
-                        along the axis, concatenate them: (x, y) ++^ \"a; b => a^b\"; to combine \
-                        them, have every operand use each segment the result writes: x +* \"a^b; \
-                        a^b => a^b\" y"]
-            | Invalid_argument _ ->
-                raise
-                @@ Utils.User_error
-                     "Ambiguous indices in concatenation: multiple blocks viable for same position"
+            if Array.length rhses_ll < arity then
+              let missing =
+                Array.filter_mapi present ~f:(fun i present ->
+                    Option.some_if (not present) (Int.to_string (i + 1)))
+                |> String.concat_array ~sep:", "
+              in
+              raise
+              @@ Utils.User_error
+                   [%string
+                     "Concatenation in einsum spec \"%{projections.debug_info.spec}\" of \
+                      %{Tn.debug_name lhs}: operand(s) %{missing} (counted from 1) take no part in \
+                      the block of %{describe_block ()}, but the operation combines %{arity#Int} \
+                      operands at every position it writes. A position of a concatenated axis lies \
+                      in one segment, and an operand that does not use that segment has nothing \
+                      there to combine. To place tensors side by side along the axis, concatenate \
+                      them: (x, y) ++^ \"a; b => a^b\"; to combine them, have every operand use \
+                      each segment the result writes: x +* \"a^b; a^b => a^b\" y"]
+            else if Array.length rhses_ll > arity then
+              raise
+              @@ Utils.User_error
+                   "Ambiguous indices in concatenation: multiple blocks viable for same position"
+            else apply_op op rhses_ll
           in
-          (* Out-of-range reads contribute the accumulation identity: exactly the semantics of a
-             padded window spec, so clamping is semantically exact (gh-504). *)
-          let rhs2 =
-            match !rhs_conds with
-            | [] -> rhs2
-            | conds ->
-                let cond, _ = and_all conds in
-                apply_op (Ops.Ternop Ops.Where)
-                  [| cond; rhs2; Low_level.neutral_scalar (Lazy.force lhs.storage_prec) accum |]
-          in
-          let clamp = (accum, fresh_sizes, lhs_conds) in
-          let stmt =
-            if initialize_neutral && can_skip_accumulation ~projections then
-              set ~clamp ~margin_writes lhs lhs_idcs rhs2
-            else
-              set ~clamp ~margin_writes lhs lhs_idcs
-              @@ apply_op (Ops.Binop accum) [| lhs_ll; rhs2 |]
-          in
-          (* An out-of-range write target (the transposed clamp of a backward scatter) skips the
-             whole statement. *)
-          match !lhs_conds with
-          | [] -> stmt
-          | conds -> Low_level.If { cond = and_all conds; body = stmt })
+          accumulate ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
+            ~store_only:(initialize_neutral && can_skip_accumulation ~projections)
+            lhs lhs_idcs
+            ~current:(fun () -> lhs_ll)
+            rhs2)
     in
     (* A block that substitutes neither the result nor an operand contributes nothing, and an
        assignment can be partial that way: a replacement leaves segments unwritten. But an operand
@@ -1241,13 +1256,8 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
        accompanies every writer of a padded node. A writer whose unguarded window write lands in the
        margins (a padded convolution's input gradient) fills them again after its loop nest
        ([margin_restores], gh-ocannl-1496). *)
-    let padding_resets =
-      match Lazy.force lhs.padding with Some (_, v) -> reset_padding_regions lhs v | None -> []
-    in
-    let restores = margin_restores margin_writes in
     let for_loops_with_resets =
-      if List.is_empty padding_resets && List.is_empty restores then for_loops
-      else Low_level.unflat_lines (padding_resets @ [ for_loops ] @ restores)
+      with_margin_fills ~padding_resets:(margin_fill lhs) ~margin_writes for_loops
     in
     if needs_init then
       let init = neutral_init ~projections lhs accum in
@@ -1424,27 +1434,11 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
           let i, target_buf, lhs_idcs = targets.(0) in
           let rhs2 = apply_op op [| rhs_ll |] in
           let target_tn = target_tn_exn target_buf in
-          let rhs2 =
-            match !rhs_conds with
-            | [] -> rhs2
-            | conds ->
-                let cond, _ = and_all conds in
-                apply_op (Ops.Ternop Ops.Where)
-                  [|
-                    cond; rhs2; Low_level.neutral_scalar (Lazy.force target_tn.storage_prec) accum;
-                  |]
-          in
-          let clamp = (accum, fresh_sizes, lhs_conds) in
-          let stmt =
-            if initialize_neutral && target_can_skip.(i) then
-              set ~clamp ~margin_writes target_tn lhs_idcs rhs2
-            else
-              set ~clamp ~margin_writes target_tn lhs_idcs
-              @@ apply_op (Ops.Binop accum) [| get target_buf lhs_idcs; rhs2 |]
-          in
-          match !lhs_conds with
-          | [] -> stmt
-          | conds -> Low_level.If { cond = and_all conds; body = stmt })
+          accumulate ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
+            ~store_only:(initialize_neutral && target_can_skip.(i))
+            target_tn lhs_idcs
+            ~current:(fun () -> get target_buf lhs_idcs)
+            rhs2)
     in
     (* The padding contract, as [loop_accum] keeps it for its [lhs]: every writer of a padded node
        carries the (idempotent) fill of its margins, since device buffers are allocated raw. Here
@@ -1462,14 +1456,9 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
         | Some (Node tn) -> Some tn
         | None | Some (Merge_buffer _) -> None)
       |> List.stable_dedup ~compare:Tn.compare
-      |> List.concat_map ~f:(fun tn ->
-          match Tn.get_padding tn with Some (_, v) -> reset_padding_regions tn v | None -> [])
+      |> List.concat_map ~f:margin_fill
     in
-    let restores = margin_restores margin_writes in
-    let for_loops_with_resets =
-      if List.is_empty padding_resets && List.is_empty restores then for_loops
-      else Low_level.unflat_lines (padding_resets @ [ for_loops ] @ restores)
-    in
+    let for_loops_with_resets = with_margin_fills ~padding_resets ~margin_writes for_loops in
     let init_ops =
       Array.filter_mapi lhses ~f:(fun i buf ->
           match buf with
@@ -1725,30 +1714,21 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
         in
         Low_level.unflat_lines (Low_level.Zero_out array :: padding_after)
     | Fetch { array; fetch_op = Constant c; dims } ->
-        default_padding_before array
-        @@ Low_level.loop_over_dims (Lazy.force dims) ~body:(fun idcs ->
-            set array idcs @@ Constant c)
+        fill array (Lazy.force dims) (fun _ -> Constant c)
     | Fetch { array; fetch_op = Constant_bits i; dims } ->
-        default_padding_before array
-        @@ Low_level.loop_over_dims (Lazy.force dims) ~body:(fun idcs ->
-            set array idcs @@ Constant_bits i)
+        fill array (Lazy.force dims) (fun _ -> Constant_bits i)
     | Fetch { array; fetch_op = Slice { batch_idx = { static_symbol = idx; _ }; sliced }; dims } ->
         if Tn.is_alias array then
           (* Zero-copy alias view: no materialization. Reads/writes of [array] are redirected to
              [sliced] (with [idx] prepended) by [get]/[set] (gh-ocannl-293 293a). *)
           Low_level.Noop
         else
-          default_padding_before array
-          @@ Low_level.loop_over_dims (Lazy.force dims) ~body:(fun idcs ->
-              set array idcs @@ get (Node sliced) @@ Array.append [| Iterator idx |] idcs)
+          fill array (Lazy.force dims) (fun idcs ->
+              get (Node sliced) @@ Array.append [| Iterator idx |] idcs)
     | Fetch { array; fetch_op = Embed_symbol s; dims } ->
-        default_padding_before array
-        @@ Low_level.loop_over_dims (Lazy.force dims) ~body:(fun idcs ->
-            set array idcs @@ Embed_index (Iterator s.static_symbol))
+        fill array (Lazy.force dims) (fun _ -> Embed_index (Iterator s.static_symbol))
     | Fetch { array; fetch_op = Embed_self_id; dims } ->
-        default_padding_before array
-        @@ Low_level.loop_over_dims (Lazy.force dims) ~body:(fun idcs ->
-            set array idcs @@ Constant_bits (Int64.of_int array.id))
+        fill array (Lazy.force dims) (fun _ -> Constant_bits (Int64.of_int array.id))
     | Fetch { array; fetch_op = Embed_dim variable_ref; dims } ->
         (* Forcing [dims] first forces shape inference to complete, which is what fills in
            [variable_ref]: it must happen before reading the solved dimension (this fetch may be the
@@ -1766,14 +1746,10 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
                    ("Embed_dim: variable reference " ^ variable_ref.Indexing.ref_label
                   ^ " has no solved dimension")
         in
-        default_padding_before array
-        @@ Low_level.loop_over_dims dims ~body:(fun idcs ->
-            set array idcs @@ Constant (Float.of_int dim_value))
+        fill array dims (fun _ -> Constant (Float.of_int dim_value))
     | Fetch { array; fetch_op = Range_over_offsets; dims = (lazy dims) } ->
-        default_padding_before array
-        @@ Low_level.loop_over_dims dims ~body:(fun idcs ->
-            let offset = Indexing.reflect_projection ~dims ~projection:idcs in
-            set array idcs @@ Embed_index offset)
+        fill array dims (fun idcs ->
+            Embed_index (Indexing.reflect_projection ~dims ~projection:idcs))
     | Fetch { array; fetch_op = Constant_fill values; dims = (lazy dims) } ->
         (* TODO: consider failing here and strengthening shape inference. *)
         let size = Array.length values in
@@ -1867,6 +1843,15 @@ let to_doc ?name ?static_indices () c =
     | Embed_dim { ref_label; _ } -> string ("(dim " ^ ref_label ^ ")")
   in
 
+  (* A statement's [~logic] annotation: omitted at the default projection ["."] unless [always]. *)
+  let logic_suffix ?(always = false) proj_spec =
+    if always || not (String.equal proj_spec ".") then string (" ~logic:\"" ^ proj_spec ^ "\"")
+    else empty
+  in
+  let unop_prefix op =
+    if Ops.equal_unop op Ops.Identity then empty else string (Ops.unop_cd_syntax op ^ " ")
+  in
+  let terminator = string ";" ^^ break 1 in
   let rec doc_of_code = function
     | Noop -> empty
     | Seq (c1, c2) -> doc_of_code c1 ^^ doc_of_code c2
@@ -1890,10 +1875,7 @@ let to_doc ?name ?static_indices () c =
             ^^ string (buffer_ident rhs2)
             ^^ string ", "
             ^^ string (buffer_ident rhs3)
-            ^^ string ")"
-            ^^ (if not (String.equal proj_spec ".") then string (" ~logic:\"" ^ proj_spec ^ "\"")
-                else empty)
-            ^^ string ";" ^^ break 1
+            ^^ string ")" ^^ logic_suffix proj_spec ^^ terminator
         | Binop { op; rhs1; rhs2 } ->
             string (ident lhs)
             ^^ space
@@ -1904,36 +1886,24 @@ let to_doc ?name ?static_indices () c =
             ^^ string (Ops.binop_cd_syntax op)
             ^^ space
             ^^ string (buffer_ident rhs2)
-            ^^ (if
-                  (not (String.equal proj_spec "."))
-                  || List.mem ~equal:Ops.equal_binop Ops.[ Mul; Div ] op
-                then string (" ~logic:\"" ^ proj_spec ^ "\"")
-                else empty)
-            ^^ string ";" ^^ break 1
+            ^^ logic_suffix ~always:(List.mem ~equal:Ops.equal_binop Ops.[ Mul; Div ] op) proj_spec
+            ^^ terminator
         | Unop { op; rhs } ->
             string (ident lhs)
             ^^ space
             ^^ string (Ops.assign_op_cd_syntax ~initialize_neutral accum)
-            ^^ space
-            ^^ (if not @@ Ops.equal_unop op Ops.Identity then string (Ops.unop_cd_syntax op ^ " ")
-                else empty)
+            ^^ space ^^ unop_prefix op
             ^^ string (buffer_ident rhs)
-            ^^ (if not (String.equal proj_spec ".") then string (" ~logic:\"" ^ proj_spec ^ "\"")
-                else empty)
-            ^^ string ";" ^^ break 1
+            ^^ logic_suffix proj_spec ^^ terminator
         | Block { op; rhses } ->
             (* TODO: Pretty-print Block operations *)
             string (ident lhs)
             ^^ string (Ops.assign_op_cd_syntax ~initialize_neutral accum)
-            ^^ space
-            ^^ (if not @@ Ops.equal_unop op Ops.Identity then string (Ops.unop_cd_syntax op ^ " ")
-                else empty)
+            ^^ space ^^ unop_prefix op
             ^^ brackets
                  (separate (semi ^^ space)
                     (Array.to_list (Array.map rhses ~f:(Fn.compose string buffer_ident))))
-            ^^ (if not (String.equal proj_spec ".") then string (" ~logic:\"" ^ proj_spec ^ "\"")
-                else empty)
-            ^^ string ";" ^^ break 1
+            ^^ logic_suffix proj_spec ^^ terminator
         | Rev_sides { op; lhses } ->
             brackets
               (separate (semi ^^ space)
@@ -1943,13 +1913,9 @@ let to_doc ?name ?static_indices () c =
                       | Some buf -> string (buffer_ident buf)))))
             ^^ space
             ^^ string (Ops.assign_op_cd_syntax ~initialize_neutral accum)
-            ^^ space
-            ^^ (if not @@ Ops.equal_unop op Ops.Identity then string (Ops.unop_cd_syntax op ^ " ")
-                else empty)
+            ^^ space ^^ unop_prefix op
             ^^ string (ident lhs)
-            ^^ (if not (String.equal proj_spec ".") then string (" ~logic:\"" ^ proj_spec ^ "\"")
-                else empty)
-            ^^ string ";" ^^ break 1)
+            ^^ logic_suffix proj_spec ^^ terminator)
     | Set_vec_unop { op; lhs; rhs; projections = _; projections_debug } ->
         let proj_spec = projections_debug in
         string (ident lhs)
@@ -1959,11 +1925,9 @@ let to_doc ?name ?static_indices () c =
         ^^ string (Ops.vec_unop_cd_syntax op)
         ^^ space
         ^^ string (buffer_ident rhs)
-        ^^ (if not (String.equal proj_spec ".") then string (" ~logic:\"" ^ proj_spec ^ "\"")
-            else empty)
-        ^^ string ";" ^^ break 1
+        ^^ logic_suffix proj_spec ^^ terminator
     | Fetch { array; fetch_op; dims = _ } ->
-        string (ident array) ^^ string " =: " ^^ doc_of_fetch_op fetch_op ^^ string ";" ^^ break 1
+        string (ident array) ^^ string " =: " ^^ doc_of_fetch_op fetch_op ^^ terminator
   in
 
   (* Create the header document *)
