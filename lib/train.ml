@@ -245,30 +245,36 @@ let zero_params_grads ?params loss =
   in
   { comp with asgns = Asgns.Block_comment ("zero_params_grads", comp.asgns) }
 
-let grad_checksum ?params loss =
-  let params = stepped_params_for ~fn_name:"Train.grad_checksum" ?params loss in
-  let flag =
-    NTDSL.init ~mutable_:true ~l:"grad_checksum" ~prec:Ir.Ops.single ~o:[ 1 ] ~f:(fun _ -> 0.) ()
-  in
-  set_materialized flag.Tensor.value;
-  Tn.set_observable flag.Tensor.value;
-  (* Settle shape inference for the parameters first: the total-reduce einsum below unifies each
+(* The skeleton of {!grad_checksum} and {!grad_l2_norm}: an observable scalar [acc] that [comp]
+   resets to 0, accumulates [term acc p] into over the stepped parameters [p], then post-processes
+   with [finish acc]. *)
+let reduce_param_grads ~fn_name ~label ?params ~term ~finish loss =
+  let params = stepped_params_for ~fn_name ?params loss in
+  let acc = loss_accumulator ~label () in
+  Tn.set_observable acc.Tensor.value;
+  (* Settle shape inference for the parameters first: the total-reduce einsum of [term] unifies each
      parameter's rows with the spec's row variables, and a parameter row still unsolved at
      settlement would then be refused the close-to-empty guess (row.ml's "You forgot to specify the
      hidden dimension(s)" — a row variable used in an einsum spec is no longer safe to guess).
      Forcing dims here closes e.g. a bias's inferred-empty input row before the spec touches it —
-     which is also why [grad_checksum] must be called only after the model and the loss are fully
+     which is also why these reductions must be called only after the model and the loss are fully
      constructed. *)
   Set.iter params ~f:(fun p -> ignore (Lazy.force p.Tensor.value.Tn.dims : int array));
   let one_param p =
     if Option.is_none p.Tensor.diff then
-      raise @@ Tensor.Session_error ("Train.grad_checksum: not differentiable", Some p);
-    [%cd flag =+ id p.grad ~logic:"...|...->... => |->0"]
+      raise @@ Tensor.Session_error (fn_name ^ ": not differentiable", Some p);
+    term acc p
   in
   let comps = Set.to_list params |> List.map ~f:one_param in
-  let reset = [%cd flag =: 0] in
-  let comp = Asgns.sequence (reset :: comps) in
-  (flag, { comp with asgns = Asgns.Block_comment ("grad_checksum", comp.asgns) })
+  let reset = [%cd acc =: 0] in
+  let comp = Asgns.sequence ((reset :: comps) @ finish acc) in
+  (acc, { comp with asgns = Asgns.Block_comment (label, comp.asgns) })
+
+let grad_checksum ?params loss =
+  reduce_param_grads ~fn_name:"Train.grad_checksum" ~label:"grad_checksum" ?params
+    ~term:(fun flag p -> [%cd flag =+ id p.grad ~logic:"...|...->... => |->0"])
+    ~finish:(fun _ -> [])
+    loss
 
 let sgd_one ~learning_rate ?(momentum = 0.0) ?(weight_decay = 0.0) ?(nesterov = false) ?grad_unscale
     ?grad_scale ?update_gate p =
@@ -442,31 +448,18 @@ let scheduled_learning_rate ?(label = "learning_rate") schedule =
   (lr, set_step)
 
 let grad_l2_norm ?grad_unscale ?(label = "grad_norm") ?params loss =
-  let params = stepped_params_for ~fn_name:"Train.grad_l2_norm" ?params loss in
-  let norm = NTDSL.init ~mutable_:true ~l:label ~prec:Ir.Ops.single ~o:[ 1 ] ~f:(fun _ -> 0.) () in
-  set_materialized norm.Tensor.value;
-  Tn.set_observable norm.Tensor.value;
-  (* Settle shape inference for the parameters first — same reason as in {!grad_checksum}: a
-     parameter row still unsolved at settlement would be refused the close-to-empty guess once the
-     einsum spec's row variables touch it. *)
-  Set.iter params ~f:(fun p -> ignore (Lazy.force p.Tensor.value.Tn.dims : int array));
-  let one_param p =
-    if Option.is_none p.Tensor.diff then
-      raise @@ Tensor.Session_error ("Train.grad_l2_norm: not differentiable", Some p);
-    [%cd norm =+ p.grad * p.grad ~logic:"...|...->...; ...|...->... => |->0"]
-  in
-  let comps = Set.to_list params |> List.map ~f:one_param in
-  let reset = [%cd norm =: 0] in
-  let root =
-    match grad_unscale with
-    | Some unscale ->
-        [%cd
-          norm =: sqrt norm;
-          norm =: norm * unscale ~logic:"."]
-    | None -> [%cd norm =: sqrt norm]
-  in
-  let comp = Asgns.sequence ((reset :: comps) @ [ root ]) in
-  (norm, { comp with asgns = Asgns.Block_comment (label, comp.asgns) })
+  reduce_param_grads ~fn_name:"Train.grad_l2_norm" ~label ?params
+    ~term:(fun norm p -> [%cd norm =+ p.grad * p.grad ~logic:"...|...->...; ...|...->... => |->0"])
+    ~finish:(fun norm ->
+      match grad_unscale with
+      | Some unscale ->
+          [
+            [%cd
+              norm =: sqrt norm;
+              norm =: norm * unscale ~logic:"."];
+          ]
+      | None -> [ [%cd norm =: sqrt norm] ])
+    loss
 
 type grad_clipping = { grad_norm : Tensor.t; grad_scale : Tensor.t; clip_comp : Asgns.comp }
 
@@ -539,37 +532,20 @@ module Outlier_detector = struct
         t.index <- (t.index + 1) % n;
         z
 
-  (* The encoding's tag: a later change to the fields bumps it, and a restore refuses a tag it does
-     not read rather than guessing at its fields. *)
   let state_tag = "outlier_detector/1"
 
   let save_state t =
-    String.concat ~sep:" "
+    State_codec.encode ~tag:state_tag
       [
-        state_tag;
-        "window_size=" ^ Int.to_string (Array.length t.window);
-        "count=" ^ Int.to_string t.count;
-        "index=" ^ Int.to_string t.index;
-        "window=" ^ String.concat_array ~sep:"," (Array.map t.window ~f:(Printf.sprintf "%h"));
+        ("window_size", Int.to_string (Array.length t.window));
+        ("count", Int.to_string t.count);
+        ("index", Int.to_string t.index);
+        ("window", String.concat_array ~sep:"," (Array.map t.window ~f:(Printf.sprintf "%h")));
       ]
 
   let restore_state t s =
-    let fail what =
-      failwith ("Train.Outlier_detector.restore_state: " ^ what ^ " in the saved state: " ^ s)
-    in
-    let fields =
-      match String.split s ~on:' ' with
-      | tag :: fields when String.equal tag state_tag -> fields
-      | _ -> fail ("not a " ^ state_tag ^ " encoding")
-    in
-    let field key =
-      match List.filter_map fields ~f:(fun f -> String.chop_prefix f ~prefix:(key ^ "=")) with
-      | [ v ] -> v
-      | _ -> fail ("missing or repeated " ^ key)
-    in
-    let int_field key =
-      match Int.of_string_opt (field key) with Some v -> v | None -> fail ("malformed " ^ key)
-    in
+    let d = State_codec.decode ~owner:"Train.Outlier_detector.restore_state" ~tag:state_tag s in
+    let fail = State_codec.fail d and int_field = State_codec.int_field d in
     let n = Array.length t.window in
     let saved_n = int_field "window_size" in
     if saved_n <> n then
@@ -582,7 +558,7 @@ module Outlier_detector = struct
     if count < 0 || count > n || index < 0 || index >= n || (count < n && index <> 0) then
       fail "inconsistent count and index";
     let window =
-      String.split (field "window") ~on:','
+      String.split (State_codec.field d "window") ~on:','
       |> List.map ~f:(fun v ->
           match Float.of_string_opt v with
           | Some x when Float.is_finite x -> x

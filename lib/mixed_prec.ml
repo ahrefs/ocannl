@@ -121,40 +121,23 @@ module Loss_scaler = struct
       t.good_steps <- 0;
       set_scale t ctx (t.scale_val *. t.backoff_factor))
 
-  (* The encoding's tag: a later change to the fields bumps it, and a restore refuses a tag it does
-     not read rather than guessing at its fields. *)
   let state_tag = "loss_scaler/1"
   let hex = Printf.sprintf "%h"
 
   let save_state t =
-    String.concat ~sep:" "
+    State_codec.encode ~tag:state_tag
       [
-        state_tag;
-        "scale=" ^ hex t.scale_val;
-        "good_steps=" ^ Int.to_string t.good_steps;
-        "growth_factor=" ^ hex t.growth_factor;
-        "backoff_factor=" ^ hex t.backoff_factor;
-        "growth_interval=" ^ Int.to_string t.growth_interval;
+        ("scale", hex t.scale_val);
+        ("good_steps", Int.to_string t.good_steps);
+        ("growth_factor", hex t.growth_factor);
+        ("backoff_factor", hex t.backoff_factor);
+        ("growth_interval", Int.to_string t.growth_interval);
       ]
 
   let restore_state t ctx s =
-    let fail what =
-      failwith ("Mixed_prec.Loss_scaler.restore_state: " ^ what ^ " in the saved state: " ^ s)
-    in
-    let fields =
-      match String.split s ~on:' ' with
-      | tag :: fields when String.equal tag state_tag -> fields
-      | _ -> fail ("not a " ^ state_tag ^ " encoding")
-    in
-    let field key =
-      match List.filter_map fields ~f:(fun f -> String.chop_prefix f ~prefix:(key ^ "=")) with
-      | [ v ] -> v
-      | _ -> fail ("missing or repeated " ^ key)
-    in
-    let parse of_string key =
-      match of_string (field key) with Some v -> v | None -> fail ("malformed " ^ key)
-    in
-    let float_field = parse Float.of_string_opt and int_field = parse Int.of_string_opt in
+    let d = State_codec.decode ~owner:"Mixed_prec.Loss_scaler.restore_state" ~tag:state_tag s in
+    let fail = State_codec.fail d in
+    let float_field = State_codec.float_field d and int_field = State_codec.int_field d in
     let saved_scale = float_field "scale" and good_steps = int_field "good_steps" in
     if not (Float.is_finite saved_scale && Float.(saved_scale > 0.)) then
       fail "a non-positive or non-finite scale";
@@ -216,10 +199,7 @@ let gated_scaled_update ?setup_for_parallel ?accum_loss (scaler : Loss_scaler.t)
   in
   let flag, check = Train.grad_checksum loss in
   let gate = Loss_scaler.host_scalar ~l:"update_gate" 1. in
-  let wflag =
-    NTDSL.init ~mutable_:true ~l:"window_checksum" ~prec:Ops.single ~o:[ 1 ] ~f:(fun _ -> 0.) ()
-  in
-  Train.set_materialized wflag.Tensor.value;
+  let wflag = Train.loss_accumulator ~label:"window_checksum" () in
   Tn.set_observable wflag.Tensor.value;
   let gate_comp =
     (* Ordered comparisons yield exact 0/1, and nan fails both, so the product is the gate. The [i
