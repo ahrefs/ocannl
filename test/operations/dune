@@ -5524,6 +5524,17 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ (name cmp_into_max_min)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules cmp_into_max_min)
+ (libraries base ocannl arrayjit.verdict arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
  (name cmple_ops)
  (package neural_nets_lib)
  (deps

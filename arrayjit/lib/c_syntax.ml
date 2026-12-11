@@ -2413,8 +2413,9 @@ module Result_type_probes : sig
   val prelude : result_probe_dialect -> string
   val wrap : result_probe_dialect -> typ:string -> what:string -> PPrint.document -> PPrint.document
   val describe : prec:Ops.prec -> Low_level.scalar_t -> string
-  val with_probes : ?claim:claim -> (unit -> 'a) -> 'a
+  val with_probes : ?claim:claim -> ?asserted:(Ops.prec -> Ops.prec) -> (unit -> 'a) -> 'a
   val active : unit -> claim option
+  val asserted_prec : Ops.prec -> Ops.prec
   val note_emitted : unit -> unit
   val emitted : unit -> int
 end = struct
@@ -2469,15 +2470,16 @@ template <typename T, typename A> %s A %s(A x) {
     in
     node ^ " at " ^ Ops.prec_string prec
 
-  let state : claim option ref = ref None
+  let state : (claim * (Ops.prec -> Ops.prec)) option ref = ref None
   let count = Atomic.make 0
 
-  let with_probes ?(claim = fun ~prec v -> Low_level.typed_at ~prec v) f =
+  let with_probes ?(claim = fun ~prec v -> Low_level.typed_at ~prec v) ?(asserted = Fn.id) f =
     let saved = !state in
-    state := Some claim;
+    state := Some (claim, asserted);
     Exn.protect ~f ~finally:(fun () -> state := saved)
 
-  let active () = !state
+  let active () = Option.map !state ~f:fst
+  let asserted_prec prec = match !state with Some (_, asserted) -> asserted prec | None -> prec
   let note_emitted () = Atomic.incr count
   let emitted () = Atomic.get count
 end
@@ -10063,7 +10065,8 @@ module C_syntax (B : C_syntax_config) = struct
     | Some claim when Ops.is_float prec && claim ~prec vcomp ->
         Result_type_probes.note_emitted ();
         let what = Result_type_probes.describe ~prec vcomp in
-        (defs, Result_type_probes.wrap B.result_type_probes ~typ:(B.typ_of_prec prec) ~what doc)
+        let typ = B.typ_of_prec (Result_type_probes.asserted_prec prec) in
+        (defs, Result_type_probes.wrap B.result_type_probes ~typ ~what doc)
     | _ -> (defs, doc)
 
   and pp_scalar_unprobed ctx (prec : Ops.prec) (vcomp : Low_level.scalar_t) :

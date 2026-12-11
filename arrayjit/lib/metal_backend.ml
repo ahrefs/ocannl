@@ -1708,9 +1708,18 @@ module Impl = struct
       | Min, p when Ops.is_integer p -> func "ocannl_min"
       | Max, _ -> math "fmax"
       | Min, _ -> math "fmin"
-      (* Comparisons and logical connectives are precision-independent and spelled the same in MSL
-         as in C, so they render through the shared default. The constructors stay listed to keep
-         the match exhaustiveness-checked. *)
+      (* Comparisons and logical connectives are spelled the same in MSL as in C, so they render
+         through the shared default. The constructors stay listed to keep the match
+         exhaustiveness-checked. In MSL that spelling is a C++ [bool], while the operator's value is
+         a 0 or 1 at [prec]: at a float precision the [bool] is cast to it, since an inlined operand
+         of a builtin with only [float] and [half] overloads ([fmax], [fmin], ...) is otherwise an
+         ambiguous call (gh-ocannl-2729). An integer operand has no such ambiguity:
+         [ocannl_max]/[ocannl_min] are templates, and C's integer promotions apply. *)
+      | ( ((Cmpeq | Cmpne | Cmplt | Cmple | And | Or) as op),
+          (Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Single_prec _) ) ->
+          fun v1 v2 ->
+            group
+              (string ("(" ^ typ_of_prec prec ^ ")") ^^ C_syntax.default_binop_syntax prec op v1 v2)
       | ((Cmpeq | Cmpne | Cmplt | Cmple | And | Or) as op), _ ->
           C_syntax.default_binop_syntax prec op
       | Relu_gate, Ops.Half_prec _ ->

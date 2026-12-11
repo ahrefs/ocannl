@@ -218,9 +218,10 @@ files.
   Floating `Not` is numeric too: Metal converts its boolean result, CUDA/HIP f32 uses float
   literals. At narrow storage width the operator's text rounds its result, while under wide
   compute the local and expression agree on f32, so these scopes can collapse under either
-  policy. A truth remains C `int` (Metal `bool`) but converts exactly: `simplify_llc` keeps one
-  only under a `Div`, where two would divide integers. The one-hot gather needs its `Cmpeq`
-  in the product, and the select census needs its test in the select.
+  policy. A truth remains C `int` (CUDA and HIP `bool`; Metal casts one at a float precision to
+  that type, since an MSL `bool` makes `fmax` ambiguous, gh-ocannl-2729) but converts exactly:
+  `simplify_llc` keeps one only under a `Div`, where two would divide integers. The one-hot
+  gather needs its `Cmpeq` in the product, and the select census needs its test in the select.
   `scope_collapse_rounding`'s `same_precision_scopes` compares kept, collapsed and materialized
   forms bitwise, including a quotient of numeric `Not` expressions; `branchless_select` checks
   that composed f32 gates round each arithmetic step at f32. The claim itself is checked by each
