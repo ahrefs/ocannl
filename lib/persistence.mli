@@ -57,7 +57,10 @@ val save :
     does) before reading the payloads it keeps. When validation or reading raises -- a corrupt or
     truncated header, any payload whose extent runs past the end of the file, even one this save
     would replace -- the save raises it, writes nothing, leaves the existing file untouched, and
-    closes the file it opened.
+    closes the file it opened. The payloads it keeps are copied from the existing file into the new
+    one in chunks of at most 1 MiB while the new file streams, so the save's memory does not grow
+    with what the checkpoint keeps (gh-ocannl-2761); the existing file is closed before the new one
+    replaces it.
 
     The header's 4-byte length prefix is a signed 32-bit count; if the serialized header padded to
     [alignment] would exceed {!max_header_bytes} bytes, [save] raises [Failure] before writing
