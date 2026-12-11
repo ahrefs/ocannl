@@ -822,11 +822,7 @@ let () =
         with
         | exception _ -> None
         | post ->
-            let is_staged tn =
-              Set.mem post.LL.workgroup_shared tn
-              && (not (Set.mem post.LL.simdgroup_fragments tn))
-              && not (Set.mem post.LL.masked_fragments tn)
-            in
+            let is_staged = CM.staged_in post in
             if Set.is_empty post.LL.workgroup_shared then None
             else
               let census = CM.operand_census ~is_staged post.LL.llc in
@@ -882,12 +878,7 @@ let () =
           (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic wg_lowered))
           (hermetic wg_lowered)
       in
-      let is_staged tn =
-        Set.mem post.LL.workgroup_shared tn
-        && (not (Set.mem post.LL.simdgroup_fragments tn))
-        && not (Set.mem post.LL.masked_fragments tn)
-      in
-      let census = CM.operand_census ~is_staged post.LL.llc in
+      let census = CM.operand_census ~is_staged:(CM.staged_in post) post.LL.llc in
       let idle_bytes = List.sum (module Float) census.oc_idle ~f:(fun c -> c.CM.cx_count) in
       Float.(idle_bytes > 0.));
   (* gh-ocannl-2516: explicit Workgroup_barrier census on outproj leaves scales inversely with
