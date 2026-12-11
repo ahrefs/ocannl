@@ -308,6 +308,7 @@ test/operations/online_softmax_block_mma.ml [run by @test/operations/runtest-onl
     "simdgroup_multiply_accumulate"
 test/operations/op_syntax_idents.ml [renders generated text in memory; run by @test/operations/runtest-op_syntax_idents]
 test/operations/op_table_compile.ml [run by @test/operations/runtest-op_table_compile; also pins text this scan cannot name: untraced callback, opaque aggregate component, mutation or unseen buffer write]
+test/operations/packed_prec_probe.ml [renders generated text in memory; run by @test/operations/runtest-packed_prec_probe]
 test/operations/reduction_accumulator_residency.ml [run by @test/operations/runtest-reduction_accumulator_residency; also pins text this scan cannot name: computed fragment, untraced callback]
     " " ^ ...
     " = "
@@ -760,6 +761,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-online_softmax_block_mma
 @test/operations/runtest-op_syntax_idents
 @test/operations/runtest-op_table_compile
+@test/operations/runtest-packed_prec_probe
 @test/operations/runtest-reduction_accumulator_residency
 @test/operations/runtest-reserved_routine_names
 @test/operations/runtest-rng_operand_precision

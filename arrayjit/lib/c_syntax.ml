@@ -1874,6 +1874,15 @@ let extract_idents s =
     state, excludes void; both renderer sweeps share {!Ops.storage_precs}. *)
 let all_precs = Ops.storage_precs
 
+(** [dialect_probe f] asks a backend's syntax hook whether it supports a (precision, operator),
+    conversion or vector-type pair: [Some (f ())], or [None] where the hook refuses the pair. A
+    refusal is [Invalid_argument] or [Utils.User_error], the two exceptions every dialect raises for
+    an unsupported pair, while selecting a rendering or while applying it. Any other exception is a
+    bug in the hook and propagates: a probe that read it as "unsupported" would turn the bug into a
+    silently dropped reserved identifier or a declined packed path. *)
+let dialect_probe f =
+  match f () with v -> Some v | exception (Invalid_argument _ | Utils.User_error _) -> None
+
 (** Every function and type name a backend's operator rendering can emit, obtained by rendering each
     (precision, operator) pair over a placeholder operand and harvesting the identifiers.
 
@@ -1886,18 +1895,18 @@ let all_precs = Ops.storage_precs
     (gh-ocannl-553). The same holds for [exp], [log], [sqrt], [sin], [cos], [trunc]: unsuffixed in
     MSL, suffixed in C.
 
-    Backends reject unsupported (precision, operator) and conversion pairs with [Invalid_argument]
-    or [Utils.User_error], either while selecting the renderer or while applying it; those pairs
-    contribute no names. Any other exception propagates so a renderer bug cannot silently drop
-    reserved identifiers from [ident_blacklist]. *)
+    A (precision, operator) or conversion pair the backend refuses ({!dialect_probe}), either while
+    selecting the renderer or while applying it, contributes no names; any other exception
+    propagates, so a renderer bug cannot silently drop reserved identifiers from [ident_blacklist].
+*)
 let op_syntax_idents ~ternop_syntax ~binop_syntax ~unop_syntax ~vec_unop_syntax ~convert_precision =
   let names = ref (Set.empty (module String)) in
   let add_string s = List.iter (extract_idents s) ~f:(fun name -> names := Set.add !names name) in
   let arg = PPrint.string "?" in
   let add_doc f =
-    match f () with
-    | exception (Invalid_argument _ | Utils.User_error _) -> ()
-    | doc ->
+    match dialect_probe f with
+    | None -> ()
+    | Some doc ->
         let buf = Buffer.create 256 in
         (* A width no rendering reaches keeps identifiers off line boundaries. *)
         PPrint.ToBuffer.pretty 1.0 1_000_000 buf doc;
@@ -1910,9 +1919,9 @@ let op_syntax_idents ~ternop_syntax ~binop_syntax ~unop_syntax ~vec_unop_syntax 
       List.iter Ops.all_of_unop ~f:(fun op -> add_doc (fun () -> unop_syntax prec op arg));
       List.iter Ops.all_of_vec_unop ~f:(fun op -> add_doc (fun () -> vec_unop_syntax prec op arg));
       List.iter all_precs ~f:(fun to_ ->
-          match convert_precision ~from:prec ~to_ with
-          | exception (Invalid_argument _ | Utils.User_error _) -> ()
-          | prefix, suffix ->
+          match dialect_probe (fun () -> convert_precision ~from:prec ~to_) with
+          | None -> ()
+          | Some (prefix, suffix) ->
               add_string prefix;
               add_string suffix));
   Set.to_list !names
@@ -1944,18 +1953,17 @@ let op_syntax_idents ~ternop_syntax ~binop_syntax ~unop_syntax ~vec_unop_syntax 
 
     The operator sweep is [Ops]' derived enumeration, so an operator added to {!Ops.binop} or
     {!Ops.ternop} is checked here without anyone remembering to list it. A (precision, operator)
-    pair the backend rejects with [Invalid_argument] or [Utils.User_error] contributes nothing. *)
+    pair the backend refuses ({!dialect_probe}) contributes nothing. *)
 let operand_conditionality_violations ~ternop_syntax ~binop_syntax ~select_blend_syntax =
   let violations = ref [] in
   let report what msg = violations := Printf.sprintf "%s: %s" what msg :: !violations in
   let a1 = PPrint.string "$1" and a2 = PPrint.string "$2" and a3 = PPrint.string "$3" in
   let render f =
-    try
-      let buf = Buffer.create 256 in
-      (* A width no rendering reaches keeps the placeholders off line boundaries. *)
-      PPrint.ToBuffer.pretty 1.0 1_000_000 buf (f ());
-      Some (Buffer.contents buf)
-    with Invalid_argument _ | Utils.User_error _ -> None
+    dialect_probe (fun () ->
+        let buf = Buffer.create 256 in
+        (* A width no rendering reaches keeps the placeholders off line boundaries. *)
+        PPrint.ToBuffer.pretty 1.0 1_000_000 buf (f ());
+        Buffer.contents buf)
   in
   let at s ph = String.substr_index s ~pattern:ph in
   let gated_in s =
@@ -3868,9 +3876,7 @@ module C_syntax (B : C_syntax_config) = struct
             B.typ_of_prec prec
             :: List.filter_map widths ~f:(fun length ->
                 if length < 2 then None
-                else
-                  try Some (B.vec_typ_of_prec ~length prec)
-                  with Invalid_argument _ | Utils.User_error _ -> None))
+                else dialect_probe (fun () -> B.vec_typ_of_prec ~length prec)))
     in
     {
       prelude;
@@ -5311,21 +5317,19 @@ module C_syntax (B : C_syntax_config) = struct
   (* The [`Packed_struct] rendering's own gate (gh-ocannl-1295). It does no vector arithmetic: it
      moves whole [vector_bytes] packs and computes every lane as a scalar, so the SIMD-arithmetic
      predicate [vector_prec_ok] is not its question. Its question is whether a pack type of the full
-     width exists ([vec_typ_of_prec], the owner of that fact; every one the gate admits is declared
-     16-byte aligned in the backend's builtins) and whether the packs are the nodes' own cells: a
-     float precision that is the storage precision of every store target, as [lane_expr] requires of
-     every load. A storage/compute seam (Metal's fp8, stored as a byte and computed in f32) declines
-     here rather than reinterpreting a byte buffer as a [float4_t]. *)
+     width exists ([vec_typ_of_prec], the owner of that fact, asked through {!dialect_probe}: its
+     refusal declines, its bug propagates; every one the gate admits is declared 16-byte aligned in
+     the backend's builtins) and whether the packs are the nodes' own cells: a float precision that
+     is the storage precision of every store target, as [lane_expr] requires of every load. A
+     storage/compute seam (Metal's fp8, stored as a byte and computed in f32) declines here rather
+     than reinterpreting a byte buffer as a [float4_t]. *)
   let packed_prec_ok ~store_precs prec =
     (match prec with
       | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Single_prec _ | Ops.Double_prec _ -> true
       | _ -> false)
     && packed_lanes prec >= 2
     && List.for_all store_precs ~f:(Ops.equal_prec prec)
-    &&
-    match B.vec_typ_of_prec ~length:(packed_lanes prec) prec with
-    | _ -> true
-    | exception _ -> false
+    && Option.is_some (dialect_probe (fun () -> B.vec_typ_of_prec ~length:(packed_lanes prec) prec))
 
   (* {4 Convert-on-load / convert-on-store for narrow storage (gh-ocannl-517)}
 

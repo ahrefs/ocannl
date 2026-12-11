@@ -13655,6 +13655,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2735: the Packed_struct gate's vec_typ_of_prec probe declines on a dialect refusal
+; (Invalid_argument, Utils.User_error) and lets any other exception propagate out of the render.
+
+(test
+ ; ocannl-backend: none -- renders a hand-built loop through in-memory C_syntax dialects; nothing is compiled or run.
+ (name packed_prec_probe)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules packed_prec_probe)
+ (libraries base arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
+
 (test
  ; cc-vector-width: independent -- claims are cache-key completeness and search/replay outcomes,
  ; gradients within 1e-4.

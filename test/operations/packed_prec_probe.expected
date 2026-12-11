@@ -1,0 +1,5 @@
+control: a dialect naming the f32 pack type renders the loop packed: true
+an Invalid_argument refusal declines the packed rendering for the vectorize-pragma loop: true
+a Utils.User_error refusal declines the packed rendering for the vectorize-pragma loop: true
+an injected vec_typ_of_prec bug propagates out of the render instead of declining: true
+a Failure in vec_typ_of_prec propagates out of the render instead of declining: true
