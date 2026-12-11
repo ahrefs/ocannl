@@ -86,6 +86,19 @@ let leg ~name ~minted:(label, what, minted_ok) (opt : LL.optimized) ~probes =
       | Some now -> String.equal was now
       | None -> false)
 
+(* [unmoved name input probe]: one probe call leaves the store it was handed exactly as it was --
+   the same nodes, every record reading as before -- as its caller observes it right after the call.
+   [leg]'s snapshot spans all of a leg's probes, so a write a later call undoes, or a node minted
+   into an intermediate input the leg then drops, escapes it. *)
+let unmoved name (input : LL.optimized) probe =
+  let before = records input.LL.traced_store in
+  probe input;
+  p
+    (name ^ ": leaves its input's nodes and records as they were")
+    (List.equal
+       (fun (id, was) (id', now) -> id = id' && String.equal was now)
+       before (records input.LL.traced_store))
+
 (* Leg 1: the shape of [split_reduce_block_hoist]'s fixture, a split-reduce site on every
    backend. *)
 let nb = 128
@@ -220,9 +233,12 @@ let () =
             tile_prec = None;
           }
       in
-      ignore (Sched.schedule_legality opt [ split; stage ] : (Sched.optop * Sched.op_verdict) list);
-      ignore
-        (Sched.op_legality (Sched.apply [ split ] (LL.hermetic_copy opt)) stage : Sched.op_verdict);
+      unmoved "hoisted stage: schedule_legality of the split and the stage" opt (fun o ->
+          ignore
+            (Sched.schedule_legality o [ split; stage ] : (Sched.optop * Sched.op_verdict) list));
+      unmoved "hoisted stage: op_legality of the stage over the split"
+        (Sched.apply [ split ] (LL.hermetic_copy opt))
+        (fun o -> ignore (Sched.op_legality o stage : Sched.op_verdict));
       [ Sched.apply [ split; stage ] (LL.hermetic_copy opt) ])
 
 (* Leg 4: [autotune_seeded_singles]'s scatter fixture: an embedding gradient selected by uint32 ids,
