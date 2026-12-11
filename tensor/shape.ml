@@ -960,6 +960,9 @@ let axis_map_to_dims_index (type a) (idcs : a axis_map) : a array =
   Array.concat [ beg_bch; bch; beg_out; out; beg_inp; inp ]
 
 (* Names a slot introduces, independently of dimension construction and solver bookkeeping. *)
+let concat_labels components =
+  List.filter_map components ~f:(function Concat_label l -> Some l | Concat_size _ -> None)
+
 let slot_names (slot : parsed_axis_labels) =
   let dims =
     List.concat_map (Map.data slot.labels) ~f:(function
@@ -967,10 +970,7 @@ let slot_names (slot : parsed_axis_labels) =
       | Fixed_index _ -> []
       | Affine_spec { over_label; conv; _ } ->
           over_label :: Option.to_list (Option.map conv ~f:(fun c -> c.kernel_label))
-      | Concat_spec components ->
-          List.filter_map components ~f:(function
-            | Concat_label name -> Some name
-            | Concat_size _ -> None))
+      | Concat_spec components -> concat_labels components)
   in
   (dims, List.filter_opt [ slot.bcast_batch; slot.bcast_input; slot.bcast_output ])
 
@@ -1621,10 +1621,7 @@ let unsized_padded_kernels ~spec ~(dim_refs : delayed_var_ref list) =
           [ over_label ]
       | Affine_spec { over_label; conv = Some { kernel_label; _ }; _ } ->
           [ over_label; kernel_label ]
-      | Concat_spec components ->
-          List.filter_map components ~f:(function
-            | Concat_label l -> Some l
-            | Concat_size _ -> None))
+      | Concat_spec components -> concat_labels components)
     @ List.map dim_refs ~f:(fun r -> r.var_ref.ref_label)
   in
   List.filter_map operand_axes ~f:(function
@@ -2755,19 +2752,16 @@ let with_traced_names names f =
     until [Tensor.rewind_to_last_closure] discards everything opened since the last successful
     closure (or [Tensor.unsafe_reinitialize] resets the session). *)
 
+(* The operand shapes of [logic], left to right. *)
+let logic_operands = function
+  | Terminal _ -> []
+  | Transpose (_, sh1) -> [ sh1 ]
+  | Broadcast (_, sh1, sh2) -> [ sh1; sh2 ]
+  | Broadcast_tern (_, sh1, sh2, sh3) -> [ sh1; sh2; sh3 ]
+  | Block { rhses; _ } -> rhses
+
 let iter_shapes update_step ~f =
-  f update_step.shape;
-  match update_step.logic with
-  | Terminal _ -> ()
-  | Transpose (_, sh1) -> f sh1
-  | Broadcast (_, sh1, sh2) ->
-      f sh1;
-      f sh2
-  | Broadcast_tern (_, sh1, sh2, sh3) ->
-      f sh1;
-      f sh2;
-      f sh3
-  | Block { rhses; _ } -> List.iter rhses ~f
+  List.iter (update_step.shape :: logic_operands update_step.logic) ~f
 
 let taint : string option ref = ref None
 [@@mutation_serial.exempt "the taint itself: a record of the first failure, not inference state"]
@@ -3350,8 +3344,7 @@ let product_space_shape ~(shape : t) ~(logic : logic) : t =
       (module String)
       (List.concat_map lhs_items ~f:(function
         | `Lbl l -> [ l ]
-        | `Cnc cs ->
-            List.filter_map cs ~f:(function Concat_label l -> Some l | Concat_size _ -> None)
+        | `Cnc cs -> concat_labels cs
         | `Rv _ -> []))
   in
   let lhs_rvars =
@@ -3911,25 +3904,35 @@ let set_resolve_at_use (sh : t) =
   mark sh.input;
   mark sh.output
 
-let unsafe_reinitialize () =
-  update_uid := 0;
-  state := Row.empty_env;
-  active_update_steps := [];
-  active_constraints := [];
-  active_instances := [];
-  tracing := [];
-  construction_depth := 0;
-  taint := None;
+(* What a closure and the session reset both empty: the open work and the inference state. *)
+let close_session () =
   open_refs := [];
   Update_step_record.forget_made ();
-  row_numbered_refs := [];
   Int.incr closure_count;
   checkpoint_lineage := [];
   failed_reads := [];
-  Row.reset_transient ();
-  Row.drop_symbol_roles ();
+  active_constraints := [];
+  active_update_steps := [];
+  active_instances := [];
+  (* There should not be any shape variables remaining in any inference-undergoing update steps. *)
+  state := Row.empty_env;
+  (* gh-ocannl-1859: so nothing the solver keeps per variable or per shape outlives them. Ahead of
+     [on_closure], whose checkpoint would otherwise pin these tables. *)
   unused_shapes := Set.empty (module Int);
   Row.retire_closed_variables ()
+[@@mutation_serial.boundary
+  "the commit point (finish_inference taints the session on any failure of its body) and the \
+   session reset"]
+
+let unsafe_reinitialize () =
+  update_uid := 0;
+  tracing := [];
+  construction_depth := 0;
+  taint := None;
+  row_numbered_refs := [];
+  Row.reset_transient ();
+  Row.drop_symbol_roles ();
+  close_session ()
 [@@mutation_serial.boundary "the session reset: it discards all state and clears the taint"]
 
 let all_rows_w_origin update_step =
@@ -3950,14 +3953,7 @@ let all_rows_w_origin update_step =
       (sh.output, get_origin sh `Output);
     ]
   in
-  rows_sh update_step.shape
-  @
-  match update_step.logic with
-  | Terminal _ -> []
-  | Transpose (_, sh1) -> rows_sh sh1
-  | Broadcast (_, sh1, sh2) -> rows_sh sh1 @ rows_sh sh2
-  | Broadcast_tern (_, sh1, sh2, sh3) -> rows_sh sh1 @ rows_sh sh2 @ rows_sh sh3
-  | Block { rhses; _ } -> List.concat_map rhses ~f:rows_sh
+  List.concat_map (update_step.shape :: logic_operands update_step.logic) ~f:rows_sh
 
 (** {3 Projection inference} *)
 
@@ -3968,11 +3964,7 @@ let projected_operands = function
   | Transpose (Defined_by_cd_logic, _)
   | Broadcast_tern (Defined_by_cd_logic, _, _, _) ->
       ([], true)
-  | Terminal _ -> ([], false)
-  | Transpose (_, sh) -> ([ sh ], false)
-  | Broadcast (_, sh1, sh2) -> ([ sh1; sh2 ], false)
-  | Broadcast_tern (_, sh1, sh2, sh3) -> ([ sh1; sh2; sh3 ], false)
-  | Block { rhses; _ } -> (rhses, false)
+  | logic -> (logic_operands logic, false)
 
 let fresh_proj_ids update =
   let resolved_padding = ref [] in
@@ -4919,10 +4911,7 @@ let refuse_meaningless_concats (update_step : update_step) =
       in
       let in_concats axes =
         List.concat_map axes ~f:(function
-          | Concat_spec components ->
-              List.filter_map components ~f:(function
-                | Concat_label l -> Some l
-                | Concat_size _ -> None)
+          | Concat_spec components -> concat_labels components
           | Label _ | Fixed_index _ | Affine_spec _ -> [])
       in
       let concats axes =
@@ -5150,23 +5139,8 @@ let%debug4_sexp finish_inference_body (() : unit) : unit =
   List.iter !active_update_steps ~f:(fun update_step -> iter_shapes update_step ~f:close);
   List.iter !active_instances ~f:(fun inst -> List.iter inst.inst_shapes ~f:close);
   Row.commit_symbol_roles ~commit:(Ir.Indexing.commit_role shape_writer);
-  open_refs := [];
-  Update_step_record.forget_made ();
-  Int.incr closure_count;
-  checkpoint_lineage := [];
-  failed_reads := [];
-  active_constraints := [];
-  active_update_steps := [];
-  active_instances := [];
-  (* There should not be any shape variables remaining in any inference-undergoing update steps. *)
-  state := Row.empty_env;
-  (* gh-ocannl-1859: so nothing the solver keeps per variable or per shape outlives them. Ahead of
-     [on_closure], whose checkpoint would otherwise pin these tables. *)
-  unused_shapes := Set.empty (module Int);
-  Row.retire_closed_variables ();
+  close_session ();
   !on_closure ()
-[@@mutation_serial.boundary
-  "the commit point: finish_inference taints the session on any failure of this body"]
 
 let finish_inference (() : unit) : unit =
   (match !tracing with
