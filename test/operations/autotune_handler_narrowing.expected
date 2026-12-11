@@ -1,0 +1,7 @@
+mma leg: a malformed model_peak_flops is reported as unavailable, naming the key: true
+calibration: the configured file lies in a directory that does not exist: true
+calibration: the search timed at least two candidates, so the file was offered two rows: true
+calibration: the unwritable file is reported on stderr exactly once: true
+calibration: no row reached the file: true
+split-reduce: the reduction over k is a site: true
+split-reduce: an interrupt while sizing the written node propagates: true

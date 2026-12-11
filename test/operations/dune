@@ -1726,6 +1726,37 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2624: the tuner's catch-all handlers name what they expect -- an unwritable
+; calibration file is reported once unconditionally, an interrupt in split-reduce site detection
+; propagates, and a malformed model_peak_flops stays a reported mma-peak reason (child process).
+
+(test
+ ; cc-vector-width: independent -- a row sum's search; the claims count stderr reports, not winners.
+ (name autotune_handler_narrowing)
+ ; ocannl-backend: cc -- Context.cpu (); the calibration append and the probes are backend-independent
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules autotune_handler_narrowing)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  arrayjit.verdict
+  ll_test
+  fresh_process
+  stderr_capture
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl))
+ (action
+  (run
+   %{test}
+   "--ocannl_autotune_calibration_file=autotune_handler_narrowing_absent/rows.tsv")))
+
 ; gh-ocannl-1527: a timing window ends early once it proves its candidate out of the running --
 ; the rule pure, one timing call per objective shape, and an executed cc search, on a scripted
 ; clock; each leg pins a cut window and a near one that is not cut.
