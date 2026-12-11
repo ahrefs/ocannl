@@ -10,4 +10,6 @@ AC3: unequal-arity variables-only Concat = Concat at stage 4: disjoint waits
 AC3: below stage 4 the equation is DEFERRED, not solved
   PASS: 3-var = 2-var deferred at stage 1 [deferred(1)]
 GLB merge whose equality attempt solves the operand variable
+  PASS: [B(3) <= vv], [[vv; B(2)] <= vv] at stage 4 is accepted, 0 left, vv = 3(bcast_if_1)
   PASS: [4 <= vv], [[vv; 1] <= vv] at stage 4 is refused [raised]
+  PASS: [[vv; 0] <= vv], [4 <= vv] at stage 4 is refused [raised]

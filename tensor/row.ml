@@ -593,12 +593,15 @@ let add_mentions index ~vars ~key ~empty =
    flagging the result and its results, or silently drop [has_uniq_constr_unless] on a rebuild. All
    four propagating writers live here and share one generic walk. Fresh bounds entries are written
    only through [set_fresh_dim]/[set_fresh_row], which assert that the key is absent so an existing
-   entry cannot be overwritten with a blank one. Every other write of one variable's entry is keyed
-   (gh-ocannl-2738): [solve_*], [update_*_bounds] and [add_dim_uniq_constr_unless] take [~key] and
-   read the entry they rewrite from under that key, so no caller can write one variable's entry
-   under another key and drop its [is_in_param], [has_uniq_constr_unless] or bound links. The
-   entry-level [solved_*], [update_row_entry] and [subst_*_bounds_links] serve whole-map rewrites,
-   which keep each entry under its own key, and views of an entry that are not written back. *)
+   entry cannot be overwritten with a blank one. Every other single-entry writer this module exports
+   is keyed (gh-ocannl-2738): [solve_*], [update_*_bounds] and [add_dim_uniq_constr_unless] take
+   [~key] and read the entry they rewrite from under that key, so none of them writes one variable's
+   entry under another key, dropping its [is_in_param], [has_uniq_constr_unless] or bound links. The
+   entry-level [solved_*], [update_row_entry] and [subst_*_bounds_links] serve whole-map rewrites
+   and views of an entry that are not written back. [environment] and its maps stay writable, so a
+   map rebuilt directly ([Utils.Tree_map] over [dim_env]/[row_env], installed by a record update)
+   relies on its caller to keep each entry under its own key and to reindex what it changed, as
+   {!visit_entries} does. *)
 module Bounds_env : sig
   (** An entry implements inequalities [res ⊑ v ⊑ opnd] and/or an equality [v = solved]. [res] and
       [opnd] must be sorted using the [@@deriving compare] comparison. *)
@@ -682,6 +685,7 @@ module Bounds_env : sig
     environment
 
   val update_dim_bounds :
+    ?from:environment ->
     environment ->
     key:dim_var ->
     ?glb:dim option ->
@@ -689,8 +693,11 @@ module Bounds_env : sig
     ?origin:constraint_origin list ->
     unit ->
     environment
-  (** Replaces the given fields of [key]'s bounds entry, keeping its flags and links. Raises
-      [Invalid_argument] when [key] has no bounds entry. *)
+  (** Replaces the given fields of [key]'s bounds entry, keeping its flags and links. The entry is
+      read from [from] (by default the environment written), always under [key], and written
+      whatever [key] holds in the environment written: a speculative attempt's environment takes the
+      entry its variable had before the attempt. Raises [Invalid_argument] when [from] has no bounds
+      entry for [key]. *)
 
   val add_dim_uniq_constr_unless : environment -> key:dim_var -> dim_var_set -> environment
   (** Adds [unless_set] to [key]'s [has_uniq_constr_unless], recording a fresh bounds entry for an
@@ -878,8 +885,8 @@ end = struct
       invalid_arg "Bounds_env.set_fresh_row: key already present";
     set_row env ~key ~data:(fresh_bounds_row ?glb ?constr ~origin ())
 
-  let update_dim_bounds env ~key ?glb ?constr ?origin () =
-    match find_dim env.dim_env key with
+  let update_dim_bounds ?(from : environment option) env ~key ?glb ?constr ?origin () =
+    match find_dim (Option.value from ~default:env).dim_env key with
     | None | Some (Solved_dim _) -> invalid_arg "Bounds_env.update_dim_bounds: no bounds entry"
     | Some (Bounds_dim b) ->
         set_dim env ~key
@@ -4976,15 +4983,15 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
           (* Commit the merged GLB [glb] for [opnd_v], threading [extra] constraints (the
              GLB-forcing equation plus any constraints produced by an equality attempt). [env] is
              the environment to extend, so a successful [unify_dim] attempt can thread its updated
-             env through here; [opnd_v]'s flags and links are read from it too, so a link that
-             attempt recorded or removed is kept as it left it. An attempt that solved [opnd_v]
-             itself leaves no bound to record: [extra]'s [opnd = glb] carries it to the solution. *)
+             env through here. [opnd_v]'s flags and links are those it had before the attempt,
+             whatever the attempt recorded for it, even a solution: the merge's outcome, which
+             [test_concat_dim_solver] pins (gh-ocannl-2738). *)
+          let before_attempt = env in
           let commit ~glb ~extra env =
             let from_constr, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
             ( from_constr @ extra,
-              match find_dim env.dim_env opnd_v with
-              | Some (Solved_dim _) -> env
-              | _ -> update_dim_bounds env ~key:opnd_v ~glb:(Some glb) ~constr:constr2 ~origin () )
+              update_dim_bounds ~from:before_attempt env ~key:opnd_v ~glb:(Some glb) ~constr:constr2
+                ~origin () )
           in
           (* Demote the bound to the broadcast top 1_(bcast_if_1): the two bounds are incompatible,
              so these axes broadcast. *)
