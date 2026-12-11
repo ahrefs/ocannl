@@ -13,6 +13,9 @@ the first child's first temporary-library allocation removed the temporary libra
 the sweep kept the temporary library of a running process: true
 the sweep kept a gone process's library written too recently to be past loading: true
 the sweep left the ownerless, the unmarked and the unrelated library alone: true
+the sweep left a directory named like an aged departed library alone: true
+the sweep left a symlink named like a departed library, pointing at an aged file, alone: true
+the sweep left a FIFO named like an aged departed library alone: true
 a second temporary-library allocation in the same process did not re-sweep: true
 the first child's loaded library outlived it, named after its owner: true
 the second child compiled and ran its routine: true
