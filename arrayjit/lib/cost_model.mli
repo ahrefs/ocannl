@@ -818,7 +818,7 @@ module Calibration : sig
       [tools/fit_envelope.exe]), so writer and reader cannot drift apart. *)
 
   (** A timing window's admission verdict (gh-ocannl-1517), which [Autotune] re-exports as
-      [Autotune.batch_admission]. *)
+      [Autotune.batch_admission]. Its sexp is the atom {!admission_name} spells. *)
   type admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
   [@@deriving sexp_of, equal]
 

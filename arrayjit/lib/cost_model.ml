@@ -2507,7 +2507,7 @@ module Calibration = struct
      through [of_line] (tools/fit_envelope.exe), so writer and reader cannot drift apart. *)
 
   type admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
-  [@@deriving sexp_of, equal]
+  [@@deriving equal, enumerate]
 
   let admission_name = function
     | Admitted -> "admitted"
@@ -2515,12 +2515,11 @@ module Calibration = struct
     | Refused_contended -> "refused_contended"
     | Refused_unreadable -> "refused_unreadable"
 
-  let admission_of_name = function
-    | "admitted" -> Some Admitted
-    | "refused_unbatched" -> Some Refused_unbatched
-    | "refused_contended" -> Some Refused_contended
-    | "refused_unreadable" -> Some Refused_unreadable
-    | _ -> None
+  (* A row's diagnostic sexp shows the admission as the TSV spells it. *)
+  let sexp_of_admission a = Sexp.Atom (admission_name a)
+
+  let admission_of_name s =
+    List.find all_of_admission ~f:(fun a -> String.equal (admission_name a) s)
 
   type row = {
     backend : string;
@@ -2584,7 +2583,7 @@ module Calibration = struct
         bytes_approx opaque admission settle =
       try
         let admission =
-          match admission_of_name admission with
+          match admission with
           | Some admission -> admission
           | None -> invalid_arg "unrecognized admission"
         in
@@ -2636,7 +2635,7 @@ module Calibration = struct
      settle;
     ] ->
         build backend digest routine label measured model kernels flops bytes flops_approx
-          bytes_approx opaque admission settle
+          bytes_approx opaque (admission_of_name admission) settle
     (* Rows recorded before the admission and settle columns (gh-ocannl-2523): all were admitted. *)
     | [
      backend;
@@ -2653,7 +2652,7 @@ module Calibration = struct
      opaque;
     ] ->
         build backend digest routine label measured model kernels flops bytes flops_approx
-          bytes_approx opaque "admitted" ""
+          bytes_approx opaque (Some Admitted) ""
     (* Rows recorded before the routine column (gh-ocannl-635). Unlike the 9-column rows that
        predate the approx flags, these carry everything a leg needs to prove its counts exact, so
        they still fit — they just cannot name the computation they measured. *)
@@ -2671,7 +2670,7 @@ module Calibration = struct
      opaque;
     ] ->
         build backend digest "" label measured model kernels flops bytes flops_approx bytes_approx
-          opaque "admitted" ""
+          opaque (Some Admitted) ""
     | _ -> None
 
   (* How a row names itself in a report: the tuned computation, then the candidate within it. *)
