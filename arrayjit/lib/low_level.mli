@@ -728,7 +728,9 @@ val neutral_scalar : Ops.prec -> Ops.binop -> scalar_t
 
 val apply_op : Ops.op -> scalar_t array -> scalar_t
 val flat_lines : t list -> t list
+
 val unflat_lines : t list -> t
+(** Right-nests the statements along {!Seq}, dropping every [Noop]; [Noop] when none remain. *)
 
 val nonempty_stmts : t -> t list
 (** Flattens [llc] along {!Seq} and drops [Noop] and [Comment _] statements. *)
