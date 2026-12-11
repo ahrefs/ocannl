@@ -384,18 +384,22 @@ let validate_extents ~path ~ic ~data_start header =
           ("checkpoint " ^ path ^ ": the payload of tensor " ^ meta_name meta
          ^ " extends past the end of the file"))
 
-(* The frame of every read of a checkpoint's payloads: open [path], read and validate its header,
-   run [check_metadata] on it, check the payload extents, then [f] -- the payloads are read through
-   the same channel, so header and payloads are one snapshot even if a concurrent atomic save
-   replaces the directory entry. The channel is closed on every path, a refusal included. *)
-let with_checked_header ?check_metadata path ~f =
+(* The frame of every read of a checkpoint's payloads: open [path], run [after_open], read and
+   validate its header, run [check_metadata] on it, check the payload extents, then [f] with
+   [after_open]'s result -- the payloads are read through the same channel, so header and payloads
+   are one snapshot even if a concurrent atomic save replaces the directory entry. The channel is
+   closed on every path, a refusal included. [after_open] is where a reader resolves a process-
+   lifetime setting such as {!use_mmap}: only once the file has opened, so that a failed open
+   neither fixes the setting nor reports it in place of the missing file. *)
+let with_checked_header ?check_metadata path ~after_open ~f =
   Stdlib.In_channel.with_open_bin path @@ fun ic ->
+  let opened = after_open () in
   let header = read_header ic in
   validate_header header;
   Option.iter check_metadata ~f:(fun check -> check header.metadata);
   let data_start = Stdlib.pos_in ic in
   validate_extents ~path ~ic ~data_start header;
-  f ~ic ~data_start header
+  f ~ic ~data_start opened header
 
 (** Ingests one tensor's payload through {!Nd.ingest_payload}: a mapping of the file where that is
     byte-equivalent, otherwise a fresh buffer decoded from the channel. The format's half of that
@@ -485,7 +489,7 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
   let existing_metadata = ref [] in
   let all_entries =
     if appending && Stdlib.Sys.file_exists path then begin
-      with_checked_header path ~f:(fun ~ic ~data_start existing_header ->
+      with_checked_header path ~after_open:Fn.id ~f:(fun ~ic ~data_start () existing_header ->
           existing_metadata := existing_header.metadata;
           (* Read existing binary payloads for non-overlapping tensors *)
           let new_ids =
@@ -588,8 +592,9 @@ let load ~ctx ?prefix_namespace ?mmap path =
     | None -> meta_namespace meta
     | Some p -> p ^ "__" ^ meta_namespace meta
   in
-  let mmap = use_mmap mmap in
-  with_checked_header path ~f:(fun ~ic ~data_start header ->
+  with_checked_header path
+    ~after_open:(fun () -> use_mmap mmap)
+    ~f:(fun ~ic ~data_start mmap header ->
       let reader = { ic; data_start; mmap } in
       (* Pre-check: verify no ID clashes before creating anything *)
       List.iter header.tensors ~f:(fun meta ->
@@ -627,9 +632,10 @@ let load ~ctx ?prefix_namespace ?mmap path =
 let restore ~ctx ?mmap ?check_metadata t_set path =
   if Set.is_empty t_set && Option.is_none check_metadata then ctx
   else begin
-    let mmap = use_mmap mmap in
     (* The metadata is checked through the same channel as the payloads are read: one snapshot. *)
-    with_checked_header ?check_metadata path ~f:(fun ~ic ~data_start header ->
+    with_checked_header ?check_metadata path
+      ~after_open:(fun () -> use_mmap mmap)
+      ~f:(fun ~ic ~data_start mmap header ->
         let reader = { ic; data_start; mmap } in
         (* Build lookup map *)
         let file_tensors =
