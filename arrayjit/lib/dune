@@ -190,6 +190,7 @@
   hipjit.hiprtc
   ctypes
   ctypes.foreign
+  sexplib
   utils
   ir
   builtins_cc

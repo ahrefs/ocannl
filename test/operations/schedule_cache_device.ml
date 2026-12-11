@@ -200,9 +200,9 @@ let () =
   let observed_signature () =
     Option.bind (Context.timing_identity ctx) ~f:(fun i -> i.toolchain_signature)
   in
-  let field name =
+  let field_of signature name =
     let fields =
-      match Option.map (observed_signature ()) ~f:Sexplib.Sexp.of_string with
+      match Option.map signature ~f:Sexplib.Sexp.of_string with
       | Some (Sexp.List (Sexp.Atom _ :: fields)) | Some (Sexp.List fields) -> fields
       | _ -> []
     in
@@ -212,6 +212,7 @@ let () =
           Some (Sexp.List values)
       | _ -> None)
   in
+  let field name = field_of (observed_signature ()) name in
   let has_maps = Stdlib.Sys.file_exists "/proc/self/maps" in
   (* Each mapped file with the address ranges it occupies. *)
   let mappings () =
@@ -229,52 +230,64 @@ let () =
     let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
     List.exists (mappings ()) ~f:(fun (file, _) -> String.equal file resolved)
   in
-  (* A kernel library is linked shared with [-fopenmp] (no [-static]), which binds the shared
-     runtime, so under the OpenMP grid a provider must be named. *)
+  (* The default compiler links a kernel library [-shared -fopenmp], binding the shared runtime, so
+     under the OpenMP grid a provider must be named. A configured compiler command can link the
+     runtime statically into each kernel, where the identity carries none by contract. *)
   let openmp_cc =
     Verdict.leg
       ~when_:
         (List.mem [ "cc"; "multidev_cc" ] backend ~equal:String.equal
         && List.Assoc.find (Context.host_capabilities ()) "parallel_grid" ~equal:String.equal
            |> Option.equal String.equal (Some "openmp")
-        && has_maps)
-      ~on:(backend ^ " without the OpenMP grid and /proc/self/maps")
+        && String.is_empty
+             (Utils.get_global_arg ~default:"" ~arg_name:"cc_backend_compiler_command"))
+      ~on:(backend ^ " without the OpenMP grid under the default compiler")
       ()
   in
-  (* Whether a mapped image itself defines [omp_get_max_threads]: the loader resolves the symbol
-     from it, and the address must fall in that image's own mapping -- the C library, say, maps but
-     defines nothing of OpenMP. *)
-  let defines_openmp file =
-    let maps = mappings () in
+  let openmp_runtime () =
+    match field "openmp_runtime" with
+    | Some
+        (Sexp.List
+           [
+             Sexp.List [ Sexp.Atom "path"; Sexp.Atom path ];
+             Sexp.List [ Sexp.Atom "digest"; Sexp.Atom digest ];
+           ]) ->
+        Some (path, digest)
+    | _ -> None
+  in
+  (* The address the loader resolves for [omp_get_max_threads] in an image already loaded: [None]
+     where the image is not loaded or resolves no such symbol -- the C library, say. *)
+  let openmp_entry file =
     match Dl.dlopen ~filename:file ~flags:[ Dl.RTLD_NOW; Dl.RTLD_NOLOAD ] with
-    | exception Dl.DL_error _ -> false
+    | exception Dl.DL_error _ -> None
     | handle ->
-        let defines =
+        let address =
           match Dl.dlsym ~handle ~symbol:"omp_get_max_threads" with
-          | exception Dl.DL_error _ -> false
-          | address ->
-              let address = Int64.of_nativeint address in
-              List.exists maps ~f:(fun (owner, (lo, hi)) ->
-                  String.equal owner file && Int64.(lo <= address) && Int64.(address < hi))
+          | exception Dl.DL_error _ -> None
+          | address -> Some (Int64.of_nativeint address)
         in
         Dl.dlclose ~handle;
-        defines
+        address
   in
   in_leg ~leg:openmp_cc
-    "cc timing identity names a mapped image defining the OpenMP entry points, by its content"
+    "cc timing identity names a loaded image resolving the OpenMP entry points, by its content"
     (fun label ->
       p label
-        (match field "openmp_runtime" with
-        | Some
-            (Sexp.List
-               [
-                 Sexp.List [ Sexp.Atom "path"; Sexp.Atom path ];
-                 Sexp.List [ Sexp.Atom "digest"; Sexp.Atom digest ];
-               ]) ->
-            let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
-            mapped resolved && defines_openmp resolved
-            && String.equal digest (Stdlib.Digest.to_hex (Stdlib.Digest.file path))
-        | _ -> false));
+        (Option.exists (openmp_runtime ()) ~f:(fun (path, digest) ->
+             Option.is_some (openmp_entry path)
+             && String.equal digest (Stdlib.Digest.to_hex (Stdlib.Digest.file path)))));
+  (* Where the process lists its mappings, the entry must lie in the named image's own: an image
+     that merely depends on the runtime resolves the symbol too, from the runtime's mapping. *)
+  in_leg
+    ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
+    "cc timing identity's OpenMP runtime itself defines the entry points"
+    (fun label ->
+      p label
+        (Option.exists (openmp_runtime ()) ~f:(fun (path, _) ->
+             let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
+             Option.exists (openmp_entry resolved) ~f:(fun address ->
+                 List.exists (mappings ()) ~f:(fun (owner, (lo, hi)) ->
+                     String.equal owner resolved && Int64.(lo <= address) && Int64.(address < hi))))));
   let hip = Verdict.leg ~when_:(String.equal backend "hip") ~on:backend () in
   in_leg
     ~leg:
@@ -415,39 +428,87 @@ let () =
     ~equal:String.equal ~to_string:Fn.id;
   p "unavailable identity produces no key for either store"
     (Option.is_none (key None) && Option.is_none (placement_key None));
-  (* gh-ocannl-1026: the value, not only the field. A header every HIP compile includes is rewritten
-     under the same path, length and mtime between two lookups through the normal identity path;
-     restoring its content restores the identity. *)
+  (* gh-ocannl-1026: the values, not only the fields, through the normal identity path. A header
+     forced into every HIP compile is edited between lookups: rewritten under the same path, length
+     and mtime, then restored; made to include a header from the later of two [-I] directories,
+     which is then rewritten in place; and finally shadowed by a header installed in the earlier
+     one. *)
+  let edits =
+    lazy
+      (let dir = Stdlib.Filename.temp_dir "ocannl_identity_probe_" "" in
+       let early = Stdlib.Filename.concat dir "early"
+       and late = Stdlib.Filename.concat dir "late" in
+       Unix.mkdir early 0o755;
+       Unix.mkdir late 0o755;
+       let forced = Stdlib.Filename.concat dir "forced.h" in
+       let detail = Stdlib.Filename.concat late "ocannl_probe_detail.h" in
+       let shadow = Stdlib.Filename.concat early "ocannl_probe_detail.h" in
+       let write ?(keep_mtime = false) path data =
+         let stamp = if keep_mtime then Some (Unix.stat path) else None in
+         Stdio.Out_channel.write_all path ~data;
+         Option.iter stamp ~f:(fun { Unix.st_atime; st_mtime; _ } ->
+             Unix.utimes path st_atime st_mtime)
+       in
+       write forced "#define PROBE_VALUE 1\n";
+       write detail "#define PROBE_DETAIL 1\n";
+       Utils.state_config ~key:"hip_extra_compile_options"
+         ~data:(String.concat ~sep:" " [ "-I" ^ early; "-I" ^ late; "-include"; forced ]);
+       let snapshot () =
+         let identity = Context.timing_identity ctx in
+         let signature = Option.bind identity ~f:(fun i -> i.toolchain_signature) in
+         ( (key identity, placement_key identity),
+           (field_of signature "headers", field_of signature "rocwmma_headers") )
+       in
+       let original = snapshot () in
+       write ~keep_mtime:true forced "#define PROBE_VALUE 2\n";
+       let replaced = snapshot () in
+       write ~keep_mtime:true forced "#define PROBE_VALUE 1\n";
+       let restored = snapshot () in
+       write forced "#include <ocannl_probe_detail.h>\n";
+       let included = snapshot () in
+       write ~keep_mtime:true detail "#define PROBE_DETAIL 2\n";
+       let detail_edited = snapshot () in
+       write shadow "#define PROBE_DETAIL 3\n";
+       let shadowed = snapshot () in
+       Utils.unstate_config "hip_extra_compile_options";
+       List.iter [ shadow; detail; forced ] ~f:Stdlib.Sys.remove;
+       List.iter [ early; late; dir ] ~f:Unix.rmdir;
+       (original, replaced, restored, included, detail_edited, shadowed))
+  in
+  let keys_moved ((s1, p1), _) ((s2, p2), _) =
+    Option.is_some s1 && Option.is_some p1
+    && (not (Option.equal String.equal s1 s2))
+    && not (Option.equal String.equal p1 p2)
+  in
   in_leg ~leg:dependencies
-    "a HIP header replaced under its path, size and mtime moves both store keys, and restoring it \
-     restores them" (fun label ->
-      let header = Stdlib.Filename.temp_file "ocannl_identity_probe_" ".h" in
-      let { Unix.st_mtime; st_atime; _ } = Unix.stat header in
-      let write data =
-        Stdio.Out_channel.write_all header ~data;
-        Unix.utimes header st_atime st_mtime
-      in
-      write "#define PROBE_VALUE 1\n";
-      Utils.state_config ~key:"hip_extra_compile_options" ~data:("-include " ^ header);
-      let keys () =
-        let identity = Context.timing_identity ctx in
-        (key identity, placement_key identity)
-      in
-      let original = keys () in
-      write "#define PROBE_VALUE 2\n";
-      let replaced = keys () in
-      write "#define PROBE_VALUE 1\n";
-      let restored = keys () in
-      Utils.unstate_config "hip_extra_compile_options";
-      Stdlib.Sys.remove header;
-      let present (schedule, placement) = Option.is_some schedule && Option.is_some placement in
-      let same (s1, p1) (s2, p2) =
-        Option.equal String.equal s1 s2 && Option.equal String.equal p1 p2
-      in
-      let both_moved (s1, p1) (s2, p2) =
-        (not (Option.equal String.equal s1 s2)) && not (Option.equal String.equal p1 p2)
-      in
-      p label (present original && both_moved original replaced && same original restored));
+    "a HIP header replaced under its path, size and mtime moves both store keys and each header \
+     digest, and restoring it restores them" (fun label ->
+      let original, replaced, restored, _, _, _ = Lazy.force edits in
+      let (_, (headers, rocwmma)), (_, (headers', rocwmma')) = (original, replaced) in
+      let digest_moved a b = Option.is_some a && not (Option.equal Sexp.equal a b) in
+      p label
+        (keys_moved original replaced && digest_moved headers headers'
+        && (if Option.is_some limits.mma then digest_moved rocwmma rocwmma'
+            else Option.is_none rocwmma && Option.is_none rocwmma')
+        (* Strings and sexps all the way down: structural equality is the intended one. *)
+        && Poly.equal original restored));
+  in_leg ~leg:dependencies
+    "a HIP header newly included by an edited one, then rewritten in place, moves both store keys \
+     each time" (fun label ->
+      let _, _, restored, included, detail_edited, _ = Lazy.force edits in
+      p label (keys_moved restored included && keys_moved included detail_edited));
+  in_leg ~leg:dependencies
+    "a HIP header installed earlier on the include path, shadowing the one read, moves both store \
+     keys" (fun label ->
+      let _, _, _, _, detail_edited, shadowed = Lazy.force edits in
+      p label (keys_moved detail_edited shadowed));
+  (* Two cold-path lookups at once on separate domains: one probe lock serializes the include
+     discovery both force. *)
+  in_leg ~leg:hip "two simultaneous HIP identity lookups agree" (fun label ->
+      let other = Stdlib.Domain.spawn (fun () -> Context.timing_identity ctx) in
+      let mine = Context.timing_identity ctx in
+      let theirs = Stdlib.Domain.join other in
+      p label (Option.is_some mine && Option.equal BI.equal_timing_identity mine theirs));
   let entry = schedule_entry canon backend in
   let placement =
     {

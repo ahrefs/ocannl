@@ -13,7 +13,8 @@ both print layouts of a signature give one driver build: true
 a signature without a non-empty driver build keys none, in either layout: true
 CUDA timing identity records the observed driver and NVRTC versions: true
 CUDA timing identity keys the NVIDIA driver build where procfs records one: true
-cc timing identity names a mapped image defining the OpenMP entry points, by its content: true
+cc timing identity names a loaded image resolving the OpenMP entry points, by its content: true
+cc timing identity's OpenMP runtime itself defines the entry points: true
 HIP timing identity keys the running kernel's amdgpu driver release: true
 HIP timing identity stamps the HIP runtime library the loader mapped: true
 HIP timing identity digests hiprtc's header dependency list: true
@@ -23,7 +24,10 @@ both print layouts of a toolchain signature give one schedule key and one placem
 device, driver, compiler, runtime and header changes independently separate schedule keys: true
 device, driver, compiler, runtime and header changes independently separate placement keys: true
 unavailable identity produces no key for either store: true
-a HIP header replaced under its path, size and mtime moves both store keys, and restoring it restores them: true
+a HIP header replaced under its path, size and mtime moves both store keys and each header digest, and restoring it restores them: true
+a HIP header newly included by an edited one, then rewritten in place, moves both store keys each time: true
+a HIP header installed earlier on the include path, shadowing the one read, moves both store keys: true
+two simultaneous HIP identity lookups agree: true
 concrete identities reach both stores' lock boundary: true
 concrete identity round-trips a schedule entry: true
 concrete identity round-trips a placement entry: true

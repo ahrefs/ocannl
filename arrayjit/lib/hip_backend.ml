@@ -1426,44 +1426,87 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      runtime and hiprtc versions. The probe compiles the prelude kernels compile under with the
      options [hip_to_code] passes for it, so the files are the ones the include search order selects
      for real kernels: a scalar kernel's, or with [~with_rocwmma] a tensorized one's, whose rocWMMA
-     include path can shadow a scalar kernel's header. A kernel compiles for the current device's
-     architecture, whose predefined macros can select headers, so the probe names [arch] explicitly.
-     [devices] is the whole device set as cached [device_attributes] -- the options depend on it --
-     so the probe makes no driver query (gh-ocannl-2561).
+     include path can shadow a scalar kernel's header. The probe names [arch], the identity's
+     device, whose predefined macros can select headers; [target_archs] is the whole device set,
+     which the options depend on. It makes no driver query (gh-ocannl-2561).
 
-     Only the file list is kept, once per option vector, under a lock: the contents are digested on
-     every call, so a header replaced in place while the process runs moves the identity at the next
-     lookup. [Some (0, _)] is a compile that read no header from disk; [None] is a dependency list
-     hiprtc could not give, which comgr's compilation cache causes unless [AMD_COMGR_CACHE=0] (the
-     backend leaves the environment as it found it), or hiprtc missing altogether. *)
+     A probe's dependency list is reused only while it still describes what a compile would read:
+     the files' contents digest the same, and no file has appeared where the [-I] search would find
+     it first ([shadow_stamps]). Otherwise, as after a probe that failed, it compiles again, so an
+     edit that adds an include, or a newly installed header that shadows one, moves the identity at
+     the next lookup. [Some (0, _)] is a compile that read no header from disk; [None] is a
+     dependency list hiprtc could not give, which comgr's compilation cache causes unless
+     [AMD_COMGR_CACHE=0] (the backend leaves the environment as it found it), or hiprtc missing
+     altogether. One lock covers option construction too: it forces the include-directory lazies,
+     which two domains must not force at once. *)
+  type header_probe = { files : string list; digest : string; shadows : string list }
+
+  (* For each file found under an [-I] directory, the deepest existing ancestor of its relative path
+     under every earlier [-I] directory, with its mtime: creating an entry moves its directory's
+     mtime, so a header installed where the search would now find it first moves a stamp. *)
+  let shadow_stamps ~include_dirs files =
+    List.concat_map files ~f:(fun file ->
+        match
+          List.findi include_dirs ~f:(fun _ dir -> String.is_prefix file ~prefix:(dir ^ "/"))
+        with
+        | None -> []
+        | Some (i, dir) ->
+            let relative = String.drop_prefix file (String.length dir + 1) in
+            List.filter_map (List.take include_dirs i) ~f:(fun earlier ->
+                let rec stamp path =
+                  match Unix.stat path with
+                  | st -> Some (Printf.sprintf "%s:%.6f" path st.Unix.st_mtime)
+                  | exception Unix.Unix_error _ ->
+                      let parent = Stdlib.Filename.dirname path in
+                      if String.equal parent path then None else stamp parent
+                in
+                if String.equal earlier dir then None
+                else stamp (Stdlib.Filename.concat earlier relative)))
+    |> List.dedup_and_sort ~compare:String.compare
+
   let observed_headers =
     let observed = Hashtbl.create (module String) in
     let lock = Stdlib.Mutex.create () in
-    fun ~with_rocwmma ~arch (devices : H.Device.attributes list) ->
-      let hip_src =
-        probe_prelude ~with_rocwmma ^ "\nextern \"C\" __global__ void ocannl_header_probe() {}\n"
-      in
-      let options =
-        ("--offload-arch=" ^ arch)
-        :: hiprtc_options
-             ~target_archs:(List.map devices ~f:(fun a -> a.gcn_arch_name))
-             ~extra_options:(Cuda_like_config.hip_extra_compile_options ())
-             hip_src
-      in
-      let hip_src = with_conditional_includes hip_src in
-      let files =
-        Stdlib.Mutex.protect lock (fun () ->
-            Hashtbl.find_or_add observed (String.concat ~sep:"\000" options) ~default:(fun () ->
-                match
-                  Hiprtc.compile_to_code_with_includes ~hip_src ~name:"ocannl_header_probe.hip"
-                    ~options ~with_debug:false
-                with
-                | code -> Hiprtc.included_files code
-                | exception (Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _) -> None))
-      in
-      Option.bind files ~f:(fun files ->
-          Option.map (Utils.files_content_digest files) ~f:(fun digest ->
-              (List.length files, digest)))
+    fun ~with_rocwmma ~arch ~target_archs ->
+      Stdlib.Mutex.protect lock (fun () ->
+          let hip_src =
+            probe_prelude ~with_rocwmma
+            ^ "\nextern \"C\" __global__ void ocannl_header_probe() {}\n"
+          in
+          let options =
+            ("--offload-arch=" ^ arch)
+            :: hiprtc_options ~target_archs
+                 ~extra_options:(Cuda_like_config.hip_extra_compile_options ())
+                 hip_src
+          in
+          let include_dirs = List.filter_map options ~f:(String.chop_prefix ~prefix:"-I") in
+          let hip_src = with_conditional_includes hip_src in
+          let key = String.concat ~sep:"\000" options in
+          let still_current probe =
+            Option.equal String.equal (Utils.files_content_digest probe.files) (Some probe.digest)
+            && List.equal String.equal (shadow_stamps ~include_dirs probe.files) probe.shadows
+          in
+          let probe =
+            match Hashtbl.find observed key with
+            | Some probe when still_current probe -> Some probe
+            | _ ->
+                let probe =
+                  match
+                    Hiprtc.compile_to_code_with_includes ~hip_src ~name:"ocannl_header_probe.hip"
+                      ~options ~with_debug:false
+                  with
+                  | code ->
+                      Option.bind (Hiprtc.included_files code) ~f:(fun files ->
+                          Option.map (Utils.files_content_digest files) ~f:(fun digest ->
+                              { files; digest; shadows = shadow_stamps ~include_dirs files }))
+                  | exception (Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _) -> None
+                in
+                (match probe with
+                | Some probe -> Hashtbl.set observed ~key ~data:probe
+                | None -> Hashtbl.remove observed key);
+                probe
+          in
+          Option.map probe ~f:(fun probe -> (List.length probe.files, probe.digest)))
 
   module Compile = C_syntax.Compile_driver (Hip_syntax_config)
 
@@ -2213,86 +2256,104 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      made is absent, not a failure.
 
      Split in two at the device-init deadline: [timing_identity], guarded, makes every driver query
-     -- the versions, and every device's attributes, cached -- and leaves them here for
-     [complete_timing_identity], which [Backends] runs after it, outside the bound, to compile the
-     probes and read the files. *)
-  let render_toolchain fields =
-    match List.filter_opt fields with
-    | [] -> None
-    | fields -> Some (Sexp.to_string (Sexp.message "hip_toolchain" fields))
-
-  let guarded_observations = Hashtbl.create (module Int)
-  let guarded_observations_lock = Stdlib.Mutex.create ()
-
+     -- the versions, and the device set the probes compile for -- and records them in its own
+     signature; [complete_timing_identity], which [Backends] runs after it outside the bound, reads
+     that call's signature back, compiles the probes and reads the files. Only the header probes
+     need the whole device set, so a device that cannot be enumerated drops those alone. *)
   let observe f =
     try f () with H.Hip_error _ | Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _ -> None
 
   let complete_timing_identity (device : device) (identity : Backend_intf.timing_identity) =
-    match
-      Stdlib.Mutex.protect guarded_observations_lock (fun () ->
-          Hashtbl.find guarded_observations device.ordinal)
-    with
-    | None -> identity
-    | Some (versions, devices) ->
-        let attributes = List.nth_exn devices device.ordinal in
-        let headers name ~with_rocwmma =
+    let recorded =
+      match Option.map identity.toolchain_signature ~f:Sexplib.Sexp.of_string with
+      | Some (Sexp.List (Sexp.Atom "hip_toolchain" :: fields)) -> fields
+      | _ | (exception _) -> []
+    in
+    let probe_targets =
+      List.find_map recorded ~f:(function
+        | Sexp.List [ Sexp.Atom "probe_targets"; targets ] ->
+            Some ([%of_sexp: (string * bool) list] targets)
+        | _ -> None)
+    in
+    let field name value = Sexp.List [ Sexp.Atom name; value ] in
+    let headers name ~with_rocwmma =
+      Option.bind probe_targets ~f:(fun targets ->
           observe (fun () ->
-              (* [mma_supported]'s predicate, over the cached attributes. *)
+              (* [mma_supported]'s predicate, over the recorded device set. *)
               if
                 with_rocwmma
                 && not
-                     ((not (List.is_empty devices))
-                     && List.for_all devices ~f:tile_mma_eligible
+                     ((not (List.is_empty targets))
+                     && List.for_all targets ~f:snd
                      && Option.is_some (Lazy.force rocwmma_include_dir))
               then None
               else
-                Option.map (observed_headers ~with_rocwmma ~arch:attributes.gcn_arch_name devices)
-                  ~f:(fun (count, digest) -> (name, [%sexp_of: int * string] (count, digest))))
-        in
-        let headers =
-          [ headers "headers" ~with_rocwmma:false; headers "rocwmma_headers" ~with_rocwmma:true ]
-        in
-        let entries name = function
-          | [] -> None
-          | l -> Some (name, [%sexp_of: (string * string) list] l)
-        in
-        let library_stamp (library : H.Provenance.library) =
-          ( library.component,
-            match Unix.stat library.path with
-            | st -> Printf.sprintf "%s:%d:%.0f" library.path st.Unix.st_size st.Unix.st_mtime
-            | exception Unix.Unix_error _ -> library.path )
-        in
+                Option.map
+                  (observed_headers ~with_rocwmma
+                     ~arch:(fst (List.nth_exn targets device.ordinal))
+                     ~target_archs:(List.map targets ~f:fst))
+                  ~f:(fun (count, digest) -> field name ([%sexp_of: int * string] (count, digest)))))
+    in
+    (* Probed before the libraries are read, so they include what the compiles loaded. *)
+    let headers =
+      [ headers "headers" ~with_rocwmma:false; headers "rocwmma_headers" ~with_rocwmma:true ]
+    in
+    let entries name = function
+      | [] -> None
+      | l -> Some (field name ([%sexp_of: (string * string) list] l))
+    in
+    let library_stamp (library : H.Provenance.library) =
+      ( library.component,
+        match Unix.stat library.path with
+        | st -> Printf.sprintf "%s:%d:%.0f" library.path st.Unix.st_size st.Unix.st_mtime
+        | exception Unix.Unix_error _ -> library.path )
+    in
+    let observed =
+      List.filter_opt
+        ([
+           entries "driver" (H.Provenance.driver ());
+           (* Cached by the guarded call that produced [identity]: no driver query. *)
+           observe (fun () ->
+               entries "firmware"
+                 (device_firmware (device_attributes ~ordinal:device.ordinal device.dev.dev)));
+           entries "libraries" (List.map (H.Provenance.loaded_libraries ()) ~f:library_stamp);
+         ]
+        @ headers)
+    in
+    match recorded @ observed with
+    | [] -> identity
+    | fields ->
         {
           identity with
           toolchain_signature =
-            render_toolchain
-              (versions
-              @ [
-                  entries "driver" (H.Provenance.driver ());
-                  entries "firmware" (device_firmware attributes);
-                  entries "libraries" (List.map (H.Provenance.loaded_libraries ()) ~f:library_stamp);
-                ]
-              @ headers);
+            Some (Sexp.to_string (Sexp.List (Sexp.Atom "hip_toolchain" :: fields)));
         }
 
-  (* The guarded half: the versions, and the device set the probes compile for. *)
+  (* The guarded half: the versions, and the device set the probes compile for -- each device's
+     architecture and whether it renders rocWMMA tiles. *)
   let timing_toolchain (device : device) =
-    let versions =
-      [
-        observe (fun () -> Some ("runtime", [%sexp_of: int] (H.runtime_get_version ())));
-        observe (fun () -> Some ("hiprtc", [%sexp_of: int * int] (Hiprtc.version ())));
-      ]
+    let probe_targets =
+      match
+        List.init (num_devices ()) ~f:(fun ordinal ->
+            let a =
+              device_attributes ~ordinal
+                (if ordinal = device.ordinal then device.dev.dev else H.Device.get ~ordinal)
+            in
+            (a.gcn_arch_name, tile_mma_eligible a))
+      with
+      | targets -> Some ("probe_targets", [%sexp_of: (string * bool) list] targets)
+      | exception H.Hip_error _ -> None
     in
-    (match
-       List.init (num_devices ()) ~f:(fun ordinal ->
-           device_attributes ~ordinal
-             (if ordinal = device.ordinal then device.dev.dev else H.Device.get ~ordinal))
-     with
-    | devices ->
-        Stdlib.Mutex.protect guarded_observations_lock (fun () ->
-            Hashtbl.set guarded_observations ~key:device.ordinal ~data:(versions, devices))
-    | exception H.Hip_error _ -> ());
-    render_toolchain versions
+    match
+      List.filter_opt
+        [
+          observe (fun () -> Some ("runtime", [%sexp_of: int] (H.runtime_get_version ())));
+          observe (fun () -> Some ("hiprtc", [%sexp_of: int * int] (Hiprtc.version ())));
+          probe_targets;
+        ]
+    with
+    | [] -> None
+    | fields -> Some (Sexp.to_string (Sexp.message "hip_toolchain" fields))
 
   (* Conservative per-workgroup device limits for the schedule layer (schedule-ir-optops §6):
      minimum across devices, so code compiled once is valid wherever it links. *)
