@@ -421,8 +421,10 @@ let () =
    no arm fails to compile includes that every node {!Ir.Low_level.typed_at} calls typed renders
    with the type a local of its precision is declared with -- what both scope collapses assume. The
    negative control is the defect's own shape on real text: a truth, which renders as C [int] or a
-   C++ and Metal [bool], claimed typed, as Metal's floating [Not] once rendered a [bool] the claim
-   called a float (gh-ocannl-2045). It compiles unprobed and fails the probe, on every backend. *)
+   CUDA and HIP [bool], claimed typed, as Metal's floating [Not] once rendered a [bool] the claim
+   called a float (gh-ocannl-2045). It compiles unprobed and fails the probe. Metal casts a truth at
+   a float precision to its node's type (gh-ocannl-2729), so there the same claim is true and the
+   probe passes: the control's leg is closed on Metal, and its twin is open there alone. *)
 let () =
   p "the sweep's kernels carried result-type probes" (Probes.emitted () > 0);
   let claim ~prec (v : LL.scalar_t) =
@@ -434,16 +436,32 @@ let () =
     let compile () = try_compile ~policy ~name:"optbl_truth_claimed" o [ (0, Binary Ops.Cmplt) ] in
     if probed then Probes.with_probes ~claim compile else compile ()
   in
+  let truth_typed = String.equal backend_name "metal" in
+  let untyped_leg =
+    Verdict.leg ~when_:(not truth_typed) ~on:"metal, where a float-precision truth is typed" ()
+  in
+  let typed_leg =
+    Verdict.leg ~when_:truth_typed ~on:"a backend rendering a truth as int or bool" ()
+  in
   p "a truth claimed typed compiles without the probes" (Option.is_none (control ~probed:false));
-  p "a truth claimed typed fails the result-type probe"
-    (match control ~probed:true with
-    | Some (Failed why) ->
-        Stdio.eprintf "  the truth claimed typed under the probes: %s\n" why;
-        String.is_substring why ~substring:Probes.marker
-    | Some (Refused why) ->
-        Stdio.eprintf "  the truth claimed typed was refused: %s\n" why;
-        false
-    | None | Some Compiled -> false)
+  Verdict.in_leg ~leg:untyped_leg "a truth claimed typed fails the result-type probe" (fun label ->
+      p label
+        (match control ~probed:true with
+        | Some (Failed why) ->
+            Stdio.eprintf "  the truth claimed typed under the probes: %s\n" why;
+            String.is_substring why ~substring:Probes.marker
+        | Some (Refused why) ->
+            Stdio.eprintf "  the truth claimed typed was refused: %s\n" why;
+            false
+        | None | Some Compiled -> false));
+  Verdict.in_leg ~leg:typed_leg "a truth at a float precision passes the result-type probe"
+    (fun label ->
+      p label
+        (match control ~probed:true with
+        | None | Some Compiled -> true
+        | Some (Failed why | Refused why) ->
+            Stdio.eprintf "  the truth under the probes: %s\n" why;
+            false))
 
 (* The executed legs. Compiling an arm says nothing about its value, and the integer-precision table
    fixes here had values to get right. Each case is one the wrong fix gets wrong, with every operand

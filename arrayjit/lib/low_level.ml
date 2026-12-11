@@ -7393,9 +7393,10 @@ let rec rendered_store_prec ~comp_prec ~store_prec (llsc : scalar_t) =
   | Unop (Ops.Round_prec, _) -> store_prec
   | Unop _ | Binop _ | Ternop _ -> comp_prec store_prec
 
-(* C [int] ([bool] on Metal) whatever the precision it renders at: a truth, and arithmetic over
-   nothing else. Exact in every float, so rounding it is the identity, but C divides two of them as
-   integers. *)
+(* C [int] (CUDA and HIP [bool]) whatever the precision it renders at: a truth, and arithmetic over
+   nothing else. Metal renders a truth at a float precision as that precision's type
+   (gh-ocannl-2729), so on Metal this is conservative there. Exact in every float, so rounding it is
+   the identity, but C divides two of them as integers. *)
 let rec int_typed = function
   | Binop ((Cmplt | Cmple | Cmpeq | Cmpne | Or | And), _, _) -> true
   | Unop ((Identity | Neg), (a, _)) | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) ->
