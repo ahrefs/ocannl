@@ -224,12 +224,15 @@ type provenance = Candidate | Cache_replay | Advisory | User_schedule
 
 val is_process_fatal : exn -> bool
 (** Interrupt, host OOM, assertion, stack overflow or link-floor invariant: failures best-effort
-    reporting must preserve. *)
+    reporting must preserve. Also seen through the cleanup wrappers (gh-ocannl-2760):
+    [Base.Exn.Finally (e, e')] is fatal when either half is, [Stdlib.Fun.Finally_raised e] when [e]
+    is. *)
 
 val must_propagate : exn -> bool
 (** {!is_process_fatal}, plus an invalid registered setting. Cleanup and placement-arm containment
     preserve configuration failures too: unlike a reporting callback's failure, an invalid setting
-    belongs to the whole call, not to the schedule that happened to read it first. *)
+    belongs to the whole call, not to the schedule that happened to read it first. Seen through the
+    same cleanup wrappers as {!is_process_fatal}. *)
 
 val protect :
   ?strict:bool ->
