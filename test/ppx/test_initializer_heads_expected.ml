@@ -225,6 +225,30 @@ let named_ternary source =
                         (NTDSL.fma source (TDSL.number ?label:None 2.0)
                            (TDSL.number ?label:None 3.0))) "w") () in
     w
+let named_mul source other =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.pointmul source other)) "w") () in
+    w
+let named_div source other =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.pointdiv source other)) "w") () in
+    w
+let named_le source other =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.le source other)) "w") () in
+    w
+let named_exp2 source =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.exp2 source)) "w") () in
+    w
 let binary_head x y = let open! TDSL.O in ((add : _) ?label:(Some [])) x y
 let binary_both x y =
   let open! TDSL.O in
@@ -247,8 +271,8 @@ let _ =
     power_int, power_float, power_expr, power_effectful,
     Custom_power.explicit_power, number_float, number_int, number_nested,
     number_let_local, number_object_local, number_object_field, named_binary,
-    named_unary, named_ternary, binary_head, binary_both, ternary_head,
-    ternary_both)
+    named_unary, named_ternary, named_mul, named_div, named_le, named_exp2,
+    binary_head, binary_both, ternary_head, ternary_both)
 let record_operand order name operand = order := (name :: (!order)); operand
 let slice_initializer order source idx =
   let open! TDSL.O in
@@ -300,6 +324,57 @@ module DSL_modules =
               take_slice ~order ~idx source ?label ()
           end
       end
+  end
+module Extended_mul =
+  struct
+    module DSL_modules =
+      struct
+        module Ir = Ir
+        module Shape = Shape
+        module Tensor = Tensor
+        module TDSL =
+          struct
+            include TDSL
+            let scaled_product =
+              let open! TDSL.O in
+                let __ocannl_body factor source =
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> TDSL.pointmul source factor) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_initializer_heads.ml:187"
+                    ~arity:2
+                    (function
+                     | factor::source::[] -> __ocannl_body factor source
+                     | _ -> assert false) in
+                fun factor source ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme
+                    [factor; source] (fun () -> __ocannl_body factor source)
+            module O =
+              struct
+                include TDSL.O
+                let scaled_product ?label factor source =
+                  scaled_product factor source ?label ()
+              end
+          end
+        module NTDSL =
+          struct
+            include NTDSL
+            let scaled_product =
+              let open! NTDSL.O in
+                fun factor source ->
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> NTDSL.pointmul source factor)
+            module O =
+              struct
+                include NTDSL.O
+                let scaled_product ?label factor source =
+                  scaled_product factor source ?label ()
+              end
+          end
+      end
+    let _ =
+      (DSL_modules.TDSL.O.scaled_product, DSL_modules.NTDSL.O.scaled_product)
   end
 let check_slice name make_slice =
   let order = ref [] in

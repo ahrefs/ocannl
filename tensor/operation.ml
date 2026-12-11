@@ -1121,6 +1121,7 @@ struct
   let slice = slice ~grad_spec
   let exp ?spec ?capture_dims = exp ?spec ?capture_dims ~grad_spec
   let log ?spec ?capture_dims = log ?spec ?capture_dims ~grad_spec
+  let exp2 ?spec ?capture_dims = exp2 ?spec ?capture_dims ~grad_spec
   let log2 ?spec ?capture_dims = log2 ?spec ?capture_dims ~grad_spec
   let sin ?spec ?capture_dims = sin ?spec ?capture_dims ~grad_spec
   let cos ?spec ?capture_dims = cos ?spec ?capture_dims ~grad_spec
@@ -1167,6 +1168,7 @@ struct
     let ( @| ) ?label t1 idx = slice ?label idx t1 ()
     let exp ?label t = exp ?label t ()
     let log ?label t = log ?label t ()
+    let exp2 ?label t = exp2 ?label t ()
     let log2 ?label t = log2 ?label t ()
     let sin ?label t = sin ?label t ()
     let cos ?label t = cos ?label t ()

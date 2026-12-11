@@ -59,6 +59,13 @@ let () =
       ("named binary initializer", [%op { w = add source other }], [| 3.; -2.; 5.; -12. |]);
       ("named unary initializer", [%op { w = relu source }], [| 2.; 0.; 8.; 0. |]);
       ("named ternary initializer", [%op { w = fma source 2.0 3.0 }], [| 7.; -5.; 19.; -29. |]);
+      (* The named [O] spellings [Ppx_shared.operators] renames (ahrefs/ocannl#2758): operands kept
+         in order (swapped, the division gives [| 1.; -2.; 4.; -8. |] and the comparison its
+         complement), and [exp2] distinct from [exp]. *)
+      ("named mul initializer", [%op { w = mul source other }], [| 2.; -8.; -24.; -64. |]);
+      ("named div initializer", [%op { w = div 2.0 source }], [| 1.; -0.5; 0.25; -0.125 |]);
+      ("named le initializer", [%op { w = source <= other }], [| 0.; 1.; 0.; 1. |]);
+      ("named exp2 initializer", [%op { w = exp2 other }], [| 2.; 4.; 0.125; 16. |]);
       ("binary head", [%op (add : _) (source, other)], [| 3.; -2.; 5.; -12. |]);
       ( "binary head and tuple",
         [%op (add : _) ((source, other) : Tensor.t * Tensor.t)],

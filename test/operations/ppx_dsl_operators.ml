@@ -311,44 +311,78 @@ let report_violations ~what errs =
 
 (* {1 Stated drift exceptions (TNS-10)} *)
 
-(* Make_DSL.O bindings that are symbolic operators or renamed from Make_DSL and are not yet mapped
-   in Ppx_shared.operators. [>] and [>=] swap operands in Make_DSL.O (like [**.]). *)
-let unmapped_o_operators = [ "<="; ">"; ">="; "div"; "mul" ]
+(* Make_DSL.O bindings that are symbolic operators or renamed from Make_DSL and are not mapped in
+   Ppx_shared.operators. An initializer or [%extend_dsls] root headed by one qualifies to an unbound
+   [NTDSL]/[TDSL] name, a compile error. *)
+let unmapped_o_operators =
+  [
+    (* [lt] with swapped operands: mapping needs an evaluation-order rewrite like [@|]'s. *)
+    ">";
+    (* [le] with swapped operands, as for [>]. *)
+    ">=";
+  ]
 
 (* Mapped operators in Ppx_shared.operators whose Make_DSL.O and Make_DSL targets take operands in
    opposite order. [add_module_qualifier_to_applied_function] swaps [**.] -> [pointpow]
    (gh-ocannl-2274, gh-ocannl-2320) and [@|] -> [slice] (gh-ocannl-2757). *)
 let swapped_mapped_operators = [ "**."; "@|" ]
 
-(* Names in Ppx_op.tensor_operand_ops that Make_DSL.O does not bind (audit finding TNS-10). *)
-let extra_tensor_operand_ops = [ "@-"; "@^"; "exp2"; "mul3" ]
+(* Names in Ppx_op.tensor_operand_ops that Make_DSL.O does not bind: the shared [%cd] pointwise
+   spellings, which [%op] code reaches only through a user's [%extend_dsls] extension of [O], whose
+   operands are tensors as in [%cd]. *)
+let extra_tensor_operand_ops =
+  [ (* [%cd]'s [Min]. *) "@-"; (* [%cd]'s [Max]. *) "@^"; (* [%cd]'s [Mul3]. *) "mul3" ]
 
-(* All-tensor-operand Make_DSL.O bindings not yet listed in Ppx_op.tensor_operand_ops. Adding a new
-   all-tensor operator to Make_DSL.O fails the pin unless added to tensor_operand_ops or recorded
-   here deliberately. *)
+(* All-tensor-operand Make_DSL.O bindings not listed in Ppx_op.tensor_operand_ops. Operand evidence
+   makes an unannotated labelled parameter a tensor, a label source and a scheme argument; a missing
+   one costs an [~(x : Tensor.t)] annotation, a false one a type error, so these stay out until a
+   user asks (ahrefs/ocannl#2758). Adding a new all-tensor operator to Make_DSL.O fails the pin
+   unless added to tensor_operand_ops or recorded here deliberately. *)
 let unlisted_all_tensor_o_ops =
   [
+    (* A comparison spelling: local opens such as [Int.(n < 0)] reuse it over an integer. *)
     "<";
+    (* A comparison spelling, as for [<]. *)
     "<=";
+    (* A comparison spelling, as for [<]. *)
     "<>";
+    (* A comparison spelling, as for [<]. *)
     "=";
+    (* A comparison spelling, as for [<]. *)
     ">";
+    (* A comparison spelling, as for [<]. *)
     ">=";
+    (* A layout helper: its operand is rearranged, not computed on. *)
     "deinterleave_even";
+    (* A layout helper, as for [deinterleave_even]. *)
     "deinterleave_odd";
+    (* A named comparison, kept in step with its infix spelling [=]. *)
     "eq";
+    (* A layout helper, as for [deinterleave_even]. *)
     "interleave";
+    (* A named comparison, kept in step with its infix spelling [<=]. *)
     "le";
+    (* A named comparison, kept in step with its infix spelling [<]. *)
     "lt";
+    (* A named comparison, kept in step with its infix spelling [<>]. *)
     "ne";
+    (* The Boolean spelling: [Base.(not flag)] reuses it over a flag. *)
     "not";
+    (* A detach wrapper: its operand's label would be noise in the result's label. *)
     "stop_gradient";
+    (* A broadcast wrapper, as for [stop_gradient]. *)
     "stretch";
+    (* An RNG helper: its operands are counters and keys, not inputs. *)
     "threefry4x32";
+    (* An RNG conversion, as for [threefry4x32]. *)
     "uint4x32_to_prec_uniform";
+    (* An RNG conversion, as for [threefry4x32]. *)
     "uint4x32_to_prec_uniform1";
+    (* An RNG helper, as for [threefry4x32]. *)
     "uniform_at";
+    (* An RNG helper, as for [threefry4x32]. *)
     "uniform_at1";
+    (* The negation spelling: [Int.(- n)] reuses it over an integer. *)
     "~-";
   ]
 
@@ -621,17 +655,22 @@ let () =
       p "control: stale unmapped_o_operators exception fails once mapped"
         (refused
            (check_operators ~o_by_name:tdsl_o_by_name ~dsl_by_name:tdsl_by_name
-              ~is_operator:Ppx.is_operator ~operators:(("<=", "le") :: operators)
-              ~unmapped_exceptions:unmapped_o_operators ~swapped_exceptions:swapped_mapped_operators));
+              ~is_operator:Ppx.is_operator ~operators
+              ~unmapped_exceptions:("mul" :: unmapped_o_operators)
+              ~swapped_exceptions:swapped_mapped_operators));
       p "control: shared primitive added to Make_DSL.O without is_op_primitive fails"
         (refused
-           (check_op_primitives ~o_names:("exp2" :: tdsl_o_names) ~shared_primitives
-              ~op_primitive_names:Ppx.op_primitive_names ~is_op_primitive:Ppx.is_op_primitive));
+           (let op_primitive_names =
+              List.filter Ppx.op_primitive_names ~f:(Fn.non (String.equal "exp2"))
+            in
+            check_op_primitives ~o_names:tdsl_o_names ~shared_primitives ~op_primitive_names
+              ~is_op_primitive:(fun n -> mem op_primitive_names n)));
       p "control: name listed in is_op_primitive but unbound in Make_DSL.O fails"
         (refused
-           (check_op_primitives ~o_names:tdsl_o_names ~shared_primitives
-              ~op_primitive_names:("exp2" :: Ppx.op_primitive_names) ~is_op_primitive:(fun n ->
-                String.equal n "exp2" || Ppx.is_op_primitive n)));
+           (check_op_primitives
+              ~o_names:(List.filter tdsl_o_names ~f:(Fn.non (String.equal "exp2")))
+              ~shared_primitives ~op_primitive_names:Ppx.op_primitive_names
+              ~is_op_primitive:Ppx.is_op_primitive));
       p "control: duplicate in is_op_primitive fails"
         (refused
            (check_op_primitives ~o_names:tdsl_o_names ~shared_primitives
@@ -658,10 +697,9 @@ let () =
               ~unlisted_o_exceptions:unlisted_all_tensor_o_ops));
       p "control: stale extra_tensor_operand_ops exception fails once bound in Make_DSL.O"
         (refused
-           (check_tensor_operand_ops ~o_names:("exp2" :: tdsl_o_names)
-              ~all_tensor_o_names:("exp2" :: all_tensor_o_names)
+           (check_tensor_operand_ops ~o_names:tdsl_o_names ~all_tensor_o_names
               ~tensor_operand_op_names:Ppx.tensor_operand_op_names
-              ~extra_exceptions:extra_tensor_operand_ops
+              ~extra_exceptions:("exp2" :: extra_tensor_operand_ops)
               ~unlisted_o_exceptions:unlisted_all_tensor_o_ops));
       p "control: stale unlisted_all_tensor_o_ops exception fails once added to tensor_operand_ops"
         (refused

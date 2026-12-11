@@ -42,6 +42,10 @@ files.
   `test_initializer_heads` (expansion and compilation) and `op_initializer_heads` (cc values).
   The symbol table has no ternary operator; named `fma` is covered alongside `add` and `relu`.
   The named-head negative control fails at `00229bff` (`20261116T210932Z-2276423`).
+  A root head the table does not rename is qualified as spelled, so an `O` binding absent from
+  `Make_DSL` expands to an unbound name: `mul`, `div` and `<=` are mapped (ahrefs/ocannl#2758);
+  `>` and `>=` stay unmapped -- they swap operands into `lt`/`le` and would need `@|`'s
+  evaluation-order rewrite -- and fail to compile at an initializer root (write `b < a`).
   Restoring both ppx sources to `bd88ebdc` makes the
   expansion diff and compilation fail (negative control: `20261116T205411Z-1824622`).
 - Unary minus in an inline initializer qualifies to `NTDSL.neg` (gh-ocannl-2201), leaving

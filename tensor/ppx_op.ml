@@ -681,6 +681,7 @@ let op_primitive_names =
     "sat01";
     "exp";
     "log";
+    "exp2";
     "log2";
     "sin";
     "cos";
