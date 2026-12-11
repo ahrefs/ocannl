@@ -150,8 +150,26 @@ let test_ac3_stage_gate_defers () =
            };
        ])
 
+(* gh-ocannl-2738 — the existing-GLB merge's stage-4 equality attempt can solve the operand variable
+   itself: [4 ⊑ vv] then [[vv; 1] ⊑ vv] unifies [[vv; 1] = 4], so [vv = 3], and the forced [vv = 4]
+   refuses it. No bound is left to record for [vv]; writing one, keyed, raised [Invalid_argument]
+   past [run], which catches only [Shape_error]. *)
+let test_glb_merge_solving_operand () =
+  Stdio.printf "GLB merge whose equality attempt solves the operand variable\n";
+  let vv = Row.get_var () in
+  let ineq res =
+    Row.Dim_ineq { res; opnd = Row.Var vv; from_ = Sexp.List []; origin = dummy_origin }
+  in
+  report "[4 <= vv], [[vv; 1] <= vv] at stage 4 is refused" ~expect:Raised
+    (run ~stage:Stage4
+       [
+         ineq (Row.get_dim ~d:4 ~basis:"default" ());
+         ineq (Row.Concat [ Row.Var vv; Row.get_dim ~d:1 ~basis:"default" () ]);
+       ])
+
 let () =
   Stdio.printf "Concat dim-solver hardening regressions:\n\n";
   test_ac1_concat_glb_merge ();
   test_ac3_unequal_arity_solved ();
-  test_ac3_stage_gate_defers ()
+  test_ac3_stage_gate_defers ();
+  test_glb_merge_solving_operand ()

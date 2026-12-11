@@ -593,8 +593,12 @@ let add_mentions index ~vars ~key ~empty =
    flagging the result and its results, or silently drop [has_uniq_constr_unless] on a rebuild. All
    four propagating writers live here and share one generic walk. Fresh bounds entries are written
    only through [set_fresh_dim]/[set_fresh_row], which assert that the key is absent so an existing
-   entry cannot be overwritten with a blank one; [set_dim]/[set_row] stay exported for [solved_*]
-   and [update_bounds_*] (cross-key entry transplants remain outside the type boundary). *)
+   entry cannot be overwritten with a blank one. Every other write of one variable's entry is keyed
+   (gh-ocannl-2738): [solve_*], [update_*_bounds] and [add_dim_uniq_constr_unless] take [~key] and
+   read the entry they rewrite from under that key, so no caller can write one variable's entry
+   under another key and drop its [is_in_param], [has_uniq_constr_unless] or bound links. The
+   entry-level [solved_*], [update_row_entry] and [subst_*_bounds_links] serve whole-map rewrites,
+   which keep each entry under its own key, and views of an entry that are not written back. *)
 module Bounds_env : sig
   (** An entry implements inequalities [res ⊑ v ⊑ opnd] and/or an equality [v = solved]. [res] and
       [opnd] must be sorted using the [@@deriving compare] comparison. *)
@@ -649,10 +653,14 @@ module Bounds_env : sig
   }
   [@@deriving sexp_of]
 
-  val set_dim : environment -> key:dim_var -> data:dim_entry -> environment
-  val set_row : environment -> key:row_var -> data:row_entry -> environment
   val solved_dim : dim -> dim_entry
   val solved_row : t -> row_entry
+
+  val solve_dim : environment -> key:dim_var -> dim -> environment
+  (** Records [key = value], replacing whatever entry [key] had. *)
+
+  val solve_row : environment -> key:row_var -> t -> environment
+  (** Records [key = value], replacing whatever entry [key] had. *)
 
   val set_fresh_dim :
     environment ->
@@ -673,15 +681,20 @@ module Bounds_env : sig
     unit ->
     environment
 
-  val update_bounds_dim :
-    dim_entry ->
+  val update_dim_bounds :
+    environment ->
+    key:dim_var ->
     ?glb:dim option ->
     ?constr:dim_constraint ->
     ?origin:constraint_origin list ->
     unit ->
-    dim_entry
+    environment
+  (** Replaces the given fields of [key]'s bounds entry, keeping its flags and links. Raises
+      [Invalid_argument] when [key] has no bounds entry. *)
 
-  val add_dim_uniq_constr_unless : dim_entry -> dim_var_set -> dim_entry
+  val add_dim_uniq_constr_unless : environment -> key:dim_var -> dim_var_set -> environment
+  (** Adds [unless_set] to [key]'s [has_uniq_constr_unless], recording a fresh bounds entry for an
+      absent [key]; a solved [key] is left as it is. *)
 
   val subst_dim_bounds_links :
     dim_entry ->
@@ -689,13 +702,26 @@ module Bounds_env : sig
     glb:dim option ->
     bool * dim_var list * bool * dim_var list * dim_entry
 
-  val update_bounds_row :
+  val update_row_entry :
     row_entry ->
     ?glb:t option ->
     ?constr:row_constraint ->
     ?origin:constraint_origin list ->
     unit ->
     row_entry
+  (** The entry-level form of {!update_row_bounds}, for whole-map rewrites and for views of an entry
+      that are not written back. *)
+
+  val update_row_bounds :
+    environment ->
+    key:row_var ->
+    ?glb:t option ->
+    ?constr:row_constraint ->
+    ?origin:constraint_origin list ->
+    unit ->
+    environment
+  (** Replaces the given fields of [key]'s bounds entry, keeping its flag and links. Raises
+      [Invalid_argument] when [key] has no bounds entry. *)
 
   val subst_row_bounds_links :
     row_entry ->
@@ -831,6 +857,8 @@ end = struct
 
   let solved_dim d = Solved_dim d
   let solved_row r = Solved_row r
+  let solve_dim env ~key value = set_dim env ~key ~data:(Solved_dim value)
+  let solve_row env ~key value = set_row env ~key ~data:(Solved_row value)
 
   let fresh_bounds_dim ?(has_uniq_constr_unless = None) ?(glb = None) ?(constr = Unconstrained_dim)
       ~origin () =
@@ -850,28 +878,31 @@ end = struct
       invalid_arg "Bounds_env.set_fresh_row: key already present";
     set_row env ~key ~data:(fresh_bounds_row ?glb ?constr ~origin ())
 
-  let update_bounds_dim entry ?glb ?constr ?origin () =
-    match entry with
-    | Solved_dim _ -> assert false
-    | Bounds_dim b ->
-        Bounds_dim
-          {
-            b with
-            glb = Option.value glb ~default:b.glb;
-            constr = Option.value constr ~default:b.constr;
-            origin = Option.value origin ~default:b.origin;
-          }
+  let update_dim_bounds env ~key ?glb ?constr ?origin () =
+    match find_dim env.dim_env key with
+    | None | Some (Solved_dim _) -> invalid_arg "Bounds_env.update_dim_bounds: no bounds entry"
+    | Some (Bounds_dim b) ->
+        set_dim env ~key
+          ~data:
+            (Bounds_dim
+               {
+                 b with
+                 glb = Option.value glb ~default:b.glb;
+                 constr = Option.value constr ~default:b.constr;
+                 origin = Option.value origin ~default:b.origin;
+               })
 
-  let add_dim_uniq_constr_unless entry unless_set =
-    match entry with
-    | Solved_dim _ -> assert false
-    | Bounds_dim b ->
+  let add_dim_uniq_constr_unless env ~key unless_set =
+    match find_dim env.dim_env key with
+    | None -> set_fresh_dim env ~key ~has_uniq_constr_unless:(Some unless_set) ~origin:[] ()
+    | Some (Solved_dim _) -> env
+    | Some (Bounds_dim b) ->
         let has_uniq_constr_unless =
           match b.has_uniq_constr_unless with
           | None -> Some unless_set
           | Some existing -> Some (Set.union existing unless_set)
         in
-        Bounds_dim { b with has_uniq_constr_unless }
+        set_dim env ~key ~data:(Bounds_dim { b with has_uniq_constr_unless })
 
   let subst_dim_bounds_links entry ~remove ~glb =
     match entry with
@@ -885,7 +916,7 @@ end = struct
           opnd,
           Bounds_dim { b with res; opnd; glb } )
 
-  let update_bounds_row entry ?glb ?constr ?origin () =
+  let update_row_entry entry ?glb ?constr ?origin () =
     match entry with
     | Solved_row _ -> assert false
     | Bounds_row b ->
@@ -896,6 +927,11 @@ end = struct
             constr = Option.value constr ~default:b.constr;
             origin = Option.value origin ~default:b.origin;
           }
+
+  let update_row_bounds env ~key ?glb ?constr ?origin () =
+    match find_row env.row_env key with
+    | None | Some (Solved_row _) -> invalid_arg "Bounds_env.update_row_bounds: no bounds entry"
+    | Some entry -> set_row env ~key ~data:(update_row_entry entry ?glb ?constr ?origin ())
 
   let subst_row_bounds_links entry ~remove ~glb =
     match entry with
@@ -1056,12 +1092,13 @@ include Bounds_env
     solution need not map over the whole environment: [dims_mentioning] / [rows_mentioning_dim] take
     a dimension variable to the dim / row entries mentioning it ({!dim_entry_mentions},
     {!row_entry_dim_mentions}), and [rows_mentioning_row] a row variable to the row entries
-    mentioning it. They over-approximate: written on every write ({!set_dim}, {!set_row}) and never
-    pruned but for a solved variable's own index, since visiting an entry that does not mention the
-    solved variable leaves it unchanged -- unless it is pending. [pending_dims] / [pending_rows] are
-    the entries a visit by an unrelated dimension solution can still change or make emit: every
-    written entry, until a visit leaves it unchanged without emitting. That covers the
-    normalizations [s_dim_one] applies whatever the variable ([Concat] sums, collapsing windows). *)
+    mentioning it. They over-approximate: written on every write of an entry ([Bounds_env]'s
+    writers, and {!reindex_dims} / {!reindex_rows} after a visit) and never pruned but for a solved
+    variable's own index, since visiting an entry that does not mention the solved variable leaves
+    it unchanged -- unless it is pending. [pending_dims] / [pending_rows] are the entries a visit by
+    an unrelated dimension solution can still change or make emit: every written entry, until a
+    visit leaves it unchanged without emitting. That covers the normalizations [s_dim_one] applies
+    whatever the variable ([Concat] sums, collapsing windows). *)
 
 (* gh-ocannl-2680: uncapped parameter provenance, carried beside [is_in_param] along terminals,
    substitutions and [res] links so a Stage7 parameter refusal names the parameter(s) regardless of
@@ -2050,13 +2087,8 @@ exception Given_up
    variable is also prevented. *)
 let mark_total_elems_vars (constr : row_constraint) env : environment =
   match constr with
-  | Total_elems { numerator = Strided_var { var; _ }; divided_by; _ } -> (
-      let unless_set = Set.of_list (module Dim_var) divided_by in
-      match find_dim env.dim_env var with
-      | Some (Bounds_dim _ as entry) ->
-          set_dim env ~key:var ~data:(add_dim_uniq_constr_unless entry unless_set)
-      | None -> set_fresh_dim env ~key:var ~has_uniq_constr_unless:(Some unless_set) ~origin:[] ()
-      | Some (Solved_dim _) -> env)
+  | Total_elems { numerator = Strided_var { var; _ }; divided_by; _ } ->
+      add_dim_uniq_constr_unless env ~key:var (Set.of_list (module Dim_var) divided_by)
   | _ -> env
 
 let rec dim_contains_sym = function
@@ -2407,7 +2439,7 @@ let s_dim_one_in_row_entry stage v ~value ~key ~data =
             :: !ineqs_from_reapply_rows_constr;
         reapply_rows_constr := false;
         let glb = Option.map glb ~f:(s_dim_one_in_row v ~value) in
-        update_bounds_row data ~glb ~constr ()
+        update_row_entry data ~glb ~constr ()
   in
   result
 
@@ -2596,14 +2628,10 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
           | None ->
               with_reduced (fun reduced ->
                   ([], constr, set_fresh_row env ~key:v ~constr:reduced ~origin (), true, false))
-          | Some (Bounds_row { constr = Unconstrained; _ } as entry) ->
+          | Some (Bounds_row { constr = Unconstrained; _ }) ->
               with_reduced (fun reduced ->
-                  ( [],
-                    constr,
-                    set_row env ~key:v ~data:(update_bounds_row entry ~constr:reduced ()),
-                    true,
-                    false ))
-          | Some (Bounds_row bounds as entry) ->
+                  ([], constr, update_row_bounds env ~key:v ~constr:reduced (), true, false))
+          | Some (Bounds_row bounds) ->
               with_reduced (fun reduced ->
                   let origin = merge_origins origin bounds.origin in
                   (* Stage1 leaves a solved round-up numerator symbolic until its coefficient can be
@@ -2617,12 +2645,7 @@ let%track5_sexp rec apply_row_constraint stage origin (r : row) (constr : row_co
                   | Some (extras, constr) ->
                       if equal_row_constraint constr bounds.constr then
                         (extras, constr, env, true, false)
-                      else
-                        ( extras,
-                          constr,
-                          set_row env ~key:v ~data:(update_bounds_row entry ~constr ()),
-                          true,
-                          true )))
+                      else (extras, constr, update_row_bounds env ~key:v ~constr (), true, true)))
     in
     (* The requeue goes first: [solve_inequalities] reverses the emitted list, so the retry sees
        what the arm derived (the GLB arm's closed middle). *)
@@ -3356,7 +3379,7 @@ let record_dim_solution env v ~value (dim_env, dim_visited) (row_env, row_visite
       rows_mentioning_dim = Map.remove env.rows_mentioning_dim v;
     }
   in
-  set_dim env ~key:v ~data:(solved_dim value)
+  solve_dim env ~key:v value
 
 let visit_rows_for_row_solution env v ~value =
   checked_visit ~what:"row-entry (row solution)" ~compare:compare_row_var ~equal:equal_row_entry
@@ -4669,7 +4692,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                     env |> transfer ~direct:true direct |> transfer ~direct:false inherited
               in
               let env = { env with rows_mentioning_row = Map.remove env.rows_mentioning_row v } in
-              (constr, set_row env ~key:v ~data:(solved_row value)))
+              (constr, solve_row env ~key:v value))
             else
               let residual =
                 Row_eq
@@ -4948,17 +4971,20 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
       match find_dim env.dim_env opnd_v with
       | None -> ([], set_fresh_dim env ~key:opnd_v ~glb:(Some res) ~origin ())
       | Some (Solved_dim _) -> assert false
-      | Some (Bounds_dim { glb = Some glb2; constr = constr2; origin = origin2; _ } as entry) -> (
+      | Some (Bounds_dim { glb = Some glb2; constr = constr2; origin = origin2; _ }) -> (
           let origin = merge_origins origin origin2 in
           (* Commit the merged GLB [glb] for [opnd_v], threading [extra] constraints (the
              GLB-forcing equation plus any constraints produced by an equality attempt). [env] is
              the environment to extend, so a successful [unify_dim] attempt can thread its updated
-             env through here. *)
+             env through here; [opnd_v]'s flags and links are read from it too, so a link that
+             attempt recorded or removed is kept as it left it. An attempt that solved [opnd_v]
+             itself leaves no bound to record: [extra]'s [opnd = glb] carries it to the solution. *)
           let commit ~glb ~extra env =
             let from_constr, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
             ( from_constr @ extra,
-              set_dim env ~key:opnd_v
-                ~data:(update_bounds_dim entry ~glb:(Some glb) ~constr:constr2 ~origin ()) )
+              match find_dim env.dim_env opnd_v with
+              | Some (Solved_dim _) -> env
+              | _ -> update_dim_bounds env ~key:opnd_v ~glb:(Some glb) ~constr:constr2 ~origin () )
           in
           (* Demote the bound to the broadcast top 1_(bcast_if_1): the two bounds are incompatible,
              so these axes broadcast. *)
@@ -5017,8 +5043,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
           let from_constr, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
           ( from_constr
             @ List.map opnd2 ~f:(fun opnd_v -> Dim_ineq { res; opnd = Var opnd_v; from_; origin }),
-            set_dim env ~key:opnd_v
-              ~data:(update_bounds_dim in_ ~glb:(Some res) ~constr:constr2 ~origin ()) ))
+            update_dim_bounds env ~key:opnd_v ~glb:(Some res) ~constr:constr2 ~origin () ))
   | Var _, (Dim _ | Sym _) (* when d2 > 1 or based *) ->
       ([ Dim_eq { d1 = res; d2 = opnd; origin } ], env)
   | Concat dims1, Concat dims2 when List.length dims1 = List.length dims2 ->
@@ -5236,7 +5261,7 @@ let map_env_draw_coefficients ~f env =
     row_env =
       Utils.Tree_map.map env.row_env ~f:(function
         | Bounds_row b as entry ->
-            update_bounds_row entry ~constr:(map_draw_row_constraint ~f b.constr) ()
+            update_row_entry entry ~constr:(map_draw_row_constraint ~f b.constr) ()
         | Solved_row _ as e -> e);
   }
 
@@ -5525,12 +5550,11 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       in
       match find_row env.row_env opnd_v with
       | None -> (ineqs, set_fresh_row env ~key:opnd_v ~glb:(Some r_res) ~origin ())
-      | Some (Bounds_row { opnd = opnd2; glb = None; origin = origin2; _ } as entry) ->
+      | Some (Bounds_row { opnd = opnd2; glb = None; origin = origin2; _ }) ->
           let origin = merge_origins origin origin2 in
           ( forward_glb_to_operands r_res opnd2 @ ineqs,
-            env |> set_row ~key:opnd_v ~data:(update_bounds_row entry ~glb:(Some r_res) ~origin ())
-          )
-      | Some (Bounds_row { opnd = opnd2; glb = Some glb2; origin = origin2; _ } as entry) -> (
+            update_row_bounds env ~key:opnd_v ~glb:(Some r_res) ~origin () )
+      | Some (Bounds_row { opnd = opnd2; glb = Some glb2; origin = origin2; _ }) -> (
           let origin = merge_origins origin origin2 in
           (* Row-level bound merge: prefer generality for broadcasting. The broadcast top
              [1_(bcast_if_1)] is most general; conflicting sizes or conflicting (named) bases
@@ -5695,9 +5719,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           let glb =
             { beg_dims = glb_beg_dims; dims = glb_dims; bcast = glb_bcast; prov = glb_prov }
           in
-          let env =
-            set_row env ~key:opnd_v ~data:(update_bounds_row entry ~glb:(Some glb) ~origin ())
-          in
+          let env = update_row_bounds env ~key:opnd_v ~glb:(Some glb) ~origin () in
           let ineqs =
             (* Only a change of axes counts: the join mints a fresh broadcast top each time, and two
                GLBs differing only in their variables would otherwise trade places forever along a
@@ -6762,7 +6784,7 @@ let%track5_sexp eliminate_rows_constraint ~deferred_dims stage origin ~glb (rows
 let entry_for_closing env v =
   match find_row env.row_env v with
   | Some (Bounds_row { glb = Some glb; _ } as entry) when rank_refutes_glb v (subst_row env glb) ->
-      Some (update_bounds_row entry ~glb:None ())
+      Some (update_row_entry entry ~glb:None ())
   | entry -> entry
 
 let update_dim_is_param ~origin d is_p env =
@@ -7317,7 +7339,7 @@ let concat_bounded_waiting ~parameter_axes ineqs env =
 let bindings_unchanged =
   let equal_dim_data a b = equal_dim_entry (drop_origin a) (drop_origin b) in
   let row_without_origin = function
-    | Bounds_row _ as entry -> update_bounds_row entry ~origin:[] ()
+    | Bounds_row _ as entry -> update_row_entry entry ~origin:[] ()
     | Solved_row _ as entry -> entry
   in
   let equal_row_data a b = equal_row_entry (row_without_origin a) (row_without_origin b) in
@@ -7660,9 +7682,9 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             | _, Var v -> (
                 match find_dim env.dim_env v with
                 | Some (Solved_dim _) -> assert false
-                | Some (Bounds_dim bounds as entry) ->
+                | Some (Bounds_dim bounds) ->
                     let origin = merge_origins origin bounds.origin in
-                    set_dim env ~key:v ~data:(update_bounds_dim entry ~constr ~origin ())
+                    update_dim_bounds env ~key:v ~constr ~origin ()
                 | None -> set_fresh_dim env ~key:v ~constr ~origin ())
           in
           (extras, env)
