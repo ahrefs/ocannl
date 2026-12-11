@@ -708,102 +708,25 @@ val combine_load_counts : load_count list -> load_count
     ([No_tile_mma] when there are none). *)
 
 val accepted_tile_mma_flops :
-  operand_accepts:
-    (d_prec:Ops.prec ->
-    a_prec:Ops.prec ->
-    b_prec:Ops.prec ->
-    ta:bool ->
-    tb:bool ->
-    m:int ->
-    n:int ->
-    k:int ->
-    fragment_target:(int * Backend_intf.mma_operand_place) option ->
-    d:int * Backend_intf.mma_operand_place ->
-    a:int * Backend_intf.mma_operand_place ->
-    b:int * Backend_intf.mma_operand_place ->
-    bool) ->
-  Low_level.optimized ->
-  int
+  capabilities:Backend_intf.codegen_capabilities -> Low_level.optimized -> int
 (** The [Tile_mma] work that runs on the matrix units (gh-ocannl-1442): [2*m*n*k] per execution of
-    each statement whose emission the renderer's layouts and the backend's hook ([operand_accepts],
-    {!Backend_intf.codegen_capabilities.mma_accepts}) accept, in either scope, exactly as
+    each statement whose emission the renderer's layouts and the backend's hook
+    ({!Backend_intf.codegen_capabilities.mma_accepts}) accept, in either scope, exactly as
     {!operand_load_count} decides it — the same walk, counted per lane group like {!analyze}. A
     declined statement renders its scalar fallback and counts zero here, and so does a [Tile_mma]
     the statement walk does not reach (one in a [Local_scope] body), whose work {!analyze} still
     counts: the ranking score prices both as scalar work. *)
 
 val operand_load_count :
-  operand_accepts:
-    (d_prec:Ops.prec ->
-    a_prec:Ops.prec ->
-    b_prec:Ops.prec ->
-    ta:bool ->
-    tb:bool ->
-    m:int ->
-    n:int ->
-    k:int ->
-    fragment_target:(int * Backend_intf.mma_operand_place) option ->
-    d:int * Backend_intf.mma_operand_place ->
-    a:int * Backend_intf.mma_operand_place ->
-    b:int * Backend_intf.mma_operand_place ->
-    bool) ->
-  operand_fragments:
-    (a_prec:Ops.prec ->
-    b_prec:Ops.prec ->
-    d_prec:Ops.prec ->
-    scope:Backend_intf.mma_emission_scope ->
-    Backend_intf.mma_fragments option) ->
-  operand_loads:
-    (a_prec:Ops.prec ->
-    b_prec:Ops.prec ->
-    d_prec:Ops.prec ->
-    scope:Backend_intf.mma_emission_scope ->
-    ta:bool ->
-    tb:bool ->
-    a:Backend_intf.mma_operand_place ->
-    b:Backend_intf.mma_operand_place ->
-    bool * bool) ->
-  Low_level.optimized ->
-  load_count
+  capabilities:Backend_intf.codegen_capabilities -> Low_level.optimized -> load_count
 (** The per-lane load instructions of every [Tile_mma] operand, summed over the statements'
-    executions (see the section contract), under a backend's load rule ([operand_loads], its
-    [mma_operand_loads]) and fragment structure ([operand_fragments], its [mma_operand_fragments]),
-    for the statements its hook accepts ([operand_accepts], its [mma_accepts]: a declined statement
-    is [Undescribed]); {!load_count} says when there is nothing, or nothing complete, to count. *)
+    executions (see the section contract), under a backend's load rule ([mma_operand_loads]) and
+    fragment structure ([mma_operand_fragments]), for the statements its hook accepts
+    ([mma_accepts]: a declined statement is [Undescribed]); {!load_count} says when there is
+    nothing, or nothing complete, to count. *)
 
 val device_operand_gathers :
-  operand_accepts:
-    (d_prec:Ops.prec ->
-    a_prec:Ops.prec ->
-    b_prec:Ops.prec ->
-    ta:bool ->
-    tb:bool ->
-    m:int ->
-    n:int ->
-    k:int ->
-    fragment_target:(int * Backend_intf.mma_operand_place) option ->
-    d:int * Backend_intf.mma_operand_place ->
-    a:int * Backend_intf.mma_operand_place ->
-    b:int * Backend_intf.mma_operand_place ->
-    bool) ->
-  operand_fragments:
-    (a_prec:Ops.prec ->
-    b_prec:Ops.prec ->
-    d_prec:Ops.prec ->
-    scope:Backend_intf.mma_emission_scope ->
-    Backend_intf.mma_fragments option) ->
-  operand_loads:
-    (a_prec:Ops.prec ->
-    b_prec:Ops.prec ->
-    d_prec:Ops.prec ->
-    scope:Backend_intf.mma_emission_scope ->
-    ta:bool ->
-    tb:bool ->
-    a:Backend_intf.mma_operand_place ->
-    b:Backend_intf.mma_operand_place ->
-    bool * bool) ->
-  Low_level.optimized ->
-  int
+  capabilities:Backend_intf.codegen_capabilities -> Low_level.optimized -> int
 (** The part of {!operand_load_count} the ranking score prices (gh-ocannl-1495): the per-lane load
     instructions of the operands an accepted statement GATHERS element by element ([Gather], never
     [Ldmatrix] or [Fragment_load]) from a [`Device] place, summed over executions in the same unit.

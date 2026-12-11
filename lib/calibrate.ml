@@ -307,10 +307,7 @@ let issue_sweep ?(m = 512) ?(n = 512) ?(ks = [ 256; 512; 1024; 2048; 4096; 8192;
             | Some o ->
                 let s = summary o in
                 let capabilities = Context.codegen_capabilities ctx in
-                let mma =
-                  Ir.Cost_model.accepted_tile_mma_flops
-                    ~operand_accepts:capabilities.Ir.Backend_intf.mma_accepts o
-                in
+                let mma = Ir.Cost_model.accepted_tile_mma_flops ~capabilities o in
                 ( s.Ir.Cost_model.flops - mma,
                   mma,
                   Autotune.ranking_ms ~capabilities ~limits [ o ],

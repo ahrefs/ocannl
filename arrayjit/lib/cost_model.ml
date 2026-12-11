@@ -2226,7 +2226,8 @@ type mma_site = {
     option;
 }
 
-let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list =
+let tile_mma_scopes ~(capabilities : Backend_intf.codegen_capabilities) (opt : Low_level.optimized)
+    : mma_site list =
   let prec tn = Lazy.force tn.Tn.storage_prec in
   let layout tn ~ld ~idcs =
     Low_level.mma_operand_layout
@@ -2298,7 +2299,8 @@ let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list
           with
           | Some a, Some b, own -> (
               let accepts ~fragment_target ~d =
-                operand_accepts ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n ~k ~fragment_target ~d ~a ~b
+                capabilities.mma_accepts ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n ~k ~fragment_target
+                  ~d ~a ~b
               in
               let on_its_own =
                 Option.bind own ~f:(fun own ->
@@ -2332,10 +2334,10 @@ let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list
    place, load form and per-lane instructions per execution -- [None] where the statement is
    declined or its arm undescribed. The one description both the operand-load count and the
    device-gather count (gh-ocannl-1495) read. *)
-let tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads
+let tile_mma_operand_forms ~(capabilities : Backend_intf.codegen_capabilities)
     (opt : Low_level.optimized) =
   let prec tn = Lazy.force tn.Tn.storage_prec in
-  List.map (tile_mma_scopes ~operand_accepts opt)
+  List.map (tile_mma_scopes ~capabilities opt)
     ~f:(fun { ms_stmt; ms_scale = scale; ms_lanes = lanes; ms_scope = scope } ->
       match ms_stmt with
       | Low_level.Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; ta; tb; m; n; k; _ } -> (
@@ -2343,8 +2345,9 @@ let tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads
           let description =
             Option.map scope ~f:(fun (scope, a_place, b_place) ->
                 ( (a_place, b_place),
-                  operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a:a_place ~b:b_place,
-                  operand_fragments ~a_prec ~b_prec ~d_prec ~scope ))
+                  capabilities.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a:a_place
+                    ~b:b_place,
+                  capabilities.mma_operand_fragments ~a_prec ~b_prec ~d_prec ~scope ))
           in
           match description with
           | Some ((a_place, b_place), ldmatrix, Some fragments) ->
@@ -2355,9 +2358,9 @@ let tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads
           | Some (_, _, None) | None -> None)
       | _ -> None)
 
-let tile_mma_operand_loads ~operand_accepts ~operand_fragments ~operand_loads opt =
+let tile_mma_operand_loads ~capabilities opt =
   List.map
-    (tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads opt)
+    (tile_mma_operand_forms ~capabilities opt)
     ~f:
       (Option.map ~f:(fun (executions, operands) ->
            (executions, List.sum (module Int) operands ~f:(fun (_, _, loads) -> loads))))
@@ -2366,10 +2369,10 @@ let tile_mma_operand_loads ~operand_accepts ~operand_fragments ~operand_loads op
    from device memory -- operands the arm gathers element by element ([Gather]) from a [`Device]
    place -- in the operand-load count's unit. A declined or undescribed statement adds nothing: its
    pricing is the score's as before. *)
-let device_operand_gathers ~operand_accepts ~operand_fragments ~operand_loads opt =
+let device_operand_gathers ~capabilities opt =
   List.sum
     (module Int)
-    (tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads opt)
+    (tile_mma_operand_forms ~capabilities opt)
     ~f:(function
       | None -> 0
       | Some (executions, operands) ->
@@ -2380,10 +2383,10 @@ let device_operand_gathers ~operand_accepts ~operand_fragments ~operand_loads op
               ~f:(fun (((space, _) : Backend_intf.mma_operand_place), form, loads) ->
                 match (space, form) with `Device, Gather _ -> loads | _ -> 0))
 
-let accepted_tile_mma_flops ~operand_accepts (opt : Low_level.optimized) =
+let accepted_tile_mma_flops ~capabilities (opt : Low_level.optimized) =
   List.sum
     (module Int)
-    (tile_mma_scopes ~operand_accepts opt)
+    (tile_mma_scopes ~capabilities opt)
     ~f:(fun { ms_stmt; ms_scale; ms_lanes; ms_scope } ->
       match (ms_stmt, ms_scope) with
       | Low_level.Tile_mma { m; n; k; _ }, Some _ -> ms_scale / ms_lanes * (2 * m * n * k)
@@ -2400,8 +2403,8 @@ let combine_load_counts counts =
     | [] -> No_tile_mma
     | ns -> Loads (List.sum (module Int) ns ~f:Fn.id)
 
-let operand_load_count ~operand_accepts ~operand_fragments ~operand_loads opt =
-  match tile_mma_operand_loads ~operand_accepts ~operand_fragments ~operand_loads opt with
+let operand_load_count ~capabilities opt =
+  match tile_mma_operand_loads ~capabilities opt with
   | [] -> No_tile_mma
   | sites when List.exists sites ~f:Option.is_none -> Undescribed
   | sites ->

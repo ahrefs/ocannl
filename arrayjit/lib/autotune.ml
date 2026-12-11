@@ -3607,9 +3607,7 @@ let kernel_counts ?capabilities ~(limits : Ir.Backend_intf.hardware_limits) ~(ra
   let mma_flops, device_gathers =
     Option.value_map capabilities ~default:(0, 0)
       ~f:(fun (c : Ir.Backend_intf.codegen_capabilities) ->
-        ( CM.accepted_tile_mma_flops ~operand_accepts:c.mma_accepts o,
-          CM.device_operand_gathers ~operand_accepts:c.mma_accepts
-            ~operand_fragments:c.mma_operand_fragments ~operand_loads:c.mma_operand_loads o ))
+        (CM.accepted_tile_mma_flops ~capabilities:c o, CM.device_operand_gathers ~capabilities:c o))
   in
   let workgroup_bytes =
     Option.value_map capabilities ~default:0 ~f:(fun capabilities ->
@@ -5645,9 +5643,7 @@ let geometry_lattice_enabled =
    arms: their load rule and fragment structure. *)
 let model_operand_loads ~(capabilities : Ir.Backend_intf.codegen_capabilities) (opt : LL.optimized)
     =
-  CM.operand_load_count ~operand_accepts:capabilities.mma_accepts
-    ~operand_fragments:capabilities.mma_operand_fragments
-    ~operand_loads:capabilities.mma_operand_loads opt
+  CM.operand_load_count ~capabilities opt
 
 (* The branch-and-bound walk over the factored matmul family (gh-ocannl-514 phase 4), shared by
    [model_default] and the tests that drive it with stand-in limits and load rules: verdict-carrying
@@ -5659,15 +5655,15 @@ let model_operand_loads ~(capabilities : Ir.Backend_intf.codegen_capabilities) (
    the claiming family's root level (gh-ocannl-613), below the combined view's [family] root whose
    other child is refuted (gh-ocannl-1488), so they compete inside the walk, after the unfused
    leaves and at the threshold those tightened to, with the same bound and on the same stats ledger.
-   Leaves whose scores tie exactly are ordered by their tile-MMA operand loads under [operand_loads]
-   (gh-ocannl-1254, {!model_operand_loads}): fewer load instructions win, so a staged twin that
-   brings its operands in through [ldmatrix] beats its gathering twin of equal flops and bytes; a
-   leaf with no tile-MMA site has no count and stays out of the comparison (its operands load by
-   paths the count does not see), and the incumbent still wins every tie. The walk covers whichever
-   family claims the lowering ({!sketch_family_tree}): the conv family is a tree under the same
-   fusion root since gh-ocannl-697, and since gh-ocannl-1489 its committed row geometries raise the
-   bound by their two staged operand tiles' certain traffic, so conv geometry subtrees fathom as
-   matmul ones do. [None] = neither family has a site. *)
+   Leaves whose scores tie exactly are ordered by their tile-MMA operand loads under
+   [mma_operand_loads] (gh-ocannl-1254, {!model_operand_loads}): fewer load instructions win, so a
+   staged twin that brings its operands in through [ldmatrix] beats its gathering twin of equal
+   flops and bytes; a leaf with no tile-MMA site has no count and stays out of the comparison (its
+   operands load by paths the count does not see), and the incumbent still wins every tie. The walk
+   covers whichever family claims the lowering ({!sketch_family_tree}): the conv family is a tree
+   under the same fusion root since gh-ocannl-697, and since gh-ocannl-1489 its committed row
+   geometries raise the bound by their two staged operand tiles' certain traffic, so conv geometry
+   subtrees fathom as matmul ones do. [None] = neither family has a site. *)
 let model_family_search ?(on_rejected = fun () -> ()) ?(admit = fun _ -> true)
     ?(on_excluded = fun () -> ()) ?(coalesced = false) ~capabilities ~is_gpu ~is_cpu ~limits
     ~static_indices ~peak_flops ~peak_memory_bandwidth ~score ~incumbent (base_opt : LL.optimized) =
