@@ -277,19 +277,22 @@ let () =
     (sketched d_cached < sketched d32);
   (* gh-ocannl-2724: a caller's occupancy policy reaches the staffed start's gate_tag, which joins
      the search trajectory's identity: an explicit [Disabled] tags [occ=off], where [Auto] (the
-     residency fallback) and a capacity table do not. *)
+     residency fallback) and a capacity table do not. Each policy must derive a staffed start, so a
+     missing one cannot pass for a missing tag. *)
   let occ_off wg_capacity =
     derive ~limits:rated
       ~seed_gate:
         (Autotune.Ranked { Ir.Cost_model.no_rates.preset with capacity = Some 0; wg_capacity })
       "cuda"
     |> Option.bind ~f:(fun p -> p.Autotune.sp_start)
-    |> Option.exists ~f:(fun s -> String.is_substring s.Autotune.gate_tag ~substring:"occ=off")
+    |> Option.map ~f:(fun s -> String.is_substring s.Autotune.gate_tag ~substring:"occ=off")
   in
   p
     "structural: an explicit Disabled occupancy policy tags the staffed start occ=off, Auto and a \
      capacity table do not"
-    (occ_off Disabled && (not (occ_off Auto)) && not (occ_off (Capacity 65536)))
+    (Option.equal Bool.equal (occ_off Disabled) (Some true)
+    && Option.equal Bool.equal (occ_off Auto) (Some false)
+    && Option.equal Bool.equal (occ_off (Capacity 65536)) (Some false))
 
 let () =
   let w_default, b_default = run Context.compile in
