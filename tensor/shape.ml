@@ -1893,6 +1893,12 @@ let no_empties =
     non_zero_vars = Row.dim_var_set_empty;
   }
 
+(* A slice fetch reads its source at the slice index prepended to the result's indices
+   ([Assignments.to_low_level]), so a 0-D source has no axis for that index. *)
+let rank_zero_slice_error (tn : Tn.t) =
+  Row.Shape_error
+    ([%string "Slice requires a leading axis, but %{Tn.label_name tn} is a 0-D tensor"], [])
+
 (* [projection_sizing]: given by {!derive_projections} only, the one way to ask for its constraints;
    the step's capture sizes are added there and are absent from the result
    ({!capture_constraints}). *)
@@ -2055,11 +2061,7 @@ let%debug4_sexp get_inequalities ?projection_sizing
       if for_projections || not (Lazy.is_val tn.dims) then defaults @@ mark_terminal ~is_param
       else
         match Array.to_list (Lazy.force tn.dims) with
-        | [] ->
-            raise
-            @@ Row.Shape_error
-                 ( [%string "Slice requires a leading axis, but %{Tn.label_name tn} is a 0-D tensor"],
-                   [] )
+        | [] -> raise @@ rank_zero_slice_error tn
         | _ :: dims ->
             defaults
               (Rows_constr
@@ -4166,6 +4168,31 @@ let solve_with_sizing ~zero_perms:{ discardable_vars; emptiable_vars; non_zero_v
   in
   Row.solve_inequalities ~stage:Stage1 (open_sizing @ unsolved) env
 
+(* A slice fetch whose source is 0-D (gh-ocannl-2763). Forced dims decide it; while they are lazy,
+   the source's open shape does, once none of its rows can still gain an axis. Called from
+   [propagate_shapes], before the step writes anything, and from [derive_projections], where a
+   closure has applied its rows: a source whose rank was still open when the slice was built is
+   judged there. A source neither forced nor open (closed by an earlier closure, or a node no shape
+   describes) is left to its dims. *)
+let refuse_rank_zero_slice (update_step : update_step) =
+  match update_step.logic with
+  | Terminal { logic = Fetch (Slice { sliced = tn; _ }); _ } ->
+      let rank_zero =
+        if Lazy.is_val tn.dims then Array.is_empty (Lazy.force tn.dims)
+        else
+          let is_empty_row row =
+            match Row.subst_row !state row with
+            | { beg_dims = []; dims = []; bcast = Broadcastable; _ } -> true
+            | _ -> false
+          in
+          List.exists (Checkpoint.open_shapes ~instances:!active_instances !active_update_steps)
+            ~f:(fun (sh : t) ->
+              sh.id = tn.id && is_empty_row sh.batch && is_empty_row sh.input
+              && is_empty_row sh.output)
+      in
+      if rank_zero then raise @@ rank_zero_slice_error tn
+  | _ -> ()
+
 (** Computes the indexing into subtensors given the shape information of a tensor.
     [derive_projections] should only be invoked when the shapes are fully inferred already! Sets
     [unsafe_projections] as a side effect. Raises if projections were already computed. *)
@@ -4173,6 +4200,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   if Option.is_some update_step.unsafe_projections then
     raise
     @@ Utils.User_error "derive_projections: projections already computed for this update_step";
+  refuse_rank_zero_slice update_step;
   let original_step = update_step in
   let update_step, dealiased = dealias_operands update_step in
   let resolved_padding = fresh_proj_ids update_step in
@@ -5044,6 +5072,7 @@ let%debug4_sexp propagate_shapes (update_step : update_step) : unit =
   refuse_result_side_padded_windows update_step;
   refuse_unsized_kernels update_step;
   refuse_meaningless_concats update_step;
+  refuse_rank_zero_slice update_step;
   if tracing_in_progress () then propagate_inline update_step
   else timed `Inline_step (fun () -> propagate_inline update_step)
 

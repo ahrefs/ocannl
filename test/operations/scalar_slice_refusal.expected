@@ -1,1 +1,7 @@
-Shape_error: Slice requires a leading axis, but scalar_source is a 0-D tensor
+forced: Shape_error: Slice requires a leading axis, but forced_source is a 0-D tensor
+lazy: the source's dims were still unforced at the slice: true
+lazy: Shape_error: Slice requires a leading axis, but lazy_source is a 0-D tensor
+ranked: the source's dims were still unforced at the slice: true
+ranked: slice dims [3]
+closure: the source's dims were still unforced at the slice: true
+closure: Shape_error: Slice requires a leading axis, but open_source is a 0-D tensor
