@@ -259,7 +259,7 @@ let legs ?(staged_copies = []) ?(idle_copies = []) ?(direct_loads = []) ?staged_
   (compute, memory)
 
 let legs_equal (c1, m1) (c2, m2) = Option.equal Float.equal c1 c2 && Option.equal Float.equal m1 m2
-let ctx_list copies = List.map copies ~f:(fun c -> (c.CM.sc_blocks, c.CM.sc_threads, c.CM.sc_bytes))
+let ctx_list copies = List.map copies ~f:(fun c -> (c.CM.cx_blocks, c.CM.cx_threads, c.CM.cx_count))
 
 let () =
   let code, ta = staged_kernel ~tag:"scc_k" ~nb:2 ~nw:4 ~ns:3 in
@@ -298,7 +298,7 @@ let () =
   let is_staged tn = Ir.Tnode.equal tn ta1 || Ir.Tnode.equal tn ta2 in
   let copies = CMF.staged_copies ~is_staged code in
   p "two nests, two copy contexts" (List.length copies = 2);
-  let stg = CM.filled_staged_bytes ~fill_model:fm copies in
+  let stg = CM.filled ~fill_model:fm copies in
   match
     ( fst (legs ~staged_copies:copies ~staged_copy_rate:8. code),
       fst (legs ~staged_copies:copies ~staged_copy_rate:32. code) )
@@ -822,16 +822,12 @@ let () =
         with
         | exception _ -> None
         | post ->
-            let is_staged tn =
-              Set.mem post.LL.workgroup_shared tn
-              && (not (Set.mem post.LL.simdgroup_fragments tn))
-              && not (Set.mem post.LL.masked_fragments tn)
-            in
+            let is_staged = CM.staged_in post in
             if Set.is_empty post.LL.workgroup_shared then None
             else
               let census = CM.operand_census ~is_staged post.LL.llc in
-              let bytes = List.sum (module Float) census.oc_staged ~f:(fun c -> c.CM.sc_bytes) in
-              let idle_bytes = List.sum (module Float) census.oc_idle ~f:(fun c -> c.CM.sc_bytes) in
+              let bytes = List.sum (module Float) census.oc_staged ~f:(fun c -> c.CM.cx_count) in
+              let idle_bytes = List.sum (module Float) census.oc_idle ~f:(fun c -> c.CM.cx_count) in
               let expected =
                 Float.of_int (m * n * k / (sp.sk_bm * sp.sk_bn) * (sp.sk_bm + sp.sk_bn) * 4)
               in
@@ -882,13 +878,8 @@ let () =
           (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic wg_lowered))
           (hermetic wg_lowered)
       in
-      let is_staged tn =
-        Set.mem post.LL.workgroup_shared tn
-        && (not (Set.mem post.LL.simdgroup_fragments tn))
-        && not (Set.mem post.LL.masked_fragments tn)
-      in
-      let census = CM.operand_census ~is_staged post.LL.llc in
-      let idle_bytes = List.sum (module Float) census.oc_idle ~f:(fun c -> c.CM.sc_bytes) in
+      let census = CM.operand_census ~is_staged:(CM.staged_in post) post.LL.llc in
+      let idle_bytes = List.sum (module Float) census.oc_idle ~f:(fun c -> c.CM.cx_count) in
       Float.(idle_bytes > 0.));
   (* gh-ocannl-2516: explicit Workgroup_barrier census on outproj leaves scales inversely with
      bk. *)
@@ -898,7 +889,7 @@ let () =
         (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered))
         (hermetic lowered)
     in
-    List.sum (module Float) (CMF.workgroup_barriers post.LL.llc) ~f:(fun b -> b.CM.br_barriers)
+    List.sum (module Float) (CMF.workgroup_barriers post.LL.llc) ~f:(fun b -> b.CM.cx_count)
   in
   let find_leaf ~bm ~bn ~bk ~coal =
     List.find_map counted ~f:(fun (sp, _, _, _) ->
@@ -920,7 +911,7 @@ let () =
   | _ -> p "outproj 64x64x{8,32,64} barrier leaves are present" false);
   ()
 
-(* gh-ocannl-2516: hand-built IR unit tests for Cost_model.workgroup_barriers, filled_barriers,
+(* gh-ocannl-2516: hand-built IR unit tests for Cost_model.workgroup_barriers, filled,
    ranking_legs_of, and model_barrier_rate override. *)
 let () =
   let sym = Ll_test.sym in
@@ -928,7 +919,7 @@ let () =
   let serial n body = Ll_test.loop_n (sym ()) n body in
   let wg n body = Ll_test.loop_n ~axis:LL.Workgroup (sym ()) n body in
   let sum_bar code =
-    List.sum (module Float) (CMF.workgroup_barriers code) ~f:(fun b -> b.CM.br_barriers)
+    List.sum (module Float) (CMF.workgroup_barriers code) ~f:(fun b -> b.CM.cx_count)
   in
   (* 1. Exact count with nested Grid + Serial + Serial + Workgroup: 4 blocks * (16*16=256 threads) *
      3 outer serial * 5 inner serial * 2 barriers = 30720. *)
@@ -986,7 +977,7 @@ let () =
     ~over:(CMF.workgroup_barriers ir_2d_inside)
     (CMF.workgroup_barriers mma_ir);
   (* 6. None and Some 0. barrier_rate leave ranking_legs_of bitwise identical; positive rate adds
-     exactly filled_barriers / rate. *)
+     exactly filled / rate. *)
   let s = CM.analyze ir_2d_inside in
   let bars = CMF.workgroup_barriers ir_2d_inside in
   let leg ?barrier_rate () =
@@ -1003,10 +994,10 @@ let () =
   let l_none = leg () and l_zero = leg ~barrier_rate:0. () and l_pos = leg ~barrier_rate:1e9 () in
   p "None and 0. barrier_rate leave ranking_legs_of bitwise identical"
     (Option.equal Float.equal l_none l_zero);
-  p "positive barrier_rate adds exact filled_barriers /. rate to compute leg"
+  p "positive barrier_rate adds exact filled barriers /. rate to compute leg"
     (match (l_none, l_pos) with
     | Some a, Some b ->
-        let expected = a +. (CM.filled_barriers bars /. 1e9) in
+        let expected = a +. (CM.filled bars /. 1e9) in
         Float.(abs (b -. expected) < 1e-15)
     | _ -> false);
   (* 7. model_barrier_rate config override resolution via fresh processes (module lazy). *)

@@ -688,7 +688,11 @@ type batch_settle =
 (** The call's admission verdict, in {!admitted_timing_ms}'s terms; a refusal names the first of
     [unbatched], an unreadable reading, [contended] that holds ({!timing_admission}). *)
 
-type batch_admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
+type batch_admission = Ir.Cost_model.Calibration.admission =
+  | Admitted
+  | Refused_unbatched
+  | Refused_contended
+  | Refused_unreadable
 
 val timing_admission : timing_result -> batch_admission
 (** The admission verdict of one timing window, naming the cause of a refusal (gh-ocannl-1517):
@@ -710,7 +714,7 @@ val batch_settle_name : batch_settle -> string
     [budget_exhausted]. *)
 
 val batch_admission_name : batch_admission -> string
-(** Likewise: [admitted], [refused_unbatched], [refused_contended], [refused_unreadable]. *)
+(** Likewise: {!Ir.Cost_model.Calibration.admission_name}. *)
 
 type round_unit_moves = {
   unit_segment : int option;
@@ -2440,28 +2444,27 @@ type explain_kernel = {
           score reads none). *)
   ek_staged_bytes : float;
       (** gh-ocannl-1821: its operand staging copies' bytes as the compute leg divides them by the
-          staged-copy rate ({!Ir.Cost_model.filled_staged_bytes}: over each context's fill), 0 where
-          no rate prices them. The leg adds them over the rate before the occupancy divides it, so a
-          listing scored at rate [L] re-scores at [R] by adding [stg * (1/R - 1/L) / occ] to [c]
-          (the launch tail stays on at both). *)
+          staged-copy rate ({!Ir.Cost_model.filled}: over each context's fill), 0 where no rate
+          prices them. The leg adds them over the rate before the occupancy divides it, so a listing
+          scored at rate [L] re-scores at [R] by adding [stg * (1/R - 1/L) / occ] to [c] (the launch
+          tail stays on at both). *)
   ek_idle_bytes : float;
       (** gh-ocannl-2280: its partition-guarded workgroup idle bytes
           ({!Ir.Cost_model.operand_census}'s [oc_idle]) as the compute leg divides them by the
-          staged-idle rate ({!Ir.Cost_model.filled_staged_bytes}), counted whether or not a rate
-          prices them. A listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
+          staged-idle rate ({!Ir.Cost_model.filled}), counted whether or not a rate prices them. A
+          listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
           [idl * (1/R - 1/L) / occ] to [c]. *)
   ek_shared_loads : float;
       (** gh-ocannl-2262: its shared loads beyond the calibration tile's reuse
           ({!Ir.Cost_model.excess_shared_loads}) as the compute leg divides them by the shared-load
-          rate ({!Ir.Cost_model.filled_shared_loads}), counted whether or not a rate prices them. A
-          listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
-          [shl * (1/R - 1/L) / occ] to [c]. *)
+          rate ({!Ir.Cost_model.filled}), counted whether or not a rate prices them. A listing
+          scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding [shl * (1/R - 1/L) / occ]
+          to [c]. *)
   ek_barriers : float;
       (** gh-ocannl-2516: its explicit workgroup thread-barriers ({!Ir.Cost_model.operand_census}'s
           [oc_barriers]) as the compute leg divides them by the barrier rate
-          ({!Ir.Cost_model.filled_barriers}), counted whether or not a rate prices them. A listing
-          scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding [bar * (1/R - 1/L) / occ]
-          to [c]. *)
+          ({!Ir.Cost_model.filled}), counted whether or not a rate prices them. A listing scored at
+          rate [L] (none: [1/L = 0]) re-scores at [R] by adding [bar * (1/R - 1/L) / occ] to [c]. *)
 }
 (** One kernel of an explained candidate: what [benchmarks/gh1442_agreement.py --fit-txn] re-scores
     offline, the candidate's score being the sum over its kernels of the larger leg. *)

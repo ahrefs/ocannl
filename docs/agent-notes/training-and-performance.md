@@ -482,7 +482,7 @@ files.
   `Cost_model.operand_census` also counts explicit `Workgroup_barrier` executions (`oc_barriers`),
   skipping dead loops and `Tile_mma` kernels and weighting each barrier by
   enclosing non-`Workgroup` (`Grid`, `Serial`, `Scan_loop`) trips times launch `block_threads`,
-  divided by `context_fill` (`filled_barriers`) and priced at `barrier_rate` (`model_barrier_rate`,
+  divided by `context_fill` (`filled`) and priced at `barrier_rate` (`model_barrier_rate`,
   `Untimed`, outside the schedule-cache key). This separates `64x64x8/4x4` from larger-`bk`
   `coal-k` leaves even after lifting the single-axis restriction in
   `Sketch_families.gpu_blocktile_split_wg_x` (giving multi-axis `outproj 64x64x8/4x4` the guard-free

@@ -115,7 +115,7 @@ let () =
           flops_approx = false;
           bytes_approx = false;
           opaque = false;
-          admission = Autotune.batch_admission_name adm;
+          admission = adm;
           settle = Autotune.batch_settle_name settle;
         }
       in
@@ -132,7 +132,7 @@ let () =
       match Cal.of_line line with
       | Some parsed ->
           Bool.equal (Cal.is_admitted parsed) admitted
-          && String.equal parsed.admission row.admission
+          && Cal.equal_admission parsed.admission row.admission
           && String.equal parsed.settle row.settle
           && String.equal (Cal.to_line parsed) line
       | None -> false);
@@ -176,7 +176,7 @@ let () =
     (equal_identities (row_identities adm_rows) adm_observed);
   p_all "every row from the admitted search is admitted with a settle exit" adm_rows ~f:(fun r ->
       Cal.is_admitted r
-      && String.equal r.Cal.admission "admitted"
+      && Cal.equal_admission r.Cal.admission Admitted
       && not (String.is_empty r.Cal.settle));
   p "admitted search TSV settle multiset matches report.timing_decisions"
     (List.equal String.equal
@@ -197,7 +197,7 @@ let () =
     ~f:(fun r ->
       (not (Cal.is_admitted r))
       && Option.is_none r.Cal.measured_ms
-      && String.equal r.Cal.admission "refused_contended"
+      && Cal.equal_admission r.Cal.admission Refused_contended
       && not (String.is_empty r.Cal.settle));
   p "contended search TSV settle multiset matches report.timing_decisions"
     (List.equal String.equal
@@ -223,7 +223,7 @@ let () =
     unread_rows ~f:(fun r ->
       (not (Cal.is_admitted r))
       && Option.is_none r.Cal.measured_ms
-      && String.equal r.Cal.admission "refused_unreadable"
+      && Cal.equal_admission r.Cal.admission Refused_unreadable
       && not (String.is_empty r.Cal.settle));
   p "unreadable search TSV settle multiset matches report.timing_decisions"
     (List.equal String.equal

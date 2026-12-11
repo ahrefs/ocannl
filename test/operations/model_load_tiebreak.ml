@@ -198,16 +198,12 @@ let hermetic (o : LL.optimized) = LL.hermetic_copy o
 
 (* The tile-MMA work the backend's hook accepts: what the score prices at the matrix units' rate
    (gh-ocannl-1442), the rest at the scalar issue rate. *)
-let accepted (capabilities : BI.codegen_capabilities) o =
-  CM.accepted_tile_mma_flops ~operand_accepts:capabilities.mma_accepts o
+let accepted (capabilities : BI.codegen_capabilities) o = CM.accepted_tile_mma_flops ~capabilities o
 
 (* The per-lane operand gathers from device memory the hook's accepted statements issue, under the
    backend's own arm description: what the score prices at the device-gather rate
    (gh-ocannl-1495). *)
-let gathers (capabilities : BI.codegen_capabilities) o =
-  CM.device_operand_gathers ~operand_accepts:capabilities.mma_accepts
-    ~operand_fragments:capabilities.mma_operand_fragments
-    ~operand_loads:capabilities.mma_operand_loads o
+let gathers (capabilities : BI.codegen_capabilities) o = CM.device_operand_gathers ~capabilities o
 
 (* The ranking score [Autotune.model_default] minimizes, under a record's own constants and load
    rule. *)

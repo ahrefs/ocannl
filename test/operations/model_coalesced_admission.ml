@@ -339,13 +339,10 @@ let () =
             (LL.hermetic_copy base)
         in
         let dims = LL.launch_dims post.LL.llc in
-        let is_staged tn =
-          Set.mem post.LL.workgroup_shared tn
-          && (not (Set.mem post.LL.simdgroup_fragments tn))
-          && not (Set.mem post.LL.masked_fragments tn)
+        let census =
+          Ir.Cost_model.operand_census ~is_staged:(Ir.Cost_model.staged_in post) post.LL.llc
         in
-        let census = Ir.Cost_model.operand_census ~is_staged post.LL.llc in
-        let idle = List.sum (module Float) census.oc_idle ~f:(fun c -> c.Ir.Cost_model.sc_bytes) in
+        let idle = List.sum (module Float) census.oc_idle ~f:(fun c -> c.Ir.Cost_model.cx_count) in
         Array.equal Int.equal dims.LL.block [| 8; 2; 16 |]
         && (not (List.is_empty census.oc_staged))
         && Float.equal idle 0.);

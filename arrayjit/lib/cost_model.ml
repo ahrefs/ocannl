@@ -277,6 +277,26 @@ let access_uncertainty ~open_placement (code : Low_level.t) =
   let any_uncertain tn = Hashtbl.mem dead tn in
   (read_uncertain, any_uncertain)
 
+(* An insertion-ordered tally into the empty [tbl]: [add key x] starts [key]'s total at [first x] or
+   folds [x] into it with [combine]; [totals ~f] maps [f key total] over the keys in first-[add]
+   order, applying [f] from the last key back. *)
+let ordered_tally tbl ~first ~combine =
+  let order = ref [] in
+  let add key x =
+    Hashtbl.update tbl key ~f:(function
+      | Some total -> combine total x
+      | None ->
+          order := key :: !order;
+          first x)
+  in
+  let totals ~f = List.rev_map !order ~f:(fun key -> f key (Hashtbl.find_exn tbl key)) in
+  (add, totals)
+
+(* An [ordered_tally] grouping values in their [add] order. *)
+let ordered_groups tbl =
+  let add, totals = ordered_tally tbl ~first:(fun x -> [ x ]) ~combine:(fun xs x -> x :: xs) in
+  (add, fun ~f -> totals ~f:(fun key xs -> f key (List.rev xs)))
+
 let footprints ~read_uncertain ~any_uncertain (accesses : Tn.t Affine.access list) :
     (Tn.t * node_footprint) list =
   (* Per node and direction: sum of per-access cell counts (a union upper bound, capped by the
@@ -286,17 +306,9 @@ let footprints ~read_uncertain ~any_uncertain (accesses : Tn.t Affine.access lis
      to execute as listed ({!access_uncertainty}): a conditionally-evaluated read (a [Where] arm, a
      gated right operand) or any dead-loop access may touch fewer cells than its image, so its
      direction stays an upper bound. *)
-  let tbl = Hashtbl.create (module Tn) in
-  let order = ref [] in
-  List.iter accesses ~f:(fun a ->
-      let cell =
-        Hashtbl.find_or_add tbl a.a_tn ~default:(fun () ->
-            order := a.a_tn :: !order;
-            ref [])
-      in
-      cell := a :: !cell);
-  List.rev_map !order ~f:(fun tn ->
-      let accs = List.rev !(Hashtbl.find_exn tbl tn) in
+  let add, groups = ordered_groups (Hashtbl.create (module Tn)) in
+  List.iter accesses ~f:(fun a -> add a.a_tn a);
+  groups ~f:(fun tn accs ->
       let writes, reads = List.partition_tf accs ~f:(fun a -> a.Affine.a_write) in
       let direction ~certain accs =
         let counted = List.map accs ~f:(fun a -> (a, access_cells a)) in
@@ -542,6 +554,16 @@ let carrier_chains ~is_private ~carrier (body : Low_level.t) =
   else if List.exists !updates ~f:(fun (t, v) -> reads_other t v) then None
   else Some (List.sum (module Int) !members ~f:(fun (_, passed, _) -> passed))
 
+(* The arithmetic operations of one op, apart from its operands', which the op census and its dual
+   floor walk both charge. FMA and Mul3 count as two each — matching [peak_flops]'
+   FMA-counted-as-two convention, so an FMA-form kernel scores the same compute leg as its mul+add
+   form; the select is one. A precision-preserving [Unop] is free: it renders as its operand. *)
+let ternop_ops = function Ops.FMA | Ops.Mul3 -> 2 | Ops.Where -> 1
+let unop_ops = function Ops.Identity | Ops.Round_prec -> 0 | _ -> 1
+
+(* A [Tile_mma]'s operations per execution, before its lane group shares them. *)
+let tile_mma_ops ~m ~n ~k = 2 * m * n * k
+
 (* The op census {!analyze} charges, shared with {!launch_contexts}: [on_ops ctx ~tile ops] is
    called once per op-carrying statement of the statement tree with its parallel context, whether it
    is a [Tile_mma], and the ops it contributes to the total (a statement with none is not reported).
@@ -622,7 +644,7 @@ let op_census ?is_private ~on_ops (code : Low_level.t) : int * bool * bool =
         let lane_extent =
           List.Assoc.find env lane ~equal:Idx.equal_symbol |> Option.value ~default:1
         in
-        emit ~report ctx ~tile:true (scale / max 1 lane_extent * (2 * m * n * k))
+        emit ~report ctx ~tile:true (scale / max 1 lane_extent * tile_mma_ops ~m ~n ~k)
   and sc_flops (sc : Low_level.scalar_t) : int =
     let inline, hoisted = sc_split sc in
     inline + hoisted
@@ -646,11 +668,7 @@ let op_census ?is_private ~on_ops (code : Low_level.t) : int * bool * bool =
         (0, 0)
     | Get_dynamic { dyn_value = dv, _; _ } -> sc_split dv
     | Ternop (op, a1, a2, a3) ->
-        (* FMA and Mul3 count as two arithmetic operations each — matching [peak_flops]'
-           FMA-counted-as-two convention, so an FMA-form kernel scores the same compute leg as its
-           mul+add form; the select is one.
-
-           The upper walk charges every operand that is {e rendered}, which for a conditional one is
+        (* The upper walk charges every operand that is {e rendered}, which for a conditional one is
            more than {!Ops.ternop_conditionality} says can execute: both arms are charged although
            only one arm's execute, its scope bodies included (C_syntax runs them under the
            condition, gh-ocannl-2145). Only an operand no renderer emits at all — a projection's
@@ -658,7 +676,7 @@ let op_census ?is_private ~on_ops (code : Low_level.t) : int * bool * bool =
            an over-count whenever either arm has any work — equal costs notwithstanding — so a
            nonzero arm flags the op count approximate (gh-ocannl-578). The floor takes the smaller
            arm, hoisted bodies included. *)
-        let ops = match op with Ops.FMA | Ops.Mul3 -> 2 | Ops.Where -> 1 in
+        let ops = ternop_ops op in
         let i1, h1 = arg a1 and i2, h2 = arg a2 and i3, h3 = arg a3 in
         (match Ops.ternop_conditionality op with
         | Ops.All_three -> ()
@@ -681,10 +699,9 @@ let op_census ?is_private ~on_ops (code : Low_level.t) : int * bool * bool =
         | Ops.Both_operands ->
             let i1, h1 = arg a1 and i2, h2 = arg a2 in
             (1 + i1 + i2, h1 + h2))
-    | Unop ((Ops.Identity | Ops.Round_prec), a1) -> arg a1
-    | Unop (_, a1) ->
+    | Unop (op, a1) ->
         let i1, h1 = arg a1 in
-        (1 + i1, h1)
+        (unop_ops op + i1, h1)
   and arg (sc, _prec) = sc_split sc in
   let flops = go ~report:true ~ctx:top_ctx ~scale:1 ~env:[] ~frames:[] code in
   (flops, !flops_approx, !opaque)
@@ -778,7 +795,7 @@ let floor_flops ~open_placement (code : Low_level.t) : int * bool =
         then set_open ()
         else
           match List.Assoc.find env lane ~equal:Idx.equal_symbol with
-          | Some lane_extent -> scale / max 1 lane_extent * (2 * m * n * k)
+          | Some lane_extent -> scale / max 1 lane_extent * tile_mma_ops ~m ~n ~k
           | None ->
               exact := false;
               0)
@@ -804,9 +821,9 @@ let floor_flops ~open_placement (code : Low_level.t) : int * bool =
         (0, 0)
     | Get_dynamic { dyn_value = dv, _; _ } -> split dv
     | Ternop (op, a1, a2, a3) -> (
-        (* The per-op arithmetic count is the upper walk's; only which operands are charged flips,
-           per {!Ops.ternop_conditionality}. *)
-        let ops = match op with Ops.FMA | Ops.Mul3 -> 2 | Ops.Where -> 1 in
+        (* The per-op arithmetic count is the upper walk's ([ternop_ops]); only which operands are
+           charged flips, per {!Ops.ternop_conditionality}. *)
+        let ops = ternop_ops op in
         let i1, h1 = arg a1 and i2, h2 = arg a2 and i3, h3 = arg a3 in
         match Ops.ternop_conditionality op with
         | Ops.All_three -> (ops + i1 + i2 + i3, h1 + h2 + h3)
@@ -832,10 +849,9 @@ let floor_flops ~open_placement (code : Low_level.t) : int * bool =
         | Ops.Both_operands ->
             let i1, h1 = arg a1 and i2, h2 = arg a2 in
             (1 + i1 + i2, h1 + h2))
-    | Unop ((Ops.Identity | Ops.Round_prec), a1) -> arg a1
-    | Unop (_, a1) ->
+    | Unop (op, a1) ->
         let i1, h1 = arg a1 in
-        (1 + i1, h1)
+        (unop_ops op + i1, h1)
   and arg (s, _prec) = split s in
   let flops = go ~scale:1 ~env:[] code in
   (flops, !exact)
@@ -943,16 +959,19 @@ type reuse = {
 }
 [@@deriving sexp_of]
 
-let global_in (opt : Low_level.optimized) (tn : Tn.t) =
-  not
-    (Tn.Placements.is_local_peek opt.Low_level.optimize_ctx.Low_level.placements tn
-    || Set.mem opt.Low_level.workgroup_shared tn)
+(* Where a node lives once scheduled: workgroup-shared when the schedule placed it there, per-thread
+   when its placement is [Local], device otherwise. *)
+let node_space (opt : Low_level.optimized) (tn : Tn.t) =
+  if Set.mem opt.Low_level.workgroup_shared tn then `Shared
+  else if Tn.Placements.is_local_peek opt.Low_level.optimize_ctx.Low_level.placements tn then
+    `Thread
+  else `Device
+
+let global_in opt tn = match node_space opt tn with `Device -> true | `Shared | `Thread -> false
 
 (* gh-ocannl-1639: a per-thread node -- routine-local and not workgroup-shared -- whose cells an
    accumulation chain can live in. *)
-let private_in (opt : Low_level.optimized) (tn : Tn.t) =
-  Tn.Placements.is_local_peek opt.Low_level.optimize_ctx.Low_level.placements tn
-  && not (Set.mem opt.Low_level.workgroup_shared tn)
+let private_in opt tn = match node_space opt tn with `Thread -> true | `Shared | `Device -> false
 
 let staged_in (opt : Low_level.optimized) (tn : Tn.t) =
   Set.mem opt.Low_level.workgroup_shared tn
@@ -1138,24 +1157,13 @@ type launch_context = {
 [@@deriving sexp_of]
 
 let launch_contexts ?(is_private = fun _ -> false) (code : Low_level.t) : launch_context list =
-  let tbl = Hashtbl.Poly.create () and order = ref [] in
+  let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( + ) in
   let _, _, _ =
     op_census ~is_private code ~on_ops:(fun ctx ~tile ~chains ops ->
-        let key = (ctx.pc_blocks, ctx.pc_threads, tile, chains) in
-        match Hashtbl.find tbl key with
-        | Some r -> r := !r + ops
-        | None ->
-            Hashtbl.set tbl ~key ~data:(ref ops);
-            order := key :: !order)
+        add (ctx.pc_blocks, ctx.pc_threads, tile, chains) ops)
   in
-  List.rev_map !order ~f:(fun ((b, t, tile, chains) as key) ->
-      {
-        lc_blocks = b;
-        lc_threads = t;
-        lc_tile_mma = tile;
-        lc_chains = chains;
-        lc_ops = !(Hashtbl.find_exn tbl key);
-      })
+  totals ~f:(fun (b, t, tile, chains) ops ->
+      { lc_blocks = b; lc_threads = t; lc_tile_mma = tile; lc_chains = chains; lc_ops = ops })
 
 type fill_model = {
   fm_multiprocessors : int;
@@ -1220,22 +1228,11 @@ let fill_contexts (fm : fill_model) (contexts : launch_context list) =
   let credited c =
     match c.lc_chains with Some n when n >= 1 && n < fm.fm_chains -> Some n | _ -> None
   in
-  let tbl = Hashtbl.Poly.create () and order = ref [] in
+  let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( + ) in
   List.iter contexts ~f:(fun c ->
-      let key = (c.lc_blocks, c.lc_threads, c.lc_tile_mma, credited c) in
-      match Hashtbl.find tbl key with
-      | Some r -> r := !r + c.lc_ops
-      | None ->
-          Hashtbl.set tbl ~key ~data:(ref c.lc_ops);
-          order := key :: !order);
-  List.rev_map !order ~f:(fun ((b, t, tile, chains) as key) ->
-      {
-        lc_blocks = b;
-        lc_threads = t;
-        lc_tile_mma = tile;
-        lc_chains = chains;
-        lc_ops = !(Hashtbl.find_exn tbl key);
-      })
+      add (c.lc_blocks, c.lc_threads, c.lc_tile_mma, credited c) c.lc_ops);
+  totals ~f:(fun (b, t, tile, chains) ops ->
+      { lc_blocks = b; lc_threads = t; lc_tile_mma = tile; lc_chains = chains; lc_ops = ops })
 
 (* One class of statements (scalar ones, or [Tile_mma] ones): its operations, and the sum over its
    contexts of each context's operations divided by its fill. *)
@@ -1293,21 +1290,14 @@ let launch_fill fm contexts =
    body and a hoisted scope's body start afresh; a guard does not (its statements run in the same
    iteration). Each distinct cell counts at its first read's executions. *)
 
-type staged_copy_context = { sc_blocks : int; sc_threads : int; sc_bytes : float }
-[@@deriving sexp_of]
-
-type shared_load_context = { sl_blocks : int; sl_threads : int; sl_loads : float }
-[@@deriving sexp_of]
-
-type barrier_context = { br_blocks : int; br_threads : int; br_barriers : float }
-[@@deriving sexp_of]
+type context_count = { cx_blocks : int; cx_threads : int; cx_count : float } [@@deriving sexp_of]
 
 type operand_census = {
-  oc_staged : staged_copy_context list;
-  oc_idle : staged_copy_context list;
-  oc_direct : staged_copy_context list;
-  oc_shared : shared_load_context list;
-  oc_barriers : barrier_context list;
+  oc_staged : context_count list;
+  oc_idle : context_count list;
+  oc_direct : context_count list;
+  oc_shared : context_count list;
+  oc_barriers : context_count list;
 }
 
 let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (code : Low_level.t)
@@ -1327,18 +1317,10 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
     { oc_staged = []; oc_idle = []; oc_direct = []; oc_shared = []; oc_barriers = [] }
   else
     let tally () =
-      let tbl = Hashtbl.Poly.create () and order = ref [] in
-      let add (ctx : par_ctx) bytes =
-        let key = (ctx.pc_blocks, ctx.pc_threads) in
-        match Hashtbl.find tbl key with
-        | Some r -> r := !r +. bytes
-        | None ->
-            Hashtbl.set tbl ~key ~data:(ref bytes);
-            order := key :: !order
-      in
+      let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( +. ) in
+      let add (ctx : par_ctx) count = add (ctx.pc_blocks, ctx.pc_threads) count in
       let contexts () =
-        List.rev_map !order ~f:(fun ((b, t) as key) ->
-            { sc_blocks = b; sc_threads = t; sc_bytes = !(Hashtbl.find_exn tbl key) })
+        totals ~f:(fun (b, t) count -> { cx_blocks = b; cx_threads = t; cx_count = count })
       in
       (add, contexts)
     in
@@ -1538,26 +1520,20 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
       oc_staged = staged ();
       oc_idle = idle ();
       oc_direct = Option.value_map direct ~default:[] ~f:(fun (_, (_, contexts)) -> contexts ());
-      oc_shared =
-        Option.value_map shared_tally ~default:[] ~f:(fun (_, contexts) ->
-            List.map (contexts ()) ~f:(fun c ->
-                { sl_blocks = c.sc_blocks; sl_threads = c.sc_threads; sl_loads = c.sc_bytes }));
-      oc_barriers =
-        Option.value_map barrier_tally ~default:[] ~f:(fun (_, contexts) ->
-            List.map (contexts ()) ~f:(fun c ->
-                { br_blocks = c.sc_blocks; br_threads = c.sc_threads; br_barriers = c.sc_bytes }));
+      oc_shared = Option.value_map shared_tally ~default:[] ~f:(fun (_, contexts) -> contexts ());
+      oc_barriers = Option.value_map barrier_tally ~default:[] ~f:(fun (_, contexts) -> contexts ());
     }
 
-(* The staged bytes as the compute leg divides them by the copy rate: each context's over its own
-   fill under a fill model, as counted without one. *)
-let filled_staged_bytes ?fill_model (copies : staged_copy_context list) =
+(* The counts as the compute leg divides them by their rate: each context's over its own fill under
+   a fill model, as counted without one. *)
+let filled ?fill_model (counts : context_count list) =
   List.sum
     (module Float)
-    copies
+    counts
     ~f:(fun c ->
       match fill_model with
-      | None -> c.sc_bytes
-      | Some fm -> c.sc_bytes /. context_fill fm ~blocks:c.sc_blocks ~threads:c.sc_threads)
+      | None -> c.cx_count
+      | Some fm -> c.cx_count /. context_fill fm ~blocks:c.cx_blocks ~threads:c.cx_threads)
 
 (* gh-ocannl-2262: the register tile the launch sweep fits [issue_rate] and [fill_threads] on
    ([Calibrate.default_launch_geometries] takes it from here), and its shared-load cells per scalar
@@ -1573,37 +1549,19 @@ let reference_loads_per_op =
 (* Each context's shared loads beyond the reference reuse of its own scalar operations: the scalar
    (non-[Tile_mma]) operations of the launch contexts of its launch shape, whatever their chains.
    Contexts at or below the reference are dropped: the term only raises a leg. *)
-let excess_shared_loads (contexts : launch_context list) (loads : shared_load_context list) =
+let excess_shared_loads (contexts : launch_context list) (loads : context_count list) =
   List.filter_map loads ~f:(fun l ->
       let ops =
         List.sum
           (module Int)
           contexts
           ~f:(fun c ->
-            if c.lc_blocks = l.sl_blocks && c.lc_threads = l.sl_threads && not c.lc_tile_mma then
+            if c.lc_blocks = l.cx_blocks && c.lc_threads = l.cx_threads && not c.lc_tile_mma then
               c.lc_ops
             else 0)
       in
-      let excess = l.sl_loads -. (reference_loads_per_op *. Float.of_int ops) in
-      if Float.(excess > 0.) then Some { l with sl_loads = excess } else None)
-
-let filled_shared_loads ?fill_model (loads : shared_load_context list) =
-  List.sum
-    (module Float)
-    loads
-    ~f:(fun l ->
-      match fill_model with
-      | None -> l.sl_loads
-      | Some fm -> l.sl_loads /. context_fill fm ~blocks:l.sl_blocks ~threads:l.sl_threads)
-
-let filled_barriers ?fill_model (barriers : barrier_context list) =
-  List.sum
-    (module Float)
-    barriers
-    ~f:(fun b ->
-      match fill_model with
-      | None -> b.br_barriers
-      | Some fm -> b.br_barriers /. context_fill fm ~blocks:b.br_blocks ~threads:b.br_threads)
+      let excess = l.cx_count -. (reference_loads_per_op *. Float.of_int ops) in
+      if Float.(excess > 0.) then Some { l with cx_count = excess } else None)
 
 (* {2 Memory transactions — gh-ocannl-1600}
 
@@ -1701,16 +1659,11 @@ let memory_transactions ?(sector = transaction_sector_bytes) ~lane_width ~is_glo
     let b0 = max 1 block.(0) and b1 = max 1 block.(1) in
     fun l slot -> match slot with 0 -> l % b0 | 1 -> l / b0 % b1 | _ -> l / (b0 * b1)
   in
-  let tbl = Hashtbl.Poly.create () and order = ref [] in
-  let add key ~excess ~uncovered =
-    match Hashtbl.find tbl key with
-    | Some (e, u) ->
-        e := !e +. excess;
-        u := !u + uncovered
-    | None ->
-        Hashtbl.set tbl ~key ~data:(ref excess, ref uncovered);
-        order := key :: !order
+  let add, totals =
+    ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:(fun (e, u) (e', u') ->
+        (e +. e', u + u'))
   in
+  let add key ~excess ~uncovered = add key (excess, uncovered) in
   List.iter (Low_level.affine_accesses code) ~f:(fun (a : Tn.t Affine.access) ->
       if is_global a.a_tn && not a.a_whole then (
         let width (lo, hi) = max 0 (hi - lo + 1) in
@@ -1878,20 +1831,13 @@ let memory_transactions ?(sector = transaction_sector_bytes) ~lane_width ~is_glo
              excess := Float.max 0. (avg -. Float.of_int compact)));
         let executions = Float.of_int (!blocks * !serial) in
         add (!blocks, !threads) ~excess:(executions *. !excess) ~uncovered:(if known then 0 else 1)));
-  List.rev_map !order ~f:(fun ((b, t) as key) ->
-      let e, u = Hashtbl.find_exn tbl key in
-      { tx_blocks = b; tx_threads = t; tx_excess = !e; tx_uncovered = !u })
+  totals ~f:(fun (b, t) (e, u) ->
+      { tx_blocks = b; tx_threads = t; tx_excess = e; tx_uncovered = u })
 
-(* The excess transactions as the compute leg divides them by their rate: each context's over its
-   own fill under a launch model, as counted without one. *)
 let filled_transactions ?fill_model (contexts : transaction_context list) =
-  List.sum
-    (module Float)
-    contexts
-    ~f:(fun t ->
-      match fill_model with
-      | None -> t.tx_excess
-      | Some fm -> t.tx_excess /. context_fill fm ~blocks:t.tx_blocks ~threads:t.tx_threads)
+  filled ?fill_model
+    (List.map contexts ~f:(fun t ->
+         { cx_blocks = t.tx_blocks; cx_threads = t.tx_threads; cx_count = t.tx_excess }))
 
 (* gh-ocannl-1600: theoretical occupancy -- the occupancy calculator's, registers aside: the blocks
    of [block_threads] threads and [workgroup_bytes] workgroup bytes one multiprocessor keeps
@@ -1992,11 +1938,11 @@ type counts = {
   mma_flops : int;
   device_gathers : int;
   transactions : transaction_context list;
-  staged_copies : staged_copy_context list;
-  idle_copies : staged_copy_context list;
-  direct_loads : staged_copy_context list;
-  shared_loads : shared_load_context list;
-  barriers : barrier_context list;
+  staged_copies : context_count list;
+  idle_copies : context_count list;
+  direct_loads : context_count list;
+  shared_loads : context_count list;
+  barriers : context_count list;
   occupancy : float option;
 }
 [@@deriving sexp_of]
@@ -2104,55 +2050,15 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth (rates : rates) (counts :
         let with_gathers leg =
           match gathers with None -> leg | Some (_, g) -> leg +. (gathers_filled /. g)
         in
-        (* gh-ocannl-1600: the excess memory transactions, each context's over its own fill, at the
-           fitted transaction rate -- an addition that only raises the leg, and nothing at all
-           without a rate or without an excess. *)
-        let with_transactions leg =
-          match transaction_rate with
+        let fill_model = Option.map launch ~f:fst in
+        let filled = filled ?fill_model in
+        (* An addition that only raises the leg: [amount ()] at [rate], nothing without a positive
+           rate or a positive amount. *)
+        let add_term rate amount leg =
+          match rate with
           | Some rate when Float.(rate > 0.) ->
-              let excess =
-                filled_transactions ?fill_model:(Option.map launch ~f:fst) transactions
-              in
-              if Float.(excess > 0.) then leg +. (excess /. rate) else leg
-          | _ -> leg
-        in
-        (* gh-ocannl-1821/2279: operand delivery, each context's bytes over its own fill. The auto
-           gate compares both delivery paths at the same rate. *)
-        let with_operand_deliveries leg =
-          match staged_copy_rate with
-          | Some rate when Float.(rate > 0.) ->
-              let filled = filled_staged_bytes ?fill_model:(Option.map launch ~f:fst) in
-              let bytes = filled staged_copies +. filled direct_loads in
-              if Float.(bytes > 0.) then leg +. (bytes /. rate) else leg
-          | _ -> leg
-        in
-        (* gh-ocannl-2280: workgroup lanes left idle behind a partition guard on a staged copy, each
-           context's refused bytes over its own fill, at [staged_idle_rate] -- nothing without a
-           positive rate or guarded copies. *)
-        let with_staged_idle leg =
-          match staged_idle_rate with
-          | Some rate when Float.(rate > 0.) ->
-              let bytes = filled_staged_bytes ?fill_model:(Option.map launch ~f:fst) idle_copies in
-              if Float.(bytes > 0.) then leg +. (bytes /. rate) else leg
-          | _ -> leg
-        in
-        (* gh-ocannl-2262: the shared loads beyond the calibration tile's reuse
-           ({!excess_shared_loads}), each context's over its own fill, at the fitted shared-load
-           rate -- nothing without a rate or without an excess. *)
-        let with_shared_loads leg =
-          match shared_load_rate with
-          | Some rate when Float.(rate > 0.) ->
-              let loads = filled_shared_loads ?fill_model:(Option.map launch ~f:fst) shared_loads in
-              if Float.(loads > 0.) then leg +. (loads /. rate) else leg
-          | _ -> leg
-        in
-        (* gh-ocannl-2516: explicit [Workgroup_barrier] thread-barriers (each context's over its own
-           fill), at [barrier_rate] -- nothing without a positive rate or explicit barriers. *)
-        let with_barriers leg =
-          match barrier_rate with
-          | Some rate when Float.(rate > 0.) ->
-              let count = filled_barriers ?fill_model:(Option.map launch ~f:fst) barriers in
-              if Float.(count > 0.) then leg +. (count /. rate) else leg
+              let amount = amount () in
+              if Float.(amount > 0.) then leg +. (amount /. rate) else leg
           | _ -> leg
         in
         (* gh-ocannl-1600: the whole leg over the kernel's occupancy, where one is given below 1:
@@ -2160,37 +2066,53 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth (rates : rates) (counts :
         let with_occupancy leg =
           match occupancy with Some o when Float.(o > 0. && o < 1.) -> leg /. o | _ -> leg
         in
-        with_occupancy @@ with_barriers @@ with_shared_loads @@ with_staged_idle
-        @@ with_operand_deliveries @@ with_transactions
-        @@
-        match launch with
-        | Some (fm, contexts) ->
-            (* gh-ocannl-1479: scalar work at the issue rate times its contexts' fill. Tile-MMA work
-               runs where the [Tile_mma] statements sit, on the multiprocessors their launch covers:
-               accepted work at the matrix units' rate (gh-ocannl-1495), declined work (its scalar
-               fallback) at the issue rate, each times the [Tile_mma] contexts' fill. Unfilled, a
-               plain tensorized leaf -- its batch loops serial in a few blocks -- tied its [bgrid]
-               twin on Metal and was the pick, measured 12x slower. The saturating thread count is
-               the scalar sweep's; for the matrix units it is uncalibrated, and what orders plain
-               against [bgrid] is the blocks-over-multiprocessors factor. *)
-            let tile_ops =
-              List.sum (module Int) contexts ~f:(fun c -> if c.lc_tile_mma then c.lc_ops else 0)
-            in
-            let declined = Float.max 0. (Float.of_int tile_ops -. mma) in
-            let scalar = Float.max 0. (Float.of_int s.flops -. mma -. declined) in
-            with_gathers
-              ((filled_work fm contexts ~tile:false scalar
-               +. filled_work fm contexts ~tile:true declined)
-               /. issue
-              +. (mma_filled /. matrix))
-        | None ->
-            (* At the ceilings, the bound's own quotient: exact ties between candidates stay
-               exact. *)
-            if Float.(issue >= ceiling && matrix >= ceiling) then
-              with_gathers (Float.of_int s.flops /. ceiling)
-            else
-              let scalar = Float.of_int s.flops -. mma in
-              with_gathers ((scalar /. issue) +. (mma_filled /. matrix)))
+        let base =
+          match launch with
+          | Some (fm, contexts) ->
+              (* gh-ocannl-1479: scalar work at the issue rate times its contexts' fill. Tile-MMA
+                 work runs where the [Tile_mma] statements sit, on the multiprocessors their launch
+                 covers: accepted work at the matrix units' rate (gh-ocannl-1495), declined work
+                 (its scalar fallback) at the issue rate, each times the [Tile_mma] contexts' fill.
+                 Unfilled, a plain tensorized leaf -- its batch loops serial in a few blocks -- tied
+                 its [bgrid] twin on Metal and was the pick, measured 12x slower. The saturating
+                 thread count is the scalar sweep's; for the matrix units it is uncalibrated, and
+                 what orders plain against [bgrid] is the blocks-over-multiprocessors factor. *)
+              let tile_ops =
+                List.sum (module Int) contexts ~f:(fun c -> if c.lc_tile_mma then c.lc_ops else 0)
+              in
+              let declined = Float.max 0. (Float.of_int tile_ops -. mma) in
+              let scalar = Float.max 0. (Float.of_int s.flops -. mma -. declined) in
+              with_gathers
+                ((filled_work fm contexts ~tile:false scalar
+                 +. filled_work fm contexts ~tile:true declined)
+                 /. issue
+                +. (mma_filled /. matrix))
+          | None ->
+              (* At the ceilings, the bound's own quotient: exact ties between candidates stay
+                 exact. *)
+              if Float.(issue >= ceiling && matrix >= ceiling) then
+                with_gathers (Float.of_int s.flops /. ceiling)
+              else
+                let scalar = Float.of_int s.flops -. mma in
+                with_gathers ((scalar /. issue) +. (mma_filled /. matrix))
+        in
+        base
+        (* gh-ocannl-1600: the excess memory transactions, each context's over its own fill, at the
+           fitted transaction rate. *)
+        |> add_term transaction_rate (fun () -> filled_transactions ?fill_model transactions)
+        (* gh-ocannl-1821/2279: operand delivery, each context's bytes over its own fill. The auto
+           gate compares both delivery paths at the same rate. *)
+        |> add_term staged_copy_rate (fun () -> filled staged_copies +. filled direct_loads)
+        (* gh-ocannl-2280: workgroup lanes left idle behind a partition guard on a staged copy, each
+           context's refused bytes over its own fill. *)
+        |> add_term staged_idle_rate (fun () -> filled idle_copies)
+        (* gh-ocannl-2262: the shared loads beyond the calibration tile's reuse
+           ({!excess_shared_loads}), each context's over its own fill. *)
+        |> add_term shared_load_rate (fun () -> filled shared_loads)
+        (* gh-ocannl-2516: explicit [Workgroup_barrier] thread-barriers, each context's over its own
+           fill. *)
+        |> add_term barrier_rate (fun () -> filled barriers)
+        |> with_occupancy)
   in
   { compute; memory }
 
@@ -2212,16 +2134,10 @@ type operand_load =
   | Gather of { elt_bytes : int }
 [@@deriving sexp_of, equal]
 
-(* A [Tile_mma] operand's space and layout as the renderer classifies them: workgroup-shared when
-   the schedule placed the node there, per-thread when its placement is [Local], device otherwise;
+(* A [Tile_mma] operand's space and layout as the renderer classifies them: its {!node_space};
    [`Swizzled_b128] for a [Swizzle_b128] entry of [optimized.swizzled]. *)
 let operand_place (opt : Low_level.optimized) (tn : Tn.t) : Backend_intf.mma_operand_place =
-  let space =
-    if Set.mem opt.Low_level.workgroup_shared tn then `Shared
-    else if Tn.Placements.is_local_peek opt.Low_level.optimize_ctx.Low_level.placements tn then
-      `Thread
-    else `Device
-  in
+  let space = node_space opt tn in
   let layout =
     match Map.find opt.Low_level.swizzled tn with
     | Some Low_level.Swizzle_b128 -> `Swizzled_b128
@@ -2287,7 +2203,8 @@ type mma_site = {
     option;
 }
 
-let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list =
+let tile_mma_scopes ~(capabilities : Backend_intf.codegen_capabilities) (opt : Low_level.optimized)
+    : mma_site list =
   let prec tn = Lazy.force tn.Tn.storage_prec in
   let layout tn ~ld ~idcs =
     Low_level.mma_operand_layout
@@ -2359,7 +2276,8 @@ let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list
           with
           | Some a, Some b, own -> (
               let accepts ~fragment_target ~d =
-                operand_accepts ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n ~k ~fragment_target ~d ~a ~b
+                capabilities.mma_accepts ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n ~k ~fragment_target
+                  ~d ~a ~b
               in
               let on_its_own =
                 Option.bind own ~f:(fun own ->
@@ -2393,10 +2311,10 @@ let tile_mma_scopes ~operand_accepts (opt : Low_level.optimized) : mma_site list
    place, load form and per-lane instructions per execution -- [None] where the statement is
    declined or its arm undescribed. The one description both the operand-load count and the
    device-gather count (gh-ocannl-1495) read. *)
-let tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads
+let tile_mma_operand_forms ~(capabilities : Backend_intf.codegen_capabilities)
     (opt : Low_level.optimized) =
   let prec tn = Lazy.force tn.Tn.storage_prec in
-  List.map (tile_mma_scopes ~operand_accepts opt)
+  List.map (tile_mma_scopes ~capabilities opt)
     ~f:(fun { ms_stmt; ms_scale = scale; ms_lanes = lanes; ms_scope = scope } ->
       match ms_stmt with
       | Low_level.Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; ta; tb; m; n; k; _ } -> (
@@ -2404,8 +2322,9 @@ let tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads
           let description =
             Option.map scope ~f:(fun (scope, a_place, b_place) ->
                 ( (a_place, b_place),
-                  operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a:a_place ~b:b_place,
-                  operand_fragments ~a_prec ~b_prec ~d_prec ~scope ))
+                  capabilities.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a:a_place
+                    ~b:b_place,
+                  capabilities.mma_operand_fragments ~a_prec ~b_prec ~d_prec ~scope ))
           in
           match description with
           | Some ((a_place, b_place), ldmatrix, Some fragments) ->
@@ -2416,9 +2335,9 @@ let tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads
           | Some (_, _, None) | None -> None)
       | _ -> None)
 
-let tile_mma_operand_loads ~operand_accepts ~operand_fragments ~operand_loads opt =
+let tile_mma_operand_loads ~capabilities opt =
   List.map
-    (tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads opt)
+    (tile_mma_operand_forms ~capabilities opt)
     ~f:
       (Option.map ~f:(fun (executions, operands) ->
            (executions, List.sum (module Int) operands ~f:(fun (_, _, loads) -> loads))))
@@ -2427,10 +2346,10 @@ let tile_mma_operand_loads ~operand_accepts ~operand_fragments ~operand_loads op
    from device memory -- operands the arm gathers element by element ([Gather]) from a [`Device]
    place -- in the operand-load count's unit. A declined or undescribed statement adds nothing: its
    pricing is the score's as before. *)
-let device_operand_gathers ~operand_accepts ~operand_fragments ~operand_loads opt =
+let device_operand_gathers ~capabilities opt =
   List.sum
     (module Int)
-    (tile_mma_operand_forms ~operand_accepts ~operand_fragments ~operand_loads opt)
+    (tile_mma_operand_forms ~capabilities opt)
     ~f:(function
       | None -> 0
       | Some (executions, operands) ->
@@ -2441,13 +2360,13 @@ let device_operand_gathers ~operand_accepts ~operand_fragments ~operand_loads op
               ~f:(fun (((space, _) : Backend_intf.mma_operand_place), form, loads) ->
                 match (space, form) with `Device, Gather _ -> loads | _ -> 0))
 
-let accepted_tile_mma_flops ~operand_accepts (opt : Low_level.optimized) =
+let accepted_tile_mma_flops ~capabilities (opt : Low_level.optimized) =
   List.sum
     (module Int)
-    (tile_mma_scopes ~operand_accepts opt)
+    (tile_mma_scopes ~capabilities opt)
     ~f:(fun { ms_stmt; ms_scale; ms_lanes; ms_scope } ->
       match (ms_stmt, ms_scope) with
-      | Low_level.Tile_mma { m; n; k; _ }, Some _ -> ms_scale / ms_lanes * (2 * m * n * k)
+      | Low_level.Tile_mma { m; n; k; _ }, Some _ -> ms_scale / ms_lanes * tile_mma_ops ~m ~n ~k
       | _ -> 0)
 
 type load_count = No_tile_mma | Undescribed | Loads of int [@@deriving sexp_of, equal]
@@ -2461,8 +2380,8 @@ let combine_load_counts counts =
     | [] -> No_tile_mma
     | ns -> Loads (List.sum (module Int) ns ~f:Fn.id)
 
-let operand_load_count ~operand_accepts ~operand_fragments ~operand_loads opt =
-  match tile_mma_operand_loads ~operand_accepts ~operand_fragments ~operand_loads opt with
+let operand_load_count ~capabilities opt =
+  match tile_mma_operand_loads ~capabilities opt with
   | [] -> No_tile_mma
   | sites when List.exists sites ~f:Option.is_none -> Undescribed
   | sites ->
@@ -2587,6 +2506,21 @@ module Calibration = struct
      is the schema's single owner: rows are emitted through [to_line] (Autotune) and read back
      through [of_line] (tools/fit_envelope.exe), so writer and reader cannot drift apart. *)
 
+  type admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
+  [@@deriving equal, enumerate]
+
+  let admission_name = function
+    | Admitted -> "admitted"
+    | Refused_unbatched -> "refused_unbatched"
+    | Refused_contended -> "refused_contended"
+    | Refused_unreadable -> "refused_unreadable"
+
+  (* A row's diagnostic sexp shows the admission as the TSV spells it. *)
+  let sexp_of_admission a = Sexp.Atom (admission_name a)
+
+  let admission_of_name s =
+    List.find all_of_admission ~f:(fun a -> String.equal (admission_name a) s)
+
   type row = {
     backend : string;
     digest : string;
@@ -2605,12 +2539,12 @@ module Calibration = struct
     flops_approx : bool;
     bytes_approx : bool;
     opaque : bool;
-    admission : string;
+    admission : admission;
     settle : string;
   }
   [@@deriving sexp_of]
 
-  let is_admitted r = String.equal r.admission "admitted" && Option.is_some r.measured_ms
+  let is_admitted r = equal_admission r.admission Admitted && Option.is_some r.measured_ms
 
   (* Milliseconds are serialized FLOORED at the 6th decimal (not rounded to nearest): a stored time
      never exceeds the true measurement, so constants fit from the file remain conservative with
@@ -2631,29 +2565,39 @@ module Calibration = struct
       (cell (r.label [@label_read "a calibration row's own candidate label, not a node's"]))
       (match r.measured_ms with Some ms -> Printf.sprintf "%.6f" (floor6 ms) | None -> "")
       (match r.model_ms with Some m -> Printf.sprintf "%.6f" (floor6 m) | None -> "")
-      r.kernels r.flops r.bytes r.flops_approx r.bytes_approx r.opaque (cell r.admission)
+      r.kernels r.flops r.bytes r.flops_approx r.bytes_approx r.opaque (admission_name r.admission)
       (cell r.settle)
 
+  (* The Stdlib parsers accept what Base's do and raise only [Failure]: Base's wrappers re-raise
+     every exception, [Out_of_memory] and [Sys.Break] included, as a parse failure, which [of_line]
+     would read as a malformed row. *)
+  let parse_float = Stdlib.float_of_string
+  let parse_int = Stdlib.int_of_string
+
   let parse_finite_float s =
-    let f = Float.of_string s in
+    let f = parse_float s in
     if Float.is_finite f then f else invalid_arg "non-finite float"
 
   let of_line line =
     let build backend digest routine label measured model kernels flops bytes flops_approx
         bytes_approx opaque admission settle =
       try
+        let admission =
+          match admission with
+          | Some admission -> admission
+          | None -> invalid_arg "unrecognized admission"
+        in
         let measured_ms =
           match admission with
-          | "admitted" ->
+          | Admitted ->
               if String.is_empty measured then invalid_arg "missing measured_ms"
               else Some (parse_finite_float measured)
-          | "refused_unbatched" | "refused_contended" | "refused_unreadable" ->
+          | Refused_unbatched | Refused_contended | Refused_unreadable ->
               if (not (String.is_empty measured)) || String.is_empty settle then
                 invalid_arg "invalid refused calibration row"
               else None
-          | _ -> invalid_arg "unrecognized admission"
         in
-        let model_ms = if String.is_empty model then None else Some (Float.of_string model) in
+        let model_ms = if String.is_empty model then None else Some (parse_float model) in
         Some
           {
             backend;
@@ -2662,16 +2606,16 @@ module Calibration = struct
             label;
             measured_ms;
             model_ms;
-            kernels = Int.of_string kernels;
-            flops = Int.of_string flops;
-            bytes = Int.of_string bytes;
+            kernels = parse_int kernels;
+            flops = parse_int flops;
+            bytes = parse_int bytes;
             flops_approx = Bool.of_string flops_approx;
             bytes_approx = Bool.of_string bytes_approx;
             opaque = Bool.of_string opaque;
             admission;
             settle;
           }
-      with _ -> None
+      with Invalid_argument _ | Failure _ -> None
     in
     match String.split line ~on:'\t' with
     | [
@@ -2691,7 +2635,7 @@ module Calibration = struct
      settle;
     ] ->
         build backend digest routine label measured model kernels flops bytes flops_approx
-          bytes_approx opaque admission settle
+          bytes_approx opaque (admission_of_name admission) settle
     (* Rows recorded before the admission and settle columns (gh-ocannl-2523): all were admitted. *)
     | [
      backend;
@@ -2708,7 +2652,7 @@ module Calibration = struct
      opaque;
     ] ->
         build backend digest routine label measured model kernels flops bytes flops_approx
-          bytes_approx opaque "admitted" ""
+          bytes_approx opaque (Some Admitted) ""
     (* Rows recorded before the routine column (gh-ocannl-635). Unlike the 9-column rows that
        predate the approx flags, these carry everything a leg needs to prove its counts exact, so
        they still fit — they just cannot name the computation they measured. *)
@@ -2726,7 +2670,7 @@ module Calibration = struct
      opaque;
     ] ->
         build backend digest "" label measured model kernels flops bytes flops_approx bytes_approx
-          opaque "admitted" ""
+          opaque (Some Admitted) ""
     | _ -> None
 
   (* How a row names itself in a report: the tuned computation, then the candidate within it. *)
@@ -2753,17 +2697,9 @@ module Calibration = struct
   let fit rows =
     (* Refused rows carry per-candidate attribution in the TSV and have no admitted measurement. *)
     let rows = List.filter rows ~f:is_admitted in
-    let by_backend = Hashtbl.create (module String) in
-    let order = ref [] in
-    List.iter rows ~f:(fun r ->
-        let cell =
-          Hashtbl.find_or_add by_backend r.backend ~default:(fun () ->
-              order := r.backend :: !order;
-              ref [])
-        in
-        cell := r :: !cell);
-    List.rev_map !order ~f:(fun backend ->
-        let rows = List.rev !(Hashtbl.find_exn by_backend backend) in
+    let add, by_backend = ordered_groups (Hashtbl.create (module String)) in
+    List.iter rows ~f:(fun r -> add r.backend r);
+    by_backend ~f:(fun backend rows ->
         (* Each leg fits from the rows where THAT leg's counts are exact (and non-opaque, positively
            timed): guards-taken / union over-counting can "achieve" a counts/time ratio far above
            any hardware peak, and letting it drive a maximum would inflate the envelope machine-wide

@@ -256,7 +256,11 @@ type batch_settle =
   | Cap_unresolved
   | Budget_exhausted
 
-type batch_admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
+type batch_admission = Ir.Cost_model.Calibration.admission =
+  | Admitted
+  | Refused_unbatched
+  | Refused_contended
+  | Refused_unreadable
 
 (* The spellings the benchmark trace and result line use, one per constructor. *)
 let batch_settle_name = function
@@ -272,11 +276,7 @@ let batch_settle_name = function
   | Cap_unresolved -> "cap_unresolved"
   | Budget_exhausted -> "budget_exhausted"
 
-let batch_admission_name = function
-  | Admitted -> "admitted"
-  | Refused_unbatched -> "refused_unbatched"
-  | Refused_contended -> "refused_contended"
-  | Refused_unreadable -> "refused_unreadable"
+let batch_admission_name = Ir.Cost_model.Calibration.admission_name
 
 (* The one admission verdict for a timing window, naming the cause of a refusal (gh-ocannl-1517). An
    unreadable reading is named before contention: a non-positive minimum is also the dispersion
@@ -3532,10 +3532,10 @@ type kernel_legs = {
   kl_idle_bytes : float;
   kl_shared_loads : float;
   kl_barriers : float;
-      (** gh-ocannl-1821/2280/2262/2516: the operand staging copies' bytes
-          ({!Ir.Cost_model.filled_staged_bytes}, 0 where no copy rate prices them), the
-          partition-guarded workgroup idle bytes, excess shared loads, and explicit workgroup
-          thread-barriers (each counted where priced or requested). *)
+      (** gh-ocannl-1821/2280/2262/2516: the operand staging copies' bytes ({!Ir.Cost_model.filled},
+          0 where no copy rate prices them), the partition-guarded workgroup idle bytes, excess
+          shared loads, and explicit workgroup thread-barriers (each counted where priced or
+          requested). *)
   kl_workgroup_bytes : int;
   kl_block_threads : int;
       (** The kernel's static workgroup-shared bytes ({!Sched.workgroup_memory_bytes}; 0 without
@@ -3607,9 +3607,7 @@ let kernel_counts ?capabilities ~(limits : Ir.Backend_intf.hardware_limits) ~(ra
   let mma_flops, device_gathers =
     Option.value_map capabilities ~default:(0, 0)
       ~f:(fun (c : Ir.Backend_intf.codegen_capabilities) ->
-        ( CM.accepted_tile_mma_flops ~operand_accepts:c.mma_accepts o,
-          CM.device_operand_gathers ~operand_accepts:c.mma_accepts
-            ~operand_fragments:c.mma_operand_fragments ~operand_loads:c.mma_operand_loads o ))
+        (CM.accepted_tile_mma_flops ~capabilities:c o, CM.device_operand_gathers ~capabilities:c o))
   in
   let workgroup_bytes =
     Option.value_map capabilities ~default:0 ~f:(fun capabilities ->
@@ -3729,10 +3727,10 @@ let segments_legs ?capabilities ?rates ?(count_transactions = false) ?(price_dir
                 kl_transactions_uncovered =
                   List.sum (module Int) counts.CM.transactions ~f:(fun t -> t.CM.tx_uncovered);
                 kl_transactions_by_sector;
-                kl_staged_bytes = CM.filled_staged_bytes ?fill_model counts.CM.staged_copies;
-                kl_idle_bytes = CM.filled_staged_bytes ?fill_model counts.CM.idle_copies;
-                kl_shared_loads = CM.filled_shared_loads ?fill_model counts.CM.shared_loads;
-                kl_barriers = CM.filled_barriers ?fill_model counts.CM.barriers;
+                kl_staged_bytes = CM.filled ?fill_model counts.CM.staged_copies;
+                kl_idle_bytes = CM.filled ?fill_model counts.CM.idle_copies;
+                kl_shared_loads = CM.filled ?fill_model counts.CM.shared_loads;
+                kl_barriers = CM.filled ?fill_model counts.CM.barriers;
                 kl_workgroup_bytes = workgroup_bytes;
                 kl_block_threads = block_threads;
                 kl_occupancy = Option.value counts.CM.occupancy ~default:1.;
@@ -4229,7 +4227,7 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
           flops_approx;
           bytes_approx;
           opaque;
-          admission = batch_admission_name Admitted;
+          admission = Admitted;
           settle = batch_settle_name settle;
         })
 
@@ -4263,7 +4261,7 @@ let emit_calibration ~backend ~device ~limits ~routine ~label ~digest ~settle ~t
             flops_approx;
             bytes_approx;
             opaque;
-            admission = batch_admission_name (timing_admission timing_result);
+            admission = timing_admission timing_result;
             settle = batch_settle_name settle;
           }
 
@@ -5645,9 +5643,7 @@ let geometry_lattice_enabled =
    arms: their load rule and fragment structure. *)
 let model_operand_loads ~(capabilities : Ir.Backend_intf.codegen_capabilities) (opt : LL.optimized)
     =
-  CM.operand_load_count ~operand_accepts:capabilities.mma_accepts
-    ~operand_fragments:capabilities.mma_operand_fragments
-    ~operand_loads:capabilities.mma_operand_loads opt
+  CM.operand_load_count ~capabilities opt
 
 (* The branch-and-bound walk over the factored matmul family (gh-ocannl-514 phase 4), shared by
    [model_default] and the tests that drive it with stand-in limits and load rules: verdict-carrying
@@ -5659,15 +5655,15 @@ let model_operand_loads ~(capabilities : Ir.Backend_intf.codegen_capabilities) (
    the claiming family's root level (gh-ocannl-613), below the combined view's [family] root whose
    other child is refuted (gh-ocannl-1488), so they compete inside the walk, after the unfused
    leaves and at the threshold those tightened to, with the same bound and on the same stats ledger.
-   Leaves whose scores tie exactly are ordered by their tile-MMA operand loads under [operand_loads]
-   (gh-ocannl-1254, {!model_operand_loads}): fewer load instructions win, so a staged twin that
-   brings its operands in through [ldmatrix] beats its gathering twin of equal flops and bytes; a
-   leaf with no tile-MMA site has no count and stays out of the comparison (its operands load by
-   paths the count does not see), and the incumbent still wins every tie. The walk covers whichever
-   family claims the lowering ({!sketch_family_tree}): the conv family is a tree under the same
-   fusion root since gh-ocannl-697, and since gh-ocannl-1489 its committed row geometries raise the
-   bound by their two staged operand tiles' certain traffic, so conv geometry subtrees fathom as
-   matmul ones do. [None] = neither family has a site. *)
+   Leaves whose scores tie exactly are ordered by their tile-MMA operand loads under
+   [mma_operand_loads] (gh-ocannl-1254, {!model_operand_loads}): fewer load instructions win, so a
+   staged twin that brings its operands in through [ldmatrix] beats its gathering twin of equal
+   flops and bytes; a leaf with no tile-MMA site has no count and stays out of the comparison (its
+   operands load by paths the count does not see), and the incumbent still wins every tie. The walk
+   covers whichever family claims the lowering ({!sketch_family_tree}): the conv family is a tree
+   under the same fusion root since gh-ocannl-697, and since gh-ocannl-1489 its committed row
+   geometries raise the bound by their two staged operand tiles' certain traffic, so conv geometry
+   subtrees fathom as matmul ones do. [None] = neither family has a site. *)
 let model_family_search ?(on_rejected = fun () -> ()) ?(admit = fun _ -> true)
     ?(on_excluded = fun () -> ()) ?(coalesced = false) ~capabilities ~is_gpu ~is_cpu ~limits
     ~static_indices ~peak_flops ~peak_memory_bandwidth ~score ~incumbent (base_opt : LL.optimized) =

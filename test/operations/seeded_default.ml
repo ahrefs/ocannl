@@ -837,13 +837,10 @@ let () =
             (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp wg_base)
             (Ir.Low_level.hermetic_copy ~optimize_ctx:wg_base.optimize_ctx wg_base)
         in
-        let is_staged tn =
-          Set.mem post.workgroup_shared tn
-          && (not (Set.mem post.simdgroup_fragments tn))
-          && not (Set.mem post.masked_fragments tn)
+        let census =
+          Ir.Cost_model.operand_census ~is_staged:(Ir.Cost_model.staged_in post) post.llc
         in
-        let census = Ir.Cost_model.operand_census ~is_staged post.llc in
-        List.sum (module Float) census.oc_idle ~f:(fun c -> c.Ir.Cost_model.sc_bytes)
+        List.sum (module Float) census.oc_idle ~f:(fun c -> c.Ir.Cost_model.cx_count)
   in
   p "gh2516: guarded wgrad 64x64x8/4x4 leaf reports strictly positive staged_idle_copies"
     Float.(wg_idle_bytes > 0.);
