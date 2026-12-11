@@ -1293,21 +1293,14 @@ let launch_fill fm contexts =
    body and a hoisted scope's body start afresh; a guard does not (its statements run in the same
    iteration). Each distinct cell counts at its first read's executions. *)
 
-type staged_copy_context = { sc_blocks : int; sc_threads : int; sc_bytes : float }
-[@@deriving sexp_of]
-
-type shared_load_context = { sl_blocks : int; sl_threads : int; sl_loads : float }
-[@@deriving sexp_of]
-
-type barrier_context = { br_blocks : int; br_threads : int; br_barriers : float }
-[@@deriving sexp_of]
+type context_count = { cx_blocks : int; cx_threads : int; cx_count : float } [@@deriving sexp_of]
 
 type operand_census = {
-  oc_staged : staged_copy_context list;
-  oc_idle : staged_copy_context list;
-  oc_direct : staged_copy_context list;
-  oc_shared : shared_load_context list;
-  oc_barriers : barrier_context list;
+  oc_staged : context_count list;
+  oc_idle : context_count list;
+  oc_direct : context_count list;
+  oc_shared : context_count list;
+  oc_barriers : context_count list;
 }
 
 let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (code : Low_level.t)
@@ -1338,7 +1331,7 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
       in
       let contexts () =
         List.rev_map !order ~f:(fun ((b, t) as key) ->
-            { sc_blocks = b; sc_threads = t; sc_bytes = !(Hashtbl.find_exn tbl key) })
+            { cx_blocks = b; cx_threads = t; cx_count = !(Hashtbl.find_exn tbl key) })
       in
       (add, contexts)
     in
@@ -1538,26 +1531,20 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
       oc_staged = staged ();
       oc_idle = idle ();
       oc_direct = Option.value_map direct ~default:[] ~f:(fun (_, (_, contexts)) -> contexts ());
-      oc_shared =
-        Option.value_map shared_tally ~default:[] ~f:(fun (_, contexts) ->
-            List.map (contexts ()) ~f:(fun c ->
-                { sl_blocks = c.sc_blocks; sl_threads = c.sc_threads; sl_loads = c.sc_bytes }));
-      oc_barriers =
-        Option.value_map barrier_tally ~default:[] ~f:(fun (_, contexts) ->
-            List.map (contexts ()) ~f:(fun c ->
-                { br_blocks = c.sc_blocks; br_threads = c.sc_threads; br_barriers = c.sc_bytes }));
+      oc_shared = Option.value_map shared_tally ~default:[] ~f:(fun (_, contexts) -> contexts ());
+      oc_barriers = Option.value_map barrier_tally ~default:[] ~f:(fun (_, contexts) -> contexts ());
     }
 
-(* The staged bytes as the compute leg divides them by the copy rate: each context's over its own
-   fill under a fill model, as counted without one. *)
-let filled_staged_bytes ?fill_model (copies : staged_copy_context list) =
+(* The counts as the compute leg divides them by their rate: each context's over its own fill under
+   a fill model, as counted without one. *)
+let filled ?fill_model (counts : context_count list) =
   List.sum
     (module Float)
-    copies
+    counts
     ~f:(fun c ->
       match fill_model with
-      | None -> c.sc_bytes
-      | Some fm -> c.sc_bytes /. context_fill fm ~blocks:c.sc_blocks ~threads:c.sc_threads)
+      | None -> c.cx_count
+      | Some fm -> c.cx_count /. context_fill fm ~blocks:c.cx_blocks ~threads:c.cx_threads)
 
 (* gh-ocannl-2262: the register tile the launch sweep fits [issue_rate] and [fill_threads] on
    ([Calibrate.default_launch_geometries] takes it from here), and its shared-load cells per scalar
@@ -1573,37 +1560,19 @@ let reference_loads_per_op =
 (* Each context's shared loads beyond the reference reuse of its own scalar operations: the scalar
    (non-[Tile_mma]) operations of the launch contexts of its launch shape, whatever their chains.
    Contexts at or below the reference are dropped: the term only raises a leg. *)
-let excess_shared_loads (contexts : launch_context list) (loads : shared_load_context list) =
+let excess_shared_loads (contexts : launch_context list) (loads : context_count list) =
   List.filter_map loads ~f:(fun l ->
       let ops =
         List.sum
           (module Int)
           contexts
           ~f:(fun c ->
-            if c.lc_blocks = l.sl_blocks && c.lc_threads = l.sl_threads && not c.lc_tile_mma then
+            if c.lc_blocks = l.cx_blocks && c.lc_threads = l.cx_threads && not c.lc_tile_mma then
               c.lc_ops
             else 0)
       in
-      let excess = l.sl_loads -. (reference_loads_per_op *. Float.of_int ops) in
-      if Float.(excess > 0.) then Some { l with sl_loads = excess } else None)
-
-let filled_shared_loads ?fill_model (loads : shared_load_context list) =
-  List.sum
-    (module Float)
-    loads
-    ~f:(fun l ->
-      match fill_model with
-      | None -> l.sl_loads
-      | Some fm -> l.sl_loads /. context_fill fm ~blocks:l.sl_blocks ~threads:l.sl_threads)
-
-let filled_barriers ?fill_model (barriers : barrier_context list) =
-  List.sum
-    (module Float)
-    barriers
-    ~f:(fun b ->
-      match fill_model with
-      | None -> b.br_barriers
-      | Some fm -> b.br_barriers /. context_fill fm ~blocks:b.br_blocks ~threads:b.br_threads)
+      let excess = l.cx_count -. (reference_loads_per_op *. Float.of_int ops) in
+      if Float.(excess > 0.) then Some { l with cx_count = excess } else None)
 
 (* {2 Memory transactions — gh-ocannl-1600}
 
@@ -1882,16 +1851,10 @@ let memory_transactions ?(sector = transaction_sector_bytes) ~lane_width ~is_glo
       let e, u = Hashtbl.find_exn tbl key in
       { tx_blocks = b; tx_threads = t; tx_excess = !e; tx_uncovered = !u })
 
-(* The excess transactions as the compute leg divides them by their rate: each context's over its
-   own fill under a launch model, as counted without one. *)
 let filled_transactions ?fill_model (contexts : transaction_context list) =
-  List.sum
-    (module Float)
-    contexts
-    ~f:(fun t ->
-      match fill_model with
-      | None -> t.tx_excess
-      | Some fm -> t.tx_excess /. context_fill fm ~blocks:t.tx_blocks ~threads:t.tx_threads)
+  filled ?fill_model
+    (List.map contexts ~f:(fun t ->
+         { cx_blocks = t.tx_blocks; cx_threads = t.tx_threads; cx_count = t.tx_excess }))
 
 (* gh-ocannl-1600: theoretical occupancy -- the occupancy calculator's, registers aside: the blocks
    of [block_threads] threads and [workgroup_bytes] workgroup bytes one multiprocessor keeps
@@ -1992,11 +1955,11 @@ type counts = {
   mma_flops : int;
   device_gathers : int;
   transactions : transaction_context list;
-  staged_copies : staged_copy_context list;
-  idle_copies : staged_copy_context list;
-  direct_loads : staged_copy_context list;
-  shared_loads : shared_load_context list;
-  barriers : barrier_context list;
+  staged_copies : context_count list;
+  idle_copies : context_count list;
+  direct_loads : context_count list;
+  shared_loads : context_count list;
+  barriers : context_count list;
   occupancy : float option;
 }
 [@@deriving sexp_of]
@@ -2104,55 +2067,15 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth (rates : rates) (counts :
         let with_gathers leg =
           match gathers with None -> leg | Some (_, g) -> leg +. (gathers_filled /. g)
         in
-        (* gh-ocannl-1600: the excess memory transactions, each context's over its own fill, at the
-           fitted transaction rate -- an addition that only raises the leg, and nothing at all
-           without a rate or without an excess. *)
-        let with_transactions leg =
-          match transaction_rate with
+        let fill_model = Option.map launch ~f:fst in
+        let filled = filled ?fill_model in
+        (* An addition that only raises the leg: [amount ()] at [rate], nothing without a positive
+           rate or a positive amount. *)
+        let add_term rate amount leg =
+          match rate with
           | Some rate when Float.(rate > 0.) ->
-              let excess =
-                filled_transactions ?fill_model:(Option.map launch ~f:fst) transactions
-              in
-              if Float.(excess > 0.) then leg +. (excess /. rate) else leg
-          | _ -> leg
-        in
-        (* gh-ocannl-1821/2279: operand delivery, each context's bytes over its own fill. The auto
-           gate compares both delivery paths at the same rate. *)
-        let with_operand_deliveries leg =
-          match staged_copy_rate with
-          | Some rate when Float.(rate > 0.) ->
-              let filled = filled_staged_bytes ?fill_model:(Option.map launch ~f:fst) in
-              let bytes = filled staged_copies +. filled direct_loads in
-              if Float.(bytes > 0.) then leg +. (bytes /. rate) else leg
-          | _ -> leg
-        in
-        (* gh-ocannl-2280: workgroup lanes left idle behind a partition guard on a staged copy, each
-           context's refused bytes over its own fill, at [staged_idle_rate] -- nothing without a
-           positive rate or guarded copies. *)
-        let with_staged_idle leg =
-          match staged_idle_rate with
-          | Some rate when Float.(rate > 0.) ->
-              let bytes = filled_staged_bytes ?fill_model:(Option.map launch ~f:fst) idle_copies in
-              if Float.(bytes > 0.) then leg +. (bytes /. rate) else leg
-          | _ -> leg
-        in
-        (* gh-ocannl-2262: the shared loads beyond the calibration tile's reuse
-           ({!excess_shared_loads}), each context's over its own fill, at the fitted shared-load
-           rate -- nothing without a rate or without an excess. *)
-        let with_shared_loads leg =
-          match shared_load_rate with
-          | Some rate when Float.(rate > 0.) ->
-              let loads = filled_shared_loads ?fill_model:(Option.map launch ~f:fst) shared_loads in
-              if Float.(loads > 0.) then leg +. (loads /. rate) else leg
-          | _ -> leg
-        in
-        (* gh-ocannl-2516: explicit [Workgroup_barrier] thread-barriers (each context's over its own
-           fill), at [barrier_rate] -- nothing without a positive rate or explicit barriers. *)
-        let with_barriers leg =
-          match barrier_rate with
-          | Some rate when Float.(rate > 0.) ->
-              let count = filled_barriers ?fill_model:(Option.map launch ~f:fst) barriers in
-              if Float.(count > 0.) then leg +. (count /. rate) else leg
+              let amount = amount () in
+              if Float.(amount > 0.) then leg +. (amount /. rate) else leg
           | _ -> leg
         in
         (* gh-ocannl-1600: the whole leg over the kernel's occupancy, where one is given below 1:
@@ -2160,37 +2083,53 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth (rates : rates) (counts :
         let with_occupancy leg =
           match occupancy with Some o when Float.(o > 0. && o < 1.) -> leg /. o | _ -> leg
         in
-        with_occupancy @@ with_barriers @@ with_shared_loads @@ with_staged_idle
-        @@ with_operand_deliveries @@ with_transactions
-        @@
-        match launch with
-        | Some (fm, contexts) ->
-            (* gh-ocannl-1479: scalar work at the issue rate times its contexts' fill. Tile-MMA work
-               runs where the [Tile_mma] statements sit, on the multiprocessors their launch covers:
-               accepted work at the matrix units' rate (gh-ocannl-1495), declined work (its scalar
-               fallback) at the issue rate, each times the [Tile_mma] contexts' fill. Unfilled, a
-               plain tensorized leaf -- its batch loops serial in a few blocks -- tied its [bgrid]
-               twin on Metal and was the pick, measured 12x slower. The saturating thread count is
-               the scalar sweep's; for the matrix units it is uncalibrated, and what orders plain
-               against [bgrid] is the blocks-over-multiprocessors factor. *)
-            let tile_ops =
-              List.sum (module Int) contexts ~f:(fun c -> if c.lc_tile_mma then c.lc_ops else 0)
-            in
-            let declined = Float.max 0. (Float.of_int tile_ops -. mma) in
-            let scalar = Float.max 0. (Float.of_int s.flops -. mma -. declined) in
-            with_gathers
-              ((filled_work fm contexts ~tile:false scalar
-               +. filled_work fm contexts ~tile:true declined)
-               /. issue
-              +. (mma_filled /. matrix))
-        | None ->
-            (* At the ceilings, the bound's own quotient: exact ties between candidates stay
-               exact. *)
-            if Float.(issue >= ceiling && matrix >= ceiling) then
-              with_gathers (Float.of_int s.flops /. ceiling)
-            else
-              let scalar = Float.of_int s.flops -. mma in
-              with_gathers ((scalar /. issue) +. (mma_filled /. matrix)))
+        let base =
+          match launch with
+          | Some (fm, contexts) ->
+              (* gh-ocannl-1479: scalar work at the issue rate times its contexts' fill. Tile-MMA
+                 work runs where the [Tile_mma] statements sit, on the multiprocessors their launch
+                 covers: accepted work at the matrix units' rate (gh-ocannl-1495), declined work
+                 (its scalar fallback) at the issue rate, each times the [Tile_mma] contexts' fill.
+                 Unfilled, a plain tensorized leaf -- its batch loops serial in a few blocks -- tied
+                 its [bgrid] twin on Metal and was the pick, measured 12x slower. The saturating
+                 thread count is the scalar sweep's; for the matrix units it is uncalibrated, and
+                 what orders plain against [bgrid] is the blocks-over-multiprocessors factor. *)
+              let tile_ops =
+                List.sum (module Int) contexts ~f:(fun c -> if c.lc_tile_mma then c.lc_ops else 0)
+              in
+              let declined = Float.max 0. (Float.of_int tile_ops -. mma) in
+              let scalar = Float.max 0. (Float.of_int s.flops -. mma -. declined) in
+              with_gathers
+                ((filled_work fm contexts ~tile:false scalar
+                 +. filled_work fm contexts ~tile:true declined)
+                 /. issue
+                +. (mma_filled /. matrix))
+          | None ->
+              (* At the ceilings, the bound's own quotient: exact ties between candidates stay
+                 exact. *)
+              if Float.(issue >= ceiling && matrix >= ceiling) then
+                with_gathers (Float.of_int s.flops /. ceiling)
+              else
+                let scalar = Float.of_int s.flops -. mma in
+                with_gathers ((scalar /. issue) +. (mma_filled /. matrix))
+        in
+        base
+        (* gh-ocannl-1600: the excess memory transactions, each context's over its own fill, at the
+           fitted transaction rate. *)
+        |> add_term transaction_rate (fun () -> filled_transactions ?fill_model transactions)
+        (* gh-ocannl-1821/2279: operand delivery, each context's bytes over its own fill. The auto
+           gate compares both delivery paths at the same rate. *)
+        |> add_term staged_copy_rate (fun () -> filled staged_copies +. filled direct_loads)
+        (* gh-ocannl-2280: workgroup lanes left idle behind a partition guard on a staged copy, each
+           context's refused bytes over its own fill. *)
+        |> add_term staged_idle_rate (fun () -> filled idle_copies)
+        (* gh-ocannl-2262: the shared loads beyond the calibration tile's reuse
+           ({!excess_shared_loads}), each context's over its own fill. *)
+        |> add_term shared_load_rate (fun () -> filled shared_loads)
+        (* gh-ocannl-2516: explicit [Workgroup_barrier] thread-barriers, each context's over its own
+           fill. *)
+        |> add_term barrier_rate (fun () -> filled barriers)
+        |> with_occupancy)
   in
   { compute; memory }
 

@@ -3532,10 +3532,10 @@ type kernel_legs = {
   kl_idle_bytes : float;
   kl_shared_loads : float;
   kl_barriers : float;
-      (** gh-ocannl-1821/2280/2262/2516: the operand staging copies' bytes
-          ({!Ir.Cost_model.filled_staged_bytes}, 0 where no copy rate prices them), the
-          partition-guarded workgroup idle bytes, excess shared loads, and explicit workgroup
-          thread-barriers (each counted where priced or requested). *)
+      (** gh-ocannl-1821/2280/2262/2516: the operand staging copies' bytes ({!Ir.Cost_model.filled},
+          0 where no copy rate prices them), the partition-guarded workgroup idle bytes, excess
+          shared loads, and explicit workgroup thread-barriers (each counted where priced or
+          requested). *)
   kl_workgroup_bytes : int;
   kl_block_threads : int;
       (** The kernel's static workgroup-shared bytes ({!Sched.workgroup_memory_bytes}; 0 without
@@ -3729,10 +3729,10 @@ let segments_legs ?capabilities ?rates ?(count_transactions = false) ?(price_dir
                 kl_transactions_uncovered =
                   List.sum (module Int) counts.CM.transactions ~f:(fun t -> t.CM.tx_uncovered);
                 kl_transactions_by_sector;
-                kl_staged_bytes = CM.filled_staged_bytes ?fill_model counts.CM.staged_copies;
-                kl_idle_bytes = CM.filled_staged_bytes ?fill_model counts.CM.idle_copies;
-                kl_shared_loads = CM.filled_shared_loads ?fill_model counts.CM.shared_loads;
-                kl_barriers = CM.filled_barriers ?fill_model counts.CM.barriers;
+                kl_staged_bytes = CM.filled ?fill_model counts.CM.staged_copies;
+                kl_idle_bytes = CM.filled ?fill_model counts.CM.idle_copies;
+                kl_shared_loads = CM.filled ?fill_model counts.CM.shared_loads;
+                kl_barriers = CM.filled ?fill_model counts.CM.barriers;
                 kl_workgroup_bytes = workgroup_bytes;
                 kl_block_threads = block_threads;
                 kl_occupancy = Option.value counts.CM.occupancy ~default:1.;

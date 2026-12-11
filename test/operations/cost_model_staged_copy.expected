@@ -54,7 +54,7 @@ workgroup_barriers is invariant to copy partition guards and barrier-free inner 
 workgroup_barriers skips dead loops (to_ < from_): true
 workgroup_barriers excludes Tile_mma kernels: true
 None and 0. barrier_rate leave ranking_legs_of bitwise identical: true
-positive barrier_rate adds exact filled_barriers /. rate to compute leg: true
+positive barrier_rate adds exact filled barriers /. rate to compute leg: true
 model_barrier_rate value beats the backend's advisory barrier_rate: true
 model_barrier_rate=none beats the backend's advisory barrier_rate: true
 empty model_barrier_rate resolves to the backend's advisory barrier_rate: true

@@ -435,36 +435,20 @@ val occupancy :
     one -- times [block_threads], over [threads_per_mp]. Positive, at most 1. Not a launch-size
     reading: a grid too small to fill the resident slots is the launch fill's to price. *)
 
-val filled_transactions : ?fill_model:fill_model -> transaction_context list -> float
-(** The excess transactions as the compute leg divides them by the transaction rate: each context's
-    over its {!context_fill} under a fill model, the plain sum without one. *)
+type context_count = { cx_blocks : int; cx_threads : int; cx_count : float } [@@deriving sexp_of]
+(** A count in one parallel context of a kernel: the enclosing [Grid] extents multiply to
+    [cx_blocks] and [Workgroup] extents to [cx_threads], and [cx_count] counts over all executions
+    in that context. Each {!operand_census} field says what it counts. *)
 
-type staged_copy_context = { sc_blocks : int; sc_threads : int; sc_bytes : float }
-[@@deriving sexp_of]
-(** Operand deliveries in one parallel context of a kernel. The enclosing [Grid] extents multiply to
-    [sc_blocks] and [Workgroup] extents to [sc_threads]. [sc_bytes] counts bytes over all executions
-    in that context. *)
-
-val filled_staged_bytes : ?fill_model:fill_model -> staged_copy_context list -> float
-(** The delivery bytes as the compute leg divides them by the copy rate: each context's over its
+val filled : ?fill_model:fill_model -> context_count list -> float
+(** The counts as the compute leg divides them by their rate: each context's over its
     {!context_fill} under a fill model, the plain sum without one. *)
 
-type shared_load_context = { sl_blocks : int; sl_threads : int; sl_loads : float }
-[@@deriving sexp_of]
-(** Shared loads in one parallel context of a kernel (gh-ocannl-2262), as {!staged_copy_context}:
-    [sl_loads] counts cells over all executions in that context. *)
-
-type barrier_context = { br_blocks : int; br_threads : int; br_barriers : float }
-[@@deriving sexp_of]
-(** Explicit {!Low_level.t.Workgroup_barrier} synchronizations in one parallel context of a kernel
-    (gh-ocannl-2516): [br_blocks] is the product of enclosing [Grid] extents, [br_threads] is the
-    launch block's thread count ({!Low_level.launch_dims}), and [br_barriers] is
-    [br_blocks * serial_trips * br_threads] (thread-barrier arrivals across the kernel, invariant to
-    2D/3D workgroup decomposition and to whether a barrier sits inside or beside [Workgroup] loops).
-*)
+val filled_transactions : ?fill_model:fill_model -> transaction_context list -> float
+(** {!filled} over the excess transactions ([tx_excess]). *)
 
 type operand_census = {
-  oc_staged : staged_copy_context list;
+  oc_staged : context_count list;
       (** Operand staging copies, per parallel context in first-copy order (contexts with none are
           absent). A copy is a [Set] into a node [is_staged] holds (workgroup-shared and not a
           fragment) whose value is a plain read of a node it does not hold — a [Get], behind at most
@@ -473,20 +457,20 @@ type operand_census = {
           not copies. An [i < c] guard on an enclosing loop from 0 counts the iterations it admits;
           any other guard is taken. For a [BM x BN] scalar blocktile of an [M x N x K] contraction:
           [M * N * K * (BM + BN) / (BM * BN)] cells times the element width. *)
-  oc_idle : staged_copy_context list;
+  oc_idle : context_count list;
       (** Workgroup lanes refused by [Workgroup] [i < c] partition guards enclosing operand staging
           copies, in bytes of the staged node's storage precision, per parallel context in
           first-copy order (gh-ocannl-2280). [Serial] and [Grid] [i < c] guards reduce both the
           admitted and workgroup totals equally and contribute no idle bytes; [Where] fringe guards
           and unguarded copies contribute none. *)
-  oc_direct : staged_copy_context list;
+  oc_direct : context_count list;
       (** With [is_global], the scheduled scalar operands read directly from global storage
           (gh-ocannl-2279); empty without [is_global]. Each read uses the source storage width,
           including repeats of the same cell. A staged copy accounts for its own source. When
           {!Low_level.decide_accum_width} localizes a raw serial reduction, the census excludes its
           accumulator reads, including any initial load introduced by code generation. Scope
           definitions count once per statement or scan initializer. Unknown conditions are taken. *)
-  oc_shared : shared_load_context list;
+  oc_shared : context_count list;
       (** With [shared:true] (default false), the cells the kernel's threads read from nodes
           [is_staged] holds, per parallel context, under the same operand, scope and guard policies.
           One cell — one node at syntactically equal indices — counts once per straight-line body,
@@ -495,10 +479,14 @@ type operand_census = {
           repeats. A materialized [rm x rn] register tile reads [rm + rn] cells a k-step for its
           [rm * rn] multiply-adds. An [Unrolled] loop that is not materialized counts each
           iteration. *)
-  oc_barriers : barrier_context list;
+  oc_barriers : context_count list;
       (** With [barriers:true] (default false), explicit {!Low_level.t.Workgroup_barrier} arrivals
           per parallel context in first-barrier order (gh-ocannl-2516). Skips dead loops
-          ([to_ < from_]). Compiler-inserted collective barriers are outside this census. *)
+          ([to_ < from_]). Compiler-inserted collective barriers are outside this census. Here
+          [cx_threads] is the launch block's thread count ({!Low_level.launch_dims}) and [cx_count]
+          is [cx_blocks * serial_trips * cx_threads]: thread-barrier arrivals across the kernel,
+          invariant to 2D/3D workgroup decomposition and to whether a barrier sits inside or beside
+          [Workgroup] loops. *)
 }
 
 val operand_census :
@@ -521,17 +509,10 @@ val reference_loads_per_op : float
     [(rm + rn) / (2 * rm * rn)], 1/4 at 4x4 (a multiply-add is two operations). The fitted issue
     rate already carries loads at that reuse. *)
 
-val excess_shared_loads :
-  launch_context list -> shared_load_context list -> shared_load_context list
+val excess_shared_loads : launch_context list -> context_count list -> context_count list
 (** Each context's loads beyond {!reference_loads_per_op} times the scalar (non-[Tile_mma])
     operations of the {!launch_contexts} of its launch shape; a context at or below it is dropped.
 *)
-
-val filled_shared_loads : ?fill_model:fill_model -> shared_load_context list -> float
-(** As {!filled_staged_bytes}, over shared loads. *)
-
-val filled_barriers : ?fill_model:fill_model -> barrier_context list -> float
-(** As {!filled_staged_bytes}, over workgroup barriers (gh-ocannl-2516). *)
 
 (** The workgroup-capacity reading {!field-preset_rates.wg_capacity} states, already resolved
     (gh-ocannl-2724): what occupancy the score gathers ({!field-counts.occupancy}), read by the
@@ -621,14 +602,14 @@ type counts = {
       (** Accepted [Tile_mma] per-lane device gathers ({!device_operand_gathers}). *)
   transactions : transaction_context list;
       (** Excess memory transactions ({!memory_transactions}). *)
-  staged_copies : staged_copy_context list;
+  staged_copies : context_count list;
       (** Operand staging copies ({!operand_census}'s [oc_staged]). *)
-  idle_copies : staged_copy_context list;
+  idle_copies : context_count list;
       (** Partition-guarded workgroup idle bytes ({!operand_census}'s [oc_idle]). *)
-  direct_loads : staged_copy_context list;
+  direct_loads : context_count list;
       (** Direct global operand reads ({!operand_census}'s [oc_direct]). *)
-  shared_loads : shared_load_context list;  (** Excess shared loads ({!excess_shared_loads}). *)
-  barriers : barrier_context list;
+  shared_loads : context_count list;  (** Excess shared loads ({!excess_shared_loads}). *)
+  barriers : context_count list;
       (** Explicit workgroup barriers ({!operand_census}'s [oc_barriers]). *)
   occupancy : float option;
       (** Kernel {!occupancy}: below 1, the compute leg is divided by it; [None] or [>= 1],

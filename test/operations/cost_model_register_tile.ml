@@ -79,7 +79,7 @@ let tile_kernel ?(serial_cols = false) ~tag ~nb ~nw ~ns ~rm ~rn () =
   in
   (code, fun tn -> Ir.Tnode.equal tn ta || Ir.Tnode.equal tn tb)
 
-let loads ctxs = List.map ctxs ~f:(fun l -> (l.CM.sl_blocks, l.CM.sl_threads, l.CM.sl_loads))
+let loads ctxs = List.map ctxs ~f:(fun l -> (l.CM.cx_blocks, l.CM.cx_threads, l.CM.cx_count))
 
 let () =
   let nb, nw, ns = (2, 4, 3) in
@@ -261,7 +261,7 @@ let () =
             if Set.is_empty post.LL.workgroup_shared then None
             else
               let shared = CMF.shared_loads ~is_staged post.LL.llc in
-              let cells = List.sum (module Float) shared ~f:(fun l -> l.CM.sl_loads) in
+              let cells = List.sum (module Float) shared ~f:(fun l -> l.CM.cx_count) in
               let expected =
                 Float.of_int (m * n * k / (sp.sk_tm * sp.sk_tn) * (sp.sk_tm + sp.sk_tn))
               in
@@ -271,7 +271,7 @@ let () =
                   (CM.excess_shared_loads
                      (CM.launch_contexts ~is_private:(CM.private_in post) post.LL.llc)
                      shared)
-                  ~f:(fun l -> l.CM.sl_loads)
+                  ~f:(fun l -> l.CM.cx_count)
               in
               Stdio.eprintf
                 "cost_model_register_tile: %s reads %.0f staged cells, register-tile arithmetic \
