@@ -9,16 +9,17 @@
    selector is no longer written; sibling lowerings share the analysis cache; 2. frontend variants:
    rows, a strict and a reversed triangle, the [where]-selected sum, cummax through [@^^]
    (negative-only, repeated maxima, an empty selected prefix) and the tropical [@^+]; 3. hand-built
-   raw lowerings: [Min], the complemented [where], an extent of two, both loop orders, rows; 4. what
-   the recognizer leaves alone, each pinned by structural equality of the raw lowering; 5. the tier
-   contract: idempotence, and the documented outcome of an infinite payload; 6. the cummax backward
-   (gh-ocannl-1858) under a training step -- the gradient gate as a reverse scan, against the
-   composed form and the tie rule written out on the host, over repeated, separated, equal,
-   monotone, strict-prefix and suffix inputs; the tropical gate left composed; 7. hand-built gates
-   over rows: cummin, a strict and a suffix gate, and the near misses, executed; 8. masks in host
-   constants: [ndarray] literals in four orientations and a default [NTDSL.init] triangle proven
-   from their data, a near-triangle left alone, and an opted-out [NTDSL.init] mask whose data a host
-   write changes after compiling. *)
+   raw lowerings: [Min], the complemented [where], an extent of two, both loop orders, rows, an
+   operand stored at f16 or bf16 over an f32 payload, which the scan reads rounded as the store
+   rounds it (gh-ocannl-2730); 4. what the recognizer leaves alone, each pinned by structural
+   equality of the raw lowering; 5. the tier contract: idempotence, and the documented outcome of an
+   infinite payload; 6. the cummax backward (gh-ocannl-1858) under a training step -- the gradient
+   gate as a reverse scan, against the composed form and the tie rule written out on the host, over
+   repeated, separated, equal, monotone, strict-prefix and suffix inputs; the tropical gate left
+   composed; 7. hand-built gates over rows: cummin, a strict and a suffix gate, and the near misses,
+   executed; 8. masks in host constants: [ndarray] literals in four orientations and a default
+   [NTDSL.init] triangle proven from their data, a near-triangle left alone, and an opted-out
+   [NTDSL.init] mask whose data a host write changes after compiling. *)
 
 open Base
 open Stdio
@@ -46,6 +47,18 @@ let scans_where ~f (llc : LL.t) =
 let scans llc = scans_where llc ~f:(fun _ -> true)
 let forward_scans llc = scans_where llc ~f:(function LL.Forward -> true | LL.Backward -> false)
 let backward_scans llc = scans_where llc ~f:(function LL.Backward -> true | LL.Forward -> false)
+let scan_steps llc = Ll_test.count_stmt llc ~f:(function LL.Set_local _ -> true | _ -> false)
+
+(* Scan steps folding in their payload through one rounding to [prec], directly over a read of an
+   f32 node, and nothing else around it (gh-ocannl-2730): a doubled rounding does not count. *)
+let rounded_steps ~prec llc =
+  Ll_test.count_stmt llc ~f:(function
+    | LL.Set_local
+        ( _,
+          LL.Binop (_, (LL.Get_local _, _), (LL.Unop (Ir.Ops.Round_prec, (LL.Get (src, _), t)), _))
+        ) ->
+        Ir.Ops.equal_prec t prec && Ir.Ops.equal_prec (Lazy.force src.Tn.storage_prec) Ir.Ops.single
+    | _ -> false)
 
 (* The nodes the code writes that have two axes of extent [n]. *)
 let square_writes (llc : LL.t) =
@@ -325,10 +338,14 @@ let next_base = ref 175800
 (* A raw lowering of a triangular reduction: range grids [ri] (over [r]) and [rq] (over [q]), a
    materialized mask [m[a, b] = mask (ri[a]) (rq[b])], the target's fill, and the reduction nest
    [y[row, q] := y[row, q] op operand (m[r, q]) (v[row, r])] in loop order [order]. Every optional
-   is a way to build a near miss. *)
+   is a way to build a near miss. [stored_at] stores the operand first, in a materialized node of
+   that precision (behind [copies] same-precision copies), and the reduction reads it
+   (gh-ocannl-2730). Materialized, so the composed run reads the stored, rounded values: a virtual
+   narrow node inlines as arithmetic, which cc computes at f32 (gh-ocannl-517). *)
 let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order = `Row_q_r)
     ?(mask_reads_row = false) ?(payload_reads_q = false) ?(two_reduced = false)
     ?(second_mask_writer = false) ?(y_prec = Ir.Ops.single) ?(payload_shift = 0) ?(prelude = [])
+    ?(v_prec = Ir.Ops.single) ?stored_at ?(copies = 0) ?doubled_source ?(materialize_stored = true)
     ~mask ~op ~fill ~operand () =
   let base = !next_base in
   next_base := base + 20;
@@ -339,7 +356,11 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
   let m = mk ~dims:(if mask_reads_row then [| rws; nr; nq |] else [| nr; nq |]) "m" in
   (* Room for a shifted payload's reads: the composed form's mask is a value, which guards no range
      (gh-ocannl-2258), so its reads stay in the buffer as lowering would size it. *)
-  let v = mk ~dims:[| rws; Int.max nr nq + payload_shift |] "v" in
+  let v =
+    B.node_factory ~prec:v_prec ~first_id:(base + 1)
+      ~dims:[| rws; Int.max nr nq + payload_shift |]
+      () "v"
+  in
   let y = B.node_factory ~prec:y_prec ~first_id:(base + 15) ~dims:[| rws; nq |] () "y" in
   List.iter [ v; y ] ~f:B.materialize;
   let k = B.sym () and k' = B.sym () in
@@ -362,16 +383,62 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
   let fill_y = B.loop_n fy rws (B.loop_n fq nq (B.set y [| B.iter fy; B.iter fq |] (B.c fill))) in
   let row = B.sym () and q = B.sym () and r = B.sym () and e = B.sym () in
   let y_cell = [| B.iter row; B.iter q |] in
-  let m_read =
+  let m_read row r q =
     B.get m
       (if mask_reads_row then [| B.iter row; B.iter r; B.iter q |] else [| B.iter r; B.iter q |])
   in
-  let v_read =
+  let v_read row r q =
     let at = if payload_reads_q then q else r in
     B.get v
       [| B.iter row; (if payload_shift = 0 then B.iter at else B.aff [ (1, at) ] payload_shift) |]
   in
-  let red = B.set y y_cell (B.binop_own op (B.get y y_cell) (operand m_read v_read)) in
+  let stored, operand_read =
+    match stored_at with
+    | None -> ([], operand (m_read row r q) (v_read row r q))
+    | Some prec ->
+        let factory = B.node_factory ~prec ~first_id:(base + 16) ~dims:[| rws; nr; nq |] () in
+        let mkp name =
+          let tn = factory name in
+          if materialize_stored then B.materialize tn;
+          tn
+        in
+        let nest3 tn f =
+          let sw = B.sym () and sr = B.sym () and sq = B.sym () in
+          B.loop_n sw rws
+            (B.loop_n sr nr
+               (B.loop_n sq nq (B.set tn [| B.iter sw; B.iter sr; B.iter sq |] (f sw sr sq))))
+        in
+        let p = mkp "p" in
+        (* [doubled_source]: the stored operand reads [u = v + v], a computed source declared
+           [`Virtual] or [`Materialized]. *)
+        let source, source_read =
+          match doubled_source with
+          | None -> ([], v_read)
+          | Some mode ->
+              let u =
+                B.node_factory ~first_id:(base + 18) ~dims:(Lazy.force v.Tn.dims) () "u_doubled"
+              in
+              (match mode with `Virtual -> B.virtualize u | `Materialized -> B.materialize u);
+              let sw = B.sym () and sk = B.sym () in
+              let at = [| B.iter sw; B.iter sk |] in
+              ( [
+                  B.loop_n sw rws
+                    (B.loop_n sk
+                       (Lazy.force v.Tn.dims).(1)
+                       (B.set u at (B.add_own (B.get v at) (B.get v at))));
+                ],
+                fun row r _ -> B.get u [| B.iter row; B.iter r |] )
+        in
+        let defs, last =
+          List.fold (List.init copies ~f:Fn.id)
+            ~init:(source @ [ nest3 p (fun w r q -> operand (m_read w r q) (source_read w r q)) ], p)
+            ~f:(fun (defs, src) k ->
+              let dst = mkp (Printf.sprintf "p_copy%d" k) in
+              (defs @ [ nest3 dst (fun w r q -> B.get src [| B.iter w; B.iter r; B.iter q |]) ], dst))
+        in
+        (defs, B.get last [| B.iter row; B.iter r; B.iter q |])
+  in
+  let red = B.set y y_cell (B.binop_own op (B.get y y_cell) operand_read) in
   let red = if two_reduced then B.loop_n e 2 red else red in
   let nest =
     match order with
@@ -386,7 +453,7 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
          B.loop_n k' nq (B.set_at rq (B.iter k') (B.embed k'));
          mask_def;
        ]
-      @ extra @ prelude @ [ fill_y; nest ])
+      @ extra @ prelude @ stored @ [ fill_y; nest ])
   in
   (llc, v, y)
 
@@ -491,7 +558,79 @@ let () =
         (B.binop_own Ir.Ops.Cmple a b) (B.binop_own Ir.Ops.Cmplt b a))
     ~op:Ir.Ops.Add ~operand:product ();
   hand_built ~name:"ps_pair" ~op_fn:( +. ) ~fill:0. ~nr:2 ~rws:1 ~mask:le ~op:Ir.Ops.Add
-    ~operand:product ()
+    ~operand:product ();
+  (* gh-ocannl-2730: the masked operand stored at a narrow precision over an f32 payload, then
+     reduced into a target of that precision. The store rounds each payload [c (1 + row) + delta],
+     [delta] a quarter of the narrow ulp at 1, to the integer [c (1 + row)], so the composed sums
+     are exact; the unrounded payloads' sums would round elsewhere. *)
+  let narrow_unfolded ~name ~prec ?copies ?doubled_source ?(materialize_stored = true) () =
+    let rws = 2 in
+    let sig_bits = Ir.Ops.significand_bits prec in
+    let delta = Float.ldexp 1. (-(sig_bits + 1)) in
+    (* [c] is 1, then 2 and -2 alternately: the sums return near 1 and the excess accumulates. *)
+    let wholes =
+      Array.init (rws * n) ~f:(fun cell ->
+          let k = cell % n in
+          let odd = Ll_test.cycle_flat ~dims:[| n |] ~modulus:2 ~offset:0. ~stride:1. k in
+          Float.of_int (1 + (cell / n)) *. if k = 0 then 1. else (4. *. odd) -. 2.)
+    in
+    let pay = Array.map wholes ~f:(fun x -> x +. delta) in
+    let llc, v, y =
+      build ~rws ~y_prec:prec ~stored_at:prec ?copies ?doubled_source ~materialize_stored ~mask:le
+        ~op:Ir.Ops.Add ~fill:0.
+        ~operand:(fun mask v -> B.where_own mask v (B.c 0.))
+        ()
+    in
+    let rewritten = Prefix_scan.rewrite llc in
+    (* A doubled source reads [v + v]: exact in f32, so it computes [pay] itself. *)
+    let v_seed =
+      if Option.is_some doubled_source then Array.map pay ~f:(fun x -> x /. 2.) else pay
+    in
+    let seed = [ (v, v_seed); (y, B.blank (rws * n)) ] in
+    let stored =
+      LL.affine_accesses llc
+      |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) ->
+          Option.some_if
+            (a.a_write
+            && Ir.Ops.equal_prec (Lazy.force a.a_tn.Tn.storage_prec) prec
+            && not (Tn.equal a.a_tn y))
+            a.a_tn)
+      |> List.dedup_and_sort ~compare:Tn.compare
+    in
+    let _, composed =
+      B.optimize_and_execute ~materialized:stored ~name:(name ^ "_comp") llc ~seed ~read:[ y ]
+    in
+    let o, scanned = B.optimize_and_execute ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ] in
+    let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
+    let by_rows xs =
+      Array.concat (List.init rws ~f:(fun row -> cumsum (Array.sub xs ~pos:(row * n) ~len:n)))
+    in
+    let want = by_rows wholes and unrounded = by_rows pay in
+    (* [x] in [2^(e-1), 2^e) has the narrow ulp [2^(e - sig_bits)]. *)
+    let half_ulp x = Float.ldexp 1. (snd (Float.frexp x) - sig_bits - 1) in
+    report (name ^ ", composed") composed;
+    report (name ^ ", rewritten") scanned;
+    pf "%s: the rewrite emits one scan" name (scans rewritten = 1);
+    pf "%s: the scan reads the payload rounded to %s, once" name (Ir.Ops.prec_string prec)
+      (scan_steps rewritten = 1 && rounded_steps ~prec rewritten = 1);
+    pf "%s: the scan survives optimization" name (scans o.LL.llc = 1);
+    pf_all2 "%s: rewritten equals the composed execution bitwise" name scanned composed
+      ~f:Float.equal;
+    pf_all2 "%s: rewritten equals the host oracle" name scanned want ~f:Float.equal;
+    p_exists
+      (name ^ ": the unrounded payloads' sum is more than half an ulp off somewhere")
+      (List.zip_exn (Array.to_list unrounded) (Array.to_list want))
+      ~f:(fun (u, w) -> Float.(abs (u - w) > half_ulp w));
+    pf "%s: the rewrite is idempotent" name (LL.equal (Prefix_scan.rewrite rewritten) rewritten)
+  in
+  narrow_unfolded ~name:"ps_narrow_f16" ~prec:Ir.Ops.half ();
+  narrow_unfolded ~name:"ps_narrow_bf16" ~prec:Ir.Ops.bfloat16 ();
+  narrow_unfolded ~name:"ps_narrow_f16_copy (through a same-precision copy)" ~prec:Ir.Ops.half
+    ~copies:1 ();
+  (* The stored operand left to the optimizer, which drops it once the scan replaces its reader: the
+     scan's rounded read of the computed source is that source's only reader. *)
+  narrow_unfolded ~name:"ps_narrow_f16_computed (a computed, materialized f32 source)"
+    ~prec:Ir.Ops.half ~doubled_source:`Materialized ~materialize_stored:false ()
 
 (* {1 Leg 4: what the recognizer leaves alone} *)
 
@@ -586,6 +725,21 @@ let () =
    (* The prelude goes right after the mask's definition (the third statement). *)
    let llc = LL.unflat_lines (List.take stmts 3 @ prelude_of ~m ~v @ List.drop stmts 3) in
    declined "a copy unfolded through a definition written after the copy" (llc, (), ()));
+  (* gh-ocannl-2730: a narrow stored operand whose payload no rounded read reproduces. *)
+  declined "an f16 stored operand computing its payload (a rounding cannot hold the arithmetic)"
+    (build ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~mask:le ~op:add ~fill
+       ~operand:(fun mask v -> B.where_own mask (B.mul_own v (B.c 3.)) (B.c 0.))
+       ());
+  (* Its computation would be inlined under the rounding, which holds only a read. *)
+  declined "an f16 stored operand over a virtual f32 source"
+    (build ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~doubled_source:`Virtual ~mask:le ~op:add
+       ~fill
+       ~operand:(fun mask v -> B.where_own mask v (B.c 0.))
+       ());
+  declined "an f16 stored operand over an f64 payload (an f32 value arm rounds it twice)"
+    (build ~v_prec:Ir.Ops.double ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~mask:le ~op:add ~fill
+       ~operand:(fun mask v -> B.where_own mask v (B.c 0.))
+       ());
   declined "a min whose rejected cells are 0, not +inf"
     (build ~mask:le ~op:Ir.Ops.Min ~fill:Float.infinity
        ~operand:(fun mask v -> B.where_own mask v (B.c 0.))
@@ -745,7 +899,7 @@ let gate_base = ref 185800
 let build_gate ?(rws = 2) ?(op = Ir.Ops.Max) ?(fwd_mask = le) ?(t_mask = le)
     ?(chain_prec = Ir.Ops.single) ?(v_prec = Ir.Ops.single) ?a_prec ?c_prec ?g_prec ?g_operand_prec
     ?(g_operand = Fn.id) ?(second_a_writer = false) ?(compare_copy = false) ?(row_from_i = false)
-    ?(materialize_product = false) ?y_fill () =
+    ?(materialize_product = false) ?(materialize_forward = false) ?y_fill () =
   let base = !gate_base in
   gate_base := base + 20;
   let fill = if Ir.Ops.equal_binop op Ir.Ops.Max then neg_inf else Float.infinity in
@@ -768,6 +922,7 @@ let build_gate ?(rws = 2) ?(op = Ir.Ops.Max) ?(fwd_mask = le) ?(t_mask = le)
   let cn = B.node_factory ~prec:c_prec ~first_id:(base + 17) ~dims:[| rws; n; n |] () "gc" in
   let an = B.node_factory ~prec:a_prec ~first_id:(base + 15) ~dims:[| rws; n; n |] () "ga" in
   if materialize_product then B.materialize an;
+  if materialize_forward then B.materialize pn;
   let s () = B.sym () in
   let nest3 f =
     let w = s () and a = s () and b = s () in
@@ -857,8 +1012,10 @@ let gate_seed ?(gradient_offset = 1.) ~rws () =
   let t = Array.init (rws * n) ~f:(Ll_test.cycle_flat ~dims ~modulus:9 ~offset:(-4.) ~stride:1.) in
   (v, g, t)
 
-let run_gate ~name ?ctx ?(rws = 2) ?gradient_offset ?(prepare_rewritten = Fn.id) llc (v, g, t) =
+let run_gate ~name ?ctx ?(rws = 2) ?gradient_offset ?(prepare_rewritten = Fn.id) ?(v_adjust = Fn.id)
+    llc (v, g, t) =
   let vs, gs, ts = gate_seed ?gradient_offset ~rws () in
+  let vs = v_adjust vs in
   let rewritten = Prefix_scan.rewrite llc in
   let seed = [ (v, vs); (g, gs); (t, ts) ] in
   let _, composed = B.optimize_and_execute ?ctx ~name:(name ^ "_comp") llc ~seed ~read:[ t ] in
@@ -908,9 +1065,10 @@ let () =
     ~t_mask:(fun ~row:_ a b -> B.binop_own Ir.Ops.Cmple b a)
     ~sel:(fun i o -> i >= o)
     ();
-  let left_composed ?ctx ?(rws = rws) ?gradient_offset ?prepare_rewritten label (llc, v, g, t) =
+  let left_composed ?ctx ?(rws = rws) ?gradient_offset ?prepare_rewritten ?v_adjust label
+      (llc, v, g, t) =
     let rewritten, _, composed, scanned =
-      run_gate ~name:label ?ctx ~rws ?gradient_offset ?prepare_rewritten llc (v, g, t)
+      run_gate ~name:label ?ctx ~rws ?gradient_offset ?prepare_rewritten ?v_adjust llc (v, g, t)
     in
     report (label ^ ", composed") composed;
     report (label ^ ", rewritten") scanned;
@@ -931,10 +1089,42 @@ let () =
      2048 compare equal. *)
   left_composed "gg_narrow (the gate's equality is f16, the extremum f32)"
     (build_gate ~rws ~c_prec:Ir.Ops.half ());
-  (* An f16 chain over an f32 payload: [C] compares the stored, rounded [P], and a wide-compute
-     backend would compare the unrounded payload. *)
-  left_composed "gg_wide_payload (the payload is f32, the forward and its gate f16)"
-    (build_gate ~rws ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ());
+  (* An f16 chain over an f32 payload: [C] compares the stored, rounded [P]. The forward scan reads
+     the payload rounded to f16 as [P]'s store did (gh-ocannl-2730); the gate still declines, as it
+     takes only a plain read of a node stored at [P]'s precision. *)
+  (let ((llc, _, _, _) as built) =
+     build_gate ~rws ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ~materialize_forward:true ()
+   in
+   (* Odd positions move by a quarter of the f16 ulp below 1: still distinct in f32, but [P] stores
+      the integer for every nonzero one, so equal integers at positions of either parity tie in [P]
+      -- and in the extremum [C] compares. *)
+   let nudge = Float.ldexp 1. (-13) in
+   let v_adjust =
+     Array.mapi ~f:(fun cell x ->
+         x +. (nudge *. Ll_test.cycle_flat ~dims:[| n |] ~modulus:2 ~offset:0. ~stride:1. (cell % n)))
+   in
+   let seeded, _, _ = gate_seed ~rws () in
+   let adjusted = v_adjust seeded in
+   (* A tie the gate meets: positions [i < j] of one row whose f32 payloads differ, stored as one
+      f16 value in [P], which is the forward's extremum at [j]. *)
+   let f16 = Ir.Ops.round_to_prec Ir.Ops.half in
+   let ties =
+     List.concat_map (List.range 0 rws) ~f:(fun row ->
+         let xs = Array.sub adjusted ~pos:(row * n) ~len:n in
+         let ys = cummax (Array.map xs ~f:f16) in
+         List.concat_map (List.range 0 n) ~f:(fun j ->
+             List.map (List.range 0 j) ~f:(fun i -> (xs.(i), xs.(j), ys.(j)))))
+   in
+   p_exists "gg_wide_payload: distinct f32 payloads store as one f16 extremum of the forward" ties
+     ~f:(fun (a, b, y) ->
+       (not (Float.equal a b)) && Float.equal (f16 a) (f16 b) && Float.equal (f16 b) y);
+   left_composed ~v_adjust "gg_wide_payload (the payload is f32, the forward and its gate f16)"
+     built;
+   let rewritten = Prefix_scan.rewrite llc in
+   p "gg_wide_payload: the forward scan reads the payload rounded to f16"
+     (forward_scans rewritten = 1
+     && scan_steps rewritten = 1
+     && rounded_steps ~prec:Ir.Ops.half rewritten = 1));
   (* The forward's row read at the input position: [Y[i, o]] and [P[i, i, o]], a diagonal walk the
      scan would not follow. *)
   left_composed ~rws:n "gg_row_from_i (the gate reads the forward's row at the input position)"
