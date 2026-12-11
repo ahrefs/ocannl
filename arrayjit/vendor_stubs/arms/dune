@@ -366,6 +366,17 @@
  (modules schedule_cache_cuda)
  (libraries cudajit_stub))
 
+(rule
+ (action
+  (copy#
+   ../../../test/operations/schedule_cache_hip.real.ml
+   schedule_cache_hip.ml)))
+
+(library
+ (name schedule_cache_hip_arm)
+ (modules schedule_cache_hip)
+ (libraries hipjit_stub))
+
 ; test/operations: the host-capability fixture uses the Metal backend without a device.
 
 (rule

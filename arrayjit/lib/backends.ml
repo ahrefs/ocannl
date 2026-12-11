@@ -1037,6 +1037,9 @@ struct
     include Backend
   end)
 
+  (* The CPU identity is computed whole: no driver query to bound. *)
+  let complete_timing_identity _device identity = identity
+
   type code = { lowered : Low_level.optimized; proc : Backend.procedure } [@@deriving sexp_of]
 
   type code_batch = {
@@ -2361,21 +2364,22 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) (type dev runner ev
    device backend entry point that ASKS the driver about devices or opens one: discovery
    ([num_devices]), the per-backend properties and limits ([static_properties], [hardware_limits],
    each of which enumerates the devices), per-device queries ([timing_identity]: attributes, and on
-   HIP the runtime and compiler versions; [thread_scratch_limit]) and opening a device
-   ([get_device]). Each runs under {!Utils.with_device_init_deadline} on every call: [num_devices],
-   [static_properties] and [timing_identity] query the driver again each time, and a GPU that faults
-   after its first discovery is exactly the wedge this bounds; where a call is a cache read the
-   guard costs a few system calls. Outside the class, deliberately: everything that WAITS on device
-   work ([await], [sync], the copies and launches), where a long wait is a legitimate long
-   computation and the harnesses' per-test caps are the bound. Applied to the three device backends
-   only; the cc backends, which [Raise_backend] also builds, touch no driver. A missing backend's
-   stub is guarded too, harmlessly: it answers at once. The implementation modules themselves
-   ([Cuda_backend.Impl], ...) are below this boundary: code that drives one directly, as the
-   arrayjit backend tests do, wraps its own device opening in {!Utils.with_device_init_deadline};
-   and so does a backend's own device discovery reached from outside these entry points, while
-   compiling or linking ([min_compute_capability] on CUDA; [all_rdna_wave32], [hiprtc_target_archs]
-   and the scratch budget on HIP). A region entered from inside another on the same thread runs
-   under the outer one's deadline. *)
+   HIP the runtime and compiler versions -- not its [complete_timing_identity], which runs after,
+   unbounded; [thread_scratch_limit]) and opening a device ([get_device]). Each runs under
+   {!Utils.with_device_init_deadline} on every call: [num_devices], [static_properties] and
+   [timing_identity] query the driver again each time, and a GPU that faults after its first
+   discovery is exactly the wedge this bounds; where a call is a cache read the guard costs a few
+   system calls. Outside the class, deliberately: everything that WAITS on device work ([await],
+   [sync], the copies and launches), where a long wait is a legitimate long computation and the
+   harnesses' per-test caps are the bound. Applied to the three device backends only; the cc
+   backends, which [Raise_backend] also builds, touch no driver. A missing backend's stub is guarded
+   too, harmlessly: it answers at once. The implementation modules themselves ([Cuda_backend.Impl],
+   ...) are below this boundary: code that drives one directly, as the arrayjit backend tests do,
+   wraps its own device opening in {!Utils.with_device_init_deadline}; and so does a backend's own
+   device discovery reached from outside these entry points, while compiling or linking
+   ([min_compute_capability] on CUDA; [all_rdna_wave32], [hiprtc_target_archs] and the scratch
+   budget on HIP). A region entered from inside another on the same thread runs under the outer
+   one's deadline. *)
 module With_device_init_deadline (Device : Lowered_backend) = struct
   include Device
 
@@ -2384,7 +2388,13 @@ module With_device_init_deadline (Device : Lowered_backend) = struct
   let static_properties () = guarded Device.static_properties
   let hardware_limits () = guarded Device.hardware_limits
   let thread_scratch_limit device = guarded (fun () -> Device.thread_scratch_limit device)
-  let timing_identity device = guarded (fun () -> Device.timing_identity device)
+
+  (* The completion compiles and reads files, which no driver wedge can stall: outside the bound. *)
+  let timing_identity device =
+    Option.map
+      (guarded (fun () -> Device.timing_identity device))
+      ~f:(Device.complete_timing_identity device)
+
   let get_device ~ordinal = guarded (fun () -> Device.get_device ~ordinal)
 end
 

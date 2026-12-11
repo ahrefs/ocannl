@@ -29,6 +29,7 @@
   hipjit_stub
   ctypes
   ctypes.foreign
+  sexplib
   utils
   ir
   builtins_cc

@@ -3807,7 +3807,29 @@ files.
   query hardware UUID and OS build, and Metal retains device registry identity. CUDA also keys on
   the driver API level, loaded NVRTC version and NVIDIA driver build from procfs, each when
   available (gh-ocannl-1026). Without that procfs record two driver builds supporting the same API
-  can still coincide. Selected OpenMP libraries and HIP/rocWMMA headers remain outstanding.
+  can still coincide. HIP keys on hipjit's `Provenance.driver` (kernel release/build, amdgpu
+  module), the device's vbios and firmware blocks from sysfs, the mapped HIP-stack libraries by
+  path/size/mtime, and content digests of the headers a production-options hiprtc probe of the
+  scalar prelude, and separately of the rocWMMA prelude where `mma_supported`, read; `hipDriverGetVersion`
+  is only `HIP_VERSION`. The probes run at every lookup, once per architecture in the device set
+  (a kernel compiles for whichever device is current), since only the compiler can say what a
+  compile would read now; the successful ones' file lists are unioned and the architectures that
+  gave none, or whose listed files cannot be read, are listed in `headers_unavailable`; each
+  target's digest is taken at its own read and the digests combined. Each completed lookup starts a
+  new generation of the HIP kernel code cache (an epoch in its keys): code reused under an identity
+  was compiled after that identity's lookup, while a search's candidates still share each other's. HIP splits the identity at the device-init
+  deadline: `timing_identity` (guarded) makes the driver queries and records them, with the device
+  set the probes target, in its signature; `complete_timing_identity`, which `Backends` runs after
+  it unbounded, reads that back, compiles and reads files. comgr's compilation cache (default from
+  ROCm 7.2) hides the dependency list unless `AMD_COMGR_CACHE=0`; the backend never sets it, and
+  the header fields are then absent. With `HIP_PATH` set, hiprtc reads the installed headers ahead
+  of an `-I` tree (its dependency list names them), so a test redirecting the SDK goes through
+  `LOCALAPPDATA/hip_path_link`. cc under the OpenMP grid keys on the runtime the loader bound: a
+  library built like a kernel asks `dladdr` (Windows: `GetModuleHandleEx` on a `dllimport`
+  declaration) which image owns each OpenMP entry point it imports -- `GOMP_parallel` and
+  `__kmpc_fork_call` (weak), the thread queries, `omp_get_max_threads` -- since one image can
+  interpose some and not others. Those owners' paths and content digests join the signature only
+  when observed, so dispatch/serial signatures are unchanged.
   Partial toolchain metadata permits caching. Outer `None` means
   concrete device discovery failed and bypasses all shared cache I/O. Execution/tuning remain
   available. `schedule_cache_device` pins device/metadata separation, bypass, and real-backend replay.

@@ -9633,9 +9633,12 @@ module Make (D : Driver) = struct
       in
       let codegen_tag = SC.codegen_tag ~facts ~limits ~capabilities () in
       let objective = timing_string timing in
+      (* One identity per search (gh-ocannl-1026): discovering it can compile header probes and, on
+         HIP, starts a new kernel-cache generation, so every key this search derives shares one. *)
+      let timing_identity = lazy (D.timing_identity search_ctx) in
       let key_of canon =
-        SC.cache_key ~timing_identity:(D.timing_identity search_ctx) ~objective ~limits
-          ~capabilities ~facts canon ~backend
+        SC.cache_key ~timing_identity:(Lazy.force timing_identity) ~objective ~limits ~capabilities
+          ~facts canon ~backend
       in
       (* Whether a stored winner answers this call, for the base whose digest is [digest]. The
          numerics and codegen checks are belt-and-braces: the key already carries both tags

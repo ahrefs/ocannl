@@ -186,20 +186,33 @@ end
    caller has to agree with, and tools/fp8_soak.ml is one -- a soak that guessed its own include
    path would report the HIP arm ready and then fail to compile its kernel wherever the SDK does not
    sit where the guess looked (Codex P2 on PR #463, for the CUDA side of the same program). *)
-let hip_sdk_include_dir =
-  lazy
-    (let candidates =
-       (match Sys.getenv "LOCALAPPDATA" with Some l -> [ l ^ "/hip_path_link" ] | None -> [])
-       @ (match Sys.getenv "HIP_PATH" with Some p -> [ p ] | None -> [])
-       @ [ "/opt/rocm"; "/usr" ]
-     in
-     List.find_map candidates ~f:(fun p ->
-         if Stdlib.Sys.file_exists (p ^ "/include/hip/hip_fp16.h") then
-           Some (String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c) (p ^ "/include"))
-         else None))
+(* gh-ocannl-1026: a once-computed value any domain may ask for first. Two domains forcing one OCaml
+   [lazy] at once raise [Lazy.Undefined], and a timing-identity lookup, a compile and a capability
+   query can each be the first to ask for an include directory. *)
+let synchronized_once compute =
+  let lock = Stdlib.Mutex.create () and value = ref None in
+  fun () ->
+    Stdlib.Mutex.protect lock (fun () ->
+        match !value with
+        | Some v -> v
+        | None ->
+            let v = compute () in
+            value := Some v;
+            v)
 
-let hip_include_options () =
-  match Lazy.force hip_sdk_include_dir with Some d -> [ "-I" ^ d ] | None -> []
+let hip_sdk_include_dir =
+  synchronized_once (fun () ->
+      let candidates =
+        (match Sys.getenv "LOCALAPPDATA" with Some l -> [ l ^ "/hip_path_link" ] | None -> [])
+        @ (match Sys.getenv "HIP_PATH" with Some p -> [ p ] | None -> [])
+        @ [ "/opt/rocm"; "/usr" ]
+      in
+      List.find_map candidates ~f:(fun p ->
+          if Stdlib.Sys.file_exists (p ^ "/include/hip/hip_fp16.h") then
+            Some (String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c) (p ^ "/include"))
+          else None))
+
+let hip_include_options () = match hip_sdk_include_dir () with Some d -> [ "-I" ^ d ] | None -> []
 
 (* The two guarded narrowing helpers HIP emits in place of a bare cast (gh-ocannl-647), as SOURCE
    TEXT, so a caller sweeping them sweeps the shipped definitions rather than a transcription of
@@ -232,23 +245,23 @@ let fp8_guard_source () =
    unreachable when the headers are absent. So require an internal header too; [types.hpp] is one
    rocwmma.hpp pulls in unconditionally. *)
 let rocwmma_include_dir =
-  lazy
-    (let candidates =
-       (match Sys.getenv "ROCWMMA_PATH" with
-         | Some p -> [ p; p ^ "/include"; p ^ "/library/include" ]
-         | None -> [])
-       @ (match Sys.getenv "LOCALAPPDATA" with
-         | Some l -> [ l ^ "/rocwmma/library/include" ]
-         | None -> [])
-       @ match Lazy.force hip_sdk_include_dir with Some d -> [ d ] | None -> []
-     in
-     List.find candidates ~f:(fun p ->
-         Stdlib.Sys.file_exists (p ^ "/rocwmma/rocwmma.hpp")
-         && Stdlib.Sys.file_exists (p ^ "/rocwmma/internal/types.hpp"))
-     |> Option.map ~f:(String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c)))
+  synchronized_once (fun () ->
+      let candidates =
+        (match Sys.getenv "ROCWMMA_PATH" with
+          | Some p -> [ p; p ^ "/include"; p ^ "/library/include" ]
+          | None -> [])
+        @ (match Sys.getenv "LOCALAPPDATA" with
+          | Some l -> [ l ^ "/rocwmma/library/include" ]
+          | None -> [])
+        @ match hip_sdk_include_dir () with Some d -> [ d ] | None -> []
+      in
+      List.find candidates ~f:(fun p ->
+          Stdlib.Sys.file_exists (p ^ "/rocwmma/rocwmma.hpp")
+          && Stdlib.Sys.file_exists (p ^ "/rocwmma/internal/types.hpp"))
+      |> Option.map ~f:(String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c)))
 
 let rocwmma_include_options () =
-  Option.to_list (Option.map (Lazy.force rocwmma_include_dir) ~f:(fun d -> "-I" ^ d))
+  Option.to_list (Option.map (rocwmma_include_dir ()) ~f:(fun d -> "-I" ^ d))
 
 let hip_probe_include_options () =
   List.stable_dedup (hip_include_options () @ rocwmma_include_options ()) ~compare:String.compare
@@ -262,14 +275,14 @@ let host_capabilities () =
     ( "hip_include",
       Utils.capability_dir
         ~requires:(Cuda_like_config.Hip.prelude_headers ())
-        (Lazy.force hip_sdk_include_dir) );
+        (hip_sdk_include_dir ()) );
     ( "rocwmma_include",
       Utils.capability_dir
         ~requires:
           (Cuda_like_config.Hip.conditional_headers ()
           (* The completeness half of [rocwmma_include_dir]'s own probe. *)
           @ [ "rocwmma/internal/types.hpp" ])
-        (Lazy.force rocwmma_include_dir) );
+        (rocwmma_include_dir ()) );
     ( "hiprtc",
       try
         let major, minor = Hiprtc.version () in
@@ -442,8 +455,7 @@ end = struct
                 (Array.init n ~f:(fun ordinal -> H.Device.get_attributes (H.Device.get ~ordinal)))
                 ~f:tile_mma_eligible))
 
-  let mma_supported () =
-    Lazy.force all_rdna_wave32 && Option.is_some (Lazy.force rocwmma_include_dir)
+  let mma_supported () = Lazy.force all_rdna_wave32 && Option.is_some (rocwmma_include_dir ())
 
   (* Compilation is backend-wide, not per-context. A compiled artifact may link on any device, so
      the guard must cover the linkable set even when HIPRTC's implicit current-device target is a
@@ -1399,24 +1411,103 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   (* Non-tensorized kernels use [Cuda_like_config.Hip.header_prelude] alone. For the tensorized leg,
      the alias makes [hiprtc_options] choose the rocWMMA include path and language mode
      (gh-ocannl-1338). *)
+  let probe_prelude ~with_rocwmma =
+    if with_rocwmma then
+      String.concat ~sep:"\n" (List.map Cuda_like_config.Hip.conditional_includes ~f:snd)
+      ^ "\nusing ocannl_probe_rocwmma_t = rocwmma::float16_t;\n"
+      ^ Cuda_like_config.Hip.header_prelude
+    else Cuda_like_config.Hip.header_prelude
+
   let routine_name_probe ~with_rocwmma () =
     let module Syntax = C_syntax.C_syntax (Hip_syntax_config (struct
       let procs = [||]
     end))
-    in
-    let prelude =
-      if with_rocwmma then
-        String.concat ~sep:"\n" (List.map Cuda_like_config.Hip.conditional_includes ~f:snd)
-        ^ "\nusing ocannl_probe_rocwmma_t = rocwmma::float16_t;\n"
-        ^ Cuda_like_config.Hip.header_prelude
-      else Cuda_like_config.Hip.header_prelude
     in
     let compile source =
       match hip_to_code ~name:"vendor_idents_probe" source with
       | _ -> Ok ()
       | exception Hiprtc.Hiprtc_error { message; _ } -> Error message
     in
-    Syntax.routine_name_probe ~prelude ~compile
+    Syntax.routine_name_probe ~prelude:(probe_prelude ~with_rocwmma) ~compile
+
+  (* gh-ocannl-1026: the header files hiprtc reads for a kernel, as the compiler itself resolved
+     them, digested by content: SDK and rocWMMA headers are upgraded in place, independently of the
+     runtime and hiprtc versions. The probe compiles the prelude kernels compile under with the
+     options [hip_to_code] passes for it, so the files are the ones the include search order selects
+     for real kernels: a scalar kernel's, or with [~with_rocwmma] a tensorized one's, whose rocWMMA
+     include path can shadow a scalar kernel's header. [target_archs] is the device set as the
+     guarded half recorded it, so the probe makes no driver query (gh-ocannl-2561).
+
+     Asked again at every lookup, for every architecture in the set: only the compiler can say what
+     a compile would read now -- a header installed anywhere on the search path, under any
+     timestamp, or newly found by a [__has_include] -- and a kernel compiles for whichever device is
+     current, whose predefined macros can select headers. Each lookup thus costs a compile per
+     architecture, outside the device-init deadline. The union of what the successful ones read is
+     digested, and the architectures whose dependency list hiprtc could not give are returned beside
+     it: comgr's compilation cache does that unless [AMD_COMGR_CACHE=0] (the backend leaves the
+     environment as it found it), as does a missing hiprtc or a header one target rejects. [Some (0,
+     _)] is a compile that read no header from disk.
+
+     Each completed lookup starts a new generation of the kernel code cache ([header_epoch], in its
+     keys): code reused under an identity was compiled after that identity's lookup, so against the
+     headers it observed, however they changed before. A timing search looks its identity up before
+     compiling candidates, which still share each other's code. *)
+  let header_epoch = Atomic.make 0
+
+  let observed_headers =
+    let lock = Stdlib.Mutex.create () in
+    fun ~with_rocwmma ~target_archs ->
+      Stdlib.Mutex.protect lock (fun () ->
+          let hip_src =
+            probe_prelude ~with_rocwmma
+            ^ "\nextern \"C\" __global__ void ocannl_header_probe() {}\n"
+          in
+          let options =
+            hiprtc_options ~target_archs
+              ~extra_options:(Cuda_like_config.hip_extra_compile_options ())
+              hip_src
+          in
+          let hip_src = with_conditional_includes hip_src in
+          let read_by arch =
+            match
+              Hiprtc.compile_to_code_with_includes ~hip_src ~name:"ocannl_header_probe.hip"
+                ~options:(("--offload-arch=" ^ arch) :: options)
+                ~with_debug:false
+            with
+            | code -> Hiprtc.included_files code
+            | exception (Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _) -> None
+          in
+          (* Each architecture is digested at its own read and contributes on its own; one whose
+             compile or files cannot be read is named unavailable. The successful per-target digests
+             are combined in architecture order, with no second read of the files. *)
+          let read, unavailable =
+            List.partition_map (List.dedup_and_sort target_archs ~compare:String.compare)
+              ~f:(fun arch ->
+                match
+                  Option.bind (read_by arch) ~f:(fun files ->
+                      Option.map (Utils.files_content_digest files) ~f:(fun digest ->
+                          (files, digest)))
+                with
+                | Some (files, digest) -> First (arch, files, digest)
+                | None -> Second arch)
+          in
+          let observed =
+            if List.is_empty read then None
+            else
+              let files =
+                List.dedup_and_sort
+                  (List.concat_map read ~f:(fun (_, files, _) -> files))
+                  ~compare:String.compare
+              in
+              Some
+                ( List.length files,
+                  Stdlib.Digest.to_hex
+                    (Stdlib.Digest.string
+                       (String.concat
+                          (List.map read ~f:(fun (arch, _, digest) -> arch ^ "\000" ^ digest ^ "\n"))))
+                )
+          in
+          (observed, unavailable))
 
   module Compile = C_syntax.Compile_driver (Hip_syntax_config)
 
@@ -1567,7 +1658,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         Array.init n ~f:(fun i -> hiprtc_options ~target_archs ~extra_options (r.assemble [ i ]))
       in
       let keys =
-        Array.init n ~f:(fun i -> Kernel_code_cache.key ~parts:(options.(i) @ [ r.key_text i ]))
+        (* [header_epoch]: code compiled before the latest timing-identity lookup is not reused
+           after it. Absent until a process's first lookup, so its keys are otherwise as before. *)
+        let epoch =
+          match Atomic.get header_epoch with
+          | 0 -> []
+          | epoch -> [ "header_epoch=" ^ Int.to_string epoch ]
+        in
+        Array.init n ~f:(fun i ->
+            Kernel_code_cache.key ~parts:(options.(i) @ [ r.key_text i ] @ epoch))
       in
       let header = ref "" in
       let resolved =
@@ -2136,12 +2235,157 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     in
     Sexp.List (Sexp.Atom "hip_devices" :: Array.to_list device_properties)
 
+  (* [H.Provenance.device_firmware]'s reading -- the vbios and each firmware block amdgpu exposes
+     under the device's PCI directory -- located from the cached attributes, since hipjit's own
+     re-queries the device properties. No entries where sysfs has none (Windows, where the display
+     driver's version covers the firmware). *)
+  let device_firmware (a : H.Device.attributes) =
+    let dir =
+      Printf.sprintf "/sys/bus/pci/devices/%04x:%02x:%02x.0" a.pci_domain_id a.pci_bus_id
+        a.pci_device_id
+    in
+    let fw_dir = Stdlib.Filename.concat dir "fw_version" in
+    let blocks =
+      match Stdlib.Sys.readdir fw_dir with
+      | names -> List.sort (Array.to_list names) ~compare:String.compare
+      | exception Stdlib.Sys_error _ -> []
+    in
+    ("vbios_version", Stdlib.Filename.concat dir "vbios_version")
+    :: List.map blocks ~f:(fun block ->
+        ("fw_version/" ^ block, Stdlib.Filename.concat fw_dir block))
+    |> List.filter_map ~f:(fun (key, path) ->
+        Option.map (Utils.capability_file path) ~f:(fun value -> (key, value)))
+
+  (* gh-ocannl-1026: what the runtime and hiprtc version numbers do not convey.
+     [hipDriverGetVersion] is [HIP_VERSION] on AMD, so the kernel driver comes from hipjit's
+     host-wide reading, the firmware from the device's own sysfs; the HIP-stack libraries are the
+     files the loader mapped, read after the header probes so the lazily loaded comgr and LLVM are
+     among them, and stamped by path, size and mtime -- the compiler-executable boundary, since LLVM
+     alone is hundreds of megabytes. Each observation contributes independently; one that cannot be
+     made is absent, not a failure.
+
+     Split in two at the device-init deadline: [timing_identity], guarded, makes every driver query
+     -- the versions, and the device set the probes compile for -- and records them in its own
+     signature; [complete_timing_identity], which [Backends] runs after it outside the bound, reads
+     that call's signature back, compiles the probes and reads the files. Only the header probes
+     need the whole device set, so a device that cannot be enumerated drops those alone. *)
+  let observe f =
+    try f () with H.Hip_error _ | Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _ -> None
+
+  let complete_timing_identity (device : device) (identity : Backend_intf.timing_identity) =
+    let recorded =
+      match Option.map identity.toolchain_signature ~f:Sexplib.Sexp.of_string with
+      | Some (Sexp.List (Sexp.Atom "hip_toolchain" :: fields)) -> fields
+      | _ | (exception _) -> []
+    in
+    let probe_targets =
+      List.find_map recorded ~f:(function
+        | Sexp.List [ Sexp.Atom "probe_targets"; targets ] ->
+            Some ([%of_sexp: (string * bool) list] targets)
+        | _ -> None)
+    in
+    let field name value = Sexp.List [ Sexp.Atom name; value ] in
+    let headers name ~with_rocwmma =
+      Option.bind probe_targets ~f:(fun targets ->
+          observe (fun () ->
+              (* [mma_supported]'s predicate, over the recorded device set. *)
+              if
+                with_rocwmma
+                && not
+                     ((not (List.is_empty targets))
+                     && List.for_all targets ~f:snd
+                     && Option.is_some (rocwmma_include_dir ()))
+              then None
+              else
+                let observed, unavailable =
+                  observed_headers ~with_rocwmma ~target_archs:(List.map targets ~f:fst)
+                in
+                match
+                  Option.to_list
+                    (Option.map observed ~f:(fun (count, digest) ->
+                         field name ([%sexp_of: int * string] (count, digest))))
+                  @
+                  if List.is_empty unavailable then []
+                  else [ field (name ^ "_unavailable") ([%sexp_of: string list] unavailable) ]
+                with
+                | [] -> None
+                | fields -> Some fields))
+    in
+    (* Probed before the libraries are read, so they include what the compiles loaded. *)
+    let headers =
+      List.concat
+        (List.filter_opt
+           [ headers "headers" ~with_rocwmma:false; headers "rocwmma_headers" ~with_rocwmma:true ])
+    in
+    let entries name = function
+      | [] -> None
+      | l -> Some (field name ([%sexp_of: (string * string) list] l))
+    in
+    let library_stamp (library : H.Provenance.library) =
+      ( library.component,
+        match Unix.stat library.path with
+        | st -> Printf.sprintf "%s:%d:%.0f" library.path st.Unix.st_size st.Unix.st_mtime
+        | exception Unix.Unix_error _ -> library.path )
+    in
+    let observed =
+      List.filter_opt
+        [
+          entries "driver" (H.Provenance.driver ());
+          (* Cached by the guarded call that produced [identity]: no driver query. *)
+          observe (fun () ->
+              entries "firmware"
+                (device_firmware (device_attributes ~ordinal:device.ordinal device.dev.dev)));
+          entries "libraries" (List.map (H.Provenance.loaded_libraries ()) ~f:library_stamp);
+        ]
+      @ headers
+    in
+    let completed =
+      match recorded @ observed with
+      | [] -> identity
+      | fields ->
+          {
+            identity with
+            toolchain_signature =
+              Some (Sexp.to_string (Sexp.List (Sexp.Atom "hip_toolchain" :: fields)));
+          }
+    in
+    (* Last, once every observation is in: a compile racing this lookup caches its code under the
+       generation before it, which the identity returned here never reuses. *)
+    Atomic.incr header_epoch;
+    completed
+
+  (* The guarded half: the versions, and the device set the probes compile for -- each device's
+     architecture and whether it renders rocWMMA tiles. *)
+  let timing_toolchain (device : device) =
+    let probe_targets =
+      match
+        List.init (num_devices ()) ~f:(fun ordinal ->
+            let a =
+              device_attributes ~ordinal
+                (if ordinal = device.ordinal then device.dev.dev else H.Device.get ~ordinal)
+            in
+            (a.gcn_arch_name, tile_mma_eligible a))
+      with
+      | targets -> Some ("probe_targets", [%sexp_of: (string * bool) list] targets)
+      | exception H.Hip_error _ -> None
+    in
+    match
+      List.filter_opt
+        [
+          observe (fun () -> Some ("runtime", [%sexp_of: int] (H.runtime_get_version ())));
+          observe (fun () -> Some ("hiprtc", [%sexp_of: int * int] (Hiprtc.version ())));
+          probe_targets;
+        ]
+    with
+    | [] -> None
+    | fields -> Some (Sexp.to_string (Sexp.message "hip_toolchain" fields))
+
   (* Conservative per-workgroup device limits for the schedule layer (schedule-ir-optops §6):
      minimum across devices, so code compiled once is valid wherever it links. *)
   (* Memoized behind [lazy]: driver init and device enumeration must not run at backend-module
      initialization ([num_devices] forces [ensure_initialized]). *)
   (* Concrete static capabilities separate mixed devices without changing the conservative
-     construction limits. Driver/runtime/header provenance remains a documented separate concern. *)
+     construction limits. *)
   let timing_identity (device : device) =
     try
       let attributes = device_attributes ~ordinal:device.ordinal device.dev.dev in
@@ -2174,17 +2418,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                     ("warp_size", [%sexp_of: int] attributes.warp_size);
                   ]
                  @ queue_phase));
-          toolchain_signature =
-            (try
-               let major, minor = Hiprtc.version () in
-               Some
-                 (Sexp.to_string
-                    (Sexp.message "hip_runtime_hiprtc"
-                       [
-                         ("runtime", [%sexp_of: int] (H.runtime_get_version ()));
-                         ("hiprtc", [%sexp_of: int * int] (major, minor));
-                       ]))
-             with H.Hip_error _ | Hiprtc.Hiprtc_error _ -> None);
+          toolchain_signature = timing_toolchain device;
         }
     with H.Hip_error _ -> None
 

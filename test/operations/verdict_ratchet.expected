@@ -89,6 +89,7 @@ Non-allowlisted leg-gate calls exempted, with the reason each is exempted:
   test/operations/model_seeded_anchor.ml:Autotune.mt_limits (1 site) -- field projection off Ll_test.cuda_model_target's static stand-in target record
   test/operations/model_seeded_anchor.ml:Autotune.seed_gate_setting (1 site) -- reads the configured untuned-seeding threshold flag for the target
   test/operations/narrow_grad_residency.ml:Autotune.seeded_default_backend (1 site) -- delegates to Backend_intf.backend_facts.seeds_untuned_default, independent of gradient residency
+  test/operations/schedule_cache_device.ml:Schedule_cache_hip.dependency_list_available (1 site) -- asks hiprtc whether it lists the headers of a compile of the test's own header, independent of the HIP backend's probe of the kernel prelude whose digest the claims check
   test/operations/schedule_conv_gemm.ml:Autotune.c_noc (1 site) -- gh-ocannl-1794 exemplar: reads the conv site's output-channel extent from a fresh lowering to ask Register_tile.alternatives whether the vector file affords register-tile twins
   test/operations/schedule_conv_gemm.ml:Autotune.c_nrow (1 site) -- gh-ocannl-1794 exemplar: reads the conv site's row extent from a fresh lowering for Register_tile.alternatives
   test/operations/schedule_conv_gemm.ml:Autotune.detect_conv (1 site) -- gh-ocannl-1794 exemplar: extracts conv micro-kernel extents on a fresh lowering, independent of the seeded twin list under test

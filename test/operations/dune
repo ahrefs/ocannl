@@ -16099,8 +16099,12 @@
   arrayjit.utils
   arrayjit.context
   schedule_cache_cuda
+  schedule_cache_hip
   arrayjit.autotune
-  sexplib)
+  ctypes
+  ctypes.foreign
+  sexplib
+  unix)
  (preprocess
   (pps ppx_here ppx_sexp_conv ppx_ocannl)))
 
@@ -16145,6 +16149,17 @@
   arrayjit.verdict
   test_utils
   arrayjit.ir))
+
+(library
+ (name schedule_cache_hip)
+ (package neural_nets_lib)
+ (modules schedule_cache_hip)
+ (libraries
+  (select
+   schedule_cache_hip.ml
+   from
+   (hipjit.hiprtc -> schedule_cache_hip.real.ml)
+   (-> schedule_cache_hip.missing.ml))))
 
 ; gh-ocannl-2522: default schedule-cache key continuity across newly registered Keyed gates.
 ; Runs clean child processes (OCANNL_* stripped, --ocannl_no_config_file=true) to pin all four
