@@ -375,9 +375,7 @@ let uint4x32_to_prec_uniform ?grad_spec =
   let%cd op_asn ~t ~t1 ~projections = v =: uint4x32_to_prec_uniform v1 in
   let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Asgns.empty_comp in
   uint4x32_to_prec_conversion
-    (Tensor.unop_by_result_prec ?op_label:None
-       ~transpose_op:(fun result_prec -> Uint4x32_to_prec result_prec)
-       ~op_asn ~grad_asn ?grad_spec)
+    (Tensor.uint4x32_to_prec_unop ?op_label:None ~op_asn ~grad_asn ?grad_spec)
 
 let uint4x32_to_prec_uniform1 ?grad_spec =
   let module NTDSL = Initial_NTDSL in

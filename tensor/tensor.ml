@@ -993,7 +993,7 @@ let mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape =
    the maintainer ("exempt all terms", ahrefs/ocannl#1724): there is no code to propagate.
 
    [shape_logic] is the result's shape logic, given the result value node's storage precision:
-   [Shape.Uint4x32_to_prec]'s packing factor reads it (see {!unop_by_result_prec}), and the node
+   [Shape.Uint4x32_to_prec]'s packing factor reads it (see [unop_by_result_prec]), and the node
    exists only inside [op]. *)
 let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_backprop = false)
     ~op_asn ~grad_asn ?(grad_spec = If_needed) ?(top_down_prec = false) make_shape
@@ -1532,6 +1532,10 @@ let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad
        ())
     rhses_list
 
+(* Not exported: [transpose_op] runs inside [op] before the construction window opens, so a caller's
+   callback reading an operand's dims (say) could close that operand's shape without this
+   operation's constraints. The exported entries pass constructors only: {!unop} and
+   {!uint4x32_to_prec_unop}. *)
 let%track7_sexp unop_by_result_prec ?op_label ~transpose_op ~op_asn ~grad_asn ?grad_spec t1
     ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
     ?output_axes ?deduced () : t =
@@ -1556,6 +1560,14 @@ let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~gra
   in
   unop_by_result_prec ?op_label ~transpose_op ~op_asn ~grad_asn ?grad_spec t1 ?label ?top_down_prec
     ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
+
+let%track7_sexp uint4x32_to_prec_unop ?op_label ~op_asn ~grad_asn ?grad_spec t1 ?label
+    ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
+    ?deduced () : t =
+  unop_by_result_prec ?op_label
+    ~transpose_op:(fun result_prec -> Shape.Uint4x32_to_prec result_prec)
+    ~op_asn ~grad_asn ?grad_spec t1 ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
+    ?output_dims ?input_axes ?output_axes ?deduced ()
 
 let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_prec = true)
     ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () : t =
