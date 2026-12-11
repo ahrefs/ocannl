@@ -1,0 +1,3 @@
+every concurrent read of a key under its one default returns that default: true
+every key read concurrently is marked as read: true
+every key first read concurrently under two defaults accepts exactly one of them and refuses every read under the other: true
