@@ -73,22 +73,6 @@ let in_scope_local_namespace name =
       | Some (digits, _) -> (not (String.is_empty digits)) && String.for_all digits ~f:Char.is_digit
       | None -> false)
 
-(** How a loop's iterations map to hardware; see docs/design/axis-types-for-loops.md. [Serial] is an
-    ordinary for-loop. [Grid] / [Workgroup] bind the loop index to a GPU grid / workgroup (block,
-    threadgroup) hardware index instead of looping; [Workgroup_reduce] is a [Workgroup] axis
-    participating in a workgroup-cooperative reduction (see the contract below). [Unrolled] is
-    emitted as the repeated body with substituted constants. [Vectorized] renders as a serial loop
-    annotated with the backend's vectorization pragmas when it provides them (gh-ocannl-164; a plain
-    serial loop otherwise) — like the hardware kinds, the annotating pass asserts iteration
-    independence. Hardware slots are positional: among a kernel's loops of one kind, the innermost
-    binds [.x], then [.y], [.z]. Annotated loops must have [from_ = 0] and iterations with no
-    cross-iteration dependencies. [Workgroup_reduce] is the labelled exception; its body must either
-    stage its communication explicitly through workgroup-shared nodes and barriers (rendered by
-    binding the index like [Workgroup]), or be a single accumulation statement
-    [acc = op(acc, contrib)] over an associative-commutative [op] with the accumulator's indices
-    free of the loop index — the renderer then owns the communication: warp/simdgroup shuffles on
-    GPU backends (gh-ocannl-462), the plain serial loop on CPU backends. Like [Vectorized], the
-    annotation licenses reassociating the (floating-point) reduction. *)
 type axis_type = Serial | Grid | Workgroup | Workgroup_reduce | Unrolled | Vectorized
 [@@deriving sexp, compare, equal, enumerate]
 
@@ -102,33 +86,7 @@ let axis_type_label = function
   | Unrolled -> "for@unrolled"
   | Vectorized -> "for@vectorized"
 
-(** Which pass minted a [Local_scope] (gh-ocannl-687). The construct has two producers, and a
-    consumer that walks the IR looking for schedulable structure means only one of them:
-
-    - [Inlined_computation] -- virtualization's inline of a virtual node's computation at a read
-      site ([virtual_llc], and the CSE / simplification rewrites that carry those scopes along). The
-      loops inside such a body are the inlined node's own iteration space, re-instantiated per use
-      site; no [Schedule] op has ever targeted them.
-    - [Schedule_minted] -- the accumulator localization built by [Schedule]'s materializing [Unroll]
-      and by [Partition] (gh-ocannl-639), and by [C_syntax.try_localize_serial_reduce]: a running
-      value for a MATERIALIZED cell, whose body holds the very per-step / per-segment loops
-      [Schedule.rewrite_loop] retargets.
-
-    This is the fact [Autotune.collect_loops] needs: it enumerates loops inside [Schedule_minted]
-    scopes only, so the action menu does not spend its per-unit budget proposing splits, swaps,
-    unrolls and vectorize retypes for inlined interpolation and reduction loops that no schedule op
-    has ever been able to reach.
-
-    Deliberately NOT the mechanism behind {!scope_target_rejection}: that one asks whether a scope
-    was in the program a given [optimize] call was HANDED, which is a per-call fact -- a
-    virtualizer-minted scope handed back into a second [optimize] still carries
-    [Inlined_computation] and still is not that call's to retract -- and hand-built IR has no honest
-    way to spell "not mine". See {!input_scope_ids}. *)
 type scope_mint = Inlined_computation | Schedule_minted [@@deriving sexp, compare, equal]
-
-(** The iteration order of a {!t.Scan_loop} (gh-ocannl-696): [Forward] runs the index from [from_]
-    up to [to_], [Backward] from [to_] down to [from_]. Part of the construct from day one because
-    every adjoint of a forward scan is a backward scan over the same range. *)
 type scan_direction = Forward | Backward [@@deriving sexp, compare, equal]
 
 type t =
@@ -145,59 +103,16 @@ type t =
       carried : carried list;
       body : t;
     }
-      (** A loop with declared loop-carried scalar state (gh-ocannl-696): the minimal recurrence
-          construct behind cumulative ops, online softmax and top-k. Semantics, for [carried] =
-          [c_1 .. c_n]: each [c.prev] is set to [c.init] once, before the first iteration; then for
-          every value of [index] in [from_ .. to_] taken in [direction], [body] runs reading the
-          previous iteration's state through [Get_local c.prev] and producing the next through
-          [Set_local c.next]; after the body, every [c.prev] takes its [c.next] simultaneously
-          (phi-style rotation, so a body may read any old value after any new one is written). A
-          dead range ([to_ < from_]) is malformed and refused by the validator: a producer with no
-          iterations emits [Noop], so no walker needs a dead-scan convention. The final state is not
-          readable after the loop: a body that wants a trajectory or a final value writes it to a
-          tensor node itself.
-
-          Contract, enforced by {!validate_scan_loops} at both ends of the pipeline: [c.prev] and
-          [c.next] are ids, pairwise distinct across [carried], over one node DECLARED virtual
-          ([c.prev.tn == c.next.tn]), which names and types the state and is never a buffer;
-          [c.next] is written exactly once, as a top-level statement of [body] (not under a guard or
-          a nested loop), and read only by statements after that write; nothing writes [c.prev];
-          [c.init] reads no carried local and does not mention [index]. The state is scalars only,
-          of unbounded arity -- small fixed extents unroll into it; there is no dynamic indexing
-          into state.
-
-          Placement contract: a virtualization candidate whose captured computation contains a scan
-          -- one written inside the body, one fed by a scan through a scope local, or one merely
-          enclosing a sibling scan -- is refused ([Non_virtual 148]): a cell's value depends on the
-          whole prefix through state the index does not parameterize, so per-cell recomputation at a
-          read site is unbounded and wrong. Reads inside the body inline as usual (an independent
-          producer replays soundly at any position of the scan). Schedule transforms neither target
-          the scan's own index nor reach the loops inside its body (the loop is opaque to
-          [Schedule.find_loops_env] / [rewrite_loop], so an op naming either symbol declines with
-          the usual no-such-loop [Invalid_argument]); enclosing loops keep their full menu, since
-          the state is per-iteration-of-the-enclosing-loop local scratch. The index is an ordinary
-          affine loop symbol for footprint purposes ({!loop_ranges}, {!affine_accesses}, interval
-          analysis) -- a scan's accesses stay affine and dense even though its values are serial. *)
   | Zero_out of Tn.t
   | Set of { tn : Tn.t; idcs : Indexing.axis_index array; llsc : scalar_t; mutable debug : string }
   | Set_dynamic of {
       tn : Tn.t;
       idcs : Indexing.axis_index array;
-          (** Static everywhere except [dyn_axis] (a [Fixed_idx 0] placeholder there). *)
-      dyn_axis : int;  (** Which [idcs] slot is replaced by [dyn_value] at codegen time. *)
+      dyn_axis : int;
       dyn_value : scalar_arg;
-          (** Integer-valued index spliced into the row-major offset at [dyn_axis]. A nested scalar:
-              all recursive scalar traversals must descend into it. *)
       llsc : scalar_t;
       mutable debug : string;
     }
-      (** A scatter: like [Set] but the write lands at a runtime row of axis [dyn_axis] — the write
-          counterpart of {!Get_dynamic}. gh-466: produced only by [rewrite_one_hot_reductions]
-          (transposed one-hot pattern, the embedding-table gradient); never constructed by
-          [Assignments] lowering. The enclosing guard (when interval analysis has not discharged it)
-          guarantees [dyn_value] is in range before the write executes. Loops whose index reaches
-          [dyn_value] carry a cross-iteration write dependency, so schedule analyses must treat this
-          write as statically unknown (never parallelize/align over it). *)
   | Set_from_vec of {
       tn : Tn.t;
       idcs : Indexing.axis_index array;
@@ -209,58 +124,23 @@ type t =
   | Set_local of scope_id * scalar_t
   | Declare_local of { id : scope_id; needs_init : bool }
   | Workgroup_barrier
-      (** Workgroup-scoped synchronization ([__syncthreads()] / [threadgroup_barrier]). An opaque
-          effectful statement: no CSE, hoisting, or code motion across it. Grid-scoped
-          synchronization is deliberately not representable. *)
   | If of { cond : scalar_arg; body : t }
-      (** Guarded statement: [body] executes iff [cond] is nonzero (renders as
-          [if (cond != 0) { body }], mirroring how [Where] renders its condition). Introduced by
-          launch-extent guards on hardware-annotated loops whose extent is smaller than the per-slot
-          launch dimension (docs/design/axis-types-for-loops.md §2, construct-then-fold:
-          [simplify_llc] erases a guard whose condition an interval proves), and available to
-          hand-built IR. A conditional write is never a definite write; virtualization treats
-          guarded computations as non-inlineable in v1. *)
   | Tile_mma of {
-      d : Tn.t * Indexing.axis_index array;  (** Accumulator block base. *)
+      d : Tn.t * Indexing.axis_index array;
       a : Tn.t * Indexing.axis_index array;
       b : Tn.t * Indexing.axis_index array;
       ta : bool;
-          (** [a] is stored transposed: its tile axes are [k, i]-major rather than [i, k]. *)
       tb : bool;
-          (** [b] is stored transposed: its tile axes are [j, k]-major rather than [k, j]. *)
       m : int;
       n : int;
-      k : int;  (** Covered block extents (multiples of the backend's intrinsic tile). *)
+      k : int;
       ldd : int;
       lda : int;
       ldb : int;
-          (** Leading-dimension strides in elements: the address distance between consecutive
-              tile-major-axis lines of each operand. Historically each tile spanned its tnode's last
-              two axes, making the stride the minor dim; with batched sites (gh-ocannl-528) the tile
-              major axis may sit further out (an interior batch axis between the row and column
-              axes), so the stride is recorded explicitly by [Schedule.Tensorize]. *)
-      lane : Indexing.symbol;  (** The cooperating [Workgroup] axis (extent = SIMD width). *)
+      lane : Indexing.symbol;
       tile : Register_tile.t option;
-          (** The C-tile geometry the register-tiled CPU rendering must use (gh-ocannl-619), carried
-              from {!Schedule.optop.Tensorize}; [None] lets the renderer choose. Ignored by the
-              intrinsic (tensor-core) emissions. *)
-      fallback : t;  (** Semantically equivalent scalar micro-kernel over fresh serial symbols. *)
+      fallback : t;
     }
-      (** Cooperative tile multiply-accumulate (docs/design/tensorize-mma.md):
-          [d[i,j] += Σ_{l<k} a[i,l] * b[l,j]] for [i < m], [j < n], relative to the operands' base
-          index vectors, executed jointly by the threads of the [lane] axis (tensor cores /
-          [simdgroup_matrix]). The per-lane ownership of tile elements is architecture-defined and
-          deliberately opaque — the [lane] index must not occur in the base indices. Each operand's
-          tile is a 2-D slice with the minor tile axis at the tnode's last axis (stride 1) and the
-          major tile axis at the recorded leading-dimension stride ([ldd]/[lda]/[ldb]) — the tnode's
-          second-to-last axis in the plain case, further out for batched sites. With [ta] (resp.
-          [tb]) the stored layout of [a] (resp. [b]) is the transpose of its role — emissions load
-          tiles with the hardware transpose flag ([simdgroup_load]'s [transpose_matrix], wmma's
-          [col_major]) and swap the tile-offset arithmetic; the scalar [fallback] carries the
-          original indexing and is unaffected. Backends without an MMA hook render [fallback] once
-          per simdgroup, under an [if (lane == 0)] guard — the renderer's obligation, keyed off
-          [lane]. The statement validates like {!Workgroup_barrier} (it is one for code-motion and
-          divergence purposes) plus a write of [d] for the coverage rule. *)
 [@@deriving sexp_of, equal]
 
 and scalar_t =
@@ -268,25 +148,22 @@ and scalar_t =
       id : scope_id;
       body : t;
       orig_indices : Indexing.axis_index array;
-      mint : scope_mint;  (** Which pass built this scope; see {!scope_mint}. *)
+      mint : scope_mint;
     }
   | Get_local of scope_id
   | Get of Tn.t * Indexing.axis_index array
   | Get_dynamic of {
-      tn : Tn.t;  (** The gathered table; treated as a read of [tn], like [Get]. *)
-      idcs : Indexing.axis_index array;  (** Static everywhere except [dyn_axis]. *)
-      dyn_axis : int;  (** Which [idcs] slot is replaced by [dyn_value] at codegen time. *)
+      tn : Tn.t;
+      idcs : Indexing.axis_index array;
+      dyn_axis : int;
       dyn_value : scalar_arg;
-          (** Integer-valued index spliced into the row-major offset at [dyn_axis]. A nested scalar:
-              all recursive scalar traversals must descend into it. gh-343: produced only by
-              [rewrite_one_hot_reductions], never escapes [Low_level] / backend codegen. *)
     }
   | Get_merge_buffer of Tn.t * Indexing.axis_index array
   | Ternop of Ops.ternop * scalar_arg * scalar_arg * scalar_arg
   | Binop of Ops.binop * scalar_arg * scalar_arg
   | Unop of Ops.unop * scalar_arg
   | Constant of float
-  | Constant_bits of int64  (** Direct bit representation, primarily for uint4x32 *)
+  | Constant_bits of int64
   | Embed_index of Indexing.axis_index
 [@@deriving sexp_of, equal, compare]
 
@@ -294,11 +171,7 @@ and scalar_arg = scalar_t * Ops.prec [@@deriving sexp_of, equal, compare]
 
 and carried = { prev : scope_id; next : scope_id; init : scalar_t }
 [@@deriving sexp_of, equal, compare]
-(** One loop-carried scalar of a {!t.Scan_loop}: read as [prev], written as [next], rotated
-    [prev := next] after each iteration, [prev := init] before the first. Both ids name the same
-    virtual node, whose precision is the state's precision. *)
 
-(** Ordered analysis of Low_level IR. This is not a rewriting or execution engine. *)
 module Access_fold = struct
   type visit = Visit | Skip
   type guards = Track | Ignore
@@ -330,20 +203,13 @@ module Access_fold = struct
      visiting gated operands and scope bodies. *)
   let live = { structural with discarded_operands = Skip; dead_loops = Skip }
 
-  type binder = {
-    index : Indexing.symbol;
-    from_ : int;
-    to_ : int;
-    axis : axis_type option;  (** [None]: a [Scan_loop]'s index. *)
-  }
+  type binder = { index : Indexing.symbol; from_ : int; to_ : int; axis : axis_type option }
 
   type context = {
     live : bool;
     guards : scalar_arg list;
     gated : bool;
     arm : bool;
-        (** Under a [Where] arm: unlike a gate's, the scope bodies there run under the select's
-            condition (gh-ocannl-2145), so they stay [gated]. *)
     scope_depth : int;
     implicit : implicit;
     loops : binder list;
@@ -868,29 +734,15 @@ let write_demand (llc : t) : write_demand =
    policy field / one consumer preamble if it is an identity choice or a consumer-specific
    companion. *)
 module Canonical_render = struct
-  (** How [Tile_mma] enters the rendering. *)
-  type mma_policy =
-    | Opaque_mma
-        (** Mark the rendering incomplete and emit a placeholder — the consumer's guarantees do not
-            extend to the construct. *)
-    | Structural_mma  (** Render operands, extents, lane and fallback body. *)
+  type mma_policy = Opaque_mma | Structural_mma
 
   type policy = {
-    emit_tn : Tn.t -> unit;  (** Render a tensor node reference. *)
+    emit_tn : Tn.t -> unit;
     emit_free_sym : Indexing.symbol -> unit;
-        (** Render a symbol that is in the scope of neither an enclosing loop binder nor
-            {!initial_tokens} — including a reference after its loop exited (gh-ocannl-1403). *)
     on_bind_loop : Indexing.symbol -> id:int -> shadowed:bool -> unit;
-        (** Called when a [For_loop] / [Scan_loop] binder mints the token ["b<id>"]. [shadowed] iff
-            the symbol was bound before in this walk — by an enclosing binder, an exited one, or
-            {!initial_tokens}: a duplicated binder makes symbol references ambiguous. *)
     mark_incomplete : unit -> unit;
-        (** Called when an opaque construct makes the rendering an unfaithful summary of the code.
-        *)
     mma : mma_policy;
     initial_tokens : (Indexing.symbol * string) list;
-        (** Symbols pre-bound to a rendering token before the walk — the static indices, for the
-            consumer that renders them positionally. *)
   }
 
   (** Appends the canonical rendering of [llc] to [buf]. Deterministic and allocation-light: the
@@ -1469,11 +1321,7 @@ module Read_site = struct
       | Gather of { idcs : Indexing.axis_index array; dyn_axis : int; dyn_value : scalar_arg }
     [@@deriving compare, sexp_of]
 
-    type t =
-      | Direct of direct
-      | Iterated of direct
-          (** The site's index mentions a loop one evaluation iterates: it reads many cells. *)
-    [@@deriving compare]
+    type t = Direct of direct | Iterated of direct [@@deriving compare]
 
     (* A direct site prints as its bare payload, as before [Direct] existed: traced records print
        [read_charge.sites], and the split is a typing move, not a format change. *)
@@ -1502,32 +1350,17 @@ let direct_read : scalar_t -> (Tn.t * Indexing.axis_index array * Read_site.dire
       None
 
 type read_charge = {
-  loads : Set.M(Tnode).t;  (** Contributors loaded whichever way the selects below go. *)
+  loads : Set.M(Tnode).t;
   sites : Set.M(Read_site).t Map.M(Tnode).t;
-      (** gh-ocannl-2196: per contributor of [loads], the distinct sites this level reads it at. A
-          node read at [k] of them evaluates [k] cells, so [k] of its alternatives. *)
-  selects : select_charge list;  (** The value selects met at this level, program order. *)
+  selects : select_charge list;
 }
 [@@deriving sexp_of]
-(** One evaluation's fan-in contributors with its value selects left unresolved (gh-ocannl-1874):
-    which arm a short-circuiting select is charged depends on what each arm's reads expand to, which
-    only the transitive guard knows -- so the collector keeps the arms, and {!resolve_charge} picks
-    after expansion. The analysis is cached across backends, so the backend's reading of a select
-    (gh-ocannl-1775) is applied at resolution too. *)
 
-and select_charge = {
-  speculable : bool;
-      (** {!speculable_select} admits it: a backend that eagerly blends loaded arms renders it as a
-          blend evaluating every arm. *)
-  arms : read_charge list;  (** One per arm, in order; exactly one runs where it short-circuits. *)
-}
+and select_charge = { speculable : bool; arms : read_charge list }
 
 type traced_array = {
   tn : Tn.t;
   mutable has_assignment : bool;
-      (** The code contains a [Set] or [Set_from_vec] of the node ([Zero_out] is tracked separately
-          as [zeroed_out]). Structural replacement (gh-554) for the retired concrete tracer's
-          per-cell assignment table; per-cell facts are answered by the affine queries instead. *)
   mutable zero_initialized_by_code : bool;
   mutable zeroed_out : bool;
   mutable read_before_write : bool;
@@ -1539,81 +1372,18 @@ type traced_array = {
   mutable has_non_one_hot_setter : bool;
   mutable is_range_producer : bool;
   mutable inline_reduction_extent : int;
-      (** The setter-side lower bound for [virtualize_max_inline_reduction]: the largest product of
-          trip counts of loops enclosing a setter without appearing in its indices. The replay can
-          also retain loops whose indices the inliner could not bind at the read. *)
   mutable read_by_other : bool;
-      (** True when some statement other than the node's own setters reads the node. Unlike
-          [accesses], same-cell reads count (they are exempt from the visit cap), while a setter's
-          own read-modify-write does not. A node never read in the routine has no inlining cost, so
-          the recompute-cost guard must not materialize it (it may instead be dropped as a committed
-          virtual computation, or inlined by a later routine in the lineage). *)
   mutable setter_groups : read_charge list list;
-      (** The node's setter statements ([Set]/[Set_from_vec]) as their right-hand sides' fan-in
-          contributors, value selects' arms kept apart ({!read_charge}) — including reads inside
-          [Local_scope] bodies in the right-hand side (their loads execute per evaluation of the
-          setter), and excluding the node's own read-modify-write self-reads (when inlined they
-          become the local accumulator, not a load). Grouped by write overlap (gh-ocannl-2228): two
-          setters whose writes {!Affine.may_touch_same_cell} cannot prove disjoint share a group,
-          transitively, and each group lists its setters in program order. The groups are pairwise
-          disjoint in the cells they write, so a read of one cell replays the setters of one group:
-          all of them, since the inliner replays every component covering the cell (an init followed
-          by its read-modify-write updates). Decision-independent analysis fact behind the
-          transitive inline-fanin guard (gh-573), which charges a group every setter in sequence and
-          takes the maximum across groups — a Block/concat node written by one range-guarded setter
-          per component costs one component per read. Grouping is conservative: a broad setter
-          bridging disjoint ones, a setter under an [If], or two setters reading the same cell of a
-          dependency charge more than one cell runs (the materializing direction). The per-group
-          maximum is this node's per-read charge; downstream, every group's alternatives, narrower
-          ones included, are joined with the consumer's own loads (gh-ocannl-2128), beside the union
-          of the tied maxima as a floor — bounded by {!max_fanin_alternatives}. A consumer reading
-          the node at [k] distinct sites is joined with [k] of them (gh-ocannl-2196). *)
   mutable inline_fanin : int;
-      (** The transitive inline fan-in the guard computed for this node under the current
-          placements: the number of distinct materialized nodes the node's fully-inlined computation
-          would load (at least 1). Decision-dependent (written by [decide_placements] on the
-          candidate's private store copy); multiplies into the proxy [fa_recompute_cost] — the
-          fallback where the cost model's count is not exact (gh-ocannl-637) — so the search and the
-          memory-budget planner see the true cost of re-inlining a node the fanin cap materialized.
-          The members of a cycle of nodes headed for inlining share one count (gh-ocannl-1962). *)
 }
 [@@deriving sexp_of]
 
 type optimize_ctx = {
   computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;
   placements : Tnode.Placements.t;
-      (** Per-compilation-lineage memory-mode resolution
-          (docs/design/context-scoped-memory-modes.md): decisions land here, not on the tnode.
-          Copied per backend [compile] (see {!copy_optimize_ctx}) so sibling compiles are hermetic.
-      *)
   alias_candidates : Hash_set.M(Tnode).t;
-      (** gh-ocannl-489 liveness-based buffer aliasing: nodes the memory planner may place at
-          overlapping byte ranges within the routine's working pool (decided per compile, before
-          codegen). Codegen must not emit the [restrict] qualifier for these parameters — whether a
-          candidate pair actually shares bytes is settled only at link time ([allocate_delta]), and
-          an aliased [restrict] pair is a miscompile. Another per-compilation-lineage decision kind,
-          same species as {!field-placements}. *)
   inline_preferences : Hash_set.M(Tnode).t;
-      (** gh-555: the [Inline] half of the per-lineage inlining decision vector. A node recorded
-          here is exempt from the heuristic virtualization caps ([virtualize_max_visits],
-          [virtualize_max_inline_reduction], [virtualize_max_inline_fanin]) in {!decide_placements}
-          — the caps are priors of the default policy, not legality. Legality is unaffected:
-          [check_and_store_virtual] / [inline_computation] can still reject the node
-          ([Never_virtual] with their provenances). The [Materialize] half of the vector is a
-          pre-seeded [On_device] decision in {!field-placements} (see
-          [Context.decide_materialized]). *)
   footprint_preferences : Hash_set.M(Tnode).t;
-      (** gh-ocannl-616: the [Footprint] third of the decision vector — nodes whose reads the next
-          compile should serve from footprint-scoped scratch: a fresh routine-private node shaped
-          like the reader's iteration box, filled by a prologue that instantiates the stored
-          template over that box, in place of recompute at every read site or a full-domain buffer.
-          Like {!field-inline_preferences} a request, not a placement: it exempts the node from the
-          heuristic caps and lands it on the footprint form where every read is footprintable
-          ([footprint_eligibility_query]); a read the virtualizer cannot serve that way falls back
-          to inlining, and legality rejections still materialize. Exclusive with
-          {!field-inline_preferences} per node — {!prefer_inline} / {!prefer_footprint} withdraw the
-          other, so the later request wins. Honored only under
-          [virtualize_footprint_materialization]. *)
 }
 [@@deriving sexp_of]
 
@@ -1676,29 +1446,8 @@ let prefer_footprint (optim_ctx : optimize_ctx) tns =
       Hash_set.add optim_ctx.footprint_preferences tn)
 
 type traced_store = (Tn.t, traced_array) Base.Hashtbl.t [@@deriving sexp_of]
-
-(** Granularity of the XOR remap applied to a swizzled node's minor axis (gh-ocannl-481 item 3, D1).
-    Both flavors are per-row bijections of the minor axis, so the IR-level semantics are identical;
-    they differ in the unit the XOR permutes and therefore in which access pattern they de-conflict.
-*)
-type swizzle_kind =
-  | Swizzle_elem
-      (** Element-granularity XOR: [P*C + col] renders as [P*C + (col lxor (P land (C-1)))]. Spreads
-          same-column scalar reads of consecutive rows across banks; the flavor the scalar and
-          register-blocktiled staged kernels want. *)
-  | Swizzle_b128
-      (** 16-byte-unit XOR: the column's 16-byte-unit index is XORed with the low bits of the row
-          prefix, leaving the offset within the unit alone. This is the CUTLASS-style layout
-          [ldmatrix] wants — its 8 per-phase row addresses are 16-byte-aligned, so only a remap that
-          keeps 16-byte units intact can both de-conflict them and stay loadable. Requires the row's
-          byte length to be a multiple of 16 and a power of two in 16-byte units. *)
-[@@deriving sexp, compare, equal]
-
+type swizzle_kind = Swizzle_elem | Swizzle_b128 [@@deriving sexp, compare, equal]
 type reading = [ `Materialize | `Inline | `Footprint ] [@@deriving sexp, compare, equal]
-(** gh-ocannl-616/1017: the three placements of a node in the inlining lattice — materialized (a
-    full-domain buffer), inlined (recomputed at every read) and footprint-scoped (a routine-private
-    scratch over the readers' footprint, filled at the producer). A flip moves a node from its
-    default reading to another one. *)
 
 let reading_to_string : reading -> string = function
   | `Materialize -> "materialize"
@@ -1719,14 +1468,6 @@ type flip_alternative = {
   fa_refused : string option;
 }
 [@@deriving sexp_of]
-(** One reading a search can flip a node to, with the recompute-cost bound of the recompute reading
-    the flip involves (the per-instantiation cost — the cost model's count where exact
-    ([fa_modeled]), else reduction extent × transitive inline fan-in — times the number of
-    instantiations the reading performs: the per-cell read multiplicity for an inlined reading, the
-    scratch cell count for a footprint-scoped one; without the fan-in factor a node the fanin cap
-    materialized would rank among the cheapest to re-inline, and the memory-budget planner would
-    prefer undoing exactly the guard's decision), and the virtualizer's rejection code where the
-    pricer's world already shows the flip refused ([fa_refused], gh-ocannl-1093). *)
 
 type flip_candidate = {
   fc_tn : Tnode.t;
@@ -1734,33 +1475,8 @@ type flip_candidate = {
   fc_alternatives : flip_alternative list;
 }
 [@@deriving sexp_of]
-(** gh-555, grouped per node by gh-ocannl-1017: one searchable inlining decision dimension of a
-    compile — a node whose placement the default policy decided, the reading it decided
-    ([fc_default]), and the readings a search can flip it to ([fc_alternatives]: non-empty, pairwise
-    distinct, none equal to [fc_default], most expensive first). The alternatives are the node's
-    mutually exclusive readings, so a consumer decides a candidate as a whole — keep the default or
-    take exactly one alternative — and a top-N cut counts candidates, not alternatives. The default
-    is a field, never an inference from which alternatives exist: a node an earlier routine left
-    virtual and this one footprint-scoped offers [`Inline] alone, like a cap-materialized node with
-    no smaller footprint, yet its default is [`Footprint].
-
-    [`Materialize] flips a node the policy left virtual — inlined or footprint-scoped
-    (gh-ocannl-616) — via [Context.decide_materialized]; [`Inline] flips a node materialized by the
-    heuristic caps (provenance 1, 39 or 41 — never by legality or observability, which are not
-    decisions) or one the policy footprint-scoped, via [Context.decide_inline]; [`Footprint] flips a
-    cap-materialized node whose reads are all footprintable onto a footprint strictly smaller than
-    the node, via [Context.decide_footprint]. An [`Inline] or [`Footprint] flip's legality is
-    settled only when the virtualizer replays ([check_and_store_virtual]): a rejected flip
-    reproduces the materialized placement. *)
 
 type pipelined_tile = { pt_depth : int; pt_rotor : Indexing.symbol } [@@deriving sexp_of]
-(** gh-487: a software-pipelined (double-buffered) staged tile — codegen allocates [pt_depth]
-    rotating copies of the tile and renders every access with a buffer-selection term rotated by the
-    [pt_rotor] loop counter: reads select copy [rotor mod depth], writes copy
-    [(rotor + 1) mod depth] (the schedule emits the loads one iteration ahead), and writes outside
-    the rotor loop (the prologue load) select copy 0. The IR keeps the tile's single-copy dims and
-    indices — the rotation is a physical-layout choice like {!type-swizzle_kind}, invisible to
-    IR-level semantics — so the pipelined rendering is bitwise identical to the unpipelined one. *)
 
 type optimized = {
   traced_store : traced_store;
@@ -1768,62 +1484,14 @@ type optimized = {
   llc : t;
   merge_node : Tnode.t option;
   workgroup_shared : Set.M(Tnode).t;
-      (** [Local]-memory-mode nodes to be placed in workgroup-shared memory ([__shared__] /
-          [threadgroup]) instead of kernel-local arrays. Populated by schedule transforms; empty for
-          unscheduled code. See docs/design/axis-types-for-loops.md. *)
   simdgroup_fragments : Set.M(Tnode).t;
-      (** Per-simdgroup accumulator tiles synthesized by [Schedule.Tensorize] when it contracts an
-          enclosing serial reduction. Metal renders their marked lifetime as persistent
-          [simdgroup_matrix] fragments; scalar fallback backends retain the local-array meaning. *)
   masked_fragments : Set.M(Tnode).t;
-      (** The pad-masked accumulator tiles [Schedule.Tensorize]'s contraction minted
-          (gh-ocannl-485): the tile whose guarded transfers round-trip the valid region of a padded
-          block through the accumulator. Such a tile is kept out of [simdgroup_fragments] (renderers
-          read that set as persistent simdgroup matrices, which the guarded transfers are not), so
-          this set is what identifies it -- [Schedule.Fuse_epilogue] recognizes a fragment
-          store-back by membership here or in [simdgroup_fragments], never by the node's label
-          (gh-ocannl-1721). On a staged GPU pipeline's loop-site contraction the tile is a
-          workgroup-shared padded scratch tile staging an unmasked fragment, which is in
-          [simdgroup_fragments] (gh-ocannl-1736). Read by scheduling only: no renderer consults it.
-      *)
   swizzled : swizzle_kind Map.M(Tnode).t;
-      (** Nodes stored in an XOR-swizzled layout (docs/design/tensorize-mma.md, "Swizzled staging"),
-          keyed by the remap's granularity ({!type-swizzle_kind}): codegen remaps every element
-          access [flat = P*C + col] (with [C] the minor dim, [P] the linearized prefix) to a per-row
-          permutation of [col] — a bijection on the buffer, so the IR-level semantics are unchanged;
-          only the physical layout differs, spreading same-column accesses across shared-memory
-          banks. Populated by [Schedule.Stage ~swizzle]; requires at least 2 axes and a power-of-two
-          minor dim (plus, for [Swizzle_b128], a 16-byte-multiple row). Renderings that assume a
-          row-major layout (vectorized/contiguous multi-element accesses, the register-tiled path)
-          must decline swizzled nodes; the tile-MMA intrinsic arms decline [Swizzle_elem] and may
-          consume [Swizzle_b128] through [ldmatrix]-style loads. *)
   pipelined : pipelined_tile Map.M(Tnode).t;
-      (** gh-487: workgroup-shared staged tiles rendered as [pt_depth] rotating buffer copies (see
-          {!type-pipelined_tile}). Populated by [Schedule.Stage ~pipeline_depth] with depth > 1;
-          codegen multiplies the tile's allocation by the depth and rotates a buffer-selection
-          offset with the [pt_rotor] loop counter. Renderings that assume single-copy storage
-          (vectorized/contiguous multi-element accesses) must decline pipelined nodes. *)
   zero_fringe : Set.M(Tnode).t;
-      (** Schedule-minted staged tiles whose whole index space is safe to read: slots outside the
-          staged source region (edge tiles of a non-dividing or padded staging, gh-ocannl-485) hold
-          0 — the add-reduce accumulation identity — written by the load nest's [Where]-form edge
-          guards or by the host-side constant packing. [Schedule.Tensorize] consults this to
-          discharge pad guards on the intrinsic path. *)
   flip_candidates : flip_candidate list;
-      (** gh-555: the searchable inlining decision dimensions of this compile, one per node, most
-          expensive first by each node's most expensive alternative, as decided at the whole-routine
-          specialization (schedule-transform copies inherit the whole-routine list). Excluded: nodes
-          never assigned or never read (no decision to make), scalar constexprs and pure one-hot
-          selector producers (must stay virtual for their rewrites), and nodes placed by legality,
-          intent or observability rather than the heuristic policy. *)
   spliced_rbw : Set.M(Tnode).t;
-      (** gh-610 review round 6: the nodes whose [read_before_write] was set by the FINAL-code
-          reconciliation (a spliced read preceding, or not definitely covered by, the routine's own
-          writes) — as opposed to the raw analysis' uncovered-read classification, which also flags
-          every pure input. [Backends]' prior-context demand keys on this set. *)
   source : t;
-      (** The raw lowered code this specialization was decided over (gh-ocannl-786); see the
-          interface. *)
 }
 [@@deriving sexp_of]
 
@@ -9752,11 +9420,9 @@ type hardware_axis_info = {
   ha_index : Indexing.symbol;
   ha_kind : [ `Grid | `Workgroup ];
   ha_axis : axis_type;
-      (** The loop's own annotation: [Workgroup] and [Workgroup_reduce] share the kind (and the slot
-          space) but not the rendering, and the binding-legality check reads the difference. *)
-  ha_slot : int;  (** Positional: the innermost same-kind loop binds [.x] = slot 0. *)
+  ha_slot : int;
   ha_from_ : int;
-  ha_extent : int;  (** [to_ - from_ + 1]. *)
+  ha_extent : int;
 }
 
 (** All hardware-annotated loops of [llc] in pre-order, with their positional slots. *)
