@@ -1340,8 +1340,12 @@ let probe_openmp_provider ~command_flags =
               Option.to_list (Option.map (provider i) ~f:(fun path -> (symbol, path)))
               @ entries (i + 1)
         in
-        List.map (entries 0) ~f:(fun (symbol, path) ->
-            (symbol, path, Stdlib.Digest.to_hex (Stdlib.Digest.file path)))
+        (* Each provider on its own: one that cannot be read (unlinked after loading) drops
+           alone. *)
+        List.filter_map (entries 0) ~f:(fun (symbol, path) ->
+            match Stdlib.Digest.file path with
+            | digest -> Some (symbol, path, Stdlib.Digest.to_hex digest)
+            | exception Stdlib.Sys_error _ -> None)
     with Stdlib.Sys_error _ | Unix.Unix_error _ | Dl.DL_error _ -> []
   in
   List.iter !allocated ~f:(fun f -> try Stdlib.Sys.remove f with _ -> ());

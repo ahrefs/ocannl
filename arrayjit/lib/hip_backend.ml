@@ -1445,12 +1445,20 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      a compile would read now -- a header installed anywhere on the search path, under any
      timestamp, or newly found by a [__has_include] -- and a kernel compiles for whichever device is
      current, whose predefined macros can select headers. Each lookup thus costs a compile per
-     architecture, outside the device-init deadline. The union of what they read is digested. [Some
-     (0, _)] is a compile that read no header from disk; [None] is a dependency list hiprtc could
-     not give, which comgr's compilation cache causes unless [AMD_COMGR_CACHE=0] (the backend leaves
-     the environment as it found it), or hiprtc missing altogether. *)
+     architecture, outside the device-init deadline. The union of what the successful ones read is
+     digested, and the architectures whose dependency list hiprtc could not give are returned beside
+     it: comgr's compilation cache does that unless [AMD_COMGR_CACHE=0] (the backend leaves the
+     environment as it found it), as does a missing hiprtc or a header one target rejects. [Some (0,
+     _)] is a compile that read no header from disk.
+
+     A digest differing from the one this process last saw for the same probe advances
+     [header_epoch], which the kernel code cache keys on: code compiled before the change is not
+     reused after it, under the identity that describes the new headers. *)
+  let header_epoch = Atomic.make 0
+
   let observed_headers =
     let lock = Stdlib.Mutex.create () in
+    let last_digests = Hashtbl.create (module String) in
     fun ~with_rocwmma ~target_archs ->
       Stdlib.Mutex.protect lock (fun () ->
           let hip_src =
@@ -1472,13 +1480,25 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
             | code -> Hiprtc.included_files code
             | exception (Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _) -> None
           in
-          Option.bind
-            (Option.all
-               (List.map (List.dedup_and_sort target_archs ~compare:String.compare) ~f:read_by))
-            ~f:(fun lists ->
-              let files = List.dedup_and_sort (List.concat lists) ~compare:String.compare in
+          let read, unavailable =
+            List.partition_map (List.dedup_and_sort target_archs ~compare:String.compare)
+              ~f:(fun arch ->
+                match read_by arch with Some files -> First files | None -> Second arch)
+          in
+          let files = List.dedup_and_sort (List.concat read) ~compare:String.compare in
+          let observed =
+            if List.is_empty read then None
+            else
               Option.map (Utils.files_content_digest files) ~f:(fun digest ->
-                  (List.length files, digest))))
+                  (List.length files, digest))
+          in
+          Option.iter observed ~f:(fun (_, digest) ->
+              let key = String.concat ~sep:"\000" options in
+              (match Hashtbl.find last_digests key with
+              | Some last when not (String.equal last digest) -> Atomic.incr header_epoch
+              | _ -> ());
+              Hashtbl.set last_digests ~key ~data:digest);
+          (observed, unavailable))
 
   module Compile = C_syntax.Compile_driver (Hip_syntax_config)
 
@@ -1629,7 +1649,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         Array.init n ~f:(fun i -> hiprtc_options ~target_archs ~extra_options (r.assemble [ i ]))
       in
       let keys =
-        Array.init n ~f:(fun i -> Kernel_code_cache.key ~parts:(options.(i) @ [ r.key_text i ]))
+        (* [header_epoch]: code compiled before a header change the identity observed is not reused
+           after it. Absent until one is seen, so the keys are otherwise as before. *)
+        let epoch =
+          match Atomic.get header_epoch with
+          | 0 -> []
+          | epoch -> [ "header_epoch=" ^ Int.to_string epoch ]
+        in
+        Array.init n ~f:(fun i ->
+            Kernel_code_cache.key ~parts:(options.(i) @ [ r.key_text i ] @ epoch))
       in
       let header = ref "" in
       let resolved =
@@ -2260,13 +2288,25 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                      && Option.is_some (rocwmma_include_dir ()))
               then None
               else
-                Option.map
-                  (observed_headers ~with_rocwmma ~target_archs:(List.map targets ~f:fst))
-                  ~f:(fun (count, digest) -> field name ([%sexp_of: int * string] (count, digest)))))
+                let observed, unavailable =
+                  observed_headers ~with_rocwmma ~target_archs:(List.map targets ~f:fst)
+                in
+                match
+                  Option.to_list
+                    (Option.map observed ~f:(fun (count, digest) ->
+                         field name ([%sexp_of: int * string] (count, digest))))
+                  @
+                  if List.is_empty unavailable then []
+                  else [ field (name ^ "_unavailable") ([%sexp_of: string list] unavailable) ]
+                with
+                | [] -> None
+                | fields -> Some fields))
     in
     (* Probed before the libraries are read, so they include what the compiles loaded. *)
     let headers =
-      [ headers "headers" ~with_rocwmma:false; headers "rocwmma_headers" ~with_rocwmma:true ]
+      List.concat
+        (List.filter_opt
+           [ headers "headers" ~with_rocwmma:false; headers "rocwmma_headers" ~with_rocwmma:true ])
     in
     let entries name = function
       | [] -> None
@@ -2280,15 +2320,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     in
     let observed =
       List.filter_opt
-        ([
-           entries "driver" (H.Provenance.driver ());
-           (* Cached by the guarded call that produced [identity]: no driver query. *)
-           observe (fun () ->
-               entries "firmware"
-                 (device_firmware (device_attributes ~ordinal:device.ordinal device.dev.dev)));
-           entries "libraries" (List.map (H.Provenance.loaded_libraries ()) ~f:library_stamp);
-         ]
-        @ headers)
+        [
+          entries "driver" (H.Provenance.driver ());
+          (* Cached by the guarded call that produced [identity]: no driver query. *)
+          observe (fun () ->
+              entries "firmware"
+                (device_firmware (device_attributes ~ordinal:device.ordinal device.dev.dev)));
+          entries "libraries" (List.map (H.Provenance.loaded_libraries ()) ~f:library_stamp);
+        ]
+      @ headers
     in
     match recorded @ observed with
     | [] -> identity

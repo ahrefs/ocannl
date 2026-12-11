@@ -61,6 +61,50 @@ let driver_build_of_signature signature =
         | _ -> None)
   | _ -> None
 
+let field_of signature name =
+  let fields =
+    match Option.map signature ~f:Sexplib.Sexp.of_string with
+    | Some (Sexp.List (Sexp.Atom _ :: fields)) | Some (Sexp.List fields) -> fields
+    | _ -> []
+  in
+  List.find_map fields ~f:(function
+    | Sexp.List [ Sexp.Atom key; value ] when String.equal key name -> Some value
+    | Sexp.List (Sexp.Atom key :: (_ :: _ :: _ as values)) when String.equal key name ->
+        Some (Sexp.List values)
+    | _ -> None)
+
+(* Each mapped file with the address ranges it occupies. *)
+let mappings () =
+  Stdio.In_channel.read_lines "/proc/self/maps"
+  |> List.filter_map ~f:(fun line ->
+      match (String.lsplit2 line ~on:'/', String.lsplit2 line ~on:' ') with
+      | Some (_, path), Some (range, _) -> (
+          match String.lsplit2 range ~on:'-' with
+          | Some (lo, hi) ->
+              Some ("/" ^ path, (Int64.of_string ("0x" ^ lo), Int64.of_string ("0x" ^ hi)))
+          | None -> None)
+      | _ -> None)
+
+(* The resolved entry points, each with its provider's path and digest. *)
+let providers_of signature =
+  match field_of signature "openmp_runtime" with
+  | Some entries -> ( try [%of_sexp: (string * string * string) list] entries with _ -> [])
+  | None -> []
+
+(* The address the loader resolves for [symbol] in an image already loaded: [None] where the image
+   is not loaded or resolves no such symbol -- the C library, say. *)
+let entry_address ~symbol file =
+  match Dl.dlopen ~filename:file ~flags:[ Dl.RTLD_NOW; Dl.RTLD_NOLOAD ] with
+  | exception Dl.DL_error _ -> None
+  | handle ->
+      let address =
+        match Dl.dlsym ~handle ~symbol with
+        | exception Dl.DL_error _ -> None
+        | address -> Some (Int64.of_nativeint address)
+      in
+      Dl.dlclose ~handle;
+      address
+
 (* gh-ocannl-1026: fixtures that need a fresh process -- an environment the backend reads once
    (LD_PRELOAD, HIP_PATH), or a first use no earlier query has warmed. A child prints each identity
    it observes as [identity<TAB>device<TAB>toolchain] ([-] for none) and makes no claim. *)
@@ -71,8 +115,27 @@ let print_identity (identity : BI.timing_identity option) =
 
 let () =
   match Array.to_list Stdlib.Sys.argv with
-  | [ _; "child"; "openmp-preload" ] ->
-      print_identity (Context.timing_identity (Context.auto ()));
+  | [ _; "child"; "openmp" ] ->
+      (* Each named provider checked here, where it is loaded: [provider<TAB>symbol<TAB>path<TAB>
+         resolves it, by its content<TAB>holds it in its own mapping, or [na] without procfs]. *)
+      let identity = Context.timing_identity (Context.auto ()) in
+      print_identity identity;
+      List.iter
+        (providers_of (Option.bind identity ~f:(fun i -> i.toolchain_signature)))
+        ~f:(fun (symbol, path, digest) ->
+          let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
+          let address = entry_address ~symbol resolved in
+          Stdio.printf "provider\t%s\t%s\t%b\t%s\n%!" symbol resolved
+            (Option.is_some address
+            && String.equal digest (Stdlib.Digest.to_hex (Stdlib.Digest.file path)))
+            (if not (Stdlib.Sys.file_exists "/proc/self/maps") then "na"
+             else
+               Bool.to_string
+                 (Option.exists address ~f:(fun address ->
+                      List.exists (mappings ()) ~f:(fun (owner, (lo, hi)) ->
+                          String.equal owner resolved
+                          && Int64.(lo <= address)
+                          && Int64.(address < hi))))));
       Stdlib.exit 0
   | [ _; "child"; "hip-tree" ] ->
       let ctx = Context.auto () in
@@ -101,7 +164,7 @@ let () =
 
 (* Runs this executable as [child mode] with [env] prepended, and reads the identities it
    printed. *)
-let child_identities ?(unset = []) ~env mode =
+let child_lines ?(unset = []) ~env mode =
   let out = Stdlib.Filename.temp_file "ocannl_identity_child_" ".out" in
   let fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
   let exe = Stdlib.Sys.executable_name in
@@ -116,21 +179,19 @@ let child_identities ?(unset = []) ~env mode =
   let _, status = Unix.waitpid [] pid in
   let lines = Stdio.In_channel.read_lines out in
   Stdlib.Sys.remove out;
-  match status with
-  | Unix.WEXITED 0 ->
-      List.filter_map lines ~f:(fun line ->
-          match String.split line ~on:'\t' with
-          | [ "identity"; "-"; _ ] -> Some None
-          | [ "identity"; device; toolchain ] ->
-              Some
-                (Some
-                   {
-                     BI.device_signature = device;
-                     toolchain_signature =
-                       Option.some_if (not (String.equal toolchain "-")) toolchain;
-                   })
-          | _ -> None)
-  | _ -> []
+  match status with Unix.WEXITED 0 -> List.map lines ~f:(String.split ~on:'\t') | _ -> []
+
+let child_identities ?unset ~env mode =
+  List.filter_map (child_lines ?unset ~env mode) ~f:(function
+    | [ "identity"; "-"; _ ] -> Some None
+    | [ "identity"; device; toolchain ] ->
+        Some
+          (Some
+             {
+               BI.device_signature = device;
+               toolchain_signature = Option.some_if (not (String.equal toolchain "-")) toolchain;
+             })
+    | _ -> None)
 
 let () =
   let registry uuid = "  \"IOPlatformUUID\" = \"" ^ uuid ^ "\"\n" in
@@ -273,127 +334,171 @@ let () =
   let observed_signature () =
     Option.bind (Context.timing_identity ctx) ~f:(fun i -> i.toolchain_signature)
   in
-  let field_of signature name =
-    let fields =
-      match Option.map signature ~f:Sexplib.Sexp.of_string with
-      | Some (Sexp.List (Sexp.Atom _ :: fields)) | Some (Sexp.List fields) -> fields
-      | _ -> []
-    in
-    List.find_map fields ~f:(function
-      | Sexp.List [ Sexp.Atom key; value ] when String.equal key name -> Some value
-      | Sexp.List (Sexp.Atom key :: (_ :: _ :: _ as values)) when String.equal key name ->
-          Some (Sexp.List values)
-      | _ -> None)
-  in
   let field name = field_of (observed_signature ()) name in
   let has_maps = Stdlib.Sys.file_exists "/proc/self/maps" in
-  (* Each mapped file with the address ranges it occupies. *)
-  let mappings () =
-    Stdio.In_channel.read_lines "/proc/self/maps"
-    |> List.filter_map ~f:(fun line ->
-        match (String.lsplit2 line ~on:'/', String.lsplit2 line ~on:' ') with
-        | Some (_, path), Some (range, _) -> (
-            match String.lsplit2 range ~on:'-' with
-            | Some (lo, hi) ->
-                Some ("/" ^ path, (Int64.of_string ("0x" ^ lo), Int64.of_string ("0x" ^ hi)))
-            | None -> None)
-        | _ -> None)
-  in
   let mapped path =
     let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
     List.exists (mappings ()) ~f:(fun (file, _) -> String.equal file resolved)
   in
-  (* The default compiler links a kernel library [-shared -fopenmp], binding the shared runtime, so
-     under the OpenMP grid a provider must be named. A configured compiler command can link the
-     runtime statically into each kernel, where the identity carries none by contract. *)
+  (* The OpenMP claims read fresh children under this run's own configuration. Their positive half
+     holds only where the kernel link binds a shared runtime -- checked independently below; a
+     runtime linked into each kernel leaves the identity partial by contract, and those claims then
+     skip, naming why. *)
   let openmp_cc =
     Verdict.leg
       ~when_:
         (List.mem [ "cc"; "multidev_cc" ] backend ~equal:String.equal
         && List.Assoc.find (Context.host_capabilities ()) "parallel_grid" ~equal:String.equal
-           |> Option.equal String.equal (Some "openmp")
-        && String.is_empty
-             (Utils.get_global_arg ~default:"" ~arg_name:"cc_backend_compiler_command"))
-      ~on:(backend ^ " without the OpenMP grid under the default compiler")
+           |> Option.equal String.equal (Some "openmp"))
+      ~on:(backend ^ " without the OpenMP grid")
       ()
   in
-  (* The resolved entry points, each with its provider's path and digest. *)
-  let providers_of signature =
-    match field_of signature "openmp_runtime" with
-    | Some entries -> ( try [%of_sexp: (string * string * string) list] entries with _ -> [])
-    | None -> []
+  (* A library built like a kernel -- the configured command, the kernel's flags and link flags --
+     importing [omp_get_max_threads]: the link is shared when the loader resolves that import
+     outside the library's own mapping. [false] where it resolves inside, or where the process lists
+     no mappings to tell. *)
+  let shared_openmp_link =
+    lazy
+      (has_maps
+      &&
+      let dir = Stdlib.Filename.temp_dir "ocannl_openmp_linkage_" "" in
+      let source = Stdlib.Filename.concat dir "linkage.c" in
+      let library = Stdlib.Filename.concat dir "liblinkage.so" in
+      Stdio.Out_channel.write_all source
+        ~data:
+          "int omp_get_max_threads(void);\n\
+           int ocannl_linkage(void) { return omp_get_max_threads(); }\n";
+      let built =
+        Stdlib.Sys.command
+          (Printf.sprintf "%s %s %s -o %s %s > /dev/null 2>&1"
+             (Context.Cc_backend.compiler_command ())
+             (Stdlib.Filename.quote source)
+             (Context.Cc_backend.kernel_compiler_flags ())
+             (Stdlib.Filename.quote library)
+             (Lazy.force Context.Cc_backend.kernel_link_flags))
+        = 0
+      in
+      let shared =
+        built
+        &&
+        match Dl.dlopen ~filename:library ~flags:[ Dl.RTLD_NOW ] with
+        | exception Dl.DL_error _ -> false
+        | handle ->
+            let resolved = try Unix.realpath library with Unix.Unix_error _ -> library in
+            Option.exists (entry_address ~symbol:"omp_get_max_threads" resolved) ~f:(fun address ->
+                not
+                  (List.exists (mappings ()) ~f:(fun (owner, (lo, hi)) ->
+                       String.equal owner resolved && Int64.(lo <= address) && Int64.(address < hi))))
+            |> fun shared ->
+            ignore handle;
+            shared
+      in
+      ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
+      shared)
   in
-  (* The address the loader resolves for [symbol] in an image already loaded: [None] where the image
-     is not loaded or resolves no such symbol -- the C library, say. *)
-  let entry_address ~symbol file =
-    match Dl.dlopen ~filename:file ~flags:[ Dl.RTLD_NOW; Dl.RTLD_NOLOAD ] with
-    | exception Dl.DL_error _ -> None
-    | handle ->
-        let address =
-          match Dl.dlsym ~handle ~symbol with
-          | exception Dl.DL_error _ -> None
-          | address -> Some (Int64.of_nativeint address)
-        in
-        Dl.dlclose ~handle;
-        address
+  let under_shared_link label claim =
+    if Lazy.force shared_openmp_link then p label (claim ())
+    else skipped ~aggregation:`Environment ~backend label
   in
+  let openmp_child ?(env = []) ?compiler () =
+    let pinned =
+      Option.value_map compiler ~default:[] ~f:(fun c ->
+          [ "OCANNL_CC_BACKEND_COMPILER_COMMAND=" ^ c ])
+    in
+    let lines = child_lines ~env:(env @ pinned) "openmp" in
+    let identity =
+      List.find_map lines ~f:(function
+        | [ "identity"; device; toolchain ] when not (String.equal device "-") ->
+            Some
+              {
+                BI.device_signature = device;
+                toolchain_signature = Option.some_if (not (String.equal toolchain "-")) toolchain;
+              }
+        | _ -> None)
+    in
+    let providers =
+      List.filter_map lines ~f:(function
+        | [ "provider"; symbol; path; resolves; own ] -> Some (symbol, path, resolves, own)
+        | _ -> None)
+    in
+    (identity, providers)
+  in
+  let plain = lazy (openmp_child ()) in
   in_leg ~leg:openmp_cc
     "cc timing identity names, for each OpenMP entry point, a loaded image resolving it, by its \
      content" (fun label ->
-      p_all label
-        (providers_of (observed_signature ()))
-        ~f:(fun (symbol, path, digest) ->
-          Option.is_some (entry_address ~symbol path)
-          && String.equal digest (Stdlib.Digest.to_hex (Stdlib.Digest.file path))));
-  (* Where the process lists its mappings, each entry must lie in the named image's own: an image
-     that merely depends on the runtime resolves the symbol too, from the runtime's mapping. *)
-  in_leg
-    ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
-    "cc timing identity's OpenMP providers themselves define their entry points"
+      under_shared_link label (fun () ->
+          let providers = snd (Lazy.force plain) in
+          (not (List.is_empty providers))
+          && List.for_all providers ~f:(fun (_, _, resolves, _) -> String.equal resolves "true")));
+  (* Each entry must lie in the named image's own mapping: an image that merely depends on the
+     runtime resolves the symbol too, from the runtime's mapping. *)
+  in_leg ~leg:openmp_cc "cc timing identity's OpenMP providers themselves define their entry points"
     (fun label ->
-      p_all label
-        (providers_of (observed_signature ()))
-        ~f:(fun (symbol, path, _) ->
-          let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
-          Option.exists (entry_address ~symbol resolved) ~f:(fun address ->
-              List.exists (mappings ()) ~f:(fun (owner, (lo, hi)) ->
-                  String.equal owner resolved && Int64.(lo <= address) && Int64.(address < hi)))));
+      under_shared_link label (fun () ->
+          let providers = snd (Lazy.force plain) in
+          (not (List.is_empty providers))
+          && List.for_all providers ~f:(fun (_, _, _, own) -> String.equal own "true")));
   (* Two images defining [omp_get_max_threads]: a test-built one preloaded, beside the libgomp or
      libomp the probe's [-fopenmp] link loads. The loader binds that import to the preloaded image,
      and a parallel region's entry point still to the runtime, so the identity must name each. *)
-  in_leg
-    ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
+  in_leg ~leg:openmp_cc
     "with omp_get_max_threads preloaded from a second image, cc timing identity names that image \
-     and the runtime of the parallel-region entry point"
-    (fun label ->
-      let dir = Stdlib.Filename.temp_dir "ocannl_openmp_preload_" "" in
-      let source = Stdlib.Filename.concat dir "preload.c" in
-      let library = Stdlib.Filename.concat dir "libocannl_preload.so" in
-      Stdio.Out_channel.write_all source ~data:"int omp_get_max_threads(void) { return 1; }\n";
-      let built =
-        Stdlib.Sys.command
-          (Printf.sprintf "%s -shared -fPIC -o %s %s"
-             (Context.Cc_backend.compiler_command ())
-             (Stdlib.Filename.quote library) (Stdlib.Filename.quote source))
-        = 0
+     and the runtime of the parallel-region entry point" (fun label ->
+      under_shared_link label (fun () ->
+          let dir = Stdlib.Filename.temp_dir "ocannl_openmp_preload_" "" in
+          let source = Stdlib.Filename.concat dir "preload.c" in
+          let library = Stdlib.Filename.concat dir "libocannl_preload.so" in
+          Stdio.Out_channel.write_all source ~data:"int omp_get_max_threads(void) { return 1; }\n";
+          let built =
+            Stdlib.Sys.command
+              (Printf.sprintf "%s -shared -fPIC -o %s %s"
+                 (Context.Cc_backend.compiler_command ())
+                 (Stdlib.Filename.quote library) (Stdlib.Filename.quote source))
+            = 0
+          in
+          let preloaded = try Unix.realpath library with Unix.Unix_error _ -> library in
+          let providers =
+            if not built then []
+            else
+              List.map
+                (snd (openmp_child ~env:[ "LD_PRELOAD=" ^ library ] ()))
+                ~f:(fun (symbol, path, _, _) -> (symbol, path))
+          in
+          ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
+          List.Assoc.find providers "omp_get_max_threads" ~equal:String.equal
+          |> Option.equal String.equal (Some preloaded)
+          && List.exists providers ~f:(fun (symbol, path) ->
+              List.mem [ "GOMP_parallel"; "__kmpc_fork_call" ] symbol ~equal:String.equal
+              && not (String.equal path preloaded))));
+  (* The static case, simulated: every entry point defined in the probe itself (forced into each
+     translation unit), as a runtime linked into each kernel would be. No shared provider is named,
+     and the identity stays concrete. *)
+  in_leg ~leg:openmp_cc
+    "with every OpenMP entry point defined in the probe itself, cc timing identity stays concrete \
+     and names no provider" (fun label ->
+      let dir = Stdlib.Filename.temp_dir "ocannl_openmp_static_" "" in
+      let definitions = Stdlib.Filename.concat dir "definitions.h" in
+      Stdio.Out_channel.write_all definitions
+        ~data:
+          "__attribute__((weak)) int omp_get_max_threads(void) { return 1; }\n\
+           __attribute__((weak)) int omp_get_num_threads(void) { return 1; }\n\
+           __attribute__((weak)) int omp_get_thread_num(void) { return 0; }\n\
+           __attribute__((weak)) void GOMP_parallel(void) {}\n\
+           __attribute__((weak)) void __kmpc_fork_call(void) {}\n";
+      let identity, providers =
+        openmp_child
+          ~compiler:(Context.Cc_backend.compiler_command () ^ " -include " ^ definitions)
+          ()
       in
-      let providers =
-        if not built then []
-        else
-          match child_identities ~env:[ "LD_PRELOAD=" ^ library ] "openmp-preload" with
-          | [ Some identity ] ->
-              List.map (providers_of identity.toolchain_signature) ~f:(fun (symbol, path, _) ->
-                  (symbol, try Unix.realpath path with Unix.Unix_error _ -> path))
-          | _ -> []
-      in
-      let preloaded = try Unix.realpath library with Unix.Unix_error _ -> library in
       ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
-      p label
-        (List.Assoc.find providers "omp_get_max_threads" ~equal:String.equal
-         |> Option.equal String.equal (Some preloaded)
-        && List.exists providers ~f:(fun (symbol, path) ->
-            List.mem [ "GOMP_parallel"; "__kmpc_fork_call" ] symbol ~equal:String.equal
-            && not (String.equal path preloaded))));
+      (* The population is the concrete identity carrying no provider field; the probe's report must
+         name no provider either. *)
+      p_empty label providers
+        ~over:
+          (List.filter (Option.to_list identity) ~f:(fun i ->
+               (not (String.is_empty i.BI.device_signature))
+               && Option.is_none (field_of i.toolchain_signature "openmp_runtime"))));
   let hip = Verdict.leg ~when_:(String.equal backend "hip") ~on:backend () in
   in_leg
     ~leg:
@@ -585,6 +690,19 @@ let () =
        let optional_absent = snapshot () in
        write optional "#define PROBE_OPTIONAL 1\n";
        let optional_present = snapshot () in
+       (* Code compiled before a header change must not be reused after the identity saw it: warm
+          the kernel code cache, rewrite a selected header in place, look the identity up, and
+          compile the same computation again. *)
+       let compiled () =
+         snd
+           (Ir.Compile_cost.with_census (fun () ->
+                ignore (Context.compile (Context.auto ()) comp Ir.Indexing.Empty)))
+       in
+       ignore (compiled () : Ir.Compile_cost.t);
+       let reused = compiled () in
+       write ~keep_mtime:true optional "#define PROBE_OPTIONAL 2\n";
+       ignore (Context.timing_identity ctx : BI.timing_identity option);
+       let recompiled = compiled () in
        Utils.unstate_config "hip_extra_compile_options";
        List.iter [ optional; shadow; detail; forced ] ~f:Stdlib.Sys.remove;
        List.iter [ early; late; dir ] ~f:Unix.rmdir;
@@ -594,7 +712,8 @@ let () =
          included,
          detail_edited,
          shadowed,
-         (optional_absent, optional_present) ))
+         (optional_absent, optional_present),
+         (reused, recompiled) ))
   in
   let keys_moved ((s1, p1), _) ((s2, p2), _) =
     Option.is_some s1 && Option.is_some p1
@@ -604,7 +723,7 @@ let () =
   in_leg ~leg:dependencies
     "a HIP header replaced under its path, size and mtime moves both store keys and each header \
      digest, and restoring it restores them" (fun label ->
-      let original, replaced, restored, _, _, _, _ = Lazy.force edits in
+      let original, replaced, restored, _, _, _, _, _ = Lazy.force edits in
       let (_, (headers, rocwmma)), (_, (headers', rocwmma')) = (original, replaced) in
       let digest_moved a b =
         Option.is_some a && Option.is_some b && not (Option.equal Sexp.equal a b)
@@ -618,17 +737,27 @@ let () =
   in_leg ~leg:dependencies
     "a HIP header newly included by an edited one, then rewritten in place, moves both store keys \
      each time" (fun label ->
-      let _, _, restored, included, detail_edited, _, _ = Lazy.force edits in
+      let _, _, restored, included, detail_edited, _, _, _ = Lazy.force edits in
       p label (keys_moved restored included && keys_moved included detail_edited));
   in_leg ~leg:dependencies
     "a HIP header installed earlier on the include path, shadowing the one read, moves both store \
      keys" (fun label ->
-      let _, _, _, _, detail_edited, shadowed, _ = Lazy.force edits in
+      let _, _, _, _, detail_edited, shadowed, _, _ = Lazy.force edits in
       p label (keys_moved detail_edited shadowed));
   in_leg ~leg:dependencies
     "a HIP header that an include probe newly finds installed moves both store keys" (fun label ->
-      let _, _, _, _, _, _, (absent, present) = Lazy.force edits in
+      let _, _, _, _, _, _, (absent, present), _ = Lazy.force edits in
       p label (keys_moved absent present));
+  in_leg ~leg:dependencies
+    "after an identity lookup sees a selected header change, the same computation recompiles \
+     instead of reusing the code compiled before" (fun label ->
+      let _, _, _, _, _, _, _, ((reused : Ir.Compile_cost.t), (recompiled : Ir.Compile_cost.t)) =
+        Lazy.force edits
+      in
+      p label
+        (reused.kernels > 0 && reused.kernels_compiled = 0
+        && recompiled.kernels = reused.kernels
+        && recompiled.kernels_compiled = recompiled.kernels));
   (* A fresh process with a test-owned SDK tree -- the installed HIP headers linked in, and a
      writable copy of rocWMMA, which only a tensorized compile reads -- reached through
      [LOCALAPPDATA/hip_path_link], the backend's first SDK candidate. Not [HIP_PATH]: with it set,
@@ -666,25 +795,42 @@ let () =
        Unix.mkdir link 0o755;
        Unix.mkdir include_dir 0o755;
        Unix.symlink (Stdlib.Filename.concat sdk "hip") (Stdlib.Filename.concat include_dir "hip");
+       (* Materialized file by file, each a fresh owner-writable regular file holding the installed
+          one's bytes: no link into the installed tree, nor a read-only mode, is carried over, so
+          the edits below cannot reach the SDK. *)
+       let copy = Stdlib.Filename.concat include_dir "rocwmma" in
+       let rec materialize ~src ~dst =
+         if Stdlib.Sys.is_directory src then (
+           Unix.mkdir dst 0o755;
+           Array.iter (Stdlib.Sys.readdir src) ~f:(fun name ->
+               materialize ~src:(Stdlib.Filename.concat src name)
+                 ~dst:(Stdlib.Filename.concat dst name)))
+         else Stdio.Out_channel.write_all dst ~data:(Stdio.In_channel.read_all src)
+       in
        let copied =
          Lazy.force rocwmma_in_sdk
-         && Stdlib.Sys.command
-              (Printf.sprintf "cp -R %s %s"
-                 (Stdlib.Filename.quote (Stdlib.Filename.concat sdk "rocwmma"))
-                 (Stdlib.Filename.quote include_dir))
-            = 0
+         &&
+         match materialize ~src:(Stdlib.Filename.concat sdk "rocwmma") ~dst:copy with
+         | () -> true
+         | exception (Stdlib.Sys_error _ | Unix.Unix_error _) -> false
        in
        if copied then
          Stdio.Out_channel.with_file ~append:true
            (Stdlib.Filename.concat include_dir "rocwmma/rocwmma.hpp") ~f:(fun oc ->
              Stdio.Out_channel.output_string oc "\n// ocannl-probe-A\n");
+       let installed = Stdlib.Filename.concat sdk "rocwmma/rocwmma.hpp" in
+       let installed_digest () =
+         try Some (Stdlib.Digest.file installed) with Stdlib.Sys_error _ -> None
+       in
+       let before = installed_digest () in
        let identities =
          child_identities ~unset:[ "HIP_PATH"; "ROCWMMA_PATH" ]
            ~env:[ "LOCALAPPDATA=" ^ root ]
            "hip-tree"
        in
+       let installed_unchanged = Option.equal Stdlib.Digest.equal before (installed_digest ()) in
        ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote root) : int);
-       identities)
+       (identities, installed_unchanged))
   in
   in_leg
     ~leg:
@@ -694,7 +840,7 @@ let () =
     "a fresh process's first HIP identity lookups, made at once, agree"
     (fun label ->
       p label
-        (match Lazy.force hip_tree with
+        (match fst (Lazy.force hip_tree) with
         | Some first :: Some second :: _ -> BI.equal_timing_identity first second
         | _ -> false));
   in_leg
@@ -702,12 +848,14 @@ let () =
       (Verdict.sub_leg dependencies
          ~when_:(lazy (Option.is_some limits.mma && Lazy.force rocwmma_in_sdk))
          ~on:"a HIP host that renders no rocWMMA from its SDK tree")
-    "a rocWMMA-only header edited in place moves the rocWMMA digest and both store keys, not the \
-     scalar digest"
+    "a rocWMMA-only header edited in a copy moves the rocWMMA digest and both store keys, not the \
+     scalar digest or the installed header"
     (fun label ->
       p label
         (match Lazy.force hip_tree with
-        | [ Some before; _; Some after ] ->
+        | [ Some before; _; Some after ], installed_unchanged ->
+            installed_unchanged
+            &&
             let digest (identity : BI.timing_identity) name =
               field_of identity.toolchain_signature name
             in

@@ -16,6 +16,7 @@ CUDA timing identity keys the NVIDIA driver build where procfs records one: true
 cc timing identity names, for each OpenMP entry point, a loaded image resolving it, by its content: true
 cc timing identity's OpenMP providers themselves define their entry points: true
 with omp_get_max_threads preloaded from a second image, cc timing identity names that image and the runtime of the parallel-region entry point: true
+with every OpenMP entry point defined in the probe itself, cc timing identity stays concrete and names no provider: true
 HIP timing identity keys the running kernel's amdgpu driver release: true
 HIP timing identity stamps the HIP runtime library the loader mapped: true
 HIP timing identity digests hiprtc's header dependency list: true
@@ -29,8 +30,9 @@ a HIP header replaced under its path, size and mtime moves both store keys and e
 a HIP header newly included by an edited one, then rewritten in place, moves both store keys each time: true
 a HIP header installed earlier on the include path, shadowing the one read, moves both store keys: true
 a HIP header that an include probe newly finds installed moves both store keys: true
+after an identity lookup sees a selected header change, the same computation recompiles instead of reusing the code compiled before: true
 a fresh process's first HIP identity lookups, made at once, agree: true
-a rocWMMA-only header edited in place moves the rocWMMA digest and both store keys, not the scalar digest: true
+a rocWMMA-only header edited in a copy moves the rocWMMA digest and both store keys, not the scalar digest or the installed header: true
 concrete identities reach both stores' lock boundary: true
 concrete identity round-trips a schedule entry: true
 concrete identity round-trips a placement entry: true
