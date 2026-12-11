@@ -161,10 +161,12 @@ let parent () =
   let unrelated = "unrelated" ^ library_extension in
   List.iter [ ownerless; unrelated ] ~f:(fun f ->
       Stdio.Out_channel.write_all (Stdlib.Filename.concat dir f) ~data:f);
-  (* Entries under an aged departed library's name that are not regular files. Following the symlink
-     would find its aged target past the load window, and the FIFO and the directory are aged
-     themselves, so only the sweep's [lstat] kind check keeps them. Where [dir]'s filesystem or this
-     process cannot make the entry, none is planted. *)
+  (* Entries under an aged departed library's name that are not regular files, each pinning a
+     different part of the sweep's check. The symlink's target is aged and its own entry fresh: a
+     sweep that follows it ([stat]) unlinks it. The FIFO is aged itself and [unlink] removes it: a
+     sweep reading [lstat] but not requiring a regular file unlinks it. The directory is aged too,
+     but [unlink] refuses a directory, so it survives either mistake and only pins that it stays.
+     Where [dir]'s filesystem or this process cannot make the entry, none is planted. *)
   let plant_non_regular make =
     let name = plant_temp_library ~dir ~pid:departed_pid ~nonce:"0badf00d" () in
     let path = Stdlib.Filename.concat dir name in
