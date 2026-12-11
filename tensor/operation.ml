@@ -350,73 +350,49 @@ let not ?spec ?(capture_dims = []) =
     ~transpose_op:(transpose_op_of_spec ?spec ~capture_dims ())
     ~op_asn ~grad_asn
 
-let uint4x32_to_prec_uniform ?grad_spec =
-  let module NTDSL = Initial_NTDSL in
-  let%cd op_asn ~t ~t1 ~projections = v =: uint4x32_to_prec_uniform v1 in
-  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Asgns.empty_comp in
-  fun t1
-    ?label
-    ?top_down_prec
-    ?batch_dims
-    ?batch_axes
-    ?input_dims
-    ?output_dims
-    ?input_axes
-    ?output_axes
-    ?deduced
-    ()
-  ->
+open struct
+  (* The body shared by the two uint4x32-to-precision converters; [unop] is the converter's
+     operation with its [%cd] primitive and shape logic, awaiting its operand. *)
+  let uint4x32_to_prec_conversion (unop : Tensor.t -> Tensor.op_fun) t1 ?label ?top_down_prec
+      ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
     (* Ignore what the caller says, since we must learn the precision from the outside. *)
     ignore (top_down_prec : bool option);
     Tensor.update_operand_prec t1 Ir.Ops.uint4x32;
     let result =
-      Tensor.unop (* A placeholder that will be replaced by the actual precision by Tensor.op. *)
-        ~transpose_op:(Uint4x32_to_prec (lazy (assert false)))
-        ~op_asn ~grad_asn ?grad_spec (* Modifying the label would cause identifier pollution. *)
-        ?label ~top_down_prec:true t1 ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
-        ?output_axes ?deduced ()
+      (* Modifying the label would cause identifier pollution. *)
+      unop ?label ~top_down_prec:true t1 ?batch_dims ?batch_axes ?input_dims ?output_dims
+        ?input_axes ?output_axes ?deduced ()
     in
     (* A sampler's result resolves at its use site (gh-ocannl-544): a random draw must fill whatever
        shape the context demands — closing it down and broadcasting would repeat random values along
        the broadcast axes. *)
     Shape.set_resolve_at_use result.Tensor.shape;
     result
+end
+
+let uint4x32_to_prec_uniform ?grad_spec =
+  let module NTDSL = Initial_NTDSL in
+  let%cd op_asn ~t ~t1 ~projections = v =: uint4x32_to_prec_uniform v1 in
+  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Asgns.empty_comp in
+  uint4x32_to_prec_conversion
+    (Tensor.unop_by_result_prec ?op_label:None
+       ~transpose_op:(fun result_prec -> Uint4x32_to_prec result_prec)
+       ~op_asn ~grad_asn ?grad_spec)
 
 let uint4x32_to_prec_uniform1 ?grad_spec =
   let module NTDSL = Initial_NTDSL in
   let%cd op_asn ~t ~t1 ~projections = v =: uint4x32_to_prec_uniform1 v1 in
   let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Asgns.empty_comp in
-  fun t1
-    ?label
-    ?top_down_prec
-    ?batch_dims
-    ?batch_axes
-    ?input_dims
-    ?output_dims
-    ?input_axes
-    ?output_axes
-    ?deduced
-    ()
-  ->
-    (* Ignore what the caller says, since we must learn the precision from the outside. *)
-    ignore (top_down_prec : bool option);
-    Tensor.update_operand_prec t1 Ir.Ops.uint4x32;
-    let result =
-      Tensor.unop
-      (* The argument's shape must EQUAL the result's: with [Pointwise_un] the random bits tensor
-         could close smaller than the result and broadcast, repeating random values along the
-         broadcast axes (few unique values in inferred-shape params). The batch and input rows are
-         left implicit (shared context ellipsis), so they remain safe to close to empty rows when
-         nothing constrains them. *)
-        ~transpose_op:(Permute (Shape.einsum_spec "..b.. => ..b..", []))
-        ~op_asn ~grad_asn ?grad_spec (* Modifying the label would cause identifier pollution. *)
-        ?label ~top_down_prec:true t1 ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
-        ?output_axes ?deduced ()
-    in
-    (* A sampler's result resolves at its use site (gh-ocannl-544) — see
-       [uint4x32_to_prec_uniform]. *)
-    Shape.set_resolve_at_use result.Tensor.shape;
-    result
+  uint4x32_to_prec_conversion
+    (Tensor.unop
+       ?op_label:None
+         (* The argument's shape must EQUAL the result's: with [Pointwise_un] the random bits tensor
+            could close smaller than the result and broadcast, repeating random values along the
+            broadcast axes (few unique values in inferred-shape params). The batch and input rows
+            are left implicit (shared context ellipsis), so they remain safe to close to empty rows
+            when nothing constrains them. *)
+       ~transpose_op:(Permute (Shape.einsum_spec "..b.. => ..b..", []))
+       ~op_asn ~grad_asn ?grad_spec)
 
 let lt ?spec ?(capture_dims = []) =
   let module NTDSL = Initial_NTDSL in
@@ -482,57 +458,43 @@ let deinterleave_odd =
   in
   Tensor.unop ~op_label:"deinterleave_odd" ~transpose_op:Defined_by_cd_logic ~op_asn ~grad_asn
 
+open struct
+  (* The body shared by the two threefry4x32 variants, which differ in their [%cd] primitive. *)
+  let threefry4x32_variant ~op_label ~op_asn ?spec =
+    let module NTDSL = Initial_NTDSL in
+    let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ = Asgns.empty_comp in
+    fun t1 t2 ->
+      Tensor.update_operands_prec [ t1; t2 ] Ir.Ops.uint4x32;
+      fun ?grad_spec
+        ?label
+        ?batch_dims
+        ?batch_axes
+        ?input_dims
+        ?output_dims
+        ?input_axes
+        ?output_axes
+        ?deduced
+        ()
+      ->
+        let result =
+          Tensor.binop ~compose_op:(compose_op_of_spec ?spec ()) ~op_asn ~grad_asn t1 t2 ~op_label
+            ?grad_spec ?label ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
+            ?output_axes ?deduced ()
+        in
+        (* Set output precision to uint4x32 *)
+        Tn.update_prec result.value Ir.Ops.uint4x32;
+        result
+end
+
 let threefry4x32_crypto ?spec =
   let module NTDSL = Initial_NTDSL in
   let%cd op_asn ~t ~t1 ~t2 ~projections = v =: v1 ^^^^ v2 in
-  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ = Asgns.empty_comp in
-  fun t1 t2 ->
-    Tensor.update_operands_prec [ t1; t2 ] Ir.Ops.uint4x32;
-    fun ?grad_spec
-      ?label
-      ?batch_dims
-      ?batch_axes
-      ?input_dims
-      ?output_dims
-      ?input_axes
-      ?output_axes
-      ?deduced
-      ()
-    ->
-      let result =
-        Tensor.binop ~compose_op:(compose_op_of_spec ?spec ()) ~op_asn ~grad_asn t1 t2
-          ~op_label:"threefry4x32_crypto" ?grad_spec ?label ?batch_dims ?batch_axes ?input_dims
-          ?output_dims ?input_axes ?output_axes ?deduced ()
-      in
-      (* Set output precision to uint4x32 *)
-      Tn.update_prec result.value Ir.Ops.uint4x32;
-      result
+  threefry4x32_variant ~op_label:"threefry4x32_crypto" ~op_asn ?spec
 
 let threefry4x32_light ?spec =
   let module NTDSL = Initial_NTDSL in
   let%cd op_asn ~t ~t1 ~t2 ~projections = v =: v1 ^^ v2 in
-  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ = Asgns.empty_comp in
-  fun t1 t2 ->
-    Tensor.update_operands_prec [ t1; t2 ] Ir.Ops.uint4x32;
-    fun ?grad_spec
-      ?label
-      ?batch_dims
-      ?batch_axes
-      ?input_dims
-      ?output_dims
-      ?input_axes
-      ?output_axes
-      ?deduced
-      ()
-    ->
-      let result =
-        Tensor.binop ~compose_op:(compose_op_of_spec ?spec ()) ~op_asn ~grad_asn t1 t2
-          ~op_label:"threefry4x32_light" ?grad_spec ?label ?batch_dims ?batch_axes ?input_dims
-          ?output_dims ?input_axes ?output_axes ?deduced ()
-      in
-      (* Set output precision to uint4x32 *)
-      Tn.update_prec result.value Ir.Ops.uint4x32;
-      result
+  threefry4x32_variant ~op_label:"threefry4x32_light" ~op_asn ?spec
 
 let threefry4x32 =
  (* Select based on configuration *)
@@ -883,13 +845,33 @@ let embed_dim ?grad_spec ?(label = []) variable_ref =
     ~output_axes:[ (Row.bcast_if_1, 1) ]
     ()
 
-let uniform ?grad_spec () =
-  uint4x32_to_prec_uniform ?grad_spec
-    (threefry4x32 ~spec:pin_counter_spec
-       (threefry4x32 (embed_self_id ()) (Tensor.get_random_seed ()) ())
-       (Tensor.term ~fetch_op:Range_over_offsets ~grad_spec:Prohibit_grad
-          ~label:[ "range_over_offsets" ] ())
-       ())
+open struct
+  (* The random bits [uniform] and [uniform1] convert: the self id and seed hashed with the block
+     counter. *)
+  let uniform_with (convert : ?grad_spec:Tensor.grad_spec -> Tensor.t -> Tensor.op_fun) ?grad_spec
+      () =
+    convert ?grad_spec
+      (threefry4x32 ~spec:pin_counter_spec
+         (threefry4x32 (embed_self_id ()) (Tensor.get_random_seed ()) ())
+         (Tensor.term ~fetch_op:Range_over_offsets ~grad_spec:Prohibit_grad
+            ~label:[ "range_over_offsets" ] ())
+         ())
+end
+
+let uniform ?grad_spec () = uniform_with uint4x32_to_prec_uniform ?grad_spec ()
+
+open struct
+  (* The random bits [uniform_at] and [uniform_at1] convert: the self id, seed and user [counter]
+     hashed with the block counter. *)
+  let uniform_at_with (convert : ?grad_spec:Tensor.grad_spec -> Tensor.t -> Tensor.op_fun)
+      ?grad_spec counter =
+    convert ?grad_spec
+      (threefry4x32
+         (threefry4x32 (threefry4x32 (embed_self_id ()) (Tensor.get_random_seed ()) ()) counter ())
+         (Tensor.term ~fetch_op:Range_over_offsets ~grad_spec:Prohibit_grad
+            ~label:[ "range_over_offsets" ] ())
+         ())
+end
 
 (** Generates a single uniform random number using a counter symbol for PRNG state. This is useful
     for sequential sampling in recurrent contexts.
@@ -898,13 +880,7 @@ let uniform ?grad_spec () =
     must propagate to the result through the key operand, so the key slot cannot be reduced away.
     Entropy across draws comes from the user counter; within one draw, [range_over_offsets] closes
     after the draw sizes its block counter, so each block hashes its own offset (gh-ocannl-2141). *)
-let uniform_at ?grad_spec counter =
-  uint4x32_to_prec_uniform ?grad_spec
-    (threefry4x32
-       (threefry4x32 (threefry4x32 (embed_self_id ()) (Tensor.get_random_seed ()) ()) counter ())
-       (Tensor.term ~fetch_op:Range_over_offsets ~grad_spec:Prohibit_grad
-          ~label:[ "range_over_offsets" ] ())
-       ())
+let uniform_at ?grad_spec counter = uniform_at_with uint4x32_to_prec_uniform ?grad_spec counter
 
 (** DEPRECATED (gh-ocannl-509): a wasteful variant of {!uniform} that produces a single value from
     each 4x32 random bits. The packed {!uniform} is now total over shapes (round-up counter
@@ -912,13 +888,7 @@ let uniform_at ?grad_spec counter =
     fallback is no longer needed; it remains as the IR-internal substrate and for reproducing
     pre-0.9 random streams. The bit-spreading in int32_to_uint4x32/uint32_to_uint4x32 ensures good
     entropy even with the 2-round "light" threefry variant. *)
-let uniform1 ?grad_spec () =
-  uint4x32_to_prec_uniform1 ?grad_spec
-    (threefry4x32 ~spec:pin_counter_spec
-       (threefry4x32 (embed_self_id ()) (Tensor.get_random_seed ()) ())
-       (Tensor.term ~fetch_op:Range_over_offsets ~grad_spec:Prohibit_grad
-          ~label:[ "range_over_offsets" ] ())
-       ())
+let uniform1 ?grad_spec () = uniform_with uint4x32_to_prec_uniform1 ?grad_spec ()
 
 (** A centered uniform distribution over [\[-scale/2, scale/2)] built from the packed {!uniform}.
     With the default [scale = 0.5] this is the default parameter initialization (see
@@ -956,13 +926,7 @@ let default_uniform1_param_init = centered_uniform1_param_init ?scale:None
 (** A wasteful variant of {!uniform_at} that produces a single value from each 4x32 random bits. The
     bit-spreading in int32_to_uint4x32/uint32_to_uint4x32 ensures good entropy even with the 2-round
     "light" threefry variant. *)
-let uniform_at1 ?grad_spec counter =
-  uint4x32_to_prec_uniform1 ?grad_spec
-    (threefry4x32
-       (threefry4x32 (threefry4x32 (embed_self_id ()) (Tensor.get_random_seed ()) ()) counter ())
-       (Tensor.term ~fetch_op:Range_over_offsets ~grad_spec:Prohibit_grad
-          ~label:[ "range_over_offsets" ] ())
-       ())
+let uniform_at1 ?grad_spec counter = uniform_at_with uint4x32_to_prec_uniform1 ?grad_spec counter
 
 (** The input [i] dimensions default to empty. The batch and output dimensions will be inferred if
     omitted. Note: the data should have no padding and if padding is inferred, the data will be

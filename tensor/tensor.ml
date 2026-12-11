@@ -974,11 +974,14 @@ let debug_gc_backprop_roots =
    {!term}, whose [grad_asn] is the constant [empty_comp] -- so it owns no backprop fragment, and a
    later consumer finding it no longer a backprop root generates no requirement for it. Parameters
    are built by [term] too (and [force_param_diff] gives them an empty backprop besides). Decided by
-   the maintainer ("exempt all terms", ahrefs/ocannl#1724): there is no code to propagate. *)
-let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
-    ?(compose_op = Shape.Pointwise_bin) ?(transpose_op = Shape.Pointwise_un) ?terminal_op
-    ?shape_logic ?(terminal_backprop = false) ~op_asn ~grad_asn ?(grad_spec = If_needed)
-    ?(top_down_prec = false) make_shape (orig_ts : t list) : t =
+   the maintainer ("exempt all terms", ahrefs/ocannl#1724): there is no code to propagate.
+
+   [shape_logic] is the result's shape logic, given the result value node's storage precision:
+   [Shape.Uint4x32_to_prec]'s packing factor reads it (see {!unop_by_result_prec}), and the node
+   exists only inside [op]. *)
+let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_backprop = false)
+    ~op_asn ~grad_asn ?(grad_spec = If_needed) ?(top_down_prec = false) make_shape
+    (orig_ts : t list) : t =
   List.iter orig_ts ~f:(fun t ->
       if t.value.id >= session_state.next_id then (
         (* A trace's tensors have ids from a reserved range above every session id (gh-ocannl-1751):
@@ -1110,15 +1113,6 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
   in
   let delayed_prec = delayed_prec_for !default_value_prec (fun t -> Some t.value) in
   let stated = stated_for (fun t -> Some t.value) in
-  let terminal_logic () =
-    let open Shape in
-    (* Note: parameters will get their terminal logic set via Shape.set_terminal. *)
-    let is_param = false in
-    match terminal_op with
-    | None -> Terminal { is_param; logic = Fetch (Asgns.Constant 0.0) }
-    | Some (Fetch fetch_op) -> Terminal { is_param; logic = Fetch fetch_op }
-    | Some (Data init_data) -> Terminal { is_param; logic = Data init_data }
-  in
   let unpadded_dims = lazy_to_dims shape in
   let padding = lazy (Shape.to_padding shape) in
   let v =
@@ -1168,24 +1162,7 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
     if not (ti.shape.Shape.closed || Lazy.is_val tn.Tn.storage_prec) then
       Tn.follow_prec_if_free tn prec
   in
-  let transpose_op =
-    match transpose_op with
-    | Uint4x32_to_prec _ -> Shape.Uint4x32_to_prec v.Tn.storage_prec
-    | _ -> transpose_op
-  in
-  let shape_logic =
-    match shape_logic with
-    | Some logic -> logic
-    | None -> (
-        match orig_ts with
-        | [] -> terminal_logic ()
-        | [ t1 ] -> Shape.Transpose (transpose_op, t1.shape)
-        | [ t1; t2 ] -> Shape.Broadcast (compose_op, t1.shape, t2.shape)
-        | [ t1; t2; t3 ] -> Shape.Broadcast_tern (ternary_op, t1.shape, t2.shape, t3.shape)
-        | _ ->
-            (* Let's implement what we need when we need it. *)
-            assert false)
-  in
+  let shape_logic = shape_logic ~result_prec:v.Tn.storage_prec in
   let embedded_nodes = ref @@ Set.singleton (module Tn) v in
   let children =
     List.folding_map orig_ts
@@ -1506,26 +1483,29 @@ type op_fun =
   ?batch_axes:(string * int) list ->
   param_op_fun
 
-let%track7_sexp binop ?op_label ?compose_op ~op_asn ~grad_asn ?grad_spec t1 t2 ?(label = [])
-    ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
-    ?deduced () : t =
+let%track7_sexp binop ?op_label ?(compose_op = Shape.Pointwise_bin) ~op_asn ~grad_asn ?grad_spec t1
+    t2 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
+    ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~t2 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~t2 ~projections in
   op
     ~label:(Option.to_list op_label @ label)
-    ?compose_op ?transpose_op:None ~op_asn ~grad_asn ?grad_spec ?top_down_prec
+    ~shape_logic:(fun ~result_prec:_ -> Shape.Broadcast (compose_op, t1.shape, t2.shape))
+    ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     [ t1; t2 ]
 
-let%track7_sexp ternop ?op_label ?ternary_op ~op_asn ~grad_asn ?grad_spec t1 t2 t3 ?(label = [])
-    ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
-    ?deduced () : t =
+let%track7_sexp ternop ?op_label ?(ternary_op = Shape.Pointwise_tern) ~op_asn ~grad_asn ?grad_spec
+    t1 t2 t3 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+    ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~t2 ~t3 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~t2 ~t3 ~projections in
   op
     ~label:(Option.to_list op_label @ label)
-    ?ternary_op ?compose_op:None ~op_asn ~grad_asn ?grad_spec ?top_down_prec
+    ~shape_logic:(fun ~result_prec:_ ->
+      Shape.Broadcast_tern (ternary_op, t1.shape, t2.shape, t3.shape))
+    ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     [ t1; t2; t3 ]
@@ -1541,22 +1521,32 @@ let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad
   in
   op
     ~label:(Option.to_list op_label @ label)
-    ~shape_logic ~op_asn ~grad_asn ?grad_spec ?top_down_prec
+    ~shape_logic:(fun ~result_prec:_ -> shape_logic)
+    ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     rhses_list
 
-let%track7_sexp unop ?op_label ?transpose_op ~op_asn ~grad_asn ?grad_spec t1 ?(label = [])
-    ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
-    ?deduced () : t =
+let%track7_sexp unop_by_result_prec ?op_label ~transpose_op ~op_asn ~grad_asn ?grad_spec t1
+    ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
+    ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~projections in
   op
     ~label:(Option.to_list op_label @ label)
-    ?compose_op:None ?transpose_op ~op_asn ~grad_asn ?grad_spec ?top_down_prec
+    ~shape_logic:(fun ~result_prec -> Shape.Transpose (transpose_op result_prec, t1.shape))
+    ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     [ t1 ]
+
+let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec t1
+    ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
+    ?deduced () : t =
+  unop_by_result_prec ?op_label
+    ~transpose_op:(fun _ -> transpose_op)
+    ~op_asn ~grad_asn ?grad_spec t1 ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
+    ?output_dims ?input_axes ?output_axes ?deduced ()
 
 let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_prec = true)
     ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () : t =
@@ -1582,9 +1572,17 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_pr
     Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced ()
   in
   let grad_spec = Option.value grad_spec ~default:If_needed in
-  (* Note: terminal_op is used for both tensor creation and shape inference. *)
-  op ~label ?compose_op:None ?transpose_op:None ?terminal_op ~terminal_backprop:true ~op_asn
-    ~grad_asn ~grad_spec ~top_down_prec make_shape []
+  let shape_logic ~result_prec:_ =
+    (* Parameters get their terminal logic set later, via [Shape.set_terminal]. *)
+    let is_param = false in
+    match terminal_op with
+    | None -> Shape.Terminal { is_param; logic = Fetch (Asgns.Constant 0.0) }
+    | Some (Fetch fetch_op) -> Shape.Terminal { is_param; logic = Fetch fetch_op }
+    | Some (Data init_data) -> Shape.Terminal { is_param; logic = Data init_data }
+  in
+  (* [terminal_op] serves both node creation (in [op]) and shape inference. *)
+  op ~label ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec
+    ~top_down_prec make_shape []
 
 let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix:"."
 
