@@ -253,11 +253,7 @@ let () =
         with
         | exception _ -> None
         | post ->
-            let is_staged tn =
-              Set.mem post.LL.workgroup_shared tn
-              && (not (Set.mem post.LL.simdgroup_fragments tn))
-              && not (Set.mem post.LL.masked_fragments tn)
-            in
+            let is_staged = CM.staged_in post in
             if Set.is_empty post.LL.workgroup_shared then None
             else
               let shared = CMF.shared_loads ~is_staged post.LL.llc in
