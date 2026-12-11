@@ -46,7 +46,9 @@ val settings : settings
 (** The global settings record, set from the configuration at startup; see {!restore_settings}. *)
 
 val accessed_global_args : String.t Hash_set.t
-(** The configuration keys this process has read through the configuration getters so far. *)
+(** The configuration keys this process has read through the configuration getters so far. The
+    getters update it under a lock, from any domain; a caller that edits it directly does so while
+    no other domain reads configuration. *)
 
 val known_config_keys : (String.t, String.comparator_witness) Set.t
 (** Every recognized configuration key; a source naming any other key is warned about. *)

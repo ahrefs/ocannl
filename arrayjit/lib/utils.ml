@@ -1945,27 +1945,49 @@ let resolve_global_arg ~default ~arg_name =
       resolve_config_value ~cmdline:read_cmdline_var ~env:read_env_var
         ~file:(Hashtbl.find config_file_args) ~profile:profile_lookup ~default ~arg_name
 
-(* The lookup itself, for {!get_global_arg_with_source} and the typed getters below it. *)
+(* gh-ocannl-2748: any domain may read configuration (concurrent device opens of distinct ordinals,
+   multi-domain callers of [Context]), and [read_defaults] and [accessed_global_args] are
+   process-global [Base] tables, which are not safe to mutate from two domains. One lock spans the
+   whole lookup, so a key's first-default check-and-set refuses exactly the later disagreeing read,
+   and its sourcing trace prints once, with its two lines together. The lock is taken before
+   [record_config_resolution]'s own, never the other way round, and nothing under it reads
+   configuration back. *)
+let global_args_lock = Stdlib.Mutex.create ()
+
+(* The lookup itself, for {!get_global_arg_with_source} and the typed getters below it. The lock is
+   taken and released here rather than through [Stdlib.Mutex.protect], whose closure would move the
+   key's forwarding into a nested function, out of the reach of [test_config_consistency]'s
+   exemption for this top-level function. *)
 let unchecked_global_arg_with_source ~default ~arg_name:n =
-  (match Hashtbl.find read_defaults n with
-  | None -> Hashtbl.set read_defaults ~key:n ~data:default
-  | Some earlier when String.equal earlier default -> ()
-  | Some earlier ->
-      invalid_arg
-        (Printf.sprintf
-           "OCANNL: ocannl_%s is read under the default %S after this process read it under %S: \
-            one key has one default (gh-ocannl-1861). A site that means something else by an unset \
-            key reads the common default and maps it itself, as Backends.get_backend maps the \
-            backend key's \"\" to cc"
-           n default earlier));
-  let with_debug = !log_config_sourcing && not (Hash_set.mem accessed_global_args n) in
-  if with_debug then
-    Stdio.eprintf "Retrieving commandline, environment, or config file variable ocannl_%s\n%!" n;
-  let result, source = resolve_global_arg ~default ~arg_name:n in
-  if with_debug then Stdio.eprintf "%s\n%!" (describe_config_source ~value:result ~default source);
-  record_config_resolution ~key:n (result, source);
-  Hash_set.add accessed_global_args n;
-  (result, source)
+  Stdlib.Mutex.lock global_args_lock;
+  match
+    (match Hashtbl.find read_defaults n with
+    | None -> Hashtbl.set read_defaults ~key:n ~data:default
+    | Some earlier when String.equal earlier default -> ()
+    | Some earlier ->
+        invalid_arg
+          (Printf.sprintf
+             "OCANNL: ocannl_%s is read under the default %S after this process read it under %S: \
+              one key has one default (gh-ocannl-1861). A site that means something else by an \
+              unset key reads the common default and maps it itself, as Backends.get_backend maps \
+              the backend key's \"\" to cc"
+             n default earlier));
+    let with_debug = !log_config_sourcing && not (Hash_set.mem accessed_global_args n) in
+    if with_debug then
+      Stdio.eprintf "Retrieving commandline, environment, or config file variable ocannl_%s\n%!" n;
+    let result, source = resolve_global_arg ~default ~arg_name:n in
+    if with_debug then Stdio.eprintf "%s\n%!" (describe_config_source ~value:result ~default source);
+    record_config_resolution ~key:n (result, source);
+    Hash_set.add accessed_global_args n;
+    (result, source)
+  with
+  | resolution ->
+      Stdlib.Mutex.unlock global_args_lock;
+      resolution
+  | exception e ->
+      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+      Stdlib.Mutex.unlock global_args_lock;
+      Stdlib.Printexc.raise_with_backtrace e backtrace
 
 let registered_getter_of_kind = function
   | Flag -> "registered_flag"

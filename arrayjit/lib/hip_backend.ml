@@ -906,11 +906,8 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                 let dev = { dev; primary_context; timing_phase_probe; timing_phase_lock } in
                 set_ctx primary_context;
                 if Utils.debug_log_from_routines () && not init_state.fifo_initialized then
-                  (* Serialized under [devices_lock] so concurrent opens of distinct ordinals do not
-                     race on [Utils.get_global_arg]'s internal tracking tables. *)
-                  Stdlib.Mutex.protect devices_lock (fun () ->
-                      Int.of_string_opt
-                      @@ Utils.get_global_arg ~arg_name:"hip_printf_fifo_size" ~default:"")
+                  Int.of_string_opt
+                  @@ Utils.get_global_arg ~arg_name:"hip_printf_fifo_size" ~default:""
                   |> Option.iter ~f:(fun size ->
                       try H.Context.(set_limit PRINTF_FIFO_SIZE) size
                       with

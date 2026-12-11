@@ -9694,6 +9694,14 @@
     (diff gh1133_summary.expected gh1133_summary.actual)))))
 
 (test
+ ; ocannl-backend: none -- reads configuration keys from several domains; nothing is compiled or run.
+ (name global_arg_domains)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules global_arg_domains)
+ (libraries base arrayjit.utils arrayjit.verdict))
+
+(test
  ; gh-ocannl-1603: a split, concurrent compile of a batch's cache misses computes what the joint
  ; program computes.
  (name gpu_compile_programs)
