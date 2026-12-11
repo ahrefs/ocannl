@@ -157,16 +157,19 @@ type t =
           (** Static everywhere except [dyn_axis] (a [Fixed_idx 0] placeholder there). *)
       dyn_axis : int;  (** Which [idcs] slot is replaced by [dyn_value] at codegen time. *)
       dyn_value : scalar_arg;
-          (** Integer-valued index spliced into the row-major offset at [dyn_axis]. *)
+          (** Integer-valued index spliced into the row-major offset at [dyn_axis]. A nested scalar:
+              all recursive scalar traversals must descend into it. *)
       llsc : scalar_t;
       mutable debug : string;
     }
       (** A scatter: like [Set] but the write lands at a runtime row of axis [dyn_axis] — the write
           counterpart of {!scalar_t.Get_dynamic}. gh-466: produced only by
           {!rewrite_one_hot_reductions} (transposed one-hot pattern, the embedding-table gradient);
-          never constructed by [Assignments] lowering. Schedule analyses must treat this write as
-          statically unknown: loops whose index reaches [dyn_value] carry a cross-iteration write
-          dependency and must stay serial (the deterministic no-atomics invariant). *)
+          never constructed by [Assignments] lowering. The enclosing guard (when interval analysis
+          has not discharged it) keeps [dyn_value] in range before the write executes. Schedule
+          analyses must treat this write as statically unknown: loops whose index reaches
+          [dyn_value] carry a cross-iteration write dependency and must stay serial (the
+          deterministic no-atomics invariant). *)
   | Set_from_vec of {
       tn : Tnode.t;
       idcs : Indexing.axis_index array;
@@ -184,6 +187,7 @@ type t =
   | If of { cond : scalar_arg; body : t }
       (** Guarded statement: [body] executes iff [cond] is nonzero (renders as
           [if (cond != 0) { body }]). Introduced by launch-extent guards on hardware-annotated loops
+          whose extent is smaller than the per-slot launch dimension
           (docs/design/axis-types-for-loops.md §2); [simplify_llc] erases a guard whose condition an
           interval proves, and simplifies a surviving guard's body under the bounds the condition
           implies. A conditional write is never a definite write; virtualization treats guarded
@@ -203,6 +207,7 @@ type t =
       lda : int;
       ldb : int;
           (** Leading-dimension strides in elements, recorded by {!Schedule.optop.Tensorize}: the
+              address distance between consecutive tile-major-axis lines of each operand, the
               tnode's minor dim in the plain last-two-axes case, larger when interior batch axes sit
               between the tile roles (gh-ocannl-528). *)
       lane : Indexing.symbol;  (** The cooperating [Workgroup] axis (extent = SIMD width). *)
@@ -218,11 +223,15 @@ type t =
           [simdgroup_matrix]). Each operand's tile is a 2-D slice: minor tile axis on the tnode's
           last axis (stride 1), major tile axis at the recorded leading-dimension stride (with
           [ta]/[tb] the stored layout is the role's transpose and emissions use the hardware
-          transpose flag); the base indices must not mention [lane]. Constructed by schedule
-          transforms only ({!Schedule.optop.Tensorize}), after the optimization pipeline. Backends
-          without an MMA hook render [fallback] under an [if (lane == 0)] guard. Validates like
-          {!Workgroup_barrier} plus a write of [d] for the coverage rule; see {!validate_parallel}.
-      *)
+          transpose flag — [simdgroup_load]'s [transpose_matrix], wmma's [col_major] — and swap the
+          tile-offset arithmetic, while the scalar [fallback] keeps the original indexing). The
+          per-lane ownership of tile elements is architecture-defined and deliberately opaque, so
+          the base indices must not mention [lane]. Constructed by schedule transforms only
+          ({!Schedule.optop.Tensorize}), after the optimization pipeline. A site no MMA intrinsic
+          renders is register-tiled where the renderer can, else it renders [fallback]; either runs
+          once per simdgroup, under an [if (lane == 0)] guard. Validates like {!Workgroup_barrier}
+          (it is one for code-motion and divergence purposes) plus a write of [d] for the coverage
+          rule; see {!validate_parallel}. *)
 [@@deriving sexp_of, equal]
 
 and scalar_t =
@@ -270,8 +279,9 @@ and scalar_t =
       idcs : Indexing.axis_index array;  (** Static everywhere except [dyn_axis]. *)
       dyn_axis : int;  (** Which [idcs] slot is replaced by [dyn_value] at codegen time. *)
       dyn_value : scalar_arg;
-          (** Integer-valued index spliced into the row-major offset at [dyn_axis]. gh-343: produced
-              only by {!rewrite_one_hot_reductions}; never escapes low-level / backend codegen. *)
+          (** Integer-valued index spliced into the row-major offset at [dyn_axis]. A nested scalar:
+              all recursive scalar traversals must descend into it. gh-343: produced only by
+              {!rewrite_one_hot_reductions}; never escapes low-level / backend codegen. *)
     }
   | Get_merge_buffer of Tnode.t * Indexing.axis_index array
   | Ternop of Ops.ternop * scalar_arg * scalar_arg * scalar_arg
@@ -1682,12 +1692,22 @@ type traced_array = {
           Analysis fact behind the transitive inline-fanin guard (gh-573): a read of one cell
           replays every setter of one group (an init and its updates), so a group is charged its
           setters in sequence and the guard takes the maximum across groups, which write disjoint
-          cells. *)
+          cells — a Block/concat node written by one range-guarded setter per component costs one
+          component per read. Grouping is conservative: a broad setter bridging disjoint ones, a
+          setter under an [If], or two setters reading the same cell of a dependency charge more
+          than one cell runs (the materializing direction). *)
   mutable inline_fanin : int;
       (** The transitive inline fan-in [decide_placements] computed for this node under the current
-          placements (at least 1); multiplies into the proxy [fa_recompute_cost] (gh-ocannl-637: the
-          fallback where the cost model's count is not exact). The members of a cycle of nodes
-          headed for inlining share one count (gh-ocannl-1962). *)
+          placements, on the candidate's private store copy (at least 1). For a node outside a cycle
+          it is the node's per-read charge: the widest alternative set of distinct materialized
+          nodes one read of the fully-inlined node would load -- conservative, since the tied-maxima
+          unions and capped alternative lists of the nodes it reads can only raise it. The members
+          of a cycle of nodes headed for inlining share one count (gh-ocannl-1962): the union of the
+          loads all members' setters expand to outside the cycle. Written only while the fan-in cap
+          is enabled ([virtualize_settings.max_inline_fanin >= 0]); with it disabled the field keeps
+          its initial [1]. Multiplies into the proxy [fa_recompute_cost] (gh-ocannl-637: the
+          fallback where the cost model's count is not exact), so the search and the memory-budget
+          planner see the fan-in cost of re-inlining a node the fanin cap materialized. *)
 }
 [@@deriving sexp_of]
 
@@ -1741,11 +1761,12 @@ type optimize_ctx = {
   footprint_preferences : Hash_set.M(Tnode).t;
       (** gh-ocannl-616: the [Footprint] third of the decision vector ([Context.decide_footprint]).
           A node recorded here is exempt from the heuristic caps like an inline preference, and its
-          reads are served from footprint-scoped scratch where every one of them is footprintable; a
-          read the virtualizer cannot serve that way falls back to inlining, and the legality
-          rejections still apply. Exclusive with {!field-inline_preferences} per node: record either
-          through {!prefer_inline} / {!prefer_footprint}, which withdraw the other, so the later
-          request wins. Honored only under [virtualize_footprint_materialization]. *)
+          reads are served from footprint-scoped scratch where every one of them is footprintable
+          (the scratch form {!virtualize_settings.footprint_materialization} defines); a read the
+          virtualizer cannot serve that way falls back to inlining, and the legality rejections
+          still apply. Exclusive with {!field-inline_preferences} per node: record either through
+          {!prefer_inline} / {!prefer_footprint}, which withdraw the other, so the later request
+          wins. Honored only under [virtualize_footprint_materialization]. *)
 }
 [@@deriving sexp_of]
 
@@ -1830,7 +1851,9 @@ type flip_alternative = {
           instantiation ({!recompute_pricer}, gh-ocannl-637) when [fa_modeled], otherwise the traced
           proxy (reduction extent × transitive inline fan-in), times the number of instantiations
           that reading performs — the per-cell read multiplicity for an inlined reading, the scratch
-          cell count for a footprint-scoped one (gh-ocannl-616). *)
+          cell count for a footprint-scoped one (gh-ocannl-616). Without the fan-in factor a node
+          the fanin cap materialized would rank among the cheapest to re-inline, and the
+          memory-budget planner would prefer undoing exactly the guard's decision. *)
   fa_modeled : bool;
   fa_refused : string option;
       (** gh-ocannl-1093: the virtualizer's rejection code where the world {!recompute_pricer} is
@@ -1959,7 +1982,8 @@ type optimized = {
           unscheduled code. See docs/design/axis-types-for-loops.md. *)
   simdgroup_fragments : Set.M(Tnode).t;
       (** [Local]-memory-mode accumulator tiles whose init-load, serial reduction and store-back
-          form one per-simdgroup fragment lifetime. Backends without a fragment rendering ignore the
+          form one per-simdgroup fragment lifetime, synthesized by [Schedule.Tensorize] when it
+          contracts an enclosing serial reduction. Backends without a fragment rendering ignore the
           marking and use the ordinary local-array code; Metal maps the marked region to a
           persistent [simdgroup_matrix] array. *)
   masked_fragments : Set.M(Tnode).t;
@@ -1980,8 +2004,9 @@ type optimized = {
           permutation of [col] — a bijection on the buffer, so the IR-level semantics are unchanged;
           only the physical layout differs, spreading same-column accesses across shared-memory
           banks. Populated by [Schedule.Stage ~swizzle]. Renderings that assume a row-major layout
-          must decline swizzled nodes; the tile-MMA intrinsic arms decline [Swizzle_elem] and may
-          consume [Swizzle_b128] through [ldmatrix]-style loads. *)
+          (vectorized/contiguous multi-element accesses, the register-tiled path) must decline
+          swizzled nodes; the tile-MMA intrinsic arms decline [Swizzle_elem] and may consume
+          [Swizzle_b128] through [ldmatrix]-style loads. *)
   pipelined : pipelined_tile Map.M(Tnode).t;
       (** gh-487: workgroup-shared staged tiles rendered as [pt_depth] rotating buffer copies (see
           {!type-pipelined_tile}). Populated by [Schedule.Stage ~pipeline_depth] with depth > 1;
@@ -2000,8 +2025,9 @@ type optimized = {
           (the node's first access in the raw lowered code, gh-ocannl-1777; never node id, which
           follows construction order), as decided at the whole-routine specialization
           (schedule-transform copies inherit the whole-routine list). Excluded: nodes never assigned
-          or never read, scalar constexprs and pure one-hot selector producers, and nodes placed by
-          legality, intent or observability rather than the heuristic policy. *)
+          or never read (no decision to make), scalar constexprs and pure one-hot selector producers
+          (they must stay virtual for their rewrites), and nodes placed by legality, intent or
+          observability rather than the heuristic policy. *)
   spliced_rbw : Set.M(Tnode).t;
       (** gh-610 review round 6: the nodes whose [read_before_write] was set by the FINAL-code
           reconciliation (a spliced read preceding, or not definitely covered by, the routine's own
