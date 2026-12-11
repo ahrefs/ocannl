@@ -439,7 +439,72 @@ let test_open_row_exact () =
             (solver_open ~stage ~beg:[] ~dims:[ 2; 3; 5; 7 ] ~exact:[ 2; 3 ]);
           check_solved
             ("open row [2]..[5] against Exact [2; 3; 5] (control)" ^ at)
-            (solver_open ~stage ~beg:[ 2 ] ~dims:[ 5 ] ~exact:[ 2; 3; 5 ])))
+            (solver_open ~stage ~beg:[ 2 ] ~dims:[ 5 ] ~exact:[ 2; 3; 5 ])));
+  (* gh-ocannl-2740: [apply_rows_constraint]'s refusal of a multi-variable row group longer than its
+     [Exact] names both counts too. Below Stage3 a [Rows_constr] reaches it directly; from Stage3
+     [eliminate_rows_constraint] takes the group instead. A row is [`Open (beg, dims)] around a
+     fresh row variable or [`Closed dims]. *)
+  let solver_rows ~stage rows ~exact =
+    Row.reset_transient ();
+    let rows =
+      List.map rows ~f:(function
+        | `Open (beg, dims) -> open_row ~beg ~dims
+        | `Closed dims ->
+            ({
+               beg_dims = [];
+               dims = List.map dims ~f:dim;
+               bcast = Broadcastable;
+               prov = Row.empty_provenance;
+             }
+              : Row.t))
+    in
+    let group =
+      match rows with
+      | [ r1; r2 ] -> Row.Two_rows (r1, r2)
+      | [ r1; r2; r3 ] -> Row.Three_rows (r1, r2, r3)
+      | _ -> invalid_arg "solver_rows: two or three rows"
+    in
+    let constr = Row.Exact (List.map exact ~f:dim) in
+    let input = [ Row.Rows_constr { r = group; constr; origin = [] } ] in
+    let pending, env = Row.solve_inequalities ~stage input Row.empty_env in
+    let vars =
+      List.filter_map rows ~f:(fun r -> match r.bcast with Row_var v -> Some v | _ -> None)
+    in
+    (input, pending, env, vars)
+  in
+  let refuse ~stage rows ~exact () = ignore (solver_rows ~stage rows ~exact) in
+  let closes_empty env v =
+    match Row.find_row_entry env v with
+    | Some (Solved_row { beg_dims = []; dims = []; bcast = Broadcastable; _ }) -> true
+    | _ -> false
+  in
+  Verdict.case "multi-row Exact length" (fun () ->
+      List.iter [ Row.Stage1; Stage2 ] ~f:(fun stage ->
+          let at = " at " ^ stage_name stage in
+          check_refused
+            ("open rows [2]..[3], ..[5] against Exact [2; 3]" ^ at)
+            ~needles:[ "3 axes"; "2 axes" ] ~absent:[ "too few axes" ]
+            (refuse ~stage [ `Open ([ 2 ], [ 3 ]); `Open ([], [ 5 ]) ] ~exact:[ 2; 3 ]);
+          check_refused
+            ("open rows ..[2], ..[3], ..[5; 7] against Exact [2; 3; 5]" ^ at)
+            ~needles:[ "4 axes"; "3 axes" ] ~absent:[ "too few axes" ]
+            (refuse ~stage
+               [ `Open ([], [ 2 ]); `Open ([], [ 3 ]); `Open ([], [ 5; 7 ]) ]
+               ~exact:[ 2; 3; 5 ]);
+          (* The axes may all be a closed row's, as for [TDSL.wrap ~i:[2; 3; 5]] over omitted batch
+             and output rows: the message must not attribute them to the open rows. *)
+          check_refused
+            ("empty open rows .., .. and closed [2; 3; 5] against Exact [2; 3]" ^ at)
+            ~needles:[ "rows together have at least 3 axes"; "2 axes" ]
+            ~absent:[ "too few axes"; "open rows" ]
+            (refuse ~stage [ `Open ([], []); `Open ([], []); `Closed [ 2; 3; 5 ] ] ~exact:[ 2; 3 ]);
+          let label = "open rows ..[2], ..[3] against Exact [2; 3] (control)" ^ at in
+          let input, pending, env, vars =
+            solver_rows ~stage [ `Open ([], [ 2 ]); `Open ([], [ 3 ]) ] ~exact:[ 2; 3 ]
+          in
+          Stdio.printf "%s: %d pending\n" label (List.length pending);
+          p_empty (label ^ ": the solver leaves none of its input pending") ~over:input pending;
+          p_all ~min:2 (label ^ ": each row variable closes empty") vars ~f:(closes_empty env)))
 
 let test_placeholder_capture () =
   let capture ?(spec = "__ => 0") name () =
