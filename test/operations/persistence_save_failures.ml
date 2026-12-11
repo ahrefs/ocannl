@@ -259,7 +259,9 @@ let () =
   let refusal expected check =
     match check () with
     | _ -> false
-    | exception Failure msg -> mentions msg (Tn.id replaced) && mentions msg expected
+    | exception Failure msg ->
+        (* gh-ocannl-2761: the refusal names the file as well as the tensor. *)
+        mentions msg path && mentions msg (Tn.id replaced) && mentions msg expected
     | exception exn ->
         Stdio.eprintf "unexpected refusal: %s\n" (Stdlib.Printexc.to_string exn);
         false
@@ -279,7 +281,8 @@ let () =
   show_refusal append;
   p "appending save refuses the inconsistent byte_length before copying it"
     (match append with
-    | Some (`Failure, msg) -> mentions msg (Tn.id replaced) && mentions msg expected
+    | Some (`Failure, msg) ->
+        mentions msg path && mentions msg (Tn.id replaced) && mentions msg expected
     | _ -> false);
   p "the inconsistent-size file is left as it was" (String.equal (read_file ()) corrupt);
   write_checkpoint ();

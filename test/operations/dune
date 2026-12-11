@@ -13769,6 +13769,25 @@
  (modules peel_dead_level)
  (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.ir))
 
+; persistence_append_streaming pins gh-ocannl-2761: an appending Persistence.save copies the payloads
+; it keeps in bounded chunks instead of holding them all in memory until the staging write.
+
+(test
+ ; ocannl-backend: cc -- every context is an explicit Context.cpu (), and nothing is compiled.
+ (name persistence_append_streaming)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules persistence_append_streaming)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  gc_witness
+  arrayjit.ir
+  neural_nets_lib.tensor
+  arrayjit.context))
+
 ; persistence_chunked_padding pins bounded 1 MiB chunked alignment padding in Persistence.save
 ; (both header space padding and inter-payload zero padding) over gaps larger than the chunk size.
 

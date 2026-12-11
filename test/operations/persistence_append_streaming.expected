@@ -1,0 +1,5 @@
+appending save allocation stays below a single kept payload: true
+the appended checkpoint holds exactly the kept, replaced and added tensors: true
+every kept payload reloads exactly: true
+the replaced tensor reloads with its new values: true
+the added tensor reloads: true

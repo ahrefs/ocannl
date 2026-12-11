@@ -243,9 +243,11 @@ let prepare_header header =
   let padded_len = padded_header_length ~alignment:header.alignment (String.length header_str) in
   (header_str, padded_len)
 
-(* Stream alignment padding in bounded chunks so large [~alignment] values never allocate a single
-   string of the full gap, which can approach [max_header_bytes]. *)
-let padding_chunk_bytes = 1 lsl 20
+(* The bound on any one buffer [save] streams through. Alignment padding is written in chunks of at
+   most this size, so a large [~alignment] never allocates a string of the full gap, which can
+   approach [max_header_bytes]; an appending save copies each kept payload through one buffer of at
+   most this size, so its heap does not grow with the checkpoint it keeps. *)
+let stream_chunk_bytes = 1 lsl 20
 
 let make_padding_writer ~char =
   let chunk = ref "" in
@@ -253,10 +255,10 @@ let make_padding_writer ~char =
     if count < 0 then
       invalid_arg ("Persistence.make_padding_writer: negative count " ^ Int.to_string count);
     if count > 0 then (
-      let needed = Int.min count padding_chunk_bytes in
+      let needed = Int.min count stream_chunk_bytes in
       if String.length !chunk < needed then
         chunk :=
-          String.make (Int.min padding_chunk_bytes (Int.max needed (2 * String.length !chunk))) char;
+          String.make (Int.min stream_chunk_bytes (Int.max needed (2 * String.length !chunk))) char;
       let buf = !chunk in
       let buf_len = String.length buf in
       let rec loop remaining =
@@ -266,6 +268,20 @@ let make_padding_writer ~char =
           loop (remaining - n))
       in
       loop count)
+
+(* Copies the [len] bytes at [pos] of [ic] to [oc] through [buf], whose size bounds the copy's
+   footprint whatever the payload's. *)
+let copy_payload ~buf ~ic ~pos ~len ~tensor oc =
+  Stdlib.seek_in ic pos;
+  let rec loop remaining =
+    if remaining > 0 then (
+      let n = Int.min remaining (Bytes.length buf) in
+      (try Stdlib.really_input ic buf 0 n
+       with End_of_file -> failwith ("save: failed to read existing payload for tensor " ^ tensor));
+      Stdlib.output oc buf 0 n;
+      loop (remaining - n))
+  in
+  loop len
 
 let write_header oc ~header_str ~padded_len =
   (* [padded_header_length] owns the 4-byte limit; assert its postcondition before streaming. *)
@@ -309,8 +325,8 @@ let meta_key m = key_of ~namespace:(meta_namespace m) ~id:m.id
 let meta_name m = Tn.ident_prefix (meta_namespace m) ^ Int.to_string m.id
 
 (** Compute the byte length for a tensor's logical payload. *)
-let compute_byte_length ~tensor prec dims padding =
-  let invalid reason = failwith ("checkpoint tensor " ^ tensor ^ ": " ^ reason) in
+let compute_byte_length ~subject prec dims padding =
+  let invalid reason = failwith (subject ^ ": " ^ reason) in
   let padding = Option.map padding ~f:fst in
   let logical_dims =
     Array.mapi dims ~f:(fun axis d ->
@@ -330,26 +346,28 @@ let compute_byte_length ~tensor prec dims padding =
         if bytes > Int.max_value / dim then invalid "payload size overflows int";
         bytes * dim)
 
-let validate_header header =
+(* Every refusal names the file, as {!validate_extents}' does: a user holding several checkpoints
+   must be able to tell which one is corrupt. *)
+let validate_header ~path header =
+  let refuse reason = failwith ("checkpoint " ^ path ^ ": " ^ reason) in
   if header.version <> 1 then
-    failwith ("unsupported checkpoint version: " ^ Int.to_string header.version);
+    refuse ("unsupported checkpoint version: " ^ Int.to_string header.version);
   if header.alignment < 1 then
-    failwith ("invalid checkpoint payload alignment: " ^ Int.to_string header.alignment);
+    refuse ("invalid checkpoint payload alignment: " ^ Int.to_string header.alignment);
   (* Check for duplicate (namespace, id) pairs *)
   let ids = List.map header.tensors ~f:meta_key in
   let unique_ids = Set.of_list (module String) ids in
-  if Set.length unique_ids <> List.length ids then
-    failwith "checkpoint contains duplicate tensor IDs";
+  if Set.length unique_ids <> List.length ids then refuse "duplicate tensor IDs";
   if List.contains_dup header.metadata ~compare:(fun (k1, _) (k2, _) -> String.compare k1 k2) then
-    failwith "checkpoint contains duplicate metadata keys";
+    refuse "duplicate metadata keys";
   List.iter header.tensors ~f:(fun meta ->
-      let tensor = meta_name meta in
-      let expected = compute_byte_length ~tensor meta.prec meta.dims meta.padding in
+      let subject = "checkpoint " ^ path ^ ": tensor " ^ meta_name meta in
+      let expected = compute_byte_length ~subject meta.prec meta.dims meta.padding in
       if meta.byte_length <> expected then
         failwith
           [%string
-            "checkpoint tensor %{tensor}: byte_length %{meta.byte_length#Int} does not match \
-             expected payload size %{expected#Int}"])
+            "%{subject}: byte_length %{meta.byte_length#Int} does not match expected payload size \
+             %{expected#Int}"])
 
 (** {2 Payload ingestion: mapped or decoded (gh-ocannl-467)} *)
 
@@ -395,7 +413,7 @@ let with_checked_header ?check_metadata path ~after_open ~f =
   Stdlib.In_channel.with_open_bin path @@ fun ic ->
   let opened = after_open () in
   let header = read_header ic in
-  validate_header header;
+  validate_header ~path header;
   Option.iter check_metadata ~f:(fun check -> check header.metadata);
   let data_start = Stdlib.pos_in ic in
   validate_extents ~path ~ic ~data_start header;
@@ -469,7 +487,9 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
         let prec = Lazy.force tn.Tn.storage_prec in
         let dims = Lazy.force tn.Tn.dims in
         let padding = Lazy.force tn.Tn.padding in
-        let byte_length = compute_byte_length ~tensor:(Tn.id tn) prec dims padding in
+        let byte_length =
+          compute_byte_length ~subject:("checkpoint tensor " ^ Tn.id tn) prec dims padding
+        in
         let meta =
           {
             id = tn.Tn.id;
@@ -485,88 +505,96 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
         in
         (meta, tn))
   in
-  (* If appending, read existing file and merge *)
-  let existing_metadata = ref [] in
-  let all_entries =
-    if appending && Stdlib.Sys.file_exists path then begin
-      with_checked_header path ~after_open:Fn.id ~f:(fun ~ic ~data_start () existing_header ->
-          existing_metadata := existing_header.metadata;
-          (* Read existing binary payloads for non-overlapping tensors *)
-          let new_ids =
-            Set.of_list (module String) (List.map new_entries ~f:(fun (m, _) -> meta_key m))
+  let new_tagged = List.map new_entries ~f:(fun (m, tn) -> `New (m, tn)) in
+  (* Lay out [entries] and stream them into a staging sibling, then rename it over [path]. A kept
+     payload ([`Existing (meta, copy)]) is written by [copy] through the shared copy buffer. *)
+  let publish ?before_commit ~existing_metadata entries =
+    (* Compute sequential offsets, each rounded up to the declared alignment. *)
+    let _, entries_with_offsets =
+      List.fold entries ~init:(0, []) ~f:(fun (cursor, acc) entry ->
+          let offset = round_up cursor alignment in
+          let byte_length =
+            match entry with `Existing (m, _) -> m.byte_length | `New (m, _) -> m.byte_length
           in
-          let kept_entries =
-            List.filter_map existing_header.tensors ~f:(fun meta ->
-                if Set.mem new_ids (meta_key meta) then None
-                else begin
-                  (* Read the existing payload *)
-                  Stdlib.seek_in ic (data_start + meta.offset);
-                  let payload = Bytes.create meta.byte_length in
-                  (try Stdlib.really_input ic payload 0 meta.byte_length
-                   with End_of_file ->
-                     failwith ("save: failed to read existing payload for tensor " ^ meta_name meta));
-                  Some (`Existing (meta, payload))
-                end)
+          let entry_with_offset =
+            match entry with
+            | `Existing (m, copy) -> `Existing ({ m with offset }, copy)
+            | `New (m, tn) -> `New ({ m with offset }, tn)
           in
-          let new_tagged = List.map new_entries ~f:(fun (m, tn) -> `New (m, tn)) in
-          kept_entries @ new_tagged)
-    end
-    else List.map new_entries ~f:(fun (m, tn) -> `New (m, tn))
+          (offset + byte_length, entry_with_offset :: acc))
+    in
+    let entries_with_offsets = List.rev entries_with_offsets in
+    let header =
+      {
+        version = 1;
+        alignment;
+        tensors =
+          List.map entries_with_offsets ~f:(function `Existing (m, _) -> m | `New (m, _) -> m);
+        (* Like the tensors: an appending save replaces the keys it names and keeps the rest. *)
+        metadata =
+          List.filter existing_metadata ~f:(fun (k, _) ->
+              not (List.Assoc.mem metadata k ~equal:String.equal))
+          @ metadata;
+      }
+    in
+    let header_str, padded_len = prepare_header header in
+    (* One copy buffer for every kept payload, no larger than the largest of them. *)
+    let copy_buf =
+      Bytes.create
+        (List.fold entries ~init:0 ~f:(fun acc -> function
+          | `Existing (m, _) -> Int.max acc (Int.min m.byte_length stream_chunk_bytes)
+          | `New _ -> acc))
+    in
+    (* A save killed between streaming and commit cannot run its own cleanup, and what it abandons
+       is the size of the model. The next save of that checkpoint is the event that reclaims it —
+       but only over ITS OWN staging files: a checkpoint sits among the user's other files, where
+       another process's publication is none of this call's business. *)
+    Utils.Atomic_file.cleanup_stale_for path;
+    (* Stream into a staging sibling, then rename over [path]. [Atomic_file] owns the whole dance:
+       the staging name is unique per writer, so two processes checkpointing the same path no longer
+       stream into one file, and the staging artifact is removed on every failing path — including a
+       rename a filesystem refuses because this process still has the target mapped. *)
+    Utils.Atomic_file.with_channel ?before_commit ~path () ~f:(fun oc ->
+        write_header oc ~header_str ~padded_len;
+        let write_zero_padding = make_padding_writer ~char:'\000' in
+        let cursor = ref 0 in
+        List.iter entries_with_offsets ~f:(fun entry ->
+            let meta = match entry with `Existing (m, _) -> m | `New (m, _) -> m in
+            (* Fill the alignment gap ahead of this payload. *)
+            write_zero_padding oc (meta.offset - !cursor);
+            (match entry with
+            | `Existing (_, copy) -> copy ~buf:copy_buf oc
+            | `New (_, tn) ->
+                let nd = Hashtbl.find_exn host_of tn.Tn.uid in
+                let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+                let _n = Nd.write_payload_to_channel ?padding nd oc in
+                ());
+            cursor := meta.offset + meta.byte_length))
   in
-  (* Compute sequential offsets, each rounded up to the declared alignment. *)
-  let _, entries_with_offsets =
-    List.fold all_entries ~init:(0, []) ~f:(fun (cursor, acc) entry ->
-        let offset = round_up cursor alignment in
-        let byte_length =
-          match entry with `Existing (m, _) -> m.byte_length | `New (m, _) -> m.byte_length
+  if appending && Stdlib.Sys.file_exists path then
+    (* The kept payloads are copied straight from the existing file while the new one streams, so
+       the heap holds one bounded buffer rather than everything the checkpoint keeps
+       (gh-ocannl-2761); header and payloads are still one snapshot, read through one channel. That
+       channel is closed before the replacing rename: Windows refuses to rename over a file this
+       process holds open, since the C runtime opens it without delete sharing. *)
+    with_checked_header path ~after_open:Fn.id ~f:(fun ~ic ~data_start () existing_header ->
+        let new_ids =
+          Set.of_list (module String) (List.map new_entries ~f:(fun (m, _) -> meta_key m))
         in
-        let entry_with_offset =
-          match entry with
-          | `Existing (m, payload) -> `Existing ({ m with offset }, payload)
-          | `New (m, tn) -> `New ({ m with offset }, tn)
+        let kept_entries =
+          List.filter_map existing_header.tensors ~f:(fun meta ->
+              if Set.mem new_ids (meta_key meta) then None
+              else
+                Some
+                  (`Existing
+                     ( meta,
+                       copy_payload ~ic ~pos:(data_start + meta.offset) ~len:meta.byte_length
+                         ~tensor:(meta_name meta) )))
         in
-        (offset + byte_length, entry_with_offset :: acc))
-  in
-  let entries_with_offsets = List.rev entries_with_offsets in
-  let header =
-    {
-      version = 1;
-      alignment;
-      tensors =
-        List.map entries_with_offsets ~f:(function `Existing (m, _) -> m | `New (m, _) -> m);
-      (* Like the tensors: an appending save replaces the keys it names and keeps the rest. *)
-      metadata =
-        List.filter !existing_metadata ~f:(fun (k, _) ->
-            not (List.Assoc.mem metadata k ~equal:String.equal))
-        @ metadata;
-    }
-  in
-  let header_str, padded_len = prepare_header header in
-  (* A save killed between streaming and commit cannot run its own cleanup, and what it abandons is
-     the size of the model. The next save of that checkpoint is the event that reclaims it — but
-     only over ITS OWN staging files: a checkpoint sits among the user's other files, where another
-     process's publication is none of this call's business. *)
-  Utils.Atomic_file.cleanup_stale_for path;
-  (* Stream into a staging sibling, then rename over [path]. [Atomic_file] owns the whole dance: the
-     staging name is unique per writer, so two processes checkpointing the same path no longer
-     stream into one file, and the staging artifact is removed on every failing path — including a
-     rename a filesystem refuses because this process still has the target mapped. *)
-  Utils.Atomic_file.with_channel ~path () ~f:(fun oc ->
-      write_header oc ~header_str ~padded_len;
-      let write_zero_padding = make_padding_writer ~char:'\000' in
-      let cursor = ref 0 in
-      List.iter entries_with_offsets ~f:(fun entry ->
-          let meta = match entry with `Existing (m, _) -> m | `New (m, _) -> m in
-          (* Fill the alignment gap ahead of this payload. *)
-          write_zero_padding oc (meta.offset - !cursor);
-          (match entry with
-          | `Existing (_, payload) -> Stdlib.output_bytes oc payload
-          | `New (_, tn) ->
-              let nd = Hashtbl.find_exn host_of tn.Tn.uid in
-              let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
-              let _n = Nd.write_payload_to_channel ?padding nd oc in
-              ());
-          cursor := meta.offset + meta.byte_length))
+        publish
+          ~before_commit:(fun () -> Stdlib.close_in ic)
+          ~existing_metadata:existing_header.metadata (kept_entries @ new_tagged))
+  else publish ~existing_metadata:[] new_tagged
 
 let metadata path =
   let ic = Stdlib.open_in_bin path in
@@ -574,7 +602,7 @@ let metadata path =
     ~finally:(fun () -> Stdlib.close_in_noerr ic)
     ~f:(fun () ->
       let header = read_header ic in
-      validate_header header;
+      validate_header ~path header;
       header.metadata)
 
 let load ~ctx ?prefix_namespace ?mmap path =

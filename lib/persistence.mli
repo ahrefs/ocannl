@@ -54,10 +54,15 @@ val save :
     ([Out_of_memory], [Stack_overflow], [Sys.Break]), which pass through.
 
     An appending save validates the existing file's header and every payload extent (as {!load}
-    does) before reading the payloads it keeps. When validation or reading raises -- a corrupt or
-    truncated header, any payload whose extent runs past the end of the file, even one this save
-    would replace -- the save raises it, writes nothing, leaves the existing file untouched, and
-    closes the file it opened.
+    does) before it starts writing. When validation raises -- a corrupt or truncated header, any
+    payload whose extent runs past the end of the file, even one this save would replace -- the save
+    raises it, writes nothing, leaves the existing file untouched, and closes the file it opened.
+    The payloads it keeps are then copied from the existing file into a staging file in chunks of at
+    most 1 MiB while the new checkpoint streams, so the save's memory does not grow with what the
+    checkpoint keeps (gh-ocannl-2761). A failure during that copy (an I/O error, say) comes after
+    staging has begun: the partial staging file is removed, the exception propagates, and the
+    existing file is left untouched and closed. On success the existing file is closed before the
+    new one replaces it.
 
     The header's 4-byte length prefix is a signed 32-bit count; if the serialized header padded to
     [alignment] would exceed {!max_header_bytes} bytes, [save] raises [Failure] before writing
