@@ -959,6 +959,7 @@ test/operations/integer_host_relayout.ml [through Ll_test.link; run by @test/ope
 test/operations/integer_power_domain.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-integer_power_domain]
 test/operations/integer_promotion_folds.ml [through Ll_test.execute; run by @test/operations/runtest-integer_promotion_folds]
 test/operations/integer_scope_collapse.ml [through Ll_test.execute; run by @test/operations/runtest-integer_scope_collapse]
+test/operations/interpret_gather_parity.ml [through Ll_test.execute; run by @test/operations/runtest-interpret_gather_parity]
 test/operations/isolated_kernel_identity.ml [as-written lowering; through Bench_harness.dominant_kernel; run by @test/operations/runtest-isolated_kernel_identity]
 test/operations/lane_bounds_check.ml [through Ll_test.execute; run by @test/operations/runtest-lane_bounds_check]
 test/operations/lane_bounds_static.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-lane_bounds_static]
@@ -1130,6 +1131,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-integer_power_domain
 @test/operations/runtest-integer_promotion_folds
 @test/operations/runtest-integer_scope_collapse
+@test/operations/runtest-interpret_gather_parity
 @test/operations/runtest-isolated_kernel_identity
 @test/operations/runtest-lane_bounds_check
 @test/operations/runtest-lane_bounds_static

@@ -10731,6 +10731,17 @@
   (env_var OCANNL_BACKEND))
  (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context))
 
+; gh-ocannl-2721: Ll_test.interpret's Get_dynamic reading, pinned to the configured backend.
+
+(test
+ (name interpret_gather_parity)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules interpret_gather_parity)
+ (libraries base ocannl arrayjit.verdict ll_test))
+
 ; gh-ocannl-2538: isolated kernel JSON identity (written tensors and launch geometry) on a live
 ; fixture where a companion tensor moves between launches and launch ordinals swap.
 
@@ -16253,6 +16264,20 @@
   arrayjit.utils
   arrayjit.context
   arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2721: the If-condition and Get_dynamic.dyn_value children of Schedule's read-only
+; walkers (refresh_scopes, written_nodes, Privatize's bound_inside, touches_outside_tile).
+
+(test
+ ; ocannl-backend: none -- hand-built IR judged by Schedule and run by Ll_test.interpret; nothing
+ ; compiles or runs on a backend.
+ (name schedule_condition_walkers)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules schedule_condition_walkers)
+ (libraries base ocannl stdio arrayjit.verdict ll_test)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

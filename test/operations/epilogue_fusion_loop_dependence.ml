@@ -41,22 +41,12 @@ type case = { llc : LL.t; acc : Tn.t; out : Tn.t; frag : Tn.t; inputs : (Tn.t * 
 let seq_all = function [] -> LL.Noop | s :: tl -> List.fold tl ~init:s ~f:seq
 let lane_loop ~lane body = loop ~axis:LL.Workgroup ~upto:0 lane body
 
-(* Neither [optimize] nor the interpreter takes a [Tile_mma]; its scalar fallback computes the same
-   cells. *)
-let rec unmma (llc : LL.t) : LL.t =
-  match llc with
-  | LL.Tile_mma { fallback; _ } -> unmma fallback
-  | LL.Seq (a, b) -> LL.Seq (unmma a, unmma b)
-  | LL.For_loop fc -> LL.For_loop { fc with body = unmma fc.body }
-  | LL.If i -> LL.If { i with body = unmma i.body }
-  | other -> other
-
 (* The record [Fuse_epilogue] reads: the program itself (the record built from its [Tile_mma]-free
    twin), with [frag] registered as the fragment the contraction would have minted ([is_fragment] is
    membership, gh-ocannl-1721). *)
 let optimized ?(static_indices = []) ~name (c : case) : LL.optimized =
   List.iter (c.acc :: c.out :: c.frag :: List.map c.inputs ~f:fst) ~f:materialize;
-  let o = optimize ~static_indices ~name (unmma c.llc) in
+  let o = optimize ~static_indices ~name (scalar_fallbacks c.llc) in
   { o with LL.llc = c.llc; simdgroup_fragments = Set.singleton (module Tn) c.frag }
 
 let refusal ?static_indices ~name c =
@@ -70,7 +60,7 @@ let fused ?static_indices ~name c =
 
 let interpreted ?launch c llc =
   let memory = interp_memory c.inputs in
-  interpret ?launch memory (unmma llc);
+  interpret ?launch memory (scalar_fallbacks llc);
   Array.copy (Hashtbl.find_exn memory c.out)
 
 let refused_naming ~what ~loop = function
