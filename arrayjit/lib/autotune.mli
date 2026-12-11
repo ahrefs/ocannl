@@ -688,7 +688,11 @@ type batch_settle =
 (** The call's admission verdict, in {!admitted_timing_ms}'s terms; a refusal names the first of
     [unbatched], an unreadable reading, [contended] that holds ({!timing_admission}). *)
 
-type batch_admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
+type batch_admission = Ir.Cost_model.Calibration.admission =
+  | Admitted
+  | Refused_unbatched
+  | Refused_contended
+  | Refused_unreadable
 
 val timing_admission : timing_result -> batch_admission
 (** The admission verdict of one timing window, naming the cause of a refusal (gh-ocannl-1517):
@@ -710,7 +714,7 @@ val batch_settle_name : batch_settle -> string
     [budget_exhausted]. *)
 
 val batch_admission_name : batch_admission -> string
-(** Likewise: [admitted], [refused_unbatched], [refused_contended], [refused_unreadable]. *)
+(** Likewise: {!Ir.Cost_model.Calibration.admission_name}. *)
 
 type round_unit_moves = {
   unit_segment : int option;

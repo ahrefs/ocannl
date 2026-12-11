@@ -256,7 +256,11 @@ type batch_settle =
   | Cap_unresolved
   | Budget_exhausted
 
-type batch_admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
+type batch_admission = Ir.Cost_model.Calibration.admission =
+  | Admitted
+  | Refused_unbatched
+  | Refused_contended
+  | Refused_unreadable
 
 (* The spellings the benchmark trace and result line use, one per constructor. *)
 let batch_settle_name = function
@@ -272,11 +276,7 @@ let batch_settle_name = function
   | Cap_unresolved -> "cap_unresolved"
   | Budget_exhausted -> "budget_exhausted"
 
-let batch_admission_name = function
-  | Admitted -> "admitted"
-  | Refused_unbatched -> "refused_unbatched"
-  | Refused_contended -> "refused_contended"
-  | Refused_unreadable -> "refused_unreadable"
+let batch_admission_name = Ir.Cost_model.Calibration.admission_name
 
 (* The one admission verdict for a timing window, naming the cause of a refusal (gh-ocannl-1517). An
    unreadable reading is named before contention: a non-positive minimum is also the dispersion
@@ -4227,7 +4227,7 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
           flops_approx;
           bytes_approx;
           opaque;
-          admission = batch_admission_name Admitted;
+          admission = Admitted;
           settle = batch_settle_name settle;
         })
 
@@ -4261,7 +4261,7 @@ let emit_calibration ~backend ~device ~limits ~routine ~label ~digest ~settle ~t
             flops_approx;
             bytes_approx;
             opaque;
-            admission = batch_admission_name (timing_admission timing_result);
+            admission = timing_admission timing_result;
             settle = batch_settle_name settle;
           }
 

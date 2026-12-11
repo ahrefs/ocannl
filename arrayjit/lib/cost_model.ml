@@ -2506,6 +2506,22 @@ module Calibration = struct
      is the schema's single owner: rows are emitted through [to_line] (Autotune) and read back
      through [of_line] (tools/fit_envelope.exe), so writer and reader cannot drift apart. *)
 
+  type admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
+  [@@deriving sexp_of, equal]
+
+  let admission_name = function
+    | Admitted -> "admitted"
+    | Refused_unbatched -> "refused_unbatched"
+    | Refused_contended -> "refused_contended"
+    | Refused_unreadable -> "refused_unreadable"
+
+  let admission_of_name = function
+    | "admitted" -> Some Admitted
+    | "refused_unbatched" -> Some Refused_unbatched
+    | "refused_contended" -> Some Refused_contended
+    | "refused_unreadable" -> Some Refused_unreadable
+    | _ -> None
+
   type row = {
     backend : string;
     digest : string;
@@ -2524,12 +2540,12 @@ module Calibration = struct
     flops_approx : bool;
     bytes_approx : bool;
     opaque : bool;
-    admission : string;
+    admission : admission;
     settle : string;
   }
   [@@deriving sexp_of]
 
-  let is_admitted r = String.equal r.admission "admitted" && Option.is_some r.measured_ms
+  let is_admitted r = equal_admission r.admission Admitted && Option.is_some r.measured_ms
 
   (* Milliseconds are serialized FLOORED at the 6th decimal (not rounded to nearest): a stored time
      never exceeds the true measurement, so constants fit from the file remain conservative with
@@ -2550,29 +2566,39 @@ module Calibration = struct
       (cell (r.label [@label_read "a calibration row's own candidate label, not a node's"]))
       (match r.measured_ms with Some ms -> Printf.sprintf "%.6f" (floor6 ms) | None -> "")
       (match r.model_ms with Some m -> Printf.sprintf "%.6f" (floor6 m) | None -> "")
-      r.kernels r.flops r.bytes r.flops_approx r.bytes_approx r.opaque (cell r.admission)
+      r.kernels r.flops r.bytes r.flops_approx r.bytes_approx r.opaque (admission_name r.admission)
       (cell r.settle)
 
+  (* The Stdlib parsers accept what Base's do and raise only [Failure]: Base's wrappers re-raise
+     every exception, [Out_of_memory] and [Sys.Break] included, as a parse failure, which [of_line]
+     would read as a malformed row. *)
+  let parse_float = Stdlib.float_of_string
+  let parse_int = Stdlib.int_of_string
+
   let parse_finite_float s =
-    let f = Float.of_string s in
+    let f = parse_float s in
     if Float.is_finite f then f else invalid_arg "non-finite float"
 
   let of_line line =
     let build backend digest routine label measured model kernels flops bytes flops_approx
         bytes_approx opaque admission settle =
       try
+        let admission =
+          match admission_of_name admission with
+          | Some admission -> admission
+          | None -> invalid_arg "unrecognized admission"
+        in
         let measured_ms =
           match admission with
-          | "admitted" ->
+          | Admitted ->
               if String.is_empty measured then invalid_arg "missing measured_ms"
               else Some (parse_finite_float measured)
-          | "refused_unbatched" | "refused_contended" | "refused_unreadable" ->
+          | Refused_unbatched | Refused_contended | Refused_unreadable ->
               if (not (String.is_empty measured)) || String.is_empty settle then
                 invalid_arg "invalid refused calibration row"
               else None
-          | _ -> invalid_arg "unrecognized admission"
         in
-        let model_ms = if String.is_empty model then None else Some (Float.of_string model) in
+        let model_ms = if String.is_empty model then None else Some (parse_float model) in
         Some
           {
             backend;
@@ -2581,16 +2607,16 @@ module Calibration = struct
             label;
             measured_ms;
             model_ms;
-            kernels = Int.of_string kernels;
-            flops = Int.of_string flops;
-            bytes = Int.of_string bytes;
+            kernels = parse_int kernels;
+            flops = parse_int flops;
+            bytes = parse_int bytes;
             flops_approx = Bool.of_string flops_approx;
             bytes_approx = Bool.of_string bytes_approx;
             opaque = Bool.of_string opaque;
             admission;
             settle;
           }
-      with _ -> None
+      with Invalid_argument _ | Failure _ -> None
     in
     match String.split line ~on:'\t' with
     | [

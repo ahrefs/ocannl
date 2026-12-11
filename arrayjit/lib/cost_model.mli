@@ -817,6 +817,15 @@ module Calibration : sig
       — rows are emitted through {!to_line} (by [Autotune]) and read back through {!of_line} (by
       [tools/fit_envelope.exe]), so writer and reader cannot drift apart. *)
 
+  (** A timing window's admission verdict (gh-ocannl-1517), which [Autotune] re-exports as
+      [Autotune.batch_admission]. *)
+  type admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
+  [@@deriving sexp_of, equal]
+
+  val admission_name : admission -> string
+  (** The spelling the TSV, the benchmarks' timing trace and result line use: [admitted],
+      [refused_unbatched], [refused_contended], [refused_unreadable]. *)
+
   type row = {
     backend : string;
     digest : string;  (** The candidate's digest tag, already shortened at emission. *)
@@ -849,10 +858,9 @@ module Calibration : sig
             excluded from envelope fitting. *)
     bytes_approx : bool;
     opaque : bool;
-    admission : string;
-        (** Timing admission verdict ({!Autotune.batch_admission_name}, gh-ocannl-2523):
-            ["admitted"], ["refused_unbatched"], ["refused_contended"], or ["refused_unreadable"].
-            Legacy 11- and 12-column rows predate refusal recording and parse as ["admitted"]. *)
+    admission : admission;
+        (** Timing admission verdict (gh-ocannl-2523), written as its {!admission_name}. Legacy 11-
+            and 12-column rows predate refusal recording and parse as [Admitted]. *)
     settle : string;
         (** Calibration settle exit ({!Autotune.batch_settle_name}, gh-ocannl-2523), or [""] for
             legacy 11- and 12-column rows recorded before the column existed. *)
@@ -860,7 +868,7 @@ module Calibration : sig
   [@@deriving sexp_of]
 
   val is_admitted : row -> bool
-  (** [true] iff [r.admission] is ["admitted"] and [r.measured_ms] is [Some _]. Refused rows carry
+  (** [true] iff [r.admission] is [Admitted] and [r.measured_ms] is [Some _]. Refused rows carry
       per-candidate refusal attribution in the TSV and are excluded from {!fit}. *)
 
   val to_line : row -> string
@@ -875,11 +883,11 @@ module Calibration : sig
 
   val of_line : string -> row option
   (** [None] on malformed lines (wrong column count, unparseable numbers, non-finite [measured_ms],
-      unrecognized [admission], an ["admitted"] row without [measured_ms], or a refused row carrying
+      unrecognized [admission], an [Admitted] row without [measured_ms], or a refused row carrying
       [measured_ms] or an empty [settle]). Diagnostic [model_ms] accepts any [Float.of_string]
       (including [inf] from a tiny peak override) so admitted measurements stay usable for
       refitting. Rows in the legacy 12-column schema (pre-gh-ocannl-2523) and 11-column schema
-      (pre-gh-ocannl-635, empty [routine]) still parse as ["admitted"] with an empty [settle]: they
+      (pre-gh-ocannl-635, empty [routine]) still parse as [Admitted] with an empty [settle]: they
       carry every exactness flag the fit needs, so a file accumulated across builds keeps its old
       rows. *)
 
