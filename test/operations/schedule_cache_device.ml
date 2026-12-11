@@ -26,8 +26,10 @@ let force_no_identity =
   (* Verdict keys each action by argv. Check the argument against the seam's setting so the record
      identifies the mode that actually ran. *)
   match (mode, Array.to_list Stdlib.Sys.argv) with
+  (* A fixture child (below) inherits either mode's environment and uses the real identity. *)
+  | _, [ _; "child"; _ ] -> false
   | "no-identity", [ _; "no-identity" ] -> true
-  | "device-identity", ([ _ ] | [ _; "device-identity" ] | [ _; "child"; _ ]) -> false
+  | "device-identity", ([ _ ] | [ _; "device-identity" ]) -> false
   | _ -> failwith "the timing-identity mode and action argument disagree"
 
 let timing_identity, tune =
