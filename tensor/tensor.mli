@@ -211,7 +211,18 @@ val unop :
   ?grad_spec:grad_spec ->
   t ->
   op_fun
-(** See {!binop} -- same comments apply. *)
+(** See {!binop} -- same comments apply. A [Shape.Uint4x32_to_prec transpose_op] converts to the
+    result's precision, whatever precision it carries: see {!uint4x32_to_prec_unop}. *)
+
+val uint4x32_to_prec_unop :
+  ?op_label:string ->
+  op_asn:(t:t -> t1:t -> projections:projections -> comp) ->
+  grad_asn:(t:t -> g:tn -> t1:t -> projections:projections -> comp) ->
+  ?grad_spec:grad_spec ->
+  t ->
+  op_fun
+(** {!unop} with the packed conversion's shape logic, [Shape.Uint4x32_to_prec] of the result value
+    node's storage precision: that precision exists only once the operation creates the node. *)
 
 val ternop :
   ?op_label:string ->

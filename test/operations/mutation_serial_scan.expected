@@ -101,6 +101,7 @@ tensor/tensor.ml: in_checked_body (unread state) -- exempt
 tensor/tensor.ml: recheck_nested (unread state) -- exempt
 tensor/tensor.ml: boundary note_external_handout -- a closed-world act: records that work left the session, so a rewind does not resurrect it; not open inference state
 tensor/tensor.ml: boundary record_checkpoint -- the closure's record: run at the commit of a successful finish_inference, and to re-anchor after a rewind or a session reset
+tensor/tensor.ml: boundary restate_closure_globals -- a scoped restore's correction of a closure taken inside its scope: the closed state holds what the scope restores
 tensor/tensor.ml: boundary discarded_nodes -- the weak registry's creation on first use: an empty registry, which no rewind restores
 tensor/tensor.ml: boundary finally -- a scoped restore: puts back the roots saved at entry, on return and on a raise alike
 tensor/tensor.ml: boundary with_saved_random_seed -- a scoped restore: puts back the seed saved at entry, on return and on a raise alike

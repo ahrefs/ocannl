@@ -529,6 +529,14 @@ let record_checkpoint () =
   "the closure's record: run at the commit of a successful finish_inference, and to re-anchor \
    after a rewind or a session reset"]
 
+(* A scoped restore that a closure happened inside: the closure checkpointed the scope's state, so
+   the globals the scope puts back are the closed state's too (gh-ocannl-1301). *)
+let restate_closure_globals f =
+  last_closure := { !last_closure with ck_globals = f !last_closure.ck_globals }
+[@@mutation_serial.boundary
+  "a scoped restore's correction of a closure taken inside its scope: the closed state holds what \
+   the scope restores"]
+
 let () = Shape.set_on_closure record_checkpoint
 
 (* The nodes discarded by rewinds, with the provenance of the rewind that discarded each, held
@@ -605,16 +613,8 @@ let with_unchanged_roots ~f =
       (* The closure restarted the record; what [f] handed out since is undone with the maps. *)
       handouts.fwd_out <- Set.empty (module Int);
       handouts.bprop_out <- Set.empty (module Int);
-      last_closure :=
-        {
-          !last_closure with
-          ck_globals =
-            {
-              !last_closure.ck_globals with
-              g_forward_roots = fwd_roots;
-              g_backprop_roots = bprop_roots;
-            };
-        });
+      restate_closure_globals (fun g ->
+          { g with g_forward_roots = fwd_roots; g_backprop_roots = bprop_roots }));
     (* A root's code can only have been taken inside [f] if it was a root at entry, and a root is by
        construction not yet taken: restoring the maps restores the markers. *)
     List.iter (Weak_root.live fwd_roots) ~f:(fun t -> t.consumption.fwd <- Not_handed_out);
@@ -970,15 +970,34 @@ let register_constant_host_init tn values =
 let debug_gc_backprop_roots =
   lazy (Utils.get_global_flag ~default:false ~arg_name:"debug_gc_backprop_roots")
 
+(* A fresh gradient node for the tensor labelled [label], of [shape]. A gradient is an accumulator:
+   zero is its correct entry value, so a separately compiled routine may read it before any backprop
+   wrote it (gh-ocannl-1462). *)
+let mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape =
+  let grad_id = session_state.next_id in
+  session_state.next_id <- session_state.next_id + 1;
+  let g =
+    Tn.create ?stated delayed_prec ~id:grad_id ~label:("grad" :: label) ~unpadded_dims
+      ~padding:(lazy (Shape.to_padding shape))
+      ()
+  in
+  Tn.mark_zero_valid g;
+  note_open_node g;
+  Shape.register_node_shape g shape;
+  g
+
 (* [terminal_backprop] (gh-ocannl-1724): the tensor's backprop is terminal by construction -- set by
    {!term}, whose [grad_asn] is the constant [empty_comp] -- so it owns no backprop fragment, and a
    later consumer finding it no longer a backprop root generates no requirement for it. Parameters
    are built by [term] too (and [force_param_diff] gives them an empty backprop besides). Decided by
-   the maintainer ("exempt all terms", ahrefs/ocannl#1724): there is no code to propagate. *)
-let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
-    ?(compose_op = Shape.Pointwise_bin) ?(transpose_op = Shape.Pointwise_un) ?terminal_op
-    ?shape_logic ?(terminal_backprop = false) ~op_asn ~grad_asn ?(grad_spec = If_needed)
-    ?(top_down_prec = false) make_shape (orig_ts : t list) : t =
+   the maintainer ("exempt all terms", ahrefs/ocannl#1724): there is no code to propagate.
+
+   [shape_logic] is the result's shape logic, given the result value node's storage precision:
+   [Shape.Uint4x32_to_prec]'s packing factor reads it (see [unop_by_result_prec]), and the node
+   exists only inside [op]. *)
+let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_backprop = false)
+    ~op_asn ~grad_asn ?(grad_spec = If_needed) ?(top_down_prec = false) make_shape
+    (orig_ts : t list) : t =
   List.iter orig_ts ~f:(fun t ->
       if t.value.id >= session_state.next_id then (
         (* A trace's tensors have ids from a reserved range above every session id (gh-ocannl-1751):
@@ -1110,15 +1129,6 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
   in
   let delayed_prec = delayed_prec_for !default_value_prec (fun t -> Some t.value) in
   let stated = stated_for (fun t -> Some t.value) in
-  let terminal_logic () =
-    let open Shape in
-    (* Note: parameters will get their terminal logic set via Shape.set_terminal. *)
-    let is_param = false in
-    match terminal_op with
-    | None -> Terminal { is_param; logic = Fetch (Asgns.Constant 0.0) }
-    | Some (Fetch fetch_op) -> Terminal { is_param; logic = Fetch fetch_op }
-    | Some (Data init_data) -> Terminal { is_param; logic = Data init_data }
-  in
   let unpadded_dims = lazy_to_dims shape in
   let padding = lazy (Shape.to_padding shape) in
   let v =
@@ -1168,24 +1178,7 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
     if not (ti.shape.Shape.closed || Lazy.is_val tn.Tn.storage_prec) then
       Tn.follow_prec_if_free tn prec
   in
-  let transpose_op =
-    match transpose_op with
-    | Uint4x32_to_prec _ -> Shape.Uint4x32_to_prec v.Tn.storage_prec
-    | _ -> transpose_op
-  in
-  let shape_logic =
-    match shape_logic with
-    | Some logic -> logic
-    | None -> (
-        match orig_ts with
-        | [] -> terminal_logic ()
-        | [ t1 ] -> Shape.Transpose (transpose_op, t1.shape)
-        | [ t1; t2 ] -> Shape.Broadcast (compose_op, t1.shape, t2.shape)
-        | [ t1; t2; t3 ] -> Shape.Broadcast_tern (ternary_op, t1.shape, t2.shape, t3.shape)
-        | _ ->
-            (* Let's implement what we need when we need it. *)
-            assert false)
-  in
+  let shape_logic = shape_logic ~result_prec:v.Tn.storage_prec in
   let embedded_nodes = ref @@ Set.singleton (module Tn) v in
   let children =
     List.folding_map orig_ts
@@ -1314,16 +1307,7 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
     let get ti = Option.map ti.diff ~f:(fun d -> d.grad) in
     let delayed_prec = delayed_prec_for !default_grad_prec get in
     let stated = stated_for get in
-    let grad_id = session_state.next_id in
-    session_state.next_id <- session_state.next_id + 1;
-    let g =
-      Tn.create ?stated delayed_prec ~id:grad_id ~label:("grad" :: label) ~unpadded_dims
-        ~padding:(lazy (Shape.to_padding shape))
-        ()
-    in
-    (* A gradient is an accumulator: zero is its correct entry value, so a separately compiled
-       routine may read it before any backprop wrote it (gh-ocannl-1462). *)
-    Tn.mark_zero_valid g;
+    let g = mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape in
     (* A differentiable term's gradient (a [Require_grad] leaf: an optimized input, a saliency
        target) has no reader inside its routine -- no backprop code reads a terminal gradient -- so
        its only readers are the host and later routines (an optimizer step). Declare the observation
@@ -1336,8 +1320,6 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
     if terminal_backprop then (
       Tn.set_observable g;
       Tn.set_observable t.value);
-    note_open_node g;
-    Shape.register_node_shape g shape;
     (* Apply delayed top-down precision updates to parameter gradient subtensors *)
     List.iter top_down_ts ~f:(fun ti ->
         Option.iter ti.diff ~f:(fun d -> update_infer_prec ti d.grad g.Tn.storage_prec));
@@ -1506,26 +1488,29 @@ type op_fun =
   ?batch_axes:(string * int) list ->
   param_op_fun
 
-let%track7_sexp binop ?op_label ?compose_op ~op_asn ~grad_asn ?grad_spec t1 t2 ?(label = [])
-    ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
-    ?deduced () : t =
+let%track7_sexp binop ?op_label ?(compose_op = Shape.Pointwise_bin) ~op_asn ~grad_asn ?grad_spec t1
+    t2 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
+    ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~t2 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~t2 ~projections in
   op
     ~label:(Option.to_list op_label @ label)
-    ?compose_op ?transpose_op:None ~op_asn ~grad_asn ?grad_spec ?top_down_prec
+    ~shape_logic:(fun ~result_prec:_ -> Shape.Broadcast (compose_op, t1.shape, t2.shape))
+    ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     [ t1; t2 ]
 
-let%track7_sexp ternop ?op_label ?ternary_op ~op_asn ~grad_asn ?grad_spec t1 t2 t3 ?(label = [])
-    ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
-    ?deduced () : t =
+let%track7_sexp ternop ?op_label ?(ternary_op = Shape.Pointwise_tern) ~op_asn ~grad_asn ?grad_spec
+    t1 t2 t3 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+    ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~t2 ~t3 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~t2 ~t3 ~projections in
   op
     ~label:(Option.to_list op_label @ label)
-    ?ternary_op ?compose_op:None ~op_asn ~grad_asn ?grad_spec ?top_down_prec
+    ~shape_logic:(fun ~result_prec:_ ->
+      Shape.Broadcast_tern (ternary_op, t1.shape, t2.shape, t3.shape))
+    ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     [ t1; t2; t3 ]
@@ -1541,22 +1526,48 @@ let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad
   in
   op
     ~label:(Option.to_list op_label @ label)
-    ~shape_logic ~op_asn ~grad_asn ?grad_spec ?top_down_prec
+    ~shape_logic:(fun ~result_prec:_ -> shape_logic)
+    ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     rhses_list
 
-let%track7_sexp unop ?op_label ?transpose_op ~op_asn ~grad_asn ?grad_spec t1 ?(label = [])
-    ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
-    ?deduced () : t =
+(* Not exported: [transpose_op] runs inside [op] before the construction window opens, so a caller's
+   callback reading an operand's dims (say) could close that operand's shape without this
+   operation's constraints. The exported entries pass constructors only: {!unop} and
+   {!uint4x32_to_prec_unop}. *)
+let%track7_sexp unop_by_result_prec ?op_label ~transpose_op ~op_asn ~grad_asn ?grad_spec t1
+    ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
+    ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~projections in
   op
     ~label:(Option.to_list op_label @ label)
-    ?compose_op:None ?transpose_op ~op_asn ~grad_asn ?grad_spec ?top_down_prec
+    ~shape_logic:(fun ~result_prec -> Shape.Transpose (transpose_op result_prec, t1.shape))
+    ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     [ t1 ]
+
+let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec t1
+    ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
+    ?deduced () : t =
+  (* A packed conversion's factor is the result's precision, whatever precision it was given. *)
+  let transpose_op result_prec =
+    match transpose_op with
+    | Shape.Uint4x32_to_prec _ -> Shape.Uint4x32_to_prec result_prec
+    | _ -> transpose_op
+  in
+  unop_by_result_prec ?op_label ~transpose_op ~op_asn ~grad_asn ?grad_spec t1 ?label ?top_down_prec
+    ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
+
+let%track7_sexp uint4x32_to_prec_unop ?op_label ~op_asn ~grad_asn ?grad_spec t1 ?label
+    ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
+    ?deduced () : t =
+  unop_by_result_prec ?op_label
+    ~transpose_op:(fun result_prec -> Shape.Uint4x32_to_prec result_prec)
+    ~op_asn ~grad_asn ?grad_spec t1 ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
+    ?output_dims ?input_axes ?output_axes ?deduced ()
 
 let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_prec = true)
     ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () : t =
@@ -1582,24 +1593,36 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_pr
     Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced ()
   in
   let grad_spec = Option.value grad_spec ~default:If_needed in
-  (* Note: terminal_op is used for both tensor creation and shape inference. *)
-  op ~label ?compose_op:None ?transpose_op:None ?terminal_op ~terminal_backprop:true ~op_asn
-    ~grad_asn ~grad_spec ~top_down_prec make_shape []
+  let shape_logic ~result_prec:_ =
+    (* Parameters get their terminal logic set later, via [Shape.set_terminal]. *)
+    let is_param = false in
+    match terminal_op with
+    | None -> Shape.Terminal { is_param; logic = Fetch (Asgns.Constant 0.0) }
+    | Some (Fetch fetch_op) -> Shape.Terminal { is_param; logic = Fetch fetch_op }
+    | Some (Data init_data) -> Shape.Terminal { is_param; logic = Data init_data }
+  in
+  (* [terminal_op] serves both node creation (in [op]) and shape inference. *)
+  op ~label ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec
+    ~top_down_prec make_shape []
 
 let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix:"."
 
-let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c : t =
-  (* Note: broadcastable scalar basis ([bcast_if_1], the broadcast top) by default, so a scalar
-     constant broadcasts into a parameter of any shape rather than fusing as a fixed atom. *)
-  let label = float_to_label c :: label in
-  let fetch_op = Ir.Assignments.Constant c in
-  let t = term ~label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op in
+(* A scalar literal: an effectively constant term with one output axis. Its basis is broadcastable
+   ([bcast_if_1], the broadcast top) by default, so a scalar constant broadcasts into a parameter of
+   any shape rather than fusing as a fixed atom. *)
+let literal ~label ?(axis_basis = Row.bcast_if_1) ~grad_spec fetch_op =
   let t =
-    match axis_basis with
-    | None -> t ~output_axes:[ (Row.bcast_if_1, 1) ] ()
-    | Some axis_basis -> t ~output_axes:[ (axis_basis, 1) ] ()
+    term ~label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
+      ~output_axes:[ (axis_basis, 1) ]
+      ()
   in
   Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
+  t
+
+let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c : t =
+  let t =
+    literal ~label:(float_to_label c :: label) ?axis_basis ~grad_spec (Ir.Assignments.Constant c)
+  in
   (* A literal is top-down: it takes its consumer's precision, as every term with no data of its own
      does (gh-ocannl-2028). Lowering refuses one past [check_half_prec_constants_cutoff] at a <=
      fp16 slot ([Low_level]'s [check_fp16]), under every session default, so no bump to single
@@ -1608,16 +1631,8 @@ let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c 
 
 let%track7_sexp bits ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) i : t =
   (* Use Constant_bits for exact bit representation, primarily for uint4x32 *)
-  let label = Int64.to_string i :: label in
-  let fetch_op = Ir.Assignments.Constant_bits i in
-  let t = term ~label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op in
-  let t =
-    match axis_basis with
-    | None -> t ~output_axes:[ (Row.bcast_if_1, 1) ] ()
-    | Some axis_basis -> t ~output_axes:[ (axis_basis, 1) ] ()
-  in
-  Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
-  t
+  literal ~label:(Int64.to_string i :: label) ?axis_basis ~grad_spec
+    (Ir.Assignments.Constant_bits i)
 
 let constant_fill ?prec ~debug values =
   let n = Array.length values in
@@ -1699,17 +1714,10 @@ let param_value_init ~require_grad values =
 
 let force_param_diff t =
   Option.iter t.diff ~f:(fun _ -> remove_bprop_root t);
-  let grad_id = session_state.next_id in
-  session_state.next_id <- session_state.next_id + 1;
   let g =
-    Tn.create (Tn.Default !default_grad_prec) ~id:grad_id ~label:("grad" :: t.value.label)
-      ~unpadded_dims:(lazy_to_dims t.shape)
-      ~padding:(lazy (Shape.to_padding t.shape))
-      ()
+    mint_grad_node (Tn.Default !default_grad_prec) ~label:t.value.label
+      ~unpadded_dims:(lazy_to_dims t.shape) t.shape
   in
-  Tn.mark_zero_valid g;
-  note_open_node g;
-  Shape.register_node_shape g t.shape;
   let diff =
     {
       grad = g;
@@ -2004,11 +2012,7 @@ let with_saved_random_seed f =
       (* A closure inside [f] checkpointed [f]'s scoped seed: the restored one is the closed state's
          (gh-ocannl-1301). *)
       if not (phys_equal !last_closure closure) then
-        last_closure :=
-          {
-            !last_closure with
-            ck_globals = { !last_closure.ck_globals with g_random_seed = saved };
-          })
+        restate_closure_globals (fun g -> { g with g_random_seed = saved }))
     ()
 [@@mutation_serial.boundary
   "a scoped restore: puts back the seed saved at entry, on return and on a raise alike"]
@@ -2135,15 +2139,19 @@ let rewind_impl ?omit ?reason ck =
 
 let rewind ?reason ck = rewind_impl ?reason ck
 
+(* Rewinds the work that failed with [exn] (backtrace [bt]) and re-raises it. [exn] wins over the
+   rewind: a checkpoint the work invalidated (by closing inference) cannot be rewound to, and the
+   session keeps whatever taint the work left, naming its failure. *)
+let rewind_and_reraise ck exn bt =
+  (try rewind ck with Session_error _ -> ());
+  Stdlib.Printexc.raise_with_backtrace exn bt
+
 let with_checkpoint ?label f =
   let ck = checkpoint ?label () in
   try f ()
   with exn ->
     let bt = Stdlib.Printexc.get_raw_backtrace () in
-    (* [f]'s exception wins: a checkpoint [f] invalidated (by closing inference) cannot be rewound
-       to, and the session keeps whatever taint [f] left, naming its failure. *)
-    (try rewind ck with Session_error _ -> ());
-    Stdlib.Printexc.raise_with_backtrace exn bt
+    rewind_and_reraise ck exn bt
 
 let with_rewind ?label f =
   let ck = checkpoint ?label () in
@@ -2154,8 +2162,7 @@ let with_rewind ?label f =
       result
   | exception exn ->
       let bt = Stdlib.Printexc.get_raw_backtrace () in
-      (try rewind ck with Session_error _ -> ());
-      Stdlib.Printexc.raise_with_backtrace exn bt
+      rewind_and_reraise ck exn bt
 
 (** {2 Shape schemes (gh-ocannl-404)} *)
 
@@ -2447,8 +2454,7 @@ module Scheme = struct
               (* A contradiction that does not depend on the arguments: loud, naming the
                  function. *)
               let bt = Stdlib.Printexc.get_raw_backtrace () in
-              (try rewind ck with Session_error _ -> ());
-              Stdlib.Printexc.raise_with_backtrace exn bt
+              rewind_and_reraise ck exn bt
           | exception (Shape.Untraceable_scheme msg as exn) ->
               let bt = Stdlib.Printexc.get_raw_backtrace () in
               rewind_or_reraise ?site:(site_phrase ()) s ck exn bt;
