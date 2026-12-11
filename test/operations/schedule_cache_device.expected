@@ -31,6 +31,7 @@ a HIP header newly included by an edited one, then rewritten in place, moves bot
 a HIP header installed earlier on the include path, shadowing the one read, moves both store keys: true
 a HIP header that an include probe newly finds installed moves both store keys: true
 after an identity lookup sees a selected header change, the same computation recompiles instead of reusing the code compiled before: true
+after an identity lookup sees a selected header go missing, the same computation does not reuse the code compiled with it: true
 a fresh process's first HIP identity lookups, made at once, agree: true
 a rocWMMA-only header edited in a copy moves the rocWMMA digest and both store keys, not the scalar digest or the installed header: true
 concrete identities reach both stores' lock boundary: true

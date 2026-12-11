@@ -1451,10 +1451,12 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      environment as it found it), as does a missing hiprtc or a header one target rejects. [Some (0,
      _)] is a compile that read no header from disk.
 
-     A digest other than the one this process last saw for the same probe -- the first one included,
-     since kernels compiled before any lookup were compiled against headers no lookup saw --
-     advances [header_epoch], which the kernel code cache keys on: code compiled before a change is
-     not reused after it, under the identity that describes the new headers. *)
+     An observation (digest and unavailable architectures) other than the one this process last saw
+     for the same probe -- the first one included, since kernels compiled before any lookup were
+     compiled against headers no lookup saw -- advances [header_epoch], which the kernel code cache
+     keys on: code compiled before a change is not reused after it, under the identity that
+     describes the new headers. Headers changed and changed back between two lookups, with a compile
+     in between, are a change no lookup observed: outside what the identity can see. *)
   let header_epoch = Atomic.make 0
 
   let observed_headers =
@@ -1481,10 +1483,14 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
             | code -> Hiprtc.included_files code
             | exception (Hiprtc.Hiprtc_error _ | Hiprtc.Library_not_found _) -> None
           in
+          (* An architecture contributes when its listed files can be read; one whose compile or
+             files cannot be read is named unavailable on its own. *)
           let read, unavailable =
             List.partition_map (List.dedup_and_sort target_archs ~compare:String.compare)
               ~f:(fun arch ->
-                match read_by arch with Some files -> First files | None -> Second arch)
+                match read_by arch with
+                | Some files when Option.is_some (Utils.files_content_digest files) -> First files
+                | _ -> Second arch)
           in
           let files = List.dedup_and_sort (List.concat read) ~compare:String.compare in
           let observed =
@@ -1493,12 +1499,16 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               Option.map (Utils.files_content_digest files) ~f:(fun digest ->
                   (List.length files, digest))
           in
-          Option.iter observed ~f:(fun (_, digest) ->
-              let key = String.concat ~sep:"\000" options in
-              (match Hashtbl.find last_digests key with
-              | Some last when String.equal last digest -> ()
-              | _ -> Atomic.incr header_epoch);
-              Hashtbl.set last_digests ~key ~data:digest);
+          (* The whole observation, availability included: losing a dependency list is a change
+             too. *)
+          let state =
+            String.concat ~sep:"|" (Option.value_map observed ~default:"-" ~f:snd :: unavailable)
+          in
+          let key = String.concat ~sep:"\000" options in
+          (match Hashtbl.find last_digests key with
+          | Some last when String.equal last state -> ()
+          | _ -> Atomic.incr header_epoch);
+          Hashtbl.set last_digests ~key ~data:state;
           (observed, unavailable))
 
   module Compile = C_syntax.Compile_driver (Hip_syntax_config)

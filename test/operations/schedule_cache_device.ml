@@ -105,6 +105,28 @@ let entry_address ~symbol file =
       Dl.dlclose ~handle;
       address
 
+(* The image the loader attributes [address] to ([dladdr]), portably: [None] where it names none. *)
+module Dl_info = struct
+  open Ctypes
+
+  type t
+
+  let t : t structure typ = structure "Dl_info"
+  let fname = field t "dli_fname" string_opt
+  let _fbase = field t "dli_fbase" (ptr void)
+  let _sname = field t "dli_sname" string_opt
+  let _saddr = field t "dli_saddr" (ptr void)
+  let () = seal t
+end
+
+let image_owning address =
+  let dladdr = Foreign.foreign "dladdr" Ctypes.(ptr void @-> ptr Dl_info.t @-> returning int) in
+  let info = Ctypes.make Dl_info.t in
+  if dladdr (Ctypes.ptr_of_raw_address address) (Ctypes.addr info) = 0 then None
+  else
+    Option.map (Ctypes.getf info Dl_info.fname) ~f:(fun path ->
+        try Unix.realpath path with Unix.Unix_error _ -> path)
+
 (* gh-ocannl-1026: fixtures that need a fresh process -- an environment the backend reads once
    (LD_PRELOAD, HIP_PATH), or a first use no earlier query has warmed. A child prints each identity
    it observes as [identity<TAB>device<TAB>toolchain] ([-] for none) and makes no claim. *)
@@ -120,6 +142,11 @@ let () =
          resolves it, by its content<TAB>holds it in its own mapping, or [na] without procfs]. *)
       let identity = Context.timing_identity (Context.auto ()) in
       print_identity identity;
+      (* Whether the backend's provider probe was built and loaded: it stays mapped, unlinked. *)
+      if Stdlib.Sys.file_exists "/proc/self/maps" then
+        Stdio.printf "probe_mapped\t%b\n%!"
+          (List.exists (mappings ()) ~f:(fun (file, _) ->
+               String.is_substring file ~substring:"ocannl_openmp_provider"));
       List.iter
         (providers_of (Option.bind identity ~f:(fun i -> i.toolchain_signature)))
         ~f:(fun (symbol, path, digest) ->
@@ -354,47 +381,43 @@ let () =
       ()
   in
   (* A library built like a kernel -- the configured command, the kernel's flags and link flags --
-     importing [omp_get_max_threads]: the link is shared when the loader resolves that import
-     outside the library's own mapping. [false] where it resolves inside, or where the process lists
-     no mappings to tell. *)
+     importing [omp_get_max_threads]: the link is shared when the loader attributes that import to
+     an image other than the library itself ([dladdr], on any host). *)
   let shared_openmp_link =
     lazy
-      (has_maps
-      &&
-      let dir = Stdlib.Filename.temp_dir "ocannl_openmp_linkage_" "" in
-      let source = Stdlib.Filename.concat dir "linkage.c" in
-      let library = Stdlib.Filename.concat dir "liblinkage.so" in
-      Stdio.Out_channel.write_all source
-        ~data:
-          "int omp_get_max_threads(void);\n\
-           int ocannl_linkage(void) { return omp_get_max_threads(); }\n";
-      let built =
-        Stdlib.Sys.command
-          (Printf.sprintf "%s %s %s -o %s %s > /dev/null 2>&1"
-             (Context.Cc_backend.compiler_command ())
-             (Stdlib.Filename.quote source)
-             (Context.Cc_backend.kernel_compiler_flags ())
-             (Stdlib.Filename.quote library)
-             (Lazy.force Context.Cc_backend.kernel_link_flags))
-        = 0
-      in
-      let shared =
-        built
-        &&
-        match Dl.dlopen ~filename:library ~flags:[ Dl.RTLD_NOW ] with
-        | exception Dl.DL_error _ -> false
-        | handle ->
-            let resolved = try Unix.realpath library with Unix.Unix_error _ -> library in
-            Option.exists (entry_address ~symbol:"omp_get_max_threads" resolved) ~f:(fun address ->
-                not
-                  (List.exists (mappings ()) ~f:(fun (owner, (lo, hi)) ->
-                       String.equal owner resolved && Int64.(lo <= address) && Int64.(address < hi))))
-            |> fun shared ->
-            ignore handle;
-            shared
-      in
-      ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
-      shared)
+      (let dir = Stdlib.Filename.temp_dir "ocannl_openmp_linkage_" "" in
+       let source = Stdlib.Filename.concat dir "linkage.c" in
+       let library = Stdlib.Filename.concat dir "liblinkage.so" in
+       Stdio.Out_channel.write_all source
+         ~data:
+           "int omp_get_max_threads(void);\n\
+            int ocannl_linkage(void) { return omp_get_max_threads(); }\n";
+       let built =
+         Stdlib.Sys.command
+           (Printf.sprintf "%s %s %s -o %s %s > %s 2>&1"
+              (Context.Cc_backend.compiler_command ())
+              (Stdlib.Filename.quote source)
+              (Context.Cc_backend.kernel_compiler_flags ())
+              (Stdlib.Filename.quote library)
+              (Lazy.force Context.Cc_backend.kernel_link_flags)
+              (Stdlib.Filename.quote (Stdlib.Filename.concat dir "log")))
+         = 0
+       in
+       let shared =
+         built
+         &&
+         match Dl.dlopen ~filename:library ~flags:[ Dl.RTLD_NOW ] with
+         | exception Dl.DL_error _ -> false
+         | handle -> (
+             let own = try Unix.realpath library with Unix.Unix_error _ -> library in
+             match Dl.dlsym ~handle ~symbol:"omp_get_max_threads" with
+             | exception Dl.DL_error _ -> false
+             | address ->
+                 Option.exists (image_owning address) ~f:(fun owner -> not (String.equal owner own))
+             )
+       in
+       ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
+       shared)
   in
   let under_shared_link label claim =
     if Lazy.force shared_openmp_link then p label (claim ())
@@ -421,30 +444,40 @@ let () =
         | [ "provider"; symbol; path; resolves; own ] -> Some (symbol, path, resolves, own)
         | _ -> None)
     in
-    (identity, providers)
+    let probe_mapped =
+      List.find_map lines ~f:(function
+        | [ "probe_mapped"; mapped ] -> Some (String.equal mapped "true")
+        | _ -> None)
+    in
+    (identity, providers, probe_mapped)
   in
+  let providers_of_child (_, providers, _) = providers in
   let plain = lazy (openmp_child ()) in
   in_leg ~leg:openmp_cc
     "cc timing identity names, for each OpenMP entry point, a loaded image resolving it, by its \
      content" (fun label ->
       under_shared_link label (fun () ->
-          let providers = snd (Lazy.force plain) in
+          let providers = providers_of_child (Lazy.force plain) in
           (not (List.is_empty providers))
           && List.for_all providers ~f:(fun (_, _, resolves, _) -> String.equal resolves "true")));
   (* Each entry must lie in the named image's own mapping: an image that merely depends on the
      runtime resolves the symbol too, from the runtime's mapping. *)
-  in_leg ~leg:openmp_cc "cc timing identity's OpenMP providers themselves define their entry points"
+  in_leg
+    ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
+    "cc timing identity's OpenMP providers themselves define their entry points"
     (fun label ->
       under_shared_link label (fun () ->
-          let providers = snd (Lazy.force plain) in
+          let providers = providers_of_child (Lazy.force plain) in
           (not (List.is_empty providers))
           && List.for_all providers ~f:(fun (_, _, _, own) -> String.equal own "true")));
   (* Two images defining [omp_get_max_threads]: a test-built one preloaded, beside the libgomp or
      libomp the probe's [-fopenmp] link loads. The loader binds that import to the preloaded image,
      and a parallel region's entry point still to the runtime, so the identity must name each. *)
-  in_leg ~leg:openmp_cc
+  in_leg
+    ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
     "with omp_get_max_threads preloaded from a second image, cc timing identity names that image \
-     and the runtime of the parallel-region entry point" (fun label ->
+     and the runtime of the parallel-region entry point"
+    (fun label ->
       under_shared_link label (fun () ->
           let dir = Stdlib.Filename.temp_dir "ocannl_openmp_preload_" "" in
           let source = Stdlib.Filename.concat dir "preload.c" in
@@ -462,7 +495,7 @@ let () =
             if not built then []
             else
               List.map
-                (snd (openmp_child ~env:[ "LD_PRELOAD=" ^ library ] ()))
+                (providers_of_child (openmp_child ~env:[ "LD_PRELOAD=" ^ library ] ()))
                 ~f:(fun (symbol, path, _, _) -> (symbol, path))
           in
           ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
@@ -474,9 +507,11 @@ let () =
   (* The static case, simulated: every entry point defined in the probe itself (forced into each
      translation unit), as a runtime linked into each kernel would be. No shared provider is named,
      and the identity stays concrete. *)
-  in_leg ~leg:openmp_cc
+  in_leg
+    ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
     "with every OpenMP entry point defined in the probe itself, cc timing identity stays concrete \
-     and names no provider" (fun label ->
+     and names no provider"
+    (fun label ->
       let dir = Stdlib.Filename.temp_dir "ocannl_openmp_static_" "" in
       let definitions = Stdlib.Filename.concat dir "definitions.h" in
       Stdio.Out_channel.write_all definitions
@@ -486,18 +521,22 @@ let () =
            __attribute__((weak)) int omp_get_thread_num(void) { return 0; }\n\
            __attribute__((weak)) void GOMP_parallel(void) {}\n\
            __attribute__((weak)) void __kmpc_fork_call(void) {}\n";
-      let identity, providers =
+      let identity, providers, probe_mapped =
         openmp_child
-          ~compiler:(Context.Cc_backend.compiler_command () ^ " -include " ^ definitions)
+          ~compiler:
+            (Context.Cc_backend.compiler_command ()
+            ^ " -include " ^ Stdlib.Filename.quote definitions)
           ()
       in
       ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
-      (* The population is the concrete identity carrying no provider field; the probe's report must
-         name no provider either. *)
+      (* The population is the concrete identity carrying no provider field, from a child whose
+         probe was built and loaded -- a fixture that failed to build must not pass; the probe's
+         report must name no provider either. *)
       p_empty label providers
         ~over:
           (List.filter (Option.to_list identity) ~f:(fun i ->
-               (not (String.is_empty i.BI.device_signature))
+               Option.equal Bool.equal probe_mapped (Some true)
+               && (not (String.is_empty i.BI.device_signature))
                && Option.is_none (field_of i.toolchain_signature "openmp_runtime"))));
   let hip = Verdict.leg ~when_:(String.equal backend "hip") ~on:backend () in
   in_leg
@@ -703,8 +742,14 @@ let () =
        write ~keep_mtime:true optional "#define PROBE_OPTIONAL 2\n";
        ignore (Context.timing_identity ctx : BI.timing_identity option);
        let recompiled = compiled () in
+       (* A dependency lost: the forced header removed, and a lookup records it unavailable. A cold
+          compile now rejects the missing input, so the next compile must not reuse code built with
+          it: it either refuses or compiles every kernel. *)
+       Stdlib.Sys.remove forced;
+       ignore (Context.timing_identity ctx : BI.timing_identity option);
+       let after_loss = match compiled () with cost -> Some cost | exception _ -> None in
        Utils.unstate_config "hip_extra_compile_options";
-       List.iter [ optional; shadow; detail; forced ] ~f:Stdlib.Sys.remove;
+       List.iter [ optional; shadow; detail ] ~f:Stdlib.Sys.remove;
        List.iter [ early; late; dir ] ~f:Unix.rmdir;
        ( original,
          replaced,
@@ -713,7 +758,8 @@ let () =
          detail_edited,
          shadowed,
          (optional_absent, optional_present),
-         (reused, recompiled) ))
+         (reused, recompiled),
+         after_loss ))
   in
   let keys_moved ((s1, p1), _) ((s2, p2), _) =
     Option.is_some s1 && Option.is_some p1
@@ -723,7 +769,7 @@ let () =
   in_leg ~leg:dependencies
     "a HIP header replaced under its path, size and mtime moves both store keys and each header \
      digest, and restoring it restores them" (fun label ->
-      let original, replaced, restored, _, _, _, _, _ = Lazy.force edits in
+      let original, replaced, restored, _, _, _, _, _, _ = Lazy.force edits in
       let (_, (headers, rocwmma)), (_, (headers', rocwmma')) = (original, replaced) in
       let digest_moved a b =
         Option.is_some a && Option.is_some b && not (Option.equal Sexp.equal a b)
@@ -737,27 +783,35 @@ let () =
   in_leg ~leg:dependencies
     "a HIP header newly included by an edited one, then rewritten in place, moves both store keys \
      each time" (fun label ->
-      let _, _, restored, included, detail_edited, _, _, _ = Lazy.force edits in
+      let _, _, restored, included, detail_edited, _, _, _, _ = Lazy.force edits in
       p label (keys_moved restored included && keys_moved included detail_edited));
   in_leg ~leg:dependencies
     "a HIP header installed earlier on the include path, shadowing the one read, moves both store \
      keys" (fun label ->
-      let _, _, _, _, detail_edited, shadowed, _, _ = Lazy.force edits in
+      let _, _, _, _, detail_edited, shadowed, _, _, _ = Lazy.force edits in
       p label (keys_moved detail_edited shadowed));
   in_leg ~leg:dependencies
     "a HIP header that an include probe newly finds installed moves both store keys" (fun label ->
-      let _, _, _, _, _, _, (absent, present), _ = Lazy.force edits in
+      let _, _, _, _, _, _, (absent, present), _, _ = Lazy.force edits in
       p label (keys_moved absent present));
   in_leg ~leg:dependencies
     "after an identity lookup sees a selected header change, the same computation recompiles \
      instead of reusing the code compiled before" (fun label ->
-      let _, _, _, _, _, _, _, ((reused : Ir.Compile_cost.t), (recompiled : Ir.Compile_cost.t)) =
+      let _, _, _, _, _, _, _, ((reused : Ir.Compile_cost.t), (recompiled : Ir.Compile_cost.t)), _ =
         Lazy.force edits
       in
       p label
         (reused.kernels > 0 && reused.kernels_compiled = 0
         && recompiled.kernels = reused.kernels
         && recompiled.kernels_compiled = recompiled.kernels));
+  in_leg ~leg:dependencies
+    "after an identity lookup sees a selected header go missing, the same computation does not \
+     reuse the code compiled with it" (fun label ->
+      let _, _, _, _, _, _, _, _, (after_loss : Ir.Compile_cost.t option) = Lazy.force edits in
+      p label
+        (match after_loss with
+        | None -> true
+        | Some cost -> cost.kernels > 0 && cost.kernels_compiled = cost.kernels));
   (* A fresh process with a test-owned SDK tree -- the installed HIP headers linked in, and a
      writable copy of rocWMMA, which only a tensorized compile reads -- reached through
      [LOCALAPPDATA/hip_path_link], the backend's first SDK candidate. Not [HIP_PATH]: with it set,
