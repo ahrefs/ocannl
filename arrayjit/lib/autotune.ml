@@ -2824,7 +2824,9 @@ let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site lis
         | needed -> `Hoist needed)
   in
   let consider ~enclosing ~tn ~idcs ~dynamic =
-    let out = try Ir.Tnode.num_elems tn with _ -> 0 in
+    (* Lowering forced the dims of every node a program writes ([simplify_llc]'s precision walk), so
+       no ordinary exception arises here: a handler could only swallow a process-fatal one. *)
+    let out = Ir.Tnode.num_elems tn in
     if out >= 1 && out <= sr_out_max then
       let path = List.map enclosing ~f:(fun (s, _, _) -> s) in
       let candidates =
@@ -3069,10 +3071,12 @@ let parse_mma_peak_override ~key raw =
   let raw = String.strip raw in
   if String.is_empty raw then Ok None
   else
-    match Float.of_string raw with
-    | v when Float.is_finite v && Float.(v > 0.) -> Ok (Some v)
-    | v -> Error (Printf.sprintf "%s is not a finite positive number (%g)" key v)
-    | exception _ ->
+    (* An option, not a handler: a handler around the parse would also turn an interrupt into an
+       invalid-override reason for a valid value. *)
+    match Stdlib.float_of_string_opt raw with
+    | Some v when Float.is_finite v && Float.(v > 0.) -> Ok (Some v)
+    | Some v -> Error (Printf.sprintf "%s is not a finite positive number (%g)" key v)
+    | None ->
         Error (Printf.sprintf "invalid %s override (%S: expected a finite positive float)" key raw)
 
 let peak_mma_f16_override =
@@ -3162,9 +3166,10 @@ let mma_peak_leg ~(limits : Ir.Backend_intf.hardware_limits) ~(accum_prec : Ir.O
               match check_finite ~label:"peak_flops" v with
               | Ok v -> Mma_peak_found (v, Mma_peak_scalar_alu src)
               | Error msg -> Mma_peak_unavailable msg)
-          | exception exn ->
+          | exception (Utils.Invalid_config_value _ as exn) ->
+              (* [envelope_legs] resolves both overrides, so the key is the exception's to name. *)
               Mma_peak_unavailable
-                (Printf.sprintf "invalid scalar peak_flops override (%s)" (Exn.to_string exn)))
+                (Printf.sprintf "invalid envelope override (%s)" (Stdlib.Printexc.to_string exn)))
       | None ->
           Mma_peak_unavailable
             (Printf.sprintf "no mma peak for format %s (set model_peak_mma_%s or backend limits)"
@@ -4080,21 +4085,23 @@ let calibration_file = lazy (Utils.registered_text ~arg_name:"autotune_calibrati
    process tuning the same code on another backend — or on another device of the same backend —
    produces an identical tag, and those measurements are exactly the ones [tune] refuses to
    substitute for each other (the [timing_ctx] backend-and-device check), so their implied minima
-   are independent evidence.
+   are independent evidence. An unwritable calibration file claims a key here too
+   ([calibration-file|<path>], disjoint from the [backend|...] keys), so it is reported once per
+   path however many rows the run drops.
 
    Claiming a key is the module's only mutation of process-wide state, so it takes a mutex rather
    than assume its caller's threading: [tune] runs on whichever domain called it, and a test-and-set
    torn across two domains would both duplicate the warning and race Base's hash table internals.
    Uncontended, the lock is nothing next to the compile and timing runs the candidate already paid
    for. *)
-let warned_bound_violations = Hash_set.create (module String)
-let warned_bound_violations_mutex = Stdlib.Mutex.create ()
+let warned_keys = Hash_set.create (module String)
+let warned_keys_mutex = Stdlib.Mutex.create ()
 
 (* [true] exactly once per key per process: the winner of the test-and-set warns. *)
-let claim_bound_violation_warning key =
-  Stdlib.Mutex.protect warned_bound_violations_mutex (fun () ->
-      let fresh = not (Hash_set.mem warned_bound_violations key) in
-      if fresh then Hash_set.add warned_bound_violations key;
+let claim_warning key =
+  Stdlib.Mutex.protect warned_keys_mutex (fun () ->
+      let fresh = not (Hash_set.mem warned_keys key) in
+      if fresh then Hash_set.add warned_keys key;
       fresh)
 
 (* Bound pruning against the measured incumbent (gh-ocannl-514 phase 4b): a sketch candidate whose
@@ -4125,12 +4132,22 @@ let analyze_calibration ~peak_flops ~peak_memory_bandwidth (opts : LL.optimized 
   let n_kernels = List.length summaries in
   (flops, bytes, opaque, flops_approx, bytes_approx, model_ms, n_kernels)
 
+(* A file the user named and the run cannot write loses every row it measures, so that is said
+   unconditionally, not under [autotune_log] (gh-ocannl-2624); the search itself does not depend on
+   the rows, so it carries on. Only I/O failure is expected: [Exn.Finally] is the write and the
+   closing flush both failing that way, and anything else in either position propagates. *)
 let append_calibration_row file row =
   let line = CM.Calibration.to_line row ^ "\n" in
   try
     Stdio.Out_channel.with_file file ~append:true ~f:(fun oc ->
         Stdio.Out_channel.output_string oc line)
-  with _ -> logf "calibration: cannot append to %s" file
+  with Sys_error msg | Exn.Finally (Sys_error msg, Sys_error _) ->
+    if claim_warning ("calibration-file|" ^ file) then
+      Stdio.eprintf
+        "autotune: cannot append to autotune_calibration_file %s (%s); every row it does not take \
+         is dropped, and this is reported once per file\n\
+         %!"
+        file msg
 
 let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest ~settle ~measured_ms
     (opts : LL.optimized list) =
@@ -4163,7 +4180,7 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
      let bound_exceeds = match model_ms with Some m -> Float.(m > measured_ms) | None -> false in
      if flops_leg || bytes_leg || (bound_exceeds && (not flops_approx) && not bytes_approx) then
        let warn_key = Printf.sprintf "%s|%d|%s" backend device dtag in
-       if not (claim_bound_violation_warning warn_key) then ()
+       if not (claim_warning warn_key) then ()
        else
          let minima =
            String.concat ~sep:" and "
