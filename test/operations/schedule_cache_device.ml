@@ -431,8 +431,8 @@ let () =
   (* gh-ocannl-1026: the values, not only the fields, through the normal identity path. A header
      forced into every HIP compile is edited between lookups: rewritten under the same path, length
      and mtime, then restored; made to include a header from the later of two [-I] directories,
-     which is then rewritten in place; and finally shadowed by a header installed in the earlier
-     one. *)
+     which is then rewritten in place; shadowed by a header installed in the earlier one; and
+     finally made to include, under [__has_include], a header installed afterwards. *)
   let edits =
     lazy
       (let dir = Stdlib.Filename.temp_dir "ocannl_identity_probe_" "" in
@@ -443,6 +443,7 @@ let () =
        let forced = Stdlib.Filename.concat dir "forced.h" in
        let detail = Stdlib.Filename.concat late "ocannl_probe_detail.h" in
        let shadow = Stdlib.Filename.concat early "ocannl_probe_detail.h" in
+       let optional = Stdlib.Filename.concat late "ocannl_probe_optional.h" in
        let write ?(keep_mtime = false) path data =
          let stamp = if keep_mtime then Some (Unix.stat path) else None in
          Stdio.Out_channel.write_all path ~data;
@@ -470,10 +471,24 @@ let () =
        let detail_edited = snapshot () in
        write shadow "#define PROBE_DETAIL 3\n";
        let shadowed = snapshot () in
+       write forced
+         "#include <ocannl_probe_detail.h>\n\
+          #if __has_include(<ocannl_probe_optional.h>)\n\
+          #include <ocannl_probe_optional.h>\n\
+          #endif\n";
+       let optional_absent = snapshot () in
+       write optional "#define PROBE_OPTIONAL 1\n";
+       let optional_present = snapshot () in
        Utils.unstate_config "hip_extra_compile_options";
-       List.iter [ shadow; detail; forced ] ~f:Stdlib.Sys.remove;
+       List.iter [ optional; shadow; detail; forced ] ~f:Stdlib.Sys.remove;
        List.iter [ early; late; dir ] ~f:Unix.rmdir;
-       (original, replaced, restored, included, detail_edited, shadowed))
+       ( original,
+         replaced,
+         restored,
+         included,
+         detail_edited,
+         shadowed,
+         (optional_absent, optional_present) ))
   in
   let keys_moved ((s1, p1), _) ((s2, p2), _) =
     Option.is_some s1 && Option.is_some p1
@@ -483,7 +498,7 @@ let () =
   in_leg ~leg:dependencies
     "a HIP header replaced under its path, size and mtime moves both store keys and each header \
      digest, and restoring it restores them" (fun label ->
-      let original, replaced, restored, _, _, _ = Lazy.force edits in
+      let original, replaced, restored, _, _, _, _ = Lazy.force edits in
       let (_, (headers, rocwmma)), (_, (headers', rocwmma')) = (original, replaced) in
       let digest_moved a b = Option.is_some a && not (Option.equal Sexp.equal a b) in
       p label
@@ -495,13 +510,17 @@ let () =
   in_leg ~leg:dependencies
     "a HIP header newly included by an edited one, then rewritten in place, moves both store keys \
      each time" (fun label ->
-      let _, _, restored, included, detail_edited, _ = Lazy.force edits in
+      let _, _, restored, included, detail_edited, _, _ = Lazy.force edits in
       p label (keys_moved restored included && keys_moved included detail_edited));
   in_leg ~leg:dependencies
     "a HIP header installed earlier on the include path, shadowing the one read, moves both store \
      keys" (fun label ->
-      let _, _, _, _, detail_edited, shadowed = Lazy.force edits in
+      let _, _, _, _, detail_edited, shadowed, _ = Lazy.force edits in
       p label (keys_moved detail_edited shadowed));
+  in_leg ~leg:dependencies
+    "a HIP header that an include probe newly finds installed moves both store keys" (fun label ->
+      let _, _, _, _, _, _, (absent, present) = Lazy.force edits in
+      p label (keys_moved absent present));
   (* Two cold-path lookups at once on separate domains: one probe lock serializes the include
      discovery both force. *)
   in_leg ~leg:hip "two simultaneous HIP identity lookups agree" (fun label ->

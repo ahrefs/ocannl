@@ -1441,27 +1441,33 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      which two domains must not force at once. *)
   type header_probe = { files : string list; digest : string; shadows : string list }
 
-  (* For each file found under an [-I] directory, the deepest existing ancestor of its relative path
-     under every earlier [-I] directory, with its mtime: creating an entry moves its directory's
-     mtime, so a header installed where the search would now find it first moves a stamp. *)
+  (* Directory mtimes that move when the search could select a file it did not: creating an entry
+     moves its directory's mtime. Stamped are each [-I] directory, each read file's directory --
+     where an SDK upgrade installs a header that a [__has_include] then finds -- and, for each file
+     found under an [-I] directory, the deepest existing ancestor of its relative path under every
+     earlier one, where a newly installed header would shadow it. A header appearing in a
+     subdirectory holding no read file is outside them. *)
   let shadow_stamps ~include_dirs files =
-    List.concat_map files ~f:(fun file ->
-        match
-          List.findi include_dirs ~f:(fun _ dir -> String.is_prefix file ~prefix:(dir ^ "/"))
-        with
-        | None -> []
-        | Some (i, dir) ->
-            let relative = String.drop_prefix file (String.length dir + 1) in
-            List.filter_map (List.take include_dirs i) ~f:(fun earlier ->
-                let rec stamp path =
-                  match Unix.stat path with
-                  | st -> Some (Printf.sprintf "%s:%.6f" path st.Unix.st_mtime)
-                  | exception Unix.Unix_error _ ->
-                      let parent = Stdlib.Filename.dirname path in
-                      if String.equal parent path then None else stamp parent
-                in
-                if String.equal earlier dir then None
-                else stamp (Stdlib.Filename.concat earlier relative)))
+    let rec stamp path =
+      match Unix.stat path with
+      | st -> Some (Printf.sprintf "%s:%.6f" path st.Unix.st_mtime)
+      | exception Unix.Unix_error _ ->
+          let parent = Stdlib.Filename.dirname path in
+          if String.equal parent path then None else stamp parent
+    in
+    let shadowing =
+      List.concat_map files ~f:(fun file ->
+          match
+            List.findi include_dirs ~f:(fun _ dir -> String.is_prefix file ~prefix:(dir ^ "/"))
+          with
+          | None -> []
+          | Some (i, dir) ->
+              let relative = String.drop_prefix file (String.length dir + 1) in
+              List.filter_map (List.take include_dirs i) ~f:(fun earlier ->
+                  if String.equal earlier dir then None
+                  else stamp (Stdlib.Filename.concat earlier relative)))
+    in
+    List.filter_map (include_dirs @ List.map files ~f:Stdlib.Filename.dirname) ~f:stamp @ shadowing
     |> List.dedup_and_sort ~compare:String.compare
 
   let observed_headers =

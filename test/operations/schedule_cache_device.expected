@@ -27,6 +27,7 @@ unavailable identity produces no key for either store: true
 a HIP header replaced under its path, size and mtime moves both store keys and each header digest, and restoring it restores them: true
 a HIP header newly included by an edited one, then rewritten in place, moves both store keys each time: true
 a HIP header installed earlier on the include path, shadowing the one read, moves both store keys: true
+a HIP header that an include probe newly finds installed moves both store keys: true
 two simultaneous HIP identity lookups agree: true
 concrete identities reach both stores' lock boundary: true
 concrete identity round-trips a schedule entry: true
