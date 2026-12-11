@@ -3815,8 +3815,8 @@ files.
   (a kernel compiles for whichever device is current), since only the compiler can say what a
   compile would read now; the successful ones' file lists are unioned and the architectures that
   gave none are listed in `headers_unavailable`. A digest that changes within a process advances
-  an epoch the HIP kernel code cache keys on, so code compiled before the change is not reused
-  under the new identity. HIP splits the identity at the device-init
+  an epoch the HIP kernel code cache keys on (as does the first digest seen), so code compiled
+  before the change is not reused under the new identity. HIP splits the identity at the device-init
   deadline: `timing_identity` (guarded) makes the driver queries and records them, with the device
   set the probes target, in its signature; `complete_timing_identity`, which `Backends` runs after
   it unbounded, reads that back, compiles and reads files. comgr's compilation cache (default from

@@ -1451,9 +1451,10 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      environment as it found it), as does a missing hiprtc or a header one target rejects. [Some (0,
      _)] is a compile that read no header from disk.
 
-     A digest differing from the one this process last saw for the same probe advances
-     [header_epoch], which the kernel code cache keys on: code compiled before the change is not
-     reused after it, under the identity that describes the new headers. *)
+     A digest other than the one this process last saw for the same probe -- the first one included,
+     since kernels compiled before any lookup were compiled against headers no lookup saw --
+     advances [header_epoch], which the kernel code cache keys on: code compiled before a change is
+     not reused after it, under the identity that describes the new headers. *)
   let header_epoch = Atomic.make 0
 
   let observed_headers =
@@ -1495,8 +1496,8 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           Option.iter observed ~f:(fun (_, digest) ->
               let key = String.concat ~sep:"\000" options in
               (match Hashtbl.find last_digests key with
-              | Some last when not (String.equal last digest) -> Atomic.incr header_epoch
-              | _ -> ());
+              | Some last when String.equal last digest -> ()
+              | _ -> Atomic.incr header_epoch);
               Hashtbl.set last_digests ~key ~data:digest);
           (observed, unavailable))
 
