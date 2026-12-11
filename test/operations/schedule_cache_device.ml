@@ -317,25 +317,20 @@ let () =
       ~on:(backend ^ " without the OpenMP grid under the default compiler")
       ()
   in
-  let openmp_runtime () =
-    match field "openmp_runtime" with
-    | Some
-        (Sexp.List
-           [
-             Sexp.List [ Sexp.Atom "path"; Sexp.Atom path ];
-             Sexp.List [ Sexp.Atom "digest"; Sexp.Atom digest ];
-           ]) ->
-        Some (path, digest)
-    | _ -> None
+  (* The resolved entry points, each with its provider's path and digest. *)
+  let providers_of signature =
+    match field_of signature "openmp_runtime" with
+    | Some entries -> ( try [%of_sexp: (string * string * string) list] entries with _ -> [])
+    | None -> []
   in
-  (* The address the loader resolves for [omp_get_max_threads] in an image already loaded: [None]
-     where the image is not loaded or resolves no such symbol -- the C library, say. *)
-  let openmp_entry file =
+  (* The address the loader resolves for [symbol] in an image already loaded: [None] where the image
+     is not loaded or resolves no such symbol -- the C library, say. *)
+  let entry_address ~symbol file =
     match Dl.dlopen ~filename:file ~flags:[ Dl.RTLD_NOW; Dl.RTLD_NOLOAD ] with
     | exception Dl.DL_error _ -> None
     | handle ->
         let address =
-          match Dl.dlsym ~handle ~symbol:"omp_get_max_threads" with
+          match Dl.dlsym ~handle ~symbol with
           | exception Dl.DL_error _ -> None
           | address -> Some (Int64.of_nativeint address)
         in
@@ -343,31 +338,33 @@ let () =
         address
   in
   in_leg ~leg:openmp_cc
-    "cc timing identity names a loaded image resolving the OpenMP entry points, by its content"
-    (fun label ->
-      p label
-        (Option.exists (openmp_runtime ()) ~f:(fun (path, digest) ->
-             Option.is_some (openmp_entry path)
-             && String.equal digest (Stdlib.Digest.to_hex (Stdlib.Digest.file path)))));
-  (* Where the process lists its mappings, the entry must lie in the named image's own: an image
+    "cc timing identity names, for each OpenMP entry point, a loaded image resolving it, by its \
+     content" (fun label ->
+      p_all label
+        (providers_of (observed_signature ()))
+        ~f:(fun (symbol, path, digest) ->
+          Option.is_some (entry_address ~symbol path)
+          && String.equal digest (Stdlib.Digest.to_hex (Stdlib.Digest.file path))));
+  (* Where the process lists its mappings, each entry must lie in the named image's own: an image
      that merely depends on the runtime resolves the symbol too, from the runtime's mapping. *)
   in_leg
     ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
-    "cc timing identity's OpenMP runtime itself defines the entry points"
+    "cc timing identity's OpenMP providers themselves define their entry points"
     (fun label ->
-      p label
-        (Option.exists (openmp_runtime ()) ~f:(fun (path, _) ->
-             let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
-             Option.exists (openmp_entry resolved) ~f:(fun address ->
-                 List.exists (mappings ()) ~f:(fun (owner, (lo, hi)) ->
-                     String.equal owner resolved && Int64.(lo <= address) && Int64.(address < hi))))));
-  (* Two images defining the entry point: a test-built one preloaded, beside the libgomp/libomp the
-     probe's [-fopenmp] link loads. The loader binds the probe's import to the preloaded one, so the
-     identity must name it, not merely some image defining the symbol. *)
+      p_all label
+        (providers_of (observed_signature ()))
+        ~f:(fun (symbol, path, _) ->
+          let resolved = try Unix.realpath path with Unix.Unix_error _ -> path in
+          Option.exists (entry_address ~symbol resolved) ~f:(fun address ->
+              List.exists (mappings ()) ~f:(fun (owner, (lo, hi)) ->
+                  String.equal owner resolved && Int64.(lo <= address) && Int64.(address < hi)))));
+  (* Two images defining [omp_get_max_threads]: a test-built one preloaded, beside the libgomp or
+     libomp the probe's [-fopenmp] link loads. The loader binds that import to the preloaded image,
+     and a parallel region's entry point still to the runtime, so the identity must name each. *)
   in_leg
     ~leg:(Verdict.sub_leg openmp_cc ~when_:(lazy has_maps) ~on:"a host without /proc/self/maps")
-    "with a second OpenMP entry point preloaded, cc timing identity names the image the import \
-     bound to"
+    "with omp_get_max_threads preloaded from a second image, cc timing identity names that image \
+     and the runtime of the parallel-region entry point"
     (fun label ->
       let dir = Stdlib.Filename.temp_dir "ocannl_openmp_preload_" "" in
       let source = Stdlib.Filename.concat dir "preload.c" in
@@ -380,20 +377,23 @@ let () =
              (Stdlib.Filename.quote library) (Stdlib.Filename.quote source))
         = 0
       in
-      let named =
-        if not built then None
+      let providers =
+        if not built then []
         else
           match child_identities ~env:[ "LD_PRELOAD=" ^ library ] "openmp-preload" with
-          | [ Some identity ] -> (
-              match field_of identity.toolchain_signature "openmp_runtime" with
-              | Some (Sexp.List [ Sexp.List [ Sexp.Atom "path"; Sexp.Atom path ]; _ ]) ->
-                  Some (try Unix.realpath path with Unix.Unix_error _ -> path)
-              | _ -> None)
-          | _ -> None
+          | [ Some identity ] ->
+              List.map (providers_of identity.toolchain_signature) ~f:(fun (symbol, path, _) ->
+                  (symbol, try Unix.realpath path with Unix.Unix_error _ -> path))
+          | _ -> []
       in
-      let expected = try Unix.realpath library with Unix.Unix_error _ -> library in
+      let preloaded = try Unix.realpath library with Unix.Unix_error _ -> library in
       ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
-      p label (Option.equal String.equal named (Some expected)));
+      p label
+        (List.Assoc.find providers "omp_get_max_threads" ~equal:String.equal
+         |> Option.equal String.equal (Some preloaded)
+        && List.exists providers ~f:(fun (symbol, path) ->
+            List.mem [ "GOMP_parallel"; "__kmpc_fork_call" ] symbol ~equal:String.equal
+            && not (String.equal path preloaded))));
   let hip = Verdict.leg ~when_:(String.equal backend "hip") ~on:backend () in
   in_leg
     ~leg:
@@ -635,13 +635,18 @@ let () =
      hiprtc reads the installed headers ahead of an [-I] copy (its dependency list says so). The
      child looks up its first identity on two domains at once, then edits a rocWMMA header in place
      (same length and mtime) and looks up again. *)
+  (* The directory a [Utils.capability_dir] record locates: before its [=>] resolution, its [#]
+     digest or its [(missing:...)] list; [none] locates nothing. *)
   let located_capability name =
     List.Assoc.find (Context.host_capabilities ()) name ~equal:String.equal
-    |> Option.bind ~f:(fun record -> Option.map (String.lsplit2 record ~on:'#') ~f:fst)
-    |> Option.map ~f:(fun located ->
-        match String.substr_index located ~pattern:"=>" with
-        | Some i -> String.prefix located i
-        | None -> located)
+    |> Option.bind ~f:(fun record ->
+        if String.equal record "none" then None
+        else
+          Some
+            (List.fold [ "=>"; "#"; "(missing:" ] ~init:record ~f:(fun located pattern ->
+                 match String.substr_index located ~pattern with
+                 | Some i -> String.prefix located i
+                 | None -> located)))
   in
   (* rocWMMA is copied, and edited by the child, only where it lives in the SDK tree: elsewhere
      ([ROCWMMA_PATH]) or absent, the child still makes its first lookups. *)
@@ -681,7 +686,13 @@ let () =
        ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote root) : int);
        identities)
   in
-  in_leg ~leg:hip "a fresh process's first HIP identity lookups, made at once, agree" (fun label ->
+  in_leg
+    ~leg:
+      (Verdict.sub_leg hip
+         ~when_:(lazy (Option.is_some (located_capability "hip_include")))
+         ~on:"a HIP host without an SDK include tree")
+    "a fresh process's first HIP identity lookups, made at once, agree"
+    (fun label ->
       p label
         (match Lazy.force hip_tree with
         | Some first :: Some second :: _ -> BI.equal_timing_identity first second

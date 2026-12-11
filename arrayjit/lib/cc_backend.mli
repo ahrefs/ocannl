@@ -61,10 +61,10 @@ val pool_tag : unit -> string
 
 val timing_identity : unit -> Ir.Backend_intf.timing_identity option
 (** CPU model and host partition, plus observed compiler target/executable metadata, macOS hardware
-    UUID/OS build, and, under the OpenMP grid, the path and content digest of the OpenMP runtime the
-    loader binds a kernel-built library to (gh-ocannl-1026), each when available. Executable
-    provenance retains the probe cache's path/size/mtime contract, so an opaque wrapper's compiler
-    is not fingerprinted. *)
+    UUID/OS build, and, under the OpenMP grid, each OpenMP entry point a kernel-built library binds
+    (the parallel-region calls, the thread queries, [omp_get_max_threads]) with its provider's path
+    and content digest (gh-ocannl-1026), each when available. Executable provenance retains the
+    probe cache's path/size/mtime contract, so an opaque wrapper's compiler is not fingerprinted. *)
 
 type probed_pool_topology = {
   classes : Utils.Cpu_topology.core_class list;

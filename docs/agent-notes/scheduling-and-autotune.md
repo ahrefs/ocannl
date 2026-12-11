@@ -3822,8 +3822,10 @@ files.
   of an `-I` tree (its dependency list names them), so a test redirecting the SDK goes through
   `LOCALAPPDATA/hip_path_link`. cc under the OpenMP grid keys on the runtime the loader bound: a
   library built like a kernel asks `dladdr` (Windows: `GetModuleHandleEx` on a `dllimport`
-  declaration) which image owns `omp_get_max_threads`, and its path and content digest join the
-  signature only when observed, so dispatch/serial signatures are unchanged.
+  declaration) which image owns each OpenMP entry point it imports -- `GOMP_parallel` and
+  `__kmpc_fork_call` (weak), the thread queries, `omp_get_max_threads` -- since one image can
+  interpose some and not others. Those owners' paths and content digests join the signature only
+  when observed, so dispatch/serial signatures are unchanged.
   Partial toolchain metadata permits caching. Outer `None` means
   concrete device discovery failed and bypasses all shared cache I/O. Execution/tuning remain
   available. `schedule_cache_device` pins device/metadata separation, bypass, and real-backend replay.

@@ -13,9 +13,9 @@ both print layouts of a signature give one driver build: true
 a signature without a non-empty driver build keys none, in either layout: true
 CUDA timing identity records the observed driver and NVRTC versions: true
 CUDA timing identity keys the NVIDIA driver build where procfs records one: true
-cc timing identity names a loaded image resolving the OpenMP entry points, by its content: true
-cc timing identity's OpenMP runtime itself defines the entry points: true
-with a second OpenMP entry point preloaded, cc timing identity names the image the import bound to: true
+cc timing identity names, for each OpenMP entry point, a loaded image resolving it, by its content: true
+cc timing identity's OpenMP providers themselves define their entry points: true
+with omp_get_max_threads preloaded from a second image, cc timing identity names that image and the runtime of the parallel-region entry point: true
 HIP timing identity keys the running kernel's amdgpu driver release: true
 HIP timing identity stamps the HIP runtime library the loader mapped: true
 HIP timing identity digests hiprtc's header dependency list: true

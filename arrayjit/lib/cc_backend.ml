@@ -1227,8 +1227,11 @@ let kernel_compiler_flags () =
    (LD_LIBRARY_PATH, rpath, an image already mapped), and lists of loaded objects can name two
    runtimes without saying which one supplied the entry points. So the probe is a library built and
    loaded exactly like a kernel -- same command, flags and link flags, after the pool restriction a
-   kernel's [dlopen] also follows -- which asks the loader which image owns the OpenMP function it
-   imports. A runtime linked statically into the probe itself names no shared provider. *)
+   kernel's [dlopen] also follows -- which asks the loader which image owns each OpenMP entry point
+   it imports: those a parallel region calls (GCC's [GOMP_parallel], LLVM's [__kmpc_fork_call], the
+   thread queries) as well as [omp_get_max_threads], since one image can interpose some of them and
+   not others. The region entry points are weak: a runtime that lacks one leaves it unresolved. An
+   entry point linked statically into the probe itself names no shared provider. *)
 let openmp_provider_source =
   {|#if defined(_WIN32)
 #include <windows.h>
@@ -1239,17 +1242,44 @@ let openmp_provider_source =
 /* Declared here rather than through <omp.h>: on Windows the address of a function imported
    without [dllimport] is a thunk inside the probe itself, and [dllimport] reads the import table. */
 #if defined(_WIN32)
-__declspec(dllimport)
-#endif
+__declspec(dllimport) int omp_get_max_threads(void);
+static const char *const ocannl_openmp_names[] = {"omp_get_max_threads"};
+static void *ocannl_openmp_address(int i) { return i == 0 ? (void *)&omp_get_max_threads : 0; }
+#else
 int omp_get_max_threads(void);
+int omp_get_num_threads(void);
+int omp_get_thread_num(void);
+extern void GOMP_parallel(void) __attribute__((weak));
+extern void __kmpc_fork_call(void) __attribute__((weak));
+static const char *const ocannl_openmp_names[] = {"omp_get_max_threads", "omp_get_num_threads",
+  "omp_get_thread_num", "GOMP_parallel", "__kmpc_fork_call"};
+static void *ocannl_openmp_address(int i) {
+  switch (i) {
+  case 0: return (void *)&omp_get_max_threads;
+  case 1: return (void *)&omp_get_num_threads;
+  case 2: return (void *)&omp_get_thread_num;
+  case 3: return (void *)&GOMP_parallel;
+  case 4: return (void *)&__kmpc_fork_call;
+  default: return 0;
+  }
+}
+#endif
 
-const char *ocannl_openmp_provider(void) {
+const char *ocannl_openmp_entry(int i) {
+  return i >= 0 && i < (int)(sizeof ocannl_openmp_names / sizeof *ocannl_openmp_names)
+             ? ocannl_openmp_names[i] : 0;
+}
+
+/* The image the [i]th entry point resolved to; null when unresolved or resolved into the probe. */
+const char *ocannl_openmp_provider(int i) {
+  void *address = ocannl_openmp_entry(i) ? ocannl_openmp_address(i) : 0;
+  if (!address) return 0;
 #if defined(_WIN32)
   static char path[32768];
   const DWORD flags =
       GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
   HMODULE provider = NULL, self = NULL;
-  if (!GetModuleHandleExA(flags, (LPCSTR)(void *)&omp_get_max_threads, &provider)
+  if (!GetModuleHandleExA(flags, (LPCSTR)address, &provider)
       || !GetModuleHandleExA(flags, (LPCSTR)(void *)&ocannl_openmp_provider, &self)
       || provider == self)
     return 0;
@@ -1257,7 +1287,7 @@ const char *ocannl_openmp_provider(void) {
   return length == 0 || length >= sizeof path ? 0 : path;
 #else
   Dl_info provider, self;
-  if (!dladdr((void *)&omp_get_max_threads, &provider) || !provider.dli_fname
+  if (!dladdr(address, &provider) || !provider.dli_fname
       || !dladdr((void *)&ocannl_openmp_provider, &self)
       || provider.dli_fbase == self.dli_fbase)
     return 0;
@@ -1266,9 +1296,10 @@ const char *ocannl_openmp_provider(void) {
 }
 |}
 
-(* The provider's path and content digest. [None] when the probe cannot answer: the identity is then
-   partial, as for any other unobserved input. A provider replaced on disk after this process loaded
-   it is read as the new file. The probe library is never unloaded, as no OpenMP kernel is. *)
+(* Each resolved entry point with its provider's path and content digest. [None] when the probe
+   cannot answer or resolves nothing shared: the identity is then partial, as for any other
+   unobserved input. A provider replaced on disk after this process loaded it is read as the new
+   file. The probe library is never unloaded, as no OpenMP kernel is. *)
 let probe_openmp_provider ~command_flags =
   ignore (Lazy.force pool_restriction : Utils.Cpu_topology.pool_decision);
   let allocated = ref [] in
@@ -1277,7 +1308,7 @@ let probe_openmp_provider ~command_flags =
     allocated := path :: !allocated;
     path
   in
-  let provider =
+  let providers =
     try
       let src = temp (fun () -> Stdlib.Filename.temp_file "ocannl_cc_openmp_" ".c") in
       let log = temp (fun () -> Stdlib.Filename.temp_file "ocannl_cc_openmp_" ".log") in
@@ -1292,19 +1323,29 @@ let probe_openmp_provider ~command_flags =
           (Stdlib.Filename.quote src) command_flags (Stdlib.Filename.quote lib)
           (Lazy.force kernel_link_flags) (Stdlib.Filename.quote log)
       in
-      if Stdlib.Sys.command command <> 0 || not (Stdlib.Sys.file_exists lib) then None
+      if Stdlib.Sys.command command <> 0 || not (Stdlib.Sys.file_exists lib) then []
       else
         let handle = Dl.dlopen ~filename:lib ~flags:[ RTLD_NOW ] in
-        let query =
-          Foreign.foreign ~from:handle "ocannl_openmp_provider"
-            Ctypes.(void @-> returning string_opt)
+        let entry =
+          Foreign.foreign ~from:handle "ocannl_openmp_entry" Ctypes.(int @-> returning string_opt)
         in
-        Option.map (query ()) ~f:(fun path ->
-            (path, Stdlib.Digest.to_hex (Stdlib.Digest.file path)))
-    with Stdlib.Sys_error _ | Unix.Unix_error _ | Dl.DL_error _ -> None
+        let provider =
+          Foreign.foreign ~from:handle "ocannl_openmp_provider"
+            Ctypes.(int @-> returning string_opt)
+        in
+        let rec entries i =
+          match entry i with
+          | None -> []
+          | Some symbol ->
+              Option.to_list (Option.map (provider i) ~f:(fun path -> (symbol, path)))
+              @ entries (i + 1)
+        in
+        List.map (entries 0) ~f:(fun (symbol, path) ->
+            (symbol, path, Stdlib.Digest.to_hex (Stdlib.Digest.file path)))
+    with Stdlib.Sys_error _ | Unix.Unix_error _ | Dl.DL_error _ -> []
   in
   List.iter !allocated ~f:(fun f -> try Stdlib.Sys.remove f with _ -> ());
-  provider
+  Option.some_if (not (List.is_empty providers)) providers
 
 (* Probed once per compiler command and flags, under a lock: a kernel built under other settings is
    probed as it is built. *)
@@ -1359,9 +1400,12 @@ let timing_identity () =
                           [%sexp_of: string option] os_build;
                         ]
                        @ Option.to_list
-                           (Option.map openmp ~f:(fun (path, digest) ->
-                                Sexp.message "openmp_runtime"
-                                  [ ("path", Sexp.Atom path); ("digest", Sexp.Atom digest) ]))))));
+                           (Option.map openmp ~f:(fun providers ->
+                                Sexp.List
+                                  [
+                                    Sexp.Atom "openmp_runtime";
+                                    [%sexp_of: (string * string * string) list] providers;
+                                  ]))))));
         }
   with Unix.Unix_error _ | Stdlib.Sys_error _ -> None
 
