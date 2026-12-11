@@ -4168,27 +4168,44 @@ let solve_with_sizing ~zero_perms:{ discardable_vars; emptiable_vars; non_zero_v
   in
   Row.solve_inequalities ~stage:Stage1 (open_sizing @ unsolved) env
 
+(* The shape a frontend node's dims are read from: a tensor's value node and its gradient node share
+   the tensor's shape. Keyed weakly and physically by the node, not by its id: a hand-made node may
+   carry a tensor's id (gh-ocannl-1505), and a gradient node has an id of its own. *)
+module Node_shapes = Stdlib.Ephemeron.K1.Make (struct
+  type t = Tn.t
+
+  let equal = phys_equal
+  let hash (tn : Tn.t) = Int.hash tn.uid
+end)
+
+let node_shapes : t Node_shapes.t = Node_shapes.create 256
+[@@mutation_serial.exempt
+  "a weak registry naming, for each frontend node, the shape of the tensor that created it: \
+   written once at the node's creation, it holds no state a rewind restores"]
+
+let register_node_shape (tn : Tn.t) (sh : t) = Node_shapes.replace node_shapes tn sh
+
 (* A slice fetch whose source is 0-D (gh-ocannl-2763). Forced dims decide it; while they are lazy,
-   the source's open shape does, once none of its rows can still gain an axis. Called from
+   the shape the source node reads its dims from does, open or closed, once none of its rows can
+   still gain an axis -- read, never forced, so judging a slice runs no closure. Called from
    [propagate_shapes], before the step writes anything, and from [derive_projections], where a
    closure has applied its rows: a source whose rank was still open when the slice was built is
-   judged there. A source neither forced nor open (closed by an earlier closure, or a node no shape
-   describes) is left to its dims. *)
+   judged there. A node no frontend shape describes is left to its dims. *)
 let refuse_rank_zero_slice (update_step : update_step) =
   match update_step.logic with
   | Terminal { logic = Fetch (Slice { sliced = tn; _ }); _ } ->
       let rank_zero =
         if Lazy.is_val tn.dims then Array.is_empty (Lazy.force tn.dims)
         else
-          let is_empty_row row =
-            match Row.subst_row !state row with
-            | { beg_dims = []; dims = []; bcast = Broadcastable; _ } -> true
-            | _ -> false
-          in
-          List.exists (Checkpoint.open_shapes ~instances:!active_instances !active_update_steps)
-            ~f:(fun (sh : t) ->
-              sh.id = tn.id && is_empty_row sh.batch && is_empty_row sh.input
-              && is_empty_row sh.output)
+          match Node_shapes.find_opt node_shapes tn with
+          | None -> false
+          | Some sh ->
+              let is_empty_row row =
+                match Row.subst_row !state row with
+                | { beg_dims = []; dims = []; bcast = Broadcastable; _ } -> true
+                | _ -> false
+              in
+              is_empty_row sh.batch && is_empty_row sh.input && is_empty_row sh.output
       in
       if rank_zero then raise @@ rank_zero_slice_error tn
   | _ -> ()

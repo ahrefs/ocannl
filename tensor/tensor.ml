@@ -1150,6 +1150,7 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
         Tn.create ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ()
   in
   note_open_node v;
+  Shape.register_node_shape v shape;
   let update_infer_prec ti tn prec =
     (* A closed operand takes no new links (gh-ocannl-1301): its committed state must not depend on
        a consumer a rewind can discard. Layout readiness alone says nothing about precision
@@ -1336,6 +1337,7 @@ let%track7_sexp op ~(label : string list) ?(ternary_op = Shape.Pointwise_tern)
       Tn.set_observable g;
       Tn.set_observable t.value);
     note_open_node g;
+    Shape.register_node_shape g shape;
     (* Apply delayed top-down precision updates to parameter gradient subtensors *)
     List.iter top_down_ts ~f:(fun ti ->
         Option.iter ti.diff ~f:(fun d -> update_infer_prec ti d.grad g.Tn.storage_prec));
@@ -1707,6 +1709,7 @@ let force_param_diff t =
   in
   Tn.mark_zero_valid g;
   note_open_node g;
+  Shape.register_node_shape g t.shape;
   let diff =
     {
       grad = g;

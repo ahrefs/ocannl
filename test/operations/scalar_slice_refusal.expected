@@ -1,7 +1,13 @@
 forced: Shape_error: Slice requires a leading axis, but forced_source is a 0-D tensor
 lazy: the source's dims were still unforced at the slice: true
 lazy: Shape_error: Slice requires a leading axis, but lazy_source is a 0-D tensor
+grad: the gradient's dims were still unforced at the slice: true
+grad: Shape_error: Slice requires a leading axis, but grad_source.grad is a 0-D tensor
+same id: the node's dims were still unforced at the slice: true
+same id: slice dims []
 ranked: the source's dims were still unforced at the slice: true
 ranked: slice dims [3]
+closed: the source's dims were still unforced at the slice: true
+closed: Shape_error: Slice requires a leading axis, but closed_source is a 0-D tensor
 closure: the source's dims were still unforced at the slice: true
 closure: Shape_error: Slice requires a leading axis, but open_source is a 0-D tensor

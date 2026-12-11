@@ -341,6 +341,11 @@ val make_update_step : shape:t -> logic:logic -> neutral_elem:float option -> up
 val to_dims : t -> int array
 (** Uses the matrix convention of putting the input axes last. *)
 
+val register_node_shape : Ir.Tnode.t -> t -> unit
+(** [register_node_shape tn sh] records that the node [tn] reads its dims from [sh] (a tensor's
+    value and gradient nodes), so a slice fetch of [tn] can be judged from [sh]'s rows while [tn]'s
+    dims are still lazy (gh-ocannl-2763). *)
+
 val product_space_shape : shape:t -> logic:logic -> t
 (** The product-space proxy shape of an einsum-family operation (gh-512): the result's axes followed
     by the reduced-over (contracted) axes, in the product-space order of the derived projections.
