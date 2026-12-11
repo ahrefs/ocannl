@@ -31,7 +31,7 @@ type fetch_op =
       (** Fills in the numbers where the rightmost axis is contiguous. Primes shape inference to
           require the assigned tensor to have the same number of elements as the array, but in case
           of "leaky" shape inference, will loop over the values. This unrolls all assignments and
-          should be used only for small arrays. Consider using {!Tnode.set_values} instead for
+          should be used only for small arrays. Consider using {!Context.set_values} instead for
           larger arrays. *)
   | Range_over_offsets
       (** Fills in the offset number of each cell, i.e. how many cells away it is from the
@@ -546,6 +546,15 @@ let collect_neutral_elem (asgns : t) : float option =
         | Set_vec_unop _ | Fetch _ -> acc)
   in
   match folded with None -> None | Some v -> v
+
+let limit_constant_fill_size () =
+  let value = Utils.get_global_arg ~default:"16" ~arg_name:"limit_constant_fill_size" in
+  match Int.of_string_opt (String.strip value) with
+  | Some limit -> limit
+  | None ->
+      raise
+        (Utils.Invalid_config_value
+           { key = "limit_constant_fill_size"; value; expected = "an integer" })
 
 (* The assignment named by [to_low_level]'s slice-alias refusal (gh-ocannl-1485). *)
 let describe_leaf : leaf -> string = function
@@ -1753,16 +1762,14 @@ let%track4_sexp to_low_level ?(static_indices = []) code =
     | Fetch { array; fetch_op = Constant_fill values; dims = (lazy dims) } ->
         (* TODO: consider failing here and strengthening shape inference. *)
         let size = Array.length values in
-        let limit_constant_fill_size =
-          Int.of_string @@ Utils.get_global_arg ~default:"16" ~arg_name:"limit_constant_fill_size"
-        in
+        let limit_constant_fill_size = limit_constant_fill_size () in
         if size > limit_constant_fill_size then
           raise
           @@ Utils.User_error
                [%string
                  "Constant_fill size is too large to unroll for %{Tn.debug_name array} (size: \
                   %{size#Int}, limit: %{limit_constant_fill_size#Int}), either increase \
-                  ocannl_limit_constant_fill_size or use Tnode.set_values instead"];
+                  ocannl_limit_constant_fill_size or use Context.set_values instead"];
         default_padding_before array
         @@ Low_level.unroll_dims dims ~body:(fun idcs ~offset ->
             set array idcs @@ Constant values.(offset % size))

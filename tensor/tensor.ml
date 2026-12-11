@@ -1622,21 +1622,17 @@ let%track7_sexp bits ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) i : 
 let constant_fill ?prec ~debug values =
   let n = Array.length values in
   if n = 0 then (None, None)
+  else if n <= Asgns.limit_constant_fill_size () then
+    if n = 1 then (None, Some (Asgns.Constant values.(0)))
+    else (None, Some (Asgns.Constant_fill values))
+  else if n = 1 then (Some (Asgns.Broadcast values.(0)), None)
   else
-    let limit =
-      Int.of_string @@ Utils.get_global_arg ~default:"16" ~arg_name:"limit_constant_fill_size"
+    let nd =
+      Nd.create_array ~debug ~dims:[| n |] ~padding:None
+        (Option.value prec ~default:!default_value_prec)
     in
-    if n <= limit then
-      if n = 1 then (None, Some (Asgns.Constant values.(0)))
-      else (None, Some (Asgns.Constant_fill values))
-    else if n = 1 then (Some (Asgns.Broadcast values.(0)), None)
-    else
-      let nd =
-        Nd.create_array ~debug ~dims:[| n |] ~padding:None
-          (Option.value prec ~default:!default_value_prec)
-      in
-      Nd.set_flat_values nd values;
-      (Some (Asgns.Reshape nd), None)
+    Nd.set_flat_values nd values;
+    (Some (Asgns.Reshape nd), None)
 
 let ndarray ?prec ?(grad_spec = Prohibit_grad) values ?(label = []) ?top_down_prec ?batch_dims
     ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =

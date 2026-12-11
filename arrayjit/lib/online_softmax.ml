@@ -1418,11 +1418,22 @@ let block ?(auto_block = 0) () =
   let size =
     match !block_override with
     | Some b -> b
-    | None ->
+    | None -> (
         let raw =
           String.strip (Utils.get_global_arg ~default:"0" ~arg_name:"online_softmax_block")
         in
-        if String.equal (String.lowercase raw) "auto" then auto_block else Int.of_string raw
+        if String.equal (String.lowercase raw) "auto" then auto_block
+        else
+          match Int.of_string_opt raw with
+          | Some b -> b
+          | None ->
+              raise
+                (Utils.Invalid_config_value
+                   {
+                     key = "online_softmax_block";
+                     value = raw;
+                     expected = "auto or a nonnegative integer";
+                   }))
   in
   if size < 0 then invalid_arg "online_softmax_block: expected auto or a nonnegative integer";
   size

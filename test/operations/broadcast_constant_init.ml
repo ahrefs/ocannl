@@ -325,10 +325,7 @@ let independent_parameters limit =
 let () =
   List.iter [ 1; 0 ] ~f:(fun limit ->
       Utils.state_config ~key:"limit_constant_fill_size" ~data:(Int.to_string limit);
-      p "configured limit is effective"
-        (String.equal
-           (Utils.get_global_arg ~default:"16" ~arg_name:"limit_constant_fill_size")
-           (Int.to_string limit));
+      p "configured limit is effective" (Ir.Assignments.limit_constant_fill_size () = limit);
       List.iter [ 0.; 3. ] ~f:(scalar limit);
       scalar_root limit;
       inferred limit;

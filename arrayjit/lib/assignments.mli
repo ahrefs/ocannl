@@ -258,6 +258,12 @@ val persists_undone : comp -> Set.M(Tnode).t
     refuses a computation with any (gh-ocannl-2027). *)
 
 val collect_neutral_elem : t -> float option
+
+val limit_constant_fill_size : unit -> int
+(** The configured [limit_constant_fill_size]: a [Tensor] literal of at most this many values
+    carries them as a [Constant_fill], and lowering refuses to unroll a longer [Constant_fill].
+    Raises [Utils.Invalid_config_value] when the setting is not an integer. *)
+
 val to_low_level : ?static_indices:Indexing.static_symbol list -> t -> Low_level.t
 
 val to_doc :
