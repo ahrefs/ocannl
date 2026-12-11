@@ -3071,10 +3071,12 @@ let parse_mma_peak_override ~key raw =
   let raw = String.strip raw in
   if String.is_empty raw then Ok None
   else
-    match Float.of_string raw with
-    | v when Float.is_finite v && Float.(v > 0.) -> Ok (Some v)
-    | v -> Error (Printf.sprintf "%s is not a finite positive number (%g)" key v)
-    | exception _ ->
+    (* An option, not a handler: a handler around the parse would also turn an interrupt into an
+       invalid-override reason for a valid value. *)
+    match Stdlib.float_of_string_opt raw with
+    | Some v when Float.is_finite v && Float.(v > 0.) -> Ok (Some v)
+    | Some v -> Error (Printf.sprintf "%s is not a finite positive number (%g)" key v)
+    | None ->
         Error (Printf.sprintf "invalid %s override (%S: expected a finite positive float)" key raw)
 
 let peak_mma_f16_override =

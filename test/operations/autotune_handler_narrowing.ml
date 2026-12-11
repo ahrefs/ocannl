@@ -29,7 +29,9 @@ let () =
 
 let () =
   let status, stdout, _stderr =
-    Fresh_process.run [ mma_probe_arg; "--ocannl_model_peak_flops=fast" ]
+    (* The per-format override is consulted first: unset it, so an ambient one cannot answer. *)
+    Fresh_process.run
+      [ mma_probe_arg; "--ocannl_model_peak_mma_f16="; "--ocannl_model_peak_flops=fast" ]
   in
   p "mma leg: a malformed model_peak_flops is reported as unavailable, naming the key"
     ((match status with Unix.WEXITED 0 -> true | _ -> false)
@@ -56,13 +58,16 @@ let () =
   let comp = Train.forward y in
   let ctx = Context.cpu () in
   let report = ref None in
+  (* [~log:false]: the report must hold with the tuner's log off, as it was when the rows were lost
+     silently, whatever the ambient [autotune_log]. *)
   let (_ctx, _routine), lines =
     Stderr_capture.lines (fun () ->
         Autotune.with_uncontended_test_windows (fun () ->
             Autotune.Seam.with_value Autotune.on_candidate_measured
               (fun ~label:_ ~digest:_ _ -> 2.5)
               (fun () ->
-                Autotune.tune ~name:"narrowing" ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:""
+                Autotune.tune ~name:"narrowing" ~log:false ~beam_width:1 ~rounds:0 ~repeats:1
+                  ~cache_dir:""
                   ~report:(fun r -> report := Some r)
                   ctx comp Ir.Indexing.Empty)))
   in
