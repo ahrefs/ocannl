@@ -223,14 +223,15 @@ type t =
           [simdgroup_matrix]). Each operand's tile is a 2-D slice: minor tile axis on the tnode's
           last axis (stride 1), major tile axis at the recorded leading-dimension stride (with
           [ta]/[tb] the stored layout is the role's transpose and emissions use the hardware
-          transpose flag — [simdgroup_load]'s [transpose_matrix], wmma's [col_major] — while the
-          scalar [fallback] keeps the original indexing). The per-lane ownership of tile elements is
-          architecture-defined and deliberately opaque, so the base indices must not mention [lane].
-          Constructed by schedule transforms only ({!Schedule.optop.Tensorize}), after the
-          optimization pipeline. Backends without an MMA hook render [fallback] once per simdgroup,
-          under an [if (lane == 0)] guard. Validates like {!Workgroup_barrier} (it is one for
-          code-motion and divergence purposes) plus a write of [d] for the coverage rule; see
-          {!validate_parallel}. *)
+          transpose flag — [simdgroup_load]'s [transpose_matrix], wmma's [col_major] — and swap the
+          tile-offset arithmetic, while the scalar [fallback] keeps the original indexing). The
+          per-lane ownership of tile elements is architecture-defined and deliberately opaque, so
+          the base indices must not mention [lane]. Constructed by schedule transforms only
+          ({!Schedule.optop.Tensorize}), after the optimization pipeline. A site no MMA intrinsic
+          renders is register-tiled where the renderer can, else it renders [fallback]; either runs
+          once per simdgroup, under an [if (lane == 0)] guard. Validates like {!Workgroup_barrier}
+          (it is one for code-motion and divergence purposes) plus a write of [d] for the coverage
+          rule; see {!validate_parallel}. *)
 [@@deriving sexp_of, equal]
 
 and scalar_t =
@@ -1697,14 +1698,16 @@ type traced_array = {
           than one cell runs (the materializing direction). *)
   mutable inline_fanin : int;
       (** The transitive inline fan-in [decide_placements] computed for this node under the current
-          placements, on the candidate's private store copy: its per-read charge, the widest
-          alternative set of distinct materialized nodes one read of the fully-inlined node would
-          load (at least 1) -- conservative, since the tied-maxima unions and capped alternative
-          lists of the nodes it reads can only raise it. Multiplies into the proxy
-          [fa_recompute_cost] (gh-ocannl-637: the fallback where the cost model's count is not
-          exact), so the search and the memory-budget planner see the fan-in cost of re-inlining a
-          node the fanin cap materialized. The members of a cycle of nodes headed for inlining share
-          one count (gh-ocannl-1962). *)
+          placements, on the candidate's private store copy (at least 1). For a node outside a cycle
+          it is the node's per-read charge: the widest alternative set of distinct materialized
+          nodes one read of the fully-inlined node would load -- conservative, since the tied-maxima
+          unions and capped alternative lists of the nodes it reads can only raise it. The members
+          of a cycle of nodes headed for inlining share one count (gh-ocannl-1962): the union of the
+          loads all members' setters expand to outside the cycle. Written only while the fan-in cap
+          is enabled ([virtualize_settings.max_inline_fanin >= 0]); with it disabled the field keeps
+          its initial [1]. Multiplies into the proxy [fa_recompute_cost] (gh-ocannl-637: the
+          fallback where the cost model's count is not exact), so the search and the memory-budget
+          planner see the fan-in cost of re-inlining a node the fanin cap materialized. *)
 }
 [@@deriving sexp_of]
 
@@ -1758,14 +1761,12 @@ type optimize_ctx = {
   footprint_preferences : Hash_set.M(Tnode).t;
       (** gh-ocannl-616: the [Footprint] third of the decision vector ([Context.decide_footprint]).
           A node recorded here is exempt from the heuristic caps like an inline preference, and its
-          reads are served from footprint-scoped scratch where every one of them is footprintable: a
-          fresh routine-private node shaped like the reader's iteration box, filled by a prologue
-          that instantiates the stored template over that box, in place of recompute at every read
-          site or a full-domain buffer; a read the virtualizer cannot serve that way falls back to
-          inlining, and the legality rejections still apply. Exclusive with
-          {!field-inline_preferences} per node: record either through {!prefer_inline} /
-          {!prefer_footprint}, which withdraw the other, so the later request wins. Honored only
-          under [virtualize_footprint_materialization]. *)
+          reads are served from footprint-scoped scratch where every one of them is footprintable
+          (the scratch form {!virtualize_settings.footprint_materialization} defines); a read the
+          virtualizer cannot serve that way falls back to inlining, and the legality rejections
+          still apply. Exclusive with {!field-inline_preferences} per node: record either through
+          {!prefer_inline} / {!prefer_footprint}, which withdraw the other, so the later request
+          wins. Honored only under [virtualize_footprint_materialization]. *)
 }
 [@@deriving sexp_of]
 
