@@ -74,6 +74,16 @@ module Slab = struct
      test/operations/buffer_aliasing report the planner INCREASING the training footprint here while
      decreasing it everywhere else (gh-ocannl-542). *)
   let pools : (int * int, buffer_ptr * int) Hashtbl.Poly.t = Hashtbl.Poly.create ()
+
+  (* gh-ocannl-2728: the table is shared by every device of the backend, and independent contexts on
+     separate domains reach it at once (allocation, constant reclamation, address resolution,
+     [get_used_memory]). A Base hashtable is not domain-safe -- a lookup racing an insert or a
+     resize can miss an existing key, and concurrent inserts into one bucket can lose one -- so, as
+     in [Backend_impl.Make_slab], every access goes through [pools_mutex]. No driver call runs while
+     it is held: the driver's call hook is public, and a hook that reads the table (or waits on a
+     domain that does) would re-enter the non-reentrant mutex or deadlock. *)
+  let pools_mutex = Stdlib.Mutex.create ()
+  let with_pools f = Stdlib.Mutex.protect pools_mutex f
   let on_invalidate_merge_slab : (device -> unit) ref = ref (fun _ -> ())
 
   let alloc_pool (device : device) ~pool_id ~size_in_bytes =
@@ -83,13 +93,23 @@ module Slab = struct
     (* Free-first replacement avoids requiring both merge slabs to fit. Invalidate the complete
        ownership transaction (including any cached graphs referencing the old merge slab) before the
        fallible free/allocation sequence. *)
-    Option.iter (Hashtbl.find pools key) ~f:(fun (old, _) ->
-        if Int.equal pool_id merge_buffer_pool_id then (
-          !on_invalidate_merge_slab device;
-          invalidate_merge_slab device ~remove_slab_claim:(fun () -> Hashtbl.remove pools key))
-        else Hashtbl.remove pools key;
-        H.Deviceptr.mem_free old);
-    if Int.equal pool_id merge_buffer_pool_id then
+    let is_merge_slab = Int.equal pool_id merge_buffer_pool_id in
+    (* The graph-cache callback synchronizes the stream and destroys graphs, so it runs before
+       [pools_mutex] is taken; the claim's removal is then one transaction under it, and the old
+       slab is freed only after that made it unreachable, outside the mutex as in [Make_slab]. *)
+    if is_merge_slab && with_pools (fun () -> Hashtbl.mem pools key) then
+      !on_invalidate_merge_slab device;
+    let old =
+      with_pools (fun () ->
+          let old = Hashtbl.find pools key in
+          Option.iter old ~f:(fun _ ->
+              if is_merge_slab then
+                invalidate_merge_slab device ~remove_slab_claim:(fun () -> Hashtbl.remove pools key)
+              else Hashtbl.remove pools key);
+          old)
+    in
+    Option.iter old ~f:(fun (old, _) -> H.Deviceptr.mem_free old);
+    if is_merge_slab then
       Resource_fault_injection.hit
         ~artifact:(Merge_slab { device_id = device.device_id; size_in_bytes })
         Merge_slab_before_allocate;
@@ -113,28 +133,38 @@ module Slab = struct
                detail = "HIP_ERROR_OUT_OF_MEMORY raised by " ^ message;
              })
     in
-    if Int.equal pool_id merge_buffer_pool_id then
-      commit_merge_slab device ~size_in_bytes ~install_slab_claim:(fun () ->
-          Hashtbl.set pools ~key ~data:(ptr, size_in_bytes))
-    else Hashtbl.set pools ~key ~data:(ptr, size_in_bytes)
+    with_pools (fun () ->
+        if is_merge_slab then
+          commit_merge_slab device ~size_in_bytes ~install_slab_claim:(fun () ->
+              Hashtbl.set pools ~key ~data:(ptr, size_in_bytes))
+        else Hashtbl.set pools ~key ~data:(ptr, size_in_bytes))
 
   let free_pool =
     Some
       (fun (device : device) ~pool_id ->
         let key = (device.device_id, pool_id) in
-        Option.iter (Hashtbl.find pools key) ~f:(fun (ptr, _) -> H.Deviceptr.mem_free ptr);
-        Hashtbl.remove pools key)
+        (* The entry leaves the table before the driver frees its slab, so no other domain resolves
+           a slab being freed, nor a second [free_pool] frees it twice. It stays out whatever the
+           free does: hipjit's [mem_free] marks the handle freed before the native call and runs the
+           driver hook after it, so once attempted the handle is dead to the binding -- a refused
+           free cannot be retried through it, and a hook raising after a successful free leaves
+           nothing live. A [finalize] retry then finds no entry and frees nothing. *)
+        Option.iter
+          (with_pools (fun () -> Hashtbl.find_and_remove pools key))
+          ~f:(fun (ptr, _) -> H.Deviceptr.mem_free ptr))
 
-  let has_pool (device : device) ~pool_id = Hashtbl.mem pools (device.device_id, pool_id)
+  let has_pool (device : device) ~pool_id =
+    with_pools (fun () -> Hashtbl.mem pools (device.device_id, pool_id))
 
   let resolve_pool (device : device) { pool_id; offset = _ } : buffer_ptr =
     (* Return the slab base. The byte offset is NOT folded into the handle here; callers apply it
        via the hipjit ?offset / ?dst_offset / ?src_offset params or via H.Deviceptr.offset. *)
-    fst (Hashtbl.find_exn pools (device.device_id, pool_id))
+    with_pools (fun () -> fst (Hashtbl.find_exn pools (device.device_id, pool_id)))
 
   let used_memory (device : device) =
-    Hashtbl.fold pools ~init:0 ~f:(fun ~key:(dev_id, _) ~data:(_, size) acc ->
-        if dev_id = device.device_id then acc + size else acc)
+    with_pools (fun () ->
+        Hashtbl.fold pools ~init:0 ~f:(fun ~key:(dev_id, _) ~data:(_, size) acc ->
+            if dev_id = device.device_id then acc + size else acc))
 
   let zero_ranges (device : device) ranges =
     List.iter ranges ~f:(fun (loc, size_in_bytes) ->

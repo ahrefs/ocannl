@@ -28,6 +28,8 @@ Vendor-gated select arms, each with the stand-in copy that compiles it:
   test/operations/host_capability_fingerprint_metal.real.ml -> arrayjit/vendor_stubs/arms/host_capability_fingerprint_metal.ml
   test/operations/metal_gpu_core_count.real.ml -> arrayjit/vendor_stubs/arms/metal_gpu_core_count.ml
   test/operations/schedule_cache_cuda.real.ml -> arrayjit/vendor_stubs/arms/schedule_cache_cuda.ml
+  test/operations/slab_pools_probe_cuda.real.ml -> arrayjit/vendor_stubs/arms/slab_pools_probe_cuda.ml
+  test/operations/slab_pools_probe_hip.real.ml -> arrayjit/vendor_stubs/arms/slab_pools_probe_hip.ml
   test/operations/test_cuda_pool_offset.real.ml -> arrayjit/vendor_stubs/arms/test_cuda_pool_offset.ml
   test/operations/test_metal_guarded_gather_codegen.real.ml -> arrayjit/vendor_stubs/arms/test_metal_guarded_gather_codegen.ml
   test/operations/test_metal_pool_bindings.real.ml -> arrayjit/vendor_stubs/arms/test_metal_pool_bindings.ml
@@ -81,6 +83,10 @@ Stand-in libraries, each copied module with the genuine stanza it is held to:
     metal_math_api_runtime <- (library metal_math_api_runtime) of arrayjit/lib/dune
   schedule_cache_cuda_arm
     schedule_cache_cuda <- (library schedule_cache_cuda) of test/operations/dune
+  slab_pools_probe_cuda_arm
+    slab_pools_probe_cuda <- (test slab_pools_race) of test/operations/dune
+  slab_pools_probe_hip_arm
+    slab_pools_probe_hip <- (test slab_pools_race) of test/operations/dune
   test_cuda_classify_failure_arm
     test_cuda_classify_failure <- (test test_cuda_classify_failure) of arrayjit/test/dune
   test_cuda_pool_offset_arm

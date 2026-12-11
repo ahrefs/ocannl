@@ -17565,6 +17565,34 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2728: the CUDA and HIP slab-pool tables stay consistent while independent domains
+; allocate, resolve, free and count slabs at once (cuda and hip only).
+
+(test
+ (name slab_pools_race)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules slab_pools_race slab_pools_probe_cuda slab_pools_probe_hip)
+ (libraries
+  base
+  stdio
+  unix
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.ir
+  (select
+   slab_pools_probe_cuda.ml
+   from
+   (cudajit.cuda arrayjit.cuda_backend -> slab_pools_probe_cuda.real.ml)
+   (-> slab_pools_probe_cuda.missing.ml))
+  (select
+   slab_pools_probe_hip.ml
+   from
+   (hipjit.hip arrayjit.hip_backend -> slab_pools_probe_hip.real.ml)
+   (-> slab_pools_probe_hip.missing.ml))))
+
 ; gh-ocannl-2768: scalar get/set through slice-alias views conform the view's rank before its batch
 ; index is prepended, executed on hand-built records.
 
