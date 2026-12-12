@@ -1045,7 +1045,11 @@ files.
   `ocannl_tensor` (`tensor/frontend_alert_flags.sexp`; the root `dune` silences it elsewhere): a
   boundary waives it on its definition (`[@@alert "-session_boundary"]`) or at the reference, and an
   ordinary writer reaching for an uncounted write does not compile
-  (`shape_private_compile_control`). Writes outside the cells that open work makes (a capture reference's binding, a node's
+  (`shape_private_compile_control`). A raw boundary defined in these files (`Row`'s three and
+  `Restore.globals`, `Shape.close_session`, `unsafe_reinitialize`, `Checkpoint.rewind`,
+  `restore_after_check`, `Tensor.record_checkpoint`, `restore_checkpoint`) is re-bound right after
+  its definition through an `include` of a signature carrying the alert, so the file's own later
+  callers need the waiver too; a new one is sealed the same way. Writes outside the cells that open work makes (a capture reference's binding, a node's
   precision through `Tnode.set_prec_write_hook`, a refused rank edge) call `Session.note_mutation`.
   What no type holds: state declared as a plain `ref` of these modules is neither counted nor
   captured, so new session state must be a cell; plain refs are what is NOT session state (fresh-id

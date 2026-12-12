@@ -3238,6 +3238,20 @@ module Checkpoint = struct
     taint := None
   [@@alert "-session_boundary"]
 
+  (* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+     waive it as boundaries, as it reaches other modules' through the interface. *)
+  include (
+    struct
+      let rewind = rewind
+    end :
+      sig
+        val rewind : ?omit:string -> t -> provenance:string -> unit
+        [@@alert
+          session_boundary
+            "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+             scoped restore makes one, waiving this alert where it is defined"]
+      end)
+
   (* What differs between the session now and [ck], by component: a diagnostic. *)
   let differences ck =
     Session.differences ck.globals
@@ -4044,6 +4058,20 @@ let close_session () =
   Row.retire_closed_variables ()
 [@@alert "-session_boundary"]
 
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let close_session = close_session
+  end :
+    sig
+      val close_session : unit -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
+
 (* A session boundary -- the session reset: it discards all state and clears the taint. *)
 let unsafe_reinitialize () =
   update_uid := 0;
@@ -4054,6 +4082,20 @@ let unsafe_reinitialize () =
   Row.drop_symbol_roles ();
   close_session ()
 [@@alert "-session_boundary"]
+
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let unsafe_reinitialize = unsafe_reinitialize
+  end :
+    sig
+      val unsafe_reinitialize : unit -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
 
 let all_rows_w_origin update_step =
   let get_origin sh kind =
@@ -5262,7 +5304,7 @@ let%debug4_sexp finish_inference_body (() : unit) : unit =
   List.iter (Session.get active_instances) ~f:(fun inst -> List.iter inst.inst_shapes ~f:close);
   (Row.commit_symbol_roles [@alert "-session_boundary"])
     ~commit:(Ir.Indexing.commit_role shape_writer);
-  close_session ();
+  (close_session [@alert "-session_boundary"]) ();
   !on_closure ()
 
 let finish_inference (() : unit) : unit =
@@ -6673,6 +6715,25 @@ module Scheme = struct
     List.iter rows ~f:(fun (sh, batch, input, output) -> set_rows sh ~batch ~input ~output)
   [@@alert "-session_boundary"]
 
+  (* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+     waive it as boundaries, as it reaches other modules' through the interface. *)
+  include (
+    struct
+      let restore_after_check = restore_after_check
+    end :
+      sig
+        val restore_after_check :
+          globals:Session.snapshot ->
+          row_globals:Row.globals ->
+          taint:string option ->
+          (shape * Row.t * Row.t * Row.t) list ->
+          unit
+        [@@alert
+          session_boundary
+            "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+             scoped restore makes one, waiving this alert where it is defined"]
+      end)
+
   let check ?sabotage ?site s ~application ~args =
     let globals = Session.capture session
     and row_globals = Row.capture_globals ()
@@ -6688,5 +6749,7 @@ module Scheme = struct
             ignore
               (instantiate_core ?sabotage ?site ~bind_refs:false s ~application ~args ~results:None
                 : Row.renaming * Row.constraint_origin))
-          ~finally:(fun () -> restore_after_check ~globals ~row_globals ~taint:taint0 rows))
+          ~finally:(fun () ->
+            (restore_after_check [@alert "-session_boundary"]) ~globals ~row_globals ~taint:taint0
+              rows))
 end

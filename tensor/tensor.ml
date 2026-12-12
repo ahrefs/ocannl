@@ -504,6 +504,20 @@ let record_checkpoint () =
   last_closure := take_checkpoint ~closure:true ~label:""
 [@@alert "-session_boundary"]
 
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let record_checkpoint = record_checkpoint
+  end :
+    sig
+      val record_checkpoint : unit -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
+
 (* A scoped restore that a closure happened inside: the closure checkpointed the scope's state, so
    the globals the scope puts back are the closed state's too (gh-ocannl-1301). A session boundary
    -- a scoped restore's correction of a closure taken inside its scope: the closed state holds what
@@ -511,7 +525,7 @@ let record_checkpoint () =
 let restate_closure_globals f =
   last_closure := { !last_closure with ck_globals = f !last_closure.ck_globals }
 
-let () = Shape.set_on_closure record_checkpoint
+let () = Shape.set_on_closure (record_checkpoint [@alert "-session_boundary"])
 
 (* The nodes discarded by rewinds, with the provenance of the rewind that discarded each, held
    weakly (gh-ocannl-1789): an entry lasts only while its node is reachable, so a long session's
@@ -2070,6 +2084,20 @@ let restore_checkpoint ?omit ~provenance ck =
   Shape.Checkpoint.rewind ?omit ck.ck_shape ~provenance
 [@@alert "-session_boundary"]
 
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let restore_checkpoint = restore_checkpoint
+  end :
+    sig
+      val restore_checkpoint : ?omit:string -> provenance:string -> checkpoint -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
+
 let rewind_provenance ~default reason =
   match Shape.taint_provenance () with
   | Some provenance -> provenance
@@ -2078,8 +2106,8 @@ let rewind_provenance ~default reason =
 let rewind_to_last_closure ?reason () =
   Shape.check_can_rewind ();
   let provenance = rewind_provenance ~default:"an explicit Tensor.rewind_to_last_closure" reason in
-  restore_checkpoint ~provenance !last_closure;
-  record_checkpoint ()
+  (restore_checkpoint [@alert "-session_boundary"]) ~provenance !last_closure;
+  (record_checkpoint [@alert "-session_boundary"]) ()
 
 let checkpoint ?label () =
   Shape.check_can_rewind ~what:"Tensor.checkpoint" ();
@@ -2117,7 +2145,7 @@ let rewind_impl ?omit ?reason ck =
   let provenance =
     rewind_provenance ~default:[%string "an explicit Tensor.rewind to %{name}"] reason
   in
-  restore_checkpoint ?omit ~provenance ck
+  (restore_checkpoint [@alert "-session_boundary"]) ?omit ~provenance ck
 
 let rewind ?reason ck = rewind_impl ?reason ck
 
@@ -2684,8 +2712,8 @@ let%track5_sexp unsafe_reinitialize ?(namespace = Tn.default_namespace) () : uni
   (* The rewrite tier's members memoize the scope-local nodes they mint per source node, so that
      sibling lowerings share one analysis-cache key; the memo retains them like the cache does. *)
   Ir.Rewrites.reset ();
-  Shape.unsafe_reinitialize ();
-  record_checkpoint ()
+  (Shape.unsafe_reinitialize [@alert "-session_boundary"]) ();
+  (record_checkpoint [@alert "-session_boundary"]) ()
 
 (* On-demand value retrieval for printing (gh-ocannl-333). Values live only on devices; rendering
    them requires an explicit context, off by default for [Tensor.print] and on for [Train.printf].

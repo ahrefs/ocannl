@@ -261,6 +261,10 @@ val make :
 val to_string_hum : ?style:Row.print_style -> t -> string
 
 val unsafe_reinitialize : unit -> unit
+[@@alert
+  session_boundary
+    "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+     restore makes one, waiving this alert where it is defined"]
 (** Bring global state to its initialization values. This invalidates any unfinished inference. *)
 
 (** {2 Internal-ish API.} *)
@@ -542,6 +546,10 @@ module Checkpoint : sig
   (** The restore categories {!rewind} can be told to [omit]: negative controls only. *)
 
   val rewind : ?omit:string -> t -> provenance:string -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
   (** Discards the window's shapes, update steps and the capture references it made and touched
       (with [provenance]); restores the frontier's objects and the module-level state; clears the
       taint. The caller checks {!refusal} first. *)

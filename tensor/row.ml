@@ -258,6 +258,28 @@ let commit_symbol_roles ~commit =
 (* A session boundary -- part of a rewind or session reset, which clears the taint. *)
 let drop_symbol_roles () = Session.set_at_boundary pending_roles [] [@@alert "-session_boundary"]
 
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let commit_symbol_roles = commit_symbol_roles
+    let drop_symbol_roles = drop_symbol_roles
+  end :
+    sig
+      val commit_symbol_roles :
+        commit:(Ir.Indexing.static_symbol -> [ `Extent | `Slice ] -> unit) -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+
+      val drop_symbol_roles : unit -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
+
 (* Mint a symbolic dimension from a static-indexing symbol: a rigid constant equal only to itself
    during shape inference. Requires a declared [static_range >= 1] (checked eagerly). *)
 let get_sym_dim ?(basis = default_basis) sym =
@@ -5217,6 +5239,20 @@ let retire_closed_variables () =
   Session.set_at_boundary global_rank_potentials (Map.empty (module Row_var));
   Session.set_at_boundary global_template_cache Map.Poly.empty
 [@@alert "-session_boundary"]
+
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let retire_closed_variables = retire_closed_variables
+  end :
+    sig
+      val retire_closed_variables : unit -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
 
 let solver_census () =
   [
