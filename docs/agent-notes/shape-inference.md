@@ -1040,7 +1040,12 @@ files.
   restores leaves no taint). `Session.set` is the one writer of open work; a commit, a rewind, a
   reset or a scoped restore (`with_unchanged_roots`' `finally`, `with_saved_random_seed`, the root
   hiding around `op_asn`) writes through `Session.restore` or `Session.set_at_boundary`, counting
-  nothing. Writes outside the cells that open work makes (a capture reference's binding, a node's
+  nothing. Both, and `Row`'s exported boundaries (`restore_globals`, `commit_symbol_roles`,
+  `drop_symbol_roles`, `retire_closed_variables`), carry the `session_boundary` alert, an error in
+  `ocannl_tensor` (`tensor/frontend_alert_flags.sexp`; the root `dune` silences it elsewhere): a
+  boundary waives it on its definition (`[@@alert "-session_boundary"]`) or at the reference, and an
+  ordinary writer reaching for an uncounted write does not compile
+  (`shape_private_compile_control`). Writes outside the cells that open work makes (a capture reference's binding, a node's
   precision through `Tnode.set_prec_write_hook`, a refused rank edge) call `Session.note_mutation`.
   What no type holds: state declared as a plain `ref` of these modules is neither counted nor
   captured, so new session state must be a cell; plain refs are what is NOT session state (fresh-id

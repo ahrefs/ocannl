@@ -5,6 +5,7 @@
 open Base
 open Verdict.Claims
 module Session = Ocannl_tensor.Session
+module Row = Ocannl_tensor.Row
 
 let () =
   let layer = Session.layer "Probe" in
@@ -55,4 +56,15 @@ let () =
     &&
     match Session.replace snapshot later 1 with
     | _ -> false
-    | exception Invalid_argument _ -> true)
+    | exception Invalid_argument _ -> true);
+  (* A boundary of the frontend's own: a role claim is a counted write, and the drop a rewind makes
+     of it changes the value without counting. *)
+  let sym = Ir.Indexing.make_static_symbol ~static_range:4 (Ir.Indexing.get_symbol ()) in
+  let unclaimed = Session.serial () in
+  Row.claim_symbol_role sym `Extent;
+  let claimed = Row.is_used_as_extent sym and at_claim = Session.serial () in
+  Row.drop_symbol_roles ();
+  p "a role claim counts; the drop a rewind makes changes the value back and counts nothing"
+    (claimed && at_claim > unclaimed
+    && (not (Row.is_used_as_extent sym))
+    && Session.serial () = at_claim)

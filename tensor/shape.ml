@@ -3236,6 +3236,7 @@ module Checkpoint = struct
     if not (skip "row globals") then Row.restore_globals ck.row_globals;
     checkpoint_lineage := ck.lineage;
     taint := None
+  [@@alert "-session_boundary"]
 
   (* What differs between the session now and [ck], by component: a diagnostic. *)
   let differences ck =
@@ -4041,6 +4042,7 @@ let close_session () =
      [on_closure], whose checkpoint would otherwise pin these tables. *)
   Session.set_at_boundary unused_shapes (Set.empty (module Int));
   Row.retire_closed_variables ()
+[@@alert "-session_boundary"]
 
 (* A session boundary -- the session reset: it discards all state and clears the taint. *)
 let unsafe_reinitialize () =
@@ -4051,6 +4053,7 @@ let unsafe_reinitialize () =
   Session.set_at_boundary row_numbered_refs [];
   Row.drop_symbol_roles ();
   close_session ()
+[@@alert "-session_boundary"]
 
 let all_rows_w_origin update_step =
   let get_origin sh kind =
@@ -5257,7 +5260,8 @@ let%debug4_sexp finish_inference_body (() : unit) : unit =
   List.iter (Session.get active_update_steps) ~f:(fun update_step ->
       iter_shapes update_step ~f:close);
   List.iter (Session.get active_instances) ~f:(fun inst -> List.iter inst.inst_shapes ~f:close);
-  Row.commit_symbol_roles ~commit:(Ir.Indexing.commit_role shape_writer);
+  (Row.commit_symbol_roles [@alert "-session_boundary"])
+    ~commit:(Ir.Indexing.commit_role shape_writer);
   close_session ();
   !on_closure ()
 
@@ -6667,6 +6671,7 @@ module Scheme = struct
     Row.restore_globals row_globals;
     taint := taint0;
     List.iter rows ~f:(fun (sh, batch, input, output) -> set_rows sh ~batch ~input ~output)
+  [@@alert "-session_boundary"]
 
   let check ?sabotage ?site s ~application ~args =
     let globals = Session.capture session

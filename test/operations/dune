@@ -17437,7 +17437,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules session_cells)
- (libraries base arrayjit.verdict neural_nets_lib.tensor))
+ (libraries base arrayjit.verdict arrayjit.ir neural_nets_lib.tensor))
 
 ; gh-ocannl-1747: a released lineage gives its buffers back (pool table, used-memory gauge, driver
 ; free bytes where there is a reading) and its nodes and host-init data to the GC; an unreleased one
@@ -17575,6 +17575,7 @@
   ocannl_config
   %{lib:neural_nets_lib.tensor:ocannl_tensor.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Session.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
   %{lib:arrayjit.ir:ir.cmi}
   %{lib:arrayjit.ir:ir__Indexing.cmi}

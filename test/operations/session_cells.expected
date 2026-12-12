@@ -10,3 +10,4 @@ a boundary write counts nothing: true
 a replaced capture restores the replacement, and the original keeps its value: true
 a capture refuses a cell of another layer: true
 a capture refuses a cell its layer made after it, to read or to replace: true
+a role claim counts; the drop a rewind makes changes the value back and counts nothing: true

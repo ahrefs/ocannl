@@ -31,9 +31,11 @@
 
 ; The Tnode creators carry the `frontend_unrecorded` alert, which only the frontend library
 ; (tensor/dune) compiles as an error: every other library creates nodes that are no open inference
-; work, so the alert is silenced here for all of them.
+; work, so the alert is silenced here for all of them. Likewise `session_boundary`, on the inference
+; session's uncounted writers: every session cell belongs to the frontend library, so outside it a
+; caller writes only cells it made itself.
 
 (env
  (_
   (flags
-   (:standard -w +50 -alert -frontend_unrecorded))))
+   (:standard -w +50 -alert -frontend_unrecorded -alert -session_boundary))))

@@ -95,10 +95,18 @@ val claim_symbol_role : Ir.Indexing.static_symbol -> [ `Extent | `Slice ] -> uni
 (** Records a role claim; it reaches the symbol's flag at the next successful closure. *)
 
 val commit_symbol_roles : commit:(Ir.Indexing.static_symbol -> [ `Extent | `Slice ] -> unit) -> unit
+[@@alert
+  session_boundary
+    "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+     restore makes one, waiving this alert where it is defined"]
 (** Hands every pending claim to [commit] -- [Shape]'s [Ir.Indexing.commit_role] -- and empties the
     pending set. *)
 
 val drop_symbol_roles : unit -> unit
+[@@alert
+  session_boundary
+    "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+     restore makes one, waiving this alert where it is defined"]
 
 type globals
 (** The solver's part of the inference session ({!Session}) -- the pending role claims, the
@@ -110,12 +118,20 @@ val capture_globals : unit -> globals
 (** A pointer capture of each cell: what a checkpoint records. *)
 
 val restore_globals : globals -> unit
+[@@alert
+  session_boundary
+    "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+     restore makes one, waiving this alert where it is defined"]
 (** Puts a capture back, as part of a rewind. *)
 
 val globals_differences : globals -> string list
 (** The session cells whose value differs (physically) from the capture's, by name: a diagnostic. *)
 
 val retire_closed_variables : unit -> unit
+[@@alert
+  session_boundary
+    "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+     restore makes one, waiving this alert where it is defined"]
 (** Empties the per-variable tables {!globals} holds, all but the pending role claims, which
     {!commit_symbol_roles} drains: the marks, the rank graph and the template cache
     (gh-ocannl-1859). Called by a successful closure, past every reader of its environment, and by a

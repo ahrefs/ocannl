@@ -17,11 +17,13 @@
 
     {b Boundaries.} The commit of a closure, a rewind, a session reset and a scoped restore write
     the cells without counting: {!restore} puts a {!capture} back, and {!set_at_boundary} writes one
-    cell. Every other write goes through {!set}.
+    cell. Both carry the [session_boundary] alert, which the frontend library (the owner of every
+    session cell) compiles as an error: only a definition that waives it -- each a commit, a reset,
+    a rewind or a scoped restore -- writes uncounted, and every other write goes through {!set}.
 
     What this module cannot hold: session state declared outside it, as a plain [ref] of [Row],
-    [Shape] or [Tensor], is neither counted nor captured; and {!set_at_boundary} is a named writer,
-    not a checked one. *)
+    [Shape] or [Tensor], is neither counted nor captured; and whether a waiving definition really is
+    a boundary is the waiver's claim, which review reads. *)
 
 val note_mutation : unit -> unit
 (** Counts a write to state the open work holds outside the cells. *)
@@ -74,8 +76,16 @@ val differences : snapshot -> string list
     diagnostic. *)
 
 val restore : snapshot -> unit
+[@@alert
+  session_boundary
+    "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+     restore makes one, waiving this alert where it is defined"]
 (** A boundary: puts every cell of the snapshot's layer back, counting nothing. *)
 
 val set_at_boundary : 'a cell -> 'a -> unit
+[@@alert
+  session_boundary
+    "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+     restore makes one, waiving this alert where it is defined"]
 (** A boundary's write -- a commit, a reset, a rewind's restore, a scoped restore -- counting
     nothing, fingerprinted or not. *)

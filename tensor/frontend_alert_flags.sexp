@@ -3,4 +3,4 @@
 ; the library actually receives. `@` and not `++`: after the root dune's `-alert
 ; -frontend_unrecorded`, `++` reports nothing at all once a file holds a waiver.
 
-(-alert @frontend_unrecorded)
+(-alert @frontend_unrecorded -alert @session_boundary)

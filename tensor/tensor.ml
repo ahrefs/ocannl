@@ -502,6 +502,7 @@ let record_checkpoint () =
   handouts.fwd_out <- Set.empty (module Int);
   handouts.bprop_out <- Set.empty (module Int);
   last_closure := take_checkpoint ~closure:true ~label:""
+[@@alert "-session_boundary"]
 
 (* A scoped restore that a closure happened inside: the closure checkpointed the scope's state, so
    the globals the scope puts back are the closed state's too (gh-ocannl-1301). A session boundary
@@ -601,6 +602,7 @@ let with_unchanged_roots ~f =
     List.iter (Weak_root.live bprop_roots) ~f:(fun t -> t.consumption.bprop <- Not_handed_out)
   in
   Exn.protectx ~f ~finally ()
+[@@alert "-session_boundary"]
 
 let iter_embedded ~f t =
   Set.iter ~f t.forward.embedded_nodes;
@@ -1243,13 +1245,15 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
             (Map.find (Session.get forward_roots) ti.value.id)
             ~f:(fun e -> (ti.value.id, e)))
     in
-    Session.set_at_boundary forward_roots
+    (* A scoped hide, uncounted like a scoped restore: the [finally] puts every hidden root back, on
+       return and on a raise alike. *)
+    (Session.set_at_boundary [@alert "-session_boundary"]) forward_roots
     @@ List.fold hidden ~init:(Session.get forward_roots) ~f:(fun roots (id, _) ->
         Map.remove roots id);
     Exn.protect
       ~f:(fun () -> Shape.with_construction_window (fun () -> op_asn ~t ~projections))
       ~finally:(fun () ->
-        Session.set_at_boundary forward_roots
+        (Session.set_at_boundary [@alert "-session_boundary"]) forward_roots
         @@ List.fold hidden ~init:(Session.get forward_roots) ~f:(fun roots (id, e) ->
             Map.set roots ~key:id ~data:e))
   in
@@ -1986,6 +1990,7 @@ let with_saved_random_seed f =
         restate_closure_globals (fun g ->
             { g with g_session = Session.replace g.g_session random_seed saved }))
     ()
+[@@alert "-session_boundary"]
 
 let random_seeds () = List.rev (Session.get random_seeds_created)
 
@@ -2063,6 +2068,7 @@ let restore_checkpoint ?omit ~provenance ck =
   open_nodes := g_open_nodes;
   if not (skip "nodes") then List.iter ck.ck_nodes ~f:Tn.restore_open;
   Shape.Checkpoint.rewind ?omit ck.ck_shape ~provenance
+[@@alert "-session_boundary"]
 
 let rewind_provenance ~default reason =
   match Shape.taint_provenance () with
@@ -2661,16 +2667,16 @@ let%track5_sexp unsafe_reinitialize ?(namespace = Tn.default_namespace) () : uni
   Int.incr Scheme.generation;
   Scheme.applications := 0;
   Hash_set.clear Scheme.warned;
-  Session.set_at_boundary forward_roots (Map.empty (module Int));
-  Session.set_at_boundary backprop_roots (Map.empty (module Int));
+  (Session.set_at_boundary [@alert "-session_boundary"]) forward_roots (Map.empty (module Int));
+  (Session.set_at_boundary [@alert "-session_boundary"]) backprop_roots (Map.empty (module Int));
   Owner_cells.reset owner_cells;
   (* A node an earlier session's rewind discarded stays refused: its record goes with the node. *)
   Weak_discards.clean (discarded_nodes ());
   install_validity_check ();
   param_postprocess := Fn.id;
   param_value_prec := None;
-  Session.set_at_boundary random_seed None;
-  Session.set_at_boundary random_seeds_created [];
+  (Session.set_at_boundary [@alert "-session_boundary"]) random_seed None;
+  (Session.set_at_boundary [@alert "-session_boundary"]) random_seeds_created [];
   Tn.clear_registry ();
   (* The analysis cache retains recent routines' lowered code (gh-560): release the old session's
      nodes promptly. Stale entries could never alias fresh nodes anyway (uids are not reused). *)

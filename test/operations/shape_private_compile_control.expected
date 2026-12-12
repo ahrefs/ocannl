@@ -51,3 +51,15 @@ a waived reference to each node creator compiles under the frontend's alert flag
 an applied node creator is refused by the frontend's alert: true
 an unapplied Tnode.create_from_padded is refused by the frontend's alert: true
 an unapplied Tnode.create_with_reshape is refused by the frontend's alert: true
+a boundary waiving the alert writes the session uncounted under the frontend's alert flags: true
+an ordinary writer's uncounted write is refused by the frontend's alert: true
+an unwaived Session.restore is refused by the frontend's alert: true
+an unwaived Row.restore_globals is refused by the frontend's alert: true
+an unwaived Row.drop_symbol_roles is refused by the frontend's alert: true
+an unwaived Row.commit_symbol_roles is refused by the frontend's alert: true
+an unwaived Row.retire_closed_variables is refused by the frontend's alert: true
+Tnode.registry is hidden: true
+Tnode.prec_write_hook is hidden: true
+Tnode.session_gate is hidden: true
+Tnode.validity_check is hidden: true
+Tnode.Registry is hidden: true

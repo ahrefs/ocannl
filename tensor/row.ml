@@ -253,9 +253,10 @@ let claim_symbol_role sym role =
 let commit_symbol_roles ~commit =
   List.iter (Session.get pending_roles) ~f:(fun (sym, role) -> commit sym role);
   Session.set_at_boundary pending_roles []
+[@@alert "-session_boundary"]
 
 (* A session boundary -- part of a rewind or session reset, which clears the taint. *)
-let drop_symbol_roles () = Session.set_at_boundary pending_roles []
+let drop_symbol_roles () = Session.set_at_boundary pending_roles [] [@@alert "-session_boundary"]
 
 (* Mint a symbolic dimension from a static-indexing symbol: a rigid constant equal only to itself
    during shape inference. Requires a declared [static_range >= 1] (checked eagerly). *)
@@ -4604,12 +4605,21 @@ type globals = {
 let capture_globals () =
   { g_session = Session.capture session; g_trial_count = !trial_count; g_trial_log = !trial_log }
 
-(* A session boundary -- part of a rewind: puts back the solver's inference sets as a checkpoint
-   captured them. *)
-let restore_globals { g_session; g_trial_count; g_trial_log } =
-  Session.restore g_session;
-  trial_count := g_trial_count;
-  trial_log := g_trial_log
+(* A session boundary -- part of a rewind, or a trial's scoped restore: puts back the solver's
+   inference sets as a capture took them. Sealed so that the [session_boundary] alert reaches this
+   file's own callers too; the export, [restore_globals], is bound at the end of the file. *)
+module Restore : sig
+  val globals : globals -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+end = struct
+  let globals { g_session; g_trial_count; g_trial_log } =
+    (Session.restore [@alert "-session_boundary"]) g_session;
+    trial_count := g_trial_count;
+    trial_log := g_trial_log
+end
 
 (* Equate two rows, no broadcasting. Does not resolve inequalities. *)
 let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list * _ =
@@ -4918,7 +4928,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                         record k;
                         result
                     | exception Shape_error _ ->
-                        restore_globals saved;
+                        (Restore.globals [@alert "-session_boundary"]) saved;
                         first_fit (k + 1)
                 in
                 first_fit (Option.value (Map.find !trial_floors index) ~default:0))
@@ -5131,13 +5141,13 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
               try `Ok (unify_dim ~stage origin (res, glb2) env) with Shape_error _ -> `Failed
             with
             | `Failed ->
-                restore_globals saved;
+                (Restore.globals [@alert "-session_boundary"]) saved;
                 demote ()
             | `Ok (more, env') ->
                 if is_stage4_up stage then
                   commit ~glb:glb2 ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more) env'
                 else (
-                  restore_globals saved;
+                  (Restore.globals [@alert "-session_boundary"]) saved;
                   ([ Dim_ineq { res; opnd; from_ = Sexp.List []; origin } ], env))
           in
           match (res, glb2) with
@@ -5206,6 +5216,7 @@ let retire_closed_variables () =
   Session.set_at_boundary global_rank_edges (Map.empty (module Row_var));
   Session.set_at_boundary global_rank_potentials (Map.empty (module Row_var));
   Session.set_at_boundary global_template_cache Map.Poly.empty
+[@@alert "-session_boundary"]
 
 let solver_census () =
   [
@@ -7784,7 +7795,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | (Dim_eq { d1; d2; origin } as held) :: rest ->
           let checkpoint () =
             let saved = capture_globals () in
-            fun () -> restore_globals saved
+            fun () -> (Restore.globals [@alert "-session_boundary"]) saved
           in
           let fits constrs env =
             let restore = checkpoint () in
@@ -7955,7 +7966,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           match Sequence.next branches with
           | None ->
               let error, backtrace = Option.value_exn first_error in
-              restore_globals checkpoint;
+              (Restore.globals [@alert "-session_boundary"]) checkpoint;
               Stdlib.Printexc.raise_with_backtrace error backtrace
           | Some ((key, _), rest)
             when List.mem tried key ~equal:(fun k1 k2 -> compare_key k1 k2 = 0) ->
@@ -7974,7 +7985,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
               | result -> result
               | exception (Shape_error _ as error) when !decisions = started ->
                   let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                  restore_globals checkpoint;
+                  (Restore.globals [@alert "-session_boundary"]) checkpoint;
                   search (key :: tried)
                     (Some (Option.value first_error ~default:(error, backtrace)))
                     rest)
@@ -8249,15 +8260,15 @@ let solve_closing_stages ~(stages : stage list) (ineqs : constraint_ list) env :
         let first = Option.value first_error ~default:(error, backtrace) in
         match next_floors () with
         | Some floors when attempt < max_closing_attempts ->
-            restore_globals globals;
+            (Restore.globals [@alert "-session_boundary"]) globals;
             Int.incr trial_replay_count;
             search (attempt + 1) floors (Some first)
         | _ ->
-            if attempt > 1 then restore_globals globals;
+            if attempt > 1 then (Restore.globals [@alert "-session_boundary"]) globals;
             let error, backtrace = first in
             Stdlib.Printexc.raise_with_backtrace error backtrace)
     | exception error ->
-        if attempt > 1 then restore_globals globals;
+        if attempt > 1 then (Restore.globals [@alert "-session_boundary"]) globals;
         raise error
   in
   Exn.protect
@@ -9399,3 +9410,6 @@ module For_testing = struct
         site = None;
       }
 end
+
+(* Bound last, so no use above reaches the uncounted restore except through [Restore.globals]. *)
+let restore_globals = Restore.globals [@alert "-session_boundary"]
