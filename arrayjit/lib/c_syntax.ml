@@ -2966,7 +2966,1411 @@ let scope_census (procs : Low_level.t array) : scope_census =
       match data with `Accum _ -> Hash_set.add accum key | `Bad -> ());
   { rng; carried; narrowing; get_local_reads; accum }
 
+(* gh-ocannl-1669: the lines declaring a heap [Local] array of [elems] [typ]s under [ident] (over-
+   allocate by the alignment, round the pointer up), and the one freeing it. Ahead of
+   [ident_blacklist], which reserves what they emit ({!heap_local_idents}). *)
+let heap_local_lines ~typ ~ident ~elems ~zero_init =
+  let raw = derived_name heap_local_derivation ident in
+  let align = Ops.buffer_alignment in
+  let size = Printf.sprintf "(size_t)%d * sizeof(%s) + %d" elems typ align in
+  [
+    Printf.sprintf "void * const %s = %s;" raw
+      (if zero_init then "calloc(1, " ^ size ^ ")" else "malloc(" ^ size ^ ")");
+    Printf.sprintf "if (!%s) abort();" raw;
+    Printf.sprintf "%s * const %s = (%s *)(((uintptr_t)%s + %d) & ~(uintptr_t)%d);" typ ident typ
+      raw (align - 1) (align - 1);
+  ]
+
+let heap_local_free_line ident =
+  Printf.sprintf "free(%s);" (derived_name heap_local_derivation ident)
+
+(* The names the heap declarations emit ([malloc], [free], [uintptr_t], ...), harvested from the
+   rendering itself over a placeholder node, so a tensor node never takes one and shadows the call
+   (the identifier rule of {!op_syntax_idents}). *)
+let heap_local_idents ~typ =
+  List.concat_map
+    (heap_local_free_line "?"
+    :: List.concat_map [ true; false ] ~f:(fun zero_init ->
+        heap_local_lines ~typ ~ident:"?" ~elems:1 ~zero_init))
+    ~f:extract_idents
+  |> List.dedup_and_sort ~compare:String.compare
+
+let serial_scratch_ident = "ocannl_serial_scratch"
+
+(* gh-ocannl-678: per-workgroup shared-tile byte poisoning emitted under serial workgroup lowering,
+   harvested into [ident_blacklist] so a tensor labeled [memset] cannot shadow it. *)
+let shared_poison_line ~ident ~total_bytes =
+  Printf.sprintf "memset(%s, 0xff, %d);" ident total_bytes
+
+let shared_poison_idents = extract_idents (shared_poison_line ~ident:"?" ~total_bytes:0)
+
+(* Whether an operand's own expression -- not a hoisted [Local_scope] body, which renders as
+   statements of its own -- holds a NaN [Constant]. *)
+let rec holds_nan_literal (s : Low_level.scalar_t) =
+  match s with
+  | Constant c -> Float.is_nan c
+  | Local_scope _ -> false
+  | other -> Low_level.exists_scalar_children ~stmt:(fun _ -> false) ~scalar:holds_nan_literal other
+
+(* gh-ocannl-2400: whether [llc] is a single-threaded serial-loop kernel (contains at least one
+   [Serial] loop and no hardware-parallel [Grid] / [Workgroup] / [Workgroup_reduce] loop). *)
+let is_serial_loop_kernel (llc : Low_level.t) =
+  let has_serial = ref false and has_parallel = ref false in
+  let rec scan () (l : Low_level.t) =
+    match l with
+    | For_loop { axis = Serial; body; _ } ->
+        has_serial := true;
+        scan () body
+    | For_loop { axis = Grid | Workgroup | Workgroup_reduce; body; _ } ->
+        has_parallel := true;
+        scan () body
+    (* [If.cond], [Scan_loop.carried] and [Tile_mma.fallback] are not entered. *)
+    | If { body; _ } | Scan_loop { body; _ } -> scan () body
+    | Tile_mma _ -> ()
+    | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:scan_scalar ~init:() other
+  and scan_scalar () (s : Low_level.scalar_t) =
+    Low_level.fold_scalar_children ~stmt:scan ~scalar:scan_scalar ~init:() s
+  in
+  scan () llc;
+  !has_serial && not !has_parallel
+
+(* gh-ocannl-2145: a short-circuiting select's arm definitions run under its condition [cond],
+   rendered at [cond_prec]. *)
+let guard_arms ?(unconverted = false) ~cond ~cond_prec ~v1 ~cond_defs d2 d3 =
+  Low_level.Scope_order.arms
+    ~key:(Select { cond = v1; prec = cond_prec; unconverted })
+    ~payload:cond ~v1 ~cond_defs d2 d3
+
+(* The precision a scope-local scalar is declared, written and read at. The rng carve-out takes
+   precedence: a scope whose value consumes an RNG conversion is pinned to the storage precision
+   wholesale (gh-ocannl-517), reduction-shaped or not -- and so is a scan's carried state
+   (gh-ocannl-696), whose node's precision is the recurrence's semantics. *)
+type volatility_event = Accumulation of Low_level.scope_id | Site of volatility_site
+
+type active_mma_accumulator =
+  | Active_fragment of Tn.t * string
+  | Active_target of Tn.t * Tn.t * mma_operand
+
+type localized_zero_seed = {
+  lzs_tn : Tn.t;
+  lzs_idcs : Indexing.axis_index array;
+  lzs_repeated : Indexing.symbol list;
+  mutable lzs_consumed : bool;
+}
+
+type render_ctx = {
+  grid_census : grid_entry list ref;
+  grid_census_enabled : bool;
+  grid_pool_available : bool ref;
+  volatility_requested : bool ref;
+  volatility_census : (string * volatility_site) list ref;
+  volatility_census_enabled : bool;
+  peel_census : (string * peel_site) list ref;
+  peel_census_enabled : bool ref;
+  render_census_enabled : bool ref;
+  render_loop_census : loop_render_entry list ref;
+  render_store_census : store_render_entry list ref;
+  render_stmt_reads : int list ref option ref;
+  peel_scope_depth : int ref;
+  peeled_scope_ids : int Hash_set.t;
+  touched_flags : (int, string * bool ref) Hashtbl.t;
+      (** Guarded localized accumulators currently being rendered, keyed by [scope_id]: the C flag
+          name and whether the opening [Set_local] to [id] has already been rendered
+          (gh-ocannl-2500). *)
+  mma_census : (string * mma_rendering) list ref;
+  mma_scope_census : string list ref;
+  mma_emitted_census : emitted_mma list ref;
+  mma_census_enabled : bool;
+  current_placements : Tn.Placements.t;
+      (** Set by [create_render_ctx]: the per-compilation-lineage placement resolution
+          (docs/design/context-scoped-memory-modes.md). Codegen both consults and settles placements
+          here -- never on the tnode. *)
+  current_traced_store : Low_level.traced_store;
+      (** Set by [create_render_ctx] so that [pp_ll] can consult per-node tracing info (e.g. to
+          elide a [Zero_out] loop that the declaration's [= {0}] already covers). *)
+  current_kernel_name : string;
+  serial_loop_kernel : bool;
+  touched_tns : Tn.t list;
+      (** Set once by [create_render_ctx]: {!Low_level.touched_tns_in_order} of this kernel's
+          rendered IR, reused by [store_order], outlined part-name disambiguation, and cache keying.
+      *)
+  store_order : Tn.t list * Tn.t list;
+      (** Set once by [create_render_ctx]: [(touched, untouched)] entries of [current_traced_store]
+          in canonical {!store_order}, reused by [derive_kparams] and local-array declarations. *)
+  lane_selected_writes : Tn.t list;
+      (** Set once by [create_render_ctx]: {!Low_level.lane_selected_writes} of this kernel's
+          rendered IR, reused by [derive_kparams] and the pooled-pointer prologue. *)
+  inserted_collectives : Low_level.inserted_collective list Lazy.t;
+      (** Memoized once per kernel by [create_render_ctx]: {!Low_level.inserted_collectives} of this
+          kernel's rendered IR for [B.warp_size], forced by [try_lane_all_reduce] and
+          [try_warp_reduce] so non-reduction kernels skip the walk and reductions share one result.
+      *)
+  volatile_accumulation_reads : bool ref;
+      (** Whether scalar device loads at the current expression-rendering point must use the Metal
+          accumulation workaround. Bracketed narrowly by the two recognized accumulating-statement
+          arms below; in particular the opening read of a localized accumulator is outside it. *)
+  volatile_accumulation_scope_stack : int list ref;
+  volatile_read_observers : bool ref list ref;
+  volatile_accumulation_scopes : int Hash_set.t;
+  rendered_accumulation_scopes : int Hash_set.t;
+  volatility_events : volatility_event list ref;
+      (** Reverse emission order, like [volatility_census] itself. Accumulations stay symbolic until
+          the whole kernel body has rendered: a [Declare_local] precedes the lifted update that
+          decides whether it emitted a volatile read, while an inline [Local_scope] encloses that
+          update. Keeping one event stream preserves their order relative to device-memory RMW sites
+          in both forms. *)
+  current_hardware_axes : Low_level.hardware_axis_info list;
+      (** Set by [create_render_ctx]: the kernel's hardware-annotated loops with their positional
+          slots (docs/design/axis-types-for-loops.md §1/§5), consulted by [pp_ll]'s [For_loop] case
+          to render hardware index bindings. *)
+  current_loop_ranges : Affine.Loop_ranges.t;
+      (** Every symbol bound by a loop in the routine, with the hull of its iteration ranges. The
+          accumulator peel needs the COMPLEMENT: a guard symbol outside this set is bound outside
+          every loop -- a static index parameter, a runtime extent -- so it cannot select among an
+          enclosing level's iterations, which is what keeps gh-490's runtime-extent guard ([i < s])
+          peelable. The ranges are what lets it ask whether the accumulated cell tells two enclosing
+          instances apart ([Affine.separates], gh-ocannl-721). *)
+  dominating_accum_guards : Low_level.scalar_arg list;
+      (** Guards that still enclose both transfers when a reduction is localized. *)
+  current_workgroup_shared : Set.M(Tn).t;
+      (** Set by [create_render_ctx]: nodes placed in workgroup-shared memory. Their declarations
+          carry [shared_decl_prefix] and cannot use [= {0}] (not allowed for
+          [__shared__]/[threadgroup]), so their [Zero_out] is never elided. *)
+  current_thread_axes : (Indexing.symbol * Low_level.thread_slot) list;
+      (** gh-ocannl-959: the legality of every binding this renderer emits, asked of the cells the
+          bound threads write ([Low_level.unseparated_thread_write]). Set by [create_render_ctx]:
+          [current_active_slots] is the launch's thread identity — the slots register-bound loops of
+          extent above one occupy; [current_thread_axes] is every bound loop with its slot: those,
+          plus the outermost Grid loops cc renders as pool chunks (a per-loop binding, so a thread
+          axis but not a launch slot); a [Workgroup_reduce] lane is a thread only where the warp
+          shuffle declines it, which its own rendering decides and asks ([try_warp_reduce]), except
+          on a backend with registers but no shuffle, where the lane is bound like a plain axis and
+          judged here. [current_kernel_llc] is the whole kernel, which both sites walk: a store's
+          judgement needs every loop and guard enclosing it. Storage the threads share is
+          device-resident (by the placements) or workgroup-shared; a per-thread local array is one
+          array per thread. Raised as a typed schedule cause: under the autotuner one candidate's
+          decline, and [Invalid_argument] at the [Context.compile] boundary
+          ([Schedule_outcome.exception_of_cause]). *)
+  current_active_slots : Low_level.thread_slot list;
+  current_kernel_llc : Low_level.t;
+  current_deferred_lanes : Indexing.symbol list;
+  current_simdgroup_fragments : Set.M(Tn).t;
+      (** Marked local accumulator tiles and the one currently being rendered by a backend fragment
+          scope. Outside such a scope they retain ordinary local-array semantics. *)
+  rendered_simdgroup_fragments : Set.M(Tn).t ref;
+      (** The marked fragments some recognized scope rendered through a backend hook, as intrinsic
+          fragments: their local arrays are not declared, unless the fragment is also in
+          [unscoped_simdgroup_fragments]. *)
+  unscoped_simdgroup_fragments : Set.M(Tn).t ref;
+      (** The marked fragments a [Tile_mma] rendered into outside a recognized scope, as the local
+          array (gh-ocannl-1342: e.g. the trailing copy of a scope a materializing [Unroll] of an
+          enclosing loop duplicated, beside a first copy rendered by the hook). *)
+  emitted_mma_triples : (Ops.prec * Ops.prec * Ops.prec) list ref;
+      (** The [(d, a, b)] storage triples of the tile-MMA emissions a backend hook accepted in this
+          kernel (gh-ocannl-1255): what [compile_proc] hands [mma_kernel_prologue], so the kernel
+          declares the scratch only an emitted scope reads. *)
+  current_swizzled : Low_level.swizzle_kind Map.M(Tn).t;
+      (** Set by [create_render_ctx]: nodes stored XOR-swizzled ([Schedule.Stage ~swizzle], see
+          {!Low_level.optimized.swizzled}). Scalar element accesses go through [pp_tn_offset] below;
+          renderings that assume row-major storage (contiguous vector loads/stores, [Tile_mma]
+          intrinsic / register-tiled / fragment paths) must decline these nodes. *)
+  widest_vector_bytes : int ref;
+      (** The widest GNU C vector a rendering that did not decline declared, in bytes: a kernel past
+          32 carries [OCANNL_WIDE_VECTOR_KERNEL] (gh-ocannl-1103, [Builtins_cc] says why). *)
+  current_pipelined : Low_level.pipelined_tile Map.M(Tn).t;
+      (** Set by [create_render_ctx]: software-pipelined staged tiles
+          ([Schedule.Stage ~pipeline_depth], see {!Low_level.optimized.pipelined}), allocated as
+          [pt_depth] rotating copies with every element access offset by a buffer-selection term
+          ([pp_pipelined_rotation] below). Renderings that assume single-copy storage (contiguous
+          vector loads/stores, the register-tiled [Tile_mma] path) must decline these nodes; the
+          intrinsic [Tile_mma] arms are fine — their operand pointers carry the rotation term. *)
+  current_async_tiles : Set.M(Tn).t;
+      (** gh-487 phase 2: the pipelined tiles whose staging copies render asynchronously this proc
+          ([B.async_copy] provided, no kernel logging, element size the hardware can copy). Decided
+          once by [create_render_ctx]; membership drives both the [Set] case's copy emission and the
+          rotor loop's wait+barrier prefix, so the two can never disagree about whether a wait is
+          needed. *)
+  active_mma_accumulator : active_mma_accumulator option ref;
+  current_parallel_grid : Set.M(Indexing.Symbol).t;
+      (** Set by [create_render_ctx]: outermost [Grid] loops eligible for pool-backed parallel
+          rendering (docs/design/gh-ocannl-164.md), identified by index symbol. Empty unless
+          [B.parallel_grid_syntax] renders in parallel. *)
+  current_grid_private : Tn.t list Map.M(Indexing.Symbol).t;
+      (** Set by [create_render_ctx] alongside [current_parallel_grid]: per eligible [Grid] symbol,
+          the [Local]-placement tnodes privatized to per-chunk block-scope declarations inside the
+          outermost [Grid] loops binding that symbol (gh-ocannl-469, gh-ocannl-2324: in-kernel
+          packed operand tiles and masked fragments, including across sibling segments of a
+          [Schedule.Partition] or [full_block_split]). Each loop declares only the subset its own
+          body accesses; all of them are excluded from [compile_proc]'s function-scope
+          [local_decls]. *)
+  current_local_ptr_alias : Set.M(Tn).t;
+      (** Set by [create_render_ctx] alongside [current_parallel_grid]: [Local]-placement tnodes
+          kept at function scope but accessed inside a pool-parallel Grid loop rendered as a
+          blocks-extension [dispatch_apply] ([`Dispatch]). Blocks cannot refer to a declaration with
+          an array type, but they capture pointers by value, so [local_decls] declares these behind
+          a [const] pointer alias. Always empty for [`Openmp]/[`None]. *)
+  zero_out_seen : int Hash_set.t;
+      (** Tensor node ids whose [Zero_out] has already been encountered during the current [pp_ll]
+          traversal. Only the *first-touch* [Zero_out tn] is made redundant by the declaration's
+          [= {0}]; any later [Zero_out tn] (e.g. in [Zero_out tn; Set tn; Zero_out tn], or any
+          [Zero_out] reached inside a loop body) is a genuine re-zero and must still emit its loop.
+          Cleared per [compile_proc]. *)
+  current_localized_zero_seed : localized_zero_seed option ref;
+  serial_loop_stack : Indexing.symbol list ref;
+      (** Symbols of the serial [for] loops enclosing the current [pp_ll] rendering point (innermost
+          first): maintained by the serial loop renderings ([serial_loop]), consulted by the [Set]
+          case's [volatile_serial_accumulation] rule and by [pp_pipelined_rotation]. *)
+  accum_scope_ids : int Hash_set.t;
+}
+
+let wrap_conversion (pre, post) doc =
+  let open PPrint in
+  if String.is_empty pre && String.is_empty post then doc
+  else group (string pre ^^ doc ^^ string post)
+
+let record_accumulation_scope ctx (id : Low_level.scope_id) =
+  if
+    ctx.volatility_census_enabled
+    && Hash_set.mem ctx.accum_scope_ids id.scope_id
+    && not (Hash_set.mem ctx.rendered_accumulation_scopes id.scope_id)
+  then begin
+    Hash_set.add ctx.rendered_accumulation_scopes id.scope_id;
+    ctx.volatility_events := Accumulation id :: !(ctx.volatility_events)
+  end
+
+let with_volatile_accumulation_reads ctx ?(scope_ids = []) enabled f =
+  let saved = !(ctx.volatile_accumulation_reads) in
+  let saved_scopes = !(ctx.volatile_accumulation_scope_stack) in
+  let saved_observers = !(ctx.volatile_read_observers) in
+  let emitted = ref false in
+  ctx.volatile_accumulation_reads := saved || enabled;
+  if enabled then begin
+    ctx.volatile_accumulation_scope_stack := scope_ids @ saved_scopes;
+    ctx.volatile_read_observers := emitted :: saved_observers
+  end;
+  let restore () =
+    ctx.volatile_accumulation_reads := saved;
+    ctx.volatile_accumulation_scope_stack := saved_scopes;
+    ctx.volatile_read_observers := saved_observers
+  in
+  let result = Exn.protect ~f ~finally:restore in
+  (result, !emitted)
+
+let record_volatile_read ctx () =
+  List.iter !(ctx.volatile_read_observers) ~f:(fun seen -> seen := true);
+  List.iter
+    !(ctx.volatile_accumulation_scope_stack)
+    ~f:(Hash_set.add ctx.volatile_accumulation_scopes)
+
+(* [routine_names]: the kernel function names in [proc_doc] — their declarations (and the
+   name-echoing comments) are token occurrences the usage scan below must not count as builtin uses.
+   Since gh-ocannl-686 the names arriving here are {!kernel_ident}-mangled, so a routine name can no
+   longer BE a builtin key: a colliding one was renamed before it reached codegen, and the kernel's
+   own token no longer matches the key. The exclusion is kept as the backstop for that guarantee — a
+   routine named exactly like a builtin cannot genuinely use it (the definition would be a duplicate
+   C symbol), so dropping the name from the scan degrades a pathological collision from silent
+   helper injection — which on CUDA could raise the architecture floor past the device (Codex P2 on
+   PR #317, round 4) — into an ordinary compile error naming the conflict. *)
+let render_doc doc =
+  let doc_buffer = Buffer.create 4096 in
+  PPrint.ToBuffer.pretty 1.0 110 doc_buffer doc;
+  Buffer.contents doc_buffer
+
+(** The source of kernels already rendered to text: [includes], the definitions of the [builtins]
+    the kernels use, then [doc_string]. A dialect supplies its [builtin_param_guards] and
+    [result_type_probes]. *)
+let prepend_builtins_to_text ~builtin_param_guards ~result_type_probes ?(conditional_includes = [])
+    ~routine_names ~includes ~builtins ~doc_string () =
+  let result_buffer = Buffer.create 4096 in
+  Buffer.add_string result_buffer includes;
+  Buffer.add_string result_buffer "\n";
+
+  (* Collect all needed keys, including dependencies. A key is "used" when it occurs as a whole
+     C identifier token in the KERNEL source, not as an arbitrary substring: only direct uses
+     appear there (intra-builtin needs are the explicit dependency lists), and every direct use
+     — a call, a type name — is a token. Substring matching over-included on longer identifiers
+     containing a key, which was harmless noise until a key gained an architecture floor: a
+     ROUTINE named [ocannl_cp_async4_probe] would inject the sm_80 [cp.async] helper into a
+     pre-Ampere kernel and [gpu_arch_options] would then emit PTX that device cannot load
+     (Codex P2 on PR #317, round 3; routine names are not covered by the tensor-identifier
+     blacklist). *)
+  (* Comments and string literals are not uses either: [Comment] statements render arbitrary
+     text as [/* ... */] and the debug-log mode renders node names into printf format literals,
+     so a stray helper token there would activate a builtin — and, on CUDA, its architecture
+     floor — without any call (Codex P2 on PR #317, round 5). Strip both before scanning;
+     genuine uses are code tokens and survive. Removed regions become a single space so tokens
+     cannot concatenate across them. *)
+  let tokens = Source_tokens.scan doc_string in
+  let mentions_token = Source_tokens.mentions_indexed tokens in
+  (* gh-ocannl-1768: under the parameter-guard seam, a backend with a guard dialect takes the seam's
+     definition overrides, and guards every function its prelude defines -- a function only a macro
+     of the table calls included, since that macro expands at its use in the kernel, after the
+     guards. *)
+  let guards =
+    match (Param_guards.active (), builtin_param_guards) with
+    | Some (guard, overrides), Some dialect -> Some (overrides, Option.some_if guard dialect)
+    | _ -> None
+  in
+  let builtins =
+    match guards with
+    | None -> builtins
+    | Some (overrides, _) ->
+        List.iter overrides ~f:(fun (key, _) ->
+            if not (List.exists builtins ~f:(fun (k, _, _) -> String.equal k key)) then
+              invalid_arg ("C_syntax.Param_guards: no builtin to override named " ^ key));
+        List.map builtins ~f:(fun ((key, _, deps) as entry) ->
+            match List.Assoc.find overrides ~equal:String.equal key with
+            | Some definition -> (key, definition, deps)
+            | None -> entry)
+  in
+  let used =
+    List.filter_map builtins ~f:(fun (key, _, _) ->
+        if (not (List.mem routine_names key ~equal:String.equal)) && mentions_token key then
+          Some key
+        else None)
+  in
+  let definitions = builtin_definitions builtins ~keys:used in
+  List.iter definitions ~f:(fun definition ->
+      Buffer.add_string result_buffer definition;
+      Buffer.add_string result_buffer "\n");
+  (* gh-ocannl-1675: the text is its parts joined by newlines, so its tokens are theirs -- the
+     includes' and the definitions', scanned once per domain, then the guards' and the kernels',
+     scanned above -- whenever no part ends inside a comment or literal ([Source_tokens.joined]).
+     Scanning the whole prelude again for every kernel was most of what an all-hit Metal link paid,
+     where the kernel code cache builds each kernel's key. *)
+  let parts = ref (List.rev_map definitions ~f:Source_tokens.scan_static) in
+  parts := !parts @ [ Source_tokens.scan_static includes ];
+  Option.iter (Option.bind guards ~f:snd) ~f:(fun dialect ->
+      let guarded =
+        List.filter_map builtins ~f:(fun (key, definition, _) ->
+            if not (List.mem definitions definition ~equal:phys_equal) then None
+            else
+              match Param_guards.parameter_types ~key definition with
+              | Ok (_ :: _ as types) -> Some (Param_guards.guard dialect ~key types)
+              | Ok [] | Error _ -> None)
+      in
+      if not (List.is_empty guarded) then (
+        Param_guards.note_emitted (List.length guarded);
+        List.iter (Param_guards.prelude dialect :: guarded) ~f:(fun line ->
+            parts := Source_tokens.scan line :: !parts;
+            Buffer.add_string result_buffer line;
+            Buffer.add_string result_buffer "\n")));
+  (* gh-ocannl-2117: the result-type probes' helpers, under their test seam. *)
+  if Option.is_some (Result_type_probes.active ()) && mentions_token Result_type_probes.call then (
+    let line = Result_type_probes.prelude result_type_probes in
+    parts := Source_tokens.scan line :: !parts;
+    Buffer.add_string result_buffer line;
+    Buffer.add_string result_buffer "\n");
+  Buffer.add_string result_buffer doc_string;
+  let source = Buffer.contents result_buffer in
+  let tokens =
+    match Source_tokens.joined (List.rev (tokens :: !parts)) with
+    | Some tokens -> tokens
+    | None -> Source_tokens.scan source
+  in
+  prepend_conditional_includes_scanned ~conditional_includes ~tokens source
+
+open Indexing
+open Doc_helpers
+
+(* An embedded index that renders as a sum (more than one term) must be parenthesized when spliced
+   into an operator context; single-term indices bind at least as tightly as [/], [%] and
+   friends. *)
+let affine_needs_parens = function
+  | Indexing.Affine { symbols; offset } -> (List.length symbols + if offset = 0 then 0 else 1) > 1
+  | _ -> false
+
+(* The row-major flat offset of an access: Horner over the axes, where [axis_doc i] renders the
+   [i]-th index. Axes whose index renders empty (a [Sub_axis] folded into its neighbour) drop out of
+   the sum while still contributing their stride. *)
+let pp_offset_by ~axis_doc dims n =
+  let open PPrint in
+  if n = 0 then string "0"
+  else begin
+    let doc = ref (axis_doc 0) in
+    for i = 1 to n - 1 do
+      let idx_doc = axis_doc i in
+      if PPrint.is_empty !doc then doc := idx_doc
+      else if PPrint.is_empty idx_doc then
+        doc := parens !doc ^^ string (" * " ^ Int.to_string dims.(i))
+      else doc := parens !doc ^^ string (" * " ^ Int.to_string dims.(i) ^ " + ") ^^ idx_doc
+    done;
+    !doc
+  end
+
+let pp_array_offset (idcs, dims) =
+  pp_offset_by ~axis_doc:(fun i -> pp_axis_index idcs.(i)) dims (Array.length idcs)
+
+(* gh-343: like [pp_array_offset] but at [dyn_axis] splices [dyn_idx_doc] (an integer expression
+   derived from a runtime value) instead of the static [axis_index]. Used for [Get_dynamic]. *)
+let pp_array_offset_dyn (idcs, dims) ~dyn_axis ~dyn_idx_doc =
+  pp_offset_by
+    ~axis_doc:(fun i -> if i = dyn_axis then dyn_idx_doc else pp_axis_index idcs.(i))
+    dims (Array.length idcs)
+
+let doc_to_string doc =
+  let buf = Buffer.create 128 in
+  PPrint.ToBuffer.compact buf doc;
+  Buffer.contents buf
+
+(* Routine-log format strings. A log statement's format literal splices TEXT -- the [debug]
+   rendering of the statement, a comment, the C expression a value came from -- next to the
+   conversions its arguments need, and that text can carry a [%] of its own: integer [Mod] renders
+   as [(a % b)], whose [% 4)] printf reads as a conversion ([' '] flag, width 4, conversion [')']),
+   a compile-time [-Wformat] diagnostic and a run-time mismatch between conversions and arguments.
+   So text goes in through [log_literal], which doubles every [%]; and {!debug_float}, whose
+   rendering interleaves the two, spells its own conversions with [log_conversion_marker] in place
+   of [%], which [log_format_of_debug] turns back into [%] after doubling the text's. *)
+let log_literal s = String.substr_replace_all s ~pattern:"%" ~with_:"%%"
+
+(* A byte no rendering of C code, identifiers or numbers produces. *)
+let log_conversion_marker = '\001'
+let log_conversion spec = String.tr ~target:'%' ~replacement:log_conversion_marker spec
+
+let log_format_of_debug doc =
+  String.tr ~target:log_conversion_marker ~replacement:'%' (log_literal (doc_to_string doc))
+
+(* {3 Vector-extension accumulator grids (gh-ocannl-468 / gh-ocannl-469)}
+
+   Emission helpers for grids of vector-register accumulators in the [`Vec_extensions] style. The
+   SIMD reduction rendering of [Vectorized] accumulation loops (gh-ocannl-468; ggml's
+   [ggml_vec_dot_f32] pattern) uses a 1×N grid — N independent accumulator chains folded at loop
+   exit — and the register-tiled [Tile_mma] micro-kernel (gh-ocannl-469) will hold its C-tile as an
+   RM×RN grid of vector registers across the fused k-loop. *)
+
+(* Broadcast the scalar VARIABLE [src] across every lane of [vtyp], as an initializer holding
+   [lanes] copies of it. The vector extensions splat a scalar operand of a binary operator but have
+   no cast or intrinsic form that does it, and the two arithmetic spellings that look like they
+   would both change bits the scalar twin keeps — while a remainder loop and the serial fallback
+   consume the element itself, so the rendering's BITWISE-equality promise covers every input, not
+   merely the well-behaved ones:
+
+   - [((vtyp){0} + x)] normalizes a negative-zero [x] to [+0.0], since IEEE-754 has [(+0.0) + (-0.0)
+   = +0.0] (gh-ocannl-615); - [(x - (vtyp){0})], its replacement, is the identity on both zeros —
+   but it is still ARITHMETIC, so it quiets a signaling NaN: verified as [0x7f800001 -> 0x7fc00001]
+   under gcc [-fsignaling-nans], and by inspection at clang [-O0]. That it usually survives is only
+   the optimizer folding the subtraction into a broadcast because nothing requires it to respect
+   sNaN — the same "the compiler will probably do the right thing" dependency that [vec_fma_builtin]
+   refuses for [a * b + c] (Codex P2 on PR #360).
+
+   An initializer performs no arithmetic — each lane is a copy — so it preserves every bit pattern
+   unconditionally. Taking a variable rather than an expression is what keeps that cheap: the
+   callers bind the scalar once (the operand can be a memory load under a [convert_precision]
+   wrapper), so the [lanes] repetitions below are repetitions of an identifier. *)
+let vec_splat ~vtyp ~lanes src =
+  let open PPrint in
+  string
+    (Printf.sprintf "(%s){%s}" vtyp (String.concat ~sep:", " (List.init lanes ~f:(fun _ -> src))))
+
+(* Called where a rendering past its last bail-out declares its [vec_ext_typ]. *)
+let note_vector_width ctx ~prec ~lanes =
+  ctx.widest_vector_bytes := Int.max !(ctx.widest_vector_bytes) (lanes * Ops.prec_in_bytes prec)
+
+(* {4 Convert-on-load / convert-on-store for narrow storage (gh-ocannl-517)}
+
+   A node stored at a narrow float precision but computed in f32 ({!C_syntax_config.compute_prec})
+   reaches a vector register through a conversion. The lane geometry is keyed off the {e compute}
+   vector — [lanes] f32 elements, so the narrow side is a half-width vector of [lanes] elements —
+   which is the whole point: converting per lane inside the loop body would keep the loop scalar and
+   give back the traffic win.
+
+   [vec_bridge] returns the [load]/[store] statement builders for one (storage, compute) pair. It is
+   the identity memcpy when they coincide (the pre-gh-517 f32/f64 path, unchanged byte for byte at
+   full width; a partial vector crosses lane by lane, gh-ocannl-1071, and so do a bf16 or fp16 one's
+   storage bits, gh-ocannl-1102), and otherwise:
+
+   - bf16 is the top 16 bits of an f32, so widening is a zero-extend and a shift, and narrowing is
+   [single_to_bfloat16]'s round-to-nearest-even done with vector arithmetic — bitwise what the
+   scalar path computes, by construction. - fp16 converts in one instruction on [_Float16] targets.
+   Whether the type exists is a C-preprocessor fact the renderer cannot see (gh-ocannl-516's design
+   problem), so both arms are emitted under [#if HAS_NATIVE_FLOAT16]. Only the conversion is
+   duplicated, never the arithmetic, so this stays a few lines rather than a second copy of the
+   kernel body. - everything else (fp8), and every fallback arm, converts per lane through the
+   backend's own [convert_precision] — the scalar path's conversion, so parity is not something to
+   verify — while the arithmetic around it stays vectorized. *)
+
+let vec_typedef_doc ~ctyp ~name ~bytes =
+  PPrint.string (Printf.sprintf "typedef %s %s __attribute__((vector_size(%d)));" ctyp name bytes)
+
+(* The auxiliary typedefs a bridge registered, in name order: a hash table's traversal order would
+   make the emitted source depend on hashing, and generated sources are snapshot-compared. *)
+let registered_typedefs tbl =
+  Hashtbl.to_alist tbl
+  |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
+  |> List.map ~f:snd
+
+(* The [lanes]-lane integer vectors a bf16 widening works in -- the storage bits, and the f32 bits
+   they shift into -- registered with the kernel's typedefs; their names, as [(u16, u32)]. *)
+let bf16_bit_typedefs ~lanes ~need_typedef =
+  let u16 = Printf.sprintf "ocannl_vec%du16" lanes in
+  let u32 = Printf.sprintf "ocannl_vec%du32" lanes in
+  need_typedef u16 (vec_typedef_doc ~ctyp:"unsigned short" ~name:u16 ~bytes:(lanes * 2));
+  need_typedef u32 (vec_typedef_doc ~ctyp:"uint32_t" ~name:u32 ~bytes:(lanes * 4));
+  (u16, u32)
+
+(* The names of a [rows]×[cols] grid of vector accumulator registers. *)
+let vec_acc_grid ~prefix ~rows ~cols : string array array =
+  Array.init rows ~f:(fun r -> Array.init cols ~f:(fun c -> Printf.sprintf "%s_%d_%d__" prefix r c))
+
+(* The target builtins spelling a WHOLE-VECTOR [fmax]/[fmin] for this (compute precision, lane
+   count), in the shape and with the guard discipline of {!vec_fma_builtin} next door: an arm here
+   is preferred over the portable mask blend below, and a compiler that spells it differently falls
+   through to that blend rather than failing to compile.
+
+   Only aarch64 has one. gcc's internal NEON [fmax]/[fmin] builtins render as a single [FMAXNM] /
+   [FMINNM], which is IEEE 754 [maxNum]/[minNum] and therefore exactly C's [fmax]/[fmin] -- [fmaxnm
+   v0.4s, v0.4s, v1.4s] against the blend's compare, or and bit-select. gcc's NaN- propagating
+   [FMAX] is a DIFFERENT builtin ([__builtin_aarch64_fmax_nan*]), so the naming does not silently
+   hand back the wrong one. x86 has no counterpart worth an arm: the [__builtin_ia32_maxps] family
+   and clang's [__builtin_elementwise_max] both return their second operand when either is NaN,
+   which is not what [fmax] means, and the blend already compiles to the two packed instructions
+   those would be.
+
+   The fp16 arm exists at every [-march]: [__has_builtin(__builtin_aarch64_fmaxv8hf)] is 1 even
+   under plain [armv8-a], where the instruction is unavailable, so it takes the same
+   [__ARM_FEATURE_FP16_VECTOR_ARITHMETIC] guard the fp16 FMA arm does. It is also the arm that
+   MATTERS: gcc scalarizes a 16-bit vector COMPARISON on aarch64, so the blend that costs three
+   vector instructions at f32/f64 is scalar code at fp16 (measured in section "Min-max and FMA
+   lowering diagnostics" of docs/agent-notes/backend-precision-and-simd.md) -- the one cell of
+   [test/operations/cc_march_census]'s matrix this arm exists to close. *)
+let vec_minmax_builtin ~prec ~lanes ~op : (string * (dst:string -> src:string -> string)) list =
+  let name = match op with Ops.Max -> "fmax" | _ -> "fmin" in
+  let builtin suffix = Printf.sprintf "__builtin_aarch64_%s%s" name suffix in
+  let neon suffix =
+    ( Printf.sprintf "defined(__aarch64__) && __has_builtin(%s)" (builtin suffix),
+      fun ~dst ~src -> Printf.sprintf "%s = %s(%s, %s);" dst (builtin suffix) dst src )
+  in
+  (* Typed in [__fp16], a distinct type from the [_Float16] the emitted vectors carry, so the arm
+     casts both ways through a block-local typedef -- the same shape [neon_half_render] uses for the
+     fp16 FMA builtin, and for the same reason (gh-ocannl-621). *)
+  let neon_half suffix ~bytes =
+    ( Printf.sprintf
+        "HAS_NATIVE_FLOAT16 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && __has_builtin(%s)"
+        (builtin suffix),
+      fun ~dst ~src ->
+        Printf.sprintf
+          "{ typedef __fp16 ocannl_hfv__ __attribute__((vector_size(%d))); %s = \
+           (__typeof__(%s))%s((ocannl_hfv__)%s, (ocannl_hfv__)%s); }"
+          bytes dst dst (builtin suffix) dst src )
+  in
+  match (prec, lanes) with
+  | Ops.Single_prec _, 4 -> [ neon "v4sf" ]
+  | Ops.Double_prec _, 2 -> [ neon "v2df" ]
+  | Ops.Half_prec _, 8 -> [ neon_half "v8hf" ~bytes:16 ]
+  | _ -> []
+
+(** The portable whole-vector [Max]/[Min] accumulator update [dst = op(dst, src)] that
+    [vec_acc_combine] renders where no target builtin arm applies: a packed compare OR'd with
+    [src]'s NaN test, then a bitwise select, so a NaN lane of [src] preserves [dst], as
+    [fmax]/[fmin] do, and the vectorized and serial renderings agree. *)
+let vec_minmax_blend ~prec ~op ~dst ~src =
+  let cmp =
+    match op with Ops.Max -> ">=" | Ops.Min -> "<=" | _ -> invalid_arg "vec_minmax_blend"
+  in
+  (* clang 18 folds a floating self-comparison of widened fp16 back onto the half lanes and
+     scalarizes it without AVX512-FP16 (gh-ocannl-1157). Inspect the f32 magnitude bits instead:
+     they exceed infinity exactly for a NaN. The comparison's signed integer vector type is also the
+     bit-cast type; masking the sign keeps the integer comparison nonnegative. *)
+  let nan =
+    match prec with
+    | Ops.Single_prec _ ->
+        Printf.sprintf "(((__typeof__(%s %s %s))%s & 0x7fffffff) > 0x7f800000)" dst cmp src src
+    | _ -> Printf.sprintf "(%s != %s)" src src
+  in
+  Printf.sprintf
+    "{ __typeof__(%s %s %s) ocannl_m__ = (%s %s %s) | %s; %s = (__typeof__(%s))((ocannl_m__ & \
+     (__typeof__(ocannl_m__))%s) | (~ocannl_m__ & (__typeof__(ocannl_m__))%s)); }"
+    dst cmp src dst cmp src nan dst dst dst src
+
+(* [dst = op(dst, src)] on whole vector registers ([src] must also name a register): vector infix
+   arithmetic for the ring operators, a COMPARE-AND-SELECT for [Max]/[Min] -- never a per-lane loop
+   calling the scalar [fmaxf]/[fminf], which under the default numerics (no [-ffinite-math-only])
+   gcc compiles to a libm call per lane (gh-ocannl-649; the census: section "Min-max and FMA
+   lowering diagnostics" of docs/agent-notes/backend-precision-and-simd.md). Look for CALLS before
+   reasoning about allocation: an opaque call cannot be vectorized at any grid size.
+
+   The faithful whole-vector form is the C definition of [fmax] written out: [fmax(a, b)] is [a]
+   when [a >= b] or when [b] is NaN, and [b] otherwise. GNU C vector comparisons yield an
+   all-ones/all-zeros integer vector of the element width, so the select is a mask blend
+   ({!vec_minmax_blend}), spelled through [__typeof__] so that no auxiliary typedef has to be
+   registered, preceded by a target builtin arm where one exists ({!vec_minmax_builtin}). It
+   implements what C specifies of [fmax]/[fmin]: the larger (smaller) operand, the non-NaN one when
+   exactly one is NaN, a NaN when both are. It agrees with glibc bitwise everywhere except the two
+   cases C leaves UNSPECIFIED: which of [+0]/[-0] a tie returns, and which payload a both-NaN pair
+   returns. Both are order-dependent under a [Vectorized] retype regardless -- splitting the fold
+   into [chains * lanes] independent chains already changes which of several equal-comparing
+   operands reaches the final combine -- so neither is a behaviour this could preserve if it tried.
+
+   Two deviations that ARE real, and are accepted rather than unnoticed. A SIGNALING NaN differs in
+   both value and flag: glibc's [fmax] propagates it, this selects the numeric operand. It is
+   reachable, contrary to what this comment claimed until gh-ocannl-649 review round 1 -- an OCaml
+   float carries whatever payload it was built with and [Ndarray.set_from_float] stores it into a
+   [Float64] bigarray unnarrowed, so no conversion quiets it on the way to an f64 kernel. And
+   [>=]/[<=] are SIGNALING comparisons (C's relational operators are, unlike [!=]), so a quiet NaN
+   raises [FE_INVALID] here where [fmax] would not. Neither is chased because GNU C has no quiet
+   whole-vector comparison to chase them with -- x86's quiet predicate is reachable only through
+   per-width [__builtin_ia32_cmp*] arms carrying an [_CMP_*_OQ] immediate, and the aarch64 arm above
+   sidesteps the question entirely since [FMAXNM] does not signal -- and because a kernel runs with
+   FP traps disabled, where a raised flag nothing reads costs nothing. A build that enables
+   invalid-operation trapping and feeds NaNs to a [Max] reduction is the case this would hurt; it
+   does not exist here, and this note is what makes it findable if it comes to.
+
+   Only float precisions reach here at all ([vector_prec_ok]: f32, f64, and fp16 where the target
+   has native 16-bit arithmetic), so the blend never has to mean anything on an integer vector.
+   [test/operations/cpu_simd_reduction] executes the NaN case, which no structural check can see. *)
+let vec_acc_combine ~prec ~lanes ~op ~dst ~src =
+  match op with
+  | Ops.Add | Ops.Sub | Ops.Mul | Ops.Div ->
+      let inf = match op with Ops.Add -> " + " | Sub -> " - " | Mul -> " * " | _ -> " / " in
+      PPrint.string (Printf.sprintf "%s = %s%s%s;" dst dst inf src)
+  | Ops.Max | Ops.Min -> (
+      let open PPrint in
+      let blend = string (vec_minmax_blend ~prec ~op ~dst ~src) in
+      match vec_minmax_builtin ~prec ~lanes ~op with
+      | [] -> blend
+      | arms ->
+          let first = ref true in
+          let chain =
+            List.map arms ~f:(fun (guard, render) ->
+                let kw = if !first then "#if " else "#elif " in
+                first := false;
+                string (kw ^ guard) ^^ hardline ^^ string (render ~dst ~src) ^^ hardline)
+            |> concat
+          in
+          chain ^^ string "#else" ^^ hardline ^^ blend ^^ hardline ^^ string "#endif")
+  | _ -> invalid_arg "C_syntax.vec_acc_combine: not an accumulation operator"
+
+(* The target builtins spelling a WHOLE-VECTOR fused multiply-add for this (compute precision, lane
+   count), most preferred first: each is the preprocessor condition under which the arm exists,
+   paired with a rendering of the statement [dst = fma(a, b, dst)]. Empty where nothing is known;
+   the guards within one entry are mutually exclusive, so the list becomes a chain of [#elif]s.
+
+   Why this table exists at all: gcc has no generic vector [fma] builtin (clang's
+   [__builtin_elementwise_fma], the first arm of [vec_acc_fma], is a clang extension), so on gcc the
+   accumulator update falls to the per-lane loop, which gcc mis-compiles in two distinct ways
+   (gh-ocannl-614, gh-ocannl-621): it SPILLS the C-tile at -O3, the lane subscripting itself being
+   the cause, while ANY form reaching gcc as one vector operation costs the -O2 instruction count at
+   -O3; or it SCALARIZES, SLP not reassembling the lane loop, so one lanes-wide FMA becomes [lanes]
+   scalar ones with no spill to give it away. The per-width census and the throughput it costs:
+   section "SIMD operations and rounding" of docs/agent-notes/backend-precision-and-simd.md.
+
+   Which is why these are builtins and not the obvious [dst = a * b + dst]: that reaches gcc as one
+   vector operation too, and allocates perfectly, but it is only MAYBE contracted into an FMA —
+   under [cc_backend_fp_contract=off] it measurably is not (a mul and an add, two roundings,
+   verified against these builtins), and then each accumulator UPDATE in the vector body would round
+   twice where the serial remainder and the serial fallback round once. Be precise about which
+   promise that breaks: it is not whole-result bit equality, which never held for a reduction
+   anyway. Vector accumulation reassociates -- [vec_acc_grid_fold] folds the register grid into one
+   accumulator and [vec_acc_lane_fold] then chains that vector's lanes into a scalar, so the lanes
+   accumulate independently and are combined at the end, a different summation order from the serial
+   fallback's (which is why the [reproducible] profile pins [cc_vector_bytes=0]). What the three
+   paths do promise each other is the rounding of each individual UPDATE: an FMA rounds once, and
+   all three spell that same single-rounded operation, so they differ by summation order alone and
+   not by the semantics of each step. Every builtin here is fused by definition, so that per-update
+   promise holds under every flag; each was checked to render exactly one fused instruction at
+   [-ffp-contract=off], computing [a * b + dst]. The masked forms are spelled the way gcc's own
+   [<immintrin.h>] spells them: with an all-ones mask and [_MM_FROUND_CUR_DIRECTION] (= 4, i.e. obey
+   MXCSR rather than an embedded rounding mode) these calls are character for character what
+   [_mm512_fmadd_ps], [_mm512_fmadd_pd], [_mm_fmadd_ph], [_mm256_fmadd_ph] and [_mm512_fmadd_ph]
+   expand to, so their semantics are the ISA's rather than something inferred here.
+
+   The AVX-512, AVX512-FP16 and aarch64 rows carry a second guard the AVX/AVX2 rows do not:
+   [__has_builtin], which on gcc tracks the enabled target features exactly. It cannot catch a wrong
+   signature — that is what the compile checks are for — but it turns "this compiler spells it
+   differently" into a fall-through to the per-lane arm rather than a failed kernel compile. The
+   cost is that a gcc older than 10, which has no [__has_builtin], takes the per-lane arm at those
+   widths (the prelude shims the macro to 0). Which rows have run on which hardware, and what checks
+   the rest: sections "Assembly census and compiler differences" and "SIMD widths and narrow-storage
+   performance" of the same note. *)
+let vec_fma_builtin ~prec ~lanes : (string * (dst:string -> a:string -> b:string -> string)) list =
+  let call name extra ~dst ~a ~b = Printf.sprintf "%s = %s(%s, %s, %s%s);" dst name a b dst extra in
+  let has name = Printf.sprintf "__has_builtin(%s)" name in
+  (* [__FMA__] is x86-only, so these arms self-select away on every other target. The AVX/AVX2
+     widths are the shipped, hardware-measured ones (gh-ocannl-614). *)
+  let x86 name = ("defined(__FMA__)", call name "") in
+  (* AVX-512F: the 512-bit forms take an all-ones write mask and a rounding mode
+     ([_MM_FROUND_CUR_DIRECTION] = 4). [__mmask16]/[__mmask8] are [<immintrin.h>] names for plain
+     integer types, which is what a kernel writes — it includes no intrinsics header. *)
+  let avx512 name mask =
+    ( Printf.sprintf "defined(__AVX512F__) && %s" (has name),
+      call name (Printf.sprintf ", (%s)-1, 4" mask) )
+  in
+  (* AVX512-FP16: the VL (128/256-bit) forms take a mask and no rounding argument, the 512-bit one
+     takes both. *)
+  let avx512fp16 ?(vl = true) ?(round = false) name mask =
+    ( Printf.sprintf "HAS_NATIVE_FLOAT16 && defined(__AVX512FP16__)%s && %s"
+        (if vl then " && defined(__AVX512VL__)" else "")
+        (has name),
+      call name (Printf.sprintf ", (%s)-1%s" mask (if round then ", 4" else "")) )
+  in
+  (* aarch64: gcc's internal NEON [fma] builtins. Undocumented, which is the whole reason for the
+     [__has_builtin] guard — [<arm_neon.h>]'s [vfmaq_f32] would be the documented spelling but the
+     header cannot be included (its native vector typedefs collide with the emitted pack-struct
+     typedefs; see [Builtins_cc.includes]). Inline [fmla] asm was the other candidate and censused
+     three instructions per k step worse, so the builtin wins on both counts. *)
+  let neon name =
+    ( Printf.sprintf "defined(__aarch64__) && defined(__ARM_FEATURE_FMA) && %s" (has name),
+      call name "" )
+  in
+  (* The fp16 NEON builtin is typed in [__fp16], a DISTINCT type from the [_Float16] the emitted
+     vectors carry, so its arm casts both ways through a block-local typedef rather than being a
+     plain call. (The f32/f64 builtins take the element types the emission already uses.) *)
+  let neon_half_render name ~bytes ~dst ~a ~b =
+    Printf.sprintf
+      "{ typedef __fp16 ocannl_hfv__ __attribute__((vector_size(%d))); %s = \
+       (__typeof__(%s))%s((ocannl_hfv__)%s, (ocannl_hfv__)%s, (ocannl_hfv__)%s); }"
+      bytes dst dst name a b dst
+  in
+  let neon_half name ~bytes =
+    ( Printf.sprintf "HAS_NATIVE_FLOAT16 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && %s"
+        (has name),
+      neon_half_render name ~bytes )
+  in
+  match (prec, lanes) with
+  | Ops.Single_prec _, 4 -> [ x86 "__builtin_ia32_vfmaddps"; neon "__builtin_aarch64_fmav4sf" ]
+  | Ops.Single_prec _, 8 -> [ x86 "__builtin_ia32_vfmaddps256" ]
+  | Ops.Single_prec _, 16 -> [ avx512 "__builtin_ia32_vfmaddps512_mask" "unsigned short" ]
+  | Ops.Double_prec _, 2 -> [ x86 "__builtin_ia32_vfmaddpd"; neon "__builtin_aarch64_fmav2df" ]
+  | Ops.Double_prec _, 4 -> [ x86 "__builtin_ia32_vfmaddpd256" ]
+  | Ops.Double_prec _, 8 -> [ avx512 "__builtin_ia32_vfmaddpd512_mask" "unsigned char" ]
+  | Ops.Half_prec _, 8 ->
+      [
+        avx512fp16 "__builtin_ia32_vfmaddph128_mask" "unsigned char";
+        neon_half "__builtin_aarch64_fmav8hf" ~bytes:16;
+      ]
+  | Ops.Half_prec _, 16 -> [ avx512fp16 "__builtin_ia32_vfmaddph256_mask" "unsigned short" ]
+  | Ops.Half_prec _, 32 ->
+      [ avx512fp16 ~vl:false ~round:true "__builtin_ia32_vfmaddph512_mask" "unsigned int" ]
+  | _ -> []
+
+(* [dst = fma(a, b, dst)] elementwise-fused on vector registers (single rounding, matching the
+   scalar path's [fmaf]/[fma]): clang's [__builtin_elementwise_fma] where available, else the
+   target's whole-vector builtins ({!vec_fma_builtin}), else the per-lane fused loop. *)
+let vec_acc_fma ~prec ~lanes ~dst ~a ~b =
+  let open PPrint in
+  (* At fp16 the per-lane fallback must be the *same* fused multiply-add the scalar path emits, or
+     the arms of the [#if] -- and the vector rendering and its serial remainder -- would round
+     differently: promoting to [fmaf] rounds at float and again at fp16, while a native fp16 FMA
+     rounds once. [OCANNL_HALF_FMA] switches on the same target facts as the arms below (clang's
+     elementwise builtin, then a native [__builtin_fmaf16]), so every configuration agrees by
+     construction (gh-ocannl-516, gh-ocannl-621). *)
+  let fma_fn =
+    match prec with
+    | Ops.Double_prec _ -> "fma"
+    | Ops.Half_prec _ -> "OCANNL_HALF_FMA"
+    | _ -> "fmaf"
+  in
+  let builtin_arms =
+    vec_fma_builtin ~prec ~lanes
+    |> List.map ~f:(fun (guard, render) ->
+        string ("#elif " ^ guard) ^^ hardline ^^ string (render ~dst ~a ~b) ^^ hardline)
+    |> concat
+  in
+  string "#if OCANNL_HAS_ELEMENTWISE_FMA"
+  ^^ hardline
+  ^^ string (Printf.sprintf "%s = __builtin_elementwise_fma(%s, %s, %s);" dst a b dst)
+  ^^ hardline ^^ builtin_arms ^^ string "#else" ^^ hardline
+  ^^ string
+       (Printf.sprintf
+          "for (int ocannl_l__ = 0; ocannl_l__ < %d; ++ocannl_l__) %s[ocannl_l__] = \
+           %s(%s[ocannl_l__], %s[ocannl_l__], %s[ocannl_l__]);"
+          lanes dst fma_fn a b dst)
+  ^^ hardline ^^ string "#endif"
+
+(* [dst = dst + a * b] on vector registers, UNFUSED (gh-ocannl-1457): the register tile's update
+   under a compile that pins contraction off, where the scalar fallback and the serial loop it
+   stands for round the product and the sum separately and the compiler may not fuse either. *)
+let vec_acc_muladd ~prec:_ ~lanes:_ ~dst ~a ~b =
+  PPrint.string (Printf.sprintf "%s = %s + %s * %s;" dst dst a b)
+
+(* Fold every register of the grid into [grid.(0).(0)] (a statement list; empty for a 1×1 grid). *)
+let vec_acc_grid_fold ~prec ~lanes ~op (grid : string array array) : PPrint.document list =
+  let dst = grid.(0).(0) in
+  Array.concat_map grid ~f:Fn.id |> Array.to_list
+  |> List.filter ~f:(fun s -> not (String.equal s dst))
+  |> List.map ~f:(fun src -> vec_acc_combine ~prec ~lanes ~op ~dst ~src)
+
+(* The hardware-axis entry of the loop over [i] in this render, if the loop is
+   hardware-annotated. *)
+let find_hardware_axis ctx i =
+  List.find ctx.current_hardware_axes ~f:(fun a -> Indexing.equal_symbol a.Low_level.ha_index i)
+
+(* The entry of a loop the caller knows is hardware-annotated: [create_render_ctx] tabulates every
+   such loop of the kernel ({!Low_level.hardware_axes}), so a miss is an emitter bug. *)
+let hardware_axis_exn ctx i =
+  match find_hardware_axis ctx i with
+  | Some a -> a
+  | None ->
+      invalid_arg
+        ("C_syntax.pp_ll: hardware-annotated loop " ^ symbol_ident i
+       ^ " missing from this render context's hardware-axis table")
+
+(* The launch width of the workgroup's [.x] dimension: the largest extent among the slot-0 workgroup
+   axes, 1 when there are none. *)
+let workgroup_x_extent axes =
+  List.fold axes ~init:1 ~f:(fun m a ->
+      match a.Low_level.ha_kind with
+      | `Workgroup when a.Low_level.ha_slot = 0 -> max m a.Low_level.ha_extent
+      | _ -> m)
+
+(* The two warp-shuffle collectives, the cell-target warp reduce ([try_warp_reduce]) and the
+   scope-local lane all-reduce ([try_lane_all_reduce]), emit the same lane-level C: what follows is
+   that shared text, so the two cannot drift apart. *)
+
+(* [vname = combine(vname, ocannl_shfl_xor(vname, off))] for each stage of the butterfly over
+   [width] lanes ({!warp_shuffle_stages}). *)
+let shuffle_stages ~combine ~vname ~width =
+  let open PPrint in
+  separate hardline
+    (List.map (warp_shuffle_stages ~width) ~f:(fun off ->
+         string (vname ^ " = ")
+         ^^ combine (string vname) (string (Printf.sprintf "ocannl_shfl_xor(%s, %d)" vname off))
+         ^^ semi))
+
+(* A vectorized rendering's serial tail: the iterations past the last whole vector, through the
+   scalar [body]. *)
+let simd_tail_loop ~ivar ~to_ body =
+  let open PPrint in
+  string (Printf.sprintf "for (; %s <= %d; ++%s) {" ivar to_ ivar)
+  ^^ nest 2 (hardline ^^ body)
+  ^^ hardline ^^ string "}"
+
+(* The one storage classification this renderer makes: workgroup-shared when [compile_proc] placed
+   the node there, else device-resident when the placements materialize it, else a per-thread local
+   array. Both the binding-legality query (gh-ocannl-959) and the tile-MMA operand sites
+   (gh-ocannl-440, gh-ocannl-441) read it -- the latter by coercing to {!mma_space}, which the tags
+   are spelled to match and which adds only [`Fragment]. *)
+let thread_storage ctx tn : Low_level.thread_storage =
+  if Set.mem ctx.current_workgroup_shared tn then `Shared
+  else if
+    Tn.Placements.is_materialized_force ctx.current_placements tn (Site "959:thread-storage-class")
+  then `Device
+  else `Thread
+
+(* Keep the virtual query first: both force predicates may settle an undecided placement, and a
+   virtual node is not a local array even though [thread_storage] would classify its lack of a
+   materialized buffer as [`Thread]. *)
+let is_local ctx tn =
+  let plc = ctx.current_placements in
+  (not (Tn.Placements.is_virtual_force plc tn (Site "431:is-local-virtual-query")))
+  && not (Tn.Placements.is_materialized_force plc tn (Site "432:is-local-materialized-query"))
+
+(* After an update to the guarded localized accumulator [id] (gh-ocannl-2500), the line raising its
+   flag, so the closing store knows the guard let at least one update through; nothing for an
+   unguarded one. *)
+let touched_epilogue ctx (id : Low_level.scope_id) =
+  match Hashtbl.find ctx.touched_flags id.scope_id with
+  | Some (flag, _) -> PPrint.(hardline ^^ string (flag ^ " = 1;"))
+  | None -> PPrint.empty
+
+let refuse_unseparated_thread_write ctx ~site ~(deferred : Indexing.symbol list) =
+  let thread s = List.Assoc.find ctx.current_thread_axes s ~equal:Indexing.equal_symbol in
+  let deferred s = List.mem deferred s ~equal:Indexing.equal_symbol in
+  match
+    Low_level.unseparated_thread_write ~active:ctx.current_active_slots ~thread ~deferred
+      ~storage:(thread_storage ctx) ctx.current_kernel_llc
+  with
+  | None -> ()
+  | Some (tn, idcs, why) ->
+      let cell =
+        Tn.debug_name tn ^ "["
+        ^ String.concat_array ~sep:", " (Array.map idcs ~f:Affine.axis_index_to_string)
+        ^ "]"
+      in
+      raise
+        (Schedule_outcome.Cause_at
+           ( Schedule_outcome.Backend_codegen,
+             Schedule_outcome.Illegal_schedule
+               {
+                 check = "hardware_binding_race";
+                 detail =
+                   site ^ " writes " ^ cell ^ " from more than one thread: " ^ why
+                   ^ ". A store to storage the threads share must own its cell: every active \
+                      hardware slot needs a bound loop enclosing it, and the cell's index map has \
+                      to separate those loops' symbols over every loop symbol in scope. Mentioning \
+                      an axis is not separating it (acc[i + j] under two bound axes collides); a \
+                      guard pinning an axis to a literal is one thread along that axis alone, and \
+                      a cell it pins may not be touched by other threads from other statements. \
+                      Keep the loop Serial, index the cell by the thread, or stage per-thread \
+                      cells with a pinned final store (gh-ocannl-959)";
+               } ))
+
+let swizzle_of ctx tn = Map.find ctx.current_swizzled tn
+let is_swizzled ctx tn = Option.is_some ((swizzle_of ctx) tn)
+let is_pipelined ctx tn = Map.mem ctx.current_pipelined tn
+
+(* Elements per 16-byte unit for [Low_level.Swizzle_b128]: [u] and its log, with [units] the
+   (power-of-two, checked by [Schedule.Stage]) count of units in one row of [c] elements. *)
+let b128_units ~prec ~c =
+  let u = 16 / Ops.prec_in_bytes prec in
+  (u, Int.floor_log2 u, c / u)
+
+(* The flat-offset rendering for an element access of [tn]'s buffer: row-major [pp_array_offset],
+   except for swizzled nodes, where the minor-axis index is permuted per row against the low bits of
+   the linearized row prefix [P] — a bijection, so all-element traversals (zeroing) and matched
+   read/write pairs are unaffected while same-column accesses from consecutive rows land in distinct
+   shared-memory banks. Two granularities (gh-ocannl-481 item 3, D1):
+
+   - [Swizzle_elem]: [P*C + col] becomes [P*C + (col ^ (P & (C-1)))], [C] the minor dim. -
+   [Swizzle_b128]: the column's 16-byte-unit index is XORed instead, the offset within the unit
+   untouched — [P*C + (((col/u ^ (P & (U-1))) * u) + col%u)] with [u] elements per unit and [U]
+   units per row. Whole 16-byte units stay contiguous and 16-byte-aligned, which is what makes the
+   layout simultaneously bank-de-conflicted and [ldmatrix]-loadable.
+
+   The prefix expression is emitted twice; downstream C compilers CSE it. *)
+let pp_tn_offset ctx tn (idcs, dims) =
+  let open PPrint in
+  let n = Array.length idcs in
+  match (swizzle_of ctx) tn with
+  | None -> pp_array_offset (idcs, dims)
+  | Some _ when n < 2 -> pp_array_offset (idcs, dims)
+  | Some kind -> (
+      let c = dims.(n - 1) in
+      let prefix_doc =
+        pp_array_offset (Array.sub idcs ~pos:0 ~len:(n - 1), Array.sub dims ~pos:0 ~len:(n - 1))
+      in
+      let col_doc = pp_axis_index idcs.(n - 1) in
+      let col_doc = if PPrint.is_empty col_doc then string "0" else col_doc in
+      if PPrint.is_empty prefix_doc then col_doc
+      else
+        let row_base = parens prefix_doc ^^ string (" * " ^ Int.to_string c ^ " + ") in
+        match kind with
+        | Low_level.Swizzle_elem ->
+            row_base
+            ^^ parens
+                 (parens col_doc ^^ string " ^ "
+                 ^^ parens (parens prefix_doc ^^ string (" & " ^ Int.to_string (c - 1))))
+        | Low_level.Swizzle_b128 ->
+            let u, ushift, units = b128_units ~prec:(Lazy.force tn.Tn.storage_prec) ~c in
+            (* C binds [+] tighter than [<<], so the shifted unit index needs its own parens. *)
+            let unit_idx =
+              parens
+                (parens (parens col_doc ^^ string (" >> " ^ Int.to_string ushift))
+                ^^ string " ^ "
+                ^^ parens (parens prefix_doc ^^ string (" & " ^ Int.to_string (units - 1))))
+            in
+            row_base
+            ^^ parens
+                 (parens (unit_idx ^^ string (" << " ^ Int.to_string ushift))
+                 ^^ string " + "
+                 ^^ parens (parens col_doc ^^ string (" & " ^ Int.to_string (u - 1)))))
+
+(* Whether an operand's storage layout is one the intrinsic arms can be handed: [`Plain] and
+   [`Swizzled_b128] are (the latter only when the access is reconstructible from the pointer and
+   leading dimension alone — see {!type-mma_layout}), everything else names its decline reason. *)
+let operand_layout ctx tn ~ld ~idcs ~dims : [ mma_layout | `Decline of string ] =
+  Low_level.mma_operand_layout ((swizzle_of ctx) tn) ~ld ~idcs ~dims
+
+(* An operand tuple carrying a decline reason cannot be handed to an emission hook. *)
+let narrow_operand (ptr, ld, space, layout) : mma_operand option =
+  match layout with
+  | `Decline _ -> None
+  | (`Plain | `Swizzled_b128) as layout -> Some (ptr, ld, space, layout)
+
+let narrow_source (ld, space, layout) : mma_source option =
+  match layout with
+  | `Decline _ -> None
+  | (`Plain | `Swizzled_b128) as layout -> Some (ld, space, layout)
+
+(* An addressed operand splits into what the hooks decide by and the address itself. *)
+let operand_source ((_, ld, space, layout) : mma_operand) : mma_source = (ld, space, layout)
+let operand_ptr ((ptr, _, _, _) : mma_operand) = ptr
+
+let operand_decline (_, _, _, layout) =
+  match layout with `Decline reason -> Some reason | `Plain | `Swizzled_b128 -> None
+
+let declinef ctx fmt =
+  Printf.ksprintf
+    (fun s ->
+      if Lazy.force log_declines then
+        Stdlib.Printf.eprintf "declined: %s: %s\n%!" ctx.current_kernel_name s)
+    fmt
+
+(* Shared traversal for the pool-parallel Grid analyses below: fires [access] for every tensor-node
+   access event in program order (a [Set]'s right-hand side fires before its write). [Tile_mma] is
+   traversed through its scalar [fallback]: every rendering of the statement (intrinsics, register
+   tiling, lane-0 fallback) touches exactly the fallback's tensors over the fallback's index ranges,
+   so the fallback IS the statement's access footprint. [on_stmt] observes the statement-level
+   events the locals analysis keys on (opaque statements, scope declarations). [kind] tells the
+   affine queries how to interpret the index vector: [`Whole] for accesses whose cells are not
+   statically known ([Zero_out]'s every-cell write, data-dependent [Set_dynamic]/[Get_dynamic]
+   slots, fired with empty indices), [`Vec length] for vectorized writes whose index vector is the
+   base of a [length]-cell run ({!Affine.vec_view}). *)
+let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
+  let rec go () (llc : Low_level.t) =
+    match llc with
+    | Low_level.Staged_compilation _ | Workgroup_barrier -> on_stmt `Opaque
+    | Scan_loop { carried; body; _ } ->
+        (* The carried pair is declared by the construct itself, so under a pool-rendered [Grid]
+           body it is per-chunk storage like a [Declare_local] there. *)
+        List.iter carried ~f:(fun c ->
+            on_stmt (`Declare_local c.Low_level.prev);
+            on_stmt (`Declare_local c.Low_level.next);
+            go_sc () c.Low_level.init);
+        go () body
+    | Zero_out tn -> access ~write:true ~kind:`Whole tn [||]
+    | Set { tn; idcs; _ } ->
+        descend llc;
+        access ~write:true ~kind:`Exact tn idcs
+    | Set_dynamic { tn; _ } ->
+        descend llc;
+        access ~write:true ~kind:`Whole tn [||]
+    | Set_from_vec { tn; idcs; length; _ } ->
+        descend llc;
+        access ~write:true ~kind:(`Vec length) tn idcs
+    | Set_local (id, _) ->
+        on_stmt (`Set_local id);
+        descend llc
+    | Declare_local { id; _ } -> on_stmt (`Declare_local id)
+    (* Exhaustive on statement effects so a new constructor forces a Grid-safety decision while
+       shared child descent stays in [fold_stmt_children]. *)
+    | Noop | Comment _ | Seq _ | For_loop _ | If _ | Tile_mma _ -> descend llc
+  and go_sc () (llsc : Low_level.scalar_t) =
+    (match llsc with
+    | Local_scope { id; _ } -> on_stmt (`Declare_local id)
+    | Get (tn, idcs) -> access ~write:false ~kind:`Exact tn idcs
+    | Get_dynamic { tn; _ } -> access ~write:false ~kind:`Whole tn [||]
+    (* Exhaustive on scalar buffer reads so a new read form cannot slip past
+       [parallel_grid_safe]. *)
+    | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ | Unop _
+    | Binop _ | Ternop _ ->
+        ());
+    Low_level.fold_scalar_children ~stmt:go ~scalar:go_sc ~init:() llsc
+  and descend llc = Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc in
+  go () root
+
+(* Per-local access info under a candidate pool-parallel Grid loop's body. *)
+type grid_local_info = {
+  gl_tn : Tn.t;
+  mutable gl_written : bool;
+  mutable gl_accs : (bool * [ `Exact | `Whole | `Vec of int ] * Indexing.axis_index array) list;
+  mutable gl_count : int;
+}
+
+(* The privatization rule's write-dominance check: whether [tn]'s FIRST access (program order) under
+   [body] is a standalone covering write — a [Zero_out], or an unguarded [Set] nest that rewrites
+   the whole array and COMPLETES before any other access to [tn] executes. The completion
+   requirement is structural (Codex P2 on PR #159): the covering [Set]'s per-axis coverage may only
+   use loops that enclose NO other access to [tn] — descending from the body root, a loop stays
+   usable while every access to [tn] in scope sits inside one child statement, and once siblings
+   share the level (e.g. the pack nest followed by its consumer), the loops collected so far are
+   discarded and coverage must come from the write's own nest. A write like [for x { tmp[x] = ..;
+   use tmp[y] }] therefore declines: its only coverage loop [x] also interleaves the reads, which
+   under per-chunk storage would observe missing prior iterations at chunk boundaries. Coverage per
+   axis: a fresh usable-loop symbol of matching extent, or a mixed-radix affine combination of such
+   symbols, each symbol used once across the index vector — the nest then enumerates every cell.
+   Extra enclosing usable loops merely repeat the covering nest (required non-degenerate, or the
+   write never executes). *)
+let first_access_standalone_covering (tn : Tn.t) (body : Low_level.t) : bool =
+  let count_accesses (llc : Low_level.t) =
+    let c = ref 0 in
+    iter_local_accesses llc
+      ~access:(fun ~write:_ ~kind:_ tn2 _ -> if tn2.Tn.uid = tn.Tn.uid then Int.incr c)
+      ~on_stmt:(fun _ -> ());
+    !c
+  in
+  let touches llc = count_accesses llc > 0 in
+  let dims = Lazy.force tn.Tn.dims in
+  (* Coverage by affine query ({!Affine.covers_box}): the nest enumerates every cell exactly once.
+     Only the usable [loops] participate as the box environment — coverage through a loop that
+     interleaves other accesses to [tn] must not count (see the completion requirement above). *)
+  let covering ~loops (idcs : Indexing.axis_index array) =
+    let range s =
+      List.find_map loops ~f:(fun (s', from_, to_) ->
+          if Indexing.equal_symbol s s' then Some (from_, to_) else None)
+    in
+    Affine.covers_box ~range (Affine.view ~dims idcs)
+  in
+  let rec stmt (llc : Low_level.t) ~loops =
+    match llc with
+    | Low_level.Seq _ -> level (Low_level.flat_lines [ llc ]) ~loops
+    | For_loop { index; from_; to_; body; _ } ->
+        to_ >= from_ && level (Low_level.flat_lines [ body ]) ~loops:((index, from_, to_) :: loops)
+    | Zero_out tn2 -> tn2.Tn.uid = tn.Tn.uid
+    | Set { tn = tn2; idcs; _ } ->
+        (* [count_accesses = 1]: the write itself, so the right-hand side does not read [tn] (a
+           read-modify-write is not a covering first access). *)
+        tn2.Tn.uid = tn.Tn.uid && count_accesses llc = 1 && covering ~loops idcs
+    (* [If] = guarded (partial coverage); dynamic/vector writes, [Tile_mma] operand traffic and a
+       scan's serial trajectory are conservatively never covering. *)
+    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | If _ | Set_dynamic _
+    | Set_from_vec _ | Set_local _ | Declare_local _ | Tile_mma _ | Scan_loop _ ->
+        false
+  and level stmts ~loops =
+    match List.filter stmts ~f:touches with
+    | [] -> false
+    | [ only ] -> stmt only ~loops
+    | first :: _ :: _ ->
+        (* Later siblings access [tn] too: they run after [first] completes, but the loops collected
+           so far re-run them interleaved with [first] — coverage must come from [first]'s own
+           nest. *)
+        stmt first ~loops:[]
+  in
+  level (Low_level.flat_lines [ body ]) ~loops:[]
+
+(* The heap form of {!local_array_decl}. *)
+let heap_local_decl ~typ ~ident ~zero_init (tn : Tn.t) : PPrint.document =
+  PPrint.separate_map PPrint.hardline PPrint.string
+    (heap_local_lines ~typ ~ident ~elems:(Tn.num_elems tn) ~zero_init)
+
+(* A [Zero_out] loop is redundant when the array's declaration already initializes it with [= {0}].
+   That happens for local (non-virtual, non-materialized) declarations whose traced node has
+   [zero_initialized_by_code = true]; see [compile_proc]'s [local_decls]. Materialized (on-device)
+   nodes do NOT get [= {0}] (allocation handles zeroing, and is skipped exactly when
+   [zero_initialized_by_code] is true), so their [Zero_out] loop must be kept. *)
+let zero_out_loop_redundant ctx tn =
+  let traced_store = ctx.current_traced_store in
+  match Hashtbl.find traced_store tn with
+  | Some node ->
+      let plc = ctx.current_placements in
+      node.Low_level.zero_initialized_by_code
+      && (not (Tn.Placements.is_virtual_force plc tn (Site "337:zero-out-loop-redundant")))
+      && Poly.equal ((thread_storage ctx) tn) `Thread
+  | None -> false
+
+(* A covering zero initializer immediately before a statement can be forwarded into that statement's
+   localized serial accumulator when the statement owns every cell it closes. The affine check below
+   establishes the dead-store side of the rewrite; [try_localize_serial_reduce] marks the seed
+   consumed only after the localization itself has succeeded. Keeping those two decisions separate
+   is load-bearing: a vector/SIMD rendering or any localizer refusal still needs the original
+   initializer and opening node read. *)
+let localized_zero_seed_candidate tn next =
+  Option.map (Low_level.zero_seed_candidate tn next) ~f:(fun (write, repeated) ->
+      { lzs_tn = tn; lzs_idcs = write.Affine.a_map; lzs_repeated = repeated; lzs_consumed = false })
+
+(* Take one top-level statement without flattening the suffix. Optimized programs are commonly
+   right-associated [Seq] trees, so this is constant work there; a left-associated prefix costs only
+   the depth of that prefix and the residual tree retains the original suffix wholesale. *)
+let rec take_first_statement = function
+  | Low_level.Seq (left, right) ->
+      let first, left_rest = take_first_statement left in
+      let rest =
+        match left_rest with None -> right | Some left_rest -> Low_level.Seq (left_rest, right)
+      in
+      (first, Some rest)
+  | statement -> (statement, None)
+
+(* gh-487: the buffer-selection term of a software-pipelined tile, prepended to the intra-copy
+   offset ([pp_tn_offset] / [pp_array_offset]) at every access site. Reads select the copy the
+   schedule loaded for the current rotor iteration ([rotor % depth]); writes select the copy being
+   loaded for the next one ([(rotor + 1) % depth]) — the schedule emits the in-loop load nest one
+   iteration ahead — except the prologue load before the rotor loop, which fills copy 0 (matching
+   the first iteration's read of [from_ % depth = 0]; the rendering point's position relative to the
+   rotor loop is exactly [serial_loop_stack] membership, [from_ = 0] by the tile loops' validation).
+   This is the renderer half of the transform's bitwise-identity argument: the IR keeps single-copy
+   indices, and every read resolves to the copy holding exactly the values the unpipelined form
+   would read. *)
+let pp_pipelined_rotation ctx ~is_write tn =
+  let open PPrint in
+  match Map.find ctx.current_pipelined tn with
+  | None -> empty
+  | Some { Low_level.pt_depth; pt_rotor } ->
+      if List.mem !(ctx.serial_loop_stack) pt_rotor ~equal:Indexing.equal_symbol then
+        let counter =
+          if is_write then parens (pp_symbol pt_rotor ^^ string " + 1") else pp_symbol pt_rotor
+        in
+        parens (counter ^^ string (" % " ^ Int.to_string pt_depth))
+        ^^ string (" * " ^ Int.to_string (Tn.num_elems tn) ^ " + ")
+      else if is_write then (* The prologue load: copy 0 at offset 0. *) empty
+      else
+        (* No copy of the rotating buffer is the right one here: outside the rotor loop there is no
+           rotor value to select with. A schedule that puts such a read there is one this renderer
+           cannot express, so it is a typed decline rather than a bare [invalid_arg]: reached as a
+           tuner candidate (a pipelined twin surviving into a beam round), an untyped exception is
+           classified [Fatal] under [strict_failure_classification] and ends the whole search. At
+           the public [Context.compile] boundary [Schedule_outcome.raise_cause] still renders it as
+           the same [Invalid_argument] carrying this message. Since gh-ocannl-1231
+           [Schedule.op_legality] refuses the moves that produce such a read
+           ([Schedule.pipeline_violation] states this fact and the rotor-Serial one below over the
+           applied IR), so this is the backstop for schedules that bypass the oracle — and the
+           decline is built from the oracle's own typed reason, so the two cannot drift apart in
+           wording. *)
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule.pipeline_violation_cause ~site:"C_syntax"
+                 (Schedule.Read_outside_rotor { tile = tn; rotor = pt_rotor }) ))
+
+let record_store_render ctx (tn : Tn.t) ~reads rendering =
+  if !(ctx.render_census_enabled) then
+    ctx.render_store_census :=
+      { kernel = ctx.current_kernel_name; tn_uid = tn.Tn.uid; rendering; reads }
+      :: !(ctx.render_store_census)
+
+let reads_of_uids uids : (int * int) list =
+  let counts = Hashtbl.create (module Int) in
+  List.iter uids ~f:(fun uid ->
+      Hashtbl.update counts uid ~f:(function None -> 1 | Some n -> n + 1));
+  Hashtbl.to_alist counts |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
+
+type loop_ctx = {
+  i : Indexing.symbol;
+  from_ : int;
+  to_ : int;
+  body : Low_level.t;
+  axis : Low_level.axis_type;
+  in_loop : bool;
+  censusing : bool;
+}
+
+(* Witness that a [For_loop] arm recorded its {!loop_rendering} in the per-level census before
+   rendering its body: every branch of [For_loop] returns this type, so a new loop rendering arm
+   cannot be added without naming its constructor. *)
+type rendered_loop = Rendered_loop of PPrint.document
+
+let record_loop_render ctx (loop : loop_ctx) rendering =
+  if !(ctx.render_census_enabled) then
+    ctx.render_loop_census :=
+      {
+        kernel = ctx.current_kernel_name;
+        axis = loop.axis;
+        in_peel_scope = !(ctx.peel_scope_depth) > 0;
+        rendering;
+      }
+      :: !(ctx.render_loop_census)
+
+let render_loop ctx loop rendering f =
+  record_loop_render ctx loop rendering;
+  Rendered_loop (f ())
+
+let without_render_census ctx f =
+  let saved = !(ctx.render_census_enabled) in
+  ctx.render_census_enabled := false;
+  Exn.protect ~f ~finally:(fun () -> ctx.render_census_enabled := saved)
+
+let record_read_render ctx (tn : Tn.t) =
+  if !(ctx.render_census_enabled) then
+    match !(ctx.render_stmt_reads) with Some acc -> acc := tn.Tn.uid :: !acc | None -> ()
+
+(* Capture the direct reads emitted while rendering a sub-expression, keeping them in the enclosing
+   statement's read list (the expression itself is emitted once) and returning them so callers that
+   replay the rendered document (such as hoisted scope guards) can charge each replayed emission. *)
+let capture_expr_reads ctx f =
+  if not !(ctx.render_census_enabled) then (f (), [])
+  else
+    match !(ctx.render_stmt_reads) with
+    | None -> (f (), [])
+    | Some outer ->
+        let buf = ref [] in
+        ctx.render_stmt_reads := Some buf;
+        let res = Exn.protect ~f ~finally:(fun () -> ctx.render_stmt_reads := Some outer) in
+        let reads = !buf in
+        outer := reads @ !outer;
+        (res, reads)
+
+let capture_stmt_reads ctx f =
+  if not !(ctx.render_census_enabled) then (f (), [])
+  else
+    let saved = !(ctx.render_stmt_reads) in
+    let buf = ref [] in
+    ctx.render_stmt_reads := Some buf;
+    let r = Exn.protect ~f ~finally:(fun () -> ctx.render_stmt_reads := saved) in
+    (r, !buf)
+
+(* Roll back speculative read-census entries recorded during an attempted rendering (such as
+   [try_vectorize] / [try_vectorize_reduce]'s [uniform_scalar] calls) if that rendering declines and
+   returns [None] or raises. *)
+let with_speculative_reads ctx f =
+  match !(ctx.render_stmt_reads) with
+  | None -> f ()
+  | Some acc -> (
+      let saved = !acc in
+      match f () with
+      | Some _ as r -> r
+      | None ->
+          acc := saved;
+          None
+      | exception e ->
+          acc := saved;
+          raise e)
+
+let capture_render_census ctx f =
+  let saved_loops = !(ctx.render_loop_census)
+  and saved_stores = !(ctx.render_store_census)
+  and saved_reads = !(ctx.render_stmt_reads) in
+  let read_buf = if !(ctx.render_census_enabled) then Some (ref []) else None in
+  ctx.render_loop_census := [];
+  ctx.render_store_census := [];
+  ctx.render_stmt_reads := read_buf;
+  match f () with
+  | result ->
+      let captured_loops = !(ctx.render_loop_census)
+      and captured_stores = !(ctx.render_store_census)
+      and captured_reads = match read_buf with Some r -> !r | None -> [] in
+      ctx.render_loop_census := saved_loops;
+      ctx.render_store_census := saved_stores;
+      ctx.render_stmt_reads := saved_reads;
+      (result, captured_loops, captured_stores, captured_reads)
+  | exception e ->
+      ctx.render_loop_census := !(ctx.render_loop_census) @ saved_loops;
+      ctx.render_store_census := !(ctx.render_store_census) @ saved_stores;
+      ctx.render_stmt_reads := saved_reads;
+      raise e
+
+let classify_set_store ctx ~(tn : Tn.t) ~(reads : (int * int) list) (llsc : Low_level.scalar_t) :
+    store_rendering =
+  let reads_target = Option.value (List.Assoc.find reads ~equal:Int.equal tn.Tn.uid) ~default:0 in
+  let rec has_where_update ~scope_id (c : Low_level.t) =
+    match c with
+    | Low_level.Set_local (id, Ternop (Ops.Where, _, _, _)) -> id.Low_level.scope_id = scope_id
+    | other ->
+        Low_level.exists_stmt_children ~stmt:(has_where_update ~scope_id)
+          ~scalar:(fun _ -> false)
+          other
+  in
+  match llsc with
+  | Low_level.Local_scope { id; body; mint; _ } ->
+      Store_from_scope
+        {
+          mint;
+          peeled = Hash_set.mem ctx.peeled_scope_ids id.Low_level.scope_id;
+          reads_target;
+          has_where_update = has_where_update ~scope_id:id.Low_level.scope_id body;
+        }
+  | _ -> if reads_target > 0 then Store_rmw { reads_target } else Store_plain
+
+let record_classified_store ctx ~tn ~reads llsc =
+  if !(ctx.render_census_enabled) then
+    let rendering = classify_set_store ctx ~tn ~reads llsc in
+    record_store_render ctx tn ~reads rendering
+
+(* gh-ocannl-2500: a guarded localized accumulator ({!Low_level.guarded_accum_scope}) must not write
+   back an untouched cell. Returns [(id, flag_name)] so the [Set] arm declares [int flag_name = 0;],
+   every update to [id] after its opening [Set_local] sets [flag_name = 1;], and the closing store
+   runs only under [if (flag_name)]. *)
+let guarded_accum_scope ~tn ~idcs (llsc : Low_level.scalar_t) =
+  Option.map (Low_level.guarded_accum_scope ~tn ~idcs llsc) ~f:(fun id ->
+      (id, derived_name acc_touched_derivation (Int.to_string id.Low_level.scope_id)))
+
+exception Vectorization_declined
+
+(* gh-ocannl-1473: the order the kernel's [traced_store] entries are emitted in -- parameters, the
+   Metal pool-slot table, local declarations. First the entries the code touches, in the order it
+   first touches them ({!Low_level.touched_tns_in_order}); then any it does not (only a kernel
+   holding a [Staged_compilation] callback declares those) in node-creation order. Neither depends
+   on hash-table traversal, whose order follows the nodes' uids: two fresh builds of one program
+   mint different uids for the same nodes, and a traversal of the store listed them differently, so
+   the two builds emitted different kernels (most visibly, Metal bound its pool slots in a different
+   order). The second part's creation order is reproduced by a fresh build too, which constructs its
+   nodes in the same order. *)
+let store_order ~touched_tns ~(traced_store : Low_level.traced_store) =
+  let touched = List.filter touched_tns ~f:(Hashtbl.mem traced_store) in
+  let seen = Hash_set.of_list (module Tn) touched in
+  let untouched =
+    Hashtbl.keys traced_store
+    |> List.filter ~f:(fun tn -> not (Hash_set.mem seen tn))
+    |> List.sort ~compare:Tn.compare
+  in
+  (touched, untouched)
+
 module C_syntax (B : C_syntax_config) = struct
+  (* The rendering context and these two renderers do not depend on [B]; the functor's signature
+     carries them for its callers. *)
+  type nonrec render_ctx = render_ctx
+
+  let doc_to_string = doc_to_string
+  let vec_acc_fma = vec_acc_fma
+
   (* The backend's renderings must implement the operand-evaluation contract that
      [Low_level.affine_accesses] and both [Cost_model] walks read off {!Ops.binop_conditionality} /
      {!Ops.ternop_conditionality} -- checked here, once per functor application, rather than in a
@@ -2985,43 +4389,6 @@ module C_syntax (B : C_syntax_config) = struct
             Ops.ternop_conditionality:\n"
           ^ String.concat ~sep:"\n" violations)
 
-  (* gh-ocannl-1669: the lines declaring a heap [Local] array of [elems] [typ]s under [ident] (over-
-     allocate by the alignment, round the pointer up), and the one freeing it. Ahead of
-     [ident_blacklist], which reserves what they emit ({!heap_local_idents}). *)
-  let heap_local_lines ~typ ~ident ~elems ~zero_init =
-    let raw = derived_name heap_local_derivation ident in
-    let align = Ops.buffer_alignment in
-    let size = Printf.sprintf "(size_t)%d * sizeof(%s) + %d" elems typ align in
-    [
-      Printf.sprintf "void * const %s = %s;" raw
-        (if zero_init then "calloc(1, " ^ size ^ ")" else "malloc(" ^ size ^ ")");
-      Printf.sprintf "if (!%s) abort();" raw;
-      Printf.sprintf "%s * const %s = (%s *)(((uintptr_t)%s + %d) & ~(uintptr_t)%d);" typ ident typ
-        raw (align - 1) (align - 1);
-    ]
-
-  let heap_local_free_line ident =
-    Printf.sprintf "free(%s);" (derived_name heap_local_derivation ident)
-
-  (* The names the heap declarations emit ([malloc], [free], [uintptr_t], ...), harvested from the
-     rendering itself over a placeholder node, so a tensor node never takes one and shadows the call
-     (the identifier rule of {!op_syntax_idents}). *)
-  let heap_local_idents ~typ =
-    List.concat_map
-      (heap_local_free_line "?"
-      :: List.concat_map [ true; false ] ~f:(fun zero_init ->
-          heap_local_lines ~typ ~ident:"?" ~elems:1 ~zero_init))
-      ~f:extract_idents
-    |> List.dedup_and_sort ~compare:String.compare
-
-  let serial_scratch_ident = "ocannl_serial_scratch"
-
-  (* gh-ocannl-678: per-workgroup shared-tile byte poisoning emitted under serial workgroup
-     lowering, harvested into [ident_blacklist] so a tensor labeled [memset] cannot shadow it. *)
-  let shared_poison_line ~ident ~total_bytes =
-    Printf.sprintf "memset(%s, 0xff, %d);" ident total_bytes
-
-  let shared_poison_idents = extract_idents (shared_poison_line ~ident:"?" ~total_bytes:0)
   let serial_workgroup_lowering = not (has_workgroup_staging (module B))
 
   (* Identifiers a tensor node's code name must not take: what the backend declares reserved (the
@@ -3218,37 +4585,6 @@ module C_syntax (B : C_syntax_config) = struct
     let prefix, suffix = B.convert_precision ~from:pow_prec ~to_:prec in
     group (string prefix ^^ call ^^ string suffix)
 
-  (* Whether an operand's own expression -- not a hoisted [Local_scope] body, which renders as
-     statements of its own -- holds a NaN [Constant]. *)
-  let rec holds_nan_literal (s : Low_level.scalar_t) =
-    match s with
-    | Constant c -> Float.is_nan c
-    | Local_scope _ -> false
-    | other ->
-        Low_level.exists_scalar_children ~stmt:(fun _ -> false) ~scalar:holds_nan_literal other
-
-  (* gh-ocannl-2400: whether [llc] is a single-threaded serial-loop kernel (contains at least one
-     [Serial] loop and no hardware-parallel [Grid] / [Workgroup] / [Workgroup_reduce] loop). *)
-  let is_serial_loop_kernel (llc : Low_level.t) =
-    let has_serial = ref false and has_parallel = ref false in
-    let rec scan () (l : Low_level.t) =
-      match l with
-      | For_loop { axis = Serial; body; _ } ->
-          has_serial := true;
-          scan () body
-      | For_loop { axis = Grid | Workgroup | Workgroup_reduce; body; _ } ->
-          has_parallel := true;
-          scan () body
-      (* [If.cond], [Scan_loop.carried] and [Tile_mma.fallback] are not entered. *)
-      | If { body; _ } | Scan_loop { body; _ } -> scan () body
-      | Tile_mma _ -> ()
-      | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:scan_scalar ~init:() other
-    and scan_scalar () (s : Low_level.scalar_t) =
-      Low_level.fold_scalar_children ~stmt:scan ~scalar:scan_scalar ~init:() s
-    in
-    scan () llc;
-    !has_serial && not !has_parallel
-
   (* gh-ocannl-1622: blending needs a spelling at the compute precision and permission to evaluate
      every arm. Both the expression and the scope-order oracle use this decision. *)
   let blend_for ~serial_loop_kernel prec ~cond ~arms =
@@ -3334,13 +4670,6 @@ module C_syntax (B : C_syntax_config) = struct
     Low_level.Scope_order.gate
       ~key:(Gate { op; prec; first = v1; first_prec })
       ~payload ~v1 ~cond_defs:d1 d2
-
-  (* gh-ocannl-2145: a short-circuiting select's arm definitions run under its condition [cond],
-     rendered at [cond_prec]. *)
-  let guard_arms ?(unconverted = false) ~cond ~cond_prec ~v1 ~cond_defs d2 d3 =
-    Low_level.Scope_order.arms
-      ~key:(Select { cond = v1; prec = cond_prec; unconverted })
-      ~payload:cond ~v1 ~cond_defs d2 d3
 
   (* gh-ocannl-2213: whether a [Where] or a blendable gate at [prec] short-circuits -- the one
      decision [pp_scalar_op_at] renders by and {!scope_order_oracle} hands the scope emission
@@ -3595,189 +4924,6 @@ module C_syntax (B : C_syntax_config) = struct
 
   let census = scope_census B.procs
 
-  (* The precision a scope-local scalar is declared, written and read at. The rng carve-out takes
-     precedence: a scope whose value consumes an RNG conversion is pinned to the storage precision
-     wholesale (gh-ocannl-517), reduction-shaped or not -- and so is a scan's carried state
-     (gh-ocannl-696), whose node's precision is the recurrence's semantics. *)
-  type volatility_event = Accumulation of Low_level.scope_id | Site of volatility_site
-
-  type active_mma_accumulator =
-    | Active_fragment of Tn.t * string
-    | Active_target of Tn.t * Tn.t * mma_operand
-
-  type localized_zero_seed = {
-    lzs_tn : Tn.t;
-    lzs_idcs : Indexing.axis_index array;
-    lzs_repeated : Indexing.symbol list;
-    mutable lzs_consumed : bool;
-  }
-
-  type render_ctx = {
-    grid_census : grid_entry list ref;
-    grid_census_enabled : bool ref;
-    grid_pool_available : bool ref;
-    volatility_requested : bool ref;
-    volatility_census : (string * volatility_site) list ref;
-    volatility_census_enabled : bool ref;
-    peel_census : (string * peel_site) list ref;
-    peel_census_enabled : bool ref;
-    render_census_enabled : bool ref;
-    render_loop_census : loop_render_entry list ref;
-    render_store_census : store_render_entry list ref;
-    render_stmt_reads : int list ref option ref;
-    peel_scope_depth : int ref;
-    peeled_scope_ids : int Hash_set.t;
-    touched_flags : (int, string * bool ref) Hashtbl.t;
-        (** Guarded localized accumulators currently being rendered, keyed by [scope_id]: the C flag
-            name and whether the opening [Set_local] to [id] has already been rendered
-            (gh-ocannl-2500). *)
-    mma_census : (string * mma_rendering) list ref;
-    mma_scope_census : string list ref;
-    mma_emitted_census : emitted_mma list ref;
-    mma_census_enabled : bool ref;
-    current_placements : Tn.Placements.t;
-        (** Set by [create_render_ctx]: the per-compilation-lineage placement resolution
-            (docs/design/context-scoped-memory-modes.md). Codegen both consults and settles
-            placements here -- never on the tnode. *)
-    current_traced_store : Low_level.traced_store;
-        (** Set by [create_render_ctx] so that [pp_ll] can consult per-node tracing info (e.g. to
-            elide a [Zero_out] loop that the declaration's [= {0}] already covers). *)
-    current_kernel_name : string;
-    serial_loop_kernel : bool;
-    touched_tns : Tn.t list;
-        (** Set once by [create_render_ctx]: {!Low_level.touched_tns_in_order} of this kernel's
-            rendered IR, reused by [store_order], outlined part-name disambiguation, and cache
-            keying. *)
-    store_order : Tn.t list * Tn.t list;
-        (** Set once by [create_render_ctx]: [(touched, untouched)] entries of
-            [current_traced_store] in canonical {!store_order}, reused by [derive_kparams] and
-            local-array declarations. *)
-    lane_selected_writes : Tn.t list;
-        (** Set once by [create_render_ctx]: {!Low_level.lane_selected_writes} of this kernel's
-            rendered IR, reused by [derive_kparams] and the pooled-pointer prologue. *)
-    inserted_collectives : Low_level.inserted_collective list Lazy.t;
-        (** Memoized once per kernel by [create_render_ctx]: {!Low_level.inserted_collectives} of
-            this kernel's rendered IR for [B.warp_size], forced by [try_lane_all_reduce] and
-            [try_warp_reduce] so non-reduction kernels skip the walk and reductions share one
-            result. *)
-    volatile_accumulation_reads : bool ref;
-        (** Whether scalar device loads at the current expression-rendering point must use the Metal
-            accumulation workaround. Bracketed narrowly by the two recognized accumulating-statement
-            arms below; in particular the opening read of a localized accumulator is outside it. *)
-    volatile_accumulation_scope_stack : int list ref;
-    volatile_read_observers : bool ref list ref;
-    volatile_accumulation_scopes : int Hash_set.t;
-    rendered_accumulation_scopes : int Hash_set.t;
-    volatility_events : volatility_event list ref;
-        (** Reverse emission order, like [volatility_census] itself. Accumulations stay symbolic
-            until the whole kernel body has rendered: a [Declare_local] precedes the lifted update
-            that decides whether it emitted a volatile read, while an inline [Local_scope] encloses
-            that update. Keeping one event stream preserves their order relative to device-memory
-            RMW sites in both forms. *)
-    current_hardware_axes : Low_level.hardware_axis_info list ref;
-        (** Set by [create_render_ctx]: the kernel's hardware-annotated loops with their positional
-            slots (docs/design/axis-types-for-loops.md §1/§5), consulted by [pp_ll]'s [For_loop]
-            case to render hardware index bindings. *)
-    current_loop_ranges : Affine.Loop_ranges.t ref;
-        (** Every symbol bound by a loop in the routine, with the hull of its iteration ranges. The
-            accumulator peel needs the COMPLEMENT: a guard symbol outside this set is bound outside
-            every loop -- a static index parameter, a runtime extent -- so it cannot select among an
-            enclosing level's iterations, which is what keeps gh-490's runtime-extent guard
-            ([i < s]) peelable. The ranges are what lets it ask whether the accumulated cell tells
-            two enclosing instances apart ([Affine.separates], gh-ocannl-721). *)
-    dominating_accum_guards : Low_level.scalar_arg list;
-        (** Guards that still enclose both transfers when a reduction is localized. *)
-    current_workgroup_shared : Set.M(Tn).t ref;
-        (** Set by [create_render_ctx]: nodes placed in workgroup-shared memory. Their declarations
-            carry [shared_decl_prefix] and cannot use [= {0}] (not allowed for
-            [__shared__]/[threadgroup]), so their [Zero_out] is never elided. *)
-    current_thread_axes : (Indexing.symbol * Low_level.thread_slot) list ref;
-        (** gh-ocannl-959: the legality of every binding this renderer emits, asked of the cells the
-            bound threads write ([Low_level.unseparated_thread_write]). Set by [create_render_ctx]:
-            [current_active_slots] is the launch's thread identity — the slots register-bound loops
-            of extent above one occupy; [current_thread_axes] is every bound loop with its slot:
-            those, plus the outermost Grid loops cc renders as pool chunks (a per-loop binding, so a
-            thread axis but not a launch slot); a [Workgroup_reduce] lane is a thread only where the
-            warp shuffle declines it, which its own rendering decides and asks ([try_warp_reduce]),
-            except on a backend with registers but no shuffle, where the lane is bound like a plain
-            axis and judged here. [current_kernel_llc] is the whole kernel, which both sites walk: a
-            store's judgement needs every loop and guard enclosing it. Storage the threads share is
-            device-resident (by the placements) or workgroup-shared; a per-thread local array is one
-            array per thread. Raised as a typed schedule cause: under the autotuner one candidate's
-            decline, and [Invalid_argument] at the [Context.compile] boundary
-            ([Schedule_outcome.exception_of_cause]). *)
-    current_active_slots : Low_level.thread_slot list ref;
-    current_kernel_llc : Low_level.t ref;
-    current_deferred_lanes : Indexing.symbol list ref;
-    current_simdgroup_fragments : Set.M(Tn).t ref;
-        (** Marked local accumulator tiles and the one currently being rendered by a backend
-            fragment scope. Outside such a scope they retain ordinary local-array semantics. *)
-    rendered_simdgroup_fragments : Set.M(Tn).t ref;
-        (** The marked fragments some recognized scope rendered through a backend hook, as intrinsic
-            fragments: their local arrays are not declared, unless the fragment is also in
-            [unscoped_simdgroup_fragments]. *)
-    unscoped_simdgroup_fragments : Set.M(Tn).t ref;
-        (** The marked fragments a [Tile_mma] rendered into outside a recognized scope, as the local
-            array (gh-ocannl-1342: e.g. the trailing copy of a scope a materializing [Unroll] of an
-            enclosing loop duplicated, beside a first copy rendered by the hook). *)
-    emitted_mma_triples : (Ops.prec * Ops.prec * Ops.prec) list ref;
-        (** The [(d, a, b)] storage triples of the tile-MMA emissions a backend hook accepted in
-            this kernel (gh-ocannl-1255): what [compile_proc] hands [mma_kernel_prologue], so the
-            kernel declares the scratch only an emitted scope reads. *)
-    current_swizzled : Low_level.swizzle_kind Map.M(Tn).t ref;
-        (** Set by [create_render_ctx]: nodes stored XOR-swizzled ([Schedule.Stage ~swizzle], see
-            {!Low_level.optimized.swizzled}). Scalar element accesses go through [pp_tn_offset]
-            below; renderings that assume row-major storage (contiguous vector loads/stores,
-            [Tile_mma] intrinsic / register-tiled / fragment paths) must decline these nodes. *)
-    widest_vector_bytes : int ref;
-        (** The widest GNU C vector a rendering that did not decline declared, in bytes: a kernel
-            past 32 carries [OCANNL_WIDE_VECTOR_KERNEL] (gh-ocannl-1103, [Builtins_cc] says why). *)
-    current_pipelined : Low_level.pipelined_tile Map.M(Tn).t ref;
-        (** Set by [create_render_ctx]: software-pipelined staged tiles
-            ([Schedule.Stage ~pipeline_depth], see {!Low_level.optimized.pipelined}), allocated as
-            [pt_depth] rotating copies with every element access offset by a buffer-selection term
-            ([pp_pipelined_rotation] below). Renderings that assume single-copy storage (contiguous
-            vector loads/stores, the register-tiled [Tile_mma] path) must decline these nodes; the
-            intrinsic [Tile_mma] arms are fine — their operand pointers carry the rotation term. *)
-    current_async_tiles : Set.M(Tn).t ref;
-        (** gh-487 phase 2: the pipelined tiles whose staging copies render asynchronously this proc
-            ([B.async_copy] provided, no kernel logging, element size the hardware can copy).
-            Decided once by [create_render_ctx]; membership drives both the [Set] case's copy
-            emission and the rotor loop's wait+barrier prefix, so the two can never disagree about
-            whether a wait is needed. *)
-    active_mma_accumulator : active_mma_accumulator option ref;
-    current_parallel_grid : Set.M(Indexing.Symbol).t ref;
-        (** Set by [create_render_ctx]: outermost [Grid] loops eligible for pool-backed parallel
-            rendering (docs/design/gh-ocannl-164.md), identified by index symbol. Empty unless
-            [B.parallel_grid_syntax] renders in parallel. *)
-    current_grid_private : Tn.t list Map.M(Indexing.Symbol).t ref;
-        (** Set by [create_render_ctx] alongside [current_parallel_grid]: per eligible [Grid]
-            symbol, the [Local]-placement tnodes privatized to per-chunk block-scope declarations
-            inside the outermost [Grid] loops binding that symbol (gh-ocannl-469, gh-ocannl-2324:
-            in-kernel packed operand tiles and masked fragments, including across sibling segments
-            of a [Schedule.Partition] or [full_block_split]). Each loop declares only the subset its
-            own body accesses; all of them are excluded from [compile_proc]'s function-scope
-            [local_decls]. *)
-    current_local_ptr_alias : Set.M(Tn).t ref;
-        (** Set by [create_render_ctx] alongside [current_parallel_grid]: [Local]-placement tnodes
-            kept at function scope but accessed inside a pool-parallel Grid loop rendered as a
-            blocks-extension [dispatch_apply] ([`Dispatch]). Blocks cannot refer to a declaration
-            with an array type, but they capture pointers by value, so [local_decls] declares these
-            behind a [const] pointer alias. Always empty for [`Openmp]/[`None]. *)
-    zero_out_seen : int Hash_set.t;
-        (** Tensor node ids whose [Zero_out] has already been encountered during the current [pp_ll]
-            traversal. Only the *first-touch* [Zero_out tn] is made redundant by the declaration's
-            [= {0}]; any later [Zero_out tn] (e.g. in [Zero_out tn; Set tn; Zero_out tn], or any
-            [Zero_out] reached inside a loop body) is a genuine re-zero and must still emit its
-            loop. Cleared per [compile_proc]. *)
-    current_localized_zero_seed : localized_zero_seed option ref;
-    serial_loop_stack : Indexing.symbol list ref;
-        (** Symbols of the serial [for] loops enclosing the current [pp_ll] rendering point
-            (innermost first): maintained by the serial loop renderings ([serial_loop]), consulted
-            by the [Set] case's [volatile_serial_accumulation] rule and by [pp_pipelined_rotation].
-        *)
-    accum_scope_ids : int Hash_set.t;
-  }
   (** One rendering owns every mutable traversal cell. Backend/procedure-family analyses above are
       immutable; codegen-minted accumulator scopes are copied into this context. *)
 
@@ -3929,45 +5075,6 @@ module C_syntax (B : C_syntax_config) = struct
      decision anyway. *)
   let scope_decl_type ctx (id : Low_level.scope_id) = B.typ_of_prec ((scope_prec_of ctx) id)
 
-  let wrap_conversion (pre, post) doc =
-    let open PPrint in
-    if String.is_empty pre && String.is_empty post then doc
-    else group (string pre ^^ doc ^^ string post)
-
-  let record_accumulation_scope ctx (id : Low_level.scope_id) =
-    if
-      !(ctx.volatility_census_enabled)
-      && Hash_set.mem ctx.accum_scope_ids id.scope_id
-      && not (Hash_set.mem ctx.rendered_accumulation_scopes id.scope_id)
-    then begin
-      Hash_set.add ctx.rendered_accumulation_scopes id.scope_id;
-      ctx.volatility_events := Accumulation id :: !(ctx.volatility_events)
-    end
-
-  let with_volatile_accumulation_reads ctx ?(scope_ids = []) enabled f =
-    let saved = !(ctx.volatile_accumulation_reads) in
-    let saved_scopes = !(ctx.volatile_accumulation_scope_stack) in
-    let saved_observers = !(ctx.volatile_read_observers) in
-    let emitted = ref false in
-    ctx.volatile_accumulation_reads := saved || enabled;
-    if enabled then begin
-      ctx.volatile_accumulation_scope_stack := scope_ids @ saved_scopes;
-      ctx.volatile_read_observers := emitted :: saved_observers
-    end;
-    let restore () =
-      ctx.volatile_accumulation_reads := saved;
-      ctx.volatile_accumulation_scope_stack := saved_scopes;
-      ctx.volatile_read_observers := saved_observers
-    in
-    let result = Exn.protect ~f ~finally:restore in
-    (result, !emitted)
-
-  let record_volatile_read ctx () =
-    List.iter !(ctx.volatile_read_observers) ~f:(fun seen -> seen := true);
-    List.iter
-      !(ctx.volatile_accumulation_scope_stack)
-      ~f:(Hash_set.add ctx.volatile_accumulation_scopes)
-
   (* See {!C_syntax_config.volatile_serial_accumulation}: identify a per-iteration device-memory
      read-modify-write whose target address can repeat across an enclosing serial loop — for [Set],
      all indices free of some enclosing serial loop; for [Set_dynamic], all static axes (axes other
@@ -4067,177 +5174,15 @@ module C_syntax (B : C_syntax_config) = struct
     end
     else ident_doc
 
-  (* [routine_names]: the kernel function names in [proc_doc] — their declarations (and the
-     name-echoing comments) are token occurrences the usage scan below must not count as builtin
-     uses. Since gh-ocannl-686 the names arriving here are {!kernel_ident}-mangled, so a routine
-     name can no longer BE a builtin key: a colliding one was renamed before it reached codegen, and
-     the kernel's own token no longer matches the key. The exclusion is kept as the backstop for
-     that guarantee — a routine named exactly like a builtin cannot genuinely use it (the definition
-     would be a duplicate C symbol), so dropping the name from the scan degrades a pathological
-     collision from silent helper injection — which on CUDA could raise the architecture floor past
-     the device (Codex P2 on PR #317, round 4) — into an ordinary compile error naming the
-     conflict. *)
-  let render_doc doc =
-    let doc_buffer = Buffer.create 4096 in
-    PPrint.ToBuffer.pretty 1.0 110 doc_buffer doc;
-    Buffer.contents doc_buffer
-
-  (** {!filter_and_prepend_builtins} on kernels already rendered to text. *)
-  let prepend_builtins_to_text ?(conditional_includes = []) ~routine_names ~includes ~builtins
-      ~doc_string () =
-    let result_buffer = Buffer.create 4096 in
-    Buffer.add_string result_buffer includes;
-    Buffer.add_string result_buffer "\n";
-
-    (* Collect all needed keys, including dependencies. A key is "used" when it occurs as a whole
-       C identifier token in the KERNEL source, not as an arbitrary substring: only direct uses
-       appear there (intra-builtin needs are the explicit dependency lists), and every direct use
-       — a call, a type name — is a token. Substring matching over-included on longer identifiers
-       containing a key, which was harmless noise until a key gained an architecture floor: a
-       ROUTINE named [ocannl_cp_async4_probe] would inject the sm_80 [cp.async] helper into a
-       pre-Ampere kernel and [gpu_arch_options] would then emit PTX that device cannot load
-       (Codex P2 on PR #317, round 3; routine names are not covered by the tensor-identifier
-       blacklist). *)
-    (* Comments and string literals are not uses either: [Comment] statements render arbitrary
-       text as [/* ... */] and the debug-log mode renders node names into printf format literals,
-       so a stray helper token there would activate a builtin — and, on CUDA, its architecture
-       floor — without any call (Codex P2 on PR #317, round 5). Strip both before scanning;
-       genuine uses are code tokens and survive. Removed regions become a single space so tokens
-       cannot concatenate across them. *)
-    let tokens = Source_tokens.scan doc_string in
-    let mentions_token = Source_tokens.mentions_indexed tokens in
-    (* gh-ocannl-1768: under the parameter-guard seam, a backend with a guard dialect takes the
-       seam's definition overrides, and guards every function its prelude defines -- a function only
-       a macro of the table calls included, since that macro expands at its use in the kernel, after
-       the guards. *)
-    let guards =
-      match (Param_guards.active (), B.builtin_param_guards) with
-      | Some (guard, overrides), Some dialect -> Some (overrides, Option.some_if guard dialect)
-      | _ -> None
-    in
-    let builtins =
-      match guards with
-      | None -> builtins
-      | Some (overrides, _) ->
-          List.iter overrides ~f:(fun (key, _) ->
-              if not (List.exists builtins ~f:(fun (k, _, _) -> String.equal k key)) then
-                invalid_arg ("C_syntax.Param_guards: no builtin to override named " ^ key));
-          List.map builtins ~f:(fun ((key, _, deps) as entry) ->
-              match List.Assoc.find overrides ~equal:String.equal key with
-              | Some definition -> (key, definition, deps)
-              | None -> entry)
-    in
-    let used =
-      List.filter_map builtins ~f:(fun (key, _, _) ->
-          if (not (List.mem routine_names key ~equal:String.equal)) && mentions_token key then
-            Some key
-          else None)
-    in
-    let definitions = builtin_definitions builtins ~keys:used in
-    List.iter definitions ~f:(fun definition ->
-        Buffer.add_string result_buffer definition;
-        Buffer.add_string result_buffer "\n");
-    (* gh-ocannl-1675: the text is its parts joined by newlines, so its tokens are theirs -- the
-       includes' and the definitions', scanned once per domain, then the guards' and the kernels',
-       scanned above -- whenever no part ends inside a comment or literal ([Source_tokens.joined]).
-       Scanning the whole prelude again for every kernel was most of what an all-hit Metal link
-       paid, where the kernel code cache builds each kernel's key. *)
-    let parts = ref (List.rev_map definitions ~f:Source_tokens.scan_static) in
-    parts := !parts @ [ Source_tokens.scan_static includes ];
-    Option.iter (Option.bind guards ~f:snd) ~f:(fun dialect ->
-        let guarded =
-          List.filter_map builtins ~f:(fun (key, definition, _) ->
-              if not (List.mem definitions definition ~equal:phys_equal) then None
-              else
-                match Param_guards.parameter_types ~key definition with
-                | Ok (_ :: _ as types) -> Some (Param_guards.guard dialect ~key types)
-                | Ok [] | Error _ -> None)
-        in
-        if not (List.is_empty guarded) then (
-          Param_guards.note_emitted (List.length guarded);
-          List.iter (Param_guards.prelude dialect :: guarded) ~f:(fun line ->
-              parts := Source_tokens.scan line :: !parts;
-              Buffer.add_string result_buffer line;
-              Buffer.add_string result_buffer "\n")));
-    (* gh-ocannl-2117: the result-type probes' helpers, under their test seam. *)
-    if Option.is_some (Result_type_probes.active ()) && mentions_token Result_type_probes.call then (
-      let line = Result_type_probes.prelude B.result_type_probes in
-      parts := Source_tokens.scan line :: !parts;
-      Buffer.add_string result_buffer line;
-      Buffer.add_string result_buffer "\n");
-    Buffer.add_string result_buffer doc_string;
-    let source = Buffer.contents result_buffer in
-    let tokens =
-      match Source_tokens.joined (List.rev (tokens :: !parts)) with
-      | Some tokens -> tokens
-      | None -> Source_tokens.scan source
-    in
-    prepend_conditional_includes_scanned ~conditional_includes ~tokens source
+  (* The prelude assembly for this dialect's parameter guards and result-type probes. *)
+  let prepend_builtins_to_text =
+    prepend_builtins_to_text ~builtin_param_guards:B.builtin_param_guards
+      ~result_type_probes:B.result_type_probes
 
   let filter_and_prepend_builtins ?conditional_includes ~routine_names ~includes ~builtins ~proc_doc
       () =
     prepend_builtins_to_text ?conditional_includes ~routine_names ~includes ~builtins
       ~doc_string:(render_doc proc_doc) ()
-
-  open Indexing
-  open Doc_helpers
-
-  (* An embedded index that renders as a sum (more than one term) must be parenthesized when spliced
-     into an operator context; single-term indices bind at least as tightly as [/], [%] and
-     friends. *)
-  let affine_needs_parens = function
-    | Indexing.Affine { symbols; offset } -> (List.length symbols + if offset = 0 then 0 else 1) > 1
-    | _ -> false
-
-  (* The row-major flat offset of an access: Horner over the axes, where [axis_doc i] renders the
-     [i]-th index. Axes whose index renders empty (a [Sub_axis] folded into its neighbour) drop out
-     of the sum while still contributing their stride. *)
-  let pp_offset_by ~axis_doc dims n =
-    let open PPrint in
-    if n = 0 then string "0"
-    else begin
-      let doc = ref (axis_doc 0) in
-      for i = 1 to n - 1 do
-        let idx_doc = axis_doc i in
-        if PPrint.is_empty !doc then doc := idx_doc
-        else if PPrint.is_empty idx_doc then
-          doc := parens !doc ^^ string (" * " ^ Int.to_string dims.(i))
-        else doc := parens !doc ^^ string (" * " ^ Int.to_string dims.(i) ^ " + ") ^^ idx_doc
-      done;
-      !doc
-    end
-
-  let pp_array_offset (idcs, dims) =
-    pp_offset_by ~axis_doc:(fun i -> pp_axis_index idcs.(i)) dims (Array.length idcs)
-
-  (* gh-343: like [pp_array_offset] but at [dyn_axis] splices [dyn_idx_doc] (an integer expression
-     derived from a runtime value) instead of the static [axis_index]. Used for [Get_dynamic]. *)
-  let pp_array_offset_dyn (idcs, dims) ~dyn_axis ~dyn_idx_doc =
-    pp_offset_by
-      ~axis_doc:(fun i -> if i = dyn_axis then dyn_idx_doc else pp_axis_index idcs.(i))
-      dims (Array.length idcs)
-
-  let doc_to_string doc =
-    let buf = Buffer.create 128 in
-    PPrint.ToBuffer.compact buf doc;
-    Buffer.contents buf
-
-  (* Routine-log format strings. A log statement's format literal splices TEXT -- the [debug]
-     rendering of the statement, a comment, the C expression a value came from -- next to the
-     conversions its arguments need, and that text can carry a [%] of its own: integer [Mod] renders
-     as [(a % b)], whose [% 4)] printf reads as a conversion ([' '] flag, width 4, conversion
-     [')']), a compile-time [-Wformat] diagnostic and a run-time mismatch between conversions and
-     arguments. So text goes in through [log_literal], which doubles every [%]; and {!debug_float},
-     whose rendering interleaves the two, spells its own conversions with [log_conversion_marker] in
-     place of [%], which [log_format_of_debug] turns back into [%] after doubling the text's. *)
-  let log_literal s = String.substr_replace_all s ~pattern:"%" ~with_:"%%"
-
-  (* A byte no rendering of C code, identifiers or numbers produces. *)
-  let log_conversion_marker = '\001'
-  let log_conversion spec = String.tr ~target:'%' ~replacement:log_conversion_marker spec
-
-  let log_format_of_debug doc =
-    String.tr ~target:log_conversion_marker ~replacement:'%' (log_literal (doc_to_string doc))
 
   (* The conversion specification and the arguments for one value of precision [prec] in a log
      statement. A [uint4x32] value prints its four lanes as [%u], everything else as a number: with
@@ -4425,38 +5370,6 @@ module C_syntax (B : C_syntax_config) = struct
 
   let pp_scope_id id = PPrint.string (scope_local_ident id)
 
-  (* {3 Vector-extension accumulator grids (gh-ocannl-468 / gh-ocannl-469)}
-
-     Emission helpers for grids of vector-register accumulators in the [`Vec_extensions] style. The
-     SIMD reduction rendering of [Vectorized] accumulation loops (gh-ocannl-468; ggml's
-     [ggml_vec_dot_f32] pattern) uses a 1×N grid — N independent accumulator chains folded at loop
-     exit — and the register-tiled [Tile_mma] micro-kernel (gh-ocannl-469) will hold its C-tile as
-     an RM×RN grid of vector registers across the fused k-loop. *)
-
-  (* Broadcast the scalar VARIABLE [src] across every lane of [vtyp], as an initializer holding
-     [lanes] copies of it. The vector extensions splat a scalar operand of a binary operator but
-     have no cast or intrinsic form that does it, and the two arithmetic spellings that look like
-     they would both change bits the scalar twin keeps — while a remainder loop and the serial
-     fallback consume the element itself, so the rendering's BITWISE-equality promise covers every
-     input, not merely the well-behaved ones:
-
-     - [((vtyp){0} + x)] normalizes a negative-zero [x] to [+0.0], since IEEE-754 has [(+0.0) +
-     (-0.0) = +0.0] (gh-ocannl-615); - [(x - (vtyp){0})], its replacement, is the identity on both
-     zeros — but it is still ARITHMETIC, so it quiets a signaling NaN: verified as [0x7f800001 ->
-     0x7fc00001] under gcc [-fsignaling-nans], and by inspection at clang [-O0]. That it usually
-     survives is only the optimizer folding the subtraction into a broadcast because nothing
-     requires it to respect sNaN — the same "the compiler will probably do the right thing"
-     dependency that [vec_fma_builtin] refuses for [a * b + c] (Codex P2 on PR #360).
-
-     An initializer performs no arithmetic — each lane is a copy — so it preserves every bit pattern
-     unconditionally. Taking a variable rather than an expression is what keeps that cheap: the
-     callers bind the scalar once (the operand can be a memory load under a [convert_precision]
-     wrapper), so the [lanes] repetitions below are repetitions of an identifier. *)
-  let vec_splat ~vtyp ~lanes src =
-    let open PPrint in
-    string
-      (Printf.sprintf "(%s){%s}" vtyp (String.concat ~sep:", " (List.init lanes ~f:(fun _ -> src))))
-
   (* The vector-extension typedef shared by the explicit-SIMD renderings: [lanes] elements of the
      compute precision (f32, f64, or -- where the target has native 16-bit arithmetic, gh-ocannl-516
      -- fp16, whose element type [HALF_T] is [_Float16] exactly when that probe passed). *)
@@ -4469,10 +5382,6 @@ module C_syntax (B : C_syntax_config) = struct
       PPrint.string
         (Printf.sprintf "typedef %s %s __attribute__((vector_size(%d)));" (B.typ_of_prec prec) vtyp
            (lanes * Ops.prec_in_bytes prec)) )
-
-  (* Called where a rendering past its last bail-out declares its [vec_ext_typ]. *)
-  let note_vector_width ctx ~prec ~lanes =
-    ctx.widest_vector_bytes := Int.max !(ctx.widest_vector_bytes) (lanes * Ops.prec_in_bytes prec)
 
   (* The widest vector this loop can fill, [None] where even the narrowest cannot: see
      {!Backend_intf.simd_lanes_for} for why the width degrades per loop instead of being one number
@@ -4496,48 +5405,6 @@ module C_syntax (B : C_syntax_config) = struct
     && packed_lanes prec >= 2
     && List.for_all store_precs ~f:(Ops.equal_prec prec)
     && Option.is_some (dialect_probe (fun () -> B.vec_typ_of_prec ~length:(packed_lanes prec) prec))
-
-  (* {4 Convert-on-load / convert-on-store for narrow storage (gh-ocannl-517)}
-
-     A node stored at a narrow float precision but computed in f32 ({!C_syntax_config.compute_prec})
-     reaches a vector register through a conversion. The lane geometry is keyed off the {e compute}
-     vector — [lanes] f32 elements, so the narrow side is a half-width vector of [lanes] elements —
-     which is the whole point: converting per lane inside the loop body would keep the loop scalar
-     and give back the traffic win.
-
-     [vec_bridge] returns the [load]/[store] statement builders for one (storage, compute) pair. It
-     is the identity memcpy when they coincide (the pre-gh-517 f32/f64 path, unchanged byte for byte
-     at full width; a partial vector crosses lane by lane, gh-ocannl-1071, and so do a bf16 or fp16
-     one's storage bits, gh-ocannl-1102), and otherwise:
-
-     - bf16 is the top 16 bits of an f32, so widening is a zero-extend and a shift, and narrowing is
-     [single_to_bfloat16]'s round-to-nearest-even done with vector arithmetic — bitwise what the
-     scalar path computes, by construction. - fp16 converts in one instruction on [_Float16]
-     targets. Whether the type exists is a C-preprocessor fact the renderer cannot see
-     (gh-ocannl-516's design problem), so both arms are emitted under [#if HAS_NATIVE_FLOAT16]. Only
-     the conversion is duplicated, never the arithmetic, so this stays a few lines rather than a
-     second copy of the kernel body. - everything else (fp8), and every fallback arm, converts per
-     lane through the backend's own [convert_precision] — the scalar path's conversion, so parity is
-     not something to verify — while the arithmetic around it stays vectorized. *)
-
-  let vec_typedef_doc ~ctyp ~name ~bytes =
-    PPrint.string (Printf.sprintf "typedef %s %s __attribute__((vector_size(%d)));" ctyp name bytes)
-
-  (* The auxiliary typedefs a bridge registered, in name order: a hash table's traversal order would
-     make the emitted source depend on hashing, and generated sources are snapshot-compared. *)
-  let registered_typedefs tbl =
-    Hashtbl.to_alist tbl
-    |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
-    |> List.map ~f:snd
-
-  (* The [lanes]-lane integer vectors a bf16 widening works in -- the storage bits, and the f32 bits
-     they shift into -- registered with the kernel's typedefs; their names, as [(u16, u32)]. *)
-  let bf16_bit_typedefs ~lanes ~need_typedef =
-    let u16 = Printf.sprintf "ocannl_vec%du16" lanes in
-    let u32 = Printf.sprintf "ocannl_vec%du32" lanes in
-    need_typedef u16 (vec_typedef_doc ~ctyp:"unsigned short" ~name:u16 ~bytes:(lanes * 2));
-    need_typedef u32 (vec_typedef_doc ~ctyp:"uint32_t" ~name:u32 ~bytes:(lanes * 4));
-    (u16, u32)
 
   (* [mem] is an element access document ([x[offset]]); [&x[offset]] is the base of the narrow run
      it starts. The conversions themselves are backend builtins ([OCANNL_VEC_WIDEN_BFLOAT16] and
@@ -4710,299 +5577,6 @@ module C_syntax (B : C_syntax_config) = struct
               declare ~width dst ^^ hardline ^^ per_lane_load ~width ~dst ~mem),
             fun ~width ~src ~mem -> per_lane_store ~width ~src ~mem )
 
-  (* The names of a [rows]×[cols] grid of vector accumulator registers. *)
-  let vec_acc_grid ~prefix ~rows ~cols : string array array =
-    Array.init rows ~f:(fun r ->
-        Array.init cols ~f:(fun c -> Printf.sprintf "%s_%d_%d__" prefix r c))
-
-  (* The target builtins spelling a WHOLE-VECTOR [fmax]/[fmin] for this (compute precision, lane
-     count), in the shape and with the guard discipline of {!vec_fma_builtin} next door: an arm here
-     is preferred over the portable mask blend below, and a compiler that spells it differently
-     falls through to that blend rather than failing to compile.
-
-     Only aarch64 has one. gcc's internal NEON [fmax]/[fmin] builtins render as a single [FMAXNM] /
-     [FMINNM], which is IEEE 754 [maxNum]/[minNum] and therefore exactly C's [fmax]/[fmin] --
-     [fmaxnm v0.4s, v0.4s, v1.4s] against the blend's compare, or and bit-select. gcc's NaN-
-     propagating [FMAX] is a DIFFERENT builtin ([__builtin_aarch64_fmax_nan*]), so the naming does
-     not silently hand back the wrong one. x86 has no counterpart worth an arm: the
-     [__builtin_ia32_maxps] family and clang's [__builtin_elementwise_max] both return their second
-     operand when either is NaN, which is not what [fmax] means, and the blend already compiles to
-     the two packed instructions those would be.
-
-     The fp16 arm exists at every [-march]: [__has_builtin(__builtin_aarch64_fmaxv8hf)] is 1 even
-     under plain [armv8-a], where the instruction is unavailable, so it takes the same
-     [__ARM_FEATURE_FP16_VECTOR_ARITHMETIC] guard the fp16 FMA arm does. It is also the arm that
-     MATTERS: gcc scalarizes a 16-bit vector COMPARISON on aarch64, so the blend that costs three
-     vector instructions at f32/f64 is scalar code at fp16 (measured in section "Min-max and FMA
-     lowering diagnostics" of docs/agent-notes/backend-precision-and-simd.md) -- the one cell of
-     [test/operations/cc_march_census]'s matrix this arm exists to close. *)
-  let vec_minmax_builtin ~prec ~lanes ~op : (string * (dst:string -> src:string -> string)) list =
-    let name = match op with Ops.Max -> "fmax" | _ -> "fmin" in
-    let builtin suffix = Printf.sprintf "__builtin_aarch64_%s%s" name suffix in
-    let neon suffix =
-      ( Printf.sprintf "defined(__aarch64__) && __has_builtin(%s)" (builtin suffix),
-        fun ~dst ~src -> Printf.sprintf "%s = %s(%s, %s);" dst (builtin suffix) dst src )
-    in
-    (* Typed in [__fp16], a distinct type from the [_Float16] the emitted vectors carry, so the arm
-       casts both ways through a block-local typedef -- the same shape [neon_half_render] uses for
-       the fp16 FMA builtin, and for the same reason (gh-ocannl-621). *)
-    let neon_half suffix ~bytes =
-      ( Printf.sprintf
-          "HAS_NATIVE_FLOAT16 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && __has_builtin(%s)"
-          (builtin suffix),
-        fun ~dst ~src ->
-          Printf.sprintf
-            "{ typedef __fp16 ocannl_hfv__ __attribute__((vector_size(%d))); %s = \
-             (__typeof__(%s))%s((ocannl_hfv__)%s, (ocannl_hfv__)%s); }"
-            bytes dst dst (builtin suffix) dst src )
-    in
-    match (prec, lanes) with
-    | Ops.Single_prec _, 4 -> [ neon "v4sf" ]
-    | Ops.Double_prec _, 2 -> [ neon "v2df" ]
-    | Ops.Half_prec _, 8 -> [ neon_half "v8hf" ~bytes:16 ]
-    | _ -> []
-
-  (** The portable whole-vector [Max]/[Min] accumulator update [dst = op(dst, src)] that
-      [vec_acc_combine] renders where no target builtin arm applies: a packed compare OR'd with
-      [src]'s NaN test, then a bitwise select, so a NaN lane of [src] preserves [dst], as
-      [fmax]/[fmin] do, and the vectorized and serial renderings agree. *)
-  let vec_minmax_blend ~prec ~op ~dst ~src =
-    let cmp =
-      match op with Ops.Max -> ">=" | Ops.Min -> "<=" | _ -> invalid_arg "vec_minmax_blend"
-    in
-    (* clang 18 folds a floating self-comparison of widened fp16 back onto the half lanes and
-       scalarizes it without AVX512-FP16 (gh-ocannl-1157). Inspect the f32 magnitude bits instead:
-       they exceed infinity exactly for a NaN. The comparison's signed integer vector type is also
-       the bit-cast type; masking the sign keeps the integer comparison nonnegative. *)
-    let nan =
-      match prec with
-      | Ops.Single_prec _ ->
-          Printf.sprintf "(((__typeof__(%s %s %s))%s & 0x7fffffff) > 0x7f800000)" dst cmp src src
-      | _ -> Printf.sprintf "(%s != %s)" src src
-    in
-    Printf.sprintf
-      "{ __typeof__(%s %s %s) ocannl_m__ = (%s %s %s) | %s; %s = (__typeof__(%s))((ocannl_m__ & \
-       (__typeof__(ocannl_m__))%s) | (~ocannl_m__ & (__typeof__(ocannl_m__))%s)); }"
-      dst cmp src dst cmp src nan dst dst dst src
-
-  (* [dst = op(dst, src)] on whole vector registers ([src] must also name a register): vector infix
-     arithmetic for the ring operators, a COMPARE-AND-SELECT for [Max]/[Min] -- never a per-lane
-     loop calling the scalar [fmaxf]/[fminf], which under the default numerics (no
-     [-ffinite-math-only]) gcc compiles to a libm call per lane (gh-ocannl-649; the census: section
-     "Min-max and FMA lowering diagnostics" of docs/agent-notes/backend-precision-and-simd.md). Look
-     for CALLS before reasoning about allocation: an opaque call cannot be vectorized at any grid
-     size.
-
-     The faithful whole-vector form is the C definition of [fmax] written out: [fmax(a, b)] is [a]
-     when [a >= b] or when [b] is NaN, and [b] otherwise. GNU C vector comparisons yield an
-     all-ones/all-zeros integer vector of the element width, so the select is a mask blend
-     ({!vec_minmax_blend}), spelled through [__typeof__] so that no auxiliary typedef has to be
-     registered, preceded by a target builtin arm where one exists ({!vec_minmax_builtin}). It
-     implements what C specifies of [fmax]/[fmin]: the larger (smaller) operand, the non-NaN one
-     when exactly one is NaN, a NaN when both are. It agrees with glibc bitwise everywhere except
-     the two cases C leaves UNSPECIFIED: which of [+0]/[-0] a tie returns, and which payload a
-     both-NaN pair returns. Both are order-dependent under a [Vectorized] retype regardless --
-     splitting the fold into [chains * lanes] independent chains already changes which of several
-     equal-comparing operands reaches the final combine -- so neither is a behaviour this could
-     preserve if it tried.
-
-     Two deviations that ARE real, and are accepted rather than unnoticed. A SIGNALING NaN differs
-     in both value and flag: glibc's [fmax] propagates it, this selects the numeric operand. It is
-     reachable, contrary to what this comment claimed until gh-ocannl-649 review round 1 -- an OCaml
-     float carries whatever payload it was built with and [Ndarray.set_from_float] stores it into a
-     [Float64] bigarray unnarrowed, so no conversion quiets it on the way to an f64 kernel. And
-     [>=]/[<=] are SIGNALING comparisons (C's relational operators are, unlike [!=]), so a quiet NaN
-     raises [FE_INVALID] here where [fmax] would not. Neither is chased because GNU C has no quiet
-     whole-vector comparison to chase them with -- x86's quiet predicate is reachable only through
-     per-width [__builtin_ia32_cmp*] arms carrying an [_CMP_*_OQ] immediate, and the aarch64 arm
-     above sidesteps the question entirely since [FMAXNM] does not signal -- and because a kernel
-     runs with FP traps disabled, where a raised flag nothing reads costs nothing. A build that
-     enables invalid-operation trapping and feeds NaNs to a [Max] reduction is the case this would
-     hurt; it does not exist here, and this note is what makes it findable if it comes to.
-
-     Only float precisions reach here at all ([vector_prec_ok]: f32, f64, and fp16 where the target
-     has native 16-bit arithmetic), so the blend never has to mean anything on an integer vector.
-     [test/operations/cpu_simd_reduction] executes the NaN case, which no structural check can
-     see. *)
-  let vec_acc_combine ~prec ~lanes ~op ~dst ~src =
-    match op with
-    | Ops.Add | Ops.Sub | Ops.Mul | Ops.Div ->
-        let inf = match op with Ops.Add -> " + " | Sub -> " - " | Mul -> " * " | _ -> " / " in
-        PPrint.string (Printf.sprintf "%s = %s%s%s;" dst dst inf src)
-    | Ops.Max | Ops.Min -> (
-        let open PPrint in
-        let blend = string (vec_minmax_blend ~prec ~op ~dst ~src) in
-        match vec_minmax_builtin ~prec ~lanes ~op with
-        | [] -> blend
-        | arms ->
-            let first = ref true in
-            let chain =
-              List.map arms ~f:(fun (guard, render) ->
-                  let kw = if !first then "#if " else "#elif " in
-                  first := false;
-                  string (kw ^ guard) ^^ hardline ^^ string (render ~dst ~src) ^^ hardline)
-              |> concat
-            in
-            chain ^^ string "#else" ^^ hardline ^^ blend ^^ hardline ^^ string "#endif")
-    | _ -> invalid_arg "C_syntax.vec_acc_combine: not an accumulation operator"
-
-  (* The target builtins spelling a WHOLE-VECTOR fused multiply-add for this (compute precision,
-     lane count), most preferred first: each is the preprocessor condition under which the arm
-     exists, paired with a rendering of the statement [dst = fma(a, b, dst)]. Empty where nothing is
-     known; the guards within one entry are mutually exclusive, so the list becomes a chain of
-     [#elif]s.
-
-     Why this table exists at all: gcc has no generic vector [fma] builtin (clang's
-     [__builtin_elementwise_fma], the first arm of [vec_acc_fma], is a clang extension), so on gcc
-     the accumulator update falls to the per-lane loop, which gcc mis-compiles in two distinct ways
-     (gh-ocannl-614, gh-ocannl-621): it SPILLS the C-tile at -O3, the lane subscripting itself being
-     the cause, while ANY form reaching gcc as one vector operation costs the -O2 instruction count
-     at -O3; or it SCALARIZES, SLP not reassembling the lane loop, so one lanes-wide FMA becomes
-     [lanes] scalar ones with no spill to give it away. The per-width census and the throughput it
-     costs: section "SIMD operations and rounding" of
-     docs/agent-notes/backend-precision-and-simd.md.
-
-     Which is why these are builtins and not the obvious [dst = a * b + dst]: that reaches gcc as
-     one vector operation too, and allocates perfectly, but it is only MAYBE contracted into an FMA
-     — under [cc_backend_fp_contract=off] it measurably is not (a mul and an add, two roundings,
-     verified against these builtins), and then each accumulator UPDATE in the vector body would
-     round twice where the serial remainder and the serial fallback round once. Be precise about
-     which promise that breaks: it is not whole-result bit equality, which never held for a
-     reduction anyway. Vector accumulation reassociates -- [vec_acc_grid_fold] folds the register
-     grid into one accumulator and [vec_acc_lane_fold] then chains that vector's lanes into a
-     scalar, so the lanes accumulate independently and are combined at the end, a different
-     summation order from the serial fallback's (which is why the [reproducible] profile pins
-     [cc_vector_bytes=0]). What the three paths do promise each other is the rounding of each
-     individual UPDATE: an FMA rounds once, and all three spell that same single-rounded operation,
-     so they differ by summation order alone and not by the semantics of each step. Every builtin
-     here is fused by definition, so that per-update promise holds under every flag; each was
-     checked to render exactly one fused instruction at [-ffp-contract=off], computing [a * b +
-     dst]. The masked forms are spelled the way gcc's own [<immintrin.h>] spells them: with an
-     all-ones mask and [_MM_FROUND_CUR_DIRECTION] (= 4, i.e. obey MXCSR rather than an embedded
-     rounding mode) these calls are character for character what [_mm512_fmadd_ps],
-     [_mm512_fmadd_pd], [_mm_fmadd_ph], [_mm256_fmadd_ph] and [_mm512_fmadd_ph] expand to, so their
-     semantics are the ISA's rather than something inferred here.
-
-     The AVX-512, AVX512-FP16 and aarch64 rows carry a second guard the AVX/AVX2 rows do not:
-     [__has_builtin], which on gcc tracks the enabled target features exactly. It cannot catch a
-     wrong signature — that is what the compile checks are for — but it turns "this compiler spells
-     it differently" into a fall-through to the per-lane arm rather than a failed kernel compile.
-     The cost is that a gcc older than 10, which has no [__has_builtin], takes the per-lane arm at
-     those widths (the prelude shims the macro to 0). Which rows have run on which hardware, and
-     what checks the rest: sections "Assembly census and compiler differences" and "SIMD widths and
-     narrow-storage performance" of the same note. *)
-  let vec_fma_builtin ~prec ~lanes : (string * (dst:string -> a:string -> b:string -> string)) list
-      =
-    let call name extra ~dst ~a ~b =
-      Printf.sprintf "%s = %s(%s, %s, %s%s);" dst name a b dst extra
-    in
-    let has name = Printf.sprintf "__has_builtin(%s)" name in
-    (* [__FMA__] is x86-only, so these arms self-select away on every other target. The AVX/AVX2
-       widths are the shipped, hardware-measured ones (gh-ocannl-614). *)
-    let x86 name = ("defined(__FMA__)", call name "") in
-    (* AVX-512F: the 512-bit forms take an all-ones write mask and a rounding mode
-       ([_MM_FROUND_CUR_DIRECTION] = 4). [__mmask16]/[__mmask8] are [<immintrin.h>] names for plain
-       integer types, which is what a kernel writes — it includes no intrinsics header. *)
-    let avx512 name mask =
-      ( Printf.sprintf "defined(__AVX512F__) && %s" (has name),
-        call name (Printf.sprintf ", (%s)-1, 4" mask) )
-    in
-    (* AVX512-FP16: the VL (128/256-bit) forms take a mask and no rounding argument, the 512-bit one
-       takes both. *)
-    let avx512fp16 ?(vl = true) ?(round = false) name mask =
-      ( Printf.sprintf "HAS_NATIVE_FLOAT16 && defined(__AVX512FP16__)%s && %s"
-          (if vl then " && defined(__AVX512VL__)" else "")
-          (has name),
-        call name (Printf.sprintf ", (%s)-1%s" mask (if round then ", 4" else "")) )
-    in
-    (* aarch64: gcc's internal NEON [fma] builtins. Undocumented, which is the whole reason for the
-       [__has_builtin] guard — [<arm_neon.h>]'s [vfmaq_f32] would be the documented spelling but the
-       header cannot be included (its native vector typedefs collide with the emitted pack-struct
-       typedefs; see [Builtins_cc.includes]). Inline [fmla] asm was the other candidate and censused
-       three instructions per k step worse, so the builtin wins on both counts. *)
-    let neon name =
-      ( Printf.sprintf "defined(__aarch64__) && defined(__ARM_FEATURE_FMA) && %s" (has name),
-        call name "" )
-    in
-    (* The fp16 NEON builtin is typed in [__fp16], a DISTINCT type from the [_Float16] the emitted
-       vectors carry, so its arm casts both ways through a block-local typedef rather than being a
-       plain call. (The f32/f64 builtins take the element types the emission already uses.) *)
-    let neon_half_render name ~bytes ~dst ~a ~b =
-      Printf.sprintf
-        "{ typedef __fp16 ocannl_hfv__ __attribute__((vector_size(%d))); %s = \
-         (__typeof__(%s))%s((ocannl_hfv__)%s, (ocannl_hfv__)%s, (ocannl_hfv__)%s); }"
-        bytes dst dst name a b dst
-    in
-    let neon_half name ~bytes =
-      ( Printf.sprintf "HAS_NATIVE_FLOAT16 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && %s"
-          (has name),
-        neon_half_render name ~bytes )
-    in
-    match (prec, lanes) with
-    | Ops.Single_prec _, 4 -> [ x86 "__builtin_ia32_vfmaddps"; neon "__builtin_aarch64_fmav4sf" ]
-    | Ops.Single_prec _, 8 -> [ x86 "__builtin_ia32_vfmaddps256" ]
-    | Ops.Single_prec _, 16 -> [ avx512 "__builtin_ia32_vfmaddps512_mask" "unsigned short" ]
-    | Ops.Double_prec _, 2 -> [ x86 "__builtin_ia32_vfmaddpd"; neon "__builtin_aarch64_fmav2df" ]
-    | Ops.Double_prec _, 4 -> [ x86 "__builtin_ia32_vfmaddpd256" ]
-    | Ops.Double_prec _, 8 -> [ avx512 "__builtin_ia32_vfmaddpd512_mask" "unsigned char" ]
-    | Ops.Half_prec _, 8 ->
-        [
-          avx512fp16 "__builtin_ia32_vfmaddph128_mask" "unsigned char";
-          neon_half "__builtin_aarch64_fmav8hf" ~bytes:16;
-        ]
-    | Ops.Half_prec _, 16 -> [ avx512fp16 "__builtin_ia32_vfmaddph256_mask" "unsigned short" ]
-    | Ops.Half_prec _, 32 ->
-        [ avx512fp16 ~vl:false ~round:true "__builtin_ia32_vfmaddph512_mask" "unsigned int" ]
-    | _ -> []
-
-  (* [dst = fma(a, b, dst)] elementwise-fused on vector registers (single rounding, matching the
-     scalar path's [fmaf]/[fma]): clang's [__builtin_elementwise_fma] where available, else the
-     target's whole-vector builtins ({!vec_fma_builtin}), else the per-lane fused loop. *)
-  let vec_acc_fma ~prec ~lanes ~dst ~a ~b =
-    let open PPrint in
-    (* At fp16 the per-lane fallback must be the *same* fused multiply-add the scalar path emits, or
-       the arms of the [#if] -- and the vector rendering and its serial remainder -- would round
-       differently: promoting to [fmaf] rounds at float and again at fp16, while a native fp16 FMA
-       rounds once. [OCANNL_HALF_FMA] switches on the same target facts as the arms below (clang's
-       elementwise builtin, then a native [__builtin_fmaf16]), so every configuration agrees by
-       construction (gh-ocannl-516, gh-ocannl-621). *)
-    let fma_fn =
-      match prec with
-      | Ops.Double_prec _ -> "fma"
-      | Ops.Half_prec _ -> "OCANNL_HALF_FMA"
-      | _ -> "fmaf"
-    in
-    let builtin_arms =
-      vec_fma_builtin ~prec ~lanes
-      |> List.map ~f:(fun (guard, render) ->
-          string ("#elif " ^ guard) ^^ hardline ^^ string (render ~dst ~a ~b) ^^ hardline)
-      |> concat
-    in
-    string "#if OCANNL_HAS_ELEMENTWISE_FMA"
-    ^^ hardline
-    ^^ string (Printf.sprintf "%s = __builtin_elementwise_fma(%s, %s, %s);" dst a b dst)
-    ^^ hardline ^^ builtin_arms ^^ string "#else" ^^ hardline
-    ^^ string
-         (Printf.sprintf
-            "for (int ocannl_l__ = 0; ocannl_l__ < %d; ++ocannl_l__) %s[ocannl_l__] = \
-             %s(%s[ocannl_l__], %s[ocannl_l__], %s[ocannl_l__]);"
-            lanes dst fma_fn a b dst)
-    ^^ hardline ^^ string "#endif"
-
-  (* [dst = dst + a * b] on vector registers, UNFUSED (gh-ocannl-1457): the register tile's update
-     under a compile that pins contraction off, where the scalar fallback and the serial loop it
-     stands for round the product and the sum separately and the compiler may not fuse either. *)
-  let vec_acc_muladd ~prec:_ ~lanes:_ ~dst ~a ~b =
-    PPrint.string (Printf.sprintf "%s = %s + %s * %s;" dst dst a b)
-
-  (* Fold every register of the grid into [grid.(0).(0)] (a statement list; empty for a 1×1
-     grid). *)
-  let vec_acc_grid_fold ~prec ~lanes ~op (grid : string array array) : PPrint.document list =
-    let dst = grid.(0).(0) in
-    Array.concat_map grid ~f:Fn.id |> Array.to_list
-    |> List.filter ~f:(fun s -> not (String.equal s dst))
-    |> List.map ~f:(fun src -> vec_acc_combine ~prec ~lanes ~op ~dst ~src)
-
   (* Horizontal reduction of one vector register into the fresh scalar [out] (a statement list): a
      linear lane chain through the scalar combine — per-element semantics identical to the serial
      loop's. *)
@@ -5022,44 +5596,6 @@ module C_syntax (B : C_syntax_config) = struct
   let bound_register (a : Low_level.hardware_axis_info) : string option =
     let hw_slot = match a.ha_kind with `Grid when a.ha_slot >= 2 -> 2 | _ -> a.ha_slot in
     B.hardware_index ~kind:a.ha_kind ~slot:hw_slot
-
-  (* The hardware-axis entry of the loop over [i] in this render, if the loop is
-     hardware-annotated. *)
-  let find_hardware_axis ctx i =
-    List.find !(ctx.current_hardware_axes) ~f:(fun a ->
-        Indexing.equal_symbol a.Low_level.ha_index i)
-
-  (* The entry of a loop the caller knows is hardware-annotated: [create_render_ctx] tabulates every
-     such loop of the kernel ({!Low_level.hardware_axes}), so a miss is an emitter bug. *)
-  let hardware_axis_exn ctx i =
-    match find_hardware_axis ctx i with
-    | Some a -> a
-    | None ->
-        invalid_arg
-          ("C_syntax.pp_ll: hardware-annotated loop " ^ symbol_ident i
-         ^ " missing from this render context's hardware-axis table")
-
-  (* The launch width of the workgroup's [.x] dimension: the largest extent among the slot-0
-     workgroup axes, 1 when there are none. *)
-  let workgroup_x_extent axes =
-    List.fold axes ~init:1 ~f:(fun m a ->
-        match a.Low_level.ha_kind with
-        | `Workgroup when a.Low_level.ha_slot = 0 -> max m a.Low_level.ha_extent
-        | _ -> m)
-
-  (* The two warp-shuffle collectives, the cell-target warp reduce ([try_warp_reduce]) and the
-     scope-local lane all-reduce ([try_lane_all_reduce]), emit the same lane-level C: what follows
-     is that shared text, so the two cannot drift apart. *)
-
-  (* [vname = combine(vname, ocannl_shfl_xor(vname, off))] for each stage of the butterfly over
-     [width] lanes ({!warp_shuffle_stages}). *)
-  let shuffle_stages ~combine ~vname ~width =
-    let open PPrint in
-    separate hardline
-      (List.map (warp_shuffle_stages ~width) ~f:(fun off ->
-           string (vname ^ " = ")
-           ^^ combine (string vname) (string (Printf.sprintf "ocannl_shfl_xor(%s, %d)" vname off))
-           ^^ semi))
 
   (* A collective's block, opened by the comment line [header]: the loop index [i] bound to the lane
      register [reg], the contribution's [local_defs], [vname] holding this lane's contribution, the
@@ -5092,14 +5628,6 @@ module C_syntax (B : C_syntax_config) = struct
      of them. *)
   let simd_counter_decl ivar = PPrint.string (Printf.sprintf "%s%s = 0;" B.loop_index_type ivar)
 
-  (* A vectorized rendering's serial tail: the iterations past the last whole vector, through the
-     scalar [body]. *)
-  let simd_tail_loop ~ivar ~to_ body =
-    let open PPrint in
-    string (Printf.sprintf "for (; %s <= %d; ++%s) {" ivar to_ ivar)
-    ^^ nest 2 (hardline ^^ body)
-    ^^ hardline ^^ string "}"
-
   (* Past one warp: the workgroup-shared slots [pname] of the [num_warps] per-warp totals, lane 0 of
      each warp storing its [vname] there, then the barrier before any lane reads them. *)
   let stage_warp_partials ~ident ~ctyp ~vname ~pname ~num_warps =
@@ -5115,31 +5643,10 @@ module C_syntax (B : C_syntax_config) = struct
             (Int.ceil_log2 warp) vname)
     ^^ hardline ^^ workgroup_barrier () ^^ hardline
 
-  (* The one storage classification this renderer makes: workgroup-shared when [compile_proc] placed
-     the node there, else device-resident when the placements materialize it, else a per-thread
-     local array. Both the binding-legality query (gh-ocannl-959) and the tile-MMA operand sites
-     (gh-ocannl-440, gh-ocannl-441) read it -- the latter by coercing to {!mma_space}, which the
-     tags are spelled to match and which adds only [`Fragment]. *)
-  let thread_storage ctx tn : Low_level.thread_storage =
-    if Set.mem !(ctx.current_workgroup_shared) tn then `Shared
-    else if
-      Tn.Placements.is_materialized_force ctx.current_placements tn
-        (Site "959:thread-storage-class")
-    then `Device
-    else `Thread
-
-  (* Keep the virtual query first: both force predicates may settle an undecided placement, and a
-     virtual node is not a local array even though [thread_storage] would classify its lack of a
-     materialized buffer as [`Thread]. *)
-  let is_local ctx tn =
-    let plc = ctx.current_placements in
-    (not (Tn.Placements.is_virtual_force plc tn (Site "431:is-local-virtual-query")))
-    && not (Tn.Placements.is_materialized_force plc tn (Site "432:is-local-materialized-query"))
-
   let private_array_cell_of ctx tn =
     Option.filter
       (B.private_array_cell (Lazy.force tn.Tn.storage_prec))
-      ~f:(fun _ -> (not (Set.mem !(ctx.current_workgroup_shared) tn)) && is_local ctx tn)
+      ~f:(fun _ -> (not (Set.mem ctx.current_workgroup_shared tn)) && is_local ctx tn)
 
   let load_cell ctx tn doc =
     let open PPrint in
@@ -5184,259 +5691,6 @@ module C_syntax (B : C_syntax_config) = struct
       ident_doc ^^ brackets offset_doc ^^ string " = " ^^ store_cell ctx tn new_var ^^ semi
     in
     decl ^^ hardline ^^ log_doc ^^ hardline ^^ store
-
-  (* After an update to the guarded localized accumulator [id] (gh-ocannl-2500), the line raising
-     its flag, so the closing store knows the guard let at least one update through; nothing for an
-     unguarded one. *)
-  let touched_epilogue ctx (id : Low_level.scope_id) =
-    match Hashtbl.find ctx.touched_flags id.scope_id with
-    | Some (flag, _) -> PPrint.(hardline ^^ string (flag ^ " = 1;"))
-    | None -> PPrint.empty
-
-  let refuse_unseparated_thread_write ctx ~site ~(deferred : Indexing.symbol list) =
-    let thread s = List.Assoc.find !(ctx.current_thread_axes) s ~equal:Indexing.equal_symbol in
-    let deferred s = List.mem deferred s ~equal:Indexing.equal_symbol in
-    match
-      Low_level.unseparated_thread_write ~active:!(ctx.current_active_slots) ~thread ~deferred
-        ~storage:(thread_storage ctx) !(ctx.current_kernel_llc)
-    with
-    | None -> ()
-    | Some (tn, idcs, why) ->
-        let cell =
-          Tn.debug_name tn ^ "["
-          ^ String.concat_array ~sep:", " (Array.map idcs ~f:Affine.axis_index_to_string)
-          ^ "]"
-        in
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Illegal_schedule
-                 {
-                   check = "hardware_binding_race";
-                   detail =
-                     site ^ " writes " ^ cell ^ " from more than one thread: " ^ why
-                     ^ ". A store to storage the threads share must own its cell: every active \
-                        hardware slot needs a bound loop enclosing it, and the cell's index map \
-                        has to separate those loops' symbols over every loop symbol in scope. \
-                        Mentioning an axis is not separating it (acc[i + j] under two bound axes \
-                        collides); a guard pinning an axis to a literal is one thread along that \
-                        axis alone, and a cell it pins may not be touched by other threads from \
-                        other statements. Keep the loop Serial, index the cell by the thread, or \
-                        stage per-thread cells with a pinned final store (gh-ocannl-959)";
-                 } ))
-
-  let swizzle_of ctx tn = Map.find !(ctx.current_swizzled) tn
-  let is_swizzled ctx tn = Option.is_some ((swizzle_of ctx) tn)
-  let is_pipelined ctx tn = Map.mem !(ctx.current_pipelined) tn
-
-  (* Elements per 16-byte unit for [Low_level.Swizzle_b128]: [u] and its log, with [units] the
-     (power-of-two, checked by [Schedule.Stage]) count of units in one row of [c] elements. *)
-  let b128_units ~prec ~c =
-    let u = 16 / Ops.prec_in_bytes prec in
-    (u, Int.floor_log2 u, c / u)
-
-  (* The flat-offset rendering for an element access of [tn]'s buffer: row-major [pp_array_offset],
-     except for swizzled nodes, where the minor-axis index is permuted per row against the low bits
-     of the linearized row prefix [P] — a bijection, so all-element traversals (zeroing) and matched
-     read/write pairs are unaffected while same-column accesses from consecutive rows land in
-     distinct shared-memory banks. Two granularities (gh-ocannl-481 item 3, D1):
-
-     - [Swizzle_elem]: [P*C + col] becomes [P*C + (col ^ (P & (C-1)))], [C] the minor dim. -
-     [Swizzle_b128]: the column's 16-byte-unit index is XORed instead, the offset within the unit
-     untouched — [P*C + (((col/u ^ (P & (U-1))) * u) + col%u)] with [u] elements per unit and [U]
-     units per row. Whole 16-byte units stay contiguous and 16-byte-aligned, which is what makes the
-     layout simultaneously bank-de-conflicted and [ldmatrix]-loadable.
-
-     The prefix expression is emitted twice; downstream C compilers CSE it. *)
-  let pp_tn_offset ctx tn (idcs, dims) =
-    let open PPrint in
-    let n = Array.length idcs in
-    match (swizzle_of ctx) tn with
-    | None -> pp_array_offset (idcs, dims)
-    | Some _ when n < 2 -> pp_array_offset (idcs, dims)
-    | Some kind -> (
-        let c = dims.(n - 1) in
-        let prefix_doc =
-          pp_array_offset (Array.sub idcs ~pos:0 ~len:(n - 1), Array.sub dims ~pos:0 ~len:(n - 1))
-        in
-        let col_doc = pp_axis_index idcs.(n - 1) in
-        let col_doc = if PPrint.is_empty col_doc then string "0" else col_doc in
-        if PPrint.is_empty prefix_doc then col_doc
-        else
-          let row_base = parens prefix_doc ^^ string (" * " ^ Int.to_string c ^ " + ") in
-          match kind with
-          | Low_level.Swizzle_elem ->
-              row_base
-              ^^ parens
-                   (parens col_doc ^^ string " ^ "
-                   ^^ parens (parens prefix_doc ^^ string (" & " ^ Int.to_string (c - 1))))
-          | Low_level.Swizzle_b128 ->
-              let u, ushift, units = b128_units ~prec:(Lazy.force tn.Tn.storage_prec) ~c in
-              (* C binds [+] tighter than [<<], so the shifted unit index needs its own parens. *)
-              let unit_idx =
-                parens
-                  (parens (parens col_doc ^^ string (" >> " ^ Int.to_string ushift))
-                  ^^ string " ^ "
-                  ^^ parens (parens prefix_doc ^^ string (" & " ^ Int.to_string (units - 1))))
-              in
-              row_base
-              ^^ parens
-                   (parens (unit_idx ^^ string (" << " ^ Int.to_string ushift))
-                   ^^ string " + "
-                   ^^ parens (parens col_doc ^^ string (" & " ^ Int.to_string (u - 1)))))
-
-  (* Whether an operand's storage layout is one the intrinsic arms can be handed: [`Plain] and
-     [`Swizzled_b128] are (the latter only when the access is reconstructible from the pointer and
-     leading dimension alone — see {!type-mma_layout}), everything else names its decline reason. *)
-  let operand_layout ctx tn ~ld ~idcs ~dims : [ mma_layout | `Decline of string ] =
-    Low_level.mma_operand_layout ((swizzle_of ctx) tn) ~ld ~idcs ~dims
-
-  (* An operand tuple carrying a decline reason cannot be handed to an emission hook. *)
-  let narrow_operand (ptr, ld, space, layout) : mma_operand option =
-    match layout with
-    | `Decline _ -> None
-    | (`Plain | `Swizzled_b128) as layout -> Some (ptr, ld, space, layout)
-
-  let narrow_source (ld, space, layout) : mma_source option =
-    match layout with
-    | `Decline _ -> None
-    | (`Plain | `Swizzled_b128) as layout -> Some (ld, space, layout)
-
-  (* An addressed operand splits into what the hooks decide by and the address itself. *)
-  let operand_source ((_, ld, space, layout) : mma_operand) : mma_source = (ld, space, layout)
-  let operand_ptr ((ptr, _, _, _) : mma_operand) = ptr
-
-  let operand_decline (_, _, _, layout) =
-    match layout with `Decline reason -> Some reason | `Plain | `Swizzled_b128 -> None
-
-  let declinef ctx fmt =
-    Printf.ksprintf
-      (fun s ->
-        if Lazy.force log_declines then
-          Stdlib.Printf.eprintf "declined: %s: %s\n%!" ctx.current_kernel_name s)
-      fmt
-
-  (* Shared traversal for the pool-parallel Grid analyses below: fires [access] for every
-     tensor-node access event in program order (a [Set]'s right-hand side fires before its write).
-     [Tile_mma] is traversed through its scalar [fallback]: every rendering of the statement
-     (intrinsics, register tiling, lane-0 fallback) touches exactly the fallback's tensors over the
-     fallback's index ranges, so the fallback IS the statement's access footprint. [on_stmt]
-     observes the statement-level events the locals analysis keys on (opaque statements, scope
-     declarations). [kind] tells the affine queries how to interpret the index vector: [`Whole] for
-     accesses whose cells are not statically known ([Zero_out]'s every-cell write, data-dependent
-     [Set_dynamic]/[Get_dynamic] slots, fired with empty indices), [`Vec length] for vectorized
-     writes whose index vector is the base of a [length]-cell run ({!Affine.vec_view}). *)
-  let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
-    let rec go () (llc : Low_level.t) =
-      match llc with
-      | Low_level.Staged_compilation _ | Workgroup_barrier -> on_stmt `Opaque
-      | Scan_loop { carried; body; _ } ->
-          (* The carried pair is declared by the construct itself, so under a pool-rendered [Grid]
-             body it is per-chunk storage like a [Declare_local] there. *)
-          List.iter carried ~f:(fun c ->
-              on_stmt (`Declare_local c.Low_level.prev);
-              on_stmt (`Declare_local c.Low_level.next);
-              go_sc () c.Low_level.init);
-          go () body
-      | Zero_out tn -> access ~write:true ~kind:`Whole tn [||]
-      | Set { tn; idcs; _ } ->
-          descend llc;
-          access ~write:true ~kind:`Exact tn idcs
-      | Set_dynamic { tn; _ } ->
-          descend llc;
-          access ~write:true ~kind:`Whole tn [||]
-      | Set_from_vec { tn; idcs; length; _ } ->
-          descend llc;
-          access ~write:true ~kind:(`Vec length) tn idcs
-      | Set_local (id, _) ->
-          on_stmt (`Set_local id);
-          descend llc
-      | Declare_local { id; _ } -> on_stmt (`Declare_local id)
-      (* Exhaustive on statement effects so a new constructor forces a Grid-safety decision while
-         shared child descent stays in [fold_stmt_children]. *)
-      | Noop | Comment _ | Seq _ | For_loop _ | If _ | Tile_mma _ -> descend llc
-    and go_sc () (llsc : Low_level.scalar_t) =
-      (match llsc with
-      | Local_scope { id; _ } -> on_stmt (`Declare_local id)
-      | Get (tn, idcs) -> access ~write:false ~kind:`Exact tn idcs
-      | Get_dynamic { tn; _ } -> access ~write:false ~kind:`Whole tn [||]
-      (* Exhaustive on scalar buffer reads so a new read form cannot slip past
-         [parallel_grid_safe]. *)
-      | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ | Unop _
-      | Binop _ | Ternop _ ->
-          ());
-      Low_level.fold_scalar_children ~stmt:go ~scalar:go_sc ~init:() llsc
-    and descend llc = Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc in
-    go () root
-
-  (* Per-local access info under a candidate pool-parallel Grid loop's body. *)
-  type grid_local_info = {
-    gl_tn : Tn.t;
-    mutable gl_written : bool;
-    mutable gl_accs : (bool * [ `Exact | `Whole | `Vec of int ] * Indexing.axis_index array) list;
-    mutable gl_count : int;
-  }
-
-  (* The privatization rule's write-dominance check: whether [tn]'s FIRST access (program order)
-     under [body] is a standalone covering write — a [Zero_out], or an unguarded [Set] nest that
-     rewrites the whole array and COMPLETES before any other access to [tn] executes. The completion
-     requirement is structural (Codex P2 on PR #159): the covering [Set]'s per-axis coverage may
-     only use loops that enclose NO other access to [tn] — descending from the body root, a loop
-     stays usable while every access to [tn] in scope sits inside one child statement, and once
-     siblings share the level (e.g. the pack nest followed by its consumer), the loops collected so
-     far are discarded and coverage must come from the write's own nest. A write like [for x {
-     tmp[x] = ..; use tmp[y] }] therefore declines: its only coverage loop [x] also interleaves the
-     reads, which under per-chunk storage would observe missing prior iterations at chunk
-     boundaries. Coverage per axis: a fresh usable-loop symbol of matching extent, or a mixed-radix
-     affine combination of such symbols, each symbol used once across the index vector — the nest
-     then enumerates every cell. Extra enclosing usable loops merely repeat the covering nest
-     (required non-degenerate, or the write never executes). *)
-  let first_access_standalone_covering (tn : Tn.t) (body : Low_level.t) : bool =
-    let count_accesses (llc : Low_level.t) =
-      let c = ref 0 in
-      iter_local_accesses llc
-        ~access:(fun ~write:_ ~kind:_ tn2 _ -> if tn2.Tn.uid = tn.Tn.uid then Int.incr c)
-        ~on_stmt:(fun _ -> ());
-      !c
-    in
-    let touches llc = count_accesses llc > 0 in
-    let dims = Lazy.force tn.Tn.dims in
-    (* Coverage by affine query ({!Affine.covers_box}): the nest enumerates every cell exactly once.
-       Only the usable [loops] participate as the box environment — coverage through a loop that
-       interleaves other accesses to [tn] must not count (see the completion requirement above). *)
-    let covering ~loops (idcs : Indexing.axis_index array) =
-      let range s =
-        List.find_map loops ~f:(fun (s', from_, to_) ->
-            if Indexing.equal_symbol s s' then Some (from_, to_) else None)
-      in
-      Affine.covers_box ~range (Affine.view ~dims idcs)
-    in
-    let rec stmt (llc : Low_level.t) ~loops =
-      match llc with
-      | Low_level.Seq _ -> level (Low_level.flat_lines [ llc ]) ~loops
-      | For_loop { index; from_; to_; body; _ } ->
-          to_ >= from_ && level (Low_level.flat_lines [ body ]) ~loops:((index, from_, to_) :: loops)
-      | Zero_out tn2 -> tn2.Tn.uid = tn.Tn.uid
-      | Set { tn = tn2; idcs; _ } ->
-          (* [count_accesses = 1]: the write itself, so the right-hand side does not read [tn] (a
-             read-modify-write is not a covering first access). *)
-          tn2.Tn.uid = tn.Tn.uid && count_accesses llc = 1 && covering ~loops idcs
-      (* [If] = guarded (partial coverage); dynamic/vector writes, [Tile_mma] operand traffic and a
-         scan's serial trajectory are conservatively never covering. *)
-      | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | If _ | Set_dynamic _
-      | Set_from_vec _ | Set_local _ | Declare_local _ | Tile_mma _ | Scan_loop _ ->
-          false
-    and level stmts ~loops =
-      match List.filter stmts ~f:touches with
-      | [] -> false
-      | [ only ] -> stmt only ~loops
-      | first :: _ :: _ ->
-          (* Later siblings access [tn] too: they run after [first] completes, but the loops
-             collected so far re-run them interleaved with [first] — coverage must come from
-             [first]'s own nest. *)
-          stmt first ~loops:[]
-    in
-    level (Low_level.flat_lines [ body ]) ~loops:[]
 
   (* Whether the body of an outermost [Grid] loop over [sym] tolerates its iterations being
      partitioned into chunks that execute on parallel CPU threads. Materialized accesses are the
@@ -5672,7 +5926,7 @@ module C_syntax (B : C_syntax_config) = struct
             (declinef ctx) "Grid loop %s stays serial%s: %s" (Indexing.symbol_ident index)
               (if repeated then " (a repeated launch)" else "")
               (grid_serial_reason_string why));
-        if !(ctx.grid_census_enabled) then
+        if ctx.grid_census_enabled then
           ctx.grid_census :=
             { kernel = ctx.current_kernel_name; loop = Indexing.symbol_ident index; site }
             :: !(ctx.grid_census)
@@ -5817,11 +6071,6 @@ module C_syntax (B : C_syntax_config) = struct
              else (used, Set.add heap tn))
       |> snd
 
-  (* The heap form of {!local_array_decl}. *)
-  let heap_local_decl ~typ ~ident ~zero_init (tn : Tn.t) : PPrint.document =
-    PPrint.separate_map PPrint.hardline PPrint.string
-      (heap_local_lines ~typ ~ident ~elems:(Tn.num_elems tn) ~zero_init)
-
   (* Releases a {!local_array_decl ~heap} array at the end of its declaring scope. *)
   let heap_local_free (tn : Tn.t) : PPrint.document =
     PPrint.string (heap_local_free_line (get_ident tn))
@@ -5863,101 +6112,6 @@ module C_syntax (B : C_syntax_config) = struct
       if alias_ptr then
         decl ^^ hardline ^^ string (Printf.sprintf "%s * const %s = %s;" typ ident arr_name)
       else decl
-
-  (* A [Zero_out] loop is redundant when the array's declaration already initializes it with [=
-     {0}]. That happens for local (non-virtual, non-materialized) declarations whose traced node has
-     [zero_initialized_by_code = true]; see [compile_proc]'s [local_decls]. Materialized (on-device)
-     nodes do NOT get [= {0}] (allocation handles zeroing, and is skipped exactly when
-     [zero_initialized_by_code] is true), so their [Zero_out] loop must be kept. *)
-  let zero_out_loop_redundant ctx tn =
-    let traced_store = ctx.current_traced_store in
-    match Hashtbl.find traced_store tn with
-    | Some node ->
-        let plc = ctx.current_placements in
-        node.Low_level.zero_initialized_by_code
-        && (not (Tn.Placements.is_virtual_force plc tn (Site "337:zero-out-loop-redundant")))
-        && Poly.equal ((thread_storage ctx) tn) `Thread
-    | None -> false
-
-  (* A covering zero initializer immediately before a statement can be forwarded into that
-     statement's localized serial accumulator when the statement owns every cell it closes. The
-     affine check below establishes the dead-store side of the rewrite; [try_localize_serial_reduce]
-     marks the seed consumed only after the localization itself has succeeded. Keeping those two
-     decisions separate is load-bearing: a vector/SIMD rendering or any localizer refusal still
-     needs the original initializer and opening node read. *)
-  let localized_zero_seed_candidate tn next =
-    Option.map (Low_level.zero_seed_candidate tn next) ~f:(fun (write, repeated) ->
-        {
-          lzs_tn = tn;
-          lzs_idcs = write.Affine.a_map;
-          lzs_repeated = repeated;
-          lzs_consumed = false;
-        })
-
-  (* Take one top-level statement without flattening the suffix. Optimized programs are commonly
-     right-associated [Seq] trees, so this is constant work there; a left-associated prefix costs
-     only the depth of that prefix and the residual tree retains the original suffix wholesale. *)
-  let rec take_first_statement = function
-    | Low_level.Seq (left, right) ->
-        let first, left_rest = take_first_statement left in
-        let rest =
-          match left_rest with None -> right | Some left_rest -> Low_level.Seq (left_rest, right)
-        in
-        (first, Some rest)
-    | statement -> (statement, None)
-
-  (* gh-487: the buffer-selection term of a software-pipelined tile, prepended to the intra-copy
-     offset ([pp_tn_offset] / [pp_array_offset]) at every access site. Reads select the copy the
-     schedule loaded for the current rotor iteration ([rotor % depth]); writes select the copy being
-     loaded for the next one ([(rotor + 1) % depth]) — the schedule emits the in-loop load nest one
-     iteration ahead — except the prologue load before the rotor loop, which fills copy 0 (matching
-     the first iteration's read of [from_ % depth = 0]; the rendering point's position relative to
-     the rotor loop is exactly [serial_loop_stack] membership, [from_ = 0] by the tile loops'
-     validation). This is the renderer half of the transform's bitwise-identity argument: the IR
-     keeps single-copy indices, and every read resolves to the copy holding exactly the values the
-     unpipelined form would read. *)
-  let pp_pipelined_rotation ctx ~is_write tn =
-    let open PPrint in
-    match Map.find !(ctx.current_pipelined) tn with
-    | None -> empty
-    | Some { Low_level.pt_depth; pt_rotor } ->
-        if List.mem !(ctx.serial_loop_stack) pt_rotor ~equal:Indexing.equal_symbol then
-          let counter =
-            if is_write then parens (pp_symbol pt_rotor ^^ string " + 1") else pp_symbol pt_rotor
-          in
-          parens (counter ^^ string (" % " ^ Int.to_string pt_depth))
-          ^^ string (" * " ^ Int.to_string (Tn.num_elems tn) ^ " + ")
-        else if is_write then (* The prologue load: copy 0 at offset 0. *) empty
-        else
-          (* No copy of the rotating buffer is the right one here: outside the rotor loop there is
-             no rotor value to select with. A schedule that puts such a read there is one this
-             renderer cannot express, so it is a typed decline rather than a bare [invalid_arg]:
-             reached as a tuner candidate (a pipelined twin surviving into a beam round), an untyped
-             exception is classified [Fatal] under [strict_failure_classification] and ends the
-             whole search. At the public [Context.compile] boundary [Schedule_outcome.raise_cause]
-             still renders it as the same [Invalid_argument] carrying this message. Since
-             gh-ocannl-1231 [Schedule.op_legality] refuses the moves that produce such a read
-             ([Schedule.pipeline_violation] states this fact and the rotor-Serial one below over the
-             applied IR), so this is the backstop for schedules that bypass the oracle — and the
-             decline is built from the oracle's own typed reason, so the two cannot drift apart in
-             wording. *)
-          raise
-            (Schedule_outcome.Cause_at
-               ( Schedule_outcome.Backend_codegen,
-                 Schedule.pipeline_violation_cause ~site:"C_syntax"
-                   (Schedule.Read_outside_rotor { tile = tn; rotor = pt_rotor }) ))
-
-  let record_store_render ctx (tn : Tn.t) ~reads rendering =
-    if !(ctx.render_census_enabled) then
-      ctx.render_store_census :=
-        { kernel = ctx.current_kernel_name; tn_uid = tn.Tn.uid; rendering; reads }
-        :: !(ctx.render_store_census)
-
-  let reads_of_uids uids : (int * int) list =
-    let counts = Hashtbl.create (module Int) in
-    List.iter uids ~f:(fun uid ->
-        Hashtbl.update counts uid ~f:(function None -> 1 | Some n -> n + 1));
-    Hashtbl.to_alist counts |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
 
   (* Recognize the exact scalar fallback region synthesized by
      [Schedule.contract_tensorized_accumulator]:
@@ -6011,7 +6165,7 @@ module C_syntax (B : C_syntax_config) = struct
           fr_target_ld = t_ld;
           fr_tile = Tile_mma { a; b; ta; tb; m; n; k; lda; ldb; _ };
         }
-      when Set.mem !(ctx.current_simdgroup_fragments) fragment -> (
+      when Set.mem ctx.current_simdgroup_fragments fragment -> (
         let d_prec, target_raw = operand t_ld (target, target_base) in
         let a_prec, a_raw = source lda a in
         let b_prec, b_raw = source ldb b in
@@ -6074,7 +6228,7 @@ module C_syntax (B : C_syntax_config) = struct
             in
             if Option.is_some fragment_doc then (
               ctx.emitted_mma_triples := (d_prec, a_prec, b_prec) :: !(ctx.emitted_mma_triples);
-              if !(ctx.mma_census_enabled) then
+              if ctx.mma_census_enabled then
                 ctx.mma_scope_census := ctx.current_kernel_name :: !(ctx.mma_scope_census);
               if !(ctx.render_census_enabled) then
                 record_store_render ctx target
@@ -6102,150 +6256,9 @@ module C_syntax (B : C_syntax_config) = struct
     | _ -> None
 
   let try_mma_fragment_scope ctx ~render c =
-    if Set.is_empty !(ctx.current_simdgroup_fragments) then None
+    if Set.is_empty ctx.current_simdgroup_fragments then None
     else (render_mma_fragment_scope ctx) ~render c
 
-  type loop_ctx = {
-    i : Indexing.symbol;
-    from_ : int;
-    to_ : int;
-    body : Low_level.t;
-    axis : Low_level.axis_type;
-    in_loop : bool;
-    censusing : bool;
-  }
-
-  (* Witness that a [For_loop] arm recorded its {!loop_rendering} in the per-level census before
-     rendering its body: every branch of [For_loop] returns this type, so a new loop rendering arm
-     cannot be added without naming its constructor. *)
-  type rendered_loop = Rendered_loop of PPrint.document
-
-  let record_loop_render ctx (loop : loop_ctx) rendering =
-    if !(ctx.render_census_enabled) then
-      ctx.render_loop_census :=
-        {
-          kernel = ctx.current_kernel_name;
-          axis = loop.axis;
-          in_peel_scope = !(ctx.peel_scope_depth) > 0;
-          rendering;
-        }
-        :: !(ctx.render_loop_census)
-
-  let render_loop ctx loop rendering f =
-    record_loop_render ctx loop rendering;
-    Rendered_loop (f ())
-
-  let without_render_census ctx f =
-    let saved = !(ctx.render_census_enabled) in
-    ctx.render_census_enabled := false;
-    Exn.protect ~f ~finally:(fun () -> ctx.render_census_enabled := saved)
-
-  let record_read_render ctx (tn : Tn.t) =
-    if !(ctx.render_census_enabled) then
-      match !(ctx.render_stmt_reads) with Some acc -> acc := tn.Tn.uid :: !acc | None -> ()
-
-  (* Capture the direct reads emitted while rendering a sub-expression, keeping them in the
-     enclosing statement's read list (the expression itself is emitted once) and returning them so
-     callers that replay the rendered document (such as hoisted scope guards) can charge each
-     replayed emission. *)
-  let capture_expr_reads ctx f =
-    if not !(ctx.render_census_enabled) then (f (), [])
-    else
-      match !(ctx.render_stmt_reads) with
-      | None -> (f (), [])
-      | Some outer ->
-          let buf = ref [] in
-          ctx.render_stmt_reads := Some buf;
-          let res = Exn.protect ~f ~finally:(fun () -> ctx.render_stmt_reads := Some outer) in
-          let reads = !buf in
-          outer := reads @ !outer;
-          (res, reads)
-
-  let capture_stmt_reads ctx f =
-    if not !(ctx.render_census_enabled) then (f (), [])
-    else
-      let saved = !(ctx.render_stmt_reads) in
-      let buf = ref [] in
-      ctx.render_stmt_reads := Some buf;
-      let r = Exn.protect ~f ~finally:(fun () -> ctx.render_stmt_reads := saved) in
-      (r, !buf)
-
-  (* Roll back speculative read-census entries recorded during an attempted rendering (such as
-     [try_vectorize] / [try_vectorize_reduce]'s [uniform_scalar] calls) if that rendering declines
-     and returns [None] or raises. *)
-  let with_speculative_reads ctx f =
-    match !(ctx.render_stmt_reads) with
-    | None -> f ()
-    | Some acc -> (
-        let saved = !acc in
-        match f () with
-        | Some _ as r -> r
-        | None ->
-            acc := saved;
-            None
-        | exception e ->
-            acc := saved;
-            raise e)
-
-  let capture_render_census ctx f =
-    let saved_loops = !(ctx.render_loop_census)
-    and saved_stores = !(ctx.render_store_census)
-    and saved_reads = !(ctx.render_stmt_reads) in
-    let read_buf = if !(ctx.render_census_enabled) then Some (ref []) else None in
-    ctx.render_loop_census := [];
-    ctx.render_store_census := [];
-    ctx.render_stmt_reads := read_buf;
-    match f () with
-    | result ->
-        let captured_loops = !(ctx.render_loop_census)
-        and captured_stores = !(ctx.render_store_census)
-        and captured_reads = match read_buf with Some r -> !r | None -> [] in
-        ctx.render_loop_census := saved_loops;
-        ctx.render_store_census := saved_stores;
-        ctx.render_stmt_reads := saved_reads;
-        (result, captured_loops, captured_stores, captured_reads)
-    | exception e ->
-        ctx.render_loop_census := !(ctx.render_loop_census) @ saved_loops;
-        ctx.render_store_census := !(ctx.render_store_census) @ saved_stores;
-        ctx.render_stmt_reads := saved_reads;
-        raise e
-
-  let classify_set_store ctx ~(tn : Tn.t) ~(reads : (int * int) list) (llsc : Low_level.scalar_t) :
-      store_rendering =
-    let reads_target = Option.value (List.Assoc.find reads ~equal:Int.equal tn.Tn.uid) ~default:0 in
-    let rec has_where_update ~scope_id (c : Low_level.t) =
-      match c with
-      | Low_level.Set_local (id, Ternop (Ops.Where, _, _, _)) -> id.Low_level.scope_id = scope_id
-      | other ->
-          Low_level.exists_stmt_children ~stmt:(has_where_update ~scope_id)
-            ~scalar:(fun _ -> false)
-            other
-    in
-    match llsc with
-    | Low_level.Local_scope { id; body; mint; _ } ->
-        Store_from_scope
-          {
-            mint;
-            peeled = Hash_set.mem ctx.peeled_scope_ids id.Low_level.scope_id;
-            reads_target;
-            has_where_update = has_where_update ~scope_id:id.Low_level.scope_id body;
-          }
-    | _ -> if reads_target > 0 then Store_rmw { reads_target } else Store_plain
-
-  let record_classified_store ctx ~tn ~reads llsc =
-    if !(ctx.render_census_enabled) then
-      let rendering = classify_set_store ctx ~tn ~reads llsc in
-      record_store_render ctx tn ~reads rendering
-
-  (* gh-ocannl-2500: a guarded localized accumulator ({!Low_level.guarded_accum_scope}) must not
-     write back an untouched cell. Returns [(id, flag_name)] so the [Set] arm declares [int
-     flag_name = 0;], every update to [id] after its opening [Set_local] sets [flag_name = 1;], and
-     the closing store runs only under [if (flag_name)]. *)
-  let guarded_accum_scope ~tn ~idcs (llsc : Low_level.scalar_t) =
-    Option.map (Low_level.guarded_accum_scope ~tn ~idcs llsc) ~f:(fun id ->
-        (id, derived_name acc_touched_derivation (Int.to_string id.Low_level.scope_id)))
-
-  exception Vectorization_declined
   (** Eligibility bail-out of the explicit-SIMD renderings ([try_vectorize] /
       [try_vectorize_reduce]) back to the pragma/serial fallbacks. *)
 
@@ -6339,7 +6352,7 @@ module C_syntax (B : C_syntax_config) = struct
         let (Rendered_loop doc) =
           match axis with
           | Low_level.Serial -> (localize_or_serial ctx loop) ()
-          | Grid when Set.mem !(ctx.current_parallel_grid) i -> (parallel_grid_loop ctx loop) ()
+          | Grid when Set.mem ctx.current_parallel_grid i -> (parallel_grid_loop ctx loop) ()
           | Grid -> (hardware_binding ctx loop) `Grid
           | Workgroup ->
               (hardware_binding ctx loop) ~fallback:(localize_or_serial ctx loop) `Workgroup
@@ -6500,7 +6513,7 @@ module C_syntax (B : C_syntax_config) = struct
            else — a precision conversion, a surviving zero-fringe ternary, a non-global source —
            falls through to the plain synchronous store, which the same barrier publishes. *)
         let async_copy_doc =
-          if not (Set.mem !(ctx.current_async_tiles) tn) then None
+          if not (Set.mem ctx.current_async_tiles tn) then None
           else
             match (B.async_copy, llsc) with
             | Some ac, Low_level.Get (src, src_idcs)
@@ -6558,7 +6571,7 @@ module C_syntax (B : C_syntax_config) = struct
                the accumulator arm, its predicate is not evaluated at all on a backend that requests
                nothing — the capability short-circuits it — so there is no decision there to report,
                and [volatility_summary.requested] is what says so. *)
-            if volatile_read_emitted && !(ctx.volatility_census_enabled) then
+            if volatile_read_emitted && ctx.volatility_census_enabled then
               ctx.volatility_events :=
                 Site (Volatile_rmw_reads (get_ident tn)) :: !(ctx.volatility_events);
             let assignment =
@@ -6623,7 +6636,7 @@ module C_syntax (B : C_syntax_config) = struct
               (offset_doc, local_defs, val_doc, volatile_read_emitted))
         in
         record_classified_store ctx ~tn ~reads:(reads_of_uids emitted_reads) llsc;
-        if volatile_read_emitted && !(ctx.volatility_census_enabled) then
+        if volatile_read_emitted && ctx.volatility_census_enabled then
           ctx.volatility_events :=
             Site (Volatile_rmw_reads (get_ident tn)) :: !(ctx.volatility_events);
         let assignment =
@@ -6882,7 +6895,7 @@ module C_syntax (B : C_syntax_config) = struct
                   ~reads:(reads_of_uids [ dst.Tn.uid; (fst a).Tn.uid; (fst b).Tn.uid ])
                   Store_mma)
         in
-        if Set.mem !(ctx.current_simdgroup_fragments) d_tn && not fragment_is_active then (
+        if Set.mem ctx.current_simdgroup_fragments d_tn && not fragment_is_active then (
           (* [Schedule.op_legality] refuses the moves that leave such a statement (gh-ocannl-1342,
              [Schedule.fragment_scope_violations]); this is the backstop for IR that bypassed it. *)
           ctx.unscoped_simdgroup_fragments := Set.add !(ctx.unscoped_simdgroup_fragments) d_tn;
@@ -6931,7 +6944,7 @@ module C_syntax (B : C_syntax_config) = struct
           | None -> guarded
         in
         let record rendering =
-          if !(ctx.mma_census_enabled) then
+          if ctx.mma_census_enabled then
             ctx.mma_census := (ctx.current_kernel_name, rendering) :: !(ctx.mma_census)
         in
         (* Shape facts for the decline diagnostics: enough to identify the statement and check every
@@ -7434,7 +7447,7 @@ module C_syntax (B : C_syntax_config) = struct
                     in
                     record (if uses_ldmatrix then Mma_intrinsics_ldmatrix else Mma_intrinsics);
                     record_mma_store ();
-                    (if !(ctx.mma_census_enabled) then
+                    (if ctx.mma_census_enabled then
                        let mma_accum_prec =
                          match B.mma_arm ~a_prec ~b_prec ~d_prec ~scope with
                          | Some arm -> arm.Backend_intf.arm_accumulator
@@ -7558,8 +7571,8 @@ module C_syntax (B : C_syntax_config) = struct
         let async_prefix =
           match B.async_copy with
           | Some ac
-            when Map.existsi !(ctx.current_pipelined) ~f:(fun ~key ~data ->
-                     Set.mem !(ctx.current_async_tiles) key
+            when Map.existsi ctx.current_pipelined ~f:(fun ~key ~data ->
+                     Set.mem ctx.current_async_tiles key
                      && Indexing.equal_symbol data.Low_level.pt_rotor i) ->
               let rec first_real = function
                 | (Low_level.Noop | Low_level.Comment _) :: tl -> first_real tl
@@ -7605,7 +7618,7 @@ module C_syntax (B : C_syntax_config) = struct
        fold existed; [bound_register] asks the backend for the folded slot. *)
     let fold =
       match kind with
-      | `Grid when slot >= 2 -> Some (Low_level.grid_fold !(ctx.current_hardware_axes) ~slot)
+      | `Grid when slot >= 2 -> Some (Low_level.grid_fold ctx.current_hardware_axes ~slot)
       | _ -> None
     in
     match bound_register { axis_info with ha_kind = kind } with
@@ -7659,7 +7672,7 @@ module C_syntax (B : C_syntax_config) = struct
            [full_block_split]). Past the chunk's stack budget they are heap arrays, one allocation
            per chunk, freed when the chunk ends (gh-ocannl-1669). *)
         let privatized =
-          match Map.find !(ctx.current_grid_private) i with
+          match Map.find ctx.current_grid_private i with
           | None -> []
           | Some all_priv ->
               let body_locals = Hash_set.create (module Int) in
@@ -7761,8 +7774,8 @@ module C_syntax (B : C_syntax_config) = struct
        census verdict. *)
     match
       Low_level.decide_accum_width ~extra_level:(serialized_hardware ctx)
-        ~dominating_guards:ctx.dominating_accum_guards ~loop_ranges:!(ctx.current_loop_ranges)
-        ~index:i ~from_ ~to_ body
+        ~dominating_guards:ctx.dominating_accum_guards ~loop_ranges:ctx.current_loop_ranges ~index:i
+        ~from_ ~to_ body
     with
     | Low_level.Accum_not_a_nest refusal -> Accum_not_a_nest refusal
     | Low_level.Accum_base { tn; idcs; base; debug; rebuild; report; pinned } ->
@@ -8540,7 +8553,7 @@ module C_syntax (B : C_syntax_config) = struct
         | Some (op, contrib) ->
             let prec = (scope_prec_of ctx) id in
             let axis = find_hardware_axis ctx i in
-            let slot_max = workgroup_x_extent !(ctx.current_hardware_axes) in
+            let slot_max = workgroup_x_extent ctx.current_hardware_axes in
             let register =
               match axis with Some a when a.Low_level.ha_slot = 0 -> bound_register a | _ -> None
             in
@@ -8708,8 +8721,7 @@ module C_syntax (B : C_syntax_config) = struct
                         shuffle can render: a sibling statement, a guard, or an inner nest), and \
                         under that binding the kernel")
                     ~deferred:
-                      (List.filter !(ctx.current_deferred_lanes)
-                         ~f:(Fn.non (Indexing.equal_symbol i)))
+                      (List.filter ctx.current_deferred_lanes ~f:(Fn.non (Indexing.equal_symbol i)))
               | _ -> ());
               None)
       | Some ({ sa_tn = tn; sa_idcs = idcs; sa_op = op; sa_contrib = contrib; _ } as sa) ->
@@ -8766,7 +8778,7 @@ module C_syntax (B : C_syntax_config) = struct
             fail
               (Printf.sprintf "the extent (%d) to be a multiple of the warp size (%d)" extent warp);
           let num_warps = extent / warp in
-          let axes = !(ctx.current_hardware_axes) in
+          let axes = ctx.current_hardware_axes in
           if (hardware_axis_exn ctx i).Low_level.ha_slot <> 0 then
             fail "the reduce axis at workgroup slot 0 (warp lanes are consecutive .x threads)";
           if extent <> workgroup_x_extent axes then
@@ -9390,28 +9402,11 @@ module C_syntax (B : C_syntax_config) = struct
 
   let compile_main ctx llc : PPrint.document = (pp_ll ctx) llc
 
-  (* gh-ocannl-1473: the order the kernel's [traced_store] entries are emitted in -- parameters, the
-     Metal pool-slot table, local declarations. First the entries the code touches, in the order it
-     first touches them ({!Low_level.touched_tns_in_order}); then any it does not (only a kernel
-     holding a [Staged_compilation] callback declares those) in node-creation order. Neither depends
-     on hash-table traversal, whose order follows the nodes' uids: two fresh builds of one program
-     mint different uids for the same nodes, and a traversal of the store listed them differently,
-     so the two builds emitted different kernels (most visibly, Metal bound its pool slots in a
-     different order). The second part's creation order is reproduced by a fresh build too, which
-     constructs its nodes in the same order. *)
-  let store_order ~touched_tns ~(traced_store : Low_level.traced_store) =
-    let touched = List.filter touched_tns ~f:(Hashtbl.mem traced_store) in
-    let seen = Hash_set.of_list (module Tn) touched in
-    let untouched =
-      Hashtbl.keys traced_store
-      |> List.filter ~f:(fun tn -> not (Hash_set.mem seen tn))
-      |> List.sort ~compare:Tn.compare
-    in
-    (touched, untouched)
-
   (** Construct a complete, independent context before any rendering begins. The argument's
-      placements and traced store are mandatory, including for body-only rendering. *)
-  let create_render_ctx ~name (proc : Low_level.optimized) =
+      placements and traced store are mandatory, including for body-only rendering. [grid_loops],
+      with their extents, are the Grid loops a serialized workgroup staging wraps the kernel in; the
+      loop ranges bind them too. *)
+  let render_ctx_of ~grid_loops ~name (proc : Low_level.optimized) =
     let {
       Low_level.traced_store;
       llc;
@@ -9433,6 +9428,42 @@ module C_syntax (B : C_syntax_config) = struct
         (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
            ~warp_size:B.warp_size llc)
     in
+    let hardware_axes = Low_level.hardware_axes llc in
+    let loop_ranges =
+      List.fold grid_loops ~init:(Low_level.loop_ranges llc) ~f:(fun env (sym, ext) ->
+          Affine.Loop_ranges.bind env sym (0, ext - 1))
+    in
+    let active_slots =
+      List.filter_map hardware_axes ~f:(fun a ->
+          if Option.is_some (bound_register a) && a.ha_extent > 1 then Some (a.ha_kind, a.ha_slot)
+          else None)
+      |> List.dedup_and_sort ~compare:Poly.compare
+    in
+    let deferred_lanes =
+      List.filter_map hardware_axes ~f:(fun a ->
+          if Low_level.equal_axis_type a.ha_axis Low_level.Workgroup_reduce && B.warp_size > 0 then
+            Some a.ha_index
+          else None)
+    in
+    (* gh-487 phase 2: which pipelined tiles stage asynchronously — backend hook present, no kernel
+       logging (logged [Set]s read the written value back, which an in-flight copy cannot provide),
+       and an element size the hardware copies at the alignment plain shared declarations guarantee
+       (4/8 bytes: element-type alignment; sub-4-byte tiles keep the portable form, and 16-byte
+       elements are excluded until a rendering guarantees 16-byte destination alignment — see
+       {!type-async_copy_syntax}). Per-tile, not per-statement: the rotor loop's wait+barrier prefix
+       keys on the same set, so a tile with only ineligible statements merely pays a redundant
+       wait. *)
+    let async_tiles =
+      match B.async_copy with
+      | Some _ when not (Utils.debug_log_from_routines ()) ->
+          Map.keys pipelined
+          |> List.filter ~f:(fun tn ->
+              match Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec) with
+              | 4 | 8 -> true
+              | _ -> false)
+          |> Set.of_list (module Tn)
+      | _ -> Set.empty (module Tn)
+    in
     let ctx =
       {
         current_placements = placements;
@@ -9449,31 +9480,31 @@ module C_syntax (B : C_syntax_config) = struct
         volatile_accumulation_scopes = Hash_set.create (module Int);
         rendered_accumulation_scopes = Hash_set.create (module Int);
         volatility_events = ref [];
-        current_hardware_axes = ref (Low_level.hardware_axes llc);
-        current_loop_ranges = ref (Low_level.loop_ranges llc);
+        current_hardware_axes = hardware_axes;
+        current_loop_ranges = loop_ranges;
         dominating_accum_guards = [];
-        current_workgroup_shared = ref workgroup_shared;
-        current_thread_axes = ref [];
-        current_active_slots = ref [];
-        current_kernel_llc = ref llc;
-        current_deferred_lanes = ref [];
-        current_simdgroup_fragments = ref simdgroup_fragments;
+        current_workgroup_shared = workgroup_shared;
+        current_thread_axes = [];
+        current_active_slots = active_slots;
+        current_kernel_llc = llc;
+        current_deferred_lanes = deferred_lanes;
+        current_simdgroup_fragments = simdgroup_fragments;
         rendered_simdgroup_fragments = ref (Set.empty (module Tn));
         unscoped_simdgroup_fragments = ref (Set.empty (module Tn));
         emitted_mma_triples = ref [];
-        current_swizzled = ref swizzled;
+        current_swizzled = swizzled;
         widest_vector_bytes = ref 0;
-        current_pipelined = ref pipelined;
-        current_async_tiles = ref (Set.empty (module Tn));
+        current_pipelined = pipelined;
+        current_async_tiles = async_tiles;
         active_mma_accumulator = ref None;
-        current_parallel_grid = ref (Set.empty (module Indexing.Symbol));
-        current_grid_private = ref (Map.empty (module Indexing.Symbol));
-        current_local_ptr_alias = ref (Set.empty (module Tn));
+        current_parallel_grid = Set.empty (module Indexing.Symbol);
+        current_grid_private = Map.empty (module Indexing.Symbol);
+        current_local_ptr_alias = Set.empty (module Tn);
         zero_out_seen = Hash_set.create (module Int);
         current_localized_zero_seed = ref None;
         serial_loop_stack = ref [];
         accum_scope_ids = Hash_set.copy census.accum;
-        mma_census_enabled = ref !(mma_census_enabled ());
+        mma_census_enabled = !(mma_census_enabled ());
         mma_census = mma_census ();
         mma_scope_census = mma_scope_census ();
         mma_emitted_census = mma_emitted_census ();
@@ -9486,57 +9517,38 @@ module C_syntax (B : C_syntax_config) = struct
         peel_scope_depth = ref 0;
         peeled_scope_ids = Hash_set.create (module Int);
         touched_flags = Hashtbl.create (module Int);
-        volatility_census_enabled = ref !(volatility_census_enabled ());
+        volatility_census_enabled = !(volatility_census_enabled ());
         volatility_census = volatility_census ();
         volatility_requested = volatility_requested ();
-        grid_census_enabled = ref !(grid_census_enabled ());
+        grid_census_enabled = !(grid_census_enabled ());
         grid_census = grid_census ();
         grid_pool_available = grid_pool_available ();
       }
     in
-    (let parallel_grid, grid_private, local_ptr_alias = (collect_parallel_grid ctx) llc in
-     ctx.current_parallel_grid := parallel_grid;
-     ctx.current_grid_private := grid_private;
-     ctx.current_local_ptr_alias := local_ptr_alias);
+    (* The pool-parallel Grid analysis reads the placements, the kernel name and the Grid census
+       cells, none of the facts it decides, so it runs over the context before they are filled
+       in. *)
+    let parallel_grid, grid_private, local_ptr_alias = (collect_parallel_grid ctx) llc in
     (* gh-ocannl-959: the kernel's thread identity, and the bindings judged before rendering. A
        [Workgroup_reduce] lane is left to its own rendering where the warp shuffle may own it; on cc
        the outermost pool-parallel Grid loops bind their chunks the way a register binds threads. *)
-    ctx.current_thread_axes :=
-      List.filter_map !(ctx.current_hardware_axes) ~f:(fun a ->
+    let thread_axes =
+      List.filter_map hardware_axes ~f:(fun a ->
           if
             Option.is_some (bound_register a)
-            || (Poly.equal a.ha_kind `Grid && Set.mem !(ctx.current_parallel_grid) a.ha_index)
+            || (Poly.equal a.ha_kind `Grid && Set.mem parallel_grid a.ha_index)
           then Some (a.ha_index, (a.ha_kind, a.ha_slot))
-          else None);
-    ctx.current_active_slots :=
-      List.filter_map !(ctx.current_hardware_axes) ~f:(fun a ->
-          if Option.is_some (bound_register a) && a.ha_extent > 1 then Some (a.ha_kind, a.ha_slot)
           else None)
-      |> List.dedup_and_sort ~compare:Poly.compare;
-    ctx.current_deferred_lanes :=
-      List.filter_map !(ctx.current_hardware_axes) ~f:(fun a ->
-          if Low_level.equal_axis_type a.ha_axis Low_level.Workgroup_reduce && B.warp_size > 0 then
-            Some a.ha_index
-          else None);
-    (* gh-487 phase 2: which pipelined tiles stage asynchronously — backend hook present, no kernel
-       logging (logged [Set]s read the written value back, which an in-flight copy cannot provide),
-       and an element size the hardware copies at the alignment plain shared declarations guarantee
-       (4/8 bytes: element-type alignment; sub-4-byte tiles keep the portable form, and 16-byte
-       elements are excluded until a rendering guarantees 16-byte destination alignment — see
-       {!type-async_copy_syntax}). Per-tile, not per-statement: the rotor loop's wait+barrier prefix
-       keys on the same set, so a tile with only ineligible statements merely pays a redundant
-       wait. *)
-    (ctx.current_async_tiles :=
-       match B.async_copy with
-       | Some _ when not (Utils.debug_log_from_routines ()) ->
-           Map.keys pipelined
-           |> List.filter ~f:(fun tn ->
-               match Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec) with
-               | 4 | 8 -> true
-               | _ -> false)
-           |> Set.of_list (module Tn)
-       | _ -> Set.empty (module Tn));
-    ctx
+    in
+    {
+      ctx with
+      current_parallel_grid = parallel_grid;
+      current_grid_private = grid_private;
+      current_local_ptr_alias = local_ptr_alias;
+      current_thread_axes = thread_axes;
+    }
+
+  let create_render_ctx = render_ctx_of ~grid_loops:[]
 
   (* The two cells of a render context that [arrayjit/test/test_render_context] reaches into: its
      negative control clears the zero-out record mid-emission, and its collection-bracket check
@@ -9810,14 +9822,10 @@ module C_syntax (B : C_syntax_config) = struct
         ({ proc with llc }, launch, [], [])
     in
     let { Low_level.traced_store; llc; optimize_ctx; workgroup_shared; _ } = proc in
-    let ctx = create_render_ctx ~name proc in
-    if not (List.is_empty grid_loops) then
-      ctx.current_loop_ranges :=
-        List.fold grid_loops ~init:!(ctx.current_loop_ranges) ~f:(fun env (sym, ext) ->
-            Affine.Loop_ranges.bind env sym (0, ext - 1));
+    let ctx = render_ctx_of ~grid_loops ~name proc in
     (refuse_unseparated_thread_write ctx)
       ~site:"C_syntax.compile_proc: the hardware binding of the kernel's Grid/Workgroup axes"
-      ~deferred:!(ctx.current_deferred_lanes);
+      ~deferred:ctx.current_deferred_lanes;
     let ptr_params, params =
       derive_kparams ctx ~llc ~alias_candidates:optimize_ctx.Low_level.alias_candidates ~merge_node
         ~idx_params
@@ -9922,7 +9930,7 @@ module C_syntax (B : C_syntax_config) = struct
     let shared_total_elems tn =
       Tn.num_elems tn
       *
-      match Map.find !(ctx.current_pipelined) tn with
+      match Map.find ctx.current_pipelined tn with
       | Some { Low_level.pt_depth; _ } -> pt_depth
       | None -> 1
     in
@@ -9946,7 +9954,7 @@ module C_syntax (B : C_syntax_config) = struct
               List.map groups ~f:(fun group -> (compile_main ctx) (Low_level.unflat_lines group)) )
     in
     ctx.volatility_requested := B.volatile_serial_accumulation;
-    if !(ctx.volatility_census_enabled) then
+    if ctx.volatility_census_enabled then
       ctx.volatility_census :=
         List.map !(ctx.volatility_events) ~f:(function
           | Accumulation id ->
@@ -9957,7 +9965,7 @@ module C_syntax (B : C_syntax_config) = struct
           | Site site -> (ctx.current_kernel_name, site))
         @ !(ctx.volatility_census);
     let grid_privatized =
-      Map.fold !(ctx.current_grid_private)
+      Map.fold ctx.current_grid_private
         ~init:(Set.empty (module Tn))
         ~f:(fun ~key:_ ~data acc -> List.fold data ~init:acc ~f:Set.add)
     in
@@ -10125,7 +10133,7 @@ module C_syntax (B : C_syntax_config) = struct
                  match Map.find scratch_arrays tn with
                  | None ->
                      local_array_decl
-                       ~alias_ptr:(Set.mem !(ctx.current_local_ptr_alias) tn)
+                       ~alias_ptr:(Set.mem ctx.current_local_ptr_alias tn)
                        ~heap:(Set.mem heap tn) ~typ ~zero_init tn
                  | Some (offset, bytes) ->
                      let ident = get_ident tn in
@@ -10351,7 +10359,7 @@ struct
           let kparams, documents, part_names, touched_idents, launch =
             Syntax.compile_proc_units ~avoid:(Array.to_list names) ~name idx_params lowered
           in
-          let texts = List.map documents ~f:Syntax.render_doc in
+          let texts = List.map documents ~f:render_doc in
           (* Longer generated names can wrap the same expression differently. Compact the emitter's
              documents for keying, retaining hard lines such as directive boundaries. Staged
              callbacks own their layout. Metal retains [key_text] after linking, so only the
