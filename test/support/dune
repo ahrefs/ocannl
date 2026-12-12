@@ -144,7 +144,6 @@
   operand_key_scan
   exact_partials_scan
   premise_scan
-  mutation_serial_scan
   open_node_scan
   sweep_owner_scan
   debug_name_scan

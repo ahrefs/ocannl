@@ -49,6 +49,7 @@ type delayed_prec = Default of Ops.prec | Inferred of Ops.prec Lazy.t | Specifie
    once per write that changes a node's delayed precision, so the frontend counts it as a session
    mutation. Direct low-level use with no frontend session sees the no-op default. *)
 let prec_write_hook : (unit -> unit) ref = ref (fun () -> ())
+let set_prec_write_hook f = prec_write_hook := f
 
 module Prec_cell : sig
   type t [@@deriving sexp_of]
@@ -318,6 +319,11 @@ let fresh_uid =
    frontend session sees the no-op defaults. *)
 let session_gate : (unit -> unit) ref = ref (fun () -> ())
 let validity_check : (t -> unit) option ref = ref None
+let set_session_gate f = session_gate := f
+let run_session_gate () = !session_gate ()
+let set_validity_check check = validity_check := check
+let get_validity_check () = !validity_check
+let check_valid tn = Option.iter !validity_check ~f:(fun check -> check tn)
 
 let num_elems tn =
   let dims = Lazy.force tn.dims in
@@ -1000,6 +1006,7 @@ module Registry = Stdlib.Weak.Make (struct
 end)
 
 let registry = Registry.create 16
+let clear_registry () = Registry.clear registry
 
 (* docs/design/signed-index-precision.md: index arithmetic is signed int32 unless [large_models]
    selects int64. Int32 overflow is excluded by contract, not by widening: every index intermediate

@@ -92,17 +92,18 @@ type delayed_prec =
   | Specified of Ops.prec
 [@@deriving sexp_of]
 
-val prec_write_hook : (unit -> unit) ref
-(** Session hook installed by the tensor frontend (gh-ocannl-1624): called once per write that
-    changes a node's delayed precision, so the frontend counts it as a session mutation. Direct
+val set_prec_write_hook : (unit -> unit) -> unit
+(** Installs the session hook the tensor frontend registers (gh-ocannl-1624): called once per write
+    that changes a node's delayed precision, so the frontend counts it as a session mutation. Direct
     low-level use with no frontend session sees the no-op default. *)
 
 (** A node's delayed precision, sealed (gh-ocannl-1624) together with the storage precision it
     settles into: read with [get], written only by the guarded [update_prec] / [update_infer_prec]
     -- which {!update_prec} and {!update_infer_prec} wrap -- each write that changes the value
-    reported to {!prec_write_hook}. [storage] is the node's {!field-storage_prec}, forced from the
-    value; once it is forced, [update_prec] only validates and [update_infer_prec] refuses. The cell
-    owns that lazy, so no caller can hand the guard a different one. *)
+    reported to the hook {!set_prec_write_hook} installs. [storage] is the node's
+    {!field-storage_prec}, forced from the value; once it is forced, [update_prec] only validates
+    and [update_infer_prec] refuses. The cell owns that lazy, so no caller can hand the guard a
+    different one. *)
 module Prec_cell : sig
   type t [@@deriving sexp_of]
 
@@ -289,14 +290,25 @@ type t = private {
 
 val compare : t -> t -> int
 
-val session_gate : (unit -> unit) ref
-(** Session hook installed by the tensor frontend (gh-ocannl-1301): runs before every compile (it
-    raises while the frontend's inference session is inconsistent). *)
+val set_session_gate : (unit -> unit) -> unit
+(** Installs the session gate the tensor frontend registers (gh-ocannl-1301): it raises while the
+    frontend's inference session is inconsistent. The default, for low-level use with no frontend
+    session, is a no-op. *)
 
-val validity_check : (t -> unit) option ref
-(** Session hook installed by the tensor frontend (gh-ocannl-1301): when installed, raises on a node
-    the frontend discarded, and is applied to every node a compiled program references and to host
-    transfers. *)
+val run_session_gate : unit -> unit
+(** Runs the installed session gate: before every compile. *)
+
+val set_validity_check : (t -> unit) option -> unit
+(** Installs the frontend's stale-node check (gh-ocannl-1301), or none: it raises on a node the
+    frontend discarded. [None], the default, means no node is stale. *)
+
+val get_validity_check : unit -> (t -> unit) option
+(** The installed stale-node check, if any: a caller applying it to many nodes skips collecting them
+    when there is none. *)
+
+val check_valid : t -> unit
+(** Applies the installed stale-node check, if any, to the node: done to every node a compiled
+    program references and to host transfers. *)
 
 val num_elems : t -> int
 
@@ -648,9 +660,9 @@ val get_style :
 
 val header : t -> string
 
-module Registry : Stdlib.Weak.S with type data = t
-
-val registry : Registry.t
+val clear_registry : unit -> unit
+(** Empties the weak registry the creators enter every node in, which {!find} and {!find_namespaced}
+    look up: part of the frontend's session reset. *)
 
 (** {2 Creators}
 

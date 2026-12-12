@@ -4,8 +4,8 @@
    writer: the first claim here succeeds (the positive control), the guards behind it are exercised
    directly, and a second claim is refused (the negative control; capture_per_call holds the same
    refusal in a process where [Shape] holds the writer). It also pins [Tnode]'s sealed delayed
-   precision: each write that changes it reports once to [Tnode.prec_write_hook], and a no-op or a
-   refused write reports nothing. *)
+   precision: each write that changes it reports once to the hook [Tnode.set_prec_write_hook]
+   installs, and a no-op or a refused write reports nothing. *)
 open Base
 open Verdict.Claims
 module Idx = Ir.Indexing
@@ -53,7 +53,7 @@ let with_writer w =
 (* The sealed delayed precision: a hook counting the writes it reports. *)
 let precision_writes () =
   let writes = ref 0 in
-  (Tn.prec_write_hook := fun () -> Int.incr writes);
+  Tn.set_prec_write_hook (fun () -> Int.incr writes);
   let tn =
     Tn.create (Tn.Default Ir.Ops.single) ~id:0 ~label:[ "isw_prec" ]
       ~unpadded_dims:(lazy [| 2 |])

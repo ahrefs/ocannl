@@ -288,4 +288,43 @@ let () =
       rejected ~flags:frontend
         (Printf.sprintf "an unapplied Tnode.%s is refused by the frontend's alert" creator)
         (Printf.sprintf "let alias = Ir.Tnode.%s\n" creator)
-        [ "alert"; "frontend_unrecorded"; "Ir"; "Tnode"; creator ])
+        [ "alert"; "frontend_unrecorded"; "Ir"; "Tnode"; creator ]);
+  (* The inference session's uncounted writers carry the [session_boundary] alert, an error in the
+     frontend library: an ordinary writer that reaches for one in place of [Session.set] does not
+     compile, and a boundary that waives it does. *)
+  let frontend = [ "-alert"; "-session_boundary" ] @ frontend in
+  let waived, waived_log =
+    compile ~flags:frontend ~compiler ~include_dirs
+      (prelude
+     ^ "let reset (c : int Ocannl_tensor.Session.cell) =\n\
+       \  (Ocannl_tensor.Session.set_at_boundary [@alert \"-session_boundary\"]) c 0\n\
+        let rollback s = (Ocannl_tensor.Session.restore [@alert \"-session_boundary\"]) s\n\
+        let drop () = Ocannl_tensor.Row.drop_symbol_roles () [@@alert \"-session_boundary\"]\n")
+  in
+  if not (Poly.equal waived (Unix.WEXITED 0)) then eprintf "%s" waived_log;
+  p "a boundary waiving the alert writes the session uncounted under the frontend's alert flags"
+    (Poly.equal waived (Unix.WEXITED 0));
+  rejected ~flags:frontend "an ordinary writer's uncounted write is refused by the frontend's alert"
+    "let claim (c : int Ocannl_tensor.Session.cell) = Ocannl_tensor.Session.set_at_boundary c 1\n"
+    [ "alert"; "session_boundary"; "Ocannl_tensor"; "Session"; "set_at_boundary" ];
+  List.iter
+    [
+      ("Session", "restore");
+      ("Row", "restore_globals");
+      ("Row", "drop_symbol_roles");
+      ("Row", "commit_symbol_roles");
+      ("Row", "retire_closed_variables");
+    ]
+    ~f:(fun (m, writer) ->
+      rejected ~flags:frontend
+        (Printf.sprintf "an unwaived %s.%s is refused by the frontend's alert" m writer)
+        (Printf.sprintf "let alias = Ocannl_tensor.%s.%s\n" m writer)
+        [ "alert"; "session_boundary"; "Ocannl_tensor"; m; writer ]);
+  (* The node registry and the session hooks are reached only through Tnode's named functions. *)
+  List.iter [ "registry"; "prec_write_hook"; "session_gate"; "validity_check" ] ~f:(fun hidden ->
+      rejected
+        (Printf.sprintf "Tnode.%s is hidden" hidden)
+        (Printf.sprintf "let hidden = Ir.Tnode.%s\n" hidden)
+        [ "Unbound"; "value"; "Ir"; "Tnode"; hidden ]);
+  rejected "Tnode.Registry is hidden" "module R = Ir.Tnode.Registry\n"
+    [ "Unbound"; "module"; "Ir"; "Tnode"; "Registry" ]

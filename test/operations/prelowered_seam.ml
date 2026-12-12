@@ -374,13 +374,12 @@ let frontend_refusal_order () =
   let name = "pls_stale_order" in
   let opt = optimize ~name (program a b) in
   let ctx = Context.auto () in
-  let validity_check = Ir.Tnode.validity_check in
-  let previous = !validity_check in
+  let previous = Ir.Tnode.get_validity_check () in
   let exception Refused of Ir.Tnode.t in
   Exn.protect
-    ~finally:(fun () -> validity_check := previous)
+    ~finally:(fun () -> Ir.Tnode.set_validity_check previous)
     ~f:(fun () ->
-      validity_check := Some (fun tn -> raise (Refused tn));
+      Ir.Tnode.set_validity_check (Some (fun tn -> raise (Refused tn)));
       p_all "the frontend names the first invalid prelowered node in source order"
         [ (a, b); (b, a) ]
         ~f:(fun (first, second) ->

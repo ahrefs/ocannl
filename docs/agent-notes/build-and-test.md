@@ -253,8 +253,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   alias sets cannot distinguish a parameter or nested binding from a same-named earlier value;
   controls must exercise shadowing and separate scopes, alongside the nearest honest use.
 - **A scan resolves every name its classification TRUSTS, not only the bindings it tracks**
-  (gh-ocannl-1506). `mutation_serial_scan` resolved its tracked tables through `Lexical_scope` but
-  first credited `note_mutation` by spelling, classified `Hash_set.add` by its path and keyed
+  (gh-ocannl-1506). The retired `mutation_serial_scan` resolved its tracked tables through
+  `Lexical_scope` but first credited `note_mutation` by spelling, classified `Hash_set.add` by its path and keyed
   fingerprinted refs by string name, so a local `let note_mutation () = ()`, a local `module
   Hash_set` or two shadowing refs passed; every one of staging#1367's four review rounds found more
   of that one class. Before the first push, list every function, module, operator (a shadowed

@@ -24,9 +24,9 @@ type padding = Row.axis_padding array option [@@deriving sexp, equal]
     through a setter that enforces the closed-shape guard (gh-ocannl-1301): a closed shape's rows
     (modulo projection ids), paddings and [padding_elem] no longer change, and a write that would
     change them raises before writing anything. The privacy is shallow: a padding array read off a
-    shape is still an array. None of the setters counts as a session mutation ([Row.note_mutation]):
-    substituting the environment into a shape is neutral, and paddings are written only by
-    [finish_inference], whose failure taints the session anyway. *)
+    shape is still an array. None of the setters counts as a session mutation
+    ([Session.note_mutation]): substituting the environment into a shape is neutral, and paddings
+    are written only by [finish_inference], whose failure taints the session anyway. *)
 module Shape_record : sig
   type t = private {
     mutable batch : Row.t;
@@ -288,28 +288,32 @@ let row_of_kind kind (sh : t) =
 type deduce_within_shape = Not_constrained | Input_equals_output
 [@@deriving compare, sexp, variants]
 
+(* The shape-inference part of the inference session ({!Session}). *)
+let session = Session.layer "Shape"
+
 (* Capture references are caller-retained (gh-ocannl-1301): the ones open work bound or set since
    the last closure ([open_refs], by uid) are, after a rewind, stale handles like the work's tensors
    -- a reference carries what the discarded inference wrote into it (its binding, an inferred
    [solved_dim]), so reusing it is refused rather than letting it inject a discarded dimension. The
-   tracking is keyed by uid so that it can live here, at the top level the mutation-serial scan
-   reads, ahead of the sealed {!Delayed_ref} whose setters maintain it (gh-ocannl-1573). *)
-let ref_uid = ref 0
-[@@mutation_serial.exempt
-  "a fresh-id counter: ids are never reused, so a rewind need not restore it"]
+   tracking is keyed by uid so that it can live here, among the session's cells, ahead of the sealed
+   {!Delayed_ref} whose setters maintain it (gh-ocannl-1573). *)
 
-let open_refs : int list ref = ref []
+(* Not session state -- a fresh-id counter: ids are never reused, so a rewind need not restore
+   it. *)
+let ref_uid = ref 0
+let open_refs : int list Session.cell = Session.counted session "open_refs" []
 
 (* The references touched while a shape-scheme trace runs (gh-ocannl-404), when one does: [None]
    otherwise. [open_refs] lists a reference once per inference, so it cannot tell a trace's touch of
-   a reference touched before it. *)
+   a reference touched before it. Not session state -- the shape-scheme trace's own record, saved
+   and restored by the trace. *)
 let trace_touches : int list option ref = ref None
-[@@mutation_serial.exempt "the shape-scheme trace's own record, saved and restored by the trace"]
 
 let touch_ref uid =
-  Row.note_mutation ();
+  Session.note_mutation ();
   Option.iter !trace_touches ~f:(fun l -> trace_touches := Some (uid :: l));
-  if not (List.mem !open_refs uid ~equal:Int.equal) then open_refs := uid :: !open_refs
+  if not (List.mem (Session.get open_refs) uid ~equal:Int.equal) then
+    Session.set open_refs (uid :: Session.get open_refs)
 
 (* Unbound references to which {!set_equal} handed a number across a row reference -- the row's
    product, given to or taken from it -- with that row reference's label (gh-ocannl-1655). Such a
@@ -317,13 +321,14 @@ let touch_ref uid =
    by product only, where binding it first makes the same call a [Row_eq]: the binding is refused.
    The entry outlives closures (the tie is no better after one); the write touches the reference, so
    a rewind of the call discards the reference itself. *)
-let row_numbered_refs : (int * string) list ref = ref []
+let row_numbered_refs : (int * string) list Session.cell =
+  Session.counted session "row_numbered_refs" []
 
 let note_row_numbered uid ~partner =
-  Row.note_mutation ();
+  Session.note_mutation ();
   touch_ref uid;
-  if not (List.Assoc.mem !row_numbered_refs uid ~equal:Int.equal) then
-    row_numbered_refs := (uid, partner) :: !row_numbered_refs
+  if not (List.Assoc.mem (Session.get row_numbered_refs) uid ~equal:Int.equal) then
+    Session.set row_numbered_refs ((uid, partner) :: Session.get row_numbered_refs)
 
 (* The process's one [Ir.Indexing.shape_writer], claimed as [Shape] initializes (gh-ocannl-1624):
    solving an [Ir.Indexing.variable_ref] and committing a static symbol's role take it, so they are
@@ -423,9 +428,9 @@ end = struct
     let hash r = r.uid
   end)
 
+  (* Not session state -- a weak registry of the capture references alive, which checkpoints
+     read. *)
   let live = Live.create 64
-  [@@mutation_serial.exempt
-    "a weak registry of the capture references alive, which checkpoints read: not inference state"]
 
   let make ref_label =
     Int.incr ref_uid;
@@ -559,8 +564,8 @@ type ref_input = { input_ref : delayed_var_ref; first : ref_binding; mutable las
    the scheme. *)
 type ref_frame = { frame_refs_mark : int; mutable frame_inputs : ref_input list }
 
+(* Not session state -- the shape-scheme trace's own record, saved and restored by the trace. *)
 let trace_ref_frame : ref_frame option ref = ref None
-[@@mutation_serial.exempt "the shape-scheme trace's own record, saved and restored by the trace"]
 
 let trace_input_frame (r : delayed_var_ref) =
   match !trace_ref_frame with Some f when r.uid <= f.frame_refs_mark -> Some f | _ -> None
@@ -590,7 +595,7 @@ let refuse_external_in_trace ~operation (r : delayed_var_ref) =
    [open_refs]. *)
 let bound_before_closure (r : delayed_var_ref) =
   (match r.var with `Not_set_yet -> false | `Dim _ | `Row _ -> true)
-  && not (List.mem !open_refs r.uid ~equal:Int.equal)
+  && not (List.mem (Session.get open_refs) r.uid ~equal:Int.equal)
 
 (* A reference bound before the last closure with no solution recorded has lost its constraint: its
    [var] names a variable of the reset environment, which nothing in the open work constrains
@@ -694,17 +699,17 @@ type update_id = Update_id.t [@@deriving equal, compare, hash, sexp]
 
 (* A negative control's switch (gh-ocannl-1890): while set, every packed conversion reuses the first
    coefficient registered -- one coefficient memoized across call sites, and for a scheme's
-   applications owned by its trace. *)
+   applications owned by its trace. Not session state -- a negative control's switch, set by tests
+   only. *)
 let memoized_draw_coefficient : int Utils.safe_lazy option ref option ref = ref None
-[@@mutation_serial.exempt "a negative control's switch, set by tests only"]
 
 let with_memoized_draw_coefficient f =
   memoized_draw_coefficient := Some (ref None);
   Exn.protect ~f ~finally:(fun () -> memoized_draw_coefficient := None)
 
+(* Not session state -- a fresh-id counter: ids are never reused, so a rewind need not restore
+   it. *)
 let update_uid = ref 0
-[@@mutation_serial.exempt
-  "a fresh-id counter: ids are never reused, so a rewind need not restore it"]
 
 let get_update_id () =
   Int.incr update_uid;
@@ -800,10 +805,9 @@ end = struct
     let hash step = Update_id.hash step.id
   end)
 
+  (* Not session state -- a weak registry of the steps made since the last closure, which rewinds
+     read. *)
   let made = Made.create 64
-  [@@mutation_serial.exempt
-    "a weak registry of the steps made since the last closure, which rewinds read: not inference \
-     state"]
 
   let make ~shape ~logic ~neutral_elem ~result_prec =
     (* Refused before the step exists: [get_inequalities] reads the precision only after
@@ -1298,7 +1302,8 @@ let check_before_binding ~where ~error_shapes ~is_row (delayed_ref : delayed_var
   let label = delayed_ref.var_ref.ref_label in
   refuse_closed_unsolved_ref ~as_row:is_row ~operation:[%string "capturing it %{where}"] delayed_ref;
   if is_row then
-    Option.iter (List.Assoc.find !row_numbered_refs delayed_ref.uid ~equal:Int.equal)
+    Option.iter
+      (List.Assoc.find (Session.get row_numbered_refs) delayed_ref.uid ~equal:Int.equal)
       ~f:(fun partner ->
         raise
         @@ Row.Shape_error
@@ -1890,19 +1895,17 @@ let einsum_n_constraints ?projection_sizing ~(spec : einsum_spec)
   in
   (proj_env, emptiable_vars, non_zero_vars, extras_dim_refs @ extras_lhs @ ordered_constraints)
 
-let unused_shapes = ref (Set.empty (module Int))
+let unused_shapes = Session.counted session "unused_shapes" (Set.empty (module Int))
 
 (* Writes to [unused_shapes] count as session mutations (gh-ocannl-1301): it filters which rows
    [finish_inference] closes. *)
 let unmark_unused id =
-  if Set.mem !unused_shapes id then (
-    Row.note_mutation ();
-    unused_shapes := Set.remove !unused_shapes id)
+  if Set.mem (Session.get unused_shapes) id then
+    Session.set unused_shapes (Set.remove (Session.get unused_shapes) id)
 
 let mark_unused id =
-  if not (Set.mem !unused_shapes id) then (
-    Row.note_mutation ();
-    unused_shapes := Set.add !unused_shapes id)
+  if not (Set.mem (Session.get unused_shapes) id) then
+    Session.set unused_shapes (Set.add (Session.get unused_shapes) id)
 
 type zero_permissions = {
   discardable_vars : Row.dim_var_set;
@@ -1918,7 +1921,7 @@ let no_empties =
     non_zero_vars = Row.dim_var_set_empty;
   }
 
-let state = ref Row.empty_env [@@mutation_serial.fingerprinted]
+let state = Session.fingerprinted session "state" Row.empty_env
 
 (* The shape a frontend node's dims are read from: a tensor's value node and its gradient node share
    the tensor's shape. Keyed weakly and physically by the node, not by its id: a hand-made node may
@@ -1930,11 +1933,9 @@ module Node_shapes = Stdlib.Ephemeron.K1.Make (struct
   let hash (tn : Tn.t) = Int.hash tn.uid
 end)
 
+(* Not session state -- a weak registry naming, for each frontend node, the shape of the tensor that
+   created it: written once at the node's creation, it holds no state a rewind restores. *)
 let node_shapes : t Node_shapes.t = Node_shapes.create 256
-[@@mutation_serial.exempt
-  "a weak registry naming, for each frontend node, the shape of the tensor that created it: \
-   written once at the node's creation, it holds no state a rewind restores"]
-
 let register_node_shape (tn : Tn.t) (sh : t) = Node_shapes.replace node_shapes tn sh
 
 (* A slice fetch reads its source at the slice index prepended to the result's indices
@@ -1949,7 +1950,7 @@ let rank_zero_slice_error (tn : Tn.t) =
    is its own rows. [None] while the rank is open, and for a node no frontend shape describes. *)
 let slice_source_rows (tn : Tn.t) : (Row.t * Row.t * Row.t) option =
   let closed row =
-    match Row.subst_row !state row with
+    match Row.subst_row (Session.get state) row with
     | { Row.bcast = Broadcastable; _ } as r -> Some r
     | _ -> None
   in
@@ -2911,12 +2912,11 @@ let%debug4_sexp get_inequalities ?projection_sizing
    (see [with_construction_window]). While it is positive, finalizing inference is refused at the
    finalizer: the operation whose assignments are being built has not registered its constraints
    yet, so a [finish_inference] here would close its operands without them and commit that to the
-   shapes, which no later step can undo (gh-ocannl-830). *)
+   shapes, which no later step can undo (gh-ocannl-830). Not session state -- the construction
+   window's depth, restored by the window's own finally. *)
 let construction_depth = ref 0
-[@@mutation_serial.exempt "the construction window's depth, restored by the window's own finally"]
-
-let active_update_steps = ref [] [@@mutation_serial.fingerprinted]
-let active_constraints = ref [] [@@mutation_serial.fingerprinted]
+let active_update_steps = Session.fingerprinted session "active_update_steps" []
+let active_constraints = Session.fingerprinted session "active_constraints" []
 
 (* gh-ocannl-404: an applied shape scheme registers no update step -- there is no computation to
    project -- so the closure learns of it here: its boundary (and anchored) shapes get the solution
@@ -2931,14 +2931,13 @@ type scheme_instance = {
           solutions, as it does a step's. *)
 }
 
-let active_instances : scheme_instance list ref = ref [] [@@mutation_serial.fingerprinted]
+let active_instances : scheme_instance list Session.cell =
+  Session.fingerprinted session "active_instances" []
 
 (* The labels of the shape-scheme traces in progress, innermost first: [finish_inference] refuses
-   while one runs, before it commits anything (a closure would end the trace's checkpoint). *)
+   while one runs, before it commits anything (a closure would end the trace's checkpoint). Not
+   session state -- the shape-scheme traces in progress, restored by the trace's own finally. *)
 let tracing : string list ref = ref []
-[@@mutation_serial.exempt
-  "the shape-scheme traces in progress, restored by the trace's own finally"]
-
 let tracing_in_progress () = not (List.is_empty !tracing)
 
 let as_tracing ~label f =
@@ -2947,11 +2946,10 @@ let as_tracing ~label f =
 
 (* The tensors of each shape-scheme trace in progress, by debug name, innermost first
    (gh-ocannl-1903): the shapes made while it runs, its arguments, and the tensors of the schemes it
-   applies. A shape error's origins naming them rank first ([Row.with_origin_focus]). *)
+   applies. A shape error's origins naming them rank first ([Row.with_origin_focus]). Not session
+   state -- the tensor names of the shape-scheme traces in progress, restored by the trace's own
+   finally. *)
 let traced_names : string Hash_set.t list ref = ref []
-[@@mutation_serial.exempt
-  "the tensor names of the shape-scheme traces in progress, restored by the trace's own finally"]
-
 let note_traced_name name = List.iter !traced_names ~f:(fun names -> Hash_set.add names name)
 
 let names_origin (names : string -> bool) (o : Row.constraint_origin) =
@@ -2984,8 +2982,8 @@ let logic_operands = function
 let iter_shapes update_step ~f =
   List.iter (update_step.shape :: logic_operands update_step.logic) ~f
 
+(* Not session state -- the taint itself: a record of the first failure. *)
 let taint : string option ref = ref None
-[@@mutation_serial.exempt "the taint itself: a record of the first failure, not inference state"]
 
 let tainted_message provenance =
   [%string
@@ -3000,32 +2998,6 @@ let check_untainted () =
 let taint_session ~provenance = if Option.is_none !taint then taint := Some provenance
 let taint_provenance () = !taint
 
-(* What a construction can leave behind: the solver globals (compared physically -- they are
-   persistent values, replaced on every write) and the serial of the other writes. *)
-type fingerprint = {
-  fp_serial : int;
-  fp_state : Row.environment;
-  fp_steps : update_step list;
-  fp_constraints : Row.constraint_ list;
-  fp_instances : scheme_instance list;
-}
-
-let fingerprint () =
-  {
-    fp_serial = Row.mutation_serial ();
-    fp_state = !state;
-    fp_steps = !active_update_steps;
-    fp_constraints = !active_constraints;
-    fp_instances = !active_instances;
-  }
-
-let mutated_since fp =
-  fp.fp_serial <> Row.mutation_serial ()
-  || (not (phys_equal fp.fp_state !state))
-  || (not (phys_equal fp.fp_steps !active_update_steps))
-  || (not (phys_equal fp.fp_constraints !active_constraints))
-  || not (phys_equal fp.fp_instances !active_instances)
-
 let exn_summary = function
   | Row.Shape_error (msg, _) -> msg
   | Untraceable_scheme msg -> msg
@@ -3033,18 +3005,18 @@ let exn_summary = function
   | exn -> Exn.to_string exn
 
 let with_taint_on_failure ~describe f =
-  let fp = fingerprint () in
+  (* What [f] can leave behind: a counted write, or a fingerprinted cell -- the solver environment,
+     the active steps, constraints and scheme instances -- no longer physically the same. *)
+  let fp = Session.fingerprint () in
   try f ()
   with exn ->
     let bt = Stdlib.Printexc.get_raw_backtrace () in
-    if mutated_since fp then taint_session ~provenance:(describe exn);
+    if Session.mutated_since fp then taint_session ~provenance:(describe exn);
     Stdlib.Printexc.raise_with_backtrace exn bt
 
-(* Called after every successful closure; [Tensor] records its checkpoint here. *)
+(* Called after every successful closure; [Tensor] records its checkpoint here. Not session state --
+   a hook Tensor installs once at module initialization. *)
 let on_closure : (unit -> unit) ref = ref (fun () -> ())
-[@@mutation_serial.exempt
-  "a hook Tensor installs once at module initialization, not inference state"]
-
 let set_on_closure f = on_closure := f
 
 let check_step_live (step : update_step) =
@@ -3070,111 +3042,34 @@ let can_checkpoint () = !construction_depth = 0 && Option.is_none !taint
 (** {3 Checkpoints (gh-ocannl-903)}
 
     A checkpoint snapshots the open frontier: the session's module-level state here and in [Row]
-    (persistent values, captured as pointers by [capture_globals]), and the mutable fields of every
-    open object -- the shapes and steps of the active update steps, and every live capture reference
-    -- each through its sealed owner's exhaustive snapshot. A rewind puts them back and discards
-    what the window created. The last closure is the base checkpoint: its frontier is empty. *)
-
-(* Module-level state whose writes count as session mutations, captured as pointers. Every such
-   binding of this file is captured here, or classified [kept] or [exempt]
-   (test/operations/mutation_serial_scan holds the relationship). *)
-type globals = {
-  g_state : Row.environment;
-  g_active_update_steps : update_step list;
-  g_active_constraints : Row.constraint_ list;
-  g_active_instances : scheme_instance list;
-  g_unused_shapes : Set.M(Int).t;
-  g_open_refs : int list;
-  g_row_numbered_refs : (int * string) list;
-}
-
-let capture_globals () =
-  {
-    g_state = !state;
-    g_active_update_steps = !active_update_steps;
-    g_active_constraints = !active_constraints;
-    g_active_instances = !active_instances;
-    g_unused_shapes = !unused_shapes;
-    g_open_refs = !open_refs;
-    g_row_numbered_refs = !row_numbered_refs;
-  }
-
-let restore_globals
-    {
-      g_state;
-      g_active_update_steps;
-      g_active_constraints;
-      g_active_instances;
-      g_unused_shapes;
-      g_open_refs;
-      g_row_numbered_refs;
-    } =
-  state := g_state;
-  active_update_steps := g_active_update_steps;
-  active_constraints := g_active_constraints;
-  active_instances := g_active_instances;
-  unused_shapes := g_unused_shapes;
-  open_refs := g_open_refs;
-  row_numbered_refs := g_row_numbered_refs
-[@@mutation_serial.boundary "part of a rewind: puts back the globals a checkpoint captured"]
-
-let globals_differences
-    {
-      g_state = a1;
-      g_active_update_steps = a2;
-      g_active_constraints = a3;
-      g_active_instances = a7;
-      g_unused_shapes = a4;
-      g_open_refs = a5;
-      g_row_numbered_refs = a6;
-    }
-    {
-      g_state = b1;
-      g_active_update_steps = b2;
-      g_active_constraints = b3;
-      g_active_instances = b7;
-      g_unused_shapes = b4;
-      g_open_refs = b5;
-      g_row_numbered_refs = b6;
-    } =
-  List.filter_map
-    [
-      ("Shape.state", phys_equal a1 b1);
-      ("Shape.active_update_steps", phys_equal a2 b2);
-      ("Shape.active_constraints", phys_equal a3 b3);
-      ("Shape.active_instances", phys_equal a7 b7);
-      ("Shape.unused_shapes", phys_equal a4 b4);
-      ("Shape.open_refs", phys_equal a5 b5);
-      ("Shape.row_numbered_refs", phys_equal a6 b6);
-    ]
-    ~f:(fun (name, same) -> if same then None else Some name)
+    (each layer's cells, captured by {!Session.capture}), and the mutable fields of every open
+    object -- the shapes and steps of the active update steps, and every live capture reference --
+    each through its sealed owner's exhaustive snapshot. A rewind puts them back and discards what
+    the window created. The last closure is the base checkpoint: its frontier is empty. *)
 
 (* Successful closures and session resets so far: a checkpoint taken before the latest one is no
-   longer valid (a closure commits). *)
+   longer valid (a closure commits). Not session state -- a count of commits, which only ends
+   checkpoints: never restored. *)
 let closure_count = ref 0
-[@@mutation_serial.exempt "a count of commits, which only ends checkpoints: never restored"]
 
 (* The explicit checkpoints still valid, newest first, by sequence number: a rewind to [ck] resets
    it to the list as it stood when [ck] was taken (so [ck] stays valid, and every checkpoint taken
-   after it does not); a closure, a reset or a rewind to the last closure empties it. *)
+   after it does not); a closure, a reset or a rewind to the last closure empties it. Not session
+   state -- the lineage of valid checkpoints: bookkeeping of checkpoints. *)
 let checkpoint_lineage : int list ref = ref []
-[@@mutation_serial.exempt
-  "the lineage of valid checkpoints: bookkeeping of checkpoints, not inference state"]
 
+(* Not session state -- a fresh-id counter: ids are never reused, so a rewind need not restore
+   it. *)
 let checkpoint_seq = ref 0
-[@@mutation_serial.exempt
-  "a fresh-id counter: ids are never reused, so a rewind need not restore it"]
 
 (* Committed-state reads that raised since the last closure, newest first: of an open shape
    ([to_dims], [to_padding]), or of a step's projections ([get_projections] -- a step can be pending
    over a closed shape, as a [%cd] assignment to a closed tensor is). A lazy over such a read (a
    node's dims or padding, a projections handle) memoizes the exception, which no rewind can reset:
    a checkpoint whose frontier holds one of them, read after it was taken, can no longer be rewound
-   to. *)
+   to. Not session state -- a record of reads that raised, consulted by a rewind's validity check:
+   never restored. *)
 let failed_reads : [ `Shape of t | `Step of update_step ] list ref = ref []
-[@@mutation_serial.exempt
-  "a record of reads that raised, consulted by a rewind's validity check: never restored"]
-
 let note_failed_read read = failed_reads := read :: !failed_reads
 
 module Checkpoint = struct
@@ -3185,7 +3080,7 @@ module Checkpoint = struct
     lineage : int list;  (** [checkpoint_lineage] after taking it. *)
     id_mark : int;  (** The next tensor id when taken. *)
     update_mark : int;  (** [update_uid] when taken. *)
-    globals : globals;
+    globals : Session.snapshot;
     row_globals : Row.globals;
     shapes : Shape_record.snapshot list;
     shape_index : (int, Shape_record.t list) Hashtbl.t Lazy.t;
@@ -3224,9 +3119,11 @@ module Checkpoint = struct
         checkpoint_lineage := !checkpoint_seq :: !checkpoint_lineage;
         !checkpoint_seq)
     in
-    let steps = !active_update_steps in
+    let steps = Session.get active_update_steps in
     let shapes =
-      List.map (open_shapes ~instances:!active_instances steps) ~f:Shape_record.snapshot
+      List.map
+        (open_shapes ~instances:(Session.get active_instances) steps)
+        ~f:Shape_record.snapshot
     in
     (* A closure's checkpoint snapshots no reference: rewinding to the last closure discards every
        reference the discarded work bound or set, as gh-ocannl-1301 specifies. *)
@@ -3238,7 +3135,7 @@ module Checkpoint = struct
       lineage = !checkpoint_lineage;
       id_mark;
       update_mark = !update_uid;
-      globals = capture_globals ();
+      globals = Session.capture session;
       row_globals = Row.capture_globals ();
       shapes;
       shape_index =
@@ -3295,7 +3192,7 @@ module Checkpoint = struct
              steps that hold them. A shape older than the checkpoint that is neither would have been
              written without a snapshot to restore. *)
           let stray =
-            List.find_map !active_update_steps ~f:(fun step ->
+            List.find_map (Session.get active_update_steps) ~f:(fun step ->
                 let found = ref None in
                 iter_shapes step ~f:(fun sh ->
                     if
@@ -3321,8 +3218,9 @@ module Checkpoint = struct
     if not (skip "stale marking") then (
       (* The window's own shapes -- in some active step, open, not in the frontier -- become stale
          handles, like its tensors. *)
-      List.iter (open_shapes ~instances:!active_instances !active_update_steps) ~f:(fun sh ->
-          if not (in_frontier ck sh) then mark_discarded sh ~provenance);
+      List.iter
+        (open_shapes ~instances:(Session.get active_instances) (Session.get active_update_steps))
+        ~f:(fun sh -> if not (in_frontier ck sh) then mark_discarded sh ~provenance);
       (* The steps the window made, registered or not, and the references it bound or set that the
          checkpoint holds no snapshot of: made in the window (or, for the closure's checkpoint,
          every one touched since). Each is marked on the object itself (gh-ocannl-1789): a rewind
@@ -3330,19 +3228,34 @@ module Checkpoint = struct
          caller still holds. *)
       if !update_uid > ck.update_mark then
         Update_step_record.discard_since ~update_mark:ck.update_mark ~provenance;
-      Delayed_ref.discard ~uids:!open_refs ~keep:ck.ref_uids ~provenance);
+      Delayed_ref.discard ~uids:(Session.get open_refs) ~keep:ck.ref_uids ~provenance);
     if not (skip "shapes") then List.iter ck.shapes ~f:Shape_record.restore;
     if not (skip "steps") then List.iter ck.steps ~f:Update_step_record.restore;
     if not (skip "refs") then List.iter ck.refs ~f:Delayed_ref.restore;
-    if not (skip "shape globals") then restore_globals ck.globals;
+    if not (skip "shape globals") then Session.restore ck.globals;
     if not (skip "row globals") then Row.restore_globals ck.row_globals;
     checkpoint_lineage := ck.lineage;
     taint := None
+  [@@alert "-session_boundary"]
+
+  (* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+     waive it as boundaries, as it reaches other modules' through the interface. *)
+  include (
+    struct
+      let rewind = rewind
+    end :
+      sig
+        val rewind : ?omit:string -> t -> provenance:string -> unit
+        [@@alert
+          session_boundary
+            "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+             scoped restore makes one, waiving this alert where it is defined"]
+      end)
 
   (* What differs between the session now and [ck], by component: a diagnostic. *)
   let differences ck =
-    globals_differences ck.globals (capture_globals ())
-    @ Row.globals_differences ck.row_globals (Row.capture_globals ())
+    Session.differences ck.globals
+    @ Row.globals_differences ck.row_globals
     @ List.concat_map ck.shapes ~f:Shape_record.snapshot_differences
     @ List.filter_map ck.steps ~f:(fun s ->
         if Update_step_record.snapshot_changed s then Some "an update step's projections" else None)
@@ -3353,10 +3266,10 @@ module Checkpoint = struct
 
   let sizes ck =
     [
-      ("active update steps", List.length ck.globals.g_active_update_steps);
-      ("active constraints", List.length ck.globals.g_active_constraints);
+      ("active update steps", List.length (Session.find ck.globals active_update_steps));
+      ("active constraints", List.length (Session.find ck.globals active_constraints));
       ("open shapes", List.length ck.shapes);
-      ("open references", List.length ck.globals.g_open_refs);
+      ("open references", List.length (Session.find ck.globals open_refs));
     ]
 end
 
@@ -3384,11 +3297,11 @@ let infer_equal (sh1 : t) (sh2 : t) =
         };
     ]
   in
-  active_constraints :=
-    Row.Row_eq { r1 = sh1.batch; r2 = sh2.batch; origin = get_origin `Batch }
-    :: Row.Row_eq { r1 = sh1.input; r2 = sh2.input; origin = get_origin `Input }
-    :: Row.Row_eq { r1 = sh1.output; r2 = sh2.output; origin = get_origin `Output }
-    :: !active_constraints
+  Session.set active_constraints
+  @@ Row.Row_eq { r1 = sh1.batch; r2 = sh2.batch; origin = get_origin `Batch }
+     :: Row.Row_eq { r1 = sh1.input; r2 = sh2.input; origin = get_origin `Input }
+     :: Row.Row_eq { r1 = sh1.output; r2 = sh2.output; origin = get_origin `Output }
+     :: Session.get active_constraints
 
 (** The ties of [product_space_shape]'s fresh re-elaboration to the operation's captures
     (gh-ocannl-1691). The operand equalities tie every label an operand row carries to the
@@ -3524,8 +3437,8 @@ let product_space_shape ~(shape : t) ~(logic : logic) : t =
   let bio_lhs = elaborate ~label:"Product-space RESULT" ls_lhs cur_sh in
   let emptiable_vars, non_zero_vars = emptiable_and_required_of_bios ~bio_lhs ~bio_rhs_list in
   constraints := capture_ties_for_proxy ~spec ~dim_var_env ~row_var_env dim_refs @ !constraints;
-  active_constraints := !constraints @ !active_constraints;
-  state := Row.add_zero_permissions ~emptiable_vars ~non_zero_vars !state;
+  Session.set active_constraints (!constraints @ Session.get active_constraints);
+  Session.set state (Row.add_zero_permissions ~emptiable_vars ~non_zero_vars (Session.get state));
   (* The proxy's result rows: a SEPARATE, constraint-free elaboration (shared variable environments,
      so named variables coincide with the constrained ones) in which fixed-index axes are pinned to
      dimension 1 ([`Unit_dim]) — their projections are pinned, so they are never product axes
@@ -3712,40 +3625,40 @@ let%track7_sexp set_ref_dim ?basis (delayed_var_ref : delayed_var_ref) (dim : in
       Delayed_ref.set_solved_dim ?basis delayed_var_ref dim
   | { var_ref = { solved_sym = None; _ }; var = `Dim dim_var; _ } ->
       Delayed_ref.set_solved_dim ?basis delayed_var_ref dim;
-      active_constraints :=
-        ref_dim_constraint dim_var delayed_var_ref dim
-          ~origin:
-            [
-              {
-                lhs_name = delayed_var_ref.var_ref.ref_label;
-                lhs_kind = `Output;
-                rhs_name = Int.to_string dim;
-                rhs_kind = `Output;
-                operation = Some "Shape.set_dim Dim";
-              };
-            ]
-        :: !active_constraints
+      Session.set active_constraints
+      @@ ref_dim_constraint dim_var delayed_var_ref dim
+           ~origin:
+             [
+               {
+                 lhs_name = delayed_var_ref.var_ref.ref_label;
+                 lhs_kind = `Output;
+                 rhs_name = Int.to_string dim;
+                 rhs_kind = `Output;
+                 operation = Some "Shape.set_dim Dim";
+               };
+             ]
+         :: Session.get active_constraints
   | { var_ref = { solved_sym = None; _ }; var = `Row row_var; _ } ->
       Delayed_ref.set_solved_dim ?basis delayed_var_ref dim;
-      active_constraints :=
-        Row.Rows_constr
-          {
-            (* TODO: actually, the Row.provenance should be the one of the shape that the row
-               variable is in, should be stored in `Row and in env_row_var. *)
-            r = One_row (Row.get_row_for_var Row.empty_provenance row_var);
-            constr = Total_elems { numerator = Num_elems dim; divided_by = []; keep_axis = false };
-            origin =
-              [
-                {
-                  lhs_name = delayed_var_ref.var_ref.ref_label;
-                  lhs_kind = `Output;
-                  rhs_name = Int.to_string dim;
-                  rhs_kind = `Output;
-                  operation = Some "Shape.set_dim Row";
-                };
-              ];
-          }
-        :: !active_constraints
+      Session.set active_constraints
+      @@ Row.Rows_constr
+           {
+             (* TODO: actually, the Row.provenance should be the one of the shape that the row
+                variable is in, should be stored in `Row and in env_row_var. *)
+             r = One_row (Row.get_row_for_var Row.empty_provenance row_var);
+             constr = Total_elems { numerator = Num_elems dim; divided_by = []; keep_axis = false };
+             origin =
+               [
+                 {
+                   lhs_name = delayed_var_ref.var_ref.ref_label;
+                   lhs_kind = `Output;
+                   rhs_name = Int.to_string dim;
+                   rhs_kind = `Output;
+                   operation = Some "Shape.set_dim Row";
+                 };
+               ];
+           }
+         :: Session.get active_constraints
 
 let set_dim delayed_var_ref dim = set_ref_dim delayed_var_ref dim
 
@@ -3789,8 +3702,9 @@ let%track7_sexp set_sym_dim (delayed_var_ref : delayed_var_ref) (sym : Ir.Indexi
       Delayed_ref.set_solved_sym delayed_var_ref sym
   | { var_ref = { solved_dim = None; _ }; var = `Dim dim_var; _ } ->
       Delayed_ref.set_solved_sym delayed_var_ref sym;
-      active_constraints :=
-        Row.Dim_eq { d1 = Row.Var dim_var; d2 = sym_dim; origin } :: !active_constraints
+      Session.set active_constraints
+      @@ Row.Dim_eq { d1 = Row.Var dim_var; d2 = sym_dim; origin }
+         :: Session.get active_constraints
   | { var_ref = { solved_dim = None; ref_label; _ }; var = `Row _; _ } ->
       raise
       @@ Row.Shape_error
@@ -3892,30 +3806,30 @@ let set_equal delayed_ref1 delayed_ref2 =
                   "Shape.set_equal: the closed row references %{label1} and %{label2} are \
                    different rows: %{msg}"],
                 trace ));
-    active_constraints := equation :: !active_constraints
+    Session.set active_constraints (equation :: Session.get active_constraints)
   in
   let equal_live_dims () =
     match (delayed_ref1.var, delayed_ref2.var) with
     | `Dim dim_var1, `Dim dim_var2
       when not (bound_before_closure delayed_ref1 || bound_before_closure delayed_ref2) ->
         (* Both are dimension variables - create equality constraint *)
-        active_constraints :=
-          Row.Dim_eq
-            {
-              d1 = Row.Var dim_var1;
-              d2 = Row.Var dim_var2;
-              origin =
-                [
-                  {
-                    lhs_name = delayed_ref1.var_ref.ref_label;
-                    lhs_kind = `Output;
-                    rhs_name = delayed_ref2.var_ref.ref_label;
-                    rhs_kind = `Output;
-                    operation = Some "Shape.set_equal Dim-Dim";
-                  };
-                ];
-            }
-          :: !active_constraints
+        Session.set active_constraints
+        @@ Row.Dim_eq
+             {
+               d1 = Row.Var dim_var1;
+               d2 = Row.Var dim_var2;
+               origin =
+                 [
+                   {
+                     lhs_name = delayed_ref1.var_ref.ref_label;
+                     lhs_kind = `Output;
+                     rhs_name = delayed_ref2.var_ref.ref_label;
+                     rhs_kind = `Output;
+                     operation = Some "Shape.set_equal Dim-Dim";
+                   };
+                 ];
+             }
+           :: Session.get active_constraints
     | _ -> ()
   in
   let equal_basis (source : delayed_var_ref) (target : delayed_var_ref) =
@@ -3976,19 +3890,19 @@ let set_equal delayed_ref1 delayed_ref2 =
   | { var = `Dim dim_var; _ }, { var = `Row row_var; _ }
   | { var = `Row row_var; _ }, { var = `Dim dim_var; _ } ->
       (* One is dim var, one is row var - equality via Total_elems constraint *)
-      active_constraints :=
-        product_tie row_var dim_var
-          ~origin:
-            [
-              {
-                lhs_name = delayed_ref1.var_ref.ref_label;
-                lhs_kind = `Output;
-                rhs_name = delayed_ref2.var_ref.ref_label;
-                rhs_kind = `Output;
-                operation = Some "Shape.set_equal Dim-Row or Row-Dim";
-              };
-            ]
-        :: !active_constraints
+      Session.set active_constraints
+      @@ product_tie row_var dim_var
+           ~origin:
+             [
+               {
+                 lhs_name = delayed_ref1.var_ref.ref_label;
+                 lhs_kind = `Output;
+                 rhs_name = delayed_ref2.var_ref.ref_label;
+                 rhs_kind = `Output;
+                 operation = Some "Shape.set_equal Dim-Row or Row-Dim";
+               };
+             ]
+         :: Session.get active_constraints
 
 let set_scale ~factor delayed_ref_large delayed_ref_small =
   check_ref_live delayed_ref_large;
@@ -4053,30 +3967,30 @@ let set_scale ~factor delayed_ref_large delayed_ref_small =
         { var_ref = { solved_dim = None; ref_label = label_s; _ }; var = var_s; _ } ) -> (
         match (var_l, var_s) with
         | `Dim dim_var_large, `Dim dim_var_small ->
-            active_constraints :=
-              Row.Dim_eq
-                {
-                  d1 = Row.Var dim_var_large;
-                  d2 =
-                    Row.Affine
-                      {
-                        stride = factor;
-                        over = Row.Var dim_var_small;
-                        conv = None;
-                        stride_offset = 0;
-                      };
-                  origin =
-                    [
-                      {
-                        lhs_name = label_l;
-                        lhs_kind = `Output;
-                        rhs_name = Int.to_string factor ^ "*" ^ label_s;
-                        rhs_kind = `Output;
-                        operation = Some "Shape.set_scale Dim-Dim";
-                      };
-                    ];
-                }
-              :: !active_constraints
+            Session.set active_constraints
+            @@ Row.Dim_eq
+                 {
+                   d1 = Row.Var dim_var_large;
+                   d2 =
+                     Row.Affine
+                       {
+                         stride = factor;
+                         over = Row.Var dim_var_small;
+                         conv = None;
+                         stride_offset = 0;
+                       };
+                   origin =
+                     [
+                       {
+                         lhs_name = label_l;
+                         lhs_kind = `Output;
+                         rhs_name = Int.to_string factor ^ "*" ^ label_s;
+                         rhs_kind = `Output;
+                         operation = Some "Shape.set_scale Dim-Dim";
+                       };
+                     ];
+                 }
+               :: Session.get active_constraints
         | `Not_set_yet, _ | _, `Not_set_yet ->
             raise
             @@ Row.Shape_error
@@ -4098,14 +4012,14 @@ let set_terminal ?(implicit_input = false) ?param_name ~is_param (sh : t) =
     Row.register_parameter_output sh.output [ get_origin `Output ];
     (* Omission belongs to the declaration, independently of the initializer's rows. *)
     if implicit_input then
-      match (Row.subst_row !state sh.input).bcast with
+      match (Row.subst_row (Session.get state) sh.input).bcast with
       | Row.Row_var v -> Row.add_safe_to_guess v
       | Row.Broadcastable -> ());
-  active_constraints :=
-    Row.Terminal_row (is_param, sh.batch, [ get_origin `Batch ])
-    :: Row.Terminal_row (is_param, sh.input, [ get_origin `Input ])
-    :: Row.Terminal_row (is_param, sh.output, [ get_origin `Output ])
-    :: !active_constraints
+  Session.set active_constraints
+  @@ Row.Terminal_row (is_param, sh.batch, [ get_origin `Batch ])
+     :: Row.Terminal_row (is_param, sh.input, [ get_origin `Input ])
+     :: Row.Terminal_row (is_param, sh.output, [ get_origin `Output ])
+     :: Session.get active_constraints
 
 (* Marks the shape's rows as resolved by their use sites (gh-ocannl-544): their row variables may
    close to the GLB of their use sites' rows at the final solver stages, where operation results
@@ -4113,9 +4027,9 @@ let set_terminal ?(implicit_input = false) ?param_name ~is_param (sh : t) =
    variable already unified away transfers the mark to its representative; later unifications
    propagate it further inside [Row.unify_row]. *)
 let set_resolve_at_use (sh : t) =
-  Row.note_mutation ();
+  Session.note_mutation ();
   let mark row =
-    let row = Row.subst_row !state row in
+    let row = Row.subst_row (Session.get state) row in
     (match row.bcast with Row.Row_var v -> Row.add_resolve_at_use v | Row.Broadcastable -> ());
     List.iter (row.beg_dims @ row.dims) ~f:(fun d ->
         Set.iter (Row.vars_of_dim d) ~f:Row.add_resolve_at_use_dim)
@@ -4124,35 +4038,64 @@ let set_resolve_at_use (sh : t) =
   mark sh.input;
   mark sh.output
 
-(* What a closure and the session reset both empty: the open work and the inference state. *)
+(* What a closure and the session reset both empty: the open work and the inference state. A session
+   boundary -- the commit point (finish_inference taints the session on any failure of its body) and
+   the session reset. *)
 let close_session () =
-  open_refs := [];
+  Session.set_at_boundary open_refs [];
   Update_step_record.forget_made ();
   Int.incr closure_count;
   checkpoint_lineage := [];
   failed_reads := [];
-  active_constraints := [];
-  active_update_steps := [];
-  active_instances := [];
+  Session.set_at_boundary active_constraints [];
+  Session.set_at_boundary active_update_steps [];
+  Session.set_at_boundary active_instances [];
   (* There should not be any shape variables remaining in any inference-undergoing update steps. *)
-  state := Row.empty_env;
+  Session.set_at_boundary state Row.empty_env;
   (* gh-ocannl-1859: so nothing the solver keeps per variable or per shape outlives them. Ahead of
      [on_closure], whose checkpoint would otherwise pin these tables. *)
-  unused_shapes := Set.empty (module Int);
+  Session.set_at_boundary unused_shapes (Set.empty (module Int));
   Row.retire_closed_variables ()
-[@@mutation_serial.boundary
-  "the commit point (finish_inference taints the session on any failure of its body) and the \
-   session reset"]
+[@@alert "-session_boundary"]
 
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let close_session = close_session
+  end :
+    sig
+      val close_session : unit -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
+
+(* A session boundary -- the session reset: it discards all state and clears the taint. *)
 let unsafe_reinitialize () =
   update_uid := 0;
   tracing := [];
   construction_depth := 0;
   taint := None;
-  row_numbered_refs := [];
+  Session.set_at_boundary row_numbered_refs [];
   Row.drop_symbol_roles ();
   close_session ()
-[@@mutation_serial.boundary "the session reset: it discards all state and clears the taint"]
+[@@alert "-session_boundary"]
+
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let unsafe_reinitialize = unsafe_reinitialize
+  end :
+    sig
+      val unsafe_reinitialize : unit -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
 
 let all_rows_w_origin update_step =
   let get_origin sh kind =
@@ -4908,8 +4851,8 @@ let zero_counts =
     row_visit_emissions = 0;
   }
 
+(* Not session state -- registration statistics. *)
 let counts = ref zero_counts
-[@@mutation_serial.exempt "registration statistics, not inference state"]
 
 let registration_counts () =
   {
@@ -4937,7 +4880,9 @@ type registration_times = {
 [@@deriving sexp_of]
 
 let zero_times = { tracing_s = 0.; instantiation_s = 0.; inline_steps_s = 0.; closure_s = 0. }
-let times = ref zero_times [@@mutation_serial.exempt "registration timings, not inference state"]
+
+(* Not session state -- registration timings. *)
+let times = ref zero_times
 let registration_times () = !times
 let reset_registration_times () = times := zero_times
 
@@ -4953,8 +4898,9 @@ let add_time (phase : phase) dt =
     | `Closure -> { t with closure_s = t.closure_s +. dt }
 
 (* Nested timed phases (an instantiation inside a closure built mid-construction, say) are charged
-   to the innermost only: the outer phase's clock pauses meanwhile. *)
-let timing_paused = ref 0. [@@mutation_serial.exempt "registration timings, not inference state"]
+   to the innermost only: the outer phase's clock pauses meanwhile. Not session state --
+   registration timings. *)
+let timing_paused = ref 0.
 
 let timed (phase : phase) f =
   let started = Mtime_clock.counter () in
@@ -4994,22 +4940,22 @@ let propagate_inline (update_step : update_step) : unit =
         counts := { !counts with inline_registrations = !counts.inline_registrations + 1 };
       (* Allow the derivation of constraints to depend on the shapes (currently, only Batch_slice
          does). *)
-      iter_shapes update_step ~f:(apply_env_t !state);
+      iter_shapes update_step ~f:(apply_env_t (Session.get state));
       let _, { discardable_vars; emptiable_vars; non_zero_vars }, ineqs =
         get_inequalities update_step
       in
-      active_update_steps := update_step :: !active_update_steps;
-      active_constraints := ineqs @ !active_constraints;
+      Session.set active_update_steps (update_step :: Session.get active_update_steps);
+      Session.set active_constraints (ineqs @ Session.get active_constraints);
       if not (tracing_in_progress ()) then
         counts :=
           { !counts with inline_constraints = !counts.inline_constraints + List.length ineqs };
       let ineqs', env =
         Row.solve_inequalities ~stage:Row.Stage1 ~discardable_vars ~emptiable_vars ~non_zero_vars
-          ineqs !state
+          ineqs (Session.get state)
       in
       let _debug_remaining_constraints : Row.constraint_ list = ineqs' in
       apply_env_step ~closure:false env update_step;
-      state := env)
+      Session.set state env)
 
 (* The structural refusals of an einsum-family step run from [propagate_shapes], before anything is
    written, so a refused construction taints nothing: [get_inequalities] has already marked operands
@@ -5297,8 +5243,8 @@ let with_construction_window f =
   Exn.protect ~f ~finally:(fun () -> Int.decr construction_depth)
 
 module For_testing = struct
+  (* Not session state -- a scoped fault hook, installed by tests only. *)
   let after_closure_publication = ref None
-  [@@mutation_serial.exempt "a scoped fault hook, installed by tests only"]
 
   let with_closure_publication_hook hook f =
     let previous = !after_closure_publication in
@@ -5311,22 +5257,23 @@ let%debug4_sexp finish_inference_body (() : unit) : unit =
     {
       !counts with
       closures = !counts.closures + 1;
-      closure_constraints = !counts.closure_constraints + List.length !active_constraints;
+      closure_constraints =
+        !counts.closure_constraints + List.length (Session.get active_constraints);
     };
   let unsolved =
-    List.filter !active_constraints ~f:(function
+    List.filter (Session.get active_constraints) ~f:(function
       | Terminal_row (true, _, _) -> true
       | Shape_row (r, _) | Terminal_row (false, r, _) ->
-          not (List.exists (Row.row_shapes r) ~f:(Set.mem !unused_shapes))
+          not (List.exists (Row.row_shapes r) ~f:(Set.mem (Session.get unused_shapes)))
       | _ -> true)
   in
   (* TODO: optimize to keep all needed information in unsolved, rather than starting with all
      constraints. *)
-  let unsolved, env = Row.solve_inequalities ~stage:Stage2 unsolved !state in
+  let unsolved, env = Row.solve_inequalities ~stage:Stage2 unsolved (Session.get state) in
   let unsolved, env = Row.solve_inequalities ~stage:Stage3 unsolved env in
   let all_update_rows =
-    List.concat_map ~f:all_rows_w_origin !active_update_steps
-    @ List.concat_map !active_instances ~f:(fun inst -> inst.inst_rows)
+    List.concat_map ~f:all_rows_w_origin (Session.get active_update_steps)
+    @ List.concat_map (Session.get active_instances) ~f:(fun inst -> inst.inst_rows)
     |> List.map ~f:(fun (r, o) -> (Row.subst_row env r, o))
     |> List.dedup_and_sort ~compare:(fun (r1, _) (r2, _) -> Row.compare r1 r2)
   in
@@ -5339,23 +5286,25 @@ let%debug4_sexp finish_inference_body (() : unit) : unit =
   let unsolved, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] unsolved env in
   Row.check_parameter_outputs env;
   refuse_unsolved ~where:"finish_inference" unsolved;
-  let _active_update_steps : update_step list = !active_update_steps in
-  List.iter ~f:(apply_env_step ~closure:true env) !active_update_steps;
-  List.iter !active_instances ~f:(fun inst ->
+  let _active_update_steps : update_step list = Session.get active_update_steps in
+  List.iter ~f:(apply_env_step ~closure:true env) (Session.get active_update_steps);
+  List.iter (Session.get active_instances) ~f:(fun inst ->
       List.iter inst.inst_shapes ~f:(apply_env_t env);
       publish_ref_solutions ~closure:true env inst.inst_refs);
   Option.iter !For_testing.after_closure_publication ~f:(fun hook -> hook ());
-  let _applied_update_steps : update_step list = !active_update_steps in
+  let _applied_update_steps : update_step list = Session.get active_update_steps in
   (* Derive projections for all active update_steps, setting their unsafe_projections field. This
      must happen before clearing active_update_steps. *)
-  List.iter !active_update_steps ~f:(fun update_step ->
+  List.iter (Session.get active_update_steps) ~f:(fun update_step ->
       if Option.is_none update_step.unsafe_projections then derive_projections update_step);
   (* The commit: every shape of the applied steps is closed, and the role claims of the open work
      reach their symbols. *)
-  List.iter !active_update_steps ~f:(fun update_step -> iter_shapes update_step ~f:close);
-  List.iter !active_instances ~f:(fun inst -> List.iter inst.inst_shapes ~f:close);
-  Row.commit_symbol_roles ~commit:(Ir.Indexing.commit_role shape_writer);
-  close_session ();
+  List.iter (Session.get active_update_steps) ~f:(fun update_step ->
+      iter_shapes update_step ~f:close);
+  List.iter (Session.get active_instances) ~f:(fun inst -> List.iter inst.inst_shapes ~f:close);
+  (Row.commit_symbol_roles [@alert "-session_boundary"])
+    ~commit:(Ir.Indexing.commit_role shape_writer);
+  (close_session [@alert "-session_boundary"]) ();
   !on_closure ()
 
 let finish_inference (() : unit) : unit =
@@ -5443,14 +5392,14 @@ let%track4_sexp to_padding (sh : t) : (Ir.Ops.axis_padding array * float) option
   with Row.Shape_error (s, trace) -> raise @@ Row.Shape_error (s, Shape_mismatch [ sh ] :: trace)
 
 let to_bases (sh : t) : string array =
-  Array.concat_map ~f:(Row.row_to_bases !state) [| sh.batch; sh.output; sh.input |]
+  Array.concat_map ~f:(Row.row_to_bases (Session.get state)) [| sh.batch; sh.output; sh.input |]
 
 (* Per-kind dimension bases, so callers can check which row/axis a basis landed on (not just that a
    tag appears somewhere in the flattened list). Returns [(batch, input, output)]. *)
 let to_bases_bio (sh : t) : string array * string array * string array =
-  ( Row.row_to_bases !state sh.batch,
-    Row.row_to_bases !state sh.input,
-    Row.row_to_bases !state sh.output )
+  ( Row.row_to_bases (Session.get state) sh.batch,
+    Row.row_to_bases (Session.get state) sh.input,
+    Row.row_to_bases (Session.get state) sh.output )
 
 let sexp_of_error_trace = function
   | Shape_mismatch ts -> Sexp.List (Sexp.Atom "Shape_mismatch" :: List.map ts ~f:sexp_of_t)
@@ -5728,7 +5677,8 @@ let get_projections (update_step : update_step) : Idx.projections =
   check_step_live update_step;
   let projections =
     match update_step.unsafe_projections with
-    | Some projections when not (List.mem !active_update_steps update_step ~equal:phys_equal) ->
+    | Some projections
+      when not (List.mem (Session.get active_update_steps) update_step ~equal:phys_equal) ->
         (* Committed by an earlier closure. *)
         projections
     | _ -> (
@@ -5767,10 +5717,10 @@ let deduce_within ~context deduced (result : t) =
           ]
         in
         let deferred, env =
-          Row.unify_row ~stage:Stage2 origin (result.input, result.output) !state
+          Row.unify_row ~stage:Stage2 origin (result.input, result.output) (Session.get state)
         in
-        active_constraints := deferred @ !active_constraints;
-        state := env
+        Session.set active_constraints (deferred @ Session.get active_constraints);
+        Session.set state env
       with Row.Shape_error (s, trace) ->
         raise @@ Row.Shape_error (context ^ " / " ^ s, Shape_mismatch [ result ] :: trace))
 
@@ -6311,16 +6261,18 @@ module Scheme = struct
   let trace ?sabotage ?site ~var_mark ~label ~(args : shape list) (f : unit -> shape list) =
     let sabotaged x = Option.exists sabotage ~f:(fun y -> Poly.equal x y) in
     let located = match site with None -> label | Some site -> label ^ " " ^ site in
-    let constraints_mark = !active_constraints in
-    let steps_mark = !active_update_steps in
-    let instances_mark = !active_instances in
+    let constraints_mark = Session.get active_constraints in
+    let steps_mark = Session.get active_update_steps in
+    let instances_mark = Session.get active_instances in
     let row_globals = Row.capture_globals () in
-    let env_start = !state in
-    let unused_start = !unused_shapes in
+    let env_start = Session.get state in
+    let unused_start = Session.get unused_shapes in
     let refs_mark = !ref_uid in
     let outer_touches = !trace_touches in
     let frontier = Hashtbl.create (module Int) in
-    List.iter (Checkpoint.open_shapes ~instances:!active_instances !active_update_steps)
+    List.iter
+      (Checkpoint.open_shapes ~instances:(Session.get active_instances)
+         (Session.get active_update_steps))
       ~f:(fun (sh : shape) -> Hashtbl.add_multi frontier ~key:sh.id ~data:sh);
     let pre_existing (sh : shape) =
       (not sh.closed)
@@ -6348,7 +6300,7 @@ module Scheme = struct
             trace_ref_frame := outer_frame)
       in
       let ref_inputs = List.rev frame.frame_inputs in
-      let constraints = List.rev (window ~mark:constraints_mark !active_constraints) in
+      let constraints = List.rev (window ~mark:constraints_mark (Session.get active_constraints)) in
       if List.exists constraints ~f:Row.has_lazy_coefficient then
         refuse
           "the function registers a total-elements constraint whose coefficient is a lazy of \
@@ -6388,7 +6340,7 @@ module Scheme = struct
           "the function writes a capture reference made outside it other than by binding it in an \
            operation, which a scheme cannot carry per application -- make the reference inside the \
            function, or apply the function inline";
-      let unused_end = !unused_shapes in
+      let unused_end = Session.get unused_shapes in
       let own_unused = Set.diff unused_end unused_start in
       let marks =
         Row.marks_since row_globals ~parameter_is_used:(fun r ->
@@ -6398,8 +6350,8 @@ module Scheme = struct
          constraints without solving them, so the whole window is solved once more -- Stage1 only:
          the closing stages would default the generic arguments. *)
       let env_end =
-        if sabotaged No_end_validation then !state
-        else snd (Row.solve_inequalities ~stage:Row.Stage1 constraints !state)
+        if sabotaged No_end_validation then Session.get state
+        else snd (Row.solve_inequalities ~stage:Row.Stage1 constraints (Session.get state))
       in
       (* The trace's own unused template shapes can never be used afterwards; their constraints must
          not be carried to applications. *)
@@ -6448,10 +6400,10 @@ module Scheme = struct
                     origin = [ solution_origin ];
                   }))
       in
-      let steps = List.rev (window ~mark:steps_mark !active_update_steps) in
+      let steps = List.rev (window ~mark:steps_mark (Session.get active_update_steps)) in
       (* A scheme the function applied registered no step: its instance holds its boundary and
          anchored shapes, and its rows. *)
-      let instances = List.rev (window ~mark:instances_mark !active_instances) in
+      let instances = List.rev (window ~mark:instances_mark (Session.get active_instances)) in
       let used_shapes =
         List.concat_map steps ~f:(fun step ->
             let acc = ref [] in
@@ -6723,7 +6675,7 @@ module Scheme = struct
           let inst_refs = if bind_refs then List.map ref_inputs ~f:(fun i -> i.input_ref) else [] in
           List.iter s.unmarked_unused ~f:unmark_unused;
           if not (sabotaged No_marks) then Row.add_marks rn s.marks;
-          active_constraints := List.rev_append all !active_constraints;
+          Session.set active_constraints (List.rev_append all (Session.get active_constraints));
           (let c = !counts and n = List.length constraints in
            counts :=
              {
@@ -6734,12 +6686,13 @@ module Scheme = struct
                  c.instantiated_boundary + List.length boundary + List.length anchors
                  + List.length ref_constraints;
              });
-          active_instances := { inst_shapes; inst_rows; inst_refs } :: !active_instances;
+          Session.set active_instances
+            ({ inst_shapes; inst_rows; inst_refs } :: Session.get active_instances);
           let _, env =
             Row.solve_inequalities ~stage:Row.Stage1 ~discardable_vars ~emptiable_vars
-              ~non_zero_vars all !state
+              ~non_zero_vars all (Session.get state)
           in
-          state := env;
+          Session.set state env;
           List.iter inst_shapes ~f:(apply_env_t env);
           (* As [propagate_inline] publishes a step's references after its Stage1 solve. *)
           publish_ref_solutions ~closure:false env inst_refs);
@@ -6756,13 +6709,35 @@ module Scheme = struct
   (* What [instantiate] writes, put back: the session globals, the solver's, the taint, and the rows
      of the shapes it substitutes the solution into (the arguments and the anchored shapes). *)
   let restore_after_check ~globals ~row_globals ~taint:taint0 rows =
-    restore_globals globals;
+    Session.restore globals;
     Row.restore_globals row_globals;
     taint := taint0;
     List.iter rows ~f:(fun (sh, batch, input, output) -> set_rows sh ~batch ~input ~output)
+  [@@alert "-session_boundary"]
+
+  (* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+     waive it as boundaries, as it reaches other modules' through the interface. *)
+  include (
+    struct
+      let restore_after_check = restore_after_check
+    end :
+      sig
+        val restore_after_check :
+          globals:Session.snapshot ->
+          row_globals:Row.globals ->
+          taint:string option ->
+          (shape * Row.t * Row.t * Row.t) list ->
+          unit
+        [@@alert
+          session_boundary
+            "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+             scoped restore makes one, waiving this alert where it is defined"]
+      end)
 
   let check ?sabotage ?site s ~application ~args =
-    let globals = capture_globals () and row_globals = Row.capture_globals () and taint0 = !taint in
+    let globals = Session.capture session
+    and row_globals = Row.capture_globals ()
+    and taint0 = !taint in
     let rows =
       List.map
         (args @ List.map s.anchors ~f:fst)
@@ -6774,5 +6749,7 @@ module Scheme = struct
             ignore
               (instantiate_core ?sabotage ?site ~bind_refs:false s ~application ~args ~results:None
                 : Row.renaming * Row.constraint_origin))
-          ~finally:(fun () -> restore_after_check ~globals ~row_globals ~taint:taint0 rows))
+          ~finally:(fun () ->
+            (restore_after_check [@alert "-session_boundary"]) ~globals ~row_globals ~taint:taint0
+              rows))
 end

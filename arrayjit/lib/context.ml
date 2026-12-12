@@ -965,8 +965,8 @@ let payload_of (r : _ BI.routine) =
    node the frontend discarded -- lowering forces the nodes' dims, which for a discarded node would
    fail as an unrelated shape error rather than name the rewind (gh-ocannl-1505). *)
 let frontend_gate ?as_written comp =
-  !Tn.session_gate ();
-  Option.iter !Tn.validity_check ~f:(fun check ->
+  Tn.run_session_gate ();
+  Option.iter (Tn.get_validity_check ()) ~f:(fun check ->
       let mentioned = Ir.Assignments.collect_mentioned comp.Ir.Assignments.asgns in
       (* The fragment metadata's nodes too (gh-ocannl-1724): optimization may have removed the code
          that mentions them, and a stale handle must not get past the gate as metadata. *)
@@ -1015,7 +1015,7 @@ let check_persists_kept ?name (comp : Asgns.comp) =
 
 (* The stale-node check alone, for the entry points over one node (host transfers, copies): run
    before anything of [tn] is forced, for the same reason (gh-ocannl-1505). *)
-let check_node_valid tn = Option.iter !Tn.validity_check ~f:(fun check -> check tn)
+let check_node_valid tn = Tn.check_valid tn
 
 (* gh-ocannl-1876: a routine's forward [Fetch] re-establishes a fetch-defined node on every run, so
    any other write to it in the lineage -- an optimizer step ([Train.sgd_one], which sees no loss to

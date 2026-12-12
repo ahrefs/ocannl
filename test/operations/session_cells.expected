@@ -1,0 +1,13 @@
+a counted cell's write advances the serial: true
+a fingerprinted cell's write advances no serial, and the fingerprint sees it: true
+putting the very value back leaves the fingerprint unmoved: true
+an equal value that is not the same one moves it: true
+a capture's differences name its layer's changed cells, and only those: true
+a capture holds the values it took: true
+a restore puts every cell of the layer back, counting nothing: true
+a restore leaves another layer's cells as they are: true
+a boundary write counts nothing: true
+a replaced capture restores the replacement, and the original keeps its value: true
+a capture refuses a cell of another layer: true
+a capture refuses a cell its layer made after it, to read or to replace: true
+a role claim counts; the drop a rewind makes changes the value back and counts nothing: true

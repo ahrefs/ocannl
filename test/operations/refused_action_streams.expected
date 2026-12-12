@@ -3,7 +3,6 @@ Verdict refusal run: test/operations/dune: test/operations/config_usage_scan.exe
 Verdict refusal run: test/operations/dune: test/operations/config_var_spellings.exe
 Verdict refusal run: test/operations/dune: test/operations/debug_name_scan.exe
 Verdict refusal run: test/operations/dune: test/operations/label_dispatch_scan.exe
-Verdict refusal run: test/operations/dune: test/operations/mutation_serial_scan.exe
 Verdict refusal run: test/operations/dune: test/operations/open_node_scan.exe
 Verdict refusal run: test/operations/dune: test/operations/test_config_consistency.exe
 Verdict refusal run: test/operations/dune: test/operations/virtual_rejection_boundary.exe

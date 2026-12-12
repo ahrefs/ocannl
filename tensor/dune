@@ -55,10 +55,12 @@
    ppx_variants_conv
    ppx_ocannl
    ppx_minidebug))
- (modules PrintBox_utils row shape tensor operation)
+ (modules PrintBox_utils session row shape tensor operation)
  ; A node the frontend creates is open inference work that a rewind discards, so it is created only
  ; through Tensor's recording constructor: here the Tnode creators' `frontend_unrecorded` alert is an
  ; error, which that constructor alone waives (the root dune silences the alert everywhere else).
+ ; Likewise `session_boundary`, on the session's uncounted writers: only a commit, a reset, a
+ ; rewind or a scoped restore waives it.
  (flags
   (:standard
    (:include frontend_alert_flags.sexp)))

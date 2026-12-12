@@ -127,10 +127,6 @@ module Exact_partials_scan = Exact_partials_scan
 module Premise_scan = Premise_scan
 (** Checked operand and executed-reference provenance for exactness-premise applications. *)
 
-module Mutation_serial_scan = Mutation_serial_scan
-(** Holding every write to the inference session's module-level mutable state to
-    [Row.note_mutation], or to an in-place classification (gh-ocannl-1506). *)
-
 module Open_node_scan = Open_node_scan
 (** Holding every tensor node a module of [tensor/] creates to [Tensor.note_open_node], the uid list
     a rewind discards by (gh-ocannl-1579). *)

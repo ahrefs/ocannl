@@ -108,12 +108,6 @@ let allowed =
          moving only with that fixture";
     };
     {
-      golden = Golden "test/operations/mutation_serial_scan_control.expected";
-      pattern = {|^FAIL: tensor/[a-z]+\.ml:[0-9]+:|};
-      reason =
-        "the line of the committed fixture tree a refusal names, moving only with that fixture";
-    };
-    {
       golden = Golden "test/operations/debug_name_scan_control.expected";
       pattern = {|^FAIL: \(test/operations/lookups\|lib/parallel\|tensor/tensor\)\.ml:[0-9]+:|};
       reason =

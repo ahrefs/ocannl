@@ -310,8 +310,7 @@ let retained_handles () =
       ()
   in
   p "a node created after the rewind with a discarded id is not stale"
-    (Result.is_ok
-       (outcome (fun () -> Option.iter !Ir.Tnode.validity_check ~f:(fun check -> check low))));
+    (Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid low)));
   let seed = Tensor.get_random_seed () in
   ignore (Shape.to_dims seed.Tensor.shape : int array);
   Tensor.set_random_seed ~seed:5 ();
@@ -520,7 +519,7 @@ let every_creation_path () =
   in
   let reason = "rw: discarding every creation path" in
   Tensor.rewind_to_last_closure ~reason ();
-  let check tn () = Option.iter !Ir.Tnode.validity_check ~f:(fun check -> check tn) in
+  let check tn () = Ir.Tnode.check_valid tn in
   let frontend =
     [
       ("a fetch-defined leaf", fetched.Tensor.value);
@@ -549,16 +548,16 @@ let precision_writes () =
   Tensor.rewind_to_last_closure ();
   let x = leaf "rw_prec_x" [| 1.; 2. |] in
   let%op u = x *. 2. in
-  let before = Row.mutation_serial () in
+  let before = Ocannl_tensor.Session.serial () in
   Ir.Tnode.update_prec u.Tensor.value Ir.Ops.half;
-  let after_write = Row.mutation_serial () in
+  let after_write = Ocannl_tensor.Session.serial () in
   Ir.Tnode.update_prec u.Tensor.value Ir.Ops.half;
-  let after_noop = Row.mutation_serial () in
+  let after_noop = Ocannl_tensor.Session.serial () in
   let refused = outcome (fun () -> Ir.Tnode.update_prec u.Tensor.value Ir.Ops.double) in
   p "a write that changes a node's precision counts as a session mutation" (after_write > before);
   p "re-setting the precision the node holds is not counted" (after_noop = after_write);
   p "a conflicting precision is refused, and not counted"
-    (Result.is_error refused && Row.mutation_serial () = after_noop)
+    (Result.is_error refused && Ocannl_tensor.Session.serial () = after_noop)
 
 let () =
   match Sys.get_argv () with

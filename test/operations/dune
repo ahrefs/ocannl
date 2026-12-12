@@ -193,9 +193,6 @@
   (alias runtest-markdown_link_scan_cases)
   (alias runtest-markdown_links)
   (alias runtest-measured_callback_scope_scan)
-  (alias runtest-mutation_serial_scan)
-  (alias runtest-mutation_serial_scan_cases)
-  (alias runtest-mutation_serial_scan_control)
   (alias runtest-ocamlformat_ignore_scan)
   (alias runtest-open_node_scan)
   (alias runtest-open_node_scan_cases)
@@ -543,8 +540,6 @@
   (alias runtest-micrograd_demo_logging)
   (alias runtest-model_default_fallback)
   (alias runtest-model_default_placements)
-  (alias runtest-mutation_serial_scan)
-  (alias runtest-mutation_serial_scan_control)
   (alias runtest-n3_fwd_with_prec-unoptimized)
   (alias runtest-narrow_gebp_bench_padded)
   (alias runtest-ocamlformat_ignore_scan)
@@ -12622,81 +12617,6 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-1506: every write to a module-level mutable binding of tensor/row.ml, tensor/shape.ml and
-; tensor/tensor.ml (gh-ocannl-1573, which added module-level record values and their mutable
-; fields) advances Row.mutation_serial, or is classified in place by a [@@mutation_serial.*]
-; attribute. The reader states its closed lists in test/support/mutation_serial_scan.ml. The corpus
-; is the three inference-session modules and their interfaces, named as dependencies: a policy, not
-; a census.
-
-(executable
- (name mutation_serial_scan)
- (modules mutation_serial_scan)
- (libraries base stdio test_scan arrayjit.verdict))
-
-(rule
- ; ocannl-backend: none -- parses three library sources without running a backend.
- (target mutation_serial_scan.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  ../../tensor/row.ml
-  ../../tensor/row.mli
-  ../../tensor/shape.ml
-  ../../tensor/shape.mli
-  ../../tensor/tensor.ml
-  ../../tensor/tensor.mli)
- (action
-  (with-stdout-to
-   %{target}
-   (run %{dep:mutation_serial_scan.exe} %{workspace_root}))))
-
-(rule
- (alias runtest-mutation_serial_scan)
- (package neural_nets_lib)
- (action
-  (diff mutation_serial_scan.expected mutation_serial_scan.actual)))
-
-(test
- ; ocannl-backend: none -- parses synthetic OCaml sources through ppxlib and links no backend.
- (name mutation_serial_scan_cases)
- (package neural_nets_lib)
- (modules mutation_serial_scan_cases)
- (libraries base stdio test_scan arrayjit.verdict)
- (deps ocannl_config))
-
-; The shipping scanner on a committed tree with a planted unaccounted table, and (gh-ocannl-1573)
-; one planted unaccounted field write in each of two module-level records: it must refuse, and its
-; golden is the refusals, so a scanner that stopped reading the corpus or the records cannot pass.
-
-(rule
- ; ocannl-backend: none -- parses a committed fixture tree without running a backend.
- (target mutation_serial_scan_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (source_tree mutation_serial_scan_fixture))
- (action
-  (with-stdout-to
-   %{target}
-   (ignore-stderr
-    (with-accepted-exit-codes
-     1
-     (run
-      %{dep:mutation_serial_scan.exe}
-      --fixture
-      mutation_serial_scan_fixture))))))
-
-(rule
- (alias runtest-mutation_serial_scan_control)
- (package neural_nets_lib)
- (action
-  (diff
-   mutation_serial_scan_control.expected
-   mutation_serial_scan_control.actual)))
-
 ; Generate both ll files and actual files in one rule using no-infer
 
 (rule
@@ -15531,7 +15451,8 @@
   fresh_process
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  arrayjit.context
+  neural_nets_lib.tensor)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17507,6 +17428,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2846: the inference session's cells -- a counted write advances the serial, a
+; fingerprinted one moves only the fingerprint, and a layer's capture puts its cells back.
+
+(test
+ ; ocannl-backend: none -- exercises the session's cells on a probe layer; runs no backend.
+ (name session_cells)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules session_cells)
+ (libraries base arrayjit.verdict arrayjit.ir neural_nets_lib.tensor))
+
 ; gh-ocannl-1747: a released lineage gives its buffers back (pool table, used-memory gauge, driver
 ; free bytes where there is a reading) and its nodes and host-init data to the GC; an unreleased one
 ; keeps its pools but not its graph; two follow-up retentions pinned as they stand.
@@ -17643,6 +17575,7 @@
   ocannl_config
   %{lib:neural_nets_lib.tensor:ocannl_tensor.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Session.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
   %{lib:arrayjit.ir:ir.cmi}
   %{lib:arrayjit.ir:ir__Indexing.cmi}

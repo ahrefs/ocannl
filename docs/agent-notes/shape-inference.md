@@ -922,7 +922,8 @@ files.
   fixture found reaches a refused merge sharing a mark, so its legs pin the postponement and the
   reconciled commit. Not rewound: fresh ids and the mutation serial
   (forward-only), transient flags cleared on raise, test switches and work counters. A new trial
-  site goes through `capture_globals`, and a new inference set joins it (`mutation_serial_scan`).
+  site goes through `capture_globals`, and a new inference set is a `Session` cell of `Row`'s layer,
+  which `capture_globals` takes with the rest.
 - Vetting a window's candidate against every other held constraint (gh-ocannl-2129's second part)
   was tried and NOT landed. Over 16730 systems of windows, bounds, shared kernels, window pairs
   and concatenations, in every order, it changed only four verdicts, each from refused in every
@@ -1018,8 +1019,8 @@ files.
   raises (`indexing_shape_writer` claims it in a Shape-free process; `capture_per_call` holds the
   refusal). Hand-built IR gives a symbol its role at birth (`make_static_symbol ~used_as`). A
   `Tnode`'s delayed precision is sealed in `Tnode.Prec_cell`: only `update_prec`/`update_infer_prec`
-  write it, and each changing write calls `Tnode.prec_write_hook`, which `Tensor` sets to
-  `Row.note_mutation` — callers no longer count precision writes themselves. Reads of committed
+  write it, and each changing write calls the hook `Tnode.set_prec_write_hook` installs, which
+  `Tensor` sets to `Session.note_mutation` — callers no longer count precision writes themselves. Reads of committed
   state
   (`to_dims`/`to_padding` of a closed shape, `get_projections` of a committed step) skip
   `finish_inference`: a failed closure of OTHER work would otherwise poison a closed tensor's lazies
@@ -1030,29 +1031,34 @@ files.
   to inspect it (e.g. via `Shape.to_padding`) can no longer then give it a padded consumer — read
   the fields instead
   (`neutral_elem_guard.ml`).
-- Every write to a module-level mutable binding of `row.ml`, `shape.ml` or `tensor.ml` (a `ref`,
-  `Hashtbl`, `Hash_set`, ..., or since gh-ocannl-1573 a mutable field of a module-level record value
-  such as `Tensor.session_state` or `checkpoint`) must count as a session mutation — the definition writing it calls
-  `note_mutation ()`, usually as `if not (mem ...) then (note_mutation (); add ...)` so a no-op write
-  does not taint — or carry an in-place classification: `[@@mutation_serial.exempt "<reason>"]` on
-  the binding (fresh-id counters, the serial itself, a solver pass's transient flags, user
-  configuration — the one kind of binding the `.mli` may export) or, for a record value, on the
-  field's label declaration in its type (`session_state.next_id`), `[@@mutation_serial.fingerprinted]`
-  on a ref `Shape.mutated_since` compares physically, or `[@@mutation_serial.boundary "<reason>"]`
-  on a commit, rewind or reset function, or a scoped restore (`with_unchanged_roots`' `finally`).
-  `mutation_serial_scan` (gh-ocannl-1506) enforces it; its header in
-  `test/support/mutation_serial_scan.ml` lists the forms it reads and what it refuses, including a
-  table passed to a helper or exported by the `.mli` (export a function instead, as
-  `Row.mutation_serial` and `Shape.set_on_closure` do). It does not check branch dominance: a
-  definition that notes on one path is credited for all its writes.
+- The inference session's module-level state is `tensor/session.ml`'s cells (gh-ocannl-2846's Y4b;
+  it retired `mutation_serial_scan`, gh-ocannl-1506): each of `Row`, `Shape` and `Tensor` declares
+  its own `Session.layer`, and every value a failed construction can leave behind is a cell of it,
+  made `Session.counted` (a write through `Session.set` advances the serial) or
+  `Session.fingerprinted` (`Shape.state` and the active steps, constraints and scheme instances: no
+  count, but `Session.mutated_since` compares them physically, so a write a scoped `Scheme.check`
+  restores leaves no taint). `Session.set` is the one writer of open work; a commit, a rewind, a
+  reset or a scoped restore (`with_unchanged_roots`' `finally`, `with_saved_random_seed`, the root
+  hiding around `op_asn`) writes through `Session.restore` or `Session.set_at_boundary`, counting
+  nothing. Both, and `Row`'s exported boundaries (`restore_globals`, `commit_symbol_roles`,
+  `drop_symbol_roles`, `retire_closed_variables`), carry the `session_boundary` alert, an error in
+  `ocannl_tensor` (`tensor/frontend_alert_flags.sexp`; the root `dune` silences it elsewhere): a
+  boundary waives it on its definition (`[@@alert "-session_boundary"]`) or at the reference, and an
+  ordinary writer reaching for an uncounted write does not compile
+  (`shape_private_compile_control`). A raw boundary defined in these files (`Row`'s three and
+  `Restore.globals`, `Shape.close_session`, `unsafe_reinitialize`, `Checkpoint.rewind`,
+  `restore_after_check`, `Tensor.record_checkpoint`, `restore_checkpoint`) is re-bound right after
+  its definition through an `include` of a signature carrying the alert, so the file's own later
+  callers need the waiver too; a new one is sealed the same way. Writes outside the cells that open work makes (a capture reference's binding, a node's
+  precision through `Tnode.set_prec_write_hook`, a refused rank edge) call `Session.note_mutation`.
+  What no type holds: state declared as a plain `ref` of these modules is neither counted nor
+  captured, so new session state must be a cell; plain refs are what is NOT session state (fresh-id
+  counters, a solver pass's transient flags and trial log, test switches, work counters, trace
+  scratch, registries rewinds extend), each saying so in a comment.
 - Explicit checkpoints (gh-ocannl-903) snapshot the open frontier; their completeness is held two
-  ways. Module-level state: every tracked binding of `row.ml`, `shape.ml`, `tensor.ml` that is not
-  `exempt` must be captured, as a pointer, by its file's top-level `capture_globals` (a persistent
-  value in a ref, or a field of a tracked record), or carry `[@@mutation_serial.kept "<reason>"]`
-  (a registry rewinds extend: `discarded_nodes_table`, the handout record, the closure's
-  checkpoint) -- the same `mutation_serial_scan`, so a new `Hashtbl`/`Hash_set` of session
-  state is refused (hold a `Set`/`Map` in a ref). `restore_globals` destructures the capture
-  exhaustively, so a field it forgets is an unused-variable error. Objects: each sealed owner's
+  ways. Module-level state: `Session.capture` takes every cell of a layer, by construction; `Row`
+  adds its trial index and log, `Tensor` the open nodes' tail, each in a record its restore
+  destructures exhaustively. Objects: each sealed owner's
   `snapshot` (`Shape_record`, `Update_step_record`, `Delayed_ref`, `Ir.Indexing.variable_ref`,
   `Tnode.snapshot_open`, `Prec_cell`) destructures its record with no wildcard: a new mutable field
   is a compile error there. The frontier is the active steps' shapes and steps (every in-place

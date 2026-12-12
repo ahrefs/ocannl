@@ -1,9 +1,9 @@
 (* gh-ocannl-2026: isolate layout readiness from shape closure. Ordinary dataless frontend leaves
    close inference when their dims are forced; data-backed leaves already have Specified precision.
    [known_dims] builds a fresh stand-in node with forced dimensions and its own precision cell (and
-   distinct session id, keeping [Tnode.Registry] unambiguous) rather than copying the operand's
-   node, leaving the operand's shape open to exercise Tensor.op's guard. No kernels run: the oracle
-   executes precision inference for values and gradients. *)
+   distinct session id, keeping the node registry's lookup unambiguous) rather than copying the
+   operand's node, leaving the operand's shape open to exercise Tensor.op's guard. No kernels run:
+   the oracle executes precision inference for values and gradients. *)
 open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
