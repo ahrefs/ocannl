@@ -7,6 +7,7 @@
     <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-dim_size"><a href="#val-dim_size" class="anchor"></a><code><span><span class="keyword">val</span> dim_size : 
   <span><span>(<span><span class="label">dim</span>:<a href="../index.html#type-dim">dim</a> <span class="arrow">&#45;&gt;</span></span>
     <span><span class="label">size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">fallback</span>:<a href="../index.html#type-size_fallback">size_fallback</a> <span class="arrow">&#45;&gt;</span></span>
     <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
     <a href="../index.html#type-constraint_">constraint_</a>)</span>
     <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-row_eq"><a href="#val-row_eq" class="anchor"></a><code><span><span class="keyword">val</span> row_eq : 
@@ -60,6 +61,7 @@
     <span>(<span><span class="type-var">'acc__1</span> <span class="arrow">&#45;&gt;</span></span>
       <span><span><span>(<span><span class="label">dim</span>:<a href="../index.html#type-dim">dim</a> <span class="arrow">&#45;&gt;</span></span>
         <span><span class="label">size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">fallback</span>:<a href="../index.html#type-size_fallback">size_fallback</a> <span class="arrow">&#45;&gt;</span></span>
         <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
         <a href="../index.html#type-constraint_">constraint_</a>)</span>
         <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
@@ -136,6 +138,7 @@
   <span><span class="label">dim_size</span>:
     <span>(<span><span><span>(<span><span class="label">dim</span>:<a href="../index.html#type-dim">dim</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">fallback</span>:<a href="../index.html#type-size_fallback">size_fallback</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
        <a href="../index.html#type-constraint_">constraint_</a>)</span>
        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
@@ -208,11 +211,13 @@
   <span><span class="label">dim_size</span>:
     <span>(<span><span><span>(<span><span class="label">dim</span>:<a href="../index.html#type-dim">dim</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">fallback</span>:<a href="../index.html#type-size_fallback">size_fallback</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
        <a href="../index.html#type-constraint_">constraint_</a>)</span>
        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">dim</span>:<a href="../index.html#type-dim">dim</a> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">fallback</span>:<a href="../index.html#type-size_fallback">size_fallback</a> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
       <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="label">row_eq</span>:
@@ -308,12 +313,14 @@
   <span><span class="label">dim_size</span>:
     <span>(<span><span><span>(<span><span class="label">dim</span>:<a href="../index.html#type-dim">dim</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">fallback</span>:<a href="../index.html#type-size_fallback">size_fallback</a> <span class="arrow">&#45;&gt;</span></span>
        <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
        <a href="../index.html#type-constraint_">constraint_</a>)</span>
        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="type-var">'acc__1</span> <span class="arrow">&#45;&gt;</span></span>
       <span>(<span><span class="label">dim</span>:<a href="../index.html#type-dim">dim</a> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">fallback</span>:<a href="../index.html#type-size_fallback">size_fallback</a> <span class="arrow">&#45;&gt;</span></span>
       <span><span class="label">origin</span>:<span><a href="../index.html#type-constraint_origin">constraint_origin</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
       <span class="type-var">'result__</span>)</span>
       * <span class="type-var">'acc__2</span>)</span> <span class="arrow">&#45;&gt;</span></span>

@@ -140,7 +140,7 @@
   <a href="../../Ocannl_tensor/Tensor/index.html#type-t">DSL_modules.Tensor.t</a></span></code></div><div class="spec-doc"><p>Stack of <a href="#val-decoder_only_block"><code>decoder_only_block</code></a> layers. The stacks are schemed like their layers, per presence pattern: an application checks the stack's scheme once, which holds its layers' constraints, and the layers it applies are not checked again (gh-ocannl-1814).</p></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-cross_attention"><a href="#val-cross_attention" class="anchor"></a><code><span><span class="keyword">val</span> cross_attention : 
   <span><span class="label">label</span>:<span><span class="xref-unresolved">Base</span>.string <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="label">num_heads</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
-  <span><span class="label">d_k</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">d_k</span>:<span class="xref-unresolved">Base</span>.Int.t <span class="arrow">&#45;&gt;</span></span>
   <span><span class="label">d_v</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?temperature</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?dropout_rate</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
