@@ -693,6 +693,14 @@ module Bounds_env : sig
 
   val empty_env : environment
 
+  val index_misses : environment -> Sexp.t list
+  (** The mentions the visit index leaves out: per entry, the unsolved variables it mentions under
+      which the index ([dims_mentioning], [rows_mentioning_dim], [rows_mentioning_row]) does not
+      list it. Empty while the index over-approximates the mentions of what a later solution can
+      solve, as every writer and visit must leave it. A solved variable is left out: {!solve_dim}
+      drops its buckets, yet a [Total_elems] tie can keep naming it (a variable solved to a window,
+      or at stage 1 to a size: [subst_row_constraint_impl]). *)
+
   val bindings_unchanged : environment -> environment -> bool
   (** The fixpoint test of [solve_inequalities]: whether the two environments hold equal bindings,
       up to their entries' origins -- a pass can rebuild equal bindings, and an origin alone is no
@@ -986,6 +994,39 @@ end = struct
       param_dims = Map.empty (module Dim_var);
       param_rows = Map.empty (module Row_var);
     }
+
+  let index_misses env =
+    let missing ~solved index mentions key entry =
+      Set.to_list
+        (Set.filter (mentions entry) ~f:(fun v ->
+             (not (solved v))
+             && not (Option.exists (Map.find index v) ~f:(fun keys -> Set.mem keys key))))
+    in
+    let dim_solved v =
+      match find_dim env.dim_env v with Some (Solved_dim _) -> true | _ -> false
+    in
+    let row_solved v =
+      match find_row env.row_env v with Some (Solved_row _) -> true | _ -> false
+    in
+    let misses ~index_name ~sexp_of_key ~sexp_of_var ~solved ~index ~mentions bindings =
+      List.filter_map bindings ~f:(fun (key, entry) ->
+          match missing ~solved index mentions key entry with
+          | [] -> None
+          | vars ->
+              Some
+                (Sexp.List
+                   [ Sexp.Atom index_name; sexp_of_key key; List.sexp_of_t sexp_of_var vars ]))
+    in
+    let rows = row_bindings env.row_env in
+    misses ~index_name:"dims_mentioning" ~sexp_of_key:sexp_of_dim_var ~sexp_of_var:sexp_of_dim_var
+      ~solved:dim_solved ~index:env.dims_mentioning ~mentions:dim_entry_mentions
+      (dim_bindings env.dim_env)
+    @ misses ~index_name:"rows_mentioning_dim" ~sexp_of_key:sexp_of_row_var
+        ~sexp_of_var:sexp_of_dim_var ~solved:dim_solved ~index:env.rows_mentioning_dim
+        ~mentions:row_entry_dim_mentions rows
+    @ misses ~index_name:"rows_mentioning_row" ~sexp_of_key:sexp_of_row_var
+        ~sexp_of_var:sexp_of_row_var ~solved:row_solved ~index:env.rows_mentioning_row
+        ~mentions:row_entry_row_mentions rows
 
   let set_param_dims env param_dims = { env with param_dims }
   let set_param_rows env param_rows = { env with param_rows }
@@ -3532,8 +3573,10 @@ let with_substitution_cross_check f =
   Exn.protect ~f ~finally:(fun () -> subst_cross_check_forced := saved)
 
 (* Runs [visit] -- one of [Bounds_env]'s visits -- whole under [subst_whole_env]; under the
-   cross-check also whole, as the reference the indexed visit's bindings and emissions must
-   equal. *)
+   cross-check also whole, as the reference the indexed visit's bindings and emissions must equal.
+   The indexed visit must also leave every entry's mentions in the index ({!index_misses}): an entry
+   the index misses is a visit some later solution skips, which the comparison catches only at that
+   solution, if at all. *)
 let checked_visit ~what ~compare ~equal ~sexp_of_key ~sexp_of_data ~bindings visit =
   let visit () = visit ~whole:!subst_whole_env in
   if !subst_whole_env || not (substitution_cross_checked ()) then visit ()
@@ -3576,6 +3619,13 @@ let checked_visit ~what ~compare ~equal ~sexp_of_key ~sexp_of_data ~bindings vis
                     Sexp.Atom "indexed";
                     [%sexp_of: constraint_ list] emitted2;
                   ]));
+        (match index_misses env2 with
+        | [] -> ()
+        | misses ->
+            failwith
+              [%string
+                "shape_substitution_cross_check: the indexed %{what} visit leaves mentions out of \
+                 the index: %{Sexp.to_string_hum (Sexp.List misses)}"]);
         result
     | Error e1, Error e2 ->
         if not (Sexp.equal (Exn.sexp_of_t e1) (Exn.sexp_of_t e2)) then
@@ -8975,8 +9025,18 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
     | Proj _ | Solved _ | Concat _ -> None
   in
   let var_name (v : dim_var) = Option.value v.name ~default:(Dim_var.to_string v) in
+  (* A solved [Concat [s]] enters as [Iterator s], the one form of the pair [Idx.index_alike]
+     equates. A projection's merge and a variable's binding keep whichever solved index reached them
+     first, and the passes below read an index by its form (a concat component keeps only an
+     [Iterator], a shift shifts no [Concat]): two forms of one index made the outcome depend on the
+     order of the equations. *)
+  let canonical = function Solved (Idx.Concat [ s ]) -> Solved (Idx.Iterator s) | p -> p in
   let rec loop (eq : proj_equation) : unit =
-    match eq with
+    match
+      match eq with
+      | Proj_eq (p1, p2) -> Proj_eq (canonical p1, canonical p2)
+      | Iterated p -> Iterated (canonical p)
+    with
     | Proj_eq (Proj (p1, { d; _ }), Proj (p2, _)) when Proj_id.equal p1 p2 ->
         p_dims := (p1, d) :: !p_dims
     | Proj_eq (Var v1, Var v2) when equal_dim_var v1 v2 -> ()
@@ -9017,7 +9077,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
         (* Conv_input vs Conv_input/Concat - defer verification *)
         if equal_proj conv_input1 conv_input2 then ()
         else verify_when_solved2 := (conv_input1, conv_input2) :: !verify_when_solved2
-    | Proj_eq (Solved idx1, Solved idx2) when Idx.equal_axis_index idx1 idx2 -> ()
+    | Proj_eq (Solved idx1, Solved idx2) when Idx.index_alike idx1 idx2 -> ()
     | Proj_eq (Solved idx1, Solved idx2) ->
         raise
         @@ Shape_error
@@ -9187,7 +9247,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       if Idx.equal_axis_index idx (Idx.Fixed_idx 0) && Set.mem concat_reprs repr then ()
       else
         Utils.mref_add projs ~key:repr ~data:idx ~or_:(fun idx2 ->
-            if not @@ Idx.equal_axis_index idx idx2 then
+            if not @@ Idx.index_alike idx idx2 then
               raise
               @@ Shape_error
                    ("Multiple constraints on the same projection", [ Index_mismatch [ idx; idx2 ] ])));
@@ -9277,7 +9337,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   let index_window (p, conv_input) =
     let idx = get_proj_index (proj_env_so_far ()) conv_input in
     Utils.mref_add projs ~key:(repr_of p) ~data:idx ~or_:(fun idx2 ->
-        if not @@ Idx.equal_axis_index idx idx2 then
+        if not @@ Idx.index_alike idx idx2 then
           raise
           @@ Shape_error
                ( "Multiple constraints on the same Conv_input projection",
@@ -9303,16 +9363,6 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       let repr = repr_of p in
       Utils.mref_add_missing projs repr ~f:(fun () -> Idx.(Iterator (get_symbol ()))));
 
-  (* Whether two indices index alike: an [Iterator] equals the [Concat] of that one iterator. The
-     concat-target pass, the shift-target pass and the deferred-equation checks below compare by it
-     (gh-ocannl-2803). *)
-  let same_index idx1 idx2 =
-    Idx.equal_axis_index idx1 idx2
-    ||
-    match (idx1, idx2) with
-    | Idx.Iterator s, Idx.Concat [ s' ] | Idx.Concat [ s' ], Idx.Iterator s -> Idx.equal_symbol s s'
-    | _ -> false
-  in
   (* Process deferred concat targets: build Concat indices from component iterators *)
   List.iter !p_concat_targets ~f:(fun (target_pid, proj_dims) ->
       let target_repr = repr_of target_pid in
@@ -9334,7 +9384,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       match Map.find !projs target_repr with
       | None -> projs := Map.set !projs ~key:target_repr ~data:expected_idx
       | Some existing_idx ->
-          if not (same_index existing_idx expected_idx) then
+          if not (Idx.index_alike existing_idx expected_idx) then
             raise
             @@ Shape_error
                  ( [%string
@@ -9358,7 +9408,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       let target_repr = repr_of target_pid in
       match Map.find !projs target_repr with
       | None -> projs := Map.set !projs ~key:target_repr ~data:expected_idx
-      | Some existing_idx when same_index existing_idx expected_idx -> ()
+      | Some existing_idx when Idx.index_alike existing_idx expected_idx -> ()
       | Some existing_idx ->
           raise
           @@ Shape_error
@@ -9373,12 +9423,12 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
      and of the concat targets existed (so a window over another window's target read as an unknown
      projection), under a catch-all: every error was swallowed, and a window equated to an index it
      does not reach passed silently. Checked last, nothing here fails on a consistent program, so
-     nothing is caught. Indices compare by [same_index], as in the concat-target pass. A [Concat]
-     side comes from an axis that did not close to a plain [Dim]: hand-built equations, since a
-     symbolic component is refused by [get_proj_equations] (gh-ocannl-1971). *)
+     nothing is caught. Indices compare by [Idx.index_alike], as in the concat-target pass. A
+     [Concat] side comes from an axis that did not close to a plain [Dim]: hand-built equations,
+     since a symbolic component is refused by [get_proj_equations] (gh-ocannl-1971). *)
   List.iter (List.rev !verify_when_solved1) ~f:(fun (idx, proj) ->
       let proj_idx = get_proj_index proj_env proj in
-      if not @@ same_index idx proj_idx then
+      if not @@ Idx.index_alike idx proj_idx then
         raise
         @@ Shape_error
              ( "solve_proj_equations: a window or concatenation is equated to a solved index it \
@@ -9387,7 +9437,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   List.iter (List.rev !verify_when_solved2) ~f:(fun (proj1, proj2) ->
       let idx1 = get_proj_index proj_env proj1 in
       let idx2 = get_proj_index proj_env proj2 in
-      if not @@ same_index idx1 idx2 then
+      if not @@ Idx.index_alike idx1 idx2 then
         raise
         @@ Shape_error
              ( "solve_proj_equations: two equated windows (or a window and a concatenation) index \

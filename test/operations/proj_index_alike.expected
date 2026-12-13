@@ -1,0 +1,29 @@
+two solved sides, Iterator s and Concat [s]: solves: true
+two solved sides, Iterator s and Concat [another]: Shape_error: Conflicting indices for the same axis/projection
+two solved sides, Iterator s and Concat [another]: the refusal is this check's: true
+two solved indices on one projection, Iterator s, then Concat [s]: solves, the axis at Iterator s: true
+two solved indices on one projection, Concat [s], then Iterator s: solves, the axis at Iterator s: true
+two solved indices on one projection, Iterator s, then Concat [another]: Shape_error: Multiple constraints on the same projection
+two solved indices on one projection, Iterator s, then Concat [another]: the refusal is this check's: true
+two solved indices on a concat component, Iterator s, then Concat [s]: solves, the axis at Iterator s: true
+two solved indices on a concat component, Concat [s], then Iterator s: solves, the axis at Iterator s: true
+1*s + 0 normalizes to Iterator s: true
+a window onto a solved target, the target at Concat [s]: solves, the axis at Iterator s: true
+a window onto a solved target, the target at Concat [another]: Shape_error: Multiple constraints on the same Conv_input projection
+a window onto a solved target, the target at Concat [another]: the refusal is this check's: true
+through a variable (x^y, y named), u = a, u = b, u = x: x at Iterator s: true
+through a variable (x^y, y named), u = a, u = b, u = x: joined indexed by s: true
+through a variable (x^y, y named), u = b, u = a, u = x: x at Iterator s: true
+through a variable (x^y, y named), u = b, u = a, u = x: joined indexed by s: true
+through a variable (x^y, y named), u = b, u = x, u = a: x at Iterator s: true
+through a variable (x^y, y named), u = b, u = x, u = a: joined indexed by s: true
+through a variable (x^y, y named), u = a, u = x, u = b: x at Iterator s: true
+through a variable (x^y, y named), u = a, u = x, u = b: joined indexed by s: true
+through a variable (x^y, a shift), u = a, u = b, u = x: x at Iterator s: true
+through a variable (x^y, a shift), u = a, u = b, u = x: joined indexed by s: true
+through a variable (x^y, a shift), u = b, u = a, u = x: x at Iterator s: true
+through a variable (x^y, a shift), u = b, u = a, u = x: joined indexed by s: true
+through a variable (x^y, a shift), u = b, u = x, u = a: x at Iterator s: true
+through a variable (x^y, a shift), u = b, u = x, u = a: joined indexed by s: true
+through a variable (x^y, a shift), u = a, u = x, u = b: x at Iterator s: true
+through a variable (x^y, a shift), u = a, u = x, u = b: joined indexed by s: true

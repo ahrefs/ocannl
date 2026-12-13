@@ -140,6 +140,11 @@ val affine : symbols:(int * symbol) list -> offset:int -> axis_index
 (** Coalesce repeated symbols, remove zero terms, and use [Fixed_idx] or [Iterator] whenever
     possible. The private payload prevents bypassing this normalization. *)
 
+val index_alike : axis_index -> axis_index -> bool
+(** Whether two indices index alike: [equal_axis_index], or an [Iterator s] and the [Concat [s]] of
+    that one iterator, which select the same positions. Projection solving compares the indices one
+    projection meets by it (gh-ocannl-2803). *)
+
 val axis_index_mentions_symbol : symbol -> axis_index -> bool
 val axis_index_mentions_any : symbol list -> axis_index -> bool
 
