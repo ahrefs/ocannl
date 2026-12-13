@@ -35,7 +35,10 @@
    than stored over. A crown whose validating replay is refused ([Resource_fault_injection],
    gh-ocannl-2416's shape) is not pinned. A deferred pinned replay whose final link is refused fails
    [Autotune.compile_deferred], after the call reported [Cache_replay], rather than shipping a
-   substitute. A budget-cut crown pinned by a budgeted search replays into an unbudgeted call. Before any of it, the producer protocol the children report through
+   substitute. A budget-cut crown pinned by a budgeted search replays into an unbudgeted call. A
+   search that raises (at its publication, or at the read of its output) leaves no context it
+   created unreleased, a failing release still releases the rest, and a context its caller supplied
+   still compiles and runs. Before any of it, the producer protocol the children report through
    carries any directory, key and refusal, and refuses a malformed record.
 
    The cache absorbs a filesystem refusal by design, so every claim resting on cache operations
@@ -727,17 +730,29 @@ let () =
         match r.Autotune.outcome with Autotune.Searched -> true | _ -> false)
     && stores_in legs_dir ios && refused = 1 && raised && not substitute)
 
-(* --- A publication that raises releases the validating compile it would have shipped. --- *)
+(* --- A search that raises leaves no context the harness created, and the caller's usable. --- *)
 
-let () =
-  Scripted_search.clear_cache_dir legs_dir;
-  let census = Ir.Alloc_census.snapshot in
-  (* The caller's context is created outside the counted window: the harness releases it only on a
-     returned search. *)
-  let ctx = Context.cpu () in
+let census = Ir.Alloc_census.snapshot
+
+(* [counted tag f]: [f ()] and whether every context created while it ran was released; the counts
+   go to stderr. *)
+let counted tag f =
   let before = census () in
-  (* Whether the injection fired: a publication whose cache-open the filesystem refused returns
-     before its commit point, and such a run has exercised nothing here. *)
+  let result = f () in
+  let after = census () in
+  let created = after.Ir.Alloc_census.contexts_created - before.Ir.Alloc_census.contexts_created
+  and released =
+    after.Ir.Alloc_census.contexts_released - before.Ir.Alloc_census.contexts_released
+  in
+  eprintf "%s (not part of the golden): created %d, released %d\n%!" tag created released;
+  (result, created = released)
+
+(* [raising_publication ?ctx tag]: a pinned search whose publication raises at its commit point, in
+   [?ctx] when given. Returns whether the injection fired (a publication whose cache-open the
+   filesystem refused returns before its commit point, and such a run has exercised nothing),
+   whether the call raised, and its cache operations. *)
+let raising_publication ?ctx tag =
+  Scripted_search.clear_cache_dir legs_dir;
   let fired = ref false in
   let raised, ios =
     SC.recording_cache_io (fun () ->
@@ -756,25 +771,109 @@ let () =
                        })
               | _ -> ())
             ~f:(fun () ->
-              Scripted_search.search ~ctx
+              Scripted_search.search ?ctx
                 ~settings:[ ("autotune_pin_dir", legs_dir) ]
-                ~tag:"raising" ~measure:(measure `Forward) (snd chain))
+                ~tag ~measure:(measure `Forward) (snd chain))
         with
         | (_ : Scripted_search.observed) -> false
         | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true)
   in
-  let after = census () in
-  if raised then Context.release ctx;
-  eprintf "raising (not part of the golden): fired %b, raised %b, created %d, released %d\n%!"
-    !fired raised
-    (after.Ir.Alloc_census.contexts_created - before.Ir.Alloc_census.contexts_created)
-    (after.Ir.Alloc_census.contexts_released - before.Ir.Alloc_census.contexts_released);
+  (!fired, raised, ios)
+
+(* The publication raising releases the validating compile it would have shipped, and the harness
+   its root. *)
+let () =
+  let (fired, raised, ios), balanced =
+    counted "raising" (fun () -> raising_publication "raising")
+  in
   leg_claim ios
     "raising publication: the injected failure fired, the call fails, and every context it created \
      was released"
-    (!fired && raised
-    && after.Ir.Alloc_census.contexts_created - before.Ir.Alloc_census.contexts_created
-       = after.Ir.Alloc_census.contexts_released - before.Ir.Alloc_census.contexts_released)
+    (fired && raised && balanced)
+
+(* Reading the shipped routine's output raises: the tensor is computed by no routine of the lineage
+   and has no host initialization, so [Context.to_host] refuses it as not present -- the failure
+   site this leg is about, matched by its refusal naming the tensor, so a raise anywhere earlier
+   fails the claim. The harness releases the shipped context, then its root. *)
+let () =
+  let sa = Fissioned_chain.matrix ~label:"stray_a" ~modulus:3 ~offset:0. ~stride:1. in
+  let sb = Fissioned_chain.matrix ~label:"stray_b" ~modulus:5 ~offset:1. ~stride:1. in
+  let%op stray = sa + sb in
+  let read_refused, balanced =
+    counted "raising read" (fun () ->
+        match
+          Scripted_search.search ~output:stray ~tag:"raising read" ~measure:(measure `Forward)
+            (snd chain)
+        with
+        | (_ : Scripted_search.observed) -> false
+        | exception Utils.User_error message ->
+            eprintf "raising read (not part of the golden): %s\n%!" message;
+            String.is_prefix message ~prefix:"Context.to_host: node "
+            && String.is_substring message
+                 ~substring:(Ir.Tnode.debug_name stray.value ^ " is not present in context"))
+  in
+  p
+    "raising output read: the read of the uncomputed output is refused, and every context the \
+     search created was released"
+    (read_refused && balanced)
+
+(* A context the caller supplied stays the caller's: after the raise it still compiles and runs the
+   chain, and is released here. The reference's root is its own ([Scripted_search.untuned] creates
+   and releases it), so the census counts every context the leg created. *)
+let () =
+  let (fired, raised, ios, usable), balanced =
+    counted "raising (supplied context)" (fun () ->
+        let reference = Scripted_search.untuned (fst chain) (snd chain) in
+        let ctx = Context.cpu () in
+        let fired, raised, ios = raising_publication ~ctx "raising (supplied context)" in
+        let usable =
+          match Scripted_search.untuned ~ctx (fst chain) (snd chain) with
+          | values -> Array.equal Float.equal values reference
+          | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) ->
+              eprintf "raising (supplied context) (not part of the golden): reuse failed: %s\n%!"
+                (Exn.to_string exn);
+              false
+        in
+        Context.release ctx;
+        (fired, raised, ios, usable))
+  in
+  leg_claim ios
+    "raising publication, a supplied context: the call fails, the caller's context still compiles \
+     and runs the chain, and every context the leg created was released"
+    (fired && raised && usable && balanced)
+
+(* A release that fails on the way out of a returned call: the root the harness created is still
+   released, and the release's failure is what propagates. [Scripted_search.untuned] holds its
+   contexts in the scopes [search] does, and releases nothing but its shipped context and its root,
+   so the injected failure lands on the shipped context's release (which then commits nothing). *)
+let () =
+  let hits = ref 0 in
+  let detail = "gh-ocannl-2797 simulated release failure" in
+  let before = census () in
+  let failed =
+    match
+      FI.with_callback
+        (function
+          | FI.Finalize_before_await ->
+              Int.incr hits;
+              if !hits = 1 then failwith detail
+          | _ -> ())
+        ~f:(fun () -> Scripted_search.untuned (fst chain) (snd chain))
+    with
+    | (_ : float array) -> false
+    | exception Failure message -> String.equal message detail
+  in
+  let after = census () in
+  let created = after.Ir.Alloc_census.contexts_created - before.Ir.Alloc_census.contexts_created
+  and released =
+    after.Ir.Alloc_census.contexts_released - before.Ir.Alloc_census.contexts_released
+  in
+  eprintf "failing release (not part of the golden): hits %d, created %d, released %d\n%!" !hits
+    created released;
+  p
+    "a failing release of the shipped context: its failure propagates, and every other context the \
+     harness created was released"
+    (failed && created >= 2 && released = created - 1)
 
 (* --- The unwaived store checks, one per directory: of the real store attempts there -- two or more
    each -- not every one was refused. A refusal that persists in a directory fails here instead of

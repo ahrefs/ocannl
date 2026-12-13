@@ -37,6 +37,9 @@ budget: an unbudgeted pinned call replays the cut crown, timing nothing: true
 cold (tune): the pinned crown ships from the compile that validated it, compiled once: true
 cold (tune_deferred): a refused link of the freshly pinned crown fails the compile, shipping no substitute: true
 raising publication: the injected failure fired, the call fails, and every context it created was released: true
+raising output read: the read of the uncomputed output is refused, and every context the search created was released: true
+raising publication, a supplied context: the call fails, the caller's context still compiles and runs the chain, and every context the leg created was released: true
+a failing release of the shipped context: its failure propagates, and every other context the harness created was released: true
 the pin directory: the children's stores were not all refused: true
 the ordinary directory: the controls' stores were not all refused: true
 the legs' directory: the in-process legs' stores were not all refused: true

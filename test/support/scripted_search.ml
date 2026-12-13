@@ -82,6 +82,35 @@ let scripted ?(settings = []) ?(attempt_clock = false) ~measure body =
   in
   (result, { attempts = List.rev !attempts; windows = List.rev !windows })
 
+(* Releases [ctx] on a raising path: a release failure that need not propagate goes to stderr and
+   never replaces the failure being unwound ([Train.release_on_raise]'s rule). *)
+let release_quietly ctx =
+  try Context.release ctx
+  with exn when not (Ir.Schedule_outcome.must_propagate exn) ->
+    Stdlib.Printf.eprintf "Scripted_search: releasing a context failed: %s\n%!" (Exn.to_string exn)
+
+(* [owning held f]: [f ()], then the release of the context [held ()] reads, whether [f] returned or
+   raised. The first failure wins: [f]'s, which a release failure on its way out does not replace,
+   else the release's own. *)
+let owning held f =
+  match f () with
+  | result ->
+      Context.release (held ());
+      result
+  | exception exn ->
+      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+      release_quietly (held ());
+      Stdlib.Printexc.raise_with_backtrace exn backtrace
+
+(* [with_root ?ctx f]: [f] on [ctx], or on a fresh [Context.cpu ()] it releases after [f], on a
+   return or a raise alike; a supplied [ctx] stays the caller's. *)
+let with_root ?ctx f =
+  match ctx with
+  | Some ctx -> f ctx
+  | None ->
+      let root = Context.cpu () in
+      owning (fun () -> root) (fun () -> f root)
+
 type observed = {
   report : Autotune.report;
   attempts : string list;  (** Every candidate attempt's label, in order, the baseline's first. *)
@@ -98,29 +127,33 @@ type observed = {
    [?progress] are passed through. [?tune] is the tuner to call, [Autotune.tune] by default: a test
    injecting a fault into a driver call passes its [Autotune.Make (Wrapped_driver)]'s [tune]. With
    [?output] the shipped routine is run and that tensor's values read; without, the routine is
-   released unrun. [tag] names the search in a failure. *)
+   released unrun. The harness releases what it owns, on a return or a raise alike, every release
+   attempted and the first failure kept: the latest context the search shipped, then the root it
+   created when no [?ctx] was given -- a supplied [ctx] stays the caller's, usable after a raise.
+   [tag] names the search in a failure. *)
 let search ?settings ?attempt_clock ?ctx ?output ?(cache_dir = "") ?(beam_width = 2) ?(rounds = 0)
     ?log ?progress ?(tune = Autotune.tune) ~tag ~measure comp =
+  with_root ?ctx @@ fun root ->
   let report = ref None in
-  let ctx = match ctx with Some ctx -> ctx | None -> Context.cpu () in
-  let identity = Option.is_some (Context.timing_identity ctx) in
+  let identity = Option.is_some (Context.timing_identity root) in
   let (output, ios), record =
     scripted ?settings ?attempt_clock ~measure (fun () ->
-        let (ctx, routine), ios =
+        let (child, routine), ios =
           SC.recording_cache_io (fun () ->
               tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?log ?progress
                 ~report:(fun r -> report := Some r)
-                ctx comp Ir.Indexing.Empty)
+                root comp Ir.Indexing.Empty)
         in
-        match output with
-        | None ->
-            Context.release ctx;
-            ([||], ios)
-        | Some (t : Tensor.t) ->
-            let ctx = Context.run ctx routine in
-            let values = Context.get_values ctx t.value in
-            Context.release ctx;
-            (values, ios))
+        (* The latest context the search shipped: released before the root it derives from. *)
+        let shipped = ref child in
+        owning
+          (fun () -> !shipped)
+          (fun () ->
+            match output with
+            | None -> ([||], ios)
+            | Some (t : Tensor.t) ->
+                shipped := Context.run child routine;
+                (Context.get_values !shipped t.value, ios)))
   in
   match !report with
   | Some report ->
@@ -136,14 +169,17 @@ let search ?settings ?attempt_clock ?ctx ?output ?(cache_dir = "") ?(beam_width 
   | None -> failwith (tag ^ ": the search delivered no report")
 
 (* The untuned compile of [comp] in [?ctx] (a fresh [Context.cpu ()] by default), run: [output]'s
-   values, the reference a crowned routine is compared with. *)
+   values, the reference a crowned routine is compared with. The compiled context is released, and
+   the root when it created one; a supplied [ctx] stays the caller's. *)
 let untuned ?ctx (output : Tensor.t) comp =
-  let ctx = match ctx with Some ctx -> ctx | None -> Context.cpu () in
-  let ctx, routine = Context.compile ctx comp Ir.Indexing.Empty in
-  let ctx = Context.run ctx routine in
-  let values = Context.get_values ctx output.value in
-  Context.release ctx;
-  values
+  with_root ?ctx @@ fun root ->
+  let ctx, routine = Context.compile root comp Ir.Indexing.Empty in
+  let shipped = ref ctx in
+  owning
+    (fun () -> !shipped)
+    (fun () ->
+      shipped := Context.run ctx routine;
+      Context.get_values !shipped output.value)
 
 (* Empties a schedule-cache directory: an earlier run's entries would turn a cold search into a
    replay. *)

@@ -1984,6 +1984,7 @@
   fissioned_chain
   scripted_search
   test_utils
+  arrayjit.utils
   arrayjit.autotune
   arrayjit.context)
  (preprocess
