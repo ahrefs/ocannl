@@ -427,8 +427,9 @@ files.
   box: it builds both revisions in one throwaway worktree, runs the three pins (the sweep with
   `--list-known`) from `_build/default/test/operations` with the ambient `OCANNL_*` settings
   removed and `OCANNL_BACKEND=cc` pinned, refuses a side whose `ocannl_config` or resolved
-  backend is not that pin, and diffs each pin's stdout, stderr and exit status with only the
-  sweep's wall time normalized (exit 0 identical, 1 differ, 2 no verdict). A hand-rolled base
+  backend is not that pin, and diffs each pin's stdout, stderr and exit status, leaving out only
+  the stderr lines tagged `(timing, not compared)` (the sweep's wall time; exit 0 identical, 1
+  differ, 2 no verdict). A hand-rolled base
   side once found no `ocannl_config` and ran on CUDA while the head ran cc. Cite its verdict lines
   and `--out` directory in the PR.
   `@test/operations/runtest-shape_program_sweep-list-known` runs the same flag in `runtest`

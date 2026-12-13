@@ -31,11 +31,14 @@
 # sweep.
 #
 # What is compared, per pin: its stdout, its stderr and its exit status (a pin whose claims fail
-# still prints its probes and listing, and a status that changes is a difference). Exactly one
-# field is normalized before the comparison: the sweep summary's wall time (`...; 12.3s` closing
-# the `(not part of the golden) N programs` line), which varies between identical runs. Nothing
-# else is: a new nondeterministic line is a difference until this tool learns it, never a silent
-# pass. stdout is `diff -ru base head` over the two sides' files, without the mtime headers;
+# still prints its probes and listing, and a status that changes is a difference). Nothing is
+# normalized. A stderr line a pin opens with the tag `(timing, not compared) ` (the sweep's wall
+# time, which varies between identical runs) is left out of the comparison whole, by that tag and
+# never by the wording of another line; every other line is compared as printed, so a new
+# nondeterministic field is a difference until its pin moves it onto a tagged line, never a
+# silent pass. A revision from before the sweep moved its wall time onto such a line prints it
+# inside the summary, so a comparison involving one reports the sweep as DIFFERS on that line,
+# loudly; rebase onto a master that has the tagged line before comparing. stdout is `diff -ru base head` over the two sides' files, without the mtime headers;
 # stderr carries the pinned settings, one SAME/DIFFERS line per pin and a closing `draw-pins-diff:`
 # verdict line. --out DIR keeps both sides' files and the diff (DIR/base, DIR/head, DIR/pins.diff);
 # DIR must not exist yet.
@@ -173,18 +176,14 @@ side() {
     # shellcheck disable=SC2046 # pin_args prints whole words
     (cd "$dir" && "./$pin.exe" $(pin_args "$pin") </dev/null >"$out/$role/$pin.stdout" 2>"$tmp/$pin.stderr") || st=$?
     echo "$st" >"$out/$role/$pin.status"
-    normalize "$pin" <"$tmp/$pin.stderr" >"$out/$role/$pin.stderr" || die "cannot normalize $pin's stderr"
+    untimed <"$tmp/$pin.stderr" >"$out/$role/$pin.stderr" || die "cannot filter $pin's stderr"
   done
   echo "$me: $role ${sha:0:12} built and run (backend $resolved)" >&2
 }
 
-# normalize PIN: the pin's stderr with its wall-time field replaced.
-normalize() {
-  case $1 in
-    shape_program_sweep)
-      sed -E 's/^(\(not part of the golden\) [0-9]+ programs .*; )[0-9]+(\.[0-9]+)?s$/\1<wall time>/' ;;
-    *) cat ;;
-  esac
+# untimed: a pin's stderr without its `(timing, not compared) ` lines.
+untimed() {
+  sed '/^(timing, not compared) /d'
 }
 
 side base "$base"

@@ -1213,7 +1213,7 @@ let () =
   Stdio.eprintf
     "(not part of the golden) %d programs (%d branching): %d solved by the oracle, %d ill-typed, \
      %d inconclusive; the solver accepted %d, refused %d; %d executed; %d agree, %d known, %d \
-     disagree, %d without a claim; %.1fs\n\
+     disagree, %d without a claim\n\
      %!"
     (List.length cases)
     (count (fun (c, _, _) -> branches c.prog))
@@ -1226,8 +1226,10 @@ let () =
     (count (fun (_, j, _) -> Poly.equal j Agrees))
     (count (fun (_, j, _) -> match j with Known _ -> true | _ -> false))
     (count (fun (_, j, _) -> match j with Disagrees _ -> true | _ -> false))
-    (count (fun (_, j, _) -> match j with No_claim _ -> true | _ -> false))
-    (Unix.gettimeofday () -. start);
+    (count (fun (_, j, _) -> match j with No_claim _ -> true | _ -> false));
+  (* Its own tagged line: the one field that differs between identical runs stays out of the summary
+     that tools/draw-pins-diff.sh compares. *)
+  Stdio.eprintf "(timing, not compared) %.1fs\n%!" (Unix.gettimeofday () -. start);
   List.iter judged ~f:(fun (c, j, _) ->
       match j with
       | Disagrees why ->

@@ -5,7 +5,8 @@
 # `ocannl_config` from `test/config`, and whose `test/config` builds a stand-in configuration
 # reader. The pins print the backend and the ambient setting they ran under, whether their
 # `ocannl_config` was beside them, a draw count, and (the sweep, only under `--list-known`) a
-# summary line closing on a wall time that differs on every run and one KNOWN listing line.
+# summary line, a `(timing, not compared)` wall time that differs on every run and one KNOWN
+# listing line.
 #
 #   tools/test-draw-pins-diff.sh          # run every leg
 #   tools/test-draw-pins-diff.sh --keep   # keep the scratch directory
@@ -15,7 +16,8 @@
 # listing gains a KNOWN line), `failing` (a pin's claims fail with the same output), `noconfig`
 # (the test directory copies no `ocannl_config`), `liar` (the reader resolves cuda whatever is
 # pinned) and `broken` (a pin no longer compiles). Leg 1: identical pins exit 0 although the wall
-# time differs, and a mutant without the normalization reports the sweep instead. Leg 2 is the
+# time differs, the tagged line alone left out, and a mutant that keeps it reports the sweep
+# instead. Leg 2 is the
 # negative control the tool exists for: the seeded difference is reported, exit 1, naming that pin
 # alone, also under a hook's GIT_DIR and GIT_WORK_TREE naming the caller's checkout (a mutant that
 # keeps them misses it or moves that checkout). Legs 3 and 4: a listing line and an exit status are differences too. Leg 5: the backend
@@ -82,7 +84,7 @@ let () =
   Printf.eprintf "(not part of the golden) backend: %s\n"
     (match Sys.getenv_opt "OCANNL_BACKEND" with Some v -> v | None -> "unset")
 EOF
-# The clock counts the sweep's runs, so each run closes its summary on a wall time of its own.
+# The clock counts the sweep's runs, so each run prints a wall time of its own.
 cat >"$ops/shape_program_sweep".ml <<'EOF'
 let () =
   if not (Array.exists (( = ) "--list-known") Sys.argv) then (prerr_endline "no listing"; exit 3);
@@ -92,7 +94,8 @@ let () =
   Printf.fprintf oc "%d\n" (n + 1);
   close_out oc;
   print_endline "the listing matches the judgements";
-  Printf.eprintf "(not part of the golden) 3 programs (1 branching): 2 agree, 1 known; %d.%ds\n" (n + 1) (n mod 10);
+  prerr_endline "(not part of the golden) 3 programs (1 branching): 2 agree, 1 known";
+  Printf.eprintf "(timing, not compared) %d.%ds\n" (n + 1) (n mod 10);
   prerr_endline "KNOWN entry_a | %0 | [2] | [1]"
 EOF
 commit() { # TAG MESSAGE
@@ -200,12 +203,13 @@ leg1() {
   if [ "$(clock)" = "$((before + 2))" ]; then report 0 "the sweep ran once per side, under --list-known"
   else report 1 "the sweep ran once per side, under --list-known" "clock went from $before to $(clock)"
   fi
-  has "the wall time is the one field normalized" "$TMP/kept1/head/shape_program_sweep.stderr" \
-    '(not part of the golden) 3 programs (1 branching): 2 agree, 1 known; <wall time>'
+  has "the summary line is kept as printed" "$TMP/kept1/head/shape_program_sweep.stderr" \
+    '(not part of the golden) 3 programs (1 branching): 2 agree, 1 known'
+  lacks "the timing line is left out" "$TMP/kept1/head/shape_program_sweep.stderr" '(timing, not compared)'
   untouched
   local m
-  m=$(mutated nonorm '      sed -E '\''s/^(\(not part of the golden\) [0-9]+ programs .*; )[0-9]+(\.[0-9]+)?s$/\1<wall time>/'\'' ;;' \
-    '      cat ;;') || { harness_abandon "cannot write the mutant without the normalization"; return; }
+  m=$(mutated keeptiming "  sed '/^(timing, not compared) /d'" '  cat') ||
+    { harness_abandon "cannot write the mutant that keeps the timing line"; return; }
   run_with "$m" --base base --head same
   expect_rc "the mutant that compares the wall time raw" 1
   has "reports the sweep as differing" "$err" 'draw-pins-diff: DIFFERS  shape_program_sweep (exit 0 at base, 0 at head)'
@@ -216,7 +220,7 @@ leg1() {
   expect_rc "the same comparison under unset LANG and LC_ALL" 0
   untouched
 }
-harness_leg_run '1: identical pins exit 0 although the sweep wall time differs, and only that field is normalized' leg1
+harness_leg_run '1: identical pins exit 0 although the sweep wall time differs, and only its tagged line is left out' leg1
 
 leg2() {
   fixture || return
@@ -263,7 +267,7 @@ leg3() {
   expect_rc "a listing that gains a KNOWN line" 1
   has "the new line is in the diff" "$out" '+KNOWN entry_b | %1 | [3] | [1]'
   has "the sweep DIFFERS" "$err" 'draw-pins-diff: DIFFERS  shape_program_sweep (exit 0 at base, 0 at head)'
-  lacks "the summary line, its wall time apart, is unchanged: not removed" "$out" '-(not part of the golden) 3 programs'
+  lacks "the summary line is unchanged: not removed" "$out" '-(not part of the golden) 3 programs'
   lacks "nor added" "$out" '+(not part of the golden) 3 programs'
   untouched
 }
