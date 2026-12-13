@@ -40,8 +40,10 @@
    admitted ([refused_after]), no later refusal is retried. [slower] keeps a key whose sketches all
    lose to its preset out of the composite, and [shrunk] keeps a timed composite's outcome after a
    bare replacement. [refused_staffed] refuses only the second key's staffed attempts: their bare
-   retries are timed, and the composite takes the fastest of them. [partial] cuts a search at its
-   first admitted staffed window: the partial report already says the composite was timed.
+   retries are timed, and the composite takes the fastest of them, the crown. [refused] and
+   [refused_staffed] also run with the refusal at the compile instead of the run, through a wrapped
+   driver ([compile_refused], [compile_refused_staffed]). [partial] cuts a search at its first
+   admitted staffed window: the partial report already says the composite was timed.
 
    [ties] runs the playoff over a staffed search whose singles tie within each key: the last key's
    sweep ran inside the crowned composite already, so only the first key's alternates play.
@@ -115,9 +117,10 @@ let finals_off = ("autotune_finals_margin", "0")
    [autotune_staffed_singles] and [autotune_composite_playoff_width] for this search only, and
    [~finals:true] leaves the finals at their default margin; [?start] gives the running composite
    its start; [?refuse] refuses (at pre-dispatch validation, a contained decline) every attempt
-   whose label it holds for; [?offset] adds to a window's scripted reading (a contended window). *)
+   whose label it holds for; [?offset] adds to a window's scripted reading (a contended window);
+   [?tune] is the tuner, [Autotune.tune] unless a test wraps the driver. *)
 let search ?(staffed = true) ?(finals = false) ?(log = false) ?(progress = false) ?keyed ?width
-    ?start ?refuse ?(offset = fun _ -> 0.) ?(cache_dir = "") ?chain ~tag ~cost () =
+    ?start ?refuse ?(offset = fun _ -> 0.) ?(cache_dir = "") ?chain ?tune ~tag ~cost () =
   let qg, comp = match chain with Some c -> c | None -> Fissioned_chain.chain_with_output () in
   let current = ref "" in
   let settings =
@@ -135,7 +138,7 @@ let search ?(staffed = true) ?(finals = false) ?(log = false) ?(progress = false
     Autotune.Seam.with_value Autotune.on_staffed_start (fun ~menu seeded ->
         match start with Some f -> f ~menu | None -> seeded)
     @@ fun () ->
-    Scripted_search.search ~settings ~output:qg ~cache_dir ~log ~progress ~tag
+    Scripted_search.search ~settings ~output:qg ~cache_dir ~log ~progress ?tune ~tag
       ~measure:(fun w -> routine_ms ?keyed ~cost w.label +. offset w)
       comp
   in
@@ -324,9 +327,88 @@ let () =
   p "start_refused: no refusal after the reused composite is retried bare"
     (refused_attempts >= 3 && o.report.Autotune.fiss_sketch_backdrop_fallbacks = 0)
 
+(* --- The two ways an attempt is declined: its run refused, or its compile --- *)
+
+(* A declined staffed attempt is retried bare (gh-ocannl-1138), whichever arm of [compile_and_time]
+   declined it: a run that wrote nothing ([on_candidate_preflight], [search]'s [?refuse]), or a
+   compile. [`Compile] refuses through a driver wrapping [Autotune.Context_driver]: the attempt
+   compiles as usual, past the search's own gates (dedup, dispatchability), and its compile is then
+   answered with a contained backend rejection. The [refused] and [refused_staffed] cases run under
+   both, their claims shared. *)
+let compile_refusal_stage = "injected_compile_refusal"
+let compile_refuse : (string -> bool) ref = ref (fun _ -> false)
+
+module Compile_refusing_driver = struct
+  include Autotune.Context_driver
+
+  let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =
+    let outcome =
+      Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
+        lowering
+    in
+    match (outcome, provenance, candidate) with
+    | Ok _, Ir.Schedule_outcome.Candidate, Some label when !compile_refuse label ->
+        Error
+          (Ir.Schedule_outcome.Classified
+             {
+               phase = Backend_compile;
+               cause =
+                 Backend_rejected
+                   {
+                     backend = "cc";
+                     stage = compile_refusal_stage;
+                     severity = Expected;
+                     detail = "injected refusal of " ^ label;
+                   };
+               execution_effect = No_device_writes;
+             })
+    | _ -> outcome
+end
+
+module Compile_refusing = Autotune.Make (Compile_refusing_driver)
+
+(* [tag], the claims' prefix; [declined_as], the census key the mechanism's refusal is recorded
+   under, and the claim saying so. *)
+type mechanism = {
+  tag : string;
+  refusing :
+    log:bool -> refuse:(string -> bool) -> tag:string -> cost:(string -> float) -> observed;
+  declined_as : string * (Ir.Schedule_outcome.rejection_key -> bool);
+}
+
+let run_refusal =
+  {
+    tag = "refused";
+    refusing = (fun ~log ~refuse ~tag ~cost -> search ~log ~width:0 ~refuse ~tag ~cost ());
+    declined_as =
+      ( "the refusal is a contained pre-dispatch decline",
+        function
+        | Ir.Schedule_outcome.Unclassified_key (Ir.Schedule_outcome.Preflight, _) -> true
+        | _ -> false );
+  }
+
+let compile_refusal =
+  {
+    tag = "compile_refused";
+    refusing =
+      (fun ~log ~refuse ~tag ~cost ->
+        compile_refuse := refuse;
+        Exn.protect
+          ~finally:(fun () -> compile_refuse := fun _ -> false)
+          ~f:(fun () -> search ~log ~width:0 ~tune:Compile_refusing.tune ~tag ~cost ()));
+    declined_as =
+      ( "the refusal is the injected compile decline",
+        function
+        | Ir.Schedule_outcome.Backend_rejected_key (_, stage, Expected) ->
+            String.equal stage compile_refusal_stage
+        | _ -> false );
+  }
+
 (* --- refused: a staffed refusal is retried bare --- *)
 
-let () =
+(* The first staffed single is refused: it is retried bare at once, and that bare twin is timed. *)
+let refused m =
+  let claim what = m.tag ^ ": " ^ what in
   let refused = ref None in
   let refuse label =
     match !refused with
@@ -336,26 +418,26 @@ let () =
     | Some l -> String.equal l label
     | None -> false
   in
-  let o = search ~width:0 ~refuse ~tag:"refused" ~cost () in
+  let o = m.refusing ~log:false ~refuse ~tag:m.tag ~cost in
   let r = o.report in
   match !refused with
-  | None -> p "refused: a staffed single was refused" false
+  | None -> p (claim "a staffed single was refused") false
   | Some label ->
-      p "refused: one staffed single refused, one bare retry"
+      p
+        (claim "one staffed single refused, one bare retry")
         (r.Autotune.fiss_sketch_backdrop_fallbacks = 1);
       (match List.findi o.attempts ~f:(fun _ l -> String.equal l label) with
       | Some (i, _) ->
-          p "refused: the attempt after the refusal is its bare twin"
+          p
+            (claim "the attempt after the refusal is its bare twin")
             (Option.equal String.equal (List.nth o.attempts (i + 1)) (Some (bare label)))
-      | None -> p "refused: the attempt after the refusal is its bare twin" false);
-      p "refused: the bare twin was timed" (Option.is_some (position o.measured (bare label)));
-      p_none "refused: the refused staffed single was never timed" o.measured
-        ~f:(String.equal label);
-      p "refused: the refusal is a contained pre-dispatch decline"
-        (List.exists r.Autotune.declines ~f:(fun d ->
-             match d.Autotune.key with
-             | Ir.Schedule_outcome.Unclassified_key (Ir.Schedule_outcome.Preflight, _) -> true
-             | _ -> false))
+      | None -> p (claim "the attempt after the refusal is its bare twin") false);
+      p (claim "the bare twin was timed") (Option.is_some (position o.measured (bare label)));
+      p_none (claim "the refused staffed single was never timed") o.measured ~f:(String.equal label);
+      let what, declined = m.declined_as in
+      p (claim what) (List.exists r.Autotune.declines ~f:(fun d -> declined d.Autotune.key))
+
+let () = List.iter [ run_refusal; compile_refusal ] ~f:refused
 
 (* --- refused_all: until a staffed single of the key is admitted, every refusal is retried --- *)
 
@@ -502,35 +584,47 @@ let () =
    very code refused -- but a bare single is the composite of its key alone, a whole routine like
    the running composite, so the faster of the two carries on (Codex P1 on PR #1215). The script
    makes the second key's bare singles the faster: they replace the composite, by the search's own
-   log line. *)
-let () =
+   log line, and its bare retry, the fastest routine the search timed, is the crown: the retry's
+   timing was admitted into what the search ranks. *)
+let refused_staffed m =
+  let claim what = m.tag ^ "_staffed: " ^ what in
   let second = ref None in
   let key_of_label l = key_of (List.hd_exn (focus l)) in
+  (* The labels the mechanism actually refused, each once: what the retries are held to. *)
+  let refused = ref [] in
   let refuse label =
-    is_staffed label
-    &&
-    let k = key_of_label label in
-    if Option.is_none !second then second := Some k;
-    Option.exists !second ~f:(String.equal k)
+    let refuses =
+      is_staffed label
+      &&
+      let k = key_of_label label in
+      if Option.is_none !second then second := Some k;
+      Option.exists !second ~f:(String.equal k)
+    in
+    if refuses && not (List.mem !refused label ~equal:String.equal) then
+      refused := label :: !refused;
+    refuses
   in
   let cost entry =
     if Option.exists !second ~f:(String.equal (key_of entry)) then hashed entry /. 10.
     else hashed entry
   in
   let o, lines =
-    Stderr_capture.lines (fun () ->
-        search ~log:true ~width:0 ~refuse ~tag:"refused_staffed" ~cost ())
+    Stderr_capture.lines (fun () -> m.refusing ~log:true ~refuse ~tag:(m.tag ^ "_staffed") ~cost)
   in
   let r = o.report in
   match !second with
   | Some k ->
-      let bare_of_k =
-        List.filter o.measured ~f:(fun l ->
-            is_single l && (not (is_staffed l)) && String.equal (key_of_label l) k)
-      in
-      p "refused_staffed: every refused staffed single was retried bare and timed"
-        (r.Autotune.fiss_sketch_backdrop_fallbacks = List.length bare_of_k
-        && List.length bare_of_k >= 3);
+      let bare_of_k l = is_single l && (not (is_staffed l)) && String.equal (key_of_label l) k in
+      let sorted = List.dedup_and_sort ~compare:String.compare in
+      let twins = sorted (List.map !refused ~f:bare) in
+      (* Each refused label's bare twin, and only those, attempted and timed: a retry skipped drops
+         its twin from both, and a fallback count over the timed ones alone would fall with it. *)
+      p
+        (claim "every refused staffed single was retried bare and timed")
+        (List.length !refused >= 3
+        && r.Autotune.fiss_sketch_backdrop_fallbacks = List.length !refused
+        && List.equal String.equal twins (sorted (List.filter o.attempts ~f:bare_of_k))
+        && List.equal String.equal twins (sorted (List.filter o.measured ~f:bare_of_k)));
       let replaced =
         List.filter lines ~f:(fun l ->
             String.is_prefix l ~prefix:"autotune: staffed: segment "
@@ -541,24 +635,23 @@ let () =
           (* The entry is [<params> @<key>]; the log names the key and [W_sketch[<params>]]. *)
           let params = String.prefix best (String.rindex_exn best '@' - 1) in
           p
-            "refused_staffed: the key's fastest bare retry, the faster routine, replaced the \
-             composite"
+            (claim "the key's fastest bare retry, the faster routine, replaced the composite")
             (match replaced with
             | [ line ] ->
                 String.is_substring line ~substring:("segment " ^ k ^ ": ")
                 && String.is_substring line ~substring:("W_sketch[" ^ params ^ "]")
             | _ -> false)
       | None ->
-          p
-            "refused_staffed: the key's fastest bare retry, the faster routine, replaced the \
-             composite"
-            false);
-      p "refused_staffed: the crown is that bare single"
+          p (claim "the key's fastest bare retry, the faster routine, replaced the composite") false);
+      p
+        (claim "the crown is that bare single")
         (Option.equal String.equal (fastest ~cost k o.measured)
            (match focus r.Autotune.best_label with
            | [ e ] when not (is_staffed r.Autotune.best_label) -> Some e
            | _ -> None))
-  | None -> p "refused_staffed: the second key's staffed singles were refused" false
+  | None -> p (claim "the second key's staffed singles were refused") false
+
+let () = List.iter [ run_refusal; compile_refusal ] ~f:refused_staffed
 
 (* --- partial: a cut search reports the staffed composite it timed --- *)
 

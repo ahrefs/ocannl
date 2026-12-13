@@ -22,7 +22,6 @@ HIP timing identity digests hiprtc's header dependency list: true
 HIP timing identity digests the SDK headers hiprtc read from disk: true
 HIP timing identity separately digests the headers a rocWMMA kernel reads: true
 a structured toolchain signature gives the schedule and placement keys of its printed text: true
-a structured toolchain signature keeps the device key component it had as printed text: true
 device, driver, compiler, runtime and header changes independently separate schedule keys: true
 device, driver, compiler, runtime and header changes independently separate placement keys: true
 unavailable identity produces no key for either store: true
