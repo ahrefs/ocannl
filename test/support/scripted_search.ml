@@ -95,10 +95,12 @@ type observed = {
 
 (* One [Autotune.tune] of [comp] in [?ctx] (a fresh [Context.cpu ()] by default) under [scripted],
    at one repeat, with [?beam_width] (2), [?rounds] (0) and [?cache_dir] (none); [?log] and
-   [?progress] are passed through. With [?output] the shipped routine is run and that tensor's
-   values read; without, the routine is released unrun. [tag] names the search in a failure. *)
+   [?progress] are passed through. [?tune] is the tuner to call, [Autotune.tune] by default: a test
+   injecting a fault into a driver call passes its [Autotune.Make (Wrapped_driver)]'s [tune]. With
+   [?output] the shipped routine is run and that tensor's values read; without, the routine is
+   released unrun. [tag] names the search in a failure. *)
 let search ?settings ?attempt_clock ?ctx ?output ?(cache_dir = "") ?(beam_width = 2) ?(rounds = 0)
-    ?log ?progress ~tag ~measure comp =
+    ?log ?progress ?(tune = Autotune.tune) ~tag ~measure comp =
   let report = ref None in
   let ctx = match ctx with Some ctx -> ctx | None -> Context.cpu () in
   let identity = Option.is_some (Context.timing_identity ctx) in
@@ -106,7 +108,7 @@ let search ?settings ?attempt_clock ?ctx ?output ?(cache_dir = "") ?(beam_width 
     scripted ?settings ?attempt_clock ~measure (fun () ->
         let (ctx, routine), ios =
           SC.recording_cache_io (fun () ->
-              Autotune.tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?log ?progress
+              tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?log ?progress
                 ~report:(fun r -> report := Some r)
                 ctx comp Ir.Indexing.Empty)
         in
