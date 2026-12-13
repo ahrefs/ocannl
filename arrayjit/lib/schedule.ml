@@ -10385,9 +10385,9 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
    [C_syntax]'s [local_decls] emits, one per [Local]-settling node of the kernel's traced store,
    sized [num_elems] at its storage precision — less the workgroup-shared tiles, which it declares
    once per workgroup instead. Read with the pure placement peek and {!Tn.size_in_bytes_peek}, so
-   asking settles no placement and forces only the node's dims and storage precision, which every
-   backend's codegen of the kernel forces too: HIP is the only backend running this check, and it
-   leaves the node as every other backend's compile does. An upper estimate of the arrays: on the
+   asking settles no placement; the size comes from the node's dims and storage precision, which
+   every backend's codegen of the kernel reads too: HIP is the only backend running this check, and
+   it leaves the node as every other backend's compile does. An upper estimate of the arrays: on the
    CPU backends a pool-parallel [Grid] loop declares its privatized locals per chunk instead, and on
    Metal a rendered simdgroup fragment suppresses its array, both rendering decisions taken after
    this point. A device compiler may still drop an array it can prove dead; the GPT-2 step that
