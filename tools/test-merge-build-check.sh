@@ -3558,10 +3558,27 @@ if harness_leg 'the merge-build config runs this script, and every tracked path 
   else report 0 "$label ($n paths)"; fi
 fi
 
+# real_toolchain: harness_real_dune, plus the compiler every dune context needs. A dune found
+# without its switch's ocamlc on PATH (a leg's bare `bash script` with no opam environment,
+# staging#2714) fails each build with "Program ocamlc not found", so ocamlc is found as dune is,
+# on PATH or through tools/opam-env.sh, and real_path puts both first; with no ocamlc either way
+# the leg skips, counted, with harness_dune_absent saying so.
+real_toolchain() {
+  harness_real_dune || return 1
+  local ocamlc
+  ocamlc=$( (command -v ocamlc >/dev/null 2>&1 || . "$HERE/opam-env.sh" >/dev/null 2>&1
+    command -v ocamlc) 2>/dev/null) || ocamlc=
+  if [ -z "$ocamlc" ]; then
+    harness_dune_absent='a dune without its compiler: no ocamlc on PATH, nor through tools/opam-env.sh'
+    return 1
+  fi
+  real_path=$(dirname -- "$harness_dune"):$(dirname -- "$ocamlc"):$PATH
+}
+
 if harness_leg 'the real compile-tier fixture rule has stable output and retains failures #compile-output'; then
   stable_label='the actual compile-tier rule emits identical timing-free logs twice'
   failure_label='the actual compile-tier rule retains the failing traceback, summary and status'
-  if ! harness_real_dune; then
+  if ! real_toolchain; then
     skip "$stable_label" "$harness_dune_absent"
     skip "$failure_label" "$harness_dune_absent"
   else
@@ -3583,8 +3600,8 @@ for path in [source / "dune", source / "ocannl_config", *source.rglob("*.py")]:
 PYTHON
     printf '(lang dune 3.20)\n' >"$real/dune-project"
     rc_a=0 rc_b=0 rc_bad=0
-    harness_dune_colour "$harness_dune" build --root "$real" --force @benchmarks/runtest-capped_fixture_scan >"$TMP/real-a" 2>&1 || rc_a=$?
-    harness_dune_colour "$harness_dune" build --root "$real" --force @benchmarks/runtest-capped_fixture_scan >"$TMP/real-b" 2>&1 || rc_b=$?
+    PATH=$real_path harness_dune_colour "$harness_dune" build --root "$real" --force @benchmarks/runtest-capped_fixture_scan >"$TMP/real-a" 2>&1 || rc_a=$?
+    PATH=$real_path harness_dune_colour "$harness_dune" build --root "$real" --force @benchmarks/runtest-capped_fixture_scan >"$TMP/real-b" 2>&1 || rc_b=$?
     harness_plain "$TMP/real-a" >"$TMP/real-a-plain"
     if [ "$rc_a" = 0 ] && [ "$rc_b" = 0 ] && cmp -s "$TMP/real-a" "$TMP/real-b" &&
        ! grep -Eq '^Ran [0-9]+ tests? in [0-9]+\.[0-9]{3}s$' "$TMP/real-a-plain" &&
@@ -3600,7 +3617,7 @@ def planted_compile_failure(self):
 
 CellGroupTest.test_capped_evidence_scan_controls = planted_compile_failure
 PYTHON
-    harness_dune_colour "$harness_dune" build --root "$real" --force @benchmarks/runtest-capped_fixture_scan >"$TMP/real-bad" 2>&1 || rc_bad=$?
+    PATH=$real_path harness_dune_colour "$harness_dune" build --root "$real" --force @benchmarks/runtest-capped_fixture_scan >"$TMP/real-bad" 2>&1 || rc_bad=$?
     harness_plain "$TMP/real-bad" >"$TMP/real-bad-plain"
     if [ "$rc_bad" = 1 ] && grep -q 'Traceback (most recent call last):' "$TMP/real-bad-plain" &&
        grep -q 'AssertionError: planted compile-tier failure' "$TMP/real-bad-plain" &&
@@ -3616,7 +3633,7 @@ fi
 if harness_leg '--compile-only models #2170 x #2173 through real Dune #compile-only-real'; then
   compat_label='--compile-only passes a compatible moved base through real Dune without other tiers'
   incompat_label='--compile-only refuses an incompatible union modelled on #2170 x #2173 while the base alone passes'
-  if ! harness_real_dune; then
+  if ! real_toolchain; then
     skip "$compat_label" "$harness_dune_absent"
     skip "$incompat_label" "$harness_dune_absent"
   else
@@ -3654,12 +3671,11 @@ if harness_leg '--compile-only models #2170 x #2173 through real Dune #compile-o
     printf 'let extra = 1\n' >"$gate_dir/extra.ml"
     git -C "$real_co" add -A && git -C "$real_co" commit -q -m 'compatible base move'
     git -C "$real_co" merge -q --no-ff --no-edit pr-head >/dev/null
-    dune_bin=$(dirname -- "$harness_dune")
     real_co_build=$TMP/real-co-build
     real_co_run() {
       rm -rf "$real_co_build"
       rc=0
-      (cd "$real_co" && env -u DUNE_ROOT DUNE_BUILD_DIR="$real_co_build" PATH="$dune_bin:$PATH" \
+      (cd "$real_co" && env -u DUNE_ROOT DUNE_BUILD_DIR="$real_co_build" PATH="$real_path" \
         "$BASH" tools/merge-build-check.sh --compile-only) >"$1" 2>&1 || rc=$?
     }
     real_co_run "$TMP/real-co-compat"
