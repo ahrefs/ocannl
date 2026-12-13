@@ -26,10 +26,54 @@
    key unstated. Race 3 alone would pass over a per-domain statement table.
 
    The probe keys of 1 and 2 are unregistered and unset, so each read resolves to its default; the
-   keys of 3 are read only while stated. Nothing here needs a backend. *)
+   keys of 3 are read only while stated. Nothing here needs a backend.
+
+   A broken lock can hang the races rather than fail them -- the configuration lookups from before
+   gh-ocannl-2817 left one domain spinning and the rest blocked -- so a watchdog bounds the run:
+   past [run_bound_s] it fails a named claim and ends the process with status 1. It is a thread of
+   the main domain, not a domain of its own, so the races keep the whole budget of [num_domains]
+   domains a runtime capped there ([OCAMLRUNPARAM=d=8]) allows. *)
 
 open Base
 open Verdict.Claims
+
+(* Generous next to a passing run's few seconds, so that only a run that stopped making progress
+   reaches it, however loaded the box. *)
+let run_bound_s = 120.
+
+(* Which race the run is in, for the watchdog to name. *)
+let phase = Atomic.make "starting"
+
+(* The process ends from the watchdog thread through [Unix._exit]: [Stdlib.exit] would run the
+   [at_exit] handlers there, and Verdict's teardown raises out of them, which ends only the calling
+   thread and leaves the hung domains holding the process. The claim's line and the teardown's line
+   are written and flushed first, as the teardown would have written them. *)
+let watchdog =
+  let finished = Atomic.make false in
+  (* A monotonic count, so that a step of the wall clock neither stretches the bound nor fails a
+     healthy run. *)
+  let started = Mtime_clock.counter () in
+  let thread =
+    Thread.create
+      (fun () ->
+        let bound = Mtime.Span.of_float_ns (run_bound_s *. 1e9) |> Option.value_exn in
+        while
+          (not (Atomic.get finished))
+          && Mtime.Span.is_shorter (Mtime_clock.count started) ~than:bound
+        do
+          Unix.sleepf 0.1
+        done;
+        if not (Atomic.get finished) then (
+          Stdlib.Printf.eprintf "the run was still in %s after %.0f s (not part of the golden)\n%!"
+            (Atomic.get phase) run_bound_s;
+          p (Printf.sprintf "every race ends within %.0f s" run_bound_s) false;
+          Stdlib.Printf.eprintf "%s\n%!" (Verdict.teardown_line (Verdict.failed_checks ()));
+          Unix._exit 1))
+      ()
+  in
+  fun () ->
+    Atomic.set finished true;
+    Thread.join thread
 
 let num_domains = 8
 let keys_per_set = 4096
@@ -80,6 +124,7 @@ let read ~default key =
   | exception e -> Failed (Exn.to_string e)
 
 let () =
+  Atomic.set phase "race 1, fresh keys";
   let fresh_reads = run_together (fun d -> Array.map fresh_keys.(d) ~f:(read ~default:"fresh")) in
   p_all ~min:(num_domains * keys_per_set)
     "every concurrent read of a key under its one default returns that default"
@@ -89,6 +134,7 @@ let () =
   p_all ~min:(num_domains * keys_per_set) "every key read concurrently is marked as read"
     (Array.to_list (Array.concat (Array.to_list fresh_keys)))
     ~f:(Hash_set.mem Utils.accessed_global_args);
+  Atomic.set phase "race 2, contested defaults";
   let contested_reads =
     run_together (fun d -> Array.map contested_keys ~f:(read ~default:defaults.(d % 2)))
     |> List.mapi ~f:(fun d reads -> (defaults.(d % 2), reads))
@@ -161,6 +207,7 @@ let state_and_read d =
   (Array.length own, List.rev !mismatches)
 
 let () =
+  Atomic.set phase "race 3, statements";
   let outcomes = run_together state_and_read in
   List.iteri outcomes ~f:(fun d (_, mismatches) ->
       Option.iter (List.hd mismatches) ~f:(fun first ->
@@ -172,6 +219,7 @@ let () =
     outcomes ~f:(fun (owned, mismatches) -> owned >= 2 && List.is_empty mismatches)
 
 let () =
+  Atomic.set phase "race 4, a statement handed between domains";
   let key = stateable_keys.(0) in
   let stated = Atomic.make false
   and read_done = Atomic.make false
@@ -199,3 +247,5 @@ let () =
   p "a key stated inside one domain's scope reads as that statement from another domain"
     (match inside with value, Utils.From_in_process -> String.equal value "handoff" | _ -> false);
   p "a key whose scope one domain has left is unstated for another domain" (Option.is_none after)
+
+let () = watchdog ()

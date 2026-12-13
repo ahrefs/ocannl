@@ -1,17 +1,19 @@
 (* gh-ocannl-2354: a key a test states in process is the value it reads, whatever the caller
    exported.
 
-   The config-file table ([Utils.config_file_args]) ranks below the environment, so a test that
-   wrote its setting there ran under the caller's [OCANNL_<KEY>] whenever one was exported -- the
-   recipe AGENTS.md gives for a one-off configuration change -- and nothing said so. A statement
-   through [Utils.state_config] ranks above every source a run is given; a commandline argument that
-   contradicts it is refused at the statement.
+   The config file ranks below the environment, so a test that wrote its setting into the
+   config-file table (which [Utils] does not export) ran under the caller's [OCANNL_<KEY>] whenever
+   one was exported -- the recipe AGENTS.md gives for a one-off configuration change -- and nothing
+   said so. A statement through [Utils.state_config] ranks above every source a run is given; a
+   commandline argument that contradicts it is refused at the statement.
 
    The rule runs this with [--ocannl_profile=reproducible] and [--ocannl_cpu_schedule_min_work=5] on
-   its commandline. The hostile ambient variables are exported in process ([Unix.putenv]), which is
-   what the environment level reads ([Sys.getenv]), so no rule's environment is needed and an
-   ambient value of the caller's for these keys is overwritten first. Reads go through
-   [Utils.profile_key_source], the full resolution without the read-site bookkeeping. *)
+   its commandline, and with [--ocannl_no_config_file=false]: the negative control reads the config
+   file, so an ambient [OCANNL_NO_CONFIG_FILE=true] must not switch it off. The hostile ambient
+   variables are exported in process ([Unix.putenv]), which is what the environment level reads
+   ([Sys.getenv]), so no rule's environment is needed and an ambient value of the caller's for these
+   keys is overwritten first. Reads go through [Utils.profile_key_source], the full resolution
+   without the read-site bookkeeping. *)
 
 open Base
 open Verdict.Claims
@@ -21,6 +23,10 @@ open Verdict.Claims
    three other tests state, the commandline key the one the rule's commandline states. *)
 let probe_key = "cc_grid_min_updates"
 let cmdline_key = "cpu_schedule_min_work"
+
+(* A key the shared test configuration ([test/config/ocannl_config]) sets, read only at [Utils]
+   initialization: the file's value is parsed from the file found, not restated here. *)
+let file_key = "fixed_state_for_init"
 
 (* A key the reproducible profile's payload states: [false]. *)
 let profile_key = "cuda_fast_math"
@@ -32,12 +38,32 @@ let () =
     (match resolved probe_key with
     | Some ("1000000000", Utils.From_env var) -> String.equal var (Utils.env_var_name probe_key)
     | _ -> false);
-  (* The hazard the setter exists for, kept as the negative control: a raw write to the config-file
-     table is silently outranked by the ambient variable. *)
-  Hashtbl.set Utils.config_file_args ~key:probe_key ~data:"7";
-  p "a raw write to the config-file table is outranked by the exported variable"
-    (match resolved probe_key with Some ("1000000000", Utils.From_env _) -> true | _ -> false);
-  Hashtbl.remove Utils.config_file_args probe_key;
+  (* The hazard the setter exists for, kept as the negative control: a key the config file sets is
+     silently outranked by the ambient variable. With the variable emptied, which reads as unset,
+     the file's value resolves, so the first claim is not passing on a setting that went unread. *)
+  let file_var = Utils.env_var_name file_key in
+  let file_value =
+    List.Assoc.find ~equal:String.equal
+      (Utils.parse_config_lines ~source:Utils.config_file_path
+         (Stdio.In_channel.read_lines Utils.config_file_path))
+      file_key
+  in
+  p
+    "the config file this test reads sets the file key, which the commandline's profile leaves \
+     alone"
+    (Option.is_some file_value
+    && not
+         (List.Assoc.mem ~equal:String.equal
+            (Utils.profile_payload_sources "reproducible")
+            file_key));
+  Unix.putenv file_var "1000000000";
+  p "a key the config file sets is outranked by the exported variable"
+    (match resolved file_key with Some ("1000000000", Utils.From_env _) -> true | _ -> false);
+  Unix.putenv file_var "";
+  p "with the variable emptied, the config file's value is what the key resolves to"
+    (match (resolved file_key, file_value) with
+    | Some (value, Utils.From_config_file), Some expected -> String.equal value expected
+    | _ -> false);
   Utils.state_config ~key:probe_key ~data:"0";
   p "a stated key outranks the exported variable, and says it was stated in process"
     (match resolved probe_key with Some ("0", Utils.From_in_process) -> true | _ -> false);

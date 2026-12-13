@@ -1363,6 +1363,9 @@ let config_table_of_lines ~source lines =
   | `Ok h -> h
   | `Duplicate_key key -> failwith @@ "OCANNL: duplicate key in " ^ source ^ ": " ^ key
 
+(* [config_file_args] stays out of [utils.mli]: an ambient [OCANNL_<KEY>] outranks this table, so a
+   program that wrote its setting here would run under the caller's value instead (gh-ocannl-2354);
+   it states configuration with {!state_config}. *)
 let config_file_args, config_file_path, suppress_welcome_message_resolution =
   let early_suppression =
     resolve_bootstrap_config ~default:"false" ~arg_name:"suppress_welcome_message" ()
