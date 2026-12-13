@@ -14433,6 +14433,15 @@
 (test
  ; ocannl-backend: none -- builds Row constraints by hand and solves their projection equations with
  ; Row.solve_proj_equations; there is no lowering and no context in the run.
+ (name proj_index_alike)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules proj_index_alike)
+ (libraries base ocannl stdio arrayjit.verdict))
+
+(test
+ ; ocannl-backend: none -- builds Row constraints by hand and solves their projection equations with
+ ; Row.solve_proj_equations; there is no lowering and no context in the run.
  (name proj_shift_target)
  (package neural_nets_lib)
  (deps ocannl_config)

@@ -1,0 +1,13 @@
+two solved sides, Iterator s and Concat [s]: solves: true
+two solved sides, Iterator s and Concat [another]: Shape_error: Conflicting indices for the same axis/projection
+two solved sides, Iterator s and Concat [another]: the refusal is this check's: true
+two solved indices on one projection, Iterator s, then Concat [s]: solves, the axis at Iterator s: true
+two solved indices on one projection, Concat [s], then Iterator s: solves, the axis at Iterator s: true
+two solved indices on one projection, Iterator s, then Concat [another]: Shape_error: Multiple constraints on the same projection
+two solved indices on one projection, Iterator s, then Concat [another]: the refusal is this check's: true
+two solved indices on a concat component, Iterator s, then Concat [s]: solves, the axis at Iterator s: true
+two solved indices on a concat component, Concat [s], then Iterator s: solves, the axis at Iterator s: true
+1*s + 0 normalizes to Iterator s: true
+a window onto a solved target, the target at Concat [s]: solves, the axis at Iterator s: true
+a window onto a solved target, the target at Concat [another]: Shape_error: Multiple constraints on the same Conv_input projection
+a window onto a solved target, the target at Concat [another]: the refusal is this check's: true

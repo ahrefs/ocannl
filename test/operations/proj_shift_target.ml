@@ -2,10 +2,11 @@
    components is named elsewhere a SHIFT index ([s + offset], the named component's index plus the
    extents before it) instead of a [Concat] (gh-ocannl-1656). When the axis already has an index,
    the shift pass checks it against the shift. It compared the two structurally, while the
-   concat-target pass and the deferred-equation checks beside it compare by [same_index], under
+   concat-target pass and the deferred-equation checks beside it compare by [Idx.index_alike], under
    which an [Iterator s] and the [Concat [s]] of that one iterator index alike. So a target already
    at [Concat [s]] whose shift was [Iterator s] (the named component first, offset 0) was refused,
-   where the sibling passes accept the same pair. The shift pass now compares by [same_index] too.
+   where the sibling passes accept the same pair. The shift pass now compares by [Idx.index_alike]
+   too.
 
    An offset-0 shift needs no such allowance against an existing [Iterator s]: [Idx.affine]
    normalizes [1*s + 0] to [Iterator s], so structural comparison already accepts it, and that

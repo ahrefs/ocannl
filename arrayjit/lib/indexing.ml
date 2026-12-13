@@ -317,6 +317,13 @@ let affine ~symbols ~offset =
   | [ (1, s) ] when offset = 0 -> Iterator s
   | symbols -> Affine { symbols; offset }
 
+let index_alike idx1 idx2 =
+  equal_axis_index idx1 idx2
+  ||
+  match (idx1, idx2) with
+  | Iterator s, Concat [ s' ] | Concat [ s' ], Iterator s -> equal_symbol s s'
+  | _ -> false
+
 (* Deserialization observes the same invariant as programmatic construction. *)
 let sexp_of_axis_index idx =
   match sexp_of_axis_index idx with

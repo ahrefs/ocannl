@@ -9067,7 +9067,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
         (* Conv_input vs Conv_input/Concat - defer verification *)
         if equal_proj conv_input1 conv_input2 then ()
         else verify_when_solved2 := (conv_input1, conv_input2) :: !verify_when_solved2
-    | Proj_eq (Solved idx1, Solved idx2) when Idx.equal_axis_index idx1 idx2 -> ()
+    | Proj_eq (Solved idx1, Solved idx2) when Idx.index_alike idx1 idx2 -> ()
     | Proj_eq (Solved idx1, Solved idx2) ->
         raise
         @@ Shape_error
@@ -9229,18 +9229,24 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
     List.filter !p_dims ~f:(fun (p, _) ->
         Set.mem named_reprs (repr_of p) || not (Set.mem shifted_components p));
   let projs = ref @@ Map.empty (module Proj_id) in
+  (* Merges [idx] into [repr]'s index, refusing one that does not index alike ([what] names the
+     merge). Of an alike pair the [Iterator] form is kept: the passes below read an index by its
+     form -- a concat component keeps only an [Iterator] and gets a fresh one otherwise -- so
+     keeping whichever came first made the outcome depend on the order of the equations. *)
+  let merge_index ~what repr idx =
+    match Map.find !projs repr with
+    | None -> projs := Map.set !projs ~key:repr ~data:idx
+    | Some idx2 when Idx.index_alike idx idx2 -> (
+        match idx with Idx.Iterator _ -> projs := Map.set !projs ~key:repr ~data:idx | _ -> ())
+    | Some idx2 -> raise @@ Shape_error (what, [ Index_mismatch [ idx; idx2 ] ])
+  in
   let concat_reprs =
     Set.of_list (module Proj_id) (Set.to_list !p_concat_components |> List.map ~f:repr_of)
   in
   List.iter !p_solved ~f:(fun (p, idx) ->
       let repr = repr_of p in
       if Idx.equal_axis_index idx (Idx.Fixed_idx 0) && Set.mem concat_reprs repr then ()
-      else
-        Utils.mref_add projs ~key:repr ~data:idx ~or_:(fun idx2 ->
-            if not @@ Idx.equal_axis_index idx idx2 then
-              raise
-              @@ Shape_error
-                   ("Multiple constraints on the same projection", [ Index_mismatch [ idx; idx2 ] ])));
+      else merge_index ~what:"Multiple constraints on the same projection" repr idx);
   let product_dim = ref @@ Map.empty (module Proj_id) in
   let concat_dims =
     List.filter_map !p_dims ~f:(fun (p, d) ->
@@ -9326,12 +9332,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
      can, which is an unknown projection for an iterated axis. *)
   let index_window (p, conv_input) =
     let idx = get_proj_index (proj_env_so_far ()) conv_input in
-    Utils.mref_add projs ~key:(repr_of p) ~data:idx ~or_:(fun idx2 ->
-        if not @@ Idx.equal_axis_index idx idx2 then
-          raise
-          @@ Shape_error
-               ( "Multiple constraints on the same Conv_input projection",
-                 [ Index_mismatch [ idx; idx2 ] ] ))
+    merge_index ~what:"Multiple constraints on the same Conv_input projection" (repr_of p) idx
   in
   let rec index_windows pending =
     let waits_for_no_target (_, conv_input) =
@@ -9353,16 +9354,6 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       let repr = repr_of p in
       Utils.mref_add_missing projs repr ~f:(fun () -> Idx.(Iterator (get_symbol ()))));
 
-  (* Whether two indices index alike: an [Iterator] equals the [Concat] of that one iterator. The
-     concat-target pass, the shift-target pass and the deferred-equation checks below compare by it
-     (gh-ocannl-2803). *)
-  let same_index idx1 idx2 =
-    Idx.equal_axis_index idx1 idx2
-    ||
-    match (idx1, idx2) with
-    | Idx.Iterator s, Idx.Concat [ s' ] | Idx.Concat [ s' ], Idx.Iterator s -> Idx.equal_symbol s s'
-    | _ -> false
-  in
   (* Process deferred concat targets: build Concat indices from component iterators *)
   List.iter !p_concat_targets ~f:(fun (target_pid, proj_dims) ->
       let target_repr = repr_of target_pid in
@@ -9384,7 +9375,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       match Map.find !projs target_repr with
       | None -> projs := Map.set !projs ~key:target_repr ~data:expected_idx
       | Some existing_idx ->
-          if not (same_index existing_idx expected_idx) then
+          if not (Idx.index_alike existing_idx expected_idx) then
             raise
             @@ Shape_error
                  ( [%string
@@ -9408,7 +9399,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       let target_repr = repr_of target_pid in
       match Map.find !projs target_repr with
       | None -> projs := Map.set !projs ~key:target_repr ~data:expected_idx
-      | Some existing_idx when same_index existing_idx expected_idx -> ()
+      | Some existing_idx when Idx.index_alike existing_idx expected_idx -> ()
       | Some existing_idx ->
           raise
           @@ Shape_error
@@ -9423,12 +9414,12 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
      and of the concat targets existed (so a window over another window's target read as an unknown
      projection), under a catch-all: every error was swallowed, and a window equated to an index it
      does not reach passed silently. Checked last, nothing here fails on a consistent program, so
-     nothing is caught. Indices compare by [same_index], as in the concat-target pass. A [Concat]
-     side comes from an axis that did not close to a plain [Dim]: hand-built equations, since a
-     symbolic component is refused by [get_proj_equations] (gh-ocannl-1971). *)
+     nothing is caught. Indices compare by [Idx.index_alike], as in the concat-target pass. A
+     [Concat] side comes from an axis that did not close to a plain [Dim]: hand-built equations,
+     since a symbolic component is refused by [get_proj_equations] (gh-ocannl-1971). *)
   List.iter (List.rev !verify_when_solved1) ~f:(fun (idx, proj) ->
       let proj_idx = get_proj_index proj_env proj in
-      if not @@ same_index idx proj_idx then
+      if not @@ Idx.index_alike idx proj_idx then
         raise
         @@ Shape_error
              ( "solve_proj_equations: a window or concatenation is equated to a solved index it \
@@ -9437,7 +9428,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   List.iter (List.rev !verify_when_solved2) ~f:(fun (proj1, proj2) ->
       let idx1 = get_proj_index proj_env proj1 in
       let idx2 = get_proj_index proj_env proj2 in
-      if not @@ same_index idx1 idx2 then
+      if not @@ Idx.index_alike idx1 idx2 then
         raise
         @@ Shape_error
              ( "solve_proj_equations: two equated windows (or a window and a concatenation) index \
