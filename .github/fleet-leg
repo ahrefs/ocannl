@@ -15,11 +15,15 @@
 # declares `--cpu` or names cc (`env OCANNL_BACKEND=cc`). Only argv words count: a pin inside a
 # `sh -c` string, or an environment the caller exported, does not.
 #
-# The reader uses a closed grammar. This file uses `pin-flag <option>`, `pin-env <NAME>` and one
-# `owed-record <worktree path>` (lukstafi/ludics#1219). The hook publishes eligible owed-run
-# records from the execution box after a clean, successful main run. Its status leaves the leg
-# verdict unchanged.
+# The reader uses a closed grammar. This file uses `pin-flag <option>`, `pin-env <NAME>`, one
+# `owed-record <worktree path>` (lukstafi/ludics#1219) and one `run-report <worktree path>`
+# (lukstafi/ludics#829). The owed-record hook publishes eligible owed-run records from the
+# execution box after a clean, successful main run. The run-report hook prints, after a
+# `tools/test-run.sh run` main run, the `(not part of the golden)` lines and the log's tail of the
+# record that run bound to the leg, so the backend and other stderr evidence come back in the leg's
+# own log. Neither hook's status changes the leg verdict.
 
 pin-flag --expect-backend
 pin-env OCANNL_BACKEND
 owed-record tools/owed-run-report.sh
+run-report tools/leg-run-report.sh

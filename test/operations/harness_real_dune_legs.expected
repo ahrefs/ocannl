@@ -22,6 +22,7 @@ tools/test-draw-pins-diff.sh
 tools/test-fmt-check.sh
 tools/test-harness-legs-alone.sh
 tools/test-isolated-apt.sh
+tools/test-leg-run-report.sh
 tools/test-machine-verify.sh
 tools/test-merge-build-check.sh	--compile-only models #2170 x #2173 through real Dune #compile-only-real
 tools/test-merge-build-check.sh	the real compile-tier fixture rule has stable output and retains failures #compile-output
