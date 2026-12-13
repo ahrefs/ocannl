@@ -693,6 +693,14 @@ module Bounds_env : sig
 
   val empty_env : environment
 
+  val index_misses : environment -> Sexp.t list
+  (** The mentions the visit index leaves out: per entry, the unsolved variables it mentions under
+      which the index ([dims_mentioning], [rows_mentioning_dim], [rows_mentioning_row]) does not
+      list it. Empty while the index over-approximates the mentions of what a later solution can
+      solve, as every writer and visit must leave it. A solved variable is left out: {!solve_dim}
+      drops its buckets, yet a [Total_elems] tie can keep naming it (a variable solved to a window,
+      or at stage 1 to a size: [subst_row_constraint_impl]). *)
+
   val bindings_unchanged : environment -> environment -> bool
   (** The fixpoint test of [solve_inequalities]: whether the two environments hold equal bindings,
       up to their entries' origins -- a pass can rebuild equal bindings, and an origin alone is no
@@ -986,6 +994,39 @@ end = struct
       param_dims = Map.empty (module Dim_var);
       param_rows = Map.empty (module Row_var);
     }
+
+  let index_misses env =
+    let missing ~solved index mentions key entry =
+      Set.to_list
+        (Set.filter (mentions entry) ~f:(fun v ->
+             (not (solved v))
+             && not (Option.exists (Map.find index v) ~f:(fun keys -> Set.mem keys key))))
+    in
+    let dim_solved v =
+      match find_dim env.dim_env v with Some (Solved_dim _) -> true | _ -> false
+    in
+    let row_solved v =
+      match find_row env.row_env v with Some (Solved_row _) -> true | _ -> false
+    in
+    let misses ~index_name ~sexp_of_key ~sexp_of_var ~solved ~index ~mentions bindings =
+      List.filter_map bindings ~f:(fun (key, entry) ->
+          match missing ~solved index mentions key entry with
+          | [] -> None
+          | vars ->
+              Some
+                (Sexp.List
+                   [ Sexp.Atom index_name; sexp_of_key key; List.sexp_of_t sexp_of_var vars ]))
+    in
+    let rows = row_bindings env.row_env in
+    misses ~index_name:"dims_mentioning" ~sexp_of_key:sexp_of_dim_var ~sexp_of_var:sexp_of_dim_var
+      ~solved:dim_solved ~index:env.dims_mentioning ~mentions:dim_entry_mentions
+      (dim_bindings env.dim_env)
+    @ misses ~index_name:"rows_mentioning_dim" ~sexp_of_key:sexp_of_row_var
+        ~sexp_of_var:sexp_of_dim_var ~solved:dim_solved ~index:env.rows_mentioning_dim
+        ~mentions:row_entry_dim_mentions rows
+    @ misses ~index_name:"rows_mentioning_row" ~sexp_of_key:sexp_of_row_var
+        ~sexp_of_var:sexp_of_row_var ~solved:row_solved ~index:env.rows_mentioning_row
+        ~mentions:row_entry_row_mentions rows
 
   let set_param_dims env param_dims = { env with param_dims }
   let set_param_rows env param_rows = { env with param_rows }
@@ -3532,8 +3573,10 @@ let with_substitution_cross_check f =
   Exn.protect ~f ~finally:(fun () -> subst_cross_check_forced := saved)
 
 (* Runs [visit] -- one of [Bounds_env]'s visits -- whole under [subst_whole_env]; under the
-   cross-check also whole, as the reference the indexed visit's bindings and emissions must
-   equal. *)
+   cross-check also whole, as the reference the indexed visit's bindings and emissions must equal.
+   The indexed visit must also leave every entry's mentions in the index ({!index_misses}): an entry
+   the index misses is a visit some later solution skips, which the comparison catches only at that
+   solution, if at all. *)
 let checked_visit ~what ~compare ~equal ~sexp_of_key ~sexp_of_data ~bindings visit =
   let visit () = visit ~whole:!subst_whole_env in
   if !subst_whole_env || not (substitution_cross_checked ()) then visit ()
@@ -3576,6 +3619,13 @@ let checked_visit ~what ~compare ~equal ~sexp_of_key ~sexp_of_data ~bindings vis
                     Sexp.Atom "indexed";
                     [%sexp_of: constraint_ list] emitted2;
                   ]));
+        (match index_misses env2 with
+        | [] -> ()
+        | misses ->
+            failwith
+              [%string
+                "shape_substitution_cross_check: the indexed %{what} visit leaves mentions out of \
+                 the index: %{Sexp.to_string_hum (Sexp.List misses)}"]);
         result
     | Error e1, Error e2 ->
         if not (Sexp.equal (Exn.sexp_of_t e1) (Exn.sexp_of_t e2)) then
