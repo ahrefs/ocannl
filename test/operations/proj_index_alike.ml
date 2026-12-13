@@ -9,10 +9,13 @@
    accept it; all three now compare by [Idx.index_alike]. The refusals are the controls: a [Concat]
    of another iterator is still refused, by the same check.
 
-   The two merges keep the [Iterator] form of the pair, whichever came first: the pass giving concat
-   components their iterators replaces any other index with a fresh iterator, so a kept [Concat [s]]
-   lost [s] on a component, in one order of the equations only. Each merge's case reads the kept
-   index back, the solved one in both orders and on a concat component too.
+   Accepting the pair is not enough: a merge, or a variable's binding, keeps whichever solved index
+   came first, and the passes after them read an index by its form -- the pass giving concat
+   components their iterators replaces anything but an [Iterator] with a fresh one, and a shift
+   shifts no [Concat]. So a solved [Concat [s]] enters the solver as [Iterator s], and every case
+   reads the kept index back as [Iterator s]: each merge in both orders, on a plain projection and
+   on a concat component, and the pair meeting through a variable's binding, in every order of the
+   three equations, for a concatenation and for a shift.
 
    A window's own index never is a [Concat]: [Idx.affine] builds it, and a stride-1 window with no
    kernel and no offset normalizes to the [Iterator] of what it ranges over. So the window case
@@ -125,6 +128,36 @@ let refuses check label ~first ~second =
 
 let another _ = Idx.Concat [ Idx.get_symbol () ]
 
+(* The pair meeting through a variable: a fresh [u] is equated to [a = Iterator s], to [b = Concat
+   [s]] and to [x], in [order], so [u]'s binding is whichever solved index came first, and [x] can
+   reach a merge from that binding alone. [x] is a component of [joined = x^y]: a concatenation
+   proper when [y] is named on its own, else a shift whose named component is [x], at offset 0.
+   Either way [x] and [joined] must be indexed by [s], whatever the order. *)
+let through_var ~named_y order =
+  let shape = if named_y then "x^y, y named" else "x^y, a shift" in
+  let label = "through a variable (" ^ shape ^ "), u = " ^ String.concat ~sep:", u = " order in
+  case label (fun () ->
+      let s = Idx.get_symbol () in
+      let constraints a b =
+        let u = Row.Var (Row.get_var ~name:"u" ()) in
+        List.map order ~f:(function "a" -> eq u a | "b" -> eq u b | _ -> eq u x)
+        @ [ eq joined (Concat [ x; y ]) ]
+        @ if named_y then [ Terminal_dim (false, y, []) ] else []
+      in
+      match solve ~first:iterator ~second:concat ~s constraints with
+      | env ->
+          let got_x = Row.get_dim_index env x and got_joined = Row.get_dim_index env joined in
+          Stdio.eprintf "%s: x indexes as %s, joined as %s (not part of the golden)\n" label
+            (index_to_string got_x) (index_to_string got_joined);
+          pf "%s: x at Iterator s" label (Idx.equal_axis_index got_x (iterator s));
+          pf "%s: joined indexed by s" label
+            (match got_joined with
+            | Idx.Concat (s' :: _) when named_y -> Idx.equal_symbol s s'
+            | idx -> (not named_y) && Idx.equal_axis_index idx (iterator s))
+      | exception Row.Shape_error (msg, _) ->
+          Stdio.eprintf "%s: Shape_error: %s\n" label msg;
+          pf "%s: solves" label false)
+
 let () =
   solves solved_sides "Iterator s and Concat [s]" ~first:iterator ~second:concat;
   refuses solved_sides "Iterator s and Concat [another]" ~first:iterator ~second:another;
@@ -138,4 +171,8 @@ let () =
       pf "1*s + 0 normalizes to Iterator s"
         (Idx.equal_axis_index (Idx.affine ~symbols:[ (1, s) ] ~offset:0) (Iterator s)));
   solves window_merge "the target at Concat [s]" ~first:iterator ~second:concat;
-  refuses window_merge "the target at Concat [another]" ~first:iterator ~second:another
+  refuses window_merge "the target at Concat [another]" ~first:iterator ~second:another;
+  List.iter [ true; false ] ~f:(fun named_y ->
+      List.iter
+        [ [ "a"; "b"; "x" ]; [ "b"; "a"; "x" ]; [ "b"; "x"; "a" ]; [ "a"; "x"; "b" ] ]
+        ~f:(through_var ~named_y))

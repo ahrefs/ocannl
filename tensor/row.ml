@@ -9025,8 +9025,18 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
     | Proj _ | Solved _ | Concat _ -> None
   in
   let var_name (v : dim_var) = Option.value v.name ~default:(Dim_var.to_string v) in
+  (* A solved [Concat [s]] enters as [Iterator s], the one form of the pair [Idx.index_alike]
+     equates. A projection's merge and a variable's binding keep whichever solved index reached them
+     first, and the passes below read an index by its form (a concat component keeps only an
+     [Iterator], a shift shifts no [Concat]): two forms of one index made the outcome depend on the
+     order of the equations. *)
+  let canonical = function Solved (Idx.Concat [ s ]) -> Solved (Idx.Iterator s) | p -> p in
   let rec loop (eq : proj_equation) : unit =
-    match eq with
+    match
+      match eq with
+      | Proj_eq (p1, p2) -> Proj_eq (canonical p1, canonical p2)
+      | Iterated p -> Iterated (canonical p)
+    with
     | Proj_eq (Proj (p1, { d; _ }), Proj (p2, _)) when Proj_id.equal p1 p2 ->
         p_dims := (p1, d) :: !p_dims
     | Proj_eq (Var v1, Var v2) when equal_dim_var v1 v2 -> ()
@@ -9229,24 +9239,18 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
     List.filter !p_dims ~f:(fun (p, _) ->
         Set.mem named_reprs (repr_of p) || not (Set.mem shifted_components p));
   let projs = ref @@ Map.empty (module Proj_id) in
-  (* Merges [idx] into [repr]'s index, refusing one that does not index alike ([what] names the
-     merge). Of an alike pair the [Iterator] form is kept: the passes below read an index by its
-     form -- a concat component keeps only an [Iterator] and gets a fresh one otherwise -- so
-     keeping whichever came first made the outcome depend on the order of the equations. *)
-  let merge_index ~what repr idx =
-    match Map.find !projs repr with
-    | None -> projs := Map.set !projs ~key:repr ~data:idx
-    | Some idx2 when Idx.index_alike idx idx2 -> (
-        match idx with Idx.Iterator _ -> projs := Map.set !projs ~key:repr ~data:idx | _ -> ())
-    | Some idx2 -> raise @@ Shape_error (what, [ Index_mismatch [ idx; idx2 ] ])
-  in
   let concat_reprs =
     Set.of_list (module Proj_id) (Set.to_list !p_concat_components |> List.map ~f:repr_of)
   in
   List.iter !p_solved ~f:(fun (p, idx) ->
       let repr = repr_of p in
       if Idx.equal_axis_index idx (Idx.Fixed_idx 0) && Set.mem concat_reprs repr then ()
-      else merge_index ~what:"Multiple constraints on the same projection" repr idx);
+      else
+        Utils.mref_add projs ~key:repr ~data:idx ~or_:(fun idx2 ->
+            if not @@ Idx.index_alike idx idx2 then
+              raise
+              @@ Shape_error
+                   ("Multiple constraints on the same projection", [ Index_mismatch [ idx; idx2 ] ])));
   let product_dim = ref @@ Map.empty (module Proj_id) in
   let concat_dims =
     List.filter_map !p_dims ~f:(fun (p, d) ->
@@ -9332,7 +9336,12 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
      can, which is an unknown projection for an iterated axis. *)
   let index_window (p, conv_input) =
     let idx = get_proj_index (proj_env_so_far ()) conv_input in
-    merge_index ~what:"Multiple constraints on the same Conv_input projection" (repr_of p) idx
+    Utils.mref_add projs ~key:(repr_of p) ~data:idx ~or_:(fun idx2 ->
+        if not @@ Idx.index_alike idx idx2 then
+          raise
+          @@ Shape_error
+               ( "Multiple constraints on the same Conv_input projection",
+                 [ Index_mismatch [ idx; idx2 ] ] ))
   in
   let rec index_windows pending =
     let waits_for_no_target (_, conv_input) =

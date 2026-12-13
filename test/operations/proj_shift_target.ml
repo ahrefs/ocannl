@@ -81,9 +81,10 @@ let () =
   solves "named first, the target at Iterator s" ~components:first
     ~existing:(fun s -> Iterator s)
     ~keeps:(fun ~s got -> Idx.equal_axis_index got (Iterator s));
+  (* A solved [Concat [s]] enters [Row.solve_proj_equations] as [Iterator s]. *)
   solves "named first, the target at Concat [s]" ~components:first
     ~existing:(fun s -> Concat [ s ])
-    ~keeps:(fun ~s got -> Idx.equal_axis_index got (Concat [ s ]));
+    ~keeps:(fun ~s got -> Idx.equal_axis_index got (Iterator s));
   refuses "named first, the target at Concat [another]" ~components:first ~existing:(fun _ ->
       Concat [ Idx.get_symbol () ]);
   refuses "named first, the target at Fixed_idx 0" ~components:first ~existing:(fun _ ->
