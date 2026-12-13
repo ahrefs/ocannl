@@ -9791,7 +9791,14 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules global_arg_domains)
- (libraries base arrayjit.utils arrayjit.verdict))
+ (libraries
+  base
+  mtime
+  mtime.clock.os
+  unix
+  threads.posix
+  arrayjit.utils
+  arrayjit.verdict))
 
 (test
  ; gh-ocannl-1603: a split, concurrent compile of a batch's cache misses computes what the joint
