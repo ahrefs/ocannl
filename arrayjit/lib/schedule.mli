@@ -1552,18 +1552,19 @@ val workgroup_memory_bytes :
     {!field:Backend_intf.warp_reduce_workgroup_bytes} for its extent at the accumulator residency of
     the cell's storage precision: the per-warp partials its multi-warp form declares. Pass the
     compiling context's [Context.codegen_capabilities]; the capability-free
-    {!Backend_intf.no_codegen_capabilities} counts the tiles alone. Forces no node's [size_in_bytes]
-    ({!Tnode.size_in_bytes_peek}). *)
+    {!Backend_intf.no_codegen_capabilities} counts the tiles alone. Sizes a node by
+    {!Tnode.size_in_bytes_peek}. *)
 
 val thread_private_bytes : Low_level.optimized -> int
 (** The per-work-item scratch bytes the kernel will declare (gh-ocannl-1313): one function-scope
     array per node of its traced store that settles [Local] ({!Tnode.Placements.is_local_peek}),
-    sized at its storage precision, workgroup-shared tiles excepted. Settles no placement and forces
-    no node's [size_in_bytes] ({!Tnode.size_in_bytes_peek}). An upper estimate of what codegen
-    declares — the CPU backends' per-chunk privatization and Metal's simdgroup fragments are
-    rendering decisions that can drop arrays from the function scope — and of the device compiler's
-    frame, which may drop an array it proves dead; checked by {!check_hardware_limits_classified}
-    against {!Backend_intf.hardware_limits}' [max_thread_private_bytes]. *)
+    sized at its storage precision, workgroup-shared tiles excepted. Settles no placement; sizes a
+    node by {!Tnode.size_in_bytes_peek}, from the dims and storage precision every backend's codegen
+    of the kernel reads too. An upper estimate of what codegen declares — the CPU backends'
+    per-chunk privatization and Metal's simdgroup fragments are rendering decisions that can drop
+    arrays from the function scope — and of the device compiler's frame, which may drop an array it
+    proves dead; checked by {!check_hardware_limits_classified} against
+    {!Backend_intf.hardware_limits}' [max_thread_private_bytes]. *)
 
 val check_hardware_limits :
   name:string ->

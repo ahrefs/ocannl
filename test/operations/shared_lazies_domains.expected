@@ -1,3 +1,2 @@
 four domains asking for the host timing environment at once all get the same answer, and none raises: true
 a device-to-device copy moves the source's values: true
-a device-to-device copy leaves the node's size suspension unforced: true

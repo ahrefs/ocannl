@@ -277,7 +277,6 @@ type t = {
   padding : (Ops.axis_padding array * float) option Lazy.t;
   precision_from_data : (bool[@sexp_drop_if fun _ -> true]);
   layout_at_creation : (bool[@sexp_drop_if fun _ -> true]);
-  size_in_bytes : int Lazy.t;
   id : int;
   namespace : (string[@sexp_drop_if String.equal default_namespace]);
   uid : (int[@sexp_drop_if fun _ -> true]);
@@ -567,7 +566,6 @@ let snapshot_open
        precision_from_data = _;
        (* Immutable construction provenance. *)
        layout_at_creation = _;
-       size_in_bytes = _;
        id = _;
        namespace = _;
        uid = _;
@@ -974,8 +972,7 @@ let get_style ?(arg_name = "ll_ident_style") ?(no_dots = false) () =
 let header tn =
   let debug = Utils.settings.log_level > 0 in
   (* Derived from the dims and the storage precision whenever the dims are resolved, the same
-     condition [dims_to_string] prints them on; never the forced state of [tn.size_in_bytes]
-     (gh-ocannl-1369). *)
+     condition [dims_to_string] prints them on (gh-ocannl-1369). *)
   let mem_size =
     if Lazy.is_val tn.dims then Int.to_string_hum @@ size_in_bytes_peek tn else "<not-in-yet>"
   in
@@ -1028,19 +1025,10 @@ let validate_padded_numel_contract ~id ~label (dims : int array) =
 (* The one construction of a node record: every mutable field starts at its fresh-node value. [uid]
    is a parameter rather than minted here: each public creator calls [fresh_uid ()] itself, which is
    how [test/support/open_node_scan.ml] derives the creators it holds to the [frontend_unrecorded]
-   alert, and [find_namespaced]'s lookup probe takes no uid at all. [size_in_bytes] defaults to the
-   element count times the storage width. *)
-let make ?size_in_bytes ~prec_cell ~dims ~padding ~precision_from_data ~layout_at_creation
-    ~memory_mode_intent ~id ~namespace ~uid ~label () =
+   alert, and [find_namespaced]'s lookup probe takes no uid at all. *)
+let make ~prec_cell ~dims ~padding ~precision_from_data ~layout_at_creation ~memory_mode_intent ~id
+    ~namespace ~uid ~label () =
   let storage_prec = Prec_cell.storage prec_cell in
-  let size_in_bytes =
-    match size_in_bytes with
-    | Some size_in_bytes -> size_in_bytes
-    | None ->
-        lazy
-          (let n = Array.fold (Lazy.force dims) ~init:1 ~f:( * ) in
-           n * Ops.prec_in_bytes (Lazy.force storage_prec))
-  in
   {
     delayed_prec_unsafe = prec_cell;
     bounds = Bounds_unknown;
@@ -1049,7 +1037,6 @@ let make ?size_in_bytes ~prec_cell ~dims ~padding ~precision_from_data ~layout_a
     padding;
     precision_from_data;
     layout_at_creation;
-    size_in_bytes;
     id;
     namespace;
     uid;
@@ -1110,7 +1097,6 @@ let create_from_padded ?namespace ~id ~label ~ndarray ~padding () =
   validate_padded_numel_contract ~id ~label dims_val;
   let tn =
     make
-      ~size_in_bytes:(lazy (Nd.size_in_bytes ndarray))
       ~prec_cell:(Prec_cell.make (Specified (Nd.get_prec ndarray)))
       ~dims:(lazy dims_val)
       ~padding:(lazy padding)
@@ -1181,7 +1167,6 @@ let initial_default_prec =
 let find_namespaced =
   let mock =
     make
-      ~size_in_bytes:(lazy 0)
       ~prec_cell:(Prec_cell.make (Specified initial_default_prec))
       ~dims:(lazy [||])
       ~padding:(lazy None)

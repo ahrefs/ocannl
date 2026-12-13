@@ -10167,7 +10167,7 @@ let seedable_shared_target ~limits lowered =
    it does so for a fusion target -- written by the reduction, read by the fused tail -- that is not
    [settled_on_device]. Shared placement exists only where the backend states
    [workgroup_shared_placement] (hardware shared memory; CPU backends keep it [false]), and the
-   target is then charged its whole [size_in_bytes] by [workgroup_memory_bytes], which
+   target is then charged its whole size by [workgroup_memory_bytes], which
    [check_hardware_limits_classified] holds to [max_workgroup_memory_bytes] for every kernel a
    compile emits: a larger node cannot leave the device in any kernel the hardware gate admits. An
    unknown limit bounds nothing. *)
@@ -10385,12 +10385,13 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
    [C_syntax]'s [local_decls] emits, one per [Local]-settling node of the kernel's traced store,
    sized [num_elems] at its storage precision — less the workgroup-shared tiles, which it declares
    once per workgroup instead. Read with the pure placement peek and {!Tn.size_in_bytes_peek}, so
-   asking settles nothing and forces no node's [size_in_bytes]: HIP is the only backend running this
-   check, and it leaves the node as every other backend finds it. An upper estimate of the arrays:
-   on the CPU backends a pool-parallel [Grid] loop declares its privatized locals per chunk instead,
-   and on Metal a rendered simdgroup fragment suppresses its array, both rendering decisions taken
-   after this point. A device compiler may still drop an array it can prove dead; the GPT-2 step
-   that motivated this declared 360452 bytes against hiprtc's measured frame of 360544. *)
+   asking settles no placement; the size comes from the node's dims and storage precision, which
+   every backend's codegen of the kernel reads too: HIP is the only backend running this check, and
+   it leaves the node as every other backend's compile does. An upper estimate of the arrays: on the
+   CPU backends a pool-parallel [Grid] loop declares its privatized locals per chunk instead, and on
+   Metal a rendered simdgroup fragment suppresses its array, both rendering decisions taken after
+   this point. A device compiler may still drop an array it can prove dead; the GPT-2 step that
+   motivated this declared 360452 bytes against hiprtc's measured frame of 360544. *)
 let thread_private_bytes (opt : Low_level.optimized) : int =
   let plc = opt.optimize_ctx.placements in
   Hashtbl.fold opt.traced_store ~init:0 ~f:(fun ~key:tn ~data:_ acc ->

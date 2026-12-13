@@ -85,14 +85,19 @@ type t =
       body : t;
     }
   | Zero_out of Tn.t
-  | Set of { tn : Tn.t; idcs : Indexing.axis_index array; llsc : scalar_t; mutable debug : string }
+  | Set of {
+      tn : Tn.t;
+      idcs : Indexing.axis_index array;
+      llsc : scalar_t;
+      mutable debug : string; [@equal.ignore] [@compare.ignore]
+    }
   | Set_dynamic of {
       tn : Tn.t;
       idcs : Indexing.axis_index array;
       dyn_axis : int;
       dyn_value : scalar_arg;
       llsc : scalar_t;
-      mutable debug : string;
+      mutable debug : string; [@equal.ignore] [@compare.ignore]
     }
   | Set_from_vec of {
       tn : Tn.t;
@@ -100,7 +105,7 @@ type t =
       length : int;
       vec_unop : Ops.vec_unop;
       arg : scalar_arg;
-      mutable debug : string;
+      mutable debug : string; [@equal.ignore] [@compare.ignore]
     }
   | Set_local of scope_id * scalar_t
   | Declare_local of { id : scope_id; needs_init : bool }
@@ -3507,12 +3512,24 @@ and code_mentions_tn ~merge_buffer (tn : Tn.t) (llc : t) : bool =
    (a static index, a symbol no loop of the read site binds): a range must contain every value [s]
    takes at the read, and only ever licenses a binding (gh-ocannl-1896), so [None] is always
    sound. *)
-let instantiate_computations ?(active_components : Set.M(Int).t ref option)
-    ~(fresh_symbol : unit -> Indexing.symbol) ~(placements : Tn.Placements.t)
-    ~(call_range : Indexing.symbol -> (int * int) option) ~(coverage_exempt : bool) ~id
-    (self : Tn.t) (computations : (Indexing.axis_index array option * t) list)
+type instantiation = {
+  body : t;
+  counter : Tn.t option;
+      (** The lane-extract form's counter, which must be materialized wherever [body] is kept
+          ({!pin_lane_extract_counter}). *)
+  active : Set.M(Int).t;
+      (** The positions (oldest first) of the index-carrying components [body] replays, which a walk
+          following a chain of replays tests for a re-entered component. The lane-extract form
+          replays one value stream for every component, so it reports the sentinel [{-1}], which no
+          component position equals but any other lane-extract replay of the node intersects. *)
+}
+
+let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
+    ~(placements : Tn.Placements.t) ~(call_range : Indexing.symbol -> (int * int) option)
+    ~(coverage_exempt : bool) ~id (self : Tn.t)
+    (computations : (Indexing.axis_index array option * t) list)
     (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
-    (t * Tn.t option, string) Result.t =
+    (instantiation, string) Result.t =
   let exception Non_virtual of string in
   let static_indices = Indexing.statics_set static_indices in
   (* gh-509 task 4: a packed-uniform producer ([Set_from_vec]) is inlined via the lane-extract
@@ -4276,9 +4293,8 @@ let instantiate_computations ?(active_components : Set.M(Int).t ref option)
   try
     match set_from_vec_def with
     | Some def ->
-        Option.iter active_components ~f:(fun r -> r := Set.singleton (module Int) (-1));
         let body, ctr = lane_extract_body def in
-        Ok (body, Some ctr)
+        Ok { body; counter = Some ctr; active = Set.singleton (module Int) (-1) }
     | None ->
         let active_set_components = ref (Set.empty (module Int)) in
         let n_comps = List.length computations in
@@ -4312,8 +4328,7 @@ let instantiate_computations ?(active_components : Set.M(Int).t ref option)
             if !global_needs_init && not has_zero_init then Set_local (id, Constant 0.0) :: body
             else body
           in
-          Option.iter active_components ~f:(fun r -> r := !active_set_components);
-          Ok (unflat_lines body, None)
+          Ok { body = unflat_lines body; counter = None; active = !active_set_components }
   with Non_virtual i -> Error i
 
 (* The commitment a kept lane-extract body needs ([instantiate_computations]): its counter is read
@@ -4347,14 +4362,13 @@ let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_
      node is one of these or was judged by that rule here (no local write covers its reads, so it
      owns a buffer and no read of it is inlined), so [inherited_tns] adds nothing. *)
   let coverage_exempt = Tn.Placements.known_virtual optim_ctx.placements traced.tn in
-  let active_components = ref (Set.empty (module Int)) in
   match
-    instantiate_computations ~active_components ~fresh_symbol ~placements:optim_ctx.placements
-      ~call_range ~coverage_exempt ~id traced.tn computations static_indices call_args
+    instantiate_computations ~fresh_symbol ~placements:optim_ctx.placements ~call_range
+      ~coverage_exempt ~id traced.tn computations static_indices call_args
   with
-  | Ok (body, counter) ->
+  | Ok { body; counter; active } ->
       Option.iter counter ~f:(pin_lane_extract_counter optim_ctx.placements);
-      Some (body, !active_components)
+      Some (body, active)
   | Error i ->
       (* Review round 11: an INHERITED computation has no materialization fallback — the deferring
          routine already dropped the setters from its schedule, so committing [Never_virtual] here
@@ -4456,18 +4470,17 @@ let replay_free_locals ?(static_indices = [])
       | Some call_args, Some decide_where, Some comps -> (
           let call_range s = List.Assoc.find read_loops s ~equal:Indexing.equal_symbol in
           let id = fresh_scope dep in
-          let active = ref (Set.empty (module Int)) in
           match
-            instantiate_computations ~active_components:active ~fresh_symbol ~placements:plc
-              ~call_range ~coverage_exempt:true ~id dep comps static_indices call_args
+            instantiate_computations ~fresh_symbol ~placements:plc ~call_range ~coverage_exempt:true
+              ~id dep comps static_indices call_args
           with
-          | Ok (inst_body, _) ->
+          | Ok { body = inst_body; counter = _; active } ->
               let prev_active =
                 Map.find visiting dep |> Option.value ~default:(Set.empty (module Int))
               in
-              if not (Set.are_disjoint prev_active !active) then (empty_locals, true)
+              if not (Set.are_disjoint prev_active active) then (empty_locals, true)
               else
-                let visiting' = Map.set visiting ~key:dep ~data:(Set.union prev_active !active) in
+                let visiting' = Map.set visiting ~key:dep ~data:(Set.union prev_active active) in
                 let elided = elide_proc ~decide_where ~loops:read_loops inst_body in
                 deps_of_code visiting' unspec_visiting ~self:dep
                   ~init_bound:(Set.singleton (module Scope_id) id)
@@ -10817,7 +10830,7 @@ type accum_decision =
       base : [ `Update of scalar_t | `Scope of scope_id * t list ];
       debug : string;
       rebuild : t -> t;
-      report : peel_report option;
+      report : peel_report;
       pinned : accum_skip option;
     }
 
@@ -10848,7 +10861,7 @@ let decide_accum_width ?dominating_guards ~extra_level ~loop_ranges ~index ~from
           | `Update llsc when mentions_rng_conversion llsc -> Some Skip_accum_pinned
           | `Update _ | `Scope _ -> None
       in
-      Accum_base { tn; idcs; base; debug; rebuild; report = Some report; pinned }
+      Accum_base { tn; idcs; base; debug; rebuild; report; pinned }
 
 (** Whether the decision holds the accumulator at the backend's residency: a base the level
     localizes ([pinned = None]) that {!accum_base_widens}. A scope-form base whose scope local an
@@ -12541,7 +12554,7 @@ let affine_replay_cap_query ~static_indices ~live_accesses (accesses : Tn.t Affi
             [ (Some write.a_map, body) ]
             static_indices read.a_map
         with
-        | Ok (replay, _) -> replay_exceeds_reduction_cap cap replay
+        | Ok { body = replay; _ } -> replay_exceeds_reduction_cap cap replay
         | Error _ -> false)
   in
   fun ~cap tn ->
@@ -14623,7 +14636,7 @@ let instantiate_at_synthetic_read ~(placements : Tn.Placements.t) ~static_indice
               coverage-exempt node: pricing prices the inlining, and legality stays with the walk
               (gh-ocannl-1897). *)
          ~coverage_exempt:false ~id self computations static_indices call_args)
-      ~f:(fun (body, counter) ->
+      ~f:(fun { body; counter; active = _ } ->
         (* The commitment [inline_computation] makes for the body it keeps, so the pipeline below
            sees the placements the emitted code's does. *)
         Option.iter counter ~f:(pin_lane_extract_counter plc);

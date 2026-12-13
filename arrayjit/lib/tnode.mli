@@ -206,7 +206,6 @@ type t = private {
           at the node's first compilation or host access. Read by shape inference to say, when a
           padded consumer demands more margins than the committed layout has, which remedy applies
           (gh-ocannl-2041). *)
-  size_in_bytes : int Utils.Lazy.t;
   id : int;
       (** The within-session id ("s_id" of gh-ocannl-372): consecutive number for nodes created in
           the current session, restarting at 0 on [Tensor.unsafe_reinitialize]. Full node identity
@@ -313,14 +312,17 @@ val check_valid : t -> unit
 val num_elems : t -> int
 
 val size_in_bytes_peek : t -> int
-(** [tn]'s size in bytes at its storage precision — the value [tn.size_in_bytes] forces to —
-    computed WITHOUT forcing that lazy. {!header} prints it, so the header reports a property of the
-    node rather than whether some code path happened to force the lazy (gh-ocannl-1369). A query
-    meant to leave the node as it found it — a schedule-time estimate one backend alone runs, such
-    as [Schedule.thread_private_bytes] or [Schedule.workgroup_memory_bytes] — reads this too, so no
-    observer of the lazy's state can tell which backend ran. So do the backends' device-to-device
-    transfers (gh-ocannl-2791): a transfer then forces no per-node suspension, which a domain
-    forcing it while another domain still is would see raise [Lazy.Undefined]. *)
+(** [tn]'s size in bytes at its storage precision: its element count times the storage width,
+    computed on each call from the node's [dims] (padded, so its [padding] too) and [storage_prec]
+    lazies. The node caches no separate byte count. Forcing those lazies on a node still open has
+    their own effects: it can finish the shape inference its dims depend on, and settle the
+    precisions of the operands an inferred precision is computed from. {!header} prints it, so the
+    header reports a property of the node rather than whether some code path happened to force a
+    byte-size lazy (gh-ocannl-1369). The schedule-time estimates one backend alone runs
+    ([Schedule.thread_private_bytes], [Schedule.workgroup_memory_bytes]) read it too, over the nodes
+    of a kernel every backend's codegen sizes the same way; and so do the backends' device-to-device
+    transfers, of a node both contexts compiled, where there is no byte-size suspension for a second
+    domain to be forcing at once ([Lazy.Undefined], gh-ocannl-2791). *)
 
 val dims_without_padding : t -> int array
 val get_padding : t -> (Ops.axis_padding array * float) option
@@ -453,9 +455,9 @@ val get_specified_prec : t -> Ops.prec option
     A checkpoint records every mutable field of each node the open work allocated, and a rewind puts
     them back: the precision links, memory-mode intents, ownership and observability a later
     construction (or [Tensor.param] over an open initializer) wrote. The lazies are not snapshotted:
-    [dims], [padding] and [size_in_bytes] are forced only through shape inference's committed-state
-    reads, which a rewind's validity check watches, and [storage_prec] is the precision cell's,
-    whose settling {!open_snapshot_settled} reports. *)
+    [dims] and [padding] are forced only through shape inference's committed-state reads, which a
+    rewind's validity check watches, and [storage_prec] is the precision cell's, whose settling
+    {!open_snapshot_settled} reports. *)
 
 type open_snapshot
 

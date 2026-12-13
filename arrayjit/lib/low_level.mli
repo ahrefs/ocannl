@@ -1157,7 +1157,7 @@ type accum_decision =
       base : [ `Update of scalar_t | `Scope of scope_id * t list ];
       debug : string;
       rebuild : t -> t;  (** {!peel_accum_nest}'s rebuild of the peeled levels. *)
-      report : peel_report option;  (** What the peel reported (always given on this arm). *)
+      report : peel_report;  (** What the peel reported. *)
       pinned : accum_skip option;
           (** [None]: the serial rendering localizes the accumulator at this level, at the backend's
               accumulator residency. [Some]: every rendering of the level keeps the storage cell's
