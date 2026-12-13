@@ -1547,6 +1547,10 @@ if harness_leg 'git forms'; then
   if [ "$rc" = 2 ] && grep -q 'exclusive' "$err"; then
     report 0 '--since and a revision argument are refused together'
   else report 1 '--since and a revision argument are refused together' "exit $rc; $(cat "$err")"; fi
+  affected --since "$trunk..side"
+  if [ "$rc" = 2 ] && grep -qF -- "--since takes a base, not a range: name the range positionally, affected $trunk..side" "$err"; then
+    report 0 '--since refuses a range, naming the positional form'
+  else report 1 '--since refuses a range, naming the positional form' "exit $rc; $(cat "$err")"; fi
   git_q checkout -q "$trunk" || exit 2
   # On trunk the merge base keeps the core edit and leaves the side's leaf edit out.
   # shellcheck disable=SC2086

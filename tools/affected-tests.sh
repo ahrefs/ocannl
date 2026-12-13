@@ -555,7 +555,7 @@ tmp=$(cd "$tmp" && pwd -P) || die "cannot resolve $tmp"
 trap "exit 130" INT TERM
 trap 'rm -rf "${tmp:?}"' EXIT
 
-usage="usage: affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --since BASE | REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
+usage="usage: affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
 # Link-only aliases (see the Perl below) are printed last, and named on stderr;
 # --referenced-only leaves them off stdout.
 referenced_only=0
@@ -655,6 +655,10 @@ else
   # No default base: which remote carries the base branch is the checkout's
   # business (AGENTS.md: remote names are not the contract), so it is named.
   if [ -n "$since" ]; then
+    # A range already names both ends, so no merge-base of it is meant: it is the positional form.
+    case $since in
+      *..*) die "--since takes a base, not a range: name the range positionally, affected $since ($usage)" ;;
+    esac
     # The branch's own changes: from where it left BASE, not from BASE's tip,
     # which would also count every commit BASE gained since (gh-ocannl-1379).
     git rev-parse --verify -q "${since}^{commit}" >/dev/null || die "not a revision: $since"
