@@ -3961,6 +3961,59 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   text and drives the shipping scanner over a synthetic tree holding the blind fixture it must
   refuse.
 
+## Testing interrupt propagation
+
+- `test/support/interrupt_sweep.ml` (gh-ocannl-2793) is the control for a handler that must let a
+  Ctrl-C through. `Interrupt_sweep.run f` raises `Sys.Break` at the k-th sampled allocation of `f`,
+  for k = 1, 2, ... until a run makes fewer than k allocations; `escapes` holds when at least one
+  point was swept, every point was reached, and the `Break` escaped at each. `~after ~fired_at`
+  judges what each interrupted run left behind (files, children) into `unclean`. Its users are
+  `interrupt_propagation`, `cc_compile_interrupt`, `device_memory_refused`, `cuda_host_registration`
+  and `gpu_resource_fault_injection`.
+- The points are `Gc.Memprof` callbacks at sampling rate 1. A `Sys.Break` reaches OCaml code where
+  the runtime runs its pending actions, and a raising callback lands its exception there: at every
+  OCaml allocation, while a C allocation's callback runs at the next such point. The raise of an
+  exception from C is one, since it runs the pending actions first. So a fixture can put a point
+  inside a cleanup that allocates nothing by making a C call there fail: `interrupt_propagation`
+  hands `Cc_backend.with_temporaries` a directory that `remove` refuses. Function entries and loop
+  back-edges poll too but are not swept, so a handler whose body neither allocates nor raises from C
+  is invisible to the sweep.
+- `~within` narrows the count to the allocations whose call stack satisfies a predicate (innermost
+  frame first, as `Printexc.Slot.name` spells the frames), so one function inside a large call is
+  swept without re-running the call once per allocation of the rest. A closure's allocations carry
+  the closure's own frame name, `M.f.(fun)` (a named local function: `M.f.g`), as the innermost
+  frame: both allocating the closure value inside `f` and allocating in its body. A predicate on
+  the innermost frame naming `M.f` (an exact name, where `interrupt_propagation`'s `"Cc_backend."`
+  test takes a module prefix) misses them all. `Interrupt_sweep.in_function` is a whole-stack
+  predicate instead (`List.exists` over every frame), so it still selects a closure allocation
+  whenever `M.f`'s own frame is further down the stack: a closure `f` calls through another
+  function (`M.f.(fun) < Stdlib__List.iter < M.f`). It misses the allocation of the closure value
+  itself, and a local function's body the compiler inlined into `f`, which a native probe shows with
+  no `M.f` frame below (`M.f.(fun) < <caller>`, `M.f.g < <caller>`), as well as a closure run after
+  `f` returned or tail-called. Name the closure frames as well, or filter by module prefix.
+- A plain sweep ends at the first run that makes no k-th allocation, so an interrupt that breaks
+  shared state ends it early and green: a run that fails before reaching its point looks exactly
+  like the end of the call. A `Break` in `Graph.end_capture` leaves the stream capturing, and every
+  later run then fails at its stream synchronization. There, `Interrupt_sweep.count ~within f`
+  counts the points in a clean run first, the test asserts that run reached what it should, and
+  `run ~points` sweeps exactly those points: a run that does not reach its point is counted
+  `unreached`, which `escapes` refuses. `gpu_resource_fault_injection` counts the capture teardown's
+  points (39 on CUDA, 57 on HIP) and sweeps only the first; the rest need a fresh process per point.
+- A cleanup that an interrupt must not skip allocates nothing before its first release. Base's
+  `Exn.protect` and the standard library's `Fun.protect` both call `Printexc.get_raw_backtrace`, an
+  allocation, on the exception path before `~finally` runs, so a `Break` there skips the cleanup
+  whole; both also wrap an exception `~finally` raises (`Exn.Finally`, `Fun.Finally_raised`), which
+  relabels an interrupt. A cleanup that first builds its list of removal closures (a `List.map`) can
+  be cut the same way. `Cc_backend.with_temporaries` and `remove_slots` are the pattern: each
+  temporary's slot is allocated before the temporary exists, removals run from those slots with each
+  slot emptied once done, and an interrupted removal finishes the pending ones before re-raising.
+- `Unix.open_process_out` has one window no caller can close: after it has spawned the child and
+  before it returns the channel (`Unix.open_proc.(fun)`'s registration, `Stdlib__Hashtbl.add`), a
+  `Break` leaves a process the caller never sees. `cc_compile_interrupt` excuses the runs fired in
+  exactly those frames from its cleanliness claim, by `fired_at`, and counts them on stderr; any
+  other unclean run fails. A new sweep across a process spawn states this boundary by frame name
+  rather than widening the excuse.
+
 ## Codegen text inventory
 
 - A test asserting on generated code must establish that the artifact it reads is the one THIS run
