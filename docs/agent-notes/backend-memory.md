@@ -46,8 +46,9 @@ files.
   Metal's first-use caches (`once`), every backend's `Slab.pools` under its own mutex with no driver
   or Metal call, fault hit or allocation tracking inside it (Metal's `zero_ranges` looks its buffers
   up before encoding), the host timing environment (`Utils.macos_timing_environment ()`, a locked
-  memo, not a `lazy`: cc and Metal both ask), and transfer sizes (`Tn.size_in_bytes_peek`, which
-  forces no per-node suspension). Pins: `slab_pools_race` (its stress leg runs on Metal too,
+  memo, not a `lazy`: cc and Metal both ask), and transfer sizes (`Tn.size_in_bytes_peek`: a node
+  holds no byte-size suspension, and the dims and precision it reads were forced when the contexts
+  compiled the node). Pins: `slab_pools_race` (its stress leg runs on Metal too,
   counting `live_pools` table entries since Metal's byte count drops only at GC finalization) and
   `shared_lazies_domains`. A failed link's cleanup cannot replace its exception: `allocate_delta`'s
   unwind and `with_delta`'s `free_delta` swallow every non-wedge cleanup failure, and `free_delta`
@@ -530,8 +531,9 @@ files.
   presets then decline in about a second each, and the fissioned candidates, whose `promote_locals`
   moves the crossing scratch to device memory, compile and get searched. Guard:
   `test/operations/thread_private_gate.ml`. The sum reads `Tn.size_in_bytes_peek`, and so does
-  `Schedule.workgroup_memory_bytes`: a node holds no size suspension, so a backend-specific estimate
-  leaves the node's lazies as every other backend finds them. Whatever the tests print
+  `Schedule.workgroup_memory_bytes`: a node holds no byte-size suspension, and the peek forces only
+  the node's dims and storage precision, which every backend's codegen of the kernel forces too, so
+  a backend-specific estimate leaves the node's lazies as every other backend's compile does. Whatever the tests print
   must not read a lazy's forced state — `Tn.header`'s `mem in bytes` is derived from dims and
   precision (`<not-in-yet>` only while the dims are unresolved), not `Lazy.is_val` of the size
   (gh-ocannl-1369), after a HIP-only forcing turned the backend-uniform

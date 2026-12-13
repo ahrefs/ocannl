@@ -313,12 +313,15 @@ val num_elems : t -> int
 
 val size_in_bytes_peek : t -> int
 (** [tn]'s size in bytes at its storage precision: its element count times the storage width,
-    computed on each call rather than held in a per-node suspension. {!header} prints it, so the
-    header reports a property of the node rather than whether some code path happened to force a
-    lazy (gh-ocannl-1369); the schedule-time estimates one backend alone runs
-    ([Schedule.thread_private_bytes], [Schedule.workgroup_memory_bytes]) and the backends'
-    device-to-device transfers read it too, so they leave no node state behind and give two domains
-    no suspension to race on ([Lazy.Undefined], gh-ocannl-2791). *)
+    computed on each call. A node holds no byte-size suspension; this forces the node's [dims] and
+    [storage_prec] lazies, as any reader of its shape or precision does, and nothing else (on a
+    fresh node, forcing [storage_prec] starts settling its precision cell). {!header} prints it, so
+    the header reports a property of the node rather than whether some code path happened to force a
+    byte-size lazy (gh-ocannl-1369). The schedule-time estimates one backend alone runs
+    ([Schedule.thread_private_bytes], [Schedule.workgroup_memory_bytes]) read it too, so they force
+    only what every backend's codegen of the kernel forces; and so do the backends' device-to-device
+    transfers, of a node both contexts compiled, where it forces no byte-size suspension a second
+    domain could be forcing at once ([Lazy.Undefined], gh-ocannl-2791). *)
 
 val dims_without_padding : t -> int array
 val get_padding : t -> (Ops.axis_padding array * float) option

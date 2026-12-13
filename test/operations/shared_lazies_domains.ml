@@ -9,10 +9,10 @@
    Hosts without [ioreg] answer at once with nothing to race, so the claim skips there.
 
    2. A node's size on a device-to-device transfer, once a per-node suspension. The transfers read
-   [Tn.size_in_bytes_peek], which computes the size on each call and holds no suspension, so there
-   is nothing for two domains to race on; what is left to pin is that a copy between two contexts
-   holding the node (the transfer-routine path) sized that way moves the values. Runs on the
-   selected backend. *)
+   [Tn.size_in_bytes_peek]: a node holds no byte-size suspension, and the dims and precision the
+   peek forces were forced when the contexts compiled the node, so the size leaves two domains
+   nothing to race on. What is left to pin is that a copy between two contexts holding the node (the
+   transfer-routine path) sized that way moves the values. Runs on the selected backend. *)
 
 open Base
 open Ocannl

@@ -20,11 +20,11 @@
    [On_device] -- fails here rather than as a false refusal on a device. - Asking settles nothing:
    the open placements are still open after the estimate. Both estimates, the sibling
    workgroup-memory one [Schedule.workgroup_memory_bytes] too, size a node by
-   [Tn.size_in_bytes_peek], which holds no per-node state: HIP is the one backend running these
-   checks, and a size suspension it forced was once node state only HIP left behind. [Tn.header]
-   printed that state ([mem in bytes: <not-in-yet>] until forced), turning the backend-uniform
-   [test/einsum/moons_demo_variant] golden red on HIP alone; it now prints the size derived from the
-   node (gh-ocannl-1369), which the header claim below pins. *)
+   [Tn.size_in_bytes_peek], which forces no byte-size suspension (a node has none): HIP is the one
+   backend running these checks, and a size suspension it forced was once node state only HIP left
+   behind. [Tn.header] printed that state ([mem in bytes: <not-in-yet>] until forced), turning the
+   backend-uniform [test/einsum/moons_demo_variant] golden red on HIP alone; it now prints the size
+   derived from the node (gh-ocannl-1369), which the header claim below pins. *)
 
 open Base
 open Ll_test
@@ -128,7 +128,9 @@ let declared_arrays src =
 let () =
   let opt, declared, small, big, observed = kernel () in
   let plc = opt.LL.optimize_ctx.LL.placements in
-  let size = Tn.size_in_bytes_peek in
+  (* The fixture's sizes, independent of the [Tn.size_in_bytes_peek] the estimates and [Tn.header]
+     read: single precision, 4 bytes per element of [kernel]'s dims. *)
+  let size tn = if Tn.equal tn big then 4 * 8192 else 4 * 64 in
   let scratch = [ declared; small; big; observed ] in
   let estimate = Sched.thread_private_bytes opt in
   (* Every scratch node as a workgroup-shared tile: the capability-free workgroup estimate then
