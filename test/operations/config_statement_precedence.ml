@@ -8,10 +8,12 @@
    commandline argument that contradicts it is refused at the statement.
 
    The rule runs this with [--ocannl_profile=reproducible] and [--ocannl_cpu_schedule_min_work=5] on
-   its commandline. The hostile ambient variables are exported in process ([Unix.putenv]), which is
-   what the environment level reads ([Sys.getenv]), so no rule's environment is needed and an
-   ambient value of the caller's for these keys is overwritten first. Reads go through
-   [Utils.profile_key_source], the full resolution without the read-site bookkeeping. *)
+   its commandline, and with [--ocannl_no_config_file=false]: the negative control reads the config
+   file, so an ambient [OCANNL_NO_CONFIG_FILE=true] must not switch it off. The hostile ambient
+   variables are exported in process ([Unix.putenv]), which is what the environment level reads
+   ([Sys.getenv]), so no rule's environment is needed and an ambient value of the caller's for these
+   keys is overwritten first. Reads go through [Utils.profile_key_source], the full resolution
+   without the read-site bookkeeping. *)
 
 open Base
 open Verdict.Claims

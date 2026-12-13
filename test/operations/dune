@@ -6110,8 +6110,9 @@
  (libraries base stdio test_scan arrayjit.verdict))
 
 ; gh-ocannl-2354: a key a test states in process (Utils.state_config) is the value it reads,
-; whatever the caller exported. The commandline below picks a profile and states the key the
-; contradiction refusal is pinned against; the hostile variables are exported in process.
+; whatever the caller exported. The commandline below picks a profile, states the key the
+; contradiction refusal is pinned against, and keeps the config file read, which the negative
+; control reads; the hostile variables are exported in process.
 
 (test
  ; ocannl-backend: none -- resolves settings through Utils and links no backend.
@@ -6124,7 +6125,8 @@
   (run
    %{test}
    --ocannl_profile=reproducible
-   --ocannl_cpu_schedule_min_work=5)))
+   --ocannl_cpu_schedule_min_work=5
+   --ocannl_no_config_file=false)))
 
 (test
  ; ocannl-backend: none -- registry-independent config syntax, no backend linked.
