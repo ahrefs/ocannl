@@ -555,7 +555,7 @@ tmp=$(cd "$tmp" && pwd -P) || die "cannot resolve $tmp"
 trap "exit 130" INT TERM
 trap 'rm -rf "${tmp:?}"' EXIT
 
-usage="usage: affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --since BASE | REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
+usage="usage: affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
 # Link-only aliases (see the Perl below) are printed last, and named on stderr;
 # --referenced-only leaves them off stdout.
 referenced_only=0
@@ -657,7 +657,13 @@ else
   if [ -n "$since" ]; then
     # The branch's own changes: from where it left BASE, not from BASE's tip,
     # which would also count every commit BASE gained since (gh-ocannl-1379).
-    git rev-parse --verify -q "${since}^{commit}" >/dev/null || die "not a revision: $since"
+    # A range names both of its ends, so no merge-base of it is meant: it is the positional form.
+    # Only a value that is no single commit gets that hint, since one can spell `..` itself
+    # (`REV^{/a..b}` selects by message).
+    git rev-parse --verify -q "${since}^{commit}" >/dev/null || case $since in
+      *..*) die "--since takes a base, not a range: name the range positionally, affected $since ($usage)" ;;
+      *) die "not a revision: $since" ;;
+    esac
     base=$(git merge-base HEAD "$since") || die "HEAD and $since share no history"
     echo "affected: --since $since: comparing with the merge-base ${base}" >&2
     revs=("$base")

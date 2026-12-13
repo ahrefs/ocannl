@@ -182,6 +182,9 @@ let init () =
          <hip/hip_fp16.h> without an include path, and a soak disagreeing with the backend about
          where the SDK is would probe "ready" and then fail to compile. *)
       let options = Hip_backend.hip_include_options () in
+      (* The backend's own compile paths warn when [HIP_PATH] names an SDK comgr may shadow
+         (gh-ocannl-2806); this direct hiprtc call warns alike. *)
+      Hip_backend.warn_if_hip_path_shadowed ();
       let code =
         Hiprtc.compile_to_code ~hip_src:(source ()) ~name:"ocannl_fp8_soak.hip" ~options
           ~with_debug:false

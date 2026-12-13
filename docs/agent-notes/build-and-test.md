@@ -4659,7 +4659,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   changes, where `affected`'s list (below) spans over half the suite anyway; everything narrower
   runs the aliases `affected` ranks and the `slow-` members it names.
 - **Which per-test aliases a change reaches is dune's answer, not a guess**:
-  `tools/test-run.sh affected --since BASE | REV | REV..REV [-- PATHSPEC]` (or `--files PATH...`)
+  `tools/test-run.sh affected --since BASE [-- PATHSPEC]`, or a positional `REV | REV..REV` in
+  place of `--since BASE` (`--since` takes no range), or `--files PATH...`,
   prints them, one `@DIR/runtest-NAME` (or `train-`, `slow-`) per line, ready for `tools/test-run.sh
   run build` or `fresh`; stderr says what each changed path reached and gives per-directory counts.
   The pre-push batch is `prepush --since <base>` (below), which runs it, where `<base>` is the
