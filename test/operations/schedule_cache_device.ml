@@ -665,19 +665,9 @@ let () =
           String.equal structured printed && not (String.equal structured other)
       | _ -> false);
   (* The claim above compares two keys of one encoder, which an encoder quoting the rendered text
-     once more would still pass. This value is the [device] component the base before gh-ocannl-2826
-     (388718106) computed for the procfs fixture, from its printed text: entries stored then must
-     still be found. It reads only the timing identity, so it holds on every backend. *)
-  p "a structured toolchain signature keeps the device key component it had as printed text"
-    (Option.equal String.equal
-       (Option.bind
-          (SC.cache_key_components
-             ~facts:(Context.backend_facts_of_name backend)
-             ~timing_identity:
-               (Some { fixture with toolchain_signature = Some (signature (Some procfs_build)) })
-             ~limits ~capabilities canon ~backend)
-          ~f:(fun components -> List.Assoc.find components ~equal:Utils.equal_key_component Device))
-       (Some "d7c06bf93eb70f4e91b713aa22825f9fb"));
+     once more would still pass. The key bytes themselves, this procfs fixture's among them, are
+     pinned where key continuity is owned: [schedule_cache_key_continuity]'s [cuda] and [hip]
+     profiles. *)
   p_pairwise_distinct
     "device, driver, compiler, runtime and header changes independently separate schedule keys"
     (List.map identities ~f:(fun i -> Option.value_exn (key (Some i))))

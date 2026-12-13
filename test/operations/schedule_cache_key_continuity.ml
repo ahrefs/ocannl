@@ -17,15 +17,18 @@
 
    2. Independent baseline pin across six synthetic backend fact profiles ([cc], [cc-pool], [metal],
    [cuda], [hip], [hip-gfx1102]) on fixed synthetic [(canonical, timing_identity, limits,
-   capabilities)], invoking the production [Cc_backend.codegen_tag_with],
-   [Cuda_like_config.Cuda.codegen_tag], [Cuda_like_config.Hip.codegen_tag], and
-   [Compiler_options.metal_regime_tag] builders. Any gate added to [Schedule_cache.codegen_tag],
-   [numerics_tag], [objective_tag], [Cc_backend.codegen_tag], [Cuda_like_config.Cuda.codegen_tag],
-   [Cuda_like_config.Hip.codegen_tag], [Backend_intf.Limits_key], or [Numerics.t] that perturbs a
-   default key on any backend fails here on every host (including CPU-only CI), with exit 1 so [dune
-   promote] cannot accept it. Update the pinned baseline only for intentional, reviewed regime or
-   versioned-component changes (such as a [Schedule_cache.cache_regime_version] or targeted
-   [queued_objective_version] bump), never to bless a new gate hashing its built-in default.
+   capabilities)] -- the [cuda] and [hip] profiles with their backends' structured toolchain
+   signatures, the [cc], [cc-pool] and [metal] ones with a synthetic atom (a fixture choice: Metal
+   observes an atom, while cc's own signature, a list of observations, is not pinned here) --
+   invoking the production [Cc_backend.codegen_tag_with], [Cuda_like_config.Cuda.codegen_tag],
+   [Cuda_like_config.Hip.codegen_tag], and [Compiler_options.metal_regime_tag] builders. Any gate
+   added to [Schedule_cache.codegen_tag], [numerics_tag], [objective_tag], [Cc_backend.codegen_tag],
+   [Cuda_like_config.Cuda.codegen_tag], [Cuda_like_config.Hip.codegen_tag],
+   [Backend_intf.Limits_key], or [Numerics.t] that perturbs a default key on any backend fails here
+   on every host (including CPU-only CI), with exit 1 so [dune promote] cannot accept it. Update the
+   pinned baseline only for intentional, reviewed regime or versioned-component changes (such as a
+   [Schedule_cache.cache_regime_version] or targeted [queued_objective_version] bump), never to
+   bless a new gate hashing its built-in default.
 
    3. Explicit-default invariance and non-default discrimination: stating every [Keyed] key at its
    built-in default -- individually (both plain and behind its parent gate), all together, and per
@@ -403,10 +406,51 @@ let synthetic_timing_identity =
       toolchain_signature = Some (Sexp.Atom "continuity-toolchain");
     }
 
+(* gh-ocannl-2826: CUDA and HIP report their toolchain signature as a [Sexp.message], which the
+   [device] component hashes as the printed text the field carried before it was typed. Each fixture
+   has the shape its backend's [timing_toolchain] builds. The CUDA one is [schedule_cache_device]'s
+   procfs fixture: an atom with spaces, parentheses and an [@], which [Sexp.to_string] quotes. *)
+let cuda_timing_identity =
+  Some
+    {
+      BI.device_signature = "model-A:sm80:memory320";
+      toolchain_signature =
+        Some
+          (Sexp.message "cuda_toolchain"
+             [
+               ("driver_api", Sexp.Atom "13000");
+               ("nvrtc", Sexp.List [ Atom "13"; Atom "0" ]);
+               ( "driver_build",
+                 Sexp.Atom
+                   "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  620.70.06  Release \
+                    Build  (dvs-builder@U22-I3-H15-02-4)  Sat Oct 31 19:11:53 UTC 2026" );
+             ]);
+    }
+
+let hip_timing_identity =
+  Some
+    {
+      BI.device_signature = "continuity-device";
+      toolchain_signature =
+        Some
+          (Sexp.message "hip_toolchain"
+             [
+               ("runtime", Sexp.Atom "60443484");
+               ("hiprtc", Sexp.List [ Atom "6"; Atom "4" ]);
+               ( "probe_targets",
+                 Sexp.List
+                   [
+                     List [ Atom "gfx1102"; Atom "false" ];
+                     List [ Atom "gfx90a:sramecc+:xnack-"; Atom "true" ];
+                   ] );
+             ]);
+    }
+
 type synthetic_profile = {
   label : string;
   backend : string;
   facts : BI.backend_facts;
+  timing_identity : BI.timing_identity option;
   limits : unit -> BI.hardware_limits;
 }
 
@@ -447,6 +491,7 @@ let synthetic_profiles : synthetic_profile list =
       label = "cc";
       backend = "cc";
       facts = BI.cc_facts;
+      timing_identity = synthetic_timing_identity;
       limits =
         (fun () ->
           {
@@ -458,6 +503,7 @@ let synthetic_profiles : synthetic_profile list =
       label = "cc-pool";
       backend = "cc";
       facts = BI.cc_facts;
+      timing_identity = synthetic_timing_identity;
       limits =
         (fun () ->
           let pool =
@@ -474,6 +520,7 @@ let synthetic_profiles : synthetic_profile list =
       label = "metal";
       backend = "metal";
       facts = BI.metal_facts;
+      timing_identity = synthetic_timing_identity;
       limits =
         (fun () ->
           {
@@ -485,6 +532,7 @@ let synthetic_profiles : synthetic_profile list =
       label = "cuda";
       backend = "cuda";
       facts = BI.cuda_facts;
+      timing_identity = cuda_timing_identity;
       limits =
         (fun () -> { BI.no_hardware_limits with codegen_tag = Some (CLC.Cuda.codegen_tag ()) });
     };
@@ -492,6 +540,7 @@ let synthetic_profiles : synthetic_profile list =
       label = "hip";
       backend = "hip";
       facts = BI.hip_facts;
+      timing_identity = hip_timing_identity;
       limits =
         (fun () ->
           {
@@ -503,6 +552,7 @@ let synthetic_profiles : synthetic_profile list =
       label = "hip-gfx1102";
       backend = "hip";
       facts = BI.hip_facts;
+      timing_identity = hip_timing_identity;
       limits =
         (fun () ->
           {
@@ -518,13 +568,13 @@ let snapshot_of ?(map_limits = fun _ l -> l) canon (p : synthetic_profile) =
   let limits = map_limits p (p.limits ()) in
   let components =
     Option.value_exn ~here:[%here]
-      (SC.cache_key_components ~facts:p.facts ~timing_identity:synthetic_timing_identity ~limits
+      (SC.cache_key_components ~facts:p.facts ~timing_identity:p.timing_identity ~limits
          ~capabilities:BI.no_codegen_capabilities canon ~backend:p.backend)
     |> List.map ~f:(fun (c, v) -> (Utils.key_component_name c, v))
   in
   let full_key =
     Option.value_exn ~here:[%here]
-      (SC.cache_key ~facts:p.facts ~timing_identity:synthetic_timing_identity ~limits
+      (SC.cache_key ~facts:p.facts ~timing_identity:p.timing_identity ~limits
          ~capabilities:BI.no_codegen_capabilities canon ~backend:p.backend)
   in
   { label = p.label; full_key; components }
@@ -541,10 +591,13 @@ let snapshots_of ?map_limits canon = List.map synthetic_profiles ~f:(snapshot_of
 let pinned_regime_version = 8
 
 let pinned_baselines : profile_snapshot list =
-  let mk ~label ~backend ~codegen ~pool ~timing =
+  (* The [device] components are the base's before gh-ocannl-2826 (388718106), which keyed the
+     signature's printed text: the atom fixture's and the CUDA one's measured there (the CUDA value
+     was [schedule_cache_device]'s pin), the HIP one derived from the same printed-text
+     rendering. *)
+  let mk ?(device = "d071f2a09ab4137f3adbb7739e09b229f") ~label ~backend ~codegen ~pool ~timing () =
     let digest = "ad5440c8c1f07671c84329c1b00feb90" in
     let numerics = "n67906526" in
-    let device = "d071f2a09ab4137f3adbb7739e09b229f" in
     let components =
       [
         ("digest", digest);
@@ -563,14 +616,17 @@ let pinned_baselines : profile_snapshot list =
     { label; full_key; components }
   in
   [
-    mk ~label:"cc" ~backend:"cc" ~codegen:"c814d1e52" ~pool:"" ~timing:"tqueued";
-    mk ~label:"cc-pool" ~backend:"cc" ~codegen:"c782f95e5" ~pool:"pw2P" ~timing:"tqueued";
-    mk ~label:"metal" ~backend:"metal" ~codegen:"c0848c3d8" ~pool:"" ~timing:"tqueued";
-    mk ~label:"cuda" ~backend:"cuda" ~codegen:"cc354dbf2" ~pool:"" ~timing:"tqueued-v3";
+    mk ~label:"cc" ~backend:"cc" ~codegen:"c814d1e52" ~pool:"" ~timing:"tqueued" ();
+    mk ~label:"cc-pool" ~backend:"cc" ~codegen:"c782f95e5" ~pool:"pw2P" ~timing:"tqueued" ();
+    mk ~label:"metal" ~backend:"metal" ~codegen:"c0848c3d8" ~pool:"" ~timing:"tqueued" ();
+    mk ~device:"d7c06bf93eb70f4e91b713aa22825f9fb" ~label:"cuda" ~backend:"cuda"
+      ~codegen:"cc354dbf2" ~pool:"" ~timing:"tqueued-v3" ();
     (* gh-ocannl-2535: Hip.codegen_tag carries /guarded-barrier-nounroll to retire pre-fix HIP
        crowns across the 64x64x8/4x4 vs 32x32x8/4x4 winner reversal. *)
-    mk ~label:"hip" ~backend:"hip" ~codegen:"c36b38cbb" ~pool:"" ~timing:"tqueued-v3";
-    mk ~label:"hip-gfx1102" ~backend:"hip" ~codegen:"c219724f1" ~pool:"" ~timing:"tqueued-v3";
+    mk ~device:"d44b54fd3248bbea979d8927a04bf1ffd" ~label:"hip" ~backend:"hip" ~codegen:"c36b38cbb"
+      ~pool:"" ~timing:"tqueued-v3" ();
+    mk ~device:"d44b54fd3248bbea979d8927a04bf1ffd" ~label:"hip-gfx1102" ~backend:"hip"
+      ~codegen:"c219724f1" ~pool:"" ~timing:"tqueued-v3" ();
   ]
 
 (* Compare observed profile snapshots against a baseline, returning [(label, field, message)] for
