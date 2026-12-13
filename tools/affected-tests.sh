@@ -655,13 +655,15 @@ else
   # No default base: which remote carries the base branch is the checkout's
   # business (AGENTS.md: remote names are not the contract), so it is named.
   if [ -n "$since" ]; then
-    # A range already names both ends, so no merge-base of it is meant: it is the positional form.
-    case $since in
-      *..*) die "--since takes a base, not a range: name the range positionally, affected $since ($usage)" ;;
-    esac
     # The branch's own changes: from where it left BASE, not from BASE's tip,
     # which would also count every commit BASE gained since (gh-ocannl-1379).
-    git rev-parse --verify -q "${since}^{commit}" >/dev/null || die "not a revision: $since"
+    # A range names both of its ends, so no merge-base of it is meant: it is the positional form.
+    # Only a value that is no single commit gets that hint, since one can spell `..` itself
+    # (`REV^{/a..b}` selects by message).
+    git rev-parse --verify -q "${since}^{commit}" >/dev/null || case $since in
+      *..*) die "--since takes a base, not a range: name the range positionally, affected $since ($usage)" ;;
+      *) die "not a revision: $since" ;;
+    esac
     base=$(git merge-base HEAD "$since") || die "HEAD and $since share no history"
     echo "affected: --since $since: comparing with the merge-base ${base}" >&2
     revs=("$base")

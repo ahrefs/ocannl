@@ -1551,6 +1551,10 @@ if harness_leg 'git forms'; then
   if [ "$rc" = 2 ] && grep -qF -- "--since takes a base, not a range: name the range positionally, affected $trunk..side" "$err"; then
     report 0 '--since refuses a range, naming the positional form'
   else report 1 '--since refuses a range, naming the positional form' "exit $rc; $(cat "$err")"; fi
+  # A single commit can spell `..` itself: the message selector below finds the trunk's tip.
+  affected --since "$trunk^{/trunk..ore}"
+  expect '--since takes a single commit whose spelling holds two dots' 0 \
+    @t1/runtest-t_leaf @t1/runtest-ta @t1/runtest-tb @t2/runtest-scan
   git_q checkout -q "$trunk" || exit 2
   # On trunk the merge base keeps the core edit and leaves the side's leaf edit out.
   # shellcheck disable=SC2086
