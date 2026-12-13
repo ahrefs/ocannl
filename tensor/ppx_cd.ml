@@ -1370,19 +1370,15 @@ let translate ?ident_label (expr : expression) : result =
               expr = einsum_application ~loc ~capture_dims form [ res1.expr; res2.expr ];
               array_opt_of_code = None;
             }
-        | Einsum_unary expr1 -> (
+        | Einsum_unary expr1 ->
             let res1 = loop ~proj_in_scope expr1 in
-            let expr = einsum_application ~loc ~capture_dims form [ res1.expr ] in
-            match capture_dims with
-            | None -> { res1 with typ = Tensor; expr }
-            | Some _ ->
-                {
-                  vbs = reduce_vbss [ res1.vbs; capture_vbs ];
-                  typ = Tensor;
-                  slot = res1.slot;
-                  expr;
-                  array_opt_of_code = None;
-                }))
+            {
+              vbs = reduce_vbss [ res1.vbs; capture_vbs ];
+              typ = Tensor;
+              slot = res1.slot;
+              expr = einsum_application ~loc ~capture_dims form [ res1.expr ];
+              array_opt_of_code = None;
+            })
     | [%expr [%e? expr1].grad] -> (
         let res1 = loop ~proj_in_scope expr1 in
         match res1.typ with
