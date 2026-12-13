@@ -2817,7 +2817,7 @@ let width_cc_backends = [ "cc"; "multidev_cc" ]
    ([Utils.state_config]: how a test states a key, gh-ocannl-2354), or a write into the environment
    a child process inherits ([Sources.stating_reach]; a read of either states nothing, Codex P2
    round 1). A write into the configuration-file table is no pin: the environment and a `setenv`
-   around the run outrank it (and config_statement_scan refuses it in the test trees). A scoped
+   around the run outrank it (and [Utils] does not export the table). A scoped
    [Utils.with_stated_config] is no pin either: it restores the key when its body returns, before
    the caller's search. *)
 let width_pin_tables = []

@@ -237,12 +237,6 @@ val resolve_config_value :
 val parse_config_lines : source:String.t -> String.t List.t -> (String.t * String.t) List.t
 (** Parses [ocannl_config]-syntax lines into [(key, value)] pairs; [source] names them in errors. *)
 
-val config_file_args : (String.t, String.t) Hashtbl.t
-(** The settings of the [ocannl_config] file found up from the working directory, if any. A program
-    states its own configuration with {!state_config}, never by writing here: this table ranks below
-    the environment, so an ambient [OCANNL_<KEY>] would silently outrank the write (gh-ocannl-2354;
-    [test/operations/config_statement_scan] refuses such a write under the test trees). *)
-
 val state_config : key:String.t -> data:String.t -> unit
 (** [state_config ~key ~data] states [key] for this process above every source a run is given -- the
     commandline, the environment, the config file and any profile -- so a test that states the

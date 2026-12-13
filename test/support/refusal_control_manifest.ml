@@ -454,16 +454,6 @@ let raw_entries =
         "[scanner-refusal:2c9effa9c434f42e299fea8a5bb96b20] Config_key_scan.select_target_of_arm";
         "[scanner-refusal:1c9ecdb5107c44b922f23d89fb734f94] checked-in ml source";
       ] );
-    ( "config_statement_scan.ml",
-      [
-        "[scanner-refusal:3cab7f51049e66aa35ffa2da5522c89b] does not parse";
-        "[scanner-refusal:d565a2d53006c63e583116dbd6d5b497] config-statement reader raised";
-        "[scanner-refusal:48f87b9b70b27697be53109fd030b719] test/ or arrayjit/test/";
-        "[scanner-refusal:d66c7a38db4797e3caf675c52e78a494] Utils.with_stated_config";
-        "[scanner-refusal:fdd6da24ea54afb2db61f480ecd14f1a] the exemption of";
-        "[scanner-refusal:248447ba15a28a39a4a4e77731d5d900] Utils.config_file_args";
-        "[scanner-refusal:699e50f145d962a2a8fedc6970a58502] read include arrayjit/test/";
-      ] );
     ( "gc_witness_scan.ml",
       [
         "[scanner-refusal:bb492e73ce6ee9658023c7166722ae26] does not parse";

@@ -8298,13 +8298,13 @@ box.
   resolution, or vary the mutable field directly to test its consumers.
   Before gh-ocannl-2395 a statement could change a snapshot when followed by
   `Utils.restore_settings`. The setter now rejects those keys before the restore can read them.
-  Never write `Utils.config_file_args`. The config file's table ranks below the environment. A
-  write there runs under the caller's value whenever one is exported, which is the
-  `OCANNL_<KEY>=… dune build @…` recipe AGENTS.md gives, and nothing says so:
-  lukstafi/ocannl-staging#2144 failed four claims that way. `config_statement_scan` (in
-  `@test/operations/scans`) refuses any use of the table under `test/` and `arrayjit/test/` but a
-  read; its one exemption is `config_statement_precedence`, the control showing the raw write
-  outranked. A statement reports itself as the `in_process` source (`Utils.From_in_process`, with
+  `Utils` does not export the config file's table, so a write to it fails `dune build @check`.
+  The table ranks below the environment: a test that wrote its setting there ran under the
+  caller's value whenever one was exported, which is the `OCANNL_<KEY>=… dune build @…` recipe
+  AGENTS.md gives, and nothing said so: lukstafi/ocannl-staging#2144 failed four claims that way.
+  `config_statement_precedence` shows the hazard on a key its real `ocannl_config` sets: an
+  exported variable outranks it, and once emptied the file's value resolves. A statement reports
+  itself as the `in_process` source (`Utils.From_in_process`, with
   `Utils.state_config` as the origin in the `log_config_json` records). A test that wants the
   CALLER's value to win reads it rather than stating it; one that wants the commandline to win
   (`cache_key_agreement`'s `-outranked` rule) checks `Utils.read_cmdline_var` before stating.
