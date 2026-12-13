@@ -255,7 +255,7 @@ let () =
     "let forge (tn : tnode) : tnode =\n\
     \  { storage_prec = tn.storage_prec; dims = tn.dims; padding = tn.padding;\n\
     \    precision_from_data = false; layout_at_creation = false;\n\
-    \    size_in_bytes = tn.size_in_bytes; id = 0; namespace = \"ocannl\"; uid = 0; label = [];\n\
+    \    id = 0; namespace = \"ocannl\"; uid = 0; label = [];\n\
     \    delayed_prec_unsafe = tn.delayed_prec_unsafe; bounds = Ir.Tnode.Bounds_unknown;\n\
     \    memory_mode_intent = None; observable = false; context_owned = false;\n\
     \    host_constant = false; zero_valid = false; alias_of = None; slice_of = None;\n\

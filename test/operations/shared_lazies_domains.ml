@@ -8,10 +8,11 @@
    still running (tens of milliseconds): every one must get the same answer and none may raise.
    Hosts without [ioreg] answer at once with nothing to race, so the claim skips there.
 
-   2. A node's size on a device-to-device transfer. The transfers read [Tn.size_in_bytes_peek], so a
-   copy between two contexts holding the node (the transfer-routine path) moves the values and
-   leaves the node's own [size_in_bytes] suspension unforced: with no production path forcing it, no
-   two domains can race on it. Runs on the selected backend. *)
+   2. A node's size on a device-to-device transfer, once a per-node suspension. The transfers read
+   [Tn.size_in_bytes_peek], which computes the size on each call and holds no suspension, so there
+   is nothing for two domains to race on; what is left to pin is that a copy between two contexts
+   holding the node (the transfer-routine path) sized that way moves the values. Runs on the
+   selected backend. *)
 
 open Base
 open Ocannl
@@ -51,16 +52,14 @@ let same_answer ~first = function
         answer first
   | Error _ -> false
 
-let copy_leaves_size_unforced () =
+let device_to_device_copy () =
   let%op t = [ 1.; 2.; 3. ] + [ 10.; 20.; 30. ] in
   let src = Train.forward_once (Context.auto ()) t in
   let dst = Context.copy ~src ~dst:(Context.auto ()) t.Tensor.value in
   let src = Context.set_values src t.Tensor.value [| 100.; 200.; 300. |] in
   (* Both contexts hold the node now: this copy is a device-to-device transfer. *)
   let dst = Context.copy ~src ~dst t.Tensor.value in
-  ( Context.backend_name dst,
-    Context.get_values dst t.Tensor.value,
-    Lazy.is_val t.Tensor.value.Ir.Tnode.size_in_bytes )
+  (Context.backend_name dst, Context.get_values dst t.Tensor.value)
 
 let () =
   let macos =
@@ -75,10 +74,7 @@ let () =
       match results with
       | Ok first :: _ -> p_all label results ~f:(same_answer ~first)
       | _ -> p label false);
-  let backend, copied, forced = copy_leaves_size_unforced () in
-  Stdio.eprintf
-    "backend: %s, size suspension forced after the copy: %b (not part of the golden)\n%!" backend
-    forced;
+  let backend, copied = device_to_device_copy () in
+  Stdio.eprintf "backend: %s (not part of the golden)\n%!" backend;
   p_all2 "a device-to-device copy moves the source's values" copied [| 100.; 200.; 300. |]
-    ~f:Float.equal;
-  p "a device-to-device copy leaves the node's size suspension unforced" (not forced)
+    ~f:Float.equal

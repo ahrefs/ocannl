@@ -529,9 +529,9 @@ files.
   against `hardware_limits.max_thread_private_bytes` (HIP only). The base and the whole-routine
   presets then decline in about a second each, and the fissioned candidates, whose `promote_locals`
   moves the crossing scratch to device memory, compile and get searched. Guard:
-  `test/operations/thread_private_gate.ml`. The sum reads `Tn.size_in_bytes_peek`, never
-  `Lazy.force tn.size_in_bytes`, and so does `Schedule.workgroup_memory_bytes`: a backend-specific
-  estimate leaves the node's lazies as every other backend finds them. Whatever the tests print
+  `test/operations/thread_private_gate.ml`. The sum reads `Tn.size_in_bytes_peek`, and so does
+  `Schedule.workgroup_memory_bytes`: a node holds no size suspension, so a backend-specific estimate
+  leaves the node's lazies as every other backend finds them. Whatever the tests print
   must not read a lazy's forced state — `Tn.header`'s `mem in bytes` is derived from dims and
   precision (`<not-in-yet>` only while the dims are unresolved), not `Lazy.is_val` of the size
   (gh-ocannl-1369), after a HIP-only forcing turned the backend-uniform
