@@ -648,6 +648,17 @@ configuration.
   other's default pairing. Define overrides before the code that reads them, and restate both halves
   of a pair.
 
+- `C_syntax_config` (`arrayjit/lib/c_syntax_intf.ml`) is `procs` plus `include`d parts: `Naming`,
+  `Operators`, `Numerics_policy`, `Hardware`, `Simd`, `Kernel_layout`, `Mma` and `Logging`.
+  Backends still implement it flat. A new hook goes into the part for its concern. The parts are
+  signature-local (`module type Naming := sig ... end`). An exported module type would add
+  `Emitter_frontier` origins to `codegen_text_inventory`'s rows, because the frontier walks every
+  module type. Since no part has a name outside the signature, a doc comment in one part names a
+  member of another as `{!C_syntax_config.member}`. A module whose result is `C_syntax_config`
+  states it as `sig include C_syntax.C_syntax_config end`, the way `Cuda_like_config.Make` does.
+  The frontier cannot resolve a bare cross-module module-type path, and it would lose that module's
+  attribution.
+
 - **`dispatch_apply` traps at high fork/join rates on macOS, and the defect is the platform's**
   (gh-ocannl-870). The cc backend renders pool-backed `Grid` loops with `dispatch_apply` wherever
   `cc_parallel_grid` probes to `dispatch`, which is every Apple box. Past a few million calls the
