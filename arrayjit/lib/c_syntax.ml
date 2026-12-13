@@ -7778,15 +7778,11 @@ module C_syntax (B : C_syntax_config) = struct
         ~from_ ~to_ body
     with
     | Low_level.Accum_not_a_nest refusal -> Accum_not_a_nest refusal
-    | Low_level.Accum_base { tn; idcs; base; debug; rebuild; report; pinned } ->
-        let verdict =
-          match report with
-          | Some { Low_level.levels; guards; refusal = _ } ->
-              (* [+ 1]: the peel is asked of this level's BODY, so a scope spans one more level than
-                 it reports — the one being rendered here. *)
-              { levels = levels + 1; guards }
-          | None -> { levels = 1; guards = [] }
-        in
+    | Low_level.Accum_base
+        { tn; idcs; base; debug; rebuild; report = { levels; guards; refusal = _ }; pinned } ->
+        (* [+ 1]: the peel is asked of this level's BODY, so a scope spans one more level than it
+           reports — the one being rendered here. *)
+        let verdict = { levels = levels + 1; guards } in
         Accum_base { tn; idcs; base; debug; rebuild; verdict; pinned }
   (* The single accumulation statement at THIS level, as the warp-shuffle and SIMD renderings need
      it: the peel reached a raw update with no level or guard in between. *)

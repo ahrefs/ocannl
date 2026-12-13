@@ -10830,7 +10830,7 @@ type accum_decision =
       base : [ `Update of scalar_t | `Scope of scope_id * t list ];
       debug : string;
       rebuild : t -> t;
-      report : peel_report option;
+      report : peel_report;
       pinned : accum_skip option;
     }
 
@@ -10861,7 +10861,7 @@ let decide_accum_width ?dominating_guards ~extra_level ~loop_ranges ~index ~from
           | `Update llsc when mentions_rng_conversion llsc -> Some Skip_accum_pinned
           | `Update _ | `Scope _ -> None
       in
-      Accum_base { tn; idcs; base; debug; rebuild; report = Some report; pinned }
+      Accum_base { tn; idcs; base; debug; rebuild; report; pinned }
 
 (** Whether the decision holds the accumulator at the backend's residency: a base the level
     localizes ([pinned = None]) that {!accum_base_widens}. A scope-form base whose scope local an
