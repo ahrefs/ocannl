@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Controls for tools/leg-run-report.sh, the fleet leg's `run-report` hook (.github/fleet-leg), over
 # a planted worktree: a git checkout holding a copy of the hook beside a stand-in for the test
-# runner, which logs every call it gets, then answers `paths run last` with a planted record
-# (head, cmd, exit, log and the leg binding `fleet-leg-run-record`) -- the one under
+# runner, which logs every call it gets (its argument count and each argument), then answers
+# `paths run last`, given as three arguments, with a planted record (head, cmd, exit, log and the
+# leg binding `fleet-leg-run-record`) -- the one under
 # `$OCANNL_TOOL_TEST_RUNS` when that is set. Planted leg run files, in `fleet-leg-owed.*`
 # directories as the fleet leg makes them, stand for the legs. Leg 1: a bound `run` leg's report
 # carries the record, its head, command and exit, exactly its log's `(not part of the golden)`
@@ -44,11 +45,13 @@ mkdir -p "$W/tools" "$REC" "$PRIV" "$LEGS/fleet-leg-owed.current" "$LEGS/fleet-l
 cp "$subject" "$W/tools/leg-run-report.sh"
 cat >"$W/$runner" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >>"$CALLS"
-if [ "\$*" = 'paths run last' ] && [ -n "\${OCANNL_TOOL_TEST_RUNS:-}" ]; then printf '%s\n' "\$OCANNL_TOOL_TEST_RUNS/rec"; exit 0; fi
-if [ "\$*" = 'paths run last' ] && [ -n "\${STUB_RECORD:-}" ]; then printf '%s\n' "\$STUB_RECORD"; exit 0; fi
-if [ "\$*" = 'paths run last' ]; then echo 'no run in this worktree' >&2; exit 2; fi
-exit 9
+# Each call logged as its argument count, then one argument per line, before any dispatch.
+{ printf 'call %d\n' "\$#"; printf 'arg %s\n' "\$@"; } >>"$CALLS"
+[ "\$#" = 3 ] && [ "\$1" = paths ] && [ "\$2" = run ] && [ "\$3" = last ] || exit 9
+if [ -n "\${OCANNL_TOOL_TEST_RUNS:-}" ]; then printf '%s\n' "\$OCANNL_TOOL_TEST_RUNS/rec"; exit 0; fi
+if [ -n "\${STUB_RECORD:-}" ]; then printf '%s\n' "\$STUB_RECORD"; exit 0; fi
+echo 'no run in this worktree' >&2
+exit 2
 EOF
 chmod +x "$W/$runner" "$W/tools/leg-run-report.sh"
 fixture_ok=1
@@ -102,8 +105,9 @@ not_asked() { # LABEL
   else report 0 "$1"
   fi
 }
-asked_once() { # LABEL: the runner got exactly one call, `paths run last`
-  if [ "$(cat "$CALLS" 2>/dev/null)" = 'paths run last' ]; then report 0 "$1"
+asked_once() { # LABEL: the runner got exactly one call, `paths run last` as three arguments
+  printf 'call 3\narg paths\narg run\narg last\n' >"$TMP/one-call"
+  if cmp -s "$TMP/one-call" "$CALLS"; then report 0 "$1"
   else report 1 "$1" "calls: $(tr '\n' '|' <"$CALLS" 2>/dev/null)"
   fi
 }
