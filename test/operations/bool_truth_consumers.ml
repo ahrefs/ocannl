@@ -10,14 +10,15 @@
    across [Ir.Ops.scalar_precs], the integer precisions (whose [Max] calls the [ocannl_max]
    templates on Metal, CUDA and HIP) and fp8 included. The rows guard silent defects as well as
    rejected kernels: without gh-ocannl-2808's conversion, CUDA computed the half / bfloat16 [Add]
-   row as [1; 0; 0; 0].
+   row wrong rather than rejecting it.
 
    Each consumer builds its own comparisons, so every comparison has exactly one consumer and is
    virtual (the inlined form the seam is about); the "is virtual" claims keep it so. The rows tell
-   the comparisons apart: with a = [1; 2; 3; 4], b = [2; 2; 1; 4], c = [0; 3; 0; 0], [a < b] = [1;
-   0; 0; 0], [a < c] = [0; 1; 0; 0], [a <= b] = [1; 1; 0; 1] and [c <= a] = [1; 0; 1; 1]. The [Add]
-   row holds a [2], which a truth combined as a [bool] (an [||]) would clip to [1]; [Where]'s row
-   differs from its swapped branches'. Every value is a small integer exact at every precision. *)
+   the comparisons apart: with a = [1; 2; 3; 4], b = [2; 2; 1; 5], c = [0; 3; 0; 5], [a < b] = [1;
+   0; 0; 1], [a < c] = [0; 1; 0; 1], [a <= b] = [1; 1; 0; 1] and [c <= a] = [1; 0; 1; 0]. The [Add]
+   row holds a [2], which a truth combined as a [bool] (an [||]) would clip to [1]; [Max]'s operands
+   take all four truth pairs, so its last lane tells it from [Add]; [Where]'s row differs from its
+   swapped branches'. Every value is a small integer exact at every precision. *)
 
 open Base
 open Ocannl
@@ -57,7 +58,7 @@ let consumers =
           let%op le_ab = a <= b in
           let%op sum = lt_ab + le_ab in
           ([ lt_ab; le_ab ], sum));
-      expected = [| 2.; 1.; 0.; 1. |];
+      expected = [| 2.; 1.; 0.; 2. |];
     };
     {
       what = "mul (a <= b) (c <= a)";
@@ -67,7 +68,7 @@ let consumers =
           let%op le_ca = c <= a in
           let%op prod = le_ab *. le_ca in
           ([ le_ab; le_ca ], prod));
-      expected = [| 1.; 0.; 0.; 1. |];
+      expected = [| 1.; 0.; 0.; 0. |];
     };
     {
       what = "max (a < b) (a < c)";
@@ -76,7 +77,7 @@ let consumers =
           let%op lt_ab = a < b in
           let%op lt_ac = a < c in
           ([ lt_ab; lt_ac ], pointwise_max lt_ab lt_ac ()));
-      expected = [| 1.; 1.; 0.; 0. |];
+      expected = [| 1.; 1.; 0.; 1. |];
     };
     {
       what = "where (a < b) a c";
@@ -85,7 +86,7 @@ let consumers =
           let%op lt_ab = a < b in
           let%op sel = where lt_ab a c in
           ([ lt_ab ], sel));
-      expected = [| 1.; 3.; 0.; 0. |];
+      expected = [| 1.; 3.; 0.; 4. |];
     };
   ]
 
@@ -107,10 +108,10 @@ let () =
                  TDSL.ndarray ~prec [| 1.; 2.; 3.; 4. |] ~label:[ "a" ] ~output_dims:[ 4 ] ()
                in
                let b =
-                 TDSL.ndarray ~prec [| 2.; 2.; 1.; 4. |] ~label:[ "b" ] ~output_dims:[ 4 ] ()
+                 TDSL.ndarray ~prec [| 2.; 2.; 1.; 5. |] ~label:[ "b" ] ~output_dims:[ 4 ] ()
                in
                let c =
-                 TDSL.ndarray ~prec [| 0.; 3.; 0.; 0. |] ~label:[ "c" ] ~output_dims:[ 4 ] ()
+                 TDSL.ndarray ~prec [| 0.; 3.; 0.; 5. |] ~label:[ "c" ] ~output_dims:[ 4 ] ()
                in
                let comparisons, result = build a b c in
                List.iter (result :: comparisons) ~f:(fun t -> Tn.update_prec t.Tensor.value prec);
