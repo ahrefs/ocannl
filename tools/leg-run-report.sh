@@ -7,22 +7,30 @@
 # before this hook (staging#2731).
 #
 # Boundary, fail-closed: it reports one run, the leg's main run, and only when the runner is
-# `tools/test-run.sh run`, spelled `tools/test-run.sh` or `./tools/test-run.sh`, after an optional
-# `env NAME=VALUE...`, whose assignments it keeps when it asks that runner for `paths run last`
-# (so a private `OCANNL_TOOL_TEST_RUNS` is read where the run wrote it). The record that names is
-# reported only when it is bound to this leg: `run` under a leg writes the leg's own run file's
-# path into the record (`fleet-leg-run-record`; the leg makes that file for every invocation, since
-# .github/fleet-leg names an owed-record hook, and removes it when it ends), and that file must
-# still exist and name this worktree's HEAD as its `observed_sha`. A record that fails this (an
-# earlier leg's, a run outside any leg, the control run's, or none at all because the runner
-# stopped before making one, as `prepush --list` does) gets one line and none of its log. Any
-# other runner -- a script shipped with `--file`, `fresh`, `prepush`, `bisect`, `repeat`, `start`
-# -- gets one line saying nothing is reported, since `tools/test-run.sh` binds none of their
-# records to the leg. A leg killed with SIGKILL leaves its run file behind, so a later leg at the
-# same commit can be shown that leg's record: the one case the binding does not tell apart. From
-# a bound record it prints a header (the record, its head, its command, its exit status), its
-# log's `(not part of the golden)` lines up to 140 (a cut is said, with the record's log as the
-# place to read the rest), then the log's last 40 lines. It reads the record and writes nothing.
+# `tools/test-run.sh run` or `tools/test-run.sh prepush` (whose foreground batch is a `run`),
+# spelled `tools/test-run.sh` or `./tools/test-run.sh`, after an optional `env NAME=VALUE...`,
+# whose assignments it keeps when it asks that runner for `paths run last` (so a private
+# `OCANNL_TOOL_TEST_RUNS` is read where the run wrote it). The record that names is reported only
+# when it is bound to this leg:
+#   - `run` under a leg writes the leg's own run file's path into the record
+#     (`fleet-leg-run-record`; the leg makes that file for every invocation, since
+#     .github/fleet-leg names an owed-record hook, and removes it when it ends), and that file must
+#     still exist and name this worktree's HEAD as its `observed_sha`;
+#   - and no other leg run file beside it (the leg's `mktemp -d` siblings, by its directory's name
+#     up to its last dot) naming the same HEAD is newer. The record's own binding cannot tell a
+#     leg killed with SIGKILL, whose run file survives, from the current one; the current leg's
+#     run file can, since the leg made it before its main run started, so a record bound to an
+#     older file is an earlier leg's. A leg at the same commit started on this box during the run
+#     withholds a report that was this leg's, said, never the reverse.
+# The leg hands the report hook nothing but the runner's argv, so that sibling is the only witness
+# of the current leg it has. A record that fails this (an earlier leg's, a run outside any leg, the
+# control run's, a detached `prepush --start`'s, or none at all because the runner stopped before
+# making one, as `prepush --list` does) gets one line and none of its log. Any other runner -- a
+# script shipped with `--file`, `fresh`, `bisect`, `repeat`, `start` -- gets one line saying
+# nothing is reported: it leaves no one main-run record bound to the leg. From a bound record it
+# prints a header (the record, its head, its command, its exit status), its log's `(not part of
+# the golden)` lines up to 140 (a cut is said, with the record's log as the place to read the
+# rest), then the log's last 40 lines. It reads the record and writes nothing.
 #
 # Exit status: 0 reported, or nothing to report for that runner; 1 no record, or one not bound to
 # this leg at this HEAD; 2 the hook cannot find its own checkout. The leg says this status beside
@@ -46,8 +54,8 @@ case $runner in
   *) echo "$me: the runner is not tools/test-run.sh, so no record of this run is reported: $all"; exit 0 ;;
 esac
 case $verb in
-  run) ;;
-  *) echo "$me: tools/test-run.sh $verb binds no record to the leg: nothing reported"; exit 0 ;;
+  run | prepush) ;;
+  *) echo "$me: only a run or prepush main run leaves one record bound to the leg, not tools/test-run.sh $verb: nothing reported"; exit 0 ;;
 esac
 
 cd "$root" || exit 2
@@ -65,6 +73,15 @@ elif [ ! -f "$leg_file" ]; then
   unbound="belongs to an earlier leg, whose run file $leg_file is gone"
 elif ! grep -qxF "observed_sha=$head_now" "$leg_file"; then
   unbound="belongs to a leg whose run file $leg_file names another commit"
+else
+  leg_dir=$(dirname -- "$leg_file")
+  for other in "${leg_dir%.*}".*/"$(basename -- "$leg_file")"; do
+    if [ "$other" != "$leg_file" ] && [ -f "$other" ] && [ "$other" -nt "$leg_file" ] &&
+      grep -qxF "observed_sha=$head_now" "$other"; then
+      unbound="belongs to an earlier leg: a newer leg run file at this HEAD, $other, is the current one's"
+      break
+    fi
+  done
 fi
 if [ -n "$unbound" ]; then
   echo "$me: the last record, $record, $unbound: not this run's, nothing reported"

@@ -19,9 +19,9 @@
 # `owed-record <worktree path>` (lukstafi/ludics#1219) and one `run-report <worktree path>`
 # (lukstafi/ludics#829). The owed-record hook publishes eligible owed-run records from the
 # execution box after a clean, successful main run. The run-report hook prints, after a
-# `tools/test-run.sh run` main run, the `(not part of the golden)` lines and the log's tail of the
-# record that run bound to the leg, so the backend and other stderr evidence come back in the leg's
-# own log. Neither hook's status changes the leg verdict.
+# `tools/test-run.sh run` or foreground `prepush` main run, the `(not part of the golden)` lines and
+# the log's tail of the record that run bound to the leg, so the backend and other stderr evidence
+# come back in the leg's own log. Neither hook's status changes the leg verdict.
 
 pin-flag --expect-backend
 pin-env OCANNL_BACKEND
