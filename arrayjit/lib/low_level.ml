@@ -85,14 +85,19 @@ type t =
       body : t;
     }
   | Zero_out of Tn.t
-  | Set of { tn : Tn.t; idcs : Indexing.axis_index array; llsc : scalar_t; mutable debug : string }
+  | Set of {
+      tn : Tn.t;
+      idcs : Indexing.axis_index array;
+      llsc : scalar_t;
+      mutable debug : string; [@equal.ignore] [@compare.ignore]
+    }
   | Set_dynamic of {
       tn : Tn.t;
       idcs : Indexing.axis_index array;
       dyn_axis : int;
       dyn_value : scalar_arg;
       llsc : scalar_t;
-      mutable debug : string;
+      mutable debug : string; [@equal.ignore] [@compare.ignore]
     }
   | Set_from_vec of {
       tn : Tn.t;
@@ -100,7 +105,7 @@ type t =
       length : int;
       vec_unop : Ops.vec_unop;
       arg : scalar_arg;
-      mutable debug : string;
+      mutable debug : string; [@equal.ignore] [@compare.ignore]
     }
   | Set_local of scope_id * scalar_t
   | Declare_local of { id : scope_id; needs_init : bool }
