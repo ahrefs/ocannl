@@ -1,3 +1,5 @@
+the producer protocol carries tabs, newlines and a refusal reading "-" through, typed: true
+a malformed producer record is refused, not dropped: true
 every child ran to completion: true
 record: the search ran, and its scripted refusals were counted: true
 record: the crown was kept in the pin directory despite the refused windows: true

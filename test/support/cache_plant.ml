@@ -176,3 +176,139 @@ let unless_unkeyed ?unless ~identity label b =
     [ios] of a keyed run. *)
 let unless_unkeyed_or_refused ?unless ~identity ios label b =
   if identity then unless_refused ?unless ios label b else unless_unkeyed ?unless ~identity label b
+
+(** {2 Producers: the cache operations a claim rests on, across processes}
+
+    A claim on a cache-backed result rests on the operations of whichever runs produced it: in a
+    multi-process test, the stores of the child that recorded an entry and the lookups of the child
+    that replayed it. A {!producer} carries one run's operations beside whether its context had a
+    concrete timing identity, the two facts the waivers above read. A child reports its producer on
+    stdout ({!print_producer}, one line per fact) and the parent reads it back
+    ({!producer_of_output}), so the parent gates its claims on the children's own operations. *)
+
+type producer = {
+  keyed : bool;  (** Whether the run's context had a concrete timing identity. *)
+  ios : SC.cache_io list;  (** The run's cache operations, in order. *)
+}
+
+let keyed_line = "cache-keyed="
+let io_line = "cache-io="
+
+(** [producer_lines p]: [p] as the lines {!print_producer} prints -- a [cache-keyed=] line, then a
+    [cache-io=] line per operation: its op, directory, key and refusal, tab-separated. Each string
+    field is [String.escaped], which leaves no tab or newline in it, so a record is one line and
+    four fields whatever the directory or key holds; the refusal is typed, [none] or [some:] before
+    the escaped text, so no refusal text reads as success. *)
+let producer_lines { keyed; ios } =
+  (keyed_line ^ Bool.to_string keyed)
+  :: List.map ios ~f:(fun (io : SC.cache_io) ->
+      String.concat ~sep:"\t"
+        [
+          (io_line ^ match io.op with SC.Store -> "store" | SC.Lookup -> "lookup");
+          Stdlib.String.escaped io.dir;
+          Stdlib.String.escaped io.key;
+          Option.value_map io.refusal ~default:"none" ~f:(fun r ->
+              "some:" ^ Stdlib.String.escaped r);
+        ])
+
+(** [print_producer p] reports [p] on stdout, as {!producer_lines}. *)
+let print_producer p = List.iter (producer_lines p) ~f:Stdio.print_endline
+
+(** [producer_of_output out]: the producer a child's stdout [out] reported with {!print_producer};
+    other lines are the child's own. A [cache-keyed=] or [cache-io=] line that does not decode, or a
+    second [cache-keyed=] line, raises [Failure] naming it: a record is refused, never dropped.
+    Output without a [cache-keyed=] line reads as unkeyed, so the claims resting on a child that
+    never reported skip; the caller's own claim that the child completed is what fails. *)
+let producer_of_output out =
+  let malformed line = failwith ("Cache_plant.producer_of_output: malformed record: " ^ line) in
+  let unescaped line s =
+    try Stdlib.Scanf.unescaped s
+    with Stdlib.Scanf.Scan_failure _ | Failure _ | End_of_file -> malformed line
+  in
+  let lines = String.split_lines out in
+  let keyed =
+    match
+      List.filter_map lines ~f:(fun line ->
+          Option.map (String.chop_prefix line ~prefix:keyed_line) ~f:(function
+            | "true" -> true
+            | "false" -> false
+            | _ -> malformed line))
+    with
+    | [] -> false
+    | [ keyed ] -> keyed
+    | _ :: _ :: _ -> failwith "Cache_plant.producer_of_output: more than one cache-keyed= line"
+  in
+  let ios =
+    List.filter_map lines ~f:(fun line ->
+        Option.map (String.chop_prefix line ~prefix:io_line) ~f:(fun record ->
+            match String.split record ~on:'\t' with
+            | [ op; dir; key; refusal ] ->
+                {
+                  SC.op =
+                    (match op with
+                    | "store" -> SC.Store
+                    | "lookup" -> SC.Lookup
+                    | _ -> malformed line);
+                  dir = unescaped line dir;
+                  key = unescaped line key;
+                  refusal =
+                    (match refusal with
+                    | "none" -> None
+                    | _ -> (
+                        match String.chop_prefix refusal ~prefix:"some:" with
+                        | Some r -> Some (unescaped line r)
+                        | None -> malformed line));
+                }
+            | _ -> malformed line))
+  in
+  { keyed; ios }
+
+(** [of_kind kind ios]: the operations among [ios] on entries of [kind] ({!store_kind}: [`Placement]
+    under the ["placements-"] namespace, [`Schedule] every other key). *)
+let of_kind kind ios =
+  let name = match kind with `Placement -> "placement" | `Schedule -> "schedule" in
+  List.filter ios ~f:(fun io -> String.equal (store_kind io) name)
+
+(** [only kind p]: [p] with only its operations on entries of [kind] ({!of_kind}) -- for a claim
+    that reads one kind of entry, which a refusal of the other kind does not waive. *)
+let only kind p = { p with ios = of_kind kind p.ios }
+
+(** [rests_on producers label b] claims [b] under the waivers above, scoped to [producers]: skipped
+    ({!unkeyed_on}) unless every producer was keyed, waived ({!refused_on}) where one of their
+    operations was refused -- and only theirs. [?kind] keeps each producer's operations of that kind
+    alone ({!only}). *)
+let rests_on ?unless ?kind producers label b =
+  let producers = match kind with Some k -> List.map producers ~f:(only k) | None -> producers in
+  unless_unkeyed_or_refused ?unless
+    ~identity:(List.for_all producers ~f:(fun p -> p.keyed))
+    (List.concat_map producers ~f:(fun p -> p.ios))
+    label b
+
+(** {2 The stores a directory was bound to receive}
+
+    {!not_every_store_refused}'s [expected] is derived from what the attempts rest on. Across
+    producers, that is how many stores each keyed producer was bound to attempt in a directory: a
+    {!store_ledger} accumulates both, producer by producer ({!charge}), and judges a directory where
+    its keyed producers' bound stores come to two or more ({!judge_stores}). *)
+
+type store_ledger = { mutable charged : SC.cache_io list; bound : (string, int) Hashtbl.t }
+
+let store_ledger () = { charged = []; bound = Hashtbl.create (module String) }
+
+(** [charge ledger ~dir ~bound p]: [p]'s operations join [ledger], and where [p] was keyed, the
+    [bound] stores it was bound to attempt in [dir] count toward that directory's eligibility. *)
+let charge ledger ~dir ~bound p =
+  ledger.charged <- ledger.charged @ p.ios;
+  if p.keyed then Hashtbl.update ledger.bound dir ~f:(fun n -> Option.value n ~default:0 + bound)
+
+(** [bound_in ledger ~dir]: the stores [dir]'s keyed producers were bound to attempt. *)
+let bound_in ledger ~dir = Option.value (Hashtbl.find ledger.bound dir) ~default:0
+
+(** [charged_in ledger ~dir]: the operations charged to [ledger] in [dir]. *)
+let charged_in ledger ~dir =
+  List.filter ledger.charged ~f:(fun (io : SC.cache_io) -> String.equal io.dir dir)
+
+(** [judge_stores ledger ~dir label]: {!not_every_store_refused} [label] over the charged stores in
+    [dir], expected where [dir]'s keyed producers were bound to two or more. *)
+let judge_stores ledger ~dir label =
+  not_every_store_refused ~expected:(bound_in ledger ~dir >= 2) label (charged_in ledger ~dir)

@@ -35,7 +35,8 @@
    than stored over. A crown whose validating replay is refused ([Resource_fault_injection],
    gh-ocannl-2416's shape) is not pinned. A deferred pinned replay whose final link is refused fails
    [Autotune.compile_deferred], after the call reported [Cache_replay], rather than shipping a
-   substitute. A budget-cut crown pinned by a budgeted search replays into an unbudgeted call.
+   substitute. A budget-cut crown pinned by a budgeted search replays into an unbudgeted call. Before any of it, the producer protocol the children report through
+   carries any directory, key and refusal, and refuses a malformed record.
 
    The cache absorbs a filesystem refusal by design, so every claim resting on cache operations
    follows the shared rule ([Test_utils.Cache_plant]): skipped without a concrete timing identity
@@ -111,17 +112,14 @@ let outcome_tag (r : Autotune.report) =
 let dirs_touched ios =
   List.dedup_and_sort ~compare:String.compare (List.map ios ~f:(fun (io : SC.cache_io) -> io.dir))
 
-let stores_in dir ios =
-  List.exists ios ~f:(fun (io : SC.cache_io) ->
-      String.equal io.dir dir && Option.is_none io.refusal
-      && match io.op with SC.Store -> true | SC.Lookup -> false)
+let committed_store dir (io : SC.cache_io) =
+  String.equal io.dir dir && Option.is_none io.refusal
+  && match io.op with SC.Store -> true | SC.Lookup -> false
 
-(* The committed schedule-entry stores in [dir], and the placement-decision ones. *)
-let committed ~placements dir ios =
-  List.count ios ~f:(fun (io : SC.cache_io) ->
-      String.equal io.dir dir && Option.is_none io.refusal
-      && (match io.op with SC.Store -> true | SC.Lookup -> false)
-      && Bool.equal placements (String.is_prefix io.key ~prefix:"placements-"))
+let stores_in dir ios = List.exists ios ~f:(committed_store dir)
+
+(* The committed stores in [dir] of entries of [kind]: schedule entries or placement decisions. *)
+let committed kind dir ios = List.count (Cache_plant.of_kind kind ios) ~f:(committed_store dir)
 
 (* What a child reports: one [key=value] line each, read back by [field]. *)
 let emit key value = printf "%s=%s\n" key value
@@ -129,29 +127,6 @@ let emit key value = printf "%s=%s\n" key value
 let field out key =
   List.find_map (String.split_lines out) ~f:(fun line ->
       String.chop_prefix line ~prefix:(key ^ "="))
-
-(* A child's cache operations, one [io=] line each, read back by [ios_of] as the records the parent
-   gates its claims on ([Test_utils.Cache_plant]). *)
-let emit_ios ios =
-  List.iter ios ~f:(fun (io : SC.cache_io) ->
-      printf "io=%s\t%s\t%s\t%s\n"
-        (match io.op with SC.Store -> "store" | SC.Lookup -> "lookup")
-        io.dir io.key
-        (Option.value_map io.refusal ~default:"-" ~f:(fun r ->
-             String.map r ~f:(function '\t' | '\n' -> ' ' | c -> c))))
-
-let ios_of out =
-  List.filter_map (String.split_lines out) ~f:(fun line ->
-      match Option.map (String.chop_prefix line ~prefix:"io=") ~f:(String.split ~on:'\t') with
-      | Some [ op; dir; key; refusal ] ->
-          Some
-            {
-              SC.op = (if String.equal op "store" then SC.Store else SC.Lookup);
-              dir;
-              key;
-              refusal = (if String.equal refusal "-" then None else Some refusal);
-            }
-      | Some _ | None -> None)
 
 (* --- The child modes. --- *)
 
@@ -161,7 +136,6 @@ let run_search ~ranking ~cache_dir ~tag =
     Scripted_search.search ~cache_dir ~output:qg ~tag ~measure:(measure ranking) comp
   in
   let reference = Scripted_search.untuned qg comp in
-  emit "identity" (Bool.to_string o.identity);
   emit "outcome" (outcome_tag o.report);
   emit "label" o.report.Autotune.best_label;
   emit "schedule" (schedule_text o.report);
@@ -171,36 +145,37 @@ let run_search ~ranking ~cache_dir ~tag =
   emit "dirs" (String.concat ~sep:"," (dirs_touched o.ios));
   emit "stored_pin" (Bool.to_string (stores_in pin_dir o.ios));
   emit "stored_ordinary" (Bool.to_string (stores_in ordinary_dir o.ios));
-  emit_ios o.ios;
+  Cache_plant.print_producer { Cache_plant.keyed = o.identity; ios = o.ios };
   emit "output_matches" (Bool.to_string (Array.equal Float.equal o.output reference))
 
 let run_deferred () =
   let qg, comp = chain in
   let report = ref None in
-  let (substitute, values, ios), record =
+  let (substitute, values, producer), record =
     Scripted_search.scripted ~measure:(measure `Reversed) (fun () ->
-        let ctx = Context.cpu () in
+        let root = Context.cpu () in
+        let keyed = Option.is_some (Context.timing_identity root) in
         let deferred, ios =
           SC.recording_cache_io (fun () ->
               Autotune.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:ordinary_dir
                 ~report:(fun r -> report := Some r)
-                ctx comp Ir.Indexing.Empty)
+                root comp Ir.Indexing.Empty)
         in
         let ctx, routine = Autotune.compile_deferred deferred in
         let ctx = Context.run ctx routine in
         let values = Context.get_values ctx qg.Tensor.value in
         Context.release ctx;
-        (Autotune.shipped_substitute deferred, values, ios))
+        Context.release root;
+        (Autotune.shipped_substitute deferred, values, { Cache_plant.keyed; ios }))
   in
   let r = Option.value_exn ~here:[%here] !report in
-  emit "identity" (Bool.to_string (Option.is_some (Context.timing_identity (Context.cpu ()))));
   emit "outcome" (outcome_tag r);
   emit "label" r.Autotune.best_label;
   emit "schedule" (schedule_text r);
   emit "attempts" (String.concat ~sep:";" record.Scripted_search.attempts);
   emit "windows" (Int.to_string (List.length record.Scripted_search.windows));
-  emit "dirs" (String.concat ~sep:"," (dirs_touched ios));
-  emit_ios ios;
+  emit "dirs" (String.concat ~sep:"," (dirs_touched producer.ios));
+  Cache_plant.print_producer producer;
   emit "substitute" (Bool.to_string substitute);
   emit "output_matches"
     (Bool.to_string (Array.equal Float.equal values (Scripted_search.untuned qg comp)))
@@ -219,8 +194,10 @@ let run_placements ~ranking ~cache_dir =
   let pe, comp = placement_chain in
   let shipped = ref None and contended = ref 0 and unbatched = ref 0 and unreadable = ref 0 in
   let contention = ref 0 in
-  let ios, record =
+  let producer, record =
     Scripted_search.scripted ~measure:(measure ranking) (fun () ->
+        let root = Context.cpu () in
+        let keyed = Option.is_some (Context.timing_identity root) in
         let (), ios =
           SC.recording_cache_io (fun () ->
               let ctx, _routine =
@@ -231,14 +208,14 @@ let run_placements ~ranking ~cache_dir =
                     unreadable := !unreadable + r.Autotune.timings_unreadable;
                     contention := !contention + Autotune.contention_refusals r)
                   ~on_ship:(fun s -> shipped := Some s)
-                  (Context.cpu ()) pe comp Ir.Indexing.Empty
+                  root pe comp Ir.Indexing.Empty
               in
-              Context.release ctx)
+              Context.release ctx;
+              Context.release root)
         in
-        ios)
+        { Cache_plant.keyed; ios })
   in
   let s = Option.value_exn ~here:[%here] !shipped in
-  emit "identity" (Bool.to_string (Option.is_some (Context.timing_identity (Context.cpu ()))));
   emit "arm" s.Train.ship_arm;
   emit "schedule" (Option.value_map s.Train.ship_report ~default:"none" ~f:schedule_text);
   emit "contended" (Int.to_string !contended);
@@ -246,9 +223,9 @@ let run_placements ~ranking ~cache_dir =
   emit "unreadable" (Int.to_string !unreadable);
   emit "contention" (Int.to_string !contention);
   emit "windows" (Int.to_string (List.length record.Scripted_search.windows));
-  emit "pinned" (Int.to_string (committed ~placements:false pin_dir ios));
-  emit "decisions" (Int.to_string (committed ~placements:true pin_dir ios));
-  emit_ios ios
+  emit "pinned" (Int.to_string (committed `Schedule pin_dir producer.ios));
+  emit "decisions" (Int.to_string (committed `Placement pin_dir producer.ios));
+  Cache_plant.print_producer producer
 
 let child_mode =
   match Stdlib.Sys.argv with
@@ -275,6 +252,46 @@ let () =
    replay, and an earlier control's winner would stand in for this run's. *)
 let () = List.iter [ pin_dir; ordinary_dir; legs_dir ] ~f:Scripted_search.clear_cache_dir
 
+(* --- The protocol a child reports its producer through ([Test_utils.Cache_plant]). --- *)
+
+let () =
+  let sample =
+    {
+      Cache_plant.keyed = true;
+      ios =
+        [
+          {
+            SC.op = SC.Store;
+            dir = "dir\twith\ttabs";
+            key = "key\nwith a newline";
+            refusal = Some "-";
+          };
+          { SC.op = SC.Lookup; dir = "plain"; key = "placements-k"; refusal = None };
+          { SC.op = SC.Store; dir = "\"quoted\\"; key = "k"; refusal = Some "" };
+        ];
+    }
+  in
+  let decoded out =
+    match Cache_plant.producer_of_output out with
+    | producer -> Some producer
+    | exception Failure msg ->
+        eprintf "protocol (not part of the golden): %s\n%!" msg;
+        None
+  in
+  p "the producer protocol carries tabs, newlines and a refusal reading \"-\" through, typed"
+    (Option.equal Poly.equal
+       (decoded (String.concat ~sep:"\n" ("outcome=searched" :: Cache_plant.producer_lines sample)))
+       (Some sample));
+  p_none "a malformed producer record is refused, not dropped"
+    [
+      "cache-io=store\tdir";
+      "cache-io=store\ta\tb\t-";
+      "cache-io=upsert\ta\tb\tnone";
+      "cache-io=store\ta\\q\tb\tnone";
+      "cache-keyed=yes";
+      "cache-keyed=true\ncache-keyed=false";
+    ] ~f:(fun out -> Option.is_some (decoded out))
+
 (* The children's environment: the ambient one without any pin, plus [pin] where given. *)
 let child ?pin mode =
   let ambient =
@@ -288,46 +305,30 @@ let child ?pin mode =
   let ok = Poly.equal status (Unix.WEXITED 0) in
   if not ok then Fresh_process.report ~label:mode result;
   eprintf "%s (not part of the golden):\n%s%!" mode (Fresh_process.prefixed out);
-  (ok, field out, ios_of out)
+  (ok, field out, Cache_plant.producer_of_output out)
 
 let is key value get = Option.equal String.equal (get key) (Some value)
 
-(* A claim on children's cache operations, under the shared rule ([Test_utils.Cache_plant]): skipped
-   where a child had no timing identity, waived where one of the operations it rests on was refused
-   -- and only those: the [ios] of the children it names. The unwaived store checks at the end of
-   the file keep a refusal that persists from making these a permanent skip. *)
-let rests_on ?(kind = `Any) children label b =
-  let identity = List.for_all children ~f:(fun (get, _) -> is "identity" "true" get) in
-  (* A placement A/B's children also read and write the placement-decision store: a claim on its
-     schedule pins rests on the schedule entries alone, a claim on its decision on those alone. *)
-  let consumed (io : SC.cache_io) =
-    let placement = String.is_prefix io.key ~prefix:"placements-" in
-    match kind with `Any -> true | `Schedule -> not placement | `Placement -> placement
-  in
-  Cache_plant.unless_unkeyed_or_refused ~identity
-    (List.filter (List.concat_map children ~f:snd) ~f:consumed)
-    label b
+(* A claim on children's cache operations rests on the children it names, under the shared rule
+   ([Cache_plant.rests_on]): skipped where one had no timing identity, waived where one of their
+   operations was refused. A placement A/B's children also read and write the placement-decision
+   store: a claim on its schedule pins rests on the schedule entries alone ([~kind:`Schedule]), a
+   claim on its decision on those alone. The unwaived store checks at the end of the file keep a
+   refusal that persists from making these a permanent skip. *)
+let rests_on = Cache_plant.rests_on
 
-(* The real store attempts of every child, by directory, for the unwaived checks, and whether each
-   producing child had a timing identity to key them on. *)
-let child_stores = ref []
-
-(* The schedule stores keyed producers are bound to attempt, per directory: a chain child one, a
-   placement child two (its two arms). The check judges a directory where they come to two or
-   more. *)
-let pin_stores_bound = ref 0
-let ordinary_stores_bound = ref 0
-let bound get n = if is "identity" "true" get then n else 0
+(* The children's real store attempts, for the unwaived checks, beside the schedule stores each
+   keyed child was bound to attempt in its directory: a chain child one, a placement child two (its
+   two arms). *)
+let child_stores = Cache_plant.store_ledger ()
 
 let () =
-  let record_ok, record, record_ios = child ~pin:pin_dir "--record" in
-  let control_ok, control, control_ios = child "--control" in
-  let replay_ok, replay, replay_ios = child ~pin:pin_dir "--replay" in
-  let deferred_ok, deferred, deferred_ios = child ~pin:pin_dir "--replay-deferred" in
-  child_stores := !child_stores @ record_ios @ control_ios;
-  pin_stores_bound := !pin_stores_bound + bound record 1;
-  ordinary_stores_bound := !ordinary_stores_bound + bound control 1;
-  let record' = (record, record_ios) and control' = (control, control_ios) in
+  let record_ok, record, record' = child ~pin:pin_dir "--record" in
+  let control_ok, control, control' = child "--control" in
+  let replay_ok, replay, replay' = child ~pin:pin_dir "--replay" in
+  let deferred_ok, deferred, deferred' = child ~pin:pin_dir "--replay-deferred" in
+  Cache_plant.charge child_stores ~dir:pin_dir ~bound:1 record';
+  Cache_plant.charge child_stores ~dir:ordinary_dir ~bound:1 control';
   p_all "every child ran to completion" [ record_ok; control_ok; replay_ok; deferred_ok ] ~f:Fn.id;
   p "record: the search ran, and its scripted refusals were counted"
     (is "outcome" "searched" record
@@ -343,10 +344,8 @@ let () =
   rests_on [ control' ] "control: its crown is stored in the ordinary directory, a competing winner"
     (is "stored_ordinary" "true" control);
   List.iter
-    [
-      ("replay (tune)", (replay, replay_ios)); ("replay (tune_deferred)", (deferred, deferred_ios));
-    ]
-    ~f:(fun (what, ((got, _) as got')) ->
+    [ ("replay (tune)", (replay, replay')); ("replay (tune_deferred)", (deferred, deferred')) ]
+    ~f:(fun (what, (got, got')) ->
       let claim = rests_on [ record'; got' ] in
       claim
         (what ^ ": the pinned crown is replayed")
@@ -361,8 +360,7 @@ let () =
       p
         (what ^ ": the shipped routine computes the untuned output bit for bit")
         (is "output_matches" "true" got));
-  rests_on
-    [ record'; (deferred, deferred_ios) ]
+  rests_on [ record'; deferred' ]
     "replay (tune_deferred): what shipped is the replayed crown, not a substitute"
     (is "substitute" "false" deferred);
   p "record and control: their routines compute the untuned output bit for bit"
@@ -371,13 +369,11 @@ let () =
 (* --- The placement A/B, across processes. --- *)
 
 let () =
-  let record_ok, record, record_ios = child ~pin:pin_dir "--place-record" in
-  let control_ok, control, control_ios = child "--place-control" in
-  let replay_ok, replay, replay_ios = child ~pin:pin_dir "--place-replay" in
-  child_stores := !child_stores @ record_ios @ control_ios;
-  pin_stores_bound := !pin_stores_bound + bound record 2;
-  ordinary_stores_bound := !ordinary_stores_bound + bound control 2;
-  let record' = (record, record_ios) and replay' = (replay, replay_ios) in
+  let record_ok, record, record' = child ~pin:pin_dir "--place-record" in
+  let control_ok, control, control' = child "--place-control" in
+  let replay_ok, replay, replay' = child ~pin:pin_dir "--place-replay" in
+  Cache_plant.charge child_stores ~dir:pin_dir ~bound:2 record';
+  Cache_plant.charge child_stores ~dir:ordinary_dir ~bound:2 control';
   p_all "placements: every child ran to completion" [ record_ok; control_ok; replay_ok ] ~f:Fn.id;
   p "placements: unpinned, the reversed ranking ships arm B"
     (is "arm" "B" control && is "contended" "0" control);
@@ -403,12 +399,12 @@ let () =
      same "contended" && same "unbatched" && same "unreadable");
   (* It rests on the evidence the replay read -- the recording's arm pins, published, and their
      replay -- and on the replay's own placement-decision operations. *)
-  Cache_plant.unless_unkeyed_or_refused
-    ~identity:(is "identity" "true" record && is "identity" "true" replay)
-    (List.filter (record_ios @ replay_ios) ~f:(fun (io : SC.cache_io) ->
-         not (String.is_prefix io.key ~prefix:"placements-"))
-    @ List.filter replay_ios ~f:(fun (io : SC.cache_io) ->
-        String.is_prefix io.key ~prefix:"placements-"))
+  rests_on
+    [
+      Cache_plant.only `Schedule record';
+      Cache_plant.only `Schedule replay';
+      Cache_plant.only `Placement replay';
+    ]
     "placements: reading the same evidence, the replay records no decision either"
     (is "decisions" "0" replay);
   rests_on ~kind:`Schedule [ record'; replay' ]
@@ -785,12 +781,10 @@ let () =
    only skipping the claims resting on it. --- *)
 
 let () =
-  let in_dir dir ios = List.filter ios ~f:(fun (io : SC.cache_io) -> String.equal io.dir dir) in
-  Cache_plant.not_every_store_refused ~expected:(!pin_stores_bound >= 2)
-    "the pin directory: the children's stores were not all refused" (in_dir pin_dir !child_stores);
-  Cache_plant.not_every_store_refused ~expected:(!ordinary_stores_bound >= 2)
-    "the ordinary directory: the controls' stores were not all refused"
-    (in_dir ordinary_dir !child_stores);
+  Cache_plant.judge_stores child_stores ~dir:pin_dir
+    "the pin directory: the children's stores were not all refused";
+  Cache_plant.judge_stores child_stores ~dir:ordinary_dir
+    "the ordinary directory: the controls' stores were not all refused";
   Cache_plant.not_every_store_refused ~expected:keyed
     "the legs' directory: the in-process legs' stores were not all refused"
-    (in_dir legs_dir !leg_ios)
+    (List.filter !leg_ios ~f:(fun (io : SC.cache_io) -> String.equal io.dir legs_dir))
