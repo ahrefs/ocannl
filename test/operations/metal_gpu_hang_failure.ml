@@ -98,10 +98,10 @@ let scenario () =
   let before = plain ~first_id:9_000 ~name:"before" ctx in
   let x, o = stalling ~first_id:9_100 ~name:"stalling" in
   let recoveries = recovery_count () in
+  (* Linked before the stall's watchdog is armed, so compiling does not count against it. *)
+  let linked = Ll_test.link ~ctx ~name:"stalling" o in
   arm_watchdog ~seconds:stall_watchdog_s;
-  let run_ctx, _routine =
-    Ll_test.run_routine ~ctx ~name:"stalling" o ~seed:[ (x, Ll_test.blank n) ]
-  in
+  let run_ctx = Ll_test.run_linked linked ~seed:[ (x, Ll_test.blank n) ] in
   (* The wait polls the device between slices of OCaml code, so the handler's exception ends it. *)
   Stdlib.Sys.set_signal Stdlib.Sys.sigalrm (Signal_handle (fun _ -> raise Still_waiting));
   ignore (Unix.alarm kill_bound_s : int);
