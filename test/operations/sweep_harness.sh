@@ -152,7 +152,7 @@ credential_free() { # record min
 # an inherited one would rewrite a unit's log without appearing at any call site.
 # The nested sweep's own variables are neutralized at `run_sweep_args`, which is
 # where its environment is built.
-unset SWEEP_TEST_CALLS SWEEP_TEST_ENV_CALLS SWEEP_TEST_WAIT_PREFIX SWEEP_TEST_OPAM_RC \
+unset SWEEP_TEST_CC_REPLACED SWEEP_TEST_CALLS SWEEP_TEST_ENV_CALLS SWEEP_TEST_WAIT_PREFIX SWEEP_TEST_OPAM_RC \
   SWEEP_TEST_OPAM_OUT SWEEP_TEST_OPAM_OUT_CC SWEEP_TEST_OPAM_OUT_MULTIDEV_CC \
   SWEEP_TEST_OPAM_OUT_METAL SWEEP_TEST_LOCAL_BOX SWEEP_TEST_JOBS \
   SWEEP_TEST_OPAM_SERIAL_RED SWEEP_TEST_OPAM_OUT_SERIAL SWEEP_TEST_OPAM_OUT_RETRY \
@@ -554,7 +554,8 @@ exit "${SWEEP_TEST_OPAM_RC:-0}"
 EOF
 chmod +x "$fake_bin/opam"
 # The host toolchain a unit reads before and after its suite (toolchain_reading_cmd): the suite
-# call above replaces it by creating SWEEP_TEST_CC_REPLACED. xcodebuild is a constant.
+# call above replaces it by creating SWEEP_TEST_CC_REPLACED. xcodebuild is a constant, beside the
+# warning it prints under a fresh pid each time, which is no part of the reading.
 cat >"$fake_bin/cc" <<'EOF'
 #!/bin/sh
 if [ -n "${SWEEP_TEST_CC_REPLACED:-}" ] && [ -e "$SWEEP_TEST_CC_REPLACED" ]; then
@@ -563,7 +564,11 @@ else
   echo 'fixture cc 1.0'
 fi
 EOF
-printf '#!/bin/sh\necho fixture xcode\n' >"$fake_bin/xcodebuild"
+cat >"$fake_bin/xcodebuild" <<'EOF'
+#!/bin/sh
+echo "xcodebuild[$$:1] a warning" >&2
+echo 'fixture xcode'
+EOF
 chmod +x "$fake_bin/cc" "$fake_bin/xcodebuild"
 # The device probe's stand-in for bin/device_props (gh-ocannl-1252; OCANNL_TOOL_SWEEP_DEVICE_PROBE):
 # each query is a line of SWEEP_TEST_PROBE_CALLS (its directory and argv), and the Nth query hangs
@@ -3709,8 +3714,11 @@ serial_red=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT=$environment_failure \
   SWEEP_TEST_OPAM_SERIAL_RED='@test/runtest-serial-probe' \
   SWEEP_TEST_OPAM_OUT_SERIAL='File "test/dune", line 2, characters 7-28:
 2 |  (alias runtest-serial-probe)
-Error: the claim itself' run_sweep_backend metal --target serial-probe)
+Error: the claim itself
+host-toolchain after: a line of the rerun' run_sweep_backend metal --target serial-probe)
 grep -q 'm4-max/metal: fail ' <<<"$serial_red"
+# The toolchain's readings are the suite's, so a line the rerun appends is neither of them.
+absent 'HOST TOOLCHAIN CHANGED' <<<"$serial_red"
 # One dune call per stanza, so each has its own verdict; sorted, after the unit and its RTC context.
 [ "$(tail -7 "$calls" | sed -n '1p')" = 'exec -- dune runtest serial-probe' ]
 [ "$(tail -7 "$calls" | sed -n '2p')" = 'exec -- dune build @arrayjit/test/runtest-test_metal_compile_options --force' ]

@@ -676,7 +676,7 @@ environment_red() { # log backend
     environment_log_refusal "$1" >/dev/null && return 0
   fi
   window_red "$1" && return 0
-  toolchain_changed "$1" && return 0
+  toolchain_changed && return 0
   return 1
 }
 
@@ -685,27 +685,28 @@ environment_red() { # log backend
 # it. A compiler replaced in between (an App Store Xcode update, an apt upgrade) fails whatever
 # kernels were compiling under it, with a missing header or an unspawnable compiler, at no fault of
 # the code. The host-capability record cannot say so: it is one reading, and carries no version.
-# macOS's `cc` is a shim at a fixed path, so there the SDK and the Xcode build are read as well. A
-# tool that fails contributes its error text: a half-replaced toolchain reads as a different one.
+# macOS's `cc` is a shim at a fixed path, so there the SDK and the Xcode build are read as well.
+# Only what a tool prints on success is compared: xcodebuild's warnings carry a time and a pid, and
+# would make every reading a new toolchain. One that fails reads as `failed`, a difference by itself.
 toolchain_reading_cmd() { # before|after
   printf 'printf "host-toolchain %s: %%s\\n" "$(%s)"; ' "$1" \
-    'c=$(command -v cc) && printf "cc=%s (%s)" "$(realpath "$c" 2>/dev/null || echo "$c")" "$(cc --version 2>&1 | head -n 1)" || printf "cc=none"; if [ "$(uname)" = Darwin ]; then printf "; sdk=%s; xcode=%s" "$(realpath "$(xcrun --show-sdk-path 2>/dev/null)" 2>/dev/null)" "$(xcodebuild -version 2>&1 | paste -s -d " " -)"; fi'
+    'if c=$(command -v cc); then v=$(cc --version 2>/dev/null) || v=failed; printf "cc=%s (%s)" "$(realpath "$c" 2>/dev/null || echo "$c")" "$(echo "$v" | head -n 1)"; else printf "cc=none"; fi; if [ "$(uname)" = Darwin ]; then s=$(xcrun --show-sdk-path 2>/dev/null) && s=$(realpath "$s" 2>/dev/null) || s=failed; x=$(xcodebuild -version 2>/dev/null) || x=failed; printf "; sdk=%s; xcode=%s" "$s" "$(echo "$x" | paste -s -d " " -)"; fi'
 }
 
-# The first `before` and the last `after`: what the suite prints in between is not the sweep's.
-toolchain_reading() { # log before|after
-  local pick='1p'
-  [ "$2" = before ] || pick='$p'
-  sed -n "s/^host-toolchain $2: //p" "$1" 2>/dev/null | sed -n "$pick"
+# The unit's two readings, taken from its log the moment its suite ends (run_unit) and kept: the
+# serial rerun appends to the same log, and its tests may print such a line. The first `before` and
+# the last `after` for the same reason -- what the suite prints in between is not the sweep's.
+TOOLCHAIN_BEFORE=
+TOOLCHAIN_AFTER=
+read_toolchain() { # log
+  TOOLCHAIN_BEFORE=$(sed -n 's/^host-toolchain before: //p' "$1" 2>/dev/null | sed -n 1p)
+  TOOLCHAIN_AFTER=$(sed -n 's/^host-toolchain after: //p' "$1" 2>/dev/null | sed -n '$p')
 }
 
 # Both readings there and different. A unit that ended before its second one has no answer, and no
 # answer is not a change.
-toolchain_changed() { # log
-  local before after
-  before=$(toolchain_reading "$1" before)
-  after=$(toolchain_reading "$1" after)
-  [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ]
+toolchain_changed() {
+  [ -n "$TOOLCHAIN_BEFORE" ] && [ -n "$TOOLCHAIN_AFTER" ] && [ "$TOOLCHAIN_BEFORE" != "$TOOLCHAIN_AFTER" ]
 }
 
 # Successful forced full-suite units are the only runs from which absence of a
@@ -2822,6 +2823,7 @@ run_unit() { # machine backend host
   fi
 
   elapsed=$(( $(date +%s) - started ))
+  read_toolchain "$log"
   # A unit whose box's GPU tokens stayed taken past its wait never started its suite: a `skip`,
   # like a box another lane holds -- nothing was tested and nothing failed -- naming the batches that
   # held the tokens, read the moment the wait ended (gh-ocannl-1177). Never run anyway: that is the
@@ -2945,10 +2947,10 @@ run_unit() { # machine backend host
   # bisect, and leaves the cursor alone, as a timeout does -- recorded, it would stand as the
   # predecessor of the next sweep's red and cost a real regression its bisect range. What stayed red
   # on the serial rerun is named there, and the next sweep judges it under one toolchain.
-  if [ "$outcome" = fail ] && toolchain_changed "$log"; then
-    say "  $machine/$backend: HOST TOOLCHAIN CHANGED during the unit -- not judged as a regression, no bisect; the serial rerun above ran under the new one:"
-    say "    was: $(toolchain_reading "$log" before)"
-    say "    now: $(toolchain_reading "$log" after)"
+  if [ "$outcome" = fail ] && toolchain_changed; then
+    say "  $machine/$backend: HOST TOOLCHAIN CHANGED during the unit -- not judged as a regression, no bisect:"
+    say "    was: $TOOLCHAIN_BEFORE"
+    say "    now: $TOOLCHAIN_AFTER"
   else
     sweep_state_update "$machine" "$backend" "$outcome" "${WRITTEN_FINGERPRINT:-}" "$log"
     [ -z "${SWEEP_STATE_PASSED_AT:-}" ] ||
