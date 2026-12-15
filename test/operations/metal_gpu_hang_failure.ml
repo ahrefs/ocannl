@@ -36,8 +36,12 @@ let backend_name = Context.backend_name ctx
 let leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name ()
 
 (* How long the wait over the never-ending kernel is given for the OS to kill it: several times the
-   ~3 s a kill took where the watchdog fired (gh-ocannl-2082). *)
-let kill_bound_s = 20
+   ~3 s a kill took where the watchdog fired (gh-ocannl-2082). [stall_watchdog_s] bounds the process
+   from that kernel's dispatch to its exit, should the wait itself not return. Both stay far below
+   the 40 s without a check-in after which macOS kills WindowServer, and the login session with it:
+   see metal_wait_bound_real_hang. *)
+let kill_bound_s = 10
+let stall_watchdog_s = 25
 
 (* The OS-side readings, fail-closed: test/support/gpu_recovery.ml. *)
 let recovery_count = Gpu_recovery.recovery_count
@@ -89,10 +93,12 @@ let raised f =
   | exception e -> Some (Exn.to_string e)
 
 let scenario () =
-  arm_watchdog ~seconds:(kill_bound_s + 100);
+  (* The whole run's bound; the stall has its own below. *)
+  arm_watchdog ~seconds:120;
   let before = plain ~first_id:9_000 ~name:"before" ctx in
   let x, o = stalling ~first_id:9_100 ~name:"stalling" in
   let recoveries = recovery_count () in
+  arm_watchdog ~seconds:stall_watchdog_s;
   let run_ctx, _routine =
     Ll_test.run_routine ~ctx ~name:"stalling" o ~seed:[ (x, Ll_test.blank n) ]
   in

@@ -2133,7 +2133,9 @@ files.
   real expiry and mark run on a finite kernel against a zero bound
   (`test/operations/wait_bound_device_wedged`, multidev_cc and Metal).
   A real, unreported hang meets the bound in `slow-metal_wait_bound_real_hang` (gh-ocannl-2139): a
-  search over a 10^18-addition reduction, through a driver that only records its waits. On
+  search over a 10^18-addition reduction, through a driver that records the 60 s the tuner asks for
+  and gives the production wait 10 s, so the stall stays under WindowServer's 40 s watchdog
+  (backend-dialects-and-idents.md). With the full bound, on
   mac-studio (macOS 27.2.1, whose watchdog does not fire) on 2026-11-18 the first candidate's warmup
   expired at 60.0 s, the search ended `Search_died` with one `wait_bound` decline, and the next
   process's GPU work completed. On a GPU backend every report also carries the baseline's

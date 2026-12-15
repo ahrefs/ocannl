@@ -6913,7 +6913,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   slow aliases; it is not a duration prediction. The former cold Metal sweep unit took about
   10.4 ks before the widen oracle joined at 612 s of action work, leaving roughly an hour
   of headroom at four hours. Parallel action times need not add to wall time. The separate
-  `slow-metal_gpu_hang_failure` probe gives the OS 20 s to kill its kernel; that cost fits the
+  `slow-metal_gpu_hang_failure` probe gives the OS 10 s to kill its kernel; that cost fits the
   budget but is not evidence of completed training. The per-box timing evidence is in staging#1819.
   Test-run GPU batches reaching slow or training aliases rely on the run cap by default. On tuf,
   a combined cc `build @runtest @train` reaches Metal and CUDA stanzas through `@runtest`, so it
