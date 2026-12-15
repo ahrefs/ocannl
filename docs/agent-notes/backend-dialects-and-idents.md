@@ -81,13 +81,14 @@ files.
   `Blend_serial_loop`, Metal blends speculable float selects ONLY inside single-threaded
   serial-loop kernels (`Low_level.is_serial_loop_kernel`: >=1 `Serial` loop and no
   `Grid`/`Workgroup`/`Workgroup_reduce` loops) and keeps parallel GPU kernels short-circuiting with
-  `?:`. In AIR (Metal Toolchain 32023.922, `mac-studio` M4 Max and `macbook-pro` M4 Pro), parallel
-  loaded `?:` keeps `1 br i1` per hand-built census leg (`branchless_select`, gh-ocannl-1828;
-  whole-function AIR check returns `false` on `bs_where_zero`), a load-free arm
-  (`bs_register_gate`) already compiles under plain `?:` to an AIR function with `0` conditional
-  branches and a `select` instruction, and `Blend_serial_loop` removes the select branch in
-  serial-loop kernels (`bs_serial_loop_select`: `0` non-loop conditional branches + `select` in
-  AIR; `bs_pool_inlined`: `0` branches on its select lines). Exclusive `mac-studio` (M4 Max)
+  `?:`. In AIR (Metal Toolchain 32023.922 on `mac-studio` M4 Max and `macbook-pro` M4 Pro, and
+  32023.928 on `mac-studio`), parallel loaded `?:` keeps `1 br i1` per hand-built census leg
+  (`branchless_select`, gh-ocannl-1828; whole-function AIR check returns `false` on
+  `bs_where_zero`), a load-free arm (`bs_register_gate`) already compiles under plain `?:` to an
+  AIR function with `0` conditional branches and a `select` instruction, and `Blend_serial_loop`
+  removes the select branch in serial-loop kernels (`bs_serial_loop_select`: `0` non-loop
+  conditional branches + `select` in AIR; `bs_pool_inlined`: `0` branches on its select lines).
+  Exclusive `mac-studio` (M4 Max)
   measurements (`bench_metal_select`, `BENCH_RETIME_CALLS=8`, exact 4-arm balance; calling an
   effect resolved outside control when `resolved=true` and its `[lo, hi]` does not overlap the
   paired control's `[lo, hi]`) show why the policy splits on serial vs parallel kernels. On

@@ -465,9 +465,9 @@ let air_function_branch_free_select ?(patterns = [ " ? " ]) ?(allow_loop_back_ed
    loop pipelining and costs even at 0% active) and keeping short-circuiting [?:] in parallel GPU
    kernels (where keeping [?:] outperforms eager blending on sparse, uniform-false and causal-mask
    loaded-arm inputs on M4 Max, while AGX machine-code lowering itself is unobserved without a
-   disassembler). In AIR (Metal Toolchain 32023.922, mac-studio M4 Max), a parallel [Grid] select
-   whose arm loads device memory keeps [1 br i1] on each of the four hand-built legs, while a
-   parallel load-free arm ([bs_register_gate]) already compiles to an AIR function with [0]
+   disassembler). In AIR (Metal Toolchains 32023.922 and 32023.928, mac-studio M4 Max), a parallel
+   [Grid] select whose arm loads device memory keeps [1 br i1] on each of the four hand-built legs,
+   while a parallel load-free arm ([bs_register_gate]) already compiles to an AIR function with [0]
    conditional branches and a [select] instruction, and a single-threaded serial-loop loaded arm
    ([bs_serial_loop_select]) blends to [0] conditional branches and a [select] instruction. The
    realistic pool kernel's [?:] lines, whose anchor (as on CUDA) also holds the window loops' index
@@ -480,7 +480,7 @@ let air_function_branch_free_select ?(patterns = [ " ? " ]) ?(allow_loop_back_ed
    debug locations) whenever the Metal Toolchain is present. *)
 let air_boundary = "gh-ocannl-2400"
 let air_branches = 1
-let air_pinned_toolchains = [ "32023.922" ]
+let air_pinned_toolchains = [ "32023.922"; "32023.928" ]
 let air_census_runs () = on_air && Result.is_ok (Lazy.force metal_toolchain)
 let air_leg = Verdict.leg ~when_:on_air ~on:backend_name ()
 
