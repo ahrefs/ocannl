@@ -668,12 +668,44 @@ unit_memory() { # machine backend
 # printed -- and this repository's own sweep harness prints refusal fixtures when it fails, so a
 # local cc unit whose harness went red read as environment-red and was rerun instead of reported.
 # The collected window needs no such gate: only a remote GPU unit has one (window_sidecar).
+#
+# Nor does a host toolchain replaced under the unit (toolchain_changed), which any unit can meet:
+# the two readings are the sweep's own, taken outside the suite.
 environment_red() { # log backend
   if ! box_jobs_cpu_backend "$(unit_backend "$2")"; then
     environment_log_refusal "$1" >/dev/null && return 0
   fi
   window_red "$1" && return 0
+  toolchain_changed "$1" && return 0
   return 1
+}
+
+# The host C toolchain's identity as one `host-toolchain <when>: ` log line, emitted as shell text
+# for the machine that owns the worktree: test_cmd takes one reading before the suite and one after
+# it. A compiler replaced in between (an App Store Xcode update, an apt upgrade) fails whatever
+# kernels were compiling under it, with a missing header or an unspawnable compiler, at no fault of
+# the code. The host-capability record cannot say so: it is one reading, and carries no version.
+# macOS's `cc` is a shim at a fixed path, so there the SDK and the Xcode build are read as well. A
+# tool that fails contributes its error text: a half-replaced toolchain reads as a different one.
+toolchain_reading_cmd() { # before|after
+  printf 'printf "host-toolchain %s: %%s\\n" "$(%s)"; ' "$1" \
+    'c=$(command -v cc) && printf "cc=%s (%s)" "$(realpath "$c" 2>/dev/null || echo "$c")" "$(cc --version 2>&1 | head -n 1)" || printf "cc=none"; if [ "$(uname)" = Darwin ]; then printf "; sdk=%s; xcode=%s" "$(realpath "$(xcrun --show-sdk-path 2>/dev/null)" 2>/dev/null)" "$(xcodebuild -version 2>&1 | paste -s -d " " -)"; fi'
+}
+
+# The first `before` and the last `after`: what the suite prints in between is not the sweep's.
+toolchain_reading() { # log before|after
+  local pick='1p'
+  [ "$2" = before ] || pick='$p'
+  sed -n "s/^host-toolchain $2: //p" "$1" 2>/dev/null | sed -n "$pick"
+}
+
+# Both readings there and different. A unit that ended before its second one has no answer, and no
+# answer is not a change.
+toolchain_changed() { # log
+  local before after
+  before=$(toolchain_reading "$1" before)
+  after=$(toolchain_reading "$1" after)
+  [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ]
 }
 
 # Successful forced full-suite units are the only runs from which absence of a
@@ -1238,6 +1270,7 @@ test_cmd() { # backend wt [jobs [host]]
   printf 'rm -rf "%s" && mkdir -p "%s" || exit 126; ' "$(verdict_records_dir "$wt")" \
     "$(verdict_records_dir "$wt")"
   verdict_records_env "$wt"
+  toolchain_reading_cmd before
   # Dune's alias --force does not reliably invalidate ppx_expect inline tests.
   # A forced pass therefore starts from an empty build tree, under the worktree
   # lock already held on both local and remote paths. Failure to establish that
@@ -1298,6 +1331,7 @@ test_cmd() { # backend wt [jobs [host]]
   else
     printf 'rc2=0; '
   fi
+  toolchain_reading_cmd after
   # The host-capability record the suite just ran under (gh-ocannl-1038): every test's
   # configuration carries it, so the full suite rebuilds it on THIS box, and copying it into the
   # log is what lets sweep_state_update say when a box lost a capability between two sweeps. The
@@ -2883,8 +2917,9 @@ run_unit() { # machine backend host
   esac
   # Only a `fail` can be environment-red: a `timeout` had its process group
   # destroyed and may still hold the box, and an `error` never reached dune.
-  # Gated inside on the signature table AND on the collected window, so a red
-  # whose failures are the tests' own gets no second run.
+  # Gated inside on the signature table, the collected window and the host
+  # toolchain's two readings, so a red whose failures are the tests' own gets
+  # no second run.
   case $outcome in
     fail) serial_rerun "$backend" "$host" "$wt" "$log" "$machine/$backend" "${path_prefix:-}" ;;
   esac
@@ -2906,9 +2941,19 @@ run_unit() { # machine backend host
   case $outcome in
     fail | timeout | error) sweep_fingerprint_write "$log" "$machine/$backend" ;;
   esac
-  sweep_state_update "$machine" "$backend" "$outcome" "${WRITTEN_FINGERPRINT:-}" "$log"
-  [ -z "${SWEEP_STATE_PASSED_AT:-}" ] ||
-    say_bisect "$machine/$backend" "${host:-$machine}" "$backend" "$SWEEP_STATE_PASSED_AT" "$log"
+  # A red across two host toolchains is no verdict on the commit: it claims no regression, offers no
+  # bisect, and leaves the cursor alone, as a timeout does -- recorded, it would stand as the
+  # predecessor of the next sweep's red and cost a real regression its bisect range. What stayed red
+  # on the serial rerun is named there, and the next sweep judges it under one toolchain.
+  if [ "$outcome" = fail ] && toolchain_changed "$log"; then
+    say "  $machine/$backend: HOST TOOLCHAIN CHANGED during the unit -- not judged as a regression, no bisect; the serial rerun above ran under the new one:"
+    say "    was: $(toolchain_reading "$log" before)"
+    say "    now: $(toolchain_reading "$log" after)"
+  else
+    sweep_state_update "$machine" "$backend" "$outcome" "${WRITTEN_FINGERPRINT:-}" "$log"
+    [ -z "${SWEEP_STATE_PASSED_AT:-}" ] ||
+      say_bisect "$machine/$backend" "${host:-$machine}" "$backend" "$SWEEP_STATE_PASSED_AT" "$log"
+  fi
   # After the LAST guarded leg (the RTC context and the serial rerun append to the log too), so a
   # guard refused to any of them is reported, not only one refused to the suite.
   say_unguarded "$log" "$machine/$backend"
