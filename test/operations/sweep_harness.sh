@@ -152,7 +152,7 @@ credential_free() { # record min
 # an inherited one would rewrite a unit's log without appearing at any call site.
 # The nested sweep's own variables are neutralized at `run_sweep_args`, which is
 # where its environment is built.
-unset SWEEP_TEST_CALLS SWEEP_TEST_ENV_CALLS SWEEP_TEST_WAIT_PREFIX SWEEP_TEST_OPAM_RC \
+unset SWEEP_TEST_CC_REPLACED SWEEP_TEST_CALLS SWEEP_TEST_ENV_CALLS SWEEP_TEST_WAIT_PREFIX SWEEP_TEST_OPAM_RC \
   SWEEP_TEST_OPAM_OUT SWEEP_TEST_OPAM_OUT_CC SWEEP_TEST_OPAM_OUT_MULTIDEV_CC \
   SWEEP_TEST_OPAM_OUT_METAL SWEEP_TEST_LOCAL_BOX SWEEP_TEST_JOBS \
   SWEEP_TEST_OPAM_SERIAL_RED SWEEP_TEST_OPAM_OUT_SERIAL SWEEP_TEST_OPAM_OUT_RETRY \
@@ -493,6 +493,8 @@ case " $* " in
   # forced red units below need the suite itself to be what fails.
   *" dune clean "*) exit 0 ;;
 esac
+# The host toolchain replaced while the suite runs (the fake cc below).
+[ -z "${SWEEP_TEST_CC_REPLACED:-}" ] || : >"$SWEEP_TEST_CC_REPLACED"
 # The suite leg's hung test: SWEEP_TEST_OPAM_HANG seconds (hang_test above).
 if [ -n "${SWEEP_TEST_OPAM_HANG:-}" ]; then
   case " $* " in
@@ -551,6 +553,23 @@ fi
 exit "${SWEEP_TEST_OPAM_RC:-0}"
 EOF
 chmod +x "$fake_bin/opam"
+# The host toolchain a unit reads before and after its suite (toolchain_reading_cmd): the suite
+# call above replaces it by creating SWEEP_TEST_CC_REPLACED. xcodebuild is a constant, beside the
+# warning it prints under a fresh pid each time, which is no part of the reading.
+cat >"$fake_bin/cc" <<'EOF'
+#!/bin/sh
+if [ -n "${SWEEP_TEST_CC_REPLACED:-}" ] && [ -e "$SWEEP_TEST_CC_REPLACED" ]; then
+  echo 'fixture cc 2.0'
+else
+  echo 'fixture cc 1.0'
+fi
+EOF
+cat >"$fake_bin/xcodebuild" <<'EOF'
+#!/bin/sh
+echo "xcodebuild[$$:1] a warning" >&2
+echo 'fixture xcode'
+EOF
+chmod +x "$fake_bin/cc" "$fake_bin/xcodebuild"
 # The device probe's stand-in for bin/device_props (gh-ocannl-1252; OCANNL_TOOL_SWEEP_DEVICE_PROBE):
 # each query is a line of SWEEP_TEST_PROBE_CALLS (its directory and argv), and the Nth query hangs
 # where SWEEP_TEST_PROBE_HANG_AT lists N, its pid beside the record, as a wedged device's never
@@ -991,6 +1010,7 @@ run_sweep_args() {
     "OCANNL_TOOL_SWEEP_CAP=${SWEEP_TEST_UNIT_CAP:-}" \
     "OCANNL_TOOL_SWEEP_TEST_CAP=${SWEEP_TEST_TEST_CAP:-}" \
     "OCANNL_TOOL_SWEEP_STREAK_MIN=${SWEEP_TEST_STREAK_MIN:-}" \
+    "SWEEP_TEST_CC_REPLACED=${SWEEP_TEST_CC_REPLACED:-}" \
     "SWEEP_TEST_OPAM_HANG=${SWEEP_TEST_OPAM_HANG:-}" \
     "SWEEP_TEST_OPAM_HANG_PID=${SWEEP_TEST_OPAM_HANG_PID:-}" \
     "SWEEP_TEST_OPAM_HANG_SERIAL=${SWEEP_TEST_OPAM_HANG_SERIAL:-}" \
@@ -1308,6 +1328,54 @@ grep -qxF "  m4-max/cc: bisect on m4-max: OCANNL_BACKEND=cc tools/test-run.sh bi
 grep -qxF '  m4-max/cc: bisect: left out, no stanza found for: [File "test/bisect_elsewhere.ml", line 3]' \
   <<<"$bisect_red"
 absent 'NEW-UNDER-CONFIG' <<<"$bisect_red"
+
+# A host toolchain replaced during the unit (sweep 20261215T094426Z: Xcode 27.3 landing under the cc
+# suite): the two readings differ, so the red -- a CPU unit's too -- gets its serial rerun and is
+# called neither a regression nor bisected, whether the rerun clears it or not. Nor does it move the
+# cursor: the next red under ONE toolchain still has the green as its predecessor and its bisect
+# range. That last red also prints a reading of its own, which is the suite's text and not the
+# sweep's. A green across a replacement says nothing. Its own target scope, as above.
+toolchain_green=$(SWEEP_TEST_CC_REPLACED=$tmp/cc-replaced-green run_sweep_args --target toolchain-probe)
+grep -q 'm4-max/cc: incremental-pass' <<<"$toolchain_green"
+absent 'HOST TOOLCHAIN CHANGED' <<<"$toolchain_green"
+toolchain_good=$(git -C "$main" rev-parse HEAD)
+printf 'after the toolchain green\n' >"$main/test/bisect_range.txt"
+git -C "$main" add test/bisect_range.txt
+git -C "$main" commit -qm 'a commit after the toolchain green'
+git -C "$main" push -q origin master
+toolchain_bad=$(git -C "$main" rev-parse HEAD)
+: >"$calls"
+toolchain_cleared=$(SWEEP_TEST_CC_REPLACED=$tmp/cc-replaced-cleared SWEEP_TEST_OPAM_RC=1 \
+  SWEEP_TEST_OPAM_OUT=$state_failure run_sweep_args --target toolchain-probe)
+grep -q '^  m4-max/cc: fail ' <<<"$toolchain_cleared"
+grep -q '^  m4-max/cc: environment-red, 1 stanzas and 0 directory fallbacks rerun at -j 1' \
+  <<<"$toolchain_cleared"
+grep -qx '  m4-max/cc: serial rerun: all clean' <<<"$toolchain_cleared"
+grep -q '^  m4-max/cc: HOST TOOLCHAIN CHANGED during the unit -- not judged as a regression, no bisect' \
+  <<<"$toolchain_cleared"
+grep -q '^    was: cc=.*(fixture cc 1\.0)' <<<"$toolchain_cleared"
+grep -q '^    now: cc=.*(fixture cc 2\.0)' <<<"$toolchain_cleared"
+absent 'REGRESSION OR FIX DID NOT TAKE' <<<"$toolchain_cleared"
+absent 'bisect on ' <<<"$toolchain_cleared"
+# Once: the suite, then the one failing stanza.
+[ "$(cat "$calls")" = 'exec -- dune runtest toolchain-probe
+exec -- dune build -j 1 @test/runtest-state-probe' ]
+toolchain_still=$(SWEEP_TEST_CC_REPLACED=$tmp/cc-replaced-still SWEEP_TEST_OPAM_RC=1 \
+  SWEEP_TEST_OPAM_OUT=$state_failure SWEEP_TEST_OPAM_SERIAL_RED='@test/runtest-state-probe' \
+  run_sweep_args --target toolchain-probe)
+grep -qx '  m4-max/cc: serial rerun: still red: @test/runtest-state-probe' <<<"$toolchain_still"
+grep -q '^  m4-max/cc: HOST TOOLCHAIN CHANGED' <<<"$toolchain_still"
+absent 'REGRESSION OR FIX DID NOT TAKE' <<<"$toolchain_still"
+absent 'bisect on ' <<<"$toolchain_still"
+toolchain_steady=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$state_failure
+host-toolchain before: a line of the suite
+host-toolchain after: another" run_sweep_args --target toolchain-probe)
+absent 'HOST TOOLCHAIN CHANGED' <<<"$toolchain_steady"
+absent 'serial rerun' <<<"$toolchain_steady"
+grep -q 'm4-max/cc: REGRESSION OR FIX DID NOT TAKE -- previous verdict was incremental-pass' \
+  <<<"$toolchain_steady"
+grep -qxF "  m4-max/cc: bisect on m4-max: OCANNL_BACKEND=cc tools/test-run.sh bisect $toolchain_good $toolchain_bad @test/runtest-state-probe" \
+  <<<"$toolchain_steady"
 
 # A stanza added after the green never ran there (gh-ocannl-2607): it is NEW-UNDER-CONFIG, a first
 # run in this configuration rather than a regression, and stays out of the bisect, whose good end
@@ -3646,8 +3714,11 @@ serial_red=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT=$environment_failure \
   SWEEP_TEST_OPAM_SERIAL_RED='@test/runtest-serial-probe' \
   SWEEP_TEST_OPAM_OUT_SERIAL='File "test/dune", line 2, characters 7-28:
 2 |  (alias runtest-serial-probe)
-Error: the claim itself' run_sweep_backend metal --target serial-probe)
+Error: the claim itself
+host-toolchain after: a line of the rerun' run_sweep_backend metal --target serial-probe)
 grep -q 'm4-max/metal: fail ' <<<"$serial_red"
+# The toolchain's readings are the suite's, so a line the rerun appends is neither of them.
+absent 'HOST TOOLCHAIN CHANGED' <<<"$serial_red"
 # One dune call per stanza, so each has its own verdict; sorted, after the unit and its RTC context.
 [ "$(tail -7 "$calls" | sed -n '1p')" = 'exec -- dune runtest serial-probe' ]
 [ "$(tail -7 "$calls" | sed -n '2p')" = 'exec -- dune build @arrayjit/test/runtest-test_metal_compile_options --force' ]

@@ -7217,6 +7217,14 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   unit's first minute, after two `TimeSync` host resumes overnight). VRAM was not the limit: under WSL2 the card oversubscribes into host memory (a
   probe held 28.9 GB of a 12 GB RTX 5070 Ti and the test still passed beside it), 48 concurrent
   copies of the test peaked at 8.1 GB with no refusal, and alone it passes adding 155 MiB.
+- **A host toolchain replaced under a unit is the trigger a CPU unit can have too.** Every unit logs
+  two `host-toolchain before:` / `after:` readings around its suite (`toolchain_reading_cmd` in
+  `tools/sweep.sh`: the resolved `cc` and its version, plus the SDK and the Xcode build on macOS).
+  Where they differ, a `fail` gets the serial rerun, and the summary says `HOST TOOLCHAIN CHANGED`
+  with both readings instead of a regression and its bisect. The run that asked for it is sweep
+  20261215T094426Z: the App Store replaced Xcode three minutes into mac-studio's cc unit, five
+  stanzas failed on `'stdio.h' file not found` and one on clang's `posix_spawn failed`, and all six
+  passed unchanged afterwards. The unit's `host-capability:` lines are one reading, taken at its end.
 - **A burst is common, and which ones cost a stanza is a thing to observe, not to infer from the
   call site.** A per-boot census of rog-nv's journal on 2026-09-17 found three bursts since
   2026-09-01, not one: 10 refusals on 09-11 08:16:23–38, 3 on 09-13 09:59:23–26, 1 on 09-17
@@ -7819,8 +7827,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
     shape a diffing consumer cannot see. It gets a sentinel line in the file and a line in the
     sweep's own summary, the channel the scheduled routine quotes.
 - The comparison cursor lives under `~/.ocannl-sweep/unit-state`, keyed by machine, backend,
-  target and slow scope. It retains the immediately previous judged verdict (skips, errors and
-  timeouts do not erase it) and the previous failing
+  target and slow scope. It retains the immediately previous judged verdict (skips, errors,
+  timeouts and a red across a host toolchain change do not erase it) and the previous failing
   fingerprint across intervening greens, plus each failing golden's last-touch commit. A new red
   after green, or after one of those golden commits moves, is labeled `REGRESSION OR FIX DID NOT
   TAKE`; a changed fingerprint is reported against the previous failure rather than merely the
