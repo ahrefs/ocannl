@@ -6,9 +6,17 @@
    is over a reduction of 10^18 additions -- [y[o] = sum over i, j, k of x[o, k]], with two outer
    extents of 10^6 added to the product space of [x ++ "ok=>o"], so no schedule of it ends within
    days, while its 1024 outputs give the GPU seeds a hardware dimension to bind -- and the tuner's
-   own bounded wait ([Autotune.wait_bound_s], the 60 s floor: on Metal the serial baseline is not
-   dispatched, so the first candidate's warmup has no reference) is what ends it. The driver
-   wrapping [Autotune.Context_driver] only records each bounded wait; it answers nothing itself.
+   own bounded wait is what ends it. The tuner asks for [Autotune.wait_bound_s]'s 60 s floor (on
+   Metal the serial baseline is not dispatched, so the first candidate's warmup has no reference).
+   The driver wrapping [Autotune.Context_driver] records that request, and in this search gives the
+   production wait [hang_wait_s] instead: the answer is still the production wait's own, over a
+   kernel still running, only sooner.
+
+   Sooner, because a held GPU can cost the desktop: macOS's userspace watchdog kills WindowServer,
+   and with it the login session, 40 s after its last check-in. On mac-studio on 2026-12-15 it did
+   so while this test, then waiting the full 60 s, held the GPU (a correlation in time, not a
+   proof). So the stall is kept far below 40 s, and [stall_watchdog_s] ends the process before 40 s
+   should the bounded wait itself not return.
 
    Whether macOS kills the kernel first is the platform's call (gh-ocannl-2082): where the watchdog
    fires, Metal reports a hang and the search ends on a [gpu_hang] decline instead, a few seconds
@@ -20,8 +28,8 @@
    same reduction with outer extents of 2, searched to completion: its value, four times each row's
    sum, says the patched product space is iterated as built.
 
-   Gated behind `slow`, Metal only: each run stalls the GPU for the bound's 60 s where the OS does
-   not kill, then exits, which frees the GPU at once. With the argument [control] it runs the finite
+   Gated behind `slow`, Metal only: each run stalls the GPU for [hang_wait_s] where the OS does not
+   kill, then exits, which frees the GPU at once. With the argument [control] it runs the finite
    search and only compiles the never-ending one, for a dry run on a shared box. *)
 
 open Base
@@ -60,6 +68,12 @@ let leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_nam
 let recovery_count = Gpu_recovery.recovery_count
 let arm_watchdog = Gpu_recovery.arm_watchdog
 
+(* How long the never-ending kernel is waited for, and the bound on the process from that kernel's
+   dispatch to its exit. Both stay below WindowServer's 40 s: see the header. The first also leaves
+   the OS several times the ~3 s a kill took where its watchdog fired (gh-ocannl-2082). *)
+let hang_wait_s = 10.
+let stall_watchdog_s = 25
+
 (* [x[o, k]] is [o mod 8] plus 0, 0.25, 0.5 or 0.75 by [k], so the rows differ. *)
 let x_value o k = (Float.of_int (k % 4) *. 0.25) +. Float.of_int (o % 8)
 let row_sum o = Array.sum (module Float) (Array.init inner ~f:(x_value o)) ~f:Fn.id
@@ -89,24 +103,34 @@ let reduction ~label ~outer =
   ( Asgns.comp ~embedded:fwd.Asgns.embedded_nodes (Asgns.Block_comment (label, Asgns.Leaf patched)),
     y )
 
-(* Every bounded wait of the current search: its bound, the production wait's answer and how long it
-   took. *)
-type wait = { bound : float; completed : bool; took : float }
+(* Every bounded wait of the current search: the bound the tuner asked for, the bound the production
+   wait was given, its answer and how long it took. *)
+type wait = { asked : float; given : float; completed : bool; took : float }
 
 let waits : wait list ref = ref []
 let search_start = ref 0.
 
+(* Set for the search over the never-ending reduction: shortens its waits. *)
+let hanging = ref false
+let stall_watchdog = lazy (arm_watchdog ~seconds:stall_watchdog_s)
+
 module Recording_driver = struct
   include Autotune.Context_driver
 
-  let await_within ctx ~seconds =
+  let dispatch ctx routine =
+    if !hanging then Lazy.force stall_watchdog;
+    Autotune.Context_driver.dispatch ctx routine
+
+  let await_within ctx ~seconds:asked =
+    let given = if !hanging then Float.min asked hang_wait_s else asked in
     let t = Unix.gettimeofday () and c = Mtime_clock.counter () in
-    let completed = Autotune.Context_driver.await_within ctx ~seconds in
+    let completed = Autotune.Context_driver.await_within ctx ~seconds:given in
     let took = Mtime.Span.to_float_ns (Mtime_clock.count c) /. 1e9 in
-    waits := { bound = seconds; completed; took } :: !waits;
+    waits := { asked; given; completed; took } :: !waits;
     if (not completed) || List.length !waits = 1 then
-      Stdio.eprintf "wait at %.1f s bounded %g s: %s after %.1f s (not part of the golden)\n%!"
-        (t -. !search_start) seconds
+      Stdio.eprintf
+        "wait at %.1f s asked %g s, given %g s: %s after %.1f s (not part of the golden)\n%!"
+        (t -. !search_start) asked given
         (if completed then "completed" else "EXPIRED")
         took;
     completed
@@ -188,6 +212,7 @@ let hang =
     (let comp, output = reduction ~label:"hang" ~outer:outer_hang in
      let recoveries = recovery_count () in
      Stdio.eprintf "GPU recoveries before the search: %d (not part of the golden)\n%!" recoveries;
+     hanging := true;
      let run = search ~run_routine:false ~comp ~output in
      (* The count can trail a reported failure, as in metal_gpu_hang_failure: poll it briefly. *)
      let rec settle tries =
@@ -269,11 +294,12 @@ let () =
         match (expired (), List.last (o ()).run.run_waits) with
         | [ w ], Some last -> phys_equal w last
         | _ -> false);
-    claim ~leg:not_killed_leg "the expired wait was bounded at the 60 s floor" (fun () ->
-        match expired () with [ w ] -> Float.(w.bound = Autotune.wait_bound_floor_s) | _ -> false);
-    claim ~leg:not_killed_leg "the expired wait lasted its bound, and under 30 s more" (fun () ->
+    claim ~leg:not_killed_leg "the tuner asked for the 60 s floor at the expired wait" (fun () ->
+        match expired () with [ w ] -> Float.(w.asked = Autotune.wait_bound_floor_s) | _ -> false);
+    claim ~leg:not_killed_leg "the expired wait lasted the bound it was given, and under 10 s more"
+      (fun () ->
         match expired () with
-        | [ w ] -> Float.(w.took >= w.bound && w.took < w.bound +. 30.)
+        | [ w ] -> Float.(w.took >= w.given && w.took < w.given +. 10.)
         | _ -> false);
     claim ~leg:not_killed_leg
       "the search raised the decline's rendering, naming the host-side bound" (fun () ->

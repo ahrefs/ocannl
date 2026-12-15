@@ -3,10 +3,12 @@
    Raw Metal, no OCANNL: one cell per process, chosen by the first argument, so that a cell's GPU
    state cannot leak into the next one's except through the OS. Every line goes to stdout, prefixed
    with the cell and the seconds since its commit. [run_cells.sh] beside this file builds it and
-   runs cells in order; no alias runs it, since a stall cell needs a Mac with the GPU to itself. The
-   GPU recovery count comes from [Gpu_recovery.recovery_count], the one reader the real-stall slow
-   tests share: the sum over every accelerator, printed [recoveryCount=unknown (...)] when it cannot
-   be read, never as 0. The cells:
+   runs cells in order; no alias runs it, since a stall cell needs a Mac with the GPU to itself, and
+   its user's agreement: macOS kills WindowServer, and the login session with it, after 40 s without
+   a check-in, which a stall can cause (docs/agent-notes/backend-dialects-and-idents.md). The GPU
+   recovery count comes from [Gpu_recovery.recovery_count], the one reader the real-stall slow tests
+   share: the sum over every accelerator, printed [recoveryCount=unknown (...)] when it cannot be
+   read, never as 0. The cells:
 
    [stall THREADS MAX_S] commits a kernel of THREADS threads (one threadgroup of one thread is what
    OCANNL dispatches for an all-serial kernel), each looping 10^15 times, then a second buffer that

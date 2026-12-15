@@ -566,15 +566,23 @@ files.
   (gh-ocannl-2139). Another process's trivial kernels completed beside
   it in under 0.1 s, and a second queue in the same process did not. Legitimate 10 s and 30 s
   kernels completed. Exiting the process freed the GPU at once. So an elapsed-time bound cannot
-  classify a hang (gh-ocannl-2089), and the test gives the OS a bounded 20 s to kill its kernel.
+  classify a hang (gh-ocannl-2089), and the test gives the OS a bounded 10 s to kill its kernel.
   It reads whether a kill happened off `recoveryCount` (`ioreg -r -c IOAccelerator -l`), never
   off the backend under test: the report claims are a leg open only where the count rose. The
   probe is `test/metal_probe/metal_hang_probe.ml` (cells `stall`, `spin`, `plain`, `pulse`),
   type-checked on macOS by `dune build @check` against the switch's metal pin (which does not link
   it) and run by no alias: `test/metal_probe/run_cells.sh stall:1:120 plain` builds and links it,
-  then runs cells in order, and only a window with the GPU to itself runs a stall cell. It reads
+  then runs cells in order, and only a window with the GPU to itself runs a stall cell, on a Mac
+  whose login session can be lost (next bullet). It reads
   `recoveryCount` through `test/support/gpu_recovery.ml`, the slow tests' reader, so they cannot
   disagree on a recovery.
+- A kernel that holds an Apple GPU can cost the whole login session. macOS's userspace watchdog kills
+  WindowServer 40 s after its last check-in, and did on mac-studio (27.2.1, display off) on
+  2026-12-15 while `slow-metal_wait_bound_real_hang` held the GPU for 60 s; its last check-in was
+  no more than 26 s into the stall. That is a correlation in time, not a proof: the same 60 s stall passed
+  in two earlier sweeps. So a deliberate stall waits 10 s, and arms `Gpu_recovery.arm_watchdog` at 25 s
+  as it dispatches, so a wait that fails to return still ends under 40 s; a run-wide watchdog is no
+  substitute. Ask the Mac's user before running a stall by hand, the probe's 120 s cells above all.
 
 ## Backend capability facts
 

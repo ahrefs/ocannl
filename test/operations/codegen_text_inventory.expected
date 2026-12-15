@@ -975,7 +975,7 @@ test/operations/local_scope_sibling_reads.ml [as-written lowering; through Ll_te
 test/operations/matmul_interchange.ml [through Ll_test.execute_with_census; run by @test/operations/runtest-matmul_interchange, @test/operations/runtest-matmul_interchange-tf32]
 test/operations/metal_bounded_failure.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_bounded_failure]
 test/operations/metal_fp_contract.ml [through Ll_test.execute; run by @test/operations/runtest-metal_fp_contract]
-test/operations/metal_gpu_hang_failure.ml [through Ll_test.run_routine; run by @test/operations/slow-metal_gpu_hang_failure]
+test/operations/metal_gpu_hang_failure.ml [through Ll_test.link; through Ll_test.run_routine; run by @test/operations/slow-metal_gpu_hang_failure]
 test/operations/metal_reap_failure.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_reap_failure]
 test/operations/metal_routine_log_delivery.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_routine_log_delivery]
 test/operations/minted_name_labels.ml [through Ll_test.run_routine; run by @test/operations/runtest-minted_name_labels-logged, @test/operations/runtest-minted_name_labels-plain]

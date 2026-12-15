@@ -39,12 +39,20 @@ let recovery_count () =
 
 (* A hard bound on the whole run that needs no OCaml code to run: a wait stuck in a native call
    defers a SIGALRM handler for as long as it lasts. A separate process sends the default-action
-   SIGTERM, which ends this one and fails the run; [at_exit] retires it on a normal end. *)
+   SIGTERM, which ends this one and fails the run; [at_exit] retires it on a normal end. A process
+   ended by a signal runs no [at_exit], so the watchdog signals only while it is still this
+   process's child: a second one armed for later must not hit a process that has since reused the
+   pid. *)
 let arm_watchdog ~seconds =
   let null = Unix.openfile "/dev/null" [ O_RDWR ] 0 in
   let watchdog =
     Unix.create_process "/bin/sh"
-      [| "sh"; "-c"; Printf.sprintf "sleep %d; kill -TERM %d" seconds (Unix.getpid ()) |]
+      [|
+        "sh";
+        "-c";
+        Printf.sprintf "sleep %d; [ \"$(ps -o ppid= -p $$ | tr -d ' ')\" = %d ] && kill -TERM %d"
+          seconds (Unix.getpid ()) (Unix.getpid ());
+      |]
       null null null
   in
   Unix.close null;
