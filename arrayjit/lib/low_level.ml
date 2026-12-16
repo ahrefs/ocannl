@@ -14893,6 +14893,151 @@ let memoized_recompute_price an ~pricer ~static_indices ~world tn =
           an.an_price_cache := List.take ((key, price) :: !(an.an_price_cache)) 128;
           price)
 
+(* The searchable decision dimensions (gh-555), read off the now-committed placements of
+   {!specialize_proc}: cleanup has committed the surviving virtual candidates, and the
+   backend-compile finalization ([default_to_most_local]) has not yet rewritten the cap
+   provenances. *)
+let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced_store
+    ~walked_placements ~footprint_scoped ~footprint_retracted ~live_local ~program_position :
+    flip_candidate list =
+  let static_indices = an.an_static_indices in
+  let plc = input_ctx.placements in
+  (* gh-ocannl-1777: equal-cost candidates are ordered by where the raw lowered code first touches
+     them ([program_position]), never by node id. *)
+  (* The world a read of a candidate is instantiated in, resolved once per node: both the pricer
+     and the refusal below read it (gh-ocannl-1093). *)
+  let worlds = Hashtbl.create (module Tnode) in
+  let world tn =
+    Hashtbl.find_or_add worlds tn ~default:(fun () ->
+        match Hashtbl.find input_ctx.computations tn with
+        | Some computations
+          when observable_replay_reads_local ~static_indices
+                 ~decide_where:(where_condition_decided static_indices)
+                 walked_placements input_ctx.computations tn computations ->
+            Error (`Store (Tn.provenance_to_string Tn.Observed_reader_reads_local))
+        | Some computations ->
+            computations_at_reads ~placements:walked_placements ~static_indices ~raw:an.an_llc tn
+              computations
+        | None ->
+            walked_computations ~ctx:input_ctx ~placements:walked_placements ~traced_store
+              ~reverse_node_map:an.an_reverse_node_map ~footprint_scoped ~static_indices ~live_local
+              ~raw:an.an_llc tn)
+  in
+  let price = memoized_recompute_price an ~pricer:!recompute_pricer ~static_indices ~world in
+  (* gh-ocannl-1093: the refusal the world already shows for a recompute reading — the walk's own
+     verdict refuses both (the node is captured the same way whichever reading serves its reads), an
+     unservable read site only the inlined one, which a footprint-scoped reading serves from scratch
+     instead. A [`Materialize] flip is never refused: it recomputes nothing. *)
+  let refusal tn (flip : reading) =
+    match (flip, world tn) with
+    | `Materialize, _ | _, Ok _ -> None
+    | (`Inline | `Footprint), Error (`Store code) | `Inline, Error (`Read code) -> Some code
+    | `Footprint, Error (`Read _) -> None
+  in
+  Hashtbl.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
+      let one_hot = traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter in
+      (* gh-ocannl-616: a node an earlier routine left virtual and this specialization
+         footprint-scoped has no assignment here, yet its footprint reading is a decision the search
+         may undo ([Context.decide_inline] restores ordinary inlining); its [`Materialize] direction
+         is not open (no routine writes the buffer). *)
+      let footprinted = Hashtbl.mem footprint_scoped tn in
+      if
+        ((not traced.has_assignment) && not footprinted)
+        || one_hot || traced.is_scalar_constexpr || not traced.read_by_other
+      then acc
+      else
+        (* gh-ocannl-616: the footprint form's standing for the node — chosen by this specialization
+           ([footprinted]) or open to it ([cells]: every read footprintable and the scratch strictly
+           smaller than the node, the payload the scratch cell count; a footprint as large as the
+           node is a materialization under another name, and offering it would only crowd the
+           surface's top-N budgets). A node whose footprint reading was retracted at a read site is
+           not offered the flip again. The payload is the footprint reading's per-cell instantiation
+           count, the basis the inlined reading's multiplicity is on. *)
+        let per_cell =
+          if
+            virtualize_settings.footprint_materialization
+            && not (Hash_set.mem footprint_retracted tn)
+          then
+            match (Lazy.force an.an_footprint) tn with
+            | Footprint_cells { cells; per_cell; _ } when cells < Tn.num_elems tn -> Some per_cell
+            | Footprint_cells _ | Not_footprintable _ -> None
+          else None
+        in
+        let flips =
+          (* The raw lineage entry (no intent fallback): only policy decisions are flippable. A node
+             whose virtuality is declared intent (e.g. Mixed_prec.Twin_virtual) would make
+             [Context.decide_materialized] a no-op and waste a search slot; reading the raw entry
+             also keeps tnode-level intent provenances from coincidentally matching the cap
+             provenances on the [`Inline] side. The default reading is decided HERE, where the
+             placement and the footprint decision are both in hand (gh-ocannl-1017). *)
+          match Tn.Placements.raw_entry plc tn with
+          | Some (Virtual, _) when not (Tn.known_virtual tn || Tn.known_constant tn) ->
+              (* A footprint-scoped node is virtual in the lineage; both of its neighbours in the
+                 lattice are open. *)
+              if footprinted then Some (`Footprint, [ `Materialize; `Inline ])
+              else Some (`Inline, [ `Materialize ])
+          | Some (Never_virtual, p) when is_cap_provenance p ->
+              Some
+                ( `Materialize,
+                  if Option.is_some per_cell then [ `Inline; `Footprint ] else [ `Inline ] )
+          | _ -> None
+        in
+        match flips with
+        | None -> acc
+        | Some (fc_default, flips) -> (
+            (* A node no routine of this specialization writes (the inherited footprint-scoped one)
+               has no [`Materialize] direction: nothing would write the buffer. Its default stays
+               [`Footprint] all the same — the reading is a field, not an inference from which
+               alternatives survive this filter (gh-ocannl-1017). *)
+            let flips =
+              if traced.has_assignment then flips else List.filter flips ~f:(equal_reading `Inline)
+            in
+            let mult = max 1 ((Lazy.force an.an_read_multiplicity) tn) in
+            (* One recompute per node, whichever alternatives it prices. *)
+            let modeled = lazy (price tn) in
+            let alternative fa_flip =
+              (* The instantiations the flip's recompute reading performs, per read cell: the read
+                 multiplicity for an inlined reading, the sites' fiber cardinalities for a
+                 footprint-scoped one (gh-ocannl-616: one instantiation per scratch cell, so per
+                 distinct read cell the fiber of the site's map — 1 for an injective site — and only
+                 the instantiating side knows that count). *)
+              let instantiations =
+                match fa_flip with
+                | `Footprint -> Option.value per_cell ~default:mult
+                | `Materialize when footprinted -> Option.value per_cell ~default:mult
+                | `Materialize | `Inline -> mult
+              in
+              (* gh-ocannl-637: the modeled op count of one recompute, times the instantiations; the
+                 traced proxy (reduction extent × instantiations × transitive fan-in) where the
+                 model's count is not exact. *)
+              let modeled = Lazy.force modeled in
+              let fa_recompute_cost =
+                match modeled with
+                | Some flops -> flops * instantiations
+                | None -> traced.inline_reduction_extent * instantiations * traced.inline_fanin
+              in
+              {
+                fa_flip;
+                fa_recompute_cost;
+                fa_modeled = Option.is_some modeled;
+                fa_refused = refusal tn fa_flip;
+              }
+            in
+            match
+              List.map flips ~f:alternative
+              |> List.stable_sort ~compare:(fun a b ->
+                  Int.compare b.fa_recompute_cost a.fa_recompute_cost)
+            with
+            | [] -> acc
+            | fc_alternatives -> { fc_tn = tn; fc_default; fc_alternatives } :: acc))
+  |> List.sort ~compare:(fun a b ->
+      (* Most expensive first by the node's most expensive alternative; equal costs in program
+         order. *)
+      let top fc = (List.hd_exn fc.fc_alternatives).fa_recompute_cost in
+      match Int.compare (top b) (top a) with
+      | 0 -> compare_program_order (Lazy.force program_position) a.fc_tn b.fc_tn
+      | c -> c)
+
 let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = Fn.id)
     (input_ctx : optimize_ctx) (an : analysis) : optimized =
   let static_indices = an.an_static_indices in
@@ -14965,147 +15110,9 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
   (match llc with
   | Noop -> [%log "routine optimized to an empty schedule: every target virtualized (gh-611)"]
   | _ -> ());
-  (* The searchable decision dimensions (gh-555), read off the now-committed placements: cleanup has
-     committed the surviving virtual candidates, and the backend-compile finalization
-     ([default_to_most_local]) has not yet rewritten the cap provenances. *)
   let flip_candidates =
-    let plc = input_ctx.placements in
-    (* gh-ocannl-1777: equal-cost candidates are ordered by where the raw lowered code first touches
-       them ([program_position]), never by node id. *)
-    (* The world a read of a candidate is instantiated in, resolved once per node: both the pricer
-       and the refusal below read it (gh-ocannl-1093). *)
-    let worlds = Hashtbl.create (module Tnode) in
-    let world tn =
-      Hashtbl.find_or_add worlds tn ~default:(fun () ->
-          match Hashtbl.find input_ctx.computations tn with
-          | Some computations
-            when observable_replay_reads_local ~static_indices
-                   ~decide_where:(where_condition_decided static_indices)
-                   walked_placements input_ctx.computations tn computations ->
-              Error (`Store (Tn.provenance_to_string Tn.Observed_reader_reads_local))
-          | Some computations ->
-              computations_at_reads ~placements:walked_placements ~static_indices ~raw:an.an_llc tn
-                computations
-          | None ->
-              walked_computations ~ctx:input_ctx ~placements:walked_placements ~traced_store
-                ~reverse_node_map:an.an_reverse_node_map ~footprint_scoped ~static_indices
-                ~live_local ~raw:an.an_llc tn)
-    in
-    let price = memoized_recompute_price an ~pricer:!recompute_pricer ~static_indices ~world in
-    (* gh-ocannl-1093: the refusal the world already shows for a recompute reading — the walk's own
-       verdict refuses both (the node is captured the same way whichever reading serves its reads),
-       an unservable read site only the inlined one, which a footprint-scoped reading serves from
-       scratch instead. A [`Materialize] flip is never refused: it recomputes nothing. *)
-    let refusal tn (flip : reading) =
-      match (flip, world tn) with
-      | `Materialize, _ | _, Ok _ -> None
-      | (`Inline | `Footprint), Error (`Store code) | `Inline, Error (`Read code) -> Some code
-      | `Footprint, Error (`Read _) -> None
-    in
-    Hashtbl.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
-        let one_hot = traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter in
-        (* gh-ocannl-616: a node an earlier routine left virtual and this specialization
-           footprint-scoped has no assignment here, yet its footprint reading is a decision the
-           search may undo ([Context.decide_inline] restores ordinary inlining); its [`Materialize]
-           direction is not open (no routine writes the buffer). *)
-        let footprinted = Hashtbl.mem footprint_scoped tn in
-        if
-          ((not traced.has_assignment) && not footprinted)
-          || one_hot || traced.is_scalar_constexpr || not traced.read_by_other
-        then acc
-        else
-          (* gh-ocannl-616: the footprint form's standing for the node — chosen by this
-             specialization ([footprinted]) or open to it ([cells]: every read footprintable and the
-             scratch strictly smaller than the node, the payload the scratch cell count; a footprint
-             as large as the node is a materialization under another name, and offering it would
-             only crowd the surface's top-N budgets). A node whose footprint reading was retracted
-             at a read site is not offered the flip again. The payload is the footprint reading's
-             per-cell instantiation count, the basis the inlined reading's multiplicity is on. *)
-          let per_cell =
-            if
-              virtualize_settings.footprint_materialization
-              && not (Hash_set.mem footprint_retracted tn)
-            then
-              match (Lazy.force an.an_footprint) tn with
-              | Footprint_cells { cells; per_cell; _ } when cells < Tn.num_elems tn -> Some per_cell
-              | Footprint_cells _ | Not_footprintable _ -> None
-            else None
-          in
-          let flips =
-            (* The raw lineage entry (no intent fallback): only policy decisions are flippable. A
-               node whose virtuality is declared intent (e.g. Mixed_prec.Twin_virtual) would make
-               [Context.decide_materialized] a no-op and waste a search slot; reading the raw entry
-               also keeps tnode-level intent provenances from coincidentally matching the cap
-               provenances on the [`Inline] side. The default reading is decided HERE, where the
-               placement and the footprint decision are both in hand (gh-ocannl-1017). *)
-            match Tn.Placements.raw_entry plc tn with
-            | Some (Virtual, _) when not (Tn.known_virtual tn || Tn.known_constant tn) ->
-                (* A footprint-scoped node is virtual in the lineage; both of its neighbours in the
-                   lattice are open. *)
-                if footprinted then Some (`Footprint, [ `Materialize; `Inline ])
-                else Some (`Inline, [ `Materialize ])
-            | Some (Never_virtual, p) when is_cap_provenance p ->
-                Some
-                  ( `Materialize,
-                    if Option.is_some per_cell then [ `Inline; `Footprint ] else [ `Inline ] )
-            | _ -> None
-          in
-          match flips with
-          | None -> acc
-          | Some (fc_default, flips) -> (
-              (* A node no routine of this specialization writes (the inherited footprint-scoped
-                 one) has no [`Materialize] direction: nothing would write the buffer. Its default
-                 stays [`Footprint] all the same — the reading is a field, not an inference from
-                 which alternatives survive this filter (gh-ocannl-1017). *)
-              let flips =
-                if traced.has_assignment then flips
-                else List.filter flips ~f:(equal_reading `Inline)
-              in
-              let mult = max 1 ((Lazy.force an.an_read_multiplicity) tn) in
-              (* One recompute per node, whichever alternatives it prices. *)
-              let modeled = lazy (price tn) in
-              let alternative fa_flip =
-                (* The instantiations the flip's recompute reading performs, per read cell: the read
-                   multiplicity for an inlined reading, the sites' fiber cardinalities for a
-                   footprint-scoped one (gh-ocannl-616: one instantiation per scratch cell, so per
-                   distinct read cell the fiber of the site's map — 1 for an injective site — and
-                   only the instantiating side knows that count). *)
-                let instantiations =
-                  match fa_flip with
-                  | `Footprint -> Option.value per_cell ~default:mult
-                  | `Materialize when footprinted -> Option.value per_cell ~default:mult
-                  | `Materialize | `Inline -> mult
-                in
-                (* gh-ocannl-637: the modeled op count of one recompute, times the instantiations;
-                   the traced proxy (reduction extent × instantiations × transitive fan-in) where
-                   the model's count is not exact. *)
-                let modeled = Lazy.force modeled in
-                let fa_recompute_cost =
-                  match modeled with
-                  | Some flops -> flops * instantiations
-                  | None -> traced.inline_reduction_extent * instantiations * traced.inline_fanin
-                in
-                {
-                  fa_flip;
-                  fa_recompute_cost;
-                  fa_modeled = Option.is_some modeled;
-                  fa_refused = refusal tn fa_flip;
-                }
-              in
-              match
-                List.map flips ~f:alternative
-                |> List.stable_sort ~compare:(fun a b ->
-                    Int.compare b.fa_recompute_cost a.fa_recompute_cost)
-              with
-              | [] -> acc
-              | fc_alternatives -> { fc_tn = tn; fc_default; fc_alternatives } :: acc))
-    |> List.sort ~compare:(fun a b ->
-        (* Most expensive first by the node's most expensive alternative; equal costs in program
-           order. *)
-        let top fc = (List.hd_exn fc.fc_alternatives).fa_recompute_cost in
-        match Int.compare (top b) (top a) with
-        | 0 -> compare_program_order (Lazy.force program_position) a.fc_tn b.fc_tn
-        | c -> c)
+    compute_flip_candidates ~input_ctx ~an ~traced_store ~walked_placements ~footprint_scoped
+      ~footprint_retracted ~live_local ~program_position
   in
   let optimize_ctx = input_ctx in
   {
