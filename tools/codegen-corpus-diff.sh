@@ -62,11 +62,14 @@
 #
 # --base-corpus DIR reuses a kept base side from an earlier `--out DIR` run read-only (never
 # modifying DIR and never silently rebuilding base). DIR must hold `base/`, `base.status`,
-# `base.key`, and `logs/base.<k>.log`. `base.key` keys the base side by format version, full base
-# SHA, resolved canonical backend, modes, whether any base corpus file embedded its worktree path
-# (`worktree_path_embedded=no` is required so reusing base at another worktree path cannot
-# introduce spurious diffs), every `OCANNL_*` environment variable that reached the build
-# (case-insensitive `ocannl_*`, excluding tooling's `OCANNL_TOOL_*` and the two settings this
+# `base.key`, and `logs/base.<k>.log`, and `--out` must not lie inside DIR (accounting for
+# symlinks and equivalent paths through existing parent directories). `base.key` keys the base
+# side by format version, full base SHA, resolved canonical backend (unresolved `auto` is refused
+# for reuse because `Context.auto` probes hardware availability per host), modes, whether any base
+# corpus file embedded its worktree path (`worktree_path_embedded=no` is required so reusing base
+# at another worktree path cannot introduce spurious diffs), every `OCANNL_*` environment variable
+# that reached the build (case-insensitive `ocannl_*`, including build-reaching `OCANNL_TOOL_*`
+# hooks such as `OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE`, excluding only the two settings this
 # script always overwrites: `OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY` and
 # `OCANNL_AUTOTUNE_SEARCH`), and the exact sorted alias list. Because shared dune rules run under
 # the first alias in sorted order, a head whose inventory adds or drops an alias changes the union
@@ -197,6 +200,42 @@ if [ -n "$out" ]; then
 fi
 if [ -n "$base_corpus" ]; then
   [ -d "$base_corpus" ] || die "--base-corpus $base_corpus is not a directory"
+  if [ -n "$out" ]; then
+    nest_err=$(perl -MCwd=abs_path -MFile::Spec -e '
+      use strict; use warnings;
+      my ($bc, $out_path) = @ARGV;
+      my $bc_real = abs_path($bc);
+      die "cannot resolve --base-corpus '\''$bc'\''\n" unless defined $bc_real;
+      $bc_real =~ s{/+$}{} unless $bc_real eq "/";
+      my $abs = File::Spec->rel2abs($out_path);
+      my $cur = "/";
+      for my $c (split m{/}, $abs) {
+        next if $c eq "" || $c eq ".";
+        if ($c eq "..") {
+          if (-e $cur) {
+            my $up = abs_path("$cur/..");
+            die "cannot resolve parent of --out '\''$out_path'\''\n" unless defined $up;
+            $cur = $up;
+          } else {
+            $cur =~ s{/[^/]+$}{};
+            $cur = "/" if $cur eq "";
+          }
+        } else {
+          my $next = ($cur eq "/" ? "" : $cur) . "/$c";
+          if (-e $next || -l $next) {
+            my $res = abs_path($next);
+            $cur = defined $res ? $res : $next;
+          } else {
+            $cur = $next;
+          }
+        }
+      }
+      $cur =~ s{/+$}{} unless $cur eq "/";
+      if ($cur eq $bc_real || ($bc_real eq "/" ? 1 : index($cur, "$bc_real/") == 0)) {
+        die "--out '\''$out_path'\'' lies inside --base-corpus '\''$bc'\'' (read-only base cannot hold --out)\n";
+      }
+    ' "$base_corpus" "$out" 2>&1) || die "$nest_err"
+  fi
 fi
 
 # resolve_backend SHA: resolve the canonical backend for SHA from OCANNL_BACKEND or, unset,
@@ -321,13 +360,13 @@ modes=plain
 expected_rows=$((n_aliases * $(printf '%s\n' $modes | wc -l | tr -d ' ')))
 
 # capture_ocannl_env: every OCANNL_* (case-insensitive) variable that reaches the build, sorted,
-# escaped as `env NAME=VALUE`. Excludes tooling's OCANNL_TOOL_* and the two settings build()
-# unconditionally overwrites in every mode.
+# escaped as `env NAME=VALUE`. Excludes only the two settings build() unconditionally overwrites
+# in every mode; build-reaching OCANNL_TOOL_* hooks (e.g. OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE)
+# stay in the key.
 capture_ocannl_env() {
   perl -e '
     for my $k (sort keys %ENV) {
       next unless $k =~ /^ocannl_/i;
-      next if $k =~ /^ocannl_tool_/i;
       next if $k eq "OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY" || $k eq "OCANNL_AUTOTUNE_SEARCH";
       my $v = $ENV{$k};
       $v =~ s/\\/\\\\/g;
@@ -453,6 +492,8 @@ validate_base_corpus() {
       unless $scalar{base_sha} eq $want_sha;
     die "backend mismatch: base corpus has $scalar{backend}, current run has $want_backend\n"
       unless $scalar{backend} eq $want_backend;
+    die "backend unresolved (auto): pin OCANNL_BACKEND or supply test/config/ocannl_config to reuse a base corpus\n"
+      if $scalar{backend} eq "auto" || $want_backend eq "auto";
     die "modes mismatch: base corpus has '\''$scalar{modes}'\'', current run has '\''$want_modes'\''\n"
       unless $scalar{modes} eq $want_modes;
     die "worktree_path_embedded mismatch: base corpus has worktree_path_embedded=$scalar{worktree_path_embedded} (cannot reuse a base corpus that embeds its worktree path at another path)\n"
@@ -766,20 +807,22 @@ classify_nocorpus() {
 # are read only against the closed allowlist above to name its kind. Named by --targets, it refuses
 # the run naming the alias and its kind; listed by the inventory, each is named on stderr as
 # NO CORPUS (with its kind, or plain NO CORPUS if unrecognised) and counted in the verdict.
+# One shared pass selects every row with nonzero exit and 0 files on both sides, carrying both
+# exit statuses and whether plain mode exited 0 on both sides (for `unlogged-golden`).
+awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; if ($1 == "plain" && $3 == 0) pb[$2] = 1; next }
+  {
+    if ($1 == "plain" && $3 == 0) ph[$2] = 1
+    k = $1 " " $2; split(b[k], o, " ")
+    if (o[1] != 0 && o[2] == 0 && $3 != 0 && $4 == 0) {
+      pok = ($1 == "logged" && pb[$2] && ph[$2]) ? 1 : 0
+      print FNR, k, o[1], $3, pok
+    }
+  }' "$base_status" "$out/head.status" >"$tmp/nocorpus.rows" || die "cannot compare the statuses"
 # --targets: a nonzero exit and no file on both sides, whatever the two statuses.
 if [ -n "$targets" ]; then
-  awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; if ($1 == "plain" && $3 == 0) pb[$2] = 1; next }
-    {
-      if ($1 == "plain" && $3 == 0) ph[$2] = 1
-      k = $1 " " $2; split(b[k], o, " ")
-      if (o[1] != 0 && o[2] == 0 && $3 != 0 && $4 == 0) {
-        pok = ($1 == "logged" && pb[$2] && ph[$2]) ? 1 : 0
-        print FNR, k, pok
-      }
-    }' "$base_status" "$out/head.status" >"$tmp/nowhere" || die "cannot compare the statuses"
-  if [ -s "$tmp/nowhere" ]; then
+  if [ -s "$tmp/nocorpus.rows" ]; then
     refuse_list=
-    while read -r row mode alias pok; do
+    while read -r row mode alias bs hs pok; do
       kind=$(classify_nocorpus "$mode" "$alias" "$row" "$pok") || die "cannot classify $mode $alias"
       if [ "$kind" = unclassified ]; then
         item="$mode $alias (NO CORPUS)"
@@ -787,7 +830,7 @@ if [ -n "$targets" ]; then
         item="$mode $alias ($kind)"
       fi
       refuse_list="${refuse_list:+$refuse_list, }$item"
-    done <"$tmp/nowhere"
+    done <"$tmp/nocorpus.rows"
     die "built at neither revision (a nonzero exit and no file on both sides): $refuse_list"
   fi
   # Deferred per-mode blind-corpus check for --targets (after classifying any failing targets).
@@ -807,35 +850,27 @@ if [ -n "$targets" ]; then
   done
 fi
 # The inventory: the same nonzero status and no file on both sides (a differing status is a STATUS).
-awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; if ($1 == "plain" && $3 == 0) pb[$2] = 1; next }
-  {
-    if ($1 == "plain" && $3 == 0) ph[$2] = 1
-    k = $1 " " $2; split(b[k], o, " ")
-    if (o[1] != 0 && o[2] == 0 && $3 == o[1] && $4 == 0) {
-      pok = ($1 == "logged" && pb[$2] && ph[$2]) ? 1 : 0
-      print FNR, k, $3, pok
-    }
-  }' "$base_status" "$out/head.status" >"$tmp/nowhere" || die "cannot compare the statuses"
 nocorpus=0 nc_empty=0 nc_unlogged=0 nc_testfail=0 nc_plain=0
-if [ -s "$tmp/nowhere" ]; then
-  while read -r row mode alias st pok; do
+if [ -s "$tmp/nocorpus.rows" ]; then
+  while read -r row mode alias bs hs pok; do
+    [ "$bs" = "$hs" ] || continue
     kind=$(classify_nocorpus "$mode" "$alias" "$row" "$pok") || die "cannot classify $mode $alias"
     case $kind in
       empty-alias)
         nc_empty=$((nc_empty + 1))
-        echo "$me: NO CORPUS ($kind) $mode $alias: exit $st on both sides, no file" >&2 ;;
+        echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
       unlogged-golden)
         nc_unlogged=$((nc_unlogged + 1))
-        echo "$me: NO CORPUS ($kind) $mode $alias: exit $st on both sides, no file" >&2 ;;
+        echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
       test-failure)
         nc_testfail=$((nc_testfail + 1))
-        echo "$me: NO CORPUS ($kind) $mode $alias: exit $st on both sides, no file" >&2 ;;
+        echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
       *)
         nc_plain=$((nc_plain + 1))
-        echo "$me: NO CORPUS  $mode $alias: exit $st on both sides, no file" >&2 ;;
+        echo "$me: NO CORPUS  $mode $alias: exit $hs on both sides, no file" >&2 ;;
     esac
     nocorpus=$((nocorpus + 1))
-  done <"$tmp/nowhere"
+  done <"$tmp/nocorpus.rows"
 fi
 
 # list ROLE: the harvested files of a side, sorted; every producer's status is checked, and the

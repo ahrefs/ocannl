@@ -54,8 +54,14 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OB
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
   GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
-# The settings the subject must set itself, never inherited from the caller.
-unset OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY OCANNL_AUTOTUNE_SEARCH OCANNL_DEBUG_LOG_FROM_ROUTINES
+# Sweep ambient OCANNL_* settings (except harness-support's own OCANNL_TOOL_HARNESS_*) so the
+# planted fixture controls never inherit caller settings they need to vary.
+while IFS= read -r _ocannl_var; do
+  case $_ocannl_var in
+    OCANNL_TOOL_HARNESS_*) ;;
+    *) unset "$_ocannl_var" ;;
+  esac
+done < <(perl -e 'for (keys %ENV) { print "$_\n" if /^ocannl_/i }')
 
 R=$TMP/repo
 mkdir -p "$R/emit" "$R/test/operations" "$TMP/subject-tmp"
@@ -551,10 +557,10 @@ leg12() {
     report 0 "--out with --base-corpus keeps head.status and corpus.diff"
   else report 1 "--out with --base-corpus keeps head.status and corpus.diff" "$(ls "$TMP/reused12" | tr '\n' ' ')"
   fi
-  # Reuse against a different head (base itself -> exit 0), with irrelevant OCANNL_TOOL_* and
-  # unconditionally-overwritten OCANNL_AUTOTUNE_SEARCH set in caller env.
-  OCANNL_BACKEND=cc OCANNL_TOOL_NOISE=abc OCANNL_AUTOTUNE_SEARCH=true run --base-corpus "$TMP/kept12" base base
-  expect_rc "reused base corpus against base exits 0 despite OCANNL_TOOL_* and overwritten vars" 0
+  # Reuse against a different head (base itself -> exit 0) with the two unconditionally overwritten
+  # build settings varied in caller env.
+  OCANNL_BACKEND=cc OCANNL_AUTOTUNE_SEARCH=true OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY=false run --base-corpus "$TMP/kept12" base base
+  expect_rc "reused base corpus against base exits 0 despite overwritten build vars" 0
   # Refusal: another base SHA.
   OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" changed changed
   expect_rc "base corpus from another SHA is refused" 2 "base_sha mismatch"
@@ -567,6 +573,26 @@ leg12() {
   # Refusal: changed OCANNL_* setting reaching the build.
   OCANNL_BACKEND=cc OCANNL_DEFAULT_PREC=double run --base-corpus "$TMP/kept12" base changed
   expect_rc "base corpus with different OCANNL_* setting is refused" 2 "ocannl_env mismatch (OCANNL_DEFAULT_PREC)"
+  # Refusal: changed build-reaching OCANNL_TOOL_* hook (e.g. OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE).
+  OCANNL_BACKEND=cc OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE=1 run --base-corpus "$TMP/kept12" base changed
+  expect_rc "base corpus with different OCANNL_TOOL_* build hook is refused" 2 "ocannl_env mismatch (OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE)"
+  # Refusal: unresolved auto backend cannot be reused across runs/hosts.
+  OCANNL_BACKEND= OCANNL_NO_CONFIG_FILE=true run --out "$TMP/auto12" cccfg cccfg
+  expect_rc "plain run with unresolved auto backend succeeds and records backend=auto" 0
+  has "auto base.key records backend=auto" "$TMP/auto12/base.key" 'backend=auto'
+  OCANNL_BACKEND= OCANNL_NO_CONFIG_FILE=true run --base-corpus "$TMP/auto12" cccfg cccfg
+  expect_rc "reusing a base corpus with unresolved auto backend is refused" 2 "backend unresolved (auto)"
+  # Refusal: --out nested inside --base-corpus (directly or via symlink) must not corrupt the retained base.
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" --out "$TMP/kept12/base/retry" base changed
+  expect_rc "--out inside --base-corpus is refused" 2 "lies inside --base-corpus"
+  if [ ! -e "$TMP/kept12/base/retry" ]; then report 0 "nested --out directory is not created"
+  else report 1 "nested --out directory is not created" "created $TMP/kept12/base/retry"
+  fi
+  ln -s "$TMP/kept12" "$TMP/link12"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" --out "$TMP/link12/base/retry" base changed
+  expect_rc "--out inside --base-corpus via symlink is refused" 2 "lies inside --base-corpus"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" base base
+  expect_rc "retained base corpus remains reusable after nested --out refusal" 0
   # Refusal: head adds an alias to the inventory.
   OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" base added
   expect_rc "base corpus when head adds an inventory alias is refused" 2 "aliases mismatch"

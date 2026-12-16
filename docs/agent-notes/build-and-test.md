@@ -4499,9 +4499,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `--logged` on `cc` or pass `--allow-gpu-logged`), a `--base-corpus DIR` key/count mismatch, and a
   comparison step that fails. `--logged` adds a routine-logging build (the emitters' logging
   paths), `--out DIR` keeps both trees plus `DIR/base.key`, and `--base-corpus DIR` reuses a kept
-  base side read-only (keyed by base SHA, resolved backend, modes, worktree-path embedding —
-  required to be `no`, reaching `OCANNL_*` env settings, exact alias list, and `base.status` file
-  counts; any mismatch refuses with exit 2 naming the field). The search is off because a timed
+  base side read-only (keyed by base SHA, resolved backend — unresolved `auto` is refused for
+  reuse, modes, worktree-path embedding — required to be `no`, every reaching `OCANNL_*` env
+  setting including build-reaching `OCANNL_TOOL_*` hooks, exact alias list, and `base.status` file
+  counts; `--out` inside `DIR` and any mismatch refuse with exit 2 naming the field). The search is off because a timed
   search's winner moves the text from run to run; what only a search emits is outside the corpus.
   A test's own verdict is not read. Run it as a slot batch with the backend pinned
   (`env OCANNL_BACKEND=cc`). The cc corpus is about 16,200 files per side, about 19 minutes per
