@@ -1117,8 +1117,8 @@ let () =
             let before = Hashtbl.copy placements.Tn.Placements.table in
             let refused =
               match
-                Sched.fission_segmented ~scatter_packets:true
-                  ~replay:([], fun _ _ -> None)
+                Sched.fission_replay ~scatter_packets:true ~plan:[]
+                  ~schedule:(fun _ _ -> None)
                   ~preset:(fun _ -> [])
                   ~zero_sched:(fun _ -> [])
                   ~static_indices:[] opt

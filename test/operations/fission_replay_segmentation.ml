@@ -26,7 +26,9 @@
    a synthetic GPU policy, so it runs on every backend, cc included; the executed legs fold only on
    a GPU backend. 7. The unfissioned routine's single segment records whether its head zero stayed
    whole ([`Unfolded], gh-ocannl-1480), and a replay rebuilds exactly the segment it recorded; a
-   [`Normal] record of it still replays folded. *)
+   [`Normal] record of it still replays folded. 8. Replay never re-coalesces adjacent unscheduled
+   segments and restores every placement promotion (pre-promoted and crossing) when a replay
+   raises. *)
 
 open Base
 open Ocannl
@@ -136,10 +138,14 @@ let preset rut o =
 
 let zero_sched rut tns = if is_gpu then Sched.zero_expansion ~limits:rut.limits tns else []
 
-let fission rut ?arity_cuts ?fold_zeros ?keep_mapping ?segmentation () =
-  (* A recorded segmentation is applied with empty schedules: these checks are about the cuts. *)
-  let replay = Option.map segmentation ~f:(fun plan -> (plan, fun _ _ -> Some [])) in
-  Sched.fission_segmented ~promote_locals:is_gpu ?arity_cuts ?fold_zeros ?keep_mapping ?replay
+let fission rut ?arity_cuts ?fold_zeros ?keep_mapping () =
+  Sched.fission_segmented ~promote_locals:is_gpu ?arity_cuts ?fold_zeros ?keep_mapping
+    ~preset:(preset rut) ~zero_sched:(zero_sched rut) ~static_indices:[] (copy rut.base_opt)
+
+(* A recorded segmentation is applied with empty schedules: these checks are about the cuts. *)
+let replay_fission rut ~plan () =
+  Sched.fission_replay ~promote_locals:is_gpu ~plan
+    ~schedule:(fun _ _ -> Some [])
     ~preset:(preset rut) ~zero_sched:(zero_sched rut) ~static_indices:[] (copy rut.base_opt)
 
 let cache_key rut =
@@ -216,9 +222,8 @@ let () =
   let rut = lower comp in
   let limits = rut.limits in
   let zero_sched = zero_sched rut in
-  let fission ?arity_cuts ?keep_mapping ?segmentation () =
-    fission rut ?arity_cuts ?keep_mapping ?segmentation ()
-  in
+  let fission ?arity_cuts ?keep_mapping () = fission rut ?arity_cuts ?keep_mapping () in
+  let replay_fission ~plan = replay_fission rut ~plan () in
   let fine_segmentation, fine_tuples = fission ~arity_cuts:true () in
   let saved = List.map (SC.save_segments fine_segmentation fine_tuples) ~f:fst in
   (* What a re-deriving replay would give a zeros segment: its zero expansion under [zero_sched],
@@ -335,9 +340,7 @@ let () =
         String.equal check "Schedule.fission_segmented"
     | _ -> false
   in
-  let raises segmentation =
-    match fission ~segmentation () with _ -> false | exception exn -> refused exn
-  in
+  let raises plan = match replay_fission ~plan with _ -> false | exception exn -> refused exn in
   p "a segmentation covering fewer statements than the routine is refused"
     (raises (List.drop_last_exn fine_segmentation));
   p "a segmentation with an empty segment is refused" (raises ((`Normal, 0) :: fine_segmentation));
@@ -348,7 +351,7 @@ let () =
     | _ -> saved
   in
   let applied =
-    match fission ~segmentation:(SC.segmentation_of merged) () with
+    match replay_fission ~plan:(SC.segmentation_of merged) with
     | segmentation, tuples -> Some (List.map (SC.save_segments segmentation tuples) ~f:fst)
     | exception exn when refused exn -> None
   in
@@ -523,8 +526,7 @@ let () =
     in
     let replayed =
       match
-        Sched.fission_segmented ~promote_locals:true ~fold_zeros:true
-          ~replay:(SC.segmentation_of saved, schedule)
+        Sched.fission_replay ~promote_locals:true ~plan:(SC.segmentation_of saved) ~schedule
           ~preset:(Sched.default_gpu ~min_parallel:1 ~limits)
           ~zero_sched:(fun _ -> [])
           ~static_indices:[] (copy rut.base_opt)
@@ -651,7 +653,7 @@ let () =
       match segmentation with [ (`Unfolded, _) ] -> true | _ -> false);
   p_all "7: replaying the recorded segmentation rebuilds the very segment it recorded" derived
     ~f:(fun (_, (segmentation, tuples)) ->
-      let replayed, rtuples = fission rut ~segmentation () in
+      let replayed, rtuples = replay_fission rut ~plan:segmentation () in
       Sched.equal_segmentation replayed segmentation
       && List.equal String.equal (pre_digests rtuples) (pre_digests tuples));
   (* Entries written before [`Unfolded] keep their meaning: a [`Normal] single segment opening with
@@ -660,7 +662,175 @@ let () =
     ~f:(fun (_, (segmentation, _)) ->
       match segmentation with
       | [ (`Unfolded, units) ] -> (
-          match fission rut ~segmentation:[ (`Normal, units) ] () with
+          match replay_fission rut ~plan:[ (`Normal, units) ] () with
           | _, [ (_, pre, _, _) ] -> not (zero_headed pre)
           | _ -> false)
       | _ -> true)
+
+(* --- 8. Replay contract: no re-coalescing of adjacent unscheduled segments, and every placement
+   promotion is restored when a replay raises. --- *)
+let () =
+  let n = 4 in
+  let mk = Ll_test.node_factory ~first_id:9000 ~dims:[| n |] () in
+  let src = mk "rc_src" and mid = mk "rc_mid" and mid2 = mk "rc_mid2" and dst = mk "rc_dst" in
+  let i1 = Ll_test.sym () and i2 = Ll_test.sym () and i3 = Ll_test.sym () in
+  let s1 =
+    Ll_test.loop_n i1 n
+      (Ll_test.set mid
+         [| Ll_test.iter i1 |]
+         (Ll_test.add (Ll_test.get src [| Ll_test.iter i1 |]) (Ll_test.c 1.)))
+  in
+  let s2 =
+    Ll_test.loop_n i2 n
+      (Ll_test.set mid2
+         [| Ll_test.iter i2 |]
+         (Ll_test.add (Ll_test.get src [| Ll_test.iter i2 |]) (Ll_test.c 2.)))
+  in
+  let s3 =
+    Ll_test.loop_n i3 n
+      (Ll_test.set dst
+         [| Ll_test.iter i3 |]
+         (Ll_test.add
+            (Ll_test.get mid [| Ll_test.iter i3 |])
+            (Ll_test.get mid2 [| Ll_test.iter i3 |])))
+  in
+  let ctx = LL.empty_optimize_ctx () in
+  LL.decide_materialized ~provenance:(Ir.Tnode.Site "589:test-ll-materialize") ctx [ src; dst ];
+  Ir.Tnode.Placements.update ctx.LL.placements mid Ir.Tnode.Local (Ir.Tnode.Site "49:test-setup");
+  Ir.Tnode.Placements.update ctx.LL.placements mid2 Ir.Tnode.Local (Ir.Tnode.Site "49:test-setup");
+  (* Optimize without file-dump callbacks so Section 8 adds no build_files/ artifact to the codegen
+     corpus. Two crossing locals ensure [promote_statement_crossing_locals] and [promote_crossing]
+     still allocate after mutating the first placement, so an unprotected pre-promotion phase is
+     caught by [Interrupt_sweep]. *)
+  let base_opt =
+    LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name:"replay_contract" []
+      (Ll_test.seq s1 (Ll_test.seq s2 s3))
+  in
+  let is_on_device opt tn =
+    match Ir.Tnode.Placements.raw_entry opt.LL.optimize_ctx.placements tn with
+    | Some (Ir.Tnode.On_device, _) -> true
+    | _ -> false
+  in
+  let two_solo = [ (`Solo, 2); (`Solo, 1) ] in
+  p "8 (premise): the statement-crossing intermediate starts Local"
+    (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2);
+  (* Adjacent unscheduled segments (both returning [Some []]) must not coalesce on replay, and both
+     promotion routes (pre-promotion and crossing promotion) promote [mid] and [mid2] when replay
+     succeeds. *)
+  let ok_pre = copy base_opt in
+  let replayed_pre, tuples_pre =
+    Sched.fission_replay ~promote_locals:true ~plan:two_solo
+      ~schedule:(fun _ _ -> Some [])
+      ~preset:(fun _ -> [])
+      ~zero_sched:(fun _ -> [])
+      ~static_indices:[] ok_pre
+  in
+  p "8: replay preserves adjacent unscheduled segments without re-coalescing"
+    (Sched.equal_segmentation replayed_pre two_solo && List.length tuples_pre = 2);
+  p "8 (control): succeeding replay with promote_locals promotes the crossing Local"
+    (is_on_device ok_pre mid && is_on_device ok_pre mid2);
+  let ok_cross = copy base_opt in
+  let _ =
+    Sched.fission_replay ~promote_locals:false ~plan:two_solo
+      ~schedule:(fun _ _ -> Some [])
+      ~preset:(fun _ -> [])
+      ~zero_sched:(fun _ -> [])
+      ~static_indices:[] ok_cross
+  in
+  p "8 (control): succeeding replay without promote_locals promotes the crossing Local"
+    (is_on_device ok_cross mid && is_on_device ok_cross mid2);
+  (* Undo on raise: misfit plan after [promote_statement_crossing_locals]. *)
+  let opt_misfit = copy base_opt in
+  let before_misfit = Hashtbl.copy opt_misfit.LL.optimize_ctx.placements.table in
+  let misfit_refused =
+    match
+      Sched.fission_replay ~promote_locals:true ~plan:[]
+        ~schedule:(fun _ _ -> None)
+        ~preset:(fun _ -> [])
+        ~zero_sched:(fun _ -> [])
+        ~static_indices:[] opt_misfit
+    with
+    | _ -> false
+    | exception
+        Ir.Schedule_outcome.Cause_at
+          (_, Ir.Schedule_outcome.Illegal_schedule { check = "Schedule.fission_segmented"; _ }) ->
+        true
+  in
+  p "8: a misfit replay restores pre-promoted Local placements on raise"
+    (misfit_refused
+    && Ll_test.known_local opt_misfit mid
+    && Hashtbl.equal Poly.equal before_misfit opt_misfit.LL.optimize_ctx.placements.table);
+  (* Undo on raise: failing segment schedule after [promote_crossing]. *)
+  let opt_fail = copy base_opt in
+  let before_fail = Hashtbl.copy opt_fail.LL.optimize_ctx.placements.table in
+  let schedule_failed =
+    match
+      Sched.fission_replay ~promote_locals:false ~plan:two_solo
+        ~schedule:(fun i _ ->
+          if i = 1 then
+            raise
+              (Ir.Schedule_outcome.Cause_at
+                 ( Ir.Schedule_outcome.Transform,
+                   Ir.Schedule_outcome.Illegal_schedule
+                     { check = "test.replay_fail"; detail = "injected segment schedule failure" } ))
+          else Some [])
+        ~preset:(fun _ -> [])
+        ~zero_sched:(fun _ -> [])
+        ~static_indices:[] opt_fail
+    with
+    | _ -> false
+    | exception
+        Ir.Schedule_outcome.Cause_at
+          (_, Ir.Schedule_outcome.Illegal_schedule { check = "test.replay_fail"; _ }) ->
+        true
+  in
+  p "8: a failing segment schedule restores crossing-promoted Local placements on raise"
+    (schedule_failed && Ll_test.known_local opt_fail mid
+    && Hashtbl.equal Poly.equal before_fail opt_fail.LL.optimize_ctx.placements.table);
+  (* Interrupt sweep across both promotion windows: an asynchronous [Sys.Break] at any allocation
+     inside [promote_statement_crossing_locals] or [promote_crossing] (and the surrounding
+     [with_fission_state] / [promote_and_schedule] calls) must escape and leave placements identical
+     to before the call. *)
+  let sweep_promotion ~label ~promote_locals ~within =
+    let cur = ref (copy base_opt) in
+    let before = ref (Hashtbl.copy !cur.LL.optimize_ctx.placements.table) in
+    let result =
+      Interrupt_sweep.run ~within
+        ~after:(fun ~fired_at:_ ->
+          Ll_test.known_local !cur mid
+          && Hashtbl.equal Poly.equal !before !cur.LL.optimize_ctx.placements.table)
+        (fun () ->
+          let opt = copy base_opt in
+          cur := opt;
+          before := Hashtbl.copy opt.LL.optimize_ctx.placements.table;
+          ignore
+            (Sched.fission_replay ~promote_locals ~plan:two_solo
+               ~schedule:(fun _ _ -> Some [])
+               ~preset:(fun _ -> [])
+               ~zero_sched:(fun _ -> [])
+               ~static_indices:[] opt
+              : Sched.segmentation * _))
+    in
+    Interrupt_sweep.report label result;
+    p label
+      (Interrupt_sweep.escapes result
+      && result.Interrupt_sweep.unclean = 0
+      && Result.is_ok result.Interrupt_sweep.uninterrupted)
+  in
+  let in_any names frames =
+    List.exists names ~f:(fun name -> Interrupt_sweep.in_function name frames)
+  in
+  sweep_promotion ~label:"8: interrupt during promote_statement_crossing_locals restores placements"
+    ~promote_locals:true
+    ~within:
+      (in_any
+         [ "Ir__Schedule.promote_statement_crossing_locals"; "Ir__Schedule.record_and_promote" ]);
+  sweep_promotion ~label:"8: interrupt during promote_crossing restores placements"
+    ~promote_locals:false
+    ~within:
+      (in_any
+         [
+           "Ir__Schedule.promote_crossing";
+           "Ir__Schedule.promote_and_schedule";
+           "Ir__Schedule.record_and_promote";
+         ])

@@ -325,8 +325,7 @@ val save_segments :
     lists differ in length. *)
 
 val segmentation_of : saved_segment list -> Schedule.segmentation
-(** The segmentation saved segments record: what a replay passes to {!Schedule.fission_segmented}.
-*)
+(** The segmentation saved segments record: what a replay passes to {!Schedule.fission_replay}. *)
 
 (** How the beam finals decided a crown (gh-ocannl-1635): defined here so that a cache entry can
     carry it (gh-ocannl-1725), and re-exported as [Autotune.finals_outcome], whose documentation
@@ -376,13 +375,13 @@ type entry = {
   segments : saved_segment list option; [@sexp.option]
       (** A fissioned winner: every segment of its fission, in order — the segmentation itself and
           each segment's schedule (gh-ocannl-1164). Replay cuts the routine where these segments say
-          ({!Schedule.fission_segmented}'s [replay]) and applies each segment's own schedule, by
-          position, after checking the segment's digest, so nothing about the segmentation is
-          re-derived under the replaying process's policy and none of that policy's inputs needs to
-          be in the key. [None] for whole-routine schedules. With [segments] present, [saved] is
-          empty except for a split-reduce winner (gh-ocannl-484 task 3), where it holds the
-          whole-routine prelude — resolved against the {e base} canonical form and applied before
-          fission, the segments then describing the {e post-prelude} routine. *)
+          ({!Schedule.fission_replay}) and applies each segment's own schedule, by position, after
+          checking the segment's digest, so nothing about the segmentation is re-derived under the
+          replaying process's policy and none of that policy's inputs needs to be in the key. [None]
+          for whole-routine schedules. With [segments] present, [saved] is empty except for a
+          split-reduce winner (gh-ocannl-484 task 3), where it holds the whole-routine prelude —
+          resolved against the {e base} canonical form and applied before fission, the segments then
+          describing the {e post-prelude} routine. *)
   best_ms : float;  (** The winning candidate's measured time, for diagnostics. *)
   baseline_ms : float;
       (** The unscheduled baseline's measured time, for diagnostics; [infinity] on GPU backends,

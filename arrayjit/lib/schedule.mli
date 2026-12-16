@@ -1415,28 +1415,39 @@ val fission_segmented :
   ?arity_cuts:bool ->
   ?fold_zeros:bool ->
   ?keep_mapping:mapping_probe ->
-  ?replay:segmentation * (int -> Low_level.optimized -> schedule option) ->
   preset:(Low_level.optimized -> schedule) ->
   zero_sched:(Tnode.t list -> schedule) ->
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   segmentation * (segment_class * Low_level.optimized * schedule * Low_level.optimized) list
-(** {!fission_scheduled}, also returning the segmentation of its result (one element per tuple), or
-    — given [replay = (segmentation, schedule)] — applying that recorded segmentation instead of
-    deriving one. [scatter_packets] prepares the same row-owned scatter statements before deriving
-    or replaying the segmentation. A recorded segmentation is neither re-grouped nor coalesced, so
-    [arity_cuts] and [keep_mapping] do not reach it; the promotions and scope-local replicas are
-    recomputed for its boundaries exactly as for derived ones, and the [i]th segment's
-    (pre-schedule) slice gets [schedule i] whatever its kind — by position, because segments of one
-    structure can differ in placements, hence in kind and schedule. Where [schedule i] is [None] the
-    segment gets its kind's schedule as in a derived segmentation ([preset], [zero_sched], or none
-    for a [`Solo]): a per-segment substitution over a recorded segmentation (the autotuner's sketch
-    candidates, gh-ocannl-1243) names only the segments it schedules. A segmentation that does not
-    fit the routine — its lengths do not sum to the routine's units, a segment is empty, or a
-    boundary separates a scope-local definition from a use it cannot be replicated for — raises
-    {!Schedule_outcome.Cause_at} with an [Illegal_schedule] cause, a candidate's ordinary decline;
-    it is never repaired into another segmentation. Whatever raises, the promotions made so far are
-    restored first. *)
+(** {!fission_scheduled}, also returning the segmentation of its result (one element per tuple).
+    [scatter_packets] prepares row-owned scatter statements before deriving the segmentation.
+    Whatever raises, the promotions made so far are restored first. *)
+
+val fission_replay :
+  ?scatter_packets:bool ->
+  ?promote_locals:bool ->
+  plan:segmentation ->
+  schedule:(int -> Low_level.optimized -> schedule option) ->
+  preset:(Low_level.optimized -> schedule) ->
+  zero_sched:(Tnode.t list -> schedule) ->
+  static_indices:Indexing.static_symbol list ->
+  Low_level.optimized ->
+  segmentation * (segment_class * Low_level.optimized * schedule * Low_level.optimized) list
+(** Apply a recorded {!segmentation} [plan] instead of deriving one. [scatter_packets] prepares the
+    same row-owned scatter statements before replaying the segmentation. A recorded segmentation is
+    neither re-grouped nor coalesced; the promotions and scope-local replicas are recomputed for its
+    boundaries exactly as for derived ones, and the [i]th segment's (pre-schedule) slice gets
+    [schedule i] whatever its kind — by position, because segments of one structure can differ in
+    placements, hence in kind and schedule. Where [schedule i] is [None] the segment gets its kind's
+    schedule as in a derived segmentation ([preset], [zero_sched], or none for a [`Solo]): a
+    per-segment substitution over a recorded segmentation (the autotuner's sketch candidates,
+    gh-ocannl-1243) names only the segments it schedules. A segmentation that does not fit the
+    routine — its lengths do not sum to the routine's units, a segment is empty, or a boundary
+    separates a scope-local definition from a use it cannot be replicated for — raises
+    {!Schedule_outcome.Cause_at} with an [Illegal_schedule] cause (check name
+    ["Schedule.fission_segmented"]), a candidate's ordinary decline; it is never repaired into
+    another segmentation. Whatever raises, the promotions made so far are restored first. *)
 
 val maybe_default_schedules :
   facts:Backend_intf.backend_facts ->

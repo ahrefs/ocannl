@@ -9520,25 +9520,29 @@ let crosses_segments segs_with_replicas tn =
   List.count (seg_footprints segs_with_replicas) ~f:(fun (r, w) -> Set.mem r tn || Set.mem w tn)
   >= 2
 
+(* Record [tn]'s prior placement entry BEFORE mutating [plc] so an asynchronous raise (e.g.
+   [Sys.Break] at any allocation in the promotion loop) still restores [tn] in
+   {!with_fission_state}'s handler. *)
+let record_and_promote ~promoted plc tn provenance =
+  let prior = Tn.Placements.raw_entry plc tn in
+  promoted := (tn, prior) :: !promoted;
+  Tn.Placements.promote_local_to_device plc tn provenance
+
 (* Settle written nodes whose accesses (including replicas') span segments: kernel-local arrays do
    not survive a launch boundary. A [Never_virtual] node can look materialized to the size heuristic
    while remaining eligible for [Fuse_epilogue]'s shared placement (gh-ocannl-2347). Resolve the
    crossing before per-segment schedules are computed so geometry and fusion both see the persistent
-   allocation. Returns the undo list: coalescing can remove a crossing, in which case keeping the
-   promotion would leak an observable placement change. *)
-let promote_crossing plc (segs_with_replicas : (segment * funit list) list) :
-    (Tn.t * (Tn.memory_mode * Tn.provenance) option) list =
+   allocation. Records every prior entry in [promoted] before mutating [plc] so coalescing or any
+   raise restores unneeded or failed promotions. *)
+let promote_crossing ~promoted plc (segs_with_replicas : (segment * funit list) list) : unit =
   let footprints = seg_footprints segs_with_replicas in
   let written =
     List.fold footprints ~init:(Set.empty (module Tn)) ~f:(fun acc (_, w) -> Set.union acc w)
   in
   let touched = List.map footprints ~f:(fun (r, w) -> Set.union r w) in
-  Set.fold written ~init:[] ~f:(fun undo tn ->
-      if (not (settled_on_device plc tn)) && List.count touched ~f:(fun t -> Set.mem t tn) >= 2 then (
-        let prior = Tn.Placements.raw_entry plc tn in
-        Tn.Placements.promote_local_to_device plc tn (Site "177:fission-multi-segment");
-        (tn, prior) :: undo)
-      else undo)
+  Set.iter written ~f:(fun tn ->
+      if (not (settled_on_device plc tn)) && List.count touched ~f:(fun t -> Set.mem t tn) >= 2 then
+        record_and_promote ~promoted plc tn (Site "177:fission-multi-segment"))
 
 (* Expand-and-annotate schedule for a segment of materialized whole-node [Zero_out]s (GPU): the
    expanded nests get the same geometry policy as {!default_gpu}'s chains. Below [min_parallel]
@@ -9599,30 +9603,26 @@ let seg_llc replicas seg =
    threshold [Local]. Promoting the statement-crossing ones to [On_device] up front lets the
    ordinary materialized machinery apply — chains qualify, [mat_conflict] cuts, aligned merges keep
    single kernels — with the fission boundary supplying the synchronization. Within-statement
-   scratch is untouched. Returns undo entries; the caller restores promotions that fission did not
-   end up needing (see the undo filter and the fallback paths — restoring is sound because schedules
-   computed under the stricter materialized view remain valid for a [Local] node, cf.
-   {!Tn.Placements.raw_entry}). *)
-let promote_statement_crossing_locals plc (stmts : Low_level.t list) :
-    (Tn.t * (Tn.memory_mode * Tn.provenance) option) list =
+   scratch is untouched. Records every prior entry in [promoted] before mutating [plc]; the caller
+   restores promotions that fission did not end up needing or on any raise (see the undo filter and
+   the fallback paths — restoring is sound because schedules computed under the stricter
+   materialized view remain valid for a [Local] node, cf. {!Tn.Placements.raw_entry}). *)
+let promote_statement_crossing_locals ~promoted plc (stmts : Low_level.t list) : unit =
   let summaries = List.map stmts ~f:(summarize_stmt plc) in
   let footprints = List.map stmts ~f:(fun s -> fst (code_footprint s)) in
   let crossing tn i = List.existsi footprints ~f:(fun j fp -> j <> i && Set.mem fp tn) in
-  List.foldi summaries ~init:[] ~f:(fun i undo -> function
-    | None -> undo
+  List.iteri summaries ~f:(fun i -> function
+    | None -> ()
     | Some s ->
-        Set.fold s.s_writes ~init:undo ~f:(fun undo tn ->
+        Set.iter s.s_writes ~f:(fun tn ->
             let eligible =
               match Tn.Placements.get plc tn with
               | Some ((Virtual | Effectively_constant | On_device), _) -> false
               | Some ((Local | Never_virtual), _) | None ->
                   not (Tn.Placements.is_materialized_peek plc tn)
             in
-            if eligible && crossing tn i then (
-              let prior = Tn.Placements.raw_entry plc tn in
-              Tn.Placements.promote_local_to_device plc tn (Site "178:fission-live-range-crossing");
-              (tn, prior) :: undo)
-            else undo))
+            if eligible && crossing tn i then
+              record_and_promote ~promoted plc tn (Site "178:fission-live-range-crossing")))
 
 (* Where lanes are only [Lanes_admitted] (gh-ocannl-1167), a merge between nests the lanes can reach
    is judged on the plain plans: a merge that costs a nest nothing but its lanes is taken, and the
@@ -9648,21 +9648,22 @@ let fission_keep_mapping ~is_gpu ~limits =
    policy distributes the zero (CPU and below-threshold zeroing keep their whole-node form). It
    reuses Expand_zero itself, withholding the hardware geometry: the folded segment's own schedule
    maps the per-cell nest together with the reduction, as the sketch families' zero companions. *)
-let reduction_zero_fold ~zero_sched (opt : Low_level.optimized) (zero : Low_level.t)
+let reduction_zero_fold ?zero_sched (opt : Low_level.optimized) (zero : Low_level.t)
     (next : Low_level.t) : ((unit -> Low_level.t) * bool) option =
   match zero with
   | Low_level.Zero_out tn when Option.is_some (Low_level.zero_seed_candidate tn next) ->
       (* The expansion is a function of the proven target alone, so derived and replayed folds mint
          the same code whatever the policy; the policy (asked without keeping the symbols its
-         schedule mints) only decides whether a NEW fold is proposed. *)
+         schedule mints) only decides whether a NEW fold is proposed. Replay omits [zero_sched]. *)
       let expand () =
         (probe_opt_op { opt with llc = zero } (fst (expand_zero ~tn))).Low_level.llc
       in
       let proposed =
-        Indexing.discarding_symbols (fun () ->
-            List.exists (zero_sched [ tn ]) ~f:(function
-              | Expand_zero { tn = target; _ } -> Tn.equal tn target
-              | _ -> false))
+        Option.value_map zero_sched ~default:false ~f:(fun zero_sched ->
+            Indexing.discarding_symbols (fun () ->
+                List.exists (zero_sched [ tn ]) ~f:(function
+                  | Expand_zero { tn = target; _ } -> Tn.equal tn target
+                  | _ -> false)))
       in
       Some (expand, proposed)
   | _ -> None
@@ -10013,168 +10014,196 @@ let packetize_scatter (opt : Low_level.optimized) : Low_level.optimized =
     { opt with llc = Low_level.unflat_lines lines; traced_store = Lazy.force traced_store }
   else opt
 
-let fission_segmented ?(scatter_packets = false) ?(promote_locals = false) ?(arity_cuts = false)
-    ?(fold_zeros = false) ?keep_mapping ?replay ~(preset : Low_level.optimized -> schedule)
-    ~(zero_sched : Tn.t list -> schedule) ~static_indices (opt : Low_level.optimized) :
-    segmentation * (segment_class * Low_level.optimized * schedule * Low_level.optimized) list =
+let undo_promotions plc which =
+  List.iter which ~f:(fun (tn, prior) -> Tn.Placements.unsafe_restore plc tn prior)
+
+(* Shared fission setup and failure cleanup: optional scatter packetization, statement-crossing
+   local promotion inside the protected region, and restoration of every promotion registered so far
+   on any raise (including asynchronous interrupts). *)
+let with_fission_state ~scatter_packets ~promote_locals (opt : Low_level.optimized) f =
   let opt = if scatter_packets then packetize_scatter opt else opt in
   let plc = opt.Low_level.optimize_ctx.placements in
   let stmts = Low_level.flat_lines [ opt.Low_level.llc ] in
-  (* Every promotion made so far, restored if anything below raises: a refused segmentation (or a
-     failing schedule) must not leave the caller's placements changed. *)
-  let promoted = ref (if promote_locals then promote_statement_crossing_locals plc stmts else []) in
-  let pre_promoted = !promoted in
-  let undo_promotions which =
-    List.iter which ~f:(fun (tn, prior) -> Tn.Placements.unsafe_restore plc tn prior)
-  in
-  (* The [arity_cuts] mode analyzes chains uncapped: the no-loss guard (and the uniform-shape rule)
-     must see each nest's full arity, not the default presets' Grid+Workgroup prefix — under the
-     cap, a merge that trims a rank-3 site's minor axis reads as lossless (gh-ocannl-574). *)
-  let max_chain = if arity_cuts then Some Int.max_value else None in
-  let units = collect_units ?max_chain ~fold:(reduction_zero_fold ~zero_sched opt) plc opt stmts in
-  (* The schedule of the [i]th segment: a replay's own, by position (segments sharing a structural
-     digest can differ in placements, hence in kind and schedule), or the caller's per-kind ones --
-     also where a replay leaves the segment to them ([None], gh-ocannl-1243). *)
-  let schedule_of i (seg : segment option) pre =
-    let by_kind () =
-      match seg with
-      | None | Some { g_kind = `Normal; _ } -> preset pre
-      | Some { g_kind = `Solo; _ } -> []
-      | Some ({ g_kind = `Zeros; _ } as seg) ->
-          zero_sched
-            (List.filter_map seg.g_units ~f:(fun u ->
-                 Option.bind u.f_sum ~f:(fun s -> s.s_top_zero)))
-    in
-    match replay with
-    | Some (_, schedule) -> ( match schedule i pre with Some s -> s | None -> by_kind ())
-    | None -> by_kind ()
-  in
-  let units_arr = Array.of_list units in
-  let fallback seg_units =
-    (* Single-kernel compilation, as before fission: no boundary needs the promotions, and placement
-       changes must not leak out of an unfissioned routine. [seg_units] are the single segment's
-       units: a zero the fold put at its head (a lone projection folding into one kernel) stays
-       expanded, exactly as {!segments_of_plan} rebuilds a replayed [`Normal] segment's head. *)
-    undo_promotions pre_promoted;
-    let opt =
-      if List.for_all seg_units ~f:(fun u -> phys_equal u units_arr.(u.f_index)) then opt
-      else
-        {
-          opt with
-          llc = Low_level.unflat_lines (List.concat_map seg_units ~f:(fun u -> u.f_stmts));
-        }
-    in
-    let sched = schedule_of 0 None opt in
-    (* gh-ocannl-1480: the single segment's record says whether its head zero was folded. A head
-       zero left whole although provably foldable is [`Unfolded]; [`Normal] would replay it expanded
-       ({!segments_of_plan}), as code the recording compile never ran. *)
-    let kind =
-      match seg_units with
-      | { f_kind = `Zeros; f_fold = Some _; _ } :: _ -> `Unfolded
-      | _ -> `Normal
-    in
-    (* Classified like every segment's application below: the single kernel's schedule can be a
-       caller's sketch -- the autotuner's per-segment substitution reaches here when a folded zero
-       collapses the routine to one segment (gh-ocannl-1175) -- and a transform precondition it
-       violates is a declined candidate, never an uncaught [Invalid_argument]. *)
-    ( [ (kind, List.length units) ],
-      [ (`Normal, opt, sched, apply_classified ~static_indices sched opt) ] )
-  in
-  let resolved () =
-    match replay with
-    | None -> (
-        (* The [arity_cuts] mode has its own, stricter merge rule for the sketches' full-arity
-           geometry. *)
-        let mapping = if arity_cuts then None else keep_mapping in
-        let segs = group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched opt units in
-        let single segs = Error (List.concat_map segs ~f:(fun g -> g.g_units)) in
-        if List.length segs <= 1 then single segs
-        else
-          match resolve_scope_crossings units_arr segs with
-          | exception Unfissionable -> single segs
-          | segs', _ when List.length segs' <= 1 -> single segs'
-          | resolved -> Ok resolved)
-    | Some (plan, _) ->
-        (* A recorded plan is applied as it is, or refused: nothing about it is re-derived, so a
-           plan that no longer fits the routine must fail loudly rather than degrade to another
-           segmentation. *)
-        if List.sum (module Int) plan ~f:snd <> List.length units then
-          misfit_segmentation "does not cover the routine's statements";
-        let segs = segments_of_plan units plan in
-        if List.length plan <= 1 then Error (List.concat_map segs ~f:(fun g -> g.g_units))
-        else
-          let units = units_arr in
-          let replicas seg =
-            match
-              plan_replicas units ~seg_start:(List.hd_exn seg.g_units).f_index
-                (seg_external_ids seg)
-            with
-            | Some defs -> defs
-            | None | (exception Unfissionable) ->
-                misfit_segmentation "cuts a scope-local definition from its use"
-          in
-          Ok (segs, List.map segs ~f:replicas)
-  in
-  let segment () =
-    match resolved () with
-    | Error seg_units -> fallback seg_units
-    | Ok (segs, replicas) ->
-        let segs_with_replicas = List.zip_exn segs replicas in
-        promoted := pre_promoted @ promote_crossing plc segs_with_replicas;
-        let scheduled =
-          List.mapi segs_with_replicas ~f:(fun i (seg, replicas) ->
-              ( seg,
-                replicas,
-                schedule_of i (Some seg) (segment_optimized opt (seg_llc replicas seg)) ))
-        in
-        (* Coalesce adjacent unannotated segments: consecutive serial kernels gain nothing from a
-           launch boundary. Merged segments are rebuilt from original units and their replicas
-           recomputed for the new boundary (the def..start gap only shrinks under merging, so
-           feasibility is preserved). A recorded plan was coalesced when it was derived. *)
-        let coalesced =
-          if Option.is_some replay then scheduled
-          else
-            List.fold scheduled ~init:[] ~f:(fun acc (seg, replicas, sched) ->
-                match acc with
-                | (pseg, _, []) :: rest when List.is_empty sched ->
-                    let merged = merge_segs ~kind:`Solo pseg seg in
-                    let replicas =
-                      match
-                        plan_replicas units_arr ~seg_start:(List.hd_exn merged.g_units).f_index
-                          (seg_external_ids merged)
-                      with
-                      | Some defs -> defs
-                      | None -> assert false (* Merging only shrinks the validity range. *)
-                    in
-                    (merged, replicas, []) :: rest
-                | _ -> (seg, replicas, sched) :: acc)
-            |> List.rev
-        in
-        if List.length coalesced <= 1 then (
-          (* Everything merged back: single kernel, exactly as before fission — including
-             placements, so undo every promotion (an all-serial small routine must not leak
-             observable placement changes; zero2hero's virtual-neuron printouts pinned this). *)
-          undo_promotions !promoted;
-          fallback (List.concat_map coalesced ~f:(fun (seg, _, _) -> seg.g_units)))
-        else
-          (* Coalescing may have absorbed a crossing: promotions without a surviving crossing are
-             restored. Sound in this direction — the segments' schedules were computed under the
-             stricter materialized view (see [promote_crossing]). *)
-          let final_swr = List.map coalesced ~f:(fun (seg, replicas, _) -> (seg, replicas)) in
-          undo_promotions
-            (List.filter !promoted ~f:(fun (tn, _) -> not (crosses_segments final_swr tn)));
-          ( List.map coalesced ~f:(fun (seg, _, _) ->
-                ((seg.g_kind :> segment_kind), List.length seg.g_units)),
-            List.map coalesced ~f:(fun (seg, replicas, sched) ->
-                let pre = segment_optimized opt (seg_llc replicas seg) in
-                (seg.g_kind, pre, sched, apply_classified ~static_indices sched pre)) )
-  in
-  match segment () with
+  (* Every promotion is registered before mutation inside the protected region so a refused
+     segmentation, a failing schedule, or an async interrupt restores the caller's placements. *)
+  let promoted = ref [] in
+  match
+    if promote_locals then promote_statement_crossing_locals ~promoted plc stmts;
+    f ~opt ~plc ~stmts ~promoted
+  with
   | result -> result
   | exception exn ->
+      undo_promotions plc !promoted;
       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-      undo_promotions !promoted;
       Stdlib.Printexc.raise_with_backtrace exn backtrace
+
+let schedule_by_kind ~preset ~zero_sched (seg : segment option) pre =
+  match seg with
+  | None | Some { g_kind = `Normal; _ } -> preset pre
+  | Some { g_kind = `Solo; _ } -> []
+  | Some ({ g_kind = `Zeros; _ } as seg) ->
+      zero_sched
+        (List.filter_map seg.g_units ~f:(fun u -> Option.bind u.f_sum ~f:(fun s -> s.s_top_zero)))
+
+(* Single-kernel compilation, as before fission: no boundary needs the promotions, and placement
+   changes must not leak out of an unfissioned routine. [seg_units] are the single segment's units:
+   a zero the fold put at its head (a lone projection folding into one kernel) stays expanded,
+   exactly as {!segments_of_plan} rebuilds a replayed [`Normal] segment's head. *)
+let fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr
+    (opt : Low_level.optimized) seg_units =
+  undo_promotions plc !promoted;
+  promoted := [];
+  let opt =
+    if List.for_all seg_units ~f:(fun u -> phys_equal u units_arr.(u.f_index)) then opt
+    else
+      { opt with llc = Low_level.unflat_lines (List.concat_map seg_units ~f:(fun u -> u.f_stmts)) }
+  in
+  let sched = schedule_of 0 None opt in
+  (* gh-ocannl-1480: the single segment's record says whether its head zero was folded. A head zero
+     left whole although provably foldable is [`Unfolded]; [`Normal] would replay it expanded
+     ({!segments_of_plan}), as code the recording compile never ran. *)
+  let kind =
+    match seg_units with { f_kind = `Zeros; f_fold = Some _; _ } :: _ -> `Unfolded | _ -> `Normal
+  in
+  (* Classified like every segment's application below: the single kernel's schedule can be a
+     caller's sketch -- the autotuner's per-segment substitution reaches here when a folded zero
+     collapses the routine to one segment (gh-ocannl-1175) -- and a transform precondition it
+     violates is a declined candidate, never an uncaught [Invalid_argument]. *)
+  ( [ (kind, List.length units) ],
+    [ (`Normal, opt, sched, apply_classified ~static_indices sched opt) ] )
+
+let promote_and_schedule ~plc ~promoted ~schedule_of opt segs_with_replicas =
+  promote_crossing ~promoted plc segs_with_replicas;
+  List.mapi segs_with_replicas ~f:(fun i (seg, replicas) ->
+      (seg, replicas, schedule_of i (Some seg) (segment_optimized opt (seg_llc replicas seg))))
+
+(* Coalesce adjacent unannotated segments: consecutive serial kernels gain nothing from a launch
+   boundary. Merged segments are rebuilt from original units and their replicas recomputed for the
+   new boundary (the def..start gap only shrinks under merging, so feasibility is preserved). *)
+let coalesce_unscheduled units_arr scheduled =
+  List.fold scheduled ~init:[] ~f:(fun acc (seg, replicas, sched) ->
+      match acc with
+      | (pseg, _, []) :: rest when List.is_empty sched ->
+          let merged = merge_segs ~kind:`Solo pseg seg in
+          let replicas =
+            match
+              plan_replicas units_arr ~seg_start:(List.hd_exn merged.g_units).f_index
+                (seg_external_ids merged)
+            with
+            | Some defs -> defs
+            | None -> assert false (* Merging only shrinks the validity range. *)
+          in
+          (merged, replicas, []) :: rest
+      | _ -> (seg, replicas, sched) :: acc)
+  |> List.rev
+
+let finalize_segments ~plc ~promoted ~static_indices opt scheduled =
+  (* Restore promotions without a surviving crossing (pre-promoted locals staying inside one
+     segment, or crossings absorbed by coalescing). Sound in this direction — the segments'
+     schedules were computed under the stricter materialized view (see [promote_crossing]). *)
+  let final_swr = List.map scheduled ~f:(fun (seg, replicas, _) -> (seg, replicas)) in
+  let surviving, unneeded =
+    List.partition_tf !promoted ~f:(fun (tn, _) -> crosses_segments final_swr tn)
+  in
+  undo_promotions plc unneeded;
+  promoted := surviving;
+  ( List.map scheduled ~f:(fun (seg, _, _) ->
+        ((seg.g_kind :> segment_kind), List.length seg.g_units)),
+    List.map scheduled ~f:(fun (seg, replicas, sched) ->
+        let pre = segment_optimized opt (seg_llc replicas seg) in
+        (seg.g_kind, pre, sched, apply_classified ~static_indices sched pre)) )
+
+let resolve_derived_segments ?max_chain ~arity_cuts ~fold_zeros ?keep_mapping ~zero_sched opt units
+    units_arr =
+  (* The [arity_cuts] mode has its own, stricter merge rule for the sketches' full-arity
+     geometry. *)
+  let mapping = if arity_cuts then None else keep_mapping in
+  let segs = group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched opt units in
+  let single segs = Error (List.concat_map segs ~f:(fun g -> g.g_units)) in
+  if List.length segs <= 1 then single segs
+  else
+    match resolve_scope_crossings units_arr segs with
+    | exception Unfissionable -> single segs
+    | segs', _ when List.length segs' <= 1 -> single segs'
+    | segs', replicas -> Ok (List.zip_exn segs' replicas)
+
+let resolve_replayed_segments units units_arr plan =
+  (* A recorded plan is applied as it is, or refused: nothing about it is re-derived, so a plan that
+     no longer fits the routine must fail loudly rather than degrade to another segmentation. *)
+  if List.sum (module Int) plan ~f:snd <> List.length units then
+    misfit_segmentation "does not cover the routine's statements";
+  let segs = segments_of_plan units plan in
+  if List.length plan <= 1 then Error (List.concat_map segs ~f:(fun g -> g.g_units))
+  else
+    let replicas seg =
+      match
+        plan_replicas units_arr ~seg_start:(List.hd_exn seg.g_units).f_index (seg_external_ids seg)
+      with
+      | Some defs -> defs
+      | None | (exception Unfissionable) ->
+          misfit_segmentation "cuts a scope-local definition from its use"
+    in
+    Ok (List.map segs ~f:(fun seg -> (seg, replicas seg)))
+
+let fission_segmented ?(scatter_packets = false) ?(promote_locals = false) ?(arity_cuts = false)
+    ?(fold_zeros = false) ?keep_mapping ~(preset : Low_level.optimized -> schedule)
+    ~(zero_sched : Tn.t list -> schedule) ~static_indices (opt : Low_level.optimized) :
+    segmentation * (segment_class * Low_level.optimized * schedule * Low_level.optimized) list =
+  with_fission_state ~scatter_packets ~promote_locals opt (fun ~opt ~plc ~stmts ~promoted ->
+      (* The [arity_cuts] mode analyzes chains uncapped: the no-loss guard (and the uniform-shape
+         rule) must see each nest's full arity, not the default presets' Grid+Workgroup prefix —
+         under the cap, a merge that trims a rank-3 site's minor axis reads as lossless
+         (gh-ocannl-574). *)
+      let max_chain = if arity_cuts then Some Int.max_value else None in
+      let units =
+        collect_units ?max_chain ~fold:(reduction_zero_fold ~zero_sched opt) plc opt stmts
+      in
+      let units_arr = Array.of_list units in
+      let schedule_of _ seg pre = schedule_by_kind ~preset ~zero_sched seg pre in
+      match
+        resolve_derived_segments ?max_chain ~arity_cuts ~fold_zeros ?keep_mapping ~zero_sched opt
+          units units_arr
+      with
+      | Error seg_units ->
+          fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr opt
+            seg_units
+      | Ok segs_with_replicas ->
+          let scheduled = promote_and_schedule ~plc ~promoted ~schedule_of opt segs_with_replicas in
+          let coalesced = coalesce_unscheduled units_arr scheduled in
+          if List.length coalesced <= 1 then
+            (* Everything merged back: single kernel, exactly as before fission — including
+               placements, so undo every promotion (an all-serial small routine must not leak
+               observable placement changes; zero2hero's virtual-neuron printouts pinned this). *)
+            fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr opt
+              (List.concat_map coalesced ~f:(fun (seg, _, _) -> seg.g_units))
+          else finalize_segments ~plc ~promoted ~static_indices opt coalesced)
+
+let fission_replay ?(scatter_packets = false) ?(promote_locals = false) ~(plan : segmentation)
+    ~(schedule : int -> Low_level.optimized -> schedule option)
+    ~(preset : Low_level.optimized -> schedule) ~(zero_sched : Tn.t list -> schedule)
+    ~static_indices (opt : Low_level.optimized) :
+    segmentation * (segment_class * Low_level.optimized * schedule * Low_level.optimized) list =
+  with_fission_state ~scatter_packets ~promote_locals opt (fun ~opt ~plc ~stmts ~promoted ->
+      let units = collect_units ~fold:(reduction_zero_fold opt) plc opt stmts in
+      let units_arr = Array.of_list units in
+      (* The schedule of the [i]th segment: the replay's own, by position (segments sharing a
+         structural digest can differ in placements, hence in kind and schedule), falling back to
+         the caller's per-kind ones where the replay leaves the segment to them ([None],
+         gh-ocannl-1243). *)
+      let schedule_of i seg pre =
+        match schedule i pre with
+        | Some s -> s
+        | None -> schedule_by_kind ~preset ~zero_sched seg pre
+      in
+      match resolve_replayed_segments units units_arr plan with
+      | Error seg_units ->
+          fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr opt
+            seg_units
+      | Ok segs_with_replicas ->
+          (* A recorded plan was coalesced when it was derived, so replay applies its segments as
+             recorded without coalescing. *)
+          let scheduled = promote_and_schedule ~plc ~promoted ~schedule_of opt segs_with_replicas in
+          finalize_segments ~plc ~promoted ~static_indices opt scheduled)
 
 let fission_scheduled ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping ~preset ~zero_sched
     ~static_indices opt =

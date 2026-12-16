@@ -800,7 +800,7 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
         s
       in
       let _, tuples =
-        Autotune.tuner_fission ~scatter_packets ~is_gpu ~limits ~replay:(plan, schedule)
+        Autotune.tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
           ~preset:(Autotune.segment_preset ~presets:`Search ~is_gpu ~is_cpu ~limits)
           ~static_indices fresh
       in

@@ -43,3 +43,11 @@ under the raised threshold the folded replay emits identical code, with search d
 7: some derivation leaves the head zero whole: true
 7: replaying the recorded segmentation rebuilds the very segment it recorded: true
 7: a [`Normal] record of that segment still replays with the zero expanded: true
+8 (premise): the statement-crossing intermediate starts Local: true
+8: replay preserves adjacent unscheduled segments without re-coalescing: true
+8 (control): succeeding replay with promote_locals promotes the crossing Local: true
+8 (control): succeeding replay without promote_locals promotes the crossing Local: true
+8: a misfit replay restores pre-promoted Local placements on raise: true
+8: a failing segment schedule restores crossing-promoted Local placements on raise: true
+8: interrupt during promote_statement_crossing_locals restores placements: true
+8: interrupt during promote_crossing restores placements: true

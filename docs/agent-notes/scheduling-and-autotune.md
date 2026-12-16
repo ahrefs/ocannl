@@ -3473,8 +3473,8 @@ files.
   entry's `segments` list every segment in order — kind, length in units (`Schedule.segmentation`:
   a unit is one top-level statement with its leading comments, so units are a function of the
   code), structural pre-schedule digest, and schedule, `Zeros` expansions and `Solo`'s empty one
-  included — and `Autotune.compile_candidate` replays through `Schedule.fission_segmented
-  ~replay`, which cuts there with no grouping, coalescing or `keep_mapping` probe. So no
+  included — and `Autotune.compile_candidate` replays through `Schedule.fission_replay`,
+  which cuts there with no grouping, coalescing or `keep_mapping` probe. So no
   segmentation-policy input belongs in the key: the policy shapes which winner a search finds, not
   what a found one replays as — `Search_shaping`. **Match saved segments by POSITION, never by
   digest**: the structural digest leaves placements out, and two segments of one structure can
