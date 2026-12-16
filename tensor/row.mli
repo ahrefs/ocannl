@@ -544,12 +544,21 @@ val discardable_vars : environment -> dim_var_set
 val emptiable_vars : environment -> dim_var_set
 val non_zero_vars : environment -> dim_var_set
 
-type renaming = { rn_dim : dim_var -> dim_var; rn_row : row_var -> row_var }
+type renaming
 
+val make_renaming : rn_dim:(dim_var -> dim_var) -> rn_row:(row_var -> row_var) -> renaming
+(** A renaming for one instantiation. Maps each deduction stamp in {!Fallback_broadcast_top} claims
+    to one fresh stamp, keeping sibling claims of one deduction together while separating
+    instantiations and keeping each instantiation apart from the original claims (gh-ocannl-2859).
+*)
+
+val rename_dim_var : renaming -> dim_var -> dim_var
+val rename_row_var : renaming -> row_var -> row_var
 val rename_row : renaming -> t -> t
 
 val rename_constraint : renaming -> constraint_ -> constraint_
-(** Every variable position of every constructor; static symbols stay rigid. *)
+(** Every variable position of every constructor, plus fresh per-instantiation deduction stamps on
+    {!Fallback_broadcast_top} claims; static symbols stay rigid. *)
 
 val constraint_vars : constraint_ -> dim_var list * row_var list
 val row_vars : t -> dim_var list * row_var list
