@@ -1009,6 +1009,139 @@ let conv_pad_scratch_certain (site : conv_site) ~gpu ~masked =
 let conv_seed_pads (site : conv_site) (p : sketch_params) : seed_pad list option =
   if p.sk_gpu && p.sk_mma && p.sk_conv then Some (conv_pads site p) else None
 
+let classify_conv ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Idx.axis_index array)
+    ~(o1 : Ir.Tnode.t * Idx.axis_index array) ~(o2 : Ir.Tnode.t * Idx.axis_index array)
+    ~(zeroed : unit -> bool) ~(fma : unit -> bool) : conv_site option =
+  let extent s = List.Assoc.find loops s ~equal:Idx.equal_symbol in
+  (* [d] written at plain, distinct iterators — its symbols are the GEMM output space. *)
+  let d_syms =
+    Array.to_list di |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None) |> Option.all
+  in
+  match d_syms with
+  | Some d_syms
+    when List.length d_syms = Array.length di
+         && (not (List.contains_dup d_syms ~compare:Idx.compare_symbol))
+         && List.length d_syms >= 2 -> (
+      let is_out s = List.mem d_syms s ~equal:Idx.equal_symbol in
+      (* The input operand carries the conv fingerprint: an affine component mixing an output symbol
+         with a kernel symbol. *)
+      let conv_component (idx : Idx.axis_index) =
+        match idx with
+        | Idx.Affine { symbols = [ (c1, s1); (c2, s2) ]; offset } -> (
+            match (is_out s1, is_out s2) with
+            | true, false ->
+                Some
+                  {
+                    cx_o = s1;
+                    cx_no = 0;
+                    cx_k = s2;
+                    cx_nk = 0;
+                    cx_stride = c1;
+                    cx_dilation = c2;
+                    cx_offset = offset;
+                  }
+            | false, true ->
+                Some
+                  {
+                    cx_o = s2;
+                    cx_no = 0;
+                    cx_k = s1;
+                    cx_stride = c2;
+                    cx_dilation = c1;
+                    cx_offset = offset;
+                    cx_nk = 0;
+                  }
+            | _ -> None)
+        | _ -> None
+      in
+      let classify (tn, idcs) =
+        let axes = Array.to_list idcs |> List.filter_map ~f:conv_component in
+        (tn, idcs, axes)
+      in
+      let (a, a_idcs, a_axes), (b, b_idcs, b_axes) =
+        let c1 = classify o1 and c2 = classify o2 in
+        match (c1, c2) with
+        | (_, _, _ :: _), (_, _, []) -> (c1, c2)
+        | (_, _, []), (_, _, _ :: _) -> (c2, c1)
+        | _ -> (c1, c1)
+        (* Both-or-neither convolutional: rejected below (b_axes <> []). *)
+      in
+      let b_plain =
+        Array.to_list b_idcs
+        |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
+        |> Option.all
+      in
+      match b_plain with
+      | Some b_syms when List.is_empty b_axes && not (phys_equal a b) -> (
+          let kernel_syms = List.map a_axes ~f:(fun cx -> cx.cx_k) in
+          let in_b s = List.mem b_syms s ~equal:Idx.equal_symbol in
+          let oc_candidates = List.filter d_syms ~f:in_b in
+          (* Reduction symbols: read by both operands, not output, not kernel. *)
+          let a_plain_syms =
+            Array.to_list a_idcs
+            |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
+          in
+          let red_candidates = List.filter a_plain_syms ~f:(fun s -> in_b s && not (is_out s)) in
+          let rank = Array.length di in
+          match (oc_candidates, red_candidates, extent (List.last_exn d_syms)) with
+          | [ oc ], [ red ], Some noc
+            when Idx.equal_symbol oc (List.last_exn d_syms)
+                 && (not (List.exists a_plain_syms ~f:(Idx.equal_symbol oc)))
+                 && List.for_all kernel_syms ~f:(fun k -> in_b k && not (is_out k))
+                 && List.for_all b_syms ~f:(fun s ->
+                     Idx.equal_symbol s oc || Idx.equal_symbol s red
+                     || List.mem kernel_syms s ~equal:Idx.equal_symbol) -> (
+              (* The GEMM row: the conv axis sitting at [d]'s rank-2 position. *)
+              let row_sym = match di.(rank - 2) with Idx.Iterator s -> s | _ -> assert false in
+              match
+                ( List.find a_axes ~f:(fun cx -> Idx.equal_symbol cx.cx_o row_sym),
+                  extent row_sym,
+                  extent red )
+              with
+              | Some _, Some nrow, Some nred ->
+                  let with_extents cx =
+                    match (extent cx.cx_o, extent cx.cx_k) with
+                    | Some no, Some nk -> Some { cx with cx_no = no; cx_nk = nk }
+                    | _ -> None
+                  in
+                  let axes = Option.all (List.map a_axes ~f:with_extents) in
+                  let loop_syms = List.map loops ~f:fst in
+                  let is_kernel s = List.mem kernel_syms s ~equal:Idx.equal_symbol in
+                  let outer =
+                    List.filter loops ~f:(fun (s, _) ->
+                        is_out s
+                        && (not (Idx.equal_symbol s row_sym))
+                        && not (Idx.equal_symbol s oc))
+                  in
+                  let kernel_order = List.filter loop_syms ~f:is_kernel in
+                  Option.bind axes ~f:(fun axes ->
+                      Option.map (Conv_window.of_axes axes) ~f:(fun c_window ->
+                          {
+                            c_loops = loop_syms;
+                            c_outer = outer;
+                            c_kernel = kernel_order;
+                            c_axes = axes;
+                            c_window;
+                            c_row = row_sym;
+                            c_nrow = nrow;
+                            c_oc = oc;
+                            c_noc = noc;
+                            c_red = red;
+                            c_nred = nred;
+                            c_d = d;
+                            c_d_syms = d_syms;
+                            c_a = a;
+                            c_b = b;
+                            c_a_round = None;
+                            c_b_round = None;
+                            c_zeroed = zeroed ();
+                            c_fma = fma ();
+                          }))
+              | _ -> None)
+          | _ -> None)
+      | _ -> None)
+  | _ -> None
+
 let detect_conv_procedural (llc : LL.t) : conv_site option =
   let stmts = strip_stmts (LL.flat_lines [ llc ]) in
   let zeroed = List.filter_map stmts ~f:(function LL.Zero_out tn -> Some tn | _ -> None) in
@@ -1016,150 +1149,14 @@ let detect_conv_procedural (llc : LL.t) : conv_site option =
       let loops, leaf = serial_nest_of stmt in
       match leaf with
       | LL.Set { tn = d; idcs = di; llsc; _ } when List.length loops >= 4 -> (
-          let extent s = List.Assoc.find loops s ~equal:Idx.equal_symbol in
           let gets = collect_gets llsc in
           let is_d_read (tn, idcs) = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
           let d_reads, others = List.partition_tf gets ~f:is_d_read in
           match (d_reads, others) with
-          | _ :: _, [ o1; o2 ] -> (
-              (* [d] written at plain, distinct iterators — its symbols are the GEMM output
-                 space. *)
-              let d_syms =
-                Array.to_list di
-                |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                |> Option.all
-              in
-              match d_syms with
-              | Some d_syms
-                when List.length d_syms = Array.length di
-                     && (not (List.contains_dup d_syms ~compare:Idx.compare_symbol))
-                     && List.length d_syms >= 2 -> (
-                  let is_out s = List.mem d_syms s ~equal:Idx.equal_symbol in
-                  (* The input operand carries the conv fingerprint: an affine component mixing an
-                     output symbol with a kernel symbol. *)
-                  let conv_component (idx : Idx.axis_index) =
-                    match idx with
-                    | Idx.Affine { symbols = [ (c1, s1); (c2, s2) ]; offset } -> (
-                        match (is_out s1, is_out s2) with
-                        | true, false ->
-                            Some
-                              {
-                                cx_o = s1;
-                                cx_no = 0;
-                                cx_k = s2;
-                                cx_nk = 0;
-                                cx_stride = c1;
-                                cx_dilation = c2;
-                                cx_offset = offset;
-                              }
-                        | false, true ->
-                            Some
-                              {
-                                cx_o = s2;
-                                cx_no = 0;
-                                cx_k = s1;
-                                cx_stride = c2;
-                                cx_dilation = c1;
-                                cx_offset = offset;
-                                cx_nk = 0;
-                              }
-                        | _ -> None)
-                    | _ -> None
-                  in
-                  let classify (tn, idcs) =
-                    let axes = Array.to_list idcs |> List.filter_map ~f:conv_component in
-                    (tn, idcs, axes)
-                  in
-                  let (a, a_idcs, a_axes), (b, b_idcs, b_axes) =
-                    let c1 = classify o1 and c2 = classify o2 in
-                    match (c1, c2) with
-                    | (_, _, _ :: _), (_, _, []) -> (c1, c2)
-                    | (_, _, []), (_, _, _ :: _) -> (c2, c1)
-                    | _ -> (c1, c1)
-                    (* Both-or-neither convolutional: rejected below (b_axes <> []). *)
-                  in
-                  let b_plain =
-                    Array.to_list b_idcs
-                    |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                    |> Option.all
-                  in
-                  match b_plain with
-                  | Some b_syms when List.is_empty b_axes && not (phys_equal a b) -> (
-                      let kernel_syms = List.map a_axes ~f:(fun cx -> cx.cx_k) in
-                      let in_b s = List.mem b_syms s ~equal:Idx.equal_symbol in
-                      let oc_candidates = List.filter d_syms ~f:in_b in
-                      (* Reduction symbols: read by both operands, not output, not kernel. *)
-                      let a_plain_syms =
-                        Array.to_list a_idcs
-                        |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                      in
-                      let red_candidates =
-                        List.filter a_plain_syms ~f:(fun s -> in_b s && not (is_out s))
-                      in
-                      let rank = Array.length di in
-                      match (oc_candidates, red_candidates, extent (List.last_exn d_syms)) with
-                      | [ oc ], [ red ], Some noc
-                        when Idx.equal_symbol oc (List.last_exn d_syms)
-                             && (not (List.exists a_plain_syms ~f:(Idx.equal_symbol oc)))
-                             && List.for_all kernel_syms ~f:(fun k -> in_b k && not (is_out k))
-                             && List.for_all b_syms ~f:(fun s ->
-                                 Idx.equal_symbol s oc || Idx.equal_symbol s red
-                                 || List.mem kernel_syms s ~equal:Idx.equal_symbol) -> (
-                          (* The GEMM row: the conv axis sitting at [d]'s rank-2 position. *)
-                          let row_sym =
-                            match di.(rank - 2) with Idx.Iterator s -> s | _ -> assert false
-                          in
-                          match
-                            ( List.find a_axes ~f:(fun cx -> Idx.equal_symbol cx.cx_o row_sym),
-                              extent row_sym,
-                              extent red )
-                          with
-                          | Some _, Some nrow, Some nred ->
-                              let with_extents cx =
-                                match (extent cx.cx_o, extent cx.cx_k) with
-                                | Some no, Some nk -> Some { cx with cx_no = no; cx_nk = nk }
-                                | _ -> None
-                              in
-                              let axes = Option.all (List.map a_axes ~f:with_extents) in
-                              let loop_syms = List.map loops ~f:fst in
-                              let m_fma =
-                                Option.is_some (Ir.Low_level.fused_accumulation ~d ~di llsc)
-                              in
-                              let is_kernel s = List.mem kernel_syms s ~equal:Idx.equal_symbol in
-                              let outer =
-                                List.filter loops ~f:(fun (s, _) ->
-                                    is_out s
-                                    && (not (Idx.equal_symbol s row_sym))
-                                    && not (Idx.equal_symbol s oc))
-                              in
-                              let kernel_order = List.filter loop_syms ~f:is_kernel in
-                              Option.bind axes ~f:(fun axes ->
-                                  Option.map (Conv_window.of_axes axes) ~f:(fun c_window ->
-                                      {
-                                        c_loops = loop_syms;
-                                        c_outer = outer;
-                                        c_kernel = kernel_order;
-                                        c_axes = axes;
-                                        c_window;
-                                        c_row = row_sym;
-                                        c_nrow = nrow;
-                                        c_oc = oc;
-                                        c_noc = noc;
-                                        c_red = red;
-                                        c_nred = nred;
-                                        c_d = d;
-                                        c_d_syms = d_syms;
-                                        c_a = a;
-                                        c_b = b;
-                                        c_a_round = None;
-                                        c_b_round = None;
-                                        c_zeroed = List.exists zeroed ~f:(phys_equal d);
-                                        c_fma = m_fma;
-                                      }))
-                          | _ -> None)
-                      | _ -> None)
-                  | _ -> None)
-              | _ -> None)
+          | _ :: _, [ o1; o2 ] ->
+              classify_conv ~loops ~d ~di ~o1 ~o2
+                ~zeroed:(fun () -> List.exists zeroed ~f:(phys_equal d))
+                ~fma:(fun () -> Option.is_some (Ir.Low_level.fused_accumulation ~d ~di llsc))
           | _ -> None)
       | _ -> None)
 
@@ -1169,145 +1166,14 @@ let detect_conv_affine (llc : LL.t) : conv_site option =
   let zeroed = List.filter accs ~f:(fun a -> a.A.a_write && a.A.a_whole) in
   List.find_map (accesses_by_statement accs) ~f:(fun g ->
       match serial_kernel_of axes g with
-      | Some (w, _ :: _, [ ro1; ro2 ]) when A.Loop_chain.length w.A.a_loops >= 4 -> (
+      | Some (w, _ :: _, [ ro1; ro2 ]) when A.Loop_chain.length w.A.a_loops >= 4 ->
           let loops =
             List.map (A.Loop_chain.to_alist w.A.a_loops) ~f:(fun (s, (_, hi)) -> (s, hi + 1))
           in
-          let extent s = List.Assoc.find loops s ~equal:Idx.equal_symbol in
           let d = w.A.a_tn and di = w.A.a_map in
-          let o1 = (ro1.A.a_tn, ro1.A.a_map) and o2 = (ro2.A.a_tn, ro2.A.a_map) in
-          (* From here on, the classification is the same role logic as the procedural matcher, fed
-             from the extracted maps. *)
-          let d_syms =
-            Array.to_list di
-            |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-            |> Option.all
-          in
-          match d_syms with
-          | Some d_syms
-            when List.length d_syms = Array.length di
-                 && (not (List.contains_dup d_syms ~compare:Idx.compare_symbol))
-                 && List.length d_syms >= 2 -> (
-              let is_out s = List.mem d_syms s ~equal:Idx.equal_symbol in
-              let conv_component (idx : Idx.axis_index) =
-                match idx with
-                | Idx.Affine { symbols = [ (c1, s1); (c2, s2) ]; offset } -> (
-                    match (is_out s1, is_out s2) with
-                    | true, false ->
-                        Some
-                          {
-                            cx_o = s1;
-                            cx_no = 0;
-                            cx_k = s2;
-                            cx_nk = 0;
-                            cx_stride = c1;
-                            cx_dilation = c2;
-                            cx_offset = offset;
-                          }
-                    | false, true ->
-                        Some
-                          {
-                            cx_o = s2;
-                            cx_no = 0;
-                            cx_k = s1;
-                            cx_stride = c2;
-                            cx_dilation = c1;
-                            cx_offset = offset;
-                            cx_nk = 0;
-                          }
-                    | _ -> None)
-                | _ -> None
-              in
-              let classify (tn, idcs) =
-                let axes = Array.to_list idcs |> List.filter_map ~f:conv_component in
-                (tn, idcs, axes)
-              in
-              let (a, a_idcs, a_axes), (b, b_idcs, b_axes) =
-                let c1 = classify o1 and c2 = classify o2 in
-                match (c1, c2) with
-                | (_, _, _ :: _), (_, _, []) -> (c1, c2)
-                | (_, _, []), (_, _, _ :: _) -> (c2, c1)
-                | _ -> (c1, c1)
-                (* Both-or-neither convolutional: rejected below (b_axes <> []). *)
-              in
-              let b_plain =
-                Array.to_list b_idcs
-                |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                |> Option.all
-              in
-              match b_plain with
-              | Some b_syms when List.is_empty b_axes && not (phys_equal a b) -> (
-                  let kernel_syms = List.map a_axes ~f:(fun cx -> cx.cx_k) in
-                  let in_b s = List.mem b_syms s ~equal:Idx.equal_symbol in
-                  let oc_candidates = List.filter d_syms ~f:in_b in
-                  let a_plain_syms =
-                    Array.to_list a_idcs
-                    |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                  in
-                  let red_candidates =
-                    List.filter a_plain_syms ~f:(fun s -> in_b s && not (is_out s))
-                  in
-                  let rank = Array.length di in
-                  match (oc_candidates, red_candidates, extent (List.last_exn d_syms)) with
-                  | [ oc ], [ red ], Some noc
-                    when Idx.equal_symbol oc (List.last_exn d_syms)
-                         && (not (List.exists a_plain_syms ~f:(Idx.equal_symbol oc)))
-                         && List.for_all kernel_syms ~f:(fun k -> in_b k && not (is_out k))
-                         && List.for_all b_syms ~f:(fun s ->
-                             Idx.equal_symbol s oc || Idx.equal_symbol s red
-                             || List.mem kernel_syms s ~equal:Idx.equal_symbol) -> (
-                      let row_sym =
-                        match di.(rank - 2) with Idx.Iterator s -> s | _ -> assert false
-                      in
-                      match
-                        ( List.find a_axes ~f:(fun cx -> Idx.equal_symbol cx.cx_o row_sym),
-                          extent row_sym,
-                          extent red )
-                      with
-                      | Some _, Some nrow, Some nred ->
-                          let with_extents cx =
-                            match (extent cx.cx_o, extent cx.cx_k) with
-                            | Some no, Some nk -> Some { cx with cx_no = no; cx_nk = nk }
-                            | _ -> None
-                          in
-                          let caxes = Option.all (List.map a_axes ~f:with_extents) in
-                          let loop_syms = List.map loops ~f:fst in
-                          let is_kernel s = List.mem kernel_syms s ~equal:Idx.equal_symbol in
-                          let outer =
-                            List.filter loops ~f:(fun (s, _) ->
-                                is_out s
-                                && (not (Idx.equal_symbol s row_sym))
-                                && not (Idx.equal_symbol s oc))
-                          in
-                          let kernel_order = List.filter loop_syms ~f:is_kernel in
-                          Option.bind caxes ~f:(fun caxes ->
-                              Option.map (Conv_window.of_axes caxes) ~f:(fun c_window ->
-                                  {
-                                    c_loops = loop_syms;
-                                    c_outer = outer;
-                                    c_kernel = kernel_order;
-                                    c_axes = caxes;
-                                    c_window;
-                                    c_row = row_sym;
-                                    c_nrow = nrow;
-                                    c_oc = oc;
-                                    c_noc = noc;
-                                    c_red = red;
-                                    c_nred = nred;
-                                    c_d = d;
-                                    c_d_syms = d_syms;
-                                    c_a = a;
-                                    c_b = b;
-                                    c_a_round = None;
-                                    c_b_round = None;
-                                    c_zeroed =
-                                      List.exists zeroed ~f:(fun z -> phys_equal z.A.a_tn d);
-                                    c_fma = fma_form llc ~stmt_path:w.A.a_path ~d ~di;
-                                  }))
-                      | _ -> None)
-                  | _ -> None)
-              | _ -> None)
-          | _ -> None)
+          classify_conv ~loops ~d ~di ~o1:(ro1.A.a_tn, ro1.A.a_map) ~o2:(ro2.A.a_tn, ro2.A.a_map)
+            ~zeroed:(fun () -> List.exists zeroed ~f:(fun z -> phys_equal z.A.a_tn d))
+            ~fma:(fun () -> fma_form llc ~stmt_path:w.A.a_path ~d ~di)
       | _ -> None)
 
 let conv_axis_equal (x : conv_axis) (y : conv_axis) =
