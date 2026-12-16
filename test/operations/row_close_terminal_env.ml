@@ -16,10 +16,11 @@ open Verdict.Claims
    revisit: Stage6b/Stage7 never re-enter [close_row_terminal], leaving the row silently open with
    empty [pending] (or silently accepting an unsolvable concat/parameter part). Conversely, when
    elimination already closed the row in place or handed it off to a [Rows_constr] on the row
-   variable at Stage7, [Terminal_row] must be dropped (to avoid a false fixpoint leaving a solved
-   [Terminal_row] pending, or duplicating [Rows_constr] every pass). Also, when a composite part
-   solves outside the composite-parts arm, [eliminate_row_constraint] must substitute the stored
-   [Strided_var] against [env] before matching its open-counter arms.
+   variable (gh-ocannl-2858: [Handed_off] drops [Terminal_row] unconditionally), [Terminal_row] must
+   be dropped (to avoid a false fixpoint leaving a solved [Terminal_row] pending, or duplicating
+   [Rows_constr] every pass). Also, when a composite part solves outside the composite-parts arm,
+   [eliminate_row_constraint] must substitute the stored [Strided_var] against [env] before matching
+   its open-counter arms.
 
    These are solver tests, with no backend. *)
 let origin : Row.constraint_origin list = []
