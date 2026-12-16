@@ -352,9 +352,8 @@ let () =
       p "it needs no unrelated solution to wake it"
         (Row.with_substitution_cross_check (fun () ->
              List.equal Int.equal (closes ~unrelated:false) (closes ~unrelated:true))));
-  Verdict.case "solved variables in GLBs, Exact constraints, Total_elems ties and flank unification"
-    (fun () ->
-      let row_ineq res opnd : Row.constraint_ = Row.Row_ineq { res; opnd; origin } in
+  let row_ineq res opnd : Row.constraint_ = Row.Row_ineq { res; opnd; origin } in
+  Verdict.case "row and dim GLBs across a dimension solution" (fun () ->
       let got, _, _ =
         both "a row GLB and a dim GLB across a dimension solution" (fun () ->
             let r = Row.get_row_var () and d = Row.get_var () in
@@ -384,7 +383,8 @@ let () =
             [ row_glb_ok; dim_glb_ok ])
       in
       p "solving a dimension substitutes both row and dim GLBs"
-        (equal_outcome got (Values [ Some 1; Some 1 ]));
+        (equal_outcome got (Values [ Some 1; Some 1 ])));
+  Verdict.case "an Exact row constraint across a dimension solution" (fun () ->
       let got, _, _ =
         both "an Exact row constraint across a dimension solution" (fun () ->
             let r = Row.get_row_var () and x = Row.get_var () and u = Row.get_var () in
@@ -402,7 +402,9 @@ let () =
             | _ -> [ None ])
       in
       p "solving a dimension substitutes a stored Exact constraint"
-        (equal_outcome got (Values [ Some 1 ]));
+        (equal_outcome got (Values [ Some 1 ])));
+  Verdict.case "a Total_elems Strided_var solved to Concat alongside a GLB on the same row"
+    (fun () ->
       let got, _, _ =
         both "a Total_elems Strided_var solved to Concat alongside a GLB on the same row" (fun () ->
             let r = Row.get_row_var () and a = Row.get_var () and p_var = Row.get_var () in
@@ -448,7 +450,8 @@ let () =
             [ tie_kept_and_glb_subst ])
       in
       p "a Concat-solved Strided_var stays in Total_elems while the same row's GLB substitutes it"
-        (equal_outcome got (Values [ Some 1 ]));
+        (equal_outcome got (Values [ Some 1 ])));
+  Verdict.case "an unfactorable divided_by divisor in Total_elems" (fun () ->
       let got, _, _ =
         both "an unfactorable divided_by divisor in Total_elems" (fun () ->
             let r = Row.get_row_var () and d = Row.get_var () and p_var = Row.get_var () in
@@ -477,7 +480,8 @@ let () =
             dims_of (Row.subst_row env (row_var r)).dims)
       in
       p "an unfactorable divisor is kept in divided_by until its parts resolve"
-        (equal_outcome got (Values [ Some 3 ]));
+        (equal_outcome got (Values [ Some 3 ])));
+  Verdict.case "a self-tied Total_elems numerator aliased to another variable" (fun () ->
       let got, _, _ =
         both "a self-tied Total_elems numerator aliased to another variable" (fun () ->
             let r = Row.get_row_var () and n = Row.get_var () and k = Row.get_var () in
@@ -518,7 +522,8 @@ let () =
             | _ -> [ None ])
       in
       p "aliasing a self-tied Strided_var rewrites divided_by alongside the numerator"
-        (equal_outcome got (Values [ Some 1 ]));
+        (equal_outcome got (Values [ Some 1 ])));
+  Verdict.case "a row unification whose flank solves an absorbed axis" (fun () ->
       let got, _, _ =
         both "a row unification whose flank solves an absorbed axis" (fun () ->
             let v = Row.get_row_var () and x = Row.get_var () and u = Row.get_var () in
@@ -538,7 +543,8 @@ let () =
             | _ -> [ None ])
       in
       p "flank unification substitutes the absorbed axes before recording Solved_row"
-        (equal_outcome got (Values [ Some 1 ]));
+        (equal_outcome got (Values [ Some 1 ])));
+  Verdict.case "stage-4 GLB merge collapsing a zero-erased concat to a variable" (fun () ->
       let got, _, _ =
         both "a stage-4 GLB merge collapsing a zero-erased concat to a variable" (fun () ->
             let x = Row.get_var () and w = Row.get_var () and v = Row.get_var () in
@@ -561,6 +567,59 @@ let () =
       in
       p "collapsing a stage-4 GLB to a variable does not write a solved variable back"
         (equal_outcome got (Values [ Some 4; Some 0; Some 4 ])));
+  Verdict.case "stage-4 GLB merge followed by an unrelated visit before the final bound" (fun () ->
+      let got, _, _ =
+        both "a stage-4 GLB merge with an intervening unrelated solution" (fun () ->
+            let x = Row.get_var () and w = Row.get_var () in
+            let v = Row.get_var () and u = Row.get_var () in
+            let emptiable_vars = Set.add Row.dim_var_set_empty w in
+            let _, env =
+              Row.solve_inequalities ~stage:Stage4 ~emptiable_vars
+                [
+                  ineq
+                    (Concat
+                       [
+                         Var x; Affine { stride = 2; over = Var w; conv = None; stride_offset = 0 };
+                       ])
+                    (Var v);
+                  ineq (Concat [ Var x; dim 0 ]) (Var v);
+                  eq (Var u) (dim 9);
+                  ineq (dim 4) (Var v);
+                ]
+                Row.empty_env
+            in
+            vals env [ x; w; v; u ])
+      in
+      p "an intervening unrelated visit leaves the variable-collapsed GLB mergeable"
+        (equal_outcome got (Values [ Some 4; Some 0; Some 4; Some 9 ])));
+  Verdict.case "stage-4 GLB merge whose remaining component zeroes out before the final bound"
+    (fun () ->
+      let got, _, _ =
+        both "a stage-4 GLB merge whose trailing component solves to zero" (fun () ->
+            let x = Row.get_var () and w = Row.get_var () in
+            let t = Row.get_var () and v = Row.get_var () in
+            let emptiable_vars = Set.add (Set.add Row.dim_var_set_empty w) t in
+            let _, env =
+              Row.solve_inequalities ~stage:Stage4 ~emptiable_vars
+                [
+                  ineq
+                    (Concat
+                       [
+                         Var x;
+                         Affine { stride = 2; over = Var w; conv = None; stride_offset = 0 };
+                         Var t;
+                       ])
+                    (Var v);
+                  ineq (Concat [ Var x; dim 0; Var t ]) (Var v);
+                  eq (Var t) (dim 0);
+                  ineq (dim 4) (Var v);
+                ]
+                Row.empty_env
+            in
+            vals env [ x; w; t; v ])
+      in
+      p "erasing the last other component leaves the variable-collapsed GLB mergeable"
+        (equal_outcome got (Values [ Some 4; Some 0; Some 0; Some 4 ])));
   Verdict.case "two continuations of one saved environment" (fun () ->
       let got, _, _ =
         both "two continuations" (fun () ->
