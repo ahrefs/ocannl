@@ -29,6 +29,12 @@ let same_slice_target a b =
     (fun (p1, s1) (p2, s2) -> Ir.Tnode.equal p1 p2 && Ir.Indexing.equal_static_symbol s1 s2)
     a b
 
+let output_is_sym slice sym =
+  let out = slice.Tensor.shape.Shape.output in
+  match out.Row.beg_dims @ out.Row.dims with
+  | [ Row.Sym { sym = got; _ } ] -> Ir.Indexing.equal_static_symbol got sym
+  | _ -> false
+
 let () =
   let forced =
     Tensor.term ~label:[ "forced_source" ] ~batch_dims:[] ~input_dims:[] ~output_dims:[]
@@ -281,6 +287,7 @@ let () =
   let source_dims = Lazy.force source.Tensor.value.Ir.Tnode.dims in
   let slice = slice_of ~static_range:2 source in
   let dims = Lazy.force slice.Tensor.value.Ir.Tnode.dims in
+  p "symbolic: slice output row carries the supplied symbolic extent" (output_is_sym slice sym);
   Stdio.printf "symbolic: source dims [%s], slice dims [%s]\n" (fmt_dims source_dims)
     (fmt_dims dims)
 
@@ -347,8 +354,12 @@ let () =
   let slice3 = slice_of ~static_range:2 source3 in
   let sym, _ = Ir.Indexing.get_static_symbol ~static_range:6 Ir.Indexing.Empty in
   Shape.set_sym_dim s_ref3 sym;
-  Stdio.printf "late extent, symbol supplied after the slice: slice dims [%s]\n"
-    (fmt_dims (Lazy.force slice3.Tensor.value.Ir.Tnode.dims))
+  let dims3 = Lazy.force slice3.Tensor.value.Ir.Tnode.dims in
+  p
+    "late extent, symbol supplied after the slice: slice output row carries the supplied symbolic \
+     extent"
+    (output_is_sym slice3 sym);
+  Stdio.printf "late extent, symbol supplied after the slice: slice dims [%s]\n" (fmt_dims dims3)
 
 (* A source output axis that is an expression over an unresolved extent -- affine, or a
    concatenation -- takes a stated [@|] slice size, settling the operand to [2; 3]. *)

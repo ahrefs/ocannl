@@ -62,6 +62,7 @@ named, unstated slice, forced source: slice dims [3], shape rgb=3
 named, rgb slice, lazy source: slice dims [3], shape rgb=3
 named, rgb slice, forced source: slice dims [3], shape rgb=3
 named, default conflict: Shape_error: solved dimensions for axis: different bases
+symbolic: slice output row carries the supplied symbolic extent: true
 symbolic: source dims [2; 6], slice dims [6]
 zero extent, default: slice dims [0], shape 0
 zero extent, rgb: slice dims [0], shape rgb=0
@@ -70,6 +71,7 @@ split as the source's, at construction: Shape_error: solved dimensions for axis:
 two rows open, at construction: Shape_error: Mismatching number of axes
 late extent, source sized after the slice: slice dims [4]
 late extent, slice sizing source axis: source dims [2; 3], slice dims [3]
+late extent, symbol supplied after the slice: slice output row carries the supplied symbolic extent: true
 late extent, symbol supplied after the slice: slice dims [6]
 composite tail, affine: operand dims [2; 3], slice dims [6]
 composite tail, concatenated: operand dims [2; 3], slice dims [6]
