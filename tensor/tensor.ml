@@ -2775,47 +2775,34 @@ let optional_payload ~retrieve ~present ~missing v =
 type array_print_style = [ `Default | `Inline | `Label_layout of (string * int) list ]
 [@@deriving sexp_of]
 
-let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~with_grad t =
-  check_not_discarded ~what:"Tensor printing" t;
-  (* First scan to identify which tensors appear embedded anywhere *)
+(* Reserved (claim-free) tags ([default] / [bcast_if_1]) are not user-meaningful axis names; display
+   them as blank, as the old [None] basis was displayed. Also keeps [Label_layout] matching and
+   [needs_spec] behaving as they did under the old [None] basis. *)
+let display_bases (sh : Shape.t) =
+  Array.map (Shape.to_bases sh) ~f:(fun l -> if Row.is_reserved_basis l then "" else l)
+
+let grad_label ~with_id diff =
+  let label = Tn.label diff.grad in
+  assert (String.is_prefix label ~prefix:"grad");
+  if with_id then "#" ^ Int.to_string diff.grad.id ^ " " ^ label else label
+
+(* Explicit stages for [to_dag]: [plan_dag] decides elision and embedded flags in one traversal,
+   [dag_plan_nodes] lists the nodes the plan will display so [retrieve_all_for_print] reads them in
+   one [Context.to_host_all] batch (gh-ocannl-1737), and [render_dag] renders the plan once. *)
+type dag_plan =
+  | Elide of { tensor : t }
+  | Show of { tensor : t; embedded : bool; children : dag_plan list }
+
+let plan_dag root_t =
   let tensors_with_embedded_occurrence = Hash_set.create (module Int) in
   let rec scan_for_embedded { subtensor = t; embedded } =
     if embedded then Hash_set.add tensors_with_embedded_occurrence t.value.id;
     List.iter ~f:scan_for_embedded t.children
   in
-  scan_for_embedded { subtensor = t; embedded = true };
-
-  (* gh-ocannl-1737: the dag is rendered twice when values are read -- a first pass only records the
-     nodes it shows, so that the second reads all of them at once. *)
-  let retrieve = ref (retrieve_all_for_print []) in
+  scan_for_embedded { subtensor = root_t; embedded = true };
   let visited = Hash_set.create (module Int) in
-  let rec to_dag { subtensor = t; embedded } : PrintBox_utils.dag =
-    let id = Int.to_string t.value.id in
-    let children = List.map ~f:to_dag t.children in
-    let indices = Shape.default_display_indices t.shape in
-    (* Reserved (claim-free) tags ([default] / [bcast_if_1]) are not user-meaningful axis names;
-       display them as blank, as the old [None] basis was displayed. *)
-    let labels =
-      Array.map (Shape.to_bases t.shape) ~f:(fun l -> if Row.is_reserved_basis l then "" else l)
-    in
-    let where_located a = Tn.(debug_memory_mode a.memory_mode_intent) in
-    let txt =
-      if with_id then "#" ^ id ^ " " ^ Tn.label t.value (* ^ " DEBUG: " ^ where_located t.value *)
-      else Tn.label t.value
-    in
-    let grad_txt diff =
-      let label = Tn.label diff.grad in
-      assert (String.is_prefix label ~prefix:"grad");
-      if with_id then
-        "#" ^ Int.to_string diff.grad.id ^ " " ^ label (* ^ " DEBUG: " ^ where_located diff.grad *)
-      else label
-    in
-    let add_shape nodes =
-      if with_shape then
-        let shape = `Box (PrintBox.asprintf "%a" Sexp.pp_hum ([%sexp_of: Shape.t] t.shape)) in
-        `Vlist (false, nodes @ [ shape ])
-      else `Vlist (false, nodes)
-    in
+  let rec plan { subtensor = t; embedded } =
+    let children = List.map ~f:plan t.children in
     let should_elide =
       (* If this tensor appears embedded anywhere, use embedded logic for consistency *)
       if Hash_set.mem tensors_with_embedded_occurrence t.value.id then not embedded
@@ -2827,69 +2814,147 @@ let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~
         Hash_set.add visited t.value.id;
         false)
     in
-    let txt = txt ^ if (not should_elide) && not embedded then " non-emb" else "" in
-    match (should_elide, with_value, with_grad, t.diff) with
-    | true, _, _, _ -> `Embed_subtree_ID txt
-    | _, false, false, _ | _, false, true, None ->
-        `Subtree_with_ID (id, `Tree (add_shape [ `Text txt ], children))
-    | _, true, false, _ | _, true, true, None ->
-        let node =
-          optional_payload ~retrieve:!retrieve t.value
-            ~present:(fun v_array ->
-              `Box
-                (Nd.render_array ~brief:true ~prefix:txt ?entries_per_axis ~labels ~indices v_array))
-            ~missing:(fun () -> txt ^ " " ^ where_located t.value)
-        in
-        `Subtree_with_ID (id, `Tree (add_shape [ node ], children))
-    | _, false, true, Some diff ->
-        let prefix =
-          grad_txt diff ^ if (not should_elide) && not embedded then " non-emb" else ""
-        in
-        let node =
-          optional_payload ~retrieve:!retrieve diff.grad
-            ~present:(fun g_array ->
-              `Box (Nd.render_array ~brief:true ~prefix ?entries_per_axis ~labels ~indices g_array))
-            ~missing:(fun () -> prefix ^ " " ^ where_located diff.grad)
-        in
-        `Subtree_with_ID (id, `Tree (add_shape [ node ], children))
-    | _, true, true, Some diff ->
-        let node =
-          let value =
-            optional_payload ~retrieve:!retrieve t.value
-              ~present:(fun v_array ->
-                `Box
-                  (Nd.render_array ~brief:true ~prefix:txt ?entries_per_axis ~labels ~indices
-                     v_array))
-              ~missing:(fun () -> txt ^ " " ^ where_located t.value)
-          in
-          let grad =
-            optional_payload ~retrieve:!retrieve diff.grad
-              ~present:(fun g_array ->
-                `Box
-                  (Nd.render_array ~brief:true ~prefix:(grad_txt diff) ?entries_per_axis ~labels
-                     ~indices g_array))
-              ~missing:(fun () -> grad_txt diff ^ " " ^ where_located diff.grad)
-          in
-          `Vlist (false, [ value; grad ])
-        in
-        `Subtree_with_ID (id, `Tree (add_shape [ node ], children))
+    if should_elide then Elide { tensor = t } else Show { tensor = t; embedded; children }
   in
-  let root = { subtensor = t; embedded = true } in
-  Option.iter ctx ~f:(fun _ ->
-      let shown = ref [] in
-      (retrieve :=
-         fun tn ->
-           shown := tn :: !shown;
-           Second "");
-      ignore (to_dag root : PrintBox_utils.dag);
-      Hash_set.clear visited;
-      retrieve := retrieve_all_for_print ?ctx !shown);
-  to_dag root
+  plan { subtensor = root_t; embedded = true }
+
+let dag_plan_nodes ~with_value ~with_grad plan =
+  let rec collect acc = function
+    | Elide _ -> acc
+    | Show { tensor = t; embedded = _; children } ->
+        let acc = List.fold children ~init:acc ~f:collect in
+        let acc = if with_value then t.value :: acc else acc in
+        if with_grad then Option.value_map t.diff ~default:acc ~f:(fun diff -> diff.grad :: acc)
+        else acc
+  in
+  collect [] plan
+
+let render_dag_payload ~retrieve ?entries_per_axis ~labels ~indices ~prefix tn =
+  optional_payload ~retrieve tn
+    ~present:(fun arr ->
+      `Box (Nd.render_array ~brief:true ~prefix ?entries_per_axis ~labels ~indices arr))
+    ~missing:(fun () -> prefix ^ " " ^ Tn.(debug_memory_mode tn.memory_mode_intent))
+
+let rec render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve :
+    dag_plan -> PrintBox_utils.dag = function
+  | Elide { tensor = t } ->
+      let txt =
+        if with_id then "#" ^ Int.to_string t.value.id ^ " " ^ Tn.label t.value
+        else Tn.label t.value
+      in
+      `Embed_subtree_ID txt
+  | Show { tensor = t; embedded; children } ->
+      let id = Int.to_string t.value.id in
+      let children =
+        List.map children
+          ~f:(render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve)
+      in
+      let indices = Shape.default_display_indices t.shape in
+      let labels = display_bases t.shape in
+      let base_txt = if with_id then "#" ^ id ^ " " ^ Tn.label t.value else Tn.label t.value in
+      let non_emb_suffix = if embedded then "" else " non-emb" in
+      let txt = base_txt ^ non_emb_suffix in
+      let add_shape nodes =
+        if with_shape then
+          let shape = `Box (PrintBox.asprintf "%a" Sexp.pp_hum ([%sexp_of: Shape.t] t.shape)) in
+          `Vlist (false, nodes @ [ shape ])
+        else `Vlist (false, nodes)
+      in
+      let payload_of = render_dag_payload ~retrieve ?entries_per_axis ~labels ~indices in
+      let val_box = if with_value then Some (payload_of ~prefix:txt t.value) else None in
+      let grad_box =
+        if with_grad then
+          Option.map t.diff ~f:(fun diff ->
+              (* Non-embedded suffix lives on the value box when both value and grad are shown. *)
+              let prefix = grad_label ~with_id diff ^ if with_value then "" else non_emb_suffix in
+              payload_of ~prefix diff.grad)
+        else None
+      in
+      let node =
+        match (val_box, grad_box) with
+        | None, None -> `Text txt
+        | Some node, None | None, Some node -> node
+        | Some value, Some grad -> `Vlist (false, [ value; grad ])
+      in
+      `Subtree_with_ID (id, `Tree (add_shape [ node ], children))
+
+let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~with_grad t =
+  check_not_discarded ~what:"Tensor printing" t;
+  let plan = plan_dag t in
+  let retrieve =
+    match ctx with
+    | None -> retrieve_all_for_print []
+    | Some _ -> retrieve_all_for_print ?ctx (dag_plan_nodes ~with_value ~with_grad plan)
+  in
+  render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve plan
 
 let to_printbox ?entries_per_axis ?(with_id = false) ?ctx ?(with_shape = false) ?(with_value = true)
     ~with_grad ~depth t =
   to_dag ?entries_per_axis ?ctx ~with_id ~with_shape ~with_value ~with_grad t
   |> PrintBox_utils.reformat_dag depth
+
+let display_indices_for_style ~labels (style : array_print_style) t =
+  match style with
+  | `Default -> Shape.default_display_indices t.shape
+  | `Label_layout label_idcs ->
+      let inv_labels =
+        Array.mapi labels ~f:(fun i l -> (l, i)) |> Array.to_list |> Map.of_alist (module String)
+      in
+      let inv_labels =
+        match inv_labels with
+        | `Duplicate_key l ->
+            raise @@ Session_error ("`Label_layout found a repeating label: " ^ l, Some t)
+        | `Ok inv_labels -> inv_labels
+      in
+      let result = Array.create ~len:(Array.length labels) 0 in
+      List.iter label_idcs ~f:(fun (l, priority) ->
+          match Map.find inv_labels l with
+          | Some pos -> result.(pos) <- priority
+          | None -> raise @@ Session_error ("`Label_layout label not found in shape: " ^ l, Some t));
+      result
+  | `Inline -> [||]
+
+let render_doc_array ~style ~inline_prefix ~block_prefix ~labels ~indices ~num_batch_axes
+    ~num_input_axes ~num_output_axes ?axes_spec = function
+  | Either.Second tag -> PPrint.(string inline_prefix ^^ string (" " ^ tag))
+  | Either.First arr -> (
+      match style with
+      | `Inline ->
+          PPrint.(
+            string inline_prefix ^^ space
+            ^^ Nd.to_doc_inline ~num_batch_axes ~num_input_axes ~num_output_axes ?axes_spec arr)
+      | `Default | `Label_layout _ -> Nd.to_doc ~prefix:block_prefix ~labels ~indices arr)
+
+let code_section_doc ~header ~render = function
+  | Asgns.Noop -> PPrint.empty
+  | code -> PPrint.(group (string header ^^ nest 2 (hardline ^^ render code)) ^^ hardline)
+
+let code_doc_of_tensor t =
+  let open PPrint in
+  let fwd_doc =
+    code_section_doc ~header:"Current forward body:" ~render:(Asgns.to_doc ()) t.forward.asgns
+  in
+  let bwd_doc =
+    match t.diff with
+    | Some { backprop = { asgns; _ }; _ } ->
+        code_section_doc ~header:"Current backprop body:" ~render:(Asgns.to_doc ()) asgns
+    | None -> empty
+  in
+  fwd_doc ^^ bwd_doc
+
+let low_level_doc_of_tensor t =
+  let open PPrint in
+  let render code = Ir.Low_level.to_doc () (Asgns.to_low_level code) in
+  let fwd_doc =
+    code_section_doc ~header:"Current forward low-level body:" ~render t.forward.asgns
+  in
+  let bwd_doc =
+    match t.diff with
+    | Some { backprop = { asgns; _ }; _ } ->
+        code_section_doc ~header:"Current backprop low-level body:" ~render asgns
+    | None -> empty
+  in
+  fwd_doc ^^ bwd_doc
 
 let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
     (style : array_print_style) t =
@@ -2900,37 +2965,8 @@ let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
     ^ Shape.to_string_hum ~style:Row.Axis_number_and_size sh
     ^ " "
   in
-  let grad_txt diff =
-    let label = Tn.label diff.grad in
-    assert (String.is_prefix label ~prefix:"grad");
-    label
-  in
-  (* Reserved (claim-free) tags display as blank (see [to_dag]); also keeps [Label_layout] matching
-     and [needs_spec] behaving as they did under the old [None] basis. *)
-  let labels =
-    Array.map (Shape.to_bases t.shape) ~f:(fun l -> if Row.is_reserved_basis l then "" else l)
-  in
-  let indices =
-    match style with
-    | `Default -> Shape.default_display_indices sh
-    | `Label_layout label_idcs ->
-        let inv_labels =
-          Array.mapi labels ~f:(fun i l -> (l, i)) |> Array.to_list |> Map.of_alist (module String)
-        in
-        let inv_labels =
-          match inv_labels with
-          | `Duplicate_key l ->
-              raise @@ Session_error ("`Label_layout found a repeating label: " ^ l, Some t)
-          | `Ok inv_labels -> inv_labels
-        in
-        let result = Array.create ~len:(Array.length labels) 0 in
-        List.iter label_idcs ~f:(fun (l, priority) ->
-            match Map.find inv_labels l with
-            | Some pos -> result.(pos) <- priority
-            | None -> raise @@ Session_error ("`Label_layout label not found in shape: " ^ l, Some t));
-        result
-    | `Inline -> [||]
-  in
+  let labels = display_bases sh in
+  let indices = display_indices_for_style ~labels style t in
   let needs_spec =
     (* [labels] already blanks reserved (claim-free) tags, so a non-empty label is a real named
        basis that warrants showing the spec — as under the old [None] basis. *)
@@ -2943,98 +2979,31 @@ let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
   let num_batch_axes = List.length (sh.batch.beg_dims @ sh.batch.dims) in
   let num_input_axes = List.length (sh.input.beg_dims @ sh.input.dims) in
   let num_output_axes = List.length (sh.output.beg_dims @ sh.output.dims) in
-
   let open PPrint in
-  (* Create document for tensor value *)
   let has_grad = with_grad && Option.is_some t.diff in
   let retrieve =
     retrieve_all_for_print ?ctx
       (t.value :: (match t.diff with Some diff when with_grad -> [ diff.grad ] | _ -> []))
   in
+  let render_array =
+    render_doc_array ~style ~labels ~indices ~num_batch_axes ~num_input_axes ~num_output_axes
+      ?axes_spec
+  in
   let value_doc =
-    match retrieve t.value with
-    | Second tag -> string prefix_str ^^ string (" " ^ tag) ^^ if has_grad then break 1 else empty
-    | First arr -> (
-        match style with
-        | `Inline ->
-            string prefix_str ^^ space
-            ^^ Nd.to_doc_inline ~num_batch_axes ~num_input_axes ~num_output_axes ?axes_spec arr
-            ^^ if has_grad then break 1 else empty
-        | `Default | `Label_layout _ ->
-            Nd.to_doc ~prefix:prefix_str ~labels ~indices arr ^^ if has_grad then break 1 else empty
-        )
+    render_array ~inline_prefix:prefix_str ~block_prefix:prefix_str (retrieve t.value)
+    ^^ if has_grad then break 1 else empty
   in
-
-  (* Create document for gradient *)
   let grad_doc =
-    if with_grad then
-      match t.diff with
-      | Some diff -> (
-          match retrieve diff.grad with
-          | Second tag -> string (grad_txt diff) ^^ string (" " ^ tag)
-          | First arr -> (
-              match style with
-              | `Inline ->
-                  string (grad_txt diff)
-                  ^^ space
-                  ^^ Nd.to_doc_inline ~num_batch_axes ~num_input_axes ~num_output_axes ?axes_spec
-                       arr
-              | `Default | `Label_layout _ ->
-                  let prefix = prefix_str ^ " " ^ grad_txt diff in
-                  Nd.to_doc ~prefix ~labels ~indices arr))
-      | None -> empty
-    else empty
+    match (with_grad, t.diff) with
+    | true, Some diff ->
+        let g_txt = grad_label ~with_id:false diff in
+        render_array ~inline_prefix:g_txt
+          ~block_prefix:(prefix_str ^ " " ^ g_txt)
+          (retrieve diff.grad)
+    | _ -> empty
   in
-
-  (* Create document for code *)
-  let code_doc =
-    if with_code then
-      let fwd_doc =
-        match t.forward.asgns with
-        | Noop -> empty
-        | fwd_code ->
-            group (string "Current forward body:" ^^ nest 2 (hardline ^^ Asgns.to_doc () fwd_code))
-            ^^ hardline
-      in
-      let bwd_doc =
-        match t.diff with
-        | Some { backprop = { asgns = Noop; _ }; _ } -> empty
-        | Some { backprop = { asgns = bwd_code; _ }; _ } ->
-            group (string "Current backprop body:" ^^ nest 2 (hardline ^^ Asgns.to_doc () bwd_code))
-            ^^ hardline
-        | None -> empty
-      in
-      fwd_doc ^^ bwd_doc
-    else empty
-  in
-
-  (* Create document for low-level code *)
-  let low_level_doc =
-    if with_low_level then
-      let fwd_doc =
-        match t.forward.asgns with
-        | Noop -> empty
-        | fwd_code ->
-            group
-              (string "Current forward low-level body:"
-              ^^ nest 2 (hardline ^^ Ir.Low_level.to_doc () (Asgns.to_low_level fwd_code)))
-            ^^ hardline
-      in
-      let bwd_doc =
-        match t.diff with
-        | Some { backprop = { asgns = Noop; _ }; _ } -> empty
-        | Some { backprop = { asgns = bwd_code; _ }; _ } ->
-            group
-              (string "Current backprop low-level body:"
-              ^^ nest 2 (hardline ^^ Ir.Low_level.to_doc () (Asgns.to_low_level bwd_code)))
-            ^^ hardline
-        | None -> empty
-      in
-      fwd_doc ^^ bwd_doc
-    else empty
-  in
-
-  (* Combine all documents and print *)
+  let code_doc = if with_code then code_doc_of_tensor t else empty in
+  let low_level_doc = if with_low_level then low_level_doc_of_tensor t else empty in
   group
     (value_doc ^^ grad_doc
     ^^ (if is_empty value_doc && is_empty grad_doc then empty else hardline)
