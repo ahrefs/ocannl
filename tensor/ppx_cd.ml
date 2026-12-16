@@ -4,13 +4,7 @@ open Ppx_shared
 module A = Ppxlib_ast.Ast_helper
 
 type expr_type =
-  | Code of {
-      is_commented : bool;
-      lead_array : expression option;
-          (** Of type: [Tnode.t option]. Which tensor node to use when [Code] appears in an array
-              context; [None] when the code has no single static target array (e.g. a two-armed
-              [if], [match], or [.forward]). *)
-    }
+  | Code of { is_commented : bool }
   | Array
   | Value_of_tensor of expression
   | Grad_of_tensor of expression
@@ -61,25 +55,6 @@ let logic_spec expr =
   | _ -> None
 
 let is_unknown = function Unknown -> true | _ -> false
-let lead_array_of = function Code { lead_array; _ } -> lead_array | _ -> None
-
-let clear_lead_array = function
-  | Code { is_commented; _ } -> Code { is_commented; lead_array = None }
-  | typ -> typ
-
-(* Expressions whose evaluation always yields the same immutable [Tnode.t] / [Tnode.t option]
-   without side effects or local open/module scope dependencies, so splicing them as a [Code]
-   result's [lead_array] outside the inner assignment is guaranteed to name the written node. *)
-let is_static_array_expr = function
-  | { pexp_desc = Pexp_ident _; _ } -> true
-  | [%expr [%e? { pexp_desc = Pexp_ident _; _ }].Tensor.value] -> true
-  | _ -> false
-
-let is_static_grad_expr = function
-  | [%expr Option.map [%e? { pexp_desc = Pexp_ident _; _ }].Tensor.diff ~f:(fun d -> d.Tensor.grad)]
-    ->
-      true
-  | _ -> false
 
 type projections_slot = LHS | RHS1 | RHS2 | RHS3 | Prod | Scalar | Nonslot | Undet
 
@@ -160,10 +135,6 @@ type array_setup = {
   filler_typ : expr_type;
   fwd_code_or_noop : expression option;  (** Of type: [Assignments.comp]. *)
   array_opt : expression;  (** Of type: if [slot = LHS] then [Tnode.t] else [Assignments.buffer]. *)
-  lead_array : expression option;
-      (** Of type: [Tnode.t option]. Set only when [for_slot = LHS] and [array_opt] is a static,
-          side-effect-free node expression safe to reuse as the enclosing assignment's [Code] lead
-          array. *)
   tensor : expression option;  (** Of type: [Tensor.t]. *)
   pun_hint_tnode : (expression * bool) option;
       (** Of type: [string list]. The tnode, if any, whose label the relevant punned no-gradient
@@ -285,8 +256,8 @@ let assignment ~punned ~lhs ~rhses ?body_for_lhs ?raw_body () =
     (* A hand-written body's own assignments own no tensor fragment (gh-ocannl-1724). *)
     [%expr Ir.Assignments.to_comp [%e body]]
   in
-  (* The operands' forward code, then the assignment, evaluated in that order: an operand given as
-     code can embed a root that a later operand names. *)
+  (* The operands' forward code, then the assignment, evaluated in that order: an operand can embed
+     a root that a later operand names. *)
   let comps = source_ordered_list ~loc ~prefix:"__cd_fwd" (forward_args @ [ body ]) in
   let body = [%expr Ir.Assignments.sequence [%e comps]] in
   let body =
@@ -299,7 +270,7 @@ let assignment ~punned ~lhs ~rhses ?body_for_lhs ?raw_body () =
         @@ Option.map [%e lhs.array_opt] ~f:(fun lhs -> [%e body])]
     else body
   in
-  { vbs; typ = Code { is_commented = false; lead_array = lhs.lead_array }; slot = Nonslot; expr }
+  { vbs; typ = Code { is_commented = false }; slot = Nonslot; expr }
 
 (* The [Prod] (product-space) slot needs the filler's tensor to read its dimensions — the
    product-space tensor's axes interleave the product components with non-iterated (dimension-1)
@@ -408,7 +379,6 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
       filler_typ;
       slot;
       array_opt = opt_buffer [%expr [%e filler].Tensor.value];
-      lead_array = None;
       tensor = None;
       pun_hint_tnode = pun_hint_tnode no_filler_label;
     }
@@ -432,13 +402,7 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
             if Tensor.is_fwd_root [%e t] then Tensor.embed_forward_code [%e t]
             else [%e empty_comp ~loc]]
       in
-      let setup = default_setup false in
-      {
-        setup with
-        fwd_code_or_noop;
-        lead_array = Option.some_if is_lhs setup.array_opt;
-        tensor = Some t;
-      }
+      { (default_setup false) with fwd_code_or_noop; tensor = Some t }
   | _, Value_of_tensor ({ pexp_desc = Pexp_ident _; _ } as t) ->
       let fwd_code_or_noop =
         Some
@@ -446,12 +410,10 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
             if Tensor.is_fwd_root [%e t] then Tensor.embed_forward_code [%e t]
             else [%e empty_comp ~loc]]
       in
-      let array_opt = opt_buffer [%expr [%e t].Tensor.value] in
       {
         (default_setup false) with
         fwd_code_or_noop;
-        array_opt;
-        lead_array = Option.some_if (is_lhs && is_static_array_expr filler) array_opt;
+        array_opt = opt_buffer [%expr [%e t].Tensor.value];
         tensor = Some t;
       }
   | _, Value_of_tensor t ->
@@ -499,13 +461,7 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
               ~embedded:(Base.Set.singleton (module Ir.Tnode) [%e filler].Tensor.value)
               Ir.Assignments.Noop]
       in
-      let setup = default_setup false in
-      {
-        setup with
-        fwd_code_or_noop;
-        lead_array = Option.some_if is_lhs setup.array_opt;
-        tensor = Some filler;
-      }
+      { (default_setup false) with fwd_code_or_noop; tensor = Some filler }
   | _, Function ->
       {
         (default_setup false) with
@@ -515,37 +471,19 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
           @@ Location.error_extensionf ~loc
                "ppx_ocannl %%cd: a syntactic function in place of an array is not supported";
       }
-  | _, Code { lead_array = None; _ } ->
+  | _, Code _ ->
       {
         (default_setup false) with
         fwd_code_or_noop = Some filler;
         array_opt =
           Ast_builder.Default.pexp_extension ~loc
           @@ Location.error_extensionf ~loc
-               "ppx_ocannl %%cd: could not determine a lead array of provided code";
+               "ppx_ocannl %%cd: code cannot be used as an assignment operand; assign to the \
+                target in an earlier statement, then reference that target";
       }
-  | _, Code { lead_array = Some lead_array; _ } ->
-      {
-        (default_setup false) with
-        fwd_code_or_noop = Some filler;
-        array_opt = buffer lead_array;
-        lead_array = Option.some_if is_lhs lead_array;
-      }
-  | _, Array ->
-      let array_opt = opt_buffer filler in
-      {
-        (default_setup false) with
-        array_opt;
-        lead_array = Option.some_if (is_lhs && is_static_array_expr filler) array_opt;
-      }
+  | _, Array -> { (default_setup false) with array_opt = opt_buffer filler }
   | _, Grad_of_tensor ({ pexp_desc = Pexp_ident _; _ } as t) ->
-      let array_opt = buffer filler in
-      {
-        (default_setup false) with
-        array_opt;
-        lead_array = Option.some_if (is_lhs && is_static_grad_expr filler) array_opt;
-        tensor = Some t;
-      }
+      { (default_setup false) with array_opt = buffer filler; tensor = Some t }
   | _, Grad_of_tensor t ->
       {
         (default_setup false) with
@@ -581,6 +519,7 @@ let args_for ~loc = function
   | { filler_typ = Grad_of_tensor _; tensor = Some t; _ } -> (t, [%expr true], [%expr false])
   | { filler_typ = Merge_value _; tensor = Some t; _ } -> (t, [%expr false], [%expr true])
   | { filler_typ = _; tensor = Some t; _ } -> (t, [%expr false], [%expr false])
+  | { filler_typ = Code _; array_opt; _ } -> (array_opt, [%expr false], [%expr false])
   | _ ->
       ( Ast_builder.Default.pexp_extension ~loc
         @@ Location.error_extensionf ~loc
@@ -609,9 +548,7 @@ let handle_cases ~bad_pun_hints ~proj_in_scope transl cases =
   in
   let vbss, typs, slots = List.unzip3 fields in
   (* TODO: make the inference of typ and slot more strict by detecting mismatches. *)
-  let typ =
-    clear_lead_array @@ Option.value ~default:Unknown @@ List.find typs ~f:(Fn.non is_unknown)
-  in
+  let typ = Option.value ~default:Unknown @@ List.find typs ~f:(Fn.non is_unknown) in
   let slot = List.hd_exn @@ List.sort slots ~compare:compare_slots in
   let loc = (List.hd_exn cases).pc_lhs.ppat_loc in
   ( transformed_cases,
@@ -1488,7 +1425,7 @@ let translate ?ident_label (expr : expression) : result =
         | Unknown | Tensor | No_grad_tensor_intro _ ->
             {
               res1 with
-              typ = Code { is_commented = false; lead_array = None };
+              typ = Code { is_commented = false };
               expr = [%expr Tensor.consume_forward_code [%e res1.expr]];
             }
         | _ ->
@@ -1505,7 +1442,7 @@ let translate ?ident_label (expr : expression) : result =
         | Unknown | Tensor | No_grad_tensor_intro _ ->
             {
               res1 with
-              typ = Code { is_commented = false; lead_array = None };
+              typ = Code { is_commented = false };
               expr = [%expr Tensor.consume_backprop_code [%e res1.expr]];
             }
         | _ ->
@@ -1522,7 +1459,7 @@ let translate ?ident_label (expr : expression) : result =
         | Unknown | Tensor | No_grad_tensor_intro _ ->
             {
               res1 with
-              typ = Code { is_commented = false; lead_array = None };
+              typ = Code { is_commented = false };
               expr =
                 [%expr
                   match [%e res1.expr].diff with
@@ -1609,7 +1546,7 @@ let translate ?ident_label (expr : expression) : result =
         in
         {
           vbs = reduce_vbss [ res1.vbs; res2.vbs; res3.vbs ];
-          typ = clear_lead_array res1.typ;
+          typ = res1.typ;
           slot;
           expr = substitute_named_form_spec [%expr [%e res1.expr] [%e res2.expr] [%e res3.expr]];
         }
@@ -1619,7 +1556,7 @@ let translate ?ident_label (expr : expression) : result =
         let slot = List.hd_exn @@ List.sort [ res1.slot; res2.slot ] ~compare:compare_slots in
         {
           vbs = reduce_vbss [ res1.vbs; res2.vbs ];
-          typ = clear_lead_array res1.typ;
+          typ = res1.typ;
           slot;
           expr = substitute_named_form_spec [%expr [%e res1.expr] [%e res2.expr]];
         }
@@ -1678,7 +1615,7 @@ let translate ?ident_label (expr : expression) : result =
         done] ->
         {
           default_result with
-          typ = Code { is_commented = false; lead_array = None };
+          typ = Code { is_commented = false };
           slot = Nonslot;
           expr =
             Ast_builder.Default.pexp_extension ~loc
@@ -1691,7 +1628,7 @@ let translate ?ident_label (expr : expression) : result =
         done] ->
         {
           default_result with
-          typ = Code { is_commented = false; lead_array = None };
+          typ = Code { is_commented = false };
           slot = Nonslot;
           expr =
             Ast_builder.Default.pexp_extension ~loc
@@ -1704,7 +1641,7 @@ let translate ?ident_label (expr : expression) : result =
         done] ->
         {
           default_result with
-          typ = Code { is_commented = false; lead_array = None };
+          typ = Code { is_commented = false };
           slot = Nonslot;
           expr =
             Ast_builder.Default.pexp_extension ~loc
@@ -1718,7 +1655,7 @@ let translate ?ident_label (expr : expression) : result =
         let res2 = loop ~proj_in_scope expr2 in
         {
           vbs = reduce_vbss [ res1.vbs; res2.vbs ];
-          typ = Code { is_commented = false; lead_array = lead_array_of res2.typ };
+          typ = Code { is_commented = false };
           slot = Nonslot;
           expr =
             [%expr
@@ -1728,7 +1665,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr if [%e? expr1] then [%e? expr2] else [%e? expr3]] ->
         let res2 = loop ~proj_in_scope expr2 in
         let res3 = loop ~proj_in_scope expr3 in
-        let typ = clear_lead_array (if is_unknown res2.typ then res3.typ else res2.typ) in
+        let typ = if is_unknown res2.typ then res3.typ else res2.typ in
         let slot = List.hd_exn @@ List.sort [ res2.slot; res3.slot ] ~compare:compare_slots in
         {
           vbs = reduce_vbss [ res2.vbs; res3.vbs ];
@@ -1740,7 +1677,7 @@ let translate ?ident_label (expr : expression) : result =
         let res2 = loop ~proj_in_scope expr2 in
         {
           vbs = res2.vbs;
-          typ = Code { is_commented = false; lead_array = lead_array_of res2.typ };
+          typ = Code { is_commented = false };
           slot = Nonslot;
           expr = [%expr if [%e expr1] then [%e res2.expr] else Ir.Assignments.empty_comp];
         }
@@ -1761,18 +1698,10 @@ let translate ?ident_label (expr : expression) : result =
         }
     | { pexp_desc = Pexp_open (decl, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in
-        {
-          res1 with
-          typ = clear_lead_array res1.typ;
-          expr = { expr with pexp_desc = Pexp_open (decl, res1.expr) };
-        }
+        { res1 with expr = { expr with pexp_desc = Pexp_open (decl, res1.expr) } }
     | { pexp_desc = Pexp_letmodule (name, module_expr, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in
-        {
-          res1 with
-          typ = clear_lead_array res1.typ;
-          expr = { expr with pexp_desc = Pexp_letmodule (name, module_expr, res1.expr) };
-        }
+        { res1 with expr = { expr with pexp_desc = Pexp_letmodule (name, module_expr, res1.expr) } }
     | _ ->
         (* A named einsum form's literal spec reads identifiers as an operator's does, here and in
            the application arms above (gh-ocannl-2060). *)
@@ -1780,7 +1709,7 @@ let translate ?ident_label (expr : expression) : result =
   in
   let res = transl ~proj_in_scope:false ~bad_pun_hints:(Set.empty (module String)) expr in
   match (res.typ, ident_label) with
-  | Code { is_commented = false; lead_array }, Some string_expr ->
+  | Code { is_commented = false }, Some string_expr ->
       let loc = res.expr.pexp_loc in
       {
         res with
@@ -1793,7 +1722,7 @@ let translate ?ident_label (expr : expression) : result =
                 Ir.Assignments.Block_comment
                   ([%e string_expr], uncommented_comp.Ir.Assignments.asgns);
             }];
-        typ = Code { is_commented = true; lead_array };
+        typ = Code { is_commented = true };
       }
   | _ -> res
 
