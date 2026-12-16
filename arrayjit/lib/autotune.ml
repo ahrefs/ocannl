@@ -435,13 +435,6 @@ let format_compiled_log (r : compile_record) =
     (Ir.Compile_cost.codegen_s cost) device cost.link_s cost.kernels_compiled cost.kernels
     cost.kernels_reused
 
-let format_search_start_progress ~backend ~device ~search ~beam_width ~rounds ~budget_s
-    ~call_budget_s ~call_share_s =
-  let opt = Option.value_map ~default:"none" ~f:(Printf.sprintf "%g") in
-  Printf.sprintf
-    "backend=%s device=%d search=%b beam=%d rounds=%d budget_s=%s call_budget_s=%s call_share_s=%s"
-    backend device search beam_width rounds (opt budget_s) (opt call_budget_s) (opt call_share_s)
-
 let format_search_done_progress ~costs (r : report) =
   Printf.sprintf
     "outcome=%s timed=%d contended=%d timings_retried=%d unbatched=%d unreadable=%d dispersed=%d \
@@ -6686,6 +6679,143 @@ let resolve_cache_dir ?cache_dir ~search () =
       if search || cache_dir_chosen then cache_dir else ""
   | pin_dir -> pin_dir
 
+type search_settings = {
+  search : bool;
+  beam_width : int;
+  rounds : int;
+  repeats : int;
+  timing : timing_mode;
+  budget_s : float option;
+  budget : float option;
+  call_budget_s : float option;
+  call_share_s : float option;
+  max_split_reduce_sites : int;
+  staffed_singles : bool;
+  playoff_width : int;
+  playoff_margin : float;
+  finals_margin : float;
+  round_expansion : round_expansion;
+  seed_block_sizes : int list;
+  cache_dir : string;
+  pinning : bool;
+  keep_fraction : float;
+  seeded_singles : bool;
+}
+
+let resolve_search_settings ~search ~cache_dir ?beam_width ?rounds ?repeats ?timing
+    ?seed_block_sizes ?keep_fraction ?max_split_reduce_sites ?call_budget ~facts () :
+    search_settings =
+  let beam_width =
+    max 1
+      (Option.value_or_thunk beam_width ~default:(fun () ->
+           Utils.registered_int ~arg_name:"autotune_beam_width"))
+  in
+  let rounds =
+    Option.value_or_thunk rounds ~default:(fun () ->
+        Utils.registered_int ~arg_name:"autotune_rounds")
+  in
+  let repeats =
+    Option.value_or_thunk repeats ~default:(fun () ->
+        Utils.registered_int ~arg_name:"autotune_repeats")
+  in
+  (* Not [Option.value ~default:…] (Codex P2 on PR #512): that evaluates the default eagerly, so an
+     unparsable ambient [autotune_timing] would be rejected even for a caller that passed its own
+     mode — and for a [~search:false] call, which times nothing at all. The settings above read in
+     [Option.value_or_thunk] for the same reason: each refuses a value that does not parse
+     (gh-ocannl-1332), so the read has to be in the branch that needs it. *)
+  let timing = match timing with Some t -> t | None -> configured_timing () in
+  (* [budget_s] reports the per-search setting, a fact about the call that a shrinking share must
+     not replace; [budget] is what the search is cut at: the tighter of the setting and the share of
+     an enclosing call's budget (gh-ocannl-1440). *)
+  let budget_s = budget_setting () in
+  let budget =
+    match (budget_s, call_budget) with
+    | b, None -> b
+    | None, Some cb -> Some (Float.max 0. cb.cb_share_s)
+    | Some b, Some cb -> Some (Float.min b (Float.max 0. cb.cb_share_s))
+  in
+  let call_budget_s = Option.map call_budget ~f:(fun cb -> cb.cb_total_s) in
+  let call_share_s = Option.map call_budget ~f:(fun cb -> cb.cb_share_s) in
+  let max_split_reduce_sites =
+    max 0
+      (Option.value_or_thunk max_split_reduce_sites ~default:(fun () ->
+           Utils.registered_int ~arg_name:"autotune_split_reduce_max_sites"))
+  in
+  let staffed_singles = staffed_singles_setting () in
+  let playoff_width = max 0 (Utils.registered_int ~arg_name:"autotune_composite_playoff_width") in
+  (* A negative margin admits no single and so means what width 0 says; it is floored at 0 (exact
+     ties only) rather than given a second spelling of off. A malformed value, NaN included, is
+     refused (gh-ocannl-1332). *)
+  let playoff_margin =
+    Float.max 0. (Utils.registered_float ~arg_name:"autotune_composite_playoff_margin")
+  in
+  (* gh-ocannl-1635: the beam finals' margin ([finals_contenders]), and gh-ocannl-1665 the composite
+     playoff's near-tie margin; 0 or less turns both off. A malformed value, NaN included, is
+     refused. *)
+  let finals_margin = Utils.registered_float ~arg_name:"autotune_finals_margin" in
+  (* Read only where a round can run, so a malformed value refuses the searches it would shape and
+     no other call (like [autotune_timing] above). *)
+  let round_expansion =
+    if search && rounds > 0 then
+      Utils.registered_keyword ~arg_name:"autotune_round_expansion"
+        ~expected:"differing, full or head" ~parse:round_expansion_of_setting
+    else Expand_differing
+  in
+  let seed_block_sizes = Option.value seed_block_sizes ~default:[ 64; 128; 256; 512 ] in
+  (* gh-ocannl-2797: [cache_dir] is the pin directory. Its entries are the crowns this process and
+     earlier ones pinned: one is replayed strictly, and a search keeps its crown there even when
+     some of its windows were refused. *)
+  let pinning = not (String.is_empty (pin_dir_setting ())) in
+  let keep_fraction =
+    Option.value_or_thunk keep_fraction ~default:(fun () ->
+        Utils.registered_float ~arg_name:"autotune_keep_fraction")
+  in
+  (* A sink-only plan did not refine its segmentation through sketch seeding, so its floor must not
+     replace the ordinary coarse and fine singles. *)
+  let seeded_singles = seeded_default_backend facts && seeded_singles_setting () in
+  {
+    search;
+    beam_width;
+    rounds;
+    repeats;
+    timing;
+    budget_s;
+    budget;
+    call_budget_s;
+    call_share_s;
+    max_split_reduce_sites;
+    staffed_singles;
+    playoff_width;
+    playoff_margin;
+    finals_margin;
+    round_expansion;
+    seed_block_sizes;
+    cache_dir;
+    pinning;
+    keep_fraction;
+    seeded_singles;
+  }
+
+(* Every report a call emits starts here, so the objective its times were taken under travels with
+   them (gh-ocannl-755): a consumer comparing a [best_ms] across processes, or storing one in a
+   benchmark artifact, otherwise has to guess it from ambient configuration that a [?timing]
+   override may not match. *)
+let base_report_of_settings (s : search_settings) : report =
+  {
+    (no_search_report ~timing:s.timing) with
+    beam_width = s.beam_width;
+    budget_s = s.budget_s;
+    call_budget_s = s.call_budget_s;
+    call_share_s = s.call_share_s;
+  }
+
+let format_search_start_progress ~backend ~device (s : search_settings) =
+  let opt = Option.value_map ~default:"none" ~f:(Printf.sprintf "%g") in
+  Printf.sprintf
+    "backend=%s device=%d search=%b beam=%d rounds=%d budget_s=%s call_budget_s=%s call_share_s=%s"
+    backend device s.search s.beam_width s.rounds (opt s.budget_s) (opt s.call_budget_s)
+    (opt s.call_share_s)
+
 (* gh-ocannl-1421: how a lowering's code accesses each tensor node -- ["r"], ["w"], ["rw"], or ["-"]
    for not at all. Stable under the drift between two lowerings of one lineage (folding a gather
    guard removes no accessed node), and per node, so a caller can tag nodes with it inside a
@@ -8424,86 +8554,21 @@ module Make (D : Driver) = struct
        pinned schedule is deterministic, and committing one is how a reproducible run keeps a tuned
        schedule -- but never times candidates, whose crowning is the largest cross-machine
        determinism leak. A miss compiles the untuned default pipeline, exactly like the
-       nothing-was-timed fallback below. *)
+       nothing-was-timed fallback below. Kept as a bare local [search] binding for
+       [test/operations/limits_field_classes], and [cache_dir] via [resolve_cache_dir] for
+       [test/operations/cache_dir_ignores]. *)
     let search = Option.value_or_thunk search ~default:search_setting in
-    let beam_width =
-      max 1
-        (Option.value_or_thunk beam_width ~default:(fun () ->
-             Utils.registered_int ~arg_name:"autotune_beam_width"))
+    let cache_dir = resolve_cache_dir ?cache_dir ~search () in
+    let facts = D.backend_facts ctx in
+    let cfg =
+      resolve_search_settings ~search ~cache_dir ?beam_width ?rounds ?repeats ?timing
+        ?seed_block_sizes ?keep_fraction ?max_split_reduce_sites ?call_budget ~facts ()
     in
-    let rounds =
-      Option.value_or_thunk rounds ~default:(fun () ->
-          Utils.registered_int ~arg_name:"autotune_rounds")
-    in
-    let repeats =
-      Option.value_or_thunk repeats ~default:(fun () ->
-          Utils.registered_int ~arg_name:"autotune_repeats")
-    in
-    (* Not [Option.value ~default:…] (Codex P2 on PR #512): that evaluates the default eagerly, so
-       an unparsable ambient [autotune_timing] would be rejected even for a caller that passed its
-       own mode — and for a [~search:false] call, which times nothing at all. The settings above
-       read in [Option.value_or_thunk] for the same reason: each refuses a value that does not parse
-       (gh-ocannl-1332), so the read has to be in the branch that needs it. *)
-    let timing = match timing with Some t -> t | None -> configured_timing () in
-    (* Every report this call emits starts here, so the objective its times were taken under travels
-     with them (gh-ocannl-755): a consumer comparing a [best_ms] across processes, or storing one in
-     a benchmark artifact, otherwise has to guess it from ambient configuration that a [?timing]
-     override may not match. Which is why the objective is resolved above this line and not below
-     it. *)
-    (* [budget_s] reports the per-search setting, a fact about the call that a shrinking share must not
-     replace; [budget] is what the search is cut at: the tighter of the setting and the share of an
-     enclosing call's budget (gh-ocannl-1440). *)
-    let budget_s = budget_setting () in
-    let budget =
-      match (budget_s, call_budget) with
-      | b, None -> b
-      | None, Some cb -> Some (Float.max 0. cb.cb_share_s)
-      | Some b, Some cb -> Some (Float.min b (Float.max 0. cb.cb_share_s))
-    in
-    let call_budget_s = Option.map call_budget ~f:(fun cb -> cb.cb_total_s) in
-    let call_share_s = Option.map call_budget ~f:(fun cb -> cb.cb_share_s) in
-    let base_report =
-      { (no_search_report ~timing) with beam_width; budget_s; call_budget_s; call_share_s }
-    in
+    let base_report = base_report_of_settings cfg in
     (* gh-ocannl-1440: the backend compiles this call completes, stamped on every report it
        emits. *)
     let compiles_at_start = D.backend_compiles () in
     let replay_compiles = ref 0 in
-    let max_split_reduce_sites =
-      max 0
-        (Option.value_or_thunk max_split_reduce_sites ~default:(fun () ->
-             Utils.registered_int ~arg_name:"autotune_split_reduce_max_sites"))
-    in
-    let staffed_singles = staffed_singles_setting () in
-    let playoff_width = max 0 (Utils.registered_int ~arg_name:"autotune_composite_playoff_width") in
-    (* A negative margin admits no single and so means what width 0 says; it is floored at 0 (exact
-       ties only) rather than given a second spelling of off. A malformed value, NaN included, is
-       refused (gh-ocannl-1332). *)
-    let playoff_margin =
-      Float.max 0. (Utils.registered_float ~arg_name:"autotune_composite_playoff_margin")
-    in
-    (* gh-ocannl-1635: the beam finals' margin ([finals_contenders]), and gh-ocannl-1665 the
-       composite playoff's near-tie margin; 0 or less turns both off. A malformed value, NaN
-       included, is refused. *)
-    let finals_margin = Utils.registered_float ~arg_name:"autotune_finals_margin" in
-    (* Read only where a round can run, so a malformed value refuses the searches it would shape and
-       no other call (like [autotune_timing] above). *)
-    let round_expansion =
-      if search && rounds > 0 then
-        Utils.registered_keyword ~arg_name:"autotune_round_expansion"
-          ~expected:"differing, full or head" ~parse:round_expansion_of_setting
-      else Expand_differing
-    in
-    let seed_block_sizes = Option.value seed_block_sizes ~default:[ 64; 128; 256; 512 ] in
-    let cache_dir = resolve_cache_dir ?cache_dir ~search () in
-    (* gh-ocannl-2797: [cache_dir] is the pin directory. Its entries are the crowns this process and
-       earlier ones pinned: one is replayed strictly, and a search keeps its crown there even when
-       some of its windows were refused. *)
-    let pinning = not (String.is_empty (pin_dir_setting ())) in
-    let keep_fraction =
-      Option.value_or_thunk keep_fraction ~default:(fun () ->
-          Utils.registered_float ~arg_name:"autotune_keep_fraction")
-    in
     let static_indices = Idx.bound_symbols bindings in
     let backend =
       (D.backend_name ctx
@@ -8511,10 +8576,6 @@ module Make (D : Driver) = struct
          "keys calibration rows and log lines, and is compared for equality with the timing \
           context's; backend capabilities come from the facts below"])
     in
-    let facts = D.backend_facts ctx in
-    (* A sink-only plan did not refine its segmentation through sketch seeding, so its floor must
-       not replace the ordinary coarse and fine singles. *)
-    let seeded_singles = seeded_default_backend facts && seeded_singles_setting () in
     let device = D.ordinal ctx in
     (* The tuned computation's name, for the calibration rows and log lines of every candidate
        (gh-ocannl-635). READ from [name] rather than re-derived (gh-ocannl-669): every compile below
@@ -8560,7 +8621,7 @@ module Make (D : Driver) = struct
     (* A compile's span on [budget_clock] and its census, as the projection's evidence; nothing
        without a budget. A compile that raises is evidence too, as one that reused nothing. *)
     let budget_compile f =
-      match budget with
+      match cfg.budget with
       | None -> f ()
       | Some _ ->
           let c0 = budget_clock () in
@@ -8635,9 +8696,7 @@ module Make (D : Driver) = struct
       | Error (exn, backtrace) -> Stdlib.Printexc.raise_with_backtrace exn backtrace
     in
     if progress_enabled () then
-      progress_line "search_start"
-        (format_search_start_progress ~backend ~device ~search ~beam_width ~rounds ~budget_s
-           ~call_budget_s ~call_share_s);
+      progress_line "search_start" (format_search_start_progress ~backend ~device cfg);
     (* gh-ocannl-1408: set once [deliver] has delivered the call's report. A {!tune_deferred}
        compile runs after that, and its failure paths ([raise_pre_search], [emit_partial_and_raise])
        would otherwise report a second time. *)
@@ -8779,7 +8838,7 @@ module Make (D : Driver) = struct
     (* Without a cache to replay there is nothing for a search-less [tune] to do, so it does not
        even take the base compile that computes the cache key: the caller gets the untuned default
        compile it would have gotten from {!untuned_compile} without [model_default_schedule]. *)
-    if (not search) && String.is_empty cache_dir then (
+    if (not search) && String.is_empty cfg.cache_dir then (
       logf
         "search disabled (autotune_search=false) and no chosen cache: compiling the untuned default";
       (* {!tune} reports AFTER the fallback compile ([ships]): a report is a record of what this
@@ -8839,8 +8898,9 @@ module Make (D : Driver) = struct
          ([search_shape]). *)
       let search_shape_settings =
         Printf.sprintf "search=%b beam=%d rounds=%d repeats=%d keep=%h split_sites=%d blocks=%s|%s"
-          search beam_width rounds repeats keep_fraction max_split_reduce_sites
-          (String.concat ~sep:"," (List.map seed_block_sizes ~f:Int.to_string))
+          cfg.search cfg.beam_width cfg.rounds cfg.repeats cfg.keep_fraction
+          cfg.max_split_reduce_sites
+          (String.concat ~sep:"," (List.map cfg.seed_block_sizes ~f:Int.to_string))
           (search_shaping_identity ~facts ~limits)
       in
       (* The accumulator residency the seeded [Privatize] tiles are minted at: the same resolution
@@ -8921,7 +8981,7 @@ module Make (D : Driver) = struct
                 let opt = D.lowered_transform_input (D.lowered (D.copy_lowering held)) in
                 Ir.Compile_cost.time_transform (fun () ->
                     Seam.get on_candidate_attempt "baseline";
-                    if Option.is_some budget && Option.is_none !base_compile_from then
+                    if Option.is_some cfg.budget && Option.is_none !base_compile_from then
                       base_compile_from := Some (budget_clock ());
                     let canon = SC.canonicalize ~static_indices opt in
                     if is_gpu then base_pristine := Some (LL.hermetic_copy opt);
@@ -9043,8 +9103,10 @@ module Make (D : Driver) = struct
                  own segments, which the digest does not record. *)
               ^ Option.value_map plan.sp_start ~default:"" ~f:(fun start ->
                   (* gh-ocannl-1664: unless the seeded sweep replaces the staffed one. *)
-                  if staffed_singles && not (seeded_singles && Option.is_some plan.sp_segments) then
-                    "|staffed_start=" ^ start.gate_tag
+                  if
+                    cfg.staffed_singles
+                    && not (cfg.seeded_singles && Option.is_some plan.sp_segments)
+                  then "|staffed_start=" ^ start.gate_tag
                   else ""))
       in
       (* A stored shape whose settings already differ is decided without deriving the plan. *)
@@ -9053,7 +9115,8 @@ module Make (D : Driver) = struct
         && String.equal stored (Lazy.force search_shape)
       in
       let regime =
-        SC.resolve_regime ~objective:(timing_string timing) ~facts ~limits ~capabilities ~backend ()
+        SC.resolve_regime ~objective:(timing_string cfg.timing) ~facts ~limits ~capabilities
+          ~backend ()
       in
       (* One identity per search (gh-ocannl-1026): discovering it can compile header probes and, on
          HIP, starts a new kernel-cache generation, so every key this search derives shares one. *)
@@ -9069,7 +9132,7 @@ module Make (D : Driver) = struct
         SC.entry_matches_regime regime ~digest entry
         (* gh-ocannl-1409: a budget-cut crown answers only a call that has a budget too -- unless it
            is pinned (gh-ocannl-2797): a pin is the crown, however its search was cut. *)
-        && (Option.is_some budget || pinning || not entry.SC.budget_cut)
+        && (Option.is_some cfg.budget || cfg.pinning || not entry.SC.budget_cut)
       in
       (* gh-ocannl-1614: the base lowering reads node value bounds (gh-ocannl-1560's audit), so a
          base lowered after a link that proposed some -- a [Host_inits] upload of an index tensor --
@@ -9099,7 +9162,7 @@ module Make (D : Driver) = struct
           Option.exists (SC.lookup ~dir:cache_dir ~key:(key_of canon)) ~f:(entry_replayable ~digest)
         in
         if
-          String.is_empty cache_dir
+          String.is_empty cfg.cache_dir
           || (not (SC.complete canon))
           || Option.is_none (key_of canon)
           || (not (bounds_proposed ()))
@@ -9148,12 +9211,12 @@ module Make (D : Driver) = struct
       in
       let key = key_of canon in
       let use_cache =
-        (not (String.is_empty cache_dir)) && SC.complete canon && Option.is_some key
+        (not (String.is_empty cfg.cache_dir)) && SC.complete canon && Option.is_some key
       in
       (* gh-ocannl-1384: unconditional, not [logf]. Declining the cache this way is invisible
          otherwise -- the call searches, returns a good routine and stores nothing, so every later
          call searches again -- and for weeks it was why no padded-conv cell ever replayed. *)
-      if (not (String.is_empty cache_dir)) && not (SC.complete canon) then
+      if (not (String.is_empty cfg.cache_dir)) && not (SC.complete canon) then
         Stdio.eprintf
           "autotune: WARNING: schedule cache not used for routine %S (digest %s): its canonical \
            form is incomplete (%s), so this search's winner is neither looked up nor stored\n\
@@ -9352,12 +9415,12 @@ module Make (D : Driver) = struct
          this process's windows crown, the very coin flip the pin exists to remove. *)
       let refuse_pinned_replay () =
         match !cache_replay_refusal with
-        | Some classified when pinning ->
+        | Some classified when cfg.pinning ->
             Stdio.eprintf
               "autotune: routine %S: its pinned crown in %s does not replay (%s): failing the call \
                rather than searching over the pin (gh-ocannl-2797)\n\
                %!"
-              (Lazy.force routine_name) cache_dir
+              (Lazy.force routine_name) cfg.cache_dir
               (Outcome.detail_of_cause classified.cause);
             raise_pre_search ~base:(census ()) (Outcome.Classified classified)
         | Some _ | None -> ()
@@ -9520,7 +9583,7 @@ module Make (D : Driver) = struct
                           failwith "Autotune: a cache replay compiled without retaining its code"
                     with
                     | Ok result -> As_reported result
-                    | Error (Outcome.Classified classified) when pinning ->
+                    | Error (Outcome.Classified classified) when cfg.pinning ->
                         (* gh-ocannl-2797: strict like the replay itself. The report went out before
                            this compile, so the failure raises without one of its own. *)
                         Stdio.eprintf
@@ -9585,7 +9648,7 @@ module Make (D : Driver) = struct
                     && same_search_shape entry.SC.trajectory.SC.search_shape
                   then
                     Option.map
-                      (abandon_verdict rule ~k:beam_width ~steps:entry.SC.trajectory.SC.steps)
+                      (abandon_verdict rule ~k:cfg.beam_width ~steps:entry.SC.trajectory.SC.steps)
                       ~f:(fun ab -> (ab, entry))
                   else None))
         else None
@@ -9767,8 +9830,8 @@ module Make (D : Driver) = struct
                     progress_stage "baseline_timing";
                     (* gh-ocannl-1666: the one window that is bounded ({!window_bounded}). *)
                     time_routine ~label:"baseline" ~on_retry ~on_call:on_baseline_call
-                      ~tag_failures:true ~window_bound_ms:baseline_window_ms ~timing ~repeats b.cctx
-                      b.routine
+                      ~tag_failures:true ~window_bound_ms:baseline_window_ms ~timing:cfg.timing
+                      ~repeats:cfg.repeats b.cctx b.routine
                   with
                   | timing_result -> (
                       let timing_result =
@@ -10034,7 +10097,7 @@ module Make (D : Driver) = struct
           in
           (* The beam and a round each keep their [beam_width] fastest. *)
           let keep_fastest acc entry =
-            acc := List.take (List.sort (entry :: !acc) ~compare:by_time) beam_width
+            acc := List.take (List.sort (entry :: !acc) ~compare:by_time) cfg.beam_width
           in
           let admit entry = keep_fastest beam entry in
           (* The exit sweep: whatever the search still owns when it stops. Every ranked candidate
@@ -10104,10 +10167,10 @@ module Make (D : Driver) = struct
              read the same state cells and differ only in their winner source ([!best_so_far] vs the
              post-finals [best]) and [outcome]. Kept as a full literal so a new [report] field stops
              the build here and in {!no_search_report}. *)
-          let report_of_state ~winner:(best_c, best_ms) outcome =
+          let report_of_state ~winner:(best_c, best_ms) outcome : report =
             {
               outcome;
-              timing;
+              timing = cfg.timing;
               candidates_timed = !n_timed;
               timings_contended = !n_timings_contended;
               timings_retried = !n_timings_retried;
@@ -10132,12 +10195,12 @@ module Make (D : Driver) = struct
               finals_admitted = !n_finals_admitted;
               finals_outcome = !finals_outcome;
               budget_cut = !budget_cut;
-              budget_s;
-              call_budget_s;
-              call_share_s;
+              budget_s = cfg.budget_s;
+              call_budget_s = cfg.call_budget_s;
+              call_share_s = cfg.call_share_s;
               compiles = 0 (* Stamped by [emit_report]. *);
               replay_compiles = 0;
-              beam_width;
+              beam_width = cfg.beam_width;
               sketch_candidates = !n_sketch_candidates;
               epilogue_sketch_candidates = !n_epilogue_sketch_candidates;
               fiss_sketch_candidates = !n_fiss_sketch_candidates;
@@ -10365,7 +10428,7 @@ module Make (D : Driver) = struct
                 (Printf.sprintf "budget_s=%g timed=%d %s" b !n_timed (progress_costs ()))
             in
             let budget_allows ~what ~floor =
-              match budget with
+              match cfg.budget with
               | None -> true
               | Some b ->
                   (if not !budget_spent then
@@ -10396,7 +10459,7 @@ module Make (D : Driver) = struct
             (* The timing check, for a non-floor candidate: [time_routine] raises [Timing_stopped]
              before the first batch it starts past the budget less the winner's reserve. *)
             let budget_stop spec =
-              match budget with
+              match cfg.budget with
               | Some b when not (budget_floor spec) ->
                   fun () ->
                     let elapsed = budget_clock () in
@@ -10458,7 +10521,8 @@ module Make (D : Driver) = struct
                         time_routine ~label ~on_retry ~on_call:on_window_call ~tag_failures:true
                           ~phase:(search_phase_name !progress_phase)
                           ~stop ?hopeless_against ?hopeless_ratio ?prior_depth
-                          ~incumbent_ms:(snd !best_so_far) ~timing ~repeats c.cctx c.routine
+                          ~incumbent_ms:(snd !best_so_far) ~timing:cfg.timing ~repeats:cfg.repeats
+                          c.cctx c.routine
                       with
                       | timing_result -> `Timed timing_result
                       | exception Timing_stopped -> `Stopped
@@ -10836,9 +10900,9 @@ module Make (D : Driver) = struct
             let abandon_decided = ref false in
             let check_abandon () =
               match abandon with
-              | Some rule when (not !abandon_decided) && !n_timed >= beam_width -> (
+              | Some rule when (not !abandon_decided) && !n_timed >= cfg.beam_width -> (
                   abandon_decided := true;
-                  match abandon_verdict rule ~k:beam_width ~steps:!best_steps with
+                  match abandon_verdict rule ~k:cfg.beam_width ~steps:!best_steps with
                   | Some ab -> raise (Abandon_now ab)
                   | None -> ())
               | Some _ | None -> ()
@@ -10873,7 +10937,7 @@ module Make (D : Driver) = struct
             in
             let block_size_presets mk =
               mk None
-              :: (if is_gpu then List.map seed_block_sizes ~f:(fun bs -> mk (Some bs)) else [])
+              :: (if is_gpu then List.map cfg.seed_block_sizes ~f:(fun bs -> mk (Some bs)) else [])
             in
             (* The model pre-filter of the sketch seeding (gh-ocannl-491 task 3): rank each
                candidate family (the whole-routine sketches; each fission segment's sketches) with
@@ -10889,7 +10953,7 @@ module Make (D : Driver) = struct
                where the refusal used to end the search. An untyped raise is a builder bug and still
                propagates. *)
             let model_prefilter_params ~seg_opt ~family params =
-              if Float.(keep_fraction >= 1.) || List.length params <= 1 then params
+              if Float.(cfg.keep_fraction >= 1.) || List.length params <= 1 then params
               else
                 let scored =
                   List.filter_map params ~f:(fun p ->
@@ -10905,11 +10969,11 @@ module Make (D : Driver) = struct
                 in
                 n_model_scored :=
                   !n_model_scored + List.count scored ~f:(fun (_, s) -> Option.is_some s);
-                let kept = model_prefilter ~keep_fraction scored in
+                let kept = model_prefilter ~keep_fraction:cfg.keep_fraction scored in
                 List.iter scored ~f:(fun ((p, s) as entry) ->
                     if not (List.mem kept entry ~equal:phys_equal) then (
                       Int.incr n_model_pruned;
-                      logf "model prune (%s, keep %.2f): %s scored %.3e s" family keep_fraction
+                      logf "model prune (%s, keep %.2f): %s scored %.3e s" family cfg.keep_fraction
                         (spec_label (Whole (W_sketch p))) (Option.value_exn s)));
                 List.map kept ~f:fst
             in
@@ -10942,7 +11006,7 @@ module Make (D : Driver) = struct
                coarse and fine, bare or staffed -- are not seeded then: the plan's segmentation
                already took the finer pieces where more of them seed (gh-ocannl-1413). *)
             let seeded_singles_plan =
-              if not seeded_singles then None
+              if not cfg.seeded_singles then None
               else
                 match Lazy.force seeded_plan_value with
                 | Some ({ sp_segments = Some _; _ } as plan) -> Some plan
@@ -11023,20 +11087,20 @@ module Make (D : Driver) = struct
             let sr_ranked =
               if is_gpu || is_cpu then split_reduce_sites ~static_indices base_opt else []
             in
-            let sr_sites = List.take sr_ranked max_split_reduce_sites in
+            let sr_sites = List.take sr_ranked cfg.max_split_reduce_sites in
             (* The candidate-volume cap binding is an eviction, not a judgement about the site: it
                was reachable and ranked, and lost only to the cap. Record each evicted site in the
                decline census — the gh-ocannl-541 blind spot was exactly a previously-seeded site
                silently dropping out of the proposal set when newly-reachable sites filled the
                cap. *)
-            List.iter (List.drop sr_ranked max_split_reduce_sites) ~f:(fun s ->
+            List.iter (List.drop sr_ranked cfg.max_split_reduce_sites) ~f:(fun s ->
                 let detail =
                   Printf.sprintf
                     "site %s red%d out%d cost%d%s%s evicted by autotune_split_reduce_max_sites=%d"
                     (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out s.sr_cost
                     (match List.length s.sr_swaps with 0 -> "" | n -> Printf.sprintf " swap%d" n)
                     (if Option.is_some s.sr_coalesce then " coalesced" else "")
-                    max_split_reduce_sites
+                    cfg.max_split_reduce_sites
                 in
                 logf "split_reduce: %s" detail;
                 record_decline declines
@@ -11074,7 +11138,7 @@ module Make (D : Driver) = struct
                swept key by key against the running composite (below), where the list would time
                them: after the whole-routine sketches, before the fine singles. The seeded sweep
                replaces that sweep with the seeded plan's. *)
-            let staffed = staffed_singles in
+            let staffed = cfg.staffed_singles in
             let pre_sweep_specs =
               seeded_specs
               @ block_size_presets (fun block_size -> Whole (W_preset { block_size }))
@@ -11112,8 +11176,9 @@ module Make (D : Driver) = struct
               match spec with
               | (Whole (W_preset _ | W_sketch _) | Fiss (F_preset _)) when not (budget_floor spec)
                 ->
-                  if rounds = 0 then Option.map (List.hd !beam) ~f:snd
-                  else if List.length !beam >= beam_width then Option.map (List.last !beam) ~f:snd
+                  if cfg.rounds = 0 then Option.map (List.hd !beam) ~f:snd
+                  else if List.length !beam >= cfg.beam_width then
+                    Option.map (List.last !beam) ~f:snd
                   else None
               | Whole (W_preset _ | W_sketch _ | W_saved _)
               | Fiss
@@ -11156,10 +11221,10 @@ module Make (D : Driver) = struct
                the search as cut. Returns each contender's admitted readings, in contender order;
                [timed] and [admitted] count the windows. *)
             let finals_stop () =
-              match budget with Some b -> Float.(budget_clock () > b) | None -> false
+              match cfg.budget with Some b -> Float.(budget_clock () > b) | None -> false
             in
             let budget_allows_finals () =
-              match budget with
+              match cfg.budget with
               | None -> true
               | Some b ->
                   (not !budget_spent) && Float.(budget_clock () +. projected_compile_s () <= b)
@@ -11256,7 +11321,7 @@ module Make (D : Driver) = struct
                 ~challenger:(challenger, challenger_ms) =
               let by_readings why = `Readings (Float.(challenger_ms < incumbent_ms), why) in
               let near =
-                finals_contenders ~margin:finals_margin ~width:2
+                finals_contenders ~margin:cfg.finals_margin ~width:2
                   [ (`Incumbent, incumbent_ms); (`Challenger, challenger_ms) ]
               in
               if List.is_empty near then by_readings ""
@@ -11581,13 +11646,14 @@ module Make (D : Driver) = struct
               if not seeded_cut_on then None
               else
                 Option.bind running_ms ~f:(fun running ->
-                    let full = List.length !beam >= beam_width in
+                    let full = List.length !beam >= cfg.beam_width in
                     let slowest () = Option.map (List.last !beam) ~f:snd in
                     let beam_bar =
-                      if rounds = 0 then
+                      if cfg.rounds = 0 then
                         Option.map (List.hd !beam) ~f:(fun (_, head) ->
                             let finals =
-                              if Float.(finals_margin > 0.) then head *. (1. +. finals_margin)
+                              if Float.(cfg.finals_margin > 0.) then
+                                head *. (1. +. cfg.finals_margin)
                               else head
                             in
                             match slowest () with
@@ -11633,7 +11699,7 @@ module Make (D : Driver) = struct
             let seeded_split_sweep (plan : seeded_plan) =
               let pristine = Option.value !base_pristine ~default:base_opt in
               let sites =
-                List.take (split_reduce_sites ~static_indices pristine) max_split_reduce_sites
+                List.take (split_reduce_sites ~static_indices pristine) cfg.max_split_reduce_sites
               in
               let same = same_split_site in
               let running = ref plan and running_ms = ref (seeded_ms ()) in
@@ -11970,12 +12036,13 @@ module Make (D : Driver) = struct
               | (_, best_ms) :: _ ->
                   List.fold singles ~init:[] ~f:(fun acc (p, ms) ->
                       if
-                        Float.(ms <= best_ms *. (1. +. playoff_margin))
+                        Float.(ms <= best_ms *. (1. +. cfg.playoff_margin))
                         && (not (Poly.equal p current))
                         && not (List.mem acc p ~equal:Poly.equal)
                       then p :: acc
                       else acc)
-                  |> List.rev |> Fn.flip List.take playoff_width
+                  |> List.rev
+                  |> Fn.flip List.take cfg.playoff_width
             in
             (* gh-ocannl-1665: whether [alternate] (read [alt_ms]) replaces [incumbent] (read
                [incumbent_ms]), each with the digest its window timed when known. *)
@@ -12013,7 +12080,7 @@ module Make (D : Driver) = struct
                  (List.filter_opt [ coarse_composite; fine_composite ])
                  ~compare:(fun (_, _, a, _) (_, _, b, _) -> Float.compare a b)
              with
-            | _ when playoff_width = 0 -> ()
+            | _ when cfg.playoff_width = 0 -> ()
             | None -> ()
             | Some (entries, fine, ms, digest) ->
                 progress_phase_begin Playoff None;
@@ -12067,7 +12134,7 @@ module Make (D : Driver) = struct
             let displaced = ref [] in
             let continue_ = ref true in
             while
-              !continue_ && !rounds_run < rounds
+              !continue_ && !rounds_run < cfg.rounds
               && budget_allows ~what:(Printf.sprintf "round %d" (!rounds_run + 1)) ~floor:false
             do
               Int.incr rounds_run;
@@ -12108,13 +12175,13 @@ module Make (D : Driver) = struct
                        The head always expands in full. Units outside the scope are not even offered
                        to [menu], so they cost no legality check and leave no census record. *)
                     let differing =
-                      match (round_expansion, head) with
+                      match (cfg.round_expansion, head) with
                       | Expand_differing, Some head when i > 0 ->
                           segments_differing head.form elem.form
                       | _ -> None
                     in
                     let expanded (u : unit_gen) =
-                      match (round_expansion, differing) with
+                      match (cfg.round_expansion, differing) with
                       | _ when i = 0 -> true
                       | Expand_full, _ | Expand_differing, None -> true
                       | Expand_head, _ -> false
@@ -12160,7 +12227,7 @@ module Make (D : Driver) = struct
               round_moves :=
                 {
                   round_index = !rounds_run;
-                  round_expansion_rule = round_expansion_name round_expansion;
+                  round_expansion_rule = round_expansion_name cfg.round_expansion;
                   round_entries = List.map per_entry ~f:(fun (_, _, _, _, e) -> e);
                 }
                 :: !round_moves;
@@ -12176,7 +12243,7 @@ module Make (D : Driver) = struct
               | (head, _, _, _, _) :: _ ->
                   logf "round %d: %d candidate(s) from a beam of %d, expansion %s: %s" !rounds_run
                     (List.length cands) (List.length per_entry)
-                    (round_expansion_name round_expansion)
+                    (round_expansion_name cfg.round_expansion)
                     (String.concat ~sep:"; "
                        (List.map per_entry ~f:(fun (elem, ms, n_units, c, _) ->
                             Printf.sprintf
@@ -12196,7 +12263,7 @@ module Make (D : Driver) = struct
                  keeps its [beam_width] fastest; once that is full, a reading over its slowest
                  enters nothing, so that is its window's hopeless reference. *)
               let round_hopeless_against () =
-                if List.length !round >= beam_width then Option.map (List.last !round) ~f:snd
+                if List.length !round >= cfg.beam_width then Option.map (List.last !round) ~f:snd
                 else None
               in
               List.iter cands ~f:(fun spec ->
@@ -12237,7 +12304,7 @@ module Make (D : Driver) = struct
                      true))
              in
              let contenders =
-               finals_contenders ~margin:finals_margin ~width:beam_width finals_pool
+               finals_contenders ~margin:cfg.finals_margin ~width:cfg.beam_width finals_pool
              in
              let label_of (c : compiled) =
                Option.value
@@ -12315,7 +12382,7 @@ module Make (D : Driver) = struct
               else if nothing_timed then
                 logf "nothing was timed: storing no cache entry (gh-ocannl-532)"
               else if
-                (not pinning)
+                (not cfg.pinning)
                 && not
                      (search_measurements_cacheable ~nothing_timed
                         ~timings_contended:!n_timings_contended)
@@ -12331,7 +12398,7 @@ module Make (D : Driver) = struct
                    promises is that every later call ships it, not that its search was clean. An
                    ordinary cache must not hold such an entry, which is why the directory never
                    doubles as one. *)
-                if pinning && !n_timings_contended > 0 then
+                if cfg.pinning && !n_timings_contended > 0 then
                   logf "%d timing window(s) were refused as unusable: pinning the crown anyway"
                     !n_timings_contended;
                 let saved, segments =
@@ -12382,7 +12449,7 @@ module Make (D : Driver) = struct
                        else None);
                   }
                 in
-                if pinning then pin_crown := Some entry else SC.store ~dir:cache_dir ~key entry);
+                if cfg.pinning then pin_crown := Some entry else SC.store ~dir:cache_dir ~key entry);
             (* Validated as the search ends, not as the shipped routine compiles: a deferred call's
                compile may never run -- [Train.tune_placements] compiles only the arm it ships, and
                the arm it does not ship must be pinned too, or the next process re-times it.
@@ -12463,14 +12530,14 @@ module Make (D : Driver) = struct
                             "autotune: routine %S: another process pinned a crown in %s while this \
                              one searched; keeping that pin (gh-ocannl-2797)\n\
                              %!"
-                            (Lazy.force routine_name) cache_dir;
+                            (Lazy.force routine_name) cfg.cache_dir;
                           unpublished ()
                       | SC.Not_published (Some why) ->
                           Stdio.eprintf
                             "autotune: routine %S: the crown could not be pinned in %s (%s) \
                              (gh-ocannl-2797)\n\
                              %!"
-                            (Lazy.force routine_name) cache_dir why;
+                            (Lazy.force routine_name) cfg.cache_dir why;
                           unpublished ()))
             in
             let pinned_ship = ref None in
@@ -12489,7 +12556,7 @@ module Make (D : Driver) = struct
                | cctx, croutine ->
                    (match
                       before_timing_window ();
-                      time_routine ~timing ~repeats cctx croutine
+                      time_routine ~timing:cfg.timing ~repeats:cfg.repeats cctx croutine
                     with
                    | timing_result -> (
                        match admitted_timing_ms timing_result with
