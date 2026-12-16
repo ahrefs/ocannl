@@ -1,32 +1,29 @@
-(* gh-ocannl-2875: one resolved cache regime per schedule-cache and placement-store operation,
-   without cross-regime replay or mixed-regime recording.
+(* gh-ocannl-2875: one resolved cache regime per schedule-cache and placement-store operation.
 
    A cache operation uses one resolved [Schedule_cache.regime] for its filename key, its stored
-   entry self-description, and its replay guard — and refuses to replay or persist a winner when the
-   live configuration or numerics policy drifted from that regime during lookup, compilation, or
-   between placement arms.
+   entry self-description, and its replay guard. Re-evaluating [Schedule_cache.codegen_tag],
+   [Schedule_cache.numerics_tag] or [Schedule_cache.objective_tag] between those steps lets a
+   configuration or numerics change split the filename key from the entry stored under it, leaving
+   an entry that no regime can replay.
 
    Note on the codegen key flipped here: [buffer_aliasing] is read per call by
    [Schedule_cache.codegen_tag] on every backend (unlike [cc_grid_min_updates], which is read once
-   when [Context.hardware_limits] constructs [limits.codegen_tag], though live drift detection in
-   [Autotune.tune] and [Train.tune_placements] checks [hardware_limits] too).
+   when [Context.hardware_limits] constructs [limits.codegen_tag]).
 
-   Five legs on policy- and aliasing-sensitive computations (a 16x16 matmul and a materialized
-   intermediate chain), using [Scripted_search] and [Test_utils.with_policy], each capturing its own
-   context's timing identity and scoping refusal waivers to the operations each claim rests on: 1.
-   [Autotune.Make] (pre-lookup numerics flip on matmul): flipping TF32 before lookup declines
-   cross-policy replay and attempts no schedule store under the drifted regime. 2. [Autotune.Make]
-   (pre-search [buffer_aliasing] flip on intermediate chain): flipping [buffer_aliasing] before cold
-   search attempts no schedule store (neither a mismatched key vs entry nor a [buffer_aliasing=true]
-   winner stored under [buffer_aliasing=false]). 3. [Autotune.tune] (mid-search A -> B -> A numerics
-   flip on multi-candidate matmul): switching to TF32 after window 1 and restoring non-TF32 after
-   window 2 wins attempts no schedule store. 4. [Train.tune_placements] (post-search [~on_ship] flip
-   on intermediate chain): flipping [buffer_aliasing], [Ir.Numerics.set_policy], and
-   [autotune_timing] after all arms and compilation finish, right before [persist], stores an entry
-   whose filename key, self-described [codegen]/[numerics]/[objective], and warm replay all agree on
-   the initial regime. 5. [Train.tune_placements] (between-arms [~report] flip, A -> B -> A, on
-   intermediate chain): flipping regime after arm A and restoring after arm B attempts no placement
-   store. *)
+   Three legs using [Scripted_search] and [Test_utils.with_policy], with refusal waivers filtered by
+   operation and entry kind, absence-of-store-attempt checks kept independent of store refusals, and
+   two clean placement recordings so [not_every_store_refused] judges both schedule and placement
+   store groups: 1. [Autotune.Make] (codegen flip between resolution and [key_of]): flip
+   [buffer_aliasing] inside [timing_identity] on a pointwise graph (no intermediates to alias):
+   filename key, stored [entry.codegen], and warm replay all agree on the initial codegen tag. 2.
+   [Autotune.tune] (store-time numerics check): flip [Ir.Numerics.set_policy] once from A to B
+   during a search: require a recorded keyed schedule lookup so caching was active, and assert that
+   no schedule store is attempted (waiving only on lookup refusals, never store refusals). 3.
+   [Train.tune_placements] (post-search [~on_ship] flip): flip [buffer_aliasing],
+   [Ir.Numerics.set_policy], and [autotune_timing] after all arms and compilation finish, right
+   before [persist]: filename key, stored [placement_entry.{codegen,numerics,objective}], and warm
+   replay all agree on the initial regime, alongside a second clean placement recording so placement
+   stores have their own unwaived group. *)
 
 open Base
 open Ocannl
@@ -45,13 +42,14 @@ let replayed (r : Autotune.report) =
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let has_store_of_kind kind ios =
-  List.exists ios ~f:(fun (io : SC.cache_io) ->
-      (match io.op with SC.Store -> true | SC.Lookup -> false)
-      && String.equal (Cache_plant.store_kind io) kind)
-
-let has_schedule_store ios = has_store_of_kind "schedule" ios
-let has_placement_store ios = has_store_of_kind "placement" ios
+let is_store (io : SC.cache_io) = match io.op with SC.Store -> true | SC.Lookup -> false
+let is_lookup (io : SC.cache_io) = not (is_store io)
+let of_kind kind ios = List.filter ios ~f:(fun io -> String.equal (Cache_plant.store_kind io) kind)
+let schedule_ios ios = of_kind "schedule" ios
+let placement_ios ios = of_kind "placement" ios
+let schedule_lookups ios = List.filter (schedule_ios ios) ~f:is_lookup
+let has_schedule_lookup ios = not (List.is_empty (schedule_lookups ios))
+let has_schedule_store ios = List.exists (schedule_ios ios) ~f:is_store
 
 let key_timing_component key =
   (* The Device component is always ["-d"] plus 32 hex chars, immediately followed by ["-t"]. *)
@@ -100,33 +98,29 @@ let with_auto_ctx f =
 
 let initial_settings = [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
 
-let run_search ?(tune = Autotune.tune) ?(beam_width = 1) ?(rounds = 1) ~policy ~tag ~measure comp =
+let run_search ?(tune = Autotune.tune) ~policy ~tag ~measure comp =
   Test_utils.with_policy (fun _ -> policy) @@ fun () ->
   with_auto_ctx @@ fun ctx ->
-  Scripted_search.search ~settings:initial_settings ~ctx ~cache_dir ~beam_width ~rounds ~tune ~tag
-    ~measure comp
+  Scripted_search.search ~settings:initial_settings ~ctx ~cache_dir ~beam_width:1 ~rounds:1 ~tune
+    ~tag ~measure comp
 
 type placement_run = {
   shipped : Train.shipped;
-  reports : Autotune.report list;
   windows : (Scripted_search.window * float) list;
   ios : SC.cache_io list;
   identity : bool;
 }
 
-let run_placements ?on_ship ?report ~policy ~measure loss comp =
+let run_placements ?on_ship ~policy ~measure loss comp =
   Test_utils.with_policy (fun _ -> policy) @@ fun () ->
   with_auto_ctx @@ fun ctx ->
   let identity = Option.is_some (Context.timing_identity ctx) in
-  let shipped = ref None and reports = ref [] in
+  let shipped = ref None in
   let ios, record =
     Scripted_search.scripted ~settings:initial_settings ~measure (fun () ->
         let (child, _routine), ios =
           SC.recording_cache_io (fun () ->
               Train.tune_placements ~beam_width:1 ~rounds:1 ~repeats:1 ~inline_flips:0 ~cache_dir
-                ~report:(fun r ->
-                  reports := r :: !reports;
-                  Option.iter report ~f:(fun f -> f r))
                 ~on_ship:(fun s ->
                   shipped := Some s;
                   Option.iter on_ship ~f:(fun f -> f s))
@@ -135,13 +129,7 @@ let run_placements ?on_ship ?report ~policy ~measure loss comp =
         Context.release child;
         ios)
   in
-  {
-    shipped = Option.value_exn ~here:[%here] !shipped;
-    reports = List.rev !reports;
-    windows = record.windows;
-    ios;
-    identity;
-  }
+  { shipped = Option.value_exn ~here:[%here] !shipped; windows = record.windows; ios; identity }
 
 let () =
   let base_policy = Numerics.get () in
@@ -187,144 +175,87 @@ let () =
   p "precondition: autotune_timing separates Schedule_cache.objective_tag"
     (not (String.equal objective_queued objective_isolated));
 
-  (* Policy-sensitive 16x16 matmul (CUDA TF32 arm; multiple schedule candidates on cc and GPU). *)
-  let n = 16 in
-  let mav =
-    Array.init (n * n) ~f:(Ll_test.cycle_flat ~dims:[| n; n |] ~modulus:7 ~offset:0. ~stride:0.5)
-  in
-  let mbv =
-    Array.init (n * n) ~f:(Ll_test.cycle_flat ~dims:[| n; n |] ~modulus:11 ~offset:(-4.) ~stride:1.)
-  in
-  let ma = TDSL.ndarray mav ~label:[ "scra_ma" ] ~input_dims:[ n ] ~output_dims:[ n ] () in
-  let mb = TDSL.ndarray mbv ~label:[ "scra_mb" ] ~input_dims:[ n ] ~output_dims:[ n ] () in
-  let%op mc = ma * mb in
-  let comp_matmul_lookup = named "scra_matmul_lookup" (Train.forward mc) in
-  let comp_matmul_aba = named "scra_matmul_aba" (Train.forward mc) in
+  let vals8 = [| 1.; 2.; 3.; 4.; 5.; 6.; 7.; 8. |] in
+  let vals8_rev = [| 8.; 7.; 6.; 5.; 4.; 3.; 2.; 1. |] in
+  let a = TDSL.ndarray vals8 ~label:[ "scra_a" ] ~output_dims:[ 8 ] () in
+  let b = TDSL.ndarray vals8_rev ~label:[ "scra_b" ] ~output_dims:[ 8 ] () in
+  let%op c = relu (a + b) in
+  let comp_codegen = named "scra_codegen" (Train.forward c) in
+  let comp_numerics = named "scra_numerics" (Train.forward c) in
+  let comp_placement = named "scra_placement" (Train.forward c) in
 
-  (* Forward chain with materialized unobservable intermediates (h1, h2 each read twice, exceeding
-     default virtualize_max_visits): discriminates [buffer_aliasing] and gives [tune_placements]
-     embedded intermediates. *)
-  let chain_vals = Array.init 16 ~f:(fun i -> Float.of_int (i + 1) *. 0.25) in
-  let ca = TDSL.ndarray chain_vals ~label:[ "scra_ca" ] ~output_dims:[ 16 ] () in
-  let cb = TDSL.ndarray chain_vals ~label:[ "scra_cb" ] ~output_dims:[ 16 ] () in
-  let%op ch1 = relu (ca + cb) in
-  let%op ch2 = relu (ch1 + ch1) in
-  let%op cout = relu (ch2 + ch2) in
-  let comp_chain_codegen = named "scra_chain_codegen" (Train.forward cout) in
-  let comp_chain_on_ship = named "scra_chain_on_ship" (Train.forward cout) in
-  let comp_chain_between = named "scra_chain_between" (Train.forward cout) in
+  (* A distinct shape for the second clean placement recording so [not_every_store_refused] judges a
+     placement-store group of at least two independent attempts in [cache_dir]. *)
+  let vals12 = Array.init 12 ~f:(fun i -> Float.of_int (i + 1) *. 0.5) in
+  let a2 = TDSL.ndarray vals12 ~label:[ "scra_a2" ] ~output_dims:[ 12 ] () in
+  let b2 = TDSL.ndarray vals12 ~label:[ "scra_b2" ] ~output_dims:[ 12 ] () in
+  let%op c2 = relu (a2 + b2) in
+  let comp_placement_2 = named "scra_placement_2" (Train.forward c2) in
 
-  (* --- Leg 1: Autotune.Make pre-lookup numerics flip on matmul --- *)
+  (* --- Leg 1: Autotune.Make flips buffer_aliasing between regime resolution and key_of --- *)
   Scripted_search.clear_cache_dir cache_dir;
-  let setup1 =
-    run_search ~policy:policy_a ~tag:"leg1_setup" ~measure:(fun _ -> 1.0) comp_matmul_lookup
-  in
-  let warm1_hook_fired = ref false in
-  let warm1 =
+  let cold1_hook_fired = ref false in
+  let cold1 =
     with_timing_identity_hook
       (fun () ->
-        warm1_hook_fired := true;
-        Numerics.set_policy policy_b)
-      (fun () ->
-        run_search ~tune:Hooked_autotune.tune ~policy:policy_a ~tag:"leg1_warm"
-          ~measure:(fun _ -> 1.0)
-          comp_matmul_lookup)
-  in
-  Cache_plant.unless_unkeyed_or_refused
-    ~identity:(setup1.identity && warm1.identity)
-    (setup1.ios @ warm1.ios)
-    "autotune pre-lookup numerics flip: hook fired and cross-policy replay is declined"
-    (!warm1_hook_fired && not (replayed warm1.report));
-  Cache_plant.unless_unkeyed_or_refused
-    ~identity:(setup1.identity && warm1.identity)
-    (setup1.ios @ warm1.ios)
-    "autotune pre-lookup numerics flip: fallback search stores no entry under drifted regime"
-    ((not (List.is_empty warm1.windows)) && not (has_schedule_store warm1.ios));
-
-  (* Under [autotune_pin_dir], declining a drifted replay must fail the call strictly rather than
-     falling back to a timing-dependent search. *)
-  let pin1_hook_fired = ref false in
-  let (pin1_identity, pin1_refused, pin1_ios), pin1_record =
-    Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
-    with_auto_ctx @@ fun ctx ->
-    let id = Option.is_some (Context.timing_identity ctx) in
-    Scripted_search.scripted
-      ~settings:(("autotune_pin_dir", cache_dir) :: initial_settings)
-      ~measure:(fun _ -> 1.0)
-      (fun () ->
-        with_timing_identity_hook
-          (fun () ->
-            pin1_hook_fired := true;
-            Numerics.set_policy policy_b)
-          (fun () ->
-            let refused, ios =
-              SC.recording_cache_io (fun () ->
-                  match
-                    Hooked_autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir ctx
-                      comp_matmul_lookup Ir.Indexing.Empty
-                  with
-                  | child, _ ->
-                      Context.release child;
-                      false
-                  | exception exn when not (Ir.Schedule_outcome.must_propagate exn) ->
-                      String.is_substring (Exn.to_string exn) ~substring:"drifted")
-            in
-            (id, refused, ios)))
-  in
-  Cache_plant.unless_unkeyed_or_refused
-    ~identity:(setup1.identity && pin1_identity)
-    (setup1.ios @ pin1_ios)
-    "autotune pre-lookup numerics flip under pin dir: hook fired and call fails strictly without \
-     searching"
-    (!pin1_hook_fired && pin1_refused && List.is_empty pin1_record.windows);
-
-  (* --- Leg 2: Autotune.Make pre-search buffer_aliasing flip on intermediate chain --- *)
-  Scripted_search.clear_cache_dir cache_dir;
-  let cold2_hook_fired = ref false in
-  let cold2 =
-    with_timing_identity_hook
-      (fun () ->
-        cold2_hook_fired := true;
+        cold1_hook_fired := true;
         Utils.state_config ~key:"buffer_aliasing" ~data:"true")
       (fun () ->
-        run_search ~tune:Hooked_autotune.tune ~policy:policy_a ~tag:"leg2_cold"
+        run_search ~tune:Hooked_autotune.tune ~policy:policy_a ~tag:"leg1_cold"
           ~measure:(fun _ -> 1.0)
-          comp_chain_codegen)
+          comp_codegen)
   in
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold2.identity cold2.ios
-    "autotune pre-search buffer_aliasing flip: hook fired, search timed, and no entry is stored"
-    (!cold2_hook_fired && (not (List.is_empty cold2.windows)) && not (has_schedule_store cold2.ios));
+  let leg1_key_and_entry, lookup1_ios =
+    SC.recording_cache_io (fun () ->
+        match
+          List.filter (SC.entry_keys ~dir:cache_dir) ~f:(fun k ->
+              not (String.is_prefix k ~prefix:"abandonment-"))
+        with
+        | [ k ] -> Option.map (SC.lookup ~dir:cache_dir ~key:(Some k)) ~f:(fun e -> (k, e))
+        | _ -> None)
+  in
+  let warm1 = run_search ~policy:policy_a ~tag:"leg1_warm" ~measure:(fun _ -> 1.0) comp_codegen in
+  Cache_plant.unless_unkeyed_or_refused ~identity:cold1.identity
+    (schedule_ios cold1.ios @ schedule_lookups lookup1_ios)
+    "autotune codegen flip: hook fired and filename/entry agree on initial codegen tag"
+    (!cold1_hook_fired
+    && (not (List.is_empty cold1.windows))
+    &&
+    match leg1_key_and_entry with
+    | Some (key, entry) ->
+        String.equal entry.SC.codegen codegen_off
+        && String.is_substring key ~substring:("-c" ^ entry.SC.codegen ^ "-")
+    | None -> false);
+  Cache_plant.unless_unkeyed_or_refused
+    ~identity:(cold1.identity && warm1.identity)
+    (schedule_ios cold1.ios @ schedule_lookups warm1.ios)
+    "autotune codegen flip: warm tune replays under the initial regime" (replayed warm1.report);
 
-  (* --- Leg 3: Autotune.tune mid-search A -> B -> A numerics flip on multi-candidate matmul --- *)
+  (* --- Leg 2: Autotune.tune store-time numerics check (monotonic A -> B mid-search flip) --- *)
   Scripted_search.clear_cache_dir cache_dir;
-  let aba_to_b = ref false and aba_to_a = ref false in
-  let cold3 =
-    run_search ~beam_width:2 ~rounds:1 ~policy:policy_a ~tag:"leg3_aba"
-      ~measure:(fun (w : Scripted_search.window) ->
-        match w.ordinal with
-        | 1 ->
-            aba_to_b := true;
-            Numerics.set_policy policy_b;
-            2.0
-        | 2 ->
-            aba_to_a := true;
-            Numerics.set_policy policy_a;
-            0.5
-        | _ -> 3.0)
-      comp_matmul_aba
+  let flipped_to_b = ref false in
+  let cold2 =
+    run_search ~policy:policy_a ~tag:"leg2_numerics"
+      ~measure:(fun _ ->
+        if not !flipped_to_b then (
+          flipped_to_b := true;
+          Numerics.set_policy policy_b);
+        1.0)
+      comp_numerics
   in
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold3.identity cold3.ios
-    "autotune mid-search A->B->A numerics flip: multiple windows ran and flip/restore fired"
-    (List.length cold3.windows >= 2 && !aba_to_b && !aba_to_a);
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold3.identity cold3.ios
-    "autotune mid-search A->B->A numerics flip: stores no mixed-policy schedule entry"
-    (not (has_schedule_store cold3.ios));
+  (* Require a recorded keyed lookup so caching was active on this run, and waive only on lookup
+     refusals -- never store refusals -- so a refused attempted store cannot waive absence of a
+     store attempt. *)
+  Cache_plant.unless_unkeyed_or_refused ~identity:cold2.identity (schedule_lookups cold2.ios)
+    "autotune mid-search numerics flip: keyed lookup ran, flip fired, and no store is attempted"
+    (has_schedule_lookup cold2.ios && !flipped_to_b
+    && (not (List.is_empty cold2.windows))
+    && not (has_schedule_store cold2.ios));
 
-  (* --- Leg 4: Train.tune_placements post-search on_ship flip (filename, entry, replay agree)
-     --- *)
+  (* --- Leg 3: Train.tune_placements post-search on_ship flip + second clean placement store --- *)
   Scripted_search.clear_cache_dir cache_dir;
   let on_ship_fired = ref false in
-  let cold4 =
+  let cold3 =
     run_placements ~policy:policy_a
       ~measure:(fun _ -> 1.0)
       ~on_ship:(fun _ ->
@@ -332,9 +263,9 @@ let () =
         Utils.state_config ~key:"buffer_aliasing" ~data:"true";
         Utils.state_config ~key:"autotune_timing" ~data:"isolated";
         Numerics.set_policy policy_b)
-      cout comp_chain_on_ship
+      c comp_placement
   in
-  let leg4_key_and_entry, lookup4_ios =
+  let leg3_key_and_entry, lookup3_ios =
     SC.recording_cache_io (fun () ->
         match
           List.filter (SC.entry_keys ~dir:cache_dir) ~f:(String.is_prefix ~prefix:"placements-")
@@ -343,28 +274,33 @@ let () =
             Option.map (SC.lookup_placements ~dir:cache_dir ~key:(Some k)) ~f:(fun e -> (k, e))
         | _ -> None)
   in
-  let warm4 = run_placements ~policy:policy_a ~measure:(fun _ -> 1.0) cout comp_chain_on_ship in
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold4.identity (cold4.ios @ lookup4_ios)
-    "placement store post-search flip: on_ship fired and filename/entry agree on initial codegen \
-     tag"
+  let warm3 = run_placements ~policy:policy_a ~measure:(fun _ -> 1.0) c comp_placement in
+  (* Second clean placement recording in the same [cache_dir] so the placement store group has two
+     attempts for [not_every_store_refused]. *)
+  let cold3_second = run_placements ~policy:policy_a ~measure:(fun _ -> 1.0) c2 comp_placement_2 in
+  Cache_plant.unless_unkeyed_or_refused ~identity:cold3.identity
+    (placement_ios cold3.ios @ placement_ios lookup3_ios)
+    "placement store flip: on_ship fired and filename/entry agree on initial codegen tag"
     (!on_ship_fired
-    && (not (List.is_empty cold4.windows))
+    && (not (List.is_empty cold3.windows))
     &&
-    match leg4_key_and_entry with
+    match leg3_key_and_entry with
     | Some (key, entry) ->
         String.equal entry.SC.codegen codegen_off
         && String.is_substring key ~substring:("-c" ^ entry.SC.codegen ^ "-")
     | None -> false);
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold4.identity (cold4.ios @ lookup4_ios)
-    "placement store post-search flip: filename key and stored entry agree on initial numerics tag"
-    (match leg4_key_and_entry with
+  Cache_plant.unless_unkeyed_or_refused ~identity:cold3.identity
+    (placement_ios cold3.ios @ placement_ios lookup3_ios)
+    "placement store flip: filename key and stored entry agree on initial numerics tag"
+    (match leg3_key_and_entry with
     | Some (key, entry) ->
         String.equal entry.SC.numerics numerics_a
         && String.is_substring key ~substring:("-n" ^ entry.SC.numerics ^ "-")
     | None -> false);
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold4.identity (cold4.ios @ lookup4_ios)
-    "placement store post-search flip: filename key and stored entry agree on initial objective tag"
-    (match leg4_key_and_entry with
+  Cache_plant.unless_unkeyed_or_refused ~identity:cold3.identity
+    (placement_ios cold3.ios @ placement_ios lookup3_ios)
+    "placement store flip: filename key and stored entry agree on initial objective tag"
+    (match leg3_key_and_entry with
     | Some (key, entry) -> (
         String.equal entry.SC.objective objective_queued
         &&
@@ -373,40 +309,14 @@ let () =
         | None -> false)
     | None -> false);
   Cache_plant.unless_unkeyed_or_refused
-    ~identity:(cold4.identity && warm4.identity)
-    (cold4.ios @ warm4.ios)
-    "placement store post-search flip: warm tune_placements replays under the initial regime"
-    warm4.shipped.Train.ship_replayed;
+    ~identity:(cold3.identity && warm3.identity)
+    (placement_ios cold3.ios @ placement_ios warm3.ios)
+    "placement store flip: warm tune_placements replays under the initial regime"
+    warm3.shipped.Train.ship_replayed;
 
-  (* --- Leg 5: Train.tune_placements between-arms report flip (A -> B -> A) --- *)
-  Scripted_search.clear_cache_dir cache_dir;
-  let arm_count = ref 0 and between_to_b = ref false and between_to_a = ref false in
-  let cold5 =
-    run_placements ~policy:policy_a
-      ~measure:(fun _ -> 1.0)
-      ~report:(fun _ ->
-        Int.incr arm_count;
-        match !arm_count with
-        | 1 ->
-            between_to_b := true;
-            Utils.state_config ~key:"autotune_timing" ~data:"isolated";
-            Utils.state_config ~key:"buffer_aliasing" ~data:"true";
-            Numerics.set_policy policy_b
-        | 2 ->
-            between_to_a := true;
-            Utils.state_config ~key:"autotune_timing" ~data:"queued";
-            Utils.state_config ~key:"buffer_aliasing" ~data:"false";
-            Numerics.set_policy policy_a
-        | _ -> ())
-      cout comp_chain_between
-  in
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold5.identity cold5.ios
-    "placement store between-arms flip: both arms ran and A->B->A report flip fired"
-    (List.length cold5.reports >= 2 && !between_to_b && !between_to_a);
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold5.identity cold5.ios
-    "placement store between-arms flip: records no mixed-regime placement decision"
-    (not (has_placement_store cold5.ios));
-
+  (* Covers both the schedule-store group (cold1 + cold3 + cold3_second) and the placement-store
+     group (cold3 + cold3_second), each with >= 2 independent attempts in [cache_dir]. *)
   Cache_plant.not_every_store_refused
-    ~expected:(setup1.identity && cold4.identity)
-    "stores: not every store attempted by the recording legs was refused" (setup1.ios @ cold4.ios)
+    ~expected:(cold1.identity && cold3.identity && cold3_second.identity)
+    "stores: not every schedule or placement store attempted was refused"
+    (cold1.ios @ cold3.ios @ cold3_second.ios)

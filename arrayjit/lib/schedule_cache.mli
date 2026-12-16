@@ -465,8 +465,16 @@ type regime
     key-spelling of the queued timing policy. Resolved once by {!resolve_regime} and passed to
     {!cache_key}, {!cache_key_components}, {!placement_key}, the stored entry and the replay check
     ({!entry_matches_regime}, {!placement_matches_regime}), so a configuration or numerics change
-    mid-operation cannot split a key from its stored entry or replay guard. Abstract so callers
-    cannot forge a regime or pair a key with a tag resolved elsewhere. *)
+    between resolution and store cannot split a filename key from its stored entry or replay guard.
+    Abstract so callers cannot forge a regime or pair a key with a tag resolved elsewhere.
+
+    Boundary: [regime] freezes cache metadata, not the process-wide settings read live by backend
+    codegen ([Utils.get_global_flag], backend [hardware_limits], and {!Ir.Numerics.get}). As
+    {!Ir.Numerics} already requires the numerics policy to remain constant across sibling autotune
+    candidates, mutating the policy or a keyed codegen setting mid-operation (from a callback,
+    between placement arms, between a pin and its validating compile, or back and forth across
+    candidates) is outside this value's contract; only [Autotune.tune]'s store-time numerics check
+    guards against caching a search whose policy moved away from [regime] by store time. *)
 
 val resolve_regime :
   ?objective:string ->
@@ -497,11 +505,6 @@ val regime_codegen : regime -> string
 val regime_objective : regime -> string
 (** The normalized timing objective captured by [regime], without the CUDA/HIP queued key-version
     suffix: what {!entry} and {!placement_entry} record in [objective]. *)
-
-val equal_regime : regime -> regime -> bool
-(** Structural equality of two resolved regimes across all components (backend, numerics, codegen,
-    objective, worker-pool signature and key-spelled timing objective). Used to detect live
-    configuration or numerics drift between resolution and compilation/storage. *)
 
 val entry_matches_regime : regime -> digest:string -> entry -> bool
 (** Whether [entry]'s self-description ([source_digest], [backend], [numerics], [codegen],

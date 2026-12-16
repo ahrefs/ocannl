@@ -16384,7 +16384,6 @@
   ocannl
   stdio
   arrayjit.verdict
-  ll_test
   scripted_search
   test_utils
   arrayjit.autotune

@@ -8867,17 +8867,6 @@ module Make (D : Driver) = struct
       let regime =
         SC.resolve_regime ~objective:(timing_string timing) ~facts ~limits ~capabilities ~backend ()
       in
-      let live_regime () =
-        SC.resolve_regime ~objective:(timing_string timing) ~facts ~limits:(D.hardware_limits ctx)
-          ~capabilities:(D.codegen_capabilities ctx) ~backend ()
-      in
-      let regime_still_current () = SC.equal_regime regime (live_regime ()) in
-      (* Tracks any live config or numerics drift across replay, candidate compilation, or search
-         windows (including A -> B -> A transitions): a search whose compiles did not all share
-         [regime] must neither replay across regimes nor persist a mixed-regime winner
-         (gh-ocannl-2875). *)
-      let regime_drifted = ref false in
-      let check_regime () = if not (regime_still_current ()) then regime_drifted := true in
       (* One identity per search (gh-ocannl-1026): discovering it can compile header probes and, on
          HIP, starts a new kernel-cache generation, so every key this search derives shares one. *)
       let timing_identity = lazy (D.timing_identity search_ctx) in
@@ -9005,46 +8994,31 @@ module Make (D : Driver) = struct
               })
       in
       let compile_spec spec =
-        check_regime ();
-        let r =
-          costed ~attempt:(spec_label spec) ~verdict_of:outcome_verdict (fun () ->
-              compile_candidate ?name ~on_privatize_drops ~lowering:!held ~static_indices ~base_opt
-                ~canon ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate search_ctx comp
-                bindings spec)
-        in
-        check_regime ();
-        r
+        costed ~attempt:(spec_label spec) ~verdict_of:outcome_verdict (fun () ->
+            compile_candidate ?name ~on_privatize_drops ~lowering:!held ~static_indices ~base_opt
+              ~canon ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate search_ctx comp bindings
+              spec)
       in
       (* The search's own candidate compiles, deduplicated against [seen] before codegen. *)
-      let compile_spec_deduped ~seen spec =
-        check_regime ();
-        let r =
-          compile_candidate_gated ?name ~seen ~on_privatize_drops ~lowering:!held ~static_indices
-            ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate search_ctx comp
-            bindings spec
-        in
-        check_regime ();
-        r
+      let compile_spec_deduped ~seen =
+        compile_candidate_gated ?name ~seen ~on_privatize_drops ~lowering:!held ~static_indices
+          ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate search_ctx comp
+          bindings
       in
       (* Winner (and cache-hit) compiles target the caller's context; they replay against the same
          base lowering as the search's candidates, the caller's lineage lowering to it
          ([Lineage_refused] below). *)
       let compile_spec_real ?label ?keep_code provenance spec =
-        check_regime ();
-        let r =
-          costed
-            ~attempt:(Option.value label ~default:(spec_label spec))
-            ~verdict_of:outcome_verdict
-            (fun () ->
-              (* The search's lowering serves a compile into [search_ctx] itself; another lineage
-                 (the caller's, after a search on a [timing_ctx]) lowers afresh, behind
-                 [Lineage_refused]. *)
-              let lowering = Option.some_if (phys_equal ctx search_ctx) !held in
-              compile_candidate ?name ?label ?keep_code ?lowering ~static_indices ~base_opt ~canon
-                ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec)
-        in
-        check_regime ();
-        r
+        costed
+          ~attempt:(Option.value label ~default:(spec_label spec))
+          ~verdict_of:outcome_verdict
+          (fun () ->
+            (* The search's lowering serves a compile into [search_ctx] itself; another lineage (the
+               caller's, after a search on a [timing_ctx]) lowers afresh, behind
+               [Lineage_refused]. *)
+            let lowering = Option.some_if (phys_equal ctx search_ctx) !held in
+            compile_candidate ?name ?label ?keep_code ?lowering ~static_indices ~base_opt ~canon
+              ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec)
       in
       let flat_schedule = function
         | Whole_saved saved -> saved
@@ -9236,294 +9210,271 @@ module Make (D : Driver) = struct
             raise_pre_search ~base:(census ()) (Outcome.Classified classified)
         | Some _ | None -> ()
       in
-      let refuse_drifted_replay detail =
-        regime_drifted := true;
-        logf "cache replay declined: %s (gh-ocannl-2875)" detail;
-        cache_replay_refusal :=
-          Some
-            {
-              Outcome.phase = Outcome.Backend_codegen;
-              cause = Outcome.Illegal_schedule { check = "Autotune.cache_replay_regime"; detail };
-              execution_effect = Outcome.No_device_writes;
-            };
-        refuse_pinned_replay ();
-        None
-      in
       let cached =
         if use_cache && Option.is_none lineage_refusal then
           match Lazy.force replay_entry with
           | Some entry when entry_replayable ~digest:base_digest entry -> (
-              if not (regime_still_current ()) then
-                refuse_drifted_replay "live codegen or numerics regime drifted from resolved regime"
-              else
-                let spec =
-                  match entry.SC.segments with
-                  (* A fissioned entry with a non-empty [saved] is a split-reduce winner: [saved] is
-                     the whole-routine prelude, [segments] the post-prelude per-segment
-                     schedules. *)
-                  | Some segs when not (List.is_empty entry.SC.saved) ->
-                      Fiss (F_split_saved (entry.SC.saved, segs, None))
-                  | Some segs -> Fiss (F_saved (segs, None))
-                  | None -> Whole (W_saved (entry.SC.saved, None))
-                in
-                progress_stage "cache_replay";
-                (* An entry written before the gh-ocannl-532 rule can name the serial baseline as
-                   the winner: it was timed then, and it won by default whenever every candidate
-                   failed to compile — the state gh-ocannl-521 recorded for every GPU backend.
-                   Replaying it would reintroduce the single-work-item dispatch through the cache,
-                   permanently and without ever timing anything. Rejected like a stale entry: the
-                   fresh search below overwrites it. Rejecting the replay (rather than bumping
-                   [entry_version]) keeps every sound entry, on this backend and on the CPU
-                   backends, where an empty schedule is a legitimate winner. The rejection is
-                   decided before codegen ([compile_candidate_gated]) and arrives as the typed
-                   [Not_dispatched] failure, which the [Error] arm below records in
-                   [cache_replay_refusal] like any other refused replay (gh-ocannl-1340). This arm
-                   is the post-codegen check on what was shipped.
+              let spec =
+                match entry.SC.segments with
+                (* A fissioned entry with a non-empty [saved] is a split-reduce winner: [saved] is
+                   the whole-routine prelude, [segments] the post-prelude per-segment schedules. *)
+                | Some segs when not (List.is_empty entry.SC.saved) ->
+                    Fiss (F_split_saved (entry.SC.saved, segs, None))
+                | Some segs -> Fiss (F_saved (segs, None))
+                | None -> Whole (W_saved (entry.SC.saved, None))
+              in
+              progress_stage "cache_replay";
+              (* An entry written before the gh-ocannl-532 rule can name the serial baseline as the
+                 winner: it was timed then, and it won by default whenever every candidate failed to
+                 compile — the state gh-ocannl-521 recorded for every GPU backend. Replaying it
+                 would reintroduce the single-work-item dispatch through the cache, permanently and
+                 without ever timing anything. Rejected like a stale entry: the fresh search below
+                 overwrites it. Rejecting the replay (rather than bumping [entry_version]) keeps
+                 every sound entry, on this backend and on the CPU backends, where an empty schedule
+                 is a legitimate winner. The rejection is decided before codegen
+                 ([compile_candidate_gated]) and arrives as the typed [Not_dispatched] failure,
+                 which the [Error] arm below records in [cache_replay_refusal] like any other
+                 refused replay (gh-ocannl-1340). This arm is the post-codegen check on what was
+                 shipped.
 
-                   gh-ocannl-1440: the compiled code is kept, so the routine a {!tune_deferred} call
-                   ships is this compile's code linked again rather than a second compile. *)
-                let kept_code = ref None in
-                let keep_code code = kept_code := Some code in
-                (* Counted as the backend compiles the replay completed, a replay whose link then
-                   failed included (review round 2). *)
-                let before = D.backend_compiles () in
-                let replay_compile = compile_spec_real ~keep_code Outcome.Cache_replay spec in
-                replay_compiles := !replay_compiles + (D.backend_compiles () - before);
-                match replay_compile with
-                | Ok c when !regime_drifted || not (regime_still_current ()) ->
-                    release_quietly ~what:"a regime-drifted cache replay" c.cctx;
-                    refuse_drifted_replay
-                      "live codegen or numerics regime drifted during replay compile"
-                | Ok c when not (shipped_dispatchable ~is_gpu c) ->
-                    logf "cache entry replays to an unparallelized routine, re-searching: %s"
-                      (spec_label spec);
-                    cache_replay_refusal :=
-                      Some
-                        {
-                          Outcome.phase = Outcome.Backend_codegen;
-                          cause =
-                            Outcome.Not_dispatched
-                              {
-                                origin = "cache_replay";
-                                detail =
-                                  Printf.sprintf
-                                    "%s shipped kernels binding no hardware dimension \
-                                     (gh-ocannl-532)"
-                                    (spec_label spec);
-                              };
-                          execution_effect = Outcome.No_device_writes;
-                        };
-                    (* gh-ocannl-550: rejected, so its buffers are dead — and the fresh search below
-                       is about to want them. *)
-                    release_quietly ~what:"a rejected cache replay" c.cctx;
-                    refuse_pinned_replay ();
-                    None
-                | Ok c ->
-                    logf "cache hit: %s (best %.4f ms, baseline %.4f ms)" (spec_label spec)
-                      entry.SC.best_ms entry.SC.baseline_ms;
-                    let hit_report =
-                      {
-                        outcome = Cache_replay;
-                        (* The entry's times are the storing search's, but the objective is this
-                           call's: since gh-ocannl-755 the objective is a cache-key component, so an
-                           entry under this key was measured under this objective. *)
-                        timing;
-                        candidates_timed = 0;
-                        (* gh-ocannl-2797: the storing search's refusals by cause, not this call's
-                           (which timed nothing): a pinned crown recorded with refused windows
-                           replays with them, so [Train]'s placement store, flip twins and family
-                           profitability decide as the recording did, and [contention_refusals]
-                           attributes them as it did. Zero for every ordinary entry, which only a
-                           search without any stores. *)
-                        timings_contended =
-                          Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.refused);
-                        timings_retried = 0;
-                        timings_unbatched =
-                          Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.unbatched);
-                        timings_unreadable =
-                          Option.value_map entry.SC.refusals ~default:0 ~f:(fun r ->
-                              r.SC.unreadable);
-                        timings_dispersed = 0;
-                        timings_hopeless = 0;
-                        timings_retimed = 0;
-                        timing_decisions = timing_decisions ();
-                        candidates_contended = 0;
-                        default_refused = false;
-                        (* No search ran and the base stage lowers only (gh-ocannl-1666). *)
-                        candidates_failed = 0;
-                        baseline_declined = false;
-                        (* Nothing is timed on a replay, the baseline included. *)
-                        baseline_refusal = None;
-                        declines = [];
-                        privatize_drops = [];
-                        cache_replay_refusal = None;
-                        rounds_run = 0;
-                        round_moves = [];
-                        (* gh-ocannl-1725: facts about the crown, like [best_ms], so the replay
-                           explains its own times as the storing search's report did; the finals'
-                           window counts describe this call, which timed none. An entry older than
-                           the record replays as finals that did not run. *)
-                        finals =
-                          Option.value_map entry.SC.finals ~default:[] ~f:(fun f -> f.SC.contenders);
-                        finals_timed = 0;
-                        finals_admitted = 0;
-                        finals_outcome =
-                          Option.value_map entry.SC.finals ~default:Finals_not_run ~f:(fun f ->
-                              f.SC.outcome);
-                        (* A fact about the crown, like [best_ms] (gh-ocannl-1409). *)
-                        budget_cut = entry.SC.budget_cut;
-                        budget_s;
-                        call_budget_s;
-                        call_share_s;
-                        compiles = 0 (* Stamped by [emit_report]. *);
-                        replay_compiles = 0;
-                        beam_width;
-                        sketch_candidates = 0;
-                        epilogue_sketch_candidates = 0;
-                        fiss_sketch_candidates = 0;
-                        fiss_sketch_timed = 0;
-                        fiss_sketch_composite = `Ineligible;
-                        fiss_sketch_playoff_timed = 0;
-                        fiss_sketch_playoff_swaps = 0;
-                        fiss_sketch_playoff_finals = 0;
-                        fiss_sketch_playoff_finals_timed = 0;
-                        fiss_sketch_playoff_finals_admitted = 0;
-                        fiss_sketch_staffed_timed = 0;
-                        fiss_sketch_backdrop_fallbacks = 0;
-                        staffed_finals = 0;
-                        staffed_finals_timed = 0;
-                        staffed_finals_admitted = 0;
-                        seeded_single_candidates = 0;
-                        seeded_single_timed = 0;
-                        seeded_single_joins = 0;
-                        seeded_split_candidates = 0;
-                        seeded_split_timed = 0;
-                        seeded_split_joins = 0;
-                        seeded_hopeless = 0;
-                        split_reduce_candidates = 0;
-                        split_reduce_timed = 0;
-                        split_reduce_composite_eligible = false;
-                        split_reduce_composite_timed = false;
-                        mma_candidates = 0;
-                        fiss_mma_candidates = 0;
-                        mma_timed = 0;
-                        model_scored = 0;
-                        model_pruned = 0;
-                        bound_pruned = 0;
-                        fissioned = is_fissioned c.form;
-                        baseline_ms = entry.SC.baseline_ms;
-                        default_ms =
-                          (* The entry's [default_ms] describes the default pipeline under the
-                             config that ran the search; the cache key covers neither, so a config
-                             change can redefine the default without missing the cache. Fingerprint
-                             mismatch drops the stale diagnostic — the winner replay itself stays
-                             valid (Codex P2 on PR #279). *)
-                          (match (entry.SC.default_ms, entry.SC.default_fingerprint) with
-                          | (Some _ as d), Some fp
-                            when String.equal fp (Sched.default_schedule_fingerprint ~facts) ->
-                              d
-                          | _ -> None);
-                        (* Not stored: a measurement of one seed, read only next to the search that
-                           timed it. *)
-                        seeded_ms = None;
-                        best_ms = entry.SC.best_ms;
-                        best_label = spec_label spec;
-                        best_tensorized = saved_is_tensorized (flat_schedule c.form);
-                        best_tensorization = Some (mma_summary c).Ir.C_syntax.tensorization;
-                        best_mma_statements = mma_statements c;
-                        best_mma_scalar_fallbacks = mma_scalar_fallbacks c;
-                        (* The replay compile's own census: it is the routine this call returns. No
-                           candidate was ranked in this process, so the per-candidate list is empty,
-                           like every counter here. *)
-                        best_grid = Some (D.routine_grid c.routine);
-                        grid_serial_timed = [];
-                        (* Nothing was timed in this process — [mma_timed = 0] like every other
-                           COUNTER here, which describes this call. The TIMES describe the program,
-                           and are replayed from the entry exactly as [best_ms] and [baseline_ms]
-                           above are: without that, the flip chain's profitability term
-                           (gh-ocannl-579) would rank the decision surface one way on the cold run
-                           that measured the family and the other way on every warm-cache run after
-                           it. [None] for a search that timed none, and for entries written before
-                           the field existed. *)
-                        mma_best_ms = Option.value entry.SC.mma_best_ms ~default:Float.infinity;
-                        (* A time of the program, replayed with [best_ms] (gh-ocannl-1558). *)
-                        best_spread = entry.SC.best_spread;
-                        best_schedule = flat_schedule c.form;
-                        source_digest = base_digest;
-                        (* Replayed for the same reason as [mma_best_ms]: a flip chain whose
-                           incumbent replayed would otherwise have no timed record to abandon a
-                           hopeless flip against (gh-ocannl-1110). Empty for entries older than the
-                           field, and when the storing search had another shape, whose candidate
-                           order an equal-depth comparison cannot assume. *)
-                        best_steps =
-                          (match entry.SC.best_steps with
-                          | Some t when same_search_shape t.SC.search_shape -> t.SC.steps
-                          | Some _ | None -> []);
-                        (* Filled in by [emit_report], like every report's. *)
-                        compile_cost = Ir.Compile_cost.empty;
-                      }
-                    in
-                    (* gh-ocannl-1408: the replay above validated the entry -- a stale one goes on
-                       to search, which only a compile can tell -- and supplied the emission census
-                       the report carries. {!tune} ships it as it is. {!tune_deferred} leaves
-                       nothing resident, so it releases the replay; gh-ocannl-1440: its compiled
-                       code holds no working pools and is kept, and the routine that call ships is
-                       that code linked again on [ctx] ([D.link_outcome]) -- the census the report
-                       carries is the shipped code's, and the schedule compiles once. A link that
-                       fails anyway ships the untuned default rather than a search, which has
-                       already been reported as not needed. *)
-                    let kept_code = !kept_code in
-                    let relink () =
-                      progress_stage "cache_replay_relink";
-                      match
-                        match kept_code with
-                        | Some code ->
-                            D.link_outcome ~provenance:Outcome.Cache_replay
-                              ~candidate:(spec_label spec) code
-                        | None ->
-                            failwith "Autotune: a cache replay compiled without retaining its code"
-                      with
-                      | Ok result -> As_reported result
-                      | Error (Outcome.Classified classified) when pinning ->
-                          (* gh-ocannl-2797: strict like the replay itself. The report went out
-                             before this compile, so the failure raises without one of its own. *)
-                          Stdio.eprintf
-                            "autotune: routine %S: its pinned crown's deferred link was refused \
-                             (%s): failing the compile rather than shipping the untuned default \
-                             (gh-ocannl-2797)\n\
-                             %!"
-                            (Lazy.force routine_name)
-                            (Outcome.detail_of_cause classified.cause);
-                          Outcome.raise_failure (Outcome.Classified classified)
-                      | Error (Outcome.Classified classified) ->
-                          logf
-                            "the deferred cache replay's link FAILED (%s), compiling the untuned \
-                             default"
-                            (Outcome.detail_of_cause classified.cause);
-                          Substituted
-                            (compile_untuned_default ~base:(census ()) ()
-                             [@searchless
-                               "a cache hit's relink: no search ran, and nothing is timed or stored"])
-                      | Error (Outcome.Fatal _ as failure) ->
-                          raise_pre_search ~base:(census ()) failure
-                    in
+                 gh-ocannl-1440: the compiled code is kept, so the routine a {!tune_deferred} call
+                 ships is this compile's code linked again rather than a second compile. *)
+              let kept_code = ref None in
+              let keep_code code = kept_code := Some code in
+              (* Counted as the backend compiles the replay completed, a replay whose link then
+                 failed included (review round 2). *)
+              let before = D.backend_compiles () in
+              let replay_compile = compile_spec_real ~keep_code Outcome.Cache_replay spec in
+              replay_compiles := !replay_compiles + (D.backend_compiles () - before);
+              match replay_compile with
+              | Ok c when not (shipped_dispatchable ~is_gpu c) ->
+                  logf "cache entry replays to an unparallelized routine, re-searching: %s"
+                    (spec_label spec);
+                  cache_replay_refusal :=
                     Some
                       {
-                        report = hit_report;
-                        ship = Replayed { replay = (c.cctx, c.routine); relink };
-                        deliver;
-                      }
-                | Error (Outcome.Classified classified) ->
-                    (* Stale or corrupt entry: fall through to a fresh search, whose store then
-                       overwrites the entry. A reference the canonical form cannot resolve
-                       ([SC.of_saved]), a drifted fission segment and a refused transform all arrive
-                       here typed (gh-ocannl-1242, gh-ocannl-1164); the report carries the cause. *)
-                    logf "cache entry replay FAILED, re-searching: %s"
-                      (Outcome.detail_of_cause classified.cause);
-                    cache_replay_refusal := Some classified;
-                    refuse_pinned_replay ();
-                    None
-                | Error (Outcome.Fatal _ as failure) -> raise_pre_search ~base:(census ()) failure)
+                        Outcome.phase = Outcome.Backend_codegen;
+                        cause =
+                          Outcome.Not_dispatched
+                            {
+                              origin = "cache_replay";
+                              detail =
+                                Printf.sprintf
+                                  "%s shipped kernels binding no hardware dimension (gh-ocannl-532)"
+                                  (spec_label spec);
+                            };
+                        execution_effect = Outcome.No_device_writes;
+                      };
+                  (* gh-ocannl-550: rejected, so its buffers are dead — and the fresh search below
+                     is about to want them. *)
+                  release_quietly ~what:"a rejected cache replay" c.cctx;
+                  refuse_pinned_replay ();
+                  None
+              | Ok c ->
+                  logf "cache hit: %s (best %.4f ms, baseline %.4f ms)" (spec_label spec)
+                    entry.SC.best_ms entry.SC.baseline_ms;
+                  let hit_report =
+                    {
+                      outcome = Cache_replay;
+                      (* The entry's times are the storing search's, but the objective is this
+                         call's: since gh-ocannl-755 the objective is a cache-key component, so an
+                         entry under this key was measured under this objective. *)
+                      timing;
+                      candidates_timed = 0;
+                      (* gh-ocannl-2797: the storing search's refusals by cause, not this call's
+                         (which timed nothing): a pinned crown recorded with refused windows replays
+                         with them, so [Train]'s placement store, flip twins and family
+                         profitability decide as the recording did, and [contention_refusals]
+                         attributes them as it did. Zero for every ordinary entry, which only a
+                         search without any stores. *)
+                      timings_contended =
+                        Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.refused);
+                      timings_retried = 0;
+                      timings_unbatched =
+                        Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.unbatched);
+                      timings_unreadable =
+                        Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.unreadable);
+                      timings_dispersed = 0;
+                      timings_hopeless = 0;
+                      timings_retimed = 0;
+                      timing_decisions = timing_decisions ();
+                      candidates_contended = 0;
+                      default_refused = false;
+                      (* No search ran and the base stage lowers only (gh-ocannl-1666). *)
+                      candidates_failed = 0;
+                      baseline_declined = false;
+                      (* Nothing is timed on a replay, the baseline included. *)
+                      baseline_refusal = None;
+                      declines = [];
+                      privatize_drops = [];
+                      cache_replay_refusal = None;
+                      rounds_run = 0;
+                      round_moves = [];
+                      (* gh-ocannl-1725: facts about the crown, like [best_ms], so the replay
+                         explains its own times as the storing search's report did; the finals'
+                         window counts describe this call, which timed none. An entry older than the
+                         record replays as finals that did not run. *)
+                      finals =
+                        Option.value_map entry.SC.finals ~default:[] ~f:(fun f -> f.SC.contenders);
+                      finals_timed = 0;
+                      finals_admitted = 0;
+                      finals_outcome =
+                        Option.value_map entry.SC.finals ~default:Finals_not_run ~f:(fun f ->
+                            f.SC.outcome);
+                      (* A fact about the crown, like [best_ms] (gh-ocannl-1409). *)
+                      budget_cut = entry.SC.budget_cut;
+                      budget_s;
+                      call_budget_s;
+                      call_share_s;
+                      compiles = 0 (* Stamped by [emit_report]. *);
+                      replay_compiles = 0;
+                      beam_width;
+                      sketch_candidates = 0;
+                      epilogue_sketch_candidates = 0;
+                      fiss_sketch_candidates = 0;
+                      fiss_sketch_timed = 0;
+                      fiss_sketch_composite = `Ineligible;
+                      fiss_sketch_playoff_timed = 0;
+                      fiss_sketch_playoff_swaps = 0;
+                      fiss_sketch_playoff_finals = 0;
+                      fiss_sketch_playoff_finals_timed = 0;
+                      fiss_sketch_playoff_finals_admitted = 0;
+                      fiss_sketch_staffed_timed = 0;
+                      fiss_sketch_backdrop_fallbacks = 0;
+                      staffed_finals = 0;
+                      staffed_finals_timed = 0;
+                      staffed_finals_admitted = 0;
+                      seeded_single_candidates = 0;
+                      seeded_single_timed = 0;
+                      seeded_single_joins = 0;
+                      seeded_split_candidates = 0;
+                      seeded_split_timed = 0;
+                      seeded_split_joins = 0;
+                      seeded_hopeless = 0;
+                      split_reduce_candidates = 0;
+                      split_reduce_timed = 0;
+                      split_reduce_composite_eligible = false;
+                      split_reduce_composite_timed = false;
+                      mma_candidates = 0;
+                      fiss_mma_candidates = 0;
+                      mma_timed = 0;
+                      model_scored = 0;
+                      model_pruned = 0;
+                      bound_pruned = 0;
+                      fissioned = is_fissioned c.form;
+                      baseline_ms = entry.SC.baseline_ms;
+                      default_ms =
+                        (* The entry's [default_ms] describes the default pipeline under the config
+                           that ran the search; the cache key covers neither, so a config change can
+                           redefine the default without missing the cache. Fingerprint mismatch
+                           drops the stale diagnostic — the winner replay itself stays valid (Codex
+                           P2 on PR #279). *)
+                        (match (entry.SC.default_ms, entry.SC.default_fingerprint) with
+                        | (Some _ as d), Some fp
+                          when String.equal fp (Sched.default_schedule_fingerprint ~facts) ->
+                            d
+                        | _ -> None);
+                      (* Not stored: a measurement of one seed, read only next to the search that
+                         timed it. *)
+                      seeded_ms = None;
+                      best_ms = entry.SC.best_ms;
+                      best_label = spec_label spec;
+                      best_tensorized = saved_is_tensorized (flat_schedule c.form);
+                      best_tensorization = Some (mma_summary c).Ir.C_syntax.tensorization;
+                      best_mma_statements = mma_statements c;
+                      best_mma_scalar_fallbacks = mma_scalar_fallbacks c;
+                      (* The replay compile's own census: it is the routine this call returns. No
+                         candidate was ranked in this process, so the per-candidate list is empty,
+                         like every counter here. *)
+                      best_grid = Some (D.routine_grid c.routine);
+                      grid_serial_timed = [];
+                      (* Nothing was timed in this process — [mma_timed = 0] like every other
+                         COUNTER here, which describes this call. The TIMES describe the program,
+                         and are replayed from the entry exactly as [best_ms] and [baseline_ms]
+                         above are: without that, the flip chain's profitability term
+                         (gh-ocannl-579) would rank the decision surface one way on the cold run
+                         that measured the family and the other way on every warm-cache run after
+                         it. [None] for a search that timed none, and for entries written before the
+                         field existed. *)
+                      mma_best_ms = Option.value entry.SC.mma_best_ms ~default:Float.infinity;
+                      (* A time of the program, replayed with [best_ms] (gh-ocannl-1558). *)
+                      best_spread = entry.SC.best_spread;
+                      best_schedule = flat_schedule c.form;
+                      source_digest = base_digest;
+                      (* Replayed for the same reason as [mma_best_ms]: a flip chain whose incumbent
+                         replayed would otherwise have no timed record to abandon a hopeless flip
+                         against (gh-ocannl-1110). Empty for entries older than the field, and when
+                         the storing search had another shape, whose candidate order an equal-depth
+                         comparison cannot assume. *)
+                      best_steps =
+                        (match entry.SC.best_steps with
+                        | Some t when same_search_shape t.SC.search_shape -> t.SC.steps
+                        | Some _ | None -> []);
+                      (* Filled in by [emit_report], like every report's. *)
+                      compile_cost = Ir.Compile_cost.empty;
+                    }
+                  in
+                  (* gh-ocannl-1408: the replay above validated the entry -- a stale one goes on to
+                     search, which only a compile can tell -- and supplied the emission census the
+                     report carries. {!tune} ships it as it is. {!tune_deferred} leaves nothing
+                     resident, so it releases the replay; gh-ocannl-1440: its compiled code holds no
+                     working pools and is kept, and the routine that call ships is that code linked
+                     again on [ctx] ([D.link_outcome]) -- the census the report carries is the
+                     shipped code's, and the schedule compiles once. A link that fails anyway ships
+                     the untuned default rather than a search, which has already been reported as
+                     not needed. *)
+                  let kept_code = !kept_code in
+                  let relink () =
+                    progress_stage "cache_replay_relink";
+                    match
+                      match kept_code with
+                      | Some code ->
+                          D.link_outcome ~provenance:Outcome.Cache_replay
+                            ~candidate:(spec_label spec) code
+                      | None ->
+                          failwith "Autotune: a cache replay compiled without retaining its code"
+                    with
+                    | Ok result -> As_reported result
+                    | Error (Outcome.Classified classified) when pinning ->
+                        (* gh-ocannl-2797: strict like the replay itself. The report went out before
+                           this compile, so the failure raises without one of its own. *)
+                        Stdio.eprintf
+                          "autotune: routine %S: its pinned crown's deferred link was refused \
+                           (%s): failing the compile rather than shipping the untuned default \
+                           (gh-ocannl-2797)\n\
+                           %!"
+                          (Lazy.force routine_name)
+                          (Outcome.detail_of_cause classified.cause);
+                        Outcome.raise_failure (Outcome.Classified classified)
+                    | Error (Outcome.Classified classified) ->
+                        logf
+                          "the deferred cache replay's link FAILED (%s), compiling the untuned \
+                           default"
+                          (Outcome.detail_of_cause classified.cause);
+                        Substituted
+                          (compile_untuned_default ~base:(census ()) ()
+                           [@searchless
+                             "a cache hit's relink: no search ran, and nothing is timed or stored"])
+                    | Error (Outcome.Fatal _ as failure) ->
+                        raise_pre_search ~base:(census ()) failure
+                  in
+                  Some
+                    {
+                      report = hit_report;
+                      ship = Replayed { replay = (c.cctx, c.routine); relink };
+                      deliver;
+                    }
+              | Error (Outcome.Classified classified) ->
+                  (* Stale or corrupt entry: fall through to a fresh search, whose store then
+                     overwrites the entry. A reference the canonical form cannot resolve
+                     ([SC.of_saved]), a drifted fission segment and a refused transform all arrive
+                     here typed (gh-ocannl-1242, gh-ocannl-1164); the report carries the cause. *)
+                  logf "cache entry replay FAILED, re-searching: %s"
+                    (Outcome.detail_of_cause classified.cause);
+                  cache_replay_refusal := Some classified;
+                  refuse_pinned_replay ();
+                  None
+              | Error (Outcome.Fatal _ as failure) -> raise_pre_search ~base:(census ()) failure)
           | Some entry when entry.SC.budget_cut && String.equal entry.SC.source_digest base_digest
             ->
               (* Reached only without a budget (the arm above takes it with one): the entry is the
@@ -9617,17 +9568,12 @@ module Make (D : Driver) = struct
             if dispatchable ~is_gpu [ base_opt ] then (
               progress_stage "baseline_compile";
               let compiled =
-                check_regime ();
-                let r =
-                  budget_compile @@ fun () ->
-                  costed ~attempt:"baseline" ~verdict_of:outcome_verdict (fun () ->
-                      compile_candidate ?name ~label:"baseline" ~on_privatize_drops ~lowering:!held
-                        ~static_indices ~base_opt ~canon ~limits ~is_gpu ~is_cpu
-                        ~provenance:Outcome.Candidate search_ctx comp bindings
-                        (Whole (W_saved ([], None))))
-                in
-                check_regime ();
-                r
+                budget_compile @@ fun () ->
+                costed ~attempt:"baseline" ~verdict_of:outcome_verdict (fun () ->
+                    compile_candidate ?name ~label:"baseline" ~on_privatize_drops ~lowering:!held
+                      ~static_indices ~base_opt ~canon ~limits ~is_gpu ~is_cpu
+                      ~provenance:Outcome.Candidate search_ctx comp bindings
+                      (Whole (W_saved ([], None))))
               in
               match compiled with
               | Ok c ->
@@ -12287,10 +12233,9 @@ module Make (D : Driver) = struct
               then
                 logf "%d timing window(s) were refused as unusable: storing no cache entry"
                   !n_timings_contended
-              else if !regime_drifted || not (regime_still_current ()) then
+              else if not (String.equal (SC.numerics_tag ()) (SC.regime_numerics regime)) then
                 logf
-                  "codegen or numerics regime drifted during search: storing no cache entry \
-                   (gh-ocannl-2875)"
+                  "numerics policy changed during search: storing no cache entry (gh-ocannl-2875)"
               else (
                 (* gh-ocannl-2797: a pin directory keeps the crown of a search whose other windows
                    were refused: the crown was timed in an admitted window, and what the pin
@@ -12702,7 +12647,7 @@ module Make (D : Driver) = struct
               let r = partial_report (Abandoned ab) in
               release_all_candidates ();
               if
-                use_cache && (not !regime_drifted) && regime_still_current ()
+                use_cache
                 && search_measurements_cacheable ~nothing_timed:false
                      ~timings_contended:r.timings_contended
               then
