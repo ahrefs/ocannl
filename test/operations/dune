@@ -7899,6 +7899,16 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ ; ocannl-backend: none -- Executes lowering and simplification over hand-built IR only; no backend is loaded.
+ (name dims_force_order)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules dims_force_order)
+ (libraries base ocannl arrayjit.verdict arrayjit.utils ll_builders ll_test)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
  ; ocannl-backend: none -- Executes frontend precision inference only; no backend is loaded.
  (name dims_top_down_prec)
  (package neural_nets_lib)
