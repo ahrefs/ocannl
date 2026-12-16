@@ -424,6 +424,24 @@ let is_bprop_root t =
 let remove_bprop_root t =
   Session.set backprop_roots (Map.remove (Session.get backprop_roots) t.value.id)
 
+exception Session_error of string * t option [@@deriving sexp]
+
+let session_error_printer = function
+  | Session_error (msg, None) -> Some msg
+  | Session_error (msg, Some m) ->
+      Some
+        ([%string "For #%{m.value.id#Int} %{Tn.debug_name m.value}: %{msg}"]
+        [@message_only "the exception printer's message"])
+  | _ -> None
+
+let () = Stdlib.Printexc.register_printer session_error_printer
+
+let discarded_message (tn : Tn.t) provenance =
+  [%string
+    "tensor node %{Tn.debug_name tn} was discarded by the rewind after %{provenance}; re-run its \
+     definition"]
+  [@message_only "the refusal its callers raise at once"]
+
 (** {2 Checkpoints and rewind (gh-ocannl-1301, gh-ocannl-903)}
 
     A checkpoint snapshots the open frontier ({!Shape.Checkpoint} holds the shape-inference half):
@@ -636,6 +654,172 @@ let with_unchanged_roots ~f =
   Exn.protectx ~f ~finally ()
 [@@alert "-session_boundary"]
 
+let install_validity_check () =
+  Tn.set_validity_check
+    (if Weak_discards.length (discarded_nodes ()) = 0 then None
+     else
+       Some
+         (fun tn ->
+           Option.iter (discarded_by tn) ~f:(fun provenance ->
+               raise @@ Session_error (discarded_message tn provenance, None))))
+
+(* The end of an id-neutral window, whose every node a rewind discarded: those nodes are reported
+   under the window's provenance. *)
+let end_id_neutral_window ~label =
+  List.iter !window_discarded_nodes ~f:(fun (tn : Tn.t) ->
+      Weak_discards.replace (discarded_nodes ()) tn label);
+  window_discarded_nodes := [];
+  install_validity_check ()
+
+(* Restores the graph half of [ck] and the shape-inference half, discarding what the window
+   allocated. The caller has validated [ck]. [omit] skips one restore category: negative controls
+   only ([For_testing.rewind_omitting]). A session boundary -- the rewind: it restores the
+   checkpoint and clears the taint. *)
+let restore_checkpoint ?omit ~provenance ck =
+  let skip c = Option.exists omit ~f:(String.equal c) in
+  let { g_session; g_open_nodes } = ck.ck_globals in
+  if not (skip "node discard") then (
+    (* The nodes allocated since the checkpoint: [open_nodes] grows by consing onto the list the
+       checkpoint captured. *)
+    let rec since acc = function
+      | l when phys_equal l g_open_nodes -> acc
+      | [] -> acc
+      | (tn : Tn.t) :: rest -> since (tn :: acc) rest
+    in
+    List.iter (since [] !open_nodes) ~f:(fun (tn : Tn.t) ->
+        Weak_discards.replace (discarded_nodes ()) tn provenance;
+        if !id_neutral_depth > 0 then window_discarded_nodes := tn :: !window_discarded_nodes);
+    install_validity_check ());
+  (* The layer's cells as the checkpoint captured them, every one, but for what a negative control
+     omits ([keep]) and the roots, which come back filtered. *)
+  let keep cell snapshot = Session.replace snapshot cell (Session.get cell) in
+  let restored = ref g_session in
+  (if skip "roots" then restored := keep forward_roots (keep backprop_roots !restored)
+   else
+     (* The checkpoint's roots, wholesale: a root a discarded construction embedded (via [Tensor.op]
+        or [%cd]'s [embed_forward_code]) is a root again, with its handout marker reset -- only a
+        root is ever taken, so these are all the markers the window could have set. External
+        handouts are not taken back. *)
+     let fwd =
+       Map.filter_keys (Session.find g_session forward_roots) ~f:(fun id ->
+           not (Set.mem handouts.fwd_out id))
+     in
+     (* The surviving backprop roots (gh-ocannl-1745): a root the GC reclaimed since the checkpoint
+        had no holder, so no one can name it again, and its leaves go back (gh-ocannl-1804) --
+        unless its code was handed out, which a routine outlives the tensor with. So the handouts
+        are filtered first, and again for a leaf handed out after an earlier hand-back. *)
+     let not_handed_out =
+       Map.filter ~f:(fun e ->
+           not (Option.exists (Weak_root.grad_uid e) ~f:(Set.mem handouts.bprop_out)))
+     in
+     let bprop =
+       not_handed_out (Weak_root.prune (not_handed_out (Session.find g_session backprop_roots)))
+     in
+     (* The owner cells follow (gh-ocannl-1796), a reclaimed root's included: its entry holds its
+        cell, so whether the GC got to it changes nothing about its readers. *)
+     restore_root_cells ~restored:fwd;
+     restored := Session.replace (Session.replace !restored forward_roots fwd) backprop_roots bprop;
+     List.iter (Weak_root.live fwd) ~f:(fun t -> t.consumption.fwd <- Not_handed_out);
+     List.iter (Weak_root.live bprop) ~f:(fun t -> t.consumption.bprop <- Not_handed_out));
+  (* The seed singleton as it was at the checkpoint: one created since is dropped, one replaced
+     since ([set_random_seed]) comes back. *)
+  if skip "seed" then restored := keep random_seed (keep random_seeds_created !restored);
+  Session.restore !restored;
+  open_nodes := g_open_nodes;
+  if not (skip "nodes") then List.iter ck.ck_nodes ~f:Tn.restore_open;
+  Shape.Checkpoint.rewind ?omit ck.ck_shape ~provenance
+[@@alert "-session_boundary"]
+
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let restore_checkpoint = restore_checkpoint
+  end :
+    sig
+      val restore_checkpoint : ?omit:string -> provenance:string -> checkpoint -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
+
+let rewind_provenance ~default reason =
+  match Shape.taint_provenance () with
+  | Some provenance -> provenance
+  | None -> Option.value reason ~default
+
+let rewind_to_last_closure ?reason () =
+  Shape.check_can_rewind ();
+  let provenance = rewind_provenance ~default:"an explicit Tensor.rewind_to_last_closure" reason in
+  (restore_checkpoint [@alert "-session_boundary"]) ~provenance !last_closure;
+  (record_checkpoint [@alert "-session_boundary"]) ()
+
+let checkpoint ?label () =
+  Shape.check_can_rewind ~what:"Tensor.checkpoint" ();
+  (* A checkpoint records a consistent session: rewind the failure first. *)
+  Shape.check_untainted ();
+  take_checkpoint ~closure:false ~label:(Option.value label ~default:"")
+
+let checkpoint_refusal ck =
+  match Shape.Checkpoint.refusal ck.ck_shape with
+  | Some reason -> Some reason
+  | None ->
+      List.find_map ck.ck_nodes ~f:(fun s ->
+          if Tn.open_snapshot_settled s then
+            let name =
+              (Tn.debug_name (Tn.open_snapshot_node s)
+               [@message_only "the refusal checkpoint raises at once"])
+            in
+            Some
+              [%string
+                "the precision of %{name}, open at the checkpoint, began settling after it; a \
+                 settled precision is memoized and no rewind can reset it -- rewind to the last \
+                 closure instead"]
+          else None)
+
+let rewind_impl ?omit ?reason ck =
+  Shape.check_can_rewind ~what:"Tensor.rewind" ();
+  let name = Shape.Checkpoint.label ck.ck_shape in
+  Option.iter (checkpoint_refusal ck) ~f:(fun why ->
+      raise
+      @@ Session_error
+           ( [%string
+               "Tensor.rewind: cannot rewind to %{name}: %{why}. Tensor.rewind_to_last_closure () \
+                is always available"],
+             None ));
+  let provenance =
+    rewind_provenance ~default:[%string "an explicit Tensor.rewind to %{name}"] reason
+  in
+  (restore_checkpoint [@alert "-session_boundary"]) ?omit ~provenance ck
+
+let rewind ?reason ck = rewind_impl ?reason ck
+
+(* Rewinds the work that failed with [exn] (backtrace [bt]) and re-raises it. [exn] wins over the
+   rewind: a checkpoint the work invalidated (by closing inference) cannot be rewound to, and the
+   session keeps whatever taint the work left, naming its failure. *)
+let rewind_and_reraise ck exn bt =
+  (try rewind ck with Session_error _ -> ());
+  Stdlib.Printexc.raise_with_backtrace exn bt
+
+let with_checkpoint ?label f =
+  let ck = checkpoint ?label () in
+  try f ()
+  with exn ->
+    let bt = Stdlib.Printexc.get_raw_backtrace () in
+    rewind_and_reraise ck exn bt
+
+let with_rewind ?label f =
+  let ck = checkpoint ?label () in
+  match f () with
+  | result ->
+      (* Loud on purpose: a trace that cannot be rewound has left its work in the session. *)
+      rewind ck;
+      result
+  | exception exn ->
+      let bt = Stdlib.Printexc.get_raw_backtrace () in
+      rewind_and_reraise ck exn bt
+
 let iter_embedded ~f t =
   Set.iter ~f t.forward.embedded_nodes;
   Option.iter t.diff ~f:(fun diff -> Set.iter ~f diff.backprop.embedded_nodes)
@@ -826,24 +1010,6 @@ let default_value_prec = ref initial_default_prec
 
 (* Not session state -- user configuration read when a tensor is built. *)
 let default_grad_prec = ref initial_default_prec
-
-exception Session_error of string * t option [@@deriving sexp]
-
-let session_error_printer = function
-  | Session_error (msg, None) -> Some msg
-  | Session_error (msg, Some m) ->
-      Some
-        ([%string "For #%{m.value.id#Int} %{Tn.debug_name m.value}: %{msg}"]
-        [@message_only "the exception printer's message"])
-  | _ -> None
-
-let () = Stdlib.Printexc.register_printer session_error_printer
-
-let discarded_message (tn : Tn.t) provenance =
-  [%string
-    "tensor node %{Tn.debug_name tn} was discarded by the rewind after %{provenance}; re-run its \
-     definition"]
-  [@message_only "the refusal its callers raise at once"]
 
 (** Raises [Session_error] when [t] (its value or gradient node) was discarded by a rewind. Shared
     with the explicit checkpoints of gh-ocannl-903. *)
@@ -2018,172 +2184,6 @@ let with_saved_random_seed f =
 [@@alert "-session_boundary"]
 
 let random_seeds () = List.rev (Session.get random_seeds_created)
-
-let install_validity_check () =
-  Tn.set_validity_check
-    (if Weak_discards.length (discarded_nodes ()) = 0 then None
-     else
-       Some
-         (fun tn ->
-           Option.iter (discarded_by tn) ~f:(fun provenance ->
-               raise @@ Session_error (discarded_message tn provenance, None))))
-
-(* The end of an id-neutral window, whose every node a rewind discarded: those nodes are reported
-   under the window's provenance. *)
-let end_id_neutral_window ~label =
-  List.iter !window_discarded_nodes ~f:(fun (tn : Tn.t) ->
-      Weak_discards.replace (discarded_nodes ()) tn label);
-  window_discarded_nodes := [];
-  install_validity_check ()
-
-(* Restores the graph half of [ck] and the shape-inference half, discarding what the window
-   allocated. The caller has validated [ck]. [omit] skips one restore category: negative controls
-   only ([For_testing.rewind_omitting]). A session boundary -- the rewind: it restores the
-   checkpoint and clears the taint. *)
-let restore_checkpoint ?omit ~provenance ck =
-  let skip c = Option.exists omit ~f:(String.equal c) in
-  let { g_session; g_open_nodes } = ck.ck_globals in
-  if not (skip "node discard") then (
-    (* The nodes allocated since the checkpoint: [open_nodes] grows by consing onto the list the
-       checkpoint captured. *)
-    let rec since acc = function
-      | l when phys_equal l g_open_nodes -> acc
-      | [] -> acc
-      | (tn : Tn.t) :: rest -> since (tn :: acc) rest
-    in
-    List.iter (since [] !open_nodes) ~f:(fun (tn : Tn.t) ->
-        Weak_discards.replace (discarded_nodes ()) tn provenance;
-        if !id_neutral_depth > 0 then window_discarded_nodes := tn :: !window_discarded_nodes);
-    install_validity_check ());
-  (* The layer's cells as the checkpoint captured them, every one, but for what a negative control
-     omits ([keep]) and the roots, which come back filtered. *)
-  let keep cell snapshot = Session.replace snapshot cell (Session.get cell) in
-  let restored = ref g_session in
-  (if skip "roots" then restored := keep forward_roots (keep backprop_roots !restored)
-   else
-     (* The checkpoint's roots, wholesale: a root a discarded construction embedded (via [Tensor.op]
-        or [%cd]'s [embed_forward_code]) is a root again, with its handout marker reset -- only a
-        root is ever taken, so these are all the markers the window could have set. External
-        handouts are not taken back. *)
-     let fwd =
-       Map.filter_keys (Session.find g_session forward_roots) ~f:(fun id ->
-           not (Set.mem handouts.fwd_out id))
-     in
-     (* The surviving backprop roots (gh-ocannl-1745): a root the GC reclaimed since the checkpoint
-        had no holder, so no one can name it again, and its leaves go back (gh-ocannl-1804) --
-        unless its code was handed out, which a routine outlives the tensor with. So the handouts
-        are filtered first, and again for a leaf handed out after an earlier hand-back. *)
-     let not_handed_out =
-       Map.filter ~f:(fun e ->
-           not (Option.exists (Weak_root.grad_uid e) ~f:(Set.mem handouts.bprop_out)))
-     in
-     let bprop =
-       not_handed_out (Weak_root.prune (not_handed_out (Session.find g_session backprop_roots)))
-     in
-     (* The owner cells follow (gh-ocannl-1796), a reclaimed root's included: its entry holds its
-        cell, so whether the GC got to it changes nothing about its readers. *)
-     restore_root_cells ~restored:fwd;
-     restored := Session.replace (Session.replace !restored forward_roots fwd) backprop_roots bprop;
-     List.iter (Weak_root.live fwd) ~f:(fun t -> t.consumption.fwd <- Not_handed_out);
-     List.iter (Weak_root.live bprop) ~f:(fun t -> t.consumption.bprop <- Not_handed_out));
-  (* The seed singleton as it was at the checkpoint: one created since is dropped, one replaced
-     since ([set_random_seed]) comes back. *)
-  if skip "seed" then restored := keep random_seed (keep random_seeds_created !restored);
-  Session.restore !restored;
-  open_nodes := g_open_nodes;
-  if not (skip "nodes") then List.iter ck.ck_nodes ~f:Tn.restore_open;
-  Shape.Checkpoint.rewind ?omit ck.ck_shape ~provenance
-[@@alert "-session_boundary"]
-
-(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-   waive it as boundaries, as it reaches other modules' through the interface. *)
-include (
-  struct
-    let restore_checkpoint = restore_checkpoint
-  end :
-    sig
-      val restore_checkpoint : ?omit:string -> provenance:string -> checkpoint -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-    end)
-
-let rewind_provenance ~default reason =
-  match Shape.taint_provenance () with
-  | Some provenance -> provenance
-  | None -> Option.value reason ~default
-
-let rewind_to_last_closure ?reason () =
-  Shape.check_can_rewind ();
-  let provenance = rewind_provenance ~default:"an explicit Tensor.rewind_to_last_closure" reason in
-  (restore_checkpoint [@alert "-session_boundary"]) ~provenance !last_closure;
-  (record_checkpoint [@alert "-session_boundary"]) ()
-
-let checkpoint ?label () =
-  Shape.check_can_rewind ~what:"Tensor.checkpoint" ();
-  (* A checkpoint records a consistent session: rewind the failure first. *)
-  Shape.check_untainted ();
-  take_checkpoint ~closure:false ~label:(Option.value label ~default:"")
-
-let checkpoint_refusal ck =
-  match Shape.Checkpoint.refusal ck.ck_shape with
-  | Some reason -> Some reason
-  | None ->
-      List.find_map ck.ck_nodes ~f:(fun s ->
-          if Tn.open_snapshot_settled s then
-            let name =
-              (Tn.debug_name (Tn.open_snapshot_node s)
-               [@message_only "the refusal checkpoint raises at once"])
-            in
-            Some
-              [%string
-                "the precision of %{name}, open at the checkpoint, began settling after it; a \
-                 settled precision is memoized and no rewind can reset it -- rewind to the last \
-                 closure instead"]
-          else None)
-
-let rewind_impl ?omit ?reason ck =
-  Shape.check_can_rewind ~what:"Tensor.rewind" ();
-  let name = Shape.Checkpoint.label ck.ck_shape in
-  Option.iter (checkpoint_refusal ck) ~f:(fun why ->
-      raise
-      @@ Session_error
-           ( [%string
-               "Tensor.rewind: cannot rewind to %{name}: %{why}. Tensor.rewind_to_last_closure () \
-                is always available"],
-             None ));
-  let provenance =
-    rewind_provenance ~default:[%string "an explicit Tensor.rewind to %{name}"] reason
-  in
-  (restore_checkpoint [@alert "-session_boundary"]) ?omit ~provenance ck
-
-let rewind ?reason ck = rewind_impl ?reason ck
-
-(* Rewinds the work that failed with [exn] (backtrace [bt]) and re-raises it. [exn] wins over the
-   rewind: a checkpoint the work invalidated (by closing inference) cannot be rewound to, and the
-   session keeps whatever taint the work left, naming its failure. *)
-let rewind_and_reraise ck exn bt =
-  (try rewind ck with Session_error _ -> ());
-  Stdlib.Printexc.raise_with_backtrace exn bt
-
-let with_checkpoint ?label f =
-  let ck = checkpoint ?label () in
-  try f ()
-  with exn ->
-    let bt = Stdlib.Printexc.get_raw_backtrace () in
-    rewind_and_reraise ck exn bt
-
-let with_rewind ?label f =
-  let ck = checkpoint ?label () in
-  match f () with
-  | result ->
-      (* Loud on purpose: a trace that cannot be rewound has left its work in the session. *)
-      rewind ck;
-      result
-  | exception exn ->
-      let bt = Stdlib.Printexc.get_raw_backtrace () in
-      rewind_and_reraise ck exn bt
 
 (** {2 Shape schemes (gh-ocannl-404)} *)
 
