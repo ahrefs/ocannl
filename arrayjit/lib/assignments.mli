@@ -285,12 +285,22 @@ val lower_marked : ?static_indices:Indexing.static_symbol list -> aliases_marked
     unmarked [Slice] fetch lowers to a copy loop. *)
 
 val to_low_level : ?static_indices:Indexing.static_symbol list -> t -> Low_level.t
-(** [lower_marked ?static_indices (mark_aliases code)]: the two stages {!lower} runs, so a caller
-    that only renders the result (as [Tensor.to_doc ~with_low_level:true] does) still commits the
-    alias marks. *)
+(** [lower_marked ?static_indices (mark_aliases code)]: the two compilation stages {!lower} runs,
+    committing alias marks and parent [On_device] intent before lowering. For display without
+    committing alias marks, use {!to_low_level_doc}. *)
+
+val to_low_level_doc : t -> PPrint.document
+(** Renders [t] as lowered low-level code ({!Low_level.to_doc}) without running {!mark_aliases}: an
+    unmarked [Slice] fetch renders as its copy loop, while a slice already marked by an earlier
+    compile still renders as an alias, no code names are registered, and ephemeral loop symbols
+    allocated for display lowering are discarded via {!Indexing.discarding_symbols} after lazy
+    shapes and projections are forced. Forces shapes (projections and dims) and any storage
+    precisions lowering itself reads (such as operand precisions for ops, neutral initializations,
+    and vector unops). *)
 
 val to_doc :
   ?name:string -> ?static_indices:Indexing.static_symbol list -> unit -> t -> PPrint.document
+(** Adheres to the [%cd] syntax. Pure: registers no code names and forces no precision or shapes. *)
 
 val to_string : t -> string
 (** The code rendered as {!to_doc} renders it, at the layout {!get_name_exn}'s refusal prints. *)

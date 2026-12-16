@@ -14364,6 +14364,26 @@
    (diff? primitive_ops.ml primitive_ops.ml.corrected))))
 
 (test
+ (name print_and_dump_purity)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules print_and_dump_purity)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  pprint
+  ll_test
+  arrayjit.verdict
+  arrayjit.context
+  arrayjit.utils)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
  (name print_tree_one_recompute)
  (package neural_nets_lib)
  (deps

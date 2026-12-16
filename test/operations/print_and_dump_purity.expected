@@ -1,0 +1,52 @@
+Assignments.to_doc still disambiguates colliding labels: true
+Assignments.to_doc registers no code_name: true
+Assignments.to_doc leaves debug_name at label_name: true
+Assignments.lower cd_source renders under cd_ident_style=name_only: true
+Assignments.lower cd_source registers no code_name (checked inside callback): true
+Assignments.lower cd_source leaves debug_name at label_name (checked inside callback): true
+unoptim_ll_source still disambiguates colliding labels: true
+unoptim_ll_source registers no code_name (checked inside callback): true
+unoptim_ll_source leaves debug_name at label_name (checked inside callback): true
+ll_source registers no code_name (checked inside callback): true
+ll_source leaves debug_name at label_name (checked inside callback): true
+ll_dump_doc still invokes Staged_compilation callbacks in both .ll dumps: true
+unoptim_ll_source prints <unsettled> for an unsettled node and <half> for a specified control: true
+ll_source prints <unsettled> for an unsettled node and <half> for a specified control: true
+unoptim_ll_source does not force storage_prec (checked inside callback): true
+ll_source does not force storage_prec (checked inside callback): true
+after .ll dumps of Zero_out, Tn.update_prec can still change the unsettled node to half: true
+unoptim_ll_source on a Set prints <unsettled> and leaves storage_prec unforced and updatable: true
+dumps on vs off: identical debug_names across every node: true
+dumps on vs off: identical code_name registration across every node: true
+dumps on vs off: identical storage_prec forced state across every node: true
+dumps on vs off: identical settled storage_prec values across every node: true
+dumps on vs off: virtualized unused node stays updatable in both runs: true
+dumps on vs off: identical computed values: true
+dumps on vs off: computed values match exact host reference: true
+precondition: slice is_slice but not yet aliased: true
+precondition: computed parent starts with memory_mode_intent = None: true
+precondition: no node has a code_name before printing: true
+Tensor.print ~with_low_level:true before compile shows the copy loop into the unmarked slice: true
+Tensor.print ~with_low_level:true leaves Tn.alias_of None on the unmarked slice: true
+Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent None: true
+Tensor.print ~with_low_level:true registers no code_name: true
+Tensor.print ~with_low_level:true leaves debug_name at label_name: true
+Tensor.print ~with_low_level:true on a closed fixture leaves the next Indexing symbol unchanged: true
+precondition: combined fixture parent starts with memory_mode_intent = None: true
+Tensor.print ~with_code:true ~with_low_level:true prints both bodies: true
+Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent intent None: true
+Tensor.print ~with_code:true ~with_low_level:true registers no code_name under name_only: true
+Tensor.print ~with_code:true ~with_low_level:true leaves debug_name at label_name: true
+after compiling the printed graph, the slice is marked as an alias of parent: true
+after compiling, the alias owns no context buffer while the parent does: true
+printed-then-compiled routine matches unprinted twin at batch 0: true
+printed-then-compiled routine matches unprinted twin at batch 1: true
+printed-then-compiled routine matches exact host reference at batch 0: true
+printed-then-compiled routine matches exact host reference at batch 1: true
+Asgns.to_low_level_doc on already-marked slice lowers Fetch.Slice to Noop and reads parent: true
+Tensor.print ~with_low_level:true after compile renders the already-marked slice as an alias: true
+precondition: gradient fixture parent starts with memory_mode_intent = None: true
+Tensor.print with gradients renders both forward and backprop low-level bodies: true
+Tensor.print with gradients leaves slice unmarked and parent memory_mode_intent None: true
+Tensor.print with gradients registers no code_name on any value or grad node: true
+Tensor.print with gradients leaves debug_name at label_name on every value and grad node: true

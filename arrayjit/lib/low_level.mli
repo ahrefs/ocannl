@@ -2778,8 +2778,8 @@ val to_doc :
     {!get_ident_within_code} spells them, without its registration), calls no [Staged_compilation]
     callback, printing [/* staged compilation */] in its place, and settles no precision: under
     [output_prec_in_ll_files] an unsettled node prints [<unsettled>]. The [.ll] dumps {!optimize}
-    writes show the same text, except that there a callback's output is printed, the minted names
-    are registered and the printed precisions are forced. *)
+    writes show the same text, except that there a [Staged_compilation] callback's output is
+    printed; like {!to_doc}, they register no code names and force no unsettled precision. *)
 
 val store_source_printer : ?reserved:(string -> bool) -> t array -> t -> string
 (** [store_source_printer ?reserved programs] mints display identifiers once over [programs] and

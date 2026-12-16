@@ -360,14 +360,12 @@ val get_debug_name :
     component. So before and after minting one scheme names a node. *)
 
 val debug_name : t -> string
-(** [debug_name tn] is a display name, not an identity. Before any renderer has minted an identifier
-    for [tn] it is {!label_name} (gh-ocannl-1686). Once one has ({!update_code_name}) it is that
-    code name, and the name can change over the process: a node whose label another node of the same
-    routine also carries is minted as [n<id>_<label>], and that form sticks. Which renderers run
-    depends on configuration -- with [output_debug_files_in_build_directory] the [.cd]/[.ll]
-    printers name nodes the C emitter never asks about, such as a merge-buffer source -- so the same
-    program can report different debug names (gh-ocannl-1552). To find a node by name, compare
-    {!label_name} (or {!label}). *)
+(** [debug_name tn] is a display name, not an identity. Before the emitter has minted an identifier
+    for [tn] it is {!label_name} (gh-ocannl-1686). Once it has ({!update_code_name}) it is that code
+    name, and the name can change over the process: a node whose label another node of the same
+    routine also carries is minted as [n<id>_<label>], and that form sticks. Dumps and printers do
+    not register code names, so only emitted routines update it; to find a node by name, still
+    compare {!label_name} (or {!label}) (gh-ocannl-1552). *)
 
 val debug_memory_mode : (memory_mode * provenance) option -> string
 

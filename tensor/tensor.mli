@@ -859,7 +859,12 @@ val print :
   unit
 (** [print] renders a tensor's metadata and, when an explicit [?ctx] is supplied, its values via an
     on-demand device-to-host transfer (gh-ocannl-333). Without [?ctx] (the default) values are shown
-    as a placeholder. *)
+    as a placeholder. Rendering the code sections ([~with_code:true] and [~with_low_level:true])
+    registers no code names and commits no slice-alias marks; when [?ctx] is supplied, reading a
+    virtual tensor's values still compiles an on-demand recomputation routine whose emitter
+    registers code names normally. With [~with_low_level:true], an unmarked slice displays as its
+    copy loop while an already-marked slice still displays as an alias, and lowering still forces
+    shapes (closed projections) and any storage precisions lowering itself reads. *)
 
 val print_tree :
   ?here:Ppx_here_lib.position ->

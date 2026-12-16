@@ -1791,7 +1791,35 @@ let%track4_sexp lower_marked ?(static_indices = []) (Aliases_marked code) =
 
 let to_low_level ?static_indices code = lower_marked ?static_indices (mark_aliases code)
 
-let get_ident_within_code ?no_dots c =
+let force_shapes_for_display (c : t) =
+  let rec force_tn (tn : Tn.t) =
+    ignore (Lazy.force tn.dims : int array);
+    ignore (Tn.get_padding tn : (Ops.axis_padding array * float) option);
+    Option.iter (Tn.alias_of tn) ~f:(fun (parent, _) -> force_tn parent)
+  in
+  let force_buf = function Node tn | Merge_buffer tn -> force_tn tn in
+  iter_leaves c ~f:(function
+    | Accum_op { lhs; rhs; projections; _ } ->
+        force_tn lhs;
+        List.iter (buffers_of_accum_rhs rhs) ~f:force_buf;
+        ignore (Lazy.force projections : Indexing.projections)
+    | Set_vec_unop { lhs; rhs; projections; _ } ->
+        force_tn lhs;
+        force_buf rhs;
+        ignore (Lazy.force projections : Indexing.projections)
+    | Fetch { array; fetch_op; dims } ->
+        force_tn array;
+        (match fetch_op with Slice { sliced; _ } -> force_tn sliced | _ -> ());
+        ignore (Lazy.force dims : int array))
+
+let to_low_level_doc code =
+  (* Force all lazy shapes and projections before rewinding the symbol counter, so iterator symbols
+     memoized inside [projections] are preserved while ephemeral display-lowering loop symbols are
+     discarded. *)
+  force_shapes_for_display code;
+  Indexing.discarding_symbols (fun () -> Low_level.to_doc () (lower_code ~static_indices:[] code))
+
+let mint_idents ?no_dots c =
   let ident_style = Tn.get_style ~arg_name:"cd_ident_style" ?no_dots () in
   let nograd_idents = Hashtbl.create (module String) in
   let grad_idents = Hashtbl.create (module String) in
@@ -1818,13 +1846,10 @@ let get_ident_within_code ?no_dots c =
   let repeating_grad_idents =
     Hashtbl.filter grad_idents ~f:(fun ids -> List.length (Set.to_list ids) > 1)
   in
-  fun tn ->
-    let ident = Tn.styled_ident ~repeating_nograd_idents ~repeating_grad_idents ident_style tn in
-    Tn.update_code_name tn ident;
-    ident
+  Tn.styled_ident ~repeating_nograd_idents ~repeating_grad_idents ident_style
 
 let to_doc ?name ?static_indices () c =
-  let ident = get_ident_within_code c in
+  let ident = mint_idents c in
   let buffer_ident = function Node tn -> ident tn | Merge_buffer tn -> ident tn ^ ".merge" in
 
   let open PPrint in
