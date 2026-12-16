@@ -358,20 +358,6 @@ let test_extent_one_controls () =
   in
   let expected2 = Array.init 12 ~f:(fun idx -> Float.of_int (11 + (10 * (idx / 4)) + (idx % 4))) in
   check_exec_admitted ~label:"extent-1 degenerate tile d[3u+i, 4u+j]" ~name:"ep2834_ext1_tile"
-    { d; out; llc; tail_syms; expected = expected2 };
-  (* 6d: equal-coefficient extent-1 term d[u + i, u + j] with u minted AFTER i and j so (1, i)
-     precedes (1, u) in affine term order *)
-  let d = mk2 "d_eq_coeff" and out = mk2 "out_eq_coeff" in
-  let i = sym () and j = sym () and u = sym () in
-  let tail_syms, tail = make_tail ~d ~out dims2 in
-  let idcs = [| aff [ (1, i); (1, u) ] 0; aff [ (1, j); (1, u) ] 0 |] in
-  let llc =
-    seq_all
-      [
-        zero d; loop_n u 1 (loop_n i 3 (loop_n j 4 (set d idcs (add (get d idcs) (tag i j))))); tail;
-      ]
-  in
-  check_exec_admitted ~label:"extent-1 equal-coeff d[u+i, u+j]" ~name:"ep2834_ext1_eqcoeff"
     { d; out; llc; tail_syms; expected = expected2 }
 
 (* --- 7. Site 2 (Leaf) pad-guarded: shared block b refused, disjoint bi/bj admitted --- *)

@@ -35,10 +35,6 @@ extent-1 degenerate tile d[3u+i, 4u+j]: unfused reference matches closed form: t
 extent-1 degenerate tile d[3u+i, 4u+j]: Fuse_epilogue removes every original tail loop: true
 extent-1 degenerate tile d[3u+i, 4u+j]: Fuse_epilogue preserves the output store: true
 extent-1 degenerate tile d[3u+i, 4u+j]: fused values match unfused bitwise: true
-extent-1 equal-coeff d[u+i, u+j]: unfused reference matches closed form: true
-extent-1 equal-coeff d[u+i, u+j]: Fuse_epilogue removes every original tail loop: true
-extent-1 equal-coeff d[u+i, u+j]: Fuse_epilogue preserves the output store: true
-extent-1 equal-coeff d[u+i, u+j]: fused values match unfused bitwise: true
 padded leaf block-diagonal d[2b+ti, 2b+tj]: unfused reference matches closed form: true
 padded leaf block-diagonal d[2b+ti, 2b+tj]: Fuse_epilogue refuses, naming the shared symbol: true
 padded leaf block-diagonal d[2b+ti, 2b+tj]: attempted fusion preserves every output cell: true

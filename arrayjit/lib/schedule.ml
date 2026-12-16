@@ -4713,12 +4713,8 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                   match cses with
                   | None -> None
                   | Some cses ->
-                      (* Break equal-coefficient ties by extent so an extent-1 term [(c, u, 1)]
-                         always sorts before [(c, i, d)] regardless of symbol numbering. *)
                       let sorted =
-                        List.sort cses ~compare:(fun (c1, _, e1) (c2, _, e2) ->
-                            let cmp = Int.compare c1 c2 in
-                            if cmp <> 0 then cmp else Int.compare e1 e2)
+                        List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
                       in
                       let rec radix expected = function
                         | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
@@ -5011,24 +5007,25 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                          ^ " which does not index it — the tail would read partial accumulations"));
                   (* Validate before minting [fi]/[fj] into the outer symbol stream: a refusal on
                      base affineness, cover or enclosing dependence leaves the counter untouched
-                     (gh-ocannl-2834). *)
+                     (gh-ocannl-2834). Share the index builder so the proved and emitted geometries
+                     cannot drift apart. *)
+                  let mint_tile_site () =
+                    let fi = Indexing.get_symbol () in
+                    let fj = Indexing.get_symbol () in
+                    let site_idcs = Array.copy d_base in
+                    site_idcs.(rank - 2) <- add_symbol site_idcs.(rank - 2) fi;
+                    site_idcs.(rank - 1) <- add_symbol site_idcs.(rank - 1) fj;
+                    (fi, fj, site_idcs)
+                  in
                   Indexing.discarding_symbols (fun () ->
-                      let fi = Indexing.get_symbol () in
-                      let fj = Indexing.get_symbol () in
-                      let site_idcs = Array.copy d_base in
-                      site_idcs.(rank - 2) <- add_symbol site_idcs.(rank - 2) fi;
-                      site_idcs.(rank - 1) <- add_symbol site_idcs.(rank - 1) fj;
+                      let fi, fj, site_idcs = mint_tile_site () in
                       let env' = ((fi, m) :: (fj, n) :: env : (Indexing.symbol * int) list) in
                       require_bijective_cover ~what:"Tile_mma tiles" ~env:(cover_env ~shifted env')
                         site_idcs;
                       check_enclosing_dependence ~what:"Tile_mma block" ~encl
                         ~site_loops:[ (lane, 0, width - 1); (fi, 0, m - 1); (fj, 0, n - 1) ]
                         site_idcs);
-                  let fi = Indexing.get_symbol () in
-                  let fj = Indexing.get_symbol () in
-                  let site_idcs = Array.copy d_base in
-                  site_idcs.(rank - 2) <- add_symbol site_idcs.(rank - 2) fi;
-                  site_idcs.(rank - 1) <- add_symbol site_idcs.(rank - 1) fj;
+                  let fi, fj, site_idcs = mint_tile_site () in
                   fused := true;
                   let body =
                     For_loop
