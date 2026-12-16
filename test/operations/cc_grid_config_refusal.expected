@@ -6,6 +6,7 @@ malformed cc_grid_min_updates is refused at grid_min_updates and codegen_tag: tr
 cc_grid_private_bytes_cap accepts a stripped positive integer and stays a process-wide lazy: true
 cc_grid_min_updates accepts stripped integers and clamps 0 or negative to 0: true
 cc_grid_min_updates is read per call and flips under Utils.with_stated_config: true
+the clean-environment pool-availability probe exits 0 with a boolean: true
 OCANNL_CC_GRID_PRIVATE_BYTES_CAP=abc refuses a cc Grid compile with Invalid_config_value: true
 non-positive cc_grid_private_bytes_cap (0 and -64) refuses a cc Grid compile with Invalid_config_value: true
 OCANNL_CC_GRID_MIN_UPDATES=abc refuses a cc Grid compile with Invalid_config_value: true

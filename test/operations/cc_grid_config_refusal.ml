@@ -76,6 +76,8 @@ let run_child mode =
           let after = Ir.C_syntax.grid_min_updates () in
           Printf.sprintf "%d:%d:%d" before during after)
   | "codegen-tag" -> run_probe_action (fun () -> Context.Cc_backend.codegen_tag ())
+  | "pool-available" ->
+      run_probe_action (fun () -> Bool.to_string (Context.Cc_backend.pool_parallel_grid ()))
   | "compile-grid" -> run_probe_action compile_grid_kernel
   | other ->
       eprintf "unknown probe mode: %s\n%!" other;
@@ -164,52 +166,69 @@ let run_parent () =
     (succeeded_with ~label:"floor-flip" ~stdout_substring:"OK:16384:42:16384"
        (run_probe "floor-flip" []));
 
-  (* 4. End-to-end cc Grid compiles in fresh child processes. *)
-  let leg =
-    Verdict.leg ~aggregation:`Environment
-      ~when_:(Context.Cc_backend.pool_parallel_grid ())
-      ~on:"a host with no parallel-Grid runtime" ()
+  (* 4. End-to-end cc Grid compiles in fresh child processes. Probe pool availability in the same
+     stripped environment the compile probes use so ambient [OCANNL_*] cannot make the gate disagree
+     with the children. *)
+  let pool_available =
+    let ((status, out, _) as result) = run_probe "pool-available" [] in
+    match (status, String.strip out) with
+    | Unix.WEXITED 0, "OK:true" -> Some true
+    | Unix.WEXITED 0, "OK:false" -> Some false
+    | _ ->
+        Fresh_process.report ~label:"pool-available" result;
+        None
   in
-  in_leg ~leg
-    "OCANNL_CC_GRID_PRIVATE_BYTES_CAP=abc refuses a cc Grid compile with Invalid_config_value"
-    (fun label ->
-      p label
-        (refused_with ~label:"compile/env-cap=abc" ~key:"cc_grid_private_bytes_cap"
-           ~expected_substrings:[ "an integer" ]
-           (run_probe
-              ~extra_env:[ "OCANNL_CC_GRID_PRIVATE_BYTES_CAP=abc" ]
-              "compile-grid"
-              [ "--ocannl_cc_grid_min_updates=0" ])));
-  in_leg ~leg
-    "non-positive cc_grid_private_bytes_cap (0 and -64) refuses a cc Grid compile with \
-     Invalid_config_value" (fun label ->
-      p_all label [ "0"; "-64" ] ~f:(fun value ->
-          refused_with ~label:("compile/cap=" ^ value) ~key:"cc_grid_private_bytes_cap"
-            ~expected_substrings:[ "a positive integer" ]
-            (run_probe "compile-grid"
-               [ "--ocannl_cc_grid_private_bytes_cap=" ^ value; "--ocannl_cc_grid_min_updates=0" ])));
-  in_leg ~leg "OCANNL_CC_GRID_MIN_UPDATES=abc refuses a cc Grid compile with Invalid_config_value"
-    (fun label ->
-      p label
-        (refused_with ~label:"compile/env-floor=abc" ~key:"cc_grid_min_updates"
-           ~expected_substrings:[ "an integer" ]
-           (run_probe ~extra_env:[ "OCANNL_CC_GRID_MIN_UPDATES=abc" ] "compile-grid" [])));
-  in_leg ~leg
-    "a valid cap and floor=0 or -1 compiles the Grid kernel onto the pool (1024 privatized bytes)"
-    (fun label ->
-      p_all label [ "0"; "-1" ] ~f:(fun floor ->
-          succeeded_with ~label:("compile/pool/floor=" ^ floor) ~stdout_substring:"OK:pool:1024"
-            (run_probe "compile-grid"
-               [
-                 "--ocannl_cc_grid_private_bytes_cap=4096"; "--ocannl_cc_grid_min_updates=" ^ floor;
-               ])));
-  in_leg ~leg
-    "a valid cap below the 1024-byte tile declines the Grid kernel with Grid_private_over_cap"
-    (fun label ->
-      p label
-        (succeeded_with ~label:"compile/over-cap" ~stdout_substring:"OK:over_cap:1024:64"
-           (run_probe "compile-grid"
-              [ "--ocannl_cc_grid_private_bytes_cap=64"; "--ocannl_cc_grid_min_updates=0" ])))
+  p "the clean-environment pool-availability probe exits 0 with a boolean"
+    (Option.is_some pool_available);
+  Option.iter pool_available ~f:(fun has_pool ->
+      let leg =
+        Verdict.leg ~aggregation:`Environment ~when_:has_pool
+          ~on:"a host with no parallel-Grid runtime" ()
+      in
+      in_leg ~leg
+        "OCANNL_CC_GRID_PRIVATE_BYTES_CAP=abc refuses a cc Grid compile with Invalid_config_value"
+        (fun label ->
+          p label
+            (refused_with ~label:"compile/env-cap=abc" ~key:"cc_grid_private_bytes_cap"
+               ~expected_substrings:[ "an integer" ]
+               (run_probe
+                  ~extra_env:[ "OCANNL_CC_GRID_PRIVATE_BYTES_CAP=abc" ]
+                  "compile-grid"
+                  [ "--ocannl_cc_grid_min_updates=0" ])));
+      in_leg ~leg
+        "non-positive cc_grid_private_bytes_cap (0 and -64) refuses a cc Grid compile with \
+         Invalid_config_value" (fun label ->
+          p_all label [ "0"; "-64" ] ~f:(fun value ->
+              refused_with ~label:("compile/cap=" ^ value) ~key:"cc_grid_private_bytes_cap"
+                ~expected_substrings:[ "a positive integer" ]
+                (run_probe "compile-grid"
+                   [
+                     "--ocannl_cc_grid_private_bytes_cap=" ^ value; "--ocannl_cc_grid_min_updates=0";
+                   ])));
+      in_leg ~leg
+        "OCANNL_CC_GRID_MIN_UPDATES=abc refuses a cc Grid compile with Invalid_config_value"
+        (fun label ->
+          p label
+            (refused_with ~label:"compile/env-floor=abc" ~key:"cc_grid_min_updates"
+               ~expected_substrings:[ "an integer" ]
+               (run_probe ~extra_env:[ "OCANNL_CC_GRID_MIN_UPDATES=abc" ] "compile-grid" [])));
+      in_leg ~leg
+        "a valid cap and floor=0 or -1 compiles the Grid kernel onto the pool (1024 privatized \
+         bytes)" (fun label ->
+          p_all label [ "0"; "-1" ] ~f:(fun floor ->
+              succeeded_with ~label:("compile/pool/floor=" ^ floor) ~stdout_substring:"OK:pool:1024"
+                (run_probe "compile-grid"
+                   [
+                     "--ocannl_cc_grid_private_bytes_cap=4096";
+                     "--ocannl_cc_grid_min_updates=" ^ floor;
+                   ])));
+      in_leg ~leg
+        "a valid cap below the 1024-byte tile declines the Grid kernel with Grid_private_over_cap"
+        (fun label ->
+          p label
+            (succeeded_with ~label:"compile/over-cap" ~stdout_substring:"OK:over_cap:1024:64"
+               (run_probe "compile-grid"
+                  [ "--ocannl_cc_grid_private_bytes_cap=64"; "--ocannl_cc_grid_min_updates=0" ]))))
 
 let () =
   let argv = Stdlib.Sys.argv in
