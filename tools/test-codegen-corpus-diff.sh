@@ -153,6 +153,9 @@ for (int i04 = 0; i04 < 4; ++i04) { v7_acc += n12[i04]; log("lane i7"); /* i8 */
 { git -C "$R" checkout -q base && mkdir -p "$R/test/config" &&
   printf 'backend=cuda\n' >"$R/test/config/ocannl_config" &&
   commit cudacfg 'ocannl_config selects cuda'; } || fixture_ok=0
+{ git -C "$R" checkout -q base && mkdir -p "$R/test/config" &&
+  printf 'backend=cc\n' >"$R/test/config/ocannl_config" &&
+  commit cccfg 'ocannl_config selects cc'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >>"$R/emit/dune" <<'EOF'
 (test
@@ -325,7 +328,7 @@ harness_leg_run '5: a revision against itself exits 0 over a counted corpus, wha
 
 leg6() {
   fixture || return
-  run --logged --out "$TMP/kept6" base base
+  OCANNL_BACKEND=cc run --logged --out "$TMP/kept6" base base
   expect_rc "--logged, a revision against itself" 0
   has "the logged build ran with routine logging on" "$TMP/kept6/head/logged/emit/runtest-emit/emit/build_files/emit/k.c" \
     'debug=true search=false log=true'
@@ -348,7 +351,7 @@ leg7() {
   if [ -s "$out" ]; then report 1 "and prints no diff" "$(head -n 8 "$out" | tr '\n' '|')"
   else report 0 "and prints no diff"
   fi
-  run --logged logblind logblind
+  OCANNL_BACKEND=cc run --logged logblind logblind
   expect_rc "a --logged run whose logged builds emit nothing" 2 \
     "codegen-corpus-diff: base ($(git -C "$R" rev-parse logblind)): no emitted source under any build_files/ of 2 alias(es) in the logged build: nothing to compare"
   run base unlisted
@@ -511,7 +514,7 @@ leg11() {
     else report 1 "  is built and harvested" "$(cd "$TMP/kept11/base" && find . -type f | tr '\n' ' ')"
     fi
   done
-  run --logged --out "$TMP/kept11b" modedep modedep
+  OCANNL_BACKEND=cc run --logged --out "$TMP/kept11b" modedep modedep
   expect_rc "an inventory alias enabled only under routine logging" 0
   has "emits nothing in the plain build, on both sides alike" "$TMP/kept11b/base.status" \
     'plain @emit/runtest-logonly 0 0'
@@ -617,6 +620,14 @@ leg13() {
   # GPU backend resolved from test/config/ocannl_config when OCANNL_BACKEND is unset/empty.
   OCANNL_BACKEND= run --logged cudacfg cudacfg
   expect_rc "--logged with backend=cuda in ocannl_config is refused" 2 "--logged with GPU backend 'cuda' is refused"
+  # Missing ocannl_config and unset OCANNL_BACKEND resolves to auto (GPU-first) and is refused.
+  OCANNL_BACKEND= run --logged base base
+  expect_rc "--logged with missing ocannl_config and unset OCANNL_BACKEND is refused as auto" 2 "--logged with GPU backend 'auto' is refused"
+  # OCANNL_NO_CONFIG_FILE=true ignores backend=cc in ocannl_config -> auto -> refused; without it cc passes.
+  OCANNL_BACKEND= run --logged cccfg cccfg
+  expect_rc "--logged with backend=cc in ocannl_config is allowed" 0
+  OCANNL_BACKEND= OCANNL_NO_CONFIG_FILE=true run --logged cccfg cccfg
+  expect_rc "--logged with OCANNL_NO_CONFIG_FILE=true ignores backend=cc and is refused as auto" 2 "--logged with GPU backend 'auto' is refused"
   # CPU backends (and deprecated alias sync_cc) are allowed.
   OCANNL_BACKEND=cc run --logged base base
   expect_rc "--logged with OCANNL_BACKEND=cc is allowed" 0
@@ -658,7 +669,7 @@ leg14() {
     report 0 "reused base corpus reproduces the exact NO CORPUS verdict line"
   else report 1 "reused base corpus reproduces the exact NO CORPUS verdict line" "got: $(tail -n 1 "$err")"
   fi
-  # Unrecognised log stays plain NO CORPUS.
+  # Unrecognised log (and a dune Error: diagnostic after a stanza snippet) stays plain NO CORPUS.
   local stub="$TMP/stub-unrec"
   mkdir -p "$stub"
   printf '#!/bin/sh\ncase "$*" in *@emit/runtest-always_fail*) echo "mystery failure" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' \
@@ -670,10 +681,23 @@ leg14() {
     'codegen-corpus-diff: NO CORPUS  plain @emit/runtest-always_fail: exit 1 on both sides, no file'
   has "verdict counts unrecognised beside named kind as unclassified" "$err" \
     "codegen-corpus-diff: no difference between $(short nckinds) and $(short nckinds) over 6 file(s) from 6 alias(es) ($src at both revisions), modes: plain: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 2 alias build(s) with NO CORPUS (1 empty-alias, 1 unclassified)"
-  # --targets refusals name each alias and its kind.
+  local stub_err="$TMP/stub-dune-err"
+  mkdir -p "$stub_err"
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-always_fail*)\n  printf '\''File "emit/dune", line 1, characters 0-5:\\n1 | (rule\\n    ^^^^^\\nError: syntax error\\n'\'' >&2\n  exit 1 ;;\nesac\nexec "%s" "$@"\n' \
+    "$(command -v dune)" >"$stub_err/dune"
+  chmod +x "$stub_err/dune"
+  OCANNL_BACKEND=cc PATH="$stub_err:$PATH" run nckinds nckinds
+  expect_rc "dune Error: diagnostic after snippet stays plain NO CORPUS" 0
+  has "dune Error: is not mislabelled as test-failure" "$err" \
+    'codegen-corpus-diff: NO CORPUS  plain @emit/runtest-always_fail: exit 1 on both sides, no file'
+  # --targets refusals name each alias and its kind (both beside an emitting alias and when every target fails).
   printf '@emit/runtest-emit\n@emit/runtest-elsewhere\n' >"$TMP/t-empty"
   run --targets "$TMP/t-empty" nckinds nckinds
   expect_rc "--targets refusal names empty-alias" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-elsewhere (empty-alias)"
+  printf '@emit/runtest-elsewhere\n' >"$TMP/t-empty-only"
+  run --targets "$TMP/t-empty-only" nckinds nckinds
+  expect_rc "--targets containing only an empty alias still classifies as empty-alias" 2 \
     "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-elsewhere (empty-alias)"
   printf '@emit/runtest-emit\n@emit/runtest-always_fail\n' >"$TMP/t-fail"
   run --targets "$TMP/t-fail" nckinds nckinds
@@ -682,6 +706,10 @@ leg14() {
   printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n' >"$TMP/t-unlog"
   OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog" nckinds nckinds
   expect_rc "--targets refusal names unlogged-golden" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
+  printf '@emit/runtest-unlogged_gold\n' >"$TMP/t-unlog-only"
+  OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog-only" nckinds nckinds
+  expect_rc "--targets containing only an unlogged-golden alias still classifies as unlogged-golden" 2 \
     "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
   untouched
 }

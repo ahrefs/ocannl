@@ -43,12 +43,12 @@
 #                    and the normalized log starts with a dune `.expected` golden diff
 #                    (`File "...expected", line ...:` followed by `diff --git ` or `--- `, with no
 #                    top-level `Error:`) or a dune test-stanza failure (`File "...dune",
-#                    line(s) ...:` with numbered stanza snippet and optional `^` underline not
-#                    followed by `Error:`, and a `FAIL:`/`FAILED:` line) -- covering tests whose
-#                    goldens or in-memory claims are taken without routine logging (such as
-#                    arrayjit's in-memory codegen goldens);
+#                    line(s) ...:` with numbered stanza snippet and optional `^` underline, and no
+#                    top-level `Error:` line anywhere in the log, plus a `FAIL:`/`FAILED:` line)
+#                    -- covering tests whose goldens or in-memory claims are taken without routine
+#                    logging (such as arrayjit's in-memory codegen goldens);
 #   test-failure     a golden diff or dune test/rule action failure (same closed header forms, no
-#                    top-level dune `Error:`) that is not `unlogged-golden`;
+#                    top-level `Error:` line anywhere in the log) that is not `unlogged-golden`;
 #   plain NO CORPUS  any other log (missing log, compile/parse `Error:`, unrecognised output, or
 #                    base and head logs disagreeing on kind): stays plain NO CORPUS without a
 #                    fabricated kind.
@@ -200,11 +200,14 @@ if [ -n "$base_corpus" ]; then
 fi
 
 # resolve_backend SHA: resolve the canonical backend for SHA from OCANNL_BACKEND or, unset,
-# SHA:test/config/ocannl_config (`auto` when that file names none, `unset` when no file exists).
+# SHA:test/config/ocannl_config (`auto` when OCANNL_NO_CONFIG_FILE is enabled, the file is absent,
+# or the file names no backend -- matching OCANNL's Context.auto GPU-first probe order).
 resolve_backend() {
   local sha=$1 raw='' cfg=''
   if [ -n "${OCANNL_BACKEND:-}" ]; then
     raw=$OCANNL_BACKEND
+  elif [ -n "${OCANNL_NO_CONFIG_FILE:-}" ] && [ "$OCANNL_NO_CONFIG_FILE" != false ]; then
+    raw=auto
   elif git -C "$repo" cat-file -e "$sha:test/config/ocannl_config" 2>/dev/null; then
     cfg=$(git -C "$repo" show "$sha:test/config/ocannl_config" 2>/dev/null) ||
       die "cannot read test/config/ocannl_config at ${sha:0:12}"
@@ -222,7 +225,7 @@ resolve_backend() {
     ')
     [ -n "$raw" ] || raw=auto
   else
-    raw=unset
+    raw=auto
   fi
   raw=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
   case $raw in
@@ -636,16 +639,22 @@ build() {
       per_mode=$((per_mode + n))
     done <"$tmp/aliases"
     # Each mode asked for is a corpus of its own: one that went blind is no verdict, whatever the
-    # other mode found.
-    [ "$per_mode" -gt 0 ] || {
+    # other mode found. For --targets, defer this refusal until both sides' statuses and logs are
+    # classified, so a --targets list whose aliases all fail/are empty names each alias and kind.
+    if [ -z "$targets" ] && [ "$per_mode" -eq 0 ]; then
       tail -n 30 "$out/logs/$role.$k.log" >&2
-      die "$role ($sha): no emitted source under any build_files/ of $n_aliases alias(es) in the $mode build: nothing to compare"; }
+      die "$role ($sha): no emitted source under any build_files/ of $n_aliases alias(es) in the $mode build: nothing to compare"
+    fi
     total=$((total + per_mode))
   done
   if [ "$role" = base ]; then
     local wt_real wt_emb
     wt_real=$(cd "$wt" && pwd -P) 2>/dev/null || wt_real=
-    wt_emb=$(check_worktree_path_embedded "$out/base" "$wt" "$wt_real") || exit 2
+    if [ -d "$out/base" ]; then
+      wt_emb=$(check_worktree_path_embedded "$out/base" "$wt" "$wt_real") || exit 2
+    else
+      wt_emb=no
+    fi
     write_base_key "$out/base.key" "$wt_emb"
   fi
   echo "$me: $role ${sha:0:12}: $total file(s) from $n_aliases alias(es), modes: $modes" >&2
@@ -738,7 +747,8 @@ classify_nocorpus() {
           && $txt !~ /^Error:/m) {
         return $plain_ok ? "unlogged-golden" : "test-failure";
       }
-      if ($txt =~ /\AFile "(?:[^"]*\/)?dune", lines? [0-9]+(?:-[0-9]+)?, characters [0-9]+-[0-9]+:\n(?:[0-9]+ \|[^\n]*\n)+(?:[ \t]*\^+\n)?(?!Error:)/s) {
+      if ($txt =~ /\AFile "(?:[^"]*\/)?dune", lines? [0-9]+(?:-[0-9]+)?, characters [0-9]+-[0-9]+:\n(?:[0-9]+ \|[^\n]*\n)+(?:[ \t]*\^+\n)?/s
+          && $txt !~ /^Error:/m) {
         if ($plain_ok && $txt =~ /^(?:FAIL|FAILED):/m) {
           return "unlogged-golden";
         }
@@ -780,6 +790,21 @@ if [ -n "$targets" ]; then
     done <"$tmp/nowhere"
     die "built at neither revision (a nonzero exit and no file on both sides): $refuse_list"
   fi
+  # Deferred per-mode blind-corpus check for --targets (after classifying any failing targets).
+  for role in base head; do
+    sfile=$out/$role.status
+    rsha=$head
+    rlogs=$out/logs
+    if [ "$role" = base ]; then sfile=$base_status rsha=$base rlogs=$base_logs; fi
+    for mode in $modes; do
+      per_mode=$(awk -v m="$mode" '$1 == m { n += $4 } END { print n + 0 }' "$sfile") || die "cannot read $sfile"
+      if [ "$per_mode" -eq 0 ]; then
+        last_row=$(awk -v m="$mode" '$1 == m { r = NR } END { print r + 0 }' "$sfile")
+        [ "$last_row" -eq 0 ] || [ ! -f "$rlogs/$role.$last_row.log" ] || tail -n 30 "$rlogs/$role.$last_row.log" >&2
+        die "$role ($rsha): no emitted source under any build_files/ of $n_aliases alias(es) in the $mode build: nothing to compare"
+      fi
+    done
+  done
 fi
 # The inventory: the same nonzero status and no file on both sides (a differing status is a STATUS).
 awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; if ($1 == "plain" && $3 == 0) pb[$2] = 1; next }
