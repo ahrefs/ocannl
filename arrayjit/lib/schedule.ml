@@ -9469,25 +9469,29 @@ let crosses_segments segs_with_replicas tn =
   List.count (seg_footprints segs_with_replicas) ~f:(fun (r, w) -> Set.mem r tn || Set.mem w tn)
   >= 2
 
+(* Record [tn]'s prior placement entry BEFORE mutating [plc] so an asynchronous raise (e.g.
+   [Sys.Break] at any allocation in the promotion loop) still restores [tn] in
+   {!with_fission_state}'s handler. *)
+let record_and_promote ~promoted plc tn provenance =
+  let prior = Tn.Placements.raw_entry plc tn in
+  promoted := (tn, prior) :: !promoted;
+  Tn.Placements.promote_local_to_device plc tn provenance
+
 (* Settle written nodes whose accesses (including replicas') span segments: kernel-local arrays do
    not survive a launch boundary. A [Never_virtual] node can look materialized to the size heuristic
    while remaining eligible for [Fuse_epilogue]'s shared placement (gh-ocannl-2347). Resolve the
    crossing before per-segment schedules are computed so geometry and fusion both see the persistent
-   allocation. Returns the undo list: coalescing can remove a crossing, in which case keeping the
-   promotion would leak an observable placement change. *)
-let promote_crossing plc (segs_with_replicas : (segment * funit list) list) :
-    (Tn.t * (Tn.memory_mode * Tn.provenance) option) list =
+   allocation. Records every prior entry in [promoted] before mutating [plc] so coalescing or any
+   raise restores unneeded or failed promotions. *)
+let promote_crossing ~promoted plc (segs_with_replicas : (segment * funit list) list) : unit =
   let footprints = seg_footprints segs_with_replicas in
   let written =
     List.fold footprints ~init:(Set.empty (module Tn)) ~f:(fun acc (_, w) -> Set.union acc w)
   in
   let touched = List.map footprints ~f:(fun (r, w) -> Set.union r w) in
-  Set.fold written ~init:[] ~f:(fun undo tn ->
-      if (not (settled_on_device plc tn)) && List.count touched ~f:(fun t -> Set.mem t tn) >= 2 then (
-        let prior = Tn.Placements.raw_entry plc tn in
-        Tn.Placements.promote_local_to_device plc tn (Site "177:fission-multi-segment");
-        (tn, prior) :: undo)
-      else undo)
+  Set.iter written ~f:(fun tn ->
+      if (not (settled_on_device plc tn)) && List.count touched ~f:(fun t -> Set.mem t tn) >= 2 then
+        record_and_promote ~promoted plc tn (Site "177:fission-multi-segment"))
 
 (* Expand-and-annotate schedule for a segment of materialized whole-node [Zero_out]s (GPU): the
    expanded nests get the same geometry policy as {!default_gpu}'s chains. Below [min_parallel]
@@ -9548,30 +9552,26 @@ let seg_llc replicas seg =
    threshold [Local]. Promoting the statement-crossing ones to [On_device] up front lets the
    ordinary materialized machinery apply — chains qualify, [mat_conflict] cuts, aligned merges keep
    single kernels — with the fission boundary supplying the synchronization. Within-statement
-   scratch is untouched. Returns undo entries; the caller restores promotions that fission did not
-   end up needing (see the undo filter and the fallback paths — restoring is sound because schedules
-   computed under the stricter materialized view remain valid for a [Local] node, cf.
-   {!Tn.Placements.raw_entry}). *)
-let promote_statement_crossing_locals plc (stmts : Low_level.t list) :
-    (Tn.t * (Tn.memory_mode * Tn.provenance) option) list =
+   scratch is untouched. Records every prior entry in [promoted] before mutating [plc]; the caller
+   restores promotions that fission did not end up needing or on any raise (see the undo filter and
+   the fallback paths — restoring is sound because schedules computed under the stricter
+   materialized view remain valid for a [Local] node, cf. {!Tn.Placements.raw_entry}). *)
+let promote_statement_crossing_locals ~promoted plc (stmts : Low_level.t list) : unit =
   let summaries = List.map stmts ~f:(summarize_stmt plc) in
   let footprints = List.map stmts ~f:(fun s -> fst (code_footprint s)) in
   let crossing tn i = List.existsi footprints ~f:(fun j fp -> j <> i && Set.mem fp tn) in
-  List.foldi summaries ~init:[] ~f:(fun i undo -> function
-    | None -> undo
+  List.iteri summaries ~f:(fun i -> function
+    | None -> ()
     | Some s ->
-        Set.fold s.s_writes ~init:undo ~f:(fun undo tn ->
+        Set.iter s.s_writes ~f:(fun tn ->
             let eligible =
               match Tn.Placements.get plc tn with
               | Some ((Virtual | Effectively_constant | On_device), _) -> false
               | Some ((Local | Never_virtual), _) | None ->
                   not (Tn.Placements.is_materialized_peek plc tn)
             in
-            if eligible && crossing tn i then (
-              let prior = Tn.Placements.raw_entry plc tn in
-              Tn.Placements.promote_local_to_device plc tn (Site "178:fission-live-range-crossing");
-              (tn, prior) :: undo)
-            else undo))
+            if eligible && crossing tn i then
+              record_and_promote ~promoted plc tn (Site "178:fission-live-range-crossing")))
 
 (* Where lanes are only [Lanes_admitted] (gh-ocannl-1167), a merge between nests the lanes can reach
    is judged on the plain plans: a merge that costs a nest nothing but its lanes is taken, and the
@@ -9967,19 +9967,23 @@ let undo_promotions plc which =
   List.iter which ~f:(fun (tn, prior) -> Tn.Placements.unsafe_restore plc tn prior)
 
 (* Shared fission setup and failure cleanup: optional scatter packetization, statement-crossing
-   local promotion, and restoration of every promotion made so far on any raise. *)
+   local promotion inside the protected region, and restoration of every promotion registered so far
+   on any raise (including asynchronous interrupts). *)
 let with_fission_state ~scatter_packets ~promote_locals (opt : Low_level.optimized) f =
   let opt = if scatter_packets then packetize_scatter opt else opt in
   let plc = opt.Low_level.optimize_ctx.placements in
   let stmts = Low_level.flat_lines [ opt.Low_level.llc ] in
-  (* Every promotion made so far, restored if anything below raises: a refused segmentation (or a
-     failing schedule) must not leave the caller's placements changed. *)
-  let promoted = ref (if promote_locals then promote_statement_crossing_locals plc stmts else []) in
-  match f ~opt ~plc ~stmts ~promoted with
+  (* Every promotion is registered before mutation inside the protected region so a refused
+     segmentation, a failing schedule, or an async interrupt restores the caller's placements. *)
+  let promoted = ref [] in
+  match
+    if promote_locals then promote_statement_crossing_locals ~promoted plc stmts;
+    f ~opt ~plc ~stmts ~promoted
+  with
   | result -> result
   | exception exn ->
-      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
       undo_promotions plc !promoted;
+      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
       Stdlib.Printexc.raise_with_backtrace exn backtrace
 
 let schedule_by_kind ~preset ~zero_sched (seg : segment option) pre =
@@ -10018,7 +10022,7 @@ let fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_ar
     [ (`Normal, opt, sched, apply_classified ~static_indices sched opt) ] )
 
 let promote_and_schedule ~plc ~promoted ~schedule_of opt segs_with_replicas =
-  promoted := !promoted @ promote_crossing plc segs_with_replicas;
+  promote_crossing ~promoted plc segs_with_replicas;
   List.mapi segs_with_replicas ~f:(fun i (seg, replicas) ->
       (seg, replicas, schedule_of i (Some seg) (segment_optimized opt (seg_llc replicas seg))))
 

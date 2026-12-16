@@ -8680,6 +8680,7 @@
   arrayjit.verdict
   test_utils
   ll_test
+  interrupt_sweep
   arrayjit.utils
   arrayjit.context
   arrayjit.autotune)

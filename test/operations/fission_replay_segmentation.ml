@@ -689,22 +689,22 @@ let () =
             (Ll_test.get mid [| Ll_test.iter i2 |])))
   in
   let ctx = LL.empty_optimize_ctx () in
+  LL.decide_materialized ~provenance:(Ir.Tnode.Site "589:test-ll-materialize") ctx [ src; dst ];
   Ir.Tnode.Placements.update ctx.LL.placements mid Ir.Tnode.Local (Ir.Tnode.Site "49:test-setup");
+  (* Optimize without file-dump callbacks so Section 8 adds no build_files/ artifact to the codegen
+     corpus. *)
   let base_opt =
-    Ll_test.optimize_in ~materialized:[ src; dst ] ctx ~name:"replay_contract" (Ll_test.seq s1 s2)
-  in
-  let is_local opt tn =
-    match Ir.Tnode.Placements.get opt.LL.optimize_ctx.placements tn with
-    | Some (Ir.Tnode.Local, _) -> true
-    | _ -> false
+    LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name:"replay_contract" []
+      (Ll_test.seq s1 s2)
   in
   let is_on_device opt tn =
-    match Ir.Tnode.Placements.get opt.LL.optimize_ctx.placements tn with
+    match Ir.Tnode.Placements.raw_entry opt.LL.optimize_ctx.placements tn with
     | Some (Ir.Tnode.On_device, _) -> true
     | _ -> false
   in
   let two_solo = [ (`Solo, 1); (`Solo, 1) ] in
-  p "8 (premise): the statement-crossing intermediate starts Local" (is_local base_opt mid);
+  p "8 (premise): the statement-crossing intermediate starts Local"
+    (Ll_test.known_local base_opt mid);
   (* Adjacent unscheduled segments (both returning [Some []]) must not coalesce on replay, and both
      promotion routes (pre-promotion and crossing promotion) promote [mid] when replay succeeds. *)
   let ok_pre = copy base_opt in
@@ -747,7 +747,8 @@ let () =
         true
   in
   p "8: a misfit replay restores pre-promoted Local placements on raise"
-    (misfit_refused && is_local opt_misfit mid
+    (misfit_refused
+    && Ll_test.known_local opt_misfit mid
     && Hashtbl.equal Poly.equal before_misfit opt_misfit.LL.optimize_ctx.placements.table);
   (* Undo on raise: failing segment schedule after [promote_crossing]. *)
   let opt_fail = copy base_opt in
@@ -774,5 +775,52 @@ let () =
         true
   in
   p "8: a failing segment schedule restores crossing-promoted Local placements on raise"
-    (schedule_failed && is_local opt_fail mid
-    && Hashtbl.equal Poly.equal before_fail opt_fail.LL.optimize_ctx.placements.table)
+    (schedule_failed && Ll_test.known_local opt_fail mid
+    && Hashtbl.equal Poly.equal before_fail opt_fail.LL.optimize_ctx.placements.table);
+  (* Interrupt sweep across both promotion windows: an asynchronous [Sys.Break] at any allocation
+     inside [promote_statement_crossing_locals] or [promote_crossing] (and the surrounding
+     [with_fission_state] / [promote_and_schedule] calls) must escape and leave placements identical
+     to before the call. *)
+  let sweep_promotion ~label ~promote_locals ~within =
+    let cur = ref (copy base_opt) in
+    let before = ref (Hashtbl.copy !cur.LL.optimize_ctx.placements.table) in
+    let result =
+      Interrupt_sweep.run ~within
+        ~after:(fun ~fired_at:_ ->
+          Ll_test.known_local !cur mid
+          && Hashtbl.equal Poly.equal !before !cur.LL.optimize_ctx.placements.table)
+        (fun () ->
+          let opt = copy base_opt in
+          cur := opt;
+          before := Hashtbl.copy opt.LL.optimize_ctx.placements.table;
+          ignore
+            (Sched.fission_replay ~promote_locals ~plan:two_solo
+               ~schedule:(fun _ _ -> Some [])
+               ~preset:(fun _ -> [])
+               ~zero_sched:(fun _ -> [])
+               ~static_indices:[] opt
+              : Sched.segmentation * _))
+    in
+    Interrupt_sweep.report label result;
+    p label
+      (Interrupt_sweep.escapes result
+      && result.Interrupt_sweep.unclean = 0
+      && Result.is_ok result.Interrupt_sweep.uninterrupted)
+  in
+  let in_any names frames =
+    List.exists names ~f:(fun name -> Interrupt_sweep.in_function name frames)
+  in
+  sweep_promotion ~label:"8: interrupt during promote_statement_crossing_locals restores placements"
+    ~promote_locals:true
+    ~within:
+      (in_any
+         [ "Ir__Schedule.promote_statement_crossing_locals"; "Ir__Schedule.record_and_promote" ]);
+  sweep_promotion ~label:"8: interrupt during promote_crossing restores placements"
+    ~promote_locals:false
+    ~within:
+      (in_any
+         [
+           "Ir__Schedule.promote_crossing";
+           "Ir__Schedule.promote_and_schedule";
+           "Ir__Schedule.record_and_promote";
+         ])
