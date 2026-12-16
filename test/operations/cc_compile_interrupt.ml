@@ -143,11 +143,23 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
           | None -> false)
       | _ -> false
   in
-  let has_openmp_runtime () =
-    match Cc_backend.timing_identity () with
-    | Some { Ir.Backend_intf.toolchain_signature = Some sexp; _ } ->
-        String.is_substring (Sexp.to_string sexp) ~substring:"openmp_runtime"
+  (* Structural lookup of the [(openmp_runtime ((sym path digest) ...))] field in a cc toolchain
+     signature (matching [schedule_cache_device.ml:field_of]), never a raw substring check. *)
+  let openmp_providers_of = function
+    | Some (Sexp.List fields) -> (
+        match
+          List.find_map fields ~f:(function
+            | Sexp.List [ Sexp.Atom "openmp_runtime"; Sexp.List entries ] -> Some entries
+            | _ -> None)
+        with
+        | Some entries -> not (List.is_empty entries)
+        | None -> false)
     | _ -> false
+  in
+  let has_openmp_providers () =
+    match Cc_backend.timing_identity () with
+    | Some { Ir.Backend_intf.toolchain_signature; _ } -> openmp_providers_of toolchain_signature
+    | None -> false
   in
   [
     ( "probe-cache-dir",
@@ -230,7 +242,10 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
               || String.is_substring frame ~substring:"Stdlib__Filename"
         in
         let uninterrupted outcome =
-          Result.is_ok outcome && not (String.is_substring !tag ~substring:"no-target-fingerprint")
+          let fallback_tag =
+            Cc_backend.codegen_tag_with ~probed_target_fp:"no-target-fingerprint" ()
+          in
+          Result.is_ok outcome && not (String.equal !tag fallback_tag)
         in
         Sweep.fresh_case ~within ~after ~uninterrupted (fun () -> tag := Cc_backend.codegen_tag ())
     );
@@ -248,7 +263,10 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
               || String.is_substring frame ~substring:"Stdlib__Digest"
         in
         let uninterrupted outcome =
-          Result.is_ok outcome && not (String.is_substring !tag ~substring:"no-target-fingerprint")
+          let fallback_tag =
+            Cc_backend.codegen_tag_with ~probed_target_fp:"no-target-fingerprint" ()
+          in
+          Result.is_ok outcome && not (String.equal !tag fallback_tag)
         in
         Sweep.fresh_case ~within ~after ~uninterrupted (fun () -> tag := Cc_backend.codegen_tag ())
     );
@@ -265,24 +283,36 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
             match Cc_backend.timing_identity () with
             | Some _ -> ()
             | None -> failwith "timing_identity returned None") );
-    ( "probe-openmp-provider",
+    ( "probe-openmp-provider-outer",
+      fun () ->
+        let concrete = ref false in
+        let within frames =
+          match before_frame "Cc_backend.probe_openmp_provider" frames with
+          | None -> false
+          | Some [] -> true
+          | Some (frame :: _) ->
+              String.is_substring frame ~substring:"Cc_backend.probe_openmp_provider"
+              || String.is_substring frame ~substring:"Stdio__Out_channel"
+              || String.is_substring frame ~substring:"Stdlib__Printf"
+              || String.is_substring frame ~substring:"Stdlib__Filename"
+        in
+        Sweep.fresh_case ~within
+          ~uninterrupted:(fun outcome -> Result.is_ok outcome && !concrete)
+          (fun () -> concrete := Option.is_some (Cc_backend.timing_identity ())) );
+    ( "probe-openmp-provider-digest",
       fun () ->
         let observed = ref false in
         let within frames =
           match before_frame "Cc_backend.probe_openmp_provider" frames with
           | None -> false
-          | Some [] -> true
+          | Some [] -> false
           | Some (frame :: _ as inner) ->
-              String.is_substring frame ~substring:"Cc_backend.probe_openmp_provider"
-              || String.is_substring frame ~substring:"Stdio__Out_channel"
-              || String.is_substring frame ~substring:"Stdlib__In_channel"
-              || String.is_substring frame ~substring:"Stdlib__Printf"
-              || String.is_substring frame ~substring:"Stdlib__Filename"
+              String.is_substring frame ~substring:"Stdlib__In_channel"
               || List.exists inner ~f:(fun f -> String.is_substring f ~substring:"Stdlib__Digest")
         in
         Sweep.fresh_case ~within
           ~uninterrupted:(fun outcome -> Result.is_ok outcome && !observed)
-          (fun () -> observed := has_openmp_runtime ()) );
+          (fun () -> observed := has_openmp_providers ()) );
     ( "failed-compile-log-read",
       fun () ->
         let within frames =
@@ -480,7 +510,44 @@ let run_fresh_cc_sweeps parent =
   in
   let openmp_leg =
     Verdict.leg ~aggregation:`Environment ~when_:openmp_supported
-      ~on:"toolchain without a shared OpenMP runtime (e.g. Apple clang dispatch)" ()
+      ~on:"toolchain without the OpenMP grid (e.g. Apple clang dispatch)" ()
+  in
+  (* Independent shared-linkage check (mirroring [schedule_cache_device.ml:379-416]): compiles a
+     tiny program importing [omp_get_max_threads] and checks via [dladdr] that the loader attributes
+     it to an image other than the binary itself. Static OpenMP linkage runs the outer-handler sweep
+     above but skips the provider-digest sweep below. *)
+  let shared_openmp_linked () =
+    if Stdlib.Sys.win32 then false
+    else
+      with_fresh_dir ~parent (fun dir ->
+          let src = Stdlib.Filename.concat dir "openmp_link.c" in
+          let exe = Stdlib.Filename.concat dir "openmp_link" in
+          let log = Stdlib.Filename.concat dir "openmp_link.log" in
+          Stdio.Out_channel.write_all src
+            ~data:
+              "#define _GNU_SOURCE\n\
+               #include <dlfcn.h>\n\
+               #include <string.h>\n\
+               int omp_get_max_threads(void);\n\
+               int main(void) {\n\
+               Dl_info sym, self;\n\
+               if (!dladdr((void *)&omp_get_max_threads, &sym) || !sym.dli_fname) return 1;\n\
+               if (!dladdr((void *)&main, &self) || !self.dli_fname) return 1;\n\
+               return strcmp(sym.dli_fname, self.dli_fname) != 0 ? 0 : 1;\n\
+               }\n";
+          let built =
+            Stdlib.Sys.command
+              (Printf.sprintf "%s -fopenmp %s -o %s -ldl > %s 2>&1"
+                 (Context.Cc_backend.compiler_command ())
+                 (Stdlib.Filename.quote src) (Stdlib.Filename.quote exe) (Stdlib.Filename.quote log))
+            = 0
+          in
+          built && Stdlib.Sys.command (Stdlib.Filename.quote exe) = 0)
+  in
+  let shared_openmp_leg =
+    Verdict.sub_leg openmp_leg
+      ~when_:(lazy (shared_openmp_linked ()))
+      ~on:"toolchain without a shared OpenMP provider image"
   in
   let openmp_with_child exec =
     with_fresh_dir ~parent (fun dir ->
@@ -497,24 +564,44 @@ let run_fresh_cc_sweeps parent =
         in
         (res, ok))
   in
-  let openmp_result =
+  let openmp_outer_result =
     lazy
       (let r =
          Sweep.run_fresh ~with_child:openmp_with_child ~extra_args:openmp_args
-           ~case:"probe-openmp-provider" ()
+           ~case:"probe-openmp-provider-outer" ()
        in
-       Sweep.report_fresh "cc probe_openmp_provider" r;
+       Sweep.report_fresh "cc probe_openmp_provider (outer)" r;
        r)
   in
   in_leg ~leg:openmp_leg
-    "cc probe_openmp_provider: uninterrupted, the call takes its expected branch" (fun label ->
-      p label (Lazy.force openmp_result).Sweep.branch_ok);
+    "cc probe_openmp_provider (outer): uninterrupted, the call takes its expected branch"
+    (fun label -> p label (Lazy.force openmp_outer_result).Sweep.branch_ok);
   in_leg ~leg:openmp_leg
-    "cc probe_openmp_provider: a Break at each of its sampled allocations escapes" (fun label ->
-      p label (Sweep.fresh_escapes (Lazy.force openmp_result)));
+    "cc probe_openmp_provider (outer): a Break at each of its sampled allocations escapes"
+    (fun label -> p label (Sweep.fresh_escapes (Lazy.force openmp_outer_result)));
   in_leg ~leg:openmp_leg
-    "cc probe_openmp_provider: every interrupted child left no temporary file behind (Windows \
-     mapped OpenMP DLL aside)" (fun label -> p label ((Lazy.force openmp_result).Sweep.unclean = 0));
+    "cc probe_openmp_provider (outer): every interrupted child left no temporary file behind \
+     (Windows mapped OpenMP DLL aside)" (fun label ->
+      p label ((Lazy.force openmp_outer_result).Sweep.unclean = 0));
+  let openmp_digest_result =
+    lazy
+      (let r =
+         Sweep.run_fresh ~with_child:openmp_with_child ~extra_args:openmp_args
+           ~case:"probe-openmp-provider-digest" ()
+       in
+       Sweep.report_fresh "cc probe_openmp_provider (provider digest)" r;
+       r)
+  in
+  in_leg ~leg:shared_openmp_leg
+    "cc probe_openmp_provider (provider digest): uninterrupted, the call takes its expected branch"
+    (fun label -> p label (Lazy.force openmp_digest_result).Sweep.branch_ok);
+  in_leg ~leg:shared_openmp_leg
+    "cc probe_openmp_provider (provider digest): a Break at each of its sampled allocations escapes"
+    (fun label -> p label (Sweep.fresh_escapes (Lazy.force openmp_digest_result)));
+  in_leg ~leg:shared_openmp_leg
+    "cc probe_openmp_provider (provider digest): every interrupted child left no temporary file \
+     behind (Windows mapped OpenMP DLL aside)" (fun label ->
+      p label ((Lazy.force openmp_digest_result).Sweep.unclean = 0));
   let bad_flag_args =
     [
       "--ocannl_cc_backend_probe_cache=false";

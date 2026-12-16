@@ -35,9 +35,12 @@ cc target_fingerprint (read): every interrupted child left no temporary file beh
 cc timing_identity (cpu_model): uninterrupted, the call takes its expected branch: true
 cc timing_identity (cpu_model): a Break at each of its sampled allocations escapes: true
 cc timing_identity (cpu_model): every interrupted child left no temporary file behind: true
-cc probe_openmp_provider: uninterrupted, the call takes its expected branch: true
-cc probe_openmp_provider: a Break at each of its sampled allocations escapes: true
-cc probe_openmp_provider: every interrupted child left no temporary file behind (Windows mapped OpenMP DLL aside): true
+cc probe_openmp_provider (outer): uninterrupted, the call takes its expected branch: true
+cc probe_openmp_provider (outer): a Break at each of its sampled allocations escapes: true
+cc probe_openmp_provider (outer): every interrupted child left no temporary file behind (Windows mapped OpenMP DLL aside): true
+cc probe_openmp_provider (provider digest): uninterrupted, the call takes its expected branch: true
+cc probe_openmp_provider (provider digest): a Break at each of its sampled allocations escapes: true
+cc probe_openmp_provider (provider digest): every interrupted child left no temporary file behind (Windows mapped OpenMP DLL aside): true
 cc failed-compile log read: uninterrupted, the call takes its expected branch: true
 cc failed-compile log read: a Break at each of its sampled allocations escapes: true
 cc failed-compile log read: every interrupted child left no temporary file behind: true
