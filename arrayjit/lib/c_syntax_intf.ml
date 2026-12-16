@@ -300,6 +300,17 @@ type grid_summary = {
 [@@deriving sexp_of]
 (** What a compile's Grid census says about the routine it produced (gh-ocannl-1668). *)
 
+type compile_census = {
+  mma : mma_summary;
+  peel : peel_summary;
+  render : render_summary;
+  volatility : volatility_summary;
+  grid : grid_summary;
+}
+[@@deriving sexp_of]
+(** All five codegen censuses of one compile, collected together by {!C_syntax.with_compile_census}.
+*)
+
 (** {1 Dialect vocabulary}
 
     The values the backends' hooks in {!C_syntax_config} exchange with the renderer. *)

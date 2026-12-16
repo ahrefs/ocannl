@@ -1408,15 +1408,19 @@ let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) =
          [Grid] loops rendered on the CPU pool, and why each other one stayed serial. And the device
          compiler's per-kernel figures (gh-ocannl-1530), where the backend compiles here; a link
          adds the ones it compiles ([link_code]). *)
-      let ( ((((((backend_code, rc_mma), rc_peel), rc_render), rc_volatility), rc_grid), rc_segments),
+      let ( ( ( backend_code,
+                {
+                  Ir.C_syntax.mma = rc_mma;
+                  peel = rc_peel;
+                  render = rc_render;
+                  volatility = rc_volatility;
+                  grid = rc_grid;
+                } ),
+              rc_segments ),
             compile_kernels ) =
         Ir.Compiled_kernels.with_census @@ fun () ->
         Backends.with_segments_census @@ fun () ->
-        Ir.C_syntax.with_grid_census @@ fun () ->
-        Ir.C_syntax.with_volatility_census @@ fun () ->
-        Ir.C_syntax.with_render_census @@ fun () ->
-        Ir.C_syntax.with_peel_census @@ fun () ->
-        Ir.C_syntax.with_census (fun () ->
+        Ir.C_syntax.with_compile_census (fun () ->
             let code = Backend.compile_lowered ?lowered_transform ?floor_domain lowering.lw_stage in
             Utils.count_backend_compile ();
             code)

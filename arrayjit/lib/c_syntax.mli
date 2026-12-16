@@ -149,8 +149,9 @@ val grid_summary_string : grid_summary -> string
 (** The one-line Grid census: [Grid] loops rendered on the pool, and why each other one is serial.
 *)
 
-val with_grid_census : (unit -> 'a) -> 'a * grid_summary
-(** Run [f] collecting the Grid census, nesting additively; return its result and summary. *)
+val with_compile_census : (unit -> 'a) -> 'a * compile_census
+(** Run [f] collecting all five codegen censuses on this domain, nesting additively and restoring
+    every cell on exit or exception; return its result and combined {!compile_census}. *)
 
 val blend_local_a : string
 (** The local a [Blend_over_locals] blend binds its first arm to; tests find blends by it. *)

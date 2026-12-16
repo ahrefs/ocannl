@@ -163,33 +163,61 @@ let scope_order_oracles =
   in
   fun () -> Stdlib.Domain.DLS.get key
 
-let mma_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
+(* Domain-local cells for the five codegen censuses (MMA, peel, per-level render, volatility, Grid),
+   held in one record and bracketed together by {!with_compile_census}. Consumers read the resulting
+   summaries off the compiled routine ({!Context.compile} calls {!with_compile_census} around every
+   routine's codegen); the individual accessors below stay exported only as test seams for the
+   bracket-nesting controls. *)
+type census_cells = {
+  enabled : bool ref;
+  mma : (string * mma_rendering) list ref;
+  mma_scopes : string list ref;
+  mma_emitted : emitted_mma list ref;
+  peel : (string * peel_site) list ref;
+  render_loops : loop_render_entry list ref;
+  render_stores : store_render_entry list ref;
+  volatility : (string * volatility_site) list ref;
+  volatility_requested : bool ref;
+  grid : grid_entry list ref;
+  grid_pool_available : bool ref;
+}
 
-let mma_census =
-  let key : (string * mma_rendering) list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
+let census_cells =
+  let key : census_cells Stdlib.Domain.DLS.key =
+    Stdlib.Domain.DLS.new_key (fun () ->
+        {
+          enabled = ref false;
+          mma = ref [];
+          mma_scopes = ref [];
+          mma_emitted = ref [];
+          peel = ref [];
+          render_loops = ref [];
+          render_stores = ref [];
+          volatility = ref [];
+          volatility_requested = ref false;
+          grid = ref [];
+          grid_pool_available = ref false;
+        })
   in
   fun () -> Stdlib.Domain.DLS.get key
+
+(* Census of [Tile_mma] statement renderings, collected during codegen while [enabled] is on
+   (gh-ocannl-479): "the tensorized candidate lost" and "the tensorized candidate never ran
+   tensorized" must be distinguishable in tuning logs. Entries are (kernel name, rendering), most
+   recent first. *)
+let mma_census_enabled () = (census_cells ()).enabled
+let mma_census () = (census_cells ()).mma
 
 (* gh-ocannl-1707: the persistent-fragment scopes a compile rendered through the backend's fragment
    hook ([render_mma_fragment_scope]), one kernel name per scope. The per-statement census above
    cannot tell them apart: a [Tile_mma] inside such a scope, one aliased back to its target when the
-   hook declines, and one over a shared pad-masked fragment all record [Mma_intrinsics]. Bracketed
-   with it by {!with_census}. *)
-let mma_scope_census =
-  let key : string list ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref []) in
-  fun () -> Stdlib.Domain.DLS.get key
+   hook declines, and one over a shared pad-masked fragment all record [Mma_intrinsics]. *)
+let mma_scope_census () = (census_cells ()).mma_scopes
 
 (* gh-ocannl-1092: the emitted intrinsic [Tile_mma] operand triples and active [tf32_matmuls] flag,
    recorded at emission so downstream reporting derives the MMA format from what actually rendered
-   rather than guessing from storage precision. Bracketed with {!mma_census} by {!with_census}. *)
-let mma_emitted_census =
-  let key : emitted_mma list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+   rather than guessing from storage precision. *)
+let mma_emitted_census () = (census_cells ()).mma_emitted
 
 let is_tensorized_rendering = function
   | Mma_intrinsics | Mma_intrinsics_ldmatrix | Mma_register_tiled -> true
@@ -242,47 +270,6 @@ let mma_summary_string summary =
         (tensorization_name summary.tensorization)
         (String.concat ~sep:", " counted)
 
-(** Run [f] with the {!mma_census} collecting, and return its result alongside the summary of what
-    rendered during it (gh-ocannl-626). Both census refs are saved and restored, so calls nest and
-    an inner compile does not disturb an outer collection; the summary covers only [f]'s own
-    entries. This replaces the hand-rolled [Exn.protect] bracket that had been copied to six call
-    sites — and, applied inside {!Context.compile}, makes collecting the census the default rather
-    than something a timing harness must remember to do.
-
-    Collection cells are domain-local. Nested brackets on one domain remain additive, while another
-    domain's brackets cannot replace or contribute to this domain's collection. *)
-let with_census f =
-  let saved_enabled = !(mma_census_enabled ()) and saved_census = !(mma_census ()) in
-  let saved_scopes = !(mma_scope_census ()) and saved_emitted = !(mma_emitted_census ()) in
-  mma_census_enabled () := true;
-  mma_census () := [];
-  mma_scope_census () := [];
-  mma_emitted_census () := [];
-  (* Nesting is additive, not shadowing: an enclosing collection (a bench bracketing several
-     compiles, each of which collects its own summary) must still see the inner entries, or wrapping
-     the compile path in this helper would silently empty every outer bracket. *)
-  let restore () =
-    let inner = !(mma_census ())
-    and inner_scopes = !(mma_scope_census ())
-    and inner_emitted = !(mma_emitted_census ()) in
-    mma_census_enabled () := saved_enabled;
-    mma_census () := if saved_enabled then inner @ saved_census else saved_census;
-    mma_scope_census () := if saved_enabled then inner_scopes @ saved_scopes else saved_scopes;
-    mma_emitted_census () := if saved_enabled then inner_emitted @ saved_emitted else saved_emitted
-  in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let renderings = List.rev !(mma_census ()) in
-  let fragment_scopes = List.length !(mma_scope_census ()) in
-  let emitted_formats = List.rev !(mma_emitted_census ()) in
-  restore ();
-  (result, summarize_census ~fragment_scopes ~emitted_formats renderings)
-
 (* {2 The peel census (gh-ocannl-733)}
 
    The [Tile_mma] census answers "did this routine tensorize". This one answers the same kind of
@@ -300,20 +287,10 @@ let with_census f =
    ([Low_level.has_accumulating_cell] of the level's body — a [Set] reading the very cell it
    writes): a loop with no such recurrence was never a candidate, and censusing it would bury the
    reductions in noise. Not [has_accumulation], which counts every [Local_scope] conservatively and
-   so records an ordinary virtualized computation inside a loop as a declined reduction site. The
-   refs are bracketed by {!with_peel_census}, which {!Context.compile} calls around every routine's
-   codegen, so the summary is a field of the compiled routine rather than something a caller must
-   remember to collect. *)
+   so records an ordinary virtualized computation inside a loop as a declined reduction site. *)
 
-let peel_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let peel_census =
-  let key : (string * peel_site) list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+let peel_census_enabled () = (census_cells ()).enabled
+let peel_census () = (census_cells ()).peel
 
 let is_localized_peel = function
   | Peel_localized _ -> true
@@ -383,30 +360,6 @@ let peel_summary_string summary =
       Printf.sprintf "%d localized, %d ceded, %d declined: %s" summary.localized summary.ceded
         summary.declined (String.concat ~sep:", " counted)
 
-(** Run [f] with the {!peel_census} collecting, and return its result alongside the summary of what
-    the reduction peel decided during it (gh-ocannl-733). Nests additively and restores both refs,
-    exactly as {!with_census} does for the [Tile_mma] census — and for the same reason: an enclosing
-    collection must still see an inner compile's sites. *)
-let with_peel_census f =
-  let saved_enabled = !(peel_census_enabled ()) and saved_census = !(peel_census ()) in
-  peel_census_enabled () := true;
-  peel_census () := [];
-  let restore () =
-    let inner = !(peel_census ()) in
-    peel_census_enabled () := saved_enabled;
-    peel_census () := if saved_enabled then inner @ saved_census else saved_census
-  in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let sites = List.rev !(peel_census ()) in
-  restore ();
-  (result, summarize_peel_census sites)
-
 (* {2 The per-level rendering census (gh-ocannl-724)}
 
    Which codegen arm actually rendered each [For_loop] level and each emitted memory store. Paired
@@ -434,22 +387,9 @@ type loop_rendering = C_syntax_intf.loop_rendering =
 
 let loop_rendering_constructors = List.map Variants_of_loop_rendering.descriptions ~f:fst
 let loop_rendering_name = Variants_of_loop_rendering.to_name
-
-let render_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let render_loop_census =
-  let key : loop_render_entry list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let render_store_census =
-  let key : store_render_entry list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+let render_census_enabled () = (census_cells ()).enabled
+let render_loop_census () = (census_cells ()).render_loops
+let render_store_census () = (census_cells ()).render_stores
 
 let render_summary_string (summary : render_summary) =
   match summary.loops with
@@ -465,30 +405,6 @@ let render_summary_string (summary : render_summary) =
         (String.concat ~sep:", " (List.map loops ~f:loop_desc))
         (List.length summary.stores)
 
-let with_render_census f =
-  let saved_enabled = !(render_census_enabled ())
-  and saved_loops = !(render_loop_census ())
-  and saved_stores = !(render_store_census ()) in
-  render_census_enabled () := true;
-  render_loop_census () := [];
-  render_store_census () := [];
-  let restore () =
-    let inner_loops = !(render_loop_census ()) and inner_stores = !(render_store_census ()) in
-    render_census_enabled () := saved_enabled;
-    render_loop_census () := if saved_enabled then inner_loops @ saved_loops else saved_loops;
-    render_store_census () := if saved_enabled then inner_stores @ saved_stores else saved_stores
-  in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let loops = List.rev !(render_loop_census ()) and stores = List.rev !(render_store_census ()) in
-  restore ();
-  (result, { loops; stores })
-
 (* {2 The volatility census (gh-ocannl-782, gh-ocannl-820)}
 
    Which serial accumulations in a routine carry the {!C_syntax_config.volatile_serial_accumulation}
@@ -499,32 +415,21 @@ let with_render_census f =
 
    Collected where each decision is made (the [Local_scope]/[Declare_local] declarations and their
    rendered [Set_local] reads for the localized form, [pp_ll]'s [Set] case for the read-modify-write
-   form) and bracketed by {!with_volatility_census}, which {!Context.compile} calls around every
-   routine's codegen, so the summary is a field of the compiled routine.
+   form). The two arms are censused asymmetrically, and deliberately. A reduction-shaped scope local
+   is recorded on EVERY backend — the classification it needs is computed anyway, so a routine
+   compiled for a C backend still reports "three accumulations, none protected" — while the
+   device-memory RMW is recorded only where the backend requests the workaround, because elsewhere
+   its structural predicate is never evaluated (the capability short-circuits it) and there is no
+   decision to record. {!field-volatility_summary.requested} is what tells the two situations
+   apart. *)
 
-   The two arms are censused asymmetrically, and deliberately. A reduction-shaped scope local is
-   recorded on EVERY backend — the classification it needs is computed anyway, so a routine compiled
-   for a C backend still reports "three accumulations, none protected" — while the device-memory RMW
-   is recorded only where the backend requests the workaround, because elsewhere its structural
-   predicate is never evaluated (the capability short-circuits it) and there is no decision to
-   record. {!field-volatility_summary.requested} is what tells the two situations apart. *)
-
-let volatility_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let volatility_census =
-  let key : (string * volatility_site) list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+let volatility_census_enabled () = (census_cells ()).enabled
+let volatility_census () = (census_cells ()).volatility
 
 (* Set by the backend functor at each [compile_proc], read by the summary: the capability is a
    per-backend source constant, and a summary that did not carry it could not tell "this backend
    leaves accumulators alone" from "this routine had none". *)
-let volatility_requested =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
+let volatility_requested () = (census_cells ()).volatility_requested
 
 let summarize_volatility_census ~requested entries =
   let count f = List.count entries ~f:(fun (_, s) -> f s) in
@@ -547,33 +452,6 @@ let volatility_summary_string summary =
       "%d of %d accumulation(s) use the volatile-read workaround, %d volatile rmw read(s)"
       summary.volatile_accumulations accumulations summary.volatile_rmw_reads
 
-(** Run [f] with the volatility census collecting, and return its result alongside the summary of
-    what the accumulation workaround decided during it (gh-ocannl-782). Nests additively and
-    restores the refs, exactly as {!with_census} and {!with_peel_census} do. *)
-let with_volatility_census f =
-  let saved_enabled = !(volatility_census_enabled ())
-  and saved_census = !(volatility_census ())
-  and saved_requested = !(volatility_requested ()) in
-  volatility_census_enabled () := true;
-  volatility_census () := [];
-  volatility_requested () := false;
-  let restore () =
-    let inner = !(volatility_census ()) in
-    volatility_census_enabled () := saved_enabled;
-    volatility_census () := if saved_enabled then inner @ saved_census else saved_census;
-    volatility_requested () := saved_requested
-  in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let entries = List.rev !(volatility_census ()) and requested = !(volatility_requested ()) in
-  restore ();
-  (result, summarize_volatility_census ~requested entries)
-
 (* {2 The Grid census (gh-ocannl-1668)}
 
    Whether each outermost [Grid] loop of a pool-backed CPU compile actually rendered on the pool,
@@ -581,25 +459,20 @@ let with_volatility_census f =
    the values and, unless [schedule_log_declines] is on, everywhere else: [narrow_gebp_bench]'s
    [packmma_par] at n = 512 ran serially for want of the per-chunk privatization cap and was timed,
    slower than its serial twin, under a parallel label (lukstafi/ocannl-staging#1457). Collected
-   where the decision is made ([collect_parallel_grid]) and bracketed by {!with_grid_census}, which
-   {!Context.compile} calls around every routine's codegen, so the summary is a field of the
-   compiled routine. *)
+   where the decision is made ([collect_parallel_grid]). *)
 
-let grid_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let grid_census =
-  let key : grid_entry list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+let grid_census_enabled () = (census_cells ()).enabled
+let grid_census () = (census_cells ()).grid
 
 (* Set by [collect_parallel_grid] when its pool gate passes, read by the summary, for the reason
    {!volatility_requested} is: a summary without it could not tell "no pool" from "no Grid loop". *)
-let grid_pool_available =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
+let grid_pool_available () = (census_cells ()).grid_pool_available
+
+let summarize_grid_census ~pool loops =
+  let pool_rendered =
+    List.count loops ~f:(fun e -> match e.site with Grid_pool _ -> true | Grid_serial _ -> false)
+  in
+  { loops; pool; pool_rendered; serial = List.length loops - pool_rendered }
 
 (** The sentence a decline diagnostic and the census line say for a serial reason. *)
 let grid_serial_reason_string = function
@@ -647,36 +520,84 @@ let grid_summary_string summary =
         Printf.sprintf "grid: %d of %d on the pool%s" summary.pool_rendered (List.length loops)
           (if List.is_empty serial then "" else "; " ^ String.concat ~sep:"; " serial)
 
-(** Run [f] with the Grid census collecting, and return its result alongside the summary of what the
-    pool-parallel [Grid] rendering decided during it (gh-ocannl-1668). Nests additively and restores
-    the refs, exactly as {!with_census} does. *)
-let with_grid_census f =
-  let saved_enabled = !(grid_census_enabled ())
-  and saved_census = !(grid_census ())
-  and saved_pool = !(grid_pool_available ()) in
-  grid_census_enabled () := true;
-  grid_census () := [];
-  grid_pool_available () := false;
+(** Run [f] with all five codegen censuses collecting on this domain, and return its result
+    alongside the combined {!compile_census}. All cells are saved and restored (including when [f]
+    raises). Nesting on one domain is additive so an enclosing bracket still observes inner compiles
+    — except [volatility_requested], which keeps the enclosing compile's backend capability — while
+    another domain's brackets stay isolated. *)
+let with_compile_census f =
+  let c = census_cells () in
+  let saved_enabled = !(c.enabled)
+  and saved_mma = !(c.mma)
+  and saved_mma_scopes = !(c.mma_scopes)
+  and saved_mma_emitted = !(c.mma_emitted)
+  and saved_peel = !(c.peel)
+  and saved_render_loops = !(c.render_loops)
+  and saved_render_stores = !(c.render_stores)
+  and saved_volatility = !(c.volatility)
+  and saved_volatility_requested = !(c.volatility_requested)
+  and saved_grid = !(c.grid)
+  and saved_grid_pool = !(c.grid_pool_available) in
+  c.enabled := true;
+  c.mma := [];
+  c.mma_scopes := [];
+  c.mma_emitted := [];
+  c.peel := [];
+  c.render_loops := [];
+  c.render_stores := [];
+  c.volatility := [];
+  c.volatility_requested := false;
+  c.grid := [];
+  c.grid_pool_available := false;
   let restore () =
-    let inner = !(grid_census ()) in
-    let inner_pool = !(grid_pool_available ()) in
-    grid_census_enabled () := saved_enabled;
-    grid_census () := if saved_enabled then inner @ saved_census else saved_census;
-    grid_pool_available () := if saved_enabled then saved_pool || inner_pool else saved_pool
+    let merge_list cell saved = cell := if saved_enabled then !cell @ saved else saved in
+    c.enabled := saved_enabled;
+    merge_list c.mma saved_mma;
+    merge_list c.mma_scopes saved_mma_scopes;
+    merge_list c.mma_emitted saved_mma_emitted;
+    merge_list c.peel saved_peel;
+    merge_list c.render_loops saved_render_loops;
+    merge_list c.render_stores saved_render_stores;
+    merge_list c.volatility saved_volatility;
+    c.volatility_requested := saved_volatility_requested;
+    merge_list c.grid saved_grid;
+    c.grid_pool_available :=
+      if saved_enabled then saved_grid_pool || !(c.grid_pool_available) else saved_grid_pool
   in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let loops = List.rev !(grid_census ()) and pool = !(grid_pool_available ()) in
-  restore ();
-  let pool_rendered =
-    List.count loops ~f:(fun e -> match e.site with Grid_pool _ -> true | Grid_serial _ -> false)
-  in
-  (result, { loops; pool; pool_rendered; serial = List.length loops - pool_rendered })
+  Exn.protect
+    ~f:(fun () ->
+      let result = f () in
+      let summary =
+        {
+          mma =
+            summarize_census ~fragment_scopes:(List.length !(c.mma_scopes))
+              ~emitted_formats:(List.rev !(c.mma_emitted)) (List.rev !(c.mma));
+          peel = summarize_peel_census (List.rev !(c.peel));
+          render = { loops = List.rev !(c.render_loops); stores = List.rev !(c.render_stores) };
+          volatility =
+            summarize_volatility_census ~requested:!(c.volatility_requested)
+              (List.rev !(c.volatility));
+          grid = summarize_grid_census ~pool:!(c.grid_pool_available) (List.rev !(c.grid));
+        }
+      in
+      (result, summary))
+    ~finally:restore
+
+let with_census f =
+  let r, s = with_compile_census f in
+  (r, s.mma)
+
+let with_peel_census f =
+  let r, s = with_compile_census f in
+  (r, s.peel)
+
+let with_render_census f =
+  let r, s = with_compile_census f in
+  (r, s.render)
+
+let with_volatility_census f =
+  let r, s = with_compile_census f in
+  (r, s.volatility)
 
 (* The names a blend binds its arms to, in its own block, so an inner blend shadows an outer one's
    and no arm can mention them. *)

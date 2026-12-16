@@ -575,3 +575,192 @@ let () =
         tn_uid = r_out.Tn.uid
         && List.equal (fun (u1, c1) (u2, c2) -> u1 = u2 && c1 = c2) reads [ (r_src.Tn.uid, 9) ]
     | _ -> false)
+
+(* gh-ocannl-2906 (CS-2): unified [with_compile_census] bracket collects all five censuses together,
+   nests additively (except [volatility_requested], which keeps the enclosing capability, and
+   [grid_pool_available], which OR-merges across nested compiles), and restores every cell when the
+   body raises. *)
+let () =
+  let gnode = B.node_factory ~first_id:2906_000 ~dims:[| 4 |] () in
+  let g_out = gnode "cc_grid_out" and g_src = gnode "cc_grid_src" in
+  List.iter [ g_out; g_src ] ~f:B.materialize;
+  let gi = B.sym () in
+  let grid_llc =
+    B.loop ~upto:3 ~axis:LL.Grid gi (B.set g_out [| B.iter gi |] (B.get g_src [| B.iter gi |]))
+  in
+  let grid_opt = optimized grid_llc [ g_out; g_src ] in
+  let module Grid_syntax = Cs.C_syntax (struct
+    include Cs.Pure_C_config (struct
+      let procs = [| grid_opt.LL.llc |]
+      let full_printf_support = true
+    end)
+
+    let parallel_grid_syntax = `Openmp
+    let parallel_grid_chunks = 2
+  end) in
+  let compile_grid name = ignore (Grid_syntax.compile_proc ~name [] grid_opt) in
+  let peel_site n = Cs.Peel_localized { levels = n; guards = [] } in
+  let loop_entry kernel =
+    { Cs.kernel; axis = LL.Serial; in_peel_scope = false; rendering = Cs.Render_serial }
+  in
+  let store_entry kernel tn_uid = { Cs.kernel; tn_uid; rendering = Cs.Store_plain; reads = [] } in
+  let prior_vol_req = !(Cs.volatility_requested ()) in
+  let inner_census, outer_census =
+    Cs.with_compile_census (fun () ->
+        compile_grid "grid_outer";
+        Cs.mma_census () := ("outer_mma", Cs.Mma_scalar_fallback) :: !(Cs.mma_census ());
+        Cs.mma_scope_census () := "outer_scope" :: !(Cs.mma_scope_census ());
+        Cs.peel_census () := ("outer_peel", peel_site 1) :: !(Cs.peel_census ());
+        Cs.render_loop_census () := loop_entry "outer_loop" :: !(Cs.render_loop_census ());
+        Cs.render_store_census () := store_entry "outer_store" 1 :: !(Cs.render_store_census ());
+        Cs.volatility_census () :=
+          ("outer_vol", Cs.Volatile_accumulation_reads "v_outer") :: !(Cs.volatility_census ());
+        Cs.volatility_requested () := true;
+        let (), inner =
+          Cs.with_compile_census (fun () ->
+              compile_grid "grid_inner";
+              Cs.mma_census () := ("inner_mma", Cs.Mma_register_tiled) :: !(Cs.mma_census ());
+              Cs.mma_scope_census () := "inner_scope" :: !(Cs.mma_scope_census ());
+              Cs.peel_census () := ("inner_peel", peel_site 2) :: !(Cs.peel_census ());
+              Cs.render_loop_census () := loop_entry "inner_loop" :: !(Cs.render_loop_census ());
+              Cs.render_store_census () :=
+                store_entry "inner_store" 2 :: !(Cs.render_store_census ());
+              Cs.volatility_census () :=
+                ("inner_vol", Cs.Plain_accumulator "v_inner") :: !(Cs.volatility_census ()))
+        in
+        inner)
+  in
+  let names = List.equal String.equal in
+  p "inner with_compile_census summarizes only its own entries across all five censuses"
+    (names (List.map inner_census.Cs.mma.renderings ~f:fst) [ "inner_mma" ]
+    && inner_census.Cs.mma.fragment_scopes = 1
+    && names (List.map inner_census.Cs.peel.sites ~f:fst) [ "inner_peel" ]
+    && List.exists inner_census.Cs.render.loops ~f:(fun e -> String.equal e.Cs.kernel "inner_loop")
+    && (not
+          (List.exists inner_census.Cs.render.loops ~f:(fun e ->
+               String.equal e.Cs.kernel "outer_loop")))
+    && List.exists inner_census.Cs.render.stores ~f:(fun e ->
+        String.equal e.Cs.kernel "inner_store")
+    && (not
+          (List.exists inner_census.Cs.render.stores ~f:(fun e ->
+               String.equal e.Cs.kernel "outer_store")))
+    && names (List.map inner_census.Cs.volatility.entries ~f:fst) [ "inner_vol" ]
+    && (not inner_census.Cs.volatility.requested)
+    && inner_census.Cs.grid.pool
+    && names (List.map inner_census.Cs.grid.loops ~f:(fun e -> e.Cs.kernel)) [ "grid_inner" ]);
+  p "outer with_compile_census additively sees outer then inner entries across all five censuses"
+    (names (List.map outer_census.Cs.mma.renderings ~f:fst) [ "outer_mma"; "inner_mma" ]
+    && outer_census.Cs.mma.fragment_scopes = 2
+    && names (List.map outer_census.Cs.peel.sites ~f:fst) [ "outer_peel"; "inner_peel" ]
+    && List.exists outer_census.Cs.render.loops ~f:(fun e -> String.equal e.Cs.kernel "outer_loop")
+    && List.exists outer_census.Cs.render.loops ~f:(fun e -> String.equal e.Cs.kernel "inner_loop")
+    && List.exists outer_census.Cs.render.stores ~f:(fun e ->
+        String.equal e.Cs.kernel "outer_store")
+    && List.exists outer_census.Cs.render.stores ~f:(fun e ->
+        String.equal e.Cs.kernel "inner_store")
+    && names (List.map outer_census.Cs.volatility.entries ~f:fst) [ "outer_vol"; "inner_vol" ]
+    && outer_census.Cs.volatility.requested && outer_census.Cs.grid.pool
+    && names
+         (List.map outer_census.Cs.grid.loops ~f:(fun e -> e.Cs.kernel))
+         [ "grid_outer"; "grid_inner" ]);
+  let (), pool_or_outer =
+    Cs.with_compile_census (fun () ->
+        ignore (Cs.with_compile_census (fun () -> compile_grid "grid_inner_only")))
+  in
+  p "with_compile_census OR-propagates grid_pool_available from an inner bracket to the outer"
+    (pool_or_outer.Cs.grid.pool
+    && names (List.map pool_or_outer.Cs.grid.loops ~f:(fun e -> e.Cs.kernel)) [ "grid_inner_only" ]
+    );
+  let (), pool_keep_outer =
+    Cs.with_compile_census (fun () ->
+        compile_grid "grid_outer_only";
+        ignore (Cs.with_compile_census (fun () -> ())))
+  in
+  p "with_compile_census preserves outer grid_pool_available across an empty inner bracket"
+    (pool_keep_outer.Cs.grid.pool
+    && names
+         (List.map pool_keep_outer.Cs.grid.loops ~f:(fun e -> e.Cs.kernel))
+         [ "grid_outer_only" ]);
+  let nonempty_list_cells () =
+    List.filter_map
+      [
+        ("mma", List.length !(Cs.mma_census ()));
+        ("mma_scopes", List.length !(Cs.mma_scope_census ()));
+        ("peel", List.length !(Cs.peel_census ()));
+        ("render_loops", List.length !(Cs.render_loop_census ()));
+        ("render_stores", List.length !(Cs.render_store_census ()));
+        ("volatility", List.length !(Cs.volatility_census ()));
+      ]
+      ~f:(fun (name, n) -> Option.some_if (n > 0) name)
+  in
+  p "with_compile_census leaves collection disabled and capability flag restored on normal exit"
+    ((not !(Cs.peel_census_enabled ()))
+    && (not !(Cs.render_census_enabled ()))
+    && (not !(Cs.volatility_census_enabled ()))
+    && Bool.equal !(Cs.volatility_requested ()) prior_vol_req);
+  Verdict.p_empty "with_compile_census leaves all census list cells empty on normal exit"
+    ~over:outer_census.Cs.mma.renderings (nonempty_list_cells ());
+  let raised_outer =
+    try
+      ignore
+        (Cs.with_compile_census (fun () ->
+             compile_grid "grid_aborted";
+             Cs.mma_census () := ("aborted_mma", Cs.Mma_scalar_fallback) :: !(Cs.mma_census ());
+             Cs.mma_scope_census () := "aborted_scope" :: !(Cs.mma_scope_census ());
+             Cs.peel_census () := ("aborted_peel", peel_site 1) :: !(Cs.peel_census ());
+             Cs.volatility_census () :=
+               ("aborted_vol", Cs.Plain_accumulator "v_aborted") :: !(Cs.volatility_census ());
+             Cs.volatility_requested () := not prior_vol_req;
+             raise Stdlib.Exit));
+      false
+    with Stdlib.Exit -> true
+  in
+  let (), after_abort = Cs.with_compile_census (fun () -> ()) in
+  let after_abort_nonempty =
+    List.filter_map
+      [
+        ("mma", List.length after_abort.Cs.mma.renderings);
+        ("mma_scopes", after_abort.Cs.mma.fragment_scopes);
+        ("peel", List.length after_abort.Cs.peel.sites);
+        ("render_loops", List.length after_abort.Cs.render.loops);
+        ("render_stores", List.length after_abort.Cs.render.stores);
+        ("volatility", List.length after_abort.Cs.volatility.entries);
+        ("grid", List.length after_abort.Cs.grid.loops);
+      ]
+      ~f:(fun (name, n) -> Option.some_if (n > 0) name)
+  in
+  p "with_compile_census restores collection switches and flags when an outermost body raises"
+    (raised_outer
+    && (not !(Cs.peel_census_enabled ()))
+    && Bool.equal !(Cs.volatility_requested ()) prior_vol_req
+    && (not after_abort.Cs.volatility.requested)
+    && not after_abort.Cs.grid.pool);
+  Verdict.p_empty
+    "with_compile_census restores every census list cell when an outermost body raises"
+    ~over:outer_census.Cs.mma.renderings
+    (nonempty_list_cells () @ after_abort_nonempty);
+  let (), nested_abort_outer =
+    Cs.with_compile_census (fun () ->
+        Cs.mma_census () := ("outer_keep", Cs.Mma_scalar_fallback) :: !(Cs.mma_census ());
+        Cs.volatility_requested () := true;
+        (try
+           ignore
+             (Cs.with_compile_census (fun () ->
+                  Cs.mma_census () :=
+                    ("inner_before_raise", Cs.Mma_register_tiled) :: !(Cs.mma_census ());
+                  compile_grid "grid_before_raise";
+                  raise Stdlib.Exit))
+         with Stdlib.Exit -> ());
+        ())
+  in
+  p
+    "an enclosing with_compile_census preserves outer state and inner entries when a nested body \
+     raises"
+    (names
+       (List.map nested_abort_outer.Cs.mma.renderings ~f:fst)
+       [ "outer_keep"; "inner_before_raise" ]
+    && nested_abort_outer.Cs.volatility.requested && nested_abort_outer.Cs.grid.pool
+    && names
+         (List.map nested_abort_outer.Cs.grid.loops ~f:(fun e -> e.Cs.kernel))
+         [ "grid_before_raise" ]
+    && not !(Cs.peel_census_enabled ()))
