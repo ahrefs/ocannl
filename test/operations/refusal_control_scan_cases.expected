@@ -406,6 +406,7 @@ digest_completeness.ml has exactly the explicitly assigned refusal controls: tru
 digest_completeness.ml: [scanner-refusal:7cab0a5763f4811f331a4aab327c6784] which the codegen-stage (direct failure) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
 digest_completeness.ml: [scanner-refusal:8109160f59717560ff5e6f7251a6a2b2] cache-key components no (direct failure) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
 digest_completeness.ml: [scanner-refusal:1825a277ba0eda3313fbe079e465c15d] but classified code-borne (direct failure) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
+digest_completeness.ml: [scanner-refusal:b065f1858acab1bacbd9a0244599adb4] Autotune.tune's (claim) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
 digest_completeness.ml: [scanner-refusal:3a04e06161978f8255007c739f6806a5] Autotune.tune's (claim) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
 digest_completeness.ml: [scanner-refusal:d011313dec8b9e6e53f58ce97ef08a66] Autotune.tune's (claim) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
 digest_completeness.ml: [scanner-refusal:12aa84c890c2e9d7e1f3bdca30397d4e] placement-shaping or untimed-model (claim) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
@@ -939,6 +940,8 @@ test_config_consistency.ml: [scanner-refusal:b4c59d5ad7a9c4e591998fccf8f039aa] e
 test_config_consistency.ml: [scanner-refusal:4e4d383baae3810309379fe0b2c3e9ef] registered default goes (claim) is catalogued beside config_scan_lexing.expected, test_config_consistency.expected: true
 test_config_consistency.ml: [scanner-refusal:18e6c65c27f35f658858a12b7c8dfd72] literal default is (claim) is catalogued beside config_scan_lexing.expected, test_config_consistency.expected: true
 test_config_consistency.ml: [scanner-refusal:8096bd37c2bce4ab55ff71551126a97d] default the reference (claim) is catalogued beside config_scan_lexing.expected, test_config_consistency.expected: true
+test_config_consistency.ml: [scanner-refusal:801d23e6ba5af0b35c375515ef041d9c] unknown library wrapper (claim) is catalogued beside config_scan_lexing.expected, test_config_consistency.expected: true
+test_config_consistency.ml: [scanner-refusal:b7912c9d884ab8bde1535f9ba34eeb95] Config_key_scan.library_wrappers (claim) is catalogued beside config_scan_lexing.expected, test_config_consistency.expected: true
 test_config_consistency.ml: [scanner-refusal:e72f69460ef84de5e85f6c2bbe7bef5b] docs/agent-notes/build-and-test.md (claim) is catalogued beside config_scan_lexing.expected, test_config_consistency.expected: true
 test_config_consistency.ml: [scanner-refusal:55743888dd2a4a2234ee1d3f031ea47e] meets its source-count (claim) is catalogued beside config_scan_lexing.expected, test_config_consistency.expected: true
 test_config_consistency.ml: [scanner-refusal:2314f0c5d2762ecb0069dfb64d5c8a54] known_config_keys (claim) is catalogued beside config_scan_lexing.expected, test_config_consistency.expected: true

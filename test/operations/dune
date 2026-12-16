@@ -18914,6 +18914,12 @@
   (alias runtest-env_spelling_gate)
   ocannl_config
   ../../docs/agent-notes/build-and-test.md
+  ../../arrayjit/lib/dune
+  ../../tensor/dune
+  ../../lib/dune
+  (glob_files ../../arrayjit/lib/*.mli)
+  (glob_files ../../tensor/*.mli)
+  (glob_files ../../lib/*.mli)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   (glob_files_rec ../../tensor/*.ml)
   (glob_files_rec ../../lib/*.ml)

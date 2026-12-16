@@ -1022,9 +1022,38 @@ type key_reach = {
     initializer's local [let] bindings around it. [functor_bodies] walks a functor's body as a
     nested structure too, its parameters naming nothing local. [opaque] names values whose own reads
     are not credited to them. *)
-let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
-    ?(settings_field_keys = fun field -> [ field ]) ?(opaque = Set.empty (module String))
-    ?(functor_bodies = false) ?(on_lazy = fun ~holder:_ ~at:_ (_ : string list) -> ()) content =
+module Path_key = struct
+  module T = struct
+    type t = string list
+
+    let compare = List.compare String.compare
+    let sexp_of_t path = Sexp.List (List.map path ~f:(fun s -> Sexp.Atom s))
+  end
+
+  include T
+  include Comparator.Make (T)
+end
+
+module Reach_set = struct
+  type t = { r_keys : Set.M(String).t; r_unresolved : Set.M(Path_key).t }
+
+  let empty = { r_keys = Set.empty (module String); r_unresolved = Set.empty (module Path_key) }
+  let of_keys keys = { empty with r_keys = Set.of_list (module String) keys }
+
+  let of_pair (keys, unresolved) =
+    {
+      r_keys = Set.of_list (module String) keys;
+      r_unresolved = Set.of_list (module Path_key) unresolved;
+    }
+
+  let union a b =
+    { r_keys = Set.union a.r_keys b.r_keys; r_unresolved = Set.union a.r_unresolved b.r_unresolved }
+
+  let equal a b = Set.equal a.r_keys b.r_keys && Set.equal a.r_unresolved b.r_unresolved
+end
+
+let top_level_reach_internal ~external_reach ~settings_field_keys ~opaque ~functor_bodies ~on_lazy
+    content =
   (* The names a binding is credited under: its simple name. *)
   let names_of pattern = Option.to_list (pattern_name pattern) in
   let structure = structure_of content in
@@ -1082,7 +1111,7 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
   let dotted = String.concat ~sep:"." in
   (* A path named inside [scope] (the nested modules a binding sits in) means the innermost value of
      that spelling defined so far, as OCaml resolves it; a path no local value answers to is another
-     module's, whatever [external_keys] says of it. *)
+     module's, whatever [external_reach] says of it. *)
   (* The other modules a top-level [include Other] brings into scope (gh-ocannl-1331: [Autotune]
      includes [Sketch_families]), whose values a bare name no local value answers to may be. *)
   let included = ref [] in
@@ -1091,7 +1120,7 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
       if depth < 0 then None
       else
         match Map.find env (dotted (List.take scope depth @ path)) with
-        | Some keys -> Some keys
+        | Some reach -> Some reach
         | None -> local_as path (depth - 1)
     in
     (* As written, then through a top-level [module W = Widths] alias of a structure this file
@@ -1099,26 +1128,23 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
        P2 round 9). *)
     let local depth =
       match local_as path depth with
-      | Some keys -> Some keys
+      | Some reach -> Some reach
       | None ->
           let expanded = expand path in
           if List.equal String.equal expanded path then None else local_as expanded depth
     in
     match local (List.length scope) with
-    | Some keys -> keys
+    | Some reach -> reach
     | None -> (
         match path with
         | [ _ ] ->
-            List.fold !included
-              ~init:(Set.empty (module String))
-              ~f:(fun acc m ->
-                Set.union acc (Set.of_list (module String) (external_keys (m @ path))))
-        | _ -> Set.of_list (module String) (external_keys (expand path)))
+            List.fold !included ~init:Reach_set.empty ~f:(fun acc m ->
+                Reach_set.union acc (Reach_set.of_pair (external_reach (m @ path))))
+        | _ -> Reach_set.of_pair (external_reach (expand path)))
   in
   let reach_of ~env ~scope (keys, names) =
-    List.fold names
-      ~init:(Set.of_list (module String) keys)
-      ~f:(fun acc path -> Set.union acc (resolve ~env ~scope path))
+    List.fold names ~init:(Reach_set.of_keys keys) ~f:(fun acc path ->
+        Reach_set.union acc (resolve ~env ~scope path))
   in
   (* gh-ocannl-1535: the lazies [expr] creates when it is evaluated once -- every [lazy e] or
      [Lazy.from_fun e] no function of [expr] encloses -- each handed to [on_lazy] with the keys its
@@ -1138,7 +1164,7 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
           match path with
           | [ name ] -> (
               match List.Assoc.find !locals name ~equal:String.equal with
-              | Some local -> Set.union acc local
+              | Some local -> Reach_set.union acc local
               | None -> acc)
           | _ -> acc)
     in
@@ -1170,7 +1196,8 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
     in
     let report body (loc : Location.t) =
       if !reporting then
-        on_lazy ~holder ~at:loc.loc_start.pos_cnum (Set.to_list (reach_here (direct_of body)))
+        on_lazy ~holder ~at:loc.loc_start.pos_cnum
+          (Set.to_list (reach_here (direct_of body)).Reach_set.r_keys)
     in
     let finder =
       object (self)
@@ -1215,10 +1242,10 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
                     let next =
                       List.map members ~f:(fun (name, rhs) -> (name, reach_here (direct_of rhs)))
                     in
-                    if not (List.equal (fun (_, a) (_, b) -> Set.equal a b) next current) then
+                    if not (List.equal (fun (_, a) (_, b) -> Reach_set.equal a b) next current) then
                       close next
                   in
-                  close (List.map members ~f:(fun (name, _) -> (name, Set.empty (module String))));
+                  close (List.map members ~f:(fun (name, _) -> (name, Reach_set.empty)));
                   List.iter bindings ~f:(fun binding -> self#expression binding.pvb_expr)
               | Nonrecursive ->
                   List.iter bindings ~f:(fun binding -> self#expression binding.pvb_expr);
@@ -1266,14 +1293,14 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
                 List.fold group ~init:env ~f:(fun acc (name, direct) ->
                     Map.set acc ~key:name ~data:(reach_of ~env:acc ~scope direct))
               in
-              if Map.equal Set.equal env env' then env else close env'
+              if Map.equal Reach_set.equal env env' then env else close env'
             in
             let env' =
               match rec_flag with
               | Recursive ->
                   close
                     (List.fold group ~init:env ~f:(fun acc (name, _) ->
-                         Map.set acc ~key:name ~data:(Set.empty (module String))))
+                         Map.set acc ~key:name ~data:Reach_set.empty))
               | Nonrecursive ->
                   List.fold group ~init:env ~f:(fun acc (name, direct) ->
                       Map.set acc ~key:name ~data:(reach_of ~env ~scope direct))
@@ -1396,10 +1423,20 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
     List.filter_map (label_uses content) ~f:(fun use ->
         if Set.mem !placed use.offset then None else use.key)
   in
-  {
-    reach = Map.to_alist env |> List.map ~f:(fun (name, keys) -> (name, Set.to_list keys));
-    unplaced;
-  }
+  ( Map.to_alist env
+    |> List.map ~f:(fun (name, reach) ->
+        (name, (Set.to_list reach.Reach_set.r_keys, Set.to_list reach.Reach_set.r_unresolved))),
+    unplaced )
+
+let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
+    ?(settings_field_keys = fun field -> [ field ]) ?(opaque = Set.empty (module String))
+    ?(functor_bodies = false) ?(on_lazy = fun ~holder:_ ~at:_ (_ : string list) -> ()) content =
+  let reach_pairs, unplaced =
+    top_level_reach_internal
+      ~external_reach:(fun path -> (external_keys path, []))
+      ~settings_field_keys ~opaque ~functor_bodies ~on_lazy content
+  in
+  { reach = List.map reach_pairs ~f:(fun (name, (keys, _)) -> (name, keys)); unplaced }
 
 type held_read = { held_key : string; holder : string; held_at : int }
 (** A configuration key a module holds for the process's lifetime: [holder] is the module-level
@@ -2035,17 +2072,83 @@ let keys_by_file files =
       ( Stdlib.Filename.basename fname,
         Set.of_list (module String) (keys_in_source content @ settings_keys_in_source content) ))
 
+(** The library wrapper modules whose leading component {!library_reach} drops when resolving a
+    qualified path into a library module (gh-ocannl-2833): Dune-generated library wrappers ([Ir],
+    [Ocannl_tensor]) and library main modules whose interface re-exports other modules ([Context],
+    [Ocannl], [Utils]).
+
+    Owned here so every caller of {!library_reach} resolves paths against the same wrapper set.
+    [test_config_consistency] pins this list equal to the wrappers derived from [arrayjit/lib/dune],
+    [tensor/dune] and [lib/dune] (and their main-module interfaces). *)
+let library_wrappers = [ "Context"; "Ir"; "Ocannl"; "Ocannl_tensor"; "Utils" ]
+
+(** Top-level module aliases [(exported_name, target_path)] ([module M = Target]) exposed by an
+    interface ([.mli]). *)
+let interface_module_aliases content =
+  let signature = Parse.interface (Lexing.from_string content) in
+  List.filter_map signature ~f:(fun item ->
+      match item.psig_desc with
+      | Psig_module
+          {
+            pmd_name = { txt = Some name; _ };
+            pmd_type = { pmty_desc = Pmty_alias { txt; _ }; _ };
+            _;
+          } ->
+          Option.map (flatten_module_path txt) ~f:(fun target -> (name, target))
+      | _ -> None)
+
+(** Top-level module aliases [(exported_name, target_path)] ([module M = Target]) exposed by an
+    implementation ([.ml], used when no [.mli] restricts its surface). *)
+let structure_module_aliases content =
+  let rec unwrap module_expr =
+    match module_expr.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> module_expr
+  in
+  List.filter_map (structure_of content) ~f:(fun item ->
+      match item.pstr_desc with
+      | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } -> (
+          match (unwrap pmb_expr).pmod_desc with
+          | Pmod_ident { txt; _ } ->
+              Option.map (flatten_module_path txt) ~f:(fun target -> (name, target))
+          | _ -> None)
+      | _ -> None)
+
+type unknown_wrapper = { wrapper : string; path : string list }
+(** A qualified value path whose leading component is not in {!library_wrappers} and does not itself
+    define the rest of the path, yet peeling leading non-wrapper component(s) resolves to a value
+    defined in [library_modules] (directly or through {!library_wrappers}). *)
+
 type library_reach = {
   external_keys : string list -> string list;
       (** The keys the value a qualified path names reaches: a [Utils] settings predicate's
           ({!settings_predicate_keys}), or a top-level value of one of the library's modules, read
-          by {!top_level_key_reach} with this same function following its own qualified calls. A
-          leading component among [wrappers] names a dune library's wrapper module and is dropped
-          ([Ir.Schedule.f] is [Schedule.f]). Any other path reaches nothing. *)
+          by {!top_level_key_reach} with this same function following its own qualified calls. When
+          a main-module wrapper defines its own nested submodule ([Utils.Artifacts_lock.f]), its own
+          definition wins over any unrelated module of the same name; otherwise a leading component
+          among {!library_wrappers} is dropped when the remaining path resolves into
+          [library_modules] ([Ir.Schedule.f] is [Schedule.f],
+          [Context.Cc_backend.explicit_parallel_grid] is [Cc_backend.explicit_parallel_grid]).
+          Unresolved paths of three or more components propagate along the call graph and are
+          recorded for {!unknown_wrappers} only when reachable from a queried {!external_keys}
+          entry. *)
   settings_field_keys : string -> string list;
       (** Every key that initializes a field of [Utils.settings] (its [restore_settings]
           assignment), so a compatibility alias is answered for beside the key; the field's own name
           where nothing does. *)
+  unknown_wrappers : unit -> unknown_wrapper list;
+      (** Every unknown-wrapper path reachable from the {!external_keys} queries made so far,
+          deduplicated and sorted by [(wrapper, path)].
+
+          {b Detection boundary (closed).} Reported: any path of three or more components reachable
+          from a queried {!external_keys} entry (after {!top_level_key_reach}'s top-level
+          module-alias expansion) that could not resolve directly or through {!library_wrappers},
+          where skipping any leading {!library_wrappers} and peeling one or more leading non-wrapper
+          components reaches a value defined in [library_modules] (or a [Utils] settings predicate)
+          through zero or more {!library_wrappers}. Not reported: paths in unrelated unreachable
+          bindings of a loaded module, paths into external libraries whose tail does not match a
+          value defined in [library_modules] (e.g. [Cuda.Context.synchronize], [Base.List.map]),
+          paths into a local nested submodule of a library module ([Shape.Checkpoint.rewind]), and
+          paths whose target module is absent from [library_modules] or whose target value is not
+          indexed by {!top_level_key_reach} (e.g. a functor parameter or unfollowed form). *)
 }
 
 (** The key reach of a library given as [(module name, file on disk)] pairs, each module read once
@@ -2053,9 +2156,9 @@ type library_reach = {
     search-shaping keys are read within [Autotune.tune]'s reach). OCaml admits no cycle between a
     library's modules, so the in-progress guard only keeps a malformed tree from looping. [opaque]
     names, per module, the values not followed (gh-ocannl-1535: the lookup plumbing, which reads the
-    key it is handed). *)
-let library_reach ?(wrappers = []) ?(opaque = fun (_ : string) -> Set.empty (module String))
-    ~library_modules () =
+    key it is handed). Wrapper stripping uses {!library_wrappers} exclusively so callers cannot
+    drift apart (gh-ocannl-2833). *)
+let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~library_modules () =
   let settings_initializers =
     match List.Assoc.find library_modules "Utils" ~equal:String.equal with
     | Some on_disk -> settings_field_initializers (Stdio.In_channel.read_all on_disk)
@@ -2066,22 +2169,38 @@ let library_reach ?(wrappers = []) ?(opaque = fun (_ : string) -> Set.empty (mod
     | Some (_ :: _ as keys) -> keys
     | Some [] | None -> [ field ]
   in
+  let is_wrapper name = List.mem library_wrappers name ~equal:String.equal in
+  let is_library_module name = List.Assoc.mem library_modules name ~equal:String.equal in
   let module_reaches = Hashtbl.create (module String) in
-  let rec external_keys path =
+  (* Candidate unresolved 3+-component paths propagated to caller-queried [external_keys] entries,
+     deferred until [unknown_wrappers ()] so checking them never triggers [module_reach] on a
+     higher-DAG module while a lower-DAG module is still in progress and never picks up paths from
+     unreachable bindings of loaded modules. *)
+  let observed_unresolved = ref (Set.empty (module Path_key)) in
+  let probing = ref false in
+  let rec lookup_in module_name value =
+    match module_reach module_name with
+    | Some reach -> List.Assoc.find reach (String.concat ~sep:"." value) ~equal:String.equal
+    | None -> None
+  and resolve_known path =
     match settings_predicate_keys path with
-    | Some keys when match path with [ "Utils"; _ ] -> true | _ -> false -> keys
+    | Some keys when match path with [ "Utils"; _ ] -> true | _ -> false -> Some (keys, [])
     | _ -> (
         match path with
-        | wrapper :: (_ :: _ :: _ as inner) when List.mem wrappers wrapper ~equal:String.equal ->
-            external_keys inner
-        | module_name :: (_ :: _ as value) -> (
-            match module_reach module_name with
-            | Some reach ->
-                Option.value
-                  (List.Assoc.find reach (String.concat ~sep:"." value) ~equal:String.equal)
-                  ~default:[]
-            | None -> [])
-        | _ -> [])
+        | wrapper :: (next :: _ :: _ as inner)
+          when is_wrapper wrapper && (is_library_module next || is_wrapper next) -> (
+            (* A main-module wrapper's own inline nested module wins over any separate compilation
+               unit of the same name; only fall back to stripping the wrapper when the wrapper
+               itself does not define the path. *)
+            match lookup_in wrapper inner with
+            | Some _ as found -> found
+            | None -> resolve_known inner)
+        | module_name :: (_ :: _ as value) -> lookup_in module_name value
+        | _ -> None)
+  and external_reach path =
+    match resolve_known path with
+    | Some pair -> pair
+    | None -> ( match path with _ :: _ :: _ :: _ -> ([], [ path ]) | _ -> ([], []))
   and module_reach module_name =
     match Hashtbl.find module_reaches module_name with
     | Some reach -> reach
@@ -2089,12 +2208,42 @@ let library_reach ?(wrappers = []) ?(opaque = fun (_ : string) -> Set.empty (mod
         Option.map (List.Assoc.find library_modules module_name ~equal:String.equal)
           ~f:(fun on_disk ->
             Hashtbl.set module_reaches ~key:module_name ~data:(Some []);
-            let reach =
-              (top_level_key_reach ~external_keys ~settings_field_keys ~opaque:(opaque module_name)
-                 (Stdio.In_channel.read_all on_disk))
-                .reach
+            let reach, _unplaced =
+              top_level_reach_internal ~external_reach ~settings_field_keys
+                ~opaque:(opaque module_name) ~functor_bodies:false
+                ~on_lazy:(fun ~holder:_ ~at:_ _ -> ())
+                (Stdio.In_channel.read_all on_disk)
             in
             Hashtbl.set module_reaches ~key:module_name ~data:(Some reach);
             reach)
   in
-  { external_keys; settings_field_keys }
+  let external_keys path =
+    let keys, unresolved = external_reach path in
+    if not !probing then
+      List.iter unresolved ~f:(fun p -> observed_unresolved := Set.add !observed_unresolved p);
+    keys
+  in
+  let unknown_wrappers () =
+    let candidates = Set.to_list !observed_unresolved in
+    let rec find_unknown_prefix acc = function
+      | first :: (_ :: _ :: _ as inner) when List.is_empty acc && is_wrapper first ->
+          find_unknown_prefix acc inner
+      | first :: (_ :: _ :: _ as inner) -> (
+          match resolve_known inner with
+          | Some _ -> Some (String.concat ~sep:"." (List.rev (first :: acc)))
+          | None -> find_unknown_prefix (first :: acc) inner)
+      | _ -> None
+    in
+    let prev = !probing in
+    probing := true;
+    Exn.protect
+      ~finally:(fun () -> probing := prev)
+      ~f:(fun () ->
+        List.filter_map candidates ~f:(fun path ->
+            Option.map (find_unknown_prefix [] path) ~f:(fun wrapper -> { wrapper; path }))
+        |> List.sort ~compare:(fun a b ->
+            match String.compare a.wrapper b.wrapper with
+            | 0 -> List.compare String.compare a.path b.path
+            | c -> c))
+  in
+  { external_keys; settings_field_keys; unknown_wrappers }
