@@ -6845,11 +6845,16 @@ module Make (D : Driver) = struct
      the transform), so the callers keep their post-codegen check, on [routine.segments]. *)
   type gated_compile = Compiled of compiled | Duplicate of string | Failed of Outcome.failure
 
-  let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ())
-      ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_opt ~canon ~limits
-      ~is_gpu ~is_cpu ~provenance ctx comp bindings spec : gated_compile =
-    let scatter_packets = Sched.scatter_packets_enabled ~facts:(D.backend_facts ctx) in
-    let candidate = match label with Some l -> l | None -> spec_label spec in
+  type candidate_transform_plan = {
+    ct_transform : LL.optimized -> LL.optimized list;
+    ct_duplicate : string option ref;
+    ct_captured : (form * unit_gen list * LL.optimized list * string) option ref;
+    ct_pristine : LL.optimize_ctx option ref;
+  }
+
+  let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indices ~base_opt ~canon
+      ~limits ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate
+      spec : candidate_transform_plan =
     let duplicate = ref None in
     let gate ~digest_after opts =
       if Option.exists seen ~f:(fun seen -> Hash_set.mem seen digest_after) then (
@@ -6876,7 +6881,6 @@ module Make (D : Driver) = struct
                        candidate (dshort digest_after);
                  } )))
     in
-    let accum_prec = (D.codegen_capabilities ctx).Ir.Backend_intf.accum_prec in
     let rebase (fresh : LL.optimized) =
       {
         base_opt with
@@ -6892,39 +6896,11 @@ module Make (D : Driver) = struct
         ~is_gpu ~is_cpu ~limits opt
     in
     let captured = ref None in
-    (* gh-ocannl-1560: under [autotune_strict_replay], a searched candidate's compile-fork
-       placements as its transform received them, for {!strict_replay_refusal}. *)
-    let strict_replay =
-      match provenance with
-      | Outcome.Candidate -> strict_replay_enabled ()
-      | Outcome.Cache_replay | Outcome.Advisory | Outcome.User_schedule -> false
-    in
     let pristine = ref None in
-    (* The candidate's three stages. Its lowering is a private copy of the search's one ([lowering],
-       gh-ocannl-1526), or a lowering of its own for a compile into a lineage the search did not
-       lower for. [keep_code] sees the code before its link: a caller that links it again later
-       (gh-ocannl-1440) keeps it. *)
-    let staged lowered_transform =
-      let lowering =
-        match lowering with
-        | Some held -> Ok (D.copy_lowering held)
-        | None -> D.lower_outcome ?name ~provenance ~candidate ctx comp bindings
-      in
-      match lowering with
-      | Error failure -> Error failure
-      | Ok lowering -> (
-          match
-            D.compile_lowered_outcome ~lowered_transform ~provenance ~candidate ctx lowering
-          with
-          | Error failure -> Error failure
-          | Ok code ->
-              keep_code code;
-              D.link_outcome ~provenance ~candidate code)
-    in
-    let compile_ctx () =
+    let ct_transform =
       match spec with
       | Whole flavor ->
-          let transform fresh =
+          fun fresh ->
             let opt = rebase fresh in
             let sched, saved, registry =
               match flavor with
@@ -6950,10 +6926,8 @@ module Make (D : Driver) = struct
                   digest_after );
             gate ~digest_after [ opt' ];
             [ opt' ]
-          in
-          staged transform
       | Fiss flavor ->
-          let transforms fresh =
+          fun fresh ->
             if strict_replay then pristine := Some (LL.copy_optimize_ctx fresh.LL.optimize_ctx);
             let opt = rebase fresh in
             (* The split-reduce prelude (gh-ocannl-484 task 3) applies whole-routine BEFORE fission:
@@ -7069,21 +7043,59 @@ module Make (D : Driver) = struct
             captured := Some (form, units, posts, digest_after);
             gate ~digest_after posts;
             posts
-          in
-          staged transforms
+    in
+    { ct_transform; ct_duplicate = duplicate; ct_captured = captured; ct_pristine = pristine }
+
+  let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ())
+      ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_opt ~canon ~limits
+      ~is_gpu ~is_cpu ~provenance ctx comp bindings spec : gated_compile =
+    let scatter_packets = Sched.scatter_packets_enabled ~facts:(D.backend_facts ctx) in
+    let candidate = match label with Some l -> l | None -> spec_label spec in
+    let accum_prec = (D.codegen_capabilities ctx).Ir.Backend_intf.accum_prec in
+    (* gh-ocannl-1560: under [autotune_strict_replay], a searched candidate's compile-fork
+       placements as its transform received them, for {!strict_replay_refusal}. *)
+    let strict_replay =
+      match provenance with
+      | Outcome.Candidate -> strict_replay_enabled ()
+      | Outcome.Cache_replay | Outcome.Advisory | Outcome.User_schedule -> false
+    in
+    let { ct_transform; ct_duplicate; ct_captured; ct_pristine } =
+      candidate_transform ?seen ~on_privatize_drops ~static_indices ~base_opt ~canon ~limits
+        ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
+    in
+    (* The candidate's three stages. Its lowering is a private copy of the search's one ([lowering],
+       gh-ocannl-1526), or a lowering of its own for a compile into a lineage the search did not
+       lower for. [keep_code] sees the code before its link: a caller that links it again later
+       (gh-ocannl-1440) keeps it. *)
+    let staged lowered_transform =
+      let lowering =
+        match lowering with
+        | Some held -> Ok (D.copy_lowering held)
+        | None -> D.lower_outcome ?name ~provenance ~candidate ctx comp bindings
+      in
+      match lowering with
+      | Error failure -> Error failure
+      | Ok lowering -> (
+          match
+            D.compile_lowered_outcome ~lowered_transform ~provenance ~candidate ctx lowering
+          with
+          | Error failure -> Error failure
+          | Ok code ->
+              keep_code code;
+              D.link_outcome ~provenance ~candidate code)
     in
     (* The [Tile_mma] rendering census travels on the routine ([D.routine_mma], gh-ocannl-626):
        [D.compile_lowered_outcome] collects it around this candidate's kernel compiles, fissioned
        segments included, so no bracket is needed here and a candidate cannot be timed without
        it. *)
-    match compile_ctx () with
-    | Error _ when Option.is_some !duplicate -> Duplicate (Option.value_exn !duplicate)
+    match staged ct_transform with
+    | Error _ when Option.is_some !ct_duplicate -> Duplicate (Option.value_exn !ct_duplicate)
     | Error failure -> Failed failure
     | Ok (cctx, routine) -> (
-        match !captured with
+        match !ct_captured with
         | Some (form, units, all_opts, digest_after) -> (
             let refusal =
-              match !pristine with
+              match !ct_pristine with
               | Some pristine when strict_replay ->
                   strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gpu
                     ~base_opt ~pristine form
