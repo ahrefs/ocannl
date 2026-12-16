@@ -30,10 +30,13 @@
 #   stems must match `[A-Za-z0-9_]+`), built on both sides without expected-noise filtering.
 #   `--list` prints the derived tests and expected-noise entries and builds nothing.
 #
-# Expected noise (closed; reported on stderr whenever the stanza exists at BASE or HEAD):
+# Expected noise (closed, single-owner in `expected_noise_reason`; reported on stderr whenever the
+# stanza exists at BASE or HEAD):
 #   autotune_fission_sketch    -- unscripted @slow test; times searches for real across backends
 #   autotune_grid_record       -- uses Scripted_search.with_settings only; agr_matmul times for
 #                                 real via identity on_candidate_measured
+#   autotune_replay_fallback   -- passes ~log:false ~progress:false to every search, silencing both
+#                                 tuner streams
 #   autotune_round_expansion   -- passes ~log:false ~progress:false to every search, silencing both
 #                                 tuner streams
 #   autotune_seeded_seed       -- search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc
@@ -50,8 +53,10 @@
 #     own claims may fail alike on both sides under `OCANNL_AUTOTUNE_LOG=true`; an exit status that
 #     changes between revisions is a difference, and exit >= 126 refuses the run.)
 #   - `stderr` is compared after dropping host-contention lines and applying only narrow
-#     normalizations that preserve candidate labels, tile/sketch specs, counts, attempt order,
-#     stages, verdicts, outcomes, non-contention control refusals, and scripted `best_ms`/`budget_s`:
+#     normalizations that preserve candidate labels, parent/segment identity relationships, tile/
+#     sketch specs, deterministic counts (including `timings_retried`, which cc disables), attempt
+#     order, stages, verdicts, outcomes, non-contention control refusals, and scripted
+#     `best_ms`/`budget_s`:
 #       * dropped lines:
 #           `^autotune: admitted a dispersed window (spread `
 #           `^autotune: a dispersed window (spread `
@@ -71,18 +76,19 @@
 #           unbatched calibration or unusable clock remain visible)
 #       * host readings:
 #           `autotune: census after ... | device <f> MiB` -> `| device <MIB> MiB`
-#           `autotune-progress:` `dispersed=<n>` and `timings_retried=<n>` -> `=<N>`
+#           `autotune-progress:` `dispersed=<n>` -> `dispersed=<N>` (`timings_retried` is kept raw)
 #       * pids and artifact nonces:
 #           `_pid<n>_n<hex>_run<k>` -> `_pid<PID>_n<NONCE>_run<k>`
 #           `\bpid(=| )<n>\b` -> `pid\1<PID>`
-#       * hashes/digests:
-#           8/8 lowercase hex pairs `<8hex>/<8hex>` -> `<HASH>/<HASH>`
-#           16-64 lowercase hex digests containing both a digit and `a-f` -> `<HASH>`
-#   - Empty-trace refusal: every compared test must emit at least one search-trace line matching
-#     `^(?:autotune-progress:|autotune-crown:|autotune: (?!seeded_default:))` in its normalized
-#     stderr on at least one side (structural `autotune: seeded_default:` lines alone do not count
-#     as a search). Zero search-trace lines on both sides (or on the sole side of an ADDED/REMOVED
-#     test) refuses the run with exit 2 rather than reporting parity.
+#       * hashes/digests (canonicalized by first appearance per test file so parent/segment
+#         identity relationships across candidates are preserved):
+#           8/8 lowercase hex pairs `<8hex>/<8hex>` -> `<HASH#k>`
+#           16-64 lowercase hex digests containing both a digit and `a-f` -> `<LONGHASH#k>`
+#   - Empty-trace refusal: every compared test must emit at least one positive tune-call line
+#     matching `^(?:autotune-progress:|autotune-crown:)` in its normalized stderr on at least one
+#     side (structural `autotune:` diagnostics such as `seeded_default:`, `menu:`, or
+#     `model_default:` do not satisfy this guard). Zero positive lines on both sides (or on the
+#     sole side of an ADDED/REMOVED test) refuses the run with exit 2 rather than reporting parity.
 #
 # `--out DIR` destination kinds (closed):
 #   - Absent path: created as a directory and populated with `base/`, `head/`, `base.raw/`,
@@ -224,13 +230,15 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 trap cleanup EXIT
 
-# Expected-noise table: `NAME -> REASON`. Keep in sorted order.
+# Sole owner of the expected-noise set: both filtering and reporting consult this function.
 expected_noise_reason() {
   case $1 in
     autotune_fission_sketch)
       echo "unscripted @slow test; times searches for real across backends" ;;
     autotune_grid_record)
       echo "uses Scripted_search.with_settings only; agr_matmul times for real via identity on_candidate_measured" ;;
+    autotune_replay_fallback)
+      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
     autotune_round_expansion)
       echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
     autotune_seeded_seed)
@@ -244,15 +252,6 @@ expected_noise_reason() {
     *) return 1 ;;
   esac
 }
-expected_noise_names=(
-  autotune_fission_sketch
-  autotune_grid_record
-  autotune_round_expansion
-  autotune_seeded_seed
-  autotune_seeded_singles
-  autotune_sketch_placements
-  sketch_family_tree
-)
 
 # parse_dune SHA OUT_SCRIPTED OUT_ALL OUT_META: parse test/operations/dune at SHA as balanced
 # s-expressions, writing every test/executable stem linking `scripted_search` to OUT_SCRIPTED,
@@ -507,11 +506,14 @@ if [ -n "$tests_file" ]; then
 else
   filter_derived "$tmp/base.scripted" "$tmp/base.tests"
   filter_derived "$tmp/head.scripted" "$tmp/head.tests"
-  for name in "${expected_noise_names[@]}"; do
-    if grep -qxF -- "$name" "$tmp/base.all" || grep -qxF -- "$name" "$tmp/head.all"; then
+  env LC_ALL=C sort -u "$tmp/base.all" "$tmp/head.all" >"$tmp/all.stanzas" ||
+    die "cannot unite stanza lists"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if expected_noise_reason "$name" >/dev/null 2>&1; then
       noise_present+=("$name")
     fi
-  done
+  done <"$tmp/all.stanzas"
 fi
 
 env LC_ALL=C sort -u "$tmp/base.tests" "$tmp/head.tests" >"$tmp/all.tests" || die "cannot unite test lists"
@@ -531,6 +533,8 @@ for name in ${noise_present[@]+"${noise_present[@]}"}; do
 done
 
 # normalize_stderr RAW_IN NORM_OUT: drop host-contention lines and apply narrow normalization.
+# Digests/hashes are canonicalized by first appearance per file so identity links between parents
+# and segments survive normalization while raw hash shifts do not cause false diffs.
 normalize_stderr() {
   perl - "$1" "$2" <<'PERL' || die "cannot normalize stderr $1"
 use strict;
@@ -538,6 +542,8 @@ use warnings;
 my ($in, $out) = @ARGV;
 open my $ifh, "<", $in or die "open $in: $!\n";
 open my $ofh, ">", $out or die "open $out: $!\n";
+my (%pair_id, %long_id);
+my ($next_pair, $next_long) = (1, 1);
 while (my $s = <$ifh>) {
   next if $s =~ /^autotune: (?:admitted a dispersed window \(spread |a dispersed window \(spread |queued timing retry: contention refused the first window )/;
   next if $s =~ /^autotune-host-load: /;
@@ -548,11 +554,11 @@ while (my $s = <$ifh>) {
   $s =~ s/^(autotune: seeded split: .*: re-derived in )[0-9]+\.[0-9]+ s as /$1<S> s as /;
   $s =~ s/^(autotune: untuned-default in-process control: )(?:[0-9]+\.[0-9]+ ms|refused \(host contention made the sample window unusable\))(\r?\n?)$/$1<CONTROL>$2/;
   $s =~ s/(\| device )[0-9]+\.[0-9]+ MiB(\r?\n?)$/$1<MIB> MiB$2/;
-  $s =~ s/\b(dispersed|timings_retried)=[0-9]+\b/$1=<N>/g;
+  $s =~ s/\bdispersed=[0-9]+\b/dispersed=<N>/g;
   $s =~ s/_pid[0-9]+_n[0-9a-f]+_run([0-9]+)/_pid<PID>_n<NONCE>_run$1/g;
   $s =~ s/\bpid([= ])[0-9]+\b/pid$1<PID>/g;
-  $s =~ s/(?<![0-9a-fA-Z_])[0-9a-f]{8}\/[0-9a-f]{8}(?![0-9a-fA-Z_])/<HASH>\/<HASH>/g;
-  $s =~ s/(?<![0-9a-fA-Z_])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{16,64}(?![0-9a-fA-Z_])/<HASH>/g;
+  $s =~ s{(?<![0-9a-fA-Z_])([0-9a-f]{8}/[0-9a-f]{8})(?![0-9a-fA-Z_])}{"<HASH#" . ($pair_id{$1} //= $next_pair++) . ">"}ge;
+  $s =~ s{(?<![0-9a-fA-Z_])((?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{16,64})(?![0-9a-fA-Z_])}{"<LONGHASH#" . ($long_id{$1} //= $next_long++) . ">"}ge;
   print $ofh $s;
 }
 close $ifh;
@@ -610,13 +616,32 @@ my $terminate_children = sub {
   my ($sig) = @_;
   $stopping = ($sig eq "INT") ? 130 : 143;
   my @pids = keys %running;
-  kill "TERM", @pids if @pids;
-  # Reap every spawned test child before returning so cleanup never races live processes.
+  # Signal each test's isolated process group so spawned descendants (e.g. autotune_pin_dir)
+  # terminate before their workdir and worktree are removed.
+  for my $p (@pids) {
+    kill "TERM", -$p;
+    kill "TERM", $p;
+  }
   while (%running) {
     my $pid = waitpid(-1, 0);
     last if $pid <= 0;
     my $info = delete $running{$pid};
     remove_tree($info->[1]) if $info && -e $info->[1];
+  }
+  for my $p (@pids) {
+    my $tries = 0;
+    while ($tries < 20 && kill(0, -$p)) {
+      select(undef, undef, undef, 0.05);
+      $tries++;
+    }
+    if (kill(0, -$p)) {
+      kill "KILL", -$p;
+      my $kt = 0;
+      while ($kt < 20 && kill(0, -$p)) {
+        select(undef, undef, undef, 0.05);
+        $kt++;
+      }
+    }
   }
   exit $stopping;
 };
@@ -644,6 +669,11 @@ my $reap_one = sub {
   return 1;
 };
 
+# Block INT/TERM across fork until the parent registers the child PID and its process group and
+# the child resets inherited handlers (gh-ocannl-1141).
+my $fork_signals = POSIX::SigSet->new(POSIX::SIGINT(), POSIX::SIGTERM());
+my $old_mask = POSIX::SigSet->new();
+
 while (!$stopping && (@queue || %running)) {
   while (!$stopping && @queue && keys(%running) < $par) {
     my $name = shift @queue;
@@ -654,11 +684,18 @@ while (!$stopping && (@queue || %running)) {
     my $exe = "$bin_dir/$name.exe";
     my @args = @{ $meta_arg{$name} || [] };
     my @envs = @{ $meta_env{$name} || [] };
+    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $fork_signals, $old_mask)
+      or die "block fork signals: $!\n";
     my $pid = fork();
-    die "fork failed: $!\n" unless defined $pid;
+    if (!defined $pid) {
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $old_mask);
+      die "fork failed: $!\n";
+    }
     if ($pid == 0) {
+      POSIX::setpgid(0, 0);
       $SIG{INT} = "DEFAULT";
       $SIG{TERM} = "DEFAULT";
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $old_mask) or POSIX::_exit(126);
       for my $ev (@envs) { $ENV{ $ev->[0] } = $ev->[1]; }
       chdir($wdir) or do { print STDERR "chdir $wdir: $!\n"; POSIX::_exit(126); };
       open STDIN, "<", "/dev/null" or POSIX::_exit(126);
@@ -668,7 +705,10 @@ while (!$stopping && (@queue || %running)) {
       print STDERR "exec $exe: $!\n";
       POSIX::_exit(127);
     }
+    POSIX::setpgid($pid, $pid);
     $running{$pid} = [ $name, $wdir ];
+    POSIX::sigprocmask(POSIX::SIG_SETMASK(), $old_mask)
+      or die "restore parent signal mask: $!\n";
   }
   $reap_one->() if %running;
 }
@@ -739,10 +779,11 @@ side base "$base"
 side head "$head"
 remove_tree
 
-# Count lines that prove a search / tune call ran (structural `autotune: seeded_default:` lines
-# emitted outside a search do not satisfy the empty-trace guard).
+# Count positive evidence that a tune call ran (`autotune-progress:` or `autotune-crown:`).
+# Structural `autotune:` diagnostics (such as `seeded_default:`, `menu:`, `model_default:`) can
+# be emitted without any tune call and do not satisfy the empty-trace guard.
 trace_line_count() {
-  perl -ne '$c++ if /^(?:autotune-progress:|autotune-crown:|autotune: (?!seeded_default:))/; END { print $c + 0, "\n" }' "$1" ||
+  perl -ne '$c++ if /^(?:autotune-progress:|autotune-crown:)/; END { print $c + 0, "\n" }' "$1" ||
     die "cannot count trace lines in $1"
 }
 
@@ -770,7 +811,7 @@ while IFS= read -r t; do
   fi
 done <"$tmp/all.tests"
 if [ "${#empty_tests[@]}" -gt 0 ]; then
-  die "empty tuner trace (no search autotune/autotune-progress/autotune-crown line): ${empty_tests[*]}"
+  die "empty tuner trace (no autotune-progress or autotune-crown line): ${empty_tests[*]}"
 fi
 
 rc=0

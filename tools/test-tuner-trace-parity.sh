@@ -134,6 +134,7 @@ let () =
     Printf.eprintf "autotune: queued timing retry: contention refused the first window (5 samples)\n");
   Printf.eprintf "autotune: candidate_one: 1.0000 ms (digest %s/%s)\n" h1 h2;
   Printf.eprintf "autotune: candidate_two: 2.0000 ms (digest %s/%s)\n" h2 h1;
+  Printf.eprintf "autotune: F_saved[2 segs from %s/%s]+seg0:Unroll: 0.9000 ms\n" h1 h2;
   Printf.eprintf "autotune: structural digest %s artifact_pid%d_n%04x_run1 pid=%d\n" h32 (1000 + n) (0xa000 + n) (1000 + n);
   Printf.eprintf "autotune: W_preset[bs=cfg]: compile compiled in 0.%03d s (lower 0.001, transform 0.002, codegen 0.003, device 0.%03d, link 0.001; 1 of 1 kernels compiled, 0 reused)\n" (10 + n) (5 + n);
   Printf.eprintf "autotune: baseline: compile lowered in 0.%03d s (lower 0.001, transform 0.000, codegen 0.000, device none, link 0.000; 0 of 0 kernels compiled, 0 reused)\n" (1 + n);
@@ -142,7 +143,7 @@ let () =
   else
     Printf.eprintf "autotune: untuned-default in-process control: refused (host contention made the sample window unusable)\n";
   Printf.eprintf "autotune: census after W_preset[bs=cfg]: pools 0 live | device 0.%d MiB\n" (n mod 9);
-  Printf.eprintf "autotune-progress: wall_s=%d.%d event=search_done routine=\"r_a\" elapsed_s=0.%d outcome=searched timed=2 contended=0 timings_retried=%d dispersed=%d attempts=2 compile_s=0.%d timing_s=0.%d best_ms=1.0000 best=\"candidate_one\"\n" n (n mod 10) (n mod 10) (n mod 2) (n mod 3) (n mod 10) (n mod 10);
+  Printf.eprintf "autotune-progress: wall_s=%d.%d event=search_done routine=\"r_a\" elapsed_s=0.%d outcome=searched timed=2 contended=0 timings_retried=0 dispersed=%d attempts=2 compile_s=0.%d timing_s=0.%d best_ms=1.0000 best=\"candidate_one\"\n" n (n mod 10) (n mod 10) (n mod 3) (n mod 10) (n mod 10);
   Printf.eprintf "autotune-crown: routine=\"r_a\" outcome=searched crowned=\"candidate_one\" best_ms=1.0000\n"
 EOF
 cat >"$ops/tuner_beta".ml <<'EOF'
@@ -197,6 +198,12 @@ variant plan_changed "$ops/tuner_alpha" .ml \
 variant unbatched_ctrl "$ops/tuner_alpha" .ml \
   's/if n mod 2 = 1 then\n    Printf\.eprintf "autotune: untuned-default in-process control:[^\n]+\n  else\n    Printf\.eprintf "autotune: untuned-default in-process control:[^\n]+/Printf.eprintf "autotune: untuned-default in-process control: refused (queued calibration measured no batch within the target)\\n";/' \
   'untuned-default control hits non-contention refusal' || fixture_ok=0
+variant parent_swapped "$ops/tuner_alpha" .ml \
+  's/F_saved\[2 segs from %s\/%s\]\+seg0:Unroll: 0\.9000 ms\\n" h1 h2;/F_saved[2 segs from %s\/%s]+seg0:Unroll: 0.9000 ms\\n" h2 h1;/' \
+  'swap F_saved parent digest tag in trace only' || fixture_ok=0
+variant retried_changed "$ops/tuner_alpha" .ml \
+  's/timings_retried=0/timings_retried=1/' \
+  'change deterministic timings_retried count on cc' || fixture_ok=0
 variant stdout_diff "$ops/tuner_alpha" .ml \
   's/alpha ok:/alpha ok wall_s=1.0:/' \
   'change stdout with a wall_s-looking token' || fixture_ok=0
@@ -242,6 +249,22 @@ let () =
 EOF
   commit structural_only 'alpha emits only structural seeded_default diagnostic'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
+  cat >"$ops/tuner_alpha".ml <<'EOF'
+let _ = Scripted_search.marker
+let () =
+  print_endline "alpha menu only";
+  prerr_endline "autotune: menu: the per-unit cap (32) trimmed 4 candidates"
+EOF
+  commit menu_only 'alpha emits only autotune: menu: structural diagnostic'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >"$ops/tuner_alpha".ml <<'EOF'
+let _ = Scripted_search.marker
+let () =
+  print_endline "alpha model_default only";
+  prerr_endline "autotune: model_default: placement search picked default"
+EOF
+  commit model_default_only 'alpha emits only autotune: model_default: structural diagnostic'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
   cat >>"$ops/dune" <<'EOF'
 (rule
  (alias block_str_note)
@@ -259,12 +282,24 @@ let () =
   let oc = open_out (Sys.getenv "TUNER_PARITY_SLEEPER_PID") in
   Printf.fprintf oc "%d\n" (Unix.getpid ());
   close_out oc;
-  Unix.sleep 30;
+  (* Spawn a sleeping grandchild in the same process group (models Fresh_process.run in
+     autotune_pin_dir) and record its PID so the harness checks descendant cleanup too. *)
+  let gpid =
+    match Unix.fork () with
+    | 0 ->
+        let goc = open_out (Sys.getenv "TUNER_PARITY_GRANDCHILD_PID") in
+        Printf.fprintf goc "%d\n" (Unix.getpid ());
+        close_out goc;
+        Unix.sleep 30;
+        exit 0
+    | p -> p
+  in
+  ignore (Unix.waitpid [] gpid);
   prerr_endline "autotune-crown: routine=\"r_a\" outcome=searched crowned=\"baseline\" best_ms=1.0000"
 EOF
   perl -0777 -pe 's/\(libraries scripted_search\)/(libraries unix scripted_search)/' "$ops/dune" >"$TMP/v" &&
     mv "$TMP/v" "$ops/dune" &&
-  commit sleeper 'alpha sleeps 30s to test signal forwarding'; } || fixture_ok=0
+  commit sleeper 'alpha spawns a sleeping grandchild to test process-group cancellation'; } || fixture_ok=0
 variant broken "$ops/tuner_alpha" .ml 's/^let _ = Scripted_search\.marker/let = broken/' \
   'alpha fails to compile' || fixture_ok=0
 variant noconfig "$ops/dune" '' 's/\(copy_files[^\n]+\n//' 'drop ocannl_config copy' || fixture_ok=0
@@ -275,7 +310,7 @@ variant liar_log "$cfg/ocannl_read_config" .ml \
 variant baddune "$ops/dune" '' 's/$/\n(unclosed/' 'unbalanced dune file' || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl stdout_diff status_diff added_test empty_tests silent_both structural_only block_str sleeper broken noconfig liar_backend liar_log baddune; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -291,6 +326,7 @@ export TUNER_PARITY_FIXTURE_CLOCK_B=$TMP/clock_b
 export TUNER_PARITY_PLAIN_RAN=$TMP/plain_ran
 export TUNER_PARITY_NOISE_RAN=$TMP/noise_ran
 export TUNER_PARITY_SLEEPER_PID=$TMP/sleeper_pid
+export TUNER_PARITY_GRANDCHILD_PID=$TMP/grandchild_pid
 
 out="$TMP/out" err="$TMP/err"
 run_with() { # SUBJECT ARG...
@@ -385,11 +421,13 @@ leg1() {
   has "normalizes seeded split re-derivation wall time and keeps plan" "$TMP/kept1/head/tuner_alpha.stderr" \
     'autotune: seeded split: x: re-derived in <S> s as F_seeded[1 seg]'
   has "narrow normalizer preserves candidate labels and scripted best_ms" "$TMP/kept1/head/tuner_alpha.stderr" \
-    'autotune: candidate_one: 1.0000 ms (digest <HASH>/<HASH>)'
+    'autotune: candidate_one: 1.0000 ms (digest <HASH#1>)'
+  has "narrow normalizer preserves parent digest identity across lines" "$TMP/kept1/head/tuner_alpha.stderr" \
+    'autotune: F_saved[2 segs from <HASH#1>]+seg0:Unroll: 0.9000 ms'
   has "narrow normalizer preserves device none vs numeric device_s" "$TMP/kept1/head/tuner_alpha.stderr" \
     'autotune: baseline: compile lowered in <S> s (lower <S>, transform <S>, codegen <S>, device none, link <S>; 0 of 0 kernels compiled, 0 reused)'
   has "narrow normalizer normalizes pids and hashes" "$TMP/kept1/head/tuner_alpha.stderr" \
-    'autotune: structural digest <HASH> artifact_pid<PID>_n<NONCE>_run1 pid=<PID>'
+    'autotune: structural digest <LONGHASH#1> artifact_pid<PID>_n<NONCE>_run1 pid=<PID>'
   has "narrow normalizer normalizes census device MiB" "$TMP/kept1/head/tuner_alpha.stderr" \
     'autotune: census after W_preset[bs=cfg]: pools 0 live | device <MIB> MiB'
   lacks "host-contention dispersed line dropped" "$TMP/kept1/head/tuner_alpha.stderr" 'admitted a dispersed window'
@@ -441,8 +479,8 @@ leg2() {
   expect_rc "planted candidate reorder (trace-only)" 1
   has_sub "names tuner_alpha as DIFFERS (stderr)" "$err" 'tuner-trace-parity: DIFFERS  tuner_alpha (exit 0 at base, 0 at head; stderr)'
   has_sub "tuner_beta stays SAME" "$err" 'tuner-trace-parity: SAME     tuner_beta (exit 0,'
-  has "diff removes candidate_one before candidate_two" "$out" '-autotune: candidate_one: 1.0000 ms (digest <HASH>/<HASH>)'
-  has "diff adds candidate_one after candidate_two" "$out" '+autotune: candidate_one: 1.0000 ms (digest <HASH>/<HASH>)'
+  has "diff removes candidate_one before candidate_two" "$out" '-autotune: candidate_one: 1.0000 ms (digest <HASH#1>)'
+  has "diff adds candidate_one after candidate_two" "$out" '+autotune: candidate_one: 1.0000 ms (digest <HASH#2>)'
   has "diff header carries no mtime" "$out" '--- base/tuner_alpha.stderr'
   has "verdict counts 1 of 2 differing" "$err" \
     "tuner-trace-parity: 1 of 2 test(s) differ between $(short base) and $(short reordered) (backend cc; 1 DIFFERS, 0 ADDED, 0 REMOVED; 3 expected-noise skipped)"
@@ -463,6 +501,16 @@ leg2() {
   run base unbatched_ctrl
   expect_rc "non-contention control refusal remains visible" 1
   has "diff shows unbatched refusal" "$out" '+autotune: untuned-default in-process control: refused (queued calibration measured no batch within the target)'
+  untouched
+
+  run base parent_swapped
+  expect_rc "swapped F_saved parent digest identity is caught (trace-only)" 1
+  has "diff shows F_saved parent moved from <HASH#1> to <HASH#2>" "$out" '+autotune: F_saved[2 segs from <HASH#2>]+seg0:Unroll: 0.9000 ms'
+  untouched
+
+  run base retried_changed
+  expect_rc "changed deterministic timings_retried count on cc is caught (trace-only)" 1
+  has_sub "diff shows timings_retried=1" "$out" 'timings_retried=1'
   untouched
 
   # Hook environment isolation (GIT_DIR/GIT_WORK_TREE).
@@ -539,6 +587,16 @@ leg4() {
   run structural_only structural_only
   expect_rc "structural seeded_default line alone does not satisfy search-trace guard" 2 'tuner-trace-parity: empty tuner trace'
   has_sub "names tuner_alpha for structural-only refusal" "$err" 'tuner_alpha'
+  untouched
+
+  run menu_only menu_only
+  expect_rc "structural autotune: menu: line alone does not satisfy search-trace guard" 2 'tuner-trace-parity: empty tuner trace'
+  has_sub "names tuner_alpha for menu-only refusal" "$err" 'tuner_alpha'
+  untouched
+
+  run model_default_only model_default_only
+  expect_rc "structural autotune: model_default: line alone does not satisfy search-trace guard" 2 'tuner-trace-parity: empty tuner trace'
+  has_sub "names tuner_alpha for model_default-only refusal" "$err" 'tuner_alpha'
   untouched
 
   printf '# comment\n\ntuner_beta\n' >"$TMP/only_beta"
@@ -647,19 +705,20 @@ harness_leg_run '6: dirty checkout, usage errors, --out destination kinds, and r
 
 leg7() {
   fixture || return
-  rm -f "$TUNER_PARITY_SLEEPER_PID"
+  rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID"
   TMPDIR="$TMP/subject-tmp" "$subject" -C "$R" sleeper sleeper >"$out" 2>"$err" &
-  local spid=$! waited=0 child_pid=
-  while [ "$waited" -lt 100 ]; do
-    if [ -s "$TUNER_PARITY_SLEEPER_PID" ]; then
+  local spid=$! waited=0 child_pid= gchild_pid=
+  while [ "$waited" -lt 150 ]; do
+    if [ -s "$TUNER_PARITY_SLEEPER_PID" ] && [ -s "$TUNER_PARITY_GRANDCHILD_PID" ]; then
       child_pid=$(cat "$TUNER_PARITY_SLEEPER_PID")
+      gchild_pid=$(cat "$TUNER_PARITY_GRANDCHILD_PID")
       break
     fi
     sleep 0.1
     waited=$((waited + 1))
   done
-  if [ -n "$child_pid" ]; then
-    report 0 "sleeper child started (pid $child_pid)"
+  if [ -n "$child_pid" ] && [ -n "$gchild_pid" ]; then
+    report 0 "sleeper child ($child_pid) and grandchild ($gchild_pid) started"
     kill -TERM "$spid" 2>/dev/null || :
     rc=0
     wait "$spid" || rc=$?
@@ -671,13 +730,91 @@ leg7() {
     else
       report 0 "TERM terminated and reaped the sleeping test child"
     fi
+    if kill -0 "$gchild_pid" 2>/dev/null; then
+      kill -KILL "$gchild_pid" 2>/dev/null || :
+      report 1 "TERM terminated the sleeping grandchild process" "grandchild $gchild_pid still alive"
+    else
+      report 0 "TERM terminated the sleeping grandchild process"
+    fi
   else
     kill -TERM "$spid" 2>/dev/null || :
     wait "$spid" 2>/dev/null || :
-    report 1 "sleeper child started" "pid file never appeared"
+    report 1 "sleeper child and grandchild started" "pid files never appeared"
+  fi
+  untouched
+
+  # Fork-window cancellation control (gh-ocannl-1141): wait briefly after fork() in the parent
+  # so the child has exec'd and published its PID, then inject TERM BEFORE %running{$pid} is
+  # recorded. With POSIX::sigprocmask intact, TERM is deferred until the parent registers the
+  # child and its pgid, so the child and grandchild are terminated and reaped.
+  local m_fork m_nomask fchild
+  m_fork=$(mutated forkwin \
+    '    POSIX::setpgid($pid, $pid);' \
+    '    select(undef, undef, undef, 0.3); kill "TERM", $$; POSIX::setpgid($pid, $pid);') ||
+    { harness_abandon "cannot write fork-window probe"; return; }
+  rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID"
+  run_with "$m_fork" sleeper sleeper
+  if [ "$rc" = 2 ] || [ "$rc" = 143 ]; then
+    report 0 "masked fork-window TERM stops cleanly without hanging (exit $rc)"
+  else
+    report 1 "masked fork-window TERM stops cleanly without hanging" "exited $rc"
+  fi
+  if [ -s "$TUNER_PARITY_SLEEPER_PID" ]; then
+    fchild=$(cat "$TUNER_PARITY_SLEEPER_PID")
+    if kill -0 "$fchild" 2>/dev/null; then
+      kill -KILL -"$fchild" "$fchild" 2>/dev/null || :
+      report 1 "masked fork-window TERM leaves no orphaned test child" "child $fchild still alive"
+    else
+      report 0 "masked fork-window TERM terminated and reaped child $fchild started before TERM"
+    fi
+  else
+    report 0 "masked fork-window TERM left no orphaned test child"
+  fi
+  if [ -s "$TUNER_PARITY_GRANDCHILD_PID" ] && kill -0 "$(cat "$TUNER_PARITY_GRANDCHILD_PID")" 2>/dev/null; then
+    fchild=$(cat "$TUNER_PARITY_GRANDCHILD_PID")
+    kill -KILL "$fchild" 2>/dev/null || :
+    report 1 "masked fork-window TERM leaves no orphaned grandchild" "grandchild $fchild still alive"
+  else
+    report 0 "masked fork-window TERM leaves no orphaned grandchild"
+  fi
+  untouched
+
+  # Negative control: removing the signal block before fork lets that exact TERM fire before
+  # %running{$pid} is set, orphaning the running child.
+  m_nomask=$(mutated nomask \
+    '    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $fork_signals, $old_mask)' \
+    '    1') ||
+    { harness_abandon "cannot write nomask mutant"; return; }
+  harness_line_mutant "$m_nomask" "$m_nomask.2" \
+    '    POSIX::setpgid($pid, $pid);' \
+    '    select(undef, undef, undef, 0.3); kill "TERM", $$; POSIX::setpgid($pid, $pid);' &&
+    mv "$m_nomask.2" "$m_nomask" && chmod +x "$m_nomask" ||
+    { harness_abandon "cannot inject fork-window TERM into nomask mutant"; return; }
+  rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID"
+  run_with "$m_nomask" sleeper sleeper
+  # Wait briefly for the orphaned sleeper to write its PID file, proving the unmasked window leaks.
+  waited=0
+  while [ "$waited" -lt 30 ] && [ ! -s "$TUNER_PARITY_SLEEPER_PID" ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if [ -s "$TUNER_PARITY_SLEEPER_PID" ]; then
+    fchild=$(cat "$TUNER_PARITY_SLEEPER_PID")
+    if kill -0 "$fchild" 2>/dev/null; then
+      report 0 "unmasked fork-window mutant orphans the test child (proves mask is load-bearing)"
+      kill -KILL -"$fchild" "$fchild" 2>/dev/null || :
+    else
+      report 1 "unmasked fork-window mutant orphans the test child (proves mask is load-bearing)" "child $fchild already exited"
+    fi
+  else
+    report 1 "unmasked fork-window mutant orphans the test child (proves mask is load-bearing)" "no orphan pid recorded"
+  fi
+  if [ -s "$TUNER_PARITY_GRANDCHILD_PID" ]; then
+    fchild=$(cat "$TUNER_PARITY_GRANDCHILD_PID")
+    kill -KILL "$fchild" 2>/dev/null || :
   fi
   untouched
 }
-harness_leg_run '7: TERM forwards cancellation to active test pool, reaps children, and cleans worktree' leg7
+harness_leg_run '7: TERM forwards to process groups (reaping descendants) and masks the fork window (gh-ocannl-1141)' leg7
 
 finish
