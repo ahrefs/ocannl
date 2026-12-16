@@ -4866,6 +4866,23 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     helpers can be missed. It neither proves runtime coverage nor infers which GPU can run a leg.
     `tools/test-affected-tests.sh`'s GPU-gated reach leg pins a changed function's callers,
     CPU and unrelated controls, stanza-local markers and a disabled-discovery negative control.
+  - `affected --targets-out FILE` writes the directly reached aliases (the first tier, filtered by
+    `--gpu-gated` when that flag is also given) as a targets file (`#` header comment plus one bare
+    `@alias` per line) from the same invocation that prints the full list on stdout (gh-ocannl-2882),
+    avoiding both a second probe run and shell-redirection files left behind on a refusal or an
+    `INCOMPLETE` verdict. Relative paths resolve from the caller's working directory (through
+    `tools/test-run.sh affected` as well as direct `tools/affected-tests.sh`). Destination kinds are
+    a closed allowlist checked by `lstat` pre-flight and again before atomic same-directory `rename`:
+    only an absent path in an existing writable directory or an existing regular file is written;
+    symlinks, directories, FIFOs, devices, sockets, and descriptor paths (`-`, `/dev/fd/...`,
+    `/proc/.../fd/...`) refuse with exit 2 and leave the destination untouched. On an `INCOMPLETE`
+    verdict (exit 3, `UNMAPPED` path) the file is not written so an incomplete tier cannot read as a
+    complete one. Each `slow-` alias printed on stdout is also reported on stderr as
+    `affected: slow: @ALIAS: <backend>` while stdout remains bare `@alias` lines: the sorted
+    comma-joined `; ocannl-backend:` backend(s) or `none`, `any` for `(deps ... (env_var
+    OCANNL_BACKEND))`, delegated from a pure `(diff ...)` rule to its producer rule or from an
+    `(alias ...)` aggregator to its literal `(alias ...)` deps, and `unknown` whenever missing,
+    malformed, contradictory or unmodeled — never guessed from the alias name.
   - An otherwise ownerless module maps to an OS-gated directory's stanzas when every
     stanza has a literal `%{system}` equality guard that is false in Dune's current context
     (gh-ocannl-2413). Concrete rule readers still count toward reach. Ancestor includes, mixed directories

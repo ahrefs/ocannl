@@ -84,11 +84,15 @@
 #   tools/test-run.sh lock-status [RUN|last]          # idle/held; exits 0/3 (2 error)
 #   tools/test-run.sh idle                             # 0 idle, 3 locked, 2 unreadable
 #                                                     # snapshot, not a reservation
-#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--why ALIAS|all] [--harnesses] --since BASE | REV | REV..REV | --files PATH...
+#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all] [--harnesses] --since BASE | REV | REV..REV | --files PATH...
 #                                                      # (REV and REV..REV are positional:
 #                                                      # --since takes no range)
 #                                                      # the per-test aliases a change reaches,
 #                                                      # link-only ones last; runs none;
+#                                                      # --targets-out writes the direct tier
+#                                                      # atomically for --targets-file;
+#                                                      # each slow- alias reports its backend
+#                                                      # on stderr;
 #                                                      # --why explains one on stderr;
 #                                                      # --harnesses prints the harness
 #                                                      # commands instead, without dune
@@ -5140,11 +5144,45 @@ case $sub in
     # `--harnesses` (gh-ocannl-1900) and `--harness-census` (gh-ocannl-2342)
     # read the shell harnesses' own text and ask dune nothing, so they neither
     # contend for `_build` nor need a dune: no query lock, no dune selected.
-    # Read as the helper reads them, anywhere before a `--`.
+    # Read as the helper reads them, anywhere before a `--`, and resolve a
+    # relative `--targets-out` path against the caller's directory (since this
+    # script already cd'd to the repo root).
     aff_dune=1
-    for aff_arg in "$@"; do
-      case $aff_arg in --) break ;; --harnesses | --harness-census | --harness-census=*) aff_dune=0 ;; esac
+    aff_args=()
+    aff_seen_dd=0
+    while [ $# -gt 0 ]; do
+      if [ "$aff_seen_dd" = 1 ]; then
+        aff_args+=("$1"); shift; continue
+      fi
+      case $1 in
+        --) aff_seen_dd=1; aff_args+=("$1"); shift ;;
+        --harnesses | --harness-census | --harness-census=*)
+          aff_dune=0; aff_args+=("$1"); shift ;;
+        --targets-out)
+          if [ $# -ge 2 ]; then
+            aff_v=$2
+            case $aff_v in
+              '' | - | /* | [A-Za-z]:[/\\]*) ;;
+              *) aff_v=$caller_pwd/$aff_v ;;
+            esac
+            aff_args+=("$1" "$aff_v"); shift 2
+          else
+            aff_args+=("$1"); shift
+          fi ;;
+        --targets-out=?*)
+          aff_v=${1#--targets-out=}
+          case $aff_v in
+            - | /* | [A-Za-z]:[/\\]*) ;;
+            *) aff_v=$caller_pwd/$aff_v ;;
+          esac
+          aff_args+=("--targets-out=$aff_v"); shift ;;
+        --why | --since)
+          if [ $# -ge 2 ]; then aff_args+=("$1" "$2"); shift 2
+          else aff_args+=("$1"); shift; fi ;;
+        *) aff_args+=("$1"); shift ;;
+      esac
     done
+    set -- ${aff_args[@]+"${aff_args[@]}"}
     if [ "$aff_dune" = 1 ]; then
       hold_query_lock "$@"
       select_dune

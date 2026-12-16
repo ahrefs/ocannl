@@ -3879,6 +3879,354 @@ DUNE
   repo=$saved_repo
 fi
 
+if harness_leg 'targets-out and slow- alias backends'; then
+  saved_repo=$repo
+  repo=$TMP/targets-slow-project
+  mkdir -p "$repo/tools" "$repo/lib" "$repo/tests" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/test-run.sh" "$repo/tools/" || exit 2
+  while IFS= read -r rel; do
+    mkdir -p "$repo/$(dirname "$rel")" && cp "$HERE/../$rel" "$repo/$rel" || exit 2
+  done < <(sed -n 's/^\. \([A-Za-z0-9_./-]*\)$/\1/p' "$HERE/test-run.sh")
+  printf '(lang dune 3.20)\n' >"$repo/dune-project"
+  (cd "$repo/lib" && printf '(library (name slow_core) (modules slow_core))\n' >dune)
+  printf 'let used = 1\nlet other = 2\n' >"$repo/lib/slow_core.ml"
+  cat >"$repo/tests/dune" <<'DUNE'
+(test (name direct_run) (modules direct_run) (libraries slow_core))
+(test (name link_run) (modules link_run) (libraries slow_core))
+(executable (name ship_arm_runner) (modules ship_arm_runner) (libraries slow_core))
+(rule
+ (alias slow-tune_ship_arm)
+ (deps (env_var OCANNL_BACKEND))
+ (action (run %{exe:ship_arm_runner.exe})))
+(rule
+ (alias slow-env_nested)
+ (deps (:cfg (env_var OCANNL_BACKEND)))
+ (action (run %{exe:ship_arm_runner.exe})))
+(rule
+ ; ocannl-backend: cc -- CPU pinned slow rule
+ (alias slow-cc_only)
+ (action (run %{exe:ship_arm_runner.exe})))
+(rule
+ ; ocannl-backend: none -- links no backend at run time
+ (alias slow-none_only)
+ (action (run %{exe:ship_arm_runner.exe})))
+(rule
+ ; ocannl-backend: hip, cuda -- AMD and NVIDIA GPU backends
+ (alias slow-multi_gpu)
+ (action (run %{exe:ship_arm_runner.exe})))
+(executable
+ ; ocannl-backend: hip -- wrong stanza must be ignored when rule declares backend
+ (name rule_beats_exe)
+ (modules rule_beats_exe)
+ (libraries slow_core))
+(rule
+ ; ocannl-backend: metal -- rule owns the backend declaration
+ (alias slow-rule_beats_exe)
+ (action (run %{exe:rule_beats_exe.exe})))
+(executable
+ ; ocannl-backend: hip -- wrong stanza alone must never supply a backend
+ (name exe_only_unreadable)
+ (modules exe_only_unreadable)
+ (libraries slow_core))
+(rule
+ (alias slow-exe_only_unreadable)
+ (action (run %{exe:exe_only_unreadable.exe})))
+(executable (name two_rule) (modules two_rule) (libraries slow_core))
+(rule
+ ; ocannl-backend: multidev_cc -- producer rule owns declaration for golden diff pair
+ (target two_rule.actual)
+ (action (with-stdout-to %{target} (run %{exe:two_rule.exe}))))
+(rule
+ (alias slow-two_rule)
+ (action (diff two_rule.expected two_rule.actual)))
+(alias
+ (name slow-agg_widen)
+ (deps
+  (alias slow-none_only)
+  (alias slow-tune_ship_arm)))
+(rule
+ (alias slow-undeclared)
+ (action (run %{exe:ship_arm_runner.exe})))
+(rule
+ ; ocannl-backend: metl -- typo in backend vocabulary
+ (alias slow-bad_marker)
+ (action (run %{exe:ship_arm_runner.exe})))
+(rule
+ ; ocannl-backend: cc -- contradictory with env_var declaration
+ (alias slow-both_decl)
+ (deps (env_var OCANNL_BACKEND))
+ (action (run %{exe:ship_arm_runner.exe})))
+(executable (name link_slow) (modules link_slow) (libraries slow_core))
+(rule
+ (alias slow-link_only_any)
+ (deps (env_var OCANNL_BACKEND))
+ (action (run %{exe:link_slow.exe})))
+DUNE
+  for f in direct_run ship_arm_runner rule_beats_exe exe_only_unreadable two_rule; do
+    printf 'let () = ignore Slow_core.used\n' >"$repo/tests/$f.ml"
+  done
+  for f in link_run link_slow; do
+    printf 'let () = ignore Slow_core.other\n' >"$repo/tests/$f.ml"
+  done
+  : >"$repo/tests/two_rule.expected"
+  git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
+  printf 'let used = 10\nlet other = 2\n' >"$repo/lib/slow_core.ml"
+
+  # 1. Baseline without --targets-out: stdout stays bare @alias lines, slow- backends on stderr.
+  affected HEAD
+  cp "$out" "$TMP/ts-base-out"
+  direct_aliases=(
+    @tests/runtest-direct_run
+    @tests/slow-agg_widen
+    @tests/slow-bad_marker
+    @tests/slow-both_decl
+    @tests/slow-cc_only
+    @tests/slow-env_nested
+    @tests/slow-exe_only_unreadable
+    @tests/slow-multi_gpu
+    @tests/slow-none_only
+    @tests/slow-rule_beats_exe
+    @tests/slow-tune_ship_arm
+    @tests/slow-two_rule
+    @tests/slow-undeclared
+  )
+  all_aliases=(
+    "${direct_aliases[@]}"
+    @tests/runtest-link_run
+    @tests/slow-link_only_any
+  )
+  expect 'baseline full list includes both direct and link-only aliases as bare operands' 0 "${all_aliases[@]}"
+  cat >"$TMP/ts-want-slow" <<'WANT'
+affected: slow: @tests/slow-agg_widen: any
+affected: slow: @tests/slow-bad_marker: unknown
+affected: slow: @tests/slow-both_decl: unknown
+affected: slow: @tests/slow-cc_only: cc
+affected: slow: @tests/slow-env_nested: any
+affected: slow: @tests/slow-exe_only_unreadable: unknown
+affected: slow: @tests/slow-link_only_any: any
+affected: slow: @tests/slow-multi_gpu: cuda,hip
+affected: slow: @tests/slow-none_only: none
+affected: slow: @tests/slow-rule_beats_exe: metal
+affected: slow: @tests/slow-tune_ship_arm: any
+affected: slow: @tests/slow-two_rule: multidev_cc
+affected: slow: @tests/slow-undeclared: unknown
+WANT
+  grep '^affected: slow: ' "$err" >"$TMP/ts-got-slow" || true
+  if cmp -s "$TMP/ts-want-slow" "$TMP/ts-got-slow"; then
+    report 0 'every slow- alias reports its declared backend (marker, env_var, pair, aggregator, or unknown; never name-guessed)'
+  else
+    report 1 'every slow- alias reports its declared backend (marker, env_var, pair, aggregator, or unknown; never name-guessed)' \
+      "$(diff -u "$TMP/ts-want-slow" "$TMP/ts-got-slow")"
+  fi
+
+  # 2. --targets-out writes exactly the direct tier from the same full invocation; stdout is byte-identical.
+  tfile=$TMP/ts-direct.targets
+  rm -f "$tfile"
+  affected --targets-out "$tfile" HEAD
+  printf '%s\n' "${direct_aliases[@]}" >"$TMP/ts-want-direct"
+  if [ "$rc" = 0 ] && cmp -s "$TMP/ts-base-out" "$out" && [ -f "$tfile" ] &&
+     head -n 1 "$tfile" | grep -q '^# affected: direct tier ' &&
+     grep -v '^#' "$tfile" | cmp -s - "$TMP/ts-want-direct"; then
+    report 0 '--targets-out writes exactly the direct tier while keeping stdout byte-identical to the full list'
+  else
+    report 1 '--targets-out writes exactly the direct tier while keeping stdout byte-identical to the full list' \
+      "exit $rc; file: $(cat "$tfile" 2>&1)"
+  fi
+
+  # 3. Existing regular file is replaced atomically; relative path works through test-run.sh affected.
+  caller_sub=$TMP/ts-caller-sub
+  mkdir -p "$caller_sub" || exit 2
+  printf 'stale-content\n' >"$caller_sub/rel.targets"
+  rc=0
+  (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out rel.targets HEAD) >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 0 ] && cmp -s "$TMP/ts-base-out" "$out" &&
+     grep -v '^#' "$caller_sub/rel.targets" | cmp -s - "$TMP/ts-want-direct" &&
+     [ ! -e "$repo/rel.targets" ]; then
+    report 0 'test-run.sh affected resolves relative --targets-out from caller cwd and replaces an existing regular file'
+  else
+    report 1 'test-run.sh affected resolves relative --targets-out from caller cwd and replaces an existing regular file' \
+      "exit $rc; file: $(cat "$caller_sub/rel.targets" 2>&1); stderr: $(tail -n 5 "$err" | tr '\n' '|')"
+  fi
+
+  # 4. --referenced-only omits link-only slow- aliases from both stdout and slow- stderr lines.
+  affected --referenced-only HEAD
+  if [ "$rc" = 0 ] && ! grep -q '@tests/slow-link_only_any' "$out" &&
+     ! grep -q '^affected: slow: @tests/slow-link_only_any' "$err"; then
+    report 0 '--referenced-only omits link-only slow- aliases from stdout and affected: slow: lines'
+  else
+    report 1 '--referenced-only omits link-only slow- aliases from stdout and affected: slow: lines' \
+      "exit $rc; stderr: $(grep '^affected: slow:' "$err" | tr '\n' '|')"
+  fi
+
+  # 5. INCOMPLETE / UNMAPPED (exit 3) refuses to write --targets-out (absent stays absent; existing untouched).
+  inc_new=$TMP/ts-inc-new.targets
+  inc_old=$TMP/ts-inc-old.targets
+  rm -f "$inc_new"
+  printf 'keep-me\n' >"$inc_old"
+  affected --targets-out "$inc_new" --files nowhere/ghost.ml
+  inc_ok=1
+  if [ "$rc" = 3 ] && [ ! -e "$inc_new" ] && grep -q 'list is INCOMPLETE.*not writing' "$err" &&
+     alias_reader_completed && [ "$verdict" = incomplete ]; then
+    affected --targets-out "$inc_old" --files nowhere/ghost.ml
+    if [ "$rc" = 3 ] && [ "$(cat "$inc_old")" = keep-me ] && alias_reader_completed && [ "$verdict" = incomplete ]; then
+      report 0 'INCOMPLETE / UNMAPPED (exit 3) refuses to write --targets-out, leaving absent absent and existing untouched'
+    else inc_ok=0; fi
+  else inc_ok=0; fi
+  [ "$inc_ok" = 1 ] || report 1 'INCOMPLETE / UNMAPPED (exit 3) refuses to write --targets-out, leaving absent absent and existing untouched' \
+    "exit $rc; new_exists=$([ -e "$inc_new" ] && echo yes || echo no); old=$(cat "$inc_old" 2>&1); stderr: $(tail -n 4 "$err" | tr '\n' '|')"
+
+  # 6. Closed destination-kind refusals (exit 2, stdout empty, destinations untouched, no temp files left).
+  dest_dir=$TMP/ts-dest-kinds
+  mkdir -p "$dest_dir/sub" || exit 2
+  printf 'real-target\n' >"$dest_dir/real.txt"
+  ln -s "$dest_dir/real.txt" "$dest_dir/live-link" || exit 2
+  ln -s "$dest_dir/missing.txt" "$dest_dir/dangling-link" || exit 2
+  mkfifo "$dest_dir/named.fifo" || exit 2
+  dest_ok=1 dest_detail=
+  for spec in \
+    "$dest_dir/no-such-parent/out.targets|parent directory" \
+    "$dest_dir/sub|refusing directory" \
+    "$dest_dir/sub/|ends with" \
+    "$dest_dir/live-link|refusing symlink" \
+    "$dest_dir/dangling-link|refusing symlink" \
+    "$dest_dir/named.fifo|refusing FIFO" \
+    "/dev/null|refusing device" \
+    "/dev/fd/1|refusing descriptor path" \
+    "-|is not a file path"; do
+    dpath=${spec%%|*}
+    dwant=${spec#*|}
+    affected --targets-out "$dpath" HEAD
+    if [ "$rc" != 2 ] || [ -s "$out" ] || ! grep -qF -- "$dwant" "$err"; then
+      dest_ok=0
+      dest_detail="$dpath: exit $rc, stdout [$(cat "$out")], stderr [$(tr '\n' '|' <"$err")]"
+      break
+    fi
+  done
+  if [ "$dest_ok" = 1 ] && [ "$(cat "$dest_dir/real.txt")" = real-target ] && [ -L "$dest_dir/live-link" ] &&
+     [ -L "$dest_dir/dangling-link" ] && [ -p "$dest_dir/named.fifo" ] &&
+     [ -z "$(find "$dest_dir" -name '.affected-targets.*')" ]; then
+    report 0 '--targets-out refuses every destination kind outside absent/regular file without modifying it or leaving temp files'
+  else
+    report 1 '--targets-out refuses every destination kind outside absent/regular file without modifying it or leaving temp files' "$dest_detail"
+  fi
+
+  # 7. Option errors: empty value, duplicate, incompatible with --harnesses / --harness-census.
+  opt_ok=1 opt_detail=
+  for spec in \
+    "--targets-out=|--targets-out requires a file" \
+    "--targets-out $TMP/a.t --targets-out $TMP/b.t|--targets-out given twice" \
+    "--harnesses --targets-out $TMP/a.t|--harnesses prints no alias" \
+    "--harness-census --targets-out $TMP/a.t|--harness-census prints no alias"; do
+    oargs=${spec%%|*}
+    owant=${spec#*|}
+    # shellcheck disable=SC2086
+    affected $oargs HEAD
+    if [ "$rc" != 2 ] || [ -s "$out" ] || ! grep -qF -- "$owant" "$err"; then
+      opt_ok=0; opt_detail="$oargs: exit $rc; $(tr '\n' '|' <"$err")"; break
+    fi
+  done
+  if [ "$opt_ok" = 1 ]; then
+    report 0 '--targets-out refuses empty value, duplicate flag, and --harnesses/--harness-census combinations'
+  else
+    report 1 '--targets-out refuses empty value, duplicate flag, and --harnesses/--harness-census combinations' "$opt_detail"
+  fi
+
+  # 8. Negative controls (mutants).
+  # 8a. Leaking link-only aliases into --targets-out must be caught.
+  m_dir_label='negative control: --targets-out writes only direct aliases (not link-only ones)'
+  m_dir_file=$TMP/ts-m-direct.targets
+  rm -f "$m_dir_file"
+  if run_affected_mutant "$m_dir_label" \
+      'my $body = $hdr . join("", map { "$_\n" } @direct_selected);' \
+      'my $body = $hdr . join("", map { "$_\n" } @selected);' \
+      --targets-out "$m_dir_file" HEAD; then
+    if alias_reader_completed && [ "$rc" = 0 ] && [ -f "$m_dir_file" ] &&
+       grep -qxF '@tests/runtest-link_run' "$m_dir_file"; then
+      report_mutant 0 "$m_dir_label"
+    else
+      report_mutant 1 "$m_dir_label" "exit $rc; file: $(cat "$m_dir_file" 2>&1)"
+    fi
+  fi
+  rm -f "$m_dir_file"
+
+  # 8b. Dropping the INCOMPLETE guard must write the file on exit 3 (caught by our control).
+  m_inc_label='negative control: dropping the INCOMPLETE guard writes --targets-out on UNMAPPED'
+  m_inc_file=$TMP/ts-m-inc.targets
+  rm -f "$m_inc_file"
+  if run_affected_mutant "$m_inc_label" \
+      'if (length $targets_out && !$verdict{incomplete}) {' \
+      'if (length $targets_out) {' \
+      --targets-out "$m_inc_file" --files nowhere/ghost.ml; then
+    if alias_reader_completed && [ "$rc" = 3 ] && [ -f "$m_inc_file" ]; then
+      report_mutant 0 "$m_inc_label"
+    else
+      report_mutant 1 "$m_inc_label" "exit $rc; exists=$([ -f "$m_inc_file" ] && echo yes || echo no)"
+    fi
+  fi
+  rm -f "$m_inc_file"
+
+  # 8c. Using stat instead of lstat (without the symlink check) follows a symlink to a regular file and fails to refuse it.
+  m_sym_label='negative control: using stat instead of lstat fails to refuse a symlink destination'
+  ln -sf "$dest_dir/real.txt" "$dest_dir/m-link" || exit 2
+  if run_affected_mutant "$m_sym_label" \
+      'if (lstat($path)) {' \
+      'if (stat($path)) {' \
+      --edit 'die "--targets-out: refusing symlink `$path`\n" if -l _;' '0;' \
+      --noop-refuses 'refusing symlink' \
+      --targets-out "$dest_dir/m-link" HEAD; then
+    if [ "$rc" = 0 ]; then
+      report_mutant 0 "$m_sym_label"
+    else
+      report_mutant 1 "$m_sym_label" "exit $rc; stderr: $(tail -n 3 "$err" | tr '\n' '|')"
+    fi
+  fi
+  rm -f "$dest_dir/m-link"
+
+  # 8d. Disabling env_var detection turns slow-tune_ship_arm from any to unknown.
+  m_ev_label='negative control: disabling env_var reading loses any on slow-tune_ship_arm'
+  if run_affected_mutant "$m_ev_label" \
+      'return 1 if @$x == 2 && $x->[0] eq "env_var" && !ref $x->[1] && $x->[1] eq $name;' \
+      'return 0;' \
+      HEAD; then
+    if alias_reader_completed && [ "$rc" = 0 ] &&
+       grep -qxF 'affected: slow: @tests/slow-tune_ship_arm: unknown' "$err"; then
+      report_mutant 0 "$m_ev_label"
+    else
+      report_mutant 1 "$m_ev_label" "exit $rc; line: $(grep 'slow-tune_ship_arm' "$err" | tr '\n' '|')"
+    fi
+  fi
+
+  # 8e. Disabling marker reading turns slow-cc_only from cc to unknown.
+  m_mk_label='negative control: disabling marker reading loses cc on slow-cc_only'
+  if run_affected_mutant "$m_mk_label" \
+      'my @mbks = map { @$_ } @mfields;' \
+      'my @mbks = ();' \
+      HEAD; then
+    if alias_reader_completed && [ "$rc" = 0 ] &&
+       grep -qxF 'affected: slow: @tests/slow-cc_only: unknown' "$err"; then
+      report_mutant 0 "$m_mk_label"
+    else
+      report_mutant 1 "$m_mk_label" "exit $rc; line: $(grep 'slow-cc_only' "$err" | tr '\n' '|')"
+    fi
+  fi
+
+  # 8f. Disabling alias-stanza delegation turns slow-agg_widen from any to unknown.
+  m_agg_label='negative control: disabling alias aggregator resolution loses any on slow-agg_widen'
+  if run_affected_mutant "$m_agg_label" \
+      'if (@al_stanzas) {' \
+      'if (0) {' \
+      HEAD; then
+    if alias_reader_completed && [ "$rc" = 0 ] &&
+       grep -qxF 'affected: slow: @tests/slow-agg_widen: unknown' "$err"; then
+      report_mutant 0 "$m_agg_label"
+    else
+      report_mutant 1 "$m_agg_label" "exit $rc; line: $(grep 'slow-agg_widen' "$err" | tr '\n' '|')"
+    fi
+  fi
+
+  repo=$saved_repo
+fi
+
 if [ -n "$pending_mutant" ]; then
   report 1 "$pending_mutant" 'no verdict was given for the mutant'
 fi
