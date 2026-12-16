@@ -788,17 +788,27 @@ let sanitize name =
   String.map name ~f:(fun c ->
       if Char.is_alphanum c || Char.equal c '-' || Char.equal c '_' then c else '_')
 
-(* gh-ocannl-755: the autotuner's timing objective, normalized to the spelling the key carries. Read
-   from configuration here the way the numerics and codegen tags read theirs, so a caller that has
-   not resolved a mode of its own keys against the one a search in this process would use. A caller
-   that HAS resolved one — [Autotune.tune] with an explicit [~timing] — passes it instead: the
-   configuration is then not what the times were taken under. A spelling this module does not know
-   is passed through rather than rejected; the setting is validated where it is acted on, and a
-   cache key's job here is only to keep unlike regimes apart. *)
+(* gh-ocannl-755, gh-ocannl-2623: the one parse of the autotuner's timing objective
+   ([autotune_timing]), shared by cache keying ([objective_tag]) and [Autotune] ([configured_timing]
+   / [timing_of_setting]). Read from configuration here the way the numerics and codegen tags read
+   theirs, so a caller that has not resolved a mode of its own keys against the one a search in this
+   process would use, and a malformed value fails everywhere with [Utils.Invalid_config_value]. A
+   caller that HAS resolved one — [Autotune.tune] with an explicit [~timing] — passes it instead:
+   the configuration is then not read. *)
+let timing_objective_expected = "isolated or queued"
+
+let parse_timing_objective s =
+  match String.lowercase (String.strip s) with
+  | "isolated" -> Some `Isolated
+  | "queued" -> Some `Queued
+  | _ -> None
+
+let configured_timing_objective () =
+  Utils.registered_keyword ~arg_name:"autotune_timing" ~expected:timing_objective_expected
+    ~parse:parse_timing_objective
+
 let objective_tag () =
-  sanitize
-    (String.lowercase
-       (String.strip (Utils.get_global_arg ~arg_name:"autotune_timing" ~default:"queued")))
+  match configured_timing_objective () with `Isolated -> "isolated" | `Queued -> "queued"
 
 (* The components of a cache key, in the order they are concatenated. [cache_key_components] renders
    each by an exhaustive match, so a component with no rendering does not compile, and a

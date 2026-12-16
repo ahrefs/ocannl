@@ -452,12 +452,25 @@ val entry_version : int
     search never timed, the entry no longer answers its key. Non-current entries read as misses in
     {!lookup}; the next successful store for that key replaces them. *)
 
+val timing_objective_expected : string
+(** Description of the accepted [autotune_timing] modes, shared by {!configured_timing_objective}
+    and {!Autotune.timing_of_setting} in {!Utils.Invalid_config_value}. *)
+
+val parse_timing_objective : string -> [ `Isolated | `Queued ] option
+(** Parses an [autotune_timing] spelling ([isolated] / [queued], case- and space-insensitive);
+    [None] on anything else. *)
+
+val configured_timing_objective : unit -> [ `Isolated | `Queued ]
+(** The autotuner's configured timing objective ([autotune_timing]), read through
+    {!Utils.registered_keyword}; raises {!Utils.Invalid_config_value} naming [autotune_timing] and
+    its accepted modes on any other spelling. *)
+
 val objective_tag : unit -> string
 (** The autotuner's configured timing objective ([autotune_timing]), normalized to the spelling a
     cache key carries (gh-ocannl-755). What {!resolve_regime} uses when its caller supplies none —
     so a caller with no resolved mode of its own keys against the one a search in this process would
-    use, rather than restating a default that could drift. An unknown spelling passes through: the
-    setting is validated where it is acted on, and this only has to keep unlike regimes apart. *)
+    use, rather than restating a default that could drift. Reads through
+    {!configured_timing_objective}, so a malformed setting raises {!Utils.Invalid_config_value}. *)
 
 type regime
 (** One resolved cache regime for a single cache operation (gh-ocannl-2875): the backend name,

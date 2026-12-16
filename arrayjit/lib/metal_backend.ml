@@ -823,6 +823,9 @@ module Impl = struct
            fill_chains = None;
            (* gh-ocannl-1600: unmeasured; configured (model_transaction_rate), never advisory. *)
            transaction_rate = None;
+           (* Metal exposes no per-device simdgroup width attribute; pricing falls back to
+              [simdgroup_width]. *)
+           device_wavefronts = [];
            workgroup_bytes_per_multiprocessor = None;
            (* gh-ocannl-1821: unmeasured; configured (model_staged_copy_rate), never advisory. *)
            staged_copy_rate = None;

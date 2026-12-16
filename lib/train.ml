@@ -1328,7 +1328,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
     let inline_flips =
       match inline_flips with
       | Some n -> n
-      | None -> Int.of_string (Utils.get_global_arg ~arg_name:"tune_inline_flips" ~default:"0")
+      | None -> Utils.registered_int ~arg_name:"tune_inline_flips"
     in
     let planned_flips = if forced then 0 else max 0 inline_flips in
     let a, a_ms, a_report =

@@ -1,0 +1,29 @@
+Stage1 emits one closed-row unit claim: true
+Stage1 claim is a closed-row unit claim: true
+two instances of a single-factor unit claim leave no pending constraints: true
+both instances of a single-factor unit claim take the default basis: true
+original and instantiated single-factor claims leave no pending constraints: true
+original and instantiated single-factor claims both take the default basis: true
+Stage1 emits two claims sharing one deduction stamp: true
+first instance siblings share one fresh deduction stamp: true
+second instance siblings share one fresh deduction stamp: true
+the two instances get distinct deduction stamps: true
+instance 1 coupled, instance 2 reduced: solves with siblings together: true
+instance 1 coupled, instance 2 reduced: leaves no pending constraints: true
+instance 1 coupled, instance 2 reduced: coupled siblings both take bcast_if_1: true
+instance 1 coupled, instance 2 reduced: reduced instance factors both take default: true
+instance 2 coupled, instance 1 reduced: solves with siblings together: true
+instance 2 coupled, instance 1 reduced: leaves no pending constraints: true
+instance 2 coupled, instance 1 reduced: coupled siblings both take bcast_if_1: true
+instance 2 coupled, instance 1 reduced: reduced instance factors both take default: true
+instance 1 coupled, original reduced: solves with siblings together: true
+instance 1 coupled, original reduced: leaves no pending constraints: true
+instance 1 coupled, original reduced: coupled siblings both take bcast_if_1: true
+instance 1 coupled, original reduced: reduced instance factors both take default: true
+two distinct deductions renamed together leave no pending constraints: true
+two distinct deductions renamed together both take default: true
+constraint_vars collects the claim's dimension variable: true
+constraint_vars mints no deduction stamps: true
+renaming changes the deduction stamp: true
+Stage1 reaches fixpoint on the renamed claim: true
+both Tensor.Scheme instances resolve to a 1_default axis: true

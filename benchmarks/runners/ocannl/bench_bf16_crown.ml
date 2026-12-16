@@ -436,7 +436,7 @@ let () =
 
   p "bench_bf16_crown: backend=%s n=%d calls=%d timing=%s wide=%s narrow=%s control=%s dry_run=%b\n"
     backend n calls
-    (Utils.get_global_arg ~arg_name:"autotune_timing" ~default:"queued")
+    (Ir.Schedule_cache.objective_tag ())
     wide_variant narrow_variant control_variant dry_run;
 
   (* Verify f32 capabilities are invariant across bf16 policies, then run dedicated source-capture

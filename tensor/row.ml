@@ -5335,7 +5335,30 @@ let discardable_vars env = env.discardable_vars
 let emptiable_vars env = env.emptiable_vars
 let non_zero_vars env = env.non_zero_vars
 
-type renaming = { rn_dim : dim_var -> dim_var; rn_row : row_var -> row_var }
+type renaming = {
+  rn_dim : dim_var -> dim_var;
+  rn_row : row_var -> row_var;
+  rn_deduction : int -> int;
+}
+
+let make_renaming ~rn_dim ~rn_row =
+  (* Lazily allocated: schemes with no [Fallback_broadcast_top] claims allocate no table. *)
+  let deductions = ref None in
+  let rn_deduction d =
+    let tbl =
+      match !deductions with
+      | Some tbl -> tbl
+      | None ->
+          let tbl = Hashtbl.create (module Int) in
+          deductions := Some tbl;
+          tbl
+    in
+    Hashtbl.find_or_add tbl d ~default:next_deduction
+  in
+  { rn_dim; rn_row; rn_deduction }
+
+let rename_dim_var rn v = rn.rn_dim v
+let rename_row_var rn v = rn.rn_row v
 
 let rec rename_dim rn = function
   | Var v -> Var (rn.rn_dim v)
@@ -5368,9 +5391,15 @@ let rename_row_constraint rn = function
         }
   | Exact dims -> Exact (List.map dims ~f:(rename_dim rn))
 
+let rename_size_fallback rn = function
+  | Fallback_default -> Fallback_default
+  | Fallback_broadcast_top { site; deduction; eager } ->
+      Fallback_broadcast_top { site; deduction = rn.rn_deduction deduction; eager }
+
 let rename_constraint rn = function
   | Dim_size { dim; size; fallback; origin } ->
-      Dim_size { dim = rename_dim rn dim; size; fallback; origin }
+      Dim_size
+        { dim = rename_dim rn dim; size; fallback = rename_size_fallback rn fallback; origin }
   | Dim_eq { d1; d2; origin } -> Dim_eq { d1 = rename_dim rn d1; d2 = rename_dim rn d2; origin }
   | Row_eq { r1; r2; origin } -> Row_eq { r1 = rename_row rn r1; r2 = rename_row rn r2; origin }
   | Dim_ineq { res; opnd; from_; origin } ->
@@ -5399,6 +5428,8 @@ let collect_vars ~f =
         (fun v ->
           rows := v :: !rows;
           v);
+      (* Identity on deduction stamps: collecting variables must not mint stamps. *)
+      rn_deduction = Fn.id;
     }
   in
   f rn;

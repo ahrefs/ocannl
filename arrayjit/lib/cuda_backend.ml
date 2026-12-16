@@ -2465,6 +2465,9 @@ end = struct
               here regardless: no occupancy capacity (below). Overridable by
               model_transaction_rate. *)
            transaction_rate = Some 1.0e12;
+           device_wavefronts =
+             Backend_intf.device_wavefronts_of_warp_sizes
+               (Array.to_list attrs |> List.map ~f:(fun (a : Cu.Device.attributes) -> a.warp_size));
            (* gh-ocannl-1600: no occupancy capacity. At the gh-ocannl-1479 outproj cells on rog the
               physical 100 KiB per SM leaves the deep-K coalesced argmin 1.23x slower, and at b8 (64
               blocks over 46 SMs) residency does not bind at all. With the staged-copy term below it

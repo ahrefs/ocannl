@@ -188,7 +188,7 @@ claim("the sign test is exact", (bc.sign_test_p(12, 12), bc.sign_test_p(6, 12),
 with tempfile.TemporaryDirectory() as scratch:
     scratch = Path(scratch)
     (scratch / "ocannl_config").write_text("autotune_bound_pruning=true\nbackend=metal\n")
-    env = {**os.environ, "OCANNL_AUTOTUNE_BOUND_PRUNING": "true", "OCANNL_AUTOTUNE_TIMING": "x",
+    env = {**os.environ, "OCANNL_AUTOTUNE_BOUND_PRUNING": "true", "OCANNL_AUTOTUNE_TIMING": "isolated",
            "BENCH_TUNE": "1", "OMP_NUM_THREADS": "3", "CUDA_LAUNCH_BLOCKING": "1",
            "DATABASE_URL": "postgres://u:s3cret@h/db"}
 
@@ -215,7 +215,7 @@ with tempfile.TemporaryDirectory() as scratch:
           seen.get("backend", {}).get("origin") == "--ocannl_backend=cc"
           and seen.get("log_config_json", {}).get("origin") == "--ocannl_log_config_json=true"
           and [seen.get("autotune_timing", {}).get(f) for f in ("value", "origin")]
-          == ["x", "OCANNL_AUTOTUNE_TIMING"])
+          == ["isolated", "OCANNL_AUTOTUNE_TIMING"])
 
     run = drive("ab", "--rounds", "4", "--arm", "slow=0.004",
                 "--arm", "fast=0.002 --ocannl_autotune_timing=isolated")

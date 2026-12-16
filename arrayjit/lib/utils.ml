@@ -473,14 +473,19 @@ let config_key_registry : config_key_group list =
            of a different quantity, which a replay copies into the reading process's report under \
            that process's label. Left unkeyed, a warm cache would also defeat the new default \
            outright, replaying isolated-crowned winners forever (Codex P1 on PR #512)";
-        keys = plain [ "autotune_timing" ];
+        keys = [ with_default "autotune_timing" Keyword "queued" ];
       };
     Placement_shaping_keys
       {
         why =
           "it makes the tuner try alternative inlining decisions; each alternative is a different \
            program and keys on its own digest";
-        keys = plain [ "tune_inline_flips"; "tune_flip_ordering"; "tune_flip_profit_margin" ];
+        keys =
+          [
+            with_default "tune_inline_flips" Integer "0";
+            with_default "tune_flip_ordering" Keyword "profitable";
+          ]
+          @ plain [ "tune_flip_profit_margin" ];
       };
     Placement_shaping_keys
       {
@@ -523,10 +528,8 @@ let config_key_registry : config_key_group list =
            envelope keys (model_peak_flops, model_peak_memory_bandwidth) stay search-shaping: \
            tune's keep-fraction ranking and bound pruning read them too";
         keys =
-          plain
-            [
-              "model_default_schedule"; "model_default_placements"; "model_default_geometry_lattice";
-            ];
+          plain [ "model_default_schedule"; "model_default_geometry_lattice" ]
+          @ [ with_default "model_default_placements" Integer "0" ];
       };
     Untimed_model_keys
       {

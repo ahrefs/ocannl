@@ -935,6 +935,7 @@ test/operations/device_open_race.ml [through Ll_test.run_routine; run by @test/o
 test/operations/division_special_values.ml [through Ll_test.execute; run by @test/operations/runtest-division_special_values, @test/operations/runtest-division_special_values-reproducible]
 test/operations/dominant_kernel_mma_ceiling.ml [through Bench_harness.dominant_kernel; run by @test/operations/runtest-dominant_kernel_mma_ceiling]
 test/operations/dynamic_axis_coverage.ml [through Ll_test.execute; run by @test/operations/runtest-dynamic_axis_coverage]
+test/operations/epilogue_fusion_diagonal.ml [through Ll_test.execute; run by @test/operations/runtest-epilogue_fusion_diagonal]
 test/operations/epilogue_fusion_guard_read.ml [through Ll_test.execute; run by @test/operations/runtest-epilogue_fusion_guard_read]
 test/operations/fixed_name_temporaries.ml [through Ll_test.execute; through Ll_test.execute_with_census; through Ll_test.run_routine; run by @test/operations/runtest-fixed_name_temporaries-logged, @test/operations/runtest-fixed_name_temporaries-plain]
 test/operations/flip_order_minting.ml [through Ll_test.execute; run by @test/operations/runtest-flip_order_minting]
@@ -1025,6 +1026,7 @@ test/operations/simplify_fma_precision.ml [through Ll_test.execute; run by @test
 test/operations/simplify_rng_operands.ml [through Ll_test.execute; run by @test/operations/runtest-simplify_rng_operands]
 test/operations/slice_alias_scalar_access.ml [through Ll_test.run; run by @test/operations/runtest-slice_alias_scalar_access]
 test/operations/splice_semantics.ml [through Ll_test.execute; through Ll_test.link_finalized; through Ll_test.run; run by @test/operations/runtest-splice_semantics]
+test/operations/split_reduce_copy_values.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-split_reduce_copy_values]
 test/operations/stage_scope_anchor.ml [through Ll_test.execute; run by @test/operations/runtest-stage_scope_anchor]
 test/operations/stored_template_elision.ml [through Ll_test.execute; through Ll_test.link_finalized; through Ll_test.run; run by @test/operations/runtest-stored_template_elision]
 test/operations/sub_reduction_localization.ml [as-written lowering; run by @test/operations/runtest-sub_reduction_localization]
@@ -1107,6 +1109,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-division_special_values-reproducible
 @test/operations/runtest-dominant_kernel_mma_ceiling
 @test/operations/runtest-dynamic_axis_coverage
+@test/operations/runtest-epilogue_fusion_diagonal
 @test/operations/runtest-epilogue_fusion_guard_read
 @test/operations/runtest-fixed_name_temporaries-logged
 @test/operations/runtest-fixed_name_temporaries-plain
@@ -1207,6 +1210,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-simplify_rng_operands
 @test/operations/runtest-slice_alias_scalar_access
 @test/operations/runtest-splice_semantics
+@test/operations/runtest-split_reduce_copy_values
 @test/operations/runtest-stage_scope_anchor
 @test/operations/runtest-stored_template_elision
 @test/operations/runtest-sub_reduction_localization

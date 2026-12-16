@@ -181,8 +181,7 @@ let ratio_fields ~name r =
     r.ratio_hi name r.resolved
 
 (** The configured objective, read as {!Autotune.tune} reads it. *)
-let configured_timing () =
-  Autotune.timing_of_setting (Utils.get_global_arg ~arg_name:"autotune_timing" ~default:"queued")
+let configured_timing () = Autotune.configured_timing ()
 
 (** [retime ?calls routines]: every routine's readings, [calls] (default {!calls_of_env}) per
     routine, in {!Bench_design.orders}' visiting order, each reading an independent

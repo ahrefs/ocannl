@@ -2500,9 +2500,21 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
          let min_over f = Array.map attrs ~f |> Array.min_elt ~compare:Int.compare in
          (* The lane group the shuffles assume: 32 lanes, wave64 CDNA parts included (their shuffles
             pass an explicit width of 32), so [simdgroup_width] and the rates fitted on wave32 parts
-            read it. The hardware wavefront the ranking score's residency and transaction count read
-            is per device: [workgroup_residency]'s [mp_warp_size] (gh-ocannl-2567). *)
+            read it. Residency rounds by [workgroup_residency]'s [mp_warp_size], while the
+            transaction count reads [device_wavefronts] over every queried device independently of
+            residency classification (gh-ocannl-2567, gh-ocannl-2864). *)
          let wave = 32 in
+         let hip_devices =
+           Array.to_list attrs
+           |> List.map ~f:(fun (a : H.Device.attributes) ->
+               {
+                 Backend_intf.hip_gcn_arch_name = a.gcn_arch_name;
+                 hip_warp_size = a.warp_size;
+                 hip_multiprocessor_count = a.multiprocessor_count;
+                 hip_max_threads_per_multiprocessor = a.max_threads_per_multiprocessor;
+                 hip_shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;
+               })
+         in
          let rates =
            Hip_limits.ranking_rates ~wave
              (Array.map attrs ~f:(fun (a : H.Device.attributes) ->
@@ -2522,17 +2534,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               (gh-ocannl-2518): RDNA3/4 wave32 uses 128 KiB per WGP, CDNA wave64 uses per-CU
               [shared_mem_per_multiprocessor], and unknown units (including unverified gfx10) return
               [None] per device rather than entering the CU branch. *)
-           workgroup_residency =
-             Backend_intf.hip_workgroup_residency_of_devices
-               (Array.to_list attrs
-               |> List.map ~f:(fun (a : H.Device.attributes) ->
-                   {
-                     Backend_intf.hip_gcn_arch_name = a.gcn_arch_name;
-                     hip_warp_size = a.warp_size;
-                     hip_multiprocessor_count = a.multiprocessor_count;
-                     hip_max_threads_per_multiprocessor = a.max_threads_per_multiprocessor;
-                     hip_shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;
-                   }));
+           workgroup_residency = Backend_intf.hip_workgroup_residency_of_devices hip_devices;
            max_thread_private_bytes = Some (compiler_frame_limit_bytes - frame_reserve_bytes);
            (* Per-dimension workgroup caps (gh-ocannl-679), from the same queried [max_threads_dim]
               the dump above surfaces. On the AMD parts seen so far it reads (1024, 1024, 1024) --
@@ -2613,6 +2615,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
            (* gh-ocannl-1639: unfitted -- no HIP leg measured the ILP cap: the thread-only fill. *)
            fill_chains = None;
            transaction_rate = rates.sector_rate;
+           device_wavefronts = Backend_intf.hip_device_wavefronts_of_devices hip_devices;
            workgroup_bytes_per_multiprocessor = rates.workgroup_capacity;
            staged_copy_rate = rates.copy_rate;
            staged_idle_rate = rates.idle_rate;

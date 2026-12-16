@@ -3862,21 +3862,38 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
          (List.length combine_indices) rank);
   let prec = Lazy.force target.Tn.storage_prec in
   let iprec = Ops.index_prec () in
-  (* Locate the top-level statement holding the axis loop; the combine statement goes right after it
-     (and the scatter form's scratch zeroing right before it). *)
+  (* Locate the first top-level statement holding a statement-level axis loop; the combine statement
+     goes right after it (and the scatter form's scratch zeroing right before it). *)
   let stmts = flat_lines [ opt.llc ] in
-  let stmt =
+  let stmt_idx, stmt =
     (* [~in_scopes:false]: the combine (and the scatter form's zeroing) are inserted at statement
        level around [stmt], which only sequences correctly if the reduction itself runs there — a
        reduction nested in a [Local_scope] is consumed within its own statement, before the combine
        would run. So this op genuinely wants the statement-level walk, and its enclosing path below
        assumes it. *)
-    match List.find stmts ~f:(fun s -> Option.is_some (find_loop ~in_scopes:false axis s)) with
-    | Some s -> s
+    match List.findi stmts ~f:(fun _ s -> Option.is_some (find_loop ~in_scopes:false axis s)) with
+    | Some pair -> pair
     | None ->
         refuse
           ("Schedule.Split_reduce: no statement-level For_loop with index "
          ^ Indexing.symbol_ident axis ^ " in this routine")
+  in
+  (* gh-ocannl-2851: [rewrite_loop] visits every reachable copy of [axis] in [stmt], including
+     copies nested in [Local_scope] bodies ([find_loops]'s default [~in_scopes:true]). Refuse
+     multiple copies before anything is minted: splitting more than one copy inside one statement
+     would require cross-copy combine ordering and per-copy enclosing paths, whereas splitting
+     before materializing [Unroll] or [Partition] handles the loop once. *)
+  let fc : floop =
+    match find_loops axis stmt with
+    | [ For_loop { index; from_; to_; body; axis = loop_axis } ] ->
+        { index; from_; to_; body; axis = loop_axis }
+    | _ :: _ :: _ as copies ->
+        refuse
+          (Printf.sprintf
+             "Schedule.Split_reduce: statement holds %d copies of reduction loop %s — apply \
+              Split_reduce before materializing Unroll or Partition"
+             (List.length copies) (Indexing.symbol_ident axis))
+    | [] | [ _ ] -> assert false
   in
   (* [target] accesses confined to the axis subtree: the rest of the statement (checked here on the
      statement with the subtree excised) must not touch it. *)
@@ -3937,81 +3954,69 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
     List.fold_right loops ~init:set ~f:(fun (s, lo, hi) body ->
         For_loop { index = s; from_ = lo; to_ = hi; body; axis = Serial })
   in
-  (* One form per copy of the loop an earlier materializing op left, and the copies can differ in
-     form: once a later application folds an unrolled loop's guards, one copy may keep a static
-     accumulation and another a scatter. The last copy's combine is placed, and the zeroing of the
-     last copy that has one, so a scatter copy's partials stay zeroed after a static copy. *)
-  let combine = ref Noop and zero = ref None in
+  if not (equal_axis_type fc.axis Serial) then
+    refuse "Schedule.Split_reduce: the reduction loop must be Serial";
+  if fc.from_ <> 0 then
+    refuse
+      ("Schedule.Split_reduce: loop " ^ Indexing.symbol_ident axis
+     ^ " must start at 0 (lowering guarantees this)");
+  let n = fc.to_ + 1 in
+  (* Scan the subtree for the accumulation of [target]. *)
+  let accesses = split_reduce_accesses ~target fc.body in
+  let chunk = (n + num_blocks - 1) / num_blocks in
+  let subst body =
+    map_code
+      ~fidx:
+        (subst_axis_index ~sym:axis
+           ~by:{ terms = [ (chunk, block_index); (1, inner_index) ]; offset = 0 })
+      body
+  in
+  (* Remainder guard, construct-then-fold exactly as for [Split]. *)
+  let guard body =
+    if chunk * num_blocks = n then body
+    else
+      let cond =
+        range_guard ~iprec
+          (Indexing.affine ~symbols:[ (chunk, block_index); (1, inner_index) ] ~offset:0)
+          n
+      in
+      If { cond = (cond, iprec); body }
+  in
+  let pass1 ~init body =
+    let inner = For_loop { index = inner_index; from_ = 0; to_ = chunk - 1; body; axis = Serial } in
+    For_loop
+      {
+        index = block_index;
+        from_ = 0;
+        to_ = num_blocks - 1;
+        body = (match init with Some i -> Seq (i, inner) | None -> inner);
+        axis = Serial;
+      }
+  in
+  let f =
+    match (accesses.sr_writes, accesses.sr_dyn_writes) with
+    | [], [] ->
+        refuse
+          ("Schedule.Split_reduce: " ^ Tn.debug_name target
+         ^ " is not written under the reduction loop")
+    | [ (idcs, llsc) ], [] ->
+        split_reduce_static opt ~target ~prec ~axis ~block_index ~combine_indices ~enclosing
+          ~guarded_path ~mint_partials ~build_combine ~accesses ~idcs ~llsc ~subst fc.body
+    | [], [ (idcs, dyn_axis, dv_scalar, llsc) ] ->
+        split_reduce_dynamic opt ~target ~tgt_dims ~block_index ~combine_indices ~mint_partials
+          ~build_combine ~accesses ~idcs ~dyn_axis ~dv_scalar ~llsc ~subst fc.body
+    | _ ->
+        refuse
+          ("Schedule.Split_reduce: multiple writes of " ^ Tn.debug_name target
+         ^ " under the reduction loop (v1 supports a single accumulation)")
+  in
+  let replacement = pass1 ~init:f.sr_init (guard f.sr_body) in
   let rewritten =
-    rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun fc ->
-        if not (equal_axis_type fc.axis Serial) then
-          refuse "Schedule.Split_reduce: the reduction loop must be Serial";
-        if fc.from_ <> 0 then
-          refuse
-            ("Schedule.Split_reduce: loop " ^ Indexing.symbol_ident axis
-           ^ " must start at 0 (lowering guarantees this)");
-        let n = fc.to_ + 1 in
-        (* Scan the subtree for the accumulation of [target]. *)
-        let accesses = split_reduce_accesses ~target fc.body in
-        let chunk = (n + num_blocks - 1) / num_blocks in
-        let subst body =
-          map_code
-            ~fidx:
-              (subst_axis_index ~sym:axis
-                 ~by:{ terms = [ (chunk, block_index); (1, inner_index) ]; offset = 0 })
-            body
-        in
-        (* Remainder guard, construct-then-fold exactly as for [Split]. *)
-        let guard body =
-          if chunk * num_blocks = n then body
-          else
-            let cond =
-              range_guard ~iprec
-                (Indexing.affine ~symbols:[ (chunk, block_index); (1, inner_index) ] ~offset:0)
-                n
-            in
-            If { cond = (cond, iprec); body }
-        in
-        let pass1 ~init body =
-          let inner =
-            For_loop { index = inner_index; from_ = 0; to_ = chunk - 1; body; axis = Serial }
-          in
-          For_loop
-            {
-              index = block_index;
-              from_ = 0;
-              to_ = num_blocks - 1;
-              body = (match init with Some i -> Seq (i, inner) | None -> inner);
-              axis = Serial;
-            }
-        in
-        let f =
-          match (accesses.sr_writes, accesses.sr_dyn_writes) with
-          | [], [] ->
-              refuse
-                ("Schedule.Split_reduce: " ^ Tn.debug_name target
-               ^ " is not written under the reduction loop")
-          | [ (idcs, llsc) ], [] ->
-              split_reduce_static opt ~target ~prec ~axis ~block_index ~combine_indices ~enclosing
-                ~guarded_path ~mint_partials ~build_combine ~accesses ~idcs ~llsc ~subst fc.body
-          | [], [ (idcs, dyn_axis, dv_scalar, llsc) ] ->
-              split_reduce_dynamic opt ~target ~tgt_dims ~block_index ~combine_indices
-                ~mint_partials ~build_combine ~accesses ~idcs ~dyn_axis ~dv_scalar ~llsc ~subst
-                fc.body
-          | _ ->
-              refuse
-                ("Schedule.Split_reduce: multiple writes of " ^ Tn.debug_name target
-               ^ " under the reduction loop (v1 supports a single accumulation)")
-        in
-        combine := f.sr_combine;
-        Option.iter f.sr_zero ~f:(fun z -> zero := Some z);
-        pass1 ~init:f.sr_init (guard f.sr_body))
+    rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> replacement)
   in
   let new_stmts =
-    List.concat_map stmts ~f:(fun s ->
-        if phys_equal s stmt then
-          (match !zero with Some z -> [ z ] | None -> []) @ [ rewritten; !combine ]
-        else [ s ])
+    List.concat_mapi stmts ~f:(fun idx s ->
+        if idx = stmt_idx then Option.to_list f.sr_zero @ [ rewritten; f.sr_combine ] else [ s ])
   in
   { opt with llc = unflat_lines new_stmts }
 
@@ -4676,8 +4681,13 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
      exactly once. A [guarded] axis (a pad-mask range guard on the store-back, gh-ocannl-485) may
      over-cover: the exact radix then spans the padded extent and the guard trims it to the
      dimension, still visiting each valid element exactly once; an unguarded axis must cover the
-     dimension exactly. *)
-  let covers_bijectively ?guarded ~env (idcs : Indexing.axis_index array) : bool =
+     dimension exactly. Across axes: no loop symbol of extent > 1 may appear in more than one axis's
+     decomposition (gh-ocannl-2834) — at unguarded sites any such sharing yields strictly fewer
+     iterations than [target] has cells, and the same rule is enforced conservatively at pad-masked
+     sites. Extent-1 symbols are exempt because they contribute a single iteration (value 0) and
+     degenerate tile loops may share one harmlessly. *)
+  let covers_bijectively ?guarded ~env (idcs : Indexing.axis_index array) :
+      [ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ] =
     let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
     (* Every component is decomposed before any is judged, so a flattened one is refused as such
        whichever axis the cover check would have failed on first. *)
@@ -4688,30 +4698,63 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
           | Indexing.Concatenated -> None
           | Indexing.Terms (terms, offset) -> Some (terms, offset))
     in
-    Array.length idcs = rank
-    && Array.for_alli decomps ~f:(fun ax decomp ->
-        match decomp with
-        | None -> false
-        | Some (terms, offset) -> (
-            offset = 0
-            &&
-            let ces =
-              Option.all
-                (List.map terms ~f:(fun (c, s) ->
-                     if c <= 0 then None
-                     else
-                       Option.map (List.Assoc.find env ~equal:Indexing.equal_symbol s) ~f:(fun e ->
-                           (c, e))))
-            in
-            match ces with
-            | None -> false
-            | Some ces ->
-                let sorted = List.sort ces ~compare:(fun (c1, _) (c2, _) -> Int.compare c1 c2) in
-                let rec radix expected = function
-                  | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
-                  | (c, e) :: tl -> c = expected && radix (c * e) tl
+    if Array.length idcs <> rank then `Per_axis
+    else
+      let resolved =
+        Array.mapi decomps ~f:(fun ax decomp ->
+            match decomp with
+            | None -> None
+            | Some (terms, offset) -> (
+                if offset <> 0 then None
+                else
+                  let cses =
+                    Option.all
+                      (List.map terms ~f:(fun (c, s) ->
+                           if c <= 0 then None
+                           else
+                             Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
+                               ~f:(fun e -> if e <= 0 then None else Some (c, s, e))))
+                  in
+                  match cses with
+                  | None -> None
+                  | Some cses ->
+                      let sorted =
+                        List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
+                      in
+                      let rec radix expected = function
+                        | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
+                        | (c, _, e) :: tl -> c = expected && radix (c * e) tl
+                      in
+                      if radix 1 sorted then Some cses else None))
+      in
+      match Option.all (Array.to_list resolved) with
+      | None -> `Per_axis
+      | Some axes ->
+          let rec check_disjoint seen = function
+            | [] -> `Ok
+            | cses :: rest -> (
+                let rec check_terms seen = function
+                  | [] -> Ok seen
+                  | (_, s, e) :: tl ->
+                      if e <= 1 then check_terms seen tl
+                      else if Set.mem seen s then Error (s, e)
+                      else check_terms (Set.add seen s) tl
                 in
-                radix 1 sorted))
+                match check_terms seen cses with
+                | Error (s, e) -> `Shared_symbol (s, e)
+                | Ok seen -> check_disjoint seen rest)
+          in
+          check_disjoint (Set.empty (module Indexing.Symbol)) axes
+  in
+  let require_bijective_cover ~what ?guarded ~env idcs =
+    match covers_bijectively ?guarded ~env idcs with
+    | `Ok -> ()
+    | `Per_axis -> fail ("the " ^ what ^ " do not cover the output space bijectively")
+    | `Shared_symbol (s, e) ->
+        fail
+          ("the " ^ what ^ " do not cover the output space bijectively: symbol "
+         ^ Indexing.symbol_ident s ^ " (extent " ^ Int.to_string e
+         ^ ") appears in more than one axis")
   in
   let iprec = Ops.index_prec () in
   let is_lane0_guard lane = function
@@ -4937,8 +4980,8 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                       fail
                         "the fragment store-back carries a guard that is not a per-axis range mask \
                          of the output");
-              if not (covers_bijectively ~guarded ~env:(cover_env ~shifted env') st_idcs) then
-                fail "the fragment store-back tiles do not cover the output space bijectively";
+              require_bijective_cover ~what:"fragment store-back tiles" ~guarded
+                ~env:(cover_env ~shifted env') st_idcs;
               check_enclosing_dependence ~what:"fragment store-back" ~encl
                 ~site_loops:((lane, 0, width - 1) :: List.map loops ~f:(fun (s, e) -> (s, 0, e - 1)))
                 st_idcs;
@@ -4967,17 +5010,27 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                           ("the Tile_mma block executes once per iteration of enclosing loop "
                          ^ Indexing.symbol_ident s
                          ^ " which does not index it — the tail would read partial accumulations"));
-                  let fi = Indexing.get_symbol () in
-                  let fj = Indexing.get_symbol () in
-                  let site_idcs = Array.copy d_base in
-                  site_idcs.(rank - 2) <- add_symbol site_idcs.(rank - 2) fi;
-                  site_idcs.(rank - 1) <- add_symbol site_idcs.(rank - 1) fj;
-                  let env' = ((fi, m) :: (fj, n) :: env : (Indexing.symbol * int) list) in
-                  if not (covers_bijectively ~env:(cover_env ~shifted env') site_idcs) then
-                    fail "the Tile_mma tiles do not cover the output space bijectively";
-                  check_enclosing_dependence ~what:"Tile_mma block" ~encl
-                    ~site_loops:[ (lane, 0, width - 1); (fi, 0, m - 1); (fj, 0, n - 1) ]
-                    site_idcs;
+                  (* Validate before minting [fi]/[fj] into the outer symbol stream: a refusal on
+                     base affineness, cover or enclosing dependence leaves the counter untouched
+                     (gh-ocannl-2834). Share the index builder so the proved and emitted geometries
+                     cannot drift apart. *)
+                  let mint_tile_site () =
+                    let fi = Indexing.get_symbol () in
+                    let fj = Indexing.get_symbol () in
+                    let site_idcs = Array.copy d_base in
+                    site_idcs.(rank - 2) <- add_symbol site_idcs.(rank - 2) fi;
+                    site_idcs.(rank - 1) <- add_symbol site_idcs.(rank - 1) fj;
+                    (fi, fj, site_idcs)
+                  in
+                  Indexing.discarding_symbols (fun () ->
+                      let fi, fj, site_idcs = mint_tile_site () in
+                      let env' = ((fi, m) :: (fj, n) :: env : (Indexing.symbol * int) list) in
+                      require_bijective_cover ~what:"Tile_mma tiles" ~env:(cover_env ~shifted env')
+                        site_idcs;
+                      check_enclosing_dependence ~what:"Tile_mma block" ~encl
+                        ~site_loops:[ (lane, 0, width - 1); (fi, 0, m - 1); (fj, 0, n - 1) ]
+                        site_idcs);
+                  let fi, fj, site_idcs = mint_tile_site () in
                   fused := true;
                   let body =
                     For_loop
@@ -5101,8 +5154,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                   | None -> fail "guarded writes of the reduction output are unsupported");
               (* The relocated tail lands inside the guards, beside the store it follows, so it
                  writes exactly the cells the store-back writes. *)
-              if not (covers_bijectively ~guarded ~env:(env_of above) w_idcs) then
-                fail "the store-back writes do not cover the output space bijectively";
+              require_bijective_cover ~what:"store-back writes" ~guarded ~env:(env_of above) w_idcs;
               let epilogue = subst_tail ~site_idcs:w_idcs in
               let seen = ref false in
               let rec at_leaf llc =
@@ -5129,8 +5181,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                      ^ " below the reduction loop must be Serial");
                   if fc.from_ <> 0 then fail "write-path loops must start at 0");
               let env = env_of above @ env_of rebuild in
-              if not (covers_bijectively ~env w_idcs) then
-                fail "the accumulation writes do not cover the output space bijectively";
+              require_bijective_cover ~what:"accumulation writes" ~env w_idcs;
               let epilogue =
                 List.fold_right rebuild ~init:(subst_tail ~site_idcs:w_idcs)
                   ~f:(fun (fc : floop) body ->

@@ -141,14 +141,17 @@ let progress_stopwatch () =
   fun () -> seconds_since c
 
 let timing_string = function Isolated -> "isolated" | Queued -> "queued"
+let timing_of_objective = function `Isolated -> Isolated | `Queued -> Queued
 
 let timing_of_setting s =
-  match String.lowercase (String.strip s) with
-  | "isolated" -> Isolated
-  | "queued" -> Queued
-  | other ->
-      invalid_arg ("ocannl_autotune_timing setting should be isolated or queued; found: " ^ other)
+  match SC.parse_timing_objective s with
+  | Some obj -> timing_of_objective obj
+  | None ->
+      raise
+        (Utils.Invalid_config_value
+           { key = "autotune_timing"; value = s; expected = SC.timing_objective_expected })
 
+let configured_timing () = timing_of_objective (SC.configured_timing_objective ())
 let batch_settle_name = Ir.Cost_model.Calibration.settle_name
 let batch_admission_name = Ir.Cost_model.Calibration.admission_name
 
@@ -3112,21 +3115,22 @@ type kernel_legs = {
           otherwise. *)
 }
 
-(* gh-ocannl-2567: the lane group the memory-transaction count takes a global access's lanes in --
-   the hardware wavefront, which can be wider than the codegen's shuffle width [simdgroup_width]:
-   HIP states 32 there on a wave64 CDNA part too, since its shuffles pass an explicit width of 32
-   and reduce each half of the wavefront on its own, so [validate_segments_for_model] keeps reading
-   [simdgroup_width]. The wavefront is the residency's per-device [mp_warp_size], the width
-   [Backend_intf.resident_blocks_per_mp] rounds by, where every residency entry states the same one;
-   otherwise (no residency, an entry stating none, devices that disagree) the shuffle width. A
-   device whose residency the backend leaves unclassified (HIP's gfx10) states no entry, so it
-   cannot disagree: the count sees the devices residency sees. [None] where the backend renders no
-   shuffles (the C backends): no lane groups to count. *)
+(* gh-ocannl-2567 / gh-ocannl-2864: the lane group the memory-transaction count takes a global
+   access's lanes in -- the hardware wavefront, which can be wider than the codegen's shuffle width
+   [simdgroup_width]: HIP states 32 there on a wave64 CDNA part too, since its shuffles pass an
+   explicit width of 32 and reduce each half of the wavefront on its own, so
+   [validate_segments_for_model] keeps reading [simdgroup_width]. The wavefront is read from
+   [device_wavefronts] (every queried device's warp size, whether or not its LDS residency is
+   classified): one common positive width when all queried devices agree, otherwise (no queried
+   widths, a missing width, or devices that disagree, such as an unclassified wave32 gfx10 beside a
+   wave64 CDNA part) the shuffle width. Residency ([Backend_intf.resident_blocks_per_mp]) keeps
+   rounding by its own [mp_warp_size]. [None] where the backend renders no shuffles (the C
+   backends): no lane groups to count. *)
 let pricing_wavefront ~(limits : Ir.Backend_intf.hardware_limits) =
   Option.map limits.simdgroup_width ~f:(fun simd ->
       match
         List.dedup_and_sort ~compare:(Option.compare Int.compare)
-          (List.map limits.workgroup_residency ~f:(fun r -> r.Ir.Backend_intf.mp_warp_size))
+          (Ir.Backend_intf.untimed_limits limits).wavefronts
       with
       | [ Some w ] when w > 0 -> w
       | _ -> simd)
@@ -4852,13 +4856,12 @@ let effective_flip_ordering ~ordering ~profit =
   | `Profitable, Loses _ -> `Cost
 
 let flip_ordering () =
-  match
-    String.lowercase
-      (String.strip (Utils.get_global_arg ~arg_name:"tune_flip_ordering" ~default:"profitable"))
-  with
-  | "cost" -> `Cost
-  | "enablement" -> `Enablement
-  | _ -> `Profitable
+  Utils.registered_keyword ~arg_name:"tune_flip_ordering" ~expected:"profitable, enablement or cost"
+    ~parse:(function
+    | "profitable" -> Some `Profitable
+    | "enablement" -> Some `Enablement
+    | "cost" -> Some `Cost
+    | _ -> None)
 
 let rank_flip_candidates ~ordering ?(profit = Unmeasured) ~enablement ~disablement candidates =
   let deduped =
@@ -7705,10 +7708,7 @@ module Make (D : Driver) = struct
          compile's preparation leaves it a bound. This is where the bound differentiates {e within}
          the tree: the family levels' floor is schedule-invariant, the placement levels' is not
          (phase 3). *)
-      let placement_budget =
-        Int.of_string
-          (String.strip (Utils.get_global_arg ~arg_name:"model_default_placements" ~default:"0"))
-      in
+      let placement_budget = Utils.registered_int ~arg_name:"model_default_placements" in
       let placement_pick, placement_rank_ms =
         if placement_budget <= 0 then (None, None)
         else
@@ -8222,12 +8222,7 @@ module Make (D : Driver) = struct
        own mode — and for a [~search:false] call, which times nothing at all. The settings above
        read in [Option.value_or_thunk] for the same reason: each refuses a value that does not parse
        (gh-ocannl-1332), so the read has to be in the branch that needs it. *)
-    let timing =
-      match timing with
-      | Some t -> t
-      | None ->
-          timing_of_setting @@ Utils.get_global_arg ~arg_name:"autotune_timing" ~default:"queued"
-    in
+    let timing = match timing with Some t -> t | None -> configured_timing () in
     (* Every report this call emits starts here, so the objective its times were taken under travels
      with them (gh-ocannl-755): a consumer comparing a [best_ms] across processes, or storing one in
      a benchmark artifact, otherwise has to guess it from ambient configuration that a [?timing]

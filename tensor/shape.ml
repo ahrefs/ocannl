@@ -6563,19 +6563,14 @@ module Scheme = struct
     in
     let dim_tbl = Hashtbl.create (module Int) and row_tbl = Hashtbl.create (module Int) in
     let rn =
-      Row.
-        {
-          rn_dim =
-            (fun v ->
-              let id = Row.dim_var_id v in
-              if generalize id then
-                Hashtbl.find_or_add dim_tbl id ~default:(fun () -> Row.get_var ())
-              else v);
-          rn_row =
-            (fun v ->
-              let id = Row.row_var_id v in
-              if generalize id then Hashtbl.find_or_add row_tbl id ~default:Row.get_row_var else v);
-        }
+      Row.make_renaming
+        ~rn_dim:(fun v ->
+          let id = Row.dim_var_id v in
+          if generalize id then Hashtbl.find_or_add dim_tbl id ~default:(fun () -> Row.get_var ())
+          else v)
+        ~rn_row:(fun v ->
+          let id = Row.row_var_id v in
+          if generalize id then Hashtbl.find_or_add row_tbl id ~default:Row.get_row_var else v)
     in
     let origin =
       Row.
@@ -6628,18 +6623,20 @@ module Scheme = struct
     in
     let discardable_vars =
       List.fold s.discardable ~init:Row.dim_var_set_empty ~f:(fun acc v ->
-          Set.add acc (rn.rn_dim v))
+          Set.add acc (Row.rename_dim_var rn v))
     in
     let emptiable_vars =
-      List.fold s.emptiable ~init:Row.dim_var_set_empty ~f:(fun acc v -> Set.add acc (rn.rn_dim v))
+      List.fold s.emptiable ~init:Row.dim_var_set_empty ~f:(fun acc v ->
+          Set.add acc (Row.rename_dim_var rn v))
     in
     let non_zero_vars =
-      List.fold s.non_zero ~init:Row.dim_var_set_empty ~f:(fun acc v -> Set.add acc (rn.rn_dim v))
+      List.fold s.non_zero ~init:Row.dim_var_set_empty ~f:(fun acc v ->
+          Set.add acc (Row.rename_dim_var rn v))
     in
     let ref_inputs = if sabotaged No_ref_inputs then [] else s.ref_inputs in
     let rename_binding : ref_binding -> ref_binding = function
-      | `Dim v -> `Dim (rn.rn_dim v)
-      | `Row v -> `Row (rn.rn_row v)
+      | `Dim v -> `Dim (Row.rename_dim_var rn v)
+      | `Row v -> `Row (Row.rename_row_var rn v)
     in
     (* The scheme's tensors are those of a trace applying it too. *)
     if not (List.is_empty !traced_names) then Set.iter s.tensor_names ~f:note_traced_name;

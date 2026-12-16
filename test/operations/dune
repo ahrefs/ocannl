@@ -3429,7 +3429,15 @@
 (executable
  (name bin_cells_probe)
  (modules bin_cells_probe)
- (libraries base stdio unix arrayjit.utils bench_args bench_out bench_json))
+ (libraries
+  base
+  stdio
+  unix
+  arrayjit.utils
+  arrayjit.ir
+  bench_args
+  bench_out
+  bench_json))
 
 ; gh-ocannl-874: the runtime-smoke alias and the public bin executables are independent lists.
 ; Derive the declarations from `bin/dune`, and derive the recursive alias's contributions from every
@@ -6098,7 +6106,7 @@
  (package neural_nets_lib)
  (deps ocannl_config config_records.expected)
  (modules config_records)
- (libraries base arrayjit.utils arrayjit.verdict stdio unix)
+ (libraries base arrayjit.utils arrayjit.ir arrayjit.verdict stdio unix)
  (action
   (run
    %{test}
@@ -8336,6 +8344,20 @@
   (run %{test} %{dep:../../tools/fit_envelope.exe}))
  (modules envelope_fitting)
  (libraries base ocannl stdio unix fresh_process arrayjit.verdict)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2834: Fuse_epilogue refuses sites sharing a loop symbol of extent > 1 across axes,
+; exempts extent-1 symbols, and preserves disjoint controls across every backend.
+
+(test
+ (name epilogue_fusion_diagonal)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules epilogue_fusion_diagonal)
+ (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15155,6 +15177,16 @@
   arrayjit.verdict
   ll_test))
 
+; gh-ocannl-2859: per-instantiation deduction stamp freshening in Row.rename_constraint.
+
+(test
+ ; ocannl-backend: none -- solver-only constraints and tensor construction, no execution backend.
+ (name rename_deduction_stamp)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules rename_deduction_stamp)
+ (libraries base ocannl stdio arrayjit.verdict))
+
 ; gh-ocannl-1351: every render-time typed decline (a `Cause_at` at `Backend_codegen`) has an entry in
 ; the agent note's inventory, classified paired-with-the-oracle or render-only by how its site
 ; builds it. Its corpus is every checked-in arrayjit/lib source, from Source_inventory over the
@@ -18118,8 +18150,9 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; Row G10 (gh-ocannl-2666): Split_reduce over two copies of one reduction loop, a static copy then a
-; scatter copy, keeps the scatter's partials zeroing before the scatter. Hand-built IR, no compile.
+; gh-ocannl-2851: Split_reduce refuses a statement holding two copies of its reduction loop
+; (static + scatter, or statement-level + Local_scope-nested) before minting any partials node or
+; consuming a tile id. Hand-built IR, no compile.
 
 (test
  ; ocannl-backend: none -- applies a schedule to hand-built IR and inspects it; compiles nothing.
@@ -18128,6 +18161,21 @@
  (deps ocannl_config)
  (modules split_reduce_copy_forms)
  (libraries base ocannl arrayjit.verdict ll_test)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2851: Split_reduce refuses a statement holding multiple copies of its reduction loop
+; (nested materializing Unroll or Partition) before minting, while the remedy order and top-level
+; sibling copies still apply and match the unscheduled executed values across runs; backend-uniform.
+
+(test
+ (name split_reduce_copy_values)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules split_reduce_copy_values)
+ (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20320,6 +20368,31 @@
   arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2623: malformed tuner settings fail one way (Utils.Invalid_config_value naming the key
+; and, for mode keys, the accepted modes), while explicit call-site overrides skip the ambient read.
+
+(test
+ (name tuner_config_refusal)
+ ; ocannl-backend: cc -- Context.cpu () in fresh child processes; config refusal is backend-independent
+ ; cc-vector-width: independent -- claims are on config refusal and non-read under explicit overrides.
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules tuner_config_refusal)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  fresh_process
+  ll_test
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_ocannl)))
 
 ; gh-ocannl-1704 (from gh-ocannl-1673): a tensor of every source precision converted to a uint4x32
 ; counter on the device matches the host's Ops.<prec>_to_uint4x32, over every bit pattern of the 8-

@@ -1470,7 +1470,12 @@ val timing_string : timing_mode -> string
 
 val timing_of_setting : string -> timing_mode
 (** Parses the [autotune_timing] spelling ([isolated] / [queued], case- and space-insensitive);
-    raises [Invalid_argument] on anything else. *)
+    raises {!Utils.Invalid_config_value} naming [autotune_timing] on anything else. *)
+
+val configured_timing : unit -> timing_mode
+(** The configured timing objective ([autotune_timing]), read through
+    {!Ir.Schedule_cache.configured_timing_objective}; raises {!Utils.Invalid_config_value} on an
+    unknown spelling. *)
 
 val fit_queued_batch_depth_between_with_cap :
   keep_depth2_base:bool ->

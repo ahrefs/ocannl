@@ -149,6 +149,7 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test tune_placements_config_refusal (Train.tune_placements): independent, by its marker
   test/operations/dune, test tune_strict_replay (Autotune.tune_deferred): independent, by its marker
   test/operations/dune, test tune_warm_cache_key (Scripted_search.search): independent, by its marker
+  test/operations/dune, test tuner_config_refusal (Autotune.tune, Train.tune_placements): independent, by its marker
   test/operations/dune, test wait_bound_declines (Autotune.Make(_).tune): pinned: every run that can select cc pins `OCANNL_CC_VECTOR_BYTES`; every run that can select cc pins `OCANNL_CC_VECTOR_REGISTERS`
   test/operations/dune, test wait_bound_placements (Wait_wedge_fixture.placements): independent, by its marker
   test/operations/dune, test winograd_conv (Autotune.tune): independent, by its marker
@@ -451,6 +452,7 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/ppx/dune                            @runtest
   test/ppx/dune                            @runtest-env_spelling_gate
   test/ppx/dune                            @runtest-test_capture_errors-ppx
+  test/ppx/dune                            @runtest-test_cd_code_operand_err-ppx
   test/ppx/dune                            @runtest-test_classification_constraints-ppx
   test/ppx/dune                            @runtest-test_compose_logic_err-ppx
   test/ppx/dune                            @runtest-test_eval_order-ppx
