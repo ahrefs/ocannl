@@ -335,10 +335,10 @@ let effective_kernel_span ~dilation ~kernel_size =
   1 + ((kernel_size - 1) * dilation)
 
 let kernel_size_of_span ~dilation ~span =
-  (* Inverse of effective_kernel_span. Given span, find kernel_size >= 1 such that
-     effective_kernel_span ~dilation ~kernel_size = span. Since effective_kernel_span = 1 +
-     (kernel_size - 1) * dilation and dilation >= 1, kernel_size >= 1 iff span >= 1. *)
-  if span < 1 || (span - 1) % dilation <> 0 then None else Some (((span - 1) / dilation) + 1)
+  (* Inverse of effective_kernel_span. Given span, find kernel_size such that effective_kernel_span
+     ~dilation ~kernel_size = span. Since effective_kernel_span = 1 + (kernel_size - 1) * dilation,
+     we have: span - 1 = (kernel_size - 1) * dilation kernel_size = (span - 1) / dilation + 1 *)
+  if (span - 1) % dilation <> 0 then None else Some (((span - 1) / dilation) + 1)
 
 (* A stride-1 valid window of effective span 1 -- [input = 1 * (output - 1) + 1] -- is the identity
    on its output extent, as a stride-1 padded window or a plain stride-1 affine is (a valid 1x1
@@ -647,8 +647,6 @@ module Bounds_env : sig
   val row_entry_dim_mentions : row_entry -> dim_var_set
   val drop_origin : dim_entry -> dim_entry
 
-  type valid_window_entry = { orig_window : dim; kernel : dim } [@@deriving equal, sexp_of]
-
   type environment = private {
     dim_env : dim_env;
     row_env : row_env;
@@ -662,7 +660,6 @@ module Bounds_env : sig
     pending_rows : row_var_set; [@sexp_drop_if fun _ -> true]
     param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
-    valid_window_kernels : valid_window_entry list Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
   }
   [@@deriving sexp_of]
 
@@ -822,11 +819,6 @@ module Bounds_env : sig
 
   val add_row_bound_edge :
     environment -> res_v:row_var -> opnd_v:row_var -> origin:constraint_origin list -> environment
-
-  val add_valid_window_kernel :
-    environment -> vars:dim_var_set -> orig_window:dim -> kernel:dim -> environment
-
-  val take_valid_window_kernels : environment -> dim_var -> environment * valid_window_entry list
 end = struct
   type dim_entry =
     | Solved_dim of dim
@@ -903,8 +895,6 @@ end = struct
         in
         match glb with Some { bcast = Row_var v; _ } -> Set.add vars v | _ -> vars)
 
-  type valid_window_entry = { orig_window : dim; kernel : dim } [@@deriving equal, sexp_of]
-
   type environment = {
     dim_env : dim_env;
     row_env : row_env;
@@ -918,7 +908,6 @@ end = struct
     pending_rows : row_var_set; [@sexp_drop_if fun _ -> true]
     param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
-    valid_window_kernels : valid_window_entry list Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
   }
   [@@deriving sexp_of]
 
@@ -977,7 +966,6 @@ end = struct
       pending_rows = row_var_set_empty;
       param_dims = Map.empty (module Dim_var);
       param_rows = Map.empty (module Row_var);
-      valid_window_kernels = Map.empty (module Dim_var);
     }
 
   let index_misses env =
@@ -1264,27 +1252,6 @@ end = struct
                     { b2 with res = nonredundant ~compare:compare_row_var res_v b2.res; origin })
         in
         if b2.is_in_param && not b1.is_in_param then flag_rows_in_param env b1.res else env
-
-  let add_valid_window_kernel env ~vars ~orig_window ~kernel =
-    if Set.is_empty vars then env
-    else
-      let entry = { orig_window; kernel } in
-      let changed = ref false in
-      let valid_window_kernels =
-        Set.fold vars ~init:env.valid_window_kernels ~f:(fun acc v ->
-            let existing = Option.value (Map.find acc v) ~default:[] in
-            if List.mem existing entry ~equal:equal_valid_window_entry then acc
-            else (
-              changed := true;
-              Map.set acc ~key:v ~data:(entry :: existing)))
-      in
-      if !changed then { env with valid_window_kernels } else env
-
-  let take_valid_window_kernels env v =
-    match Map.find env.valid_window_kernels v with
-    | None -> (env, [])
-    | Some entries ->
-        ({ env with valid_window_kernels = Map.remove env.valid_window_kernels v }, entries)
 
   let bindings_unchanged =
     let equal_dim_data a b = equal_dim_entry (drop_origin a) (drop_origin b) in
@@ -1893,41 +1860,10 @@ let derived_window_basis (s : solved_dim) (k : solved_dim) =
            ( "convolution: conflicting dimension bases between stride and kernel",
              [ Dim_mismatch [ Dim s; Dim k ] ] )
 
-let valid_window_var_name (v : Dim_var.t) = Option.value v.name ~default:(Dim_var.to_string v)
-
-let invalid_window_kernel_error ?(trace = []) ?extents ~window ~kernel_size () =
-  let window_str = dim_to_string ~var_to_string:valid_window_var_name Axis_size window in
-  let detail =
-    match extents with
-    | Some (stride, dilation, output_extent, input_extent) ->
-        let span = input_extent - (stride * (output_extent - 1)) in
-        let stride_part = if stride = 1 then "" else [%string ", stride %{stride#Int}"] in
-        let dilation_part = if dilation = 1 then "" else [%string ", dilation %{dilation#Int}"] in
-        let got_part =
-          if (span - 1) % dilation = 0 then [%string "got %{((span - 1) / dilation) + 1#Int}"]
-          else [%string "effective span %{span#Int} < 1"]
-        in
-        [%string
-          ", %{got_part} (output extent %{output_extent#Int}, input extent \
-           %{input_extent#Int}%{stride_part}%{dilation_part})"]
-    | None -> [%string ", got %{kernel_size#Int}"]
-  in
-  let trace = if List.is_empty trace then [ Dim_mismatch [ window ] ] else trace in
-  Shape_error
-    ([%string "valid window %{window_str} requires kernel size at least 1%{detail}"], trace)
-
-let eval_valid_window ~window ~stride ~dilation (s : solved_dim) (k : solved_dim) =
-  if k.d < 1 then raise @@ invalid_window_kernel_error ~window ~kernel_size:k.d ();
-  let span = effective_kernel_span ~dilation ~kernel_size:k.d in
-  let basis = derived_window_basis s k in
-  let d = (stride * (s.d - 1)) + span in
-  { d; basis; proj_id = None; site = None }
-
 let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
   match in_ with
   | Var v2 when equal_dim_var v v2 -> value
   | Affine { stride; over; conv; stride_offset } -> (
-      let orig_kernel = Option.map conv ~f:(fun c -> c.kernel) in
       let over = s_dim_one ~keep_affine v ~value ~in_:over in
       let conv =
         Option.map conv ~f:(fun { dilation; kernel; use_padding } ->
@@ -1942,35 +1878,22 @@ let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
       | Affine
           {
             stride;
-            over;
-            conv = Some { dilation; kernel = Dim k; use_padding = false };
-            stride_offset;
-          }
-        when k.d < 1 ->
-          let window =
-            match orig_kernel with
-            | Some kernel ->
-                Affine
-                  {
-                    stride;
-                    over;
-                    conv = Some { dilation; kernel; use_padding = false };
-                    stride_offset;
-                  }
-            | None -> result
-          in
-          raise
-          @@ invalid_window_kernel_error ~window ~kernel_size:k.d ~trace:[ Dim_mismatch [ result ] ]
-               ()
-      | Affine
-          {
-            stride;
             over = Dim s;
             conv = Some { dilation; kernel = Dim k; use_padding = false };
             stride_offset = _;
           } ->
           (* input_size = stride * (output_size - 1) + effective_kernel_span *)
-          Dim (eval_valid_window ~window:result ~stride ~dilation s k)
+          let span = effective_kernel_span ~dilation ~kernel_size:k.d in
+          let basis = derived_window_basis s k in
+          let d = (stride * (s.d - 1)) + span in
+          (* Only [window_pair_equation]'s helper has a span below 1, and what it computes is a real
+             window's output: below 1, that window is wider than the extent the two share, which the
+             solved arms refuse when they meet it (gh-ocannl-1972). *)
+          if span < 1 && d < 1 then
+            raise
+            @@ Shape_error
+                 ("solved dimensions for axis: incompatible stride", [ Dim_mismatch [ result ] ]);
+          Dim { d; basis; proj_id = None; site = None }
       (* A padded extent is the stride's alone, whatever the kernel, as [unify_dim]'s padded arms
          and a stride-1 padded window have it (gh-ocannl-1968). *)
       | Affine
@@ -2526,7 +2449,7 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
                   elems_mismatch numerator (Num_elems known_product)
               else None))
 
-let%track5_sexp rec apply_dim_constraint ~origin ~(source : source) ~(stage : stage) (dim : dim)
+let%track5_sexp rec apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
     (constr : dim_constraint) env : constraint_ list * dim_constraint =
   let extras, constr =
     match (dim, constr) with
@@ -2540,67 +2463,22 @@ let%track5_sexp rec apply_dim_constraint ~origin ~(source : source) ~(stage : st
     | Affine { stride; over; conv; stride_offset = _ }, At_least_dim { d_min; sites } -> (
         if d_min <= 0 then ([], Unconstrained_dim)
         else
-          let propagate_to_over over_min =
-            if over_min <= 0 then ([], Unconstrained_dim)
-            else
-              let over_constr = At_least_dim { d_min = over_min; sites } in
-              let extras, reduced =
-                apply_dim_constraint ~origin ~source ~stage over over_constr env
-              in
-              let extras =
-                match (over, reduced) with
-                | Var _, At_least_dim _ ->
-                    Dim_constr { d = over; constr = reduced; origin } :: extras
-                | _ -> extras
-              in
-              (extras, Unconstrained_dim)
-          in
+          let quotient = if d_min % stride = 0 then d_min / stride else (d_min / stride) + 1 in
           match conv with
-          | Some { dilation; kernel; use_padding = false } -> (
-              let known_kernel =
-                match kernel with
-                | Dim { d; _ } -> Some d
-                | Sym s -> Some (sym_dim_extent_exn s)
-                | Concat _ -> Option.map (concrete_extent kernel) ~f:(fun k -> k.d)
-                | Var _ | Affine _ -> None
-              in
-              match known_kernel with
-              | Some d_k ->
-                  if d_k < 1 then
-                    raise @@ invalid_window_kernel_error ~window:dim ~kernel_size:d_k ();
-                  let span = effective_kernel_span ~dilation ~kernel_size:d_k in
-                  if d_min <= span then
-                    match over with
-                    | Dim { d; _ } when (stride * (d - 1)) + span < d_min ->
-                        raise
-                        @@ Shape_error
-                             ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
-                               [ Dim_mismatch [ dim ] ] )
-                    | Sym s when (stride * (sym_dim_extent_exn s - 1)) + span < d_min ->
-                        raise
-                        @@ Shape_error
-                             ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
-                               [ Dim_mismatch [ dim ] ] )
-                    | _ -> ([], Unconstrained_dim)
-                  else propagate_to_over (1 + ((d_min - span + stride - 1) / stride))
-              | None ->
-                  (* Every valid window satisfies [span >= 1]; if a concrete [over] already meets
-                     [d_min] at [span = 1], the lower bound holds for every valid kernel. Otherwise
-                     defer while [kernel] has free variables so solving [kernel] re-checks it. *)
-                  let satisfied_for_any_valid_kernel =
-                    match over with
-                    | Dim { d; _ } -> d >= 1 && (stride * (d - 1)) + 1 >= d_min
-                    | Sym s ->
-                        let d = sym_dim_extent_exn s in
-                        d >= 1 && (stride * (d - 1)) + 1 >= d_min
-                    | Var _ | Affine _ | Concat _ -> false
-                  in
-                  if satisfied_for_any_valid_kernel || Set.is_empty (vars_of_dim kernel) then
-                    ([], Unconstrained_dim)
-                  else ([ Dim_constr { d = dim; constr; origin } ], Unconstrained_dim))
-          | None | Some { use_padding = true; _ } ->
-              let quotient = if d_min % stride = 0 then d_min / stride else (d_min / stride) + 1 in
-              propagate_to_over quotient)
+          | Some { dilation; kernel = Dim { d = d_k; _ }; use_padding = false } ->
+              let d_min = d_min - (dilation * d_k) in
+              if d_min <= 0 then ([], Unconstrained_dim)
+              else
+                let quotient =
+                  if d_min % stride = 0 then d_min / stride else (d_min / stride) + 1
+                in
+                apply_dim_constraint ~source ~stage over
+                  (At_least_dim { d_min = quotient; sites })
+                  env
+          | _ ->
+              apply_dim_constraint ~source ~stage over
+                (At_least_dim { d_min = quotient; sites })
+                env)
     | Var v, _ -> (
         match find_dim env.dim_env v with
         | None -> ([], constr)
@@ -2943,50 +2821,6 @@ let subst_dim ?(keep_affine = false) env dim =
   | Concat _ when not keep_affine ->
       Option.value_map (concrete_extent dim) ~default:dim ~f:(fun s -> Dim s)
   | _ -> dim
-
-(* Check concrete valid-window kernels immediately and record open ones in
-   [env.valid_window_kernels] so a constraint dropped by a reflexivity, broadcast-top, or
-   unconstrained-dim shortcut still enforces [kernel >= 1] if a later solution binds its kernel
-   variable to a nonpositive size (gh-ocannl-2914). *)
-let rec register_valid_window_kernels ~trace env = function
-  | Dim _ | Var _ | Sym _ -> env
-  | Concat dims -> List.fold dims ~init:env ~f:(register_valid_window_kernels ~trace)
-  | Affine { over; conv; _ } as window -> (
-      let env = register_valid_window_kernels ~trace env over in
-      match conv with
-      | None -> env
-      | Some { kernel; use_padding = true; _ } -> register_valid_window_kernels ~trace env kernel
-      | Some { kernel; use_padding = false; _ } -> (
-          let env = register_valid_window_kernels ~trace env kernel in
-          let kernel' = subst_dim env kernel in
-          match concrete_extent kernel' with
-          | Some k when k.d < 1 ->
-              raise @@ invalid_window_kernel_error ~window ~kernel_size:k.d ~trace ()
-          | Some _ -> env
-          | None ->
-              let env =
-                if phys_equal kernel' kernel then env
-                else register_valid_window_kernels ~trace env kernel'
-              in
-              add_valid_window_kernel env ~vars:(vars_of_dim kernel') ~orig_window:window
-                ~kernel:kernel'))
-
-let register_valid_window_kernels_in_dims ~trace env dims =
-  List.fold dims ~init:env ~f:(register_valid_window_kernels ~trace)
-
-let check_registered_valid_window_kernels env v =
-  let env, entries = take_valid_window_kernels env v in
-  List.fold entries ~init:env ~f:(fun env { orig_window; kernel } ->
-      let kernel' = subst_dim env kernel in
-      match concrete_extent kernel' with
-      | Some k when k.d < 1 ->
-          raise @@ invalid_window_kernel_error ~window:orig_window ~kernel_size:k.d ()
-      | Some _ -> env
-      | None ->
-          let env =
-            register_valid_window_kernels ~trace:[ Dim_mismatch [ orig_window ] ] env kernel'
-          in
-          add_valid_window_kernel env ~vars:(vars_of_dim kernel') ~orig_window ~kernel:kernel')
 
 (** Substitute [value] for row variable [v] inside [in_], uniformly composing both flanks.
 
@@ -3722,11 +3556,9 @@ let is_resolve_at_use_dim v =
    s2], [s1 * (o1 - 1) + span1 = s2 * (o2 - 1) + span2] holds exactly when [o2 = k * (o1 - 1) +
    (span1 - span2) / s2 + 1]: a valid helper window of stride [k] and span [(span1 - span2) / s2 +
    1] over [o1], the identity when [k] and that span are both 1. Unless [s2] divides [span1 -
-   span2], no outputs satisfy it. For equal strides ([s1 = s2]), orienting the larger span on the
-   left guarantees [span >= 1] in both orientations. For unequal dividing strides ([s1 > s2]) where
-   [span1 < span2] would produce [span < 1], no valid-window helper with [kernel >= 1] exists, so
-   the pair defers until one output or the shared extent is solved (or refuses two rigid symbols),
-   matching the non-dividing stride path below (gh-ocannl-2914).
+   span2], no outputs satisfy it. The helper's span can be below 1 (a valid window wider than the
+   other side's span at one stride, [o2 = o1 - 2]); the solved arms' arithmetic holds for it all the
+   same, and [s_dim_one] refuses an output below 1, which no window has.
 
    Strides that do not divide each other (2 and 3) make neither output a function of the other: [2 *
    o1 = 3 * o2] holds for every [o1 = 3 * k]. Such a pair waits for one side to be solved, and the
@@ -3734,83 +3566,31 @@ let is_resolve_at_use_dim v =
    [span1 - span2], the divisibility above when one stride divides the other, so a pair without any
    is refused at once. Two symbolic outputs are rigid, so waiting would decide nothing: refused, as
    a concat against a symbolic extent is. *)
-type window_pair_class =
-  | Pair_indivisible
-  | Pair_equal_outputs of dim * dim
-  | Pair_positive_helper of { stride : int; span : int; over : dim; target : dim }
-  | Pair_negative_helper of { stride : int; span : int; over : dim; target : dim }
-  | Pair_non_dividing
-
-(* Classify [s1 * (o1 - 1) + span1 = s2 * (o2 - 1) + span2] in one place for [window_pair_equation],
-   [unsized_window_pair_message], and [closing_dim_dependencies]. *)
-let classify_window_pair ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
+let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
   let reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
     let stride = s1 / s2 and span = ((span1 - span2) / s2) + 1 in
-    if stride = 1 && span = 1 then Pair_equal_outputs (o1, o2)
-    else if span < 1 then Pair_negative_helper { stride; span; over = o1; target = o2 }
-    else Pair_positive_helper { stride; span; over = o1; target = o2 }
-  in
-  if (span1 - span2) % Utils.gcd s1 s2 <> 0 then Pair_indivisible
-  else if s1 = s2 then
-    if span1 >= span2 then reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2
-    else reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
-  else if s1 % s2 = 0 then reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2
-  else if s2 % s1 = 0 then reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
-  else Pair_non_dividing
-
-let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
-  match classify_window_pair ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 with
-  | Pair_indivisible ->
-      `Refuse
-        "solved dimensions for axis: window spans differ by a non-multiple of the strides' common \
-         divisor"
-  | Pair_equal_outputs (o1, o2) -> `Equate (o1, o2)
-  | Pair_positive_helper { stride; span; over; target } ->
+    if stride = 1 && span = 1 then `Equate (o1, o2)
+    else
       `Equate
-        ( target,
+        ( o2,
           Affine
             {
               stride;
-              over;
+              over = o1;
               conv = Some { dilation = 1; kernel = get_default_dim ~d:span (); use_padding = false };
               stride_offset = 0;
             } )
-  | Pair_negative_helper { stride; span; over; target } -> (
-      match (over, target) with
-      | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
-      | _ -> `Defer_negative_helper (stride, span, over, target))
-  | Pair_non_dividing -> (
-      match (o1, o2) with
-      | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
-      | _ -> `Defer)
-
-(* True when applying [At_least_dim d_min] to [d] strictly strengthens a bound in [env] (or refutes
-   a concrete extent). Guards [settle_window] so propagating a lower bound from a deferred
-   [Pair_negative_helper] target to its [over] cannot re-trigger at the same fixpoint. *)
-let rec at_least_strengthens_dim env d d_min =
-  if d_min <= 0 then false
+  in
+  if (span1 - span2) % Utils.gcd s1 s2 <> 0 then
+    `Refuse
+      "solved dimensions for axis: window spans differ by a non-multiple of the strides' common \
+       divisor"
+  else if s1 % s2 = 0 then reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2
+  else if s2 % s1 = 0 then reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
   else
-    match d with
-    | Dim { d = x; _ } -> x < d_min
-    | Sym s -> sym_dim_extent_exn s < d_min
-    | Var v -> (
-        match find_dim env.dim_env v with
-        | Some (Bounds_dim { constr = At_least_dim { d_min = cur; _ }; _ }) -> d_min > cur
-        | Some (Bounds_dim { constr = Unconstrained_dim; _ }) | None -> true
-        | Some (Solved_dim _) -> false)
-    | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
-        let quotient = if d_min % stride = 0 then d_min / stride else (d_min / stride) + 1 in
-        at_least_strengthens_dim env over quotient
-    | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ }
-      when k.d >= 1 ->
-        let span = effective_kernel_span ~dilation ~kernel_size:k.d in
-        if d_min <= span then
-          match over with
-          | Dim { d = x; _ } -> (stride * (x - 1)) + span < d_min
-          | Sym s -> (stride * (sym_dim_extent_exn s - 1)) + span < d_min
-          | _ -> false
-        else at_least_strengthens_dim env over (1 + ((d_min - span + stride - 1) / stride))
-    | Affine _ | Concat _ -> false
+    match (o1, o2) with
+    | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
+    | _ -> `Defer
 
 (* A window of [unify_dim]'s pair arms, as [(stride, span, output)]: a padded window or a plain
    affine spans its stride, a valid window its effective kernel span. *)
@@ -3832,66 +3612,55 @@ let pair_window = function
 let unsized_window_pair_message env (d1, d2) =
   match (pair_window d1, pair_window d2) with
   | Some (s1, span1, o1), Some (s2, span2, o2)
-    when (not (Set.is_empty (vars_of_dim o1))) && not (Set.is_empty (vars_of_dim o2)) -> (
-      match classify_window_pair ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 with
-      | (Pair_non_dividing | Pair_negative_helper _) as cls -> (
-          let var_to_string (v : Dim_var.t) = Option.value v.name ~default:(Dim_var.to_string v) in
-          let show d = dim_to_string ~var_to_string Axis_size d in
-          let fits ~s ~span w = w >= span && (w - span) % s = 0 in
-          let closed o ~s ~span =
-            match subst_dim env o with
-            | Dim { d; _ } -> Some ([%string "%{show o} at %{d#Int}"], (s * (d - 1)) + span)
-            | _ -> None
+    when s1 % s2 <> 0
+         && s2 % s1 <> 0
+         && (not (Set.is_empty (vars_of_dim o1)))
+         && not (Set.is_empty (vars_of_dim o2)) -> (
+      let var_to_string (v : Dim_var.t) = Option.value v.name ~default:(Dim_var.to_string v) in
+      let show d = dim_to_string ~var_to_string Axis_size d in
+      let fits ~s ~span w = w >= span && (w - span) % s = 0 in
+      let closed o ~s ~span =
+        match subst_dim env o with
+        | Dim { d; _ } -> Some ([%string "%{show o} at %{d#Int}"], (s * (d - 1)) + span)
+        | _ -> None
+      in
+      let sized =
+        match (closed o1 ~s:s1 ~span:span1, closed o2 ~s:s2 ~span:span2) with
+        | Some (c1, w1), Some (c2, w2) when w1 <> w2 ->
+            Some [%string "%{c1} and %{c2}, which read %{w1#Int} and %{w2#Int} cells"]
+        | Some (c, w), None when not (fits ~s:s2 ~span:span2 w) ->
+            Some [%string "%{c}, which reads %{w#Int} cells, a width %{show d2} cannot read"]
+        | None, Some (c, w) when not (fits ~s:s1 ~span:span1 w) ->
+            Some [%string "%{c}, which reads %{w#Int} cells, a width %{show d1} cannot read"]
+        | _ -> None
+      in
+      match sized with
+      | None -> None
+      | Some sized ->
+          let g = Utils.gcd s1 s2 in
+          let lcm = s1 / g * s2 in
+          (* The widths the first window reads from [max span] on, [s1] apart: [s2 / g] of them
+             cover every residue modulo [s2] the first can reach, so no list of [lcm] widths. *)
+          let lowest = Int.max span1 span2 in
+          let first = lowest + ((span1 - lowest) % s1) in
+          let rec search k =
+            if k >= s2 / g then None
+            else
+              let w = first + (k * s1) in
+              if fits ~s:s2 ~span:span2 w then Some w else search (k + 1)
           in
-          let sized =
-            match (closed o1 ~s:s1 ~span:span1, closed o2 ~s:s2 ~span:span2) with
-            | Some (c1, w1), Some (c2, w2) when w1 <> w2 ->
-                Some [%string "%{c1} and %{c2}, which read %{w1#Int} and %{w2#Int} cells"]
-            | Some (c, w), None when not (fits ~s:s2 ~span:span2 w) ->
-                Some [%string "%{c}, which reads %{w#Int} cells, a width %{show d2} cannot read"]
-            | None, Some (c, w) when not (fits ~s:s1 ~span:span1 w) ->
-                Some [%string "%{c}, which reads %{w#Int} cells, a width %{show d1} cannot read"]
-            | _ -> None
+          let fit =
+            Option.value_map (search 0) ~default:"" ~f:(fun w ->
+                [%string " The widths both fit are %{w#Int} and every %{lcm#Int} after it."])
           in
-          match sized with
-          | None -> None
-          | Some sized ->
-              let g = Utils.gcd s1 s2 in
-              let lcm = s1 / g * s2 in
-              (* The widths the first window reads from [max span] on, [s1] apart: [s2 / g] of them
-                 cover every residue modulo [s2] the first can reach, so no list of [lcm] widths. *)
-              let lowest = Int.max span1 span2 in
-              let first = lowest + ((span1 - lowest) % s1) in
-              let rec search k =
-                if k >= s2 / g then None
-                else
-                  let w = first + (k * s1) in
-                  if fits ~s:s2 ~span:span2 w then Some w else search (k + 1)
-              in
-              let fit =
-                Option.value_map (search 0) ~default:"" ~f:(fun w ->
-                    [%string " The widths both fit are %{w#Int} and every %{lcm#Int} after it."])
-              in
-              let reason =
-                match cls with
-                | Pair_non_dividing ->
-                    [%string
-                      "with strides %{s1#Int} and %{s2#Int}, which divide neither way, so neither \
-                       output determines the other"]
-                | Pair_negative_helper _ ->
-                    [%string
-                      "with strides %{s1#Int} and %{s2#Int}, which cannot be reduced to a valid \
-                       positive-kernel helper window"]
-                | Pair_indivisible | Pair_equal_outputs _ | Pair_positive_helper _ -> assert false
-              in
-              Some
-                [%string
-                  "the windows %{show d1} and %{show d2} read one input extent %{reason}, and \
-                   nothing sized the extent or either output before shape inference closed. \
-                   Closing sized the outputs on their own: %{sized}. Give the input a width both \
-                   windows fit, or size one output (capture it with the spec's trailing label list \
-                   and Shape.set_dim it) for the other to follow.%{fit}"])
-      | Pair_indivisible | Pair_equal_outputs _ | Pair_positive_helper _ -> None)
+          Some
+            [%string
+              "the windows %{show d1} and %{show d2} read one input extent with strides %{s1#Int} \
+               and %{s2#Int}, which divide neither way, so neither output determines the other, \
+               and nothing sized the extent or either output before shape inference closed. \
+               Closing sized the outputs on their own: %{sized}. Give the input a width both \
+               windows fit, or size one output (capture it with the spec's trailing label list and \
+               Shape.set_dim it) for the other to follow.%{fit}"])
   | _ -> None
 
 (* Substituting a solution (gh-ocannl-1904). A solution [v := value] visits the entries it can
@@ -4025,7 +3794,7 @@ let record_dim_solution env v ~value =
   in
   let env = solve_dim env ~key:v value in
   if (not !subst_whole_env) && substitution_cross_checked () then check_index ~what:"solve_dim" env;
-  check_registered_valid_window_kernels env v
+  env
 
 let visit_rows_for_row_solution env v ~value =
   checked_visit ~what:"row-entry (row solution)" ~compare:compare_row_var ~equal:equal_row_entry
@@ -4157,9 +3926,6 @@ let zero_waits ~stage held env v =
 
 let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : constraint_ list * _ =
   let dim1 : dim = subst_dim env @@ fst eq and dim2 : dim = subst_dim env @@ snd eq in
-  let trace = [ Dim_mismatch [ dim1; dim2 ] ] in
-  let env = register_valid_window_kernels ~trace env dim1 in
-  let env = register_valid_window_kernels ~trace env dim2 in
   let held = Dim_eq { d1 = dim1; d2 = dim2; origin } in
   let mismatch msg = Shape_error (msg, [ Dim_mismatch [ dim1; dim2 ] ]) in
   (* Two windows over one extent say their inputs coincide, and their outputs need not: the basis
@@ -4194,33 +3960,6 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
             else (
               settling.settled <- true;
               (held :: constrs, env')))
-    | `Defer_negative_helper (stride, span, over, target) -> (
-        (* The pair relates [target = stride * (over - 1) + span] with [span < 1], so no
-           positive-kernel helper exists; at a closing fixpoint, still propagate a recorded use-site
-           GLB or lower bound on [target] so the bound is not lost behind deferral. *)
-        match (settling, target) with
-        | Some ({ merge_pairs = true; _ } as settling), Var v2 -> (
-            match find_dim env.dim_env v2 with
-            | Some (Bounds_dim { glb = Some g; _ }) ->
-                let constrs, env' = unify_dim ~settling ~stage origin (Var v2, g) env in
-                if phys_equal env' env then ([ held ], env)
-                else (
-                  settling.settled <- true;
-                  (held :: constrs, env'))
-            | Some (Bounds_dim { glb = None; constr = At_least_dim { d_min; sites }; _ })
-              when d_min >= 1 ->
-                let over_min = 1 + ((d_min - span + stride - 1) / stride) in
-                if at_least_strengthens_dim env over over_min then (
-                  settling.settled <- true;
-                  ( [
-                      held;
-                      Dim_constr
-                        { d = over; constr = At_least_dim { d_min = over_min; sites }; origin };
-                    ],
-                    env ))
-                else ([ held ], env)
-            | _ -> ([ held ], env))
-        | _ -> ([ held ], env))
     | `Defer -> ([ held ], env)
     | `Refuse msg -> raise @@ mismatch msg
   in
@@ -4324,17 +4063,18 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
           (window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
                String.equal (stride_input_basis ~stride extent) s.basis))
       else raise @@ mismatch "solved dimensions for axis: incompatible stride"
-  | ( (Affine
-         { stride; over = Dim s; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ }
-       as window),
+  | ( Affine
+        { stride; over = Dim s; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ },
       dim )
   | ( dim,
-      (Affine
-         { stride; over = Dim s; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ }
-       as window) ) ->
+      Affine
+        { stride; over = Dim s; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } )
+    ->
       (* input_size = stride * (output_size - 1) + effective_kernel_span *)
+      let span = effective_kernel_span ~dilation ~kernel_size:k.d in
+      let basis = derived_window_basis s k in
       unify_dim ?settling ~stage origin
-        (Dim (eval_valid_window ~window ~stride ~dilation s k), dim)
+        (get_dim ~d:((stride * (s.d - 1)) + span) ~basis (), dim)
         env
   | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ }, Dim s
   | Dim s, Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ }
@@ -4351,12 +4091,9 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
           ~solve:solve_over ~settle:(then_reunify solve_over)
           (window_output_bases ~size:d ~input:s ~kernel:k)
       else raise @@ mismatch "solved dimensions for axis: incompatible stride"
-  | ( (Affine { stride; over = Dim s; conv = Some { dilation; kernel; use_padding = false }; _ } as
-       window),
-      Dim i )
-  | ( Dim i,
-      (Affine { stride; over = Dim s; conv = Some { dilation; kernel; use_padding = false }; _ } as
-       window) ) -> (
+  | Affine { stride; over = Dim s; conv = Some { dilation; kernel; use_padding = false }; _ }, Dim i
+  | Dim i, Affine { stride; over = Dim s; conv = Some { dilation; kernel; use_padding = false }; _ }
+    -> (
       (* Infer kernel dimension from the relationship: input_size = stride * (output_size - 1) +
          effective_kernel_span effective_kernel_span = input_size - stride * (output_size - 1) *)
       let span = i.d - (stride * (s.d - 1)) in
@@ -4386,11 +4123,6 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
             ~conflict:"convolution: conflicting dimension bases between stride and kernel"
             ~solve:solve_kernel
             (window_kernel_bases ~stride ~dilation ~size:k ~input:i ~extent:s)
-      | None when span < 1 ->
-          raise
-          @@ invalid_window_kernel_error ~window ~kernel_size:0 ~extents:(stride, dilation, s.d, i.d)
-               ~trace:[ Dim_mismatch [ dim1; dim2 ] ]
-               ()
       | None -> raise @@ mismatch "solved dimensions for axis: cannot infer kernel dimension")
   | ( Affine { stride = s1; over = o1; conv = None | Some { use_padding = true; _ }; _ },
       Affine { stride = s2; over = o2; conv = None | Some { use_padding = true; _ }; _ } ) ->
@@ -4494,9 +4226,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
                 ineqs := Dim_ineq { res = dim2; opnd = Var opnd; from_; origin } :: !ineqs);
             Option.iter glb ~f:(fun glb ->
                 ineqs := Dim_ineq { res = glb; opnd = dim2; from_; origin } :: !ineqs);
-            let extras, constr =
-              apply_dim_constraint ~origin ~source:Equation ~stage dim2 constr env
-            in
+            let extras, constr = apply_dim_constraint ~source:Equation ~stage dim2 constr env in
             let extras =
               if is_unconstrained_dim constr then extras
               else Dim_constr { d = dim2; constr; origin } :: extras
@@ -5189,12 +4919,6 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
   let r1_subst = Substituted_row.subst env @@ fst eq
   and r2_subst = Substituted_row.subst env @@ snd eq in
   let r1 : t = (r1_subst :> t) and r2 : t = (r2_subst :> t) in
-  let env =
-    register_valid_window_kernels_in_dims
-      ~trace:[ Row_mismatch [ r1; r2 ] ]
-      env
-      (r1.beg_dims @ r1.dims @ r2.beg_dims @ r2.dims)
-  in
   let l = List.length in
   match ((r1, r1_subst), (r2, r2_subst)) with
   | (r1, _), (r2, _) when equal_row r1 r2 -> ([], env)
@@ -5553,9 +5277,6 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
      records no basis update by design: every dimension carries a concrete tag at construction time,
      so there is no unspecified ([None]) side to propagate onto — the leak that was latent under
      [None] is closed by construction. *)
-  let trace = [ Dim_mismatch [ res; opnd ] ] in
-  let env = register_valid_window_kernels ~trace env res in
-  let env = register_valid_window_kernels ~trace env opnd in
   match (res, opnd) with
   | res, opnd when equal_dim res opnd -> ([], env)
   | _, Dim { d = 1; basis; _ } when String.equal basis bcast_if_1 ->
@@ -5632,12 +5353,8 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
             | None -> (Unconstrained_dim, false)
             | Some (Bounds_dim b2) -> (b2.constr, b2.is_in_param)
           in
-          let from_constr1, constr1 =
-            apply_dim_constraint ~origin ~source:Opnd ~stage opnd b1_constr env
-          in
-          let from_constr2, constr2 =
-            apply_dim_constraint ~origin ~source:Res ~stage res b2_constr env
-          in
+          let from_constr1, constr1 = apply_dim_constraint ~source:Opnd ~stage opnd b1_constr env in
+          let from_constr2, constr2 = apply_dim_constraint ~source:Res ~stage res b2_constr env in
           let env =
             add_dim_bound_edge env ~res_v ~opnd_v ~res_constr:constr1 ~opnd_constr:constr2 ~origin
           in
@@ -5666,9 +5383,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
              keeping [env']'s substituted GLB so no solved variable from [glb2] is written back into
              the environment. *)
           let commit ~glb ~extra env =
-            let from_constr, constr2 =
-              apply_dim_constraint ~origin ~source:Res ~stage res constr2 env
-            in
+            let from_constr, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
             ( from_constr @ extra,
               update_dim_bounds env ~key:opnd_v ~glb:(Some glb) ~constr:constr2 ~origin () )
           in
@@ -5750,9 +5465,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
         ->
           let origin = merge_origins origin origin2 in
           let from_ = [%sexp_of: dim_var * dim_entry] (opnd_v, drop_origin in_) in
-          let from_constr, constr2 =
-            apply_dim_constraint ~origin ~source:Res ~stage res constr2 env
-          in
+          let from_constr, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
           ( from_constr
             @ List.map opnd2 ~f:(fun opnd_v -> Dim_ineq { res; opnd = Var opnd_v; from_; origin }),
             update_dim_bounds env ~key:opnd_v ~glb:(Some res) ~constr:constr2 ~origin () ))
@@ -6042,11 +5755,6 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
         ~f:(fun res opnd -> Dim_ineq { res; opnd; from_; origin })
         (take_from_end res.dims dims_l) (take_from_end opnd.dims dims_l)
   in
-  let trace = [ Row_mismatch [ res; opnd ] ] in
-  let env =
-    register_valid_window_kernels_in_dims ~trace env
-      (res.beg_dims @ res.dims @ opnd.beg_dims @ opnd.dims)
-  in
   match (res, opnd) with
   | ({ bcast = Row_var v; prov; _ }, _ | _, { bcast = Row_var v; prov; _ }) when is_stage6b_up stage
     ->
@@ -6281,20 +5989,6 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                   } )
               when stride * s.d <> s'.d ->
                 get_bcast_dim ~d:1 ~site:49 ()
-            | (Affine { conv = Some { kernel; use_padding = false; _ }; _ } as window), _
-              when Option.exists (concrete_extent kernel) ~f:(fun k -> k.d < 1) ->
-                let k = Option.value_exn (concrete_extent kernel) in
-                raise
-                @@ invalid_window_kernel_error ~window ~kernel_size:k.d
-                     ~trace:[ Dim_mismatch [ d1; d2 ] ]
-                     ()
-            | _, (Affine { conv = Some { kernel; use_padding = false; _ }; _ } as window)
-              when Option.exists (concrete_extent kernel) ~f:(fun k -> k.d < 1) ->
-                let k = Option.value_exn (concrete_extent kernel) in
-                raise
-                @@ invalid_window_kernel_error ~window ~kernel_size:k.d
-                     ~trace:[ Dim_mismatch [ d1; d2 ] ]
-                     ()
             | ( Affine
                   {
                     stride;
@@ -7862,21 +7556,10 @@ let closing_dim_dependencies ineqs env =
         (Set.union waiting kernel_vars, Set.union kernels kernel_vars)
     | _ -> (waiting, kernels)
   in
-  let waiting_on_window_pair d1 d2 =
-    match (pair_window d1, pair_window d2) with
-    | Some (s1, span1, o1), Some (s2, span2, o2) -> (
-        match classify_window_pair ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 with
-        | Pair_negative_helper { over; target; _ } ->
-            Set.diff (vars_of_dim target) (vars_of_dim over)
-        | Pair_indivisible | Pair_equal_outputs _ | Pair_positive_helper _ | Pair_non_dividing ->
-            dim_var_set_empty)
-    | _ -> dim_var_set_empty
-  in
   List.fold ineqs ~init:(dim_var_set_empty, dim_var_set_empty) ~f:(fun waiting -> function
     | Dim_eq { d1; d2; _ } ->
         let d1 = subst_dim env d1 and d2 = subst_dim env d2 in
         let waiting, kernels = waiting_on_window (waiting_on_window waiting d1 d2) d2 d1 in
-        let waiting = Set.union waiting (waiting_on_window_pair d1 d2) in
         let waiting =
           match concat_closing_dependent d1 d2 with
           | Some (v, _, _, _) -> Set.add waiting v
@@ -8181,44 +7864,16 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             List.fold dims
               ~init:(Some (constant 0))
               ~f:(fun acc d -> Option.both acc (numeric d) |> Option.map ~f:(fun (a, b) -> add a b))
-        | Affine { stride; over; conv; _ } as window ->
+        | Affine { stride; over; conv; _ } ->
             Option.bind (numeric over) ~f:(fun over ->
                 let over = scale stride over in
                 match conv with
                 | None | Some { use_padding = true; _ } -> Some over
                 | Some { dilation; kernel; use_padding = false } ->
-                    Option.map (numeric kernel) ~f:(fun (k_lo, k_hi) ->
-                        (match k_hi with
-                        | Some hi when hi < 1 ->
-                            raise @@ invalid_window_kernel_error ~window ~kernel_size:hi ()
-                        | _ -> ());
-                        let kernel = (Int.max 1 k_lo, k_hi) in
+                    Option.map (numeric kernel) ~f:(fun kernel ->
                         add (add over (scale dilation kernel)) (constant (1 - dilation - stride))))
       in
-      let exact d =
-        Option.bind (numeric d) ~f:(fun (lo, hi) ->
-            Option.some_if (Option.equal Int.equal hi (Some lo)) lo)
-      in
-      let check_valid_window_span d1 d2 =
-        let check_one window other =
-          match subst_dim env window with
-          | Affine { stride; over; conv = Some { dilation; kernel = _; use_padding = false }; _ }
-            -> (
-              match Option.both (exact over) (exact other) with
-              | Some (s_d, i_d) when i_d - (stride * (s_d - 1)) < 1 ->
-                  raise
-                  @@ invalid_window_kernel_error ~window ~kernel_size:0
-                       ~extents:(stride, dilation, s_d, i_d)
-                       ~trace:[ Dim_mismatch [ d1; d2 ] ]
-                       ()
-              | _ -> ())
-          | _ -> ()
-        in
-        check_one d1 d2;
-        check_one d2 d1
-      in
       let check ~broadcast d1 d2 =
-        if not broadcast then check_valid_window_span d1 d2;
         match Option.both (numeric d1) (numeric d2) with
         | None -> ()
         | Some ((lo1, hi1), (lo2, hi2)) ->
@@ -8235,6 +7890,10 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                 else "size constraint is numerically inconsistent"
               in
               raise (Shape_error (message, [ Dim_mismatch [ d1; d2 ] ]))
+      in
+      let exact d =
+        Option.bind (numeric d) ~f:(fun (lo, hi) ->
+            Option.some_if (Option.equal Int.equal hi (Some lo)) lo)
       in
       let add_relation source ~broadcast d1 d2 =
         let relation = (source, broadcast, d1, d2) in
@@ -8259,8 +7918,6 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
               | None | Some { use_padding = true; _ } -> (Some 0, 0)
               | Some { dilation; kernel; use_padding = false } ->
                   ( Option.map (exact kernel) ~f:(fun kernel ->
-                        if kernel < 1 then
-                          raise @@ invalid_window_kernel_error ~window:dim ~kernel_size:kernel ();
                         effective_kernel_span ~dilation ~kernel_size:kernel - stride),
                     stride )
             in
@@ -8340,7 +7997,6 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
               unify_dim ~stage origin (d1, d2) env)
       | Dim_size { dim; size; fallback; origin } -> (
           let dim = subst_dim env dim in
-          let env = register_valid_window_kernels ~trace:[ Dim_mismatch [ dim ] ] env dim in
           match dim with
           | Dim { d; _ } when d = size -> ([], env)
           | (Var _ | Affine _ | Concat _) when not (is_stage2_up stage) -> ([ ineq ], env)
@@ -8378,8 +8034,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           solve_row_ineq ~stage origin ~res ~opnd env
       | Dim_constr { d; constr; origin } ->
           let d = subst_dim env d in
-          let env = register_valid_window_kernels ~trace:[ Dim_mismatch [ d ] ] env d in
-          let extras, constr = apply_dim_constraint ~origin ~source:Direct ~stage d constr env in
+          let extras, constr = apply_dim_constraint ~source:Direct ~stage d constr env in
           let env =
             match (constr, d) with
             | Unconstrained_dim, _ | _, Dim _ | _, Sym _ | _, Affine _ | _, Concat _ -> env
@@ -8395,18 +8050,6 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Rows_constr { r = rows; constr; origin } ->
           let constr : row_constraint = subst_row_constraint stage env constr in
           let substituted_rows = Substituted_row.subst_group env rows in
-          let row_dims =
-            List.concat_map (Substituted_row.group_to_list substituted_rows) ~f:(fun r ->
-                r.beg_dims @ r.dims)
-          in
-          let constr_dims =
-            match constr with Exact dims -> dims | Unconstrained | Total_elems _ -> []
-          in
-          let env =
-            register_valid_window_kernels_in_dims
-              ~trace:[ Rows_constr_failed { constr } ]
-              env (row_dims @ constr_dims)
-          in
           Env_result.to_pair
             (if is_stage3_up stage then
                eliminate_rows_constraint ~deferred_dims stage origin ~glb:None substituted_rows
@@ -8415,7 +8058,6 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Terminal_dim (is_param, d, origin) ->
           let env = update_dim_is_param ~origin d is_param env in
           let d = subst_dim env d in
-          let env = register_valid_window_kernels ~trace:[ Dim_mismatch [ d ] ] env d in
           let env =
             if is_param then
               add_param_dim_sites env ~direct:true (param_sites_of_origin origin)
@@ -8431,10 +8073,6 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           let env = update_row_is_param ~origin r is_param env in
           let r_subst = Substituted_row.subst env r in
           let r = (r_subst :> row) in
-          let env =
-            register_valid_window_kernels_in_dims ~trace:[ Row_mismatch [ r ] ] env
-              (r.beg_dims @ r.dims)
-          in
           let env = update_row_is_param ~origin r is_param env in
           let env =
             List.fold (r.beg_dims @ r.dims) ~init:env ~f:(fun env d ->
@@ -8451,14 +8089,9 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           (match r.bcast with Row_var v -> add_resolve_at_use v | Broadcastable -> ());
           Env_result.to_pair (close_row_terminal ~deferred_dims ~stage ~is_param origin env r_subst)
       | Shape_row (r, origin) ->
-          let r_subst = Substituted_row.subst env r in
-          let r = (r_subst :> row) in
-          let env =
-            register_valid_window_kernels_in_dims ~trace:[ Row_mismatch [ r ] ] env
-              (r.beg_dims @ r.dims)
-          in
           Env_result.to_pair
-            (process_shape_row ~deferred_dims ~held_totals ~stage origin env r_subst)
+            (process_shape_row ~deferred_dims ~held_totals ~stage origin env
+            @@ Substituted_row.subst env r)
     in
 
     (* Fold function that processes constraint, propagates origin, and handles errors *)
@@ -9128,6 +8761,37 @@ let symbolic_concat_error dim =
        size",
       [ Dim_mismatch [ dim ] ] )
 
+(* gh-ocannl-2914: a valid ([use_padding = false]) convolution window has no tap when [kernel_size <
+   1]: at size 0 [get_dim_index] falls through to [Fixed_idx 0] and reads one tap as if the kernel
+   had size 1, and below 0 projection lookup fails late as an unknown projection. Refuse where
+   solved windows become projections ([to_proj] and [dim_to_proj]), where every size is already
+   solved, naming the window, the kernel axis, and both extents. *)
+let check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
+    ~output_extent () =
+  if (not use_padding) && kernel_size < 1 then
+    let var_to_string (v : Dim_var.t) = Option.value v.name ~default:(Dim_var.to_string v) in
+    let window_str = dim_to_string ~var_to_string Axis_size window in
+    let axis_str = dim_to_string ~var_to_string Axis_size kernel in
+    let in_spec =
+      Option.value_map spec ~default:"" ~f:(fun spec -> [%string " in einsum spec \"%{spec}\""])
+    in
+    let extents =
+      match output_extent () with
+      | Some out_d ->
+          let in_d = (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size in
+          let stride_part = if stride = 1 then "" else [%string ", stride %{stride#Int}"] in
+          let dilation_part = if dilation = 1 then "" else [%string ", dilation %{dilation#Int}"] in
+          [%string
+            " (output extent %{out_d#Int}, input extent %{in_d#Int}%{stride_part}%{dilation_part})"]
+      | None -> ""
+    in
+    raise
+    @@ Shape_error
+         ( [%string
+             "valid window %{window_str} requires kernel size at least 1, got %{kernel_size#Int} \
+              for kernel axis %{axis_str}%{extents}%{in_spec}"],
+           [ Dim_mismatch [ window ] ] )
+
 let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_axis_env env :
     proj_equation list =
   (* The difference between to_proj and dim_to_proj is that here we do not have a projection
@@ -9159,7 +8823,8 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
     | Affine { stride; over; conv = None; stride_offset } ->
         (* Strided iteration: no convolution *)
         Conv_input { stride; over = to_proj over; conv = None; stride_offset; target_id = None }
-    | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset } ->
+    | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset } as
+      window ->
         let kernel_size =
           match (subst_dim ~keep_affine:true env kernel, kernel) with
           | (Var v as dim), _ ->
@@ -9173,18 +8838,6 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                  nothing sized that axis, so closure guessed it: for a padded window the guess would
                  silently change the taps, not just an extent. An explicit 1 is [default]. *)
               raise @@ unsized_kernel_error ?spec ~use_padding v dim
-          | Dim { d; _ }, _ when (not use_padding) && d < 1 ->
-              raise
-              @@ invalid_window_kernel_error
-                   ~window:
-                     (Affine
-                        {
-                          stride;
-                          over;
-                          conv = Some { dilation; kernel; use_padding };
-                          stride_offset;
-                        })
-                   ~kernel_size:d ()
           | Dim { d; _ }, _ -> d
           | (Sym _ as dim), _ -> raise @@ symbolic_kernel_error dim
           | (Affine _ as dim), _ ->
@@ -9197,6 +8850,14 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                    ( "projection_of_solved_dims: concat not supported as kernel",
                      [ Dim_mismatch [ dim ] ] )
         in
+        let output_extent () =
+          match subst_dim env over with
+          | Dim { d; _ } -> Some d
+          | Sym s -> Some (sym_dim_extent_exn s)
+          | _ -> None
+        in
+        check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel
+          ~kernel_size ~output_extent ();
         Conv_input
           {
             stride;
@@ -9532,7 +9193,8 @@ let rec dim_to_proj proj_env : dim -> proj = function
   | Affine { stride; over; conv = None; stride_offset } ->
       Conv_input
         { stride; over = dim_to_proj proj_env over; conv = None; stride_offset; target_id = None }
-  | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset } ->
+  | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset } as window
+    ->
       (* gh-ocannl-1734: the kernel's extent sizes a padded window's margins. The kernel here is the
          dim as the row holds it, not substituted, so a variable is read through the projection
          environment, as [get_proj_index] reads it; a kernel that environment does not size is the
@@ -9544,18 +9206,25 @@ let rec dim_to_proj proj_env : dim -> proj = function
         | Solved (Fixed_idx _) -> Some 1
         | Solved _ | Conv_input _ | Concat _ -> None
       in
+      let rec extent_of_dim : dim -> int option = function
+        | Dim { d; _ } -> Some d
+        | Sym s -> Some (sym_dim_extent_exn s)
+        | Var v -> extent_of_proj (Var v)
+        | Concat dims ->
+            Option.map
+              (Option.all (List.map dims ~f:extent_of_dim))
+              ~f:(List.sum (module Int) ~f:Fn.id)
+        | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+            Option.map (extent_of_dim over) ~f:(fun d -> stride * d)
+        | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } ->
+            Option.map2 (extent_of_dim over) (extent_of_dim kernel) ~f:(fun out_d k_d ->
+                (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size:k_d)
+      in
       let kernel_size =
-        let window =
-          Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset }
-        in
         match kernel with
-        | Dim { d; _ } when (not use_padding) && d < 1 ->
-            raise @@ invalid_window_kernel_error ~window ~kernel_size:d ()
         | Dim { d; _ } -> d
         | Var v -> (
             match extent_of_proj (Var v) with
-            | Some d when (not use_padding) && d < 1 ->
-                raise @@ invalid_window_kernel_error ~window ~kernel_size:d ()
             | Some d -> d
             | None -> raise @@ unsized_kernel_error ~use_padding v kernel)
         | Sym _ -> raise @@ symbolic_kernel_error kernel
@@ -9565,6 +9234,9 @@ let rec dim_to_proj proj_env : dim -> proj = function
                  ( "projection_of_solved_dims: a window kernel must be a single axis",
                    [ Dim_mismatch [ kernel ] ] )
       in
+      check_valid_window_kernel_size ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
+        ~output_extent:(fun () -> extent_of_dim over)
+        ();
       Conv_input
         {
           stride;
