@@ -5,5 +5,15 @@ let () =
   Hip_rocwmma_include_dir_claims.run
     ~leg:(Verdict.leg ~aggregation:`Environment ~when_:false ~on:"hipjit unavailable" ())
     ~resolve:(fun
-        ~realpath:_ ~rocwmma_path:_ ~localappdata:_ ~rocm_path:_ ~hip_path:_ ~file_exists:_ () ->
-      failwith "hip_rocwmma_include_dir: the hipjit-unavailable leg is closed")
+        ~realpath:_
+        ~hip_sdk_include_dir:_
+        ~latched_rocm_path:_
+        ~latched_hip_path:_
+        ~extra_options:_
+        ~rocwmma_path:_
+        ~localappdata:_
+        ~rocm_path:_
+        ~hip_path:_
+        ~file_exists:_
+        ()
+      -> failwith "hip_rocwmma_include_dir: the hipjit-unavailable leg is closed")

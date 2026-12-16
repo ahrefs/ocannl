@@ -43,6 +43,10 @@ val warn_if_hip_path_shadowed : unit -> unit
 
 val resolve_rocwmma_include_dir :
   ?realpath:(string -> string) ->
+  ?hip_sdk_include_dir:string option ->
+  ?latched_rocm_path:string option ->
+  ?latched_hip_path:string option ->
+  ?extra_options:string list ->
   rocwmma_path:string option ->
   localappdata:string option ->
   rocm_path:string option ->
@@ -55,7 +59,12 @@ val resolve_rocwmma_include_dir :
     possible comgr ROCm root (the explicit [ROCM_PATH] when non-empty, else the default roots
     present on disk, including headerless runtime-only roots) and returns [Some dir] only when all
     possible roots agree on one winning tree and it is complete ([rocwmma/internal/types.hpp]
-    present). [file_exists] is queried on default root directories as well as header paths, matching
+    present). [hip_sdk_include_dir] overrides the SDK include directory when a live process already
+    cached [hip_include_options]; [latched_rocm_path] and [latched_hip_path] carry the values
+    observed at the first hiprtc compile so in-process env switches decline whenever the latched and
+    live environments can pick different trees; [extra_options] models [-I] and [-isystem] flags
+    from [hip_extra_compile_options] and conservatively declines indeterminate include-altering
+    flags. [file_exists] is queried on default root directories as well as header paths, matching
     [Stdlib.Sys.file_exists]; [realpath] defaults to identity for filesystem-free tests, while the
     live probe passes [Unix.realpath] so symlinks and junctions compare by target while preserving
     the chosen spelling. *)

@@ -14,9 +14,10 @@ let complete_rocwmma dir = [ dir ^ "/rocwmma/rocwmma.hpp"; dir ^ "/rocwmma/inter
 let incomplete_rocwmma dir = [ dir ^ "/rocwmma/rocwmma.hpp" ]
 
 let run ~leg ~resolve =
-  let check ?(realpath = Fn.id) ?rocwmma_path ?localappdata ?rocm_path ?hip_path files =
-    resolve ~realpath ~rocwmma_path ~localappdata ~rocm_path ~hip_path
-      ~file_exists:(has_files files) ()
+  let check ?(realpath = Fn.id) ?hip_sdk_include_dir ?latched_rocm_path ?latched_hip_path
+      ?(extra_options = []) ?rocwmma_path ?localappdata ?rocm_path ?hip_path files =
+    resolve ~realpath ~hip_sdk_include_dir ~latched_rocm_path ~latched_hip_path ~extra_options
+      ~rocwmma_path ~localappdata ~rocm_path ~hip_path ~file_exists:(has_files files) ()
   in
   let claim label holds = in_leg ~leg label (fun label -> p label (holds ())) in
   claim
@@ -173,4 +174,103 @@ let run ~leg ~resolve =
       Option.is_none (check ~hip_path:"/sdk" runtime_opt_sdk_incomplete)
       && Option.is_none (check ~hip_path:"/sdk" runtime_opt_sdk_complete)
       && eq_opt (check ~hip_path:"/usr" runtime_opt_sdk_incomplete) (Some "/usr/include")
-      && eq_opt (check runtime_opt_sdk_incomplete) (Some "/usr/include"))
+      && eq_opt (check runtime_opt_sdk_incomplete) (Some "/usr/include"));
+  claim
+    "caller hip_extra_compile_options -I and -isystem participate in search precedence and \
+     indeterminate include flags decline" (fun () ->
+      let usr_complete_partial_extra =
+        hip_files "/usr" @ complete_rocwmma "/usr/include" @ incomplete_rocwmma "/tmp/partial"
+      in
+      let usr_complete_complete_extra =
+        hip_files "/usr" @ complete_rocwmma "/usr/include" @ complete_rocwmma "/tmp/complete"
+      in
+      let usr_incomplete_clone_complete =
+        hip_files "/usr" @ incomplete_rocwmma "/usr/include" @ complete_rocwmma "/clone/include"
+      in
+      Option.is_none
+        (check ~hip_path:"/usr" ~extra_options:[ "-I/tmp/partial" ] usr_complete_partial_extra)
+      && Option.is_none
+           (check ~hip_path:"/usr" ~extra_options:[ "-I"; "/tmp/partial" ]
+              usr_complete_partial_extra)
+      && Option.is_none
+           (check ~hip_path:"/usr"
+              ~extra_options:[ "--include-directory=/tmp/partial" ]
+              usr_complete_partial_extra)
+      && eq_opt
+           (check ~hip_path:"/usr" ~extra_options:[ "-I/tmp/complete" ] usr_complete_complete_extra)
+           (Some "/tmp/complete")
+      && Option.is_none
+           (check ~rocwmma_path:"/clone" ~hip_path:"/usr"
+              ~extra_options:[ "-isystem"; "/clone/include" ] usr_incomplete_clone_complete)
+      && Option.is_none
+           (check ~rocwmma_path:"/clone" ~hip_path:"/usr"
+              ~extra_options:[ "-isystem/clone/include" ] usr_incomplete_clone_complete)
+      && eq_opt
+           (check ~hip_path:"/usr"
+              ~extra_options:
+                [
+                  "-ffp-contract=off";
+                  "-include";
+                  "/tmp/forced.h";
+                  "-Xclang";
+                  "-target-feature";
+                  "-Xclang";
+                  "+real-true16";
+                ]
+              usr_complete_partial_extra)
+           (Some "/usr/include")
+      && Option.is_none
+           (check ~hip_path:"/usr" ~extra_options:[ "-idirafter"; "/tmp/after" ]
+              usr_complete_partial_extra)
+      && Option.is_none
+           (check ~hip_path:"/usr" ~extra_options:[ "-iquote"; "/tmp/q" ] usr_complete_partial_extra)
+      && Option.is_none
+           (check ~hip_path:"/usr" ~extra_options:[ "-nostdinc" ] usr_complete_partial_extra)
+      && Option.is_none
+           (check ~hip_path:"/usr"
+              ~extra_options:[ "-Xclang"; "-isystem"; "-Xclang"; "/tmp/sys" ]
+              usr_complete_partial_extra)
+      && Option.is_none (check ~hip_path:"/usr" ~extra_options:[ "-I" ] usr_complete_partial_extra)
+      && Option.is_none
+           (check ~hip_path:"/usr" ~extra_options:[ "@flags.rsp" ] usr_complete_partial_extra));
+  claim
+    "cached hip_sdk_include_dir and first-compile latched ROCM_PATH/HIP_PATH keep in-process env \
+     switches from advertising a shadowed or incomplete tree" (fun () ->
+      let cached_sdk_incomplete_usr_complete =
+        hip_files "/sdk" @ incomplete_rocwmma "/sdk/include" @ hip_files "/usr"
+        @ complete_rocwmma "/usr/include"
+      in
+      let cached_sdk_complete_usr_complete =
+        hip_files "/sdk" @ complete_rocwmma "/sdk/include" @ hip_files "/usr"
+        @ complete_rocwmma "/usr/include"
+      in
+      let usr_incomplete_sdk_complete =
+        hip_files "/sdk" @ complete_rocwmma "/sdk/include" @ hip_files "/usr"
+        @ incomplete_rocwmma "/usr/include"
+      in
+      let hip_switch_files =
+        hip_files "/sdk1"
+        @ incomplete_rocwmma "/sdk1/include"
+        @ hip_files "/sdk2" @ complete_rocwmma "/sdk2/include"
+      in
+      let fleet = hip_files "/usr" @ complete_rocwmma "/usr/include" in
+      Option.is_none
+        (check ~hip_sdk_include_dir:(Some "/sdk/include") ~hip_path:"/usr"
+           cached_sdk_incomplete_usr_complete)
+      && eq_opt
+           (check ~hip_sdk_include_dir:(Some "/sdk/include") ~hip_path:"/usr"
+              cached_sdk_complete_usr_complete)
+           (Some "/sdk/include")
+      && Option.is_none
+           (check ~latched_rocm_path:(Some "/usr") ~rocm_path:"/sdk" ~hip_path:"/sdk"
+              usr_incomplete_sdk_complete)
+      && Option.is_none
+           (check ~latched_rocm_path:None ~rocm_path:"/sdk" ~hip_path:"/sdk"
+              usr_incomplete_sdk_complete)
+      && Option.is_none
+           (check ~hip_sdk_include_dir:None ~latched_hip_path:(Some "/sdk1") ~rocm_path:"/empty"
+              ~hip_path:"/sdk2" hip_switch_files)
+      && eq_opt
+           (check ~hip_sdk_include_dir:(Some "/usr/include") ~latched_rocm_path:None
+              ~latched_hip_path:(Some "/usr") ~hip_path:"/usr" fleet)
+           (Some "/usr/include"))

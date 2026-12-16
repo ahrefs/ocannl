@@ -344,78 +344,206 @@ let has_rocwmma_header ~file_exists dir = file_exists (join_subdir dir "rocwmma/
 let is_complete_rocwmma ~file_exists dir =
   has_rocwmma_header ~file_exists dir && file_exists (join_subdir dir "rocwmma/internal/types.hpp")
 
-let resolve_rocwmma_include_dir ?(realpath = Fn.id) ~rocwmma_path ~localappdata ~rocm_path ~hip_path
+(* Closed classification of [hip_extra_compile_options] for include resolution (gh-ocannl-2866):
+   Modeled in clang's search order: [-I<dir>], [-I <dir>], [--include-directory=<dir>],
+   [--include-directory <dir>], [-isystem<dir>], [-isystem <dir>]. Non-search-path preprocessor
+   inputs consumed without altering directory precedence: [-include <file>], [-include<file>],
+   [--include <file>], [--include=<file>], [-imacros <file>], [-imacros<file>] (for example
+   [schedule_cache_device]'s forced probe header). Search-path-altering flags outside that model
+   (declined conservatively as [`Indeterminate]): [-I-], dangling
+   [-I]/[--include-directory]/[-isystem]/[-include]/[--include]/[-imacros]/[-Xclang], any other
+   [-i*] (including [-isystem-after*], [-iquote*], [-idirafter*], [-iprefix*], [-iwithprefix*],
+   [-isysroot*], [-ivfsoverlay*], [-iframework*], [-internal-*isystem*]),
+   [--include-directory-after*], [--isystem*], [--sysroot*], [-nostd*], [-nobuiltininc],
+   [-nogpuinc], [-cxx-isystem*], [-c-isystem*], [-F*], [--hip-path*], [--rocm-path*],
+   [@<response-file>], and [-Xclang] followed by [-I*] or any of those. Any other flag leaves
+   include precedence unchanged. *)
+let is_indeterminate_include_flag tok =
+  String.equal tok "-I-" || String.is_prefix tok ~prefix:"-i"
+  || String.is_prefix tok ~prefix:"--include-directory-after"
+  || String.is_prefix tok ~prefix:"--isystem"
+  || String.is_prefix tok ~prefix:"--sysroot"
+  || String.is_prefix tok ~prefix:"-nostd"
+  || String.equal tok "-nobuiltininc" || String.equal tok "-nogpuinc"
+  || String.is_prefix tok ~prefix:"-cxx-isystem"
+  || String.is_prefix tok ~prefix:"-c-isystem"
+  || String.is_prefix tok ~prefix:"-F"
+  || String.is_prefix tok ~prefix:"--hip-path"
+  || String.is_prefix tok ~prefix:"--rocm-path"
+  || String.is_prefix tok ~prefix:"@"
+
+let parse_extra_include_options options =
+  let rec loop ~rev_user_i ~rev_isystem = function
+    | [] -> `Dirs (List.rev rev_user_i, List.rev rev_isystem)
+    | "-I" :: dir :: rest when not (String.is_empty dir) ->
+        loop ~rev_user_i:(strip_trailing_slashes dir :: rev_user_i) ~rev_isystem rest
+    | "-I" :: _ -> `Indeterminate
+    | tok :: rest when String.is_prefix tok ~prefix:"-I" && not (String.equal tok "-I-") ->
+        let dir = String.drop_prefix tok 2 in
+        loop ~rev_user_i:(strip_trailing_slashes dir :: rev_user_i) ~rev_isystem rest
+    | "--include-directory" :: dir :: rest when not (String.is_empty dir) ->
+        loop ~rev_user_i:(strip_trailing_slashes dir :: rev_user_i) ~rev_isystem rest
+    | "--include-directory" :: _ -> `Indeterminate
+    | tok :: rest when String.is_prefix tok ~prefix:"--include-directory=" ->
+        let dir = String.drop_prefix tok (String.length "--include-directory=") in
+        if String.is_empty dir then `Indeterminate
+        else loop ~rev_user_i:(strip_trailing_slashes dir :: rev_user_i) ~rev_isystem rest
+    | "-isystem" :: dir :: rest when not (String.is_empty dir) ->
+        loop ~rev_user_i ~rev_isystem:(strip_trailing_slashes dir :: rev_isystem) rest
+    | "-isystem" :: _ -> `Indeterminate
+    | tok :: rest
+      when String.is_prefix tok ~prefix:"-isystem"
+           && (not (String.is_prefix tok ~prefix:"-isystem-after"))
+           && not (String.is_prefix tok ~prefix:"-isystem=") ->
+        let dir = String.drop_prefix tok (String.length "-isystem") in
+        loop ~rev_user_i ~rev_isystem:(strip_trailing_slashes dir :: rev_isystem) rest
+    | ("-include" | "--include" | "-imacros") :: file :: rest when not (String.is_empty file) ->
+        loop ~rev_user_i ~rev_isystem rest
+    | ("-include" | "--include" | "-imacros") :: _ -> `Indeterminate
+    | tok :: rest
+      when String.is_prefix tok ~prefix:"-include" || String.is_prefix tok ~prefix:"-imacros" ->
+        loop ~rev_user_i ~rev_isystem rest
+    | tok :: rest when String.is_prefix tok ~prefix:"--include=" ->
+        if String.length tok > String.length "--include=" then loop ~rev_user_i ~rev_isystem rest
+        else `Indeterminate
+    | "-Xclang" :: arg :: rest ->
+        if String.is_prefix arg ~prefix:"-I" || is_indeterminate_include_flag arg then
+          `Indeterminate
+        else loop ~rev_user_i ~rev_isystem rest
+    | [ "-Xclang" ] -> `Indeterminate
+    | tok :: rest ->
+        if is_indeterminate_include_flag tok then `Indeterminate
+        else loop ~rev_user_i ~rev_isystem rest
+  in
+  loop ~rev_user_i:[] ~rev_isystem:[] options
+
+(* comgr reads [ROCM_PATH] and [HIP_PATH] once, at the process's first hiprtc compile
+   (gh-ocannl-2806, gh-ocannl-2866). Record the values seen right before the first compile enters
+   hiprtc so a subsequent in-process env switch cannot make [resolve_rocwmma_include_dir] advertise
+   a tree that comgr will not search. *)
+type latched_comgr_env = { rocm_path : string option; hip_path : string option }
+
+let latched_comgr_env : latched_comgr_env option Stdlib.Atomic.t = Stdlib.Atomic.make None
+
+let record_comgr_env_once () =
+  if Option.is_none (Stdlib.Atomic.get latched_comgr_env) then
+    let current = { rocm_path = Sys.getenv "ROCM_PATH"; hip_path = Sys.getenv "HIP_PATH" } in
+    ignore (Stdlib.Atomic.compare_and_set latched_comgr_env None (Some current) : bool)
+
+let resolve_rocwmma_include_dir ?(realpath = Fn.id) ?hip_sdk_include_dir ?latched_rocm_path
+    ?latched_hip_path ?(extra_options = []) ~rocwmma_path ~localappdata ~rocm_path ~hip_path
     ~file_exists () =
-  let canonical dir = strip_trailing_slashes (realpath (strip_trailing_slashes dir)) in
-  let same_dir a b = String.equal (canonical a) (canonical b) in
-  let mem_dir dirs d = List.exists dirs ~f:(same_dir d) in
-  let hip_sdk_inc =
-    Option.map (hip_sdk_root_of ~localappdata ~hip_path ~file_exists) ~f:(fun p ->
-        join_subdir p "include")
-  in
-  let explicit_extra_dir =
-    let candidates =
-      (match nonempty rocwmma_path with
-        | Some p ->
-            let p = strip_trailing_slashes p in
-            [ p; join_subdir p "include"; join_subdir p "library/include" ]
-        | None -> [])
-      @
-      match nonempty localappdata with
-      | Some l -> [ join_subdir l "rocwmma/library/include" ]
-      | None -> []
-    in
-    List.find candidates ~f:(has_rocwmma_header ~file_exists)
-  in
-  let possible_rocm_roots =
-    match nonempty rocm_path with
-    | Some r -> [ strip_trailing_slashes r ]
-    | None ->
-        let present =
-          List.filter default_rocm_roots ~f:(fun r ->
-              (* A runtime-only ROCm install can supply comgr without development headers, so the
-                 root's own existence keeps it in play alongside header-bearing roots. *)
-              file_exists r
-              || file_exists (join_subdir r "include/hip/hip_fp16.h")
-              || has_rocwmma_header ~file_exists (join_subdir r "include")
-              || Option.is_none hip_path
-                 && has_rocwmma_header ~file_exists (join_subdir r "hip/include"))
+  match parse_extra_include_options extra_options with
+  | `Indeterminate -> None
+  | `Dirs (extra_user_i, extra_isystem) -> (
+      let canonical dir = strip_trailing_slashes (realpath (strip_trailing_slashes dir)) in
+      let same_dir a b = String.equal (canonical a) (canonical b) in
+      let mem_dir dirs d = List.exists dirs ~f:(same_dir d) in
+      let hip_sdk_inc =
+        match hip_sdk_include_dir with
+        | Some cached -> Option.map cached ~f:strip_trailing_slashes
+        | None ->
+            Option.map (hip_sdk_root_of ~localappdata ~hip_path ~file_exists) ~f:(fun p ->
+                join_subdir p "include")
+      in
+      let explicit_extra_dir =
+        let candidates =
+          (match nonempty rocwmma_path with
+            | Some p ->
+                let p = strip_trailing_slashes p in
+                [ p; join_subdir p "include"; join_subdir p "library/include" ]
+            | None -> [])
+          @
+          match nonempty localappdata with
+          | Some l -> [ join_subdir l "rocwmma/library/include" ]
+          | None -> []
         in
-        if List.is_empty present then default_rocm_roots else present
-  in
-  let system_dirs_for r =
-    let r_inc = join_subdir r "include" in
-    let h_inc =
-      match hip_path with Some h -> join_subdir h "include" | None -> join_subdir r "hip/include"
-    in
-    [ r_inc; h_inc; "/usr/include" ]
-  in
-  let winner_for r =
-    let sys = system_dirs_for r in
-    let kept_user_i =
-      List.filter_opt [ hip_sdk_inc; explicit_extra_dir ]
-      |> List.filter ~f:(fun d -> not (mem_dir sys d))
-    in
-    List.find (kept_user_i @ sys) ~f:(has_rocwmma_header ~file_exists)
-  in
-  match List.map possible_rocm_roots ~f:winner_for with
-  | Some first :: rest
-    when List.for_all rest ~f:(function Some d -> same_dir first d | None -> false)
-         && is_complete_rocwmma ~file_exists first ->
-      (* Keep [hip_sdk_inc]'s spelling (such as the no-spaces Windows junction) when the winning
-         directory resolves to the same tree. *)
-      Some
-        (match hip_sdk_inc with Some sdk_inc when same_dir sdk_inc first -> sdk_inc | _ -> first)
-  | _ -> None
+        List.find candidates ~f:(has_rocwmma_header ~file_exists)
+      in
+      let possible_rocm_roots ~hip_path rocm_path =
+        match nonempty rocm_path with
+        | Some r -> [ strip_trailing_slashes r ]
+        | None ->
+            let present =
+              List.filter default_rocm_roots ~f:(fun r ->
+                  (* A runtime-only ROCm install can supply comgr without development headers, so
+                     the root's own existence keeps it in play alongside header-bearing roots. *)
+                  file_exists r
+                  || file_exists (join_subdir r "include/hip/hip_fp16.h")
+                  || has_rocwmma_header ~file_exists (join_subdir r "include")
+                  || Option.is_none hip_path
+                     && has_rocwmma_header ~file_exists (join_subdir r "hip/include"))
+            in
+            if List.is_empty present then default_rocm_roots else present
+      in
+      let system_dirs_for ~hip_path r =
+        let r_inc = join_subdir r "include" in
+        let h_inc =
+          match hip_path with
+          | Some h -> join_subdir h "include"
+          | None -> join_subdir r "hip/include"
+        in
+        [ r_inc; h_inc ] @ extra_isystem @ [ "/usr/include" ]
+      in
+      let winner_for ~hip_path r =
+        let sys = system_dirs_for ~hip_path r in
+        let kept_user_i =
+          List.filter_opt [ hip_sdk_inc; explicit_extra_dir ] @ extra_user_i
+          |> List.filter ~f:(fun d -> not (mem_dir sys d))
+        in
+        List.find (kept_user_i @ sys) ~f:(has_rocwmma_header ~file_exists)
+      in
+      let rocm_values =
+        match latched_rocm_path with
+        | None -> [ rocm_path ]
+        | Some latched ->
+            if Option.equal String.equal (nonempty latched) (nonempty rocm_path) then [ rocm_path ]
+            else [ latched; rocm_path ]
+      in
+      let hip_values =
+        match latched_hip_path with
+        | None -> [ hip_path ]
+        | Some latched ->
+            if Option.equal String.equal latched hip_path then [ hip_path ]
+            else [ latched; hip_path ]
+      in
+      let scenarios =
+        List.concat_map hip_values ~f:(fun hip_v ->
+            List.concat_map rocm_values ~f:(fun rocm_v ->
+                List.map (possible_rocm_roots ~hip_path:hip_v rocm_v) ~f:(fun r -> (r, hip_v))))
+      in
+      match List.map scenarios ~f:(fun (r, hip_v) -> winner_for ~hip_path:hip_v r) with
+      | Some first :: rest
+        when List.for_all rest ~f:(function Some d -> same_dir first d | None -> false)
+             && is_complete_rocwmma ~file_exists first ->
+          (* Keep [hip_sdk_inc]'s spelling (such as the no-spaces Windows junction) when the winning
+             directory resolves to the same tree. *)
+          Some
+            (match hip_sdk_inc with
+            | Some sdk_inc when same_dir sdk_inc first -> sdk_inc
+            | _ -> first)
+      | _ -> None)
 
-let rocwmma_include_dir =
-  synchronized_once (fun () ->
-      resolve_rocwmma_include_dir ~realpath:hip_path_real ~rocwmma_path:(Sys.getenv "ROCWMMA_PATH")
-        ~localappdata:(Sys.getenv "LOCALAPPDATA") ~rocm_path:(Sys.getenv "ROCM_PATH")
-        ~hip_path:(Sys.getenv "HIP_PATH") ~file_exists:Stdlib.Sys.file_exists ())
+(* Computed dynamically against the cached [hip_sdk_include_dir], the first-compile latched comgr
+   environment (if any), and the active [hip_extra_compile_options] so in-process config or env
+   switches cannot leave [mma_supported], [-I] options and [host_capabilities] disagreeing with what
+   hiprtc will read. *)
+let rocwmma_include_dir ?extra_options () =
+  let extra_options =
+    match extra_options with
+    | Some opts -> opts
+    | None -> Cuda_like_config.hip_extra_compile_options ()
+  in
+  let latched = Stdlib.Atomic.get latched_comgr_env in
+  resolve_rocwmma_include_dir ~realpath:hip_path_real ~hip_sdk_include_dir:(hip_sdk_include_dir ())
+    ?latched_rocm_path:(Option.map latched ~f:(fun e -> e.rocm_path))
+    ?latched_hip_path:(Option.map latched ~f:(fun e -> e.hip_path))
+    ~extra_options ~rocwmma_path:(Sys.getenv "ROCWMMA_PATH")
+    ~localappdata:(Sys.getenv "LOCALAPPDATA") ~rocm_path:(Sys.getenv "ROCM_PATH")
+    ~hip_path:(Sys.getenv "HIP_PATH") ~file_exists:Stdlib.Sys.file_exists ()
 
-let rocwmma_include_options () =
-  Option.to_list (Option.map (rocwmma_include_dir ()) ~f:(fun d -> "-I" ^ d))
+let rocwmma_include_options ?extra_options () =
+  Option.to_list (Option.map (rocwmma_include_dir ?extra_options ()) ~f:(fun d -> "-I" ^ d))
 
 let hip_probe_include_options () =
   List.stable_dedup (hip_include_options () @ rocwmma_include_options ()) ~compare:String.compare
@@ -641,7 +769,9 @@ end = struct
     let hip_include_opt = hip_include_options () in
     (* rocWMMA include dir, only for tensor-core kernels ([rocwmma_include_dir] finds the dir
        holding [rocwmma/rocwmma.hpp]). *)
-    let rocwmma_include_opt = if uses_rocwmma then rocwmma_include_options () else [] in
+    let rocwmma_include_opt =
+      if uses_rocwmma then rocwmma_include_options ~extra_options () else []
+    in
     (* gh-ocannl-735: hiprtc otherwise reassociates ordinary scalar bf16/f16 recurrences differently
        across loop, repeated-statement and scope-local spellings. [Compiler_options.hiprtc] keeps
        the narrow override -- and the infinity sentinels the masked-softmax path emits as values --
@@ -678,6 +808,7 @@ end = struct
        [|| log_level > 0] disjunct it used to carry made the log's retention hostage to a verbosity
        knob that nothing here consults (gh-ocannl-595). *)
     let with_debug = Utils.settings.output_debug_files_in_build_directory in
+    record_comgr_env_once ();
     warn_if_hip_path_shadowed ();
     let code =
       C_syntax.with_compiler_options ~compiler:"hiprtc" ~options
@@ -733,6 +864,7 @@ end = struct
       when (not (List.is_empty extra_options)) && hiprtc_rejected_input status -> (
         let probe options =
           let hip_src = {|extern "C" __global__ void ocannl_hiprtc_options_probe() {}|} in
+          record_comgr_env_once ();
           match
             Hiprtc.compile_to_code ~hip_src ~name:"ocannl_hiprtc_options_probe.hip" ~options
               ~with_debug:false
@@ -844,6 +976,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
 |}
     in
     let options = ("--offload-arch=" ^ arch) :: hip_include_options () in
+    record_comgr_env_once ();
     warn_if_hip_path_shadowed ();
     let code =
       Hiprtc.compile_to_code ~hip_src ~name:"ocannl_timing_phase.hip" ~options ~with_debug:false
@@ -1629,6 +1762,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           in
           let hip_src = with_conditional_includes hip_src in
           let read_by arch =
+            record_comgr_env_once ();
             warn_if_hip_path_shadowed ();
             match
               Hiprtc.compile_to_code_with_includes ~hip_src ~name:"ocannl_header_probe.hip"
@@ -2604,7 +2738,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                     warp_size = a.warp_size;
                   }))
          in
-         let mma_ok = mma_supported () in
          {
            Backend_intf.max_threads_per_workgroup =
              min_over (fun (a : H.Device.attributes) -> a.max_threads_per_block);
@@ -2654,13 +2787,10 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
              min_over (fun (a : H.Device.attributes) ->
                  let _, y, z = a.max_grid_size in
                  Int.min y z);
-           (* Cooperative tile-MMA via rocWMMA, gated on [mma_supported]: RDNA3/RDNA3.5+
-              (gfx11/gfx12) wave32 across ALL devices AND discoverable rocWMMA headers. CDNA (gfx9,
-              wave64, MFMA) and header-less hosts stay on the scalar path -- reporting [Some] there
-              would let autotune pick [Tile_mma] and then fail to compile. [None] unless EVERY
-              device qualifies: limits are min-over-devices, so code compiled once must be valid
-              wherever it links. Precision combinations are decided per call by [mma_syntax]. *)
-           mma = (if mma_ok then Some Hip_mma.capability else None);
+           (* Cooperative tile-MMA via rocWMMA, populated per call below from [mma_supported] so
+              in-process [hip_extra_compile_options] or environment changes stay synchronized with
+              [mma_syntax] and [rocwmma_include_options]. *)
+           mma = None;
            simd_vector = Ir.Vector_file.none;
            native_fp16_arithmetic = false;
            simdgroup_width = Some wave;
@@ -2712,10 +2842,10 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
            fill_lane_width = rates.lane_width;
            barrier_rate = rates.sync_rate;
            (* gh-ocannl-1092: advisory per-format dense RDNA3 WMMA peaks (reporting-only, never
-              feeds autotune ranking or bound pruning), gated on [mma_supported ()] so CDNA and
-              header-less hosts stay [None]. *)
-           mma_peak_f16 = Option.some_if mma_ok Hip_mma.mma_peak_f16;
-           mma_peak_bf16 = Option.some_if mma_ok Hip_mma.mma_peak_bf16;
+              feeds autotune ranking or bound pruning), populated per call below from
+              [mma_supported] so CDNA and header-less hosts stay [None]. *)
+           mma_peak_f16 = None;
+           mma_peak_bf16 = None;
            mma_peak_tf32 = None;
            mma_peak_fp8 = None;
            mma_uses_scalar_peak = false;
@@ -2728,11 +2858,21 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
        relative to a whole-routine one, and a crown from one regime is not evidence about the other;
        runtime debug switches this compiler to debug compilation, which no other backend's does.
        Both are the EFFECTIVE predicates and both are recomputed per call, since the settings behind
-       them are mutable within a process (Codex P1/P2 on PR #337). *)
+       them are mutable within a process (Codex P1/P2 on PR #337). [mma_supported] is recomputed
+       here too because [rocwmma_include_dir] tracks mutable [hip_extra_compile_options] and process
+       environment state (gh-ocannl-2866). *)
     let codegen_tag () =
       Cuda_like_config.Hip.codegen_tag ~target_archs:(hiprtc_target_archs ()) ()
     in
-    fun () -> { (Lazy.force limits) with Backend_intf.codegen_tag = Some (codegen_tag ()) }
+    fun () ->
+      let mma_ok = mma_supported () in
+      {
+        (Lazy.force limits) with
+        Backend_intf.mma = Option.some_if mma_ok Hip_mma.capability;
+        mma_peak_f16 = Option.some_if mma_ok Hip_mma.mma_peak_f16;
+        mma_peak_bf16 = Option.some_if mma_ok Hip_mma.mma_peak_bf16;
+        codegen_tag = Some (codegen_tag ());
+      }
 
   (* hiprtc's verdict on generated code, classified as CUDA's [classify_failure] classifies nvrtc's
      (ahrefs/ocannl#1387): [HIPRTC_ERROR_COMPILATION] means the compiler read our HIP C++ and
