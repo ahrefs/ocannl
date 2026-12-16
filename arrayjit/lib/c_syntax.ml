@@ -3225,8 +3225,9 @@ type render_ctx = {
       (** gh-ocannl-2855: render-time fallback for a logged store whose [debug] is empty (stores
           synthesized by a schedule or {!Low_level.serialize_workgroup_barriers} after
           {!Low_level.optimize}, or a lowering compiled with logging switched on afterwards). Mints
-          display identifiers once over the kernel's rendered [llc] when first needed; never forced
-          when routine logging is off or every store already carries a [debug] text. *)
+          display identifiers once over the batch's rendered programs (plus any nodes introduced by
+          barrier serialization) when first needed; never forced when routine logging is off or
+          every store already carries a [debug] text. *)
 }
 
 let wrap_conversion (pre, post) doc =
@@ -4441,6 +4442,21 @@ module C_syntax (B : C_syntax_config) = struct
   (* The identifier a node takes in the emitted kernel: its code name behind the dialect's
      {!C_syntax_config.node_ident_prefix} (gh-ocannl-1338). *)
   let get_ident tn = B.node_ident_prefix ^ get_code_ident tn
+
+  (* gh-ocannl-2855: shared pure [%cd] store-source printer minted once over the whole batch
+     [B.procs]. Reused across all segments that do not mint fresh nodes during barrier
+     serialization, so a node appearing in multiple segments keeps one source name. Kept as a
+     per-functor-instance [ref] rather than a module-level [lazy] because [C_syntax] is instantiated
+     per batch, not once per process. *)
+  let batch_store_source : (Low_level.t -> string) option ref = ref None
+
+  let get_batch_store_source () =
+    match !batch_store_source with
+    | Some pr -> pr
+    | None ->
+        let pr = Low_level.store_source_printer B.procs in
+        batch_store_source := Some pr;
+        pr
 
   (* What a ROUTINE name must avoid: everything a node name must ({!ident_blacklist}) plus the
      standard-library functions and types the preludes' unconditional includes declare. The extra
@@ -9417,7 +9433,8 @@ module C_syntax (B : C_syntax_config) = struct
       placements and traced store are mandatory, including for body-only rendering. [grid_loops],
       with their extents, are the Grid loops a serialized workgroup staging wraps the kernel in; the
       loop ranges bind them too. *)
-  let render_ctx_of ~grid_loops ~name (proc : Low_level.optimized) =
+  let render_ctx_of ~grid_loops ~name ?(include_proc_in_store_source = false)
+      (proc : Low_level.optimized) =
     let {
       Low_level.traced_store;
       llc;
@@ -9515,7 +9532,10 @@ module C_syntax (B : C_syntax_config) = struct
         current_localized_zero_seed = ref None;
         serial_loop_stack = ref [];
         accum_scope_ids = Hash_set.copy census.accum;
-        store_source = lazy (Low_level.store_source_printer llc);
+        store_source =
+          (if (not include_proc_in_store_source) && not (Array.is_empty B.procs) then
+             lazy (get_batch_store_source ())
+           else lazy (Low_level.store_source_printer (Array.append B.procs [| llc |])));
         mma_census_enabled = !(mma_census_enabled ());
         mma_census = mma_census ();
         mma_scope_census = mma_scope_census ();
@@ -9560,7 +9580,7 @@ module C_syntax (B : C_syntax_config) = struct
       current_thread_axes = thread_axes;
     }
 
-  let create_render_ctx = render_ctx_of ~grid_loops:[]
+  let create_render_ctx = render_ctx_of ~grid_loops:[] ~include_proc_in_store_source:true
 
   (* The two cells of a render context that [arrayjit/test/test_render_context] reaches into: its
      negative control clears the zero-out record mid-emission, and its collection-bracket check
@@ -9834,7 +9854,11 @@ module C_syntax (B : C_syntax_config) = struct
         ({ proc with llc }, launch, [], [])
     in
     let { Low_level.traced_store; llc; optimize_ctx; workgroup_shared; _ } = proc in
-    let ctx = render_ctx_of ~grid_loops ~name proc in
+    let ctx =
+      render_ctx_of ~grid_loops ~name
+        ~include_proc_in_store_source:(not (List.is_empty minted_bound_names))
+        proc
+    in
     (refuse_unseparated_thread_write ctx)
       ~site:"C_syntax.compile_proc: the hardware binding of the kernel's Grid/Workgroup axes"
       ~deferred:ctx.current_deferred_lanes;

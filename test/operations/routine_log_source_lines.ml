@@ -123,7 +123,7 @@ let () =
   let print_store =
     Utils.with_stated_config
       [ ("ll_ident_style", "heuristic") ]
-      (fun () -> LL.store_source_printer p_prog)
+      (fun () -> LL.store_source_printer [| p_prog |])
   in
   let printed_a = print_store p_store_a in
   let printed_b = print_store p_store_b in
@@ -166,7 +166,7 @@ let () =
          Utils.with_stated_config
            [ ("output_prec_in_ll_files", "true") ]
            (fun () ->
-             let pr = LL.store_source_printer llc in
+             let pr = LL.store_source_printer [| llc |] in
              List.iter (stores llc) ~f:(fun st -> ignore (pr st : string)))));
   (* The emitted text of a [Staged_compilation] is its callback's output, called by the renderer;
      annotating the stores must not call it an extra time. *)
@@ -242,7 +242,7 @@ let () =
         Option.equal String.equal (debug_of s) (Some ""))
   in
   let ez_expected_zeros =
-    let pr = LL.store_source_printer ez_scheduled.LL.llc in
+    let pr = LL.store_source_printer [| ez_scheduled.LL.llc |] in
     List.map ez_empty_stores ~f:(fun s -> String.strip (pr s))
   in
   p_all2 "the Expand_zero routine computes its values" ez_values av ~f:Float.equal;
@@ -403,4 +403,128 @@ let () =
     (match (Option.bind rtwin1_src ~f:lhs_ident_of_source, rtwin2_src) with
     | Some id1, Some s2 ->
         (not (String.equal id1 "rlsl_rtwin")) && String.is_substring s2 ~substring:(id1 ^ "[")
+    | _ -> false);
+  (* Multi-segment batch consistency: identifiers for fallback store sources are minted once over
+     the whole batch [B.procs], not per kernel segment. *)
+  let seg_src = mk "rlsl_seg_src"
+  and seg_dup_a = mk "rlsl_seg_dup"
+  and seg_dup_b = mk "rlsl_seg_dup" in
+  List.iter [ seg_src; seg_dup_a; seg_dup_b ] ~f:Ll_test.materialize;
+  let s0 = Ll_test.sym () and s1 = Ll_test.sym () in
+  let seg_both =
+    with_routine_logging false (fun () ->
+        Ll_test.optimize ~materialized:[ seg_src; seg_dup_a; seg_dup_b ] ~name:"rlsl_seg_both"
+          (Ll_test.loop_n s0 n
+             (Ll_test.seq
+                (Ll_test.set seg_dup_a
+                   [| Ll_test.iter s0 |]
+                   (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s0 |]) (Ll_test.c 5.)))
+                (Ll_test.set seg_dup_b
+                   [| Ll_test.iter s0 |]
+                   (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s0 |]) (Ll_test.c 6.))))))
+  in
+  let seg_only_b =
+    with_routine_logging false (fun () ->
+        Ll_test.optimize ~materialized:[ seg_src; seg_dup_b ] ~name:"rlsl_seg_only_b"
+          (Ll_test.loop_n s1 n
+             (Ll_test.set seg_dup_b
+                [| Ll_test.iter s1 |]
+                (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s1 |]) (Ll_test.c 7.)))))
+  in
+  let (seg_a_vals, seg_b_vals), seg_lines =
+    new_stream_lines ~backend_prefix (fun () ->
+        let root = Context.auto () in
+        let code =
+          Utils.with_stated_config
+            [ ("ll_ident_style", "heuristic") ]
+            (fun () ->
+              Context.compile_lowered
+                ~lowered_transform:(fun _ -> [ seg_both; seg_only_b ])
+                root
+                (Context.lowering_as_written ~name:"rlsl_seg_shared" seg_both))
+        in
+        let seg_ctx =
+          Ll_test.run_linked (Context.link code)
+            ~seed:[ (seg_src, av); (seg_dup_a, Ll_test.blank n); (seg_dup_b, Ll_test.blank n) ]
+        in
+        (Context.get_values seg_ctx seg_dup_a, Context.get_values seg_ctx seg_dup_b))
+  in
+  let seg_sources = store_sources_of seg_lines in
+  p_all2 "the two-segment shared-twin routine computes segment 0's twin" seg_a_vals
+    (Array.map av ~f:(fun v -> v +. 5.))
+    ~f:Float.equal;
+  p_all2 "the two-segment shared-twin routine computes segment 1's twin" seg_b_vals
+    (Array.map av ~f:(fun v -> v +. 7.))
+    ~f:Float.equal;
+  p_all ~min:(3 * n) "no source line is bare across the two-segment shared-twin routine" seg_sources
+    ~f:(fun s -> not (String.is_empty s));
+  let seg0_b_src = List.find seg_sources ~f:(fun s -> String.is_substring s ~substring:"+ 6.0") in
+  let seg1_b_src = List.find seg_sources ~f:(fun s -> String.is_substring s ~substring:"+ 7.0") in
+  p "a node appearing in two segments keeps one disambiguated source name across both"
+    (match
+       (Option.bind seg0_b_src ~f:lhs_ident_of_source, Option.bind seg1_b_src ~f:lhs_ident_of_source)
+     with
+    | Some id0, Some id1 -> (not (String.equal id0 "rlsl_seg_dup")) && String.equal id0 id1
+    | _ -> false);
+  let split_a = mk "rlsl_split_dup" and split_b = mk "rlsl_split_dup" in
+  List.iter [ split_a; split_b ] ~f:Ll_test.materialize;
+  let sp0 = Ll_test.sym () and sp1 = Ll_test.sym () in
+  let seg_split_a =
+    with_routine_logging false (fun () ->
+        Ll_test.optimize ~materialized:[ seg_src; split_a ] ~name:"rlsl_split_a"
+          (Ll_test.loop_n sp0 n
+             (Ll_test.set split_a
+                [| Ll_test.iter sp0 |]
+                (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter sp0 |]) (Ll_test.c 11.)))))
+  in
+  let seg_split_b =
+    with_routine_logging false (fun () ->
+        Ll_test.optimize ~materialized:[ seg_src; split_b ] ~name:"rlsl_split_b"
+          (Ll_test.loop_n sp1 n
+             (Ll_test.set split_b
+                [| Ll_test.iter sp1 |]
+                (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter sp1 |]) (Ll_test.c 13.)))))
+  in
+  let (split_a_vals, split_b_vals), split_lines =
+    new_stream_lines ~backend_prefix (fun () ->
+        let root = Context.auto () in
+        let code =
+          Utils.with_stated_config
+            [ ("ll_ident_style", "heuristic") ]
+            (fun () ->
+              Context.compile_lowered
+                ~lowered_transform:(fun _ -> [ seg_split_a; seg_split_b ])
+                root
+                (Context.lowering_as_written ~name:"rlsl_seg_split" seg_split_a))
+        in
+        let split_ctx =
+          Ll_test.run_linked (Context.link code)
+            ~seed:[ (seg_src, av); (split_a, Ll_test.blank n); (split_b, Ll_test.blank n) ]
+        in
+        (Context.get_values split_ctx split_a, Context.get_values split_ctx split_b))
+  in
+  let split_sources = store_sources_of split_lines in
+  p_all2 "the two-segment split-twins routine computes segment 0's node" split_a_vals
+    (Array.map av ~f:(fun v -> v +. 11.))
+    ~f:Float.equal;
+  p_all2 "the two-segment split-twins routine computes segment 1's node" split_b_vals
+    (Array.map av ~f:(fun v -> v +. 13.))
+    ~f:Float.equal;
+  p_all ~min:(2 * n) "no source line is bare across the two-segment split-twins routine"
+    split_sources ~f:(fun s -> not (String.is_empty s));
+  let split_a_src =
+    List.find split_sources ~f:(fun s -> String.is_substring s ~substring:"+ 11.0")
+  in
+  let split_b_src =
+    List.find split_sources ~f:(fun s -> String.is_substring s ~substring:"+ 13.0")
+  in
+  p "same-labelled twins in separate segments take distinct disambiguated source names"
+    (match
+       ( Option.bind split_a_src ~f:lhs_ident_of_source,
+         Option.bind split_b_src ~f:lhs_ident_of_source )
+     with
+    | Some id_a, Some id_b ->
+        (not (String.equal id_a "rlsl_split_dup"))
+        && (not (String.equal id_b "rlsl_split_dup"))
+        && not (String.equal id_a id_b)
     | _ -> false)

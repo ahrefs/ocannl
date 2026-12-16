@@ -27,3 +27,11 @@ no source line is bare across Set, Set_dynamic, and Set_from_vec: true
 Set_dynamic fallback prints its @dyn syntax: true
 Set_from_vec fallback prints its vector op syntax: true
 two fallback stores in one logged routine name a twin node alike: true
+the two-segment shared-twin routine computes segment 0's twin: true
+the two-segment shared-twin routine computes segment 1's twin: true
+no source line is bare across the two-segment shared-twin routine: true
+a node appearing in two segments keeps one disambiguated source name across both: true
+the two-segment split-twins routine computes segment 0's node: true
+the two-segment split-twins routine computes segment 1's node: true
+no source line is bare across the two-segment split-twins routine: true
+same-labelled twins in separate segments take distinct disambiguated source names: true
