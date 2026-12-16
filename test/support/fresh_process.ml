@@ -24,6 +24,12 @@ let nested_dune_environment ?(env = Unix.environment ()) () =
         (List.exists dune_action_variables ~f:(fun var ->
              String.is_prefix binding ~prefix:(var ^ "="))))
 
+let strip_ocannl_env env =
+  Array.filter env ~f:(fun binding ->
+      match String.lsplit2 binding ~on:'=' with
+      | Some (name, _) -> not (String.Caseless.is_prefix name ~prefix:"ocannl_")
+      | None -> true)
+
 let run ?exe ?cwd ?temp_dir ?env ?(stderr = `Capture) args =
   let exe = absolute (Option.value exe ~default:(executable ())) in
   let paths = ref [] and descriptors = ref [] in

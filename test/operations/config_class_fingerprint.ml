@@ -119,13 +119,20 @@ let refused_naming key f =
   | exception Utils.Invalid_config_value { key = named; _ } -> String.equal named key
 
 let typed_getters defaults =
-  p_all ~min:20 "every registered key is read through its kind's getter at its default" defaults
-    ~f:(fun (key, kind, default) ->
-      let read () = match read_as kind ~arg_name:key with () -> true | exception _ -> false in
-      if Set.mem Utils.eager_config_keys key then read ()
-      else
-        let took_effect, served = with_stated [ (key, default) ] read in
-        took_effect && served);
+  (* Startup settings ([Utils.eager_config_keys]) cannot be stated in process; their built-in
+     registered defaults are verified in clean child processes by
+     [test/operations/half_cutoff_config_refusal]. *)
+  let statable_defaults =
+    List.filter defaults ~f:(fun (key, _, _) -> not (Set.mem Utils.eager_config_keys key))
+  in
+  p_all ~min:20 "every registered non-startup key is read through its kind's getter at its default"
+    statable_defaults ~f:(fun (key, kind, default) ->
+      let took_effect, served =
+        with_stated
+          [ (key, default) ]
+          (fun () -> match read_as kind ~arg_name:key with () -> true | exception _ -> false)
+      in
+      took_effect && served);
   let took_effect, refused =
     with_stated
       [ ("autotune_rounds", "two") ]
@@ -137,9 +144,8 @@ let typed_getters defaults =
      later is covered with no list to extend here. By parse, not by getter: [Integer] and
      [Exact_integer] share [registered_int] and refuse different text. *)
   let examples =
-    List.filter_map defaults ~f:(fun (key, kind, _) ->
-        if Set.mem Utils.eager_config_keys key then None
-        else Option.map (unparsable kind) ~f:(fun spelling -> (key, kind, spelling)))
+    List.filter_map statable_defaults ~f:(fun (key, kind, _) ->
+        Option.map (unparsable kind) ~f:(fun spelling -> (key, kind, spelling)))
     |> List.dedup_and_sort ~compare:(fun (_, a, _) (_, b, _) ->
         String.compare (parse_name a) (parse_name b))
   in

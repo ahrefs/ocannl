@@ -7504,6 +7504,7 @@ let leg_gate_allowed_paths =
       "Fresh_process.nested_dune_environment";
       "Fresh_process.report";
       "Fresh_process.run";
+      "Fresh_process.strip_ocannl_env";
       "Gpu_recovery.recovery_count";
       "Gpu_recovery.stall_opt_in_enabled";
       "Gpu_recovery.with_stall_opt_in";

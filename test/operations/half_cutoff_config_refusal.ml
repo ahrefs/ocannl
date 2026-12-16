@@ -21,8 +21,44 @@ let lower_large_fp16_constant () =
   let llc = Ll_builders.set dst [| Ll_builders.fixed 0 |] (Ir.Low_level.Constant 70000.) in
   ignore (Ir.Low_level.simplify_llc [] llc : Ir.Low_level.t)
 
+let read_registered_canonical (kind : Utils.config_value_kind) ~arg_name =
+  match kind with
+  | Flag -> Bool.to_string (Utils.registered_flag ~arg_name)
+  | Integer | Exact_integer -> Int.to_string (Utils.registered_int ~arg_name)
+  | Float_number -> Float.to_string (Utils.registered_float ~arg_name)
+  | Keyword -> Utils.registered_keyword ~arg_name ~expected:"anything" ~parse:Option.some
+  | Text -> Utils.registered_text ~arg_name
+  | Positive_float_or_unset -> (
+      match Utils.registered_positive_float_or_unset ~arg_name with
+      | None -> ""
+      | Some f -> Float.to_string f)
+  | Float_at_least _ -> Float.to_string (Utils.registered_float_at_least ~arg_name)
+
+let check_eager_defaults () =
+  let eager_defaults =
+    List.filter Utils.config_key_defaults ~f:(fun (key, _) -> Set.mem Utils.eager_config_keys key)
+  in
+  if List.length eager_defaults < 2 then (
+    eprintf "expected at least 2 eager registered defaults, found %d\n%!"
+      (List.length eager_defaults);
+    Stdlib.exit 12);
+  List.iter eager_defaults ~f:(fun (key, (kind, default)) ->
+      if Option.is_some (Utils.profile_key_source key) then (
+        eprintf "eager key %s was overridden instead of resolving from its built-in default\n%!" key;
+        Stdlib.exit 12);
+      let got = read_registered_canonical kind ~arg_name:key in
+      match Utils.canonical_config_value kind default with
+      | Some expected when String.equal got expected -> ()
+      | expected ->
+          eprintf "eager key %s read %S, expected %s\n%!" key got
+            (Option.value expected ~default:"<unparsable>");
+          Stdlib.exit 12);
+  printf "EAGER_DEFAULTS_OK:%d\n%!" (List.length eager_defaults);
+  Stdlib.exit 0
+
 let run_child mode =
   match mode with
+  | "eager-defaults" -> check_eager_defaults ()
   | "lower-large-fp16" -> (
       match lower_large_fp16_constant () with
       | () ->
@@ -45,15 +81,7 @@ let run_child mode =
       eprintf "unknown probe mode: %s\n%!" other;
       Stdlib.exit 3
 
-(* Strip ambient [OCANNL_*] variables case-insensitively so each child reads only
-   [test/operations/ocannl_config] and the explicit settings its probe supplies. *)
-let strip_ocannl_env env =
-  Array.filter env ~f:(fun binding ->
-      match String.lsplit2 binding ~on:'=' with
-      | Some (name, _) -> not (String.Caseless.is_prefix name ~prefix:"ocannl_")
-      | None -> true)
-
-let clean_env = strip_ocannl_env (Unix.environment ())
+let clean_env = Fresh_process.strip_ocannl_env (Unix.environment ())
 
 let run_probe ?exe ?(extra_env = []) args =
   let env = Array.append clean_env (Array.of_list extra_env) in
@@ -86,6 +114,9 @@ let run_parent routine_artifact_exe =
     (match Utils.registered_config_default "print_decimals_precision" with
     | Some (Utils.Integer, "2") -> true
     | _ -> false);
+  p "every registered startup key resolves from its built-in default in a clean child process"
+    (succeeded_with ~label:"eager-defaults" ~stdout_substring:"EAGER_DEFAULTS_OK:"
+       (run_probe [ "--probe"; "eager-defaults"; "--ocannl_no_config_file=true" ]));
 
   (* 2. Default and empty env var refuse the large fp16 constant; inf disables the check. *)
   p "default check_half_prec_constants_cutoff refuses a large fp16 constant"
