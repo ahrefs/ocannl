@@ -615,18 +615,20 @@ my $stopping = 0;
 my $terminate_children = sub {
   my ($sig) = @_;
   $stopping = ($sig eq "INT") ? 130 : 143;
-  my @pids = keys %running;
+  my @pids = sort { $a <=> $b } keys %running;
   my @wdirs = map { $running{$_}[1] } @pids;
   # Signal each test's isolated process group so spawned descendants (e.g. autotune_pin_dir)
-  # terminate before their workdirs and worktree are removed. Reap with bounded nonblocking
-  # WNOHANG before escalating to KILL so a SIGSTOP'd or TERM-ignoring leader cannot hang
-  # cancellation (cf. tools/sweep-supervisor.sh).
+  # terminate before their workdirs and worktree are removed. Poll every registered leader with
+  # nonblocking WNOHANG on every pass (never short-circuiting on an earlier surviving group) before
+  # escalating to KILL so a SIGSTOP'd leader or retained zombie in one group cannot starve reaping
+  # of later leaders (cf. tools/sweep-supervisor.sh).
   for my $p (@pids) {
     kill "TERM", -$p;
     kill "TERM", $p;
   }
   my %reaped;
-  my $any_live = sub {
+  my $poll_all = sub {
+    my $alive = 0;
     for my $p (@pids) {
       if (!$reaped{$p}) {
         my $w = waitpid($p, POSIX::WNOHANG());
@@ -634,15 +636,15 @@ my $terminate_children = sub {
           $reaped{$p} = 1;
         }
       }
-      return 1 if !$reaped{$p} || kill(0, -$p);
+      $alive = 1 if !$reaped{$p} || kill(0, -$p);
     }
-    return 0;
+    return $alive;
   };
   for (1 .. 30) {
-    last unless $any_live->();
+    last unless $poll_all->();
     select(undef, undef, undef, 0.05);
   }
-  if ($any_live->()) {
+  if ($poll_all->()) {
     for my $p (@pids) {
       if (!$reaped{$p} || kill(0, -$p)) {
         kill "KILL", -$p;
@@ -650,7 +652,7 @@ my $terminate_children = sub {
       }
     }
     for (1 .. 50) {
-      last unless $any_live->();
+      last unless $poll_all->();
       select(undef, undef, undef, 0.05);
     }
   }

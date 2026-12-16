@@ -298,9 +298,21 @@ let () =
   ignore (Unix.waitpid [] gpid);
   prerr_endline "autotune-crown: routine=\"r_a\" outcome=searched crowned=\"baseline\" best_ms=1.0000"
 EOF
-  perl -0777 -pe 's/\(libraries scripted_search\)/(libraries unix scripted_search)/' "$ops/dune" >"$TMP/v" &&
+  cat >"$ops/tuner_beta".ml <<'EOF'
+let _ = Scripted_search.marker
+let () =
+  (match Sys.getenv_opt "TUNER_PARITY_SLEEPER_B_PID" with
+  | Some p when p <> "" ->
+      let oc = open_out p in
+      Printf.fprintf oc "%d\n" (Unix.getpid ());
+      close_out oc;
+      Unix.sleep 30
+  | _ -> ());
+  prerr_endline "autotune-crown: routine=\"r_b\" outcome=searched crowned=\"baseline\" best_ms=2.0000"
+EOF
+  perl -0777 -pe 's/\(libraries scripted_search\)/(libraries unix scripted_search)/g' "$ops/dune" >"$TMP/v" &&
     mv "$TMP/v" "$ops/dune" &&
-  commit sleeper 'alpha spawns a sleeping grandchild to test process-group cancellation'; } || fixture_ok=0
+  commit sleeper 'alpha spawns a sleeping grandchild and beta sleeps when requested'; } || fixture_ok=0
 variant broken "$ops/tuner_alpha" .ml 's/^let _ = Scripted_search\.marker/let = broken/' \
   'alpha fails to compile' || fixture_ok=0
 variant noconfig "$ops/dune" '' 's/\(copy_files[^\n]+\n//' 'drop ocannl_config copy' || fixture_ok=0
@@ -852,7 +864,158 @@ leg7() {
     kill -KILL "$fchild" 2>/dev/null || :
   fi
   untouched
+
+  # Parallel (-j 2) cancellation with a retained zombie in the first process group:
+  # verify every later registered leader is still polled and reaped on each pass, and prove
+  # with a negative-control mutant that short-circuiting `$poll_all` skips reaping the second
+  # leader. On Linux, also run under a real PR_SET_CHILD_SUBREAPER ancestor so the orphaned
+  # grandchild actually stays a kernel zombie while the pool reaps both direct leaders.
+  local m_zprobe m_zshort reaped_file=$TMP/reaped_summary beta_pid=
+  m_zprobe=$(mutated zprobe \
+    '      $alive = 1 if !$reaped{$p} || kill(0, -$p);' \
+    '      $alive = 1 if !$reaped{$p} || $p == $pids[0] || kill(0, -$p);') ||
+    { harness_abandon "cannot write retained-zombie probe"; return; }
+  harness_line_mutant "$m_zprobe" "$m_zprobe.2" \
+    '  exit $stopping;' \
+    "  if (open my \$rf, '>', '$reaped_file') { print \$rf scalar(keys %reaped), '/', scalar(@pids), \"\\n\"; close \$rf; } exit \$stopping;" &&
+    mv "$m_zprobe.2" "$m_zprobe" && chmod +x "$m_zprobe" ||
+    { harness_abandon "cannot instrument retained-zombie probe"; return; }
+
+  rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID" "$TMP/sleeper_b_pid" "$reaped_file"
+  TUNER_PARITY_SLEEPER_B_PID="$TMP/sleeper_b_pid" TMPDIR="$TMP/subject-tmp" \
+    "$m_zprobe" -C "$R" -j 2 sleeper sleeper >"$out" 2>"$err" &
+  spid=$!; waited=0; child_pid=; gchild_pid=; beta_pid=
+  while [ "$waited" -lt 150 ]; do
+    if [ -s "$TUNER_PARITY_SLEEPER_PID" ] && [ -s "$TUNER_PARITY_GRANDCHILD_PID" ] && [ -s "$TMP/sleeper_b_pid" ]; then
+      child_pid=$(cat "$TUNER_PARITY_SLEEPER_PID")
+      gchild_pid=$(cat "$TUNER_PARITY_GRANDCHILD_PID")
+      beta_pid=$(cat "$TMP/sleeper_b_pid")
+      break
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if [ -n "$child_pid" ] && [ -n "$gchild_pid" ] && [ -n "$beta_pid" ]; then
+    report 0 "parallel (-j 2) retained-zombie control started alpha ($child_pid), grandchild ($gchild_pid), beta ($beta_pid)"
+    kill -TERM "$spid" 2>/dev/null || :
+    rc=0
+    wait "$spid" || rc=$?
+    if [ "$rc" = 143 ]; then report 0 "parallel retained-zombie control exits 143"
+    else report 1 "parallel retained-zombie control exits 143" "exited $rc"; fi
+    if [ "$(cat "$reaped_file" 2>/dev/null)" = "2/2" ]; then
+      report 0 "all 2/2 direct leaders were reaped despite a surviving first group"
+    else
+      report 1 "all 2/2 direct leaders were reaped despite a surviving first group" "got: $(cat "$reaped_file" 2>/dev/null)"
+    fi
+    if pid_alive "$child_pid" || pid_alive "$gchild_pid" || pid_alive "$beta_pid"; then
+      kill -KILL "$child_pid" "$gchild_pid" "$beta_pid" 2>/dev/null || :
+      report 1 "no parallel child or grandchild remains alive" "still alive"
+    else
+      report 0 "no parallel child or grandchild remains alive"
+    fi
+  else
+    kill -TERM "$spid" 2>/dev/null || :
+    wait "$spid" 2>/dev/null || :
+    report 1 "parallel (-j 2) retained-zombie control started all 3 processes" "pid files missing"
+  fi
+  untouched
+
+  # Negative control: short-circuiting `$poll_all` with `return 1` leaves the second leader unreaped.
+  m_zshort=$(mutated zshort \
+    '      $alive = 1 if !$reaped{$p} || kill(0, -$p);' \
+    '      return 1 if !$reaped{$p} || $p == $pids[0] || kill(0, -$p);') ||
+    { harness_abandon "cannot write short-circuit mutant"; return; }
+  harness_line_mutant "$m_zshort" "$m_zshort.2" \
+    '  exit $stopping;' \
+    "  if (open my \$rf, '>', '$reaped_file') { print \$rf scalar(keys %reaped), '/', scalar(@pids), \"\\n\"; close \$rf; } exit \$stopping;" &&
+    mv "$m_zshort.2" "$m_zshort" && chmod +x "$m_zshort" ||
+    { harness_abandon "cannot instrument short-circuit mutant"; return; }
+  rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID" "$TMP/sleeper_b_pid" "$reaped_file"
+  TUNER_PARITY_SLEEPER_B_PID="$TMP/sleeper_b_pid" TMPDIR="$TMP/subject-tmp" \
+    "$m_zshort" -C "$R" -j 2 sleeper sleeper >"$out" 2>"$err" &
+  spid=$!; waited=0; child_pid=; gchild_pid=; beta_pid=
+  while [ "$waited" -lt 150 ]; do
+    if [ -s "$TUNER_PARITY_SLEEPER_PID" ] && [ -s "$TUNER_PARITY_GRANDCHILD_PID" ] && [ -s "$TMP/sleeper_b_pid" ]; then
+      child_pid=$(cat "$TUNER_PARITY_SLEEPER_PID")
+      gchild_pid=$(cat "$TUNER_PARITY_GRANDCHILD_PID")
+      beta_pid=$(cat "$TMP/sleeper_b_pid")
+      break
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if [ -n "$child_pid" ] && [ -n "$beta_pid" ]; then
+    kill -TERM "$spid" 2>/dev/null || :
+    wait "$spid" 2>/dev/null || :
+    if [ "$(cat "$reaped_file" 2>/dev/null)" = "1/2" ]; then
+      report 0 "short-circuit mutant leaves second leader unreaped (1/2, proves full-pass poll is load-bearing)"
+    else
+      report 1 "short-circuit mutant leaves second leader unreaped (1/2, proves full-pass poll is load-bearing)" "got: $(cat "$reaped_file" 2>/dev/null)"
+    fi
+    kill -KILL "$child_pid" "$gchild_pid" "$beta_pid" 2>/dev/null || :
+  else
+    kill -TERM "$spid" 2>/dev/null || :
+    wait "$spid" 2>/dev/null || :
+    report 1 "short-circuit mutant started both leaders" "pid files missing"
+  fi
+  untouched
+
+  # Real Linux PR_SET_CHILD_SUBREAPER check (runs on Linux with no macOS skip): holds the
+  # orphaned grandchild as an actual kernel zombie while verifying the pool reaps BOTH direct
+  # leaders (neither alpha nor beta is reparented to the subreaper).
+  if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null 2>&1; then
+    rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID" "$TMP/sleeper_b_pid" "$TMP/subreaper.out"
+    TUNER_PARITY_SLEEPER_B_PID="$TMP/sleeper_b_pid" TMPDIR="$TMP/subject-tmp" \
+      python3 - "$subject" "$R" "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID" "$TMP/sleeper_b_pid" "$TMP/subreaper.out" <<'PY'
+import ctypes, os, signal, subprocess, sys, time
+subj, repo, p_a, p_g, p_b, out_f = sys.argv[1:]
+PR_SET_CHILD_SUBREAPER = 36
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+    sys.exit(0)
+proc = subprocess.Popen([subj, "-C", repo, "-j", "2", "sleeper", "sleeper"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+deadline = time.monotonic() + 15.0
+while time.monotonic() < deadline:
+    if all(os.path.exists(p) and os.path.getsize(p) > 0 for p in (p_a, p_g, p_b)):
+        break
+    time.sleep(0.05)
+else:
+    proc.terminate(); proc.wait(); sys.exit(2)
+a_pid = int(open(p_a).read().strip())
+g_pid = int(open(p_g).read().strip())
+b_pid = int(open(p_b).read().strip())
+os.kill(proc.pid, signal.SIGTERM)
+# Wait ONLY for the parity script (leave adopted children unreaped until it exits!).
+_, st = os.waitpid(proc.pid, 0)
+rc = 128 + (st & 127) if (st & 127) else (st >> 8)
+adopted = []
+while True:
+    try:
+        wpid, _ = os.waitpid(-1, os.WNOHANG)
+    except ChildProcessError:
+        break
+    if wpid <= 0:
+        break
+    adopted.append(wpid)
+with open(out_f, "w") as fh:
+    fh.write(f"rc={rc} a={a_pid} g={g_pid} b={b_pid} adopted={','.join(str(x) for x in adopted)}\n")
+PY
+    if [ -s "$TMP/subreaper.out" ]; then
+      local sub_line
+      sub_line=$(cat "$TMP/subreaper.out")
+      if grep -qE '^rc=143 ' "$TMP/subreaper.out" &&
+        ! grep -qE "adopted=([^ ]*,)?$(cat "$TUNER_PARITY_SLEEPER_PID")(,|$)" "$TMP/subreaper.out" &&
+        ! grep -qE "adopted=([^ ]*,)?$(cat "$TMP/sleeper_b_pid")(,|$)" "$TMP/subreaper.out"; then
+        report 0 "Linux PR_SET_CHILD_SUBREAPER: pool reaped both direct leaders under a non-reaping ancestor ($sub_line)"
+      else
+        report 1 "Linux PR_SET_CHILD_SUBREAPER: pool reaped both direct leaders under a non-reaping ancestor" "$sub_line"
+      fi
+    else
+      report 1 "Linux PR_SET_CHILD_SUBREAPER probe ran" "no subreaper summary written"
+    fi
+    untouched
+  fi
 }
-harness_leg_run '7: TERM forwards to process groups, escalates on SIGSTOP, and masks the fork window (gh-ocannl-1141)' leg7
+harness_leg_run '7: TERM forwards to process groups, escalates on SIGSTOP, reaps all parallel leaders, and masks the fork window (gh-ocannl-1141)' leg7
 
 finish
