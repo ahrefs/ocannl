@@ -319,8 +319,7 @@ let optimize_quiet ?(materialized = []) ?(static_indices = []) ~name llc =
   LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name static_indices llc
 
 let interpret_read ?(launch = []) ~seed tn (o : LL.optimized) =
-  let mem = Hashtbl.create (module Ir.Tnode) in
-  List.iter seed ~f:(fun (t, arr) -> Hashtbl.set mem ~key:t ~data:(Array.copy arr));
+  let mem = Ll_test.interp_memory seed in
   Ll_test.interpret ~launch mem o.LL.llc;
   Hashtbl.find_exn mem tn
 
@@ -543,11 +542,38 @@ let () =
        (Af.covers_box ~range:(fun _ -> None) (Af.view ~dims:[| m; m |] [| Idx.Sub_axis; fixed 0 |])));
   p "control: [|1; 1|] flattened Fixed_idx 0 covers box"
     (Af.covers_box ~range:(fun _ -> None) (Af.view ~dims:[| 1; 1 |] [| Idx.Sub_axis; fixed 0 |]));
+  (* Size product overflow in [merge] alone (both views' own flattened extents fit: [2^42] and
+     [2^21], so [view] succeeds with boundaries [{2, 3}] and [{1, 3}], leaving [{3}] as the only
+     common boundary; [merge] multiplies [2^42 * 2^21 = 2^63], which wrapped to 0 and made
+     [union_covers_box] accept an empty target). *)
+  let d21 = 1 lsl 21 in
+  let dims_merge_wrap0 = [| d21; d21; d21 |] in
+  let no_range _ = None in
+  p "merge size overflow: [|2^21; 2^21; 2^21|] common_frame union_covers_box declines"
+    (not
+       (Af.union_covers_box
+          [
+            (no_range, Af.view ~dims:dims_merge_wrap0 [| Idx.Sub_axis; fixed 0; fixed 0 |]);
+            (no_range, Af.view ~dims:dims_merge_wrap0 [| fixed 0; Idx.Sub_axis; fixed 0 |]);
+          ]));
+  let k3 = sym () in
+  let rg_ijk x =
+    if Idx.equal_symbol x i then Some (0, 3)
+    else if Idx.equal_symbol x j then Some (0, 1)
+    else if Idx.equal_symbol x k3 then Some (0, 7)
+    else None
+  in
+  p "control: [|2; 2; 2|] 3-axis regrouped union_covers_box succeeds"
+    (Af.union_covers_box
+       [
+         (rg_ijk, Af.view ~dims:[| 2; 2; 2 |] [| Idx.Sub_axis; iter i; iter j |]);
+         (rg_ijk, Af.view ~dims:[| 2; 2; 2 |] [| fixed 0; Idx.Sub_axis; fixed 0 |]);
+       ]);
   let dims_wrap0 = [| 1 lsl 32; 1 lsl 31 |] in
   let rg_ij x =
     if Idx.equal_symbol x i then Some (0, 1) else if Idx.equal_symbol x j then Some (0, 3) else None
   in
-  p "merge size overflow: [|2^32; 2^31|] union_covers_box declines"
+  p "view size overflow: [|2^32; 2^31|] union_covers_box declines"
     (not
        (Af.union_covers_box
           [
@@ -767,4 +793,78 @@ let () =
     interpret_read ~launch:[ (st_usm, 0) ] ~seed:[ (out_usm, [| -1. |]) ] out_usm o_usm
   in
   p "try_unit_solve: coalescing overflow fallback evaluates to exact 5. and matches materialized"
-    (Array.equal Float.equal got_us [| 5. |] && Array.equal Float.equal got_us mat_us)
+    (Array.equal Float.equal got_us [| 5. |] && Array.equal Float.equal got_us mat_us);
+  (* [try_unit_solve] checked coefficient product ([uc = -1] on [min_int * t]): producer writes [a[1
+     - s] := 10 + s] over [s in 0..1], consumer reads [a[min_int * t]] with static [t = 0] (cell 0,
+     value 11.). Unchecked [(-1) * min_int] wrapped to [min_int] and eliminated [s]'s loop; checked
+     [try_unit_solve] declines, retaining [s]'s loop and matching materialized. *)
+  let make_unit_neg_min ~suffix ~read_coeff =
+    let a = nodes ~dims:[| 2 |] ("crf_unit_negmin" ^ suffix ^ "_a")
+    and out = nodes ("crf_unit_negmin" ^ suffix ^ "_out") in
+    let s = sym () and t = sym () and k = sym () in
+    let st = Idx.make_static_symbol ~static_range:1 t in
+    let llc =
+      seq
+        (seq (zero a) (loop_n s 2 (set a [| aff [ (-1, s) ] 1 |] (add (c 10.) (embed s)))))
+        (loop_n k 1 (set out [| fixed 0 |] (get a [| aff [ (read_coeff, t) ] 0 |])))
+    in
+    (a, out, st, llc)
+  in
+  let a_nm, out_nm, st_nm, llc_nm = make_unit_neg_min ~suffix:"" ~read_coeff:Int.min_value in
+  let o_nm =
+    optimize_quiet ~materialized:[ out_nm ] ~static_indices:[ st_nm ] ~name:"crf_unit_negmin" llc_nm
+  in
+  p "try_unit_solve: (-1) * min_int product overflow declines (keeps producer loop)"
+    (known_virtual o_nm a_nm && loop_count o_nm = 2);
+  let got_nm = interpret_read ~launch:[ (st_nm, 0) ] ~seed:[ (out_nm, [| -1. |]) ] out_nm o_nm in
+  let a_nmm, out_nmm, st_nmm, llc_nmm =
+    make_unit_neg_min ~suffix:"_mat" ~read_coeff:Int.min_value
+  in
+  let o_nmm =
+    optimize_quiet ~materialized:[ out_nmm; a_nmm ] ~static_indices:[ st_nmm ]
+      ~name:"crf_unit_negmin_mat" llc_nmm
+  in
+  let mat_nm =
+    interpret_read ~launch:[ (st_nmm, 0) ] ~seed:[ (out_nmm, [| -1. |]) ] out_nmm o_nmm
+  in
+  p "try_unit_solve: (-1) * min_int fallback evaluates to exact 11. and matches materialized"
+    (Array.equal Float.equal got_nm [| 11. |] && Array.equal Float.equal got_nm mat_nm);
+  let a_nmok, out_nmok, st_nmok, llc_nmok = make_unit_neg_min ~suffix:"_ok" ~read_coeff:2 in
+  let o_nmok =
+    optimize_quiet ~materialized:[ out_nmok ] ~static_indices:[ st_nmok ] ~name:"crf_unit_negmin_ok"
+      llc_nmok
+  in
+  p "control: try_unit_solve (-1) * 2 in-range eliminates producer loop"
+    (known_virtual o_nmok a_nmok && loop_count o_nmok = 1);
+  let got_nmok =
+    interpret_read ~launch:[ (st_nmok, 0) ] ~seed:[ (out_nmok, [| -1. |]) ] out_nmok o_nmok
+  in
+  p "control: try_unit_solve (-1) * 2 evaluates to exact 11."
+    (Array.equal Float.equal got_nmok [| 11. |]);
+  (* [lane_extract_body.flat_of] stride-product overflow: single-precision [Set_from_vec] over [[1;
+     4]] with static [t] in [0..0] and store indices [[2^61 * t; 0]]. Axis 0 has stride 4; unchecked
+     [2^61 * 4 = 2^63] wrapped to 0 and passed the single-block layout check. *)
+  let ctr_nodes = node_factory ~prec:Ir.Ops.uint4x32 ~first_id:280_200_000 ~dims:[| 1 |] () in
+  let synth_lane_extract ~name ~idcs ~static_indices =
+    let a = nodes ~dims:[| 1; 4 |] name in
+    let ctr = ctr_nodes (name ^ "_ctr") in
+    let def =
+      set_from_vec ~length:4 ~vec_unop:Ir.Ops.Uint4x32_to_prec_uniform a idcs
+        (get ctr [| fixed 0 |], Ir.Ops.uint4x32)
+    in
+    LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices a
+      [ (Some idcs, def) ]
+  in
+  let t_le = sym () in
+  let st_le = Idx.make_static_symbol ~static_range:1 t_le in
+  p "lane_extract flat_of: stride product overflow refuses with 145:lane-extract-layout"
+    (match
+       synth_lane_extract ~name:"crf_lane_flat_ovf"
+         ~idcs:[| aff [ (1 lsl 61, t_le) ] 0; fixed 0 |]
+         ~static_indices:[ st_le ]
+     with
+    | Error tag -> String.equal tag "145:lane-extract-layout"
+    | Ok _ -> false);
+  p "control: lane_extract flat_of valid single-block layout succeeds"
+    (Result.is_ok
+       (synth_lane_extract ~name:"crf_lane_flat_ok" ~idcs:[| fixed 0; fixed 0 |] ~static_indices:[]))

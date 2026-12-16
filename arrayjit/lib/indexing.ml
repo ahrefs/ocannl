@@ -334,36 +334,43 @@ module Checked = struct
   module Int64 : S with type t = int64 = Make (Int64)
 end
 
-exception Coalesce_overflow of symbol
+exception Coalesce_overflow
+exception Coalesce_overflow_symbol of symbol
 
 (* Single coalescing core shared by the refusing and option-returning entry points: uses
    [Checked_internal.Int.add_overflows] directly so duplicate-symbol additions allocate no option
-   wrappers and distinct-symbol folds perform no extra work beyond the map update. *)
+   wrappers, and raises the constant [Coalesce_overflow] inside [Map.update]'s callback so that
+   closure captures only [coeff] (the same single-field closure as unchecked coalescing), attaching
+   [s] outside the callback on the rare overflow path. *)
 let coalesce_affine_terms_raw symbols =
   List.fold symbols
     ~init:(Map.empty (module Symbol))
     ~f:(fun acc (coeff, s) ->
-      Map.update acc s ~f:(function
-        | None -> coeff
-        | Some c0 ->
-            let sum = c0 + coeff in
-            if Checked_internal.Int.add_overflows c0 coeff sum then
-              Stdlib.raise_notrace (Coalesce_overflow s)
-            else sum))
+      match
+        Map.update acc s ~f:(function
+          | None -> coeff
+          | Some c0 ->
+              let sum = c0 + coeff in
+              if Checked_internal.Int.add_overflows c0 coeff sum then
+                Stdlib.raise_notrace Coalesce_overflow
+              else sum)
+      with
+      | acc -> acc
+      | exception Coalesce_overflow -> Stdlib.raise_notrace (Coalesce_overflow_symbol s))
   |> Map.to_alist
   |> List.filter_map ~f:(fun (s, c) -> if c = 0 then None else Some (c, s))
 
 let coalesce_affine_terms_opt symbols =
   match coalesce_affine_terms_raw symbols with
   | terms -> Some terms
-  | exception Coalesce_overflow _ -> None
+  | exception Coalesce_overflow_symbol _ -> None
 
 (** Coalesce an affine [symbols] list into canonical [(coeff, symbol)] terms: repeated symbols are
     summed and zero-coefficient terms dropped. Order is unspecified. *)
 let coalesce_affine_terms symbols =
   match coalesce_affine_terms_raw symbols with
   | terms -> terms
-  | exception Coalesce_overflow s ->
+  | exception Coalesce_overflow_symbol s ->
       invalid_arg
         (Printf.sprintf "Indexing.coalesce_affine_terms: coefficient sum for %s overflows int"
            (symbol_ident s))
@@ -409,13 +416,13 @@ let of_coalesced ~symbols ~offset =
 let affine_opt ~symbols ~offset =
   match coalesce_affine_terms_raw symbols with
   | symbols -> Some (of_coalesced ~symbols ~offset)
-  | exception Coalesce_overflow _ -> None
+  | exception Coalesce_overflow_symbol _ -> None
 
 (** The only construction boundary for affine indices. *)
 let affine ~symbols ~offset =
   match coalesce_affine_terms_raw symbols with
   | symbols -> of_coalesced ~symbols ~offset
-  | exception Coalesce_overflow s ->
+  | exception Coalesce_overflow_symbol s ->
       invalid_arg
         (Printf.sprintf "Indexing.affine: coefficient sum for %s overflows int" (symbol_ident s))
 

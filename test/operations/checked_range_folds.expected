@@ -143,7 +143,9 @@ control: inliner common_layout in-range inlines cleanly: true
 control: inliner common_layout in-range evaluates to exact 1.: true
 view size overflow: [|M; M|] flattened Fixed_idx 0 does not cover box: true
 control: [|1; 1|] flattened Fixed_idx 0 covers box: true
-merge size overflow: [|2^32; 2^31|] union_covers_box declines: true
+merge size overflow: [|2^21; 2^21; 2^21|] common_frame union_covers_box declines: true
+control: [|2; 2; 2|] 3-axis regrouped union_covers_box succeeds: true
+view size overflow: [|2^32; 2^31|] union_covers_box declines: true
 control: [|2; 4|] union_covers_box succeeds: true
 axis_extents: flattened [|M; M|] extent overflow refuses loudly: true
 control: axis_extents [|M; 1|] retains exact size M: true
@@ -170,3 +172,9 @@ def_loop_ranges [0, M] pass-1 in-range read: inlines without wrapped guard: true
 def_loop_ranges [0, M] pass-1 in-range read: evaluates to exact 1.: true
 try_unit_solve: coalescing overflow declines without crashing (keeps producer loop): true
 try_unit_solve: coalescing overflow fallback evaluates to exact 5. and matches materialized: true
+try_unit_solve: (-1) * min_int product overflow declines (keeps producer loop): true
+try_unit_solve: (-1) * min_int fallback evaluates to exact 11. and matches materialized: true
+control: try_unit_solve (-1) * 2 in-range eliminates producer loop: true
+control: try_unit_solve (-1) * 2 evaluates to exact 11.: true
+lane_extract flat_of: stride product overflow refuses with 145:lane-extract-layout: true
+control: lane_extract flat_of valid single-block layout succeeds: true

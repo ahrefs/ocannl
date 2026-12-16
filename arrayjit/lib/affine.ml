@@ -162,15 +162,33 @@ let apply_vec ~range (vec : vec_view) (v : coord array) : coord array =
               |]
         | _ -> opaque ())
 
+(* Checked extent product of physical axes [lo .. hi] of [dims]. *)
+let checked_extent_product ~(dims : int array) lo hi : int option =
+  let rec go a p =
+    if a > hi then Some p else Option.bind (Idx.Checked.Int.mul p dims.(a)) ~f:(go (a + 1))
+  in
+  go lo 1
+
+(* Single owner of [Sub_axis] run grouping and checked group extents, shared by {!view} (which falls
+   back to per-physical-axis [Unknown] on [None]) and {!axis_extents} (which refuses loudly on
+   [None]). Calls [f ~lo ~hi ~idx ~extent] for every non-[Sub_axis] component ending a run [lo ..
+   hi], and returns the index of the first trailing [Sub_axis] (or [Array.length idcs] when
+   none). *)
+let iter_flattened_groups ~(dims : int array) (idcs : Idx.axis_index array)
+    ~(f : lo:int -> hi:int -> idx:Idx.axis_index -> extent:int option -> unit) : int =
+  let run_start = ref 0 in
+  Array.iteri idcs ~f:(fun a idx ->
+      match idx with
+      | Idx.Sub_axis -> ()
+      | _ ->
+          let lo = !run_start in
+          f ~lo ~hi:a ~idx ~extent:(checked_extent_product ~dims lo a);
+          run_start := a + 1);
+  !run_start
+
 let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx.axis_index array) :
     coord array =
   let n = Array.length dims in
-  let product lo hi =
-    let rec go a p =
-      if a > hi then Some p else Option.bind (Idx.Checked.Int.mul p dims.(a)) ~f:(go (a + 1))
-    in
-    go lo 1
-  in
   (* A map shorter than the node addresses what the renderers' Horner sum over its own length
      addresses: the missing trailing axes contribute nothing, which is index 0 of each exactly when
      their extents are 1 (an empty map — a scalar node's, or a whole-node placeholder — is cell 0 in
@@ -184,36 +202,33 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
   if Array.length idcs <> n then
     if n = 0 then [||]
     else
-      match product 0 (n - 1) with
+      match checked_extent_product ~dims 0 (n - 1) with
       | Some size -> [| Unknown { span = n; size } |]
       | None -> Array.map dims ~f:(fun size -> Unknown { span = 1; size })
   else
     let is_dyn a = Option.exists dyn_axis ~f:(fun d -> d = a) in
-    let groups = ref [] and run_start = ref 0 in
-    Array.iteri idcs ~f:(fun a idx ->
-        match idx with
-        | Idx.Sub_axis -> ()
-        | _ ->
-            let lo = !run_start in
-            let span = a - lo + 1 in
-            let dyn = List.exists (List.range lo (a + 1)) ~f:is_dyn in
-            (match product lo a with
-            | Some size ->
-                let g =
-                  match Idx.affine_terms idx with
-                  | Some (terms, offset) when not dyn -> Known { span; size; terms; offset }
-                  | _ -> Unknown { span; size }
-                in
-                groups := g :: !groups
-            | None ->
-                (* An unrepresentable flattened extent falls back to per-physical-axis [Unknown]
-                   coordinates so every coordinate keeps its exact extent and no proof fires. *)
-                for k = lo to a do
-                  groups := Unknown { span = 1; size = dims.(k) } :: !groups
-                done);
-            run_start := a + 1);
+    let groups = ref [] in
+    let trailing_start =
+      iter_flattened_groups ~dims idcs ~f:(fun ~lo ~hi ~idx ~extent ->
+          let span = hi - lo + 1 in
+          let dyn = List.exists (List.range lo (hi + 1)) ~f:is_dyn in
+          match extent with
+          | Some size ->
+              let g =
+                match Idx.affine_terms idx with
+                | Some (terms, offset) when not dyn -> Known { span; size; terms; offset }
+                | _ -> Unknown { span; size }
+              in
+              groups := g :: !groups
+          | None ->
+              (* An unrepresentable flattened extent falls back to per-physical-axis [Unknown]
+                 coordinates so every coordinate keeps its exact extent and no proof fires. *)
+              for k = lo to hi do
+                groups := Unknown { span = 1; size = dims.(k) } :: !groups
+              done)
+    in
     (* A trailing [Sub_axis] adds zero: its own axis at index 0. *)
-    for a = !run_start to n - 1 do
+    for a = trailing_start to n - 1 do
       let size = dims.(a) in
       groups :=
         (if is_dyn a then Unknown { span = 1; size }
@@ -229,28 +244,18 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
    [int] rather than silently returning the final physical dimension as a guard bound. *)
 let axis_extents ~(dims : int array) (idcs : Idx.axis_index array) : int array =
   let out = Array.copy dims in
-  if Array.length idcs = Array.length dims then begin
-    let run_start = ref 0 in
-    Array.iteri idcs ~f:(fun a idx ->
-        match idx with
-        | Idx.Sub_axis -> ()
-        | _ ->
-            let lo = !run_start in
-            let rec prod k p =
-              if k > a then p
-              else
-                match Idx.Checked.Int.mul p dims.(k) with
-                | Some p' -> prod (k + 1) p'
-                | None ->
-                    invalid_arg
-                      (Printf.sprintf
-                         "Affine.axis_extents: flattened extent over axes %d..%d of dims %s \
-                          overflows int"
-                         lo a (Idx.dims_to_string dims))
-            in
-            out.(a) <- prod lo 1;
-            run_start := a + 1)
-  end;
+  if Array.length idcs = Array.length dims then
+    ignore
+      (iter_flattened_groups ~dims idcs ~f:(fun ~lo ~hi ~idx:_ ~extent ->
+           match extent with
+           | Some prod -> out.(hi) <- prod
+           | None ->
+               invalid_arg
+                 (Printf.sprintf
+                    "Affine.axis_extents: flattened extent over axes %d..%d of dims %s overflows \
+                     int"
+                    lo hi (Idx.dims_to_string dims)))
+        : int);
   out
 
 (* Group boundaries of a view: the cumulative axis counts at which its coordinates end. *)
