@@ -120,7 +120,11 @@ let () =
   in
   let p_staged_calls, p_staged = counting_staged () in
   let p_prog = Ll_test.seq p_staged (Ll_test.loop_n i n (Ll_test.seq p_store_a p_store_b)) in
-  let print_store = LL.store_source_printer p_prog in
+  let print_store =
+    Utils.with_stated_config
+      [ ("ll_ident_style", "heuristic") ]
+      (fun () -> LL.store_source_printer p_prog)
+  in
   let printed_a = print_store p_store_a in
   let printed_b = print_store p_store_b in
   ignore (print_store p_staged : string);
@@ -233,14 +237,21 @@ let () =
   in
   let ez_scheduled = Option.value_exn !scheduled_ref in
   let ez_sources = store_sources_of ez_lines in
+  let ez_empty_stores =
+    List.filter (stores ez_scheduled.LL.llc) ~f:(fun s ->
+        Option.equal String.equal (debug_of s) (Some ""))
+  in
+  let ez_expected_zeros =
+    let pr = LL.store_source_printer ez_scheduled.LL.llc in
+    List.map ez_empty_stores ~f:(fun s -> String.strip (pr s))
+  in
   p_all2 "the Expand_zero routine computes its values" ez_values av ~f:Float.equal;
   p "Expand_zero leaves an empty-debug store untouched in the scheduled IR"
-    (List.exists (stores ez_scheduled.LL.llc) ~f:(fun s ->
-         Option.equal String.equal (debug_of s) (Some "")));
+    (not (List.is_empty ez_empty_stores));
   p_all ~min:(2 * n) "no source line is bare for the Expand_zero schedule" ez_sources ~f:(fun s ->
       not (String.is_empty s));
   p_exists "the Expand_zero zeroing store is named in the stream log" ez_sources ~f:(fun s ->
-      String.is_substring s ~substring:"rlsl_ez_out" && String.is_substring s ~substring:":= 0.0;");
+      List.mem ez_expected_zeros s ~equal:String.equal && String.is_substring s ~substring:":= 0.0;");
   (* gh-ocannl-2855 path 2: [Context.lower] with dumps and logging off, followed by
      [Context.compile_lowered] with routine logging switched on. *)
   let low_in = mk "rlsl_low_in" and low_out = mk "rlsl_low_out" in
@@ -341,10 +352,13 @@ let () =
     new_stream_lines ~backend_prefix (fun () ->
         let root = Context.auto () in
         let code =
-          Context.compile_lowered
-            ~lowered_transform:(fun opt -> [ opt ])
-            root
-            (Context.lowering_as_written ~name:"rlsl_mixed_stores" mix_o)
+          Utils.with_stated_config
+            [ ("ll_ident_style", "heuristic") ]
+            (fun () ->
+              Context.compile_lowered
+                ~lowered_transform:(fun opt -> [ opt ])
+                root
+                (Context.lowering_as_written ~name:"rlsl_mixed_stores" mix_o))
         in
         let mix_ctx =
           Ll_test.run_linked (Context.link code)
