@@ -1635,8 +1635,13 @@ val validate_parallel_classified :
     backend, and know its shuffle width. *)
 
 val guard_annotated_extents : should_guard:([ `Grid | `Workgroup ] -> bool) -> t -> t
-(** Wraps bodies of annotated loops whose extent is below their slot's launch dimension in
-    [If (index < extent)] guards, for the kinds the backend binds in hardware. *)
+(** Wraps the body of each hardware-annotated loop whose extent is below its slot's launch dimension
+    in an [If (index < extent)] guard at {!Ops.index_prec}, for the kinds [should_guard] selects
+    ([Grid] maps to [`Grid]; [Workgroup] and [Workgroup_reduce] map to [`Workgroup] — backends
+    binding the axis in hardware; a kind emitted as a serial loop iterates the true extent and needs
+    no guard). Assumes [from_ = 0] per the annotated-loop contract ([extent = to_ + 1]); a loop
+    whose extent equals its slot's launch dimension is left unguarded (no-op). Walks statement
+    positions only (leaves [Tile_mma] fallbacks and [Local_scope] bodies untouched). *)
 
 val strip_launch_guard : index:Indexing.symbol -> extent:int -> t -> t list
 (** Flattens [body] to its non-empty statements ({!nonempty_stmts}) and, when that is a single
@@ -2225,12 +2230,18 @@ val specialize_proc :
 
 val validate_virtualization_decision_coverage :
   ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.t -> t -> unit
-(** The gh-ocannl-805 seam assertion run after virtualization and before cleanup: every
-    tensor-buffer read ([Get] / [Get_dynamic]) in a statement cleanup will keep, including reads
-    inside a kept inlined [Local_scope] body, must name a node with a placement decision. Reads in a
-    virtual candidate's setter are excluded because cleanup drops the whole setter without visiting
-    its right-hand side, as are bodies of scopes cleanup will retract (including those in
-    [retractable_observable_scopes]). Exposed so hand-built-IR tests can inject the
+(** The gh-ocannl-805 seam assertion run after virtualization and before cleanup: without mutating
+    placements, verifies that every tensor-buffer read ([Get] / [Get_dynamic]) in a statement
+    cleanup will keep — including reads inside a kept inlined [Local_scope] body — names a node with
+    a placement decision, and raises [Invalid_argument] naming any undecided nodes. Mirrors
+    cleanup's keep/drop decision: reads in a virtual candidate's [Set] / [Set_from_vec] setter are
+    excluded (cleanup drops the whole setter without visiting its right-hand side), an [If] guard's
+    condition is inspected only when some statement in its body will survive (cleanup elides an
+    empty guard before visiting its condition), and bodies of scopes cleanup will retract (including
+    those in [retractable_observable_scopes]) are skipped. [Get_merge_buffer] reads the transient
+    merge buffer rather than the node's context buffer and carries no placement obligation.
+    [Scan_loop] (carried inits and body), [Set_local], [Set_dynamic] (dynamic index and value), and
+    [Tile_mma] ([fallback]) are always checked. Exposed so hand-built-IR tests can inject the
     otherwise-unreachable negative control directly at this boundary. *)
 
 val alpha_digest : ?syms:Indexing.symbol list -> ?tn_token:(Tnode.t -> string) -> t -> string
@@ -2256,8 +2267,11 @@ val clear_analysis_cache : unit -> unit
 *)
 
 val local_reads : t -> int list
-(** The scope locals a statement reads when rendered, by [scope_id], ascending: at any depth, locals
-    bound inside the statement included, a projection's discarded operand excluded. *)
+(** The distinct scope locals a statement reads when rendered, by [scope_id], ascending: at any
+    depth (including [Local_scope] bodies, dead loops, gated operands, [Tile_mma] fallbacks, and
+    [Scan_loop] carried inits and rotations), locals bound inside the statement included, and a
+    projection's discarded operand excluded — [C_syntax.pp_scalar] never renders the discarded
+    operand, so a dependency it does not have could reverse a valid emission order. *)
 
 (** gh-ocannl-2213: the order a statement's scope definitions are emitted in, in one place for the
     renderer and the analyses. [C_syntax.pp_local_defs] renders {!plan} of the entries its
@@ -2379,9 +2393,18 @@ module Scope_order : sig
 end
 
 val reads_scope_before_set : scope_id -> t -> bool
-(** [reads_scope_before_set id body] returns [true] if [id] is read (via [Get_local]) before the
-    first definitely-executed [Set_local id] in [body]. Use this at code-generation time to decide
-    whether a [Local_scope] or [Declare_local] declaration needs a zero initializer. *)
+(** [reads_scope_before_set id body] returns [false] iff [body] performs a definitely-executed
+    [Set_local id] before any [Get_local id], and [true] otherwise (either [id] is read before any
+    definite write, or [body] contains no definite write of [id] at all). Use this to decide whether
+    a [Local_scope] or hoisted [Declare_local] declaration needs a zero initializer.
+
+    Definiteness rules: a [For_loop] or [Scan_loop] body write counts as definite only when the loop
+    bounds guarantee at least one iteration ([from_ <= to_]), while reads inside loop bodies (and in
+    a [Scan_loop]'s carried initializers) always count conservatively; an [If]-guarded write is
+    never definite (reads in its condition or body count); a [Tile_mma] checks its [fallback] for
+    reads only (never a definite write). Read detection is structural over sub-expressions
+    (including projection-discarded operands and nested [Local_scope] bodies). Nested [Local_scope]
+    binders introduce distinct [scope_id]s, so there is no shadowing to handle. *)
 
 (** The licences of the rounding-changing algebra over the reals (gh-ocannl-998), one field per
     licence, each true when that family of rewrites may run:
@@ -2614,12 +2637,16 @@ val loop_ranges : t -> Affine.Loop_ranges.t
 
 val scope_value_syms : t -> (int, Indexing.symbol list) Base.Hashtbl.t
 (** The value-dependence symbols of statement-level scalar scope-locals, whole-code: per scope id,
-    the union of the symbols its statement-level assignments depend on, transitively through
-    [Get_local] references (such a local may be assigned in one statement and read in another).
-    Assignments inside [Local_scope] bodies are not recorded — a scope id is re-instantiated at
-    every use site with per-site loop symbols, and scope-internal flow is covered lexically by the
-    value scans. Consumed by the setter value scans so a value routed through a scope-local is not
-    laundered of its symbols (gh-494 per-thread value-variance). *)
+    the sorted, deduplicated union of the symbols its statement-level [Set_local] assignments (and
+    [Scan_loop] implicit init/rotation assignments) depend on, transitively through [Get_local]
+    references (such a local may be assigned in one statement and read in another — the
+    shared-definition / CSE-hoisted pattern). Assignments inside [Local_scope] bodies are
+    deliberately not recorded: a scope id is re-instantiated at every use site with per-site loop
+    symbols, so a global union would import foreign statements' symbols into unrelated setters;
+    scope-internal flow is covered lexically by {!scalar_value_syms} (over-approximating a
+    [Local_scope]'s value by the union of symbols in its body's scalar expressions). Consumed by the
+    setter value scans ({!affine_relations} and [Schedule.scan_accesses]) so a value routed through
+    a scope-local is not laundered of its symbols (gh-494 per-thread value-variance). *)
 
 val scalar_value_syms :
   locals:(int, Indexing.symbol list) Base.Hashtbl.t -> scalar_t -> Indexing.symbol list
@@ -2631,12 +2658,23 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
 (** gh-494 waypoint 1: the routine's tensor-node accesses as explicit affine relations
     ({!Affine.access}), extracted from (typically optimized) code, in program order (a statement's
     right-hand-side reads precede its write; [Local_scope] bodies are descended into at their use
-    site; [Tile_mma] is traversed through its scalar [fallback]); read accesses carry their scalar
-    gatedness ([a_gated]). Beside them, from the same walk (gh-ocannl-1016), the
+    site; [Tile_mma] is traversed through its scalar [fallback] — the statement's access footprint,
+    as in [C_syntax.iter_local_accesses] — followed by an [Mma] effect row). Projection-discarded
+    operands ({!Ops.Only_first} / {!Ops.Only_second}) contribute no accesses or effects. Scalar
+    gatedness ([a_gated] on tensor reads, [e_gated] on explicit [Get_local] / [Get_merge_buffer]
+    effects; a [Scan_loop]'s synthetic rotation [Local_read] always carries [e_gated = false]) is a
+    conservative, backend-independent syntactic flag following the {!Access_fold} convention (not
+    actual emission placement: a backend may blend a select, and {!Scope_order.plan} may emit a
+    select-arm scope unconditionally when its local is also read outside the arm). Condition
+    operands inherit enclosing gatedness without introducing it; the second operand of a binary gate
+    ({!Ops.Gated_second}) and the arms of a select ({!Ops.Cond_and_one_arm}) mark their reads gated.
+    Entering a [Local_scope] body resets gatedness to whether an enclosing select arm is active: a
+    body under a binary gate alone clears gatedness, whereas one under a select arm stays gated
+    (gh-ocannl-2145). Beside the accesses, from the same walk (gh-ocannl-1016), the
     {!Affine.statement_effect} rows: everything the code does that no tensor-node access carries —
     scope-local writes, reads and declarations (a local named by its node and scope id, so a hazard
     query can match a read to a write), [Local_scope] bodies, barriers, opaque [Staged_compilation]
-    (whose accesses are not enumerated: callers needing exhaustiveness check for its row),
+    (whose accesses are not enumerated: callers needing exhaustiveness check for the [Staged] row),
     [Tile_mma] as a construct, and merge-buffer reads. A "between two points, what else runs?"
     question is a query over the pair — never a fresh walk over the raw code. *)
 
@@ -2661,20 +2699,39 @@ val reads_covered_query :
 val buffer_access_spans : stmt_serial:bool -> t list -> (Tnode.t, int * int) Base.Hashtbl.t option
 (** gh-ocannl-489 liveness-based buffer aliasing: per-tnode access span over the final
     (post-schedule, post-fission) code of a routine, as a closed interval of positions; the input is
-    the routine's kernels in execution order (a singleton when not fissioned). With
-    [stmt_serial:true] every top-level statement gets its own position — sound only for backends
-    where consecutive top-level statements of one compiled procedure are fully synchronized (the C
-    backends); with [stmt_serial:false] all statements of a segment share one position, since GPU
-    kernels have no grid-wide synchronization between top-level statements. Returns [None] when the
-    code contains [Staged_compilation] (opaque accesses: no aliasing plan can be trusted). *)
+    the routine's kernels in execution order (a singleton when not fissioned).
+
+    Position granularity is the soundness crux. With [stmt_serial:true] every top-level statement of
+    every segment gets its own position — sound only for backends where consecutive top-level
+    statements of one compiled procedure are fully synchronized (the C backends — parallel [Grid]
+    dispatches join before the next statement); with [stmt_serial:false] all statements of a segment
+    share one position, since on GPU backends a kernel's top-level statements have no grid-wide
+    synchronization between them (that lack is exactly where fission cuts), so only segment
+    boundaries — device-ordered by the fissioned routine's event chain — separate lifetimes.
+
+    Accesses are collected structurally over context-buffer reads and writes (including inside
+    [Local_scope] bodies and [Tile_mma] headers and fallbacks; excluding scope locals and
+    [Get_merge_buffer]). Returns [None] when the code contains [Staged_compilation] (opaque
+    accesses: no aliasing plan can be trusted). *)
 
 val sink_zero_outs : t -> t
 (** gh-ocannl-489 follow-up: sinks each top-level [Zero_out] to just before the first later
-    top-level statement accessing the zeroed node ([Train.grad_update]'s up-front [zero_grads] block
-    otherwise starts every gradient's live span at that block, nesting the backprop chain's
-    intervals and defeating the arena planner). Sound: a [Zero_out] commutes with statements not
-    accessing the node; it never crosses such an access, a [Staged_compilation], or a
-    [Workgroup_barrier]. Apply to whole-routine code BEFORE scheduling/fission. *)
+    top-level statement that accesses the zeroed node's buffer (or stops sinking as a barrier).
+    [Train.grad_update] emits the surviving [Zero_out]s from [loss.zero_grads] in one up-front block
+    (every gradient in the non-accumulating path; under [~accum_steps], trained leaves' zeroings are
+    filtered out beforehand), which otherwise starts those gradients' live spans at that block,
+    nesting the backprop chain's intervals so {!buffer_access_spans} finds nothing for the arena
+    planner to overlay; after sinking, each sunk gradient's span starts at its first accumulation.
+
+    Reordering soundness: a [Zero_out] commutes with any top-level statement that does not access
+    the zeroed node's buffer (using the same structural buffer-access walk as
+    {!buffer_access_spans}). Sinking stops before any access of the node, any statement containing
+    [Staged_compilation] (opaque accesses), or a top-level [Workgroup_barrier] (workgroup-scoped
+    synchronization); multiple [Zero_out]s sunk to the same statement keep their original order. A
+    [Zero_out] with no later access of the node and no later barrier (e.g. an export initializing
+    the node for later routines) stays in place; if a barrier follows with no access, it sinks to
+    just before that barrier. Apply to whole-routine code BEFORE scheduling/fission, so segment cuts
+    and cross-nest merges see the sunk order. *)
 
 (** {2 Printing}
 
