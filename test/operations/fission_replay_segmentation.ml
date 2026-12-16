@@ -672,8 +672,8 @@ let () =
 let () =
   let n = 4 in
   let mk = Ll_test.node_factory ~first_id:9000 ~dims:[| n |] () in
-  let src = mk "rc_src" and mid = mk "rc_mid" and dst = mk "rc_dst" in
-  let i1 = Ll_test.sym () and i2 = Ll_test.sym () in
+  let src = mk "rc_src" and mid = mk "rc_mid" and mid2 = mk "rc_mid2" and dst = mk "rc_dst" in
+  let i1 = Ll_test.sym () and i2 = Ll_test.sym () and i3 = Ll_test.sym () in
   let s1 =
     Ll_test.loop_n i1 n
       (Ll_test.set mid
@@ -682,31 +682,41 @@ let () =
   in
   let s2 =
     Ll_test.loop_n i2 n
-      (Ll_test.set dst
+      (Ll_test.set mid2
          [| Ll_test.iter i2 |]
+         (Ll_test.add (Ll_test.get src [| Ll_test.iter i2 |]) (Ll_test.c 2.)))
+  in
+  let s3 =
+    Ll_test.loop_n i3 n
+      (Ll_test.set dst
+         [| Ll_test.iter i3 |]
          (Ll_test.add
-            (Ll_test.get mid [| Ll_test.iter i2 |])
-            (Ll_test.get mid [| Ll_test.iter i2 |])))
+            (Ll_test.get mid [| Ll_test.iter i3 |])
+            (Ll_test.get mid2 [| Ll_test.iter i3 |])))
   in
   let ctx = LL.empty_optimize_ctx () in
   LL.decide_materialized ~provenance:(Ir.Tnode.Site "589:test-ll-materialize") ctx [ src; dst ];
   Ir.Tnode.Placements.update ctx.LL.placements mid Ir.Tnode.Local (Ir.Tnode.Site "49:test-setup");
+  Ir.Tnode.Placements.update ctx.LL.placements mid2 Ir.Tnode.Local (Ir.Tnode.Site "49:test-setup");
   (* Optimize without file-dump callbacks so Section 8 adds no build_files/ artifact to the codegen
-     corpus. *)
+     corpus. Two crossing locals ensure [promote_statement_crossing_locals] and [promote_crossing]
+     still allocate after mutating the first placement, so an unprotected pre-promotion phase is
+     caught by [Interrupt_sweep]. *)
   let base_opt =
     LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name:"replay_contract" []
-      (Ll_test.seq s1 s2)
+      (Ll_test.seq s1 (Ll_test.seq s2 s3))
   in
   let is_on_device opt tn =
     match Ir.Tnode.Placements.raw_entry opt.LL.optimize_ctx.placements tn with
     | Some (Ir.Tnode.On_device, _) -> true
     | _ -> false
   in
-  let two_solo = [ (`Solo, 1); (`Solo, 1) ] in
+  let two_solo = [ (`Solo, 2); (`Solo, 1) ] in
   p "8 (premise): the statement-crossing intermediate starts Local"
-    (Ll_test.known_local base_opt mid);
+    (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2);
   (* Adjacent unscheduled segments (both returning [Some []]) must not coalesce on replay, and both
-     promotion routes (pre-promotion and crossing promotion) promote [mid] when replay succeeds. *)
+     promotion routes (pre-promotion and crossing promotion) promote [mid] and [mid2] when replay
+     succeeds. *)
   let ok_pre = copy base_opt in
   let replayed_pre, tuples_pre =
     Sched.fission_replay ~promote_locals:true ~plan:two_solo
@@ -718,7 +728,7 @@ let () =
   p "8: replay preserves adjacent unscheduled segments without re-coalescing"
     (Sched.equal_segmentation replayed_pre two_solo && List.length tuples_pre = 2);
   p "8 (control): succeeding replay with promote_locals promotes the crossing Local"
-    (is_on_device ok_pre mid);
+    (is_on_device ok_pre mid && is_on_device ok_pre mid2);
   let ok_cross = copy base_opt in
   let _ =
     Sched.fission_replay ~promote_locals:false ~plan:two_solo
@@ -728,7 +738,7 @@ let () =
       ~static_indices:[] ok_cross
   in
   p "8 (control): succeeding replay without promote_locals promotes the crossing Local"
-    (is_on_device ok_cross mid);
+    (is_on_device ok_cross mid && is_on_device ok_cross mid2);
   (* Undo on raise: misfit plan after [promote_statement_crossing_locals]. *)
   let opt_misfit = copy base_opt in
   let before_misfit = Hashtbl.copy opt_misfit.LL.optimize_ctx.placements.table in
